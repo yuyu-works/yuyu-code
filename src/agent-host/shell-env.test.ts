@@ -213,6 +213,111 @@ describe('applyAgentProxy (#3108)', () => {
   })
 })
 
+describe('inherited HTTP proxy variables', () => {
+  const lower = {
+    http_proxy: 'http://proxy.invalid:8080',
+    https_proxy: 'http://proxy.invalid:8443',
+    no_proxy: '.internal.invalid',
+  }
+  const bypass = '.internal.invalid,localhost,127.0.0.1,::1'
+
+  it.each(['darwin', 'linux'] as const)(
+    'gives child programs both spellings of lowercase proxies on %s',
+    async (platform) => {
+      const service = createEnvService({ platform, baseEnv: Object.freeze({ ...lower }) })
+      service.setProxy({ mode: 'environment' })
+      service.setAgentProxies({ cursor: { mode: 'follow' } })
+      await service.ready()
+
+      const children = [service.agentEnv('cursor'), service.agentEnv(), service.toolEnv('cursor')]
+      for (const env of children) {
+        expect(env).toStrictEqual({
+          ...lower,
+          HTTP_PROXY: lower.http_proxy,
+          HTTPS_PROXY: lower.https_proxy,
+          NO_PROXY: bypass,
+          no_proxy: bypass,
+        })
+      }
+      expect(service.ownEnv('cursor')).toEqual({ ...lower, NO_PROXY: bypass, no_proxy: bypass })
+    },
+  )
+
+  it('mirrors uppercase HTTP and HTTPS independently without changing other agents', () => {
+    const service = createEnvService({
+      platform: 'linux',
+      baseEnv: { HTTP_PROXY: lower.http_proxy, HTTPS_PROXY: 'https://proxy.invalid:443' },
+    })
+    service.setAgentProxies({
+      'cursor~direct': { mode: 'direct' },
+      'cursor~custom': { mode: 'custom', url: 'http://other.invalid', noProxy: '' },
+    })
+    expect(service.agentEnv('cursor')).toMatchObject({
+      http_proxy: lower.http_proxy,
+      https_proxy: 'https://proxy.invalid:443',
+    })
+    expect(service.agentEnv('cursor~direct')).toEqual({})
+    expect(service.agentEnv('cursor~custom')).toMatchObject({
+      HTTP_PROXY: 'http://other.invalid',
+      https_proxy: 'http://other.invalid',
+    })
+    service.setProxy({ mode: 'off' })
+    expect(service.agentEnv('cursor')).toEqual({})
+  })
+
+  it('keeps conflicting and explicitly empty values in either spelling', () => {
+    const baseEnv = { ...lower, HTTP_PROXY: 'http://other.invalid', HTTPS_PROXY: '' }
+    const service = createEnvService({ platform: 'linux', baseEnv })
+    expect(service.agentEnv()).toEqual({ ...baseEnv, NO_PROXY: bypass, no_proxy: bypass })
+    const empty = { http_proxy: '', HTTP_PROXY: lower.http_proxy, https_proxy: '  ' }
+    const env = createEnvService({ platform: 'darwin', baseEnv: empty }).agentEnv()
+    expect(env).toMatchObject(empty)
+    expect(env).not.toHaveProperty('HTTPS_PROXY')
+  })
+
+  it('only fills the missing spelling for the same protocol', () => {
+    const baseEnv = { https_proxy: lower.https_proxy, no_proxy: lower.no_proxy }
+    const env = createEnvService({ platform: 'linux', baseEnv }).agentEnv()
+    expect(env).toStrictEqual({
+      ...baseEnv,
+      HTTPS_PROXY: lower.https_proxy,
+      NO_PROXY: bypass,
+      no_proxy: bypass,
+    })
+  })
+
+  it('does not promote SOCKS, mixed-case names or invalid addresses', () => {
+    for (const baseEnv of [
+      { ALL_PROXY: 'socks5://proxy.invalid:1080' },
+      { http_proxy: 'socks5h://proxy.invalid:1080' },
+      { Https_Proxy: lower.https_proxy },
+      { HTTPS_PROXY: 'http://' },
+    ]) {
+      const env = createEnvService({ platform: 'linux', baseEnv }).agentEnv()
+      expect(env).toStrictEqual({
+        ...baseEnv,
+        NO_PROXY: 'localhost,127.0.0.1,::1',
+        no_proxy: 'localhost,127.0.0.1,::1',
+      })
+    }
+  })
+
+  it('does not turn a CGI Proxy header into a lowercase proxy setting', () => {
+    const baseEnv = { REQUEST_METHOD: 'GET', HTTP_PROXY: lower.http_proxy }
+    const env = createEnvService({ platform: 'linux', baseEnv }).agentEnv('cursor')
+    expect(env).not.toHaveProperty('http_proxy')
+  })
+
+  it('keeps one spelling per proxy on Windows', () => {
+    const env = createEnvService({ platform: 'win32', baseEnv: lower }).agentEnv('codex')
+    expect(env).toEqual({
+      http_proxy: lower.http_proxy,
+      https_proxy: lower.https_proxy,
+      NO_PROXY: bypass,
+    })
+  })
+})
+
 describe('EnvironmentService per-agent proxy isolation (#3108)', () => {
   it('isolates per-agent proxy overrides from global agentEnv() and other agents', async () => {
     const service = createEnvService({
