@@ -1,5 +1,7 @@
 import type { DiscoveryAnswerResult, DiscoveryRequestEvent, HostMessage } from '../../../../../yuyu_kit/src/main/ets/index';
 import { hostMessage, shownLanguage, wordedText } from '../../../../../yuyu_kit/src/main/ets/index';
+import { needsUnlockedApp } from './AppLockActions';
+import { yuyuSecurityText } from '../yuyu/YuyuSecurityText';
 import type { ReadAheadPayload } from './DeviceCache';
 import { LiveSessions, ReportNotSubmittedError } from './LiveSessions';
 import type { LiveSessionRequest, LiveSessionUpdate } from './LiveSessions';
@@ -81,6 +83,7 @@ function saysSomething(update: LiveSessionUpdate): boolean {
  * of the kinds to pass on here, so a new event cannot be read and then lost.
  */
 export class HostSessions {
+  isAppLocked: () => boolean = (): boolean => false;
   readonly wire: LiveSessions;
   private calls = new Map<number, PendingCall>();
   private frame: ReturnType<typeof setTimeout> | undefined;
@@ -220,6 +223,10 @@ export class HostSessions {
         call.timer = setTimeout((): void => this.cancelRequest(request.id, 'Request timed out'), timeout);
       }
       this.calls.set(request.id, call);
+      if (this.isAppLocked() && needsUnlockedApp(request.method)) {
+        this.fail(request.id, new Error(yuyuSecurityText(shownLanguage()).unlockFirst));
+        return;
+      }
       void this.send(JSON.stringify(request), upload, undefined, canSend).catch((error: Error) => this.fail(request.id, error));
     });
   }

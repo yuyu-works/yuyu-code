@@ -7222,6 +7222,9 @@ export class AppStore implements BotGrantLabelStore {
   private async sendPermissionChoice(
     sessionId: string, requestId: string, optionId: string, note?: string, check?: AnswerCheck,
   ): Promise<PermissionResolveResult> {
+    if (this.isAppLocked()) {
+      return { status: 'failed', error: yuyuSecurityText(this.effectiveAppLanguage()).unlockFirst, verificationFailed: true };
+    }
     const sessionAllow = optionId === KETTU_ALLOW_SESSION_OPTION_ID;
     const verifyFull = sessionAllow && securityLock.snapshot().confirmFullAccess;
     if (verifyFull || notificationController.snapshot().prefs.requireAuthBeforeAllow) {
@@ -8801,6 +8804,7 @@ export class AppStore implements BotGrantLabelStore {
     action: 'send' | 'now' | 'deny' = 'send',
     refs: ContentRefItem[] = [],
     fromDraft: boolean = false,
+    compactBeforeSend: boolean = false,
   ): Promise<boolean> {
     const box = this.attachmentDrafts.get(sessionId);
     if (box?.ready === false) return false;
@@ -8812,6 +8816,7 @@ export class AppStore implements BotGrantLabelStore {
       refs,
       action,
       fromDraft,
+      compactBeforeSend,
       onTaken: (): void => {
         tiles = box?.take() ?? [];
         if (refs.length > 0) this.setDraftRefs(sessionId, []);
@@ -9417,6 +9422,11 @@ export class AppStore implements BotGrantLabelStore {
       if (slash > 0) this.saveThreadToCache(id.substring(0, slash), id.substring(slash + 1));
     }
     this.notifyReadAheadUpdate();
+  }
+
+  // Window changes can reach the store before the page observes the new snapshot.
+  private isAppLocked(): boolean {
+    return this.desktopLocked || securityLock.isLocked;
   }
 
   setDesktopLocked(locked: boolean): void {
@@ -11570,6 +11580,7 @@ export class AppStore implements BotGrantLabelStore {
   }
 
   async answerPairingRequest(cardKey: string, add: boolean, deviceName: string): Promise<PairingAnswerOutcome> {
+    if (this.isAppLocked()) return { settled: false, counted: false, allGone: false, failedHostIds: [] };
     const outcome = await this.pairingQueue.answer(
       cardKey,
       add,
@@ -12794,6 +12805,7 @@ export class AppStore implements BotGrantLabelStore {
 
   /** Removes the unreadable records there is a copy of, and nothing else. Returns why it did not work, or null. */
   async removeUnreadableHosts(): Promise<string | null> {
+    if (this.isAppLocked()) return yuyuSecurityText(this.effectiveAppLanguage()).unlockFirst;
     for (const id of this.removableHostIds.slice()) {
       // Paired again meanwhile, so the record is a good one now.
       if (this.savedHosts.has(id)) { continue; }
@@ -12836,6 +12848,7 @@ export class AppStore implements BotGrantLabelStore {
       this.deviceCache?.pictures?.of(id),
       (): void => this.notifyReadAheadUpdate(),
     );
+    client.isAppLocked = (): boolean => this.isAppLocked();
     this.clients.set(id, client);
     this.stopReadAhead(id);
     this.ensureReadAhead(id, client);
@@ -12869,6 +12882,7 @@ export class AppStore implements BotGrantLabelStore {
   }
 
   answerDaemonAdd(decisionId: number, approved: boolean): void {
+    if (approved && this.isAppLocked()) return;
     if (decisionId !== this.daemonDecisionId || this.daemonDecision === null) return;
     const decide = this.daemonDecision;
     this.daemonDecision = null;
@@ -12888,7 +12902,7 @@ export class AppStore implements BotGrantLabelStore {
     let started = Date.now();
     const current = (): boolean => {
       const elapsed = Date.now() - started;
-      return elapsed >= 0 && elapsed < 60000 && this.foreground && this.pendingPair === link &&
+      return elapsed >= 0 && elapsed < 60000 && this.foreground && !this.isAppLocked() && this.pendingPair === link &&
         this.pairing.active && link.pairingDaemon === info && this.savedHosts.get(id) === host && !this.connections.has(id) &&
         host.id === id && host.hostKey === key && key === id && !host.account &&
         host.relayPreference !== 'own' && !host.lastRelayOwn && !this.resolveHostRelayIsOwn(host, host.lastRelay) &&
@@ -13013,6 +13027,7 @@ export class AppStore implements BotGrantLabelStore {
   }
 
   confirmPairing(): void {
+    if (this.isAppLocked()) return;
     if (this.pairing.kind === 'account') {
       void this.pendingAccountPair?.confirm(true);
       return;
@@ -13022,6 +13037,7 @@ export class AppStore implements BotGrantLabelStore {
   }
 
   async removeHost(hostId: string): Promise<void> {
+    if (this.isAppLocked()) return;
     try { await LiveHost.forgetHost(hostId); } catch {
       this.hostStorageError = true;
       return;
@@ -13347,6 +13363,7 @@ export class AppStore implements BotGrantLabelStore {
         undefined,
         (slow: boolean): void => this.setHostSlow(host.id, slow),
       );
+      client.isAppLocked = (): boolean => this.isAppLocked();
       this.clients.set(host.id, client);
       this.connected(host, false, 'demo-harmony-phone');
     }

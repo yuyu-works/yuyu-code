@@ -1,3 +1,4 @@
+import { showAppAlert } from '../state/AppAlert';
 import type {
   ArtifactSummary,
   BotGrantLevel,
@@ -200,6 +201,7 @@ type ActiveSheetKind =
 
 @Component
 export struct SessionDetailPage {
+  private closed: boolean = false;
   private editor: TextAreaController = new TextAreaController();
   @ObjectLink @Watch('syncThreadRefs') store: AppStore;
   @Prop @Watch('resetScroll') sessionId: string;
@@ -468,6 +470,7 @@ export struct SessionDetailPage {
   }
 
   aboutToDisappear(): void {
+    this.closed = true;
     setTargetSightViewportHeight(0, this.sightViewportOwner);
     this.threadRefs.dispose();
     this.cancelSearch();
@@ -1727,10 +1730,14 @@ export struct SessionDetailPage {
   }
 
   private confirmDeleteSession(): void {
+    const sessionId = this.sessionId;
+    const summary = this.store.findSession(sessionId);
+    if (this.closed || summary === undefined) return;
+    const hostId = summary.hostId;
     const copy = sessionStrings(this.strings.language);
-    const title = this.store.activeSummary?.title ?? copy.session;
-    const hostName = this.store.activeHost?.name ?? this.store.activeSummary?.hostName ?? '';
-    this.getUIContext().showAlertDialog({
+    const title = summary.title ?? copy.session;
+    const hostName = this.store.hostById(hostId)?.name ?? summary.hostName ?? '';
+    showAppAlert(this.getUIContext(), {
       title: copy.deleteConfirmTitle,
       message: copy.deleteConfirmBody.replace('{title}', title).replace('{host}', hostName),
       autoCancel: true,
@@ -1744,12 +1751,13 @@ export struct SessionDetailPage {
         value: copy.deleteButton,
         fontColor: this.palette.dangerStrong,
         action: (): void => {
-          void this.store.deleteSession(this.sessionId).then((ok: boolean): void => {
-            if (ok) this.onBack();
+          if (this.sessionId !== sessionId || this.store.findSession(sessionId)?.hostId !== hostId) return;
+          void this.store.deleteSession(sessionId).then((ok: boolean): void => {
+            if (ok && !this.closed && this.sessionId === sessionId) this.onBack();
           });
         },
       },
-    });
+    }, (): boolean => !this.closed, (): void => this.confirmDeleteSession());
   }
 
   private async handleFork(): Promise<void> {
@@ -3014,9 +3022,10 @@ export struct SessionDetailPage {
             onDraft: (text: string): void => this.store.setDraft(this.sessionId, text),
             onTyped: (text: string): void => this.store.typeDraft(this.sessionId, text),
             onRefs: (refs: ContentRefItem[]): void => this.store.setDraftRefs(this.sessionId, refs),
-            onSend: (text: string, action: 'send' | 'now' | 'deny', refs: ContentRefItem[], fromDraft: boolean = true): Promise<boolean> => {
+            onSend: (text: string, action: 'send' | 'now' | 'deny', refs: ContentRefItem[], fromDraft: boolean = true,
+              compact: boolean = false): Promise<boolean> => {
               this.followToEnd();
-              return this.store.sendMessage(this.sessionId, text, action, refs, fromDraft);
+              return this.store.sendMessage(this.sessionId, text, action, refs, fromDraft, compact);
             },
             onSwitchAgentSend: (text: string, refs: ContentRefItem[]): Promise<boolean> =>
               this.handleSwitchAgentSend(text, refs),
@@ -3047,10 +3056,6 @@ export struct SessionDetailPage {
             onCardToggle: (kind: ComposerCardKind): void => this.toggleCard(kind),
             onOpenInfo: (): void => this.openSheet('info'),
             suppressLimitTab: this.reachedPlanLimit() !== null,
-            onCompactBeforeSend: async (): Promise<void> => {
-              this.followToEnd();
-              await this.store.sendMessage(this.sessionId, '/compact', 'send');
-            },
             onGeometry: (geometry: ComposerGeometry): void => {
               this.geometry = geometry;
             },

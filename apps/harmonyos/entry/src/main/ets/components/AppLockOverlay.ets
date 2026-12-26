@@ -19,23 +19,44 @@ import { FoxBadge } from './FoxMark';
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
 
+export const LOCK_APPEARANCE_KEY: string = 'yuyu_lock_appearance';
+export interface LockAppearance {
+  dark: boolean;
+  language: AppLanguage;
+  textSizeIndex: number;
+  reduceMotion: boolean;
+}
+
 @Component
 export struct AppLockOverlay {
   @StorageLink(SECURITY_LOCK_STATE_KEY) security: SecurityLockSnapshot = emptySecuritySnapshot();
   @StorageProp(WINDOW_HEIGHT_KEY) windowHeightVp: number = 840;
   @Prop palette: ThemePalette;
-  @Prop isDark: boolean = false;
-  @Prop strings: YuyuStrings;
-  @Prop textSizeIndex: number = 2;
+  @Prop @Watch('syncAppearance') isDark: boolean = false;
+  @Prop @Watch('syncAppearance') strings: YuyuStrings;
+  @Prop @Watch('syncAppearance') textSizeIndex: number = 2;
   @Prop topInset: number = 0;
   @Prop bottomInset: number = 0;
   @Prop @Watch('onAutoPromptReady') canAutoPrompt: boolean = false;
-  @Prop reduceMotion: boolean = false;
-  @State statusNote: string = '';
+  @Prop @Watch('syncAppearance') reduceMotion: boolean = false;
+  @Prop primary: boolean = false;
+  @StorageLink('yuyu_lock_note') statusNote: string = '';
   private autoPrompted: boolean = false;
 
   aboutToAppear(): void {
+    if (this.primary) {
+      this.statusNote = '';
+      this.syncAppearance();
+    }
     this.scheduleAutoPrompt();
+  }
+
+  syncAppearance(): void {
+    if (!this.primary) return;
+    AppStorage.setOrCreate<LockAppearance>(LOCK_APPEARANCE_KEY, {
+      dark: this.isDark, language: this.strings.language,
+      textSizeIndex: this.textSizeIndex, reduceMotion: this.reduceMotion,
+    });
   }
 
   onAutoPromptReady(): void {
@@ -71,6 +92,7 @@ export struct AppLockOverlay {
       return this.strings.secVerifying;
     }
     const kind = primaryAuthKind(this.security.capability, this.security.allowPinFallback);
+    if (kind === 'none') return this.strings.retry;
     if (kind === 'face') {
       return this.st().lockTapFace;
     }
@@ -84,7 +106,7 @@ export struct AppLockOverlay {
   }
 
   private requestUnlock(): void {
-    if (this.security.authenticating) {
+    if (!this.security.locked || this.security.authenticating) {
       return;
     }
     this.statusNote = '';
