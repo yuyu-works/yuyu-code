@@ -54,6 +54,7 @@ import type {
 import { accountSession } from '../state/AccountState';
 import type { AppStore } from '../state/AppStore';
 import { emptyInstanceSnapshot, INSTANCE_STATE_KEY, InstanceViewSnapshot } from '../state/InstanceStore';
+import { sessionStrings } from '../theme/SessionStrings';
 import { homeNewSessionStrings } from '../theme/HomeNewSessionStrings';
 import type { ThemePalette } from '../theme/Palette';
 import { projectStrings } from '../theme/ProjectStrings';
@@ -1120,6 +1121,11 @@ export struct HomeSessionsTab {
     }
   }
 
+  private async stopSession(id: string): Promise<void> {
+    const result = await this.store.sessionActionResult(id, 'cancel');
+    if (!result.ok) this.store.showToast(sessionStrings(this.lang()).actionFailed, '', undefined, 'alert');
+  }
+
   @Builder
   private SessionFullContextMenu(node: HomeNode) {
     Menu() {
@@ -1127,7 +1133,7 @@ export struct HomeSessionsTab {
         MenuItemGroup() {
           MenuItem({ content: homeNewSessionStrings(this.lang()).stopAction })
             .onClick((): void => {
-              void this.store.sessionAction(node.session!.id, 'cancel');
+              void this.stopSession(node.session!.id);
             });
         }
       }

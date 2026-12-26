@@ -1004,6 +1004,10 @@ interface CommandRead {
   changed: boolean;
 }
 
+interface SessionActionResult {
+  ok: boolean;
+}
+
 interface LiveSessionTarget {
   client: HostSessions;
   generation: number;
@@ -10264,6 +10268,15 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       thread.queuedMessages.length,
       host?.version,
     );
+  }
+
+  // The home list can stop a running turn without opening its thread.
+  async sessionActionResult(id: string, action: 'cancel'): Promise<SessionActionResult> {
+    const session = this.findSession(id);
+    if (session === undefined || !this.isHostConnected(session.hostId)) return { ok: false };
+    const target = this.target(id);
+    if (target === undefined) return { ok: false };
+    return { ok: await this.call(id, target, target.client.wire.sessionAction(action, target.id)) };
   }
 
   async sessionAction(id: string, action: 'cancel' | 'resumeQueue' | 'retry'): Promise<boolean> {
