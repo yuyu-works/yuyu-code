@@ -82,6 +82,21 @@ jobs:
       # Android 8 and 9 throw on \p{Is...}, and no test here runs on them. \p{sc=Han} works on all.
       - name: Check Android's regular expressions
         run: "! git grep -nE '\\\\[pP]\\{\\^?Is' -- apps/android tools/yuyu/android-strings.mjs"
+      - name: Check for system spinners on phones
+        run: |
+          set -o pipefail
+          spinners='UIActivityIndicatorView|CircularProgressIndicator|LoadingProgress'
+          { git grep -IlzwE "$spinners" -- 'apps/ios/*.swift' 'apps/android/*.kt' 'apps/android/*.java' \
+              'apps/harmonyos/*.ets' 'apps/harmonyos/*.ts' ':!*/Tests/*' ':!*/test/*' \
+              ':!*/androidTest/*' ':!*/ohosTest/*' ':!*.test.*' ':!*.spec.*' || test $? = 1; } |
+            while IFS= read -r -d '' file; do
+              # Keep line numbers while removing comments and quoted strings.
+              if perl -0777 -pe 's{(["\x27])(?:\\.|(?!\1)[^\\\n])*\1|//[^\n]*|/\*.*?\*/}{$& =~ s/[^\n]/ /gr}gse' "$file" |
+                grep -nwE "$spinners"; then
+                echo "::error file=$file::Use loading dots instead of a system spinner"
+                exit 1
+              fi
+            done
       - name: Check what plugins rely on
         run: node tools/yuyu/plugin-contract.mjs
       # A pull request into dev that leaves the bridge alone must not fail for one that did not.

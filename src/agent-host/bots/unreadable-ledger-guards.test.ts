@@ -55,11 +55,23 @@ describe('unreadable Bot ledger guards', () => {
   let removedWorktrees: string[]
   /** What the other computer was sent of the Bots that moved there. */
   let movedAway: BotMoveBundle[]
+  let destinationVersion: string | undefined
+  let destinationRecords: number | null
+  let countCalls: number
 
   /** Another computer, which takes in every Bot. */
   const remote = (call: BotRemoteCall): Promise<BotRemoteAnswer> => {
+    if (call.kind === 'count_bot_requests') {
+      countCalls++
+      return Promise.resolve(
+        destinationRecords === null
+          ? { ok: false, code: 'failed', message: 'Unavailable' }
+          : { ok: true, data: destinationRecords },
+      )
+    }
     if (call.kind === 'move_bot') movedAway.push(call.bundle)
     const laptop = {
+      version: destinationVersion,
       hostId: 'laptop',
       name: 'Laptop',
       platform: 'darwin',
@@ -140,7 +152,12 @@ describe('unreadable Bot ledger guards', () => {
       isSessionRunning: (sessionId: string) => listed.get(sessionId)?.status === 'running',
       workState: (sessionId: string) => listed.get(sessionId) ?? null,
       deliverReport: async () => true,
-      botRefOf: () => ({ botId: bot.id, role: 'work', requestId: 'r', homeHostId: null }),
+      botRefOf: (sessionId: string) => ({
+        botId: bot.id,
+        role: 'work',
+        requestId: sessionId === 's-done' ? 'done-job' : sessionId.replace(/^s-/, ''),
+        homeHostId: null,
+      }),
       worktreeState: () => 'active',
       removeBotWorktree: async (sessionId: string) => {
         removedWorktrees.push(sessionId)
@@ -173,6 +190,9 @@ describe('unreadable Bot ledger guards', () => {
     listed = new Map()
     archived = []
     movedAway = []
+    destinationVersion = undefined
+    destinationRecords = 0
+    countCalls = 0
     const m = await start()
     bot = await m.create({
       name: 'Ops',
@@ -189,6 +209,46 @@ describe('unreadable Bot ledger guards', () => {
     await manager?.dispose()
     manager = null
   })
+
+  it.each(['refresh', 'restart'])(
+    'keeps a missing legacy parent restricted after %s',
+    async (how) => {
+      await mkdir(path.join(dir, 'state'), { recursive: true })
+      await writeFile(
+        path.join(dir, 'state', 'bots-requests.json'),
+        JSON.stringify({
+          version: 1,
+          requests: [
+            { ...job('parent', { source: { kind: 'channel' } }), agentId: 'unknown-agent' },
+            job('child', {
+              sessionId: 's-child',
+              parentRequestId: 'parent',
+              workspace: true,
+              level: 'full',
+            }),
+          ],
+        }),
+      )
+      const m = await start()
+      const check = (host: QuietBotManager) => {
+        expect(host.handoffTrailOf('s-child').origin).toBe('outside')
+        expect(host.sessionStart('s-child').channel).toBe(true)
+        expect(host.turnCeiling('s-child', null)).toBe('read')
+      }
+      check(m)
+      const [notice] = await unreadableNotices(m.unreadable)
+      expect(notice?.kind).toBe('botRequests')
+      await rm(notice!.copy)
+      if (how === 'refresh') {
+        await m.unreadable[0].refresh()
+        expect(m.workUnread).toBe(false)
+        check(m)
+      }
+      const restarted = await start()
+      expect(restarted.workUnread).toBe(false)
+      check(restarted)
+    },
+  )
 
   it('does not auto-archive finished work when the requests ledger has unreadable entries', async () => {
     await mkdir(path.join(dir, 'state'), { recursive: true })
@@ -616,6 +676,33 @@ describe('unreadable Bot ledger guards', () => {
     expect((await m.workOf(bot.id)).find((r) => r.id === fresh.id)?.status).toBe('delivered')
   })
 
+  it.each([
+    [420, 100, false],
+    [400, 100, true],
+    [null, 1, false],
+    [null, 0, true],
+  ] as const)(
+    'checks the older host with %s existing records before moving %i more',
+    async (existing, incoming, allowed) => {
+      const seed = new BotStorage(dir, log)
+      const jobs = Array.from({ length: incoming }, (_, i) => job('work-' + i))
+      await seed.saveRequests(jobs)
+      await seed.close()
+      destinationVersion = '0.2.13'
+      destinationRecords = existing
+      const m = await start()
+      if (allowed) {
+        await m.moveHome(bot.id, 'laptop')
+        expect(movedAway[0]!.requests).toHaveLength(incoming)
+      } else {
+        await expect(m.moveHome(bot.id, 'laptop')).rejects.toThrow(/Update .*Laptop.*work history/)
+        expect(movedAway).toEqual([])
+        expect((await m.list()).requests).toHaveLength(incoming)
+      }
+      expect(countCalls).toBe(incoming ? 1 : 0)
+    },
+  )
+
   describe('with a row of bots.db that does not read', () => {
     /** As a newer version leaves the work of an agent only it knows. */
     const newerRow = (id: string): string =>
@@ -674,6 +761,78 @@ describe('unreadable Bot ledger guards', () => {
       await seed.close()
       listed.set('s-done', state('ready', { lastTurnEndedAt: at }))
       listed.set('s-left', state('ready', { lastTurnEndedAt: at }))
+    })
+
+    it.each([
+      ['group work', { source: { kind: 'channel' } }],
+      ['an outside turn in owner work', { turnOrigin: 'outside', turnCeiling: 'read' }],
+    ] as const)('keeps descendants of %s read-only after releasing cleanup', async (_, origin) => {
+      putRow('parent', JSON.stringify({ ...job('parent'), ...origin, agentId: 'unknown-agent' }))
+      putRow(
+        'child',
+        JSON.stringify(
+          job('child', {
+            parentRequestId: 'parent',
+            sessionId: 's-child',
+            workspace: true,
+            level: 'full',
+          }),
+        ),
+      )
+      const m = await start()
+      const check = (host: QuietBotManager) => {
+        expect(host.sessionStart('s-child').channel).toBe(true)
+        expect(host.handoffTrailOf('s-child').origin).toBe('outside')
+        expect(host.turnCeiling('s-child', null)).toBe('read')
+        expect(
+          host.workFrom({
+            botId: bot.id,
+            role: 'work',
+            requestId: 'child',
+            homeHostId: null,
+          })?.ceiling,
+        ).toBe('read')
+        expect(host.handoffTrailOf('s-done').origin).toBe('owner')
+      }
+      check(m)
+      const [notice] = await unreadableNotices(m.unreadable)
+      await rm(notice!.copy)
+      await m.unreadable[2].refresh()
+      expect(m.workUnread).toBe(false)
+      check(m)
+      check(await start())
+    })
+
+    it('checks the parent of a child kept only as a work summary', async () => {
+      putRow('parent', newerRow('parent'))
+      const at = clock - 3 * 24 * 60 * 60_000
+      putRow(
+        'child',
+        JSON.stringify(
+          job('child', {
+            sessionId: 's-child',
+            parentRequestId: 'parent',
+            createdAt: at,
+          }),
+        ),
+        at,
+      )
+      inDatabase((db) =>
+        db
+          .prepare('UPDATE requests SET parent_id = ?, session_id = ? WHERE id = ?')
+          .run('parent', 's-child', 'child'),
+      )
+      for (let n = 0; n < 100; n++) putRow('recent-' + n, JSON.stringify(job('recent-' + n)))
+      const m = await start()
+      const ledger = (m as unknown as { requests: { isAway(id: string): boolean } }).requests
+      expect(ledger.isAway('child')).toBe(true)
+      const [notice] = await unreadableNotices(m.unreadable)
+      await rm(notice!.copy)
+      await m.unreadable[2].refresh()
+      expect(m.handoffTrailOf('s-child').origin).toBe('outside')
+      expect(m.sessionStart('s-child').channel).toBe(true)
+      expect(m.turnCeiling('s-child', null)).toBe('read')
+      expect(m.handoffTrailOf('s-done').origin).toBe('owner')
     })
 
     it('cleans up nothing until the user removes the copy, and leaves the row as it is', async () => {
@@ -740,6 +899,111 @@ describe('unreadable Bot ledger guards', () => {
         inDatabase((db) => db.prepare('DELETE FROM requests WHERE id = ?').run(id))
         expect(await cleanUp()).toMatchObject({ unread, told: [] })
       }
+    })
+
+    it('moves without unreadable rows only after confirming the same rows', async () => {
+      putRow('bad-a', '{')
+      putRow('bad-b', '{')
+      putRow('child', JSON.stringify(job('child', { parentRequestId: 'bad-a' })))
+      putRow(
+        'grandchild',
+        JSON.stringify(job('grandchild', { parentRequestId: 'child', level: 'full' })),
+      )
+      const m = await start()
+      const move = (skipUnread?: string) => m.moveHome(bot.id, 'laptop', skipUnread)
+      const review = async (previous?: string) => {
+        const error = await move(previous).catch((error: unknown) => error)
+        expect(error).toMatchObject({
+          code: 'conflict',
+          data: { unreadIds: ['bad-a', 'bad-b'], skipUnread: expect.any(String) },
+        })
+        expect(movedAway).toEqual([])
+        return (error as { data: { skipUnread: string } }).data.skipUnread
+      }
+      const [notice] = await unreadableNotices(m.unreadable)
+      expect(notice?.entries).toBe(2)
+      const token = await review()
+      inDatabase((db) => db.prepare("UPDATE requests SET json = '[' WHERE id = 'bad-a'").run())
+      await move(await review(token))
+      expect(movedAway).toHaveLength(1)
+      expect(movedAway[0]!.requests.map((r) => r.id).sort()).toEqual([
+        'child',
+        'done-job',
+        'grandchild',
+        'left-worktree',
+      ])
+      for (const id of ['child', 'grandchild']) {
+        expect(movedAway[0]!.requests.find((r) => r.id === id)).toMatchObject({
+          turnOrigin: 'outside',
+          turnCeiling: 'read',
+          level: 'read',
+        })
+      }
+      const backup = (await readdir(path.join(dir, 'state'))).find((name) =>
+        name.startsWith('bot-move-'),
+      )
+      const kept = await readFile(path.join(dir, 'state', backup!), 'utf8')
+      expect(JSON.parse(kept).rows).toEqual(
+        expect.arrayContaining([
+          { id: 'bad-a', json: '[' },
+          { id: 'bad-b', json: '{' },
+        ]),
+      )
+      expect(await readFile(notice!.copy, 'utf8')).toContain('bad-b')
+    })
+
+    it.each([
+      ['0.2.13', 500, true],
+      ['0.2.13', 501, false],
+      ['0.2.14', 501, true],
+    ] as const)(
+      'checks the history limit on %s before moving %i records',
+      async (version, count, allowed) => {
+        const ids = ['done-job', 'left-worktree']
+        inDatabase((db) => {
+          const insert = db.prepare(
+            `INSERT INTO requests
+            (id, bot_id, task_id, open, archived, created_at, updated_at, outside, json)
+           VALUES (?, ?, ?, 0, 0, ?, ?, 0, ?)`,
+          )
+          db.exec('BEGIN')
+          while (ids.length < count) {
+            const id = 'history-' + ids.length
+            insert.run(id, bot.id, id, clock, clock, JSON.stringify(job(id)))
+            ids.push(id)
+          }
+          db.exec('COMMIT')
+        })
+        destinationVersion = version
+        if (version === '0.2.14') destinationRecords = null
+        const m = await start()
+        if (!allowed) {
+          await expect(m.moveHome(bot.id, 'laptop')).rejects.toThrow(
+            /Update .*Laptop.*work history/,
+          )
+          expect(movedAway).toEqual([])
+          expect(rowText('history-500')).toBeTruthy()
+          return
+        }
+        await m.moveHome(bot.id, 'laptop')
+        expect(movedAway[0]!.requests.map((r) => r.id).sort()).toEqual(ids.sort())
+        if (version === '0.2.14') expect(countCalls).toBe(0)
+      },
+    )
+
+    it('names work an older destination would leave out before sending the Bot', async () => {
+      putRow(
+        'plugin-work',
+        JSON.stringify(job('plugin-work', { agentId: 'plugin~p0123456789ab-chat' })),
+      )
+      destinationVersion = '0.2.13'
+      const m = await start()
+      await expect(m.moveHome(bot.id, 'laptop')).rejects.toThrow(/plugin-work/)
+      expect(movedAway).toEqual([])
+      expect(rowText('plugin-work')).toBeTruthy()
+      destinationVersion = '0.2.14'
+      await m.moveHome(bot.id, 'laptop')
+      expect(movedAway[0]!.requests.some((r) => r.id === 'plugin-work')).toBe(true)
     })
 
     it('keeps its Bot on this computer, also once the copy is removed, and moves the others', async () => {

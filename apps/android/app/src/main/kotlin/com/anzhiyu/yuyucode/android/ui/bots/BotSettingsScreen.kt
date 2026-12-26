@@ -2236,7 +2236,7 @@ private fun BotWhoCanCallSettingsBlock(
                         )
                     }
                     if (!routine.enabled) {
-                        BotMiniTag(text = YuyuStrings.t("Paused"), fg = colors.ink3, bg = colors.subtle)
+                        BotMiniTag(text = YuyuStrings.t("Off (routine)"), fg = colors.ink3, bg = colors.subtle)
                     }
                     YuyuIconView(icon = YuyuIcon.ChevronRight, size = 13.dp, tint = colors.faint)
                 }

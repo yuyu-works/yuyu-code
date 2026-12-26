@@ -243,7 +243,7 @@ export type AgentToPluginHost =
       /** Opaque host-generated invocation id bound to a live user action or tool call. */
       invocation?: string
     }
-  | { type: 'deactivate'; requestId: number; pluginId: string }
+  | { type: 'deactivate'; requestId: number; pluginId: string; forget?: boolean }
   | { type: 'enable'; requestId: number; pluginId: string }
   // The plugins disabled before this process started, which a restart must not enable. `hung` is
   // the one whose script the process before it hung in, with the time of every hang in it, that

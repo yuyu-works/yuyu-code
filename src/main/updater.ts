@@ -80,6 +80,8 @@ import {
 import {
   clearUpdateHandoff,
   isSafeWindowsExecutableName,
+  macAppBundle,
+  writeUpdateHandoff,
   writeUpdateHandoffSync,
 } from './update-handoff'
 import { diskImageFor, downloadDiskImage, type DownloadFile } from './update-dmg'
@@ -413,6 +415,7 @@ type BaseUpdateStatus = Pick<
 
 export interface UpdaterDeps {
   appState: AppStateStore
+  missedUpdate?: string
   settings(): SettingsFile
   /**
    * Restarts through the quit flow, which asks about running work unless `confirmed`, and then
@@ -610,7 +613,7 @@ export class Updater {
   /** Monotonic generation incremented on every release channel switch to drop stale events. */
   private channelGeneration = 0
   /** The check `runCheck` works on, which may still wait for the one before it. */
-  private activeCheck: ChannelCheck | null = null
+  private activeCheck: (ChannelCheck & { resumeVersion?: string }) | null = null
   private readonly channelChecks = new ChannelChecks(log)
   /** What electron-updater kept of the check whose update is offered. */
   private foundRelease: unknown = null
@@ -713,9 +716,19 @@ export class Updater {
           log,
         }),
       )
+    // Resume just the requested release once. A later check follows the usual settings.
+    const missed = this.deps.missedUpdate
+    const resume = missed && !this.isSkipped(missed) ? missed : undefined
     if (this.afterMove) void this.continueAfterMove()
+    else if (resume) {
+      if (this.status.dismissed === resume) {
+        this.deps.appState.update({ dismissedUpdate: null })
+        this.publish({ ...this.status, dismissed: null })
+      }
+      void this.automaticCheck(resume)
+    }
     setTimeout(() => {
-      if (!this.stableUpToDateToday()) void this.automaticCheck()
+      if (!resume && !this.stableUpToDateToday()) void this.automaticCheck()
       let looks = 0
       setInterval(() => {
         looks++
@@ -2499,7 +2512,7 @@ export class Updater {
     }
     await this.flush()
     const targetVersion = this.targetVersion()
-    let wroteWindowsHandoff = false
+    let wroteHandoff = false
     if (this.platform === 'win32' && targetVersion) {
       const nsis = updater as AppUpdater & NsisUpdaterInternals
       const installerPath = nsis.installerPath ?? nsis.downloadedUpdateHelper?.file ?? null
@@ -2511,14 +2524,32 @@ export class Updater {
         installerName: this.windowsInstallerName(installerPath),
         relaunchAfterInstall: true,
       })
-      wroteWindowsHandoff = true
+      wroteHandoff = true
+    } else if (this.platform === 'darwin' && this.mode === 'install' && targetVersion) {
+      const bundle = macAppBundle(app.getPath('exe'))
+      if (bundle) {
+        try {
+          await writeUpdateHandoff(this.userDataDir(), {
+            fromVersion: app.getVersion(),
+            toVersion: targetVersion,
+            startedAt: this.now(),
+            installerPid: null,
+            installerName: null,
+            relaunchAfterInstall: true,
+            macRelaunch: { bundle, deferred: false },
+          })
+          wroteHandoff = true
+        } catch (error) {
+          log.warn(`Could not record the Mac update restart: ${errorMessage(error)}`)
+        }
+      }
     }
     try {
       // Silent, and start the new version afterwards.
       if (this.platform === 'linux') await this.installOnLinux(updater)
       else updater.quitAndInstall(true, true)
     } catch (error) {
-      if (wroteWindowsHandoff) {
+      if (wroteHandoff) {
         await clearUpdateHandoff(this.userDataDir())
       }
       this.restartingPhase = false
@@ -2844,7 +2875,9 @@ export class Updater {
       this.mode === 'install' &&
       !this.readOnly &&
       this.afterMove === null &&
-      (automatic === 'download' || automatic === 'restart')
+      (automatic === 'download' ||
+        automatic === 'restart' ||
+        version === this.activeCheck?.resumeVersion)
     )
   }
 
@@ -2960,6 +2993,7 @@ export class Updater {
             channel: () => this.channelChecks.running?.channel ?? this.updateChannel(),
             rolloutSeed: () => this.rolloutSeed(),
             manual: () => this.manual,
+            resumeVersion: () => this.activeCheck?.resumeVersion,
             readyVersion: () =>
               this.status.state.kind === 'ready' ? this.status.state.version : null,
             now: this.now,
@@ -3166,9 +3200,9 @@ export class Updater {
     }
   }
 
-  private async automaticCheck(): Promise<void> {
+  private async automaticCheck(resumeVersion?: string): Promise<void> {
     if (this.deps.publicUpdatesAllowed?.() === false) return
-    if (this.deps.settings().updates.automatic === 'off') return
+    if (!resumeVersion && this.deps.settings().updates.automatic === 'off') return
     const { kind } = this.status.state
     // A ready update is checked past too, so a newer release replaces it before the restart.
     if (
@@ -3178,7 +3212,7 @@ export class Updater {
     ) {
       return
     }
-    await this.runCheck(false)
+    await this.runCheck(false, resumeVersion)
   }
 
   /** Whether the current check, or the one an event comes from, is of a channel switched away from. */
@@ -3187,7 +3221,7 @@ export class Updater {
     return check !== null && check.generation !== this.channelGeneration
   }
 
-  private runCheck(manual: boolean): Promise<void> {
+  private runCheck(manual: boolean, resumeVersion?: string): Promise<void> {
     if (this.checking && this.activeCheck?.generation === this.channelGeneration) {
       // A manual check during an automatic one takes over its error reporting.
       if (manual) this.manual = true
@@ -3195,7 +3229,7 @@ export class Updater {
     }
     this.manual = manual
     const checkGen = this.channelGeneration
-    const check: ChannelCheck = { channel: this.updateChannel(), generation: checkGen }
+    const check = { channel: this.updateChannel(), generation: checkGen, resumeVersion }
     this.activeCheck = check
     const errorsBefore = this.errorEvents
     let loaded = false
@@ -3847,6 +3881,7 @@ export class Updater {
       ...(base.offSystemVolume ? { offSystemVolume: true } : {}),
       current: base.current,
       updatedFrom: base.updatedFrom,
+      ...(this.deps.missedUpdate ? { missedUpdate: this.deps.missedUpdate } : {}),
       dismissed: base.dismissed,
       skipped: this.skippedVersion(),
       ...(state.kind === 'ready' &&

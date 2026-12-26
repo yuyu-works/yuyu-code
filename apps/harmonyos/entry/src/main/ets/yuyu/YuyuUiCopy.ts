@@ -29,6 +29,10 @@ export interface YuyuUiCopy {
   updateFailed: string;
   reportBuildFailed: string;
   reportSendFailed: string;
+  screenshotUnavailable: string;
+  screenshotSaved: string;
+  screenshotDeclined: string;
+  screenshotFailed: string;
   deleteFailed: string;
   moveFailed: string;
   saveKeyFailed: string;
@@ -108,6 +112,10 @@ const EN: YuyuUiCopy = {
   updateFailed: 'Update failed',
   reportBuildFailed: 'Failed to prepare report',
   reportSendFailed: 'Failed to send report',
+  screenshotUnavailable: 'Could not capture the device screen',
+  screenshotSaved: 'Screenshot saved to Photos',
+  screenshotDeclined: 'Screenshot not saved',
+  screenshotFailed: 'Could not save screenshot',
   deleteFailed: 'Delete failed',
   moveFailed: 'Move failed',
   saveKeyFailed: 'Failed to save key',
@@ -184,6 +192,10 @@ const ZH: YuyuUiCopy = {
   updateFailed: '更新失败',
   reportBuildFailed: '准备问题报告失败',
   reportSendFailed: '发送问题报告失败',
+  screenshotUnavailable: '未能截取设备画面',
+  screenshotSaved: '已保存设备截屏',
+  screenshotDeclined: '未保存设备截屏',
+  screenshotFailed: '设备截屏保存失败',
   deleteFailed: '删除失败',
   moveFailed: '移动失败',
   saveKeyFailed: '保存密钥失败',
