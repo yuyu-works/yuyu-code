@@ -749,6 +749,7 @@ interface PendingRequest {
   /** True for background read-ahead snapshots, which never mutate live state or buffers. */
   readAhead?: boolean;
   panelOnly?: boolean;
+  onRetryAck?: (failureRevision: number) => void;
 }
 
 interface WireThread {
@@ -3356,8 +3357,11 @@ export class LiveSessions {
     return this.request('worktrees.setupLog', params);
   }
 
-  retryWorktreeSetup(sessionId: string): LiveSessionRequest {
-    return this.request('worktrees.retrySetup', { sessionId: identifier(sessionId) });
+  retryWorktreeSetup(sessionId: string, onRetryAck: (failureRevision: number) => void): LiveSessionRequest {
+    const request = this.request('worktrees.retrySetup', { sessionId: identifier(sessionId) });
+    const pending = this.pending.get(request.id);
+    if (pending !== undefined) pending.onRetryAck = onRetryAck;
+    return request;
   }
 
   skipWorktreeSetup(sessionId: string): LiveSessionRequest {
@@ -4597,6 +4601,10 @@ export class LiveSessions {
         }
         if (pending.readAhead !== true && readsThread(request)) resyncSessionId = sessionId;
         const update = this.response(pending, raw.result);
+        // A summary can arrive before the promise continuation runs. Capture the boundary here.
+        if (pending.onRetryAck !== undefined && sessionId !== undefined) {
+          pending.onRetryAck(this.setupFailureRevision(sessionId));
+        }
         update.result = raw.result;
         const ack: LiveSessionAck = { requestId: id, method: request.method, sessionId };
         if (request.method === 'sessions.queue') {
@@ -4821,7 +4829,7 @@ export class LiveSessions {
           };
         }
         const summary = object(event.summary);
-        // The host can coalesce setup and failure into one event identical to the last failure.
+        // Count reports, including pin and title changes. Only a retry receipt gives this count meaning.
         if (optionalObject(summary.worktree)?.state === 'setup-failed') {
           this.setupFailures.set(identifier(summary.id), this.nextSetupFailure++);
         }

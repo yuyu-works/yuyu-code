@@ -10930,7 +10930,8 @@ export class AppStore implements BotGrantLabelStore {
       !this.activeThread.heldOutside && this.activeThread.status !== 'auth_required';
   }
 
-  async runWorktreeSetup(id: string, action: 'retry' | 'skip', current: () => boolean): Promise<boolean> {
+  async runWorktreeSetup(id: string, action: 'retry' | 'skip', current: () => boolean,
+    onRetryAck: (failureRevision: number) => void): Promise<boolean> {
     const target = this.setupTarget(id);
     if (!this.canRunWorktreeSetup(id)) throw new Error('Worktree setup changed');
     const wire = target.client.wire;
@@ -10939,7 +10940,7 @@ export class AppStore implements BotGrantLabelStore {
       this.sameSessionConnection(id, target) && this.isLive(id) && this.activeSummary !== undefined &&
       this.desktopReachable(this.activeSummary.hostId) && this.canRunWorktreeSetup(id) && current();
     try {
-      const request = action === 'retry' ? wire.retryWorktreeSetup(target.id) : wire.skipWorktreeSetup(target.id);
+      const request = action === 'retry' ? wire.retryWorktreeSetup(target.id, onRetryAck) : wire.skipWorktreeSetup(target.id);
       await target.client.call(request, undefined, canSend);
       if (!this.sameSessionConnection(id, target)) throw new Error('offline');
       return true;

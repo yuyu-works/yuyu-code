@@ -39,8 +39,11 @@ function phone(t, state = 'setup-failed') {
   function push(...args) {
     client.receive({ type: 'event', event: { type: 'session.summary', summary: summary(...args) } });
   }
+  // src/agent-host/sessions.ts:3177-3185. Pinning only changes the summary, not setup.
+  const pin = () => client.receive({ type: 'event', event: { type: 'session.summary',
+    summary: { ...summary('setup-failed'), pinnedAt: 3, pinScope: 'global' } } });
   push(state);
-  const f = { store, sent, cancelled, push, client };
+  const f = { store, sent, cancelled, push, pin, client };
   t.after(() => { f.card?.aboutToDisappear(); client.close(); });
   // src/agent-host/rpc.ts:735 and sessions.ts:47792-47804. A void result drops out of JSON.
   f.reply = async (result, req = sent.at(-1)) => {
@@ -126,7 +129,7 @@ for (const [button, change] of [['Skip', 'setup'], ['Retry', 'setup'], ['Retry',
     await settle();
     assert.equal(writes.at(-1), 'sessions.list');
     assert.deepEqual(writes.filter(method => /Setup$/.test(method)),
-      change === 'unrelated' ? ['worktrees.retrySetup'] : []);
+      change === 'unrelated' ? ['worktrees.retrySetup'] : change === 'identical' ? ['worktrees.skipSetup'] : []);
   });
 }
 
@@ -157,39 +160,116 @@ test('retry sends once and waits for the computer even after the void reply', as
   assert.doesNotMatch(textOn(card), /Preparing|Retry|Skip/);
 });
 
-for (const order of ['reply first', 'event first']) {
-  test('an identical failure starts a fresh read, ' + order, async t => {
+test('pinning before a retry reply leaves it pending and a refusal visible', async t => {
+  const f = phone(t);
+  const card = f.show();
+  await f.log('previous');
+  f.press('Retry');
+  f.pin();
+  assert.match(textOn(card), /Waiting/);
+  assert.equal(f.button('Retry'), undefined);
+  assert.equal(f.sent.length, 2);
+  await f.refuse('restricted');
+  assert.match(textOn(card), /computer refused/);
+  assert.ok(f.button('Retry'));
+});
+
+test('pinning preserves the output sheet, scroll position and skip confirmation', async t => {
+  const f = phone(t);
+  const scrolled = [];
+  const card = f.show({
+    ScrollState: { Idle: 0, Scroll: 1 },
+    Scroller: class {
+      isAtEnd() { return false; }
+      scrollToIndex(index) { scrolled.push(index); }
+    },
+  });
+  await f.log('previous');
+  f.press('Show output');
+  const list = all(card, 'List')[0];
+  list.onDidScroll[0](-500, 1);
+  f.press('Skip');
+  const count = f.sent.length;
+  f.pin();
+  assert.equal(all(card, 'List').length, 1);
+  assert.equal(f.sent.length, count);
+  await f.log('previous');
+  assert.equal(card.follow, false);
+  assert.deepEqual(scrolled, []);
+  f.dialog.secondaryButton.action();
+  assert.equal(f.sent.at(-1).method, 'worktrees.skipSetup');
+});
+
+test('opening failed output reads it again even without a distinct failure event', async t => {
+  const f = phone(t);
+  const card = f.show({ Scroller: class { scrollToIndex() {} } });
+  await f.log('previous');
+  f.push('setup-failed');
+  assert.match(textOn(card), /previous/);
+  assert.equal(f.sent.length, 1);
+  f.press('Show output');
+  assert.equal(f.sent.length, 2);
+  assert.equal(f.sent.at(-1).method, 'worktrees.setupLog');
+  await f.log('other device output');
+  assert.match(textOn(card), /other device output/);
+});
+
+for (const order of ['reply first', 'event first', 'same tick']) {
+  test('only a failure after the retry reply starts a fresh read, ' + order, async t => {
     const f = phone(t);
-    const card = f.show();
-    await f.reply({ log: 'old error', start: 0, end: 9 });
+    const card = f.show({ Scroller: class { scrollToIndex() {} } });
+    await f.log('old error');
+    f.press('Show output');
+    await f.log('old error');
     f.press('Retry');
-    const retry = f.sent.at(-1);
-    if (order === 'reply first') await f.reply();
+    const sent = f.sent.length;
+    if (order === 'event first') {
+      f.push('setup-failed');
+      assert.match(textOn(card), /Waiting/);
+      assert.equal(f.sent.length, sent);
+    }
+    const reply = f.reply();
+    if (order !== 'same tick') await reply;
     f.push('setup-failed', 'b');
     assert.match(textOn(card), /Waiting/);
-    assert.equal(f.sent.length, 2);
+    assert.equal(f.sent.length, sent);
     f.push('setup-failed');
     assert.doesNotMatch(textOn(card), /Waiting|old error/);
+    assert.equal(all(card, 'List').length, 1);
     assert.equal(f.sent.at(-1).method, 'worktrees.setupLog');
     assert.deepEqual(f.sent.at(-1).params, { sessionId: 'a' });
     await f.log('new output');
-    if (order === 'event first') await f.reply(undefined, retry);
+    await reply;
     t.mock.timers.tick(16000);
-    assert.equal(f.sent.length, 3);
+    assert.equal(f.sent.length, sent + 1);
     assert.match(textOn(card), /new output/);
     assert.doesNotMatch(textOn(card), /confirm|Waiting/);
     assert.ok(f.button('Retry'));
   });
 }
 
-test('even an identical failure invalidates an open skip dialog before rendering', async t => {
+test('an identical failure received before the reply does not confirm the retry later', async t => {
   const f = phone(t);
-  f.show();
+  const card = f.show();
+  await f.log('previous');
+  f.press('Retry');
+  f.push('setup-failed');
+  await f.reply();
+  assert.match(textOn(card), /Waiting/);
+  t.mock.timers.tick(15000);
+  assert.equal(f.sent.at(-1).method, 'sessions.summary');
+});
+
+test('a skip reply does not turn a pin into a fresh failure', async t => {
+  const f = phone(t);
+  const card = f.show();
   await f.log('previous');
   f.press('Skip');
-  f.push('setup-failed');
   f.dialog.secondaryButton.action();
-  assert.deepEqual(f.sent.map(r => r.method), ['worktrees.setupLog', 'worktrees.setupLog']);
+  await f.reply();
+  f.pin();
+  assert.match(textOn(card), /Waiting/);
+  assert.equal(f.sent.length, 2);
 });
 
 // src/agent-host/sessions.ts:3430-3439,3466-3467. summaryLookup returns { summary } or { summary: null }.
@@ -412,7 +492,7 @@ test('a failed log read can be retried without running setup, external worktrees
   f.press('Show output');
   assert.match(textOn(card), /No output yet/);
   assert.doesNotMatch(textOn(card), /Preparing/);
-  assert.deepEqual(f.sent.map(r => r.method), ['worktrees.setupLog', 'worktrees.setupLog']);
+  assert.deepEqual(f.sent.map(r => r.method), ['worktrees.setupLog', 'worktrees.setupLog', 'worktrees.setupLog']);
 });
 
 test('a copy failure shows its own detail instead of the previous command log', async t => {

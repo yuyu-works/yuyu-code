@@ -67,7 +67,7 @@ export struct WorktreeSetupCard {
   private asking: boolean = false;
   private boundId: string = '';
   private tree?: SessionWorktree;
-  private failureRevision: number = 0;
+  private retryAcknowledgedAt?: number;
   private connection: number = -1;
   private fallback: string = '';
   private generation: number = 0;
@@ -82,20 +82,22 @@ export struct WorktreeSetupCard {
     this.phase = '';
   }
 
-  private reset(): void {
+  private reset(keepOutput: boolean = false): void {
     this.generation++;
     clearTimeout(this.poll);
     clearTimeout(this.wait);
     this.asking = false;
     this.pending = false;
-    this.expanded = false;
+    this.retryAcknowledgedAt = undefined;
+    if (!keepOutput) this.expanded = false;
     this.follow = true;
     this.output.update({ log: '' });
     this.empty = true;
   }
 
   private sameTree(tree?: SessionWorktree): boolean {
-    if (tree?.state === 'setup-failed' && this.store.worktreeFailureRevision(this.sessionId) !== this.failureRevision) {
+    if (tree?.state === 'setup-failed' && this.retryAcknowledgedAt !== undefined &&
+        this.store.worktreeFailureRevision(this.sessionId) !== this.retryAcknowledgedAt) {
       return false;
     }
     return this.boundId === this.sessionId && (tree?.state ?? '') === this.phase && (tree === this.tree ||
@@ -112,12 +114,13 @@ export struct WorktreeSetupCard {
     const connection = this.store.readySession === this.sessionId && summary !== undefined &&
       this.store.desktopReachable(summary.hostId) ? this.store.hostConnectionGeneration(summary.hostId) : (online ? -1 : -2);
     const sameTree = this.sameTree(tree);
+    const keepOutput = this.boundId === this.sessionId && connection === this.connection &&
+      tree?.path === this.tree?.path && (phase === 'setup' || phase === 'setup-failed');
     this.tree = tree;
     if (sameTree && connection === this.connection) return;
     this.problem = sameTree ? (this.pending ? 'unconfirmed' : this.problem) : '';
-    this.reset();
+    this.reset(keepOutput);
     this.boundId = this.sessionId;
-    this.failureRevision = phase === 'setup-failed' ? this.store.worktreeFailureRevision(this.sessionId) : 0;
     this.connection = connection;
     this.phase = phase;
     this.load = online ? 'loading' : 'offline';
@@ -186,12 +189,15 @@ export struct WorktreeSetupCard {
     this.problem = '';
     const failed = (refused: boolean): void => {
       if (generation !== this.generation) return;
+      this.retryAcknowledgedAt = undefined;
       this.pending = false;
       this.problem = refused ? 'refused' : 'unconfirmed';
     };
     const current = (): boolean => generation === this.generation && this.sameTree(this.store.activeSummary?.worktree);
     try {
-      const supported = await this.store.runWorktreeSetup(this.sessionId, action, current);
+      const supported = await this.store.runWorktreeSetup(this.sessionId, action, current, (revision: number): void => {
+        if (generation === this.generation) this.retryAcknowledgedAt = revision;
+      });
       if (generation !== this.generation) return;
       if (!supported) {
         this.load = 'unsupported';
@@ -272,7 +278,11 @@ export struct WorktreeSetupCard {
       Button(worktreeSetupText(this.lang).output)
         .fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.control)
         .backgroundColor(this.palette.subtle)
-        .onClick((): void => { this.follow = true; this.expanded = true; });
+        .onClick((): void => {
+          this.follow = true;
+          this.expanded = true;
+          if (this.phase === 'setup-failed') void this.read();
+        });
     } else if (this.load === 'error') {
       Text(worktreeSetupText(this.lang).readError).fontColor(this.palette.danger);
       Button(worktreeSetupText(this.lang).reload)
