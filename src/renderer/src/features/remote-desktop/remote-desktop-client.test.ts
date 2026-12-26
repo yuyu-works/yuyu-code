@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ReactElement, ReactNode } from 'react'
 import type { StateCreator } from 'zustand/vanilla'
 import { PortRequestError, type PortErrorCode } from '@shared/port-rpc'
+import type { Platform } from '@shared/platform'
 import type { HostConnection } from '@shared/remote/hosts'
 import {
   REMOTE_DESKTOP_ERROR_REASONS,
@@ -19,6 +20,7 @@ import { applyLanguage, currentLocale, i18n } from '@renderer/lib/i18n'
 import { formatRemoteDesktopRequestError, formatRemoteDesktopViewerError } from './viewer-error'
 import {
   attachRemoteDesktopViewer,
+  attachRemoteDesktopWheel,
   detachRemoteDesktopViewer,
   disconnectAllRemoteDesktopSessions,
   disconnectRemoteDesktopSession,
@@ -2021,6 +2023,86 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       expect(t.inputs()).toEqual([{ ...press, action: 'down' }, { ...press, action: 'up' }])
     },
   )
+
+  function wheelCanvas(local: Platform = 'darwin', remote: Platform = 'darwin', zoom = 1) {
+    vi.stubGlobal('window', new EventTarget())
+    const canvas = Object.assign(new EventTarget(), {
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 300, height: 100 }),
+    }) as unknown as HTMLCanvasElement
+    vi.stubGlobal('requestAnimationFrame', (fn: () => void) => setTimeout(fn, 16))
+    vi.stubGlobal('cancelAnimationFrame', clearTimeout)
+    attachRemoteDesktopWheel('pointer', canvas, { local, remote, zoom: () => zoom })
+    return (deltaY: number, flags: Partial<WheelEvent> & { wheelDeltaY?: number } = {}) => {
+      const event = Object.assign(new Event('wheel', { cancelable: true }), {
+        deltaX: 0, deltaY, clientX: 100, clientY: 50, ...flags,
+      })
+      canvas.dispatchEvent(event)
+      expect(event.defaultPrevented).toBe(true)
+    }
+  }
+
+  it('never scrolls on a pinch without a physical Ctrl key', () => {
+    const t = cursorSession()
+    const wheel = wheelCanvas()
+    wheel(-6, { ctrlKey: true })
+    vi.advanceTimersByTime(16)
+    expect(t.inputs()).toEqual([])
+  })
+
+  const ctrl = { ctrlKey: true, metaKey: false, shiftKey: false, altKey: false }
+  const frame = () => vi.advanceTimersByTime(16)
+
+  it('sends one zoom change per frame around the latest point and ends after 150 ms', () => {
+    const t = cursorSession()
+    t.ready(['input.zoom'])
+    const wheel = wheelCanvas()
+    wheel(-4, ctrl)
+    wheel(-6, { ...ctrl, clientX: 200 })
+    frame()
+    wheel(5, ctrl)
+    vi.advanceTimersByTime(149)
+    const point = { kind: 'zoom', x: 0.33333, y: 0.5 }
+    expect(t.inputs()).toMatchObject([
+      { ...point, phase: 'begin', amount: 0 },
+      { ...point, phase: 'change', amount: expect.closeTo(Math.exp(0.1) - 1), x: 0.66667 },
+      { ...point, phase: 'change', amount: expect.closeTo(Math.exp(-0.05) - 1) },
+    ])
+    vi.advanceTimersByTime(1)
+    expect(t.inputs().at(-1)).toMatchObject({ kind: 'zoom', phase: 'end', amount: 0 })
+  })
+
+  it.each(['blur', 'disconnect', 'view'])('ends a pinch once on %s', async (end) => {
+    const t = cursorSession()
+    t.ready(['input.zoom'])
+    const wheel = wheelCanvas()
+    wheel(-4, ctrl)
+    frame()
+    if (end === 'blur') window.dispatchEvent(new Event('blur'))
+    if (end === 'disconnect') disconnectRemoteDesktopSession('pointer')
+    if (end === 'view') await setRemoteDesktopMode('pointer', 'view')
+    expect(t.inputs().at(-1)).toMatchObject({ kind: 'zoom', phase: 'end', amount: 0 })
+    vi.advanceTimersByTime(500)
+    expect(t.inputs()).toHaveLength(3)
+  })
+
+  it('turns a pinch into whole Ctrl-wheel steps on Windows', () => {
+    const t = cursorSession()
+    const wheel = wheelCanvas('darwin', 'win32')
+    wheel(-6, ctrl)
+    frame()
+    expect(t.inputs()).toEqual([])
+    wheel(-4, ctrl)
+    frame()
+    wheel(20, ctrl)
+    frame()
+    vi.advanceTimersByTime(200)
+    expect(t.inputs()).toMatchObject([
+      { kind: 'key', code: 'ControlLeft', action: 'down' },
+      { kind: 'wheel', deltaY: -40 },
+      { kind: 'wheel', deltaY: 80 },
+      { kind: 'key', code: 'ControlLeft', action: 'up' },
+    ])
+  })
 
   it('captures the pointer before waiting for the mouse click count', () => {
     const presses = new RemoteDesktopMousePresses()
