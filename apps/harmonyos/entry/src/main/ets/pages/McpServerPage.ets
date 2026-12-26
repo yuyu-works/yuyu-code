@@ -182,6 +182,8 @@ export struct McpServerPage {
   @State private connection: McpMarketConnection | undefined = undefined;
   @State private insight: McpServerInsight | null = null;
   @State private instances: McpInstanceInfo[] = [];
+  @State private instanceConnection: number = -1;
+  @State private stopping: boolean = false;
   @State private toolChanges: McpToolChangesFull | null = null;
   @State private configuredKeys: string[] = [];
   /** Saved keys the computer asks about before it uses them; not in configuredKeys. */
@@ -346,6 +348,9 @@ export struct McpServerPage {
   }
 
   private targetChanged(): void {
+    this.instanceConnection = -1;
+    this.instances = [];
+    this.stopping = false;
     this.draftBase = null;
     this.callsGeneration++;
     this.calls = [];
@@ -384,13 +389,14 @@ export struct McpServerPage {
     }
     this.loading = true;
     const previous = this.server;
+    const connection = this.store.hostConnectionGeneration(this.hostId);
     try {
       const results = await Promise.all([
         this.readLibrary(this.hostId),
         this.store.fetchMcpChecks(this.hostId).catch((): Record<string, McpCheck> => ({})),
         this.store.fetchMcpConnections(this.hostId).catch((): Record<string, McpMarketConnection> => ({})),
         this.store.fetchMcpInsights(this.hostId, this.serverId).catch((): McpServerInsight[] => []),
-        this.store.fetchMcpInstances(this.hostId, this.serverId).catch((): McpInstanceInfo[] => []),
+        this.store.fetchMcpInstances(this.hostId, this.serverId).catch((): McpInstanceInfo[] | null => null),
         this.store.fetchMcpToolChanges(this.hostId).catch((): McpToolChangesFull[] => []),
         this.store.fetchMcpKeys(this.hostId).catch((): Record<string, string[]> => ({})),
         this.store.fetchMcpTerminalRows(this.hostId).catch((): McpTerminalRow[] => []),
@@ -411,7 +417,8 @@ export struct McpServerPage {
       this.check = results[1][this.serverId];
       this.connection = results[2][this.serverId];
       this.insight = results[3].find((i: McpServerInsight): boolean => i.serverId === this.serverId) ?? results[3][0] ?? null;
-      this.instances = results[4];
+      this.instanceConnection = results[4] === null ? -1 : connection;
+      this.instances = results[4] ?? [];
       this.toolChanges = results[5].find((c: McpToolChangesFull): boolean => c.serverId === this.serverId) ?? null;
       this.configuredKeys = results[6][this.serverId] ?? [];
       this.terminalRows = results[7];
@@ -727,13 +734,31 @@ export struct McpServerPage {
     }, { submitted: draft });
   }
 
-  private async stopInstance(instanceId: string): Promise<void> {
+  private instancesCurrent(): boolean {
+    return this.instanceConnection >= 0 && this.store.hostOnline(this.hostId) &&
+      this.store.hostConnectionGeneration(this.hostId) === this.instanceConnection;
+  }
+
+  private async stopInstance(instance: McpInstanceInfo): Promise<void> {
+    const generation = this.loadGeneration;
+    const current = (): boolean => this.alive && generation === this.loadGeneration &&
+      this.instancesCurrent() && this.server?.spec.type === 'stdio' && this.server.id === this.serverId &&
+      this.instances.some(item => item.id === instance.id && item.running && item.startedAt === instance.startedAt);
+    if (this.stopping || this.loading || this.saving || this.loadFailed || !current()) return;
+    this.stopping = true;
     try {
-      await this.store.requestHost(this.hostId, 'market.mcpStop', buildMcpStopInstanceParams(instanceId, this.serverId));
+      await this.store.requestHost(this.hostId, 'market.mcpStop',
+        buildMcpStopInstanceParams(instance.id, this.serverId), undefined, current, 'noReplay');
+      if (!current()) return;
       const list = await this.store.fetchMcpInstances(this.hostId, this.serverId);
-      if (this.alive) this.instances = list;
+      if (current()) this.instances = list;
     } catch (err) {
-      if (this.alive) this.errorText = err instanceof Error ? err.message : String(err);
+      if (current()) {
+        this.instanceConnection = -1;
+        this.errorText = err instanceof Error ? err.message : String(err);
+      }
+    } finally {
+      this.stopping = false;
     }
   }
 
@@ -1134,7 +1159,7 @@ export struct McpServerPage {
     if (c?.state === 'error' || this.connection?.state === 'error') {
       return mks.installedStatusError;
     }
-    if (this.instances.length > 0) return mks.installedStatusRunning;
+    if (this.instancesCurrent() && this.instances.some(item => item.running)) return mks.installedStatusRunning;
     return mks.installedStatusReady;
   }
 
@@ -1186,6 +1211,60 @@ export struct McpServerPage {
         .enabled(!this.saving)
         .onChange((isOn: boolean): void => this.toggleServerOn(isOn));
     }, (revision: number): string => String(revision));
+  }
+
+  private instanceTimes(instance: McpInstanceInfo): string {
+    const words = marketControls(this.strings.language);
+    const times: string[] = [];
+    if (instance.startedAt) times.push(words.mcpStarted + ' ' + new Date(instance.startedAt).toLocaleTimeString());
+    if (instance.lastCallAt) times.push(words.mcpLastCall + ' ' + new Date(instance.lastCallAt).toLocaleTimeString());
+    if (instance.stopsAt) times.push(words.mcpStops + ' ' + new Date(instance.stopsAt).toLocaleTimeString());
+    return times.join(' · ');
+  }
+
+  @Builder
+  private RunningInstances() {
+    Column({ space: 10 }) {
+      Text(this.ms().runningInstances)
+        .fontSize(scaledFont(14, this.store.textSizeIndex))
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.palette.ink);
+      if (!this.instancesCurrent()) {
+        if (!this.loading && !this.loadFailed) {
+          Text(marketControls(this.strings.language).instancesUnread).fontColor(this.palette.ink2);
+          Button(this.ms().retry)
+            .backgroundColor(this.palette.controlTint).fontColor(this.palette.control)
+            .enabled(this.store.hostOnline(this.hostId))
+            .onClick((): void => { void this.loadAll(); });
+        }
+      } else if (!this.instances.some(item => item.running)) {
+        Text(this.ms().noRunningInstances)
+          .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2);
+      } else {
+        ForEach(this.instances.filter(item => item.running), (instance: McpInstanceInfo) => {
+          Row({ space: 8 }) {
+            Column({ space: 4 }) {
+              Text([instance.folder, instance.sessionId || instance.id].filter(part => part.length > 0).join(' · '))
+                .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink);
+              Text(this.instanceTimes(instance))
+                .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
+            }
+            .alignItems(HorizontalAlign.Start)
+            .layoutWeight(1);
+            Button(this.ms().stopInstance)
+              .fontColor(this.palette.danger).backgroundColor(this.palette.dangerTint)
+              .enabled(!this.stopping && !this.loading && !this.saving && !this.loadFailed)
+              .onClick((): void => { void this.stopInstance(instance); });
+          }
+          .width('100%');
+        }, (instance: McpInstanceInfo): string => JSON.stringify([this.instanceConnection, instance]));
+      }
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+    .padding(14)
+    .borderRadius(16)
+    .backgroundColor(this.palette.card);
   }
 
   @Builder
@@ -1296,6 +1375,10 @@ export struct McpServerPage {
       .padding(16)
       .borderRadius(20)
       .backgroundColor(this.palette.card);
+
+      if (this.server!.spec.type === 'stdio') {
+        this.RunningInstances();
+      }
 
       // 2. Who can use it + D5 Also in the terminal
       Column({ space: 6 }) {

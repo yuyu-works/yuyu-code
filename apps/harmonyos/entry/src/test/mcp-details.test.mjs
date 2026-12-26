@@ -17,7 +17,7 @@ function detail(overrides = {}) {
   const server = protocol.parseMcpLibraryServer({ id: 'test', name: 'Example', on: true,
     spec: { type: 'stdio', command: 'example' }, ...overrides });
   const store = {
-    hostById: () => ({ name: 'Computer' }), hostOnline: () => true,
+    hostById: () => ({ name: 'Computer' }), hostOnline: () => true, hostConnectionGeneration: () => 1,
     hostAgentsByHost: { A: [{ id: 'one', name: 'First agent' }] },
     async putMcpLibraryServers(host, [updated]) { writes.push(updated); },
     showToast: text => messages.push(text),
@@ -468,4 +468,35 @@ test('MCP agent costs distinguish full tools, names and the gateway', () => {
   const words = textOn(page);
   assert.match(words, /First agent.*320 tok.*two.*Names only.*26 tok.*three.*Gateway/);
   assert.doesNotMatch(words, /999/);
+});
+
+test('MCP instances stop only the displayed running process on the original connection', async () => {
+  const { page, store } = detail();
+  const running = { id: 'p1', folder: 'Working', running: true, startedAt: 1000, lastCallAt: 2000, stopsAt: 5000 };
+  const stopped = { id: 'p2', folder: 'Finished', running: false };
+  let generation = 1;
+  store.hostConnectionGeneration = () => generation;
+  store.fetchMcpInstances = async () => [running, stopped];
+  await page.loadAll();
+  assert.match(textOn(page), /Working.*Started.*Last call.*Stops/);
+  assert.doesNotMatch(textOn(page), /Finished/);
+  const stale = controls(page).find(c => c.label === 'Stop').press;
+  generation++;
+  stale();
+  await settle();
+  await page.loadAll();
+  const writes = [];
+  const pending = Promise.withResolvers();
+  store.requestHost = (...args) => { writes.push(args); return pending.promise; };
+  store.fetchMcpInstances = async () => [stopped];
+  const stop = controls(page).find(c => c.label === 'Stop').press;
+  stop();
+  stop();
+  assert.equal(writes.length, 1);
+  assert.deepEqual(writes[0].slice(0, 3), ['A', 'market.mcpStop', { serverId: 'test', instance: 'p1' }]);
+  assert.equal(writes[0][5], 'noReplay');
+  pending.resolve({});
+  await settle();
+  assert.ok(!controls(page).some(c => c.label === 'Stop'));
+  assert.match(textOn(page), /No running instances/);
 });
