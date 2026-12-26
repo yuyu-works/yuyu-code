@@ -301,6 +301,7 @@ internal class RemoteDesktopSessionController(
     private var trace: RdDesktopTrace? = null
     private var currentPicture = false
     private val claim = RemoteDesktopControlClaim()
+    private var nodeDeclined = false
     private var changes: Job? = null
     private val retry: RemoteDesktopReconnect = RemoteDesktopReconnect(
         scope, elapsedRealtimeMs,
@@ -453,6 +454,7 @@ internal class RemoteDesktopSessionController(
         if (stopped) return
         retry.stop()
         claim.openedByUser()
+        nodeDeclined = false
         lastRoute = null
         lastNode = null
         openSession(bypassBackoff = bypassBackoff)
@@ -818,9 +820,12 @@ internal class RemoteDesktopSessionController(
             clipboard = clipboard != null,
             bypassP2pBackoff = bypassBackoff,
             languageTag = RelayDisplay.activeRegionLanguageTag(),
-            confirmRdRelay = { name ->
+            confirmRdRelay = if (nodeDeclined) null else { name ->
                 withContext(Dispatchers.Main.immediate) {
-                    !stopped && !pausedByLifecycle && generation == gen && confirmRdRelay(name)
+                    if (stopped || pausedByLifecycle || generation != gen || nodeDeclined) return@withContext false
+                    val approved = confirmRdRelay(name)
+                    if (!approved && generation == gen && !pausedByLifecycle) nodeDeclined = true
+                    approved
                 }
             },
         )

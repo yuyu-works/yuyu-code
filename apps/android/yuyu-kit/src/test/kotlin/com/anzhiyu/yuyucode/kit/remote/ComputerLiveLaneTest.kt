@@ -109,7 +109,7 @@ class ComputerLiveLaneTest {
     @Test
     fun `a window uses a fresh direct self hosted or dedicated lane and honors route denials`() = runBlocking {
         val situations = listOf(
-            "direct", "own", "dedicated", "decline", "approval-timeout", "host-approval-timeout",
+            "direct", "own", "dedicated", "decline", "after-decline", "approval-timeout", "host-approval-timeout",
             "old-host-failed", "old-control", "old-data", "cloud",
             "policy", "signed-out", "no_rd_node", "background",
         )
@@ -210,7 +210,7 @@ class ComputerLiveLaneTest {
             val result = runCatching {
                 ClientDataLane.openComputerLive(
                     channel, viewerId,
-                    approveNode = {
+                    approveNode = if (mode == "after-decline") null else {
                         prompts.incrementAndGet()
                         if (mode == "approval-timeout") {
                             try {
@@ -227,6 +227,10 @@ class ComputerLiveLaneTest {
                 )
             }
             when (mode) {
+                "after-decline" -> {
+                    assertTrue(result.isFailure)
+                    assertEquals(0, prompts.get())
+                }
                 "direct", "own", "dedicated" -> {
                     val (lane, stream) = result.getOrThrow()
                     try {

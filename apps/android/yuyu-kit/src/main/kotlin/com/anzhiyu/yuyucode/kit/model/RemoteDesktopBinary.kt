@@ -893,7 +893,8 @@ data class RemoteDesktopBinaryOpenParams(
     val lastRoute: RemoteDesktopRouteKind? = null,
     val lastNode: RdNodeRef? = null,
     val trace: RdDesktopTrace? = null,
-    val confirmRdRelay: suspend (String) -> Boolean = { false },
+    /** Null skips the node altogether, including previously approved nodes. */
+    val confirmRdRelay: (suspend (String) -> Boolean)? = { false },
 )
 
 /** Inbound lifecycle, control, and binary video events emitted by [RemoteDesktopBinarySession]. */

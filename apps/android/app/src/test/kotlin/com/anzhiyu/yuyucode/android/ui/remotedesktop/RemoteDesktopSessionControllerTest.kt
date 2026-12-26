@@ -2,6 +2,7 @@ package com.anzhiyu.yuyucode.android.ui.remotedesktop
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -15,6 +16,8 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.test.resetMain
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -222,6 +225,7 @@ class RemoteDesktopSessionControllerTest {
         useBinaryTransport: Boolean = true,
         blockedRdRelay: Boolean = false,
         channel: FakeHostChannel = FakeHostChannel(),
+        confirm: suspend (String) -> Boolean = { false },
     ): ControllerHarness {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val host = HostModel(
@@ -237,6 +241,7 @@ class RemoteDesktopSessionControllerTest {
             scope = controllerScope,
             onRemoteCursorUpdate = {},
             onToast = {},
+            confirmRdRelay = confirm,
             remoteTransport = transport,
             mainExecutor = { it() },
             elapsedRealtimeMs = { testScheduler.currentTime },
@@ -307,6 +312,38 @@ class RemoteDesktopSessionControllerTest {
             assertEquals(4000.0, h.controller.uiState.value.displayRttMs)
         } finally {
             h.tearDown()
+        }
+    }
+
+    @Test
+    fun `declining a node skips it across three automatic returns until manual reconnect`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        var prompts = 0
+        val h = createHarness(confirm = { prompts++; false })
+        try {
+            h.controller.start()
+            runCurrent()
+            val sessions = requireNotNull(h.transport).openedSessions
+            assertFalse(requireNotNull(sessions.single().openParams.confirmRdRelay)("Harbour"))
+            repeat(3) {
+                val current = sessions.last()
+                bringToLive(current, RemoteDesktopRouteKind.DIRECT)
+                h.controller.pictureCame()
+                current.emit(RemoteDesktopBinaryInbound.Closed(null, true, RemoteDesktopRouteKind.DIRECT))
+                runCurrent()
+                advanceTimeBy(10_000)
+                runCurrent()
+                assertEquals(it + 2, sessions.size)
+                assertNull(sessions.last().openParams.confirmRdRelay)
+            }
+            assertEquals(1, prompts)
+            h.controller.reconnect()
+            runCurrent()
+            assertFalse(requireNotNull(sessions.last().openParams.confirmRdRelay)("Harbour"))
+            assertEquals(2, prompts)
+        } finally {
+            h.tearDown()
+            Dispatchers.resetMain()
         }
     }
 

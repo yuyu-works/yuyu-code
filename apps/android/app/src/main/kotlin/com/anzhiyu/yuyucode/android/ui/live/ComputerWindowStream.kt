@@ -66,6 +66,12 @@ internal class ComputerWindowStream(
     var state by mutableStateOf(WindowState())
         private set
     private var current: Subscription? = null
+    private var nodeDeclined = false
+
+    fun reconnect() {
+        nodeDeclined = false
+        start()
+    }
 
     fun start() {
         stop()
@@ -189,7 +195,12 @@ internal class ComputerWindowStream(
             jobs.launch {
                 try {
                     val (connection, reader) = ClientDataLane.openComputerLive(
-                        via = remote, viewerId = viewerId, approveNode = approve,
+                        via = remote, viewerId = viewerId,
+                        approveNode = if (nodeDeclined) null else { name ->
+                            val approved = approve(name)
+                            if (!approved && current === this@Subscription) nodeDeclined = true
+                            approved
+                        },
                         onStage = { step -> jobs.launch { stage = step; publish() } },
                         onClose = { error -> jobs.launch { closed(error) } },
                     )

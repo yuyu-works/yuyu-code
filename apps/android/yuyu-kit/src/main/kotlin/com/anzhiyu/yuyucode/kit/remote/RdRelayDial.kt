@@ -36,7 +36,7 @@ const val RD_APPROVAL_TIMEOUT_MS: Long = 120_000L
 /** Supplied only by a single viewer. Consent may suspend until the user answers. */
 class RdRelayRequest(
     val viewerId: String,
-    val consent: suspend (String) -> Boolean,
+    val consent: (suspend (String) -> Boolean)?,
     val languageTag: String = Locale.getDefault().toLanguageTag(),
     val purpose: String? = null,
     val consentTimeoutMs: Long = RD_APPROVAL_TIMEOUT_MS,
@@ -253,6 +253,7 @@ internal suspend fun dialRdRelay(
     onEnded: (() -> Unit)?,
     node: RdNodeAttempt? = null,
 ): ClientDataLane? {
+    val approve = request.consent ?: return null
     val session = ctx.rdSession ?: return null
     val relay = ctx.host.relay ?: return null
     val access = ctx.relay ?: return null
@@ -339,7 +340,7 @@ internal suspend fun dialRdRelay(
             }
             if (!allowed() || !catalog.isRdGrantCurrent(offered)) return@coroutineScope null
             via.openRdRelay(binding, session)
-            suspend fun ask() = withTimeoutOrNull(request.consentTimeoutMs) { request.consent(name) }
+            suspend fun ask() = withTimeoutOrNull(request.consentTimeoutMs) { approve(name) }
                 ?: throw failure(RelayResult.APPROVAL_TIMEOUT)
             fun valid() = allowed() && offered.validForDial() && catalog.isRdGrantCurrent(offered)
             val consent = catalog.rdConsent
