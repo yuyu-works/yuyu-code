@@ -1,8 +1,11 @@
+import type { InstalledYuyuPlugin } from '../../../../../../yuyu_kit/src/main/ets/model/HostAdminModels';
+import type { ParsedSkillUpdateInfo } from '../../../../../../yuyu_kit/src/main/ets/model/MarketplaceRedesign';
 import type { ArtifactSummary, HostSummary, SessionSummary } from '../../../../../../yuyu_kit/src/main/ets/model/DomainModels';
 import type { MarketplaceInstalledItem, MarketplaceInstalledSummary } from '../../../../../../yuyu_kit/src/main/ets/model/MarketplaceModels';
 import { startedTaskSteps, workflowLocaleName, workflowStepName } from '../../../../../../yuyu_kit/src/main/ets/model/WorkflowModels';
 import type { PullRequestRef, TaskNeedSummary, TaskSummary, TaskViewSummary } from '../../../../../../yuyu_kit/src/main/ets/model/WorkflowModels';
 
+export type LibraryArea = 'tasks' | 'artifacts' | 'market';
 export type LibraryLoad = 'loading' | 'failed' | 'ready' | 'unsupported';
 export type LibraryState = 'loading' | 'failed' | 'offline' | 'empty' | 'results' | 'hidden';
 export type TaskStand = 'needsYou' | 'running' | 'stopped' | 'finished';
@@ -23,6 +26,7 @@ export interface LibraryRead {
   hostId: string;
   artifacts?: LibraryLoad;
   tasks?: LibraryLoad;
+  taskRows?: TaskSummary[];
   market?: LibraryLoad;
   installed?: MarketplaceInstalledSummary;
   // Only updates eligible for the existing Marketplace batch action.
@@ -47,6 +51,7 @@ export interface LibraryInput {
 }
 
 export interface LibraryNotice {
+  hostId: string;
   name: string;
   state: LibraryState;
 }
@@ -96,6 +101,20 @@ export interface LibraryDisplay {
   updating: boolean;
 }
 
+// SearchMarketplace keeps the batch predicate private. The route test runs both against the same list.
+export function libraryUpdates(installed: MarketplaceInstalledSummary, plugins: InstalledYuyuPlugin[],
+  skills: Record<string, ParsedSkillUpdateInfo>): MarketplaceInstalledItem[] {
+  return installed.items.filter(item => {
+    if (item.builtIn || item.external) return false;
+    if (item.kind === 'plugin') {
+      return item.availableUpdateRevision !== undefined && plugins.some(p => p.id === item.id &&
+        p.held === undefined && p.availableUpdate?.revision === item.availableUpdateRevision);
+    }
+    return item.hasUpdate === true || item.status === 'update_available' ||
+      (item.kind === 'skill' && skills[item.id]?.hasUpdate === true);
+  });
+}
+
 const order: TaskStand[] = ['needsYou', 'running', 'stopped', 'finished'];
 
 function connection(host: HostSummary): LibraryState {
@@ -119,7 +138,7 @@ function section<T>(hosts: HostSummary[], state: (host: HostSummary) => LibraryS
     const status = state(host);
     if (status === 'hidden') continue;
     visible = true;
-    if (status !== 'results') notices.push({ name: host.name, state: status });
+    if (status !== 'results') notices.push({ hostId: host.id, name: host.name, state: status });
   }
   let status: LibraryState = 'empty';
   if (!visible) status = 'hidden';
@@ -144,9 +163,11 @@ function taskLine(host: HostSummary, task: TaskSummary, view: TaskViewSummary | 
   const stand: TaskStand = task.status !== 'running' ? 'finished' :
     stop || failed ? 'stopped' : task.needsYou ? 'needsYou' : 'running';
   const reason = stop?.blockedReason;
-  const reset = reason?.kind === 'limit' && reason.resetsAt !== undefined && reason.resetsAt <= now;
+  // TaskDock offers a retry for blocked and stuck steps. Merge problems open the task.
+  const blocked = stop?.kind === 'blocked' && (reason?.kind !== 'limit' ||
+    (reason.resetsAt !== undefined && reason.resetsAt <= now));
   const retry = online && read?.retryStep === true && read.tasks === 'ready' && stand === 'stopped' &&
-    (stop?.kind === 'stuck' || stop?.kind === 'end_merge' || reset);
+    (stop?.kind === 'stuck' || blocked);
   let pr: PullRequestRef | undefined;
   if (task.status === 'done') {
     for (const started of startedTaskSteps(task).slice().reverse()) {
