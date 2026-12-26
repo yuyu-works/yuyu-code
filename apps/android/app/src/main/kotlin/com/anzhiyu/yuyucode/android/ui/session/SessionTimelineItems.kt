@@ -136,6 +136,7 @@ import com.anzhiyu.yuyucode.android.ui.requests.CompactDiffPreview
 import com.anzhiyu.yuyucode.android.ui.requests.LocalAnswerSent
 import com.anzhiyu.yuyucode.android.ui.requests.LocalGivenAnswers
 import com.anzhiyu.yuyucode.android.ui.requests.heading
+import com.anzhiyu.yuyucode.android.ui.requests.visibleName
 import com.anzhiyu.yuyucode.android.ui.requests.previewRows
 import com.anzhiyu.yuyucode.android.ui.requests.buildPermissionRequestPresentation
 import com.anzhiyu.yuyucode.android.ui.requests.toolKindIcon
@@ -4605,7 +4606,7 @@ private fun RequestEntryCard(
             }
             RequestTimelineCardFrame(
                 icon = YuyuIcon.Marketplace,
-                title = e.item.name,
+                title = e.item.visibleName,
                 detail = extraDetail,
                 statusText = label,
                 tone = tone,

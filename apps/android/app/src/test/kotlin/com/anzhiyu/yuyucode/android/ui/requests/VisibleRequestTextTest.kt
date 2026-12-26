@@ -19,6 +19,14 @@ import com.anzhiyu.yuyucode.android.system.buildLiveUpdateContent
 import com.anzhiyu.yuyucode.android.system.resolveApprovalNotificationContent
 import com.anzhiyu.yuyucode.android.system.resolveLiveActiveNotificationStyle
 import com.anzhiyu.yuyucode.android.system.resolveLiveNotificationActions
+import com.anzhiyu.yuyucode.kit.model.McpChangeEntry
+import com.anzhiyu.yuyucode.kit.model.MarketPublishEntry
+import com.anzhiyu.yuyucode.kit.model.PendingElicitation
+import com.anzhiyu.yuyucode.kit.model.PendingPermission
+import com.anzhiyu.yuyucode.kit.model.RoutineChangeEntry
+import com.anzhiyu.yuyucode.kit.model.ThreadRequest
+import com.anzhiyu.yuyucode.android.ui.routines.routineCardSummary
+import com.anzhiyu.yuyucode.android.ui.routines.routineChangeTargetSummary
 import com.anzhiyu.yuyucode.kit.model.ToolEntry
 import com.anzhiyu.yuyucode.android.ui.session.visibleMcpFactLabel
 import com.anzhiyu.yuyucode.kit.push.HostAttention
@@ -37,6 +45,40 @@ class VisibleRequestTextTest {
     @AfterEach
     fun tearDown() {
         YuyuStrings.currentLocale = prevLocale
+    }
+
+    @Test
+    fun approvalTitlesMarkHiddenNames() {
+        val raw = "safe\n\u202Ehidden"
+        val marked = "safe ↵ [U+202E]hidden"
+        val add = McpChangeEntry(
+            id = "add",
+            action = McpChangeEntry.Action.ADD,
+            server = McpChangeEntry.Server("server", raw, raw, "stdio", target = "tool"),
+            expiresAt = 1.0,
+        )
+        val toggle = McpChangeEntry(
+            id = "switch",
+            action = McpChangeEntry.Action.SWITCH,
+            items = listOf(McpChangeEntry.Switch("server", raw, McpChangeEntry.Target.Server, false, true)),
+            expiresAt = 1.0,
+        )
+        val form = ThreadRequest.Elicitation(
+            ToolEntry(id = "tool", title = "Ask"),
+            PendingPermission("request"),
+            PendingElicitation.Form(raw, "Question", emptyList()),
+        )
+        val titles = listOf(
+            requestHeadline(ThreadRequest.McpChange(add)),
+            requestHeadline(ThreadRequest.McpChange(toggle)),
+            requestHeadline(form),
+            requestHeadline(form.copy(elicitation = PendingElicitation.Url(raw, "Sign in", "https://example.org"))),
+            routineChangeTargetSummary(RoutineChangeEntry.Action.CREATE, raw),
+            routineCardSummary(RoutineChangeEntry.Action.RUN, raw, "daily"),
+            MarketPublishEntry.Item(raw).visibleName,
+        )
+        titles.forEach { assertTrue(marked in it, it) }
+        assertEquals(raw, add.server?.name)
     }
 
     @Test

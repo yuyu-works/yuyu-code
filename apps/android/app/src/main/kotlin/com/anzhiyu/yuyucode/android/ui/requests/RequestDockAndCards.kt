@@ -1386,7 +1386,7 @@ private fun ElicitationRequestBody(
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                RequestResourceRow(icon = YuyuIcon.Mcp, title = elicitation.server)
+                RequestResourceRow(icon = YuyuIcon.Mcp, title = visibleRequestSingleLine(elicitation.server))
                 if (elicitation.message.isNotBlank()) {
                     Text(elicitation.message, style = YuyuType.facts, color = colors.ink2)
                 }
@@ -1600,7 +1600,7 @@ private fun ElicitationRequestBody(
         }
         is PendingElicitation.Url -> {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                RequestResourceRow(icon = YuyuIcon.Globe, title = elicitation.server, subtitle = YuyuStrings.t("Browser sign-in"))
+                RequestResourceRow(icon = YuyuIcon.Globe, title = visibleRequestSingleLine(elicitation.server), subtitle = YuyuStrings.t("Browser sign-in"))
                 if (elicitation.message.isNotBlank()) {
                     Text(elicitation.message, style = YuyuType.facts, color = colors.ink2)
                 }
@@ -2143,6 +2143,9 @@ private fun ProblemReportAttachmentLine(
 // 12. MarketPublish：Marketplace 发布/下架（可见性选择 + 发布说明）
 // ----------------------------------------------------------------------------
 
+internal val MarketPublishEntry.Item.visibleName: String
+    get() = visibleRequestSingleLine(name)
+
 @Composable
 private fun MarketPublishRequestBody(
     request: ThreadRequest.MarketPublish,
@@ -2163,7 +2166,7 @@ private fun MarketPublishRequestBody(
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         RequestResourceRow(
             icon = YuyuIcon.Marketplace,
-            title = entry.item.name,
+            title = entry.item.visibleName,
             subtitle = buildString {
                 append(entry.item.kind)
                 if (!entry.version.isNullOrBlank()) append(" · v${entry.version}")
@@ -3863,8 +3866,8 @@ internal fun requestHeadline(
         ?: YuyuStrings.t("Questions")
     is ThreadRequest.PlanApproval -> YuyuStrings.t("Plan ready")
     is ThreadRequest.Elicitation -> when (val e = request.elicitation) {
-        is PendingElicitation.Form -> e.server
-        is PendingElicitation.Url -> e.server
+        is PendingElicitation.Form -> visibleRequestSingleLine(e.server)
+        is PendingElicitation.Url -> visibleRequestSingleLine(e.server)
         PendingElicitation.Other -> YuyuStrings.t("Input requested")
     }
     is ThreadRequest.DeviceAccess -> YuyuStrings.tf("Use %@", request.entry.deviceName)
