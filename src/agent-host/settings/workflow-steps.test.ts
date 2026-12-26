@@ -2,6 +2,8 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
+import { encodeProviderModelChoice } from '@shared/agent-providers'
+import { formatModelAndEffortLabels } from '@shared/model-choice-label'
 import { isThreadEntry, type SettingChangeItem } from '@shared/thread'
 import { tSettings } from '../i18n'
 import { gateFor } from '../permission-gates'
@@ -42,7 +44,7 @@ const web = { workflow_id: 'one', step_id: 'web', pin }
 const api = { ...web, step_id: 'api', pin: { ...pin, model: 'b', effort: null } }
 const review = { ...api, step_id: 'review' }
 
-async function setup() {
+async function setup(source = yaml) {
   const root = await mkdtemp(path.join(tmpdir(), 'step-pins-'))
   const dir = path.join(root, 'workflows')
   await mkdir(dir)
@@ -61,7 +63,7 @@ async function setup() {
   })
   await library.load()
   for (const id of ['one', 'two']) {
-    await writeFile(path.join(dir, id + '.yaml'), yaml)
+    await writeFile(path.join(dir, id + '.yaml'), source)
     await library.approve(id, (await library.read(id)).entry.hash)
   }
   await library.flush()
@@ -266,6 +268,70 @@ it('checks review_of against the final pins including a reviewer outside the bat
   expect(h.library.pins('one')).toEqual({ review: saved })
   expect(h.cards).toHaveLength(0)
   expect((await h.run(web, review)).isError).toBeFalsy()
+})
+
+it('compares review aliases by model ID both before and after confirmation', async () => {
+  const h = await setup()
+  const id = 'claude-fable-5-2'
+  const alias = { value: 'fable', modelId: id, name: 'Fable', note: null, efforts: null }
+  h.agent.id = 'claude-code'
+  h.agent.harness = 'claude-code'
+  h.agent.models = [alias, { value: id, name: 'Fable 5.2', note: null, efforts: null }]
+  const work = { ...web, pin: { agent: h.agent.id, model: alias.value, effort: null } }
+  const check = { ...review, pin: { ...work.pin, model: id } }
+  expect((await h.run(work, check)).isError).toBe(true)
+  expect(h.cards).toHaveLength(0)
+
+  const ask = h.deps.ask
+  alias.modelId = 'claude-fable-5-1'
+  h.deps.ask = (...args) => {
+    alias.modelId = id
+    return ask(...args)
+  }
+  expect((await h.run(work, check)).isError).toBe(true)
+  expect(h.cards).toHaveLength(1)
+  expect(h.library.pins('one')).toEqual({})
+  h.deps.ask = ask
+  alias.modelId = 'claude-fable-5-1'
+  expect((await h.run(work, check)).structuredContent).toMatchObject({ changed: true })
+})
+
+it('shows both providers when switching between identically named models', async () => {
+  const h = await setup()
+  const providers = ['A', 'B'].map((id) => ({
+    id,
+    name: `Provider ${id}`,
+    models: [{ id: 'gw-pro', name: 'Gateway/Pro' }],
+  }))
+  const model = (id: string) => encodeProviderModelChoice(id, 'gw-pro')
+  h.agent.models = providers.map(({ id }) => ({
+    value: model(id),
+    name: 'Gateway/Pro',
+    note: null,
+    efforts: null,
+  }))
+  if (!h.deps.workflowSteps) throw new Error('Missing workflow library')
+  h.deps.workflowSteps.choiceNames = (pick, includeProvider = false) =>
+    formatModelAndEffortLabels({ ...pick, providers, includeProvider })
+  await h.library.setPin('one', 'web', { ...other, model: model('A') })
+  await h.run({ ...web, pin: { ...api.pin, model: model('B') } })
+  const row = h.cards[0]?.[0]
+  expect(row?.from.text).not.toBe(row?.to.text)
+  expect(row?.from.text).toContain('Provider A')
+  expect(row?.to.text).toContain('Provider B')
+})
+
+it('distinguishes repeated workflow and step names across the entire card', async () => {
+  const h = await setup(yaml.replace('name: Backend', 'name: Frontend'))
+  await h.run(web, api, { ...web, workflow_id: 'two' }, { ...api, workflow_id: 'two' })
+  const rows = h.cards[0] ?? []
+  expect(new Set(rows.map((row) => row.place)).size).toBe(2)
+  expect(rows.map((row) => `${row.place} › ${row.name}`)).toEqual([
+    'Delivery (one.yaml) › 02 Frontend',
+    'Delivery (one.yaml) › 03 Frontend',
+    'Delivery (two.yaml) › 02 Frontend',
+    'Delivery (two.yaml) › 03 Frontend',
+  ])
 })
 
 it('rechecks the caller, workflow, agent and original picks after confirmation', async () => {

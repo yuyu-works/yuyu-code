@@ -1850,12 +1850,12 @@ export class AgentHost {
         library: () => this.workflowLibrary,
         agents: () => this.workflowStepAgents(),
         selfHost: () => ({ id: os.hostname(), name: this.localHostName() }),
-        choiceNames: (pick) =>
+        choiceNames: (pick, includeProvider) =>
           formatModelAndEffortLabels({
             ...pick,
             options: this.agentOptions.get(pick.agentId),
             providers: this.providers.list(),
-            includeProvider: false,
+            includeProvider,
           }),
         translateEffort: async () =>
           (await this.settingsCall({ kind: 'read' })).file.appearance.effortTranslated,

@@ -1,4 +1,6 @@
+import { basename } from 'node:path'
 import type { Tool } from '@modelcontextprotocol/sdk/types.js'
+import { decodeProviderModelChoice } from '@shared/agent-providers'
 import { formatEffortLabel, namedEffortLevel } from '@shared/effort'
 import enComposer from '@shared/locales/en/composer.json'
 import zhComposer from '@shared/locales/zh-CN/composer.json'
@@ -7,6 +9,7 @@ import {
   isStepPick,
   MAX_WORKFLOW_STEPS,
   stepName,
+  stepPrefixOf,
   usableWorkflow,
   workflowText,
   type StepPick,
@@ -85,7 +88,10 @@ export interface WorkflowStepsDeps {
   owner(sessionId: string): boolean
   agents(): WorkflowAgent[]
   selfHost(): { id: string; name: string }
-  choiceNames?(pick: StepPick): { model: string | null; effort: string | null }
+  choiceNames?(
+    pick: StepPick,
+    includeProvider: boolean,
+  ): { model: string | null; effort: string | null }
   translateEffort?(): Promise<boolean>
   recheck(): void
 }
@@ -140,7 +146,7 @@ function checkPick(pick: StepPick, agents: WorkflowAgent[], label: string, choic
 }
 
 /** Check both ends after all edits, including unchanged reviewers of a newly assigned step. */
-function checkReviews(entry: WorkflowEntry, changed: Set<string>): void {
+function checkReviews(entry: WorkflowEntry, changed: Set<string>, agents: WorkflowAgent[]): void {
   for (const step of entry.workflow?.steps ?? []) {
     const review = entry.pins[step.id]
     if (!review) continue
@@ -153,7 +159,9 @@ function checkReviews(entry: WorkflowEntry, changed: Set<string>): void {
       if (work.model === null || review.model === null) {
         throw new Refusal(tSettings('agentSettings.workflow.reviewModels', pair))
       }
-      if (work.model === review.model) {
+      const models = agents.find((a) => a.id === work.agentId)?.models
+      const modelId = (value: string) => models?.find((m) => m.value === value)?.modelId ?? value
+      if (modelId(work.model) === modelId(review.model)) {
         throw new Refusal(tSettings('agentSettings.workflow.review', pair))
       }
     }
@@ -178,10 +186,11 @@ function choiceText(
   agents: WorkflowAgent[],
   deps: WorkflowStepsDeps,
   translated: boolean,
+  includeProvider: boolean,
 ): string {
   if (!pick) return tSettings('agentSettings.workflow.auto')
   const agent = agents.find((a) => a.id === pick.agentId)
-  const names = deps.choiceNames?.(pick)
+  const names = deps.choiceNames?.(pick, includeProvider)
   const listed = agent?.models?.find((m) => m.value === pick.model)?.name
   const model = names?.model && names.model !== pick.model ? names.model : listed
   let effort = tSettings('agentSettings.workflow.defaultEffort')
@@ -196,7 +205,9 @@ function choiceText(
   }
   return [
     agent?.name || pick.agentId,
-    model?.split('/').at(-1) || pick.model || tSettings('agentSettings.workflow.defaultModel'),
+    (includeProvider ? model : model?.split('/').at(-1)) ||
+      pick.model ||
+      tSettings('agentSettings.workflow.defaultModel'),
     effort,
   ].join(' · ')
 }
@@ -235,7 +246,10 @@ export async function previewSteps(deps: WorkflowStepsDeps, changes: Assignment[
   const entries = await Promise.all(ids.map(async (id) => (await library.read(id)).entry))
   const translated = currentLocale() !== 'en' && ((await deps.translateEffort?.()) ?? true)
   const agents = deps.agents()
-  const text = (pick: StepPick | null) => choiceText(pick, agents, deps, translated)
+  const text = (pick: StepPick | null, includeProvider = false) =>
+    choiceText(pick, agents, deps, translated, includeProvider)
+  const provider = (pick: StepPick | null) =>
+    decodeProviderModelChoice(pick?.model ?? '')?.providerId
   const items: SettingChangeItem[] = []
   const skipped: string[] = []
   for (const entry of entries) {
@@ -254,7 +268,10 @@ export async function previewSteps(deps: WorkflowStepsDeps, changes: Assignment[
         continue
       }
       const before = entry.pins[stepId] ?? null
-      const choice = text(pick)
+      const from = text(before)
+      const to = text(pick)
+      const expand = provider(before) !== provider(pick) || from === to
+      const choice = expand ? text(pick, true) : to
       changePin(entry, step, pick, agents, deps.selfHost(), choice)
       const after = entry.pins[stepId] ?? null
       const fromHash = pinHash(before)
@@ -269,15 +286,23 @@ export async function previewSteps(deps: WorkflowStepsDeps, changes: Assignment[
         id: `workflow-step:${label}`,
         workflowStep: { workflowId, stepId, hash: entry.hash, fromHash, toHash },
         place: workflowText(workflow, currentLocale()).name,
-        name: duplicate ? `${name} (${label})` : name,
-        from: { value: valueOf(before), text: text(before) },
+        name: duplicate ? stepPrefixOf(workflow, stepId, currentLocale()) : name,
+        from: { value: valueOf(before), text: expand ? text(before, true) : from },
         to: { value: valueOf(after), text: choice },
         section: 'workflows',
         item: null,
         row: 'workflow-auto',
       })
     }
-    checkReviews(entry, changed)
+    checkReviews(entry, changed, agents)
+  }
+  // Only workflows with actual changes appear on the card.
+  for (const [place, rows] of Map.groupBy(items, (item) => item.place)) {
+    if (new Set(rows.map((row) => row.workflowStep?.workflowId)).size < 2) continue
+    for (const row of rows) {
+      const entry = entries.find((e) => e.id === row.workflowStep?.workflowId)
+      if (entry) row.place = `${place} (${basename(entry.file)})`
+    }
   }
   const last = items.at(-1)
   if (last) last.warning = tSettings('agentSettings.workflow.running')
@@ -328,7 +353,7 @@ export async function applySteps(
         changePin(entry, step, row.pick, agents, deps.selfHost(), row.choice)
         changed.add(row.step)
       }
-      if (authorize !== 'undo') checkReviews(entry, changed)
+      if (authorize !== 'undo') checkReviews(entry, changed, agents)
     }
   })
   deps.recheck()
