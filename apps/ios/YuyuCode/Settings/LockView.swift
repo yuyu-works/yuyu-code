@@ -18,7 +18,13 @@ struct LockView: View {
         protectedToggle(
           Text(AppLock.requireToOpenTitle),
           lead: .icon(AppLock.biometryIcon),
-          on: $openKettu,
+          on: Binding(
+            get: { openKettu },
+            set: { enabled in
+              if enabled { AppLock.publishShareLock(true) }
+              openKettu = enabled
+              if !enabled { AppLock.publishShareLock(false) }
+            }),
           turnOffReason: String(localized: "Turn off app lock", table: "Yuyu")
         )
       } footer: {
@@ -124,6 +130,7 @@ struct LockView: View {
     guard seconds != delay, !verifying else { return }
     if seconds < delay {
       delay = seconds
+      AppLock.publishShareLock(openKettu)
       return
     }
     verifying = true
@@ -134,6 +141,7 @@ struct LockView: View {
         requested: seconds,
         authenticate: { await AppLock.mayTurnOff(reason: String(localized: "Change app lock delay")) }
       )
+      AppLock.publishShareLock(openKettu)
     }
   }
 
