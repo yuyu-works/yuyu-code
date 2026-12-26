@@ -824,8 +824,10 @@ export interface Live {
     plan: { optionId: string; mode: string }
     ready: Promise<void>
   }
-  /** Coalesces simultaneous reports or retries a Bot message once its delay expires. */
+  /** Retries a Bot message once its delay expires. */
   interSessionTimer: ReturnType<typeof setTimeout> | null
+  /** Coalesces simultaneous reports even while a Bot is waiting for a retry. */
+  interSessionBatchTimer?: ReturnType<typeof setTimeout>
   /** Serializes concurrent async inter-session steering/delivery attempts on this session. */
   deliveringInterSession: boolean
   /** The ids of `pendingInterSession` items the agent has but has not read, so none goes twice. */

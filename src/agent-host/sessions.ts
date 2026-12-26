@@ -33752,6 +33752,7 @@ export class SessionManager {
       live.wakingInterruptible ||
       live.deliveringInterSession ||
       live.interSessionTimer !== null ||
+      live.interSessionBatchTimer ||
       live.thread.session.queue.length > 0 ||
       live.pendingInterSession.length > 0 ||
       this.hasActiveTransition(live) ||
@@ -45058,6 +45059,7 @@ export class SessionManager {
       status !== 'running' &&
       status !== 'awaiting_permission' &&
       live.interSessionTimer === null &&
+      !live.interSessionBatchTimer &&
       live.applyingPendingSwitch === null &&
       !this.hasActiveTransition(live) &&
       !this.isTeardownPending(live.id) &&
@@ -45103,20 +45105,15 @@ export class SessionManager {
     ) {
       return
     }
-    if (immediate || waitingForBotMode(live)) {
+    if (immediate) {
       clearBatchTimer(live)
-      queueMicrotask(() => {
-        void this.flushInterSession(live)
-      })
+      queueMicrotask(() => void this.flushInterSession(live))
       return
     }
-    if (live.interSessionTimer) return
+    if (live.interSessionBatchTimer) return
     const delayMs = canSend(live.thread.session.status) ? 25 : 80
-    live.interSessionTimer = setTimeout(() => {
-      live.interSessionTimer = null
-      void this.flushInterSession(live)
-    }, delayMs)
-    live.interSessionTimer.unref?.()
+    live.interSessionBatchTimer = setTimeout(() => void this.flushInterSession(live), delayMs)
+    live.interSessionBatchTimer.unref?.()
     this.refreshRelease(live)
   }
 

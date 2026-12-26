@@ -3142,6 +3142,37 @@ describe("a mode the owner picks in a session of their own that a Bot's message 
     ])
   })
 
+  it.each([false, true])(
+    'batches child reports during a Bot retry (owner running: %s)',
+    async (running) => {
+      const h = await setup(FULL, own, EVERY_MODE)
+      h.inside.timings.botModeRetryMs = 30_000
+      h.agent.refuses = [ASK]
+      await fromBot(h, 'First')
+      const live = h.inside.live.get(CHAT)!
+      await vi.waitFor(() => expect(live.botModeRetry).toBeDefined())
+      const retry = live.interSessionTimer
+      if (running) await goesOnIn(h, FULL)
+      const report = (text: string) =>
+        h.sessions.queue(CHAT, [{ type: 'text', text }], undefined, undefined, undefined, {
+          kettu: true,
+          from: {
+            sessionId: text,
+            title: text,
+            ended: { agent: 'Child', stopReason: 'end_turn' },
+          },
+        })
+      await report('Result A')
+      await report('Result B')
+      if (running) h.finish()
+      await h.reached('Result A')
+      expect(h.agent.prompts.at(-1)?.text).toContain('Result B')
+      expect(h.sessions.pendingInterSessionOf(CHAT)).toHaveLength(1)
+      expect(live.interSessionTimer).toBe(retry)
+      expect(live.botModeRetry?.failures).toBe(1)
+    },
+  )
+
   it('drains a report queued during a failed downgrade', async () => {
     const h = await setup(FULL, own, EVERY_MODE)
     h.inside.timings.botModeRetryMs = 30_000
