@@ -19,6 +19,8 @@ import { useBotWorkReadOnly } from '@renderer/stores/bots'
 import { retrySession } from '@renderer/app/actions'
 import { onAppEvent } from '@renderer/app/events'
 import { SurfaceLight } from '@renderer/components/control/surface-light'
+import { lazySoon } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import { PausedTitle } from '@renderer/components/paused-title'
 import { useToastFloor } from '@renderer/components/ui/toast'
 import {
@@ -109,7 +111,6 @@ import { SignIn } from './sign-in'
 import { StaleRow } from './stale-row'
 import { BotWorkBar } from './bot-work-bar'
 import { SubagentBar } from './subagent-bar'
-import { Thread } from './thread'
 import { ThreadWidthGrips } from './thread-width-grips'
 import { awaitsAnswer } from './turn-phase'
 import { useSessionView } from './use-thread'
@@ -117,6 +118,16 @@ import { useWaitingPause } from './use-waiting-pause'
 import { firstWaiting, pressWaitingCard } from './waiting-card'
 import { sessionFolder } from '@renderer/lib/session-folder'
 import { WorktreeGoneComposer, WorktreeState } from './worktree/worktree-state'
+
+// Remember idle preloads too, so a warm session skips the skeleton on its first render.
+let threadSettled = false
+const Thread = lazySoon(async () => {
+  try {
+    return { default: (await import('./thread')).Thread }
+  } finally {
+    threadSettled = true
+  }
+})
 
 /** A session: its thread, and the composer or the subagent bar under it. */
 export function SessionView({
@@ -256,7 +267,8 @@ function SessionBody({
   )
   const empty = useThreadsStore((s) => (s.replicas[sessionId]?.state?.order.length ?? 0) === 0)
   const session = useSessionView(sessionId)
-  const renderersReady = useRenderersReady()
+  const [threadReady, setThreadReady] = useState(() => threadSettled)
+  const renderersReady = useRenderersReady() && threadReady
   const hostId = hostOfSession(summary)
   const name = agentName(summary.agentId, hostId)
   const agentRemoved = useAgentsStore((s) => isAgentRemoved(s, summary.agentId, hostId))
@@ -296,6 +308,9 @@ function SessionBody({
 
   useEffect(() => {
     preloadRenderers()
+    // On failure let the lazy part retry and surface any error.
+    const ready = (): void => setThreadReady(true)
+    void Thread.preload().then(ready, ready)
     void focusSession(sessionId)
   }, [sessionId])
 
@@ -622,7 +637,13 @@ function SessionBody({
     )
   } else {
     body = (
-      <>
+      <PartBoundary
+        fallback={
+          <ColumnScroller>
+            <ThreadSkeleton />
+          </ColumnScroller>
+        }
+      >
         <Thread
           sessionId={sessionId}
           projectPath={folder}
@@ -634,7 +655,7 @@ function SessionBody({
           locked={Boolean(lockedBar)}
         />
         {!embedded && <ThreadWidthGrips gutter={gutter} />}
-      </>
+      </PartBoundary>
     )
   }
 
