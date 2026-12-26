@@ -9867,15 +9867,21 @@ export class AppStore implements BotGrantLabelStore {
     this.fileDraftRevision++;
   }
 
+  private syncPictureOwner(): void {
+    if (accountSession.state.status !== 'loading') this.deviceCache?.pictures?.selectOwner(this.workflowOwner());
+  }
+
   accountChanged(): void {
     this.refreshFileDraftOwner();
     // Before the comparison below, which cannot tell a sign-in still being read from none.
     this.botShareQueue().accountChanged();
     const account = accountSession.state.status === 'signedIn' ? accountSession.state.reading?.account.id : undefined;
-    if (account === this.signedInAccount) return;
-    this.signedInAccount = account;
+    const changed = account !== this.signedInAccount;
+    if (changed) this.signedInAccount = account;
+    // A cold start signed out also needs to check who last used this cache.
+    this.syncPictureOwner();
+    if (!changed) return;
     this.draftImageReads.clear();
-    void this.deviceCache?.pictures?.clearAll().catch((): void => {});
     this.recentJoins.clear();
     this.publishDeviceJoins();
     this.accountConnectionEpoch++;
@@ -10032,6 +10038,7 @@ export class AppStore implements BotGrantLabelStore {
       ? accountSession.state.reading?.account.id
       : undefined;
     this.deviceCache = nextCache;
+    this.syncPictureOwner();
     void this.restoreHosts();
     if (switchingToPrivate && this.personalHosts.length === 0) {
       void this.loadPersonalHostSummaries();
