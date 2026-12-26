@@ -55,6 +55,19 @@ class PathTimesTest {
     }
 
     @Test
+    fun `tries two other relays by pace before unknown ones and skips known slow ones`() {
+        val times = PathTimes { 0L }
+        val origins = listOf("far", "near", "slow", "new", "enough", "fast")
+        times.carries(current.key, 20.0)
+        times.carries(near.key, 90.0)
+        times.carries("relay slow", 29.0)
+        times.carries("relay enough", 30.0)
+        times.carries("relay fast", 60.0)
+        assertEquals(listOf("fast", "enough"), times.carriers(origins, current.key, near.key))
+        assertEquals(listOf("new"), times.carriers(origins.take(4), current.key, near.key))
+    }
+
+    @Test
     fun `stays where the backlog gets through until demand subsides or the network changes`() {
         var now = 0L
         val times = PathTimes { now }

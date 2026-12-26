@@ -707,7 +707,9 @@ import {
   waitingBotWorkCountForBot,
 } from './BotHelpers';
 import type { BotHandoffTasks, PendingBotAsk, WaitingBotWorkItem } from './BotHelpers';
+import type { ImportCopies } from './HostImportState';
 import { HostCallError, HostSessions } from './HostSessions';
+import type { HostFilesView } from './HostFilesState';
 import { slowConnectionBannerText } from '../yuyu/YuyuPendingText';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
 import type { ComputerLiveConnection, ComputerLiveStatus, DesktopConnection, DesktopEnd, DesktopEvent, SessionComputerUseState } from '@yuyu/kit';
@@ -730,6 +732,7 @@ import {
 } from './OfflineShareStore';
 import { boxIsEmpty, boxIsUnedited, canHold, ComposerDrafts, withRefs } from './ComposerDrafts';
 import type { DraftOptions, DraftStorage, HeldMessage, SessionDraft } from './ComposerDrafts';
+import type { RoleEdit } from './RoleEditor';
 import { afterFailure, cannotCheck, confirmSend, mayHaveArrived, nextSend, SendOnce, sentMessage, withOtherOptions } from './PendingSend';
 import type { PendingSend } from './PendingSend';
 import type { OptimisticReceipt, SentMark } from './OptimisticSend';
@@ -1530,6 +1533,7 @@ export class AppStore implements BotGrantLabelStore {
 
   // HM-6 Host Admin Suite, Live Load, Fleet Updates & Wire Protocol caches
   hostDetailsByHost: Record<string, HostDetails> = {};
+  readonly importCopiesByHost: Map<string, ImportCopies> = new Map();
   hostSettingsByHost: Record<string, HostSettings> = {};
   hostForwardsByHost: Record<string, UserForwardsStatus> = {};
   hostInboxByHost: Record<string, HostInboxStatus> = {};
@@ -1576,6 +1580,7 @@ export class AppStore implements BotGrantLabelStore {
   private savedHosts: Map<string, PairedHost> = new Map();
   private connections: Map<string, LiveHost> = new Map();
   private clients: Map<string, HostSessions> = new Map();
+  hostFilesView?: HostFilesView;
   private demoHosts: Set<string> = new Set();
   private demoResponders: Map<string, DemoHostResponder> = new Map();
   private usageFeed: UsageFeed | null = null;
@@ -1641,6 +1646,7 @@ export class AppStore implements BotGrantLabelStore {
   private tileWatchers: Map<string, () => void> = new Map();
   private heldTimer: number = -1;
   private knownDraftIds: Set<string> = new Set();
+  readonly roleDrafts: Map<string, RoleEdit[]> = new Map();
   private switchDrafts: Map<string, SessionSwitchPick> = new Map();
   private coordHeldMeta: Map<string, CoordHeldMeta> = new Map();
   private coordDraftsLoaded: Set<string> = new Set();
@@ -8727,6 +8733,11 @@ export class AppStore implements BotGrantLabelStore {
   }
 
   private discardHostDrafts(hostId: string): void {
+    for (const edit of this.roleDrafts.get(hostId) ?? []) {
+      edit.editor.close();
+      edit.notify = undefined;
+    }
+    this.roleDrafts.delete(hostId);
     const prefix = hostId + '/';
     const ids: Set<string> = new Set();
     this.knownDraftIds.forEach((id: string): void => {
@@ -11341,7 +11352,7 @@ export class AppStore implements BotGrantLabelStore {
 
   async createSession(hostId: string, agentId: string, path: string | null,
     options: Record<string, string | boolean> = {}, promptText?: string, preparedId?: string,
-    worktree?: NewWorktree, provider?: SessionProviderView | null): Promise<string> {
+    worktree?: NewWorktree, provider?: SessionProviderView | null, role?: string): Promise<string> {
     const client = this.clients.get(hostId);
     if (!client) { throw new Error('Host is offline'); }
     const box = this.attachmentBox(NEW_SESSION_DRAFT, hostId);
@@ -11351,7 +11362,7 @@ export class AppStore implements BotGrantLabelStore {
     const resolvedProvider = this.resolveProviderForStart(hostId, agentId, provider);
     try {
       const response = await client.call(client.wire.createSession(agentId, path, options, promptText, preparedId,
-        attachments, undefined, worktree, resolvedProvider));
+        attachments, undefined, worktree, resolvedProvider, role));
       if (!response.summary) throw new Error('Missing session');
       if (preparedId !== undefined) this.clearPreparedState(hostId, preparedId);
       const current = this.loadDraft(NEW_SESSION_DRAFT);
@@ -13030,6 +13041,7 @@ export class AppStore implements BotGrantLabelStore {
       this.hostStorageError = true;
       return;
     }
+    if (this.hostFilesView?.hostId === hostId) this.hostFilesView = undefined;
     this.stopReadAhead(hostId);
     this.hostSummariesByHost.delete(hostId);
     this.deletedSessionsByHost.delete(hostId);
@@ -13189,6 +13201,7 @@ export class AppStore implements BotGrantLabelStore {
     this.hostEnvironmentByHost = recordDropKey(this.hostEnvironmentByHost, hostId);
     this.stopHostLoadTimerOnly(hostId);
     this.hostLoadWatchCounts.delete(hostId);
+    this.importCopiesByHost.delete(hostId);
     this.syncSelection();
     if (this.selectedHostId === hostId) {
       this.selectedHostId = null;
@@ -13265,6 +13278,16 @@ export class AppStore implements BotGrantLabelStore {
       throw new Error('offline');
     }
     return client;
+  }
+
+  async probeHostFiles(hostId: string): Promise<boolean> {
+    try {
+      const client = this.requireHostClient(hostId);
+      await client.call(client.wire.fsRoots());
+      return true;
+    } catch (error) {
+      return !this.isMethodUnavailable(error as Error);
+    }
   }
 
   isHostLoadSupported(hostId: string): boolean {

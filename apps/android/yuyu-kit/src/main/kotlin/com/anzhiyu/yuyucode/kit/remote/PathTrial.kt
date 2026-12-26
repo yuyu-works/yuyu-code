@@ -30,6 +30,16 @@ private const val TIMED_PINGS = 2 * PathTimes.WAITS_LEAST
 private const val TIMED_GAP_MS = 100L
 private const val TIMED_MS = 6_000L
 private const val MAX_TRIALS = 2
+private const val MAX_REGION_CANDIDATES = 2
+
+/** Keep the host's relay order among equal or unknown rates. The standby is already a candidate. */
+internal fun PathTimes.carriers(origins: List<String>, current: String, standby: String?): List<String> {
+    val least = (pace(current) ?: 0.0) * PathTimes.CARRY_RATIO
+    return origins.distinct().filter { origin ->
+        val key = "relay $origin"
+        key != current && key != standby && (mayTry(key) || (pace(key) ?: 0.0) >= least)
+    }.sortedByDescending { pace("relay $it") ?: 0.0 }.take(MAX_REGION_CANDIDATES)
+}
 
 internal fun behindOf(pong: JsonElement): Long? {
     val value = (pong as? JsonObject)?.get("behind") as? JsonPrimitive ?: return null
@@ -39,6 +49,9 @@ internal fun behindOf(pong: JsonElement): Long? {
 
 internal fun isPadded(pong: JsonElement): Boolean =
     ((pong as? JsonObject)?.get("pad") as? JsonPrimitive)?.isString == true
+
+internal fun RelayRegionService.bars(reach: HostReach?): Boolean =
+    reach is HostReach.Relay && reach.own != true && isBarred(reach.origin)
 
 /** A standby keeps this queue across trials. Late answers still belong to the abandoned one. */
 internal class PaddedPings(private val send: (JsonObject) -> Boolean) {
@@ -129,6 +142,32 @@ internal class PathTrial(
     var beside: Job? = null
     private var asking: Job? = null
     val finished = CompletableDeferred<Unit>()
+    private val relays = mutableMapOf<Transport, HostReach.Relay>()
+    private val discarded = mutableSetOf<String>()
+    private val dialing = mutableSetOf<String>()
+
+    fun willDial(endpoints: List<RelayEndpoint>) {
+        for (endpoint in endpoints) if (endpoint.sendsToken) dialing.add(endpoint.origin)
+    }
+
+    /** Null if unaffected. A barred dial may not have a transport to close yet. */
+    fun barredBy(regions: RelayRegionService): List<Transport>? {
+        val barred = relays.filterValues { regions.bars(it) }.keys.toList()
+        return barred.takeIf { it.isNotEmpty() || (opening?.isActive == true && dialing.any(regions::isBarred)) }
+    }
+
+    /** Match the socket first: a probe beside the session may use the very same relay. */
+    fun track(transport: Transport, reach: HostReach) {
+        if (reach is HostReach.Relay) relays[transport] = reach
+    }
+
+    fun discard(transport: Transport): Boolean {
+        val reach = relays.remove(transport) ?: return false
+        discarded.add(reach.pathKey)
+        return true
+    }
+
+    fun accepts(reach: HostReach): Boolean = reach.pathKey !in discarded
 
     /** The session must leave. Keep the handshakes ready to use, including any already timed. */
     fun skip(drain: Boolean = false) {
@@ -176,7 +215,10 @@ internal class PathTrial(
                     val here = own?.let { launch { timePath(it, burst) } }
                     timed.map { launch { timePath(it, null) } }.joinAll()
                     // No need to wait if we would move even with no loss here.
-                    if (synchronized(lock) { paths.any { times.beats(it.path, current, current) } }) here?.cancel()
+                    val wouldMove = synchronized(lock) {
+                        paths.any { it.path.key !in discarded && times.beats(it.path, current, current) }
+                    }
+                    if (wouldMove) here?.cancel()
                 }
             }
         } catch (e: CancellationException) {
@@ -210,7 +252,7 @@ internal class PathTrial(
         val likely = came / maxOf(1.0, rtt, took - TRIAL_ROUND_TRIPS * rtt)
         val seen = minOf(likely, came / maxOf(1.0, took - rtt))
         synchronized(lock) {
-            if (!cancelled && !skipped) times.carries(key, likely, seen)
+            if (!cancelled && !skipped && key !in discarded) times.carries(key, likely, seen)
         }
     }
 
@@ -259,7 +301,7 @@ internal class PathTrial(
         if (behind == 0 && late()) took.add((nowMs() - sent.first()).toDouble())
         coroutineContext.ensureActive()
         synchronized(lock) {
-            if (cancelled || skipped) return@synchronized
+            if (cancelled || skipped || path.path.key in discarded) return@synchronized
             if ((burst?.invoke() ?: 0.0) >= PathTimes.BURST_BYTES) times.disturbed(path.path.key)
             else if (open != false) times.answers(path.path.key, took)
         }
