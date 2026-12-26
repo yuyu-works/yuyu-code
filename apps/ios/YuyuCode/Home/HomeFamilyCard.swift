@@ -156,10 +156,15 @@ struct HomeFamilyCard: View {
     ) {
       if child.startedHere {
         Image(icon: .chat)
-      } else if let id = child.session?.agentId ?? child.agentId {
+      } else if let id = child.session?.agentId ?? child.agentId, !id.isEmpty {
         AgentMark(id, size: 16)
-      } else if step != nil {
-        Image(systemName: "person")
+      } else if let step {
+        switch step.state {
+        case .needsYou, .done, .error:
+          Image(systemName: "person")
+        case .notReached, .waiting, .running, .unknown:
+          Circle().strokeBorder(Palette.line, lineWidth: 1.5).frame(width: 14, height: 14)
+        }
       } else {
         Image(icon: .chat)
       }
