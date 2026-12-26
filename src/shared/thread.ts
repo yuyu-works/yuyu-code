@@ -2292,7 +2292,9 @@ export interface SettingChangeItem {
   name: string
   from: { value: SettingScalar; text: string }
   to: { value: SettingScalar; text: string }
-  /** What an always-asking row opens up, said on the card. */
+  /** A local workflow pin, tied to the version shown on the card for apply and undo. */
+  workflowStep?: { workflowId: string; stepId: string; hash: string }
+  /** What an always-asking row opens up, or a note for the whole workflow batch. */
   warning?: string
   /**
    * Where View in Settings opens: the section, an agent's or harness's page, and the row; for a
@@ -5379,6 +5381,11 @@ function isSettingChangeItem(value: unknown): value is SettingChangeItem {
     typeof value.name === 'string' &&
     isSettingValue(value.from) &&
     isSettingValue(value.to) &&
+    (value.workflowStep === undefined ||
+      (isRecord(value.workflowStep) &&
+        typeof value.workflowStep.workflowId === 'string' &&
+        typeof value.workflowStep.stepId === 'string' &&
+        typeof value.workflowStep.hash === 'string')) &&
     (value.warning === undefined || typeof value.warning === 'string') &&
     // Lines written before name `plugins`, which is no section now.
     typeof value.section === 'string' &&

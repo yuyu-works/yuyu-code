@@ -1845,6 +1845,13 @@ export class AgentHost {
         this.hub.broadcast({ type: 'plugins.changed' })
       },
       local: () => this.settingsLocal(),
+      workflowSteps: {
+        library: () => this.workflowLibrary,
+        agents: () => this.workflowStepAgents(),
+        owner: (id) =>
+          this.artifactService.workflowAssignmentsEnabled() && this.sessions.ownerConfigTurn(id),
+        recheck: () => this.tasks.recheck(),
+      },
       directAccess: (sessionId) => this.sessions.directConfigAccess(sessionId),
       gate: (sessionId, action) => this.sessions.gate(sessionId, action),
       isBotWork: (sessionId) => this.sessions.isBotWork(sessionId),
@@ -5441,17 +5448,7 @@ export class AgentHost {
       },
       resolveProject: (value) => this.projects.resolveDirectory(value),
       fromOutside: (sessionId) => this.sessions.turnOrigin(sessionId) === 'outside',
-      agents: () =>
-        workflowAgents({
-          statuses: this.agents.statuses(),
-          options: (agentId) => this.agentOptions.get(agentId),
-          catalog: this.catalog,
-          marketplace: this.settings.marketplace,
-          customModels: this.settings.workflow.customModels,
-          customModelTiers: this.settings.workflow.customModelTiers,
-          agentProviders: (agentId) => this.agentProviders?.getConfig(agentId),
-          providers: this.providers.list(),
-        }),
+      agents: () => this.workflowStepAgents(),
       readAgentOptions: async (agentId) => {
         if (this.agentProviders?.isOfficialDisabled(agentId)) return
         if (
@@ -6252,6 +6249,19 @@ export class AgentHost {
     const view = await cancelTask(this.tasks, taskId, { archive, sessionId })
     if (archive && view.archivedAt !== null) this.projects.refreshActivity()
     return view
+  }
+
+  private workflowStepAgents() {
+    return workflowAgents({
+      statuses: this.agents.statuses(),
+      options: (agentId) => this.agentOptions.get(agentId),
+      catalog: this.catalog,
+      marketplace: this.settings.marketplace,
+      customModels: this.settings.workflow.customModels,
+      customModelTiers: this.settings.workflow.customModelTiers,
+      agentProviders: (agentId) => this.agentProviders?.getConfig(agentId),
+      providers: this.providers.list(),
+    })
   }
 
   /** The workflow settings: suggestions, and which installed agents Auto may pick. */
