@@ -674,6 +674,14 @@ class FakeTeamServer {
         })
       }
 
+      if (method === 'POST' && sub === '/leave') {
+        if (init?.body !== '{}') return this.json(400, { error: 'invalid_request' })
+        if (me?.role === 'owner') return this.json(409, { error: 'team_owner' })
+        team.members.delete(accountId)
+        for (const project of team.projects.values()) project.members.delete(accountId)
+        return this.json(200, { accountId, role: 'member', status: 'removed' })
+      }
+
       const mMemberPatch = /^\/members\/([^/]+)$/.exec(sub)
       if (method === 'PATCH' && mMemberPatch) {
         if (
@@ -1438,6 +1446,15 @@ class FakeTeamServer {
         const reads = this.administrators.has(accountId) && pSub.startsWith('/chain/from/')
         if (!proj.members.has(accountId) && !reads && (led || me?.role !== 'owner')) {
           return this.json(404, { error: 'not_found' })
+        }
+
+        if (method === 'GET' && pSub === '/members') {
+          return this.json(200, { members: [...proj.members.values()] })
+        }
+        if (method === 'POST' && pSub === '/leave') {
+          if (init?.body !== '{}') return this.json(400, { error: 'invalid_request' })
+          if (!proj.members.delete(accountId)) return this.json(404, { error: 'not_found' })
+          return this.json(200, { accountId })
         }
 
         // Type 1: project metadata read
@@ -5189,6 +5206,126 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       chains: null,
     })
     expect(sent).toEqual([])
+  })
+
+  describe('leaving a membership', () => {
+    async function setup() {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId, projectId } = await teamWithContent(owner)
+      await addMember(owner, teamId, memberDir, memberId)
+      const role = { teamId, projectId, accountId: memberId, role: 'lead' as const }
+      expect((await owner.setProjectMemberRole(role)).ok).toBe(true)
+      const leftProject = vi.fn()
+      const wiped = vi.fn()
+      const member = makeManager(memberDir, memberId, { leftProject, wiped })
+      await member.syncAllTeams()
+      const team = server.teams.get(teamId)!
+      const project = team.projects.get(projectId)!
+      const input = {
+        teamId,
+        projectId,
+        instanceId: server.instanceId,
+        myAccountId: memberId,
+        confirmedEmptyProjects: [],
+      }
+      return { owner, member, team, project, input, leftProject, wiped }
+    }
+
+    it('drops project keys and cache even for a lead but keeps the team and its other keys', async () => {
+      const { member, input, leftProject, wiped, project } = await setup()
+      const { teamId, projectId } = input
+      const before = (await secretsOf(memberDir, memberId, teamId))!
+      expect(before.projectKeys[projectId]).toBeDefined()
+      expect((await member.leave(input)).ok).toBe(true)
+      expect(sent).toContain(`POST /api/v1/teams/${teamId}/projects/${projectId}/leave`)
+      expect(project.members.has(memberId)).toBe(false)
+      expect(leftProject).toHaveBeenCalledWith(
+        teamId,
+        projectId,
+        teamDir(memberDir, memberId, teamId),
+      )
+      expect(wiped).not.toHaveBeenCalled()
+      const after = (await secretsOf(memberDir, memberId, teamId))!
+      expect(after.teamKeys).toEqual(before.teamKeys)
+      expect(after.device).toEqual(before.device)
+      expect(after.projectKeys[projectId]).toBeUndefined()
+      expect(after.offlineCache!.activations[projectId]).toBeUndefined()
+      expect(after.offlineCache!.detail.projects).toEqual([])
+      expect(member.snapshot().byTeamId[teamId]!.projects).toEqual([])
+    })
+
+    it('checks the current account and the projects that would become empty before leaving a team', async () => {
+      const { member, input, project, team, wiped } = await setup()
+      const { teamId, projectId } = input
+      const leave = { ...input, projectId: null }
+      const preview = { ...leave, confirmedEmptyProjects: null }
+      expect((await member.leave({ ...leave, myAccountId: ownerId })).ok).toBe(false)
+      expect((await member.leave({ ...leave, instanceId: generateUuidV4() })).ok).toBe(false)
+      expect(await member.leave(preview)).toEqual({ ok: true, data: [] })
+      project.members.delete(ownerId)
+      expect(await member.leave(leave)).toMatchObject({ ok: false, code: 'project_changed' })
+      expect(await member.leave(preview)).toMatchObject({ ok: true, data: [{ id: projectId }] })
+      expect(sent.some((line) => line.endsWith('/leave'))).toBe(false)
+      expect((await member.leave({ ...leave, confirmedEmptyProjects: [projectId] })).ok).toBe(true)
+      expect(sent).toContain(`POST /api/v1/teams/${teamId}/leave`)
+      expect(team.members.has(memberId)).toBe(false)
+      expect(wiped).toHaveBeenCalledWith(teamId, teamDir(memberDir, memberId, teamId))
+      expect(keyFiles(memberDir, memberId, teamId)).toEqual([])
+      expect(member.snapshot().byTeamId[teamId]).toBeUndefined()
+    })
+
+    it('explains who must take over without asking for a forced removal', async () => {
+      const { owner, member, input, project } = await setup()
+      const leave = { ...input, projectId: null }
+      expect(await owner.leave({ ...leave, myAccountId: ownerId })).toMatchObject({
+        ok: false,
+        code: 'team_owner',
+      })
+      project.members.get(ownerId)!.role = 'member'
+      for (const request of [leave, input]) {
+        expect(await member.leave(request)).toMatchObject({
+          ok: false,
+          code: 'last_lead',
+          projectIds: [input.projectId],
+        })
+      }
+      project.members.delete(ownerId)
+      expect(await member.leave(input)).toMatchObject({ ok: false, code: 'last_member' })
+      expect(sent.some((line) => line.endsWith('/leave'))).toBe(false)
+    })
+
+    it('keeps the keys on a refusal, a frozen team or an unrecognized answer', async () => {
+      const { member, input, team, wiped, leftProject } = await setup()
+      const { teamId } = input
+      const leave = { ...input, projectId: null }
+      const saved = await secretsOf(memberDir, memberId, teamId)
+      team.restoreReplayMode = true
+      expect(await member.leave(leave)).toMatchObject({ ok: false, code: 'restore_replay_mode' })
+      team.restoreReplayMode = false
+      for (const error of [
+        'team_owner',
+        'last_member',
+        'last_lead',
+        'restore_replay_mode',
+        'device_not_allowed',
+        'not_found',
+      ]) {
+        const status = error === 'not_found' ? 404 : error === 'device_not_allowed' ? 403 : 409
+        drop = { path: /\/leave$/, how: { status, body: JSON.stringify({ error }) } }
+        const request = error === 'last_member' ? input : leave
+        expect(await member.leave(request)).toMatchObject({ ok: false, code: error })
+      }
+      drop = {
+        path: /\/leave$/,
+        how: { status: 200, body: JSON.stringify({ accountId: ownerId }) },
+      }
+      expect((await member.leave(input)).ok).toBe(false)
+      const kept = (await secretsOf(memberDir, memberId, teamId))!
+      expect(kept.teamKeys).toEqual(saved!.teamKeys)
+      expect(kept.projectKeys).toEqual(saved!.projectKeys)
+      expect(wiped).not.toHaveBeenCalled()
+      expect(leftProject).not.toHaveBeenCalled()
+    })
   })
 
   it('says that the member is no longer in a project once their own list was read without it', async () => {

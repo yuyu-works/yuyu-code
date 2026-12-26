@@ -6,6 +6,7 @@ import {
   parseCreateInviteInput,
   parseCreateProjectInput,
   parseCreateTeamInput,
+  parseLeaveInput,
   parsePublishResourceInput,
   parseRecoverTeamInput,
   parseRegisterRepoInput,
@@ -25,6 +26,25 @@ const VALID_GROUPS = [
 ]
 
 describe('team IPC field-level validators', () => {
+  it('requires an explicit leave scope and a separate confirmation', () => {
+    const input = {
+      teamId: VALID_UUID,
+      instanceId: 'inst-1',
+      myAccountId: VALID_UUID_2,
+      projectId: null,
+      confirmedEmptyProjects: null,
+    }
+    expect(parseLeaveInput(input)).toEqual(input)
+    const project = { ...input, projectId: VALID_UUID_2, confirmedEmptyProjects: [] }
+    expect(parseLeaveInput(project)).toEqual(project)
+    for (const projectId of [undefined, '', '../leave', 0, true]) {
+      expect(() => parseLeaveInput({ ...input, projectId })).toThrow(TypeError)
+    }
+    for (const confirmedEmptyProjects of [undefined, false, 'yes', [1], ['../leave']]) {
+      expect(() => parseLeaveInput({ ...input, confirmedEmptyProjects })).toThrow(TypeError)
+    }
+  })
+
   it('accepts only a UUID or no value for the current alarm', () => {
     expect(parseAcknowledgedAlarmId(undefined)).toBeUndefined()
     expect(parseAcknowledgedAlarmId(VALID_UUID)).toBe(VALID_UUID)

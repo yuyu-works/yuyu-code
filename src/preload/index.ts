@@ -499,6 +499,7 @@ const api: YuyuApi = {
           revokeTransferAccept: (teamId) => invoke('teams:transfer-accept-revoke', teamId),
           executeOwnerTransfer: (params) => invoke('teams:transfer-execute', params),
           replayRestoreHistory: (teamId) => invoke('teams:replay-restore', teamId),
+          leave: (input) => invoke('teams:leave', input),
           createProject: (input) => invoke('teams:project-create', input),
           setProjectMemberRole: (params) => invoke('teams:project-member-role', params),
           removeProjectMember: (teamId, projectId, accountId) =>

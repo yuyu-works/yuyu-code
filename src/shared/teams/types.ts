@@ -43,6 +43,8 @@ export type TeamErrorCode =
   /** The server went back to an older version of this list and refuses any that follows. */
   | 'list_rolled_back'
   | 'last_lead'
+  | 'team_owner'
+  | 'last_member'
   | 'invalid_code'
   | 'wrong_device_code'
   | 'project_changed'
@@ -541,6 +543,19 @@ export interface InviteChainPreview {
   expiresAt: string
 }
 
+export interface LeaveMembershipInput {
+  teamId: string
+  /** These identify the signed-in account that saw the question. Neither goes in the request. */
+  instanceId: string
+  myAccountId: string
+  /** Only an explicit null means the entire team. */
+  projectId: string | null
+  /** Null asks what would be left empty. An array confirms exactly those projects. */
+  confirmedEmptyProjects: string[] | null
+}
+
+export type EmptyProjects = Array<{ id: string; code: string }>
+
 /** Preload & web API for team workspaces, device enrollment, keys, recovery, binding, and resources. */
 export interface TeamsApi {
   snapshot(): Promise<TeamsSnapshot>
@@ -646,6 +661,8 @@ export interface TeamsApi {
   }): Promise<TeamActionResult<{ missingHistoryEpochs: number[] }>>
   /** Compares the team's record and those of its projects, and gives back what the server lost. */
   replayRestoreHistory(teamId: string): Promise<TeamActionResult<TeamRestoreReport>>
+  /** Available in the desktop app only. */
+  leave?(input: LeaveMembershipInput): Promise<TeamActionResult<EmptyProjects>>
   createProject(input: CreateProjectInput): Promise<TeamActionResult<{ projectId: string }>>
   setProjectMemberRole(params: {
     teamId: string
