@@ -34,6 +34,8 @@ import {
 } from './relay-regions'
 import { PathTimes, RECENT_DROP_COOLDOWN_MS, REPEATED_FAILURE_COOLDOWN_MS } from './paths'
 import { decodeRelayBytes } from './relay'
+import { FakeSocket } from './fake-relay'
+import { dialRelay } from './relay-device'
 import { DeviceRegions, RegionSource, RegionTimes } from './region-source'
 import { parseRelayRegionStatuses, parseRelayStatuses } from './relay-host'
 import { RelayStats, localDay, reportBody } from './relay-report'
@@ -970,6 +972,62 @@ describe('DeviceRegions relay preference', () => {
     })
     return devices
   }
+
+  it('reduces drops on a fast flaky relay without changing the healthy control', async () => {
+    // Eight hours of quarter-hour sessions. The faster relay drops four minutes in,
+    // leaving eleven minutes before the next session, past the short failure window.
+    async function simulate(flaky: boolean) {
+      let clock = 0
+      const devices = await setupDeviceRegions({
+        pinned: true,
+        rtts: { [MAIN]: 100, [HK]: 10, [SH]: 40 },
+        now: () => clock,
+      })
+      let drops = 0
+      let fast = 0
+      for (let session = 0; session < 32; session++) {
+        clock = session * 15 * 60_000
+        const joined = await dialRelay({
+          id: 'host-1',
+          relays: devices.ranked('host-1')!,
+          token: null,
+          timeoutMs: 5000,
+          openSocket: (url) => {
+            const socket = new FakeSocket(url)
+            socket.onSend = () => socket.receive(JSON.stringify({ type: 'joined' }))
+            queueMicrotask(() => socket.opened())
+            return socket as unknown as WebSocket
+          },
+          attempted: (url, outcome) => {
+            if (outcome === 'joined') devices.recordJoin(url)
+          },
+        })
+        if (joined.kind !== 'joined') throw new Error(joined.kind)
+        const { relay, socket } = joined
+        if (relay === HK) fast++
+        const closed = new Promise<void>((resolve) => {
+          socket.addEventListener('close', (event) => {
+            if (!event.wasClean) {
+              devices.recordFailure(relay)
+              drops++
+            }
+            resolve()
+          })
+        })
+        if (flaky && relay === HK) {
+          clock += 4 * 60_000
+          const remote = socket as unknown as FakeSocket
+          remote.closed(1006)
+        } else socket.close()
+        await closed
+        if (flaky && relay === HK) expect(devices.ranked('host-1')![0]!.url).toBe(SH)
+      }
+      return { drops, fast }
+    }
+
+    expect(await simulate(false)).toEqual({ drops: 0, fast: 32 })
+    expect(await simulate(true)).toEqual({ drops: 5, fast: 5 })
+  })
 
   it('keeps timing a resting relay but omits it from routes and preferences until selected', async () => {
     let now = 0
