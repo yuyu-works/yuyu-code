@@ -391,3 +391,14 @@ test('parseInspectedPluginPlan decodes allows and native programs and UI renders
   assert.doesNotMatch(marketProto, /platform:\s*2/);
   assert.doesNotMatch(marketProto, /['"]access['"]/);
 });
+
+test('platform permissions keep domain rules, stable risk order and conservative unknowns', () => {
+  const raw = ['yuyu.jobs.submit', 'yuyu.files.pick', 'yuyu.pages', 'yuyu.library', 'yuyu.media.export',
+    'yuyu.profiles.use', 'yuyu.sessions.attach', 'yuyu.future', 'network:*.example.org', 'network:bad'];
+  assert.deepEqual(listPluginPermissions(raw).map(p => [p.raw, p.risk]), [
+    ['yuyu.pages', 'normal'], ['network:*.example.org', 'normal'],
+    ['yuyu.files.pick', 'caution'], ['yuyu.library', 'caution'], ['yuyu.media.export', 'caution'],
+    ['yuyu.jobs.submit', 'high'], ['yuyu.profiles.use', 'high'], ['yuyu.sessions.attach', 'high'],
+    ['yuyu.future', 'high'], ['network:bad', 'high'],
+  ]);
+});

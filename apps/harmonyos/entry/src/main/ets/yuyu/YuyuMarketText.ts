@@ -88,3 +88,35 @@ const CONTROLS_ZH: MarketControls = {
 export function marketControls(language: string): MarketControls {
   return language.toLowerCase().startsWith('zh') ? CONTROLS_ZH : CONTROLS_EN;
 }
+
+interface MarketNotices {
+  description: string;
+  failed: string;
+}
+
+export function marketNotices(language: string): MarketNotices {
+  if (language.toLowerCase().startsWith('zh')) {
+    return { description: '选择通过这个渠道接收的通知。', failed: '未能保存通知选择，已恢复上次确认的设置。' };
+  }
+  return { description: 'Choose which notifications this channel delivers.',
+    failed: 'Couldn’t save notification choices. Restored the last confirmed settings.' };
+}
+
+export function noticeKindTitle(kind: string, language: string): string {
+  const zh = language.toLowerCase().startsWith('zh');
+  switch (kind) {
+    case 'permission': return zh ? '权限请求' : 'Permission requests';
+    case 'turnEnded': return zh ? '回合完成' : 'Turn completed';
+    case 'error': return zh ? '会话错误' : 'Session errors';
+    case 'routines': return zh ? '定时任务' : 'Routine runs';
+    case 'planLimits': return zh ? '套餐限额' : 'Plan limits';
+    default: return kind;
+  }
+}
+
+export function pluginRiskTitle(risk: string, language: string): string {
+  const zh = language.toLowerCase().startsWith('zh');
+  if (risk === 'normal') return zh ? '普通' : 'Normal';
+  if (risk === 'caution') return zh ? '注意' : 'Caution';
+  return yuyuPluginHighRisk(language);
+}

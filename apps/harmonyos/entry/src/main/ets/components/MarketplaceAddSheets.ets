@@ -4,6 +4,7 @@
 // 3. MarketplaceAddFolderSheet: pick a folder on the host via HostFolderBrowser to add Skill / Plugin / .mcpb bundle
 // 4. MarketplaceBuiltInSheet: view Kettu's built-in MCP server & toggle kettu-* built-in skills
 
+import { PluginRiskLabel } from './PluginRiskLabel';
 import { marketControls } from '../yuyu/YuyuMarketText';
 import {
   formatMcpCommandLine,
@@ -656,15 +657,10 @@ export struct MarketplaceAddGitHubSheet {
                         .fontFamily(MONO_FONT_FAMILY)
                         .fontColor(perm.risk === 'high' ? this.palette.dangerStrong : (perm.risk === 'caution' ? this.palette.att : this.palette.ink2))
                         .layoutWeight(1);
-                      if (perm.risk === 'high') {
-                        Text(yuyuPluginHighRisk(this.strings.language))
-                          .fontSize(scaledFont(11, this.textSizeIndex))
-                          .fontWeight(FontWeight.Medium)
-                          .fontColor(this.palette.dangerStrong)
-                          .padding({ left: 7, right: 7, top: 2, bottom: 2 })
-                          .borderRadius(6)
-                          .backgroundColor(this.palette.dangerTint);
-                      }
+                      PluginRiskLabel({
+                        risk: perm.risk, language: this.strings.language,
+                        palette: this.palette, textSizeIndex: this.textSizeIndex,
+                      });
                     }
                     .width('100%')
                     .alignItems(VerticalAlign.Center);
@@ -1143,15 +1139,10 @@ export struct MarketplaceAddFolderSheet {
                           .fontFamily(MONO_FONT_FAMILY)
                           .fontColor(perm.risk === 'high' ? this.palette.dangerStrong : (perm.risk === 'caution' ? this.palette.att : this.palette.ink2))
                           .layoutWeight(1);
-                        if (perm.risk === 'high') {
-                          Text(yuyuPluginHighRisk(this.strings.language))
-                            .fontSize(scaledFont(11, this.textSizeIndex))
-                            .fontWeight(FontWeight.Medium)
-                            .fontColor(this.palette.dangerStrong)
-                            .padding({ left: 7, right: 7, top: 2, bottom: 2 })
-                            .borderRadius(6)
-                            .backgroundColor(this.palette.dangerTint);
-                        }
+                        PluginRiskLabel({
+                          risk: perm.risk, language: this.strings.language,
+                          palette: this.palette, textSizeIndex: this.textSizeIndex,
+                        });
                       }
                       .width('100%')
                       .alignItems(VerticalAlign.Center);

@@ -3,6 +3,7 @@
 // - MCP bundles (.mcpb prepare -> configure -> commit -> ready)
 // - Plugins (plugins.inspect review -> what it adds + Commands & Roles + permissions -> install -> ready)
 
+import { PluginRiskLabel } from './PluginRiskLabel';
 import { marketControls } from '../yuyu/YuyuMarketText';
 import { common } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
@@ -1043,15 +1044,10 @@ export struct MarketplaceInstallSheet {
                 .fontFamily(MONO_FONT_FAMILY)
                 .fontColor(this.pluginPermRiskColor(perm))
                 .layoutWeight(1);
-              if (perm.risk === 'high') {
-                Text(yuyuPluginHighRisk(this.lang))
-                  .fontSize(scaledFont(11, this.textSizeIndex))
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.dangerStrong)
-                  .padding({ left: 7, right: 7, top: 2, bottom: 2 })
-                  .borderRadius(6)
-                  .backgroundColor(this.palette.dangerTint);
-              }
+              PluginRiskLabel({
+                risk: perm.risk, language: this.lang,
+                palette: this.palette, textSizeIndex: this.textSizeIndex,
+              });
             }
             .width('100%')
             .alignItems(VerticalAlign.Center);
