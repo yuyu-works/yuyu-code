@@ -16,6 +16,7 @@ import type { LogFn } from '../agent-host/storage'
 import { classifyRouteKind, type HostClient, type HostRouteInfo } from './client'
 import { DataLaneRouter, type DataLaneLeg, type DataLaneRouteKind } from './data-lane'
 import { bridgeRemoteDesktopDataLane } from './device-remote-desktop'
+import { loadMediaPeers } from './peers'
 import { RdRelayFailure } from './rd-relay'
 import { attachRemoteDesktopViewerPort } from './rd-viewer-bridge'
 import { heldTransports, memoryPorts, type HeldTransports } from './testing/memory'
@@ -502,3 +503,118 @@ describe('a computer that ends a picture on a line full of it', () => {
     expect(sent.some(({ type }) => type === 'closed')).toBe(false)
   })
 })
+
+it('switches a paired desktop to a native media track and closes it from the viewer', async () => {
+  const peers = await loadMediaPeers(noopLog)
+  if (!peers) throw new Error('Missing media support')
+  const media = { peers, stun: [] }
+  const router = new DataLaneRouter()
+  const events: unknown[] = []
+  const logs: string[] = []
+  let video!: PortChannel
+  let line!: HeldTransports
+  let backlog = 0
+  const picture = (kind: 'config' | 'key' | 'delta', seq: number) => ({
+    type: 'lane.data',
+    data: encodeRemoteDesktopVideoFrame({
+      kind,
+      seq,
+      displayIndex: 0,
+      width: 640,
+      height: 480,
+      cursorIncluded: false,
+      hardwareEncoded: true,
+      timestampUs: seq * 33000,
+      payload: new Uint8Array(500).fill(seq),
+    }),
+  })
+  const off = bridgeRemoteDesktopDataLane(
+    router,
+    async ({ channel, meta }) => {
+      const [remote, main] = memoryPorts()
+      main.send({ type: 'lane.ack', ok: true })
+      if (channel === REMOTE_DESKTOP_CONTROL_CHANNEL) {
+        main.send({
+          type: 'lane.data',
+          data: encodeRemoteDesktopControlMessage({
+            type: 'session.ready',
+            viewerId: meta!.viewerId,
+            codec: 'h264',
+            capabilities: ['video.rate'],
+            width: 640,
+            height: 480,
+            displays: [],
+            activeDisplayIndex: 0,
+            hardware: true,
+          }),
+        })
+      } else {
+        video = main
+        main.onMessage((msg) => events.push(msg))
+        main.send({ type: 'lane.limits', bitrateBps: 20_000_000, fps: 60 })
+        main.send(picture('config', 1))
+        main.send(picture('key', 2))
+      }
+      return remote
+    },
+    noopLog,
+    undefined,
+    () => media,
+  )
+  onTestFinished(off)
+  const env = await setupRdRelayServer({ dataLaneRouter: router, remoteDesktopMedia: true })
+  onTestFinished(env.close)
+  const { client, hostId } = await setupRdRelayClient(env, {}, () => {
+    line = heldTransports()
+    const { host } = line
+    env.server.accept(
+      {
+        ...host,
+        buffered: () => backlog + host.buffered(),
+        send: (bytes) => {
+          setTimeout(() => host.send(bytes), 30)
+        },
+      },
+      'direct',
+    )
+    return line.device
+  })
+  onTestFinished(() => client.stop())
+  await vi.waitFor(() => expect(client.hostRouteInfo(hostId).online).toBe(true))
+  const { port, sent, emitClose } = makePort()
+  onTestFinished(emitClose)
+  attachRemoteDesktopViewerPort(
+    client,
+    hostId,
+    {},
+    port,
+    (_, message) => logs.push(message),
+    undefined,
+    media,
+  )
+  const frames = () => sent.flatMap((m) => (m.type === 'video' ? [m.packet.seq] : []))
+  await vi.waitFor(() => expect(frames()).toEqual([1, 2]), { timeout: 2000 })
+  await vi.waitFor(() => expect(events).toContainEqual({ type: 'lane.keyframe' }), {
+    timeout: 4500,
+  })
+  expect(events).toContainEqual(
+    expect.objectContaining({ type: 'lane.rate', bitrateBps: expect.any(Number) }),
+  )
+  backlog = 12345
+  video.send(picture('delta', 3))
+  await vi.waitFor(() => expect(frames()).toEqual([1, 2, 3]))
+  line.hold()
+  try {
+    video.send(picture('key', 4))
+    await vi.waitFor(() => expect(frames()).toEqual([1, 2, 3, 1, 4]), { timeout: 1500 })
+    expect(events).toContainEqual({ type: 'lane.backpressure', bufferedBytes: 12345 })
+    expect(events).toContainEqual({ type: 'lane.backpressure', bufferedBytes: 0 })
+    expect(logs.some((line) => line.includes('switched to media'))).toBe(true)
+  } finally {
+    line.release()
+  }
+  emitClose()
+  await vi.waitFor(() =>
+    expect(events).toContainEqual(expect.objectContaining({ type: 'lane.close' })),
+  )
+}, 9500)
