@@ -29,6 +29,7 @@ import {
   resolvedColorModeIsDark,
   ShareIntake,
   TEAM_INSTANCES,
+  IOS_PARITY_UI,
   TeamDesk,
   TeamDeskState,
   TeamInvitation,
@@ -175,6 +176,7 @@ import { ToastOverlay } from '../components/ToastOverlay';
 import { askLinkConfirmation, LinkConfirmationOverlay } from '../components/LinkConfirmationSheet';
 import { WorktreeRemovalHost } from '../components/WorktreeRemovalSheet';
 import { AppLockOverlay, PrivacyBlurVeil } from '../components/AppLockOverlay';
+import { YuyuPartsGallery } from '../yuyu/parity/YuyuPartsGallery';
 import { LaunchSplash } from '../components/LaunchSplash';
 import { PairingRequestSheet } from '../components/PairingRequestSheet';
 import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, securityLock, SecurityLockSnapshot } from '../state/SecurityLockStore';
@@ -432,6 +434,7 @@ struct Index {
   @StorageLink(SECURITY_LOCK_STATE_KEY) @Watch('onSecurityChange') security: SecurityLockSnapshot = emptySecuritySnapshot();
   @State @Watch('syncStatusBar') store: AppStore = new AppStore();
   @State demoOnboardingStep: string = '';
+  @State demoParts: boolean = false;
   // Animated launch splash covering the live app beneath until it flies out.
   @State @Watch('syncActiveMainTab') splashActive: boolean = true;
   @State shellReady: boolean = false;
@@ -867,6 +870,7 @@ struct Index {
       this.certOverlayOpen = false;
       return true;
     }
+    if (this.demoParts && IOS_PARITY_UI) return backSteps.back();
     if (this.shareView.open) {
       this.closeShare('paused', this.shareView.payload?.id ?? '');
       return true;
@@ -2145,6 +2149,10 @@ struct Index {
 
   private navigateToDemoRoute(route: string): void {
     this.clearRoutes();
+    if (IOS_PARITY_UI) {
+      this.demoParts = route === 'parity-parts';
+      if (this.demoParts) return;
+    }
     if (route === 'home') {
       this.switchToTab(0);
       return;
@@ -2684,6 +2692,10 @@ struct Index {
 
   private handleHardwareKeyEvent(event: KeyEvent): boolean {
     if (this.security.locked || this.store.showsOnboarding) return false;
+    if (this.demoParts && IOS_PARITY_UI) {
+      const back = (): void => { this.onBackPress(); };
+      return dispatchHardwareKeyShortcut(event, { onGoBack: back, onStopSession: back, onCloseOrLeave: back });
+    }
     return dispatchHardwareKeyShortcut(event, {
       onNewSession: (): void => this.openNewSession(),
       onSearch: (): void => this.pushRoute({ id: this.nextRouteId(), kind: 'search' }),
@@ -4073,6 +4085,16 @@ struct Index {
           onGroup: (index: number): void => { this.teamFlows?.goToGroup(index); },
           onBack: (): void => { this.teamFlows?.goBack(); },
         });
+      }
+
+      if (this.demoParts && IOS_PARITY_UI) {
+        YuyuPartsGallery({
+          palette: this.protectedPalette(), isDark: this.isDark(), language: this.strings().language,
+          textSizeIndex: this.store.textSizeIndex, reduceMotion: this.store.reduceMotion,
+          topInset: this.topInset, bottomInset: this.bottomInset, onLeave: (): void => { this.demoParts = false; },
+        })
+          .enabled(!this.security.locked)
+          .accessibilityLevel(this.security.locked ? 'no-hide-descendants' : 'auto');
       }
 
       // Multitasking privacy blur veil while inactive/backgrounded (protected surface)

@@ -7603,7 +7603,7 @@ export class AppStore implements BotGrantLabelStore {
     check?: AnswerCheck,
     /** Told why the answer was not taken, also when the request waits no longer. */
     refused?: (error: Error) => void,
-    verified?: (fallback: boolean) => boolean,
+    verified?: (fallback: boolean, resending?: boolean) => boolean,
   ): Promise<PermissionResolveResult> {
     const route = this.botWorkApprovalRouteFor(sessionId, requestKind);
     const recipients = botWorkApprovalRecipients(sessionId, route);
@@ -7618,7 +7618,7 @@ export class AppStore implements BotGrantLabelStore {
     try {
       await sendAnswer(requestId, check, (): Promise<LiveSessionUpdate> =>
         primaryTarget.client.call(buildRequest(primaryTarget.client.wire, primaryTarget.id), undefined,
-          verified === undefined ? undefined : (): boolean => verified(false)));
+          verified === undefined ? undefined : (resending?: boolean): boolean => verified(false, resending)));
       this.clearBotWorkDirectRestricted(sessionId);
       return { status: 'answered' };
     } catch (error) {
@@ -7640,7 +7640,7 @@ export class AppStore implements BotGrantLabelStore {
             try {
               await sendAnswer(requestId, check, (): Promise<LiveSessionUpdate> =>
                 fallbackTarget.client.call(buildRequest(fallbackTarget.client.wire, fallbackTarget.id), undefined,
-                  verified === undefined ? undefined : (): boolean => verified(true)));
+                  verified === undefined ? undefined : (resending?: boolean): boolean => verified(true, resending)));
               return { status: 'answered' };
             } catch (fallbackErr) {
               if (fallbackErr instanceof AnswerNotShown) throw fallbackErr as Error;
@@ -7699,7 +7699,7 @@ export class AppStore implements BotGrantLabelStore {
     if (this.isAppLocked()) {
       return { status: 'failed', error: yuyuSecurityText(this.effectiveAppLanguage()).unlockFirst, verificationFailed: true };
     }
-    let verified: ((fallback: boolean) => boolean) | undefined = undefined;
+    let verified: ((fallback: boolean, resending?: boolean) => boolean) | undefined = undefined;
     const sessionAllow = optionId === KETTU_ALLOW_SESSION_OPTION_ID;
     const verifyFull = sessionAllow && securityLock.snapshot().confirmFullAccess;
     if (verifyFull || notificationController.snapshot().prefs.requireAuthBeforeAllow) {
@@ -7717,12 +7717,18 @@ export class AppStore implements BotGrantLabelStore {
         const primary = this.target(shown.primary);
         const alternate = shown.fallback === undefined ? undefined : this.target(shown.fallback);
         // Recheck after authentication, before an older host's fallback and as the send queue drains.
-        verified = (fallback: boolean): boolean => {
+        const epoch = this.accountConnectionEpoch;
+        verified = (fallback: boolean, resending?: boolean): boolean => {
           const current = botWorkApprovalRecipients(sessionId, this.botWorkApprovalRouteFor(sessionId, 'permission'));
-          return target !== undefined && this.sameSessionConnection(sessionId, target) &&
-            shown.primary === current.primary && primary !== undefined && this.sameSessionConnection(shown.primary, primary) &&
+          // Only the recipient resuming this unread request can have a new connection generation.
+          const recipient = fallback ? alternate : primary;
+          const matches = (id: string, original: LiveSessionTarget): boolean =>
+            resending && original.client === recipient?.client
+              ? this.target(id)?.client === original.client : this.sameSessionConnection(id, original);
+          return epoch === this.accountConnectionEpoch && target !== undefined && matches(sessionId, target) &&
+            shown.primary === current.primary && primary !== undefined && matches(shown.primary, primary) &&
             (!fallback || (shown.fallback !== undefined && shown.fallback === current.fallback &&
-              alternate !== undefined && this.sameSessionConnection(shown.fallback, alternate))) &&
+              alternate !== undefined && matches(shown.fallback, alternate))) &&
             before !== undefined && permissionToVerify(this.permissionForAnswer(sessionId, requestId), optionId) === before;
         };
         if (target === undefined || primary === undefined || before === undefined ||
@@ -13834,7 +13840,7 @@ export class AppStore implements BotGrantLabelStore {
       id,
       shownHostName(host),
       (raw: string, upload?: Uint8Array, onRawResponse?: (bytes: Uint8Array) => void,
-        canSend?: () => boolean, mode?: 'noReplay'): Promise<void> =>
+        canSend?: (resending?: boolean) => boolean, mode?: 'noReplay'): Promise<void> =>
         link.send(raw, upload, onRawResponse, canSend, mode),
       (update: LiveSessionUpdate): void => this.receiveUpdate(id, update),
       (requestId: number): void => link.cancelRequest(requestId),
