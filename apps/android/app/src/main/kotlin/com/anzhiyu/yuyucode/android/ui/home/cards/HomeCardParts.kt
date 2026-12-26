@@ -211,7 +211,8 @@ internal fun HomeCardSubtitle(
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
                 line, Modifier.weight(1f, fill = false), fontSize = 13.5.sp, lineHeight = 18.sp,
-                color = colors.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                color = colors.ink3, maxLines = if (stacked && LocalDensity.current.fontScale > 1.3f) 2 else 1,
+                overflow = TextOverflow.Ellipsis,
             )
             if (stacked) YuyuIconView(YuyuIcon.ChevronRight, size = 13.dp, tint = colors.ink3)
             tag?.invoke()
@@ -381,7 +382,8 @@ internal fun HomeDeviceHeader(
                 name, Modifier.weight(1f, false), fontSize = 22.sp, fontWeight = FontWeight.Bold,
                 color = if (offline) colors.ink3 else colors.ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
-            if (detail.isNotBlank()) {
+            val hideOnline = LocalDensity.current.fontScale > 1.3f && detail == YuyuStrings.t("Online")
+            if (detail.isNotBlank() && !hideOnline) {
                 Text(
                     detail, Modifier.widthIn(max = 138.dp), fontSize = 14.sp,
                     color = if (reconnecting) colors.warning else colors.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -430,12 +432,17 @@ private fun BotDetailLine(detail: AnnotatedString, expanded: Boolean) {
     val style = LocalTextStyle.current.copy(fontSize = 14.sp)
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val space = constraints.maxWidth - with(LocalDensity.current) { 12.dp.roundToPx() + 6.dp.roundToPx() }
-        val width = measurer.measure(detail, style, softWrap = false, maxLines = 1).size.width
+        val large = LocalDensity.current.fontScale > 1.3f
+        val shown = if (large) detail else {
+            val width = measurer.measure(detail, style, softWrap = false, maxLines = 1).size.width
+            botDetailText(detail, width, space)
+        }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
-                botDetailText(detail, width, space),
+                shown,
                 Modifier.weight(1f, fill = false).clearAndSetSemantics { text = detail },
-                style = style, color = Palette.colors.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                style = style, color = Palette.colors.ink3, maxLines = if (large) 2 else 1,
+                overflow = TextOverflow.Ellipsis,
             )
             Disclosure(expanded)
         }
