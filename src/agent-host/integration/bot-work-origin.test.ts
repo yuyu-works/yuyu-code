@@ -14,6 +14,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { HostEvent, HostMethod, HostParams } from '@shared/agent-host'
 import type { AgentId } from '@shared/agents'
 import type { BotGrantLevel, BotRequest } from '@shared/bots'
+import { EXTERNAL_MCP_STARTER } from '@shared/external-mcp'
 import { pluginCallerId } from '@shared/plugin-caller'
 import type { FromPort } from '@shared/port-rpc'
 import type { HostStatus } from '@shared/remote/hosts'
@@ -1407,6 +1408,13 @@ describe('Full access for local work under Strict permissions', () => {
     // Exercise the caller checks independently of the absence of a session record.
     vi.spyOn(sessions, 'accessTier').mockReturnValue('full')
     expect(await surfaces(h.home, pluginCallerId('plugin-ext', 1))).toEqual(gated)
+    // Four surfaces have a separate external caller check.
+    expect(await surfaces(h.home, EXTERNAL_MCP_STARTER)).toMatchObject({
+      tabs: false,
+      devices: false,
+      terminals: false,
+      strictOrigins: true,
+    })
   })
 
   it('leaves the project untouched when access is revoked during inspection', async () => {
@@ -1864,6 +1872,8 @@ it('asks after a crash about what a turn from outside goes on to send out', asyn
     expect(last('agent')).toBeGreaterThan(last('user'))
   }, PATIENT)
   const left = path.join(await tempFolder('kettu-origin-left-'), 'data')
+  // Let the running-session snapshot finish its atomic rename before copying the directory.
+  await h.home.host.sessions.flush()
   await promisify(execFile)('cp', ['-R', h.home.dir, left])
 
   const home = await h.startHome(left)

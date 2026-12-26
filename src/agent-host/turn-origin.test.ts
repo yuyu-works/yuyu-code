@@ -106,12 +106,12 @@ it('passes on to the turn of a chat where the work it is told about came from', 
 
 describe('what a message says of the turn that sent it', () => {
   it('keeps the previous Bot level only for a trusted completion report', () => {
-    const work = { origin: 'bot_work' as const, parentId: null, botFullAccessTurn: true }
+    const work = { origin: 'bot_work', parentId: null, botFullAccessTurn: true } as const
     const ended = { agent: 'Child', stopReason: 'end_turn' as const }
     const from = { sessionId: 'child', title: 'Part', ended }
     const report = { from, source: 'report' as const, own: false }
     expect(promptHasBotFullAccess(work, report)).toBe(true)
-    expect(promptHasBotFullAccess({ ...work, botFullAccessTurn: false }, report)).toBe(false)
+    expect(promptHasBotFullAccess({ ...work, botFullAccessTurn: undefined }, report)).toBe(false)
     expect(promptHasBotFullAccess(work, { ...report, source: 'session' })).toBe(false)
     for (const change of [
       { outside: true as const },

@@ -411,7 +411,9 @@ describe('the Full access tier of delegated work', () => {
     const { sessions } = await setup([record('mine', FULL)])
     expect(sessions.workOrigin('mine')).toBeUndefined()
     expect(sessions.accessTier('mine')).toBe('full')
+    const lookup = vi.spyOn(sessions, 'workOrigin')
     expect(sessions.accessTier('missing')).toBe('ask')
+    expect(lookup).not.toHaveBeenCalled()
   })
 
   it('checks the mode, channel, origin and session lifetime independently', async () => {
