@@ -424,6 +424,7 @@ private final class FakeRegionRelays: Sendable {
     var etag = "\"42\""
     /// This device's round trip to each region, by origin; one missing does not answer.
     var pings: [String: Int] = [:]
+    var pingCount: [String: Int] = [:]
     var reports: [(token: String?, body: JSONValue)] = []
     var listReads = 0
     var exchanges = 0
@@ -500,7 +501,12 @@ private final class FakeRegionRelays: Sendable {
           return try answer(404, nil, [:])
         }
       },
-      ping: { [self] endpoint in state.withLock { $0.pings[endpoint.origin] } },
+      ping: { [self] endpoint in
+        state.withLock {
+          $0.pingCount[endpoint.origin, default: 0] += 1
+          return $0.pings[endpoint.origin]
+        }
+      },
       timing: timing, now: { [self] in clock.withLock { $0 } }, rdAccount: signedIn)
   }
 
@@ -1477,6 +1483,60 @@ private final class TokenAsk: Sendable {
       #expect(await restored.history.nodes.isEmpty)
       #expect(await restored.snapshot.serial == 42)
     }
+  }
+
+  @Test func retriesEachRestingNodeOnceOnANewNetworkAndDefersWhileAway() async throws {
+    let file = try #require(RegionVectors.file)
+    let relays = FakeRegionRelays(file)
+    let service = try await running(relays)
+    let hk = relays.origin("hk-1")
+    let sh = relays.origin("sh-1")
+    for _ in 0..<3 { await service.failed(origin: hk) }
+    relays.clock.withLock { $0 += 31 }
+    for _ in 0..<3 { await service.failed(origin: sh) }
+    await service.setForeground(false)
+    relays.state.withLock {
+      $0.pingCount = [:]
+      $0.pings[hk] = nil
+    }
+    await service.networkChanged()
+    #expect(relays.state.withLock { $0.pingCount.isEmpty })
+    #expect(await service.history.nodes[hk]?.rests == 1)
+    await service.setForeground(true)
+    try await waitFor {
+      let nodes = await service.history.nodes
+      return nodes[hk]?.rests == 2 && nodes[sh]?.until == 0
+    }
+    let at = RelayHistory.milliseconds(relays.clock.withLock { $0 })
+    #expect(await service.history.nodes[hk]?.until == at + 14_400_000)
+    #expect(relays.state.withLock { $0.pingCount } == [hk: 1, sh: 1])
+    await service.stable(sh, after: .seconds(600))
+    #expect(await service.history.nodes[sh] == nil)
+
+    relays.state.withLock { $0.pings[hk] = 12 }
+    await service.networkChanged()
+    try await waitFor { await service.history.nodes[hk]?.until == 0 }
+    #expect(relays.state.withLock { $0.pingCount } == [hk: 2, sh: 1])
+    #expect(await service.history.nodes[hk]?.rests == 2)
+    await service.setActive(false)
+  }
+
+  @Test func onlyADueRetryExtendsARest() async throws {
+    let file = try #require(RegionVectors.file)
+    let relays = FakeRegionRelays(file)
+    let service = try await running(relays)
+    let sh = relays.origin("sh-1")
+    for _ in 0..<3 { await service.failed(origin: sh) }
+    relays.state.withLock { $0.pings[sh] = nil }
+    await service.measureAll()
+    #expect(await service.history.nodes[sh]?.rests == 1)
+    await service.setForeground(false)
+    relays.clock.withLock { $0 += 3600 }
+    #expect(await service.history.nodes[sh]?.rests == 1)
+    await service.setForeground(true)
+    try await waitFor { await service.history.nodes[sh]?.rests == 2 }
+    #expect(await service.history.nodes[sh]?.failures.count == 4)
+    await service.setActive(false)
   }
 
   @Test func forgetsFailuresAndTheCooldownsTheyStarted() async throws {

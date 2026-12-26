@@ -214,6 +214,9 @@ public actor RelayRegionService {
   /// Kept apart from the signed lists and the anonymous report.
   private(set) var history: RelayHistory
   private let historyFile: URL?
+  private var retryTimer: Task<Void, Never>?
+  private var retryAt: Int64?
+  private var retryOnReturn = false
   /// Every verified region by its origin alongside the newest serial it came from.
   private var known: [String: KnownRegion] = [:]
   /// Bounded list of verified host-forwarded signed lists ordered newest serial first.
@@ -352,6 +355,7 @@ public actor RelayRegionService {
   private func unwatch(_ id: UUID) { watchers[id] = nil }
 
   private func changed() {
+    scheduleRetries()
     for watcher in watchers.values { watcher.yield() }
   }
 
@@ -382,6 +386,7 @@ public actor RelayRegionService {
     guard self.foreground != foreground else { return }
     self.foreground = foreground
     reschedule()
+    scheduleRetries()
     if foreground && !ownRelays.isEmpty {
       let own = Array(ownRelays.values)
       Task { await self.measureOwn(own) }
@@ -2338,6 +2343,86 @@ public actor RelayRegionService {
   }
 
   // MARK: Timing
+
+  /// Once per network, independent of how many host channels are open.
+  public func networkChanged() {
+    clearFailures()
+    guard !history.nodes.isEmpty else { return }
+    retryOnReturn = true
+    scheduleRetries()
+  }
+
+  /// A saved origin alone is never authority to contact a node.
+  private func retryEndpoint(_ origin: String) -> RelayEndpoint? {
+    guard let region = regionInfo(origin), region.state == .active,
+      !region.isSponsor || sponsorsOn, proRelay || region.effectiveGroup != .official
+    else { return nil }
+    return region.endpoint
+  }
+
+  private func scheduleRetries() {
+    guard active, foreground else {
+      retryTimer?.cancel()
+      retryTimer = nil
+      retryAt = nil
+      return
+    }
+    let at = RelayHistory.milliseconds(now())
+    if retryOnReturn {
+      retryOnReturn = false
+      history.networkChanged(at: at)
+      saveHistory()
+      retryAt = nil
+      retryTimer?.cancel()
+    }
+    let next = history.nodes.compactMap { origin, node -> Int64? in
+      node.until > 0 && retryEndpoint(origin) != nil ? node.until : nil
+    }.min()
+    guard next != retryAt else { return }
+    retryTimer?.cancel()
+    retryAt = next
+    guard let next else {
+      retryTimer = nil
+      return
+    }
+    retryTimer = Task { [weak self] in
+      if next > at {
+        guard (try? await Task.sleep(for: .milliseconds(next - at))) != nil else { return }
+      }
+      await self?.retryDueNodes()
+    }
+  }
+
+  /// Only a due retry affects the escalation level. Routine speed tests continue independently.
+  private func retryDueNodes() async {
+    guard active, foreground, !Task.isCancelled else { return }
+    let at = RelayHistory.milliseconds(now())
+    let due = history.nodes.compactMap { origin, node -> (RelayEndpoint, Int64)? in
+      guard node.until > 0, node.until <= at, let endpoint = retryEndpoint(origin) else { return nil }
+      return (endpoint, node.until)
+    }
+    let ping = ping
+    await withTaskGroup(of: (RelayEndpoint, Int64, Int?).self) { group in
+      for (endpoint, deadline) in due {
+        group.addTask { (endpoint, deadline, await ping(endpoint)) }
+      }
+      for await (endpoint, deadline, rtt) in group {
+        let origin = endpoint.origin
+        guard active, foreground, !Task.isCancelled, retryEndpoint(origin) == endpoint,
+          history.nodes[origin]?.until == deadline
+        else { continue }
+        history.retried(origin)
+        if rtt == nil {
+          history.failed(origin, main: main, at: RelayHistory.milliseconds(now()))
+        }
+        saveHistory()
+      }
+    }
+    guard !Task.isCancelled else { return }
+    retryAt = nil
+    retryTimer = nil
+    changed()
+  }
 
   /// The regions of this device's list worth timing: active and probe.
   private var ownRegions: [ListedRegion] {

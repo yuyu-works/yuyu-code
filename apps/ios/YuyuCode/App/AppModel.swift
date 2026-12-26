@@ -816,6 +816,9 @@ final class AppModel {
     }
     guard now != lastNetwork else { return }
     networkChanges += 1
+    if path.status == .satisfied {
+      Task { [regions = account.regions] in await regions.networkChanged() }
+    }
     if !nowOffline { Task { [account] in await account.wake() } }
     companyWatch.restart()
     teams.restart()
