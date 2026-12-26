@@ -6,6 +6,7 @@ import {
 import type { ThemePalette } from '../theme/Palette';
 import type { YuyuStrings } from '../theme/Strings';
 import { scaledFont } from '../theme/Typography';
+import { tabComputers } from '../yuyu/parity/YuyuComputersModel';
 import { classifyHostLoadFailure } from '../yuyu/YuyuServerCopy';
 import { HostIcon } from './HostIcon';
 import { HostSwitch } from './HostSwitch';
@@ -37,10 +38,14 @@ struct NotificationSource {
     this.stop();
   }
 
+  private visibleHost(): boolean {
+    return tabComputers(this.store.hosts).some((host: HostSummary): boolean => host.id === this.hostId);
+  }
+
   private async load(): Promise<void> {
     const seq = ++this.generation;
     this.reading = 'loading';
-    if (!this.store.hostOnline(this.hostId)) return;
+    if (!this.visibleHost() || !this.store.hostOnline(this.hostId)) return;
     try {
       await this.store.refreshHostNotificationState(this.hostId);
       if (seq === this.generation) {
@@ -64,7 +69,7 @@ struct NotificationSource {
   }
 
   private async change(on: boolean): Promise<void> {
-    if (this.saving || this.reading !== 'ready' || this.store.hostSwitchStatus(this.hostId, 'notifications') !== '') return;
+    if (!this.visibleHost() || this.saving || this.reading !== 'ready' || this.store.hostSwitchStatus(this.hostId, 'notifications') !== '') return;
     this.saving = true;
     try {
       await this.store.setHostNotificationsEnabled(this.hostId, on);
@@ -88,7 +93,7 @@ struct NotificationSource {
           .layoutWeight(1).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis });
         YuyuIcon({ icon: 'chevron-right', iconSize: 16, tint: this.palette.faint });
       }.layoutWeight(1).constraintSize({ minHeight: 44 })
-      .onClick((): void => this.openDetails(this.hostId));
+      .onClick((): void => { if (this.visibleHost()) this.openDetails(this.hostId); });
 
       if (this.store.hostSwitchStatus(this.hostId, 'notifications') === '' &&
         this.reading === 'ready' && this.store.hostOnline(this.hostId) &&
@@ -135,11 +140,11 @@ export struct HostNotificationSources {
           'System notifications are off. You can choose types here, but delivery requires permission in system settings.')
           .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.warning).padding(14).width('100%');
       }
-      if (this.store.hosts.length === 0) {
+      if (tabComputers(this.store.hosts).length === 0) {
         Text(this.strings.language === 'zh-CN' ? '还没有已配对的电脑' : 'No paired computers yet')
           .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink3).padding(14).width('100%');
       } else {
-        ForEach(this.store.hosts, (host: HostSummary, idx: number) => {
+        ForEach(tabComputers(this.store.hosts), (host: HostSummary, idx: number) => {
           if (idx > 0) {
             Divider().color(this.palette.lineSubtle).margin({ left: 14 });
           }
