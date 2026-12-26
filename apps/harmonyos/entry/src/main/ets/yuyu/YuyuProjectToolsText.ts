@@ -1,16 +1,31 @@
 export interface ProjectFilesText {
   showIgnored: string;
   partialList: string;
+  searchHint: string;
+  searchFailed: string;
+  offline: string;
+  noMatches: string;
+  partialSearch: string;
   retry: string;
 }
 
 export function projectFilesText(language: string): ProjectFilesText {
   return language === 'zh-CN' ? {
     showIgnored: '显示忽略的',
+    searchHint: '请在问号后输入至少两个字符。',
+    searchFailed: '搜索文件失败。',
+    offline: '电脑已离线。',
+    noMatches: '没有匹配的内容。',
+    partialSearch: '只显示了前面一部分搜索结果。',
     partialList: '只列出了前面一部分。',
     retry: '重试',
   } : {
     showIgnored: 'Show ignored',
+    searchHint: 'Enter at least two characters after the question mark.',
+    searchFailed: 'Could not search files.',
+    offline: 'Computer offline.',
+    noMatches: 'No matches.',
+    partialSearch: 'Only the first matches are shown.',
     partialList: 'Only the first entries are shown.',
     retry: 'Retry',
   };
