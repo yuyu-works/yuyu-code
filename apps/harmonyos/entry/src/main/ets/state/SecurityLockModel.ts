@@ -55,6 +55,7 @@ export interface SecurityLockPrefs {
 
 export interface SecurityLockSnapshot {
   loaded: boolean;
+  confirmFullAccess: boolean;
   enabled: boolean;
   locked: boolean;
   authenticating: boolean;
@@ -88,6 +89,7 @@ export function emptySecuritySnapshot(): SecurityLockSnapshot {
   const prefs = defaultSecurityPrefs();
   return {
     loaded: false,
+    confirmFullAccess: false,
     enabled: prefs.enabled,
     locked: false,
     authenticating: false,

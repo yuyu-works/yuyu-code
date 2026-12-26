@@ -1561,6 +1561,14 @@ describe('multi-repository task-folder worktrees', () => {
     expect(await readFile(path.join(wsReal, 'shared.txt'), 'utf8')).toBe('source file\n')
   })
 
+  it('does not report zero extra files when the container cannot be read', async () => {
+    const containerRoot = path.join(dir, 'not-a-directory')
+    await writeFile(containerRoot, 'unknown')
+    await expect(
+      countContainerExtraFiles({ containerRoot, repositoryPaths: [], platform: PLATFORM }),
+    ).rejects.toThrow()
+  })
+
   it('excludes unmodified Windows shared copies in countContainerExtraFiles but flags new or edited files (#6008)', async () => {
     const tmp = await realpath(await mkdtemp(path.join(tmpdir(), 'kettu-win-extra-count-')))
     try {

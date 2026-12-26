@@ -15,6 +15,7 @@ import {
   isDestructivePermission,
   mcpChangeTurnsOn,
   permissionHeadline,
+  visibleInlineText,
   permissionTitle,
   projectMcpIsWhole,
 } from '@yuyu/kit';
@@ -115,9 +116,9 @@ export function openRequestHeadline(
       const e = req.entry?.mcpChange;
       if (e === undefined) return '';
       if (e.action === 'add' && e.server !== undefined) {
-        return s.mcpAddTitle.replace('{name}', e.server.title).replace('{host}', hostName);
+        return s.mcpAddTitle.replace('{name}', visibleInlineText(e.server.title)).replace('{host}', hostName);
       }
-      const what = e.items.length === 1 ? e.items[0].title : String(e.items.length);
+      const what = e.items.length === 1 ? visibleInlineText(e.items[0].title) : String(e.items.length);
       return (mcpChangeTurnsOn(e) ? s.mcpSwitchOnTitle : s.mcpSwitchOffTitle).replace('{what}', what);
     }
     case 'bot_change': {
@@ -125,19 +126,22 @@ export function openRequestHeadline(
       if (e === undefined) return '';
       const verb = e.action === 'create' ? bs.createBotCard
         : (e.action === 'update' ? bs.updateBotCard : (e.action === 'delete' ? bs.deleteBotCard : bs.updateBotRoleCard));
-      return `${verb} · ${e.bot.name}`;
+      return `${verb} · ${visibleInlineText(e.bot.name)}`;
     }
     case 'bot_target_access': {
       const e = req.entry?.botTargetAccess;
       if (e === undefined) return '';
       if (e.handoff !== undefined) return handoffTitleText(e.handoff, lang);
-      const target = e.requestedProjectName ?? e.hostName;
-      return lang === 'zh-CN' ? `放行 ${e.botName} 访问 ${target}` : `Allow ${e.botName} access to ${target}`;
+      const botName = visibleInlineText(e.botName);
+      const target = visibleInlineText(e.requestedProjectName ?? e.hostName);
+      return lang === 'zh-CN' ? `放行 ${botName} 访问 ${target}` : `Allow ${botName} access to ${target}`;
     }
     case 'bot_ssh_access': {
       const e = req.entry?.botSshAccess;
       if (e === undefined) return '';
-      return lang === 'zh-CN' ? `放行 ${e.botName} 连接 ${e.alias}` : `Allow ${e.botName} SSH to ${e.alias}`;
+      const botName = visibleInlineText(e.botName);
+      const alias = visibleInlineText(e.alias);
+      return lang === 'zh-CN' ? `放行 ${botName} 连接 ${alias}` : `Allow ${botName} SSH to ${alias}`;
     }
     case 'ssh_access': {
       const e = req.entry?.sshAccess;
@@ -157,7 +161,7 @@ export function openRequestHeadline(
       const ss = sshSessionStrings(lang);
       const alias = e.canaryResult?.alias || e.canaryTargetAlias || (e.targets[0]?.alias ?? '');
       const passed = e.canaryResult?.status === 'ok';
-      return (passed ? ss.canaryPassedTitle : ss.canaryFailedTitle).replace('{alias}', alias);
+      return (passed ? ss.canaryPassedTitle : ss.canaryFailedTitle).replace('{alias}', (): string => visibleInlineText(alias));
     }
     case 'bot_channel_reply': {
       const e = req.entry?.botChannelReply;
@@ -205,9 +209,9 @@ export function openRequestHeadline(
     case 'publish': {
       const e = req.entry?.marketPublish;
       if (e === undefined) return '';
-      if (e.action === 'unlist') return s.unlistTitle.replace('{name}', e.item.name);
-      if (e.action === 'delete') return s.publishDeleteTitle.replace('{name}', e.item.name);
-      return s.publishNewTitle.replace('{name}', e.item.name);
+      if (e.action === 'unlist') return s.unlistTitle.replace('{name}', visibleInlineText(e.item.name));
+      if (e.action === 'delete') return s.publishDeleteTitle.replace('{name}', visibleInlineText(e.item.name));
+      return s.publishNewTitle.replace('{name}', visibleInlineText(e.item.name));
     }
     case 'report': {
       const e = req.entry?.problemReport;
@@ -229,7 +233,7 @@ export function openRequestHeadline(
       const e = req.entry?.routineChange;
       if (e === undefined) return '';
       const verb = routineChangeActionHeading(e.action, lang);
-      return e.routine.name.length > 0 ? `${verb} · ${e.routine.name}` : verb;
+      return e.routine.name.length > 0 ? `${verb} · ${visibleInlineText(e.routine.name)}` : verb;
     }
     default: return '';
   }

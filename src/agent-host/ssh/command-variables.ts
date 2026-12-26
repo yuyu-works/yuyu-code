@@ -9,7 +9,7 @@ const SETS_ANY =
   /(?:^|[\s;&|(`{])(?:eval|source|read|declare|typeset|local|mapfile|readarray|getopts|let|set|setopt|shopt|trap|alias|function)(?=$|[\s;&|)])|(?:^|[\n;&|({]|\b(?:do|then|else)\s)\s*\.\s|\b(?:IFS|esac)\b|\(\s*\)|\(\(/
 /** `set` with options of the shell alone, such as `set -euo pipefail`, which gives nothing a value. */
 const OPTIONS =
-  /(?<![\w+-])set(?:[ \t]+[-+](?:[A-Za-z]*o[ \t]+[a-z]+|[A-Za-z]+)){1,8}(?=[ \t\r]*(?:$|[;&|\n]))/g
+  /(?<![\w+-])set(?:[ \t]+[-+](?:[A-Za-z]*o[ \t]+[a-z]+|[A-Za-z]+)){1,8}(?=[ \t\r]*(?:$|[;&|\n])|[ \t]+#)/g
 const REFERENCE = /\$(?:(\w+)|\{(\w+)\})/g
 const LEADS = new Set(['do', 'then', 'else', '{'])
 const OPENS = /^(?:for|while|until|select|if)$/
@@ -220,20 +220,46 @@ export class CommandVariables {
 const PASSING = /\b(?:cd|pushd)[ \t]+[^\s;&|()<>]+|(?<!<)<[ \t]*[^\s;&|()<>]+/g
 /** Commands that give none their arguments either, unless something reads what they print. */
 const FILES = 'cp|ln|mkdir|mv|rsync|tar'
-/** Arguments that only name things, with what is printed left alone or thrown away. */
-const NAMES = /[ \t](?:[^\n;&|()<>`$]|\$(?:\w|\{\w+\})|>[ \t]*(?:\/dev\/null\b|&\d))*/.source
+/**
+ * Arguments that only name things, with what is printed left alone or thrown away.
+ * Double quotes still allow assignments in parameter expansions.
+ */
+const NAMES =
+  /[ \t](?:[^\n;&|()<>`$"']|"(?:[^"\n;&|()<>`$]|\$(?:\w|\{\w+\}))*"|'[^'\n;&|()<>`$]*'|\$(?:\w|\{\w+\})|>[ \t]*(?:\/dev\/null\b|&[12](?!\d)))*/
+    .source
 /** A step that is one of them, or a `cat`, which prints what is in the files and not their names. */
 const COPYING = new RegExp(
-  '(?<=(?:^|[\\n;&|({]|\\b(?:do|then|else)\\s)\\s*)' +
-    `(?:cat${NAMES}|(?:${FILES})${NAMES}(?=$|[\\n;]|&(?!>)|\\|\\|))`,
+  '(?<=(?:^|[\\n;&|({])\\s*(?:(?:do|then|else)\\s+)?)' +
+    `(?:cat${NAMES}(?=$|[\\n;&|<>)])|(?:${FILES})${NAMES}(?=$|[\\n;]|&(?!>)|\\|\\|))`,
   'g',
 )
 /** What gives them another meaning, or prints where a link leads. */
-const CHANGED = new RegExp(`\\b(?:alias|function|readlink)\\b|\\b(?:cat|${FILES})\\s*\\(`)
+const CHANGED = new RegExp(
+  `(?:[})]|\\bdone|\\bfi|\\besac)[ \\t]*(?:\\d*>|\\|(?!\\|))|<<|\\b(?:alias|function|readlink)\\b|\\b(?:echo|cat|${FILES})\\s*\\(`,
+)
+/** A literal example on its own line, never input to a pipe, redirection or substitution. */
+const NOTE =
+  /(?:^|(?<=[;\n]))[ \t]*(?:#[^\n]*|echo[ \t]+(["']?)cp[ \t]+\.\.\/\.\.\1[ \t]*(?=$|[;\n]))/g
+/** An earlier step can redirect even a standalone echo. Only discount known sinks. */
+const STANDARD_OUTPUT = /(?:\bexec[ \t]+\d*)?[<>]?>(?:[ \t]*\/dev\/null|&[12])(?=$|[\s;&])/g
+function withoutExamples(text: string): string {
+  if (!text.includes('cp') || /[\\`(){}|]|\$_/.test(text)) return text
+  if (/>|\b(?:exec|tee|coproc)\b/.test(text.replace(STANDARD_OUTPUT, ' '))) return text
+  // Only a top-level note: never a line in a quoted argument or a here-document.
+  let quoted = false
+  let end = 0
+  return text.replace(NOTE, (note: string, _quote: string | undefined, start: number) => {
+    quoted ||= /["']/.test(text.slice(end, start))
+    end = start + note.length
+    return quoted ? note : note.replace(/\bcp[ \t]+\.\.\/\.\.(?=$|[\s"'])/g, ' ')
+  })
+}
+
 /** A command without the words that give no variable a value. */
 function giving(text: string): string {
-  const rest = text.replace(PASSING, ' ')
-  return CHANGED.test(text) ? rest : rest.replace(COPYING, ' ')
+  const changed = CHANGED.test(text)
+  const rest = (changed ? text : withoutExamples(text)).replace(PASSING, ' ')
+  return changed ? rest : rest.replace(COPYING, ' ')
 }
 /** What gives `$1` and `$@` a value: `set`, a shell with arguments, and a function. */
 const ARGUMENTS = /\bset\s|\s-\w*[cs]\b|\(\s*\)|\bfunction\s/

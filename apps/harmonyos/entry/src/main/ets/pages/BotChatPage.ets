@@ -7,6 +7,8 @@
 // - Active chat: embeds SessionDetailPage with BotLiveWorkStrip and BotWorkApprovalDock.
 // - Visibility & unread sync via store.botAppear / store.botDisappear.
 
+import { securityLock } from '../state/SecurityLockStore';
+import { fullAccessVerifyPrompt } from '../yuyu/YuyuNewBotText';
 import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
 import {
@@ -17,6 +19,7 @@ import {
   isBotChatOutsideGroup,
   isBotDefaultChat,
   isBotPermissionModeAllowed,
+  picksFullAccess,
   routableBots,
   utf8Encode,
   wordedText,
@@ -935,6 +938,20 @@ export struct BotChatPage {
     }
   }
 
+  private async pickFirstMode(choice: ConfigChoice): Promise<void> {
+    if (this.isModeChoiceLocked(choice)) return;
+    const current = this.effectiveModeValue();
+    if (picksFullAccess(this.modeConfig(), choice.value, current)) {
+      const draft = this.firstDraftId;
+      const agent = this.effectiveAgentId();
+      if (!await securityLock.mayChooseFullAccess(fullAccessVerifyPrompt(this.lang())) ||
+        this.firstDraftId !== draft || this.effectiveAgentId() !== agent ||
+        this.effectiveModeValue() !== current || this.isModeChoiceLocked(choice)) return;
+    }
+    this.pickedMode = choice.value;
+    this.keepFirstOptions();
+  }
+
   @Builder
   private FirstModeMenu() {
     Menu() {
@@ -946,12 +963,7 @@ export struct BotChatPage {
               (this.isModeChoiceLocked(choice) ? ' 🔒' : ''),
           })
             .enabled(!this.isModeChoiceLocked(choice))
-            .onClick((): void => {
-              if (!this.isModeChoiceLocked(choice)) {
-                this.pickedMode = choice.value;
-                this.keepFirstOptions();
-              }
-            });
+            .onClick((): void => { void this.pickFirstMode(choice); });
         }, (c: ConfigChoice): string => `mode-${c.value}`);
       }
       MenuItemGroup() {
