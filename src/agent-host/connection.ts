@@ -951,6 +951,11 @@ export interface SessionOptions {
   allowDetachedModelFallback?: boolean
 }
 
+export interface HistoryOptions extends Pick<SessionOptions, 'searchAllProjects' | 'branchLeafId'> {
+  /** An alternate reference recorded at send time for this native prompt. */
+  promptAlias?(reference: string, alias: string): void
+}
+
 /** Kettu's memory as a session starts with it. */
 export interface SessionMemory {
   /** The index of both layers and how to use them, marked as reference data. */
@@ -1064,7 +1069,7 @@ export interface AgentConnection {
     sessionId: string,
     cwd: string,
     target: Pick<SessionTarget, 'context' | 'apply'>,
-    options: Pick<SessionOptions, 'searchAllProjects' | 'branchLeafId'>,
+    options: HistoryOptions,
   ): Promise<void>
   /**
    * 在独立临时子进程中按需单条回放已结束的历史子代理（不挂入父会话进程、不级联加载其下级子代理）；

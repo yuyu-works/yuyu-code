@@ -46,6 +46,7 @@ import {
   type RequeuedMessage,
   type RewindPoint,
   type RewoundSession,
+  type HistoryOptions,
   type SessionOptions,
   type SessionSetup,
   type SessionTarget,
@@ -974,7 +975,7 @@ export class PiConnection implements AgentConnection {
     sessionId: string,
     cwd: string,
     target: Pick<SessionTarget, 'context' | 'apply'>,
-    options: Pick<SessionOptions, 'branchLeafId'>,
+    options: HistoryOptions,
   ): Promise<void> {
     this.assertOpen()
     const file = await this.fileOf(sessionId, cwd)
@@ -989,6 +990,10 @@ export class PiConnection implements AgentConnection {
     const branch = activeBranch(entries, selected)
     const mapper = new SessionMapper(cwd)
     await paced(branch, (entry) => {
+      const message = entry.message
+      if (entry.type === 'message' && message?.role === 'user' && typeof message.timestamp === 'number') {
+        options.promptAlias?.(entry.id, TIMESTAMP_REF_PREFIX + message.timestamp)
+      }
       let part = 0
       const output = mapper.entry(entry, {
         ...target.context(),

@@ -52,7 +52,7 @@ function ref(entry: ThreadEntry): string | undefined {
 }
 
 /** A turn can contain several prompts. Only fall back from item id to turn id if unambiguous. */
-function anchors(saved: ThreadEntry[], replay: ThreadEntry[], start: number): Pair[] {
+function anchors(saved: ThreadEntry[], replay: ThreadEntry[], start: number, aliases: ReadonlyMap<string,string>): Pair[] {
   const ids = new Map<string, number>()
   const refs = new Map<string, number>()
   const oldRefs = new Map<string, number>()
@@ -63,7 +63,11 @@ function anchors(saved: ThreadEntry[], replay: ThreadEntry[], start: number): Pa
   for (const [i, entry] of replay.entries()) {
     if (!/^e:\d+$/.test(entry.id)) note(ids, entry.id, i)
     const key = ref(entry)
-    if (key) note(refs, key, i)
+    if (key) {
+      note(refs, key, i)
+      const alias = aliases.get(key)
+      if (alias) note(refs, alias, i)
+    }
   }
   const pairs: Pair[] = []
   let previous = -1
@@ -79,8 +83,9 @@ function anchors(saved: ThreadEntry[], replay: ThreadEntry[], start: number): Pa
     }
     if (remote === undefined) continue
     const other = replay[remote]
-    if (!other || other.kind !== entry.kind || (key && ref(other) && ref(other) !== key))
-      throw mismatch()
+    if (!other || other.kind !== entry.kind) throw mismatch()
+    const nativeRef = ref(other)
+    if (key && nativeRef && nativeRef !== key && aliases.get(nativeRef) !== key) throw mismatch()
     if (remote <= previous) throw mismatch()
     if (local < start) {
       previous = remote
@@ -110,9 +115,10 @@ export function fillHistory(
   native: ThreadEntry[],
   start: number,
   origins: readonly StoredOrigin[],
+  aliases: ReadonlyMap<string,string> = new Map(),
 ): ThreadEntry[] {
   const replay = sanitizeEntries(native).flatMap(clean)
-  const pairs = anchors(saved, replay, start)
+  const pairs = anchors(saved, replay, start, aliases)
   const entries = saved.slice(0, start)
   const ids = new Set(saved.map((entry) => entry.id))
   for (let i = 1; i < pairs.length; i++) {

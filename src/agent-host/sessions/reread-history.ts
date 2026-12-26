@@ -106,7 +106,9 @@ export async function rereadHistory(
       throw new HostError('restricted', t('session.otherConfigFolder', { path: folder }))
     }
     check()
+    const aliases = new Map<string,string>()
     await connection.replayHistory(acpSessionId, cwd, target, {
+      promptAlias: (ref, alias) => aliases.set(ref, alias),
       ...(record.imported && record.scratch ? { searchAllProjects: true } : {}),
       ...(record.branchLeafId !== undefined ? { branchLeafId: record.branchLeafId } : {}),
     })
@@ -120,7 +122,7 @@ export async function rereadHistory(
       throw unavailable()
     const saved = threadEntries(live.thread)
     const start = carriedBoundaryIndex(live.thread, live.record) + 1
-    const entries = fillHistory(saved, native, start, origins)
+    const entries = fillHistory(saved, native, start, origins, aliases)
     if (!preservesHistory(saved, entries))
       throw new HostError('unavailable', t('session.reloadUnchanged'))
     if (saved.length === entries.length) return false
