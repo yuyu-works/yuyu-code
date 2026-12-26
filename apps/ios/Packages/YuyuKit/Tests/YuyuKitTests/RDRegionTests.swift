@@ -911,12 +911,15 @@ private final class NodeBench: Sendable {
     }
 
     func ask(about node: RDNode) async -> Bool {
+      let accepted = await reply(to: node)
+      if accepted { agreed.withLock { $0 = node } }
+      return accepted
+    }
+
+    func reply(to node: RDNode) async -> Bool {
       asked.withLock { $0.append(node) }
       while true {
-        if let answer = answer.withLock({ $0 }) {
-          if answer { agreed.withLock { $0 = node } }
-          return answer
-        }
+        if let answer = answer.withLock({ $0 }) { return answer }
         guard (try? await Task.sleep(for: .milliseconds(5))) != nil else {
           withdrawn.withLock { $0 += 1 }
           return false
@@ -1148,6 +1151,56 @@ private final class NodeBench: Sendable {
 }
 
 extension RDRegionTests {
+  @Test(arguments: ["resume", "asking", "unchanged"])
+  func answersForTheSameDesktopConnectionOnly(_ change: String) async throws {
+    var timing = fastTiming
+    timing.waitingAnswer = .seconds(60)
+    let bench = try await NodeBench(timing: timing)
+    let viewer = try await bench.watched()
+    let original = try #require(bench.phone.agreed.withLock { $0 })
+    bench.cloud.state.withLock { $0.sponsors = bench.cloud.example.multiSponsors.json }
+    let target = try #require(await bench.regions.rdGrant()?.node)
+    try #require(original.id != target.id)
+    let contacts = await bench.nodeContacts
+    let request = try #require(RDNodeSwitch(via: bench.control, from: viewer.session))
+    bench.phone.answer.withLock { $0 = nil }
+    let pending = Task {
+      try await request.awaitApproval(target) { await bench.phone.reply(to: $0) }
+    }
+    defer { pending.cancel() }
+    try await waitFor { bench.phone.asked.withLock { $0.last == target } }
+    switch change {
+    case "resume":
+      try await bench.dropSession()
+      #expect(viewer.ending == nil)
+    case "asking":
+      await bench.host.silence()
+      bench.desktop.closeStreams()
+      try await waitFor { viewer.isAsking }
+    default: break
+    }
+    bench.phone.answer.withLock { $0 = true }
+    let outcome = try await pending.value
+    if case .answered(true) = outcome {
+      bench.phone.agreed.withLock { $0 = target }
+      let next = bench.watch(after: .switching(to: target))
+      try await waitFor { next.ending != nil || next.pictures > 0 }
+      next.session.close()
+    } else if case .timedOut = outcome {
+      Issue.record("The prompt received an answer")
+    }
+    if change == "unchanged" {
+      #expect(bench.phone.hasAgreed(to: target))
+      #expect(await bench.nodeContacts > contacts)
+    } else {
+      #expect(bench.phone.hasAgreed(to: original))
+      #expect(await bench.nodeContacts == contacts)
+      #expect(bench.node.dials == 1)
+    }
+    viewer.session.close()
+    await bench.control.stop()
+  }
+
   /// The picture has a connection of its own, so the session coming back finds it where it was.
   @Test func keepsThePictureAndItsInputWhileTheSessionResumes() async throws {
     let bench = try await NodeBench()
