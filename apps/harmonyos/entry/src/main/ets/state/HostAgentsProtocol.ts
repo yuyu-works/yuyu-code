@@ -259,7 +259,7 @@ export function parseRichAgentStatus(raw: unknown): RichAgentStatus | undefined 
   return {
     id,
     state: stateStr,
-    configDir: optStr(o.configDir),
+    configDir: optStr(obj(o.configDir)?.runs) ?? optStr(o.configDir),
     name: str(o.name) || id,
     harnessId,
     harnessName: optStr(o.harnessName),

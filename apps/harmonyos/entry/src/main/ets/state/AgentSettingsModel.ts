@@ -32,7 +32,8 @@ export function eligibleForDefault(agent: RichAgentStatus | undefined, settings:
   return agent !== undefined && settings?.general.defaultAgent !== undefined && settings.disabledAgents !== undefined &&
     !settings.disabledAgents.includes(agent.id) && agent.registered !== false && agent.enabled && !agent.hidden &&
     agent.available && agent.installed && !agent.outdated && !agent.uninstalled &&
-    (agent.state === 'ready' || agent.state === 'available') && !agent.credentialExpired &&
+    (agent.state === 'ready' || agent.state === 'available' || agent.state === 'starting') &&
+    !agent.credentialExpired &&
     agent.signIn !== 'expired' && agent.signIn !== 'required' && agent.subscription?.stoppedAt === undefined &&
     (!agent.officialDisabled || agent.hasUsableProvider === true);
 }

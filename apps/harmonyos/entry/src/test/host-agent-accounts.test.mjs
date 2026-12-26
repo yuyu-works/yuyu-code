@@ -47,6 +47,10 @@ async function paired() {
       return reply(null);
     }
     if (method === 'sessions.prepare' || method === 'sessions.create') {
+      if (method === 'sessions.prepare' && mac.starting) {
+        client.receive({ type: 'agent.status', status: { ...account(params.agentId), state: 'starting' } });
+        mac.starting();
+      }
       return reply({ id: 'held-' + params.agentId, agentId: params.agentId, status: 'ready', projectPath: '/project' });
     }
     return reply(null);
@@ -263,4 +267,56 @@ test('general settings offers only eligible accounts and rechecks the page befor
   page.hostId = 'h1';
   await page.saveDefault(B);
   assert.equal(store.configuredStartAgentId('h1'), B);
+});
+
+test('preparing a starting default keeps its account through create', async () => {
+  const mac = await paired();
+  const page = composer(mac.store);
+  await mac.store.setHostDefaultAgent('h1', B);
+  mac.starting = () => page.syncAgentsFromStore();
+  page.syncAgentsFromStore();
+  await turn();
+  assert.equal(mac.store.hostRichAgent('h1', B).state, 'starting');
+  assert.equal(page.agentId, B);
+  await page.start();
+  assert.deepEqual(mac.calls.filter(([m]) => m.startsWith('sessions.')).map(([m, p]) => [m, p.agentId, p.preparedId]),
+    [['sessions.prepare', B, undefined], ['sessions.create', B, 'held-' + B]]);
+});
+
+test('a registration changing its running directory invalidates the pending removal', async () => {
+  const mac = await paired();
+  mac.agents[1].configDir = { runs: '/test/one', active: null, created: true };
+  await mac.store.refreshHostAgents('h1');
+  const current = mac.store.hostAccountGuard('h1', B, () => true);
+  mac.agents[1].configDir.runs = '/test/two';
+  await assert.rejects(mac.store.removeHostAgent('h1', B, current));
+  assert.deepEqual(mac.writes(), []);
+});
+
+test('picking a custom model locks its account before a default push and on draft restore', async () => {
+  const mac = await paired();
+  const { store } = mac;
+  const provider = { providerId: 'custom', model: 'small' };
+  store.providerForHost = () => ({ id: 'custom' });
+  store.setAgentDefaultProvider = async () => {};
+  const page = composer(store);
+  store.setDraft('new-session', page.prompt);
+  page.agentId = A;
+  page.handlePickProvider(provider);
+  await turn();
+  mac.settings.general.defaultAgent = B;
+  mac.push();
+  page.syncAgentsFromStore();
+  assert.equal(page.agentId, A);
+  assert.deepEqual(page.providerArgForStart(), provider);
+  page.keepOptions();
+  const restored = composer(store);
+  restored.restoreOptions();
+  restored.syncAgentsFromStore();
+  assert.equal(restored.agentId, A);
+  assert.deepEqual(restored.providerArgForStart(), provider);
+  await restored.start();
+  const created = mac.calls.filter(([m]) => m === 'sessions.create').at(-1)[1];
+  assert.equal(created.agentId, A);
+  assert.deepEqual(created.provider, provider);
 });

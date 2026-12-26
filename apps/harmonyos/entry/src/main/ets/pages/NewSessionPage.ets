@@ -490,6 +490,7 @@ export struct NewSessionPage {
 
   private handlePickProvider(provider: SessionProviderView | null, officialModelId?: string): void {
     if (provider === null && this.store.isOfficialDisabled(this.hostId, this.agentId)) return;
+    this.explicitAgent = true;
     if (this.selectedRole !== null) this.selectedRole = withManualOption(this.selectedRole, 'model');
     if (provider === null) {
       const switchingSource = this.effectiveProvider() !== null;
@@ -862,6 +863,7 @@ export struct NewSessionPage {
     }
     this.picks = new Map(this.picks).set(id, value);
     if (option?.category === 'model') {
+      this.explicitAgent = true;
       const clean = sanitizeDraftPicks(this.effectiveConfig(), this.picks);
       this.picks = new Map<string, string | boolean>(Object.entries(clean));
     }
