@@ -4,6 +4,8 @@
 //   Duplicate & Cut/Copy/Paste (`files.copy` / `files.rename`), and Two-Stage Trash -> Permanent Delete (`files.delete`)
 // - Mention in conversation, Copy path / Copy relative path, Open in terminal, and rich LocalFilePreviewSheet.
 
+import { APP_INACTIVE_PRIVACY_KEY, HOST_FOREGROUND_KEY } from '../entryability/EntryAbility';
+import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, SecurityLockSnapshot } from '../state/SecurityLockStore';
 import { backSteps } from '../state/BackSteps';
 import { pasteboard } from '@kit.BasicServicesKit';
 import {
@@ -72,6 +74,16 @@ function groupFileHits(matches: FileSearchMatch[], query: string): FileHitGroup[
 @Component
 export struct FilesPage {
   @ObjectLink @Watch('storeChanged') store: AppStore;
+  @StorageProp(HOST_FOREGROUND_KEY) @Watch('storeChanged') foreground: boolean = true;
+  @StorageProp(APP_INACTIVE_PRIVACY_KEY) @Watch('storeChanged') inactive: boolean = false;
+  @StorageProp(SECURITY_LOCK_STATE_KEY) @Watch('storeChanged') security: SecurityLockSnapshot = emptySecuritySnapshot();
+  private stopWatching?: () => void;
+  private watchSupported: boolean = false;
+  private filesChanged: boolean = false;
+  private changeTimer: number = -1;
+  private readable: boolean = false;
+  private connection: number = 0;
+  private readEpoch: number = 0;
   private draftRevision: number = 0;
   private treeRevision: string = '';
   private online: boolean = false;
@@ -136,6 +148,7 @@ export struct FilesPage {
 
   aboutToDisappear(): void {
     this.projectReady = false;
+    this.stopFileWatch();
     this.projectRevision++;
     this.loadVersion++;
     this.resetReads();
@@ -154,7 +167,65 @@ export struct FilesPage {
       this.projectChanged();
       return;
     }
-    if (this.online !== this.store.hostOnline(this.hostId)) this.refreshRequested();
+    const online = this.store.hostOnline(this.hostId);
+    const connection = this.store.hostConnectionGeneration(this.hostId);
+    const readable = this.canRead();
+    const reconnect = this.online !== online || this.connection !== connection;
+    if (!reconnect && this.readable === readable) return;
+    this.readable = readable;
+    this.online = online;
+    this.connection = connection;
+    this.readEpoch++;
+    this.loadVersion++;
+    clearTimeout(this.changeTimer);
+    if (reconnect) this.stopFileWatch();
+    if (!readable) {
+      this.resetReads(true);
+      if (!online) this.refreshRequested();
+      return;
+    }
+    this.startFileWatch();
+    if (reconnect || this.watchSupported || this.filesChanged || !this.hasListing) {
+      this.refreshInPlace();
+      if ((reconnect || this.searchingText) && this.contentSearch()) void this.runContentSearch(this.query);
+    }
+  }
+
+  private canRead(): boolean {
+    return this.projectReady && this.foreground && !this.inactive && !this.security.locked &&
+      this.store.canReadProjectFiles(this.hostId);
+  }
+
+  private startFileWatch(): void {
+    if (this.stopWatching || !this.readable || !this.projectPath || !this.hostId) return;
+    this.stopWatching = this.store.watchProjectFiles(this.hostId, this.projectPath, (): void => {
+      this.filesChanged = true;
+      clearTimeout(this.changeTimer);
+      if (this.canRead()) {
+        this.changeTimer = setTimeout((): void => this.refreshInPlace(), 1000);
+      }
+    }, (): void => { this.watchSupported = true; });
+  }
+
+  private stopFileWatch(): void {
+    clearTimeout(this.changeTimer);
+    this.stopWatching?.();
+    this.stopWatching = undefined;
+  }
+
+  private refreshInPlace(): void {
+    if (!this.canRead() || this.draftRevision !== this.store.fileDraftRevision ||
+      this.treeRevision !== this.cacheRevision()) return;
+    clearTimeout(this.changeTimer);
+    const changed = this.filesChanged;
+    this.filesChanged = false;
+    void this.reload(true);
+    if (this.previewOpen && (changed || this.watchSupported || this.editorExit.needsRead?.())) {
+      const epoch = this.readEpoch;
+      const path = this.previewPath;
+      this.editorExit.refresh?.(changed, (): boolean => epoch === this.readEpoch && this.previewOpen &&
+        this.previewPath === path && this.canRead());
+    }
   }
 
   private refreshRequested(): void {
@@ -165,6 +236,7 @@ export struct FilesPage {
 
   private projectChanged(): void {
     this.projectReady = false;
+    this.stopFileWatch();
     const revision = ++this.projectRevision;
     this.loadVersion++;
     this.resetReads();
@@ -193,11 +265,17 @@ export struct FilesPage {
   }
 
   private openProject(): void {
-    this.editorExit = {};
+    this.readEpoch++;
+    this.editorExit = { canRead: (): boolean => this.canRead() };
+    this.filesChanged = false;
+    this.watchSupported = false;
     const drafts = fileDrafts(this.store).scope(this.hostId, this.projectPath);
     this.draftRevision = this.store.fileDraftRevision;
     this.treeRevision = this.cacheRevision();
     this.projectReady = true;
+    this.connection = this.store.hostConnectionGeneration(this.hostId);
+    this.readable = this.canRead();
+    this.startFileWatch();
     drafts.detach();
     this.previewPath = drafts.activePath;
     this.previewLine = 0;
@@ -240,7 +318,7 @@ export struct FilesPage {
     if (this.showIgnored) this.updateIgnoredRoots();
   }
 
-  async reload(): Promise<void> {
+  async reload(quiet: boolean = false): Promise<void> {
     const version = ++this.loadVersion;
     this.online = this.store.hostOnline(this.hostId);
     this.errorText = '';
@@ -255,21 +333,25 @@ export struct FilesPage {
       this.loading = false;
       return;
     }
-    this.loading = true;
+    if (!this.canRead()) return;
+    const keepTree = quiet && this.hasListing;
+    this.loading = !keepTree;
+    const current = (): boolean => version === this.loadVersion && this.canRead() &&
+      this.draftRevision === this.store.fileDraftRevision && this.treeRevision === this.cacheRevision() &&
+      this.connection === this.store.hostConnectionGeneration(this.hostId);
     try {
       const results = await Promise.all([
-        this.store.listProjectFiles(this.hostId, this.projectPath),
-        this.store.gitChangesDetailed(this.hostId, this.projectPath).catch((): GitChangedFileItem[] | null => null),
+        this.store.listProjectFiles(this.hostId, this.projectPath, current),
+        this.store.gitChangesDetailed(this.hostId, this.projectPath, current).catch((): GitChangedFileItem[] | null => null),
       ]);
-      if (version !== this.loadVersion || this.draftRevision !== this.store.fileDraftRevision ||
-        this.treeRevision !== this.cacheRevision() || !this.store.hostOnline(this.hostId)) return;
-      this.resetReads();
+      if (!current()) return;
+      this.resetReads(keepTree && this.showIgnored);
       this.list = results[0];
       this.hasListing = true;
       this.rememberTree();
       if (this.showIgnored) {
         this.updateIgnoredRoots();
-        this.loadOpenFolders();
+        this.loadOpenFolders(keepTree);
       }
       const changes = results[1];
       if (changes === null) {
@@ -280,7 +362,7 @@ export struct FilesPage {
         this.changesMap = map;
       }
     } catch (err) {
-      if (version === this.loadVersion) this.errorText = err instanceof Error ? err.message : String(err);
+      if (!keepTree && current()) this.errorText = err instanceof Error ? err.message : String(err);
     } finally {
       if (version === this.loadVersion) this.loading = false;
     }
@@ -299,19 +381,19 @@ export struct FilesPage {
     this.searchTruncated = false;
     this.searchingText = false;
     const q = rawQuery.slice(1).trim();
-    if (!this.contentSearch() || q.length === 0 || !this.store.hostOnline(host)) return;
+    if (!this.contentSearch() || q.length === 0 || !this.canRead()) return;
     const owner = this.store.fileDraftRevision;
     const revision = this.projectRevision;
     this.searchingText = true;
     if (typing) {
       await new Promise<void>((resolve) => { setTimeout(resolve, 250); });
       if (version !== this.searchVersion || revision !== this.projectRevision ||
-        owner !== this.store.fileDraftRevision || rawQuery !== this.query || !this.store.hostOnline(host)) return;
+        owner !== this.store.fileDraftRevision || rawQuery !== this.query || !this.canRead()) return;
     }
     const result = await this.store.searchProjectFiles(host, project, q).catch((): null => null);
     if (version !== this.searchVersion || revision !== this.projectRevision ||
       owner !== this.store.fileDraftRevision || host !== this.hostId ||
-      project !== this.projectPath || rawQuery !== this.query || !this.store.hostOnline(host)) return;
+      project !== this.projectPath || rawQuery !== this.query || !this.canRead()) return;
     this.searchGroups = groupFileHits(result?.matches ?? [], q);
     this.searchTruncated = result?.truncated === true;
     this.searchFailed = result === null;
@@ -332,15 +414,15 @@ export struct FilesPage {
     this.ignoredRoots = roots;
   }
 
-  private loadOpenFolders(): void {
+  private loadOpenFolders(refresh: boolean = false): void {
     if (!this.showIgnored || this.ignoredRoots.size === 0) return;
     for (const path of this.expandedList) {
-      if (!this.folderErrors.has(path)) void this.loadFolder(path);
+      if (!this.folderErrors.has(path) && (!refresh || this.ignoredRoots.has(path))) void this.loadFolder(path, refresh);
     }
   }
 
-  private async loadFolder(path: string): Promise<void> {
-    if (!this.store.hostOnline(this.hostId) || !this.showIgnored || this.loadingFolders.has(path) || this.folderReads.has(path) ||
+  private async loadFolder(path: string, refresh: boolean = false): Promise<void> {
+    if (!this.canRead() || !this.showIgnored || this.loadingFolders.has(path) || (!refresh && this.folderReads.has(path)) ||
       !this.expandedList.includes(path) || !isLazyIgnoredFolder(path, this.ignoredRoots, this.folderReads)) return;
     if (foldersAbove(path).some((parent: string): boolean => !this.expandedList.includes(parent))) return;
     const reads = this.folderReads;
@@ -349,14 +431,15 @@ export struct FilesPage {
     this.loadingFolders.add(path);
     this.folderErrors.delete(path);
     try {
-      const list = await this.store.listProjectFolder(host, project, path);
+      const list = await this.store.listProjectFolder(host, project, path,
+        (): boolean => reads === this.folderReads && this.canRead());
       if (reads !== this.folderReads || host !== this.hostId || project !== this.projectPath ||
         this.draftRevision !== this.store.fileDraftRevision || this.treeRevision !== this.cacheRevision() ||
-        !this.store.hostOnline(host)) return;
+        !this.canRead()) return;
       this.folderReads.set(path, list);
       this.rememberTree();
       for (const child of list.folders) {
-        if (this.expandedList.includes(child)) void this.loadFolder(child);
+        if (this.expandedList.includes(child)) void this.loadFolder(child, refresh);
       }
     } catch (err) {
       if (reads === this.folderReads && host === this.hostId && project === this.projectPath) {
