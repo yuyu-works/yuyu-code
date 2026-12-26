@@ -181,7 +181,9 @@ extension NeedItem {
     switch tool.toolKind {
     case .execute: return line
     case .read, .edit, .delete, .move, .fetch: return tool.askedLine(folder: folder)
-    default: return tool.title.isEmpty || tool.title.contains(line) ? line : "\(tool.title): \(line)"
+    default:
+      let title = tool.approvalTitle
+      return title.isEmpty || title.contains(line) ? line : "\(title): \(line)"
     }
   }
 

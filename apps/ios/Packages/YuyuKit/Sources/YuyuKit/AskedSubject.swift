@@ -1,5 +1,21 @@
 import Foundation
 
+/// Only tool titles pass through here. Inputs can themselves look like tool names.
+private func approvalToolTitle(_ title: String) -> String {
+  let name = title.trimmingCharacters(in: .whitespaces)
+  let parsed =
+    SafeTextParsers.parseMcpToolTitle(name)
+    ?? ["mcp_kettu_", "mcp__kettu_"]
+    .first(where: { name.hasPrefix($0) })
+    .flatMap { prefix in
+      let tool = name.dropFirst(prefix.count)
+      guard !tool.hasPrefix("_"), !tool.contains("__") else { return nil }
+      return SafeTextParsers.parseMcpToolTitle("kettu: " + tool)
+    }
+  guard let parsed, parsed.server == "kettu" else { return title }
+  return "yuyu: \(parsed.tool)"
+}
+
 /// What a permission request asks about, as the computer sent it: the command to run, the file to
 /// change, the address to open or the input of a tool. Every place that shows a request takes it
 /// from here, so the agent's own words never stand where the command belongs, a cut is always
@@ -301,8 +317,11 @@ public struct AskedSubject: Codable, Hashable, Sendable, Identifiable {
     t("Content exceeds 64 KiB and was cut off by the computer. Confirm the full text on the computer before allowing.")
   }
 
+  /// Keep the original title in `told` for the single-line approval limit.
+  public var shownAgentTitle: String? { agentTitle.map(approvalToolTitle) }
+
   /// One line for a list: the preview, a tool's name, or that there is nothing to preview.
-  public var line: String { preview ?? told ?? missingWords }
+  public var line: String { preview ?? text ?? (kind == .input ? shownAgentTitle : nil) ?? missingWords }
 
   /// Why the request is asked, preferring the host's `reason` and falling back to `agentNote`
   /// when `reason` is absent or blank.
@@ -311,7 +330,7 @@ public struct AskedSubject: Codable, Hashable, Sendable, Identifiable {
   /// What the agent says, never in the subject's place. Its title is among it when the computer
   /// sent nothing else to tell the request by.
   public var agentWords: [String] {
-    var words = [isMissing ? agentTitle : nil, agentNote].compactMap { $0 }
+    var words = [isMissing ? shownAgentTitle : nil, agentNote].compactMap { $0 }
     if words.count == 2, words[0] == words[1] { words.removeLast() }
     return words
   }
@@ -641,6 +660,8 @@ public struct OpenedSubject: Hashable, Sendable, Identifiable {
 }
 
 extension ToolEntry {
+  public var approvalTitle: String { approvalToolTitle(titleTemplate?.text ?? title) }
+
   /// Bind review to what the user can approve. Status and streamed output may change while waiting.
   public var permissionReviewKey: String {
     struct Review: Hashable {
