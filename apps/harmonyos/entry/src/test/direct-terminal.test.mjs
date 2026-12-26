@@ -544,3 +544,48 @@ test('a failed refresh after an unconfirmed write offers list retry instead of a
     assert.equal(view.created.length, 1);
   }
 });
+
+test('reopening during a manual create waits before listing and never auto-creates a second shell', async () => {
+  const pending = Promise.withResolvers();
+  const running = [info('old')];
+  const first = surfaces({ project: '/p', list: () => running.slice(), create: () => pending.promise });
+  await tick();
+  running.pop();
+  first.event('terminal.removed', { id: 'old' });
+  const creating = first.page.createNewTerminal();
+  first.page.aboutToDisappear();
+  const next = open({ struct: first.page.constructor }, {
+    store: first.page.store, hostId: 'h', projectPath: '/p', terminalOnly: true, language: 'en', palette: {},
+  });
+  await tick();
+  assert.equal(first.listed.length, 1, 'do not list while the manual create is pending');
+  assert.equal(first.created.length, 1);
+  running.push(info('manual'));
+  pending.resolve(running[0]);
+  await creating;
+  await tick();
+  assert.equal(first.listed.length, 2);
+  assert.equal(first.created.length, 1);
+  assert.equal(next.selectedId, 'manual');
+});
+
+test('a lost manual create reply leaves the returning page to decide after reading the list', async () => {
+  const pending = Promise.withResolvers();
+  const options = { list: () => [info('old')], create: () => pending.promise };
+  const view = surfaces(options);
+  await tick();
+  const creating = view.page.createNewTerminal();
+  view.page.aboutToDisappear();
+  options.list = () => [];
+  const next = open({ struct: view.page.constructor }, {
+    store: view.page.store, hostId: 'h', terminalOnly: true, language: 'en', palette: {},
+  });
+  await tick();
+  pending.reject(new Error('host_restarted'));
+  await creating;
+  await tick();
+  assert.equal(view.created.length, 1);
+  assert.equal(next.listReady, true);
+  assert.match(view.toasts.join(' '), /could not confirm/i);
+  assert.ok(textOn(next).includes('New terminal'));
+});

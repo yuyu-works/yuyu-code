@@ -414,15 +414,7 @@ export struct SurfacesPage {
       this.firstHandled = true;
       return;
     }
-    if (!this.startFolder()) return;
-    const host = this.hostId;
-    if (openingTerminals.has(host)) {
-      void this.reloadTerminals();
-      return;
-    }
-    const opening = this.createNewTerminal();
-    openingTerminals.set(host, opening);
-    void opening.finally((): void => { openingTerminals.delete(host); });
+    if (this.startFolder()) void this.createNewTerminal();
   }
 
   private async reloadTerminals(): Promise<void> {
@@ -489,6 +481,11 @@ export struct SurfacesPage {
     if (applyInitialFocus) this.loading = true;
     this.loadError = '';
     try {
+      const opening = openingTerminals.get(this.hostId);
+      if (opening !== undefined) {
+        await opening;
+        if (version !== this.reloadVersion || !this.isOnScreen) return;
+      }
       const results = await Promise.all([
         this.store.listTerminalsFull(this.hostId, this.projectPath.length > 0 ? this.projectPath : undefined)
           .catch((): null => null),
@@ -565,6 +562,20 @@ export struct SurfacesPage {
     if (!this.terminalAllowed() || !this.store.hostOnline(this.hostId)) return;
     if (this.locked && (this.terminalOnly || this.selectedKind === 'terminal')) return;
     const host = this.hostId;
+    if (openingTerminals.has(host)) {
+      void this.reloadAll(false);
+      return;
+    }
+    const opening = this.startTerminal(host);
+    openingTerminals.set(host, opening);
+    try {
+      await opening;
+    } finally {
+      openingTerminals.delete(host);
+    }
+  }
+
+  private async startTerminal(host: string): Promise<void> {
     const project = this.projectPath;
     const folder = this.terminalOnly ? this.startFolder() : project;
     if (!folder) return;
