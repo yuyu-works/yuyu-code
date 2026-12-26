@@ -5,8 +5,10 @@
 
 import { readFile } from 'node:fs/promises'
 import type { SessionBranchesResult, SessionBranchNode } from '@shared/agent-host'
+import type { HistoryOptions, SessionTarget } from '../connection'
+import { paced } from '../replay-pace'
 import { withoutAhead } from '../session-updates'
-import { blockText, typedText } from './mapper'
+import { activeBranch, blockText, SessionMapper, TIMESTAMP_REF_PREFIX, typedText } from './mapper'
 import type { PiEntry } from './protocol'
 
 const PREVIEW_CHARS = 120
@@ -85,6 +87,35 @@ export async function readPiSessionEntries(
 ): Promise<PiEntriesSnapshot> {
   const text = await readFile(file, 'utf8')
   return parsePiSessionJsonl(text, strict)
+}
+
+/** Replay only the requested branch, retaining the alternate references used by live prompts. */
+export async function replayPiBranch(
+  file: string,
+  cwd: string,
+  preferred: string | null | undefined,
+  target: Pick<SessionTarget, 'context' | 'apply'>,
+  promptAlias: HistoryOptions['promptAlias'],
+): Promise<void> {
+  const { entries, leafId } = await readPiSessionEntries(file, true)
+  const selected = preferred === undefined ? leafId : preferred
+  if (!selected || !entries.some((entry) => entry.id === selected)) {
+    throw new Error('Missing Pi session branch')
+  }
+  const branch = activeBranch(entries, selected)
+  const mapper = new SessionMapper(cwd)
+  await paced(branch, (entry) => {
+    const message = entry.message
+    if (entry.type === 'message' && message?.role === 'user' && typeof message.timestamp === 'number') {
+      promptAlias?.(entry.id, TIMESTAMP_REF_PREFIX + message.timestamp)
+    }
+    let part = 0
+    const output = mapper.entry(entry, {
+      ...target.context(),
+      nextId: () => 'pi:' + entry.id + ':' + ++part,
+    })
+    if (output) target.apply(output)
+  })
 }
 
 /** Resolves the latest non-empty native bookmark label for each entry id. */

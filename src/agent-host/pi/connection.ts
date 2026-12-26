@@ -75,7 +75,7 @@ import {
   statsMessage,
   type ParsedCommand,
 } from './commands'
-import { buildPiBranches, readPiSessionEntries, resolveEffectiveLeaf } from './branches'
+import { buildPiBranches, readPiSessionEntries, replayPiBranch, resolveEffectiveLeaf } from './branches'
 import { dialogOf } from './dialogs'
 import { PiExtensionUi } from './extension-ui'
 import {
@@ -984,27 +984,9 @@ export class PiConnection implements AgentConnection {
     this.assertOpen()
     const file = await this.fileOf(sessionId, cwd)
     if (!file) return
-    const { entries, leafId } = await readPiSessionEntries(file, true)
     const preferred =
       options.branchLeafId === undefined ? this.selectedLeaves.get(sessionId) : options.branchLeafId
-    const selected = preferred === undefined ? leafId : preferred
-    if (!selected || !entries.some((entry) => entry.id === selected)) {
-      throw new Error('Missing Pi session branch')
-    }
-    const branch = activeBranch(entries, selected)
-    const mapper = new SessionMapper(cwd)
-    await paced(branch, (entry) => {
-      const message = entry.message
-      if (entry.type === 'message' && message?.role === 'user' && typeof message.timestamp === 'number') {
-        options.promptAlias?.(entry.id, TIMESTAMP_REF_PREFIX + message.timestamp)
-      }
-      let part = 0
-      const output = mapper.entry(entry, {
-        ...target.context(),
-        nextId: () => 'pi:' + entry.id + ':' + ++part,
-      })
-      if (output) target.apply(output)
-    })
+    await replayPiBranch(file, cwd, preferred, target, options.promptAlias)
   }
 
   /** The session with a process of its own on its file, started anew with `options`. */
