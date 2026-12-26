@@ -16,6 +16,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -737,6 +738,76 @@ class PathMovesTest {
         delay(3_000)
         assertEquals(tries + 3, there.dials)
         assertEquals(here.name, path())
+    }
+
+    @Test
+    fun `priority checks the pick again when the comparison dial renews expired grants`() = onTestClock {
+        var now = 1_797_500_100_000L
+        val catalog = RdTestCatalog("reader", nowMs = { now }, dispatcher = StandardTestDispatcher(testScheduler)).apply {
+            official = JsonArray(listOf(jsonObj("id" to "main", "name" to "Main", "url" to main, "state" to "active")))
+            secondLoad = 0
+            marked = false
+            firstRouting = jsonObj("pool" to "premium", "pro" to true)
+            secondRouting = jsonObj("pool" to "sponsor", "pro" to true)
+        }
+        val service = catalog.service
+        val main = Line(catalog.main, 300)
+        val premium = Line(catalog.ordinary, 120)
+        val ordinary = Line(catalog.secondOrdinary, 20)
+        relays = listOf(main, premium, ordinary)
+        val policy = RelayPolicy(mode = RelayRoutingMode.PRIORITY, order = listOf("community"))
+        val relay = HostRelay(id = relayId, urls = listOf(main.name), policy = policy)
+        val hostId = peer.testHost(hostKey, emptyList(), relay).id
+        try {
+            service.setActive(true)
+            service.setForeground(true)
+            runCurrent()
+            YuyuNodesTest().tellDistances(catalog, hostId)
+            service.setPreference(RelayPreference.Official(catalog.id))
+            var tokenCalls = 0
+            connect(
+                by = premium, relay = relay,
+                access = RemoteChannel.RelayAccess(
+                    main = main.name, regions = service,
+                    token = {
+                        tokenCalls++
+                        service.token(it)
+                    },
+                ),
+            )
+            channel.setForeground(false)
+            service.setForeground(false)
+            val before = tokenCalls
+            val exchanges = catalog.exchanges.get()
+            now += 3_600_001
+            assertNull(service.preferredOrigin(hostId, relay, true, comparing = premium.name))
+            // The channel returns before the catalog's foreground tick can renew the token.
+            channel.setForeground(true)
+            delay(1_000)
+            assertEquals(before + 1, tokenCalls)
+            assertEquals(exchanges + 1, catalog.exchanges.get())
+            assertEquals(0, ordinary.dials)
+            assertEquals(0, main.dials)
+            assertEquals(premium.name, path())
+
+            service.setPreference(RelayPreference.Official(catalog.secondId))
+            until { path() == ordinary.name }
+            now += 3_600_001
+            service.setPreference(RelayPreference.Official(catalog.id))
+            until { path() == premium.name }
+
+            // The last connection is no longer a pick once the computer stops listing it.
+            service.hostSponsors(hostId, jsonObj(
+                "type" to "relay.sponsors", "list" to catalog.sponsors().toJson(),
+                "regions" to JsonArray(listOf(jsonObj("id" to catalog.secondId, "rtt" to 10))),
+            ))
+            now += 3_600_001
+            val tries = ordinary.dials
+            channel.comparePaths()
+            assertTrue(ordinary.dials > tries)
+        } finally {
+            service.close()
+        }
     }
 
     @Test
