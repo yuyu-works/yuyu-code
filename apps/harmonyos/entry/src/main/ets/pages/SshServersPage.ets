@@ -29,6 +29,7 @@ import {
   trustableSshHostKeyEntries,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { showAppAlert } from '../state/AppAlert';
 import { credentialSaveCheck, serverSaveCheck, sshSaveProblem } from '../state/SshVaultEdits';
 import type { SshSaveCheck, SshSaveProblem } from '../state/SshVaultEdits';
 import {
@@ -56,6 +57,8 @@ import type { HostLoadFailure } from '../yuyu/YuyuServerCopy';
 import type { AppLanguage } from '../theme/Strings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import {
+  sshDeleteCredentialMessage,
+  sshDeleteCredentialTitle,
   sshEditOnComputer,
   sshImportText,
   sshProbeErrorBadgeText,
@@ -145,6 +148,7 @@ export struct SshServersPage {
   @State credAgentProvider: SshAgentProvider = 'system';
   private editingAgent: SshCredentialMeta | undefined = undefined;
   @State savingCred: boolean = false;
+  @State deletingCred: boolean = false;
 
   // Audit log state
   @State auditLoading: boolean = false;
@@ -194,6 +198,7 @@ export struct SshServersPage {
     if (this.savingServer || this.savingCred) this.saveProblem = 'uncertain';
     this.savingServer = false;
     this.savingCred = false;
+    this.deletingCred = false;
     this.trustingKeys = false;
     this.probing = false;
     this.importer.disconnect();
@@ -556,8 +561,36 @@ export struct SshServersPage {
     await this.reloadAll();
   }
 
+  private askRemoveCredential(item: SshCredentialMeta): void {
+    const connection = this.connectionSeq;
+    const hostId = this.hostId;
+    const current = (): boolean => this.alive && this.hostId === hostId && connection === this.connectionSeq &&
+      this.viewMode === 'credentials' && !this.credSheetOpen && !this.deletingCred && this.isOnline() &&
+      this.activeCredentials().some((c: SshCredentialMeta) =>
+        c.id === item.id && c.updatedAt === item.updatedAt && c.label === item.label);
+    if (!current()) return;
+    const words = providersThemesStrings(this.lang);
+    showAppAlert(this.getUIContext(), {
+      title: sshDeleteCredentialTitle(item.label, this.lang),
+      message: sshDeleteCredentialMessage(this.lang),
+      primaryButton: { value: words.cancel, action: (): void => {} },
+      secondaryButton: {
+        value: words.deleteLabel,
+        fontColor: this.palette.dangerStrong,
+        action: (): void => { void this.removeCredential(item.id); },
+      },
+    }, current, (): void => this.askRemoveCredential(item));
+  }
+
   private async removeCredential(id: string): Promise<void> {
-    await this.applyMutation(deleteSshCredential(this.rpc(), id));
+    if (this.deletingCred) return;
+    const connection = this.connectionSeq;
+    this.deletingCred = true;
+    try {
+      await this.applyMutation(deleteSshCredential(this.rpc(), id));
+    } finally {
+      if (connection === this.connectionSeq) this.deletingCred = false;
+    }
   }
 
   private async loadAudit(): Promise<void> {
@@ -1677,10 +1710,12 @@ export struct SshServersPage {
                 .borderRadius(999)
                 .height(30)
                 .padding({ left: 10, right: 10 })
-                .onClick(() => { void this.removeCredential(c.id); })
+                .enabled(!this.deletingCred && this.isOnline())
+                .onClick(() => this.askRemoveCredential(c))
             }
             .width('100%')
             .padding({ left: 16, right: 14, top: 13, bottom: 13 })
+            .enabled(!this.deletingCred)
             .onClick(() => this.openEditCredential(c))
           }, (c: SshCredentialMeta) => `${c.id}:${c.updatedAt}:${c.label}:${c.authType}`)
         }

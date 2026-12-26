@@ -848,6 +848,58 @@ for (const action of ['delete', 'import', 'toggle', 'trust']) {
   });
 }
 
+test('SSH credential deletion asks by name, allows cancellation and waits for the result', async () => {
+  for (const lang of ['en', 'zh-CN']) {
+    const answer = Promise.withResolvers();
+    const ids = [];
+    const mac = paired({ 'sshVault.get': SSH_LIST, 'sshVault.deleteCredential': ({ id }) => {
+      ids.push(id);
+      return answer.promise;
+    } });
+    const page = await openPage(SshServersPage, mac, lang);
+    page.viewMode = 'credentials';
+    const dialogs = [];
+    page.getUIContext = () => ({ showAlertDialog: dialog => dialogs.push(dialog) });
+    const words = parts.providersThemesStrings(lang);
+    await press(page, words.deleteLabel);
+    assert.deepEqual(ids, []);
+    assert.ok(dialogs[0].title.includes(SSH_LOGIN.name));
+    assert.ok(dialogs[0].title.includes(words.deleteLabel));
+    dialogs[0].primaryButton.action();
+    dialogs[0].secondaryButton.action();
+    await press(page, words.deleteLabel);
+    assert.deepEqual(ids, []);
+    dialogs[1].secondaryButton.action();
+    dialogs[1].secondaryButton.action();
+    await settled();
+    assert.deepEqual(ids, [SSH_LOGIN.id]);
+    assert.ok(!controls(page).some(c => c.label === words.deleteLabel));
+    answer.resolve(rpcError('internal', REASON));
+    await settled();
+    await press(page, words.deleteLabel);
+    assert.equal(dialogs.length, 3);
+  }
+});
+
+test('SSH a changed credential or connection invalidates a pending deletion', async () => {
+  const mac = paired({ 'sshVault.get': SSH_LIST });
+  const page = await openPage(SshServersPage, mac);
+  page.viewMode = 'credentials';
+  let dialog;
+  page.getUIContext = () => ({ showAlertDialog: value => { dialog = value; } });
+  await press(page, 'Delete');
+  mac.handlers['sshVault.get'] = { ...SSH_LIST, credentials: [{ ...SSH_LOGIN, updatedAt: 124 }] };
+  await page.reloadAll();
+  dialog.secondaryButton.action();
+  await press(page, 'Delete');
+  mac.setOnline(false);
+  mac.setOnline(true);
+  await settled();
+  dialog.secondaryButton.action();
+  await settled();
+  assert.ok(!mac.asked.includes('sshVault.deleteCredential'));
+});
+
 test('SSH deleting the last login and server leaves an empty list despite an older read failing', async () => {
   const mac = paired({ 'sshVault.get': { ...SSH_VAULT, credentials: [SSH_LOGIN] },
     'sshVault.deleteServers': { ...SSH_VAULT, servers: [], credentials: [SSH_LOGIN] },
