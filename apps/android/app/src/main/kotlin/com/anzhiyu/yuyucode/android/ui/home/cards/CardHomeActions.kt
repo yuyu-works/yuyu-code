@@ -115,12 +115,14 @@ internal fun CardHomeControls(
             } else {
                 if (chat != null && bot != null) {
                     DropdownMenuItem(
-                        text = { Text(YuyuStrings.t("Rename chat")) }, enabled = online,
+                        text = { Text(YuyuStrings.t("Rename chat"), color = colors.ink) }, enabled = online,
+                        leadingIcon = { YuyuIconView(YuyuIcon.Edit, tint = colors.ink) },
                         onClick = { menu = false; prompt = ChatPrompt.Rename },
                     )
                     if (chat.isDefaultCandidate && !bot.isDefaultChat(chat)) {
                         DropdownMenuItem(
-                            text = { Text(YuyuStrings.t("Set as default chat")) }, enabled = online,
+                            text = { Text(YuyuStrings.t("Set as default chat"), color = colors.ink) }, enabled = online,
+                            leadingIcon = { YuyuIconView(YuyuIcon.Chat, tint = colors.ink) },
                             onClick = {
                                 menu = false
                                 app.launchPersistentAction { host.setBotDefaultChat(bot.id, chat.id).onFailure(::report) }
