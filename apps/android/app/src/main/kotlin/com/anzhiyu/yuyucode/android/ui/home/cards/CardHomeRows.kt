@@ -15,6 +15,7 @@ internal data class CardHomeRow(
     val bot: HomeBotItem? = null,
     val project: HomeProject? = null,
     val channel: String? = null,
+    val batch: List<CardHomeRow> = emptyList(),
     val waiting: Int = 0,
     val request: String? = null,
     val running: Int = if (node.running) 1 else 0,
@@ -31,7 +32,20 @@ internal data class CardHomeRow(
         val session = node.runningSession ?: node.session
         val time = formatShortAgo(session?.updatedAt ?: chat?.updatedAt ?: node.updatedAt, nowMs)
         return when {
-            waiting > 0 -> listOfNotNull(YuyuStrings.t("Waiting for approval"), request).distinct().joinToString(" · ")
+            batch.isNotEmpty() -> listOfNotNull(
+                if (running > 0) YuyuStrings.tf("%lld running", running) else null,
+                if (waiting > 0) YuyuStrings.tf("%lld need you", waiting) else null,
+                YuyuStrings.tf("^[%lld session](inflect: true) (Home)", batch.size),
+            ).joinToString(" · ")
+            waiting > 0 && !node.ownWaits && node.children.any { it.waits } ->
+                if (waiting == 1) YuyuStrings.t("1 sub-session needs you")
+                else YuyuStrings.tf("^[%lld sub-session](inflect: true) need you", waiting)
+            waiting > 0 -> listOfNotNull(
+                YuyuStrings.t(if (node.isTask) "Needs you" else "Waiting for approval (Home)"),
+                request?.takeIf { it.isNotBlank() },
+            ).distinct().joinToString(" · ")
+            running > 0 && !node.ownRuns && node.children.any { it.running } ->
+                YuyuStrings.tf("^[%lld sub-session](inflect: true) running", node.children.count { it.running })
             running > 0 -> listOfNotNull(
                 YuyuStrings.t("Running"),
                 session?.plan?.current?.text?.takeIf { it.isNotBlank() }
@@ -39,7 +53,11 @@ internal data class CardHomeRow(
                     ?: session?.description?.takeIf { it.isNotBlank() },
                 session?.activeRunPlan()?.let { "${it.number}/${it.total}" },
             ).joinToString(" · ")
-            node.stoppedReason != null -> formatAbnormalTurnLine(session?.lastTurn, nowMs)?.first ?: YuyuStrings.t("Failed")
+            node.stoppedReason != null -> listOfNotNull(
+                YuyuStrings.t("Failed (Home)"), formatAbnormalTurnLine(session?.lastTurn, nowMs)?.first
+                    ?: node.task?.steps?.firstOrNull { it.state == StepState.ERROR }?.name,
+            ).joinToString(" · ")
+            node.task?.status == TaskStatus.DONE -> YuyuStrings.t("Done") + " · " + time
             session?.endedReason == LastTurn.Reason.END_TURN -> YuyuStrings.t("Done") + " · " + time
             else -> time
         }
@@ -54,9 +72,10 @@ internal data class CardHomeSection(
     val project: HomeProject? = null,
     val dispatched: List<CardHomeRow> = emptyList(),
 ) {
-    val running get() = rows.sumOf { it.running } + dispatched.sumOf { it.running }
-    val waiting get() = rows.sumOf { it.waiting } + dispatched.sumOf { it.waiting }
-    val active get() = rows.any { it.priority < 3 } || dispatched.any { it.priority < 3 }
+    val count = rows.sumOf { it.batch.size.coerceAtLeast(1) } + (project?.nodes?.count { it.pinnedAt != null } ?: 0)
+    val running = rows.sumOf { it.running } + dispatched.sumOf { it.running }
+    val waiting = rows.sumOf { it.waiting } + dispatched.sumOf { it.waiting }
+    val active = rows.any { it.priority < 3 } || dispatched.any { it.priority < 3 }
 }
 
 internal data class CardHomeRows(
@@ -105,7 +124,8 @@ internal fun cardHomeRows(
     val questions = Questions(needs)
     val dispatch = CardHomeDispatch(snapshot, bots, questions)
     val pinned = mutableListOf<CardHomeRow>()
-    val projects = snapshot.allDisplayedItems.distinctBy { it.id }.map { project ->
+    val hiddenWithWork = snapshot.allFlatEditableItems.filter { it.id in dispatch.byProject && it.nodes.isEmpty() }
+    val projects = (snapshot.allDisplayedItems + hiddenWithWork).distinctBy { it.id }.map { project ->
         val rows = project.orderedTreeNodes.mapNotNull { node ->
             val asks = questions.forNode(node)
             val row = CardHomeRow(
@@ -120,7 +140,13 @@ internal fun cardHomeRows(
                 null
             }
         }
-        CardHomeSection(homeProjectFoldKey(project.host.id, project.project?.path), project.host, rows, project = project)
+        val work = dispatch.projectRows(project)
+        val entries = if (work.isEmpty()) rows else {
+            val combined = rows + work
+            if (project.currentSessionSort == SessionSort.ACTIVITY) combined.sortedByDescending { it.node.updatedAt }
+            else combined
+        }
+        CardHomeSection(homeProjectFoldKey(project.host.id, project.project?.path), project.host, entries, project = project)
     }
     // DeviceCache has already applied BotChatsOrder. Use that snapshot for both marks and chat names.
     val sessions = snapshot.groups.associate { it.id to it.hostState.sessions.associateBy { session -> session.id } }
