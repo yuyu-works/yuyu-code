@@ -1,6 +1,12 @@
 // Host-side security gate, single-controller mutex, Computer Use coordinator, and dual-path
 // transport (RPC + raw binary Data Lane) for Yuyu Code Remote Desktop (`sh.kettu.remote-desktop`).
 
+import {
+  connectLanePort,
+  type DataLaneOutputSink,
+  type RemoteDesktopLanePortMessage,
+  viewerCapabilities,
+} from './lane-port'
 import { desktopReason } from '@shared/message-templates'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -167,14 +173,7 @@ export interface RemoteDesktopHostServiceDeps {
   log?: NativePluginLogger
 }
 
-/** Messages carried over a cross-process binary Data Lane bridge port (`remote-host` <-> `main`). */
-export type RemoteDesktopLanePortMessage =
-  | { type: 'lane.data'; data: Uint8Array }
-  | { type: 'lane.backpressure'; bufferedBytes: number }
-  | { type: 'lane.end' }
-  | { type: 'lane.close'; error?: PortError }
-  | { type: 'lane.ack'; ok: true }
-  | { type: 'lane.ack'; ok: false; error: PortError }
+export type { RemoteDesktopLanePortMessage } from './lane-port'
 
 interface ClientPortEntry {
   readonly port: PortChannel
@@ -240,12 +239,6 @@ interface ViewerRecord {
   /** True from a `no_active_display` notice until a display is back. */
   noActiveDisplayNotified?: boolean
   closing: boolean
-}
-
-interface DataLaneOutputSink {
-  write(data: Uint8Array): Promise<void>
-  close(error?: PortError): void
-  bufferedBytes?(): number
 }
 
 interface VideoAckMetrics {
@@ -1303,92 +1296,38 @@ export class RemoteDesktopHostService {
     }
 
     const fullCaller: RemoteDesktopCaller = { ...caller, kind: 'remote' }
-    const dataListeners = new Set<(chunk: Uint8Array) => void>()
-    const closeListeners = new Set<() => void>()
-    let closed = false
-    let handshakeAckSent = false
-    let reportedBufferedBytes = 0
-
-    const notifyClosed = (): void => {
-      if (closed) return
-      closed = true
-      dataListeners.clear()
-      const listeners = [...closeListeners]
-      closeListeners.clear()
-      for (const listener of listeners) listener()
-    }
-
-    const sink: DataLaneOutputSink = {
-      write: async (data) => {
-        if (closed) return
-        port.send({ type: 'lane.data', data })
-      },
-      close: (error) => {
-        if (closed) return
-        closed = true
-        dataListeners.clear()
-        closeListeners.clear()
-        port.send({ type: 'lane.close', ...(error ? { error } : {}) })
-        port.close()
-      },
-      bufferedBytes: () => reportedBufferedBytes,
-    }
-
-    port.onMessage((raw) => {
-      if (closed || !raw || typeof raw !== 'object') return
-      const msg = raw as RemoteDesktopLanePortMessage
-      if (msg.type === 'lane.data' && msg.data instanceof Uint8Array) {
-        for (const listener of [...dataListeners]) listener(msg.data)
-      } else if (
-        msg.type === 'lane.backpressure' &&
-        typeof msg.bufferedBytes === 'number' &&
-        Number.isFinite(msg.bufferedBytes) &&
-        msg.bufferedBytes >= 0
-      ) {
-        reportedBufferedBytes = msg.bufferedBytes
-      } else if (msg.type === 'lane.end' || msg.type === 'lane.close') {
-        notifyClosed()
-      }
-    })
-    port.onClose(() => {
-      notifyClosed()
-    })
-
-    void this.attachDataLane(
-      fullCaller,
-      channel,
-      meta,
-      sink,
-      (listener) => {
-        if (closed) return
-        dataListeners.add(listener)
-      },
-      (listener) => {
-        if (closed) {
-          listener()
-          return
-        }
-        closeListeners.add(listener)
-      },
-      () => handshakeAckSent,
-    ).then(
-      ({ afterAccept }) => {
-        if (!closed) {
-          handshakeAckSent = true
-          port.send({ type: 'lane.ack', ok: true })
-          afterAccept()
+    connectLanePort(
+      port,
+      meta?.media === true &&
+        (caller.via === 'p2p' || caller.via === 'direct') &&
+        caller.rdSessionId === undefined,
+      caller.via === 'direct',
+      async (sink, onData, onClose, accepted) => {
+        const { viewer, afterAccept } = await this.attachDataLane(
+          fullCaller,
+          channel,
+          meta,
+          sink,
+          onData,
+          onClose,
+          accepted,
+        )
+        if (
+          channel !== REMOTE_DESKTOP_VIDEO_CHANNEL ||
+          !sink.media ||
+          !this.pluginState.capabilities.includes('video.rate')
+        )
+          return { afterAccept }
+        return {
+          afterAccept,
+          quality: () => viewer.quality,
+          current: () => viewer.dataLaneVideo === sink && !viewer.closing,
+          requestKey: () =>
+            void this.handleDataLaneControlMessage(viewer, { type: 'video.requestKeyframe' }),
+          rate: (message) => void this.sendPluginControl(viewer, message).catch(() => {}),
         }
       },
-      (error) => {
-        const portErr = toPortError(error)
-        if (!closed) {
-          closed = true
-          dataListeners.clear()
-          closeListeners.clear()
-          port.send({ type: 'lane.ack', ok: false, error: portErr })
-          port.close()
-        }
-      },
+      toPortError,
     )
   }
 
@@ -1541,6 +1480,7 @@ export class RemoteDesktopHostService {
       // Viewers read the reason in these words when the goodbye got lost on a full line.
       viewer.dataLaneVideo?.close({ code: 'unavailable', message: `Closed: ${reason}` })
       viewer.dataLaneControl?.close({ code: 'unavailable', message: `Closed: ${reason}` })
+      await this.drainPluginControls(viewer)
       await viewer.pluginStreams.close().catch(() => {})
     }
 
@@ -1690,7 +1630,10 @@ export class RemoteDesktopHostService {
         const viewer = this.requireOwnedViewer(caller, viewerId)
         const qualityChanged = viewer.quality !== record.quality
         viewer.quality = record.quality
-        if (qualityChanged) this.invalidateCachedConfig(viewer)
+        if (qualityChanged) {
+          this.invalidateCachedConfig(viewer)
+          viewer.dataLaneVideo?.limits?.(viewer.quality)
+        }
         await this.sendPluginControl(viewer, {
           type: 'session.setQuality',
           quality: record.quality,
@@ -2215,7 +2158,7 @@ export class RemoteDesktopHostService {
         height: targetViewer.height,
         activeController: this.activeControllerInfo(),
         agentOperator: this.currentAgentOperator(),
-        capabilities: [...this.pluginState.capabilities],
+        capabilities: viewerCapabilities(this.pluginState.capabilities, sink),
         clipboard: targetViewer.clipboard && this.sharesClipboard(),
       })
       this.syncClipboard()
@@ -2332,7 +2275,10 @@ export class RemoteDesktopHostService {
       case 'session.setQuality': {
         const qualityChanged = viewer.quality !== parsed.quality
         viewer.quality = parsed.quality
-        if (qualityChanged) this.invalidateCachedConfig(viewer)
+        if (qualityChanged) {
+          this.invalidateCachedConfig(viewer)
+          viewer.dataLaneVideo?.limits?.(viewer.quality)
+        }
         await this.sendPluginControl(viewer, {
           type: 'session.setQuality',
           quality: parsed.quality,
@@ -2689,7 +2635,7 @@ export class RemoteDesktopHostService {
       width: viewer.width,
       height: viewer.height,
       activeController: this.activeControllerInfo(),
-      capabilities: [...this.pluginState.capabilities],
+      capabilities: viewerCapabilities(this.pluginState.capabilities),
     }
   }
 
@@ -2875,7 +2821,7 @@ export class RemoteDesktopHostService {
             mode: viewer.mode,
             activeController: this.activeControllerInfo(),
             agentOperator: this.currentAgentOperator(),
-            capabilities: [...this.pluginState.capabilities],
+            capabilities: viewerCapabilities(this.pluginState.capabilities, viewer.dataLaneControl),
             clipboard: viewer.clipboard && this.sharesClipboard(),
           })
           // The helper is ready before it captures anything, so this holds with no picture too.

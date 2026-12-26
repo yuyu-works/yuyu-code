@@ -104,6 +104,7 @@ export const REMOTE_DESKTOP_CLICKS_CAPABILITY = 'input.clicks'
 export const REMOTE_DESKTOP_CAPABILITIES = [
   REMOTE_DESKTOP_CLICKS_CAPABILITY,
   'cursor.image',
+  'video.rate',
 ] as const
 /**
  * A host names this in `welcome.features` when it reads `replaces` on an open request, over RPC and
@@ -112,6 +113,7 @@ export const REMOTE_DESKTOP_CAPABILITIES = [
  * back what it may, and either one would undo the owner's "Read-only". They are for the user asking.
  */
 export const REMOTE_DESKTOP_REPLACES_FEATURE = 'remote-desktop-replaces'
+export const REMOTE_DESKTOP_MEDIA_FEATURE = 'remote-desktop-media'
 export type RemoteDesktopMouseAction = (typeof REMOTE_DESKTOP_MOUSE_ACTIONS)[number]
 
 export const REMOTE_DESKTOP_KEY_ACTIONS = ['down', 'up', 'press'] as const
@@ -407,6 +409,7 @@ export type RemoteDesktopHostToPluginControl =
   | { type: 'session.setLocalCursor'; localCursor: boolean }
   | { type: 'video.pause'; paused: boolean }
   | { type: 'video.requestKeyframe' }
+  | { type: 'video.rate'; bitrateBps?: number; fps?: number }
   | {
       type: 'video.ack'
       seq: number
