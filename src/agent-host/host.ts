@@ -7692,6 +7692,10 @@ export class AgentHost {
     call.settle(answer)
   }
 
+  private canConfirmPluginKeys(device: PortDevice | null): boolean {
+    return device?.browser === true && !this.options.isDesktopApp && !this.options.hasMainBrowser
+  }
+
   /** Low-level settings call returning the full `SettingsCallAnswer` (including `addedAgentId`). */
   private settingsCallRaw(call: SettingsCall): Promise<SettingsCallAnswer> {
     const callId = this.nextSettingsCall++
@@ -11949,7 +11953,17 @@ export class AgentHost {
       'market.search': ({ query }) => this.marketCatalog.search(query),
       'market.keys': () => keyState(this.settings.marketplace.mcp, this.marketKeys),
       'market.heldKeys': (_, { device }) =>
-        heldKeyState(this.settings.marketplace.mcp, this.marketKeys, device === null),
+        heldKeyState(
+          this.settings.marketplace.mcp,
+          this.marketKeys,
+          device === null,
+          this.canConfirmPluginKeys(device),
+        ),
+      'market.confirmPluginKeys': async ({ serverId, now }, { device }) => {
+        if (!this.canConfirmPluginKeys(device))
+          throw new HostError('forbidden', t('hostError.confirmKeyHere'))
+        await this.settingsCall({ kind: 'confirmPluginKeys', serverId, now })
+      },
       'market.discoverMcp': () => this.mcpDiscovery.scan(),
       'market.dismissMcpNotice': ({ id }) => this.mcpDiscovery.dismiss(id),
       'market.importMcp': ({ choices }) => this.installMcp(this.mcpDiscovery.prepare(choices)),

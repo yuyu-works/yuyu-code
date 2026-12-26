@@ -5,6 +5,8 @@ import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { InstalledYuyuPlugin, PluginContents, PluginPlan } from '@shared/plugins'
 import { parseTemplate } from '@shared/theme-components/template'
+import { McpHeldKeys } from '@renderer/features/marketplace/mcp-held-keys'
+import { HostScopeContext, LOCAL_SCOPE } from '@renderer/stores/host-scope'
 import { NativeInstallDialog } from '@renderer/features/marketplace/native-install-dialog'
 import { PluginConsent, PluginUpdateDialog } from '@renderer/features/marketplace/plugin-install'
 import { useThemeComponentsStore } from '@renderer/features/theme-components/active'
@@ -118,6 +120,47 @@ describe('plugin consent high-risk warnings and protected surface', () => {
     expect(row.dataset.risk).toBe('high')
     expect(row.querySelector('.mx-sheet-li__s')?.getAttribute('data-alarming')).toBe('true')
     expect(root.querySelector('.mx-sheet-foot__note')?.textContent).toContain('outside')
+  })
+
+  it('confirms the displayed plugin destination on the connected host', async () => {
+    useThemeComponentsStore.setState({ active: {} })
+    const request = vi.fn().mockResolvedValue(undefined)
+    const id = 'plugin:p0123456789ab:notes'
+    const now = ['https://notes.example.com', '${TEAM}']
+    const card = (supported: boolean) => (
+      <HostScopeContext value={{ ...LOCAL_SCOPE, hostId: 'remote', request }}>
+        <McpHeldKeys
+          server={{
+            id,
+            name: 'notes',
+            title: 'Notes',
+            source: 'plugin',
+            version: null,
+            spec: {
+              type: 'http',
+              transport: 'sse',
+              url: now[0]!,
+              headers: [{ name: 'Team', value: '${TEAM}' }],
+            },
+            agents: 'all',
+            on: true,
+          }}
+          held={{
+            names: ['${TEAM}'],
+            now,
+            given: [],
+            ...(supported ? { confirmOnHost: true } : {}),
+          }}
+          editInputs={vi.fn()}
+          editServer={vi.fn()}
+        />
+      </HostScopeContext>
+    )
+    const view = render(card(false))
+    expect(view.queryByText('Use saved keys')).toBeNull()
+    view.rerender(card(true))
+    await act(async () => view.getByText('Use saved keys').click())
+    expect(request).toHaveBeenCalledWith('market.confirmPluginKeys', { serverId: id, now })
   })
 
   it('shows the risk and domain for native plugin permissions', () => {

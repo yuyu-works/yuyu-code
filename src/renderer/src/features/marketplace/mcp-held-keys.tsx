@@ -7,12 +7,12 @@ import { toast } from '@renderer/components/ui/toast'
 import { SetButton } from '@renderer/features/settings/controls'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostContext, useHostHas } from '@renderer/lib/host-features'
+import { useHostScope } from '@renderer/stores/host-scope'
 import { currentLocale } from '@renderer/lib/i18n'
 
 /**
  * Shown while a server's saved keys are not confirmed for its address or command and wait for the
- * user. The computer that keeps them takes the confirmation from its own window alone, which the
- * daemon does not have.
+ * user. A daemon may offer a connected desktop confirmation for a plugin server.
  */
 export function McpHeldKeys({
   server,
@@ -26,11 +26,14 @@ export function McpHeldKeys({
   editServer: () => void
 }) {
   const { t } = useTranslation('marketplace')
+  const scope = useHostScope()
   const onHost = useHostContext()
   const isDaemon = useHostHas('remoteSwitch') === false
   const [busy, setBusy] = useState(false)
   const { spec } = server
   const isHere = onHost.context === undefined
+  const remote = !isHere && held.confirmOnHost === true && server.source === 'plugin'
+  const canConfirm = isHere || remote
   const kind = spec.type === 'http' ? 'address' : 'command'
   const values = spec.type === 'http' ? spec.headers : spec.env
   const isHeld = ({ name }: { name: string }) => held.names.includes(name)
@@ -49,7 +52,9 @@ export function McpHeldKeys({
   const confirm = async () => {
     setBusy(true)
     try {
-      await window.kettu.marketplace.confirmKeys(server.id, held.now)
+      if (remote)
+        await scope.request('market.confirmPluginKeys', { serverId: server.id, now: held.now })
+      else await window.kettu.marketplace.confirmKeys(server.id, held.now)
     } catch (error) {
       toast(
         t('toast.changeFailed', { name: server.title, error: errorMessage(error) }),
@@ -67,10 +72,10 @@ export function McpHeldKeys({
       <span className="k-alert__body">
         <b>{t(`mcp.heldKeys.title.${held.given.length > 0 ? kind : 'unknown'}`)}</b>
         <small>
-          {isDaemon
+          {isDaemon && !remote
             ? t(`mcp.heldKeys.${kind}Daemon`, { names })
             : t(`mcp.heldKeys.${kind}`, {
-                ...onHost,
+                ...(remote ? {} : onHost),
                 names,
                 otherwise: t(`mcp.heldKeys.${change ? 'change' : 'uninstall'}`),
               })}
@@ -85,7 +90,7 @@ export function McpHeldKeys({
           <small>{t('mcp.heldKeys.given', { given: list(held.given) })}</small>
         )}
       </span>
-      {isHere && (
+      {canConfirm && (
         <SetButton size="sm" className="shrink-0" loading={busy} onClick={() => void confirm()}>
           {t('mcp.heldKeys.confirm')}
         </SetButton>
@@ -94,7 +99,7 @@ export function McpHeldKeys({
         <SetButton
           size="sm"
           className="shrink-0"
-          variant={isHere ? 'ghost' : undefined}
+          variant={canConfirm ? 'ghost' : undefined}
           onClick={change}
         >
           {t('redesign.mcpPage.changeKeys')}
