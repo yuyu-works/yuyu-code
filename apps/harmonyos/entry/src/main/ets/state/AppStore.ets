@@ -6628,6 +6628,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const target = this.target(fullSessionId);
     if (target === undefined) throw new Error('Host is offline');
     const entry = this.botApproval(fullSessionId, entryId)?.botTargetAccess;
+    if (decision !== 'decline' && entry?.unregisterProjectOnly === true) throw new AnswerNotShown(entryId);
     if (decision !== 'decline' && (level ?? entry?.level) === 'full') {
       const before = JSON.stringify(entry);
       if (!await securityLock.mayChooseFullAccess(fullAccessVerifyPrompt(this.effectiveAppLanguage())) ||
@@ -7511,7 +7512,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   private setPendingBotAsk(fullId: string, ask: PendingBotAsk): void {
     const existing = this.botPendingAsks[fullId];
     if (existing !== undefined && existing.requestId === ask.requestId && existing.headline === ask.headline &&
-      existing.command === ask.command) return;
+      existing.command === ask.command && (ask.botTargetAccess?.unregisterProjectOnly !== true ||
+        JSON.stringify(existing.botTargetAccess) === JSON.stringify(ask.botTargetAccess))) return;
     const next: Record<string, PendingBotAsk> = {};
     for (const k of Object.keys(this.botPendingAsks)) next[k] = this.botPendingAsks[k];
     next[fullId] = ask;
@@ -7558,6 +7560,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       this.clearPendingBotAsk(ask.fullSessionId);
     } else if (ask.kind === 'bot_target_access' && ask.botTargetAccess !== undefined) {
       const ta = ask.botTargetAccess;
+      if (approve && ta.unregisterProjectOnly === true) throw new AnswerNotShown(ask.requestId);
       const registerOnly = ta.registerProjectOnly === true;
       const decision: BotTargetAccessDecision = approve
         ? (registerOnly ? 'allow_permanent' : 'allow_once')

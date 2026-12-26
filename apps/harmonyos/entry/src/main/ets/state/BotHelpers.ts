@@ -1,6 +1,7 @@
 // Pure helper functions for aggregating waiting Bot work sessions, discovered targets,
 // and in-place pending approval extraction (mirrors Kettu for iOS BotChatView / BotsListView / BotBadges).
 
+import { botRemovalTitle } from '../yuyu/YuyuBotRemovalText';
 import {
   allBotChats,
   asksForAccess,
@@ -227,7 +228,7 @@ export function extractPendingAsk(
       entry.botTargetAccess.outcome === undefined) {
       const ta = entry.botTargetAccess;
       const target = ta.requestedProjectName ?? ta.hostName;
-      const headline = ta.handoff !== undefined
+      const headline = ta.unregisterProjectOnly === true ? botRemovalTitle('en') : ta.handoff !== undefined
         ? handoffTitleText(ta.handoff, 'en')
         : (ta.registerProjectOnly === true
           ? (target.length > 0 ? `Register ${target} as project` : 'Register folder as project')
