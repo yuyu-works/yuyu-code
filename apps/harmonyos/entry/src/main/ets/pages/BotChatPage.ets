@@ -7,6 +7,7 @@
 // - Active chat: embeds SessionDetailPage with BotLiveWorkStrip and BotWorkApprovalDock.
 // - Visibility & unread sync via store.botAppear / store.botDisappear.
 
+import { showAppAlert } from '../state/AppAlert';
 import { securityLock } from '../state/SecurityLockStore';
 import { fullAccessVerifyPrompt } from '../yuyu/YuyuNewBotText';
 import { common } from '@kit.AbilityKit';
@@ -88,6 +89,7 @@ const LONG_PASTE_THRESHOLD: number = 10000;
 
 @Component
 export struct BotChatPage {
+  private closed: boolean = false;
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   @ObjectLink @Watch('onStoreChanged') store: AppStore;
   @Prop hostId: string;
@@ -178,6 +180,7 @@ export struct BotChatPage {
   }
 
   aboutToDisappear(): void {
+    this.closed = true;
     this.shownChat = '';
     this.pendingActions.dispose();
     if (this.screenId.length > 0) {
@@ -868,26 +871,38 @@ export struct BotChatPage {
       ? this.store.findSession(`${this.hostId}/${chat.sessionId}`)?.title
       : undefined;
     const title = botChatDisplayTitle(chat, sessTitle, this.lang());
-    this.getUIContext().showAlertDialog({
+    const hostId = this.hostId;
+    const botId = bot.id;
+    const chatId = chat.id;
+    const find = (current: BotView): BotChat | undefined => botChatById(current, chatId);
+    showAppAlert(this.getUIContext(), {
       title: s.deleteChatTitle.replace('{title}', title),
       message: s.deleteChatBody.replace('{name}', bot.name),
       primaryButton: { value: s.cancel, action: (): void => {} },
       secondaryButton: {
         value: s.deletePermanently,
         fontColor: this.palette.dangerStrong,
-        action: (): void => { void this.performDeleteChat(bot, chat, goBackAfter); },
+        action: (): void => { void this.performDeleteChat(hostId, bot, chat, goBackAfter); },
       },
-    });
+    }, (): boolean => !this.closed && this.hostId === hostId && this.botId === botId &&
+      this.liveBot() !== undefined && find(this.liveBot()!) !== undefined &&
+      (!goBackAfter || this.liveChat()?.id === chatId),
+      (): void => {
+        const current = this.liveBot();
+        if (current === undefined) return;
+        const next = find(current);
+        if (next !== undefined) this.confirmDeleteChat(current, next, goBackAfter);
+      });
   }
 
-  private async performDeleteChat(bot: BotView, chat: BotChat, goBackAfter: boolean): Promise<void> {
+  private async performDeleteChat(hostId: string, bot: BotView, chat: BotChat, goBackAfter: boolean): Promise<void> {
     if (!this.hostConnected()) return;
     const wasDefault = isBotDefaultChat(bot, chat);
     const title = botChatDisplayTitle(chat, undefined, this.lang());
     await this.pendingActions.run(
       'chat:delete',
       async (): Promise<void> => {
-        const updated = await this.store.deleteBotChat(this.hostId, bot.id, chat.id);
+        const updated = await this.store.deleteBotChat(hostId, bot.id, chat.id);
         const s = botV2Strings(this.lang());
         const nextDefault = defaultBotChat(updated);
         const msg = (wasDefault && nextDefault !== undefined && nextDefault.id !== chat.id)
@@ -896,7 +911,7 @@ export struct BotChatPage {
               .replace('{next}', botChatDisplayTitle(nextDefault, undefined, this.lang()))
           : s.deletedToast.replace('{title}', title);
         this.store.showToast(msg, '', undefined, 'trash');
-        if (goBackAfter) this.onBack();
+        if (goBackAfter && !this.closed && this.hostId === hostId && this.botId === bot.id) this.onBack();
       },
       {
         groupKey: 'chat_action',

@@ -24,6 +24,7 @@ import java.nio.charset.CodingErrorAction
 import java.util.Locale
 import kotlin.math.ceil
 import kotlin.math.floor
+import kotlin.math.roundToInt
 
 /** 主中继返回或主机在通道转发的已签名中继区域列表信封。 */
 @Serializable
@@ -663,6 +664,12 @@ object RelayRegions {
     /** How much slower a region counts than its round trip: an ordinary sponsor node alone does. */
     private fun handicapMs(region: ListedRegion): Int =
         if (region.isSponsor && region.proPool != ProSponsorPool.PREMIUM) SPONSOR_HANDICAP_MS else 0
+
+    /** The device leg for rank, fastest and legs. A failed first pass stays unavailable. */
+    internal fun wait(rtt: Int?, known: RoundTrips?): Int? {
+        if (rtt == null || known == null) return rtt
+        return (known.usual + known.extra * PathTimes.WAIT_WEIGHT).roundToInt()
+    }
 
     /**
      * Orders a host's regions by composite stability score (sweet-spot compressed whole-path RTT +

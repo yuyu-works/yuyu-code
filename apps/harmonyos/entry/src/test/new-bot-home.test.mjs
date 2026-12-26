@@ -968,3 +968,31 @@ test('switching computers discards verified Full chat access', async () => {
   assert.equal(page.verifiedFullChatLevel, false);
   assert.notEqual(page.chatLevel, 'full');
 });
+
+test('Renew the home computer confirmation and continue with the next grant', async () => {
+  const dialogs = [];
+  const securityLock = {
+    lockCount: 0, locked: false, snapshot() { return { locked: this.locked }; },
+    async confirmRoutineFullAccess() { return true; },
+  };
+  const page = newBotForm({ securityLock }, {
+    getUIContext: () => ({ showAlertDialog: (options) => dialogs.push(options) }),
+  });
+  page.chatLevel = 'full';
+  page.grants = [{ kind: 'computer', hostId: null, hostName: 'First', level: 'full' }];
+  page.selectHomeHost(page.store.hosts[1]);
+  assert.equal(dialogs.length, 1);
+  securityLock.lockCount++;
+  page.name = 'Updated';
+  dialogs[0].secondaryButton.action();
+  await Promise.resolve();
+  assert.notEqual(page.chatLevel, 'full');
+  assert.match(dialogs[1].message, /Updated/);
+  dialogs[1].primaryButton.action();
+  assert.equal(dialogs.length, 3);
+  securityLock.lockCount++;
+  securityLock.locked = true;
+  dialogs[2].secondaryButton.action();
+  assert.equal(page.fullConfirmDialogOpen, false);
+  assert.equal(page.grants.length, 0);
+});

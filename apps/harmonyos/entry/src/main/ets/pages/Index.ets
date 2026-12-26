@@ -435,6 +435,7 @@ struct Index {
   @StorageLink(TEAM_INVITE_ARRIVAL_KEY) @Watch('consumeTeamInvite') teamInviteArrival: number = 0;
   @State teamStep: TeamStepView | null = null;
   private teamFlows: TeamFlows | null = null;
+  private teamInviteDraft: string = '';
   private teamFlowServerId: string = '';
   private teamFlowAccountId: string = '';
   private lastPairingRequest: PendingPairingCard | null = null;
@@ -805,7 +806,10 @@ struct Index {
   }
 
   onBackPress(): boolean {
-    if (this.security.locked) return false;
+    if (this.security.locked) {
+      securityLock.cancelAuthentication();
+      return true;
+    }
     if (TEAM_INSTANCES && this.certOverlayOpen) {
       if (handleActiveCertVerifyBackPress()) {
         return true;
@@ -1113,6 +1117,7 @@ struct Index {
         after: (delayMs: number, run: () => void): void => { setTimeout(run, delayMs); },
         show: (view: TeamStepView | null): void => {
           this.teamStep = view;
+          if (view === null ? !this.teamFlows?.isOpen : view.id !== 'invite-entry') this.teamInviteDraft = '';
           if (view === null && this.teamFlows?.isOpen === false) {
             this.teamFlowServerId = '';
             this.teamFlowAccountId = '';
@@ -3629,7 +3634,7 @@ struct Index {
 
       InlineMathHost();
 
-      if (this.store.frontPairingRequest !== null && !this.store.pairingRequestDismissed && !this.security.locked) {
+      if (this.store.frontPairingRequest !== null && !this.store.pairingRequestDismissed) {
         this.PairingRequestOverlay();
       }
 
@@ -3657,6 +3662,8 @@ struct Index {
           textSizeIndex: this.store.textSizeIndex,
           topInset: this.topInset,
           bottomInset: this.bottomInset,
+          inviteText: this.teamInviteDraft,
+          onInviteText: (text: string): void => { this.teamInviteDraft = text; },
           code: (): string => this.teamFlows?.code() ?? '',
           onPress: (act: string, id: string): void => { this.teamFlows?.press(act, id); },
           onType: (text: string): void => { this.teamFlows?.type(text); },
@@ -3716,6 +3723,7 @@ struct Index {
 
       if (this.security.locked) {
         AppLockOverlay({
+          primary: true,
           palette: this.protectedPalette(),
           isDark: this.isDark(),
           strings: this.strings(),
@@ -4482,7 +4490,9 @@ struct Index {
       });
     }
     .width('100%')
-    .height('100%');
+    .height('100%')
+    .enabled(!this.security.locked)
+    .visibility(this.security.locked ? Visibility.Hidden : Visibility.Visible);
   }
 
   @Builder
