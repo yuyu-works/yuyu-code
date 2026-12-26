@@ -862,7 +862,7 @@ export function parseRemoteStatus(
   }
 
   const relayObj = asObject(obj['relay']);
-  const rawRelayState = asString(relayObj?.['state']) || 'off';
+  const rawRelayState = asString(relayObj?.['state']);
   const rawAvailable: JsonLikeValue[] = relayObj !== null && Array.isArray(relayObj['available'])
     ? relayObj['available'] as JsonLikeValue[]
     : [];

@@ -902,3 +902,38 @@ test('BotTasksView, BotAVComponents, ProjectBotsAtWorkSheet, and BotReceiptCard 
   assert.ok(recText.includes('alert-circle'), `expected alert-circle icon in BotReceiptCard: ${recText}`);
   assert.deepEqual(findStatusDots(receipt), [], 'BotReceiptCard must not draw status dot for waiting_user job');
 });
+
+test('relay rows update connection state and node counts on the same page', () => {
+  const page = openRemoteAccessPage({ multiRelay: true, communityState: 'connecting', language: 'en' });
+  const status = page.store.remoteStatusForHost();
+  const node = status.communityRelays[0];
+  assert.match(textOn(page), /Connecting…/);
+  for (const state of ['failed', 'connected']) {
+    status.communityRelays = [{ ...node, state, active: state === 'connected' }];
+    page.store.remoteAccessRevision++;
+    const text = textOn(page);
+    assert.doesNotMatch(text, /Connecting…/);
+    assert.match(text, state === 'failed' ? /Offline/ : /1 nodes online/);
+  }
+  status.communityRelays.push({ ...status.communityRelays[0], id: 'c2' });
+  page.store.remoteAccessRevision++;
+  assert.match(textOn(page), /2 nodes online/);
+  page.aboutToDisappear?.();
+});
+
+test('missing relay status with settings shows a dash until a report arrives', () => {
+  for (const multiRelay of [true, false]) {
+    const page = openRemoteAccessPage({ multiRelay });
+    const report = page.store.remoteStatusForHost;
+    page.store.remoteStatusForHost = () => undefined;
+    const text = textOn(page);
+    assert.doesNotMatch(text, /离线/);
+    assert.match(text, /—/);
+    assert.equal(page.ownStatusLabel(), '—');
+    page.store.remoteStatusForHost = () => kit.parseRemoteStatus({}, '', 'zh-CN', '', '');
+    assert.doesNotMatch(textOn(page), /离线/);
+    page.store.remoteStatusForHost = report;
+    if (multiRelay) assert.match(textOn(page), /离线/);
+    page.aboutToDisappear?.();
+  }
+});
