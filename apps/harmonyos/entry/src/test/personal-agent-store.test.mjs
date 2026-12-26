@@ -199,3 +199,30 @@ test('draft recovery: a later edit to a Bot draft survives the target write', as
   await moving;
   assert.equal(disk.get(from).text, 'Later');
 });
+
+const settleShares = () => new Promise(resolve => setImmediate(resolve));
+
+test('a queued share stays local until the lock notification and resumes once', async () => {
+  const saved = [];
+  const securityLock = { isLocked: true, canProcessShares: false };
+  const { store, calls } = openApp(new Map(), {
+    securityLock, writeOfflineShares: async items => { saved.push(structuredClone(items)); },
+  });
+  store.connections.get('h1').setDesktopLocked = () => {};
+  store.setDesktopLocked(true);
+  const target = bot();
+  store.bots = [target];
+  await store.handOverToBot(target, 'First', 'one', ['file:///staged/a.pdf'], ['a.pdf'], ['file']);
+  await store.handOverToBot(target, 'Second', 'two', [], [], []);
+  await store.flushOfflineBotShares('h1');
+  await settleShares();
+  assert.deepEqual(calls, []);
+  assert.deepEqual(saved.at(-1).map(item => item.status), ['waiting_host', 'waiting_host']);
+  securityLock.isLocked = false;
+  securityLock.canProcessShares = true;
+  store.setDesktopLocked(false);
+  store.setDesktopLocked(false);
+  await settleShares();
+  assert.deepEqual(calls.map(c => c.method), ['attachments.add', 'bots.sendMain', 'bots.sendMain']);
+  assert.deepEqual(saved.at(-1), []);
+});

@@ -71,6 +71,7 @@ export interface BotShareQueueIo {
   changed: (items: QueuedBotShare[]) => void;
   discardFiles: (uris: ReadonlyArray<string>) => void;
   online: (hostId: string) => boolean;
+  canProcess?: () => boolean;
   account: () => ShareAccount;
   /** True only when the computer's own list was read and has no such Bot. */
   botGone: (hostId: string, botId: string) => boolean;
@@ -177,7 +178,7 @@ export class BotShareQueue {
   /** Sends a stopped share again, because the user asked for it. */
   async retry(id: string): Promise<void> {
     const item = this.find(id);
-    if (item === undefined || item.status !== 'failed') return;
+    if (item === undefined || item.status !== 'failed' || this.io.canProcess?.() === false) return;
     this.replace(withStatus(item, 'waiting_host'));
     await this.trySave();
     await this.flush(item.hostId);
@@ -194,7 +195,7 @@ export class BotShareQueue {
       do {
         this.again.delete(hostId);
         let next = this.nextFor(hostId);
-        while (next !== undefined && this.io.online(hostId) && await this.send(next)) {
+        while (next !== undefined && this.io.canProcess?.() !== false && this.io.online(hostId) && await this.send(next)) {
           next = this.nextFor(hostId);
         }
       } while (this.again.has(hostId));
@@ -240,28 +241,38 @@ export class BotShareQueue {
       this.io.dropped(orphans);
       return true;
     }
-    this.replace(withStatus(item, 'sending'));
+    const sending = withStatus(item, 'sending');
+    this.replace(sending);
+    const current = (): boolean => this.find(item.id) === sending;
     try {
       await this.io.save(this.items);
     } catch {
-      this.stop(withStatus(item, 'failed', { kind: 'not_saved' }));
+      if (current()) this.stop(withStatus(item, 'failed', { kind: 'not_saved' }));
       return true;
+    }
+    if (!current()) return true;
+    if (this.io.canProcess?.() === false || !this.ofThisAccount(item)) {
+      this.replace(item);
+      await this.trySave();
+      return false;
     }
     let dispatched = false;
     try {
       await this.io.deliver(item, (): void => {
         // Its account, computer or Bot can go while the files upload.
-        if (this.find(item.id) === undefined) throw new Error('This share was removed.');
+        if (!current() || !this.ofThisAccount(item)) throw new Error('This share was removed.');
+        if (this.io.canProcess?.() === false) throw new Error('offline');
         dispatched = true;
       });
     } catch (error) {
-      if (this.find(item.id) === undefined) return true;
+      if (!current()) return true;
       const next = shareAfterFailure(item, this.io.describe(error as Error), dispatched);
       if (next.status === 'failed') this.stop(next);
       else this.replace(next);
       await this.trySave();
       return next.status === 'failed';
     }
+    if (!current()) return true;
     this.remove([item]);
     await this.trySave();
     this.io.discardFiles(item.fileUris);

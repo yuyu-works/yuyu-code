@@ -1229,6 +1229,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   /** What was shared to Bots and has not reached them, as `botShares` last reported it. */
   offlineBotShares: QueuedBotShare[] = [];
   private botShares: BotShareQueue | null = null;
+  private sharesPaused: boolean = false;
   private botChatsOrder: BotChatsOrder = new BotChatsOrder();
   // Answers taken as they came in, which the calls they answer hand over again.
   private takenBotAnswers: WeakSet<BotView> = new WeakSet();
@@ -5678,6 +5679,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         changed: (items: QueuedBotShare[]): void => { this.offlineBotShares = items; },
         discardFiles: (uris: ReadonlyArray<string>): void => cleanupStagedShareFiles(uris),
         online: (hostId: string): boolean => this.hostOnline(hostId),
+        canProcess: (): boolean => this.canProcessShares(),
         account: (): ShareAccount => shareAccountOf(accountSession.state),
         botGone: (hostId: string, botId: string): boolean =>
           this.botListsRead.has(hostId) && this.botById(hostId, botId) === undefined,
@@ -5764,8 +5766,25 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     await this.botShareQueue().retry(shareId);
   }
 
+  private canProcessShares(): boolean {
+    if (!this.isAppLocked() && securityLock.canProcessShares !== false &&
+      (this.foreground || !securityLock.snapshot().enabled)) return true;
+    this.sharesPaused = true;
+    return false;
+  }
+
+  private resumeShares(): void {
+    if (!this.sharesPaused || !this.canProcessShares()) return;
+    this.sharesPaused = false;
+    const hosts = new Set<string>();
+    for (const item of this.offlineBotShares) {
+      if (item.status === 'waiting_host') hosts.add(item.hostId);
+    }
+    for (const id of hosts) void this.flushOfflineBotShares(id);
+  }
+
   async flushOfflineBotShares(hostId: string): Promise<void> {
-    await this.botShareQueue().flush(hostId);
+    if (this.canProcessShares()) await this.botShareQueue().flush(hostId);
   }
 
   private async uploadShareAttachment(client: HostSessions, name: string, data: UploadData,
@@ -10380,12 +10399,16 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   setDesktopLocked(locked: boolean): void {
-    if (this.desktopLocked === locked) return;
+    if (this.desktopLocked === locked) {
+      if (!locked) this.resumeShares();
+      return;
+    }
     this.desktopLocked = locked;
     this.publishDeviceJoins();
     if (locked && this.pairing.active) this.closePairingSheet();
     for (const link of this.connections.values()) link.setDesktopLocked(locked);
     if (!locked) {
+      this.resumeShares();
       this.connectDeferredPairs();
       this.notifyHostAvailabilityChanged('');
       for (const id of this.mcpInstalls.keys()) void this.retryMcpRestores(id);
@@ -10416,6 +10439,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     for (const link of this.connections.values()) link.setForeground(foreground);
     this.notifyReadAheadUpdate();
     if (returning) {
+      this.resumeShares();
       this.connectDeferredPairs();
       // The store may be readable by now.
       if (this.hostsUnread) void this.restoreHosts();
