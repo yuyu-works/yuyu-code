@@ -280,8 +280,7 @@ export function SessionMenuItems({
   subagents?: readonly SessionSummary[]
 }) {
   const { t } = useTranslation(['sidebar', 'common', 'shell', 'bots', 'composer', 'yuyu'])
-  const kept = useKeptPage(summary.id)
-  const keptPage = kept
+  const keptPage = useKeptPage(summary.id)
   const pane = usePane()
   const canLeave = place === 'more' && !!pane && !pane.split && pane.view.kind === 'session'
   // The agents of the session's host that can run one now; More options opens New session with
@@ -295,12 +294,8 @@ export function SessionMenuItems({
       )
     }),
   )
-  const canFork = useAgentsStore(
-    (s) => !!agentsOn(s, hostId).byId[summary.agentId]?.capabilities?.forkSession,
-  )
-  const canRereadHistory = useAgentsStore(
-    (s) => !!agentsOn(s, hostId).byId[summary.agentId]?.capabilities?.rereadHistory,
-  )
+  const caps = useAgentsStore((s) => agentsOn(s, hostId).byId[summary.agentId]?.capabilities)
+  const canFork = !!caps?.forkSession
   const inFront = useInFront(summary.id)
   const restart = useRestartOption(summary)
   const frontComposer = place === 'row' ? findFrontComposer() : null
@@ -1161,7 +1156,7 @@ export function SessionMenuItems({
 
   const context = {
     canFork,
-    canRereadHistory: canRereadHistory && !!summary.acpSessionId,
+    canRereadHistory: !!caps?.rereadHistory && !!summary.acpSessionId,
     shown: inSplit,
     current: isCurrentForReference,
     place,

@@ -121,9 +121,7 @@ export function prepareCheckpoint(
       ? prepareEntryImagesForWrite(live.setAside ?? [], blobs, { seenData: seenImageData })
       : null
   const inboxKeepBlobs =
-    replace || aside !== null
-      ? [...(deps.agentInbox?.blobHashesForSession(live.id) ?? [])]
-      : []
+    replace || aside !== null ? [...(deps.agentInbox?.blobHashesForSession(live.id) ?? [])] : []
   const change: ThreadWrite = {
     head: { agentId: live.record.agentId, acpSessionId: live.record.acpSessionId },
     entries: prepared.entries,
