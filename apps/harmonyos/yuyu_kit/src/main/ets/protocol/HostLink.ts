@@ -1164,6 +1164,13 @@ export class HostLink {
       this.clearPutOff();
       this.times.sample(link.pathKey, link.roundTrip);
       this.refusedAccount = undefined;
+      // A cleanup needs fresh confirmation and a fork creates a new copy on every call.
+      // Let the page reconcile these writes even when the resume cursor says "unread".
+      for (const [id, request] of this.requests) {
+        if (request.message.method === 'sessions.importBatch' || request.message.method === 'storage.clean') {
+          this.cancelRequest(id);
+        }
+      }
       const read = link.resumedRequest;
       if (read === undefined) {
         this.legacyOpens.clear();

@@ -165,6 +165,8 @@ export function parseHostDetails(raw: unknown): HostDetails | undefined {
     deviceId: str(o.deviceId),
     cloudEnabled: optBool(o.cloudEnabled),
     computerUse: optBool(o.computerUse),
+    storage: optBool(o.storage),
+    sessionImportV2: optBool(o.sessionImportV2),
     account: email !== undefined ? { email } : undefined,
     sharing: optBool(o.sharing),
     remoteDataControl: optBool(o.remoteDataControl),
