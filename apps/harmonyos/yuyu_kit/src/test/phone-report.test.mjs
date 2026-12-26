@@ -9,24 +9,24 @@ const now = 1_740_000_000_000;
 test('report text removes credentials before truncation and preserves ordinary prose', () => {
   const lines = [
     '  Screen froze. 界面卡住。',
-    'Authorization: Bearer secretOne',
-    'https://alice:secretTwo@server.test/?key=secretThree',
-    '{"refreshToken":"secretFour"}',
-    '配对码：secretFive',
-    'yuyu://pair/secretSix',
+    'Authorization: Bearer probeOne',
+    'https://alice:probeTwo@server.test/?key=probeThree',
+    '{"refreshToken":"probeFour"}',
+    '配对码：probeFive',
+    'yuyu://pair/probeSix',
     'first.user@company.test',
-    'sk-proj-secretSeven',
-    'Cookie: session=secretEight',
-    '-----BEGIN PRIVATE KEY-----', 'secretNine', '-----END PRIVATE KEY-----',
-    'token=secretTen',
-    'api_key: secretEleven',
-    '密码：secretTwelve',
-    'Bearer secretThirteen',
-    'ycr_secretFourteen',
+    'sk-proj-probeSeven',
+    'Cookie: session=probeEight',
+    '-----BEGIN PRIVATE KEY-----', 'probeNine', '-----END PRIVATE KEY-----',
+    'token=probeTen',
+    'api_key: probeEleven',
+    '密码：probeTwelve',
+    'Bearer probeThirteen',
+    'ycr_probeFourteen',
     '  Done.  ',
   ];
   const result = kit.safeReportText(lines.join('\n'));
-  assert.doesNotMatch(result, /secret|alice|company.test/i);
+  assert.doesNotMatch(result, /probe|alice|company.test/i);
   assert.match(result, /^Screen froze. 界面卡住。/);
   assert.match(result, /Done\.$/);
   assert.throws(() => kit.makePhoneReport('   ', '', []), /invalid_request/);
@@ -38,7 +38,7 @@ test('diagnostics keep only bounded app events for this instance, sign-in and ti
   for (let i = 0; i < 300; i++) log.record(owner, 'connected', now - 1000 - i);
   assert.ok(log.text(owner, { kind: 'hour' }, now).split('\n').length <= 128);
   log.record(owner, 'disconnected', now - 10);
-  log.record(owner, 'secretFromException', now - 9);
+  log.record(owner, 'probeFromException', now - 9);
   assert.equal(log.text(owner, { kind: 'span', from: now - 10, to: now }, now),
     new Date(now - 10).toISOString() + ' connection disconnected');
   assert.equal(log.text(owner, { kind: 'hour' }, now + 3600001), '');
@@ -47,15 +47,15 @@ test('diagnostics keep only bounded app events for this instance, sign-in and ti
   assert.equal(log.text(next, { kind: 'hour' }, now), '');
   log.record(next, 'connected', now);
   assert.equal(log.text(owner, { kind: 'hour' }, now), '');
-  assert.doesNotMatch(log.text(next, { kind: 'twoDays' }, now), /secret|disconnected|server-a/);
+  assert.doesNotMatch(log.text(next, { kind: 'twoDays' }, now), /probe|disconnected|server-a/);
 });
 
 test('the ZIP and preview use the same screened files with checked CRCs and offsets', () => {
   const photo = Uint8Array.from([255, 216, 255, 224, 0, 250, 255, 217]);
-  const report = kit.makePhoneReport('Test 测试\npassword=secretText', 'token=secretLog', [photo]);
+  const report = kit.makePhoneReport('Test 测试\npassword=probeText', 'token=probeLog', [photo]);
   const zip = Buffer.from(report.bytes);
-  assert.doesNotMatch(zip.toString(), /secret/);
-  assert.doesNotMatch(JSON.stringify(report.files), /secret/);
+  assert.doesNotMatch(zip.toString(), /probe/);
+  assert.doesNotMatch(JSON.stringify(report.files), /probe/);
   const end = zip.length - 22;
   assert.equal(zip.readUInt32LE(end), 0x06054b50);
   assert.equal(zip.readUInt16LE(end + 10), 3);
@@ -86,4 +86,29 @@ test('the ZIP and preview use the same screened files with checked CRCs and offs
   large.set([255, 216, 255]);
   large.set([255, 217], large.length - 2);
   assert.throws(() => kit.makePhoneReport('test', '', [large, large, large, large]), /report_too_large/);
+});
+
+test('standalone pairing codes, credentials split across lines and account paths are not exported', () => {
+  const report = kit.makePhoneReport([
+    'The window disappeared.',
+    'ABC2-DEF3',
+    '2BC3DEF4',
+    'abc2 def3',
+    'AccessKeyId: privateValue',
+    'Yuyu-Session-Proof: privateValue',
+    'AKIA' + 'X'.repeat(16),
+    'Authorization:',
+    '  privateValue',
+    'client_secret =',
+    '  "privateValue"',
+    'accountId: other-account',
+    '/Users/other-account/log.txt',
+    'C:\\Users\\other-account\\Desktop\\screenshot.jpg',
+    'Clicking Send again worked.',
+  ].join('\n'), '', []);
+  for (const value of [report.description, Buffer.from(report.bytes).toString()]) {
+    assert.match(value, /The window disappeared/);
+    assert.match(value, /Clicking Send again worked/);
+    assert.doesNotMatch(value, /ABC2|DEF3|2BC3|privateValue|AKIA|other-account/i);
+  }
 });

@@ -11,14 +11,25 @@ export function sameReportOwner(a: ReportOwner, b: ReportOwner): boolean {
 }
 
 // Drop the whole line: a value can contain spaces, be quoted, or occur more than once.
-const SECRET_FIELD = /authorization|cookie|bearer\s|basic\s+[a-z\d+/]+=*|password|passwd|passphrase|private[ _-]?key|api[ _-]?key|secret[ _-]?(?:key|[:=])|token|credential|pairing|pair[ _-]?(code|key)|session[ _-]?id|(?:^|[^\w])(?:key|auth|pwd|code|account|email|login|user|signature|secret)["']?\s*[:=]|密码|口令|密钥|令牌|配对|验证码|授权码|账号[:：]/i;
-const SECRET_VALUE = /:\/\/|@|%40|%3a%2f%2f|(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|yc[a-z]_|eyJ)[\w.-]+|[a-z\d_+/-]{28,}|(?:^|\s)\d{6}(?:$|\s)/i;
+const SECRET_FIELD = /authorization|cookie|bearer\s|basic\s+[a-z\d+/]+=*|password|passwd|passphrase|(?:private|access|api)[ _-]?key|secret|session-proof|account[ _-]?id|user[ _-]?id|token|credential|pairing|pair[ _-]?(code|key)|session[ _-]?id|(?:^|[^\w])(?:key|auth|pwd|code|account|email|login|user|signature|secret)["']?\s*[:=]|密码|口令|密钥|令牌|配对|验证码|授权码|账号[:：]/i;
+const SECRET_VALUE = /:\/\/|@|%40|%3a%2f%2f|(?:sk[-_]|glpat-|gh[pousr]_|github_pat_|xox[baprs]-|yc[a-z]_|eyJ)[\w.-]+|(?:AKIA|ASIA)[A-Z0-9]{16}|[a-z\d_+/-]{28,}|(?:^|\s)\d{6}(?:$|\s)/i;
+
+const PAIR_CODE = /(?:^|[^a-z\d])[2-9a-hjkmnp-z]{4}[-\u2010-\u2015][2-9a-hjkmnp-z]{4}(?:$|[^a-z\d])/i;
+const LOCAL_PATH = /(?:^|[\\/])(?:users|home|accounts|data[\\/]storage)[\\/]/i;
 
 export function safeReportText(value: string): string {
   const lines = value.replace(/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-]*PRIVATE KEY-----|$)/gi,
     '[redacted]').split(/\r\n?|\n/);
+  let nextValue = false;
   for (let i = 0; i < lines.length; i++) {
-    if (SECRET_FIELD.test(lines[i]) || SECRET_VALUE.test(lines[i])) lines[i] = '[redacted]';
+    const line = lines[i];
+    if (line.trim().length === 0) continue;
+    const field = SECRET_FIELD.test(line);
+    const shortCode = /^[2-9a-hjkmnp-z]{8}$/i.test(line.replace(/[\s\-\u2010-\u2015]/g, ''));
+    if (nextValue || field || shortCode || PAIR_CODE.test(line) || LOCAL_PATH.test(line) || SECRET_VALUE.test(line)) {
+      lines[i] = '[redacted]';
+    }
+    nextValue = field && /[:=：]\s*["']?\s*$/.test(line);
   }
   return lines.join('\n').trim();
 }
