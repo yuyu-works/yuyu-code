@@ -676,6 +676,46 @@ describe('unreadable Bot ledger guards', () => {
       listed.set('s-left', state('ready', { lastTurnEndedAt: at }))
     })
 
+    it.each([
+      ['group work', { source: { kind: 'channel' } }],
+      ['an outside turn in owner work', { turnOrigin: 'outside', turnCeiling: 'read' }],
+    ] as const)('keeps descendants of %s read-only after releasing cleanup', async (_, origin) => {
+      putRow('parent', JSON.stringify({ ...job('parent'), ...origin, agentId: 'unknown-agent' }))
+      putRow(
+        'child',
+        JSON.stringify(
+          job('child', {
+            parentRequestId: 'parent',
+            sessionId: 's-child',
+            workspace: true,
+            level: 'full',
+          }),
+        ),
+      )
+      const m = await start()
+      const check = (host: QuietBotManager) => {
+        expect(host.sessionStart('s-child').channel).toBe(true)
+        expect(host.handoffTrailOf('s-child').origin).toBe('outside')
+        expect(host.turnCeiling('s-child', null)).toBe('read')
+        expect(
+          host.workFrom({
+            botId: bot.id,
+            role: 'work',
+            requestId: 'child',
+            homeHostId: null,
+          })?.ceiling,
+        ).toBe('read')
+        expect(host.handoffTrailOf('s-done').origin).toBe('owner')
+      }
+      check(m)
+      const [notice] = await unreadableNotices(m.unreadable)
+      await rm(notice!.copy)
+      await m.unreadable[2].refresh()
+      expect(m.workUnread).toBe(false)
+      check(m)
+      check(await start())
+    })
+
     it('cleans up nothing until the user removes the copy, and leaves the row as it is', async () => {
       const newer = newerRow('req-newer')
       putRow('req-newer', newer)

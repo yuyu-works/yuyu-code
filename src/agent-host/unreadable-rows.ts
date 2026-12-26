@@ -57,6 +57,8 @@ export class UnreadableRows implements UnreadableSource {
   private copies: Copy[] = []
   /** The rows whose copy the user removed, by their hash. */
   private readonly dealtWith = new Set<string>()
+  /** Removing a copy releases cleanup but cannot establish who sent the work. */
+  private readonly dealtIds = new Set<string>()
   /** Those that did not read since the start and are not dealt with, by their hash. */
   private readonly found = new Map<string, unknown>()
   /** Written by a newer version, so this one leaves it alone. */
@@ -96,6 +98,7 @@ export class UnreadableRows implements UnreadableSource {
       this.hold([null])
       return
     }
+    for (const id of state.dealtIds) this.dealtIds.add(id)
     for (const hash of state.dealtWith) this.dealtWith.add(hash)
     const names = await readdir(this.dir).catch((error: unknown) =>
       errorCode(error) === 'ENOENT' ? [] : null,
@@ -108,7 +111,7 @@ export class UnreadableRows implements UnreadableSource {
     }
     const there = new Set(names)
     const removed = state.copies.filter(({ name }) => !there.has(name))
-    for (const { rows } of removed) for (const { hash } of rows ?? []) this.dealtWith.add(hash)
+    for (const { rows } of removed) for (const row of rows ?? []) this.release(row)
     this.copies = state.copies.filter(({ name }) => there.has(name))
     // One that was written while the note of it was not, or whose note is damaged.
     const noted = new Set(this.copies.map(({ name }) => name))
@@ -118,9 +121,11 @@ export class UnreadableRows implements UnreadableSource {
     if (removed.length > 0 || others.length > 0) await this.write()
   }
 
-  private async readState(): Promise<{ copies: Copy[]; dealtWith: string[] } | 'newer'> {
+  private async readState(): Promise<
+    { copies: Copy[]; dealtWith: string[]; dealtIds: string[] } | 'newer'
+  > {
     // Without it every row that does not read holds back again, and the copies there tell of theirs.
-    const nothing = { copies: [], dealtWith: [] }
+    const nothing = { copies: [], dealtWith: [], dealtIds: [] }
     let state: unknown
     try {
       state = JSON.parse(await readFile(this.stateFile, 'utf8'))
@@ -138,6 +143,9 @@ export class UnreadableRows implements UnreadableSource {
     }
     return {
       copies: state.copies.filter(isCopy),
+      dealtIds: Array.isArray(state.dealtIds)
+        ? state.dealtIds.filter((id): id is string => typeof id === 'string')
+        : [],
       dealtWith: state.dealtWith.filter((hash) => typeof hash === 'string'),
     }
   }
@@ -153,11 +161,26 @@ export class UnreadableRows implements UnreadableSource {
     }
   }
 
+  private release(row: Row): void {
+    this.dealtWith.add(row.hash)
+    if (row.id) this.dealtIds.add(row.id)
+    this.found.delete(row.hash)
+  }
+
+  releasedId(id: string): boolean {
+    return this.dealtIds.has(id)
+  }
+
   /** Takes rows as they were found, whenever some do not read. */
   note(values: readonly unknown[]): void {
     const fresh = values.filter((value) => {
-      const { hash } = rowOf(value)
-      if (this.dealtWith.has(hash) || this.found.has(hash)) return false
+      const { hash, id } = rowOf(value)
+      if (this.dealtWith.has(hash)) {
+        // Older state files kept only the hash.
+        if (id) this.dealtIds.add(id)
+        return false
+      }
+      if (this.found.has(hash)) return false
       this.found.set(hash, value)
       return true
     })
@@ -285,10 +308,7 @@ export class UnreadableRows implements UnreadableSource {
     const gone = new Set(removed)
     this.copies = this.copies.filter((copy) => !gone.has(copy))
     for (const { rows } of removed) {
-      for (const { hash } of rows ?? []) {
-        this.dealtWith.add(hash)
-        this.found.delete(hash)
-      }
+      for (const row of rows ?? []) this.release(row)
     }
     await this.write()
     const held: unknown[] = [...this.found.values()]
@@ -310,7 +330,12 @@ export class UnreadableRows implements UnreadableSource {
 
   private async write(): Promise<void> {
     if (this.newer) return
-    const state = { version: VERSION, copies: this.copies, dealtWith: [...this.dealtWith] }
+    const state = {
+      version: VERSION,
+      copies: this.copies,
+      dealtWith: [...this.dealtWith],
+      dealtIds: [...this.dealtIds],
+    }
     await writeFileAtomic(this.stateFile, `${JSON.stringify(state)}\n`, PRIVATE).catch(
       // Then the next start tells of the copies again, and holds back as long as they are there.
       (error: unknown) =>

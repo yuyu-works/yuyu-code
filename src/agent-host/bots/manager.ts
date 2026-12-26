@@ -1118,7 +1118,7 @@ export class BotManager {
       handoffServing: (requestId) => this.handoffServing(requestId),
       outsideChatOf: (bot, sessionId) => this.outsideChatOf(bot, sessionId),
       isRequestFromOutside: (request) => this.isRequestFromOutside(request),
-      unreadRequest: (requestId) => this.unreadRequest(requestId),
+      unreadRequest: (requestId) => this.badRequest(requestId),
       assertReadHeld: (request) => this.assertReadHeld(request),
       findLatestRequestForSession: (hostId, sessionId) =>
         this.findLatestRequestForSession(hostId, sessionId),
@@ -2998,7 +2998,7 @@ export class BotManager {
       const serving = this.handoffServing(start.id)
       if (serving) from.push(serving.sourceSessionId)
       const req = this.requests.get(start.id)
-      if (req && this.unreadRequest(req.parentRequestId)) channel = true
+      if (req && this.badRequest(req.parentRequestId)) channel = true
     }
     return { channel, from }
   }
@@ -3043,7 +3043,7 @@ export class BotManager {
         if (
           cur.turnCeiling ||
           cur.turnOrigin === 'outside' ||
-          this.unreadRequest(cur.parentRequestId) ||
+          this.badRequest(cur.parentRequestId) ||
           (!isOwnerBotSource(cur.source.kind) && cur.source.kind !== 'handoff')
         ) {
           origin = 'outside'
@@ -3069,7 +3069,7 @@ export class BotManager {
       const kind = ref.sourceKind
       if (
         (kind !== undefined && !isOwnerBotSource(kind) && kind !== 'handoff') ||
-        this.unreadRequest(ref.requestId) ||
+        this.badRequest(ref.requestId) ||
         this.workLineOf(sessionId).some((start) => this.isStartOutside(start))
       ) {
         return { origin: 'outside', chain: [ref.botId], botId: ref.botId }
@@ -12644,6 +12644,12 @@ export class BotManager {
     return current
   }
 
+  /** A removed backup says nothing about the origin of missing work. */
+  private badRequest(id: string | null | undefined): boolean {
+    if (!id || this.requests.has(id)) return false
+    return this.unreadRequest(id) || this.storage.unreadable[2].releasedId(id)
+  }
+
   /** Whether a request that is not in the ledger may only be one whose record did not read. */
   private unreadRequest(requestId: string | null | undefined): boolean {
     if (!requestId || this.requests.has(requestId)) return false
@@ -13559,7 +13565,7 @@ export class BotManager {
       }
       levels.push(cur.turnCeiling)
       // Nothing tells that it began with the user, or what outside work it goes back to.
-      if (this.unreadRequest(cur.parentRequestId)) levels.push('read')
+      if (this.badRequest(cur.parentRequestId)) levels.push('read')
       cur = cur.parentRequestId ? this.requests.get(cur.parentRequestId) : undefined
     }
     return lowestGrantLevel(...levels) ?? null
