@@ -305,25 +305,24 @@ private struct UsageBar: ViewModifier {
       .navigationBarTitleDisplayMode(.inline)
       .yuyuNavigationTitle(Text("Usage")) { subtitle }
       .toolbar {
-        ToolbarItemGroup(placement: .topBarTrailing) {
-          Button {
-            withAnimation(still ? nil : .easeInOut(duration: 0.2)) { hidden.toggle() }
-          } label: {
-            Image(icon: hidden ? .eyeOff : .eye).font(Typography.icon(20))
-              .frame(width: 44, height: 44).contentShape(Rectangle())
+        ToolbarItem(placement: .topBarTrailing) {
+          GlassGroup {
+            Button {
+              withAnimation(still ? nil : .easeInOut(duration: 0.2)) { hidden.toggle() }
+            } label: {
+              GlassGroupIcon(hidden ? .eyeOff : .eye, size: 20)
+            }
+            .accessibilityLabel(Text(hidden ? "Show account names" : "Hide account names", tableName: "Yuyu"))
+            .accessibilityIdentifier("usage-privacy")
+            Button {
+              Task { await model.refresh() }
+            } label: {
+              GlassGroupIcon(.refresh, size: 20).modifier(UsageSpin(on: model.busy && !still))
+            }
+            .disabled(model.busy || !hosts.contains { $0.state.isConnected })
+            .accessibilityLabel(Text("Read again"))
           }
-          .accessibilityLabel(Text(hidden ? "Show account names" : "Hide account names", tableName: "Yuyu"))
-          .accessibilityIdentifier("usage-privacy")
-          Button {
-            Task { await model.refresh() }
-          } label: {
-            Image(icon: .refresh).font(Typography.icon(20))
-              .modifier(UsageSpin(on: model.busy && !still))
-              .frame(width: 44, height: 44).contentShape(Rectangle())
-          }
-          .disabled(model.busy || !hosts.contains { $0.state.isConnected })
-          .accessibilityLabel(Text("Read again"))
-        }
+        }.yuyuSharedBackgroundHidden()
       }
   }
 
