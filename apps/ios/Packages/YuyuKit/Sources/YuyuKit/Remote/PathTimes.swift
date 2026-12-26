@@ -560,6 +560,12 @@ struct PathPings: Sendable {
     return behindMs
   }
 
+  mutating func networkChanged() {
+    let outstanding = unansweredCount
+    self = PathPings(key: key, relay: relay)
+    unansweredCount = outstanding
+  }
+
   mutating func received(_ count: Int) { bytes += count }
 
   struct Reading: Sendable {
@@ -729,6 +735,7 @@ struct CompareSchedule: Sendable {
   static let slowCompareGap: Duration = .seconds(120)
 
   let slowGap: Duration
+  let worseGap: Duration
   /// When the last comparison began that slow pings asked for, and whether they ask for one now.
   private(set) var lastStartedAt: ContinuousClock.Instant?
   static let worseCompareGap: Duration = .seconds(30)
@@ -738,8 +745,9 @@ struct CompareSchedule: Sendable {
   private var wantsWorse = false
   private var wantsBacklog = false
 
-  init(slowGap: Duration = Self.slowCompareGap) {
+  init(slowGap: Duration = Self.slowCompareGap, worseGap: Duration = Self.worseCompareGap) {
     self.slowGap = slowGap
+    self.worseGap = worseGap
   }
 
   /// A comparison opens its handshakes now, whatever asked for it.
@@ -763,7 +771,7 @@ struct CompareSchedule: Sendable {
   mutating func worseDelay(since: ContinuousClock.Instant, at now: ContinuousClock.Instant) -> Duration {
     wantsWorse = true
     guard let lastWorse, lastWorse < since else { return .zero }
-    return max(.zero, lastWorse + Self.worseCompareGap - now)
+    return max(.zero, lastWorse + worseGap - now)
   }
 
   mutating func backlogDelay(at now: ContinuousClock.Instant) -> Duration {
