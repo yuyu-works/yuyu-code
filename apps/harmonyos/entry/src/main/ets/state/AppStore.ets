@@ -12278,7 +12278,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (share) {
         // A receipt still counts while locked. Only the original owner's sent version can be retired.
         if (sameVersion()) {
-          const remaining = previous.filter((send: SharedSessionSend): boolean => !destination(send));
+          const remaining = previous.filter((send: SharedSessionSend): boolean =>
+            !destination(send) || send.requestId !== requestId);
           if (remaining.length > 0) {
             this.changeDraft(key, { shareSends: remaining });
             await this.persistDraft(key);

@@ -424,6 +424,34 @@ test('success at another destination leaves the earlier unanswered share availab
   assert.equal(back.app.removed, 'share-one');
 });
 
+test('a receipt for edited text leaves both original requests available until each is confirmed', async () => {
+  const disk = new Map();
+  const first = await atDestination(disk, 'h1');
+  const original = await first.send();
+  await first.leave();
+  const other = await atDestination(disk, 'h2');
+  const second = await other.send();
+  await other.leave();
+
+  const edited = await atDestination(disk, 'h1');
+  edited.page.editPrompt('edited');
+  assert.notEqual(await edited.send(true), original);
+  assert.equal(edited.app.created, 'h1/created');
+  assert.equal(edited.app.removed, undefined);
+  await edited.leave();
+
+  const back = await atDestination(disk, 'h1');
+  back.page.editPrompt('first');
+  assert.equal(back.page.shareUnconfirmed, true);
+  assert.equal(await back.send(true), original);
+  assert.equal(back.app.removed, undefined);
+  assert.equal(back.app.store.sharedSendUnconfirmed('share-one'), false);
+  await back.leave();
+  const last = await atDestination(disk, 'h2');
+  assert.equal(await last.send(true), second);
+  assert.equal(last.app.removed, 'share-one');
+});
+
 test('editing keeps the warning but only matching content can reuse a request', async () => {
   const disk = new Map();
   const first = await atDestination(disk, 'h1');
@@ -478,7 +506,9 @@ test('a shared session retry after a restart reuses the id until its content cha
   await reopened.start();
   assert.ok(again.writes.at(-1)[2].requestId);
   assert.notEqual(again.writes.at(-1)[2].requestId, id);
-  assert.equal(again.removed, page.shareId);
+  assert.equal(again.removed, undefined);
+  assert.equal(again.store.sharedSendUnconfirmed(page.shareId), true);
+  assert.deepEqual(again.disk.get(page.draftId()).shareSends.map(send => send.requestId), [id]);
   reply.resolve({ summary: { id: 'created' } });
   await sent;
 });
