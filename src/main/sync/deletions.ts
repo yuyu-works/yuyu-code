@@ -52,7 +52,7 @@ function isSameMemory(deleted: HostSyncDeletedMemory, { itemId, value }: Tracked
 
 /** A missing damaged item can neither be deleted here nor replaced by a cloud copy.
  * If its ID is unknown, protect only missing items we had already synced. */
-export function withUnreadLists(
+export function unreadGaps(
   input: LocalSyncInput,
   exported: ExportedSyncItems,
   items: Readonly<Record<string, Tracked>>,

@@ -239,12 +239,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /** Only the written list includes paired hosts whose last alias was deliberately cleared.
  * A newer file gives the store an empty view, so the entire scope is unavailable (undefined). */
-async function unreadHostIds(
-  dir: string,
-  hasAliases: boolean,
-): Promise<string[] | null | undefined> {
+async function unreadHostIds(dir: string, hasNames: boolean): Promise<string[] | null | undefined> {
   const ids = await DamagedRecords.hostIds(dir)
-  if (hasAliases && !ids?.length) return ids
+  if (hasNames && !ids?.length) return ids
   const file = await readJsonFile(join(dir, ...HOSTS_FILE))
   if (file.kind === 'missing') return ids
   if (
