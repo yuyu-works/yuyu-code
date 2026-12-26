@@ -489,6 +489,7 @@ public actor RemoteChannel: HostChannel {
   private var pairing: Pairing?
   private var discardingPairing = false
   private var awaitingApproval = false
+  private var stalePairingRollback: Task<Bool, Never>?
   private var rollbackWelcome: UUID?
   private var rollbackPosted = false
   private var rollbackConfirmed = false
@@ -843,6 +844,7 @@ public actor RemoteChannel: HostChannel {
     guard !discardingPairing, let pendingHost, pendingHost.stop() else { return false }
     discardingPairing = true
     defer { stop() }
+    if let stalePairingRollback { return !(await stalePairingRollback.value) }
     guard case .success = paired else { return awaitingApproval }
     guard canRollBack else { return true }
 
@@ -856,6 +858,31 @@ public actor RemoteChannel: HostChannel {
     let cleanup = Task { try? await request("pairing.rollback", [:]) }
     let reply = await cleanup.value
     return !rollbackConfirmed && reply != "preserved"
+  }
+
+  /// A stale welcome consumed the code. Only this connection can undo the approval,
+  /// and it must never carry queued requests or become a resumable session.
+  private static func rollBackStalePairing(_ session: Session, _ welcome: Welcome) async -> Bool {
+    let transport = session.transport
+    defer { transport.close() }
+    guard welcome.features.contains(pairingRollbackFeature) else { return false }
+    let timeout = Task {
+      try await Task.sleep(for: .seconds(2))
+      transport.close()
+    }
+    defer { timeout.cancel() }
+    var channel = session.channel
+    do {
+      let request: JSONValue = ["type": "request", "id": 1, "method": "pairing.rollback", "params": [:]]
+      for frame in try channel.seal(.json(request)) { try transport.send(frame) }
+      while true {
+        guard case .json(let reply)? = try channel.open(try await transport.receive()) else { continue }
+        if reply["type"] == "closing" { return reply["reason"] == "removed" }
+        if reply["id"] == 1 { return reply["type"] == "response" && reply["result"] == "preserved" }
+      }
+    } catch {
+      return false
+    }
   }
 
   /// When the owner turned the Kettu relay on/off or changed network; kept own-relay connections
@@ -1170,10 +1197,13 @@ public actor RemoteChannel: HostChannel {
         await sleep(nil)
         continue
       }
+      let client = helloClient()
+      let signedIn = client.account
+      // A redial can see the switch before accountChanged(), even if the host cannot be reached.
+      if move == nil { closeP2pConnections { $0.account != signedIn } }
       // A host of another account than the device's now would only close it; it waits for a change.
       // One that only turned this account away is tried quietly at start and every 10 minutes, so
       // it comes back by itself once it signs in to this account again.
-      let signedIn = account()
       if pairing == nil && move == nil && host.belongsElsewhere(signedIn: signedIn) {
         if state != .unreachable { setState(.unreachable) }
         let due = refusedTriedAt.map { $0 + Self.refusedRetry } ?? .now
@@ -1192,7 +1222,7 @@ public actor RemoteChannel: HostChannel {
         result = .welcomed(move.session, move.welcome)
       } else {
         attempting = true
-        result = await attempt(resume: resume)
+        result = await attempt(resume: resume, client: client)
         attempting = false
         if interrupted {
           interrupted = false
@@ -1216,6 +1246,11 @@ public actor RemoteChannel: HostChannel {
         // A switch can finish while the handshake or welcome is outstanding. A move
         // already has a fresh sign-in from the top of this iteration.
         let staleRelay = onKettuRelay(session.reach) && session.account != (move == nil ? account() : signedIn)
+        if staleRelay, pairing != nil {
+          // Cleanup must survive cancellation of the pairing task.
+          stalePairingRollback = Task { [session] in await Self.rollBackStalePairing(session, welcome) }
+          return failPairing(.wrongAccount)
+        }
         if session.withdrawn || staleRelay {
           session.transport.close()
           continue
@@ -1473,8 +1508,8 @@ public actor RemoteChannel: HostChannel {
 
   /// One round: every address and the relay at once, the first finished handshake kept, then hello
   /// and welcome. The round has `timing.attempt` excluding waits for the relay token.
-  private func attempt(resume: ResumeRequest?) async -> Attempt {
-    let (host, client, deviceKey, connect) = (host, helloClient(), deviceKey, connect)
+  private func attempt(resume: ResumeRequest?, client: ClientInfo) async -> Attempt {
+    let (host, deviceKey, connect) = (host, deviceKey, connect)
     let began = ContinuousClock.now
     let addresses = dialableAddresses
     tokenWait = RelayTokenWait()
