@@ -8573,6 +8573,42 @@ describe('Bot terminal and archived request guard (#3681)', () => {
     },
   )
 
+  it('keeps routine completion and replacement archive times in order', async () => {
+    clock = 200
+    const { id: botId } = await makeBot()
+    const routine = {
+      id: 'nightly',
+      name: 'Nightly',
+      prompt: 'Check builds',
+      options: [],
+    } as unknown as Parameters<BotManager['recordRoutineRun']>[0]['routine']
+    const record = (id: string) =>
+      manager.recordRoutineRun({
+        botId,
+        routine,
+        run: { id } as RoutineRun,
+        sessionId: id,
+        projectPath: '/Users/dev/app',
+        scope: { level: 'read', web: false },
+        agentId: 'claude-code',
+      })
+    await record('first')
+    const { id } = published.at(-1)!
+    clock = 150
+    await manager.notifyRoutineRunEnded(botId, routine, {
+      id: 'first',
+      status: 'interrupted',
+      endedAt: clock,
+    } as RoutineRun)
+    const failed = { id, status: 'failed', endedAt: clock, updatedAt: 200 }
+    expect.soft(published.at(-1)).toMatchObject(failed)
+    clock = 160
+    await record('next')
+    const archived = { ...failed, archivedAt: clock }
+    expect.soft(published.findLast((r) => r.id === id)).toMatchObject(archived)
+    expect((await storedRequests(tmpDir)).find((r) => r.id === id)).toMatchObject(archived)
+  })
+
   it('keeps a remote cut and cancellation ordered after clock rollback', async () => {
     const { id, session } = await remoteWork()
     await manager.rearmForRework('devbox', session.sessionId)

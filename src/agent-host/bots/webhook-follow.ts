@@ -25,7 +25,7 @@ export function takeOverForCall(
   call: FollowedCall,
   setLevel: (level: BotGrantLevel) => void,
 ): (asBefore: boolean) => void {
-  const { source, dedupKey, archivedAt, workedMs, startedAt, updatedAt } = request
+  const { source, dedupKey, archivedAt, workedMs, startedAt } = request
   const before = effectiveBotRequestLevel(request)
   const { key: webhookKey, deliveryId, asked, repeatId, level, now } = call
   const written = { webhookKey, deliveryId, asked }
@@ -36,9 +36,7 @@ export function takeOverForCall(
   request.archivedAt = null
   delete request.workedMs
   request.startedAt = now
-  request.updatedAt = now
   return (asBefore) => {
-    if (asBefore) request.updatedAt = updatedAt
     if (level !== before && effectiveBotRequestLevel(request) === level) setLevel(before)
     const back = { ...request.source }
     for (const field of SOURCE_FIELDS) {

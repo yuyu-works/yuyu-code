@@ -17114,7 +17114,7 @@ export class BotManager {
         return typeof arrived === 'boolean' ? arrived : null
       },
       follow: async (bot, hook, request, call, repeatId, level) => {
-        const { status } = request
+        const { status, archivedAt } = request
         const rearmed = this.reworkRearmTokens.get(request)
         const restedSince = this.restedSince(request)
         this.markCallResult(request)
@@ -17126,6 +17126,12 @@ export class BotManager {
           { key, deliveryId, asked, repeatId, level, now: this.now() },
           (to) => this.setWebhookWorkLevel(request, to),
         )
+        // Undo can put back the archive that the call lifted. Remember whether it was still ours.
+        let restored: boolean | undefined
+        const undoSend = (reverted: boolean) => {
+          restored = reverted && request.status === status && request.archivedAt === null
+          undo(restored)
+        }
         // What the owner allowed "just this once" was for the call it was asked for.
         const settleOnce = request.sessionId ? this.onceGrants.take(request.sessionId) : null
         try {
@@ -17133,17 +17139,21 @@ export class BotManager {
           await this.sendToWorkSession(request.id, data, {
             from: { ...from, webhookCall: call.deliveryId },
             webhookSend: call.send,
+            undoSend,
           })
           settleOnce?.(false)
         } catch (error) {
           // The send put the work back as it was, and nothing else has touched it.
           const token = this.reworkRearmTokens.get(request)
           const asBefore =
+            restored !== false &&
             request.status === status &&
-            request.archivedAt === null &&
+            request.archivedAt === (restored ? archivedAt : null) &&
             (token === undefined || token === rearmed)
-          undo(asBefore)
-          void this.persistRequests().catch(() => {})
+          if (restored === undefined) {
+            undo(asBefore)
+            void this.persistRequests().catch(() => {})
+          }
           const now = this.bots.get(bot.id)
           settleOnce?.(
             asBefore &&

@@ -1613,6 +1613,29 @@ describe('webhook calls with a key', () => {
       await manager.webhookSessionsSettled()
     }
 
+    it('keeps the last published time on a webhook follow-up after a clock rollback', async () => {
+      const { updatedAt } = work
+      clock = updatedAt - 100
+      expect(await second()).toEqual(ACCEPTED)
+      expect(work).toMatchObject({ status: 'running', updatedAt, startedAt: clock })
+    })
+
+    it('corrects a pending send exposed by a webhook request query', async () => {
+      const before = fieldsOf(work)
+      let shown: BotRequest | undefined
+      const updatedAt = clock
+      vi.mocked(bridge.sendMessage).mockImplementationOnce(async () => {
+        const page = await manager.pages.requests({ botId, requestId: work.id })
+        shown = structuredClone(page.requests[0])
+        clock -= 100
+        throw new Error('Could not start the agent')
+      })
+      expect(await second()).toEqual(ACCEPTED)
+      expect(shown).toMatchObject({ id: work.id, status: 'running', updatedAt })
+      expect(fieldsOf(work)).toEqual(before)
+      expect(work).toMatchObject({ status: 'delivered', updatedAt })
+    })
+
     it('runs a delivered call once when what follows cannot be saved', async () => {
       const id = `wh_${callSeq + 1}`
       const saves = failWrites()
