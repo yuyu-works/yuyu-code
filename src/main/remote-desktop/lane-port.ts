@@ -18,6 +18,7 @@ export type RemoteDesktopLanePortMessage =
 export interface DataLaneOutputSink {
   media?: boolean
   limits?(quality: RemoteDesktopQuality): void
+  side?(data: Uint8Array): void
   write(data: Uint8Array): Promise<void>
   close(error?: PortError): void
   bufferedBytes?(): number
@@ -30,6 +31,7 @@ interface MediaControls extends Attached {
   rate(message: Extract<RemoteDesktopHostToPluginControl, { type: 'video.rate' }>): void
   requestKey(): void
   side(data: Uint8Array): void
+  setOpen(open: boolean): void
 }
 
 export function viewerCapabilities(
@@ -85,10 +87,15 @@ export function connectLanePort(
   let active: MediaControls | undefined
   let pacing: 'untouched' | 'media' | 'auto' = 'untouched'
   function release(): void {
+    if (pacing === 'media') active?.setOpen(false)
     if (pacing !== 'untouched') active?.rate({ type: 'video.rate' })
     active = undefined
   }
+  const sendSide = (data: Uint8Array) => port.send({ type: 'lane.side', data })
   const sink: DataLaneOutputSink = {
+    get side() {
+      return pacing === 'media' && active?.current() ? sendSide : undefined
+    },
     media,
     write: async (data) => {
       if (closed) return
@@ -120,6 +127,7 @@ export function connectLanePort(
       const max = limits(active.quality(), direct)
       if (!('bitrateBps' in msg) && !('fps' in msg)) {
         pacing = 'auto'
+        active.setOpen(false)
         active.rate({ type: 'video.rate' })
       } else if (
         typeof bitrateBps === 'number' &&
@@ -132,6 +140,7 @@ export function connectLanePort(
         fps <= max.fps
       ) {
         pacing = 'media'
+        active.setOpen(true)
         active.rate({ type: 'video.rate', bitrateBps, fps })
       }
     } else if (msg.type === 'lane.data' && msg.data instanceof Uint8Array) {

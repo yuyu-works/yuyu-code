@@ -81,9 +81,10 @@ import {
   type RemoteDesktopTransportHint,
   type RemoteDesktopVideoPacket,
 } from '@shared/remote-desktop'
-import { InputGate } from '@shared/remote-desktop-copies'
+import { CursorCopies, InputGate } from '@shared/remote-desktop-copies'
 import { cursorState, parseCursorImage } from '@shared/remote-desktop-cursor'
 import { typedText, type RemoteDesktopOwnClipboard } from '@shared/remote-desktop-clipboard'
+import { systemClock } from '../../remote-host/rd-media/line'
 import type { DataLaneRouter, IncomingLaneRequest } from '../../remote-host/data-lane'
 import type { NativePluginLogger } from '../native-plugins/host'
 import { ClipboardShare, PASTE_MS, type CameText } from './clipboard'
@@ -209,7 +210,7 @@ interface ViewerRecord {
   /** Optional raw binary Data Lane stream attached for zero-base64 `rd/video` delivery. */
   dataLaneVideo: DataLaneOutputSink | null
   /** Optional raw binary Data Lane stream attached for `rd/control` delivery. */
-  dataLaneControl: (DataLaneOutputSink & { input: InputGate }) | null
+  dataLaneControl: (DataLaneOutputSink & { input: InputGate; cursors?: CursorCopies }) | null
   /** Unacknowledged RPC frame sequence numbers (bounded only by runaway safety net). */
   inFlightSeqs: number[]
   /** Set once on extreme runaway RPC backlog so deltas drop cleanly until the next IDR arrives. */
@@ -1327,6 +1328,9 @@ export class RemoteDesktopHostService {
             if (control?.media) control.input.copies(data)
           },
           current: () => viewer.dataLaneVideo === sink && !viewer.closing,
+          setOpen: (open) => {
+            if (viewer.dataLaneVideo === sink) viewer.dataLaneControl?.cursors?.setOpen(open)
+          },
           requestKey: () =>
             void this.handleDataLaneControlMessage(viewer, { type: 'video.requestKeyframe' }),
           rate: (message) => void this.sendPluginControl(viewer, message).catch(() => {}),
@@ -2134,7 +2138,12 @@ export class RemoteDesktopHostService {
     const input = new InputGate(
       (message) => void this.handleDataLaneControlMessage(targetViewer, message),
     )
-    viewer.dataLaneControl = Object.assign(sink, { input })
+    viewer.dataLaneControl?.cursors?.setOpen(false)
+    const cursors = sink.media
+      ? new CursorCopies(systemClock, (data) => targetViewer.dataLaneVideo?.side?.(data))
+      : undefined
+    cursors?.setOpen(!!viewer.dataLaneVideo?.side)
+    viewer.dataLaneControl = Object.assign(sink, { input, cursors })
 
     // Emit initial session metadata on `rd/control` right after `lane.ack` so standalone Data Lane
     // viewers immediately learn their `viewerId`, mode, displays, and controller state.
@@ -2190,6 +2199,7 @@ export class RemoteDesktopHostService {
 
     onLaneClosed = () => {
       if (targetViewer.dataLaneControl === sink) {
+        cursors?.setOpen(false)
         targetViewer.dataLaneControl = null
         // Standalone Data Lane viewers close when their control lane drops.
         if (targetViewer.portEntry === null && !targetViewer.closing) {
@@ -2904,7 +2914,8 @@ export class RemoteDesktopHostService {
             viewerId: viewer.viewerId,
             ...state,
           })
-          this.sendDataLaneControl(viewer, { type: 'cursor.state', ...state })
+          const cursor = { type: 'cursor.state' as const, ...state }
+          this.sendDataLaneControl(viewer, viewer.dataLaneControl?.cursors?.take(cursor) ?? cursor)
           break
         }
 

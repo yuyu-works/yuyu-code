@@ -7444,4 +7444,61 @@ describe('input and cursor copies across the desktop bridge', () => {
     expect(s.capture.closeCalls).toBe(0)
     expect(s.inputs()).toEqual([])
   })
+
+  it('keeps input order and the latest cursor across media fallback and reopening', async () => {
+    const s = await setup()
+    const back = await s.connect()
+    s.viewer.write({ type: 'input.releaseAll' })
+    s.stall()
+    s.viewer.write(down)
+    s.capture.emitControl(cursor)
+    s.deliver()
+    expect(s.inputs()).toEqual([down])
+    expect(s.shown).toEqual([cursor])
+    await back()
+    s.viewer.write(key)
+    s.capture.emitControl({ ...cursor, x: 0.5 })
+    await s.connect()
+    s.viewer.write(up)
+    const latest = { ...cursor, x: 0.9 }
+    s.capture.emitControl(latest)
+    s.deliver()
+    expect(s.inputs()).toEqual([down])
+    expect(s.shown).toEqual([cursor, latest])
+    s.resume()
+    expect(s.inputs()).toEqual([down, key, up])
+    expect(s.shown).toEqual([cursor, latest])
+  })
+
+  it('shows cursor copies immediately but waits for the reliable image before using it', async () => {
+    const s = await setup()
+    await s.connect()
+    s.stall()
+    s.capture.emitControl(cursor)
+    s.deliver()
+    expect(s.shown).toEqual([cursor])
+    const image = {
+      type: 'cursor.image' as const,
+      id: '0123456789abcdef',
+      width: 4,
+      height: 4,
+      hotX: 1,
+      hotY: 2,
+      png: 'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAADUlEQVR4nGNgGAUgAAABCAABgukLHQAAAABJRU5ErkJggg==',
+    }
+    const custom = { ...cursor, x: 0.4, shape: 'ibeam' as const, image: image.id }
+    s.capture.emitControl(image)
+    s.capture.emitControl(custom)
+    s.deliver()
+    expect(s.shown).toEqual([cursor])
+    s.resume()
+    expect(s.shown).toEqual([cursor, image, custom])
+    s.stall()
+    const next = { ...custom, x: 0.8 }
+    s.capture.emitControl(next)
+    s.deliver()
+    expect(s.shown).toEqual([cursor, image, custom, next])
+    s.resume()
+    expect(s.shown).toHaveLength(4)
+  })
 })
