@@ -1123,7 +1123,13 @@ import { planProgress } from './sessions/plan-progress'
 import { isOwnPrompt, mayUseCommands } from './sessions/prompt-sender'
 import { joinNeeds, sessionRole, yuyuAhead, compacted } from './sessions/session-values'
 import { RoundBreaks, segmentEnd } from './sessions/round-breaks'
-import { managedRun, restoreRunAccess, routineAccess, runAccessReduced, runConfig } from './sessions/routine-access'
+import {
+  managedRun,
+  restoreRunAccess,
+  routineAccess,
+  runAccessReduced,
+  runConfig,
+} from './sessions/routine-access'
 import { RoutineOwnerTurns } from './sessions/routine-owner-turns'
 import { WorktreeWentOnError, BotReportStallError } from './sessions/turn-errors'
 import {
@@ -9428,21 +9434,35 @@ export class SessionManager {
 
   /** A continuation belongs to its session even after the scheduler has finished the run. */
   async recheckRoutineTurns(botId: string, routineId?: string): Promise<void> {
-    const running = [...this.live.values()].filter(({ record, turn, routineTurnEnded }) =>
-      turn && !turn.ended && routineTurnEnded && managedRun(record) &&
-      record.bot?.botId === botId && (!routineId || record.routine?.routineId === routineId),
+    const running = [...this.live.values()].filter(
+      ({ record, turn, routineTurnEnded }) =>
+        turn &&
+        !turn.ended &&
+        routineTurnEnded &&
+        managedRun(record) &&
+        record.bot?.botId === botId &&
+        (!routineId || record.routine?.routineId === routineId),
     )
-    await Promise.all(running.map(async (live) => {
-      const { record, turn } = live
-      const access = await this.currentRunAccess(record, live.thread.session.config)
-      if (this.live.get(live.id) !== live || !managedRun(record) || live.turn !== turn || !turn || turn.ended) return
-      if (!runAccessReduced(live, access)) return
-      this.dropGivenAccess(record)
-      await this.stopRun(live.id)
-      if (this.live.get(live.id) !== live || !managedRun(record)) return
-      if (!live.turn) await this.restoreRoutine(live, true)
-      await this.addBotNotice(live.id, routineAccessRevokedNotice())
-    }))
+    await Promise.all(
+      running.map(async (live) => {
+        const { record, turn } = live
+        const access = await this.currentRunAccess(record, live.thread.session.config)
+        if (
+          this.live.get(live.id) !== live ||
+          !managedRun(record) ||
+          live.turn !== turn ||
+          !turn ||
+          turn.ended
+        )
+          return
+        if (!runAccessReduced(live, access)) return
+        this.dropGivenAccess(record)
+        await this.stopRun(live.id)
+        if (this.live.get(live.id) !== live || !managedRun(record)) return
+        if (!live.turn) await this.restoreRoutine(live, true)
+        await this.addBotNotice(live.id, routineAccessRevokedNotice())
+      }),
+    )
   }
 
   /** Resolves to whether the list of sessions is on the disk as it is now. */
@@ -39733,7 +39753,8 @@ export class SessionManager {
       live.routineScope !== null &&
       (live.record.origin !== 'routine' || this.routineRunActive(live))
     const routineNeedsUser =
-      live.record.origin === 'routine' && live.record.bot !== undefined &&
+      live.record.origin === 'routine' &&
+      live.record.bot !== undefined &&
       (risky || !fullAccessHolds(live.record.received))
     if (scopeActive && !routineNeedsUser && !workDecision?.requiresUser) {
       const optionId = this.permissionScope.routineAnswer(
