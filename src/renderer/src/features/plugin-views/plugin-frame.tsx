@@ -1,10 +1,11 @@
 // A plugin's own page in the window: a frame on an origin of its own, with no network and nothing
 // of the window in reach, whose one way out is messages with the plugin's script.
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Alert02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { SANDBOX_FRAME_PATHS } from '@shared/artifact-policy'
+import { createFrameDelivery } from '@shared/plugin-frame/delivery'
 import { PLUGIN_FRAME_ALLOW, PLUGIN_FRAME_SANDBOX } from '@shared/plugin-frame/policy'
 import type { FrameTheme } from '@shared/plugin-frame/protocol'
 import type { PluginViewError, PluginViewErrorCode, PluginViewPlace } from '@shared/plugin-views'
@@ -147,12 +148,7 @@ function OpenFrame({
     params: entry.params,
     ...place,
   }))
-  /** The page is known to the host once this resolves; what it says waits for that. */
-  const opened = useRef<Promise<void>>(null)
-  const open = useCallback(() => {
-    opened.current = requestRef.current('plugins.frameOpen', target)
-    opened.current.catch(() => {})
-  }, [target])
+  const delivery = useRef<ReturnType<typeof createFrameDelivery>>(null)
 
   // The host forgets the page when the connection to it ends, and reads its plugins again once
   // there is a new one, which is when the page is told of again.
@@ -163,12 +159,8 @@ function OpenFrame({
   useEffect(() => {
     if (known.current === surfaces) return
     known.current = surfaces
-    if (opened.current) open()
-  }, [open, surfaces])
-  useEffect(
-    () => () => void requestRef.current('plugins.frameClose', { frame: id }).catch(() => {}),
-    [id],
-  )
+    delivery.current?.reopen()
+  }, [surfaces])
 
   const [theme] = useState(frameTheme)
   const [html] = useState(() =>
@@ -208,45 +200,53 @@ function OpenFrame({
   useLayoutEffect(() => {
     const element = frame.current
     if (!element) return
-    const say = async (message: string, clicked: boolean): Promise<void> => {
-      const ask = async () => {
-        const opening = opened.current
-        try {
-          await opening
-        } catch {
-          // Only this request may have failed, so it is made once more, by the first that needs it.
-          if (opened.current === opening) open()
-          await opened.current
-        }
-        const locale = currentLocale()
-        const said = { frame: id, message, locale, ...(clicked ? { clicked } : {}) } as const
-        return requestRef.current('plugins.frameSay', said)
-      }
-      let result = await ask()
-      if (!result.ok && result.error.code === 'not_found') {
-        open()
-        result = await ask()
-      }
-      setTrouble(result.ok ? null : result.error)
+    const channel = createFrameDelivery({
+      open: () => requestRef.current('plugins.frameOpen', target),
+      say: (message, clicked) =>
+        requestRef.current('plugins.frameSay', {
+          frame: id,
+          message,
+          locale: currentLocale(),
+          ...(clicked ? { clicked: true as const } : {}),
+        }),
+      close: () => void requestRef.current('plugins.frameClose', { frame: id }).catch(() => {}),
+    })
+    delivery.current = channel
+    const close = () => {
+      delivery.current = null
+      channel.close()
     }
     const focus = keepFocus(element, () => {
+      close()
       connected.close()
       stopRef.current('focus')
     })
     const connected = connectFrame(element, bridge ? null : { nonce: id, html }, {
       live: () => {
-        open()
+        channel.open()
         setLive(true)
       },
-      stopped: (why) => stopRef.current(why),
+      stopped: (why) => {
+        close()
+        stopRef.current(why)
+      },
       said: (said) => {
         switch (said.t) {
           case 'message': {
             // The browser tells the window of a click or a key in the frame; the page cannot.
             const active = navigator.userActivation?.isActive === true
             const clicked = active && document.activeElement === element && focus.given()
-            void say(said.json, clicked).catch((error: unknown) =>
-              setTrouble({ code: 'request_failed', detail: errorMessage(error) }),
+            void channel.say(said.json, clicked).then(
+              (result) => {
+                if (result && delivery.current === channel) {
+                  setTrouble(result.ok ? null : result.error)
+                }
+              },
+              (error: unknown) => {
+                if (delivery.current === channel) {
+                  setTrouble({ code: 'request_failed', detail: errorMessage(error) })
+                }
+              },
             )
             return
           }
@@ -272,12 +272,13 @@ function OpenFrame({
       connected.tell({ t: 'theme', theme: next })
     })
     return () => {
+      close()
       connected.close()
       stopTold()
       focus.stop()
       stopTheme()
     }
-  }, [bridge, src, html, theme, id, open])
+  }, [bridge, src, html, theme, id, target])
 
   const told = useRef(language)
   useEffect(() => {
