@@ -608,3 +608,28 @@ test('MCP history and running processes open only sessions still known on the ow
   errorLink();
   assert.equal(opened.length, 3);
 });
+
+test('a conflicting MCP save only acknowledges the fields it submitted', async () => {
+  const { page, store, server, writes } = detail();
+  const read = Promise.withResolvers();
+  library(store, () => read.promise);
+  page.editIdleMinutes = '25';
+  page.saveSettingsForm();
+  page.editCommand = 'draft';
+  const latest = { ...server.raw, spec: { type: 'stdio', command: 'updated' }, run: { idleMinutes: 20 } };
+  read.resolve({ marketplace: { mcp: [latest] } });
+  await settle();
+  assert.equal(writes.length, 0);
+  assert.match(page.errorText, /changed/i);
+  assert.equal(page.editCommand, 'draft');
+  assert.equal(page.editIdleMinutes, '25');
+  page.saveSettingsForm();
+  await settle();
+  assert.equal(writes.length, 0);
+  assert.match(page.errorText, /changed/i);
+  page.saveSettingsForm();
+  await settle();
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].spec.command, 'draft');
+  assert.equal(writes[0].run.idleMinutes, 25);
+});
