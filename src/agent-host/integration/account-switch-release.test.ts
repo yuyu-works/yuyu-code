@@ -684,6 +684,35 @@ describe('releasing live sessions on account switch (#2832)', () => {
     expect(host.host.agents.refusedLightModels.of(SECOND_PROFILE, 'its account').size).toBe(1)
   })
 
+  it('shows the same account again after a sign-out and a sign-in in a terminal', async () => {
+    const { host, primary } = await startMultiProfileHost()
+    const window = host.connect()
+    await window.request('sessions.create', { agentId: 'antigravity', projectPath: host.project })
+    const read = async () => {
+      const agents = await window.request('agents.list', undefined)
+      return agents.find((agent) => agent.id === 'antigravity')
+    }
+    const signedInStatus = primary.authStatus
+
+    // The running process has said which account it has.
+    await window.request('agents.refreshAccount', { agentId: 'antigravity', force: true })
+    expect((await read())?.account).toMatchObject({ email: 'account-a@example.com' })
+
+    await window.request('agents.logout', { agentId: 'antigravity' })
+    expect((await read())?.signIn).toBe('required')
+
+    // The same process goes on, and reports the same account once the terminal signed in.
+    primary.authStatus = signedInStatus
+    await window.request('agents.refreshAccount', {
+      agentId: 'antigravity',
+      force: true,
+      afterSignIn: true,
+    })
+    const agent = await read()
+    expect(agent?.signIn).toBe('signed-in')
+    expect(agent?.account).toMatchObject({ email: 'account-a@example.com' })
+  })
+
   it('defers release of a busy turn (including agy waitingBackground) until truly idle, then resumes fresh', async () => {
     const { host, primary } = await startMultiProfileHost()
     const window = host.connect()
