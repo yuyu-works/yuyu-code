@@ -57,6 +57,7 @@ export type DesktopEvent = Record<string, unknown>;
 export interface RemoteDesktopSink {
   language?: string;
   consent?: (node: string) => Promise<boolean>;
+  withdraw?: () => void;
   onControl: (message: DesktopEvent) => void;
   onVideo: (packet: RemoteDesktopVideoPacket) => void;
   onClose: (error?: Error) => void;
@@ -111,7 +112,7 @@ export class RemoteDesktopClient {
     const viewerId = newViewerId();
     let lane: ClientDataLane;
     try {
-      lane = await ClientDataLane.dial(options, { viewerId, consent: sink.consent, language: sink.language });
+      lane = await ClientDataLane.dial(options, { viewerId, consent: sink.consent, withdraw: sink.withdraw, language: sink.language });
     } catch (error) {
       if (error instanceof DataLaneFailure && await this.confirmsDisabled()) {
         throw new RemoteDesktopDisabled('Desktop sharing is disabled on this host');

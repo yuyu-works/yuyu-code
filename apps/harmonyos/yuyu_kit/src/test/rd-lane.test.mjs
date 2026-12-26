@@ -575,3 +575,65 @@ test('RD node renews on the same socket before expiry and never revives an expir
   assert.equal(opened[0].closed, true);
   assert.equal(log.filter(x => x === 'renewed').length, 1);
 });
+
+test('a punch can win during consent without sending a byte to the node or preparing it', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: vectors.now });
+  const { options, log, opened, cancel } = await nodeFixture(t);
+  const peer = await fixture();
+  options.host.id = options.host.hostKey = peer.options.host.id;
+  options.deviceKey = peer.options.deviceKey;
+  options.controlFeatures = [...features, 'p2p-data'];
+  const punch = Promise.withResolvers(), answer = Promise.withResolvers();
+  options.openPeer = () => punch.promise;
+  let asked = 0, withdrawn = 0;
+  const dial = ClientDataLane.dial(options, { ...rdRequest, consent: () => { asked++; return answer.promise; },
+    withdraw: () => { withdrawn++; } });
+  t.after(async () => { cancel.abort(); await dial.catch(() => {}); });
+  await delay(1);
+  assert.deepEqual(log, ['grant'], 'look up the grant while punching');
+  t.mock.timers.tick(2999);
+  await delay(1);
+  assert.equal(asked, 0);
+  t.mock.timers.tick(1);
+  await until(() => asked === 1);
+  assert.deepEqual(log, ['grant']);
+  punch.resolve(await peer.socket('peer'));
+  const lane = await dial;
+  t.after(() => lane.close());
+  assert.equal(lane.route, 'p2p');
+  assert.equal(withdrawn, 1);
+  answer.resolve(true);
+  await delay(1);
+  assert.deepEqual(log, ['grant']);
+  assert.equal(opened.length, 0);
+});
+
+test('desktop paths start after 300ms, let direct catch up and dispose the peer and owner socket', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
+  const { options, opened, socket } = await fixture();
+  const cancel = new CancelController();
+  options.signal = cancel.signal;
+  options.host.addresses = [address('test.local')];
+  options.host.relay = { id: relayId, urls: [RELAY_URL], own: { url: owner } };
+  options.relayTargets = [{ origin: owner, sendsToken: false, own: true, pin: null }];
+  const direct = Promise.withResolvers(), stages = [], ends = [];
+  options.dialer.dialDirect = () => direct.promise;
+  options.dialer.dialRelay = () => socket('owner');
+  options.openPeer = () => socket('peer');
+  options.onStage = stage => stages.push(stage);
+  options.onEnded = error => ends.push(error);
+  const dial = ClientDataLane.dial(options, rdRequest);
+  t.after(async () => { cancel.abort(); await dial.catch(() => {}); });
+  t.mock.timers.tick(299);
+  assert.deepEqual(stages, ['direct']);
+  t.mock.timers.tick(1);
+  assert.deepEqual(stages, ['direct', 'p2p', 'ownRelay']);
+  await until(() => opened.filter(s => s.messages.length).length === 2);
+  t.mock.timers.tick(1100);
+  direct.resolve(await socket('direct'));
+  const lane = await dial;
+  t.after(() => lane.close());
+  assert.equal(lane.route, 'direct');
+  assert.deepEqual(opened.filter(s => !s.closed).map(s => s.name), ['direct']);
+  assert.equal(ends.length, 0);
+});

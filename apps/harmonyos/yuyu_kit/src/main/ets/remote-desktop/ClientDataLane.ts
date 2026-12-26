@@ -17,6 +17,8 @@ import { COMPUTER_LIVE_FEATURE, DATA_LANE_FEATURE, DATA_LANE_IDLE_MS } from './D
 import type { LaneTarget } from './DataLane';
 import { RD_PLUGIN_ID, RD_RELAY_FEATURE, RdDenied, RdSession } from './RdRelay';
 import type { RdControl, RdFailure, RdRequest } from './RdRelay';
+import { raceViewer } from './ViewerDial';
+import type { ViewerAttempt } from './ViewerDial';
 import { StreamMux } from './StreamMux';
 import type { MuxStream, OpenStreamOptions } from './StreamMux';
 import { P2P_DATA_FEATURE, P2P_OPEN_TIMEOUT_MS, P2pPunchError } from './P2PProtocol';
@@ -64,6 +66,13 @@ export interface DataLaneOptions {
   controlFeatures: readonly string[] | null;
   openPeer?: (signal: CancelSignal, bypassBackoff: boolean) => Promise<FrameTransport>;
   bypassPeerBackoff?: boolean;
+  now?: () => number;
+  lastRoute?: DataLaneRoute;
+  relayed?: boolean;
+  punchFailed?: boolean;
+  notePunch?: (through: boolean) => void;
+  selected?: (route: DataLaneRoute) => void;
+  canRetryNode?: () => boolean;
   // Already ranked by local policy. Only explicit owner entries also advertised by the host qualify.
   relayTargets?: readonly RelayEndpoint[];
   signal?: CancelSignal;
@@ -280,75 +289,113 @@ export class ClientDataLane {
         a.host, a.port, { signal, timeoutMs: options.dialTimeoutMs ?? 6000 },
       ));
     let direct: DirectFailure = addresses.length === 0 ? 'noAddresses' : 'cellular';
-    if (dials.length > 0) {
-      options.onStage?.('direct');
-      try {
-        const selected = await directRace(dials, options, key);
-        return await ClientDataLane.open(selected, options, 'direct', undefined, undefined, computerLiveViewerId);
-      } catch (error) {
-        checkRetry(error, options.signal);
-        direct = error instanceof DirectDialError ? error.reason : 'handshake';
-      }
-    }
-
     let peer: PeerFailure = { kind: options.controlFeatures === null ? 'offline' : 'unsupported' };
     const openPeer = options.openPeer;
-    if (openPeer && options.controlFeatures?.includes(P2P_DATA_FEATURE)) {
-      options.onStage?.('p2p');
-      try {
-        const selected = await authenticate(signal => openPeer(signal, options.bypassPeerBackoff === true),
-          options, key, options.signal ?? new CancelController().signal, options.dialTimeoutMs ?? P2P_OPEN_TIMEOUT_MS + 6000);
-        return await ClientDataLane.open(selected, options, 'p2p', undefined, undefined, computerLiveViewerId);
-      } catch (error) {
-        checkRetry(error, options.signal);
-        if (error instanceof P2pPunchError) {
-          peer = { kind: 'negotiation', reason: error.reason, retryAfterMs: error.retryAfterMs,
-            localDiagnosis: error.localDiagnosis };
-        } else if (error instanceof AuthenticationFailed) peer = { kind: 'handshake' };
-        else peer = { kind: 'negotiation', reason: error instanceof DialTimeout ? 'timeout' : 'ice_failed' };
-      }
-    }
-
     const relays = ownerDials(options);
-    if (relays.length > 0) options.onStage?.('ownRelay');
-    for (const dial of relays) {
-      try {
-        const selected = await authenticate(dial, options, key,
-          options.signal ?? new CancelController().signal, options.dialTimeoutMs ?? 6000);
-        return await ClientDataLane.open(selected, options, 'ownRelay', undefined, undefined, computerLiveViewerId);
-      } catch (error) {
-        checkRetry(error, options.signal);
-      }
-    }
-    if (options.rd && viewer) {
-      const rd = new RdSession(options.rd);
-      const failure = (reason: RdFailure): DataLaneFailure =>
-        new DataLaneFailure(direct, peer, reason, rd.name, rd.maxStreams);
-      try {
-        if (!options.controlFeatures?.includes(DATA_LANE_FEATURE) ||
-          !options.controlFeatures.includes(RD_RELAY_FEATURE) ||
-          (viewer.purpose === COMPUTER_LIVE_FEATURE && !options.controlFeatures.includes(COMPUTER_LIVE_FEATURE))) {
-          throw new RdDenied('unsupported');
+    const ways: DataLaneRoute[] = [];
+    if (dials.length) ways.push('direct');
+    if (openPeer && options.controlFeatures?.includes(P2P_DATA_FEATURE)) ways.push('p2p');
+    if (relays.length) ways.push('ownRelay');
+    if (options.rd && viewer) ways.push('rdRelay');
+    let nodeError: DataLaneFailure | undefined;
+    const failure = (): DataLaneFailure => new DataLaneFailure(direct, peer,
+      nodeError?.relay ?? (relays.length ? 'failed' : 'unavailable'), nodeError?.nodeName, nodeError?.maxStreams);
+    const connect = async (way: DataLaneRoute, options: DataLaneOptions,
+      path?: ViewerAttempt): Promise<ClientDataLane> => {
+      if (way === 'direct') {
+        options.onStage?.('direct');
+        try {
+          const selected = await directRace(dials, options, key);
+          return await ClientDataLane.open(selected, options, 'direct', undefined, undefined, computerLiveViewerId);
+        } catch (error) {
+          checkRetry(error, options.signal);
+          direct = error instanceof DirectDialError ? error.reason : 'handshake';
         }
-        if (viewer.purpose === COMPUTER_LIVE_FEATURE) options.onStage?.('rdRelay');
-        const transport = await rd.connect(options.host.relay?.id ?? '', viewer, options.dialer,
-          options.signal, options.dialTimeoutMs);
-        rd.check();
-        const selected = await authenticate(async () => transport, options, key, rd.signal,
-          options.dialTimeoutMs ?? 6000);
-        const lane = await ClientDataLane.open(selected, options, 'rdRelay', rd, failure, computerLiveViewerId);
-        rd.check();
-        options.onStage?.('rdRelay', rd.name);
-        return lane;
-      } catch (error) {
-        rd.close();
-        checkCancelled(options.signal);
-        if (error instanceof DataLaneUnsupported) throw error;
-        throw failure(rd.failure ?? (error instanceof RdDenied ? error.reason :
-          error instanceof DataLaneForbidden ? 'forbidden' : 'node-failed'));
       }
+
+      if (way === 'p2p' && openPeer) {
+        options.onStage?.('p2p');
+        try {
+          const selected = await authenticate(signal => openPeer(signal, options.bypassPeerBackoff === true),
+            options, key, options.signal ?? new CancelController().signal, options.dialTimeoutMs ?? P2P_OPEN_TIMEOUT_MS + 6000);
+          return await ClientDataLane.open(selected, options, 'p2p', undefined, undefined, computerLiveViewerId);
+        } catch (error) {
+          checkRetry(error, options.signal);
+          if (error instanceof P2pPunchError) {
+            peer = { kind: 'negotiation', reason: error.reason, retryAfterMs: error.retryAfterMs,
+              localDiagnosis: error.localDiagnosis };
+          } else if (error instanceof AuthenticationFailed) peer = { kind: 'handshake' };
+          else peer = { kind: 'negotiation', reason: error instanceof DialTimeout ? 'timeout' : 'ice_failed' };
+        }
+      }
+
+      if (way === 'ownRelay') options.onStage?.('ownRelay');
+      if (way === 'ownRelay') for (const dial of relays) {
+        try {
+          const selected = await authenticate(dial, options, key,
+            options.signal ?? new CancelController().signal, options.dialTimeoutMs ?? 6000);
+          return await ClientDataLane.open(selected, options, 'ownRelay', undefined, undefined, computerLiveViewerId);
+        } catch (error) {
+          checkRetry(error, options.signal);
+        }
+      }
+      if (way === 'rdRelay' && options.rd && viewer) {
+        const rd = new RdSession(options.rd);
+        const failure = (reason: RdFailure): DataLaneFailure =>
+          new DataLaneFailure(direct, peer, reason, rd.name, rd.maxStreams);
+        try {
+          if (!options.controlFeatures?.includes(DATA_LANE_FEATURE) ||
+            !options.controlFeatures.includes(RD_RELAY_FEATURE) ||
+            (viewer.purpose === COMPUTER_LIVE_FEATURE && !options.controlFeatures.includes(COMPUTER_LIVE_FEATURE))) {
+            throw new RdDenied('unsupported');
+          }
+          if (viewer.purpose === COMPUTER_LIVE_FEATURE) options.onStage?.('rdRelay');
+          const transport = await rd.connect(options.host.relay?.id ?? '', viewer, options.dialer,
+            options.signal, options.dialTimeoutMs, path);
+          rd.check();
+          const selected = await authenticate(async () => transport, options, key, rd.signal,
+            options.dialTimeoutMs ?? (path ? 8000 : 6000));
+          const lane = await ClientDataLane.open(selected, options, 'rdRelay', rd, failure, computerLiveViewerId);
+          rd.check();
+          options.onStage?.('rdRelay', rd.name);
+          return lane;
+        } catch (error) {
+          rd.close();
+          checkCancelled(options.signal);
+          if (error instanceof DataLaneUnsupported) throw error;
+          nodeError = failure(rd.failure ?? (error instanceof RdDenied ? error.reason :
+            error instanceof DataLaneForbidden ? 'forbidden' : 'node-failed'));
+        }
+      }
+      throw failure();
+    };
+    // A window subscription keeps its original ordered fallback and viewer ID.
+    if (computerLiveViewerId !== undefined) {
+      for (const way of ways) {
+        try { return await connect(way, options); }
+        catch (error) { if (!(error instanceof DataLaneFailure)) throw error; }
+      }
+      throw failure();
     }
-    throw new DataLaneFailure(direct, peer, relays.length ? 'failed' : 'unavailable');
+    let stage: DataLaneRoute | undefined;
+    const show = (route: DataLaneRoute, name?: string): void => {
+      stage = route;
+      options.onStage?.(route, name);
+    };
+    const winner = await raceViewer(options, ways, path => {
+      const attempt: DataLaneOptions = {
+        host: options.host, deviceKey: options.deviceKey, dialer: options.dialer,
+        appVersion: options.appVersion, osVersion: options.osVersion, compression: options.compression,
+        controlFeatures: options.controlFeatures, signal: path.signal, rd: options.rd,
+        bypassPeerBackoff: path.retry || options.bypassPeerBackoff, onStage: show, onEnded: path.ended,
+        dialTimeoutMs: options.dialTimeoutMs, welcomeTimeoutMs: path.way === 'rdRelay'
+          ? options.welcomeTimeoutMs ?? 8000 : options.welcomeTimeoutMs, idleTimeoutMs: options.idleTimeoutMs,
+      };
+      return connect(path.way, attempt, path);
+    }, failure, () => new DataLaneCancelled(), error => error instanceof DataLaneFailure,
+      error => error instanceof DataLaneFailure && error.relay === 'node-failed' && options.canRetryNode?.() === true);
+    if (stage !== winner.route) show(winner.route, winner.nodeName);
+    return winner;
   }
 
   private constructor(selected: Authenticated, options: DataLaneOptions, route: DataLaneRoute,

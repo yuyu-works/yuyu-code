@@ -1,4 +1,5 @@
 import { sameRdRoute, validRdGrant } from '../protocol/RdCatalog';
+import type { ViewerAttempt } from './ViewerDial';
 import type { RdGrant } from '../protocol/RdCatalog';
 import { isRelayHostId } from '../protocol/Relay';
 import { localizedRegionName } from '../protocol/RelayRegions';
@@ -35,6 +36,7 @@ export interface RdRequest {
   purpose?: string;
   language?: string;
   consent?: (name: string) => Promise<boolean>;
+  withdraw?: () => void;
 }
 
 // One preparation on exactly the authenticated control connection that advertised the capability.
@@ -168,7 +170,7 @@ export class RdSession {
   }
 
   async connect(id: string, request: RdRequest, dialer: TransportDialer,
-    signal?: CancelSignal, timeoutMs = 10000): Promise<FrameTransport> {
+    signal?: CancelSignal, timeoutMs = 10000, path?: ViewerAttempt): Promise<FrameTransport> {
     this.check();
     if (!isRelayHostId(id) || !/^[A-Za-z0-9_-]{1,128}$/.test(request.viewerId) || !dialer.dialRdRelay) {
       throw new RdDenied('no-node');
@@ -186,8 +188,15 @@ export class RdSession {
     const node = offered.node;
     this.name = localizedRegionName(node.name, node.names, request.language ?? '');
     this.maxStreams = node.maxStreams;
-    if (!request.consent || !await this.bounded(request.consent(this.name), 120000, 'approval-timeout')) {
-      throw new RdDenied('declined');
+    if (path) await path.turn();
+    this.check();
+    if (!request.consent) throw new RdDenied('declined');
+    path?.asking(true);
+    try {
+      if (!await this.bounded(request.consent(this.name), 120000, 'approval-timeout')) throw new RdDenied('declined');
+    } finally {
+      path?.asking(false);
+      request.withdraw?.();
     }
     this.check();
     this.active = request.purpose !== undefined

@@ -257,6 +257,7 @@ export class RemoteDesktopViewer {
           onControl: e => this.control(e), onVideo: packet => this.video(packet),
           language: this.output.language,
           consent: name => this.approve(name),
+          withdraw: () => this.answer(false),
           onClose: error => {
             if (this.closed) return;
             if (error instanceof DataLaneFailure) this.state.failure = error;

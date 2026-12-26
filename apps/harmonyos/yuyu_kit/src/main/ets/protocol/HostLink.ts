@@ -128,6 +128,8 @@ export class HostLink {
   private readonly peerSystem?: PeerSystem;
   private peer: PeerOffer | null = null;
   private desktop?: DesktopBinding;
+  private punchFailed = false;
+  private networkEpoch = 0;
   private computerLive?: ComputerLiveBinding;
   // Keep only the wire IDs. The host may finish opening after the viewer has gone away.
   private readonly legacyOpens = new Set<number>();
@@ -312,10 +314,11 @@ export class HostLink {
       hostId, features, route: connection.isDirect ? 'direct' : own ? 'ownRelay' : 'cloud',
       request: (method, params) => this.desktopRequest(binding, method, params),
     };
+    let candidate: RelayEndpoint | undefined;
+    const epoch = this.networkEpoch;
     const dialer: TransportDialer = {
       dialDirect: (address, port, opts) => {
         if (this.desktop !== binding) return Promise.reject(new Error('offline'));
-        if (!legacy) binding.owner = undefined;
         return this.dialer.dialDirect(address, port, opts);
       },
       dialRelay: (origin, id, token, _drain, pin, opts) => {
@@ -324,7 +327,7 @@ export class HostLink {
         if (this.desktop !== binding || token !== null || host.relay?.id !== id || !target) {
           return Promise.reject(new Error('Desktop relay unavailable'));
         }
-        if (!legacy) binding.owner = target;
+        candidate = target;
         return this.dialer.dialRelay(origin, id, null, undefined, pin, opts);
       },
     };
@@ -332,6 +335,17 @@ export class HostLink {
       host: snapshot, deviceKey: key, dialer, compression: this.compression, relayTargets,
       appVersion: this.options.appVersion, osVersion: this.options.osVersion, cellularOnly: this.cellularOnly,
       controlFeatures: features, signal: binding.cancel.signal,
+      now: () => this.currentNow(), relayed: !connection.isDirect, punchFailed: this.punchFailed,
+      notePunch: through => {
+        if (this.networkEpoch === epoch && this.desktop === binding && this.connection === connection &&
+          !connection.failure) this.punchFailed = !through;
+      },
+      canRetryNode: () => this.connection === connection && !connection.failure && !binding.rd?.check(),
+      selected: route => {
+        if (this.desktop !== binding || legacy) return;
+        binding.owner = route === 'ownRelay' ? candidate : undefined;
+        this.checkDesktopRelay();
+      },
     };
     const access = this.options.rdAccess;
     if (access && !legacy) {
@@ -354,14 +368,12 @@ export class HostLink {
         if (check() || id !== binding.relayId || !this.dialer.dialRdRelay || !access.isRdGrantCurrent(grant)) {
           return Promise.reject(new Error('Desktop relay unavailable'));
         }
-        binding.owner = undefined;
         return this.dialer.dialRdRelay(id, grant, opts);
       };
     }
     if (this.peerSystem) {
       options.openPeer = async (signal: CancelSignal, bypass: boolean): Promise<FrameTransport> => {
         if (this.desktop !== binding || this.connection !== connection) throw new P2pPunchError('closed');
-        if (!legacy) binding.owner = undefined;
         return this.openPeerData(signal, bypass);
       };
     }
@@ -656,6 +668,8 @@ export class HostLink {
   setForeground(foreground: boolean): void {
     if (this.foreground === foreground) return;
     this.foreground = foreground;
+    this.networkEpoch++;
+    this.punchFailed = false;
     if (!foreground) {
       this.awaySince = Date.now();
       this.retireDesktop();
@@ -683,6 +697,8 @@ export class HostLink {
 
   /** This device changed its network. No path is held back any more for what failed on the one before. */
   networkChanged(cellularOnly: boolean): void {
+    this.networkEpoch++;
+    this.punchFailed = false;
     this.cellularOnly = cellularOnly;
     this.leftAt = Date.now();
     this.times.clearFailures();
