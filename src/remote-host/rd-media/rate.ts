@@ -117,7 +117,11 @@ export class MediaRate {
     this.width = Math.max(FLOOR, Math.min(this.maximum, this.width))
     const usable = this.width * (this.draining ? 0.7 : USE)
     this.bps = Math.max(FLOOR, Math.min(this.limits.bps, usable / this.overhead))
-    this.step = STEPS.find(({ fps, bps }) => this.bps >= (fps <= this.step ? bps * 0.75 : bps))!.fps
+    // A cap that sits on a step's own threshold still allows that step.
+    const top = this.limits.bps * 0.95
+    this.step = STEPS.find(
+      ({ fps, bps }) => this.bps >= Math.min(top, fps <= this.step ? bps * 0.75 : bps),
+    )!.fps
   }
 
   private open(serial: number, start: number): Segment {

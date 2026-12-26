@@ -96,7 +96,27 @@ function desktop(mbps = 50) {
       if (now() % 8 === 0) receiver.tick()
     }
   }
-  return { sender, capture, run, frames, shown, stats, queued: () => Math.max(0, free - now()) }
+  function motion(duration: number) {
+    let next = 0
+    for (let ms = 0; ms < duration; ms++) {
+      if (ms >= next) {
+        const { bps, fps } = sender.target
+        capture(Math.round(bps / 8 / fps))
+        next += 1000 / fps
+      }
+      run(1)
+    }
+  }
+  return {
+    sender,
+    capture,
+    run,
+    motion,
+    frames,
+    shown,
+    stats,
+    queued: () => Math.max(0, free - now()),
+  }
 }
 
 describe('still desktop probes', () => {
@@ -106,15 +126,7 @@ describe('still desktop probes', () => {
       d.capture(size)
       d.run(750)
     }
-    let next = 0
-    for (let ms = 0; ms < 1000; ms++) {
-      if (ms >= next) {
-        const { bps, fps } = d.sender.target
-        d.capture(Math.round(bps / 8 / fps))
-        next += 1000 / fps
-      }
-      d.run(1)
-    }
+    d.motion(1000)
     expect(d.sender.target).toMatchObject({ bps: 12_000_000, fps: 60 })
     expect(d.shown.length - 4).toBeGreaterThan(55)
   })
@@ -163,6 +175,13 @@ describe('still desktop probes', () => {
     expect(d.stats.fills).toBeGreaterThan(0)
     expect(d.shown).toEqual(d.frames)
     expect(d.stats.requests).toBe(0)
+  })
+
+  it('reaches 60 fps within two seconds at an 8 Mbps cap', () => {
+    const d = desktop(50)
+    d.sender.setLimits({ bps: 8_000_000, fps: 60 })
+    d.motion(2000)
+    expect(d.sender.target.fps).toBe(60)
   })
 })
 
