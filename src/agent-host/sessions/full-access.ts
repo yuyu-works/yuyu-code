@@ -43,7 +43,7 @@ export function botWorkHoldsFullAccess(
 export function canUseFullAccessTier(
   record: SessionRecord,
   live: Live | undefined,
-  hasGrant: SessionManagerDeps['botWorkHasFullAccess'],
+  deps: Pick<SessionManagerDeps, 'botWorkHasFullAccess' | 'botPaused'>,
 ): boolean {
   if (holdsOutsideText(record) || leavingFullAccess(live)) return false
   switch (record.origin) {
@@ -51,10 +51,14 @@ export function canUseFullAccessTier(
       // Scheduled runs have a fresh origin even when an old channel mark is all that remains.
       return !record.startedOutside && unscoped(live)
     case 'user':
-    case 'bot_main':
       return unscoped(live)
+    case 'bot_main':
+      return !!record.bot && deps.botPaused?.(record.bot.botId) === false && unscoped(live)
     case 'bot_work':
-      return record.bot?.homeHostId == null && botWorkHoldsFullAccess(record, live, hasGrant)
+      return (
+        record.bot?.homeHostId == null &&
+        botWorkHoldsFullAccess(record, live, deps.botWorkHasFullAccess)
+      )
     default:
       return false
   }
