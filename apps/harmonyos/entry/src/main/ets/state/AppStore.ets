@@ -14044,7 +14044,7 @@ export class AppStore implements BotGrantLabelStore {
       if (error instanceof HostCallError && (error.code === 'conflict' || error.code === 'restricted')) {
         await this.refreshHostPlugins(hostId).catch((): void => {});
       }
-      throw error;
+      throw error as Error;
     }
     await this.refreshHostPlugins(hostId).catch((): void => {});
   }

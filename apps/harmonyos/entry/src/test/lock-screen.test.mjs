@@ -18,6 +18,7 @@ const run = (source, names, result) => {
 
 async function application(enabled = true, waitForContent = async () => {}, delayMain = false, freeform = true) {
   const data = new Map();
+  const auth = { calls: 0, result: model.USER_AUTH_SUCCESS };
   const windows = [];
   const overlays = new Set();
   const manager = {
@@ -69,15 +70,23 @@ async function application(enabled = true, waitForContent = async () => {}, dela
         let callback;
         return {
           on(_event, next) { callback = next; }, off() {},
-          start() { callback.onResult({ result: model.USER_AUTH_SUCCESS }); },
+          start() { auth.calls++; callback.onResult({ result: auth.result }); },
         };
       },
     },
-    ComponentContent: class { dispose() {} }, LevelOrder: { clamp: (order) => order },
-    wrapBuilder: (build) => build, lockBackdrop() {},
+    ComponentContent: class { constructor(_context, build) { this.build = build; } dispose() {} }, LevelOrder: { clamp: (order) => order },
+    wrapBuilder: (build) => build,
   };
   const lock = run(read('state/SecurityLockStore'), parts, 'securityLock');
   parts.securityLock = lock;
+  const strings = { language: 'en', secPromptUnlock: 'Unlock', secLockedTitle: 'Locked' };
+  const stored = { get security() { return lock.snapshot(); } };
+  Object.assign(parts, {
+    stringsFor: () => strings, resolveProtectedPalette: () => ({}), scaledFont: (n) => n,
+    systemTabletStrings: () => ({ lockTapBiometric: 'Verify' }),
+  });
+  Object.assign(parts, load('components/AppLockOverlay.ets', parts, stored));
+  Object.assign(parts, load('components/LockBackdrop.ets', parts, stored));
   if (existsSync(url('state/AppLockWindow'))) {
     parts.AppLockWindow = run(read('state/AppLockWindow'), parts, 'AppLockWindow');
   }
@@ -88,7 +97,16 @@ async function application(enabled = true, waitForContent = async () => {}, dela
   lock.initialize({});
   ability.onWindowStageCreate(stage);
   await setImmediate();
-  return { lock, main, windows, overlays, ability };
+  function primary() {
+    return open(parts.AppLockOverlay, {
+      primary: true, security: lock.snapshot(), strings, palette: {}, canAutoPrompt: true,
+    });
+  }
+  function modal() {
+    const { AppLock } = load('pages/AppLock.ets', parts, stored);
+    return open(AppLock, {});
+  }
+  return { lock, main, windows, overlays, ability, primary, auth, modal };
 }
 
 // Open the actual page bindings. Only the window manager and system services are simulated.
@@ -127,14 +145,28 @@ async function openLayer(binding, lock, main) {
   }
   const item = { name: 'Note', pasted: 'Work in progress', record: {} };
   const tile = open(AttachmentTile, { ...props, item });
-  const preview = controls(tile).find(({ label }) => label === 'Preview');
-  assert.ok(preview);
+  const openMenu = () => {
+    const trigger = all(tile, 'Row').find((row) => row.bindMenu);
+    assert.ok(trigger);
+    const menu = Object.create(tile);
+    menu.build = trigger.bindMenu[0].bind(tile);
+    main.menu = controls(menu);
+    const preview = main.menu.find(({ label }) => label === 'Preview');
+    assert.ok(preview);
+    return preview;
+  };
+  const preview = openMenu();
   if (binding === 'bindSheet') {
     preview.press();
+    main.menu = false;
     assert.ok(textOn(tile).includes(item.pasted));
+  } else {
+    assert.equal(binding, 'bindMenu');
+    assert.ok(main.menu.length > 0);
+    assert.equal(tile.previewing, false);
   }
   return () => {
-    if (!tile.previewing) preview.press();
+    if (!tile.previewing) openMenu().press();
     assert.ok(textOn(tile).includes(item.pasted));
   };
 }
@@ -198,14 +230,38 @@ test('The lock screen covers every page (8)', async () => {
   assert.equal(overlays.size, 0);
 });
 
-test('The lock screen covers every page (9)', async (t) => {
+test('cancelled automatic verification leaves a tappable unlock button if the modal keeps failing', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const app = await application(true, async () => { throw new Error('load'); });
-  assert.equal(app.main.touchable, true);
-  assert.equal(app.overlays.size, 1);
-  assert.equal(app.windows[0].destroyed, true);
-  await app.lock.unlock('Unlock');
+  app.auth.result = model.USER_AUTH_CANCELED;
+  app.primary();
+  t.mock.timers.tick(120);
   await setImmediate();
+  assert.equal(app.auth.calls, 1);
+  t.mock.timers.tick(250);
+  await setImmediate();
+  assert.ok(app.windows.length >= 2 && app.windows.every((child) => child.destroyed));
+  const tapUnlock = () => {
+    assert.equal(app.lock.isLocked, true);
+    assert.equal(app.main.touchable, true);
+    assert.equal(app.main.focusable, false);
+    assert.equal(app.overlays.size, 1);
+    const [cover] = app.overlays;
+    const page = { build: cover.build, constructor: { watches: [] } };
+    assert.ok(textOn(page).includes('Locked'));
+    assert.ok(all(page, 'Stack').every((node) => node.hitTestBehavior?.[0] !== 'HitTestMode.Block'));
+    const button = controls(page).find(({ label }) => label === 'lock');
+    assert.ok(button);
+    button.press();
+  };
+  tapUnlock();
+  await setImmediate();
+  assert.equal(app.auth.calls, 2);
+  app.auth.result = model.USER_AUTH_SUCCESS;
+  tapUnlock();
+  await setImmediate();
+  assert.equal(app.auth.calls, 3);
+  assert.equal(app.lock.isLocked, false);
   assert.ok(app.main.touchable && app.main.focusable);
   assert.equal(app.overlays.size, 0);
 });
@@ -225,6 +281,15 @@ test('the lock backdrop accepts touches only while it replaces a failed modal', 
   assert.equal(app.main.touchable, false);
   assert.equal(app.overlays.size, 1);
   assert.equal(app.lock.isLocked, true);
+  const modal = app.modal();
+  assert.ok(all(modal, 'Stack').length > 0);
+  const button = controls(modal).find(({ label }) => label === 'lock');
+  assert.ok(button);
+  button.press();
+  await setImmediate();
+  assert.equal(app.auth.calls, 1);
+  assert.equal(app.lock.isLocked, false);
+  assert.equal(app.windows.at(-1).visible, false);
 });
 
 test('unlock retries restoring input and closing the modal after a transient failure', async (t) => {

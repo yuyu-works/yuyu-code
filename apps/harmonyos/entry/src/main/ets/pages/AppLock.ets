@@ -10,6 +10,10 @@ struct AppLock {
   }
 
   build() {
-    AppLockPanel();
+    Stack() {
+      AppLockPanel();
+    }
+    .width('100%')
+    .height('100%');
   }
 }
