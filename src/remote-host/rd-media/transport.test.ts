@@ -211,6 +211,18 @@ describe('still desktop probes', () => {
     expect(d.stats.requests).toBe(0)
     expect(fillsWhileDraining).toBe(0)
   })
+
+  it.each([
+    [3, 300],
+    [2, 500],
+  ])('bounds the queue on a %i Mbps path when a large picture follows the key', (mbps, limit) => {
+    const d = desktop(mbps)
+    d.capture(6000)
+    d.run(330)
+    d.capture(120_000)
+    d.run(1670)
+    expect(d.stats.peak).toBeLessThanOrEqual(limit)
+  })
 })
 
 it('paces a multi-block key frame, repairs actual bytes and ignores duplicates and reordered parity', () => {

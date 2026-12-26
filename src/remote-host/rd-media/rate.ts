@@ -206,7 +206,11 @@ export class MediaRate {
       const sample = now - report.echo - report.held
       if (sample > 0 && sample <= MAX_RTT) this.rtt += (sample - this.rtt) * (this.rtt ? 0.1 : 1)
     }
-    if (report.delay !== null) this.recent.push({ at: now, low: report.delay })
+    if (report.delay !== null) {
+      // Until the first full segment, compare with the first report.
+      if (!this.baseline.length) this.baseline.push({ at: now, low: report.delay })
+      this.recent.push({ at: now, low: report.delay })
+    }
     this.recent = this.recent.filter((s) => now - s.at <= 150).slice(-2)
     const samples: { local: Segment; remote: Sample }[] = []
     for (const remote of report.samples) {
