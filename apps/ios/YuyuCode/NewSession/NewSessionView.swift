@@ -39,6 +39,8 @@ struct NewSessionView: View {
   @State private var roleModel: String?
   @State private var roleEffort: String?
   @State private var values: [String: ConfigValue] = [:]
+  /// An effort picked on the role's model may not exist on the prepared model.
+  @State private var draftEffortId: String?
   /// Every option the user picked, kept once the prepared session has it and `values` lets it go:
   /// a start with the same ones is the same start.
   @State private var picks: [String: ConfigValue] = [:]
@@ -502,6 +504,7 @@ struct NewSessionView: View {
     drafts = nil
     values = [:]
     picks = [:]
+    draftEffortId = nil
     draftProvider = nil
     role = nil
     roleModel = nil
@@ -520,6 +523,7 @@ struct NewSessionView: View {
     agentId = id
     values = chosen
     picks = chosen
+    draftEffortId = nil
     draftProvider = nil
     role = nil
     roleModel = nil
@@ -1105,7 +1109,7 @@ struct NewSessionView: View {
   }
 
   private func openPrepared(on host: HostModel, agent: String, project: String?, key: String) async {
-    let sent = values
+    let sent = values.filter { $0.key != draftEffortId }
     let providerArg = effectiveProviderArg(for: agent, on: host)
     let opening = Task {
       try? await host.client.prepareSession(
@@ -1118,12 +1122,13 @@ struct NewSessionView: View {
     }
     host.hold(prepared: summary, for: key)
     preparedFor = key
-    for (id, value) in values {
+    for (id, value) in values where id != draftEffortId {
       if sent[id] == value { values[id] = nil } else { set(id, value, on: summary.id, host: host) }
     }
   }
 
   private func chooseRole(_ picked: YuyuRole) {
+    guard !starting else { return }
     if role?.ref == picked.ref {
       role = nil
       roleModel = nil
@@ -1134,9 +1139,11 @@ struct NewSessionView: View {
     roleModel = picked.suggests.model
     roleEffort = picked.suggests.effort
     if let wanted = picked.suggests.agent {
+      let ordered = agents.filter { $0.uninstalled != true && $0.cli?.installed?.problem?.kind != "too-old" }
+        .sorted { $0.id < $1.id }.inAgentOrder(place?.agentOrder ?? [])
       guard
-        let found = agents.first(where: { $0.id == wanted })
-          ?? agents.first(where: { AgentMark.harness($0.id) == wanted })
+        let found = ordered.first(where: { $0.id == wanted })
+          ?? ordered.first(where: { AgentMark.harness($0.id) == wanted })
       else {
         roleModel = nil
         roleEffort = nil
@@ -1145,6 +1152,7 @@ struct NewSessionView: View {
       if found.id != agent {
         values = [:]
         picks = [:]
+        draftEffortId = nil
         draftProvider = nil
       }
       agentId = found.id
@@ -1158,7 +1166,11 @@ struct NewSessionView: View {
     let category = options.first(where: { $0.id == id })?.category
     let isModel = category == .model
     if isModel { roleModel = nil }
-    if category == .thoughtLevel { roleEffort = nil }
+    if category == .thoughtLevel {
+      if let previous = draftEffortId, previous != id { values[previous] = nil }
+      roleEffort = nil
+      draftEffortId = roleModel != nil && workflow == nil ? id : nil
+    }
     values[id] = value
     if isModel,
       case .string(let modelValue) = value,
@@ -1167,7 +1179,9 @@ struct NewSessionView: View {
     {
       for levelId in known.thoughtLevelIds { values[levelId] = nil }
     }
-    if let host, let session = preparedSession { set(id, value, on: session.id, host: host) }
+    if id != draftEffortId, let host, let session = preparedSession {
+      set(id, value, on: session.id, host: host)
+    }
   }
 
   private func set(_ id: String, _ value: ConfigValue, on sessionId: String, host: HostModel) {
@@ -1184,7 +1198,7 @@ struct NewSessionView: View {
       if await sending.value {
         for _ in 0..<30 where !holds(id, value, sessionId) { try? await Task.sleep(for: .milliseconds(100)) }
       }
-      if values[id] == value, preparedSession?.id == sessionId { values[id] = nil }
+      if id != draftEffortId, values[id] == value, preparedSession?.id == sessionId { values[id] = nil }
     }
   }
 
@@ -1280,7 +1294,10 @@ struct NewSessionView: View {
     let attachments = attachments
     let content: [UserContent] = (text.isEmpty ? [] : [.text(text)]) + (attachments?.content ?? [])
     let (config, effective) = startOptions
-    let roleValues = role == nil ? nil : config.startValues(picks: effective)
+    let roleRef = role?.ref
+    let roleValues = roleRef == nil ? nil : config.startValues(picks: effective)
+    let preparedId = preparedSession?.id
+    let roleProvider = roleRef == nil ? nil : effectiveProviderArg(for: agent, on: host)
     let waiting = setting
     let picked = SessionStart.Picks(
       options: picks, provider: draftProvider,
@@ -1293,12 +1310,13 @@ struct NewSessionView: View {
       defer { starting = false }
       for task in waiting { await task.value }
       do {
-        let providerArg = effectiveProviderArg(for: agent, on: host)
+        let providerArg = roleRef == nil ? effectiveProviderArg(for: agent, on: host) : roleProvider
         let summary = try await SendOnce.shared.startSession(
           SessionStart(
             agentId: agent, projectPath: projectPath, prompt: content,
             options: roleValues ?? options.startValues(picks: values),
-            preparedId: preparedSession?.id, worktree: worktree, role: role?.ref, provider: providerArg, picks: picked),
+            preparedId: roleRef == nil ? preparedSession?.id : preparedId,
+            worktree: worktree, role: roleRef, provider: providerArg, picks: picked),
           on: host.id, client: host.client)
         if worktree != nil { WorktreeChoice.shared.slug = nil }
         keeping = .sent
@@ -1351,6 +1369,7 @@ struct NewSessionView: View {
     agentId = capable.id
     values = [:]
     picks = [:]
+    draftEffortId = nil
     draftProvider = nil
   }
 
@@ -1362,6 +1381,7 @@ struct NewSessionView: View {
         draftProvider = nil
         values = StepPicks.values(pick, on: host)
         picks = values
+        draftEffortId = nil
       } else {
         for (id, value) in StepPicks.values(pick, on: host) { self.pick(id, value) }
       }
