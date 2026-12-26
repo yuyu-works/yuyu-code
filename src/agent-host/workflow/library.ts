@@ -359,7 +359,8 @@ export function workflowsFile(userDataPath: string, log: LogFn): JsonFile<Workfl
 }
 
 /** What the library needs of the file, so tests can hand it one in memory. */
-export type WorkflowsStore = Pick<JsonFile<WorkflowsFile>, 'load' | 'save' | 'flush'>
+export type WorkflowsStore = Pick<JsonFile<WorkflowsFile>, 'load' | 'save' | 'flush'> &
+  Partial<Pick<JsonFile<WorkflowsFile>, 'readOnly' | 'unread' | 'flushWritten'>>
 
 export interface WorkflowLibraryDeps {
   /** `<userData>/workflows`. */
@@ -455,6 +456,7 @@ export interface WorkflowLibraryRead {
 
 export class WorkflowLibrary {
   private data: WorkflowsFile = emptyWorkflowsFile()
+  private pinWrite: { dirty: boolean } | null = null
   private readonly approvedDir: string
   private readonly pendingDir: string
   private readonly replaced: ReplacedCopies
@@ -682,19 +684,54 @@ export class WorkflowLibrary {
     this.deps.changed?.()
   }
 
-  async setPin(workflowId: string, stepId: string, pick: StepPick | null): Promise<WorkflowEntry> {
-    const { entry } = await this.read(workflowId)
-    if (!entry.workflow?.steps.some((step) => step.id === stepId && step.by === 'agent')) {
-      throw invalidParams(t('workflow.noSuchStep'))
-    }
-    const pins = { ...(this.data.pins[workflowId] ?? {}) }
-    if (pick === null) delete pins[stepId]
-    else pins[stepId] = { ...pick }
-    if (Object.keys(pins).length === 0) delete this.data.pins[workflowId]
-    else this.data.pins[workflowId] = pins
-    this.save()
-    this.deps.changed?.()
-    return { ...entry, pins }
+  setPin(workflowId: string, stepId: string, pick: StepPick | null): Promise<WorkflowEntry> {
+    return this.queued(async () => {
+      const { entry } = await this.read(workflowId)
+      if (!entry.workflow?.steps.some((step) => step.id === stepId && step.by === 'agent')) {
+        throw invalidParams(t('workflow.noSuchStep'))
+      }
+      if (pick === null) delete entry.pins[stepId]
+      else entry.pins[stepId] = { ...pick }
+      this.keepPins(entry)
+      this.save()
+      this.deps.changed?.()
+      return entry
+    })
+  }
+
+  private keepPins({ id, pins }: WorkflowEntry, target = this.data.pins): void {
+    if (Object.keys(pins).length === 0) delete target[id]
+    else target[id] = pins
+  }
+
+  /** Check and edit copies under the same queue as manual pins and workflow replacements. */
+  editPins(ids: string[], edit: (entries: WorkflowEntry[]) => void): Promise<void> {
+    return this.queued(async () => {
+      const reads = await Promise.all(ids.map((id) => this.readOne(id)))
+      const entries = reads.map((r) => this.entryOf(r, this.data.entries[r.id]?.source ?? 'user'))
+      edit(entries)
+      const file = this.deps.file
+      if (file.readOnly || file.unread) throw new Error(t('workflow.pinsWriteFailed'))
+      const pins = { ...this.data.pins }
+      for (const entry of entries) this.keepPins(entry, pins)
+      // Running tasks keep seeing the committed choices until this write succeeds.
+      this.pinWrite = { dirty: false }
+      let written = false
+      try {
+        file.save({ ...this.data, pins })
+        if (file.flushWritten) {
+          if (!(await file.flushWritten())) throw new Error(t('workflow.pinsWriteFailed'))
+        } else await file.flush()
+        for (const entry of entries) this.keepPins(entry)
+        written = true
+      } finally {
+        // Replace any failed snapshot queued for retry and keep concurrent settings edits.
+        const save = this.pinWrite.dirty || !written
+        this.pinWrite = null
+        if (save) this.save()
+      }
+      this.deps.changed?.()
+    })
   }
 
   /** 切换单条工作流的启用/隐藏状态（#2853）；停用后新建会话与 Agent 建议自动过滤。 */
@@ -888,7 +925,11 @@ export class WorkflowLibrary {
    * Refreshes the library after cloud sync writes or removes user workflow files on disk,
    * cleaning up stale metadata/approved snapshots for deleted non-plugin workflows and notifying UI.
    */
-  async syncRefresh(deletedIds: readonly string[] = []): Promise<void> {
+  syncRefresh(deletedIds: readonly string[] = []): Promise<void> {
+    return this.queued(() => this.syncRefreshNow(deletedIds))
+  }
+
+  private async syncRefreshNow(deletedIds: readonly string[]): Promise<void> {
     let dirty = false
     for (const rawId of deletedIds) {
       const id = rawId.toLowerCase()
@@ -1592,6 +1633,7 @@ export class WorkflowLibrary {
   }
 
   private save(): void {
-    this.deps.file.save(this.data)
+    if (this.pinWrite) this.pinWrite.dirty = true
+    else this.deps.file.save(this.data)
   }
 }

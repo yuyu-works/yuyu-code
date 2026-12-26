@@ -305,6 +305,7 @@ class RelayRegionService(
     private val accountSession: () -> Long = { 0L },
     private val allowActivation: () -> Boolean = { true },
     dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    internal val rdConsent: RdNodeConsent? = null,
 ) {
     /** 服务调度与过期时间参数配置（毫秒）。 */
     data class Timing(
@@ -641,6 +642,7 @@ class RelayRegionService(
             val account = rdAccount()
             if (this.active == effective && activeSession == session && activeAccount == account) return
             val switched = session != activeSession || account != activeAccount
+            if (switched && (activeAccount != null || session != 0L)) rdConsent?.clear()
             activeSession = session
             activeAccount = account
             this.active = effective
@@ -706,6 +708,8 @@ class RelayRegionService(
         val groups = hostOwnSnapshot[hostId]?.groups ?: hostRelay.groups
         return if (groups != null) RelayGroup.COMMUNITY in groups else !hostRelay.isOwn(main, ::isOfficialOrigin)
     }
+
+    internal val desktopLogin: Long get() = accountSession()
 
     internal fun rdAccountCurrent(account: String): Boolean =
         latestActive && account.isNotEmpty() && rdAccount() == account && activeSession == accountSession()
@@ -795,7 +799,8 @@ class RelayRegionService(
     }
 
     /** Consent and preparation bind an exact grant, even when another node becomes faster. */
-    internal suspend fun rdGrant(prepared: RdRelayGrant? = null): RdRelayGrant? = revalidateRd(prepared)
+    internal suspend fun rdGrant(prepared: RdRelayGrant? = null, last: RdNodeRef? = null): RdRelayGrant? =
+        revalidateRd(prepared, last = last)
 
     internal suspend fun renewRdGrant(grant: RdRelayGrant, rejected: Boolean = false): RdRelayGrant? =
         revalidateRd(grant, renewal = true, rejected = rejected)
@@ -804,6 +809,7 @@ class RelayRegionService(
         previous: RdRelayGrant?,
         renewal: Boolean = false,
         rejected: Boolean = false,
+        last: RdNodeRef? = null,
     ): RdRelayGrant? = rdRefreshMutex.withLock {
         if (previous != null && !isRdGrantCurrent(previous)) return null
         val gen = mutex.withLock {
@@ -821,6 +827,9 @@ class RelayRegionService(
             syncRdLocked()
             if (rdLogin !== login) return null
             if (previous == null) {
+                if (last != null) {
+                    rdLive?.grants?.get(last.id)?.takeIf { last.matches(it) && isRdGrantCurrent(it) }?.let { return it }
+                }
                 preferredRdGrantLocked()?.let { return it }
             } else {
                 if (!isRdGrantCurrent(previous)) return null

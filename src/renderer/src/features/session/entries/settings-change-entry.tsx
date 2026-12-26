@@ -86,7 +86,7 @@ function SettingsRows({ items }: { items: SettingChangeItem[] }) {
             <p className="ks-settings-rows__warn">
               <Icon icon={Shield01Icon} size={14} />
               <span>
-                {item.warning} {t('settingsChange.alwaysAsks')}
+                {item.warning} {!item.workflowStep && t('settingsChange.alwaysAsks')}
               </span>
             </p>
           )}
@@ -140,6 +140,9 @@ function SettingsCard({
         ? t('settingsChange.whoMac', { agent: agentName })
         : t('settingsChange.whoComputer', { agent: agentName })
   const first = entry.items[0]
+  const title = first?.workflowStep
+    ? t('settingsChange.workflowSteps', { count })
+    : t('settingsChange.title', { count })
 
   return (
     <div ref={card} data-entry-id={entry.id} className={cn('min-w-0', className)}>
@@ -147,7 +150,7 @@ function SettingsCard({
         <PermissionRequest
           className="ks-permission ks-settings-card"
           agent={{ name: agentName, avatar: <Icon icon={Settings02Icon} size={16} /> }}
-          action={t('settingsChange.title', { count })}
+          action={title}
           target={who}
           risk="risky"
           scopes={['once']}
@@ -158,7 +161,8 @@ function SettingsCard({
           revocable={false}
           disabled={answering !== null || changing || away}
           actions={
-            first && (
+            first &&
+            !first.workflowStep && (
               <button
                 type="button"
                 className="ui-prc__btn ks-permission__other ks-settings-card__view"
@@ -170,7 +174,7 @@ function SettingsCard({
             )
           }
           labels={{
-            title: () => <b>{t('settingsChange.title', { count })}</b>,
+            title: () => <b>{title}</b>,
             risk: () => t('status.needsApproval'),
             allow: () => (
               <>
@@ -237,7 +241,8 @@ function SettingsLine({
   const live = changed && !undone && outcome.stale !== true
   const stands = useStands(hostId, entry.items, live)
   const items = entry.items
-  const one = items.length === 1 ? items[0]! : null
+  const one = items.length === 1 ? items[0] : null
+  const expandable = !one || !!one.workflowStep
   const what = (item: SettingChangeItem) => `${item.place} › ${item.name}`
   const values = one
     ? { what: what(one), from: one.from.text, to: one.to.text }
@@ -284,7 +289,7 @@ function SettingsLine({
         <span className="min-w-0 truncate">
           <Trans t={t} i18nKey={key} values={values} components={{ b: <b /> }} />
         </span>
-        {!one && (
+        {expandable && (
           <button
             type="button"
             className="ks-settings-line__toggle"
@@ -316,8 +321,8 @@ function SettingsLine({
           </Button>
         )}
       </div>
-      {!one && open && (
-        <ul className="ks-settings-line__rows" data-selectable="">
+      {expandable && open && (
+        <ul className="ks-settings-line__rows wrap-anywhere" data-selectable="">
           {items.map((item) => (
             <li key={item.id}>
               {t('settingsChange.row', {

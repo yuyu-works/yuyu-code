@@ -108,6 +108,7 @@ const HELD_ANSWERS = ['readAuthStatus', 'answerQuestion', 'readLimits', 'readLiv
 
 /** The members whose first argument is a session, which the connection that runs it answers. */
 const SESSION_ANSWERS = [
+  'nextModeOf',
   'copySession',
   'canRewind',
   'canForkRewind',
@@ -133,6 +134,7 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
   // What the held connection offers, read as it is asked, since one that negotiates its protocol
   // only has these once it has initialized.
   declare readAuthStatus?: Optional<'readAuthStatus'>
+  declare nextModeOf?: Optional<'nextModeOf'>
   declare copySession?: Optional<'copySession'>
   declare canRewind?: Optional<'canRewind'>
   declare canForkRewind?: Optional<'canForkRewind'>

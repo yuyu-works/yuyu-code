@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { all, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { computerLiveUiStrings } from '../main/ets/yuyu/YuyuComputerLiveText.ts';
 import * as gestures from '../main/ets/state/RemoteDesktopGestures.ts';
 import * as layout from '../main/ets/state/RemoteDesktopLayout.ts';
 import * as toolbar from '../main/ets/state/RemoteDesktopToolbarInput.ts';
@@ -11,7 +12,9 @@ const parts = { ...kit, ...gestures, ...layout, ...toolbar, desktopHaptic() {} }
 const { RemoteDesktopCanvas } = load('components/RemoteDesktopCanvas.ets', parts);
 
 // Opens the desktop of a computer on a phone, which finds in `kept` what it stored before.
-function desktop(kept = {}) {
+function desktop(kept = {}, firstFrame = true) {
+  const starts = [];
+  let notify;
   const drawn = {};
   const sent = [];
   let output;
@@ -26,25 +29,33 @@ function desktop(kept = {}) {
     ...parts, ...prefs, ...load('yuyu/RemoteDesktopStrings.ets'), DesktopChoices, DesktopViewState,
     emptySecuritySnapshot: () => ({ locked: false }), resolveProtectedPalette: () => ({}),
     TransitionEffect: { translate: () => ({ animation() {} }) },
-    RemoteDesktopVideoController: class { close() {} },
+    RemoteDesktopVideoController: class { close() { this.closed = true; } holdPicture() { this.held = true; } },
     RemoteDesktopViewer: class {
-      constructor(to) { output = to; }
-      start() {}
+      constructor(to) { output = this.output = to; }
+      start(binding, choices, retry) { starts.push(retry); }
+      close(issue) {
+        if (!this.closed) this.output.update({ ...new DesktopViewState(), phase: 'stopped', issue });
+        this.closed = true;
+      }
       release() {}
       input(event) { sent.push(event); }
     },
     RemoteDesktopCanvas: draws('canvas'), RemoteDesktopControls: draws('controls'), RemoteDesktopPanel: draws('panel'),
   });
-  const store = { hostById: () => ({ platform: 'darwin' }), hostPlugins: () => [], desktopConnection: () => undefined };
+  const store = { hostById: () => ({ platform: 'darwin' }), hostPlugins: () => [], desktopConnection: () => ({
+    observe(listener) { notify = listener; return () => { notify = undefined; }; },
+  }) };
   const stage = open(DesktopStage, { store, hostId: 'h1', language: 'en', palette: {}, phone: true });
   const live = more => output.update({ ...new DesktopViewState(), phase: 'live', control: true, ...more });
-  live();
+  if (firstFrame) live();
   const see = () => {
     textOn(stage);
     return drawn;
   };
   return {
-    stage, sent, see, live,
+    stage, sent, see, live, starts, connected: () => notify?.(false),
+    ended: issue => output.update({ ...new DesktopViewState(), phase: 'stopped', issue }),
+    stop: () => output.update({ ...new DesktopViewState(), phase: 'stopped', lost: true }),
     choose(way, value) {
       see().controls.onPanel();
       see().panel[way](value);
@@ -156,4 +167,150 @@ test('a touch beside the picture and typed text end a glide', () => {
   see().panel.onInput(key);
   assert.equal(ended, 2);
   assert.deepEqual(sent, [wheel, key]);
+});
+
+test('an automatic retry keeps the canvas, zoom and video surface', () => {
+  const f = desktop();
+  const before = f.see().canvas;
+  f.stage.reconnect = { stopped: () => true, pictureCame() {} };
+  f.stage.reconnecting = true;
+  f.stop();
+  assert.ok(before.controller.held, 'hold the picture while the next viewer dials');
+  assert.ok(!before.controller.closed);
+  f.stage.reopen();
+  f.live();
+  const next = f.see().canvas;
+  assert.equal(next.controller, before.controller);
+  assert.equal(next.resetId, before.resetId);
+});
+
+test('latency opens controls, can stay hidden and uses the same words in both languages', () => {
+  const kept = {};
+  const f = desktop(kept);
+  f.live({ rtt: 45 });
+  const tap = controls(f.stage).find(item => item.label === '45 ms');
+  assert.ok(tap, 'the corner shows latency by default');
+  tap.press();
+  assert.equal(f.see().panel.showsLatency, true);
+  f.see().panel.onLatency(false);
+  assert.doesNotMatch(textOn(f.stage), /45 ms/);
+  const next = desktop(kept);
+  next.live({ rtt: 320, poor: true });
+  assert.doesNotMatch(textOn(next.stage), /Poor network/);
+  next.choose('onLatency', true);
+  assert.match(textOn(next.stage), /Poor network, 320 ms/);
+  next.stage.language = 'zh';
+  assert.match(textOn(next.stage), /网络较差，320 毫秒/);
+  next.live({ rtt: 45, askingHost: true });
+  assert.match(textOn(next.stage), /正在重连…/);
+  assert.doesNotMatch(textOn(next.stage), /45 毫秒/);
+  next.stage.windowWidth = 844;
+  next.stage.areaWidth = 844;
+  next.stage.areaHeight = 390;
+  next.stage.windowHeight = 390;
+  next.stage.arrange();
+  next.live({ rtt: 320, poor: true });
+  assert.match(textOn(next.stage), /网络较差，\n320 毫秒/);
+});
+
+test('both node prompts explain that future connections prepare the route and how to turn it off', () => {
+  const { desktopStrings } = load('yuyu/RemoteDesktopStrings.ets');
+  for (const [language, promise, stop, button] of [
+    ['en', 'Once allowed, every connection prepares this route as well.',
+      'To stop using sponsored nodes, turn on “Official nodes only” in Settings › Connection.', 'Use node'],
+    ['zh', '允许后，每次连接都会同时准备好这条线路。', '如需停用赞助节点，请在「设置」的「连接」中打开「只用官方节点」。', '使用节点'],
+  ]) {
+    const desktop = desktopStrings(language);
+    const live = computerLiveUiStrings(language);
+    assert.equal(desktop.rdAllow, button);
+    assert.equal(live.useNode, button);
+    assert.ok(live.approveNodePrivacy.includes(promise));
+    assert.doesNotMatch(live.approveNodePrivacy, /均不可用|are unavailable/);
+    assert.equal(live.approveNodeHint, stop);
+    assert.equal(desktop.rdPrivacy, live.approveNodePrivacy + '\n\n' + stop);
+  }
+});
+
+function returning(t, firstFrame = true) {
+  t?.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = desktop({}, firstFrame);
+  f.resumes = 0;
+  f.stage.reconnect = { stop() {}, sessionConnected() {}, stopped: () => false, resume: () => f.resumes++ };
+  f.stage.choices.allowed = () => f.allowed;
+  f.allowed = false;
+  f.show = foreground => {
+    f.stage.foreground = foreground;
+    f.stage.checkVisibility();
+  };
+  return f;
+}
+
+test('the foreground watch can run before the node store is in the foreground', t => {
+  const f = returning(t);
+  const old = f.stage.video;
+  f.show(false);
+  f.show(false);
+  f.show(true);
+  assert.equal(f.resumes, 0);
+  f.allowed = true;
+  t.mock.timers.tick(0);
+  assert.equal(f.resumes, 1, 'resume after the store enters the foreground');
+  assert.notEqual(f.stage.video, old);
+  f.connected();
+  f.show(true);
+  t.mock.timers.tick(0);
+  assert.equal(f.resumes, 1);
+});
+
+test('a later session change can resume a paused desktop once it is allowed', t => {
+  const f = returning(t);
+  f.show(false);
+  f.show(true);
+  t.mock.timers.tick(10);
+  assert.equal(f.resumes, 0);
+  f.allowed = true;
+  f.connected();
+  t.mock.timers.tick(0);
+  assert.equal(f.resumes, 1, 'retry when permission becomes available');
+});
+
+test('a background interruption before the first frame redials immediately without claiming a picture', t => {
+  const f = returning(t, false);
+  f.show(false);
+  f.allowed = true;
+  f.stage.inactive = true;
+  f.show(true);
+  t.mock.timers.tick(0);
+  assert.deepEqual(f.starts, [false]);
+  f.stage.inactive = false;
+  f.show(true);
+  t.mock.timers.tick(0);
+  assert.deepEqual(f.starts, [false, true], 'redial the interrupted first open');
+  assert.equal(f.resumes, 0);
+  assert.equal(f.stage.info.phase, 'checking');
+});
+
+test('denial, lock, leaving and unmounting cancel automatic foreground recovery', t => {
+  const f = returning(t);
+  f.ended('permission');
+  f.show(false);
+  f.allowed = true;
+  f.show(true);
+  t.mock.timers.tick(0);
+  assert.equal(f.resumes, 0);
+  for (const finish of ['lock', 'leave', 'aboutToDisappear']) {
+    const f = returning();
+    f.show(false);
+    f.allowed = false;
+    f.show(true);
+    if (finish === 'lock') {
+      f.stage.security.locked = true;
+      f.show(true);
+      f.stage.security.locked = false;
+    } else f.stage[finish]();
+    f.allowed = true;
+    f.connected();
+    t.mock.timers.tick(0);
+    assert.equal(f.resumes, 0);
+  }
 });
