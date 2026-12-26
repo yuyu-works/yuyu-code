@@ -392,6 +392,8 @@ export class HostFilesState {
         if (version === null && conflict !== visit) throw new Error('retrySave');
         if (version !== null && !version) throw new Error('version');
         conflict = -1;
+        const previous = this.draft;
+        const wasUnconfirmed = previous !== undefined && previous.entry.path === path && previous.saveUnconfirmed;
         try {
           const request = client.wire.fsWrite(path, text, version);
           // The page can be rebuilt while the write is in flight, before any error reaches it.
@@ -401,13 +403,17 @@ export class HostFilesState {
           if (!this.current(visit) || !receipt) throw new Error('unconfirmed');
           return receipt;
         } catch (error) {
-          if ((error as Error).message === 'offline') {
-            setUnconfirmed?.(false);
+          if (!(error instanceof HostCallError) && (error as Error).message === 'offline') {
+            setUnconfirmed?.(wasUnconfirmed);
             throw error;
           }
           if (version !== null && this.current(visit) && isFileConflictError(error)) conflict = visit;
           if (!this.current(visit) || this.uncertain) throw new Error('unconfirmed');
-          if (error instanceof HostCallError) setUnconfirmed?.(false);
+          // A rejection only rules out this attempt. Other errors can follow a partial write.
+          if (error instanceof HostCallError &&
+            ['conflict', 'forbidden', 'not_found', 'invalid_params', 'unknown_method'].includes(error.code)) {
+            setUnconfirmed?.(wasUnconfirmed);
+          }
           throw error;
         }
       },

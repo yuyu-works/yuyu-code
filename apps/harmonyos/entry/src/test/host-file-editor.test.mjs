@@ -46,7 +46,7 @@ async function editFile() {
   const client = new HostSessions('mac', 'Mac', async raw => {
     const { id, method, params } = JSON.parse(raw);
     const reply = result => client.receive({ type: 'response', id, result });
-    const error = code => client.receive({ type: 'error', id, error: { code, message: code } });
+    const error = (code, message = code) => client.receive({ type: 'error', id, error: { code, message } });
     if (method === 'fs.roots') return reply({ home: '/home', sep: '/', roots: [{ path: '/', kind: 'root' }] });
     if (method === 'fs.listDir') {
       if (f.listing === 'failed') return error('forbidden');
@@ -64,7 +64,7 @@ async function editFile() {
       if (f.rejectSend) throw new Error('offline');
       f.writes.push(params);
       if (f.holdWrite) await f.holdWrite.promise;
-      if (f.forbidden) return error('forbidden');
+      if (f.writeError) return error(f.writeError, f.reason);
       if (f.conflict && params.version !== null) return error('conflict');
       return reply({ version: 'v2', size: params.text.length });
     }
@@ -212,7 +212,7 @@ test('offline rebuild keeps the draft but not a previous overwrite approval', as
 
 const saveButton = editor => controls(editor).find(button => button.label === editor.copy().save);
 
-async function retryOriginal(f, editor) {
+async function retryOriginal(f, editor, result = 'conflict') {
   editor.applyTextChange('old', true);
   const save = saveButton(editor);
   assert.ok(save, 'Save must stay enabled when the previous write is unconfirmed');
@@ -220,28 +220,44 @@ async function retryOriginal(f, editor) {
   editor.handleCancelTap();
   assert.equal(editor.unsavedConfirmOpen, true);
   editor.unsavedConfirmOpen = false;
-  f.conflict = true;
+  f.rejectSend = result === 'offline';
+  f.conflict = result === 'conflict';
+  if (result === 'forbidden') f.writeError = result;
   save.press();
   await settle();
   assert.deepEqual(f.writes, [
     { path, text: 'mine', version: 'v1' },
     { path, text: 'old', version: 'v1' },
-  ]);
-  assert.equal(editor.conflictConfirmOpen, true);
+  ].slice(0, f.rejectSend ? 1 : 2));
+  assert.equal(editor.conflictConfirmOpen, f.conflict);
+  if (f.conflict) {
+    controls(editor).findLast(button => button.label === editor.copy().cancel).press();
+    assert.equal(editor.conflictConfirmOpen, false);
+  }
+  assert.ok(saveButton(editor), 'a failed retry must keep the previous write unconfirmed');
+  editor.handleCancelTap();
+  assert.equal(editor.unsavedConfirmOpen, true);
+  await f.mount();
+  const restored = f.editor();
+  assert.equal(restored.text, 'old');
+  assert.equal(restored.currentVersion, 'v1');
+  assert.ok(saveButton(restored));
 }
 
-test('a lost write receipt keeps Save enabled after returning to the original text', async () => {
-  const f = await editFile();
-  f.holdWrite = Promise.withResolvers();
-  const saving = f.active.saveFile(false);
-  assert.equal(f.writes.length, 1);
-  await f.connect(false);
-  f.holdWrite.reject(new Error('Request cancelled'));
-  await saving;
-  f.holdWrite = undefined;
-  await f.connect(true);
-  await retryOriginal(f, f.active);
-});
+for (const result of ['conflict', 'forbidden', 'offline']) {
+  test('a lost write receipt survives a failed retry with ' + result, async () => {
+    const f = await editFile();
+    f.holdWrite = Promise.withResolvers();
+    const saving = f.active.saveFile(false);
+    assert.equal(f.writes.length, 1);
+    await f.connect(false);
+    f.holdWrite.reject(new Error('Request cancelled'));
+    await saving;
+    f.holdWrite = undefined;
+    await f.connect(true);
+    await retryOriginal(f, f.active, result);
+  });
+}
 
 test('a rebuilt editor retains the pending write even if its old page receives a receipt', async () => {
   const f = await editFile();
@@ -256,12 +272,12 @@ test('a rebuilt editor retains the pending write even if its old page receives a
   await retryOriginal(f, restored);
 });
 
-for (const result of ['conflict', 'forbidden', 'offline']) {
+for (const result of ['conflict', 'forbidden', 'offline', 'not_found', 'invalid_params', 'unknown_method']) {
   test('a rejected or unsent write lets the original text clear the draft: ' + result, async () => {
     const f = await editFile();
     f.conflict = result === 'conflict';
-    f.forbidden = result === 'forbidden';
     f.rejectSend = result === 'offline';
+    if (!f.conflict && !f.rejectSend) f.writeError = result;
     await f.active.saveFile(false);
     assert.equal(f.writes.length, f.rejectSend ? 0 : 1);
     assert.equal(f.active.conflictConfirmOpen, f.conflict);
@@ -272,6 +288,20 @@ for (const result of ['conflict', 'forbidden', 'offline']) {
     assert.equal(f.page.files.draft, undefined);
     await f.mount();
     assert.equal(f.page.editing, false);
+  });
+}
+
+for (const result of ['internal', 'unexpected_error']) {
+  test('a possible partial write keeps the draft and shows the host reason for ' + result, async () => {
+    const f = await editFile();
+    f.writeError = result;
+    f.reason = 'Disk is full';
+    await f.active.saveFile(false);
+    assert.equal(f.active.errorText, f.reason);
+    f.active.applyTextChange('old', true);
+    assert.ok(saveButton(f.active), 'the host may have written part of the file');
+    await f.mount();
+    assert.ok(saveButton(f.editor()));
   });
 }
 
