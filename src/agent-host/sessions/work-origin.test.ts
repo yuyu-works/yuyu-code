@@ -582,6 +582,28 @@ describe('what carries on the current work', () => {
     },
   )
 
+  it.each([302, 299, undefined])('limits a joined cause dated %s to its own turn', async (since) => {
+    const h = await setup([record('own', { ownSince: 300 })])
+    await h.say('own', 'user')
+    await h.started('own')
+    const cause = { kind: 'agentTurnCause', since } as const
+    h.effect('own', start, { ...start, phase: 'joined' }, cause)
+    const expected = since === 302 ? 'continued' : 'unattended'
+    expect(h.sessions.workOrigin('own')).toBe(expected)
+    h.effect('own', { kind: 'agentTurnCause', since: 303 })
+    expect(h.sessions.workOrigin('own')).toBe(expected)
+    await h.ended('own')
+    expect(h.sessions.summary('own').status).toBe('ready')
+    await h.say('own', 'user')
+    await h.started('own')
+    h.effect('own', { kind: 'agentTurnCause' })
+    expect(h.sessions.workOrigin('own')).toBe('owner')
+    await h.ended('own')
+    expect(
+      (await h.sessions.snapshot('own')).entries.filter((entry) => entry.kind === 'turn_end'),
+    ).toHaveLength(2)
+  })
+
   it('lowers an open turn in place when another cause is unknown', async () => {
     const h = await setup([record('own', { workOrigin: 'owner', ownSince: 300 })])
     await h.turn('own', () => h.say('own', 'user'))

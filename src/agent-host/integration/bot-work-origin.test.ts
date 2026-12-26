@@ -29,6 +29,8 @@ import { botRemoteSessionUpdateEvent, handleBotRemoteCall } from '../../main/bot
 import { handleHostBridgeCall } from '../../main/host-bridge'
 import { SESSION_FLAG_META } from '../acp/agy-access'
 import type { AgentLauncher } from '../agent-manager/deps'
+import type { SdkMessage } from '../claude/sdk'
+import { WakeCause } from '../claude/wake-cause'
 import type { PermissionAnswer, PermissionRequest, SessionTarget } from '../connection'
 import type { MapperEffect } from '../session-updates'
 import { FakeAppServer } from '../testing/fake-app-server'
@@ -1307,6 +1309,56 @@ it('keeps queued card times and sources on the host', async () => {
     expect(item).not.toHaveProperty('source')
     expect(item).not.toHaveProperty('madeAt')
   }
+})
+
+it.each([
+  ['child', 'before'],
+  ['child', 'after'],
+  ['timer', 'before'],
+  ['timer', 'after'],
+] as const)('keeps a %s correction %s a prompt joins the wake', async (cause, order) => {
+  const h = await setUp()
+  const chat = await h.say('/cancel')
+  const { sessions } = h.home.host
+  const entries = async () => (await sessions.snapshot(chat)).entries
+  await vi.waitFor(async () => {
+    expect((await entries()).some((entry) => entry.kind === 'agent')).toBe(true)
+  }, PATIENT)
+  const wake = new WakeCause((effect) => event(h.home, chat, effect))
+  const read = (frame: object) => wake.observe({ ...frame, session_id: chat } as SdkMessage)
+  const command = { type: 'command_lifecycle', state: 'started' }
+  wake.sent('prompt')
+  read({ ...command, command_uuid: 'prompt' })
+  read({
+    type: 'system',
+    subtype: 'background_tasks_changed',
+    tasks: [{ task_id: 'build', task_type: 'local_bash', start_time: Date.now() }],
+  })
+  read({ type: 'system', subtype: 'task_notification', task_id: 'build', status: 'completed' })
+  wake.start()
+  expect(sessions.workOrigin(chat)).toBe('continued')
+  if (order === 'after') wake.join()
+  if (cause === 'child') {
+    read({
+      type: 'user',
+      uuid: 'child',
+      isReplay: true,
+      origin: { kind: 'peer', senderTaskId: 'helper' },
+    })
+  } else read({ ...command, command_uuid: 'timer', wakeup_source: 'schedule_wakeup' })
+  if (order === 'before') wake.join()
+  expect(sessions.workOrigin(chat)).toBe('unattended')
+  event(h.home, chat, { kind: 'agentTurnCause', since: Date.now() })
+  expect(sessions.workOrigin(chat)).toBe('unattended')
+  expect((await entries()).filter((entry) => entry.kind === 'turn_end')).toHaveLength(0)
+  await h.window.request('sessions.cancel', { sessionId: chat })
+  await h.window.untilStatus(chat, 'ready')
+  expect((await entries()).filter((entry) => entry.kind === 'turn_end')).toHaveLength(1)
+  expect(await askedFor(h, await startWork(h, chat, 'joined'))).toEqual(BOTH)
+  await reported(h, chat, 'joined')
+  await h.say('Go on')
+  await h.window.untilStatus(chat, 'ready')
+  expect(await askedFor(h, await startWork(h, chat, 'next'))).toEqual([])
 })
 
 it('asks when a task changes to an unknown cause', async () => {
