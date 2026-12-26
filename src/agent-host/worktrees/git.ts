@@ -658,9 +658,13 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
   })
 
   /** Git's entry of the worktree recorded at `target`, which may lead there through a link. */
-  async function entryOf(repo: string, target: string): Promise<ListedWorktree | undefined> {
+  async function entryOf(
+    repo: string,
+    target: string,
+    purpose: 'display' | 'remove' = 'remove',
+  ): Promise<ListedWorktree | undefined> {
     const real = await canonicalOrResolved(target)
-    return (await listWorktrees(repo))
+    return (await listWorktrees(repo, { purpose }))
       .slice(1)
       .find(({ path: at }) => samePath(at, real, platform) || samePath(at, target, platform))
   }
@@ -2232,6 +2236,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     containerRoot?: string,
     managedChildPaths?: ReadonlySet<string>,
     container?: string,
+    purpose: 'display' | 'remove' = 'display',
   ): Promise<WorktreeInspection> {
     const folderThere = await isDirectory(worktreePath)
     const outOfReach = !folderThere && !(await isGoneForSure(worktreePath, container))
@@ -2251,7 +2256,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       throw new HostError('git_error', `Repository directory does not exist: ${repoPath}`)
     }
     // Git still knows what a folder that is gone had checked out.
-    const own = await entryOf(repoPath, worktreePath)
+    const own = await entryOf(repoPath, worktreePath, purpose)
     const there = folderThere && own !== undefined
     // 若 Git 登记已移除但 Kettu 托管目录仍残留在磁盘（例如先前 Windows EBUSY 半完成态），
     // 保持 exists: true 以便用户看见并重试清理残留目录。
@@ -2361,6 +2366,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     projectPath: string,
     record: WorktreeRecord,
     deliveredInto?: string,
+    purpose: 'display' | 'remove' = 'display',
   ): Promise<WorktreeInspection> {
     const container = await containerOf(projectPath, record)
     if (!record.repositories || record.repositories.length === 0) {
@@ -2374,6 +2380,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         undefined,
         undefined,
         container,
+        purpose,
       )
     }
     const containerThere = await isDirectory(record.path)
@@ -2392,6 +2399,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
           record.path,
           managedChildren.size > 0 ? managedChildren : undefined,
           container,
+          purpose,
         )
         return { repo: entry.repo, path: entry.path, ...state }
       },
@@ -2558,7 +2566,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     options: RemoveWorktreeOptions,
   ): Promise<RemoveWorktreeResult> {
     const { expected } = options
-    const state = await inspect(projectPath, record, options.deliveredInto)
+    const state = await inspect(projectPath, record, options.deliveredInto, 'remove')
     if (state.outOfReach) throw worktreeOutOfReach(p.dirname(record.path))
     const held = options.onlySettled
       ? worktreeUnsettled(state, options.finishLeftover)
@@ -2628,11 +2636,15 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
   async function keepCommits(
     repo: string,
     at: { path: string; branch: string },
-    state: Pick<WorktreeInspection, 'head' | 'merged' | 'checkout' | 'unsavedHead'>,
+    state: Pick<WorktreeInspection, 'exists' | 'head' | 'merged' | 'checkout' | 'unsavedHead'>,
     removal: RemoveWorktreeOptions['branch'],
   ): Promise<{ saved?: WorktreeSavedCommits[] }> {
     if (!(await isDirectory(repo))) return {}
     const own = await entryOf(repo, at.path)
+    // Even a confirmed task checks every repository here before removing the first one.
+    if (state.exists && own?.locked) {
+      throw new HostError('git_error', `The worktree ${at.path} is locked.`)
+    }
     if ((own?.head ?? undefined) !== state.checkout) {
       throw new HostError('conflict', t('worktree.changedSinceInspected'))
     }
@@ -3284,13 +3296,15 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
           isInside(entry.path, folder, platform) || samePath(entry.path, folder, platform),
       )
     await inTurn([projectPath], async () => {
-      const stale = (await listWorktrees(projectPath)).slice(1).filter((entry) => entry.prunable)
+      const listed = await listWorktrees(projectPath, { purpose: 'remove' })
+      const stale = listed.slice(1).filter((entry) => entry.prunable)
       const going: ListedWorktree[] = []
       for (const entry of stale) {
         if (entry.locked) continue
         if (asked(entry)) going.push(entry)
         else if (await isGoneForSure(entry.path)) going.push(entry)
       }
+      if (going.length === 0) return
       await savedCommits.keep(
         projectPath,
         going.flatMap(({ head: oid, branch }) =>
@@ -3300,7 +3314,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       await dropEntries(going, going.length === stale.length, asked, {
         prune: () => git(projectPath, ['worktree', 'prune']),
         remove: (entry) => runWorktreeRemove(projectPath, entry.path, ['--force']),
-        list: () => listWorktrees(projectPath),
+        list: () => listWorktrees(projectPath, { purpose: 'remove' }),
         log: (message) => deps.log?.('warn', message),
       })
     })

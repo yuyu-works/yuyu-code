@@ -228,7 +228,7 @@ export function createTaskGit(exec: Exec): TaskGit {
       return ok(result)
     },
     async checkedOut(cwd, worktreePath, options) {
-      const listed = await listWorktrees(cwd, options?.signal)
+      const listed = await listWorktrees(cwd, { signal: options?.signal, purpose: 'checkout' })
       const wanted = await canonical(worktreePath)
       const folderThere = await exists(worktreePath)
       for (const entry of listed) {

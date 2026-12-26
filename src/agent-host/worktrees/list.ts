@@ -1,12 +1,14 @@
 // Lists Git worktrees with `git worktree list --porcelain -z`, falling back to line-based
 // `--porcelain` on Git versions before 2.36 where `-z` is unsupported.
 
-import { access, constants, realpath, stat } from 'node:fs/promises'
+import { access, constants, lstat, readdir, readFile, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import { HostError } from '../errors'
 import { findWindowsExecutable } from '../git/executable'
 import type { ExecResult } from '../git/exec'
+import { t } from '../i18n'
+import { pathKey } from '../paths'
 import { gitError, ok, type ListedWorktree } from './stale-entries'
 
 const COMMIT_OID_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
@@ -228,13 +230,62 @@ export interface WorktreeListerDeps {
   cacheTtlMs?: number
 }
 
+interface ListOptions {
+  signal?: AbortSignal
+  purpose?: 'display' | 'remove' | 'checkout'
+}
+
+/** A line in porcelain can be part of a path. Only the main worktree has no registration. */
+async function verifyRegistrations(
+  commonDir: string,
+  listed: ListedWorktree[],
+  platform: Platform,
+): Promise<void> {
+  const p = platform === 'win32' ? path.win32 : path.posix
+  const folder = p.join(commonDir, 'worktrees')
+  const records = await readdir(folder, { withFileTypes: true }).catch(
+    async (error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT' && (await stat(commonDir)).isDirectory()) return []
+      throw error
+    },
+  )
+  if (records.length !== listed.length - 1) throw unparseableListError()
+  const remaining = new Map(listed.map((item) => [pathKey(item.path, platform), item]))
+  if (remaining.size !== listed.length) throw unparseableListError()
+  remaining.delete(pathKey(listed[0]!.path, platform))
+
+  for (const record of records) {
+    if (!record.isDirectory()) throw unparseableListError()
+    const dir = p.join(folder, record.name)
+    const file = p.join(dir, 'gitdir')
+    if (!(await lstat(file)).isFile()) throw unparseableListError()
+    // Drop only the terminator, never a line embedded in the path.
+    const pointer = checkedPath((await readFile(file, 'utf8')).replace(/\r?\n$/, ''))
+    if (p.basename(pointer) !== '.git') throw unparseableListError()
+    const target = p.dirname(p.resolve(dir, pointer))
+    const key = pathKey(target, platform)
+    const item = remaining.get(key)
+    if (!item || item.bare || (!item.detached && !item.branch)) throw unparseableListError()
+    remaining.delete(key)
+    // Before Git 2.31 a locked worktree looks like any other one in porcelain.
+    item.locked = await lstat(p.join(dir, 'locked')).then(
+      () => true,
+      (error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return false
+        throw error
+      },
+    )
+    item.path = target
+  }
+}
+
 /**
  * Lists a repository's worktrees using `-z` when supported, remembering per Git executable when
  * `-z` is rejected as an unknown switch and re-enabling `-z` automatically after Git is upgraded.
  */
 export function createWorktreeLister(
   deps: WorktreeListerDeps,
-): (projectPath: string, signal?: AbortSignal) => Promise<ListedWorktree[]> {
+): (projectPath: string, options?: ListOptions) => Promise<ListedWorktree[]> {
   const legacyExecutables = new Map<string, LegacyBinaryEntry>()
   const resolveBinary = deps.resolveBinary ?? resolveGitBinary
   const cacheTtlMs = deps.cacheTtlMs ?? LEGACY_WORKTREE_LIST_TTL_MS
@@ -252,14 +303,40 @@ export function createWorktreeLister(
 
   async function listWithoutZ(
     projectPath: string,
-    signal?: AbortSignal,
+    { signal, purpose = 'display' }: ListOptions,
   ): Promise<ListedWorktree[]> {
     const fallback = await deps.git(projectPath, ['worktree', 'list', '--porcelain'], signal)
     if (!ok(fallback)) throw gitError('git worktree list', fallback)
-    return parseWorktreeListPorcelain(fallback.stdout)
+    let listed: ListedWorktree[]
+    try {
+      listed = parseWorktreeListPorcelain(fallback.stdout)
+    } catch (error) {
+      if (purpose === 'remove') throw new HostError('git_error', t('worktree.gitTooOldToRemove'))
+      throw error
+    }
+    if (purpose !== 'remove' && listed.length === 1) return listed
+
+    const common = await deps.git(projectPath, ['rev-parse', '--git-common-dir'], signal)
+    if (common.failure === 'killed' || common.failure === 'timeout') {
+      throw gitError('git rev-parse', common)
+    }
+    try {
+      if (!ok(common)) throw unparseableListError()
+      const raw = checkedPath(common.stdout.replace(/\r?\n$/, ''))
+      const p = deps.platform === 'win32' ? path.win32 : path.posix
+      const verified = listed.map((entry) => ({ ...entry }))
+      await verifyRegistrations(p.resolve(projectPath, raw), verified, deps.platform)
+      return verified
+    } catch {
+      if (purpose === 'remove') throw new HostError('git_error', t('worktree.gitTooOldToRemove'))
+      if (purpose === 'checkout') throw unparseableListError()
+      // A display-only listing can still be useful if registration files are unreadable.
+    }
+    return listed
   }
 
-  return async function listWorktrees(projectPath, signal) {
+  return async function listWorktrees(projectPath, options = {}) {
+    const { signal } = options
     checkedPath(projectPath)
     let resolvedBinary: GitBinaryIdentity | undefined
     let skipZ = false
@@ -280,7 +357,7 @@ export function createWorktreeLister(
 
     let listed: ListedWorktree[]
     if (skipZ) {
-      listed = await listWithoutZ(projectPath, signal)
+      listed = await listWithoutZ(projectPath, options)
     } else {
       const result = await deps.git(projectPath, ['worktree', 'list', '--porcelain', '-z'], signal)
       if (ok(result)) {
@@ -288,7 +365,7 @@ export function createWorktreeLister(
       } else if (isUnknownWorktreeListZError(result)) {
         const binary = resolvedBinary ?? (await resolveBinary(deps.env(), deps.platform))
         rememberLegacy(binary)
-        listed = await listWithoutZ(projectPath, signal)
+        listed = await listWithoutZ(projectPath, options)
       } else {
         throw gitError('git worktree list', result)
       }
