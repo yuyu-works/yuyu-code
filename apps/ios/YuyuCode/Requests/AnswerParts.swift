@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 // What every request is answered with, wherever it shows. Green lets it happen and red stops it,
 // always in the same two places; how dangerous it is shows on the card and never changes what a
@@ -140,14 +140,16 @@ struct RequestAnswers: View {
     let stops = answers.filter { $0.role == .decline }
     let allows = answers.filter { $0.role == .main }
     let wider = answers.filter { $0.role == .more || $0.role == .extra }
+    let scrollBlocked = foldGate?.hasUnscrolledOverflow == true
     VStack(spacing: 2) {
       AnswerRow {
-        ForEach(stops) { capsule($0) }
-        ForEach(allows) { capsule($0) }
+        ForEach(stops) { capsule($0, scrollBlocked: scrollBlocked) }
+        ForEach(allows) { capsule($0, scrollBlocked: scrollBlocked) }
         if let open { OpenCapsule(title: openTitle, action: open) }
       }
       ForEach(wider) { answer in
         AnswerLine(title: answer.title, icon: answer.icon) { give(answer) }
+          .disabled(answer.allows && scrollBlocked)
       }
       if askedEveryTime, wider.isEmpty, open == nil {
         Text("Asked every time. It can’t be always allowed.")
@@ -160,13 +162,14 @@ struct RequestAnswers: View {
     .confirmsMissing($confirming, given: given, stillCurrent: stillCurrent, onStale: onStale)
   }
 
-  private func capsule(_ answer: RequestAnswer) -> some View {
+  private func capsule(_ answer: RequestAnswer, scrollBlocked: Bool) -> some View {
     Button {
       give(answer)
     } label: {
       AnswerTitle(title: answer.title, icon: answer.icon)
     }
     .buttonStyle(AnswerCapsule(tone: answer.tone, outlined: answer.outlined))
+    .disabled(answer.allows && scrollBlocked)
   }
 
   private func give(_ answer: RequestAnswer) {
@@ -344,13 +347,17 @@ struct AskCode: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         // Keep `shown` at the collapsed height while expanded so collapsing flips `isWhole`
         // back to false synchronously without waiting for a scroll or second layout pass.
-        .onGeometryChange(for: FoldHeightSample.self, of: { FoldHeightSample(key: key, height: Double($0.size.height)) }) {
+        .onGeometryChange(
+          for: FoldHeightSample.self, of: { FoldHeightSample(key: key, height: Double($0.size.height)) }
+        ) {
           if !open || shownSample.key != $0.key { shownSample = $0 }
         }
         .background(alignment: .top) {
           if !isLong {
             words.fixedSize(horizontal: false, vertical: true)
-              .onGeometryChange(for: FoldHeightSample.self, of: { FoldHeightSample(key: key, height: Double($0.size.height)) }) {
+              .onGeometryChange(
+                for: FoldHeightSample.self, of: { FoldHeightSample(key: key, height: Double($0.size.height)) }
+              ) {
                 wholeSample = $0
               }
               .hidden()
