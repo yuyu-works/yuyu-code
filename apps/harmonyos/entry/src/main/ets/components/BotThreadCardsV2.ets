@@ -880,7 +880,7 @@ export struct BotTargetAccessCard {
               tint: this.approvalPalette().att,
             });
             Column({ space: 2 }) {
-              Text(visibleText((this.isRegisterProjectOnly()
+              Text(visibleInlineText((this.isRegisterProjectOnly()
                 ? botV2Strings(this.lang).wantsRegisterProject
                 : botV2Strings(this.lang).asksForTarget)
                 .replace('{bot}', this.entry.botName)
@@ -2110,7 +2110,7 @@ export struct BotWorkRequestCard {
               .textOverflow({ overflow: TextOverflow.Ellipsis });
           }
           if (this.titleText().length > 0) {
-            Text(visibleText(this.titleText()))
+            Text(visibleInlineText(this.titleText()))
               .fontSize(scaledFont(14.5, this.store.textSizeIndex))
               .fontWeight(FontWeight.Medium)
               .fontColor(this.cardPalette().ink)
