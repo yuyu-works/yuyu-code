@@ -396,8 +396,10 @@ export struct MarketplaceInstallSheet {
     this.submitting = true;
     this.clearDeviceTimer();
     try {
-      // Keep the old input values intact until sign-in succeeds.
-      await this.store.saveDiscoverMcpInputs(change, this.pendingInputs);
+      // Preserve the previous inputs until replacement sign-in succeeds.
+      if (change.previous !== null) {
+        await this.store.saveDiscoverMcpInputs(change, this.pendingInputs);
+      }
       this.pendingInputs = {};
       this.change = null;
       this.finishedCleanly = true;
@@ -618,6 +620,11 @@ export struct MarketplaceInstallSheet {
       if (!change) return;
       this.change = change;
       this.installedServerId = serverId;
+      // The computer uses these inputs to probe the server before sign-in.
+      if (change.previous === null && current()) {
+        await this.store.saveDiscoverMcpInputs(change, this.pendingInputs);
+        this.pendingInputs = {};
+      }
       if (!current()) {
         await this.rollbackInstall();
         return;

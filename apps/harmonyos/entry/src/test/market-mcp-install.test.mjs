@@ -20,9 +20,9 @@ function install(previous = [old]) {
   const state = { A: [], B: structuredClone(previous), writes: [], cancelled: [], done: [] };
   store.hosts = ['A', 'B'].map(id => ({ id, name: 'Computer ' + id, connection: 'direct' }));
   store.onHostEvent = fn => { state.event = fn; return () => {}; };
-  store.marketConnect = async () => ({ loginId: 'login', kind: 'device' });
   store.cancelConnectMcp = async (...args) => state.cancelled.push(args);
   store.requestHost = async (host, method, params) => {
+    if (method === 'market.connect') return { loginId: 'login', kind: 'device' };
     if (method === 'settings.update') {
       const patch = structuredClone(params.patch.marketplace);
       if (state.legacy && patch.mcpEdit) throw new Error('marketplace.mcpEdit');
@@ -64,6 +64,35 @@ test('changing computers requires consent for the exact existing server before w
   await settle();
   assert.deepEqual(s.writes, []);
   assert.equal(s.B[0].on, true);
+});
+
+test('new servers save inputs before sign-in and replacements wait for success', async () => {
+  for (const replacing of [false, true]) {
+    const s = install(replacing ? [old] : []);
+    s.page.item.oauthFlow = 'browser';
+    s.page.inputValues = { workspace: 'sample' };
+    const calls = [];
+    const request = s.page.store.requestHost;
+    s.page.store.requestHost = async (host, method, params) => {
+      if (method !== 'settings.get') calls.push(method);
+      if (method === 'market.connect') return { loginId: 'login', kind: 'browser' };
+      return request(host, method, params);
+    };
+    const pending = s.page.submitInstall();
+    await settle();
+    if (replacing) s.dialog.secondaryButton.action();
+    await pending;
+    assert.equal(s.page.stage, 'waiting', s.page.errorText);
+    const beforeLogin = replacing ? ['settings.update', 'market.connect']
+      : ['settings.update', 'marketplace.setKeys', 'market.connect'];
+    assert.deepEqual(calls, beforeLogin);
+    s.event('B', { type: 'market.connectionChanged', raw: {
+      serverId: old.id, loginId: 'login', connection: { state: 'connected' },
+    } });
+    await settle();
+    assert.deepEqual(calls, replacing ? [...beforeLogin, 'marketplace.setKeys'] : beforeLogin);
+    assert.deepEqual(s.done, ['B']);
+  }
 });
 
 test('cancel, closing the sheet and failed sign-in restore the original raw entry on its computer', async () => {
