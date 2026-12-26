@@ -571,7 +571,7 @@ import type {
   ConversationSearch, FileSearchResult, GitChangedFile, GitFileDiffResult, HostFileContent,
   HostFileList, HostFolderListing, HostMobileDevice, HostTerminalInfo, HostWireEvent, LiveAgent, LiveAgentStatus, LiveProject, LiveSessionRequest, TaskWorktreeRemoved,
   LiveSessions, LiveSessionUpdate, ModelRequestsOverviewData, ModelRequestsPageData, PluginMentionSearchResult, PluginRefSource,
-  ProjectRemovalImpact, ProjectUpdatePatch, RewoundContentResult, SearchRoutine, SessionFindResult, TaskOutputResult, TaskUpdatePatch,
+  ProjectRemovalImpact, ProjectRemovalWork, ProjectUpdatePatch, RewoundContentResult, SearchRoutine, SessionFindResult, TaskOutputResult, TaskUpdatePatch,
 } from './LiveSessions';
 import { matchPluginLink, parsePluginLinkResult } from './PluginPanelProtocol';
 import type { PluginLinkTarget, PluginLinkResult } from './PluginPanelProtocol';
@@ -3335,17 +3335,20 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
   }
 
-  projectRemovalImpact(hostId: string, path: string): ProjectRemovalImpact | undefined {
+  projectRemovalImpact(hostId: string, path: string, checked?: ProjectRemovalWork): ProjectRemovalImpact | undefined {
     const client = this.clients.get(hostId);
     if (!client || !client.wire.sessionListReady || this.failedListHosts.includes(hostId) ||
       !this.projectsLoadedHosts[hostId] || (this.listRequests.get(hostId) ?? 0) !== 0) return undefined;
     return client.wire.projectRemovalImpact(this.hostProjectsByHost[hostId] ?? [], path,
-      this.hostById(hostId)?.platform ?? '');
+      this.hostById(hostId)?.platform ?? '', this.tasks, this.routines, checked);
   }
 
-  async readProjectRemovalLists(hostId: string): Promise<void> {
+  async readProjectRemovalLists(hostId: string, current?: () => boolean): Promise<void> {
     const client = this.clients.get(hostId);
     if (!client || !this.hostOnline(hostId)) return;
+    const connection = this.hostConnectionGeneration(hostId);
+    const same = (): boolean => this.clients.get(hostId) === client &&
+      this.hostConnectionGeneration(hostId) === connection && (!current || current());
     const reads: Promise<void>[] = [];
     if (!this.projectsLoadedHosts[hostId]) {
       reads.push(this.readProjectList(hostId, client).then((): void => {}, (): void => {}));
@@ -3353,6 +3356,60 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if ((!client.wire.sessionListReady || this.failedListHosts.includes(hostId)) &&
       (this.listRequests.get(hostId) ?? 0) === 0) reads.push(this.loadHostList(hostId, client));
     await Promise.all(reads);
+    if (!same() || !client.wire.sessionListReady) return;
+    const parents = client.wire.missingRemovalParents();
+    await Promise.all(parents.map(async (id: string): Promise<void> => {
+      try {
+        const update = await client.call(client.wire.sessionSummary(id), undefined, same);
+        if (same()) client.wire.readRemovalParent(id, update);
+      } catch {
+        // Keep the parent unresolved. The caller must not confirm an incomplete list.
+      }
+    }));
+  }
+
+  // Both removal screens can ask for the same counts and compare the live signature again at dispatch.
+  async readProjectRemovalImpact(hostId: string, path: string, current: () => boolean): Promise<ProjectRemovalImpact | undefined> {
+    const client = this.clients.get(hostId);
+    if (!client || !this.hostOnline(hostId) || !current()) return undefined;
+    const generation = this.hostConnectionGeneration(hostId);
+    const same = (): boolean => this.clients.get(hostId) === client &&
+      this.hostConnectionGeneration(hostId) === generation && current();
+    for (let attempt = 0; attempt < 2 && same(); attempt++) {
+      let initial = this.projectRemovalImpact(hostId, path);
+      if (!initial) {
+        await this.readProjectRemovalLists(hostId, same);
+        if (!same()) return undefined;
+        initial = this.projectRemovalImpact(hostId, path);
+        if (!initial) return undefined;
+      }
+      // Read known sessions and the host's list of running steps and routines concurrently.
+      const work = initial.activeIds.length > 0 ? this.fetchRunningWork(hostId, initial.activeIds) :
+        Promise.resolve<RunningWork[]>([]);
+      let busy: string[] = [];
+      try {
+        const update = await client.call(client.wire.hostRunningWork(), undefined, same);
+        busy = update.workingSessionIds ?? [];
+      } catch (error) {
+        if (!this.isMethodUnavailable(error as Error)) return undefined;
+      }
+      const checked: ProjectRemovalWork = { work: await work, busy, hidden: new Map<string, LiveSessionUpdate>() };
+      if (!same()) return undefined;
+      const known = client.wire.allSummaries();
+      for (const id of checked.busy) {
+        if (known.has(id) || checked.hidden.has(id) || initial.activeIds.includes(hostId + '/' + id)) continue;
+        try {
+          const detail = await client.call(client.wire.sessionSummary(id), undefined, same);
+          if (!same()) return undefined;
+          checked.hidden.set(id, detail);
+        } catch {
+          return undefined;
+        }
+      }
+      const latest = this.projectRemovalImpact(hostId, path, checked);
+      if (latest && latest.signature === initial.signature) return latest;
+    }
+    return undefined;
   }
 
   async removeProject(hostId: string, projectPath: string, current?: () => boolean): Promise<boolean> {
