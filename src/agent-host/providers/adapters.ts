@@ -812,6 +812,29 @@ function buildExtensionLaunch(params: {
 }
 
 /**
+ * Both of Claude Code's credentials for a provider. The one it does not use is empty rather than
+ * left out, or a key of the shell or of the user's settings would be sent along. Without either,
+ * Claude Code asks for its own sign-in, or sends the one it has to this provider, so one that needs
+ * no key gets a placeholder. An Authorization header of the provider's own does as well, and the
+ * placeholder would replace it. A provider that needs a key and has none is refused before this.
+ */
+function claudeCredentials(
+  { authKind, isLocal }: Pick<ModelProvider, 'authKind' | 'isLocal'>,
+  token: string | null,
+  headers: Readonly<Record<string, string>>,
+): { ANTHROPIC_AUTH_TOKEN: string; ANTHROPIC_API_KEY: string } {
+  if (token && authKind === 'x-api-key') {
+    return { ANTHROPIC_AUTH_TOKEN: '', ANTHROPIC_API_KEY: token }
+  }
+  const signedIn = findHeaderInsensitive(headers, 'authorization') !== null
+  const placeholder = !signedIn && (authKind === 'none' || isLocal) ? KEYLESS : ''
+  return {
+    ANTHROPIC_AUTH_TOKEN: token && authKind === 'bearer' ? token : placeholder,
+    ANTHROPIC_API_KEY: '',
+  }
+}
+
+/**
  * 为显式选用模型服务商的 Kettu 会话构建纯静态直连覆盖参数。
  * 严格遵循服务商声明的 `authKind`（bearer / x-api-key / none）与 `headers`，
  * 完整保留本机反代（如 Magpie / CLIProxy）令牌，绝不覆盖未选服务商的普通会话。
@@ -838,31 +861,10 @@ export function buildSessionProviderLaunch(
 
   switch (input.harnessId) {
     case 'claude-code': {
-      const authEnv: Record<string, string> =
-        input.provider.authKind === 'x-api-key' && token
-          ? {
-              ANTHROPIC_API_KEY: token,
-              // 清空另一把鉴权变量，避免 shell 或 settings.json 继承的旧令牌覆盖本次选择。
-              ANTHROPIC_AUTH_TOKEN: '',
-            }
-          : input.provider.authKind === 'bearer' && token
-            ? {
-                ANTHROPIC_AUTH_TOKEN: token,
-                ANTHROPIC_API_KEY: '',
-              }
-            : {
-                // Without either, Claude Code asks for its own sign-in, or sends the one it has to
-                // this provider. A provider that needs a key and has none is refused before this.
-                ANTHROPIC_AUTH_TOKEN:
-                  input.provider.authKind === 'none' || input.provider.isLocal
-                    ? 'local-no-key'
-                    : '',
-                ANTHROPIC_API_KEY: '',
-              }
       const encodedHeaders = formatAnthropicCustomHeaders(customHeaders)
       const claudeEnv: Record<string, string> = {
         ANTHROPIC_BASE_URL: baseUrl,
-        ...authEnv,
+        ...claudeCredentials(input.provider, token, customHeaders),
         // Always set ANTHROPIC_CUSTOM_HEADERS (empty string when unused) so headers written by
         // external tools into ~/.claude/settings.json or shell env never leak into this session.
         ANTHROPIC_CUSTOM_HEADERS: encodedHeaders ?? '',

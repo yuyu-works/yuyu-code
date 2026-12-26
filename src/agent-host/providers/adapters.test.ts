@@ -124,6 +124,25 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
     })
   })
 
+  it("keeps the Authorization header of a provider's own for Claude Code", () => {
+    const headers = { authorization: 'Bearer fake-header-token' }
+    const spec = buildSessionProviderLaunch({
+      harnessId: 'claude-code',
+      provider: makeProvider({ authKind: 'none', isLocal: true, headers }),
+      binding: { providerId: 'deepseek', mainModel: 'deepseek-chat' },
+      protocol: 'anthropic',
+      model: 'deepseek-chat',
+      baseUrl: 'http://127.0.0.1:8080',
+      apiKey: null,
+    })
+    // Claude Code sends a token of its own in place of the header, but needs none beside it.
+    expect(spec.claudeFlagEnv).toMatchObject({
+      ANTHROPIC_AUTH_TOKEN: '',
+      ANTHROPIC_API_KEY: '',
+      ANTHROPIC_CUSTOM_HEADERS: 'authorization: Bearer fake-header-token',
+    })
+  })
+
   it('Claude Code 严格按 bearer / x-api-key / none 与 headers 直连上游', () => {
     const bearerSpec = buildSessionProviderLaunch({
       harnessId: 'claude-code',
