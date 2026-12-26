@@ -288,6 +288,12 @@ class CompanySession(
 
     /** Ends at the server what is gone from this device. What does not get through waits for the next time. */
     internal suspend fun giveBack(service: AccountService) {
+        tryGiveBack(service)
+    }
+
+    /** The same, and returns what the last one that did not get through ran into. */
+    internal suspend fun tryGiveBack(service: AccountService): Throwable? {
+        var failure: Throwable? = null
         val gone = synchronized(lock) { unrevoked.also { unrevoked = emptyList() } }
         for (credential in gone) {
             try {
@@ -297,8 +303,10 @@ class CompanySession(
                 val why = (e as? AccountServiceException)?.forLog ?: "no answer"
                 log("A company sign-in ended here, but not at its server: $why")
                 synchronized(lock) { unrevoked = unrevoked + credential }
+                failure = e
             }
         }
+        return failure
     }
 
     /** The server leaves this app: from now on nothing is written to its store, whatever still comes in. */

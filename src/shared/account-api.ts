@@ -272,6 +272,17 @@ export class AccountNetworkError extends Error {
   }
 }
 
+/** How long a sign-out waits before it asks a service that was away once more. */
+export const REVOKE_RETRY_DELAY_MS = 1_500
+
+/** Whether the service could not be reached or failed, so that asking again can help. */
+export function isServiceAway(error: unknown): boolean {
+  return (
+    error instanceof AccountNetworkError ||
+    (error instanceof AccountServiceError && error.status >= 500)
+  )
+}
+
 const isText = (value: unknown): value is string => typeof value === 'string' && value.length > 0
 
 /** The longest relay token taken, as long as a relay message carries. */

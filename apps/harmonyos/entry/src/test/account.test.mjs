@@ -46,7 +46,7 @@ function setup(server = defaultAccountInstanceConfig()) {
       this.value = value;
     },
   };
-  const fixture = { vault, requests: [], now: 100000, url: '', states: [], logged: [], respond: null };
+  const fixture = { vault, requests: [], now: 100000, url: '', states: [], logged: [], later: [], respond: null };
   const transport = {
     async request(path, method, headers, body) {
       const request = { path, method, headers, fields: Object.fromEntries(new URLSearchParams(body)) };
@@ -59,7 +59,8 @@ function setup(server = defaultAccountInstanceConfig()) {
   };
   fixture.service = new AccountService(transport, () => fixture.now, server);
   fixture.newSession = () => new AccountSession(fixture.service, vault, crypto,
-    (state) => fixture.states.push(state), () => fixture.now, null, (line) => fixture.logged.push(line));
+    (state) => fixture.states.push(state), () => fixture.now, null, (line) => fixture.logged.push(line),
+    (delayMs, run) => fixture.later.push({ delayMs, run }));
   fixture.session = fixture.newSession();
   fixture.begin = async () => {
     await fixture.session.signIn(client, async (url) => { fixture.url = url; });
@@ -1100,7 +1101,79 @@ test('network failure keeps the restored profile, sign-out persistence failure r
   f.vault.fail = false;
   assert.equal(await f.session.signOut(), true);
   assert.equal(f.session.state.status, 'signedOut');
+  assert.equal(f.session.state.error, '');
+  f.later.shift().run();
+  await tick();
   assert.equal(f.session.state.error, 'revocation');
+});
+
+/** Signs out while the service gives `answers` in turn: a status, or 0 for none at all. */
+async function signOutAgainst(answers) {
+  const f = setup();
+  await f.login();
+  f.requests.length = 0;
+  f.logged.length = 0;
+  f.respond = async ({ path }) => {
+    if (path !== '/api/oauth/revoke') {
+      return { status: 200, body: JSON.stringify(path === '/api/v1/me' ? reading :
+        { ...tokenBody, access_token: 'access-two', refresh_token: 'refresh-two' }) };
+    }
+    const status = answers.shift();
+    if (status === 0) throw new Error('refresh-one did not get through');
+    return { status, body: status === 200 ? '' : '{"error":"refresh-one"}' };
+  };
+  assert.equal(await f.session.signOut(), true);
+  f.revoked = () => f.requests.filter(({ path }) => path === '/api/oauth/revoke').map(({ fields }) => fields.token);
+  return f;
+}
+
+for (const first of [503, 0]) {
+  test(`a sign-out that ${first === 0 ? 'got no answer' : 'the service failed at'} is sent once more`, async () => {
+    const f = await signOutAgainst([first, 200]);
+    assert.deepEqual([f.session.state.status, f.session.state.error], ['signedOut', '']);
+    assert.equal(JSON.parse(f.vault.value).refreshToken, '');
+    assert.deepEqual(f.revoked(), ['refresh-one']);
+    assert.deepEqual(f.later.map(({ delayMs }) => delayMs), [1500]);
+    f.later.shift().run();
+    await tick();
+    assert.deepEqual(f.revoked(), ['refresh-one', 'refresh-one']);
+    assert.deepEqual([f.later, f.logged, f.session.state.error], [[], [], '']);
+  });
+}
+
+test('a sign-out the service refuses is sent once', async () => {
+  for (const status of [400, 408, 429]) {
+    const f = await signOutAgainst([status]);
+    assert.deepEqual([f.revoked(), f.later, f.session.state.error], [['refresh-one'], [], 'revocation']);
+  }
+});
+
+test('a sign-out that fails twice is given up, and logged without the token', async () => {
+  const f = await signOutAgainst([0, 500]);
+  f.later.shift().run();
+  await tick();
+  assert.deepEqual(f.revoked(), ['refresh-one', 'refresh-one']);
+  assert.deepEqual([f.later, f.session.state.error], [[], 'revocation']);
+  assert.deepEqual(f.logged, ['Signed out here, but not at the account service: 500 service']);
+});
+
+test('the second try of a sign-out leaves a new sign-in alone, also at another server', async () => {
+  for (const moves of [false, true]) {
+    const f = await signOutAgainst([503, 503]);
+    const elsewhere = setup({ ...defaultAccountInstanceConfig(), instanceId: companyId, origin: companyOrigin });
+    if (moves) {
+      f.session.reconfigure(elsewhere.service, elsewhere.vault);
+    } else {
+      await f.login();
+      assert.equal(f.session.state.status, 'signedIn');
+    }
+    f.later.shift().run();
+    await tick();
+    assert.deepEqual(f.revoked(), ['refresh-one', 'refresh-one']);
+    assert.deepEqual(elsewhere.requests, []);
+    assert.equal(f.session.state.error, '');
+    assert.equal(JSON.parse(f.vault.value).refreshToken, moves ? '' : 'refresh-two');
+  }
 });
 
 test('corrupt persistence is recoverable through explicit local sign-out', async () => {

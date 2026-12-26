@@ -19,6 +19,8 @@ final class FakeAccountService: Sendable {
     var families = 0
     var refreshes = 0
     var revokes: [String] = []
+    /// What the next requests to revoke get in place of an answer: a status, or 0 when none gets through.
+    var revokeFaults: [Int] = []
     var id = "account-a"
     var name: String? = "Ada"
     /// The account's other signed-in clients, as `(id, kind, name)`.
@@ -68,7 +70,11 @@ final class FakeAccountService: Sendable {
       switch path {
       case "/api/oauth/token": return token(form, &state)
       case "/api/oauth/revoke":
-        state.revokes.append(form["token"] ?? "")
+        let token = form["token"] ?? ""
+        state.revokes.append(token)
+        if !state.revokeFaults.isEmpty {
+          return (state.revokeFaults.removeFirst(), #"{"error":"server_error","message":"About \#(token)"}"#)
+        }
         if let family = state.refreshTokens[form["token"] ?? ""]?.family { state.revoked[family] = "signed_out" }
         return (200, "")
       case "/api/v1/me/clients/current" where request.httpMethod == "PATCH":
@@ -122,6 +128,7 @@ final class FakeAccountService: Sendable {
       default: return (404, #"{"error":"not_found","message":"No such path."}"#)
       }
     }
+    if status == 0 { throw URLError(.notConnectedToInternet) }
     return (
       Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
     )
@@ -206,6 +213,52 @@ final class FakeAccountService: Sendable {
 
 private let client = AccountClientInfo(name: "iPhone", os: "iOS 26.1", arch: "arm64", version: "0.3.0")
 
+/// The wait before a second try, which is over when the test says so, and what the account logs.
+private final class Later: Sendable {
+  private struct State {
+    var asked: [Duration] = []
+    var waiting: [CheckedContinuation<Void, Never>] = []
+    var lines: [String] = []
+  }
+
+  private let state = Mutex(State())
+
+  var asked: [Duration] { state.withLock { $0.asked } }
+  var lines: [String] { state.withLock { $0.lines } }
+
+  func log(_ line: String) { state.withLock { $0.lines.append(line) } }
+
+  func pause(_ duration: Duration) async {
+    await withCheckedContinuation { wake in
+      state.withLock {
+        $0.asked.append(duration)
+        $0.waiting.append(wake)
+      }
+    }
+  }
+
+  /// Waits until something waits, and wakes it.
+  func come() async {
+    await until { state.withLock { !$0.waiting.isEmpty } }
+    let waiting = state.withLock { state in
+      defer { state.waiting = [] }
+      return state.waiting
+    }
+    for wake in waiting { wake.resume() }
+  }
+
+  func until(_ place: SourceLocation = #_sourceLocation, _ holds: () -> Bool) async {
+    let deadline = ContinuousClock.now + .seconds(10)
+    while !holds() {
+      guard ContinuousClock.now < deadline else {
+        Issue.record("It never came to that.", sourceLocation: place)
+        return
+      }
+      try? await Task.sleep(for: .milliseconds(1))
+    }
+  }
+}
+
 struct AccountSetup {
   let service = FakeAccountService()
   let secrets = MemorySecrets()
@@ -213,6 +266,19 @@ struct AccountSetup {
   func account(now: @escaping @Sendable () -> Date = Date.init) -> YuyuAccount {
     YuyuAccount(
       service: service.service, store: AccountStore(store: secrets), client: client, language: { "en" }, now: now)
+  }
+
+  fileprivate func signedIn(_ later: Later) async -> YuyuAccount {
+    let account = YuyuAccount(
+      service: service.service, store: AccountStore(store: secrets), client: client, language: { "en" },
+      pause: { await later.pause($0) }, log: { later.log($0) })
+    _ = await account.signIn { [service] url in service.approve(url) }
+    return account
+  }
+
+  func refreshToken() throws -> String {
+    let kept = try #require(try secrets.read(account: "kettu-account"))
+    return try #require(try JSONDecoder().decode(AccountStore.Stored.self, from: kept).refreshToken)
   }
 
   /// Signs in as the user would on the website, approving the request.
@@ -421,6 +487,69 @@ struct AccountSetup {
     #expect(setup.service.state.withLock { $0.lastForm["token_type_hint"] } == "refresh_token")
     #expect(try setup.secrets.read(account: "kettu-account") == nil)
     #expect(await account.accessToken() == nil)
+  }
+
+  @Test(arguments: [503, 0]) func asksAServiceThatWasAwayOnceMore(first: Int) async throws {
+    let setup = AccountSetup()
+    let later = Later()
+    let account = await setup.signedIn(later)
+    let token = try setup.refreshToken()
+    setup.service.state.withLock { $0.revokeFaults = [first] }
+    await account.signOut()
+    #expect(await account.status == .signedOut)
+    #expect(try setup.secrets.read(account: "kettu-account") == nil)
+    #expect(setup.service.state.withLock { $0.revokes } == [token])
+    await later.come()
+    await later.until { setup.service.state.withLock { !$0.revoked.isEmpty } }
+    #expect(setup.service.state.withLock { $0.revokes } == [token, token])
+    #expect(later.asked == [.milliseconds(1500)])
+  }
+
+  @Test(arguments: [400, 408, 429]) func takesARefusedSignOutForAnAnswer(status: Int) async throws {
+    let setup = AccountSetup()
+    let later = Later()
+    let account = await setup.signedIn(later)
+    let token = try setup.refreshToken()
+    setup.service.state.withLock { $0.revokeFaults = [status] }
+    await account.signOut()
+    #expect(later.lines == ["Signed out here, but not at the account service: \(status) server_error"])
+    #expect(setup.service.state.withLock { $0.revokes } == [token])
+  }
+
+  @Test func givesUpASignOutAfterTheSecondTryAndLogsIt() async throws {
+    let setup = AccountSetup()
+    let later = Later()
+    let account = await setup.signedIn(later)
+    let token = try setup.refreshToken()
+    setup.service.state.withLock { $0.revokeFaults = [0, 500] }
+    await account.signOut()
+    await later.come()
+    await later.until { later.lines.count == 2 }
+    #expect(
+      later.lines == [
+        "Signed out here, but not at the account service: no answer; asking once more",
+        "Signed out here, but not at the account service: 500 server_error",
+      ])
+    #expect(setup.service.state.withLock { $0.revokes } == [token, token])
+    #expect(later.asked.count == 1)
+  }
+
+  @Test func theSecondTryLeavesANewSignInAlone() async throws {
+    let setup = AccountSetup()
+    let later = Later()
+    let account = await setup.signedIn(later)
+    let token = try setup.refreshToken()
+    setup.service.state.withLock { $0.revokeFaults = [503] }
+    await account.signOut()
+    let status = await account.signIn { [service = setup.service] url in service.approve(url) }
+    let next = try setup.refreshToken()
+    try #require(status.account != nil && next != token)
+    await later.come()
+    await later.until { setup.service.state.withLock { !$0.revoked.isEmpty } }
+    #expect(setup.service.state.withLock { $0.revokes } == [token, token])
+    #expect(await account.status == status)
+    #expect(try setup.refreshToken() == next)
+    _ = try await account.clients()
   }
 
   @Test func listsTheAccountsClientsAndSignsOneOut() async throws {

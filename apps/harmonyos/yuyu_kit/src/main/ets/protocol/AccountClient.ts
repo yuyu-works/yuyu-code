@@ -34,6 +34,8 @@ export const ACCOUNT_ORIGIN: string = YUYU_SITE;
 export const ACCOUNT_CLIENT_ID: string = YUYU_ACCOUNT_CLIENT_ID;
 export const ACCOUNT_DAEMON_CLIENT_ID: string = YUYU_DAEMON_CLIENT_ID;
 export const ACCOUNT_REDIRECT_URI: string = YUYU_REDIRECT_URI;
+/** How long a sign-out waits before it asks a service that was away once more. */
+export const REVOKE_RETRY_DELAY_MS = 1500;
 export const RELAY_TOKEN_RENEW_MS = 10 * 60 * 1000;
 export const SELF_HOSTED_MAX_TOKEN_LIFETIME_S = 15 * 60;
 
@@ -1196,6 +1198,7 @@ export class AccountSession {
   private now: () => number;
   private readonly renewal: SessionRenewal | null;
   private readonly log: (line: string) => void;
+  private readonly after: (delayMs: number, run: () => void) => void;
   /** The secrets of the active company server's sign-in. Null where none may be kept. */
   private secrets: SessionVault | null = null;
   private saved: SavedAccount = emptyAccount();
@@ -1215,7 +1218,10 @@ export class AccountSession {
 
   constructor(service: AccountService, vault: AccountVault, crypto: AccountCrypto,
     changed: (state: AccountViewState) => void, now: () => number = Date.now,
-    renewal: SessionRenewal | null = null, log: (line: string) => void = (): void => {}) {
+    renewal: SessionRenewal | null = null, log: (line: string) => void = (): void => {},
+    after: (delayMs: number, run: () => void) => void = (delayMs: number, run: () => void): void => {
+      setTimeout(run, delayMs);
+    }) {
     this.service = service;
     this.vault = vault;
     this.crypto = crypto;
@@ -1223,6 +1229,7 @@ export class AccountSession {
     this.now = now;
     this.renewal = renewal;
     this.log = log;
+    this.after = after;
     if (renewal !== null) {
       renewal.listener = {
         changed: (scope: string): void => this.renewalChanged(scope),
@@ -1651,6 +1658,10 @@ export class AccountSession {
     }
   }
 
+  /**
+   * Forgets the sign-in here, then ends it at the service. One that is away or fails is asked once more, which
+   * nobody waits for.
+   */
   async signOut(): Promise<boolean> {
     if (!this.initialized) {
       this.initialize();
@@ -1682,15 +1693,38 @@ export class AccountSession {
     this.initialized = true;
     this.publish();
     if (token.length > 0) {
-      try {
-        await service.revoke(token);
-      } catch {
-        if (generation === this.generation) {
-          this.publish('revocation');
-        }
+      const failure = await this.revokeFailure(service, token);
+      if (failure !== null && (failure.code === 'network' || failure.status >= 500)) {
+        this.after(REVOKE_RETRY_DELAY_MS, (): void => {
+          void this.revokeFailure(service, token).then((again: AccountError | null): void =>
+            this.revocationEnded(again, generation));
+        });
+      } else {
+        this.revocationEnded(failure, generation);
       }
     }
     return true;
+  }
+
+  /** Why `service`, the one that issued the token, did not end the sign-in, or null once it did. */
+  private async revokeFailure(service: AccountService, token: string): Promise<AccountError | null> {
+    try {
+      await service.revoke(token);
+      return null;
+    } catch (error) {
+      return error instanceof AccountError ? error : new AccountError('service');
+    }
+  }
+
+  /** The page hears of a failure only while nothing has begun since the sign-out. */
+  private revocationEnded(failure: AccountError | null, generation: number): void {
+    if (failure === null) {
+      return;
+    }
+    this.log(`Signed out here, but not at the account service: ${failure.status} ${failure.code}`);
+    if (generation === this.generation) {
+      this.publish('revocation');
+    }
   }
 
   async confirmSignOut(confirm: () => Promise<boolean>): Promise<boolean> {

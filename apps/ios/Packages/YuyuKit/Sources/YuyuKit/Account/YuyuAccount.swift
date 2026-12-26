@@ -300,6 +300,8 @@ public actor YuyuAccount {
   /// The Keychain did not say at launch whether there is a company sign-in, which is not the same as none.
   private var isUnread = false
   private let holding: @Sendable () async -> (@Sendable () async -> Void)
+  private let pause: @Sendable (Duration) async throws -> Void
+  private let log: @Sendable (String) -> Void
   private let observer = UUID()
   private var isInFront = false
   /// What wakes this for the company sign-in, and when that is due.
@@ -318,7 +320,9 @@ public actor YuyuAccount {
   ///   - client: how the account page lists this device.
   ///   - language: `en` or `zh-CN`, for the website's pages and the plan's name.
   ///   - holding: keeps the app running, also off the screen, until what it returns is called, so that the renewal of a
-  ///     company sign-in comes to its end.
+  ///     company sign-in, or the second try to end one at the service, comes to its end.
+  ///   - pause: waits before that second try. Tests bring their own clock.
+  ///   - log: takes a line without secrets on a sign-out the service did not hear of.
   public init(
     service: AccountService,
     store: AccountStore = AccountStore(),
@@ -326,12 +330,16 @@ public actor YuyuAccount {
     policy: (@Sendable () -> InstancePolicy)? = nil,
     language: @escaping @Sendable () -> String,
     holding: @escaping @Sendable () async -> (@Sendable () async -> Void) = { {} },
+    pause: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+    log: (@Sendable (String) -> Void)? = nil,
     now: @escaping @Sendable () -> Date = Date.init
   ) {
     self.service = service
     self.store = store
     self.client = client
     self.holding = holding
+    self.pause = pause
+    self.log = log ?? { Logger.account.warning("\($0, privacy: .public)") }
     session = store.session
     self.policy =
       policy ?? {
@@ -540,7 +548,8 @@ public actor YuyuAccount {
   }
 
   /// Forgets the sign-in here, then ends it at the service. In this order a service that is away, or an app
-  /// that closes meanwhile, never leaves the sign-in on this device.
+  /// that closes meanwhile, never leaves the sign-in on this device. A service that is away or fails is asked once
+  /// more, which nobody waits for.
   public func signOut() async {
     if case .signingIn = status { return cancelSignIn() }
     attempt += 1
@@ -548,28 +557,50 @@ public actor YuyuAccount {
       // The service ended it already, or it was taken off this device by `forgetCredentials`: only the reason is left
       // to forget.
       set(.signedOut)
-      return await giveBack()
+      return await endAtService { [session, service] in try await session?.giveBack(using: service) }
     }
     pairingAccount.invalidate()
     if renewing != nil {
       // A renewal under way ends by itself what it still gets.
       forget(nil)
-      return await giveBack()
+      return await endAtService { [session, service] in try await session?.giveBack(using: service) }
     }
     // After a refresh in flight, so the token revoked is the newest.
     _ = try? await refreshing?.value
     let refreshToken = stored?.refreshToken
     let accessToken = access?.token ?? stored?.accessToken
     forget(nil)
-    do {
+    await endAtService { [service] in
       if let refreshToken {
         try await service.revoke(refreshToken)
       } else if let accessToken {
         try await service.revokeAccessToken(accessToken)
       }
-    } catch {
-      Logger.account.warning("Signed out here, but not at the account service: \(error.localizedDescription)")
     }
+  }
+
+  /// `revoke` holds on to the token and the service of the sign-in that ended, so the second try never meets the next
+  /// one.
+  private func endAtService(_ revoke: @escaping @Sendable () async throws -> Void) async {
+    do { try await revoke() } catch {
+      let isAway = error is AccountNetworkError || ((error as? AccountServiceError)?.status ?? 0) >= 500
+      log(Self.notEnded(error) + (isAway ? "; asking once more" : ""))
+      guard isAway else { return }
+      Task { [holding, pause, log] in
+        let letGo = await holding()
+        do {
+          try await pause(.milliseconds(1500))
+          try await revoke()
+        } catch {
+          log(Self.notEnded(error))
+        }
+        await letGo()
+      }
+    }
+  }
+
+  private static func notEnded(_ error: any Error) -> String {
+    "Signed out here, but not at the account service: \((error as? AccountServiceError)?.forLog ?? "no answer")"
   }
 
   /// Takes back why the last sign-in did not finish, as once the server answers again. One that began meanwhile goes
