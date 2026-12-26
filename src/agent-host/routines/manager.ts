@@ -411,6 +411,12 @@ export class RoutinesManager {
     turnEnded: (sessionId, result) => this.turnEnded(sessionId, result),
     sessionGone: (sessionId) => this.sessionGone(sessionId),
     routineName: (routineId) => this.routines.get(routineId)?.name ?? null,
+    currentRunRoutine: (id, agentId) => {
+      const current = this.routines.get(id)
+      return current?.enabled && this.isPresent(id) && this.agentOf(current) === agentId
+        ? current
+        : null
+    },
   }
 
   load(): Promise<void> {
@@ -2017,6 +2023,7 @@ export class RoutinesManager {
               : {}),
           },
           ...(hold ? { startedOutside: true } : {}),
+          hold,
           scope: effectiveScope,
           ...(effectiveReadRoots.length > 0 ? { readRoots: effectiveReadRoots } : {}),
           mode: askingModeForScope(effectiveAgent, effectiveScope.level),

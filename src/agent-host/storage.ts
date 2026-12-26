@@ -103,6 +103,7 @@ import {
   ROUTINE_READ_ROOTS_LIMIT,
   PROMPT_CHARS,
   type Routine,
+  type RoutineHold,
   type RoutineRef,
 } from '@shared/routines'
 import { repairCutText } from '@shared/whole-text'
@@ -769,6 +770,8 @@ export interface SessionRecord {
   unseenError?: true
   parentId: string | null
   origin: 'user' | 'subagent' | 'routine' | 'task' | 'bot_main' | 'bot_work'
+  /** Present only while the run owns the session. Null means no extra limit on this run. */
+  routineRunHold?: RoutineHold | null
   routine?: RoutineRef // a routine's run, when origin is 'routine'
   task?: SessionTaskRef // a workflow step's session, when origin is 'task'
   /** Persisted session-scoped auto-allow for Kettu-gated Pi workflow step sessions across revivals. */
@@ -2422,6 +2425,9 @@ function sessionLimitsOf(item: Record<string, unknown>) {
     ...(item.startedBy ? { startedBy: item.startedBy } : {}),
     ...(item.startedOutside ? { startedOutside: true as const } : {}),
     ...(item.botOutsideOnly ? { botOutsideOnly: true as const } : {}),
+    ...(refs.routine && (item.routineRunHold === null || isRoutineHold(item.routineRunHold))
+      ? { routineRunHold: item.routineRunHold }
+      : {}),
     ...(item.routineAllowSubsessions !== undefined
       ? { routineAllowSubsessions: item.routineAllowSubsessions }
       : {}),

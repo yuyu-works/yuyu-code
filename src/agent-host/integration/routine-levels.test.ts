@@ -934,10 +934,11 @@ describe('a synced Routine', () => {
 })
 
 describe('Bot Routine permissions after an Overview answer (#1361)', () => {
-  async function scheduled(full = true, workspace = true) {
+  async function scheduled(full = true, workspace = true, offered = true) {
     const folder = await keptFolder()
     const h = await startHost(folder)
     const botId = await makeBot(h, 'full')
+    if (!offered) vi.spyOn(h.host.host.agents, 'offersFullAccess').mockReturnValue(false)
     const routineId = await ownRoutine(h, {
       botId,
       projectPath: workspace ? null : h.host.project,
@@ -955,9 +956,7 @@ describe('Bot Routine permissions after an Overview answer (#1361)', () => {
       title: 'Fetch changes?',
       taskTitle: 'Mine',
     })
-    const threadId = h.server.sent('turn/start').find((p) =>
-      JSON.stringify(p).includes('my own routine'),
-    )!.threadId as string
+    const threadId = (await h.sessions.snapshot(sessionId)).session.acpSessionId!
     h.server.notify('turn/completed', { threadId, turn: turn(h.turns.get(threadId)!, 'completed') })
     await vi.waitFor(async () => expect((await h.routines())[0]!.activeRun).toBeNull())
     const reopen = async () => {
@@ -990,7 +989,7 @@ describe('Bot Routine permissions after an Overview answer (#1361)', () => {
         throw new Error('No approval or decision yet')
       })
     }
-    return { h, botId, routineId, sessionId, reopen, answer, approval }
+    return { h, botId, routineId, sessionId, threadId, reopen, answer, approval }
   }
 
   it('starts an explicitly full Bot workspace run in Full access', async () => {
@@ -1004,5 +1003,88 @@ describe('Bot Routine permissions after an Overview answer (#1361)', () => {
     const options = await answer(next)
     expect(await approval(next)).toEqual({ decision: 'accept' })
     expect(options).toEqual({ sandbox: 'dangerFullAccess', mode: 'agent-full-access' })
+  })
+
+  it('keeps the scope when this agent cannot offer Full access', async () => {
+    const { h, sessionId } = await scheduled(true, true, false)
+    expect(await h.sandboxOf('my own routine', sessionId)).toBe('workspaceWrite')
+  })
+
+  it.each(['live', 'reopened'])('keeps the commands scope without opt-in (%s)', async (state) => {
+    const { h, reopen, answer, approval } = await scheduled(false)
+    const next = state === 'live' ? h : await reopen()
+    expect(await answer(next)).toEqual({ sandbox: 'workspaceWrite', mode: 'workspace-write' })
+    expect(await approval(next)).toEqual({ decision: 'accept' })
+  })
+
+  it.each(['lowered', 'disabled', 'grant removed', 'grant reduced', 'target moved'])(
+    'does not resume with the old Full access when %s',
+    async (change) => {
+      const project = change.startsWith('grant')
+      const { h, botId, routineId, reopen, answer, approval } = await scheduled(true, !project)
+      if (project) {
+        await h.bots.update(botId, {
+          grants:
+            change === 'grant removed'
+              ? []
+              : [{ kind: 'project', hostId: null, path: h.host.project, level: 'read' }],
+        })
+      } else {
+        await h.window.request('routines.update', {
+          routineId,
+          changes:
+            change === 'disabled'
+              ? { enabled: false }
+              : change === 'target moved'
+                ? { projectPath: h.host.project }
+                : { scope: { level: 'read', web: false } },
+        })
+      }
+      const next = await reopen()
+      expect(await answer(next)).toEqual({ sandbox: 'readOnly', mode: 'read-only' })
+      expect(await approval(next)).toBe('asked')
+    },
+  )
+
+  it('does not reinstate a kept session after its Routine is deleted', async () => {
+    const { h, sessionId, routineId, reopen } = await scheduled()
+    await h.window.request('sessions.pin', { sessionId, pinned: true })
+    await h.host.host.routines.syncDeleteTemplate(routineId)
+    const next = await reopen()
+    expect(next.sessions.summary(sessionId)).toMatchObject({ origin: 'user', routine: null })
+    expect(next.sessions.surfaceAccessOf(sessionId).fullAccess).toBe(false)
+  })
+
+  it.each(['message', 'mode'])('remembers user takeover by %s', async (how) => {
+    const { h, sessionId, threadId, reopen, answer, approval } = await scheduled()
+    if (how === 'mode') {
+      await h.window.request('sessions.setConfigOption', {
+        sessionId,
+        optionId: 'mode',
+        value: 'workspace-write',
+      })
+    } else {
+      await h.window.request('sessions.prompt', {
+        sessionId,
+        content: [{ type: 'text', text: 'I will take this' }],
+      })
+      await h.sandboxOf('I will take this', sessionId)
+      h.server.notify('turn/completed', {
+        threadId,
+        turn: turn(h.turns.get(threadId)!, 'completed'),
+      })
+      await vi.waitFor(() => expect(h.sessions.summary(sessionId).status).toBe('ready'))
+    }
+    const next = await reopen()
+    const options = await answer(next)
+    if (how === 'mode') expect(options.mode).toBe('workspace-write')
+    expect(await approval(next)).toBe('asked')
+  })
+
+  it('still asks for a risky command after the answer', async () => {
+    const { reopen, answer, approval } = await scheduled()
+    const next = await reopen()
+    await answer(next)
+    expect(await approval(next, 'rm -rf build')).toBe('asked')
   })
 })

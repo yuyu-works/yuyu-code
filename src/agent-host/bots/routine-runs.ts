@@ -34,6 +34,7 @@ import {
 } from '@shared/routines'
 import type { ConfigOption } from '@shared/thread'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
+import { samePath } from '../paths'
 import { leastTrusted } from '../turn-origin'
 import { attribute } from './channel-chats'
 import type { BotChannelManager } from './channels/manager'
@@ -249,11 +250,23 @@ export class BotRoutineRuns {
   async routineGrantLevel(
     botId: string,
     projectPath: string | null,
+    runFolder?: string,
   ): Promise<BotGrantLevel | null> {
     await this.host.load()
     const bot = this.host.bots.get(botId)
     if (!bot) return null
+    if (runFolder !== undefined) {
+      const target = projectPath ?? this.host.storage.workspaceDir(botId)
+      if (bot.paused || !samePath(target, runFolder, this.host.deps.platform)) return null
+    }
+    const grants = bot.grants
     const resolved = await this.resolveRoutineTargetGrant(bot, projectPath)
+    if (
+      runFolder !== undefined &&
+      (this.host.bots.get(botId) !== bot || bot.grants !== grants || bot.paused)
+    ) {
+      return null
+    }
     return resolved.ok ? resolved.grantLevel : null
   }
 

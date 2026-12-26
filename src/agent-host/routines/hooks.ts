@@ -1,6 +1,6 @@
 // What a routine's run needs of the session that carries it, and what it hears back.
 
-import type { PermissionScope, RoutineRef } from '@shared/routines'
+import type { PermissionScope, Routine, RoutineHold, RoutineRef } from '@shared/routines'
 import type { WorkflowPermissionMode } from '@shared/permission-modes'
 import type { AgentId, SessionProviderView, StopReason, TokenTotals } from '@shared/thread'
 import type { SessionSummary } from '@shared/agent-host'
@@ -35,6 +35,8 @@ export interface RoutineSessionHooks {
   sessionGone(sessionId: string): void
   /** The routine's current name; null once it is deleted. */
   routineName?(routineId: string): string | null
+  /** A live reference, so a change while checking the grant invalidates the result. */
+  currentRunRoutine?(routineId: string, agentId: AgentId): Routine | null
 }
 
 /** The hooks are set once the routines manager exists, after the sessions manager. */
@@ -54,6 +56,8 @@ export interface RoutineSessionStart {
   routine: RoutineRef
   /** A session that came through a channel made, changed or ran the routine. */
   startedOutside?: boolean
+  /** Includes the limit of the caller of Run now, which the saved routine need not have. */
+  hold?: RoutineHold | null
   /** What the run may do without asking. */
   scope: PermissionScope
   /** 允许本次运行在项目目录外只读与搜索的额外文件夹路径。 */

@@ -4449,6 +4449,8 @@ export class AgentHost {
           this.agents.runningConfig(agentId)?.chosen ?? null,
         ),
       routine: routineHooks,
+      botRoutineGrant: (botId, project, folder) =>
+        this.bots.routineGrantLevel(botId, project, folder),
       botMainScope: (botId, agentId, sessionId) =>
         this.bots?.mainSessionScope(botId, agentId, sessionId) ?? null,
       botChatLevel: (botId, sessionId) => this.bots?.chatLevel(botId, sessionId) ?? null,

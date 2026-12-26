@@ -1125,6 +1125,7 @@ import { planProgress } from './sessions/plan-progress'
 import { isOwnPrompt, mayUseCommands } from './sessions/prompt-sender'
 import { joinNeeds, sessionRole, yuyuAhead, compacted } from './sessions/session-values'
 import { RoundBreaks, segmentEnd } from './sessions/round-breaks'
+import { managedRun, restoreRunAccess, routineAccess, runConfig } from './sessions/routine-access'
 import { RoutineOwnerTurns } from './sessions/routine-owner-turns'
 import { WorktreeWentOnError, BotReportStallError } from './sessions/turn-errors'
 import {
@@ -9442,6 +9443,7 @@ export class SessionManager {
     // New to the list, so it is no session left without activity, however long ago the run was.
     record.unarchivedAt = this.now()
     delete record.routine
+    delete record.routineRunHold
     delete record.bot
     delete record.botDelivery
     delete record.botResumedAt
@@ -9665,6 +9667,9 @@ export class SessionManager {
     if (botFullAccess) record.botFullAccessTurn = true
     else delete record.botFullAccessTurn
     if (own) this.deps.task?.current?.userJoined?.(live.id)
+    if (record.origin === 'routine' && live.routineTurnEnded && prompts.some((p) => p.own)) {
+      this.takeOverRoutine(live)
+    }
     this.ownerTurns.note(live, prompts, joins)
   }
 
@@ -12340,9 +12345,9 @@ export class SessionManager {
             ? (this.deps.botMainScope?.(record.bot.botId, record.agentId, record.id) ?? null)
             : null,
       routineReadRoots: [],
-      routineTurnStarted: false,
-      routineTurnEnded: false,
-      routineUserTakenOver: false,
+      routineTurnStarted: saved && record.origin === 'routine',
+      routineTurnEnded: saved && record.origin === 'routine',
+      routineUserTakenOver: saved && record.origin === 'routine' && !managedRun(record),
       botTurn: false,
       outsideTurn: null,
       startedMode: null,
@@ -16759,6 +16764,7 @@ export class SessionManager {
       parentId: null,
       origin: 'routine',
       routine: params.routine,
+      routineRunHold: params.hold ?? null,
       ...(params.startedOutside ? { startedOutside: true as const } : {}),
       ...(params.bot ? { bot: params.bot, received: 'owner' as const } : {}),
       ...(params.allowSubsessions ? { routineAllowSubsessions: true } : {}),
@@ -20123,6 +20129,10 @@ export class SessionManager {
             return this.open(sessionId, images, digest)
           }
           const snap = this.threadPages.storedSnapshot(record, hydrated)
+          if (managedRun(record)) {
+            const { mode } = await this.currentRunAccess(record, snap.session.config)
+            snap.session.config = runConfig(snap.session.config, mode)
+          }
           if (this.projectGate.hasAnySkippedProjectConfig()) {
             const skipped = await this.projectGate.computeProjectConfigSkipped(record)
             if (skipped) snap.session = { ...snap.session, projectConfigSkipped: skipped }
@@ -20170,6 +20180,7 @@ export class SessionManager {
         record,
       )
     }
+    if (managedRun(record)) await this.restoreRoutine(live)
     await this.runOpening(live)
     return this.threadPages.snapshot(sessionId, undefined, images, digest)
   }
@@ -24319,6 +24330,7 @@ export class SessionManager {
           record,
         )
       }
+      if (managedRun(record)) await this.restoreRoutine(live)
       await this.runOpening(live)
       this.replays.refuseStopped(live)
       return live
@@ -24333,6 +24345,7 @@ export class SessionManager {
       }
     })
     const live = this.live.get(sessionId)!
+    if (managedRun(record)) await this.restoreRoutine(live)
     if (outside === 'held') {
       this.update(live, { heldOutside: true })
     } else if (outside === 'written') {
@@ -27494,9 +27507,6 @@ export class SessionManager {
     live.channelTurn = channel !== undefined
     const prompt: TurnPrompt = { from, channel, approval, kettu, source, own: live.userTurn }
     this.noteTurnOrigin(live, [prompt])
-    if (live.userTurn && live.record.origin === 'routine' && live.routineTurnEnded) {
-      live.routineUserTakenOver = true
-    }
     if (live.userTurn) {
       this.deps.onUserPrompt?.(live.id)
       if (live.record.provider === undefined) {
@@ -30053,9 +30063,6 @@ export class SessionManager {
       this.noteTurnOrigin(live, [{ ...item, own: live.userTurn }])
       this.workOrigins.noteAskedInWait(live, { ...item, own: live.userTurn })
       if (live.userTurn) {
-        if (live.record.origin === 'routine' && live.routineTurnEnded) {
-          live.routineUserTakenOver = true
-        }
         delete live.record.cancelledLimit
         this.deps.onUserPrompt?.(live.id)
         this.decisions.resolveBotWorkAutoInboxForContinuation(live.id, {
@@ -30672,9 +30679,6 @@ export class SessionManager {
           this.noteTurnOrigin(live, [{ ...item, own: live.userTurn }])
           this.workOrigins.noteAskedInWait(live, { ...item, own: live.userTurn })
           if (live.userTurn) {
-            if (live.record.origin === 'routine' && live.routineTurnEnded) {
-              live.routineUserTakenOver = true
-            }
             this.deps.onUserPrompt?.(live.id)
           }
           if (this.isBotWakeupTurn(live, live.turn)) {
@@ -33108,6 +33112,11 @@ export class SessionManager {
             await this.runningTurns.kept()
             return
           }
+          connection = live.connection ?? connection
+        }
+        if (managedRun(live.record) && live.routineTurnEnded && !live.outsideTurn) {
+          await this.restoreRoutine(live, true)
+          if (cancelledBeforePrompt()) return
           connection = live.connection ?? connection
         }
         const runtimeConnection = this.deps.agents.runtime(expectedAgentId)?.connection
@@ -39101,6 +39110,45 @@ export class SessionManager {
 
   // Permissions.
 
+  private takeOverRoutine(live: Live): void {
+    live.routineUserTakenOver = true
+    delete live.record.routineRunHold
+    if (live.saved) this.saveIndex(live.id)
+  }
+
+  private currentRunAccess(record: SessionRecord, config: ConfigOption[]) {
+    return routineAccess(this.deps, record, config, () =>
+      this.allowsAgentFullAccess(record.agentId),
+    )
+  }
+
+  /** Recheck even a warm run: the grant may have changed while the answer waited. */
+  private async restoreRoutine(live: Live, beforePrompt = false): Promise<void> {
+    const { record } = live
+    const access = await this.currentRunAccess(record, live.thread.session.config)
+    if (!managedRun(record) || this.live.get(live.id) !== live || live.outsideTurn) return
+    restoreRunAccess(live, access)
+    const config = live.thread.session.config
+    if (!beforePrompt) {
+      live.thread.session.config = runConfig(config, access.mode)
+      return
+    }
+    const option = config.find((o) => o.category === 'mode' && o.type === 'select')
+    if (!option || access.mode === null || option.value === access.mode) return
+    await this.setConfigOptionInternal(live.id, option.id, access.mode, {
+      remember: false,
+      fromBotLevel: true,
+      beforePrompt: true,
+    })
+    const actual = live.thread.session.config.find((o) => o.id === option.id)
+    if (actual?.value !== access.mode || actual.pending) {
+      throw new HostError(
+        'restricted',
+        t('routines.modeFailed', { agent: this.deps.agents.name(record.agentId) }),
+      )
+    }
+  }
+
   /**
    * Whether a routine run's unattended permission boundary still governs `live`:
    * active throughout the initial run turn and any subsequent non-user continuation turns
@@ -41115,6 +41163,14 @@ export class SessionManager {
     await this.userActions.during(sessionId, () =>
       this.setConfigOptionInternal(sessionId, optionId, value, { remember: true, byOwner: true }),
     )
+    const live = this.live.get(sessionId)
+    if (
+      live &&
+      managedRun(live.record) &&
+      live.thread.session.config.some((o) => o.id === optionId && o.category === 'mode')
+    ) {
+      this.takeOverRoutine(live)
+    }
     this.noteModeChosen(sessionId, optionId)
   }
 
@@ -41343,7 +41399,7 @@ export class SessionManager {
         } else if (!opts.fromBotLevel && live.record.origin === 'routine') {
           live.routineScope = null
           live.routineMode = null
-          live.routineUserTakenOver = true
+          this.takeOverRoutine(live)
           this.syncTaskModeOverride(live, value)
         }
         if (dropsRestore) delete live.record.botTurnRestore
@@ -41649,7 +41705,7 @@ export class SessionManager {
         ) {
           live.routineScope = null
           live.routineMode = null
-          live.routineUserTakenOver = true
+          this.takeOverRoutine(live)
           this.syncTaskModeOverride(live, value)
         }
         if (dropsRestore && live.record.botTurnRestore) {

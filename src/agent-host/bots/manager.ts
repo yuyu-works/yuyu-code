@@ -16423,8 +16423,12 @@ export class BotManager {
   }
 
   /** Resolves the Bot's effective grant ceiling for a Routine target (`'full'` for Bot workspace). */
-  routineGrantLevel(botId: string, projectPath: string | null): Promise<BotGrantLevel | null> {
-    return this.routineRuns.routineGrantLevel(botId, projectPath)
+  routineGrantLevel(
+    botId: string,
+    projectPath: string | null,
+    runFolder?: string,
+  ): Promise<BotGrantLevel | null> {
+    return this.routineRuns.routineGrantLevel(botId, projectPath, runFolder)
   }
 
   /** Which of its limits on work keeps the Bot from another Routine run now; null when none does. */
