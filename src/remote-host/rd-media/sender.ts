@@ -176,7 +176,9 @@ export class MediaSender {
     if (this.silent) return
     this.rate.tick(now)
     const pace = this.rate.bytesPerSecond
-    this.budget = Math.min(this.budget + (pace * elapsed) / 1000, Math.max(3 * MTU, pace * 0.008))
+    // Allow a full coarse timer tick without increasing bursts on fast timers.
+    const burst = elapsed > 8 ? pace * 0.02 : pace * 0.008
+    this.budget = Math.min(this.budget + (pace * elapsed) / 1000, Math.max(3 * MTU, burst))
     while (this.budget > 0) {
       const retry = this.retries.shift()
       const next = retry ?? this.queue.shift()

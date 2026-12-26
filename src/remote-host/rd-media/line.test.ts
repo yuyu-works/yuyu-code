@@ -10,11 +10,12 @@ const FROM = 6000
 const CUT = 26_000
 const BACK = 31_000
 const END = 43_000
-const HALF_RTT = 115
 
 interface Path {
   mbps: number
   loss: number
+  rtt?: number
+  tickMs?: number
   burst?: number
   queue?: number
   dip?: number
@@ -37,6 +38,7 @@ function normal(draw: () => number, floor: number): number {
 }
 
 function direction(path: Path, seed: number, now: () => number) {
+  const halfRtt = (path.rtt ?? 230) / 2
   const loss = path.loss / 100
   const draw = random(seed)
   const variation = random(seed + 7)
@@ -71,11 +73,11 @@ function direction(path: Path, seed: number, now: () => number) {
       width *= Math.max(0.2, 1 + (path.sway ?? 0) * Math.max(-2, Math.min(2, capacity)))
     }
     const duration = ((packet.length + 64) * 8) / (width * 1000)
-    const limit = Math.ceil((((HALF_RTT + 100) / 1000) * width * 1e6) / 8 / 1200)
+    const limit = Math.ceil((((halfRtt + 100) / 1000) * width * 1e6) / 8 / 1200)
     if (drop(t) || queue.length >= limit || (path.queue && available - t > path.queue * duration))
       return
     available = Math.max(t, available) + duration
-    let at = available + HALF_RTT + extra
+    let at = available + halfRtt + extra
     if (path.wifi) {
       // A short pause every 525 ms, then drain the backlog at 60 Mbps.
       const phase = at % 525
@@ -142,7 +144,7 @@ function simulate(path: Path, seed: number, limits?: { bps: number; fps: number 
           const frame = encodeRemoteDesktopVideoFrame({
             kind: key ? 'key' : 'delta',
             seq: ++seq,
-            timestampUs: time * 1000,
+            timestampUs: Math.round(time * 1000),
             width: 1920,
             height: 1080,
             cursorIncluded: false,
@@ -156,10 +158,10 @@ function simulate(path: Path, seed: number, limits?: { bps: number; fps: number 
         }
       }
       sender.tick()
-      tx += 3
+      tx += path.tickMs ?? 3
     } else {
       receiver.tick()
-      rx += 8
+      rx += path.tickMs ?? 8
     }
   }
   return {
@@ -236,4 +238,17 @@ it('keeps the encoder rate up through short Wi-Fi pauses followed by a burst', (
   console.info('Wi-Fi minimum Mbps by seed', rates)
   expect(rates.every(Number.isFinite)).toBe(true)
   expect(Math.min(...rates)).toBeGreaterThanOrEqual(7)
+})
+
+it('maintains delivery with 15.6 ms timers on both peers', () => {
+  const run = (tickMs: number) => {
+    const path = { rtt: 205, mbps: 30, loss: 4, tickMs }
+    const rates = [1, 2, 3].map((seed) => simulate(path, seed, { bps: 12_000_000, fps: 60 }).mbps)
+    return rates.sort((a, b) => a - b)[1]
+  }
+  const standard = run(3)
+  const coarse = run(15.6)
+  console.info('Delivered Mbps by timer interval', { standard, coarse })
+  expect(standard).toBeGreaterThan(10)
+  expect(coarse).toBeGreaterThanOrEqual(standard * 0.9)
 })
