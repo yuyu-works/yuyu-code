@@ -564,10 +564,15 @@ describe('manual history reload', () => {
     outside.holder = async () => null
     const index = (await file.load())!
     index.sessions[0]!.queue = [{ id: 'q', at: 123, content: [{ type: 'text', text: 'Wait' }] }]
-    await file.save(index)
+    file.save(index)
+    await file.flush()
     const restored = buildManager(options).sessions
     await restored.load()
     await expect(restored.rereadHistory(id)).rejects.toMatchObject({ code: 'busy' })
+    expect((await restored.open(id)).session).toMatchObject({
+      queuePaused: true,
+      queue: [{ id: 'q' }],
+    })
     expect(read).not.toHaveBeenCalled()
   })
 
