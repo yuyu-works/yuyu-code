@@ -336,6 +336,38 @@ describe('what carries on the current work', () => {
     expect(h.sessions.workOrigin('own')).toBe('unattended')
   })
 
+  it('does not make an older card current when the clock moves back and catches up', async () => {
+    let now = 500
+    const h = await setup([record('own')], { now: () => now })
+    await h.turn('own', () => h.say('own', 'plugin'))
+    const madeAt = now
+    now = 400
+    await h.turn('own', () => h.say('own', 'user'))
+    expect(h.sessions.workOrigin('own')).toBe('owner')
+    now = 510
+    await h.turn('own', () => answer(h, madeAt))
+    expect(h.sessions.workOrigin('own')).toBe('unattended')
+  })
+
+  it('asks after a wake without a local start across a restart', async () => {
+    const h = await setup([record('own')])
+    await h.turn('own', () => h.say('own', 'user'))
+    const again = await setup([])
+    await again.turn('own', () => again.say('own', 'resume'))
+    expect(again.sessions.workOrigin('own')).toBe('owner')
+    again.effect('own', { kind: 'agentTurn', phase: 'started' })
+    expect(again.sessions.workOrigin('own')).toBe('unattended')
+    again.effect('own', OWN_TURN_ENDS)
+  })
+
+  it('asks when a scheduled reminder wakes the agent without a task', async () => {
+    const h = await setup([record('own')])
+    await h.turn('own', () => h.say('own', 'routine'))
+    h.effect('own', { kind: 'scheduled', jobs: 1 }, { kind: 'agentTurn', phase: 'started' })
+    expect(h.sessions.workOrigin('own')).toBe('unattended')
+    h.effect('own', OWN_TURN_ENDS)
+  })
+
   it.each(Array.from({ length: 10 }, (_, i) => i + 1))(
     'never restores an earlier span across interruptions (seed %i)',
     async (seed) => {
