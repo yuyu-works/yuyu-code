@@ -627,6 +627,8 @@ test('sensitive switches are independent and require verification to change', as
   assert.match(textOn(page), /Require verification to allow a request/);
   page.strings = { language: 'zh-CN' };
   assert.match(textOn(page), /切换至「完全访问」前需要验证/);
+  const chinese = open(SecuritySettings, { store: page.store, palette: {}, strings: page.strings, security: h.store.snapshot() });
+  assert.match(textOn(chinese), /通知上只有「拒绝」/);
   const denied = page.changeVerification(false, true);
   h.emitAuthResult(USER_AUTH_CANCELED);
   await denied;

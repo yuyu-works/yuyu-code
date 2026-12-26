@@ -29,7 +29,7 @@ const ZH: YuyuSecurityStrings = {
   sensitiveActions: '敏感授权确认',
   confirmApprovals: '允许权限请求前需要验证',
   confirmFullAccess: '切换至「完全访问」前需要验证',
-  sensitiveFooter: '每次允许都要先验证身份。开启后通知上只有“拒绝”，要允许请打开鱼鱼 Code。拒绝从不需要验证。',
+  sensitiveFooter: '每次允许都要先验证身份。开启后通知上只有「拒绝」，要允许请打开鱼鱼 Code。拒绝从不需要验证。',
   promptChangeSecurity: '确认安全设置变更',
   promptAllow: '允许智能体的请求',
   verificationRequired: '请验证身份以允许此请求。',
