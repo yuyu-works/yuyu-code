@@ -74,23 +74,13 @@ export type ProviderQuotaReadResult =
       latencyMs: number | null
     }
 
-/**
- * Fetches and validates external quota cards from a Model Provider with an explicit `quotaSpec`
- * (`mode: 'auto' | 'kettu-v1'`). Never runs when `quotaSpec` is absent or `'off'`.
- */
-export async function readProviderQuotas(
-  provider: Pick<ModelProvider, 'id' | 'name' | 'headers' | 'endpoints' | 'authKind'> & {
-    quotaSpec?: ProviderQuotaSpec | null
-  },
-  apiKey: string | null,
-  fetchFn: Fetch = hostFetch,
-  now = Date.now(),
+/** Sync keeps a custom URL only when the quota reader could use it with these endpoints. */
+export function checkQuotaUrl(
+  spec: ProviderQuotaSpec,
+  endpoints: ProviderEndpoints,
   fallbackBaseUrl?: string,
-): Promise<ProviderQuotaReadResult | null> {
-  const spec = provider.quotaSpec
-  if (!spec || spec.mode === 'off') return null
-
-  const resolvedUrl = resolveProviderQuotaUrl(spec, provider.endpoints, fallbackBaseUrl)
+): { ok: true; url: URL } | Extract<ProviderQuotaReadResult, { ok: false }> {
+  const resolvedUrl = resolveProviderQuotaUrl(spec, endpoints, fallbackBaseUrl)
   if (!resolvedUrl) {
     return {
       ok: false,
@@ -110,7 +100,7 @@ export async function readProviderQuotas(
   }
 
   // A custom quota path can use the provider's credentials only on a configured origin.
-  const origins = keyOriginsOf(provider.endpoints)
+  const origins = keyOriginsOf(endpoints)
   if (fallbackBaseUrl) origins.push(...keyOriginsOf({ chat: fallbackBaseUrl }))
   if (!origins.includes(safeUrl.origin)) {
     return {
@@ -120,6 +110,27 @@ export async function readProviderQuotas(
       latencyMs: null,
     }
   }
+  return { ok: true, url: safeUrl }
+}
+
+/**
+ * Fetches and validates external quota cards from a Model Provider with an explicit `quotaSpec`
+ * (`mode: 'auto' | 'kettu-v1'`). Never runs when `quotaSpec` is absent or `'off'`.
+ */
+export async function readProviderQuotas(
+  provider: Pick<ModelProvider, 'id' | 'name' | 'headers' | 'endpoints' | 'authKind'> & {
+    quotaSpec?: ProviderQuotaSpec | null
+  },
+  apiKey: string | null,
+  fetchFn: Fetch = hostFetch,
+  now = Date.now(),
+  fallbackBaseUrl?: string,
+): Promise<ProviderQuotaReadResult | null> {
+  const spec = provider.quotaSpec
+  if (!spec || spec.mode === 'off') return null
+  const checked = checkQuotaUrl(spec, provider.endpoints, fallbackBaseUrl)
+  if (!checked.ok) return checked
+  const safeUrl = checked.url
   const headers = buildQuotaHeaders(provider.headers, provider.authKind, apiKey)
   // An endpoint can use any parameter name. Cover both the wire spelling and the decoded value.
   const queryValues = new Set(safeUrl.searchParams.values())

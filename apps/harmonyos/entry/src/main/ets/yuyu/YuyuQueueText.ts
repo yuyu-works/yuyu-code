@@ -9,6 +9,8 @@ export interface YuyuQueueStrings {
   reorderHandle: string;
   reorderRowAccessibilityHint: string;
   moveFailed: string;
+  reviewSend: string;
+  restoreDraft: string;
 }
 
 const EN: YuyuQueueStrings = {
@@ -19,6 +21,8 @@ const EN: YuyuQueueStrings = {
   reorderHandle: 'Hold and drag to reorder',
   reorderRowAccessibilityHint: 'Use More menu to reorder',
   moveFailed: "Couldn't move the message. Try again.",
+  reviewSend: 'Delivery is uncertain. Check the conversation and queue before sending again.',
+  restoreDraft: 'Move to composer',
 };
 
 const ZH: YuyuQueueStrings = {
@@ -29,6 +33,8 @@ const ZH: YuyuQueueStrings = {
   reorderHandle: '长按拖动排序',
   reorderRowAccessibilityHint: '可通过更多菜单调整顺序',
   moveFailed: '没能调整顺序，请重试。',
+  reviewSend: '还不知道有没有送到。再发之前，请先核对会话和队列。',
+  restoreDraft: '移回输入框',
 };
 
 export function yuyuQueueStrings(language: string): YuyuQueueStrings {

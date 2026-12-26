@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { HostFilesState, uploadDestination } from '../../../entry/src/main/ets/state/HostFilesState.ts';
+import { HostCallError } from '../../../entry/src/main/ets/state/HostSessions.ts';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
 import { hostFolderJoin, MAX_UPLOAD_BYTES } from '../main/ets/index.ts';
 
@@ -230,6 +231,17 @@ test('a file change refused before sending reports offline without a missing rec
   await f.state.name(f.state.entries[0], 'new');
   assert.equal(f.state.error, 'offline');
   assert.equal(f.state.uncertain, false);
+});
+
+test('the host saying offline cannot clear an in-flight file receipt as unsent', async () => {
+  const f = phone();
+  await f.state.start();
+  const refusal = new HostCallError('offline', 'Remote folder offline');
+  f.answer = () => { throw refusal; };
+  const pending = [];
+  const editor = f.state.editor(f.state.entries[0]);
+  await assert.rejects(editor.write('new', 'old', flag => pending.push(flag)), error => error === refusal);
+  assert.deepEqual(pending, [true]);
 });
 
 test('lost mutation receipts stay uncertain and reconnect refreshes only the current directory', async () => {

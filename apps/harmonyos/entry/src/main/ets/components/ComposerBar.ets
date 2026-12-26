@@ -264,6 +264,7 @@ export struct ComposerBar {
   onQueue: (item: QueuedMessage, action: 'sendNow' | 'edit' | 'remove') => Promise<boolean> = async () => false;
   onMoveQueued: (itemId: string, beforeItemId: string | null) => Promise<QueueMoveOutcome> = async () => 'unchanged';
   onRemoveHeld: (id: string) => void = () => {};
+  onRestoreHeld: (id: string) => void = () => {};
   onRemoveAttachment: (key: string) => void = () => {};
   onAttachProjectFile: (path: string) => Promise<void> = async () => {};
   onMentionQueryChange: (query: string | null) => void = () => {};
@@ -1224,6 +1225,7 @@ export struct ComposerBar {
         onQueue: this.onQueue,
         onMoveQueued: this.onMoveQueued,
         onRemoveHeld: this.onRemoveHeld,
+        onRestoreHeld: this.onRestoreHeld,
         onResume: this.onResume,
         agentNameFor: this.agentNameFor,
       });

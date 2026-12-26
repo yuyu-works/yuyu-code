@@ -151,6 +151,8 @@ import type { SessionBarMenuKind, SessionPanelKind, SessionSheetPanelKind } from
 import { SessionFindBar, SessionHeader } from '../components/SessionHeader';
 import { ThemeBackgroundLayer } from '../components/ThemeBackgroundLayer';
 import { GitHubReferenceSheet } from '../components/GitSheets';
+import { PluginLinkSheet } from '../components/PluginLinkSheet';
+import type { PluginLinkResult, PluginLinkTarget } from '../state/PluginPanelProtocol';
 import { SessionPanelSheet } from '../components/SessionPanelSheets';
 import {
   ForkChoiceSheet,
@@ -189,6 +191,7 @@ type ActiveSheetKind =
   | 'sideChat'
   | 'panel'
   | 'pr'
+  | 'pluginLink'
   | 'editFromHere'
   | 'media'
   | 'audio'
@@ -253,6 +256,9 @@ export struct SessionDetailPage {
   @State activeSheetKind: ActiveSheetKind = 'none';
   @State activePanel: SessionSheetPanelKind = 'files';
   @State activePrUrl: string = '';
+  @State private pluginLink: PluginLinkTarget | undefined = undefined;
+  @State private pluginLinkResult: PluginLinkResult = {};
+  private pluginLinkGeneration: number = 0;
   @State mediaViewerItems: MediaItem[] = [];
   @State mediaViewerInitialKey: string = '';
   @State audioPreviewPath: string = '';
@@ -368,6 +374,7 @@ export struct SessionDetailPage {
   }
 
   aboutToAppear(): void {
+    this.threadRefs.onPluginLink = (url: string): boolean => this.openPluginLink(url);
     this.threadRefs.onGitHub = (url: string): void => this.openGitHub(url);
     this.threadRefs.onOpen = (target: ThreadRefTarget): void => this.openThreadRef(target);
     this.threadRefs.onDetails = (target: ThreadRefTarget): void => {
@@ -386,6 +393,29 @@ export struct SessionDetailPage {
     if (!ref) return;
     this.activePrUrl = ref.href;
     this.openSheet('pr');
+  }
+
+  private openPluginLink(url: string): boolean {
+    const target = this.store.pluginLinkFor(this.sessionId, this.resolvedHostId(), url);
+    if (!target) return false;
+    this.pluginLink = target;
+    this.openSheet('pluginLink');
+    void this.loadPluginLink();
+    return true;
+  }
+
+  private async loadPluginLink(): Promise<void> {
+    const target = this.pluginLink;
+    if (!target) return;
+    const hostId = this.resolvedHostId();
+    const sessionId = this.sessionId;
+    const generation = ++this.pluginLinkGeneration;
+    const current = (): boolean => this.pluginLinkGeneration === generation && this.sheetOpen &&
+      this.activeSheetKind === 'pluginLink' && this.sessionId === sessionId && this.resolvedHostId() === hostId &&
+      this.store.activeSessionId === sessionId;
+    this.pluginLinkResult = {};
+    const result = await this.store.readPluginLink(sessionId, hostId, target, this.strings.language, current);
+    if (current()) this.pluginLinkResult = result;
   }
 
   private syncThreadRefs(): void {
@@ -429,6 +459,10 @@ export struct SessionDetailPage {
     this.card = 'none';
     this.modelRequest++;
     this.modelRefreshFailed = false;
+    this.pluginLinkGeneration++;
+    this.pluginLink = undefined;
+    const hostId = this.resolvedHostId();
+    if (this.sessionId.startsWith(hostId + '/')) void this.store.refreshPluginRefs?.(hostId);
     this.syncThreadRefs();
     this.expandedKeys = [];
     this.barMenu = 'none';
@@ -483,6 +517,7 @@ export struct SessionDetailPage {
   aboutToDisappear(): void {
     this.closed = true;
     setTargetSightViewportHeight(0, this.sightViewportOwner);
+    this.pluginLinkGeneration++;
     this.threadRefs.dispose();
     this.cancelSearch();
     this.stopRevealing();
@@ -3133,6 +3168,7 @@ export struct SessionDetailPage {
             onMoveQueued: (itemId: string, beforeItemId: string | null): Promise<QueueMoveOutcome> =>
               this.store.moveQueued(this.sessionId, itemId, beforeItemId),
             onRemoveHeld: (id: string): void => { void this.store.removeHeld(this.sessionId, id); },
+            onRestoreHeld: (id: string): void => this.store.restoreHeld(this.sessionId, id),
             onResume: (): Promise<boolean> => this.store.sessionAction(this.sessionId, 'resumeQueue'),
             onCancelModeSwitch: (optionId: string): void => {
               void this.store.cancelPendingConfig(this.sessionId, optionId);
@@ -3383,6 +3419,8 @@ export struct SessionDetailPage {
       showClose: false,
       backgroundColor: this.palette.card,
       onDisappear: (): void => {
+        this.pluginLink = undefined;
+        this.pluginLinkResult = {};
         this.sheetOpen = false;
         this.activeSheetKind = 'none';
       },
@@ -3462,6 +3500,15 @@ export struct SessionDetailPage {
           this.sheetOpen = false;
           this.activeSheetKind = 'none';
         },
+      });
+    } else if (this.activeSheetKind === 'pluginLink' && this.pluginLink) {
+      PluginLinkSheet({
+        target: this.pluginLink,
+        result: this.pluginLinkResult,
+        palette: this.palette,
+        language: this.strings.language,
+        onRetry: (): void => { void this.loadPluginLink(); },
+        onClose: (): void => { this.sheetOpen = false; },
       });
     } else if (this.activeSheetKind === 'pr') {
       GitHubReferenceSheet({

@@ -45,7 +45,7 @@ function setup(candidates) {
   const calls = [];
   const handlers = {
     'sshVault.discoverConfig': () => ({ state: 'ok', candidates, nonAsciiHosts: ['数据'] }),
-    'sshVault.get': () => ({ enabled: true, servers: [] }),
+    'sshVault.get': () => ({ enabled: true, servers: [], credentials: [] }),
   };
   const rpc = async (method, params) => {
     calls.push(method);
@@ -76,11 +76,11 @@ test('SSH search and select all leave added, Git-only and non-ASCII hosts separa
 test('SSH submits once, counts live aliases case-insensitively and explains each skip in order', async () => {
   const { model, rpc, handlers, calls } = setup([host('ExIsting'), host('bad', { port: 70000 }),
     host('last'), host('extra'), host('LAST')]);
-  const servers = Array.from({ length: 499 }, (_, i) => ({ id: String(i), alias: i ? 'db' + i : 'existing' }));
-  servers.push({ id: 'deleted', alias: 'bad', deletedAt: 1 });
-  handlers['sshVault.get'] = () => ({ enabled: true, servers });
+  const servers = Array.from({ length: 499 }, (_, i) => host(i ? 'db' + i : 'existing', { id: String(i) }));
+  servers.push(host('bad', { id: 'deleted', deletedAt: 1 }));
+  handlers['sshVault.get'] = () => ({ enabled: true, servers, credentials: [] });
   handlers['sshVault.importServers'] = () => {
-    const last = { id: '500', alias: 'last' };
+    const last = host('last', { id: '500' });
     servers.push(last);
     return { imported: [last], skipped: ['ExIsting', 'bad', 'extra', 'LAST'] };
   };
@@ -135,7 +135,7 @@ test('SSH disconnect before the write cancels the selection without an uncertain
   handlers['sshVault.get'] = () => before.promise;
   const pending = model.submit(rpc, () => {});
   model.disconnect();
-  before.resolve({ enabled: true, servers: [] });
+  before.resolve({ enabled: true, servers: [], credentials: [] });
   await pending;
   assert.equal(calls.includes('sshVault.importServers'), false);
   assert.equal(model.uncertain, false);
@@ -151,7 +151,7 @@ test('SSH retries the read after a confirmed import without writing twice', asyn
   };
   assert.equal(await model.submit(rpc, () => {}), false);
   assert.equal(model.uncertain, false);
-  handlers['sshVault.get'] = () => ({ enabled: true, servers: [{ id: '1', alias: 'web' }] });
+  handlers['sshVault.get'] = () => ({ enabled: true, servers: [host('web', { id: '1' })], credentials: [] });
   assert.equal(await model.retry(rpc, () => {}), true);
   assert.equal(calls.filter(m => m === 'sshVault.importServers').length, 1);
 });
@@ -174,7 +174,7 @@ test('SSH timeout rechecks the vault and config without retrying the import', as
   await model.load(rpc);
   model.toggleAll('');
   handlers['sshVault.importServers'] = () => {
-    handlers['sshVault.get'] = () => ({ enabled: true, servers: [{ id: '1', alias: 'web' }] });
+    handlers['sshVault.get'] = () => ({ enabled: true, servers: [host('web', { id: '1' })], credentials: [] });
     throw Object.assign(new Error('timeout'), { code: 'timeout' });
   };
   await model.submit(rpc, () => {});
@@ -191,7 +191,7 @@ test('SSH does not write on an unreadable vault or offer an unsupported import a
   handlers['sshVault.get'] = () => null;
   await model.submit(rpc, () => {});
   assert.equal(calls.includes('sshVault.importServers'), false);
-  handlers['sshVault.get'] = () => ({ enabled: true, servers: [] });
+  handlers['sshVault.get'] = () => ({ enabled: true, servers: [], credentials: [] });
   handlers['sshVault.importServers'] = () => { throw Object.assign(new Error('missing'), { code: 'unknown_method' }); };
   await model.load(rpc);
   model.toggle(0);

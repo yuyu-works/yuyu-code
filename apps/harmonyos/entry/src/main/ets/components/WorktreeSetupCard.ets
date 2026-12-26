@@ -205,7 +205,7 @@ export struct WorktreeSetupCard {
         }, (): void => failed(false));
       }, 15000);
     } catch (error) {
-      failed(error instanceof HostCallError && error.code !== 'invalid_message');
+      failed(error instanceof HostCallError);
     }
   }
 
