@@ -3914,6 +3914,7 @@ export class ClaudeConnection implements AgentConnection {
     }
     this.context.hooks.traffic('out', { method: 'stopTask', sessionId, taskId })
     session.stoppedTasks.add(taskId)
+    session.wake.stop(taskId)
     try {
       await query.stopTask(taskId)
     } catch (error) {

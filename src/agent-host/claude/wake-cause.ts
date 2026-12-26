@@ -14,7 +14,8 @@ type Cause = { since?: number }
 export class WakeCause {
   private readonly sentIds = new Set<string>()
   private readonly heard = new Set<string>()
-  private readonly tasks = new Map<string, number>()
+  // An incomplete or inconsistent listing stays unknown until the task ends.
+  private readonly tasks = new Map<string, number | null>()
   private reportsStarts = false
   private earliest?: number
   private mixed = false
@@ -26,6 +27,11 @@ export class WakeCause {
 
   sent(uuid: string): void {
     this.sentIds.add(uuid)
+  }
+
+  /** A stop may race with a final listing or completion. */
+  stop(id: string): void {
+    this.tasks.set(id, null)
   }
 
   observe(message: SdkMessage): void {
@@ -77,15 +83,38 @@ export class WakeCause {
       if (!Array.isArray(tasks)) return
       for (const task of tasks) {
         if (typeof task?.task_id !== 'string' || !task.task_id) continue
-        const start = task.start_time
-        if (typeof start === 'number' && Number.isFinite(start) && start > 0) {
-          this.tasks.set(task.task_id, start)
-        }
+        const { task_id: id, start_time: start } = task
+        const before = this.tasks.get(id)
+        const known =
+          typeof start === 'number' &&
+          Number.isFinite(start) &&
+          start > 0 &&
+          start <= Date.now() &&
+          (before === undefined || before === start)
+        this.tasks.set(id, known ? start : null)
       }
     } else if (message.subtype === 'task_notification' && message.task_id) {
       const start = this.tasks.get(message.task_id)
-      if (start === undefined) return
       this.tasks.delete(message.task_id)
+      if (
+        start === undefined ||
+        message.status === 'stopped' ||
+        message.reason === 'unfinished_at_resume' ||
+        message.reason === 'worker_restart'
+      )
+        return
+      if (start === null || start > Date.now()) {
+        this.anotherCause(false)
+        return
+      }
+      // Init may have opened the turn before all notifications for its first request arrived.
+      if (this.provisional && this.turnCause.since !== undefined) {
+        if (start < this.turnCause.since) {
+          this.turnCause = { since: start }
+          this.tell({ kind: 'agentTurnCause', since: start })
+        }
+        return
+      }
       this.earliest = Math.min(this.earliest ?? start, start)
     }
   }
