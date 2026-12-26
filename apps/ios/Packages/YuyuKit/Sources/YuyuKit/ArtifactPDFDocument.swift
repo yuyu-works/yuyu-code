@@ -101,7 +101,8 @@ public struct ArtifactPDFDocument: Sendable {
   private static func png(_ context: CGContext) throws -> Data {
     let bytes = NSMutableData()
     guard let image = context.makeImage(),
-      let destination = CGImageDestinationCreateWithData(bytes, UTType.png.identifier as CFString, 1, nil)
+      let destination = CGImageDestinationCreateWithData(
+        bytes as CFMutableData, UTType.png.identifier as CFString, 1, nil)
     else { throw invalid }
     CGImageDestinationAddImage(destination, image, nil)
     guard CGImageDestinationFinalize(destination) else { throw invalid }
@@ -116,7 +117,7 @@ public actor ArtifactPDFWriter {
   private var count = 0
 
   public init() throws {
-    guard let consumer = CGDataConsumer(data: bytes),
+    guard let consumer = CGDataConsumer(data: bytes as CFMutableData),
       let context = CGContext(consumer: consumer, mediaBox: nil, nil)
     else { throw ArtifactPDFDocument.invalid }
     output = context

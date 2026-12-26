@@ -549,9 +549,15 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
     // Each start tag is marked with its offset, as every client serves a page, before anything is added.
     let mark = ArtifactSource.newMark()
     marks[served.path] = mark
+    let marked: String
+    if exportVersion != nil {
+      marked = await Task.detached(priority: .userInitiated) { ArtifactSource.markSources(text, mark: mark) }.value
+      try Task.checkCancellation()
+    } else {
+      marked = ArtifactSource.markSources(text, mark: mark)
+    }
     var page = ArtifactWeb.withRuntime(
-      Artifacts.withHeadStart(ArtifactSource.markSources(text, mark: mark), Self.headStart), path: served.path,
-      mark: mark)
+      Artifacts.withHeadStart(marked, Self.headStart), path: served.path, mark: mark)
     if let desktopWidth, served.page == nil || exportVersion != nil {
       // The last viewport a page declares wins, so this one after its own decides the width.
       page = Artifacts.withHeadEnd(page, "<meta name=\"viewport\" content=\"width=\(desktopWidth)\">")
@@ -672,12 +678,14 @@ final class ArtifactWebGuard: NSObject, WKNavigationDelegate, WKUIDelegate {
     _ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
     decisionHandler: @escaping @MainActor (WKNavigationResponsePolicy) -> Void
   ) {
-    if printing, response.isForMainFrame,
-      response.response.url != home || (response.response as? HTTPURLResponse)?.statusCode != 200
-        || response.response.mimeType != "text/html"
-    {
-      onFailed?()
-      return decisionHandler(.cancel)
+    if printing, response.isForMainFrame {
+      // A custom scheme may reach the delegate as a plain URLResponse. Missing files are text/plain.
+      let status = (response.response as? HTTPURLResponse)?.statusCode
+      guard response.response.url == home, response.response.mimeType == "text/html", status == nil || status == 200
+      else {
+        onFailed?()
+        return decisionHandler(.cancel)
+      }
     }
     // Nothing downloads to the device.
     decisionHandler(response.canShowMIMEType ? .allow : .cancel)

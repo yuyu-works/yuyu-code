@@ -170,8 +170,8 @@ struct ArtifactExportRequest {
       popover.sourceRect = CGRect(x: bounds.midX, y: bounds.maxY - 44, width: 1, height: 1)
     }
     sheet.completionWithItemsHandler = { [weak self, weak sheet] _, completed, _, error in
-      guard let self, let sheet, self.activity?.sheet === sheet else { return }
       ArtifactShareFile.retainAfterHandoff(files)
+      guard let self, let sheet, self.activity?.sheet === sheet else { return }
       activity = nil
       if error != nil {
         failure = String(localized: "The receiving app couldn’t accept the file.", table: "Yuyu")
@@ -308,7 +308,10 @@ private struct ArtifactShareOverlay: ViewModifier {
       } message: {
         Text(verbatim: share.failure ?? "")
       }
-      .onDisappear { share.cancel() }
+      .onDisappear {
+        // A full-screen activity can itself cover this view. Its completion owns the handed-off files.
+        if share.phase != nil || share.failure != nil { share.cancel() }
+      }
   }
 }
 
