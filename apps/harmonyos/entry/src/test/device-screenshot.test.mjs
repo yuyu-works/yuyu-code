@@ -140,7 +140,7 @@ test('recording needs live video and exposes stop and elapsed time in both layou
   }
 });
 
-function recording(failure) {
+function recording(failure, orientation = 'portrait') {
   const calls = [], chunks = [];
   let now = 50;
   const io = {
@@ -160,7 +160,7 @@ function recording(failure) {
     async copy() { calls.push('copy'); if (failure === 'copy') throw new Error('short'); },
     async remove() { calls.push('remove'); },
   };
-  const screen = { width: 320, height: 640, codec: 'avc1.64001f' };
+  const screen = { orientation, width: 320, height: 640, codec: 'avc1.64001f' };
   const description = new Uint8Array([1,100,0,31,255,225,0,2,103,66,1,0,2,104,206]);
   const writer = new kit.DeviceRecording(io);
   const append = (key, ms) => {
@@ -252,4 +252,14 @@ test('a video goes through the video dialog after close and a partial album writ
   assert.equal(await writer.save(), 'short');
   assert.deepEqual(calls, [['sync',1],['close',1],['consent','file:///tmp/random.mp4',2,'mp4'],
     ['close',2],['close',1],['remove','/tmp/random.mp4']]);
+});
+
+test('landscape simulator movies carry the same clockwise quarter turn as the preview', async () => {
+  const { writer, chunks, append } = recording(undefined, 'landscape_left');
+  append(true, 0);
+  await writer.finish();
+  const movie = Buffer.concat(chunks);
+  const offset = movie.indexOf('tkhd') + 44;
+  assert.deepEqual(Array.from({ length: 9 }, (_, i) => movie.readInt32BE(offset + i * 4)),
+    [0,65536,0,-65536,0,0,640 * 65536,0,0x40000000]);
 });

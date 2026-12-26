@@ -3,6 +3,16 @@ import {
 } from './MobileDeviceModels';
 import type { MobileDeviceScreen, VideoCodecConfig } from './MobileDeviceModels';
 
+// The simulator keeps a portrait framebuffer. Android already sends the turned picture.
+// Touches stay in displayed coordinates: the host maps them back to the framebuffer.
+export function deviceVideoRotation(screen: MobileDeviceScreen): number {
+  if (screen.width > screen.height) return 0;
+  if (screen.orientation === 'landscape_left') return 90;
+  if (screen.orientation === 'landscape_right') return -90;
+  if (screen.orientation === 'portrait_upside_down') return 180;
+  return 0;
+}
+
 export interface DevicePicture {
   seq: number;
   previous: number;

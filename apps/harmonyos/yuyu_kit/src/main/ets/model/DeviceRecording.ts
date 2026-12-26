@@ -1,4 +1,5 @@
 import type { MobileDeviceScreen } from './MobileDeviceModels';
+import { deviceVideoRotation } from './MobileDevicePreview';
 import type { DevicePicture } from './MobileDevicePreview';
 
 export interface DeviceMovieIO {
@@ -55,8 +56,10 @@ class MovieIndex {
   private width: number;
   private height: number;
   private sampleEntry: Uint8Array;
+  private rotation: number;
 
   constructor(screen: MobileDeviceScreen, description: Uint8Array) {
+    this.rotation = deviceVideoRotation(screen);
     this.width = screen.width;
     this.height = screen.height;
     const hevc = /^(hvc|hev)/i.test(screen.codec);
@@ -87,7 +90,12 @@ class MovieIndex {
     const matrix = words([65536,0,0,0,65536,0,0,0,0x40000000]);
     const mvhd = box('mvhd', [words([0,0,0,1000,duration,65536,0x01000000,0,0]),
       matrix, new Uint8Array(24), words([2])]);
-    const tkhd = box('tkhd', [words([7,0,0,1,0,duration,0,0,0,0]), matrix,
+    let trackMatrix = matrix;
+    const w = this.width << 16, h = this.height << 16;
+    if (this.rotation === 90) trackMatrix = words([0,65536,0,-65536,0,0,h,0,0x40000000]);
+    if (this.rotation === -90) trackMatrix = words([0,-65536,0,65536,0,0,0,w,0x40000000]);
+    if (this.rotation === 180) trackMatrix = words([-65536,0,0,0,-65536,0,w,h,0x40000000]);
+    const tkhd = box('tkhd', [words([7,0,0,1,0,duration,0,0,0,0]), trackMatrix,
       words([this.width << 16, this.height << 16])]);
     const mdhd = box('mdhd', [words([0,0,0,1000,duration,0x55c40000])]);
     const hdlr = box('hdlr', [words([0,0]), tag('vide'), new Uint8Array(13)]);

@@ -9,6 +9,7 @@ import { APP_INACTIVE_PRIVACY_KEY, HOST_FOREGROUND_KEY } from '../entryability/E
 import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, SecurityLockSnapshot } from '../state/SecurityLockStore';
 import {
   clampNormalizedCoord,
+  deviceVideoRotation,
   DeviceRecording,
   MobileDeviceAckCoalescer,
   MobileDevicePreview,
@@ -96,8 +97,10 @@ export struct DeviceViewerPage {
   private elapsedTimer: number = -1;
 
   @State private showSetupChecklist: boolean = false;
-  private stageWidth: number = 280;
-  private stageHeight: number = 580;
+  @State private stageWidth: number = 280;
+  @State private stageHeight: number = 580;
+  @State private availableWidth: number = 320;
+  @State private availableHeight: number = 620;
   private controller: DeviceVideoController = new DeviceVideoController();
   private decoder?: VideoDecoder;
   private preview: MobileDevicePreview | null = null;
@@ -259,9 +262,17 @@ export struct DeviceViewerPage {
     return this.device.operator !== undefined && this.device.operator.user;
   }
 
+  private pictureRotation(): number {
+    return this.screen ? deviceVideoRotation(this.screen) : 0;
+  }
+
+  private sideways(): boolean {
+    return Math.abs(this.pictureRotation()) === 90;
+  }
+
   private deviceAspectRatio(): number {
     if (this.screen !== null && this.screen.height > 0) {
-      return this.screen.width / this.screen.height;
+      return this.sideways() ? this.screen.height / this.screen.width : this.screen.width / this.screen.height;
     }
     return this.device.platform === 'android' ? 1080 / 2400 : 1179 / 2556;
   }
@@ -824,12 +835,17 @@ export struct DeviceViewerPage {
               Text(this.copy().deviceUnavailable).fontSize(15).fontColor(this.palette.ink3);
             } else {
               Stack({ alignContent: Alignment.Center }) {
-                XComponent({ type: XComponentType.SURFACE, controller: this.controller })
-                  .width('100%').height('100%').backgroundColor(Color.Black)
+                XComponent({ type: XComponentType.TEXTURE, controller: this.controller })
+                  .width(this.sideways() ? this.stageHeight : '100%')
+                  .height(this.sideways() ? this.stageWidth : '100%')
+                  .rotate({ angle: this.pictureRotation() }).backgroundColor(Color.Black)
                   .opacity(this.liveVideo ? 1 : 0).hitTestBehavior(HitTestMode.None);
                 if (this.frameDataUrl.length > 0) {
                   Image(this.frameDataUrl)
-                    .width('100%').height('100%').objectFit(ImageFit.Contain);
+                    .width(this.sideways() && !this.fallbackReason ? this.stageHeight : '100%')
+                    .height(this.sideways() && !this.fallbackReason ? this.stageWidth : '100%')
+                    .rotate({ angle: this.fallbackReason ? 0 : this.pictureRotation() })
+                    .objectFit(ImageFit.Contain).hitTestBehavior(HitTestMode.None);
                 } else if (!this.liveVideo) {
                   Column({ space: 8 }) {
                     TurnDots({ phase: 'read', color: '#ABABAD', dotGridSize: 22 });
@@ -841,8 +857,8 @@ export struct DeviceViewerPage {
                   }
                 }
               }
+              .width(Math.max(1, Math.min(this.availableWidth - 32, (this.availableHeight - 32) * this.deviceAspectRatio())))
               .aspectRatio(this.deviceAspectRatio())
-              .constraintSize({ maxHeight: '94%', maxWidth: '92%' })
               .borderRadius(26)
               .clip(true)
               .backgroundColor('#000000')
@@ -858,7 +874,11 @@ export struct DeviceViewerPage {
             }
           }
           .width('100%').height('100%').justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
-          .padding(12).backgroundColor(this.palette.desk);
+          .padding(12).backgroundColor(this.palette.desk)
+          .onAreaChange((_old: Area, next: Area): void => {
+            this.availableWidth = Number(next.width);
+            this.availableHeight = Number(next.height);
+          });
 
           // Tap-guard popover when touching live phone while agent operates
           if (this.tapGuardOpen && this.agentOperating()) {

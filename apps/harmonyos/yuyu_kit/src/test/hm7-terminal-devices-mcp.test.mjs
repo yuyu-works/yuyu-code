@@ -839,3 +839,24 @@ test('owner loss clears the live watch and an unsent acknowledgement', async t =
   assert.equal(page.streamState, 'error');
   assert.deepEqual(calls.map(c => c[0]), ['watch','unwatch']);
 });
+
+test('simulator turns once and touch coordinates stay in the displayed orientation', async t => {
+  const { page, event } = await devicePage(t);
+  event('device.screen', { screen: { ...portrait, orientation: 'landscape_left' } });
+  assert.equal(page.deviceAspectRatio(), 960 / 540);
+  assert.equal(page.pictureRotation(), 90);
+  page.stageWidth = 480;
+  page.stageHeight = 270;
+  page.device.input = true;
+  const inputs = [];
+  page.inputQueue = { enqueue: input => inputs.push(input), clear() {} };
+  page.handleTouchEvent({ type: 'TouchType.Down', touches: [{ x: 120, y: 216 }] });
+  assert.deepEqual(inputs, [{ type: 'touch', phase: 'begin', x: 0.25, y: 0.8, finger: 0 }]);
+  event('device.screen', { screen: { ...portrait, orientation: 'landscape_right' } });
+  assert.equal(page.pictureRotation(), -90);
+  event('device.screen', { screen: { ...portrait, orientation: 'portrait_upside_down' } });
+  assert.equal(page.pictureRotation(), 180);
+  event('device.screen', { screen: { ...portrait, width: 960, height: 540, orientation: 'landscape_left' } });
+  assert.equal(page.deviceAspectRatio(), 960 / 540);
+  assert.equal(page.pictureRotation(), 0);
+});
