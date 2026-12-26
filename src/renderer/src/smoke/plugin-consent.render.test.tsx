@@ -5,6 +5,7 @@ import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { InstalledYuyuPlugin, PluginContents, PluginPlan } from '@shared/plugins'
 import { parseTemplate } from '@shared/theme-components/template'
+import { NativeInstallDialog } from '@renderer/features/marketplace/native-install-dialog'
 import { PluginConsent, PluginUpdateDialog } from '@renderer/features/marketplace/plugin-install'
 import { useThemeComponentsStore } from '@renderer/features/theme-components/active'
 import { ComponentView } from '@renderer/features/theme-components/view'
@@ -100,6 +101,83 @@ afterEach(() => {
 })
 
 describe('plugin consent high-risk warnings and protected surface', () => {
+  it('marks local MCP programs as high risk on the first install', () => {
+    const plan: PluginPlan = {
+      token: 'tok-local',
+      source: { kind: 'kettu', id: 'demo-plugin' },
+      replaces: null,
+      blocked: null,
+      contents: baseContents({
+        script: null,
+        servers: [{ name: 'tracker', type: 'stdio', runs: 'node server.js' }],
+      }),
+    }
+    render(<PluginConsent plan={plan} meta={{}} onClose={() => {}} />)
+    const root = protectedRoot()
+    const row = lineFor(root, 'tracker')
+    expect(row.dataset.risk).toBe('high')
+    expect(row.querySelector('.mx-sheet-li__s')?.getAttribute('data-alarming')).toBe('true')
+    expect(root.querySelector('.mx-sheet-foot__note')?.textContent).toContain('outside')
+  })
+
+  it('shows the risk and domain for native plugin permissions', () => {
+    render(
+      <NativeInstallDialog
+        plugin={{
+          id: 'demo',
+          manifest: {
+            id: 'demo',
+            name: 'Demo',
+            version: '1.0.0',
+            publisher: 'Example',
+            official: false,
+            runtimeTier: 3,
+            category: 'desktop',
+            platforms: ['darwin'],
+            binaryName: 'demo',
+            sizeBytes: 1234,
+            sha256: '0'.repeat(64),
+            urls: {},
+            minProtocolVersion: 1,
+            maxProtocolVersion: 1,
+            permissions: ['process.run', 'network:api.example.com'],
+          },
+          compatible: true,
+          platformLabel: 'macOS',
+          installState: 'not-installed',
+          installProgress: null,
+          installError: null,
+          installedVersion: null,
+          previousVersion: null,
+          installedPath: null,
+          diskBytes: null,
+          enabled: false,
+          runState: { state: 'off' },
+          runDetail: null,
+          where: [],
+          settings: [],
+          permissions: {
+            transport: 'stdio-json',
+            tccPermissions: [],
+            notarized: false,
+            sha256Verified: true,
+            signingIdentity: null,
+            summary: 'Desktop integration',
+          },
+        }}
+        host="Desktop"
+        onCancel={() => {}}
+        onInstall={() => {}}
+      />,
+    )
+    const root = protectedRoot()
+    const row = lineFor(root, 'Run programs')
+    expect(row.dataset.risk).toBe('high')
+    expect(row.querySelector('.mx-sheet-li__s')?.getAttribute('data-alarming')).toBe('true')
+    expect(root.textContent).toContain('api.example.com')
+    expect(root.textContent).not.toContain('{{domain}}')
+  })
+
   it('shows the destination, variables and saved secrets as high risk', () => {
     const plan: PluginPlan = {
       token: 'tok-mcp',

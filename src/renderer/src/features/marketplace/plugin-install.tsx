@@ -353,7 +353,7 @@ function ServerLine({
   const { t } = useTranslation('marketplace')
   const url = server.type === 'stdio' ? null : URL.parse(server.runs)
   const variables = server.variables?.join(', ')
-  const high = !!(variables || server.usesSecrets || (change && server.type === 'stdio'))
+  const high = !!(variables || server.usesSecrets || server.type === 'stdio')
   const host = url?.host
   const notes = [
     url && previousUrl && previousUrl !== server.runs
@@ -630,8 +630,17 @@ export function PluginConsent({
   useEffect(() => {
     stayRef.current = stay
   }, [stay])
+  const packages = [plan, ...(plan.requires ?? []).map((needed) => needed.plan)]
+  const runsPrograms = packages.some(
+    (each) =>
+      each &&
+      (each.contents.programs ||
+        each.contents.permissions.includes(RUNS_PROGRAMS) ||
+        each.contents.servers.some((server) => server.type === 'stdio')),
+  )
+  const runsScript = packages.some((each) => each?.contents.script)
   // What is downloaded once Install is clicked.
-  const downloads = [plan, ...(plan.requires ?? []).map((needed) => needed.plan)].flatMap((each) =>
+  const downloads = packages.flatMap((each) =>
     each?.program?.bar === null && each.program.own && !isFolderProgram(each.program.own)
       ? [each.program.own]
       : [],
@@ -756,7 +765,7 @@ export function PluginConsent({
           <div className="mx-sheet-foot">
             <span className="mx-sheet-foot__note">
               <Icon
-                icon={contents.script || contents.programs ? Shield01Icon : InformationCircleIcon}
+                icon={runsScript || runsPrograms ? Shield01Icon : InformationCircleIcon}
                 size={14}
               />
               <span>
@@ -770,9 +779,9 @@ export function PluginConsent({
                   : count > 1 && (plan.recall || queued)
                     ? t('plugin.needs.install', { count })
                     : t(
-                        contents.programs || contents.permissions.includes(RUNS_PROGRAMS)
+                        runsPrograms
                           ? 'installSheet.plugin.programsOutsideSandbox'
-                          : contents.script
+                          : runsScript
                             ? 'installSheet.plugin.runsInSandbox'
                             : 'installSheet.plugin.noScriptRuns',
                       )}
