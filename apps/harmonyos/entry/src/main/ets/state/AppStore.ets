@@ -15612,14 +15612,29 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
   }
 
-  async downloadHostUpdate(hostId: string, batch?: UpdateBatchItem): Promise<void> {
-    await this.runHostUpdate(hostId, { kind: 'downloading' }, 'download_update', false,
-      (client: HostSessions): LiveSessionRequest => client.wire.updatesDownload(), batch?.current, batch);
+  private updateOwner(hostId: string): () => boolean {
+    if (!this.hostOnline(hostId) || !this.clients.has(hostId)) return (): boolean => false;
+    const pairing = this.hostPairingKey(hostId);
+    const owner = this.hostWriteGuard(hostId);
+    return (): boolean => owner() && pairing === this.hostPairingKey(hostId);
   }
 
-  async restartHostUpdate(hostId: string, batch?: UpdateBatchItem): Promise<void> {
-    await this.runHostUpdate(hostId, { kind: 'restarting' }, 'restart_update', true,
-      (client: HostSessions): LiveSessionRequest => client.wire.updatesRestart(), batch?.current, batch);
+  updateStart(hostId: string, action: 'download' | 'restart', batch?: UpdateBatchItem): () => Promise<void> {
+    const current = batch?.current ?? this.updateOwner(hostId);
+    if (action === 'restart') {
+      return (): Promise<void> => this.runHostUpdate(hostId, { kind: 'restarting' }, 'restart_update', true,
+        (client: HostSessions): LiveSessionRequest => client.wire.updatesRestart(), current, batch);
+    }
+    return (): Promise<void> => this.runHostUpdate(hostId, { kind: 'downloading' }, 'download_update', false,
+      (client: HostSessions): LiveSessionRequest => client.wire.updatesDownload(), current, batch);
+  }
+
+  downloadHostUpdate(hostId: string, batch?: UpdateBatchItem): Promise<void> {
+    return this.updateStart(hostId, 'download', batch)();
+  }
+
+  restartHostUpdate(hostId: string, batch?: UpdateBatchItem): Promise<void> {
+    return this.updateStart(hostId, 'restart', batch)();
   }
 
   // An update can stop needing an answer, or gain unsaved work, even with the same request ID.
@@ -15628,14 +15643,13 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (!question?.choices.includes(action) || !this.hostOnline(hostId) || !this.clients.has(hostId)) {
       return async (): Promise<void> => {};
     }
-    const pairing = this.hostPairingKey(hostId);
-    const owner = this.hostWriteGuard(hostId);
+    const owner = this.updateOwner(hostId);
     const signature = (): string => {
       const status = this.hostUpdateTrackersByHost[hostId]?.status;
       return status ? JSON.stringify([status.requestId, updateTargetVersion(status), status.confirmation]) : '';
     };
     const shown = signature();
-    const current = (): boolean => owner() && pairing === this.hostPairingKey(hostId) && shown === signature();
+    const current = (): boolean => owner() && shown === signature();
     return (): Promise<void> => this.confirmHostUpdate(hostId, question.requestId, action, current);
   }
 
@@ -15719,11 +15733,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       const item = summary.primaryHosts[i];
       if (!item.canTrigger || !this.clients.has(item.id)) continue;
       const id = item.id;
-      const pairing = this.hostPairingKey(id);
-      const owner = this.hostWriteGuard(id);
       const batch: UpdateBatchItem = {
         version: item.targetVersion ?? '', device: this.deviceIdForHost(id), strategy: this.fleetStrategy,
-        current: (): boolean => owner() && pairing === this.hostPairingKey(id),
+        current: this.updateOwner(id),
       };
       if (item.phase === 'ready' && this.fleetStrategy !== 'downloadOnly') {
         tasks.push(this.restartHostUpdate(id, batch).catch((): void => {}));

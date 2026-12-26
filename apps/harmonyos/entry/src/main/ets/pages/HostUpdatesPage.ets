@@ -122,6 +122,14 @@ export struct HostUpdatesPage {
     return notes[langKey] ?? notes['zh'] ?? notes['en'] ?? [];
   }
 
+  private start(action: 'download' | 'restart'): () => void {
+    const hostId = this.hostId;
+    const send = this.store.updateStart(hostId, action);
+    return (): void => {
+      if (hostId === this.hostId) toastFailure(send(), this.strings.language);
+    };
+  }
+
   private answer(action: UpdateConfirmationAction): () => void {
     const hostId = this.hostId;
     const send = this.store.updateAnswer(hostId, action);
@@ -268,7 +276,7 @@ export struct HostUpdatesPage {
                         .height(42).borderRadius(12).layoutWeight(1).fontSize(scaledFont(14, this.store.textSizeIndex))
                         .fontWeight(600).fontColor('#FFFFFF').backgroundColor(this.palette.control)
                         .enabled(!this.store.hostUpdateBusy(this.hostId))
-                        .onClick((): void => toastFailure(this.store.restartHostUpdate(this.hostId), this.strings.language));
+                        .onClick(this.start('restart'));
                       Button(hostAdminStrings(this.strings.language).updateDismiss)
                         .height(42).padding({ left: 14, right: 14 }).borderRadius(12).fontSize(scaledFont(13.5, this.store.textSizeIndex))
                         .fontColor(this.palette.ink2).backgroundColor(this.palette.subtle)
@@ -285,7 +293,7 @@ export struct HostUpdatesPage {
                         .width('100%').height(42).borderRadius(12).fontSize(scaledFont(14.5, this.store.textSizeIndex))
                         .fontWeight(600).fontColor('#FFFFFF').backgroundColor(this.palette.control)
                         .enabled(!this.store.hostUpdateBusy(this.hostId))
-                        .onClick((): void => toastFailure(this.store.downloadHostUpdate(this.hostId), this.strings.language));
+                        .onClick(this.start('download'));
                     } else {
                       Text(hostAdminStrings(this.strings.language).updateLinkOnly)
                         .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2);

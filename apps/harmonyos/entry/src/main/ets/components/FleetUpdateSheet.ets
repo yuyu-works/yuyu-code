@@ -123,6 +123,11 @@ export struct FleetUpdateSheet {
     });
   }
 
+  private start(id: string, action: 'download' | 'restart'): () => void {
+    const send = this.store.updateStart(id, action);
+    return (): void => { void send().catch((): void => {}); };
+  }
+
   private answer(id: string, action: UpdateConfirmationAction): () => void {
     const send = this.store.updateAnswer(id, action);
     return (): void => { void send().catch((): void => {}); };
@@ -205,14 +210,14 @@ export struct FleetUpdateSheet {
             .fontSize(scaledFont(12, this.textSizeIndex)).fontWeight(600)
             .fontColor('#FFFFFF').backgroundColor(this.palette.control).borderRadius(14)
             .enabled(!this.store.hostUpdateBusy(item.id))
-            .onClick((): void => { void this.store.restartHostUpdate(item.id).catch((): void => {}); });
+            .onClick(this.start(item.id, 'restart'));
         } else if (item.phase === 'available' || item.phase === 'failed') {
           Button(hostAdminStrings(this.language).updateDownloadNow)
             .height(28).padding({ left: 10, right: 10 })
             .fontSize(scaledFont(12, this.textSizeIndex)).fontWeight(600)
             .fontColor(this.palette.control).backgroundColor(this.palette.controlTint).borderRadius(14)
             .enabled(!this.store.hostUpdateBusy(item.id))
-            .onClick((): void => { void this.store.downloadHostUpdate(item.id).catch((): void => {}); });
+            .onClick(this.start(item.id, 'download'));
         }
       }
       .width('100%');

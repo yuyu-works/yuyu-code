@@ -325,24 +325,66 @@ test('update answers belong to the question and computer shown when the button w
   }
 });
 
-test('update answers recheck the choices and unsaved work as the send queue drains', async () => {
-  const mac = await paired(ASKING);
-  const page = await show(HostUpdatesPage, mac);
+// Hold the first write as an earlier attachment would, then use the link's send check.
+function holdUpdate(mac) {
   const client = mac.store.clients.get('h1');
+  client.isAppLocked = () => mac.store.isAppLocked();
   const send = client.send;
   const gate = Promise.withResolvers();
   let queued = false;
   client.send = async (raw, upload, timeout, current, mode) => {
-    queued = true;
-    await gate.promise;
-    if (!current()) throw new Error('cancelled');
+    if (JSON.parse(raw).method.startsWith('updates.')) {
+      queued = true;
+      await gate.promise;
+      if (!current()) throw new Error('cancelled');
+    }
     return send(raw, upload, timeout, current, mode);
   };
+  return async () => {
+    assert.ok(queued);
+    gate.resolve();
+    await settled();
+  };
+}
+
+test('individual update buttons keep the computer and unlocked session seen at render and first write', async () => {
+  for (const pageType of [HostUpdatesPage, FleetUpdateSheet]) {
+    for (const change of ['lock', 'background', 'connection', 'pairing', 'account']) {
+      const mac = await paired(READY);
+      const page = await show(pageType, mac);
+      const release = holdUpdate(mac);
+      await press(page, pageType === HostUpdatesPage ? copy.updateRestartToInstall : copy.updateRestartNow, -1);
+      if (change === 'lock') {
+        mac.lock.isLocked = true;
+        mac.lock.lockCount++;
+      }
+      if (change === 'background') mac.store.foreground = false;
+      if (change === 'connection') mac.store.connections.get('h1').connectionGeneration = 2;
+      if (change === 'pairing') mac.pairing++;
+      if (change === 'account') mac.store.accountConnectionEpoch++;
+      await release();
+      assert.deepEqual(mac.asked, [], change);
+      assert.equal(mac.store.hostUpdateBusy('h1'), false);
+    }
+    const mac = await paired(AVAILABLE);
+    const page = await show(pageType, mac);
+    const old = controls(page).find(c => c.label === copy.updateDownloadNow);
+    mac.pairing++;
+    old.press();
+    await settled();
+    assert.deepEqual(mac.asked, []);
+    await press(page, copy.updateDownloadNow);
+    assert.deepEqual(mac.asked, ['updates.download']);
+  }
+});
+
+test('update answers recheck the choices and unsaved work as the send queue drains', async () => {
+  const mac = await paired(ASKING);
+  const page = await show(HostUpdatesPage, mac);
+  const release = holdUpdate(mac);
   await press(page, copy.updateRestartNow);
-  assert.ok(queued);
   statusEvent(mac, changedQuestion({ busy: { ...ASKING.confirmation.busy, unsavedFiles: 1 } }));
-  gate.resolve();
-  await settled();
+  await release();
   assert.deepEqual(mac.asked, []);
   assert.equal(mac.store.hostUpdateErrorByHost.h1, undefined);
   assert.ok(textOn(page).includes(copy.updateUnsavedWarning));
