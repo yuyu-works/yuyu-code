@@ -197,3 +197,28 @@ test('moving between two computers updates old-host actions and removes stale fi
   assert.doesNotMatch(textOn(page), /SSH Servers|Channels|Pause and delete/);
   assert.equal(page.store.selectedHostId, 'a');
 });
+
+test('memory review failures and confirmed counts replace the stale cached count', () => {
+  const page = pageFixture({ readings: [{ hostId: 'b', botId: 'same', phase: 'ready', reviews: 3 }] });
+  assert.match(textOn(page), /3 to check/);
+  page.readings = [{ hostId: 'b', botId: 'same', phase: 'ready', reviews: 0 }];
+  assert.doesNotMatch(textOn(page), /to check/);
+  page.readings = [{ hostId: 'b', botId: 'same', phase: 'failed', reviewsFailed: true }];
+  assert.match(textOn(page), /Couldn’t read pending memories/);
+  assert.doesNotMatch(textOn(page), /1 to check/);
+});
+
+test('old chat and menu controls do not follow a target or connection change', () => {
+  const events = [];
+  const page = pageFixture({ onNewChat: () => events.push('chat'), onSetPaused: () => events.push('pause') });
+  const chat = controls(page).find(item => item.label.includes('New chat')).press;
+  const pause = page.menu().find(item => item.name === 'Pause').action;
+  page.actionEpoch++;
+  chat();
+  pause();
+  page.hostId = 'a';
+  textOn(page);
+  chat();
+  pause();
+  assert.deepEqual(events, []);
+});

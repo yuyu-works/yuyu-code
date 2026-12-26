@@ -9,14 +9,16 @@ import type { TeamPickerRow } from '../YuyuTeamViewText';
 import { teamPickerRows } from '../YuyuTeamViewText';
 
 export type ComputerState = 'reading' | 'failed' | 'offline' | 'unsupported' | 'empty' | 'ready';
-export type ComputerAction =
+export type ComputerDestination =
   | 'sessions' | 'saved' | 'network' | 'load' | 'terminal' | 'files' | 'devices' | 'remoteDesktop' | 'screenSetup'
   | 'agents' | 'providers' | 'roles' | 'harnesses' | 'general' | 'memory' | 'ssh' | 'commands' | 'workflows'
   | 'permissions' | 'developerTools' | 'remoteAccess' | 'storage' | 'importSessions' | 'sync' | 'updates'
   | 'diagnostics' | 'notifications' | 'artifactsPermissions' | 'mobileDevices' | 'archived' | 'sharing' | 'plugins'
-  | 'computerUse' | 'details' | 'newSession' | 'rename' | 'retry' | 'remove';
-export type ComputersLink = 'add' | 'back' | 'refresh' | 'damaged' | 'updates' | 'usage' | 'network'
-  | 'otherAccounts' | 'scan' | 'code' | 'ownRelay' | 'overSsh' | 'download' | 'servers' | 'invite';
+  | 'computerUse' | 'details' | 'newSession';
+export type ComputerAction = ComputerDestination | 'rename' | 'retry' | 'remove';
+export type ComputersDestination = 'add' | 'back' | 'damaged' | 'updates' | 'usage' | 'network'
+  | 'otherAccounts' | 'ownRelay' | 'overSsh' | 'download' | 'servers' | 'invite';
+export type ComputersLink = ComputersDestination | 'refresh' | 'scan' | 'code';
 
 /** Results of probes owned by the route. Never carry capabilities across a reconnect. */
 export interface ComputerFacts {
@@ -116,6 +118,7 @@ function computerRow(source: ComputersSource, host: HostSummary, counts: Counts 
   if (!online) {
     if (row.state === 'offline') row.menu.unshift('retry');
     row.sections.push({ group: 'sessions', actions: ['saved'] });
+    if (mine) row.sections.push({ group: 'computer', actions: ['details'] });
     const later: ComputerAction[] = ['agents', 'ssh', 'remoteAccess'];
     const disabled = later.filter(has);
     if (disabled.length > 0) row.sections.push({ group: 'later', actions: disabled });
