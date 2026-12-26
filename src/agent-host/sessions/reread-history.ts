@@ -35,7 +35,7 @@ type Image = Extract<MapperEffect, { kind: 'replayImage' }>
 interface HistoryHost {
   deps: SessionManagerDeps
   idle(): boolean
-  replace(entries: ThreadEntry[], images: Image[]): Promise<boolean>
+  commit(entries: ThreadEntry[], images: Image[]): Promise<boolean>
 }
 
 /** Only publish a complete, nonempty read of the same idle session and transcript. */
@@ -121,7 +121,7 @@ export async function rereadHistory(
     const entries = fillHistory(saved, native, start, origins)
     if (!preservesHistory(saved, entries)) throw new HostError('unavailable', t('session.reloadUnchanged'))
     if (saved.length === entries.length) return false
-    if (!(await host.replace(entries, images))) {
+    if (!(await host.commit(entries, images))) {
       throw new HostError('unavailable', t('session.reloadSaveFailed'))
     }
     record.outsideTail = tail.uuid

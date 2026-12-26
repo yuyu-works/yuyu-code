@@ -813,7 +813,6 @@ import {
   splitLinks,
   withoutWorkRequestDiffs,
   storedBlobs,
-  storedSession,
   type ImageMode,
   type PageWindowOptions,
   type PositionedEntry,
@@ -967,7 +966,6 @@ import { sanitizedTitle, fallbackTitle, isIgnoredCodexTitle } from './sessions/t
 import {
   sessionWithPage,
   isConversationEntry,
-  prepareEntryImagesForWrite,
   downgradeLiveEntryImages,
   downgradeSetAsideImages,
   hasReadableStoredThread,
@@ -1148,6 +1146,7 @@ import { withoutIdleActivity } from './sessions/activity-time'
 import { ImportTimes } from './sessions/import-times'
 import { ImportTitles } from './sessions/import-titles'
 import { Replays, ReplayStopped, unlessStopped, type BeforeReplay } from './sessions/replays'
+import { commitHistory, prepareCheckpoint, replayImage } from './sessions/history-write'
 import { checkHistoryQueue, rereadHistory } from './sessions/reread-history'
 import { LibraryChanges } from './sessions/library-changes'
 import { botSessionAbove, missingToolsNote } from './sessions/session-tool-sets'
@@ -11226,51 +11225,7 @@ export class SessionManager {
         `Session ${live.id} holds only part of its thread; storing it again from position ${live.cutAt}`,
       )
     }
-    if (replace || live.cutAt !== null) {
-      this.deps.onThreadHistoryChanged?.(live.id)
-    }
-    const rawEntries: PositionedEntry[] = []
-    for (const id of replace ? live.thread.order : live.dirty) {
-      const entry = live.thread.byId[id]
-      const pos = live.positions.get(id)
-      if (entry && pos !== undefined) rawEntries.push({ pos, entry })
-    }
-    const blobs = [...live.blobs.values()]
-    // Extract large inline image payloads before writing so multi-MB base64 strings avoid
-    // cross-thread copying and can be downgraded to blob refs once persisted.
-    const seenImageData = new Map<string, string>()
-    const prepared = prepareEntryImagesForWrite(rawEntries, blobs, { seenData: seenImageData })
-    const setAsidePrepared =
-      replace || live.setAsideDirty
-        ? prepareEntryImagesForWrite(live.setAside ?? [], blobs, { seenData: seenImageData })
-        : null
-    const inboxKeepBlobs =
-      replace || setAsidePrepared !== null
-        ? [...(this.deps.agentInbox?.blobHashesForSession(live.id) ?? [])]
-        : []
-    const change: ThreadWrite = {
-      head: { agentId: live.record.agentId, acpSessionId: live.record.acpSessionId },
-      entries: prepared.entries,
-      ...(replace ||
-      live.sessionDirty ||
-      (final &&
-        live.thread.session.config.length > 0 &&
-        !isSyntheticOnlyConfig(live.thread.session.config))
-        ? { session: storedSession(live.thread.session, live.lastCompletedRequest) }
-        : {}),
-      ...(replace ? { replace: true } : {}),
-      ...(blobs.length > 0 ? { blobs } : {}),
-      ...(inboxKeepBlobs.length > 0 ? { keepBlobs: inboxKeepBlobs } : {}),
-      ...(!replace && live.cutAt !== null ? { cut: live.cutAt } : {}),
-      ...(setAsidePrepared ? { setAside: setAsidePrepared.entries } : {}),
-      ...(final ? { checkpoint: true } : {}),
-    }
-    live.dirty = new Set()
-    live.sessionDirty = false
-    live.rewrite = false
-    live.blobs = new Map()
-    live.cutAt = null
-    live.setAsideDirty = false
+    const { change, prepared, setAsidePrepared } = prepareCheckpoint(live, this.deps, replace, final)
     const write = ++live.writes
     live.inFlightWrites++
     live.checkpointPending = false
@@ -11777,9 +11732,9 @@ export class SessionManager {
     let thread: StoredThread | null
     try {
       thread =
-        window && typeof store.window === 'function' && !record.rewound
+        !strict && window && typeof store.window === 'function' && !record.rewound
           ? await store.window(record.id, this.linkless.has(record.id))
-          : await store.load(record.id)
+          : await store.load(record.id, strict)
     } catch (error) {
       this.deps.diagnostics.log(
         'warn',
@@ -14810,29 +14765,9 @@ export class SessionManager {
         if (this.contextCurrent(live)) this.refreshContext(live, 0, true)
         break
       case 'replayImage': {
-        // A replayed image has no file the host may read, so its bytes come with the replay and
-        // stay in the thread store, where a later open finds them.
-        const data = Buffer.from(effect.data, 'base64')
-        const hash = createHash('sha256').update(data).digest('hex')
-        live.blobs.set(hash, { hash, mime: effect.mimeType, data: new Uint8Array(data) })
-        const entry = live.thread.byId[effect.entryId]
-        if (entry?.kind !== 'user') break
-        let changed = false
-        const content = entry.content.map((item): UserContent => {
-          if (
-            item.type !== 'ref' ||
-            item.ref.kind !== 'attachment' ||
-            item.ref.attachment.id !== effect.attachmentId
-          ) {
-            return item
-          }
-          changed = true
-          return {
-            type: 'ref',
-            ref: { kind: 'attachment', attachment: { ...item.ref.attachment, blob: hash } },
-          }
-        })
-        if (changed) this.emit(live, [{ op: 'entry.update', id: entry.id, changes: { content } }])
+        const id = effect.entryId
+        const content = replayImage(effect, live.thread.byId[id], live.blobs)
+        if (content) this.emit(live, [{ op: 'entry.update', id, changes: { content } }])
         break
       }
     }
@@ -24431,8 +24366,9 @@ export class SessionManager {
     if (existing) return existing
     const record = this.recordOf(sessionId)
     if (cacheOnly) {
+      if (!stored) throw new HostError('unavailable', t('session.reloadMismatch'))
       const cached = this.makeLive(record, true, 'closed')
-      if (stored) this.fill(cached, stored)
+      this.fill(cached, stored)
       this.runningTurns.takeBack(cached)
       return cached
     }
@@ -24542,33 +24478,15 @@ export class SessionManager {
             this.holdsWholeThread(live) &&
             !this.userActions.has(sessionId) &&
             this.holdReason(live, { ignoreHistoryEdit: true }) === null,
-          replace: async (entries, images) => {
-            this.keepReplacedUpstreamSent(live)
-            live.replaying = true
-            try {
-              this.emit(live, [{ op: 'thread.reset' }])
-              live.keeper = null
-              this.emit(
-                live,
-                entries.map((entry) => ({ op: 'entry.add', entry })),
-              )
-              for (const image of images) this.applyEffect(live, image)
-            } finally {
-              live.replaying = false
-              live.replayWorkflowResults = null
-              live.replayPlanItems = null
-            }
-            live.historyTo = live.nextPos
-            live.historyGeneration++
-            this.flushPatches(live)
-            this.touch(sessionId)
-            this.checkpoint(live, { final: true })
-            return live.lastWrite
-          },
+          commit: (entries, images) => commitHistory(live, this.deps, entries, images),
         },
         origins,
       )
-      if (filled) this.saveIndex(sessionId)
+      if (filled) {
+        this.flushPatches(live)
+        this.touch(sessionId)
+        this.saveIndex(sessionId)
+      }
       return filled
     } finally {
       release()

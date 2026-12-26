@@ -700,7 +700,7 @@ describe('manual history reload', () => {
       } as unknown as Live
       let result = entries
       const run = rereadHistory(live, {
-        deps, idle: () => true, replace: async (merged) => {
+        deps, idle: () => true, commit: async (merged) => {
           result = merged
           filled++
           return true
