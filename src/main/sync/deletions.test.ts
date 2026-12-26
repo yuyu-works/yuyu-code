@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, rename, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -70,7 +70,7 @@ async function computer(
     deps,
     read: (): Promise<HostSyncSnapshot | null> => bridge.readSnapshot(),
   }
-  const manager = new ConfigSyncManager({
+  const options = {
     accountId: 'acc',
     deviceId,
     dataDir: join(dataDir, 'sync'),
@@ -87,10 +87,22 @@ async function computer(
     enabledDomains: ['memory', 'tasks-board', ...(shared.skills ? (['skills'] as const) : [])],
     requireExecutableGate: false,
     now: shared.now,
-  })
+  } satisfies ConstructorParameters<typeof ConfigSyncManager>[0]
   const scope = () => ({ layer: 'project' as const, project: project.path })
   return {
-    manager,
+    manager: new ConfigSyncManager(options),
+    async restart(edit?: (items: Record<string, { revision: number }>) => void) {
+      await this.manager.dispose()
+      if (edit) {
+        const file = join(options.dataDir, 'state.json')
+        const state: { items: Record<string, { revision: number }> } = JSON.parse(
+          await readFile(file, 'utf8'),
+        )
+        edit(state.items)
+        await writeFile(file, JSON.stringify(state))
+      }
+      this.manager = new ConfigSyncManager(options)
+    },
     project,
     projects,
     memory,
@@ -134,7 +146,7 @@ async function pair(
   }
   await settle()
   expect(await b.titles()).toEqual(BOTH)
-  return { a, b, vault: shared.vault, settle }
+  return { a, b, vault: shared.vault, settle, advance: (ms: number) => (clock += ms) }
 }
 
 type Pair = Awaited<ReturnType<typeof pair>>
@@ -200,6 +212,157 @@ describe.each([null, 'github.com/x/app'])(
     })
   },
 )
+
+describe('a memory deleted while its project is away', () => {
+  async function archived() {
+    const both = await pair()
+    both.b.project.archivedAt = 1
+    await both.a.remove('Note')
+    await both.settle()
+    return both
+  }
+
+  it.each(['archived', 'removed'])('stays deleted after the project was %s', async (how) => {
+    const { a, b, settle } = await pair()
+    if (how === 'archived') b.project.archivedAt = 1
+    else b.projects.splice(0)
+    await a.remove('Note')
+    await settle()
+    if (how === 'archived') delete b.project.archivedAt
+    else b.projects.push(b.project)
+    expect(await b.titles()).toEqual(BOTH)
+    await settle()
+    expect([await a.titles(), await b.titles()]).toEqual([['Other'], ['Other']])
+    expect(await b.manager.listConflicts()).toEqual([])
+  })
+
+  it('survives a restart and expiry of the cloud deletion', async () => {
+    const { a, b, vault, settle, advance } = await pair('github.com/x/app', '/a/app-old')
+    b.project.archivedAt = 1
+    await a.remove('Note')
+    await settle()
+    advance(91 * 86_400_000)
+    for (const [key, item] of vault.store) if (item.deleted) vault.store.delete(key)
+    await settle()
+    await b.restart()
+    delete b.project.archivedAt
+    await settle()
+    expect([await a.titles(), await b.titles()]).toEqual([['Other'], ['Other']])
+    expect(await b.manager.listConflicts()).toEqual([])
+  })
+
+  it('retries if the project disappears again before the write', async () => {
+    const { a, b, settle } = await archived()
+    delete b.project.archivedAt
+    const read = b.host.read
+    let reads = 0
+    b.host.read = async () => {
+      if (++reads === 2) b.project.archivedAt = 1
+      return read()
+    }
+    expect((await b.manager.sync()).status).toBe('ok')
+    b.host.read = read
+    delete b.project.archivedAt
+    await b.restart()
+    await settle()
+    expect([await a.titles(), await b.titles()]).toEqual([['Other'], ['Other']])
+  })
+
+  it('keeps a failed deletion pending and compares again after a restart', async () => {
+    const { a, b, settle } = await archived()
+    delete b.project.archivedAt
+    const remove = b.memory.syncDelete.bind(b.memory)
+    b.memory.syncDelete = async () => {
+      throw new Error('EBUSY')
+    }
+    await b.manager.sync()
+    b.memory.syncDelete = remove
+    expect(await b.titles()).toEqual(BOTH)
+    await b.restart()
+    await b.edit('Note', 'after failure')
+    await settle()
+    expect(await b.manager.listConflicts()).toMatchObject([
+      { localValue: { body: 'after failure' }, remoteValue: null },
+    ])
+    expect(await a.text('Note')).toBeUndefined()
+  })
+
+  it.each(['local', 'remote'] as const)('keeps an edit until choosing %s', async (choice) => {
+    const { a, b, settle } = await archived()
+    await b.restart()
+    delete b.project.archivedAt
+    await b.edit('Note', 'edited')
+    await settle()
+    expect(await b.text('Note')).toBe('edited')
+    expect(await a.text('Note')).toBeUndefined()
+    const conflicts = await b.manager.listConflicts()
+    expect(conflicts).toMatchObject([{ localValue: { body: 'edited' }, remoteValue: null }])
+    const [conflict] = conflicts
+    if (!conflict) throw new Error('Missing deletion conflict')
+    if (choice === 'remote') {
+      b.projects.splice(0)
+      await expect(b.manager.resolveConflict(conflict.id, choice)).rejects.toThrow()
+      b.projects.push(b.project)
+    }
+    await b.manager.resolveConflict(conflict.id, choice)
+    await b.restart()
+    await settle()
+    const left = choice === 'local' ? 'edited' : undefined
+    expect([await a.text('Note'), await b.text('Note')]).toEqual([left, left])
+    expect(await b.manager.listConflicts()).toEqual([])
+  })
+
+  it('asks when the deleted revision is unknown even if the content matches', async () => {
+    const { a, b, settle } = await pair()
+    b.project.archivedAt = 1
+    await b.restart((items) => {
+      for (const [key, entry] of Object.entries(items)) {
+        if (key.startsWith('memory\0')) entry.revision = 0
+      }
+    })
+    await a.remove('Note')
+    await settle()
+    expect(await b.manager.listConflicts()).toEqual([])
+    delete b.project.archivedAt
+    await settle()
+    expect(await b.titles()).toEqual(BOTH)
+    expect(await b.manager.listConflicts()).toMatchObject([
+      { localValue: { title: 'Note' }, remoteValue: null },
+    ])
+  })
+
+  it.each([true, false])(
+    'keeps a new memory under the same name (still away: %s)',
+    async (away) => {
+      const { a, b, settle } = await pair()
+      b.projects.splice(0)
+      await a.remove('Note')
+      await settle()
+      await a.add('Note')
+      await a.edit('Note', 'new')
+      expect((await a.manager.sync()).status).toBe('ok')
+      if (away) await settle()
+      b.projects.push(b.project)
+      await settle()
+      expect([await a.text('Note'), await b.text('Note')]).toEqual(['new', 'new'])
+      expect(await b.manager.listConflicts()).toEqual([])
+    },
+  )
+
+  it('keeps a local edit alongside a new cloud copy', async () => {
+    const { a, b, settle } = await archived()
+    await a.add('Note')
+    await a.edit('Note', 'new')
+    await settle()
+    delete b.project.archivedAt
+    await b.edit('Note', 'edited')
+    await settle()
+    expect([await a.text('Note'), await b.text('Note')]).toEqual(['new', 'edited'])
+    expect(await b.manager.listConflicts()).toMatchObject([
+      { localValue: { body: 'edited' }, remoteValue: { body: 'new' } },
+    ])
+  })
+})
 
 it('syncs the memories of one repository in folders of different names', async () => {
   const both = await pair('github.com/x/app', '/a/app-old')
@@ -401,5 +564,17 @@ describe('deletions from an earlier version', () => {
     await send(vault, (domain, index) => domain === 'memory' && index < 2)
     await settle()
     expect((await b.titles()).length).toBeLessThan(BOTH.length)
+  })
+
+  it('keep memories when an older device left the whole project', async () => {
+    const { a, b, vault, settle } = await pair()
+    b.project.archivedAt = 1
+    await send(vault, (domain) => domain === 'tasks-board' || domain === 'memory')
+    await settle()
+    expect(await a.titles()).toEqual(BOTH)
+    delete b.project.archivedAt
+    await settle()
+    expect([await a.titles(), await b.titles()]).toEqual([BOTH, BOTH])
+    expect(await b.manager.listConflicts()).toEqual([])
   })
 })
