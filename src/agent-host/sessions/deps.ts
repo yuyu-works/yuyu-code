@@ -119,6 +119,8 @@ export interface SessionTimings {
   cancelFallbackMs: number
   /** How long a steer still unanswered when its turn ends may hold up the next delivery. */
   steerSettleMs: number
+  /** First delay before trying a Bot message again when the agent declined its mode. */
+  botModeRetryMs: number
   /** How long `letGo()` waits for `connection.closeSession()` before detaching locally. */
   closeSessionTimeoutMs: number
   /** How long a restart, or the next attach after one, waits for the agent's old process to exit. */
@@ -181,6 +183,7 @@ export const SESSION_TIMINGS: SessionTimings = {
   streamFlushMs: 32,
   cancelFallbackMs: 10_000,
   steerSettleMs: 5_000,
+  botModeRetryMs: 3_000,
   closeSessionTimeoutMs: 5_000,
   restartExitMs: 20_000,
   checkpointMs: 5_000,

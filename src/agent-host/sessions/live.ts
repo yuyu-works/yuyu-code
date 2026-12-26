@@ -808,7 +808,9 @@ export interface Live {
   sendNextInterSession: boolean
   /** Inter-session reports and tool messages waiting outside the user-visible composer queue. */
   pendingInterSession: QueuedPrompt[]
-  /** Micro-batch timer coalescing simultaneous inter-session reports into one delivery. */
+  /** Consecutive refusals to take the mode of this queued message. */
+  botModeRetry?: { id: string; failures: number }
+  /** Coalesces simultaneous reports or retries a Bot message once its delay expires. */
   interSessionTimer: ReturnType<typeof setTimeout> | null
   /** Serializes concurrent async inter-session steering/delivery attempts on this session. */
   deliveringInterSession: boolean

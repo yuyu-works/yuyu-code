@@ -232,7 +232,7 @@ async function setup(
     git: () => null,
     events: new Proxy({} as SessionEvents, { get: () => () => {} }),
     settings: () => ({ startModes: {}, startedSessions: { reports: null } }) as never,
-    timings: { concurrencyRetryBackoffMs: 0 },
+    timings: { concurrencyRetryBackoffMs: 0, botModeRetryMs: 50 },
     commands: {
       expand: async (text) =>
         text.startsWith('/deploy')
@@ -281,10 +281,12 @@ async function setup(
   }
   const idle = () => vi.waitFor(() => expect(sessions.summary(CHAT).status).toBe('ready'))
   const inside = sessions as unknown as {
+    timings: { botModeRetryMs: number }
     live: Map<
       string,
       {
         record: SessionRecord
+        interSessionTimer: ReturnType<typeof setTimeout> | null
         routineScope: unknown
         outsideTurn: unknown
         turn: { markReadOnEnd?: boolean; promptDispatched?: boolean } | null
@@ -2157,7 +2159,98 @@ describe("a mode the owner picks in a session of their own that a Bot's message 
     await goesOnIn(h, ASK)
   })
 
-  it('is not what a message goes out in that was on its way already', async () => {
+  it.each([
+    ['claude-code', 'acceptEdits', ASK, EVERY_MODE],
+    ['codex', 'agent-full-access', 'read-only', CODEX_MODES],
+  ] as const)(
+    'waits for %s to take the mode even if it reports success',
+    async (agentId, mode, asks, modes) => {
+      const h = await setup(mode, { ...own, agentId }, [...modes])
+      let tries = 0
+      vi.spyOn(h.agent.ignores, 'includes').mockImplementation(
+        (value) => value === asks && ++tries <= 20,
+      )
+      await fromBot(h, 'What is new?')
+      await vi.waitFor(() => expect(tries).toBeGreaterThan(0))
+      await settled()
+      expect(h.agent.prompts).toEqual([])
+      expect(h.inside.live.get(CHAT)!.record.botTurnRestore).toBeUndefined()
+    },
+  )
+
+  it.each([
+    ['claude-code', 'acceptEdits', ASK, EVERY_MODE],
+    ['codex', 'agent-full-access', 'read-only', CODEX_MODES],
+  ] as const)(
+    'backs off when %s refuses and delivers the message once',
+    async (agentId, mode, asks, modes) => {
+      const h = await setup(mode, { ...own, agentId }, [...modes])
+      await goesOnIn(h, mode)
+      h.finish()
+      await h.idle()
+      let tries = 0
+      // Bound a regression that would otherwise keep retrying without yielding.
+      vi.spyOn(h.agent.refuses, 'includes').mockImplementation(
+        (value) => value === asks && ++tries <= 4,
+      )
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        await fromBot(h, 'What is new?')
+        for (const [i, delay] of [50, 100, 200, 400].entries()) {
+          await vi.advanceTimersByTimeAsync(delay - 1)
+          expect(tries).toBe(i + 1)
+          expect(h.modeFor('What is new?')).toBeUndefined()
+          await vi.advanceTimersByTimeAsync(1)
+        }
+      } finally {
+        vi.useRealTimers()
+      }
+      await h.reached('What is new?')
+      expect(
+        h.agent.prompts.filter((p) => p.text.includes('What is new?')).map((p) => p.mode),
+      ).toEqual([asks])
+      const notices = (await h.sessions.snapshot(CHAT)).entries.filter(
+        (entry) =>
+          entry.kind === 'notice' && entry.titleTemplate?.key === 'notice.botModeRetry.title',
+      )
+      expect(notices).toHaveLength(1)
+    },
+  )
+
+  it('leaves the owner free to write and retries when they change mode', async () => {
+    const h = await setup(FULL, own, EVERY_MODE)
+    h.inside.timings.botModeRetryMs = 30_000
+    vi.spyOn(h.agent.refuses, 'includes').mockReturnValueOnce(true)
+    await fromBot(h, 'What is new?')
+    const live = h.inside.live.get(CHAT)!
+    await vi.waitFor(() => expect(live.interSessionTimer).toBeTruthy())
+    await goesOnIn(h, FULL)
+    h.finish()
+    await h.idle()
+    expect(h.modeFor('What is new?')).toBeUndefined()
+    await h.sessions.setConfigOption(CHAT, 'mode', 'plan')
+    await h.reached('What is new?')
+    expect(h.modeFor('What is new?')).toBe('plan')
+    expect(live.interSessionTimer).toBeNull()
+  })
+
+  it('cancels the next attempt on shutdown', async () => {
+    const h = await setup(FULL, own, EVERY_MODE)
+    let tries = 0
+    vi.spyOn(h.agent.refuses, 'includes').mockImplementation(
+      (value) => value === ASK && ++tries <= 20,
+    )
+    await fromBot(h, 'What is new?')
+    const live = h.inside.live.get(CHAT)!
+    await vi.waitFor(() => expect(live.interSessionTimer).toBeTruthy())
+    h.sessions.shutdown()
+    expect(live.interSessionTimer).toBeNull()
+  })
+
+  it.each([
+    ['a wider mode', FULL, ASK],
+    ['a stricter mode', 'plan', 'plan'],
+  ])('respects %s picked while the agent takes the Bot mode', async (_what, wanted, sent) => {
     const h = await setup('acceptEdits', own, EVERY_MODE)
     await h.type('Build it')
     await h.reached('Build it')
@@ -2166,17 +2259,19 @@ describe("a mode the owner picks in a session of their own that a Bot's message 
     const lower = hold(h)
     await fromBot(h, 'What is new?')
     await vi.waitFor(() => expect(h.agent.modes).toEqual([ASK]))
-    const picked = h.sessions.setConfigOption(CHAT, 'mode', FULL)
+    const picked = h.sessions.setConfigOption(CHAT, 'mode', wanted)
     lower()
     const arrive = hold(h)
-    await h.reached('What is new?')
-    expect(h.modeFor('What is new?')).toBe(ASK)
+    await vi.waitFor(() => expect(h.agent.modes).toContain(wanted))
+    expect(h.modeFor('What is new?')).toBeUndefined()
     arrive()
     await picked
+    await h.reached('What is new?')
+    expect(h.modeFor('What is new?')).toBe(sent)
     h.finish()
     await h.idle()
     await settled()
-    await goesOnIn(h, FULL)
+    await goesOnIn(h, wanted)
   })
 
   it('is what comes back when the message came in as the agent took it', async () => {

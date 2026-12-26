@@ -4,6 +4,7 @@ import { botTurnLevel, scopeLevelOf, scopeOfLevel } from '@shared/bot-grants'
 import { readHoldOf } from '@shared/bot-read-agents'
 import { BOT_GATED_HARNESSES, type BotGrantLevel } from '@shared/bots'
 import { harnessOf } from '@shared/agents'
+import { template } from '@shared/message-templates'
 import type { ModeRank } from '@shared/permission-modes'
 import { askingModeForScope, type PermissionScope } from '@shared/routines'
 import type { AgentId, ConfigOption, FromSession } from '@shared/thread'
@@ -56,5 +57,34 @@ export function droppedNotice(batch: readonly { from?: FromSession }[], agent: s
       from: batch[0]!.from?.title ?? '',
       agent,
     }),
+  }
+}
+
+/** Another delivery request must not bring the same message forward during its delay. */
+export function waitingForBotMode(live: Live): boolean {
+  const retry = live.botModeRetry
+  return !!retry && live.interSessionTimer !== null && live.pendingInterSession[0]?.id === retry.id
+}
+
+/** Keep the message queued and tell the owner once if the agent keeps declining its mode. */
+export function retryBotMode(live: Live, id: string, firstMs: number, retry: () => void) {
+  const failures = live.botModeRetry?.id === id ? live.botModeRetry.failures + 1 : 1
+  live.botModeRetry = { id, failures }
+  if (live.interSessionTimer) clearTimeout(live.interSessionTimer)
+  live.interSessionTimer = setTimeout(
+    () => {
+      live.interSessionTimer = null
+      retry()
+    },
+    Math.min(60_000, firstMs * 2 ** (failures - 1)),
+  )
+  live.interSessionTimer.unref?.()
+  if (failures !== 3) return null
+  return {
+    severity: 'warning' as const,
+    title: t('notice.botModeRetry.title'),
+    titleTemplate: template('notice.botModeRetry.title'),
+    description: t('notice.botModeRetry.description'),
+    descriptionTemplate: template('notice.botModeRetry.description'),
   }
 }
