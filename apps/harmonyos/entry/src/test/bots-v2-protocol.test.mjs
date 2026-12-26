@@ -396,9 +396,15 @@ test('LiveSessions encodes and decodes all 38+ Bots v2, Managed SSH, and Memory 
     name: 'spec.txt', path: 'inbox/spec.txt', kind: 'file', size: 10, updatedAt: 10,
   }, p => assert.equal(p.bytes, null)).botSpaceEntry.path, 'inbox/spec.txt');
   const props = roundTrip(wire.botMemoryProposals('bot-dev'), 'bots.memoryProposals', [
-    { sessionId: 's-grp', entryId: 'e-m1', title: 'Deploy rule', description: 'Fridays frozen', createdAt: 100 },
+    { sessionId: 's-grp', entryId: 'e-m1', title: 'Deploy rule', body: 'Friday\nSaturday' },
+    { sessionId: 's-grp', entryId: 'e-m2', title: 'Partial', body: 'Friday', bodyIncomplete: true },
+    { sessionId: 's-grp', entryId: 'e-m3', title: 'Legacy' },
   ]);
-  assert.equal(props.botMemoryProposals.proposals[0].id, 's-grp:e-m1');
+  const proposals = props.botMemoryProposals.proposals;
+  assert.equal(proposals[0].id, 's-grp:e-m1');
+  assert.equal(proposals[0].body, 'Friday\nSaturday');
+  assert.equal(proposals[1].bodyIncomplete, true);
+  assert.equal(proposals[2].body, undefined);
   roundTrip(wire.answerBotMemoryProposal('bot-dev', 's-grp', 'e-m1', true), 'bots.answerMemoryProposal', null, p => {
     assert.equal(p.decision, 'remember');
   });

@@ -29,6 +29,8 @@ import {
   parseMarkdown,
   resolveMemoryLayerStatus,
   resolveMemoryProvidersConfig,
+  SecondTap,
+  textShownWhole,
   visibleText,
 } from '@yuyu/kit';
 import type {
@@ -46,6 +48,8 @@ import type { AppLanguage } from '../theme/Strings';
 import { botV2Strings, relativeTimeText } from '../theme/BotV2Strings';
 import { hostAdminStrings } from '../theme/HostAdminStrings';
 import { scaledFont } from '../theme/Typography';
+import { botStrings } from '../theme/BotStrings';
+import { ExpandableCode } from './PermissionTargetBox';
 import { BotDetailEmptyStage, copyPlainText } from './BotV2Parts';
 import { YuyuIcon } from './YuyuIcon';
 import { askLinkConfirmation } from './LinkConfirmationSheet';
@@ -79,7 +83,7 @@ export struct BotMemoryView {
   onOpenHostMemory: (hostId: string) => void = () => {};
   onOpenPlugin: (hostId: string, pluginId: string) => void = () => {};
   onBrowseMemoryPlugins: (hostId: string) => void = () => {};
-  onOpenSession: (fullSessionId: string) => void = () => {};
+  onOpenSession: (fullSessionId: string, entryId: string) => void = () => {};
   onWriteCapabilityChanged: (canWrite: boolean) => void = () => {};
   onOpenArtifactLink?: (rawUrl: string) => void;
 
@@ -93,6 +97,8 @@ export struct BotMemoryView {
   @State loadError: string = '';
   @State searchQuery: string = '';
   @State private pendingTick: number = 0;
+  @State private openedProposal: string = '';
+  private proposalTap: SecondTap = new SecondTap();
 
   // Reader & Add / Edit modal state
   @State readingEntry: MemoryEntry | null = null;
@@ -474,8 +480,31 @@ export struct BotMemoryView {
     this.store.showToast(botV2Strings(this.lang).copiedMemory, '', undefined, 'copy');
   }
 
+  private proposalKey(prop: BotMemoryProposal): string {
+    return JSON.stringify([this.hostId, this.bot.id, prop.sessionId, prop.entryId, prop.title,
+      prop.description, prop.body ?? '', String(prop.bodyIncomplete), String(prop.createdAt)]);
+  }
+
+  private hasBody(prop: BotMemoryProposal): boolean {
+    return !prop.bodyIncomplete && (prop.body ?? '').trim().length > 0;
+  }
+
+  private openBody(prop: BotMemoryProposal, open: boolean): void {
+    this.openedProposal = open ? this.proposalKey(prop) : '';
+    if (open) this.proposalTap.appear(this.openedProposal, Date.now());
+  }
+
   private async answerProposal(prop: BotMemoryProposal, remember: boolean): Promise<void> {
-    if (!this.hostOnline() || remember) return;
+    if (!this.hostOnline() || this.isProposalBusy(prop.id)) return;
+    if (remember) {
+      if (!this.hasBody(prop) || !this.canWriteBotMemory()) return;
+      const key = this.proposalKey(prop);
+      if (!textShownWhole(prop.body ?? '', this.openedProposal === key)) {
+        this.openBody(prop, true);
+        return;
+      }
+      if (this.proposalTap.isCooling(key, Date.now())) return;
+    }
     await this.pendingActions.run(
       `prop:${prop.id}:${remember ? 'allow' : 'deny'}`,
       async (): Promise<void> => {
@@ -986,26 +1015,48 @@ export struct BotMemoryView {
                     .width('100%');
                 }
 
-                Row({ space: 8 }) {
-                  Button({ type: ButtonType.Normal }) {
-                    Row({ space: 5 }) {
-                      if (this.isProposalSpinning(prop.id, 'deny')) {
-                        TurnDots({ phase: 'chase', color: this.palette.ink2, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
+                if (this.hasBody(prop)) {
+                  ExpandableCode({
+                    content: prop.body ?? '',
+                    open: this.openedProposal === this.proposalKey(prop),
+                    palette: this.palette,
+                    lang: this.lang,
+                    textSizeIndex: this.store.textSizeIndex,
+                    onOpenChange: (open: boolean): void => this.openBody(prop, open),
+                  });
+                  Row({ space: 8 }) {
+                    Button({ type: ButtonType.Normal }) {
+                      Row({ space: 5 }) {
+                        if (this.isProposalSpinning(prop.id, 'deny')) {
+                          TurnDots({ phase: 'chase', color: this.palette.ink2, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
+                        }
+                        Text(botV2Strings(this.lang).dontAction)
+                          .fontSize(scaledFont(13, this.store.textSizeIndex))
+                          .fontColor(this.palette.ink2);
                       }
-                      Text(botV2Strings(this.lang).dontAction)
-                        .fontSize(scaledFont(13, this.store.textSizeIndex))
-                        .fontColor(this.palette.ink2);
                     }
-                  }
-                    .layoutWeight(1)
-                    .height(36)
-                    .backgroundColor(this.palette.subtle)
-                    .borderRadius(10)
-                    .enabled(this.hostOnline() && !this.isProposalBusy(prop.id))
-                    .onClick((): void => { void this.answerProposal(prop, false); });
+                      .layoutWeight(1)
+                      .height(36)
+                      .backgroundColor(this.palette.subtle)
+                      .borderRadius(10)
+                      .enabled(this.hostOnline() && !this.isProposalBusy(prop.id))
+                      .onClick((): void => { void this.answerProposal(prop, false); });
 
-                  Button(botV2Strings(this.lang).reviewAction, { type: ButtonType.Normal })
-                    .layoutWeight(1)
+                    Button(botV2Strings(this.lang).rememberAction, { type: ButtonType.Normal })
+                      .layoutWeight(1)
+                      .height(36)
+                      .fontSize(scaledFont(13, this.store.textSizeIndex))
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette.primaryInk)
+                      .backgroundColor(this.palette.primaryBg)
+                      .borderRadius(10)
+                      .enabled(this.canWriteBotMemory() && !this.isProposalBusy(prop.id))
+                      .onClick((): void => { void this.answerProposal(prop, true); });
+                  }
+                  .width('100%');
+                } else {
+                  Button(botStrings(this.lang).openSession, { type: ButtonType.Normal })
+                    .width('100%')
                     .height(36)
                     .fontSize(scaledFont(13, this.store.textSizeIndex))
                     .fontWeight(FontWeight.Medium)
@@ -1013,9 +1064,8 @@ export struct BotMemoryView {
                     .backgroundColor(this.palette.primaryBg)
                     .borderRadius(10)
                     .enabled(prop.sessionId.length > 0)
-                    .onClick((): void => { this.onOpenSession(`${this.hostId}/${prop.sessionId}`); });
+                    .onClick((): void => { this.onOpenSession(`${this.hostId}/${prop.sessionId}`, prop.entryId); });
                 }
-                .width('100%');
               }
               .width('100%')
               .padding(12)
@@ -1023,7 +1073,7 @@ export struct BotMemoryView {
               .borderRadius(14)
               .border({ width: 1, color: this.palette.attRing });
             }
-          }, (prop: BotMemoryProposal): string => `mp-${prop.id}`);
+          }, (prop: BotMemoryProposal): string => this.proposalKey(prop));
 
           ListItem() {
             Text(botV2Strings(this.lang).externalProposalFooter.replace('{name}', this.bot.name))

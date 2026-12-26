@@ -1311,6 +1311,8 @@ export function parseBotMemoryProposal(value: unknown): BotMemoryProposal | unde
     entryId,
     title: str(raw.title),
     description: str(raw.description),
+    body: optStr(raw.body),
+    bodyIncomplete: optBool(raw.bodyIncomplete),
     createdAt: num(raw.createdAt, 0),
   };
 }
