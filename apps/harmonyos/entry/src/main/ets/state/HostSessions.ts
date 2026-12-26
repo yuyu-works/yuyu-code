@@ -12,7 +12,7 @@ type SendRequest = (
   message: string,
   upload?: Uint8Array,
   onRawResponse?: (bytes: Uint8Array) => void,
-  canSend?: () => boolean,
+  canSend?: (resending?: boolean) => boolean,
   mode?: 'noReplay',
 ) => Promise<void>;
 
@@ -45,6 +45,7 @@ interface PendingCall {
   method: string;
   timer?: ReturnType<typeof setTimeout>;
   readAhead?: boolean;
+  started?: boolean;
   resolve(update: LiveSessionUpdate): void;
   reject(error: Error): void;
   onSettled?: () => void;
@@ -154,7 +155,7 @@ export class HostSessions {
     if (this.probeId !== undefined) this.cancelRequest(this.probeId);
   }
 
-  call(request: LiveSessionRequest, upload?: Uint8Array, canSend?: () => boolean,
+  call(request: LiveSessionRequest, upload?: Uint8Array, canSend?: (resending?: boolean) => boolean,
     mode?: 'noReplay'): Promise<LiveSessionUpdate> {
     if (this.pictures === undefined) return this.watchedCall(request, upload, canSend, mode);
     return this.pictures.following(request, upload,
@@ -206,7 +207,7 @@ export class HostSessions {
     };
   }
 
-  private watchedCall(request: LiveSessionRequest, upload?: Uint8Array, canSend?: () => boolean,
+  private watchedCall(request: LiveSessionRequest, upload?: Uint8Array, canSend?: (resending?: boolean) => boolean,
     mode?: 'noReplay'): Promise<LiveSessionUpdate> {
     // A panel refresh after reconnect must not interrupt an in-flight read-ahead.
     if (this.wire.isPanelSnapshot(request.id)) return this.rawCall(request, upload, undefined, canSend, mode);
@@ -227,7 +228,7 @@ export class HostSessions {
     request: LiveSessionRequest,
     upload?: Uint8Array,
     onSettled?: () => void,
-    current?: () => boolean,
+    current?: (resending?: boolean) => boolean,
     mode?: 'noReplay',
   ): Promise<LiveSessionUpdate> {
     return new Promise((resolve, reject) => {
@@ -243,9 +244,12 @@ export class HostSessions {
         return;
       }
       // An earlier upload can keep the request queued until after the app locks.
-      const canSend = needsUnlock
-        ? (): boolean => !this.isAppLocked() && (current === undefined || current())
-        : current;
+      const canSend = (resending?: boolean): boolean => {
+        if ((needsUnlock && this.isAppLocked()) || (current !== undefined && !current(resending))) return false;
+        // The link can drop and trigger prefix cancellation before its rejection reaches this call.
+        call.started = true;
+        return true;
+      };
       void this.send(JSON.stringify(request), upload, undefined, canSend, mode)
         .catch((error: Error) => this.fail(request.id, error));
     });
@@ -352,7 +356,7 @@ export class HostSessions {
 
   cancelCalls(prefix: string): void {
     for (const [id, call] of this.calls) {
-      if (call.method.startsWith(prefix)) this.fail(id, new Error('offline'));
+      if (call.method.startsWith(prefix)) this.cancelRequest(id, call.started ? 'Request cancelled' : 'offline');
     }
   }
 }
