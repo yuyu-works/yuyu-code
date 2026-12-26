@@ -202,6 +202,11 @@ export type MapperEffect =
   | { kind: 'agentTurn'; phase: 'joined'; since?: number }
   /** The agent got a message that did not come through the app, in a turn or before the next one. */
   | { kind: 'heardElsewhere' }
+  /**
+   * In a turn the agent started, something else has it go on than was told before: `since` as of
+   * `started`, none when nothing is known of it.
+   */
+  | { kind: 'agentTurnCause'; since?: number }
   | { kind: 'agentTurn'; phase: 'ended'; result: PromptResult }
   | { kind: 'agentTurn'; phase: 'failed'; error: unknown }
   // The agent goes on by itself after it gave its reply, which may be within one run of its:

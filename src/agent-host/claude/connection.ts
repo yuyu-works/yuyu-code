@@ -3011,7 +3011,7 @@ export class ClaudeConnection implements AgentConnection {
    */
   private goesOnByItself(session: Session, turn: Turn): void {
     turn.answered = false
-    if (!turn.byAgent) session.wake.resume()
+    session.wake.resume(turn.byAgent)
   }
 
   private armResultIdleTimer(session: Session, turn: Turn): void {

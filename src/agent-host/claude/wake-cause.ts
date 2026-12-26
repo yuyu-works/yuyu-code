@@ -19,7 +19,7 @@ export class WakeCause {
   private earliest?: number
   private mixed = false
   private request?: Cause
-  private opening?: Cause
+  private turnCause: Cause = {}
   private provisional = false
 
   constructor(private readonly tell: (effect: MapperEffect) => void) {}
@@ -92,14 +92,14 @@ export class WakeCause {
 
   private anotherCause(report: boolean, uuid?: string): void {
     this.mixed = true
-    this.opening = undefined
+    this.turnCause = {}
     if (report && (!uuid || !this.heard.has(uuid))) {
       if (uuid) this.heard.add(uuid)
       this.tell({ kind: 'heardElsewhere' })
     }
     if (this.provisional) {
       this.provisional = false
-      this.tell({ kind: 'agentTurn', phase: 'joined' })
+      this.tell({ kind: 'agentTurnCause' })
     }
   }
 
@@ -112,18 +112,29 @@ export class WakeCause {
 
   /** An init or a replay can open the turn before its first request. */
   start(): void {
-    this.opening = this.request ?? this.takeCause()
-    this.provisional = !this.request && this.opening.since !== undefined
-    this.tell({ kind: 'agentTurn', phase: 'started', ...this.opening })
+    this.turnCause = this.request ?? this.takeCause()
+    this.provisional = !this.request && this.turnCause.since !== undefined
+    this.tell({ kind: 'agentTurn', phase: 'started', ...this.turnCause })
   }
 
   /** A prompt crossed the turn that the agent started. */
   join(): void {
-    this.tell({ kind: 'agentTurn', phase: 'joined', ...this.opening })
+    this.tell({ kind: 'agentTurn', phase: 'joined', ...this.turnCause })
   }
 
   /** The agent went on after its answer within the same turn. */
-  resume(): void {
-    this.tell({ kind: 'agentTurn', phase: 'joined', ...(this.request ?? this.takeCause()) })
+  resume(byAgent: boolean): void {
+    const cause = this.request ?? this.takeCause()
+    if (!byAgent) {
+      this.tell({ kind: 'agentTurn', phase: 'joined', ...cause })
+      return
+    }
+    // Report this request alone, but a prompt that joins later joins the whole turn.
+    const previous = this.turnCause.since
+    this.turnCause =
+      previous === undefined || cause.since === undefined
+        ? {}
+        : { since: Math.min(previous, cause.since) }
+    this.tell({ kind: 'agentTurnCause', ...cause })
   }
 }

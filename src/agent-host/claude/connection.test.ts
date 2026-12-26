@@ -3790,8 +3790,11 @@ describe('a turn', () => {
     const heard = { kind: 'heardElsewhere' }
     const started = { kind: 'agentTurn', phase: 'started' }
     const joined = { kind: 'agentTurn', phase: 'joined' }
+    const changed = { kind: 'agentTurnCause' }
     const effects = () =>
-      target.effects.filter((e) => e.kind === 'agentTurn' || e.kind === 'heardElsewhere')
+      target.effects.filter(
+        (e) => e.kind === 'agentTurn' || e.kind === 'agentTurnCause' || e.kind === 'heardElsewhere',
+      )
     const command = (command_uuid: string) => ({
       type: 'command_lifecycle',
       state: 'started',
@@ -3904,9 +3907,42 @@ describe('a turn', () => {
       await prompt('Build')
       emit(tasks, ended, init, replay('other', 'peer'), command('other'), request)
       await settle()
-      expect(effects()).toStrictEqual([{ ...started, since }, heard, joined])
+      expect(effects()).toStrictEqual([{ ...started, since }, heard, changed])
       await prompt('Test')
-      expect(effects().at(-1)).toStrictEqual(joined)
+      expect(effects()).toStrictEqual([{ ...started, since }, heard, changed, joined])
+    })
+
+    it.each([
+      { name: 'earlier continuation', starts: [since, since - 10], earliest: since - 10 },
+      { name: 'earlier opening', starts: [since, since + 10], earliest: since },
+      { name: 'unknown opening', starts: [null, since], earliest: null },
+      { name: 'unknown continuation', starts: [since, null], earliest: null },
+      { name: 'unknown middle', starts: [since, null, since - 10], earliest: null },
+    ])('reports each cause before joining the entire turn with an $name', async (example) => {
+      await prompt('Build')
+      const q = s.sdk.last
+      for (const [index, start] of example.starts.entries()) {
+        const task_id = `task-${index}`
+        if (start !== null) {
+          emit(
+            { ...tasks, tasks: [{ task_id, start_time: start, task_type: 'local_bash' }] },
+            { ...ended, task_id },
+            { ...tasks, tasks: [] },
+          )
+        }
+        if (index === 0) q.running()
+        emit(init, request, assistant(q, task_id, [{ type: 'text', text: 'Done' }]))
+        if (index < example.starts.length - 1) emit(result)
+      }
+      await settle()
+      const causes = example.starts.map((start, index) => ({
+        ...(index === 0 ? started : changed),
+        ...(start === null ? {} : { since: start }),
+      }))
+      expect(effects()).toStrictEqual(causes)
+      await prompt('Test')
+      const join = example.earliest === null ? joined : { ...joined, since: example.earliest }
+      expect(effects()).toStrictEqual([...causes, join])
     })
 
     it('reports a message that did not come through the app before opening an idle turn', async () => {

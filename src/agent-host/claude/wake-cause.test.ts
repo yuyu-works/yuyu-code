@@ -177,6 +177,23 @@ describe('what wakes Claude Code', () => {
     expect(query().start(listed(task), child, done, request)).toStrictEqual([started])
   })
 
+  it('recognizes a subagent replay after init while idle', () => {
+    const q = query()
+    q.read(listed({ task_id: 'helper', task_type: 'local_agent', start_time: time }), request)
+    q.read({ type: 'result' }, foreground, notice('check'))
+    q.start(init)
+    q.read(status, { ...child, isSynthetic: true }, request)
+    expect(q.effects).toStrictEqual([started])
+  })
+
+  it('keeps a mid-turn subagent replay separate from its completion notice', () => {
+    const q = query()
+    q.read(listed({ task_id: 'helper', task_type: 'local_agent', start_time: time }), request)
+    q.read(foreground, notice('helper'), listed(), notice('check'), { type: 'user' })
+    q.read({ ...child, isSynthetic: true }, replay('done', { kind: 'task-notification' }))
+    expect(q.start(request)).toStrictEqual([started])
+  })
+
   it('reports an unknown replay origin even without a command', () => {
     const q = query()
     q.read(listed(task), done, replay('new', { kind: 'unknown' }))
