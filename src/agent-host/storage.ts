@@ -1076,11 +1076,15 @@ export interface EarlierAgent {
   /** Its own session id; empty once it no longer resumes, as in a fork. */
   acpSessionId: string
   configDir?: string
+  /** Last observed outside-sync tail when this agent left the session, to detect external edits. */
+  outsideTail?: string
   /**
    * Model API provider the native session ran under; `null` for the agent's official/native
    * provider, and omitted on legacy records written before this field existed.
    */
   provider?: SessionProviderView | null
+  /** True when opened fresh for a takeover or fork and left before any prompt ran. */
+  unresumable?: true
   /** The takeover entry that ended its turns, so it has seen every entry before it. */
   endedAt: string
 }
@@ -1915,7 +1919,11 @@ function earlierOf(value: unknown): { earlier?: EarlierAgent[] } {
             ...(isString(item.configDir) && item.configDir !== ''
               ? { configDir: item.configDir }
               : {}),
+            ...(isString(item.outsideTail) && item.outsideTail !== ''
+              ? { outsideTail: item.outsideTail }
+              : {}),
             ...earlierProviderOf(item.provider),
+            ...(item.unresumable === true ? { unresumable: true as const } : {}),
             endedAt: item.endedAt,
           },
         ]
