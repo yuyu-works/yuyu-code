@@ -8911,6 +8911,116 @@
         }
       }
     },
+    "Checking PDF…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在检查 PDF…"
+          }
+        }
+      }
+    },
+    "Export selected frame as PDF…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将选中画板导出为 PDF…"
+          }
+        }
+      }
+    },
+    "Generating PDF…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在生成 PDF…"
+          }
+        }
+      }
+    },
+    "Generating page %lld of %lld…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在生成第 %lld 页，共 %lld 页…"
+          }
+        }
+      }
+    },
+    "Image only. You can also send the full PDF.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只分享预览图，也可以单独发送完整 PDF。"
+          }
+        }
+      }
+    },
+    "PDF preview · 1 page": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PDF 预览 · 共 1 页"
+          }
+        }
+      }
+    },
+    "PDF preview · %lld pages": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PDF 预览 · 共 %lld 页"
+          }
+        }
+      }
+    },
+    "Preparing files…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在准备文件…"
+          }
+        }
+      }
+    },
+    "Share preview image": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分享预览图"
+          }
+        }
+      }
+    },
+    "The receiving app couldn’t accept the file.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "接收应用未能接收文件。"
+          }
+        }
+      }
+    },
     "Send PDF only": {
       "extractionState": "manual",
       "localizations": {

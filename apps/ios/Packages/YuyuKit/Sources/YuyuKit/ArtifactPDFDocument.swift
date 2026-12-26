@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreText
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
@@ -50,9 +51,10 @@ public struct ArtifactPDFDocument: Sendable {
     let width = max(1, Int(((rotated ? box.height : box.width) * scale).rounded()))
     let height = max(1, Int(((rotated ? box.width : box.height) * scale).rounded()))
     let rect = CGRect(x: 0, y: 0, width: width, height: height)
-    guard let context = CGContext(
-      data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
-      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+    guard
+      let context = CGContext(
+        data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
     else { throw invalid }
     context.setFillColor(gray: 1, alpha: 1)
     context.fill(rect)
@@ -61,6 +63,42 @@ public struct ArtifactPDFDocument: Sendable {
     guard let pixels = context.data else { throw invalid }
     let samples = UnsafeRawBufferPointer(start: pixels, count: width * height * 4)
     guard samples.contains(where: { $0 != 255 }) else { return nil }
+    return try png(context)
+  }
+
+  /// A separate opt-in image, never a substitute for the PDF in a file activity.
+  @concurrent public func card(title: String, caption: String) async throws -> Data {
+    try Task.checkCancellation()
+    guard let source = CGImageSourceCreateWithData(thumbnail as CFData, nil),
+      let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+      let context = CGContext(
+        data: nil, width: 1080, height: 1320, bitsPerComponent: 8, bytesPerRow: 0,
+        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+    else { throw Self.invalid }
+    context.setFillColor(gray: 0.95, alpha: 1)
+    context.fill(CGRect(x: 0, y: 0, width: 1080, height: 1320))
+    let scale = 976 / CGFloat(max(image.width, image.height))
+    let width = CGFloat(image.width) * scale
+    let height = CGFloat(image.height) * scale
+    context.interpolationQuality = .high
+    context.draw(image, in: CGRect(x: 540 - width / 2, y: 540 - height / 2, width: width, height: height))
+    context.setFillColor(gray: 0, alpha: 1)
+    func line(_ string: String, size: CGFloat, y: CGFloat) {
+      let font = CTFontCreateWithName("Helvetica-Bold" as CFString, size, nil)
+      let attributes = [NSAttributedString.Key(kCTFontAttributeName as String): font]
+      func make(_ text: String) -> CTLine {
+        CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: attributes) as CFAttributedString)
+      }
+      let full = make(string)
+      context.textPosition = CGPoint(x: 52, y: y)
+      CTLineDraw(CTLineCreateTruncatedLine(full, 976, .end, make("…")) ?? full, context)
+    }
+    line(ArtifactShareFile.safeTitle(title), size: 56, y: 1200)
+    line(caption, size: 34, y: 1118)
+    return try Self.png(context)
+  }
+
+  private static func png(_ context: CGContext) throws -> Data {
     let bytes = NSMutableData()
     guard let image = context.makeImage(),
       let destination = CGImageDestinationCreateWithData(bytes, UTType.png.identifier as CFString, 1, nil)

@@ -162,7 +162,9 @@ extension HostClient {
   }
 
   /// The print RPC has no proxy or session parameters. Never substitute a local artifact for a remote one.
-  @concurrent public func checkedArtifactPDF(_ id: String, version: Int, hostId: String?) async throws -> ArtifactPDFDocument {
+  @concurrent public func checkedArtifactPDF(
+    _ id: String, version: Int, hostId: String?, checking: @MainActor @Sendable () -> Void = {}
+  ) async throws -> ArtifactPDFDocument {
     guard hostId?.isEmpty != false else {
       throw HostRequestError(
         code: "unavailable",
@@ -173,6 +175,7 @@ extension HostClient {
     guard let pdf = result.bytesValue ?? result.stringValue.flatMap({ Data(base64Encoded: $0) }) else {
       throw HostRequestError(code: "internal", message: t("The host sent a malformed answer."))
     }
+    await checking()
     return try await ArtifactPDFDocument.check(pdf)
   }
 

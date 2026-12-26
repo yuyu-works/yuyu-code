@@ -6,17 +6,24 @@ enum ArtifactExportPhase: Equatable {
   case preparing, generating, page(Int, Int), checking
 }
 
-extension ArtifactPDF {
+struct ArtifactPDF {
+  let client: HostClient
+  let id: String
+  let version: Int
+  let hostId: String?
+  let sessionId: String?
+
   @MainActor func document(
     in window: UIWindow, path: String = ArtifactPaths.entry, only: CanvasPage? = nil,
-    progress: (ArtifactExportPhase) -> Void
+    progress: @MainActor (ArtifactExportPhase) -> Void
   ) async throws -> ArtifactPDFDocument {
     let handler = ArtifactSchemeHandler(client: client, artifactId: id, sourceHostId: hostId, sessionId: sessionId)
     handler.exportVersion = version
     let content = try await handler.content(version)
     guard content.version == version else { throw ArtifactFiles.failure }
     let manifest = content.isCanvasDocument ? try await handler.file(version, path: ArtifactPaths.canvas) : nil
-    let plan = try await ArtifactPrintPlan.resolve(content, version: version, manifest: manifest, path: path, only: only)
+    let plan = try await ArtifactPrintPlan.resolve(
+      content, version: version, manifest: manifest, path: path, only: only)
     try Task.checkCancellation()
     let writer = try ArtifactPDFWriter()
     progress(.generating)
@@ -42,7 +49,7 @@ extension ArtifactPDF {
   /// The stream also interrupts a pending JavaScript or PDF callback on cancellation or process loss.
   @MainActor private func capture(
     _ handler: ArtifactSchemeHandler, in window: UIWindow, path: String, page: CanvasPage?,
-    writer: ArtifactPDFWriter, progress: (ArtifactExportPhase) -> Void
+    writer: ArtifactPDFWriter, progress: @MainActor (ArtifactExportPhase) -> Void
   ) async throws {
     guard let configuration = await ArtifactWeb.configuration(handler) else { throw ArtifactFiles.failure }
     try Task.checkCancellation()
@@ -52,6 +59,7 @@ extension ArtifactPDF {
     guardian.printing = true
     let view = ArtifactWeb.webView(configuration, guard: guardian)
     view.frame = CGRect(x: 0, y: 0, width: page?.width ?? 820, height: page?.height ?? 1160)
+    handler.desktopWidth = Int(view.bounds.width)
     view.scrollView.contentInsetAdjustmentBehavior = .never
     view.isUserInteractionEnabled = false
     view.accessibilityElementsHidden = true

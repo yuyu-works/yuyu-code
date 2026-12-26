@@ -187,14 +187,13 @@ final class ArtifactViewerModel {
   var isRemoteDeliverable: Bool { deliverableScope.hostId?.isEmpty == false }
   var isReadOnlyDeliverable: Bool { isRemoteDeliverable || (summary == nil && deliverable != nil && shown != nil) }
   var effectiveKind: ArtifactKind {
-    if let kind = summary?.kind { return kind }
-    if let kind = deliverable?.kind { return kind }
     switch shown?.kind {
+    case .page: return .web
     case .document: return .document
     case .slides: return .slides
     case .sheet: return .sheet
     case .canvas, .board: return .canvas
-    default: return .web
+    default: return summary?.kind ?? deliverable?.kind ?? .web
     }
   }
   var inTrash: Bool { summary?.deletedAt != nil && openedDeleted == true }
@@ -520,9 +519,7 @@ struct ArtifactViewer: View {
   @State private var orientationToken = UUID()
   /// 当前查看器窗口是否处于横屏比例。
   @State private var isLandscape = false
-  @State private var forwarding = false
-  @State private var forwardShareItems: [Any] = []
-  @State private var showForwardShare = false
+  @State private var sharing = ArtifactSharing()
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.horizontalSizeClass) private var horizontalSizeClass
   @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -696,10 +693,16 @@ struct ArtifactViewer: View {
       if connected { model.reconnected() }
     }
     .onChange(of: sheet) { _, next in
-      if next != nil { controls.setChromeHidden(false, manual: true) }
+      if next != nil {
+        sharing.cancel()
+        controls.setChromeHidden(false, manual: true)
+      }
     }
     .onChange(of: menuOpen) { _, open in
-      if open { controls.setChromeHidden(false, manual: true) }
+      if open {
+        sharing.cancel()
+        controls.setChromeHidden(false, manual: true)
+      }
     }
     .alert(
       model.shownAsk.map(consentTitle) ?? Text(verbatim: ""),
@@ -736,9 +739,7 @@ struct ArtifactViewer: View {
       case .share: ShareSheet(model: model)
       }
     }
-    .sheet(isPresented: $showForwardShare) {
-      BotActivityShareSheet(items: forwardShareItems)
-    }
+    .artifactSharing(sharing)
     .task {
       if let opening, !openedSheet {
         openedSheet = true
@@ -1106,18 +1107,14 @@ struct ArtifactViewer: View {
       forwardArtifact(format: defaultFormat)
     } label: {
       HStack(spacing: 6) {
-        if forwarding {
-          ProgressView().controlSize(.small)
-        } else {
-          Image(icon: .share).font(Typography.icon(14, .semibold))
-        }
+        Image(icon: .share).font(Typography.icon(14, .semibold))
         Text("Forward", tableName: "Yuyu")
           .lineLimit(1)
       }
       .frame(maxWidth: .infinity)
     }
     .buttonStyle(.primary(.regular, fill: true))
-    .disabled(forwarding || !host.state.isConnected)
+    .disabled(sharing.busy || exportRequest?.reachable != true)
     .contextMenu {
       switch kind {
       case .document:
@@ -1131,25 +1128,11 @@ struct ArtifactViewer: View {
         } label: {
           Label("Export as Markdown…", image: .file)
         }
-        if !model.isRemoteDeliverable {
-          Button {
-            forwardArtifact(format: .pdf)
-          } label: {
-            Label("Export as PDF…", image: .pdf)
-          }
-        }
       case .slides:
         Button {
           forwardArtifact(format: .powerPoint)
         } label: {
           Label("Export as PowerPoint…", image: .slides)
-        }
-        if !model.isRemoteDeliverable {
-          Button {
-            forwardArtifact(format: .pdf)
-          } label: {
-            Label("Export as PDF…", image: .pdf)
-          }
         }
       case .sheet:
         Button {
@@ -1162,18 +1145,19 @@ struct ArtifactViewer: View {
         } label: {
           Label("Export as CSV…", image: .file)
         }
-        if !model.isRemoteDeliverable {
-          Button {
-            forwardArtifact(format: .pdf)
-          } label: {
-            Label("Export as PDF…", image: .pdf)
-          }
-        }
       case .web, .canvas:
+        EmptyView()
+      }
+      if let request = exportRequest, request.canPrint {
         Button {
-          forwardArtifact(format: .pdf)
+          sharing.export(request)
         } label: {
           Label("Export as PDF…", image: .pdf)
+        }
+        Button {
+          sharing.export(request, preview: true)
+        } label: {
+          Label { Text("Share preview image", tableName: "Yuyu") } icon: { Image(icon: .image) }
         }
       }
     }
@@ -1205,48 +1189,17 @@ struct ArtifactViewer: View {
     .disabled(!host.state.isConnected)
   }
 
+  private var exportRequest: ArtifactExportRequest? {
+    guard let shown = model.shown, shown.kind != .unknownType, shown.kind != .unreadable else { return nil }
+    let title = model.earlier != nil || model.title.isEmpty ? shown.title : model.title
+    return ArtifactExportRequest(
+      host: host, id: model.id, version: shown.version, title: title, kind: model.effectiveKind,
+      sourceHostId: model.deliverable?.sourceHostId, sessionId: model.deliverable?.sessionId, path: model.pagePath)
+  }
+
   private func forwardArtifact(format: ArtifactExportFormat) {
-    guard let shown = model.shown else { return }
-    forwarding = true
-    let kind = model.effectiveKind
-    let scope = model.deliverableScope
-    let sourceHostId = scope.hostId
-    let sessionId = scope.sessionId
-    let artifactTitle = model.title.isEmpty ? shown.title : model.title
-    Task {
-      defer { forwarding = false }
-      do {
-        let fileURL: URL
-        switch kind.exportRoute(for: format) {
-        case .hostPrintPdf, .hostExport:
-          let exported = try await host.client.exportTypedArtifact(
-            model.id,
-            version: shown.version,
-            kind: kind,
-            format: format,
-            title: artifactTitle,
-            hostId: sourceHostId,
-            sessionId: sessionId
-          )
-          fileURL = try ArtifactFiles.write(exported.data, title: exported.title, ext: exported.fileExtension)
-        case .localWebViewPdf, nil:
-          let pdf = try await ArtifactPDF(
-            client: host.client,
-            id: model.id,
-            version: shown.version,
-            title: artifactTitle,
-            hostId: sourceHostId,
-            sessionId: sessionId
-          ).renderData()
-          fileURL = try ArtifactFiles.write(pdf, title: artifactTitle, ext: "pdf")
-        }
-        forwardShareItems = [fileURL]
-        showForwardShare = true
-      } catch {
-        model.actionError =
-          host.words(for: error) ?? String(localized: "Couldn’t prepare file for sharing", table: "Yuyu")
-      }
-    }
+    guard let request = exportRequest else { return }
+    sharing.export(request, format: format)
   }
 
   /// More (`.menu`): a page's Desktop view, Open in Safari while it is published, its exports, and
@@ -1399,17 +1352,36 @@ struct ArtifactViewer: View {
           client: host.client, id: model.id, version: version, kind: summary.kind, format: .csv,
           title: summary.title),
         summary, Text("Export as CSV…"), .file)
-      exportRow(
-        ArtifactTypedPDF(
-          client: host.client, id: model.id, version: version, kind: summary.kind, title: summary.title),
-        summary, Text("Export as PDF…"), .pdf)
     case .web, .canvas:
       if let png = selectedPNG(summary) {
         exportRow(png, summary, Text("Save as PNG…"), .image)
       }
-      exportRow(
-        ArtifactPDF(client: host.client, id: model.id, version: version, title: summary.title), summary,
-        Text("Export as PDF…"), .pdf)
+    }
+    if let request = exportRequest, request.canPrint,
+      request.kind == .sheet || request.kind == .web || request.kind == .canvas
+    {
+      MenuButton(title: Text("Export as PDF…")) {
+        menuOpen = false
+        sharing.export(request)
+      } lead: {
+        MenuIcon(.pdf)
+      }
+      if let page = selectedPNG(summary)?.page {
+        MenuButton(title: Text("Export selected frame as PDF…", tableName: "Yuyu")) {
+          menuOpen = false
+          var selected = request
+          selected.only = page
+          sharing.export(selected)
+        } lead: {
+          MenuIcon(.pdf)
+        }
+      }
+      MenuButton(title: Text("Share preview image", tableName: "Yuyu")) {
+        menuOpen = false
+        sharing.export(request, preview: true)
+      } lead: {
+        MenuIcon(.image)
+      }
     }
   }
 

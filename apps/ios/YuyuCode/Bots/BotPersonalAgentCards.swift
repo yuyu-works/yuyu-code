@@ -2256,29 +2256,9 @@ struct BotSendBackSheet: View {
   /// The words to send on, offered instead of the summary.
   var reply: String?
 
-  private enum Choice {
-    case files, pdf
-  }
-
-  private struct SharedFiles: Identifiable {
-    let id = UUID()
-    let urls: [URL]
-  }
-
-  /// An artifact and the computer it is on, nil for the Bot's own.
-  private struct ArtifactRef {
-    let id: String
-    let version: Int
-    let title: String
-    let kind: ArtifactKind
-    let hostId: String?
-  }
-
   @Environment(AppModel.self) private var app
   @Environment(\.dismiss) private var dismiss
-  @State private var exporting: Choice?
-  @State private var sharing: SharedFiles?
-  @State private var failure: String?
+  @State private var sharing = ArtifactSharing()
 
   private var source: DeliverableSource { DeliverableSource(host: host, app: app) }
 
@@ -2296,24 +2276,13 @@ struct BotSendBackSheet: View {
     summary.map { MarkdownBlock.plainText($0) }?.nilIfEmpty
   }
 
-  /// The first artifact to send as a PDF, unless Share files sends just that.
-  private var pdf: ArtifactRef? {
-    let reachable = files.filter { source.reaches($0) }
-    for item in reachable {
-      guard let artifact = artifact(item) else { continue }
-      switch artifact.kind {
-      case .web, .canvas:
-        if reachable.count > 1 { return artifact }
-      case .document, .slides, .sheet:
-        // Another computer's cannot be printed through the Bot's.
-        if artifact.hostId == nil { return artifact }
-      }
-    }
-    return nil
+  private func reachable(_ item: BotDeliverable) -> Bool {
+    artifact(item)?.reachable ?? source.reaches(item)
   }
 
   var body: some View {
-    let reachable = files.filter { source.reaches($0) }
+    let reachable = files.filter { self.reachable($0) }
+    let printable = reachable.compactMap(artifact).first { $0.canPrint }
     let summary = plainSummary
     NavigationStack {
       Form {
@@ -2327,12 +2296,13 @@ struct BotSendBackSheet: View {
           if !files.isEmpty {
             row(
               icon: .share, ink: Palette.primaryInk, title: Text("Share files…", tableName: "Yuyu"),
-              detail: (reachable.isEmpty ? files : reachable).compactMap(fileName).formatted(.list(type: .and)),
-              busy: exporting == .files
+              detail: (reachable.isEmpty ? files : reachable).compactMap(fileName).formatted(.list(type: .and))
             ) {
-              export(.files) { try await shareAll(reachable) }
+              sharing.start(available: { reachable.allSatisfy(self.reachable) }) { context in
+                try await shareAll(reachable, context: context)
+              }
             }
-            .disabled(reachable.isEmpty || exporting != nil)
+            .disabled(reachable.isEmpty || sharing.busy)
           }
 
           if let reply {
@@ -2348,14 +2318,18 @@ struct BotSendBackSheet: View {
             }
           }
 
-          if let pdf {
-            row(
-              icon: .pdf, title: Text("Send PDF only", tableName: "Yuyu"), detail: pdf.title + ".pdf",
-              busy: exporting == .pdf
-            ) {
-              export(.pdf) { [try await printed(pdf)] }
+          if let printable {
+            if reachable.count > 1 || format(of: printable.kind) != .pdf {
+              row(icon: .pdf, title: Text("Send PDF only", tableName: "Yuyu"), detail: printable.title + ".pdf") {
+                sharing.export(printable)
+              }
             }
-            .disabled(exporting != nil)
+            row(
+              icon: .image, title: Text("Share preview image", tableName: "Yuyu"),
+              detail: String(localized: "Image only. You can also send the full PDF.", table: "Yuyu")
+            ) {
+              sharing.export(printable, preview: true)
+            }
           }
 
           if files.isEmpty && summary == nil && reply == nil {
@@ -2376,9 +2350,8 @@ struct BotSendBackSheet: View {
           Button("Close", image: .close) { dismiss() }
         }
       }
-      .sheet(item: $sharing) { files in
-        BotActivityShareSheet(items: files.urls)
-      }
+      .disabled(sharing.busy)
+      .artifactSharing(sharing)
     }
     .presentationDetents([.medium, .large])
     .presentationDragIndicator(.visible)
@@ -2386,9 +2359,6 @@ struct BotSendBackSheet: View {
 
   /// What went wrong, or what cannot be sent now.
   private func notice(allReachable: Bool) -> Banner<Text>? {
-    if let failure {
-      return Banner(tone: .bad, icon: .alertCircle) { Text(verbatim: failure) }
-    }
     if !files.isEmpty, !host.state.isConnected {
       return Banner(tone: .warn, icon: .wifiOff) {
         Text("Connect \(host.displayName) to export this deliverable.", tableName: "Yuyu")
@@ -2413,7 +2383,7 @@ struct BotSendBackSheet: View {
   }
 
   private func row(
-    icon: ImageResource, ink: Color = Palette.ink2, title: Text, detail: String, busy: Bool = false,
+    icon: ImageResource, ink: Color = Palette.ink2, title: Text, detail: String,
     action: @escaping () -> Void
   ) -> some View {
     Button(action: action) {
@@ -2433,16 +2403,15 @@ struct BotSendBackSheet: View {
             .multilineTextAlignment(.leading)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        if busy { ProgressView().controlSize(.small) }
       }
     }
   }
 
-  private func artifact(_ item: BotDeliverable) -> ArtifactRef? {
+  private func artifact(_ item: BotDeliverable) -> ArtifactExportRequest? {
     guard case .artifact(let id, let version, let title, let type, let hostId, _) = item else { return nil }
-    return ArtifactRef(
-      id: id, version: version, title: title.nilIfEmpty ?? id, kind: type.artifactKind,
-      hostId: source.otherHostId(hostId))
+    return ArtifactExportRequest(
+      host: host, id: id, version: version, title: title.nilIfEmpty ?? id, kind: type.artifactKind,
+      sourceHostId: hostId, sessionId: sessionId)
   }
 
   private func fileName(_ item: BotDeliverable) -> String? {
@@ -2461,90 +2430,31 @@ struct BotSendBackSheet: View {
 
   // MARK: Files to share
 
-  private func export(_ choice: Choice, _ files: @escaping () async throws -> [URL]) {
-    exporting = choice
-    failure = nil
-    Task {
-      defer { exporting = nil }
-      do {
-        sharing = SharedFiles(urls: try await files())
-      } catch {
-        failure =
-          host.botWords(for: error) ?? String(localized: "Couldn’t prepare file for sharing", table: "Yuyu")
-      }
-    }
-  }
-
-  private func shareAll(_ items: [BotDeliverable]) async throws -> [URL] {
-    var urls: [URL] = []
+  private func shareAll(_ items: [BotDeliverable], context: ArtifactShareContext) async throws -> [ArtifactShareFile] {
+    var files: [ArtifactShareFile] = []
     for item in items {
-      if let artifact = artifact(item) {
-        urls.append(try await exported(artifact))
-      } else if case .file(let name, let relativePath, _, _, let hostId) = item {
+      try Task.checkCancellation()
+      context.progress(.preparing)
+      if let request = artifact(item) {
+        files.append(try await request.file(context, format: format(of: request.kind)))
+      } else if case .file(let name, let path, _, _, let hostId) = item {
         guard let fileHost = source.fileHost(hostId) else { throw ArtifactFiles.failure }
-        urls.append(try await downloaded(name: name, relativePath: relativePath, from: fileHost))
+        let file = try await fileHost.botWorkspaceRead(botId, path: path)
+        try Task.checkCancellation()
+        if let folder = file.workspacePath?.nilIfEmpty {
+          // The workspace preview is truncated and text only. Download the complete file.
+          files.append(try await fileHost.client.artifactShareDownload(path: path, projectPath: folder))
+        } else {
+          guard !file.binary, !file.truncated else { throw ArtifactFiles.failure }
+          let safe = ArtifactShareFile.safeTitle(name) as NSString
+          files.append(
+            try await ArtifactShareFile.write(
+              Data(file.content.utf8), title: safe.deletingPathExtension, ext: safe.pathExtension))
+        }
       }
     }
-    return urls
+    return files
   }
-
-  private func exported(_ artifact: ArtifactRef) async throws -> URL {
-    let format = format(of: artifact.kind)
-    guard format != .pdf else { return try await printed(artifact) }
-    let scope = scope(of: artifact)
-    let file = try await host.client.exportTypedArtifact(
-      artifact.id, version: artifact.version, kind: artifact.kind, format: format, title: artifact.title,
-      hostId: scope.hostId, sessionId: scope.sessionId)
-    return try ArtifactFiles.write(file.data, title: file.title, ext: file.fileExtension)
-  }
-
-  private func printed(_ artifact: ArtifactRef) async throws -> URL {
-    let data: Data
-    switch artifact.kind {
-    case .document, .slides, .sheet:
-      data = try await host.client.printArtifactPdf(artifact.id, version: artifact.version)
-    case .web, .canvas:
-      let scope = scope(of: artifact)
-      data = try await ArtifactPDF(
-        client: host.client, id: artifact.id, version: artifact.version, title: artifact.title,
-        hostId: scope.hostId, sessionId: scope.sessionId
-      ).renderData()
-    }
-    return try ArtifactFiles.write(data, title: artifact.title, ext: "pdf")
-  }
-
-  private func scope(of artifact: ArtifactRef) -> PersonalAgentHelpers.DeliverableRPCScope {
-    PersonalAgentHelpers.deliverableRPCScope(
-      supportsPersonalAgent: host.supportsPersonalAgent, sourceHostId: artifact.hostId, sessionId: sessionId,
-      localHostId: host.id)
-  }
-
-  private func downloaded(name: String, relativePath: String, from fileHost: HostModel) async throws -> URL {
-    let file = try await fileHost.botWorkspaceRead(botId, path: relativePath)
-    if let folder = file.workspacePath?.nilIfEmpty {
-      // The file itself: the preview is cut at 512 KB and reads other encodings as UTF-8.
-      return try await fileHost.client.downloadFileToTemp(path: relativePath, projectPath: folder).url
-    }
-    guard !file.binary, !file.truncated else { throw ArtifactFiles.failure }
-    let name = name.replacingOccurrences(of: "/", with: "-").trimmingCharacters(in: .whitespacesAndNewlines)
-    let folder = FileManager.default.temporaryDirectory.appending(
-      path: UUID().uuidString, directoryHint: .isDirectory)
-    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-    let url = folder.appending(path: name.nilIfEmpty ?? "file")
-    try Data(file.content.utf8).write(to: url, options: .atomic)
-    return url
-  }
-}
-
-/// UIKit share sheet bridge used by Deliverable Send Back and ArtifactViewer Forward bar.
-struct BotActivityShareSheet: UIViewControllerRepresentable {
-  let items: [Any]
-
-  func makeUIViewController(context: Context) -> UIActivityViewController {
-    UIActivityViewController(activityItems: items, applicationActivities: nil)
-  }
-
-  func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
 
 private extension String {

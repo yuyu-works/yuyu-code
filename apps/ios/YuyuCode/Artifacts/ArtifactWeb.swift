@@ -552,7 +552,7 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
     var page = ArtifactWeb.withRuntime(
       Artifacts.withHeadStart(ArtifactSource.markSources(text, mark: mark), Self.headStart), path: served.path,
       mark: mark)
-    if let desktopWidth, served.page == nil {
+    if let desktopWidth, served.page == nil || exportVersion != nil {
       // The last viewport a page declares wins, so this one after its own decides the width.
       page = Artifacts.withHeadEnd(page, "<meta name=\"viewport\" content=\"width=\(desktopWidth)\">")
     }
