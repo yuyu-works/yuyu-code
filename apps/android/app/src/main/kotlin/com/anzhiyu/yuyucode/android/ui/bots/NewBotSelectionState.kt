@@ -10,10 +10,13 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.ui.requests.formatSshServerAddress
+import com.anzhiyu.yuyucode.android.ui.requests.namedSshServerLabel
 import com.anzhiyu.yuyucode.android.ui.requests.visibleRequestSingleLine
 import com.anzhiyu.yuyucode.kit.model.BotGrant
 import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
 import com.anzhiyu.yuyucode.kit.model.BotSshGrantLevel
+import com.anzhiyu.yuyucode.kit.model.ManagedSshServer
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -97,6 +100,7 @@ internal class NewBotFullAccessState(
     val confirmFullChatLevel: Boolean,
     val confirmFullChatLevelHostId: String?,
     val pendingFullGrantPrompt: PendingFullGrant?,
+    val pendingSshLabel: String?,
     val hasUnverifiedFullAccess: Boolean,
     private val creating: () -> Boolean,
     private val onHomeSwitched: (String?) -> Unit,
@@ -322,6 +326,7 @@ internal fun rememberNewBotFullAccessState(
     initialGrants: List<BotGrant>,
     initialDefaultChatLevel: BotGrantLevel,
     verificationEnabled: Boolean = false,
+    sshServers: () -> List<ManagedSshServer> = { emptyList() },
     creating: () -> Boolean = { false },
 ): NewBotFullAccessState {
     val latestHostId by rememberUpdatedState(currentHostId)
@@ -341,12 +346,27 @@ internal fun rememberNewBotFullAccessState(
             it.needsAccessConfirmation && it.id !in verifiedFullGrantIds
         }
 
+    val prompt = if (confirmFullChatLevel) null else pendingFullGrants.firstOrNull()
+    val ssh = prompt?.grant as? BotGrant.Ssh
+    val latestServers by rememberUpdatedState(sshServers)
+    fun serverForPrompt(): ManagedSshServer? {
+        if (ssh == null || prompt?.hostId != latestHostId) return null
+        return latestServers().singleOrNull { it.id == ssh.serverId && it.deletedAt == null }
+    }
+    val server = serverForPrompt()
+    val label = server?.let {
+        val address = formatSshServerAddress(it) ?: return@let null
+        val name = it.name?.takeIf(String::isNotBlank) ?: it.alias.ifBlank { it.host }
+        namedSshServerLabel(name, address)
+    }
+
     return NewBotFullAccessState(
         grants = grants,
         defaultChatLevel = defaultChatLevel,
         confirmFullChatLevel = confirmFullChatLevel,
         confirmFullChatLevelHostId = confirmFullChatLevelHostId,
-        pendingFullGrantPrompt = if (confirmFullChatLevel) null else pendingFullGrants.firstOrNull(),
+        pendingFullGrantPrompt = prompt,
+        pendingSshLabel = label,
         hasUnverifiedFullAccess = hasUnverifiedFullAccess,
         creating = creating,
         onHomeSwitched = { toHostId ->
@@ -387,6 +407,9 @@ internal fun rememberNewBotFullAccessState(
             if (head.grant.id != expectedGrantId || expectedHostId == null ||
                 head.hostId != expectedHostId || latestHostId != expectedHostId
             ) {
+                return@NewBotFullAccessState
+            }
+            if (head.grant is BotGrant.Ssh && (head !== prompt || label == null || server != serverForPrompt())) {
                 return@NewBotFullAccessState
             }
             pendingFullGrants = pendingFullGrants.drop(1)

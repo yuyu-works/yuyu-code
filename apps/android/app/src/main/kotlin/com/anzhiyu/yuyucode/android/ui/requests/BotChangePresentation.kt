@@ -309,7 +309,7 @@ internal fun formatBotLimitsSummary(limits: BotLimits): String {
 internal fun namedSshServerLabel(name: String, endpoint: String): String =
     visibleRequestSingleLine(if (YuyuStrings.isChinese()) "$name（$endpoint）" else "$name ($endpoint)")
 
-private fun formatSshServerAddress(server: ManagedSshServer): String? {
+internal fun formatSshServerAddress(server: ManagedSshServer): String? {
     val host = server.host.trim()
     if (host.isEmpty()) return null
     val user = server.username.trim()

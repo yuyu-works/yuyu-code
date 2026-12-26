@@ -25,6 +25,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import com.anzhiyu.yuyucode.kit.model.BotChangeEntry
 import com.anzhiyu.yuyucode.kit.model.BotDraft
 import com.anzhiyu.yuyucode.kit.model.BotSshGrantLevel
+import com.anzhiyu.yuyucode.kit.model.ManagedSshServer
 import com.anzhiyu.yuyucode.kit.model.BotGrant
 import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
 import com.anzhiyu.yuyucode.kit.model.BotHostTarget
@@ -261,6 +262,47 @@ class NewBotScreenRecompositionTest {
     }
 
     @Test
+    fun pendingSshExecutionWaitsForServerDetails() = runCompositionTest { setContent, recompose ->
+        val grant = BotGrant.Ssh("one", level = BotSshGrantLevel.EXEC)
+        lateinit var access: NewBotFullAccessState
+        var registry = SaveableStateRegistry(null) { true }
+        var servers by mutableStateOf(emptyList<ManagedSshServer>())
+        val form: @Composable () -> Unit = {
+            CompositionLocalProvider(LocalSaveableStateRegistry provides registry) {
+                access = rememberNewBotFullAccessState(
+                    "form", "home", listOf(grant), BotGrantLevel.READ, sshServers = { servers },
+                )
+            }
+        }
+        setContent(form)
+        val saved = registry.performSave()
+        setContent {}
+        registry = SaveableStateRegistry(saved) { true }
+        setContent(form)
+        assertEquals(PendingFullGrant(grant, "home"), access.pendingFullGrantPrompt)
+        access.confirmCurrentPendingGrant("home", grant.id)
+        recompose()
+        assertTrue(access.grants.isEmpty())
+        assertEquals(PendingFullGrant(grant, "home"), access.pendingFullGrantPrompt)
+        assertNull(access.pendingSshLabel)
+        val initial = ManagedSshServer("one", alias = "Gateway", username = "ops", host = "first.example", port = 2200)
+        servers = listOf(initial)
+        recompose()
+        val oldPrompt = access
+        assertTrue(requireNotNull(oldPrompt.pendingSshLabel).contains("ops@first.example:2200"))
+        servers = listOf(initial.copy(host = "second.example"))
+        oldPrompt.confirmCurrentPendingGrant("home", grant.id)
+        recompose()
+        assertTrue(access.grants.isEmpty())
+        assertTrue(requireNotNull(access.pendingSshLabel).contains("Gateway"))
+        assertTrue(requireNotNull(access.pendingSshLabel).contains("ops@second.example:2200"))
+        access.confirmCurrentPendingGrant("home", grant.id)
+        recompose()
+        assertEquals(listOf(grant), access.grants)
+        setContent {}
+    }
+
+    @Test
     fun sshExecRequiresFreshConfirmationPerServerAndHome() = runCompositionTest { setContent, recompose ->
         val first = BotGrant.Ssh("one", level = BotSshGrantLevel.EXEC)
         val second = BotGrant.Ssh("two", level = BotSshGrantLevel.EXEC)
@@ -275,6 +317,7 @@ class NewBotScreenRecompositionTest {
                     access = rememberNewBotFullAccessState(
                         "form", host, listOf(first, second, read, remote), BotGrantLevel.READ,
                         verificationEnabled = verify,
+                        sshServers = { listOf(ManagedSshServer("one", host = "gateway.example")) },
                     )
                 }
             }
