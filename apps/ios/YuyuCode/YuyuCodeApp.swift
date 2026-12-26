@@ -198,6 +198,7 @@ struct RootView: View {
         // Dynamic Island already reflects the focused session before the swipe-up transition ends.
         NotificationsModel.shared.syncLiveActivitiesNow(force: true)
       }
+      app.lock.sceneChanged(from: old, to: new)
       if new == .active, app.knownHosts.readout == .unavailable { app.retryPairings() }
       app.setForeground(new != .background)
       app.pairingLinks.suspended = new != .active
@@ -205,7 +206,9 @@ struct RootView: View {
       if (old == .active && new != .active && app.pairingLinks.hasTarget) || new == .background {
         app.interruptPairing()
       }
-      app.lock.sceneChanged(from: old, to: new)
+    }
+    .onChange(of: app.lock.canProcessShares) { _, ready in
+      if ready && app.isInFront { app.receiveShares() }
     }
     .onChange(of: app.lock.locked) { _, locked in
       if locked && app.openedPairing == nil { app.interruptPairing() }
