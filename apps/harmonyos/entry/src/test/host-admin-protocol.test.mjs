@@ -703,15 +703,15 @@ test('host.submitReport preserves report_quota_exceeded server message and falls
   assert.equal(reportQuotaMessageText('请清理旧报告。', 'en'), '请清理旧报告。');
   assert.equal(reportQuotaMessageText(undefined, 'zh-CN'), reportQuotaFallbackText('zh-CN'));
 
-  // Non-quota failures delegate to rpcFailureWords so snake_case codes use localized fallback.
+  // Rate limits have their own copy. No raw server text is shown.
   const rateLimited = await submitExpectFailure({
     type: 'response',
     result: { ok: false, reason: 'rate_limited' },
   });
   assert.ok(rateLimited instanceof ReportNotSubmittedError);
   assert.equal(rateLimited.reason, 'rate_limited');
-  assert.equal(formatReportSubmitError(rateLimited, 'en', 'Failed to send report'), 'Failed to send report');
-  assert.equal(formatReportSubmitError(rateLimited, 'zh-CN', '发送报告失败'), '发送报告失败');
+  assert.equal(formatReportSubmitError(rateLimited, 'en', 'Failed to send report'), 'Too many reports. Try again later.');
+  assert.equal(formatReportSubmitError(rateLimited, 'zh-CN', '发送报告失败'), '发送过于频繁，请稍后再试。');
 
   // RPC error frame carrying report_quota_exceeded reason also maps cleanly instead of showing raw code.
   const rpcQuota = await submitExpectFailure({
@@ -808,5 +808,52 @@ test('reporting never treats a missing cloud setting as an affirmative answer', 
   for (const enabled of [undefined, false, true]) {
     const req = wire.getHostSettings();
     assert.equal(wire.receive({ type: 'response', id: req.id, result: { cloud: { enabled } } }).cloudEnabled, enabled);
+  }
+});
+
+test('late drafts stay optional, and a different computer, account or page never receives them', async () => {
+  const { load, open } = await import('../../../yuyu_kit/src/test/ets-page.mjs');
+  const kit = await import('../../../yuyu_kit/src/main/ets/index.ts');
+  const copy = await import('../main/ets/yuyu/YuyuReportText.ts');
+  for (const change of ['edit', 'host', 'account', 'back', 'offline', 'refused', 'blank']) {
+    const policy = kit.evaluateInstancePolicy(kit.createOfficialInstanceRecord(), '1.0.2', Date.now(), {});
+    const accountSession = { state: { status: 'signedIn' }, sessionGeneration: 1 };
+    const { HostReportPage } = load('pages/HostReportPage.ets', {
+      ...kit, ...copy, accountSession, accountScopeKey: () => 'official',
+      instanceStore: { activePolicy: () => policy, activeScopeKey: () => 'official' },
+    });
+    let online = true;
+    const deferred = Promise.withResolvers();
+    const calls = [];
+    const store = {
+      hosts: [{ id: 'first', name: 'Studio' }, { id: 'second', name: 'Office' }],
+      cloudEnabledByHost: { first: true, second: true },
+      isHostConnected: () => online, hostById(id) { return this.hosts.find(host => host.id === id); },
+      draftHostProblemReport(...args) { calls.push(args); return deferred.promise; },
+    };
+    const page = open(HostReportPage, {
+      store, palette: {}, strings: { language: 'en' }, description: 'Handwritten',
+    });
+    page.selectHost('second');
+    const draft = page.draft();
+    assert.deepEqual(calls[0].slice(0, 3), ['second', 'en', '']);
+    assert.equal(page.includeComputer, false);
+    if (change === 'edit') page.description = 'Edited';
+    if (change === 'host') page.selectHost('first');
+    if (change === 'account') accountSession.sessionGeneration++;
+    if (change === 'back') page.aboutToDisappear();
+    if (change === 'offline') online = false;
+    if (change === 'refused') deferred.reject(new Error('unknown_method: token=private'));
+    else deferred.resolve(change === 'blank' ? '   ' : 'Candidate');
+    await draft;
+    assert.equal(page.candidate, change === 'edit' ? 'Candidate' : '');
+    assert.doesNotMatch(page.errorText, /private/);
+    if (change === 'edit') {
+      assert.equal(page.description, 'Edited');
+      page.adoptDraft();
+      assert.equal(page.description, 'Edited\n\nCandidate');
+    } else {
+      assert.equal(page.description, ['account', 'back'].includes(change) ? '' : 'Handwritten');
+    }
   }
 });
