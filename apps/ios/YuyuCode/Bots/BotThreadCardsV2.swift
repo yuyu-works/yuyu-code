@@ -483,7 +483,7 @@ struct BotSshAccessCard: View {
   }
 
   var body: some View {
-    let server = VisibleText.marked(entry.alias.isEmpty ? entry.endpoint : entry.alias)
+    let server = entry.serverLabel
     let endpoint = VisibleText.marked(entry.endpoint)
     BotAskCard(
       icon: .server, title: Text("Let it use SSH on \(server)?"),
@@ -531,7 +531,7 @@ struct BotSshAccessLine: View {
   let entry: BotSshAccessEntry
 
   var body: some View {
-    let server = entry.alias.isEmpty ? entry.endpoint : entry.alias
+    let server = entry.serverLabel
     switch entry.outcome {
     case .allowed(let permanent, let level):
       AnsweredRequestLine(

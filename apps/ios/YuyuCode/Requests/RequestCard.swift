@@ -281,7 +281,7 @@ struct RequestAsk: View {
   }
 
   private func serverName(_ target: SshEntryTarget) -> String {
-    VisibleText.marked(target.alias.isEmpty ? target.endpoint : target.alias)
+    target.serverLabel
   }
 
   @ViewBuilder private var content: some View {

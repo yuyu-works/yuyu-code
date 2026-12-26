@@ -87,6 +87,32 @@ struct BotGrantDisplayTests {
         == "Mac mini · Entire computer")
   }
 
+  @Test func namedSshServerShowsTrustedNameAndEndpoint() async throws {
+    let data = Data(
+      #"{"id":"db","alias":"alias","name":"Database\n\u202e","host":"db.test","username":"ops","endpoint":"ops@db.test"}"#
+        .utf8)
+    let decoder = JSONDecoder()
+    var ctx = sampleContext()
+    ctx.sshServers = [try decoder.decode(ManagedSshServer.self, from: data)]
+    let grant = BotGrant.ssh(serverId: "db", name: "ignored", level: .read)
+    let access = try decoder.decode(BotSshAccessEntry.self, from: data)
+    let target = try decoder.decode(SshEntryTarget.self, from: data)
+    await ShownLanguageTestGate.withLanguage("en") {
+      #expect(BotGrantDisplay.cardTitle(for: grant, in: ctx) == "Database↵⟨U+202E⟩ (ops@db.test)")
+      #expect(access.serverLabel == "Database↵⟨U+202E⟩ (ops@db.test)")
+      #expect(target.serverLabel == access.serverLabel)
+      #expect(target.serverDetail == "alias")
+    }
+    await ShownLanguageTestGate.withLanguage("zh-Hans") {
+      #expect(access.serverLabel == "Database↵⟨U+202E⟩（ops@db.test）")
+    }
+    let old = Data(#"{"id":"db","alias":"alias","host":"db.test","username":"ops","endpoint":"ops@db.test"}"#.utf8)
+    ctx.sshServers = [try decoder.decode(ManagedSshServer.self, from: old)]
+    #expect(try decoder.decode(BotSshAccessEntry.self, from: old).serverLabel == "alias")
+    #expect(try decoder.decode(SshEntryTarget.self, from: old).serverDetail == "ops@db.test")
+    #expect(BotGrantDisplay.cardTitle(for: grant, in: ctx) == "alias")
+  }
+
   @Test func resolvesProjectsFoldersAndSshServersByCatalogAndAlwaysShowsPaths() {
     let ctx = sampleContext()
 

@@ -238,7 +238,7 @@ extension OpenRequest {
         alwaysAnswer(
           "perm",
           Text(
-            "Always let \(BotTargetAccessCopy.botNameLabel(e.botName)) use \(BotTargetAccessCopy.sshServerLabel(alias: e.alias, endpoint: e.endpoint))"
+            "Always let \(BotTargetAccessCopy.botNameLabel(e.botName)) use \(e.serverLabel)"
           )
         ) {
           answerer.botSshAccess(e.id, decision: .allowPermanent, level: e.level)
@@ -499,11 +499,11 @@ extension OpenRequest {
       }
       return Text("Allow \(bold(BotTargetAccessCopy.botNameLabel(e.botName))) access to \(bold(target))")
     case .botSshAccess(let e):
-      let name = BotTargetAccessCopy.sshServerLabel(alias: e.alias, endpoint: e.endpoint)
+      let name = e.serverLabel
       return Text("Allow \(bold(BotTargetAccessCopy.botNameLabel(e.botName))) SSH access to \(bold(name))")
     case .sshAccess(let e):
       if e.targets.count == 1, let only = e.targets.first {
-        let name = VisibleText.marked(only.alias.isEmpty ? only.endpoint : only.alias)
+        let name = only.serverLabel
         return Text("SSH access to \(bold(name))")
       }
       return Text("SSH access to \(bold(String(localized: "\(e.targets.count) servers")))")
