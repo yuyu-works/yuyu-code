@@ -33,6 +33,19 @@ test('report text removes credentials before truncation and preserves ordinary p
   assert.throws(() => kit.makePhoneReport('界'.repeat(10001), '', []), /report_too_large/);
 });
 
+test('split pairing codes stay out of the phone preview, log and ZIP', () => {
+  for (const code of ['ABC2-\nDEF3', 'ABC2\nDEF3', 'abc2 \r\n — def3', 'ABC2 DEF3', 'AB C2-D\nEF3',
+    'A B C 2 D E F 3', 'ABC2\u2011DEF3', 'ABC2-DEF3, ABC2-\nDEF3']) {
+    const text = 'Screen froze.\nTest ' + code + '!\nDone.';
+    const report = kit.makePhoneReport(text, text, []);
+    for (const value of [report.description, report.log, Buffer.from(report.bytes).toString()]) {
+      assert.doesNotMatch(value, /ABC2|DEF3|AB C2|EF3|A B C|D E F/i);
+      assert.match(value, /Screen froze\./);
+      assert.match(value, /Done\./);
+    }
+  }
+});
+
 test('diagnostics keep only bounded app events for this instance, sign-in and time window', () => {
   const log = new kit.PhoneReportLog();
   for (let i = 0; i < 300; i++) log.record(owner, 'connected', now - 1000 - i);

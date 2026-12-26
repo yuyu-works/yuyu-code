@@ -14,19 +14,40 @@ export function sameReportOwner(a: ReportOwner, b: ReportOwner): boolean {
 const SECRET_FIELD = /authorization|cookie|bearer\s|basic\s+[a-z\d+/]+=*|password|passwd|passphrase|(?:private|access|api)[ _-]?key|secret|session-proof|account[ _-]?id|user[ _-]?id|token|credential|pairing|pair[ _-]?(code|key)|session[ _-]?id|(?:^|[^\w])(?:key|auth|pwd|code|account|email|login|user|signature|secret)["']?\s*[:=]|密码|口令|密钥|令牌|配对|验证码|授权码|账号[:：]/i;
 const SECRET_VALUE = /:\/\/|@|%40|%3a%2f%2f|(?:sk[-_]|glpat-|gh[pousr]_|github_pat_|xox[baprs]-|yc[a-z]_|eyJ)[\w.-]+|(?:AKIA|ASIA)[A-Z0-9]{16}|[a-z\d_+/-]{28,}|(?:^|\s)\d{6}(?:$|\s)/i;
 
-const PAIR_CODE = /(?:^|[^a-z\d])[2-9a-hjkmnp-z]{4}[-\u2010-\u2015][2-9a-hjkmnp-z]{4}(?:$|[^a-z\d])/i;
 const LOCAL_PATH = /(?:^|[\\/])(?:users|home|accounts|data[\\/]storage)[\\/]/i;
 
+// Mark before splitting so a wrapped code cannot leave a fragment on either line.
+// Keep the original lines for field detection, including fields whose value follows.
+function pairingCodeMask(text: string): Uint8Array {
+  const mask = new Uint8Array(text.length);
+  const pattern = /(?:^|[^a-z\d])([2-9a-hjkmnp-z](?:[\s\-\u2010-\u2015]*[2-9a-hjkmnp-z]){7})(?![a-z\d])/gi;
+  let match = pattern.exec(text);
+  while (match !== null) {
+    const code = match[1];
+    const start = pattern.lastIndex - code.length;
+    if (code.length > 8 || /\d/.test(code)) mask.fill(1, start, pattern.lastIndex);
+    // A preceding four-letter word can also match with the first half of a code.
+    pattern.lastIndex = start + 1;
+    match = pattern.exec(text);
+  }
+  return mask;
+}
+
 export function safeReportText(value: string): string {
-  const lines = value.replace(/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-]*PRIVATE KEY-----|$)/gi,
-    '[redacted]').split(/\r\n?|\n/);
+  const text = value.replace(/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-]*PRIVATE KEY-----|$)/gi,
+    '[redacted]').replace(/\r\n?/g, '\n');
+  const mask = pairingCodeMask(text);
+  const lines = text.split('\n');
+  let offset = 0;
   let nextValue = false;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
+    const paired = mask.subarray(offset, offset + line.length).includes(1);
+    offset += line.length + 1;
     if (line.trim().length === 0) continue;
     const field = SECRET_FIELD.test(line);
     const shortCode = /^[2-9a-hjkmnp-z]{8}$/i.test(line.replace(/[\s\-\u2010-\u2015]/g, ''));
-    if (nextValue || field || shortCode || PAIR_CODE.test(line) || LOCAL_PATH.test(line) || SECRET_VALUE.test(line)) {
+    if (nextValue || field || shortCode || paired || LOCAL_PATH.test(line) || SECRET_VALUE.test(line)) {
       lines[i] = '[redacted]';
     }
     nextValue = field && /[:=：]\s*["']?\s*$/.test(line);

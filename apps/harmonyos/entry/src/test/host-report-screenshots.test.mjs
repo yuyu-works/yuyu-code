@@ -125,6 +125,19 @@ test('the host request preserves recorded bounds and carries no local filenames 
   assert.equal(calls.length, 1);
 });
 
+test('computer and phone reports share the same copy without split pairing codes', async () => {
+  const { page, calls } = report('host');
+  page.description = 'Screen froze.\nABC2-\nDEF3';
+  await page.buildBundle();
+  const description = files(page.phone).get('description.txt').toString();
+  assert.doesNotMatch(description, /ABC2|DEF3/);
+  assert.match(description, /Screen froze\./);
+  assert.equal(calls[0][2], description);
+  await page.submitBundle();
+  assert.equal(calls[2][1].description, description);
+  assert.doesNotMatch(JSON.stringify(calls), /ABC2|DEF3/);
+});
+
 test('a phone-only report works offline and never promotes an offline computer or sends blank text', async () => {
   const { page, env, store, calls } = report('offline', false);
   env.accountSession.state.status = 'signedOut';

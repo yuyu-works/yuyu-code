@@ -803,6 +803,14 @@ test('drafting uses only the chosen computer, language and screened explicit err
   assert.equal(calls.length, 0);
 });
 
+test('draft errors redact split pairing codes before the wire limit', () => {
+  const wire = new LiveSessions('h1', 'Mac');
+  const error = 'ABC2-\nDEF3\n' + '错'.repeat(3984) + '\nXYZ2 \r\n-KMN9';
+  const request = wire.draftReport('zh-CN', error);
+  assert.doesNotMatch(request.params.error, /ABC2|DEF3|XYZ2|KMN9/);
+  assert.match(request.params.error, /错/);
+});
+
 test('reporting never treats a missing cloud setting as an affirmative answer', () => {
   const wire = new LiveSessions('h1', 'Mac');
   for (const enabled of [undefined, false, true]) {
