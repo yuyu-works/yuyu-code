@@ -49,6 +49,62 @@ const { HostSessions, MAX_CONCURRENT_MEDIA_READS } = await import('./host-sessio
 const HOST_A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
 const HOST_OFFLINE = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
 
+describe.each([true, false])('remote SSH sign-in with direct events %s', (directWindowEvents) => {
+  it('offers the sign-in again when its window goes away and isolates the next claim', () => {
+    const relay = new HostSessions({ directWindowEvents })
+    const [owner, ownerPort] = portPair()
+    const [other, otherPort] = portPair()
+    const [host, hostPort] = portPair()
+    relay.attach(ownerPort)
+    relay.attach(otherPort)
+    relay.opened(HOST_A, hostPort)
+    const askId = 'ask'
+    const offer = { type: 'event', event: { type: 'ssh.signInOffer', askId } }
+    const claim = {
+      hostId: HOST_A,
+      message: { type: 'request', id: 1, method: 'ssh.claimSignIn', params: { askId } },
+    }
+    host.postMessage(offer)
+    owner.postMessage(claim)
+    const { id } = hostPort.sent[0] as { id: number }
+    host.postMessage({ type: 'response', id, result: { taken: true } })
+    other.postMessage({
+      ...claim,
+      message: {
+        ...claim.message,
+        method: 'ssh.answerSignIn',
+        params: { askId, round: 1, answers: null },
+      },
+    })
+    expect(otherPort.sent.at(-1)).toMatchObject({ message: { result: { accepted: false } } })
+    other.postMessage(claim)
+    expect(hostPort.sent).toHaveLength(1)
+    expect(otherPort.sent.at(-1)).toMatchObject({ message: { result: { taken: false } } })
+    const ask = { type: 'event', event: { type: 'ssh.signInAsk', ask: { askId, round: 1 } } }
+    host.postMessage(ask)
+    expect(ownerPort.sent.at(-1)).toMatchObject({ message: ask })
+    expect(otherPort.sent).not.toContainEqual(expect.objectContaining({ message: ask }))
+    ownerPort.close()
+    expect(otherPort.sent.at(-1)).toMatchObject({ message: offer })
+    other.postMessage(claim)
+    host.postMessage(ask)
+    expect(otherPort.sent.at(-1)).toMatchObject({ message: ask })
+    otherPort.close()
+    const [next, reloadedPort] = portPair()
+    relay.attach(reloadedPort)
+    expect(reloadedPort.sent.at(-1)).toMatchObject({ message: offer })
+    next.postMessage(claim)
+    host.postMessage(ask)
+    expect(reloadedPort.sent.at(-1)).toMatchObject({ message: ask })
+    host.postMessage({ type: 'event', event: { type: 'ssh.signInEnded', askId, reason: 'done' } })
+    reloadedPort.close()
+    const [, reloaded] = portPair()
+    relay.attach(reloaded)
+    expect(reloaded.sent).toEqual([{ kind: 'open', hostId: HOST_A }])
+    relay.close()
+  })
+})
+
 describe('HostSessions remote harness update proxy', () => {
   it('allows only the requesting window to return a callback while login is pending', () => {
     const relay = new HostSessions({ directWindowEvents: true })
