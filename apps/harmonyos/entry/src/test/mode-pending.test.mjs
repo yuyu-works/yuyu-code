@@ -3,8 +3,9 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { controls, load } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { controls, load, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as accessText from '../main/ets/yuyu/YuyuNewBotText.ts';
+import { DEMO_MAC_HOST_ID, DemoHostResponder } from '../main/ets/state/DemoHostResponder.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import { isSessionPending, pendingAskReadKey } from '../main/ets/state/RequestStore.ts';
 import {
@@ -15,6 +16,21 @@ import {
 import { openApp } from './app-store.mjs';
 
 const { cancelPendingConfigValue, modeMenuPickAction } = kit;
+
+test('demo permission modes follow the language of the composer and menu', () => {
+  const host = new DemoHostResponder(DEMO_MAC_HOST_ID);
+  const wire = new LiveSessions(DEMO_MAC_HOST_ID, 'Mac');
+  const reply = wire.receive(host.handle(JSON.stringify(wire.listAgentOptions())));
+  const agent = reply.agentStartOptions.find(row => row.agentId === 'claude-code');
+  const option = agent.config.find(item => item.category === 'mode');
+  const active = kit.activeChoice(option);
+  const { ModeMenuCard } = load('components/ModeMenuCard.ets', { ...kit, scaledFont: n => n });
+  const menu = Object.assign(new ModeMenuCard.struct(), { option, lang: 'zh-CN', palette: {} });
+  assert.equal(kit.wordedText(active.nameMessage, active.name, menu.lang), '接受编辑');
+  assert.match(textOn(menu), /编辑前询问.*接受编辑.*仅计划/);
+  menu.lang = 'en';
+  assert.match(textOn(menu), /Ask before edits.*Accept edits.*Plan only/);
+});
 
 function wireModeOption(value = 'default', pending = undefined) {
   const option = {
