@@ -198,6 +198,7 @@ import {
   botQueueKey,
   compareBotQueue,
 } from '@shared/bots'
+import { BotMemoryProposals, type ProposalDraft } from './memory-proposals'
 import { BotOwnTools } from './own-tools'
 import { parseRemoteRequestMatch } from './remote-request-match'
 import {
@@ -819,8 +820,11 @@ export class BotManager {
     { requestId: string; answer: BotWorkPermissionAnswer; device?: FromDevice }
   >()
   /** Bot memories outside sessions proposed, per Bot, until the user answers them. */
-  private readonly memoryProposals = new WatchedMap<string, BotMemoryProposal[]>(() =>
-    this.saveRuntimeSoon(),
+  private readonly memoryProposals = new BotMemoryProposals(
+    () => this.saveRuntimeSoon(),
+    (event) => this.deps.emit(event),
+    () => this.now(),
+    async (botId, id) => this.deps.readBotMemory?.(botId, id) ?? null,
   )
   /** Working clocks of triggered work under a time limit, by request ID. */
   private readonly clocks = new Map<
@@ -4246,83 +4250,32 @@ export class BotManager {
   }
 
   /** Records a Bot memory an outside session proposed, for the Bot's panel to list. */
-  noteMemoryProposal(
-    sessionId: string,
-    entryId: string,
-    proposal: { title: string; description: string },
-  ): void {
+  noteMemoryProposal(sessionId: string, entryId: string, proposal: ProposalDraft): void {
     if (!this.loaded || this.disposed) return
     const botId = this.deps.sessions.botRefOf?.(sessionId)?.botId ?? this.botIdOfChat(sessionId)
     if (!botId || !this.bots.has(botId)) return
-    const list = this.memoryProposals.get(botId) ?? []
-    if (list.some((item) => item.sessionId === sessionId && item.entryId === entryId)) return
-    this.memoryProposals.set(botId, [
-      ...list,
-      {
-        sessionId,
-        entryId,
-        title: proposal.title,
-        description: proposal.description,
-        createdAt: this.now(),
-      },
-    ])
-    this.emitMemoryProposals(botId)
+    this.memoryProposals.note(botId, sessionId, entryId, proposal)
   }
 
-  /** Forgets a proposal once it was answered, wherever that happened. */
   dropMemoryProposal(sessionId: string, entryId: string): void {
-    for (const [botId, list] of [...this.memoryProposals.entries()]) {
-      const kept = list.filter((item) => item.sessionId !== sessionId || item.entryId !== entryId)
-      if (kept.length === list.length) continue
-      if (kept.length > 0) this.memoryProposals.set(botId, kept)
-      else this.memoryProposals.delete(botId)
-      this.emitMemoryProposals(botId)
-    }
+    this.memoryProposals.drop(sessionId, entryId)
   }
 
-  /**
-   * Answers a proposal listed for `botId` with `answer`, which writes or declines it in its
-   * session, then forgets it; one its session no longer holds is forgotten too.
-   */
-  async answerMemoryProposal(
-    botId: string,
-    sessionId: string,
-    entryId: string,
-    answer: () => Promise<void>,
-  ): Promise<void> {
+  /** Only the local session index can confirm that a proposal's source has gone. */
+  pruneMemoryProposals(gone: (sessionId: string) => boolean): void {
+    this.memoryProposals.removeWhere(({ sessionId }) => gone(sessionId))
+  }
+
+  async answerMemoryProposal(...args: Parameters<BotMemoryProposals['answer']>): Promise<void> {
     await this.load()
-    const listed = this.memoryProposals.get(botId) ?? []
-    if (!listed.some((item) => item.sessionId === sessionId && item.entryId === entryId)) {
-      throw notFound(t('session.waiting.memoryProposal.gone'))
-    }
-    try {
-      await answer()
-    } catch (error) {
-      if (
-        error instanceof HostError &&
-        error.code === 'not_found' &&
-        !isRecordDamaged(error.data)
-      ) {
-        this.dropMemoryProposal(sessionId, entryId)
-      }
-      throw error
-    }
-    this.dropMemoryProposal(sessionId, entryId)
+    await this.memoryProposals.answer(...args)
   }
 
   /** The Bot memories waiting for the user's answer, oldest first. */
   async listMemoryProposals(botId: string): Promise<BotMemoryProposal[]> {
     await this.load()
     if (!this.bots.has(botId)) throw notFound(`Bot ${botId} not found`)
-    return [...(this.memoryProposals.get(botId) ?? [])]
-  }
-
-  private emitMemoryProposals(botId: string): void {
-    this.deps.emit({
-      type: 'bot.memoryProposals',
-      botId,
-      proposals: [...(this.memoryProposals.get(botId) ?? [])],
-    })
+    return this.memoryProposals.list(botId)
   }
 
   /** Stamps when work started waiting on a card, and forgets it once it no longer waits. */
@@ -10117,6 +10070,7 @@ export class BotManager {
       this.chatUnreadArmed.delete(sessionId)
       await this.moveChatCardsToMain(botId, sessionId)
       await this.channelReplies.dropChat(botId, sessionId)
+      this.memoryProposals.drop(sessionId)
       this.retiringMainSessions.add(sessionId)
       try {
         await this.deps.sessions.deleteSession(sessionId).catch(() => {})
@@ -17792,6 +17746,7 @@ export class BotManager {
   /** Settles active requests as failed if a local work session disappears mid-run, and drops already-ended records. */
   async onLocalSessionRemoved(sessionId: string): Promise<void> {
     if (!this.loaded || this.disposed) return
+    this.memoryProposals.drop(sessionId)
     const affected = [...this.requests.values()].filter(
       (r) =>
         r.targetHostId === null &&
