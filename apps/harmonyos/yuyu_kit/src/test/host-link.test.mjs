@@ -473,6 +473,7 @@ test('resume preserves read requests, retransmits unread requests with fresh wir
 });
 
 test('resume never repeats a worktree retry or skip, even when the host did not read it', async t => {
+  // src/remote-host/server.ts:2285,2738 (resume cursor) and src/agent-host/host.ts:12427-12431 (list without since).
   const f = await fixture(t, round => round > 1 ? { resumed: { request: 0 } } : {});
   const actions = ['worktrees.retrySetup', 'worktrees.skipSetup'].map((method, i) =>
     f.link.send(JSON.stringify({ type: 'request', id: 41 + i, method, params: { sessionId: 's' + i } }))

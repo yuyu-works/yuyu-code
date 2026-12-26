@@ -35,16 +35,21 @@ function phone(t, state = 'setup-failed') {
     }
   }, id => cancelled.push(id));
   store.clients = new Map([['mac', client]]);
+  // src/agent-host/host.ts:4613-4614, without the optional list revision.
   function push(...args) {
-    client.receive({ type: 'session.summary', summary: summary(...args) });
+    client.receive({ type: 'event', event: { type: 'session.summary', summary: summary(...args) } });
   }
   push(state);
   const f = { store, sent, cancelled, push, client };
   t.after(() => { f.card?.aboutToDisappear(); client.close(); });
+  // src/agent-host/rpc.ts:735 and sessions.ts:47792-47804. A void result drops out of JSON.
   f.reply = async (result, req = sent.at(-1)) => {
-    client.receive({ type: 'response', id: req.id, result });
+    client.receive(JSON.stringify({ type: 'response', id: req.id, result }));
     await settle();
   };
+  // src/agent-host/worktrees/manager.ts:287-293. The host reports offsets even for a full read.
+  f.log = (log, req) => f.reply({ log, start: 0, end: log.length }, req);
+  // src/agent-host/rpc.ts:678-682, 726-730 and 742.
   f.refuse = async code => {
     client.receive({ type: 'error', id: sent.at(-1).id, error: { code, message: 'refused' } });
     await settle();
@@ -69,11 +74,15 @@ function phone(t, state = 'setup-failed') {
   return f;
 }
 
+// Relevant fields from src/agent-host/sessions.ts:3125-3144,3177-3187,3235 and 47604-47618.
+// Failure fields follow src/agent-host/worktrees/manager.ts:452,500-504.
 function summary(state, id = 'a', message = 'initial failure', extra = {}) {
   const failure = state === 'setup-failed' ? { stage: 'setup', message, exitCode: 17 } : undefined;
   return {
     id, projectPath: '/p', agentId: 'agent', status: 'ready', createdAt: 1, updatedAt: 2,
-    worktree: { path: '/w/' + id, branch: id, state, failure, ...extra },
+    title: 'Session', pinnedAt: null, archivedAt: null,
+    worktree: { path: '/w/' + id, branch: id, base: 'main', baseOid: 'a'.repeat(40), state,
+      ...(failure ? { failure } : {}), ...extra },
   };
 }
 
@@ -82,7 +91,7 @@ for (const [button, change] of [['Skip', 'setup'], ['Retry', 'setup'], ['Retry',
   test(button + ' queued behind an attachment checks for a change to ' + change, async t => {
     const f = phone(t);
     const card = f.show();
-    await f.reply({ log: 'failed' });
+    await f.log('failed');
     // Keep HostLink's real send queue. Record every write to the connection, before any response.
     const link = new HostLink({}, {}, {});
     const writes = [];
@@ -132,14 +141,14 @@ test('setup log reads use the local session id and reject a malformed answer', a
 test('retry sends once and waits for the computer even after the void reply', async t => {
   const f = phone(t);
   const card = f.show();
-  await f.reply({ log: 'failed to install' });
+  await f.log('failed to install');
   assert.match(textOn(card), /failed to install/);
   const retry = f.button('Retry');
   retry.press();
   retry.press();
   assert.deepEqual(f.sent.map(r => r.method), ['worktrees.setupLog', 'worktrees.retrySetup']);
   assert.deepEqual(f.sent[1].params, { sessionId: 'a' });
-  await f.reply(null);
+  await f.reply();
   assert.match(textOn(card), /Couldn't prepare/);
   assert.equal(f.button('Retry'), undefined);
   f.push('setup');
@@ -155,7 +164,7 @@ for (const order of ['reply first', 'event first']) {
     await f.reply({ log: 'old error', start: 0, end: 9 });
     f.press('Retry');
     const retry = f.sent.at(-1);
-    if (order === 'reply first') await f.reply(null);
+    if (order === 'reply first') await f.reply();
     f.push('setup-failed', 'b');
     assert.match(textOn(card), /Waiting/);
     assert.equal(f.sent.length, 2);
@@ -163,8 +172,8 @@ for (const order of ['reply first', 'event first']) {
     assert.doesNotMatch(textOn(card), /Waiting|old error/);
     assert.equal(f.sent.at(-1).method, 'worktrees.setupLog');
     assert.deepEqual(f.sent.at(-1).params, { sessionId: 'a' });
-    await f.reply({ log: 'new output' });
-    if (order === 'event first') await f.reply(null, retry);
+    await f.log('new output');
+    if (order === 'event first') await f.reply(undefined, retry);
     t.mock.timers.tick(16000);
     assert.equal(f.sent.length, 3);
     assert.match(textOn(card), /new output/);
@@ -176,51 +185,87 @@ for (const order of ['reply first', 'event first']) {
 test('even an identical failure invalidates an open skip dialog before rendering', async t => {
   const f = phone(t);
   f.show();
-  await f.reply({ log: 'previous' });
+  await f.log('previous');
   f.press('Skip');
   f.push('setup-failed');
   f.dialog.secondaryButton.action();
   assert.deepEqual(f.sent.map(r => r.method), ['worktrees.setupLog', 'worktrees.setupLog']);
 });
 
-for (const result of ['ready', 'setup-failed', 'late']) {
+// src/agent-host/sessions.ts:3430-3439,3466-3467. summaryLookup returns { summary } or { summary: null }.
+// closedView (12085) in sessions.snapshot does not include the worktree.
+for (const result of ['ready', 'setup', 'setup-failed', 'late']) {
   test('a reply without an event checks state once: ' + result, async t => {
     const f = phone(t);
     const card = f.show();
-    await f.reply({ log: 'previous' });
+    await f.log('previous');
     f.press('Retry');
-    await f.reply(null);
+    await f.reply();
     t.mock.timers.tick(15000);
     const check = f.sent.at(-1);
-    assert.equal(check.method, 'sessions.snapshot');
-    assert.deepEqual(check.params, { sessionId: 'a', from: Number.MAX_SAFE_INTEGER });
+    assert.equal(check.method, 'sessions.summary');
+    assert.deepEqual(check.params, { sessionId: 'a' });
     assert.match(textOn(card), /Waiting/);
     if (result === 'late') f.push('setup-failed', 'a', 'newer failure');
-    await f.reply({ session: summary(result === 'late' ? 'ready' : result) }, check);
+    await f.reply({ summary: summary(result === 'late' ? 'ready' : result) }, check);
     if (result === 'ready') assert.equal(textOn(card), '');
-    else {
+    else if (result === 'setup') {
+      assert.match(textOn(card), /Preparing the worktree/);
+      assert.equal(f.button('Retry'), undefined);
+      await f.log('installing');
+      assert.match(textOn(card), /installing/);
+      card.aboutToDisappear();
+    } else {
       assert.match(textOn(card), result === 'late' ? /newer failure/ : /initial failure/);
       assert.deepEqual(f.sent.at(-1).params, { sessionId: 'a' });
-      await f.reply({ log: 'fresh output' });
+      await f.log('fresh output');
       assert.match(textOn(card), /fresh output/);
       assert.ok(f.button('Retry'));
     }
     t.mock.timers.tick(61000);
-    assert.equal(f.sent.filter(r => r.method === 'sessions.snapshot').length, 1);
+    assert.equal(f.sent.filter(r => r.method === 'sessions.summary').length, 1);
     assert.equal(f.sent.filter(r => r.method === 'worktrees.retrySetup').length, 1);
+  });
+}
+
+for (const problem of ['timeout', 'missing', 'wrong id', 'connection changed', 'session changed']) {
+  test('a summary check cannot confirm a retry after ' + problem, async t => {
+    const f = phone(t);
+    const card = f.show();
+    await f.log('failed');
+    f.press('Retry');
+    await f.reply();
+    t.mock.timers.tick(15000);
+    const check = f.sent.at(-1);
+    if (problem === 'timeout') {
+      t.mock.timers.tick(14999);
+      assert.match(textOn(card), /Waiting/);
+      t.mock.timers.tick(1);
+      await settle();
+      assert.ok(f.cancelled.includes(check.id));
+    }
+    if (problem === 'connection changed') f.store.accountConnectionEpoch++;
+    if (problem === 'session changed') f.store.activeSessionId = 'mac/b';
+    await f.reply({ summary: problem === 'missing' ? null : summary('ready', problem === 'wrong id' ? 'b' : 'a') }, check);
+    assert.equal(f.store.sessions[0].worktree.state, 'setup-failed');
+    if (!problem.endsWith('changed')) {
+      assert.match(textOn(card), /Couldn't confirm/);
+      assert.ok(f.button('Retry'));
+    }
+    assert.equal(f.sent.filter(r => r.method === 'sessions.summary').length, 1);
   });
 }
 
 test('a second failure replaces the first even before the retry reply', async t => {
   const f = phone(t);
   const card = f.show();
-  await f.reply({ log: 'old error' });
+  await f.log('old error');
   f.press('Retry');
   const retry = f.sent.at(-1);
   f.push('setup-failed', 'a', 'second error');
   assert.match(textOn(card), /second error/);
-  await f.reply({ log: '' });
-  await f.reply(null, retry);
+  await f.log('');
+  await f.reply(undefined, retry);
   assert.doesNotMatch(textOn(card), /old error|confirm|Waiting/);
   assert.ok(f.button('Retry'));
 });
@@ -228,14 +273,14 @@ test('a second failure replaces the first even before the retry reply', async t 
 test('another device can retry and fail again while the previous log is in flight', async t => {
   const f = phone(t);
   const card = f.show();
-  await f.reply({ log: 'old' });
+  await f.log('old');
   f.push('setup');
   assert.match(textOn(card), /Preparing/);
   const preparing = f.sent.at(-1);
   f.push('setup-failed', 'a', 'second failure');
   assert.match(textOn(card), /second failure/);
-  await f.reply({ log: 'final error' });
-  await f.reply({ log: 'stale' }, preparing);
+  await f.log('final error');
+  await f.log('stale', preparing);
   assert.match(textOn(card), /final error/);
   assert.doesNotMatch(textOn(card), /old|stale/);
   assert.ok(f.button('Retry'));
@@ -244,7 +289,7 @@ test('another device can retry and fail again while the previous log is in fligh
 test('skip requires confirmation for this failure and waits for the ready event', async t => {
   const f = phone(t);
   const card = f.show();
-  await f.reply({ log: '' });
+  await f.log('');
   f.press('Skip');
   assert.ok(f.dialog, 'Skip must ask for confirmation');
   assert.match(f.dialog.message, /queued messages may be sent immediately/i);
@@ -265,7 +310,7 @@ test('skip requires confirmation for this failure and waits for the ready event'
 test('the Chinese skip dialog covers queued messages and an unanswered first message', async t => {
   const f = phone(t);
   f.show().lang = 'zh-CN';
-  await f.reply({ log: '' });
+  await f.log('');
   f.press('跳过');
   assert.match(f.dialog.message, /排队.*可能.*立即发出/);
   assert.match(f.dialog.message, /第一条消息.*没有回应.*再发一次/);
@@ -275,14 +320,14 @@ for (const reason of ['offline', 'timeout', 'refused', 'no state change']) {
   test('no optimistic retry and controls recover after ' + reason, async t => {
     const f = phone(t);
     const card = f.show();
-    await f.reply({ log: '' });
+    await f.log('');
     f.store.failSend = reason === 'offline';
     f.press('Retry');
     if (reason === 'refused') await f.refuse('restricted');
     if (reason === 'no state change') {
-      await f.reply(null);
+      await f.reply();
       t.mock.timers.tick(15000);
-      assert.equal(f.sent.at(-1).method, 'sessions.snapshot');
+      assert.equal(f.sent.at(-1).method, 'sessions.summary');
       await f.refuse('busy');
     }
     t.mock.timers.tick(61000);
@@ -298,7 +343,7 @@ for (const reason of ['offline', 'timeout', 'refused', 'no state change']) {
 test('late output and a pending skip confirmation cannot follow a session switch', async t => {
   const f = phone(t);
   const card = f.show();
-  await f.reply({ log: 'first session' });
+  await f.log('first session');
   f.press('Skip');
   const confirm = f.dialog.secondaryButton.action;
   f.push('setup');
@@ -308,8 +353,8 @@ test('late output and a pending skip confirmation cannot follow a session switch
   card.sessionId = f.store.activeSessionId = f.store.readySession = 'mac/b';
   f.store.syncSelection();
   textOn(card);
-  await f.reply({ log: 'new session' });
-  await f.reply({ log: 'late answer' }, late);
+  await f.log('new session');
+  await f.log('late answer', late);
   confirm();
   assert.match(textOn(card), /new session/);
   assert.doesNotMatch(textOn(card), /first session|late answer/);
@@ -336,7 +381,7 @@ test('older computers show the failure tail without any unsupported buttons', as
 test('reconnecting rechecks support without resending an unconfirmed skip', async t => {
   const f = phone(t);
   const card = f.show();
-  await f.reply({ log: '' });
+  await f.log('');
   f.press('Skip');
   f.dialog.secondaryButton.action();
   const skip = f.sent.at(-1);
@@ -345,8 +390,8 @@ test('reconnecting rechecks support without resending an unconfirmed skip', asyn
   assert.equal(controls(card).length, 0);
   f.store.hosts = [{ id: 'mac', signal: 'connected' }];
   textOn(card);
-  await f.reply({ log: 'still failed' });
-  await f.reply(null, skip);
+  await f.log('still failed');
+  await f.reply(undefined, skip);
   assert.match(textOn(card), /still failed/);
   assert.ok(f.button('Retry'));
   assert.deepEqual(f.sent.map(r => r.method), ['worktrees.setupLog', 'worktrees.skipSetup', 'worktrees.setupLog']);
@@ -357,11 +402,12 @@ test('a failed log read can be retried without running setup, external worktrees
   const card = f.show();
   assert.match(textOn(card), /Creating/);
   assert.equal(f.sent.length, 0);
-  f.push('setup-failed', 'a', '', { externalWorktree: true, failure: { stage: 'setup', timedOut: true } });
+  f.push('setup-failed', 'a', '', { externalWorktree: true,
+    failure: { stage: 'setup', exitCode: null, message: 'timeout', timedOut: true, minutes: 5 } });
   assert.match(textOn(card), /timed out/);
   await f.refuse('busy');
   f.press('Reload output');
-  await f.reply({ log: '' });
+  await f.log('');
   assert.equal(f.button('Retry'), undefined);
   f.press('Show output');
   assert.match(textOn(card), /No output yet/);
@@ -371,9 +417,9 @@ test('a failed log read can be retried without running setup, external worktrees
 
 test('a copy failure shows its own detail instead of the previous command log', async t => {
   const f = phone(t);
-  f.push('setup-failed', 'a', '', { failure: { stage: 'copy', message: 'missing local file' } });
+  f.push('setup-failed', 'a', '', { failure: { stage: 'copy', exitCode: null, message: 'missing local file' } });
   const card = f.show();
-  await f.reply({ log: 'previous command failed' });
+  await f.log('previous command failed');
   assert.match(textOn(card), /missing local file/);
   assert.doesNotMatch(textOn(card), /previous command/);
   assert.ok(f.button('Retry'));
@@ -382,7 +428,7 @@ test('a copy failure shows its own detail instead of the previous command log', 
 test('a stale dialog cannot skip a newer failure before the next render', async t => {
   const f = phone(t);
   f.show();
-  await f.reply({ log: 'failed' });
+  await f.log('failed');
   f.press('Skip');
   f.push('setup-failed', 'a', 'new failure');
   f.dialog.secondaryButton.action();
@@ -427,8 +473,8 @@ test('late replacement output cannot overwrite a new failure', async t => {
   assert.ok(late);
   f.push('setup-failed');
   textOn(card);
-  await f.reply({ log: 'failed again' });
-  await f.reply({ log: 'stale' }, late);
+  await f.log('failed again');
+  await f.log('stale', late);
   assert.match(textOn(card), /failed again/);
   assert.doesNotMatch(textOn(card), /stale/);
 });

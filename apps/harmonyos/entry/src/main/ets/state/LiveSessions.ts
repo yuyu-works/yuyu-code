@@ -3339,12 +3339,13 @@ export class LiveSessions {
     return this.setupFailures.get(sessionId) ?? 0;
   }
 
-  // A state-only snapshot may predate other changes. Keep just the worktree, on the latest summary.
-  worktreeSetupEvent(update: LiveSessionUpdate): WireObject {
-    const session = update.sessionState;
-    const previous = session === undefined ? undefined : this.summaries.get(session.id);
-    if (previous === undefined || !session?.worktree?.state) throw new Error('Missing worktree state');
-    const raw = object(object(update.result).session);
+  // Only sessions.summary carries worktree state. Preserve unrelated changes since the lookup.
+  worktreeSetupEvent(sessionId: string, update: LiveSessionUpdate): WireObject {
+    const raw = optionalObject(object(update.result).summary);
+    const previous = this.summaries.get(sessionId);
+    if (raw?.id !== sessionId || previous === undefined || !mapSessionWorktree(raw.worktree)?.state) {
+      throw new Error('Missing or mismatched worktree summary');
+    }
     const summary = withSessionChanges(previous, { worktree: raw.worktree });
     return { type: 'session.summary', summary };
   }

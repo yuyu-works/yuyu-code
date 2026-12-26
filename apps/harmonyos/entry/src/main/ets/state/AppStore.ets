@@ -10911,10 +10911,16 @@ export class AppStore implements BotGrantLabelStore {
   async recheckWorktreeSetup(id: string, current: () => boolean): Promise<void> {
     const target = this.setupTarget(id);
     const opened = this.openGeneration;
-    const update = await target.client.call(target.client.wire.sessionState(target.id));
-    if (opened !== this.openGeneration || this.activeSessionId !== id || !this.sameSessionConnection(id, target) ||
-        !this.isLive(id) || !current()) return;
-    target.client.receive(target.client.wire.worktreeSetupEvent(update));
+    const request = target.client.wire.sessionSummary(target.id);
+    const timer = setTimeout((): void => target.client.cancelRequest(request.id, 'Request timed out'), 15000);
+    try {
+      const update = await target.client.call(request);
+      if (opened !== this.openGeneration || this.activeSessionId !== id || !this.sameSessionConnection(id, target) ||
+          !this.isLive(id) || !current()) return;
+      target.client.receive(target.client.wire.worktreeSetupEvent(target.id, update));
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   canRunWorktreeSetup(id: string): boolean {
