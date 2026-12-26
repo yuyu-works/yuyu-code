@@ -42,7 +42,7 @@ import {
   type PluginAppVersion,
   type PluginManifest,
 } from './manifest'
-import { parseServers, type PortableServer } from './mcp'
+import { parseServers, serverConsent, type PortableServer } from './mcp'
 import { withIcons } from './slots'
 
 /** A file of a package, by its path inside it with `/` between its parts. */
@@ -416,7 +416,7 @@ export function readPackage(
     kettu: kettu?.kettu ?? null,
     icon: readIcon(files),
     skills,
-    servers: servers.map(({ name, type, runs }) => ({ name, type, runs })),
+    servers: servers.map(serverConsent),
     commands,
     roles: folder('roles'),
     workflows: folder('workflows'),

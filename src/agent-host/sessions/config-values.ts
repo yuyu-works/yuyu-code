@@ -2,6 +2,14 @@
 
 import type { StartNotice } from '@shared/agent-host'
 import { canonicalClaudeModel, type HarnessId } from '@shared/agents'
+import { workflowPermissionOfGrantLevel } from '@shared/bot-grants'
+import { readStartValues } from '@shared/bot-read-agents'
+import {
+  workflowPermissionForRank,
+  workflowPermissionRank,
+  type WorkflowPermissionMode,
+} from '@shared/permission-modes'
+import { askingModeForScope } from '@shared/routines'
 import { harnessOf, type AgentId, type ConfigOption, type PermissionOption } from '@shared/thread'
 import { MODE_OPTION as AGY_MODE_OPTION } from '../acp/agy-plan'
 import { GROK_MODE_OPTION } from '../acp/grok-access'
@@ -9,8 +17,10 @@ import { OMP_MODE_OPTION } from '../acp/omp-access'
 import { CONFIG as PI_CONFIG } from '../pi/options'
 import {
   isValueOf,
+  mergeStartValues,
   resolveModelChoiceValue,
   resolveStartOption,
+  startModeIn,
   type ReplacedValue,
 } from '../agent-options'
 import {
@@ -19,9 +29,22 @@ import {
 } from '../claude/config'
 import { MODE_ID as CODEX_MODE_ID } from '../codex/config'
 import { CONFIG as DSH_CONFIG } from '../dsh/options'
-import { isInactiveWhenMissing } from '../config-notice'
+import { isInactiveWhenMissing, lostValues, lostValuesMessage } from '../config-notice'
+import { HostError } from '../errors'
+import { t } from '../i18n'
+import { SYNTHETIC_MODE_ID } from '../session-updates'
 import type { LastRequest } from '../outside-sessions'
-import type { OutsideValues } from '../storage'
+import {
+  FULL_ACCESS_RANK,
+  isRanked,
+  modeRank,
+  STARTED_MAX,
+  unrankedModeAllowed,
+} from '../started-mode'
+import type { OutsideValues, PendingCarry, SessionRecord } from '../storage'
+import type { SessionManagerDeps } from './deps'
+import type { Live } from './live'
+import { stricterRank, takeoverMode } from './switch-back'
 
 /** The values a session's last request outside Kettu ran with, to take on its first attach. */
 export function outsideValuesOf(last: LastRequest): OutsideValues | null {
@@ -214,6 +237,198 @@ export function modeOptionId(agentId: AgentId): string | null {
     default:
       return null
   }
+}
+
+/** The switch composer sends only the changed values. Supply the target's own defaults first. */
+function firstStartValues(
+  live: Live,
+  picks: Record<string, string | boolean>,
+  deps: Pick<SessionManagerDeps, 'options' | 'settings'>,
+): Record<string, string | boolean> {
+  const { agentId, provider } = live.record
+  const entry = deps.options?.get(agentId)
+  const config = entry?.config ?? []
+  const mode = config.find((option) => option.category === 'mode' && option.type === 'select')
+  const configured = startModeIn(deps.settings(), agentId)
+  const remembered = deps.options?.rememberedOf(agentId) ?? {}
+  const defaults: Record<string, string | boolean> = {}
+  for (const option of config) {
+    if (option.category === 'mode' || (option.category === 'model' && !provider)) {
+      defaults[option.id] = option.value
+      const value = remembered[option.id]
+      if (value !== undefined && !isValueOf(option, value)) delete remembered[option.id]
+    }
+    if (provider && option.category === 'model') delete remembered[option.id]
+  }
+  if (provider) delete remembered.model
+  const start =
+    configured && (!mode || isValueOf(mode, configured))
+      ? { [mode?.id ?? modeOptionId(agentId) ?? 'mode']: configured }
+      : undefined
+  return mergeStartValues(config, defaults, remembered, start, picks)
+}
+
+/** A pending first prompt has no history to hand over. Only the new agent's picks apply. */
+export function resetFirstStart(
+  live: Live,
+  carry: PendingCarry,
+  deps: Pick<SessionManagerDeps, 'options' | 'settings'>,
+  stripModes: (values: Record<string, string | boolean>) => Record<string, string | boolean>,
+  allowFullAccess: boolean,
+): void {
+  const { record, startedMode: hold, routineScope: scope } = live
+  const { agentId } = record
+  const harness = harnessOf(agentId)
+  const policy = live.taskPermission ?? record.permissionPolicy
+  const from = live.first?.from
+  const tier = policy?.level ? workflowPermissionRank(policy.level) : undefined
+  let limit = stricterRank(carry.maxRank, policy?.readOnly ? 1 : tier)
+  // Remote starts may omit permissionMode even on a ranked agent. A mode pick is no grant.
+  if (!tier && (record.remoteStartedBy || (from?.hostId && !hold))) limit = 1
+  if (hold?.scope === 'cross-scope') limit = stricterRank(limit, STARTED_MAX)
+  if (from?.ceiling) {
+    const senderRank = workflowPermissionRank(workflowPermissionOfGrantLevel(from.ceiling))
+    limit = stricterRank(limit, senderRank)
+  }
+  limit = stricterRank(limit, hold?.starter ?? undefined)
+  limit = stricterRank(limit, hold?.ceiling ?? undefined)
+  const read = scope?.level === 'read' || policy?.readOnly
+  const level = read ? 'read' : scope?.level
+  const asking = level ? askingModeForScope(agentId, level) : null
+  // scopedStartValues removed the target's mode keys, including cached and synthetic ids.
+  const picks = carry.values ?? {}
+  const values = firstStartValues(live, picks, deps)
+  const scoped = stripModes(values)
+  const key = Object.keys(values).findLast((id) => id === 'mode' || !(id in scoped))
+  const raw = key ? values[key] : undefined
+  let mode = typeof raw === 'string' && raw ? raw : asking
+  if (level) {
+    const rank = asking && isRanked(harness) ? modeRank(harness, asking) : null
+    limit = stricterRank(limit, rank ?? 1)
+  }
+  if (!mode && (hold || limit)) mode = askingModeForScope(agentId, 'read')
+  if (mode && isRanked(harness)) {
+    mode = takeoverMode(
+      harness,
+      mode,
+      limit ?? FULL_ACCESS_RANK,
+      allowFullAccess,
+      { ...carry, values },
+      new Set([key ?? 'mode']),
+    )
+  } else if (mode && limit && !unrankedModeAllowed(mode, limit)) {
+    mode = askingModeForScope(agentId, 'read')
+  }
+
+  delete record.carry
+  delete live.rememberedModeKeys
+  delete live.inheritedModeKeys
+  delete live.skipRememberKeys
+  delete live.externalConfigChanged
+  delete live.explicitStartCategories
+  live.sessionAlwaysAllow = false
+  delete record.sessionAlwaysAllow
+  live.startValues = { ...scoped }
+  if (limit && limit < FULL_ACCESS_RANK) {
+    live.startValues = readStartValues(agentId, live.startValues)
+    if ('auto_approve' in live.startValues) live.startValues.auto_approve = false
+  }
+  delete live.startValues.mode
+  if (mode) live.startValues[modeOptionId(agentId) ?? key ?? 'mode'] = mode
+  live.explicitStartKeys = new Set(Object.keys(live.startValues))
+  live.skipRememberKeys = new Set(
+    Object.keys(live.startValues).filter((id) => picks[id] !== live.startValues[id]),
+  )
+  if (typeof picks.model === 'string') live.explicitStartCategories = new Set(['model'])
+  record.pendingFirstStart = true
+  record.config = { ...live.startValues }
+  live.routineMode = level ? mode : null
+  if (hold || (limit && !scope)) {
+    live.startedMode = {
+      ...hold,
+      scope: hold?.scope ?? 'same-scope',
+      starter: limit ?? null,
+      ceiling: hold?.ceiling === null ? null : (limit ?? null),
+      wanted: mode,
+      explicitPlan: mode === 'plan' ? true : undefined,
+    }
+  }
+}
+
+/** Pending choices outrank a partial preview or a refused session's own defaults. */
+export function savedConfigMode(
+  record: SessionRecord,
+  own: readonly ConfigOption[],
+  options: SessionManagerDeps['options'],
+): string | undefined {
+  const mode = own.find((option) => option.category === 'mode')?.value
+  if (!record.pendingFirstStart && typeof mode === 'string') return mode
+  const saved = record.config
+  if (!saved) return undefined
+  const knownId = modeOptionId(record.agentId)
+  if (knownId !== null && typeof saved[knownId] === 'string') return saved[knownId]
+  if (typeof saved[SYNTHETIC_MODE_ID] === 'string') return saved[SYNTHETIC_MODE_ID]
+  if (record.pendingFirstStart && typeof saved.mode === 'string') return saved.mode
+  const cached = options?.get(record.agentId)?.config ?? []
+  const cachedMode = cached.find((option) => option.category === 'mode')
+  const cachedValue = cachedMode ? saved[cachedMode.id] : undefined
+  return typeof cachedValue === 'string' ? cachedValue : undefined
+}
+
+/** A reopened session no longer has the in-memory hold. Its saved choice may only narrow it. */
+export function pendingStartPermission(
+  record: SessionRecord,
+  ceiling: WorkflowPermissionMode,
+): WorkflowPermissionMode {
+  const harness = harnessOf(record.agentId)
+  const mode = savedConfigMode(record, [], undefined)
+  const rank = mode && isRanked(harness) ? modeRank(harness, mode) : null
+  if (rank === null) return 'ask'
+  return rank < workflowPermissionRank(ceiling) ? workflowPermissionForRank(rank) : ceiling
+}
+
+/** Recover the requested options even when the stored thread has no config to compare. */
+export function restoredOptions(
+  values: Record<string, string | boolean>,
+  config: readonly ConfigOption[],
+  initialConfig: readonly ConfigOption[],
+  cached: readonly ConfigOption[],
+): ConfigOption[] {
+  const wanted: ConfigOption[] = []
+  for (const [id, value] of Object.entries(values)) {
+    const resolved =
+      resolveStartOption(config, id, value, { carryThoughtLevel: false }) ??
+      resolveStartOption(initialConfig, id, value, { carryThoughtLevel: false }) ??
+      resolveStartOption(cached, id, value, { carryThoughtLevel: false })
+    if (resolved && !wanted.some((option) => option.id === resolved.option.id)) {
+      wanted.push({ ...resolved.option, value: resolved.value })
+    }
+  }
+  return wanted
+}
+
+/** Only release the saved start after the agent confirms its permission controls. */
+export function finishFirstStart(
+  live: Live,
+  config: readonly ConfigOption[],
+  values: Record<string, string | boolean>,
+  restored?: readonly ConfigOption[],
+): void {
+  const { record } = live
+  if (!record.pendingFirstStart) return
+  const mode = values[modeOptionId(record.agentId) ?? 'mode'] ?? values[SYNTHETIC_MODE_ID]
+  if (
+    (mode && !config.some((option) => option.category === 'mode' && option.value === mode)) ||
+    (values.auto_approve === false &&
+      !config.some((option) => option.id === 'auto_approve' && option.value === false))
+  ) {
+    throw new HostError('restricted', t('session.startedModeFailed', { agent: record.agentId }))
+  }
+  if (restored) {
+    const detail = lostValuesMessage(lostValues(restored, config))
+    if (detail) throw new HostError('agent_error', detail)
+  }
+  delete record.pendingFirstStart
 }
 
 /** The values a prepared session was meant to start with and does not hold, and why. */
