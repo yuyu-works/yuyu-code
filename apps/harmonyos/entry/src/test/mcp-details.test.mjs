@@ -26,6 +26,9 @@ function detail(overrides = {}) {
     hostId: 'A', serverId: server.id, palette: {}, strings: { language: 'en' },
     alive: true, server, store, loading: false,
   });
+  page.syncSettingsDraft(server);
+  library(store, () => ({ marketplace: { mcp: [writes.length
+    ? protocol.encodeMcpLibraryServerForPut(writes.at(-1)) : server.raw] } }));
   return { page, store, server, writes, messages };
 }
 
@@ -227,4 +230,134 @@ test('a call list cannot cross computers even when the filters are identical', a
   await first;
   assert.deepEqual(page.calls, []);
   assert.equal(page.callsLoading, false);
+});
+
+test('an update check refreshes the server and each switch merges into a new read', async () => {
+  const { page, store, server, writes } = detail({ agents: ['one', 'two'] });
+  const current = { ...server.raw, spec: { type: 'stdio', command: 'second', vendor: true } };
+  library(store, () => ({ marketplace: { mcp: [current] } }));
+  await page.handleCheckUpdates();
+  assert.equal(page.server.spec.command, 'second');
+  assert.equal(page.editCommand, 'second');
+  current.spec = { ...current.spec, command: 'third' };
+  current.run = { idleMinutes: 17, extension: 42 };
+  current.projects = { mode: 'only', paths: ['/work'], extra: true };
+  current.future = 'kept';
+  page.toggleServerOn(false);
+  await settle();
+  const saved = protocol.encodeMcpLibraryServerForPut(writes[0]);
+  assert.equal(saved.on, false);
+  assert.equal(saved.spec.command, 'third');
+  assert.equal(saved.spec.vendor, true);
+  assert.deepEqual(saved.run, current.run);
+  assert.deepEqual(saved.projects, current.projects);
+  assert.equal(saved.future, 'kept');
+  current.toolsOff = ['other'];
+  page.toggleTool('read', false);
+  await settle();
+  assert.deepEqual(writes.at(-1).toolsOff, ['other', 'read']);
+  assert.equal(writes.at(-1).on, true);
+  current.agents = ['one', 'two', 'three'];
+  page.toggleAgent('two');
+  await settle();
+  assert.deepEqual(writes.at(-1).agents, ['one', 'three']);
+  current.spec = { type: 'stdio', command: 'last' };
+  page.hasTerminalTakeover = () => true;
+  await page.toggleAlsoInTerminal(false);
+  assert.equal(writes.at(-1).spec.command, 'last');
+  assert.equal(writes.at(-1).terminal, false);
+});
+
+test('missing, unreadable and late MCP reads never write a cached entry', async () => {
+  const { page, store, server, writes } = detail();
+  for (const read of [() => ({}), () => { throw new Error('offline'); }]) {
+    library(store, read);
+    page.toggleServerOn(false);
+    await settle();
+    assert.equal(writes.length, 0);
+    assert.match(page.errorText, /verify|save/i);
+    assert.equal(page.server.on, true);
+  }
+  const late = Promise.withResolvers();
+  library(store, () => late.promise);
+  page.toggleServerOn(false);
+  page.hostId = 'B';
+  library(store, () => ({ marketplace: { mcp: [server.raw] } }));
+  page.targetChanged();
+  late.resolve({ marketplace: { mcp: [server.raw] } });
+  await settle();
+  assert.equal(writes.length, 0);
+  library(store, () => ({ marketplace: { mcp: [] } }));
+  page.toggleServerOn(false);
+  await settle();
+  assert.equal(writes.length, 0);
+  assert.match(textOn(page), /Server removed/);
+  page.toggleServerOn(false);
+  await settle();
+  assert.equal(writes.length, 0);
+});
+
+test('an update check confirming removal retires the old switches', async () => {
+  const { page, store, writes } = detail();
+  library(store, () => ({ marketplace: { mcp: [] } }));
+  await page.handleCheckUpdates();
+  assert.match(textOn(page), /Server removed/);
+  page.toggleTool('read', false);
+  await settle();
+  assert.equal(writes.length, 0);
+});
+
+test('a slow refresh updates clean fields and a conflicting command needs another Save', async () => {
+  const { page, store, server, writes } = detail();
+  const late = Promise.withResolvers();
+  library(store, () => late.promise);
+  const refresh = page.loadAll();
+  page.tab = 'settings';
+  const command = all(page, 'TextInput')[0].onChange[0];
+  command('mine --test');
+  const latest = { ...server.raw, spec: { type: 'stdio', command: 'theirs' }, run: { idleMinutes: 20 } };
+  late.resolve({ marketplace: { mcp: [latest] } });
+  await refresh;
+  assert.equal(page.editCommand, 'mine --test');
+  assert.equal(page.editIdleMinutes, '20');
+  page.saveSettingsForm();
+  await settle();
+  assert.equal(writes.length, 0);
+  assert.match(page.errorText, /changed/i);
+  assert.equal(page.editCommand, 'mine --test');
+  latest.run = { idleMinutes: 32, startSeconds: 44, mode: 'folder' };
+  page.saveSettingsForm();
+  await settle();
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].spec.command, 'mine');
+  assert.deepEqual(writes[0].spec.args, ['--test']);
+  assert.deepEqual(writes[0].run, latest.run);
+  assert.equal(page.editRunMode, 'folder');
+});
+
+test('input typed during an MCP save stays dirty and saved fields follow the next refresh', async () => {
+  const { page, store, server, writes } = detail({ spec: { type: 'http', url: 'https://example.org/a' } });
+  const late = Promise.withResolvers();
+  store.putMcpLibraryServers = async (_host, [updated]) => { writes.push(updated); await late.promise; };
+  page.tab = 'settings';
+  const [url, idle, start] = all(page, 'TextInput').map(field => field.onChange[0]);
+  url('https://example.org/b');
+  idle('25');
+  page.saveSettingsForm();
+  await settle();
+  url('https://example.org/c');
+  start('75');
+  late.resolve();
+  await settle();
+  assert.equal(writes[0].spec.url, 'https://example.org/b');
+  const next = { ...server.raw, spec: { type: 'http', url: 'https://example.org/b' }, run: { idleMinutes: 30 } };
+  library(store, () => ({ marketplace: { mcp: [next] } }));
+  await page.loadAll();
+  assert.equal(page.editUrl, 'https://example.org/c');
+  assert.equal(page.editIdleMinutes, '30');
+  assert.equal(page.editStartSeconds, '75');
+  page.saveSettingsForm();
+  await settle();
+  assert.equal(writes.at(-1).spec.url, 'https://example.org/c');
+  assert.equal(writes.at(-1).run.startSeconds, 75);
 });
