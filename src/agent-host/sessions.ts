@@ -1796,6 +1796,7 @@ export class SessionManager {
       holdPendingFirst: (live, first) => this.holdPendingFirst(live, first),
       revive: (id) => this.revive(id),
       removeQueuedItem: (live, id) => this.removeQueuedItem(live, id, false),
+      discardHeldUnqueued: (id, itemId) => void this.discardHeldUnqueued(id, itemId),
       canResume: (id) =>
         !this.stopped && !this.isSessionArchived(id) && !this.isTeardownPending(id),
       refreshRelease: (from) => this.refreshRelease(from),

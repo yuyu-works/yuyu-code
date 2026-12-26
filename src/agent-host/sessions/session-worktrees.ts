@@ -99,6 +99,7 @@ export interface SessionWorktreesHost {
   holdPendingFirst(live: Live, first: NonNullable<Live['first']>): void
   revive(id: string): Promise<Live>
   removeQueuedItem(live: Live, id: string): void
+  discardHeldUnqueued(sessionId: string, itemId: string): void
   canResume(id: string): boolean
   refreshRelease(from: Live): void
   clearPromptPrefix(record: SessionRecord, scheduleSweep?: boolean): boolean
@@ -679,6 +680,7 @@ export class SessionWorktrees {
       () => {
         const record = this.host.records.get(sessionId)
         if (record?.origin !== 'routine') return
+        this.host.discardHeldUnqueued(sessionId, id)
         const live = this.host.live.get(sessionId)
         if (live) {
           this.host.removeQueuedItem(live, id)

@@ -31866,7 +31866,7 @@ describe('worktree first prompt protection under memory limit: 0 (#4599)', () =>
     expect(prompts).toEqual([])
   })
 
-  it('withdraws a cancelled Bot routine prompt even after idle release', async () => {
+  async function releasedRoutine() {
     const { sessions, target, fail, prompts } = await worktreeSession({ critical: true })
     const controller = new AbortController()
     const { id } = await sessions.createRun({
@@ -31881,10 +31881,30 @@ describe('worktree first prompt protection under memory limit: 0 (#4599)', () =>
     })
     fail()
     await vi.waitFor(() => expect(sessions.summary(id).status).toBe('closed'))
-    expect((await sessions.open(id)).session.queue).toHaveLength(1)
+    const { queue } = (await sessions.open(id)).session
+    expect(queue).toHaveLength(1)
+    return { sessions, id, controller, prompts, queue }
+  }
+
+  it('withdraws a cancelled Bot routine prompt even after idle release', async () => {
+    const { sessions, id, controller, prompts } = await releasedRoutine()
     controller.abort()
     await sessions.cancel(id)
     sessions.skipWorktreeSetup(id)
+    expect((await sessions.open(id)).session.queue).toEqual([])
+    expect(prompts).toEqual([])
+  })
+
+  it('cannot undo removal of a cancelled routine prompt after idle release', async () => {
+    const { sessions, id, controller, prompts, queue } = await releasedRoutine()
+    const [opening] = queue
+    if (!opening) throw new Error('Missing routine prompt')
+    await sessions.unqueue(id, opening.id, true)
+    controller.abort()
+    await sessions.cancel(id)
+    const { restored } = await sessions.restoreUnqueued(id, opening.id)
+    sessions.skipWorktreeSetup(id)
+    expect(restored).toBe(false)
     expect((await sessions.open(id)).session.queue).toEqual([])
     expect(prompts).toEqual([])
   })
