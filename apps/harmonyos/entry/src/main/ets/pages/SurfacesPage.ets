@@ -25,7 +25,7 @@ import { HOST_FOREGROUND_KEY } from '../entryability/EntryAbility';
 import {
   APPEARANCE_KEY_TERMINAL_LEFT, APPEARANCE_KEY_TERMINAL_SIZE, loadStoredNumberPref, writeAppearancePref,
 } from '../state/AppearancePrefs';
-import { AuthAttemptOutcome, hasAnyEnrolledAuth } from '../state/SecurityLockModel';
+import { AuthAttemptOutcome, hasNoDeviceAuth } from '../state/SecurityLockModel';
 import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, SecurityLockSnapshot, securityLock } from '../state/SecurityLockStore';
 import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
 import type { HostWireEvent } from '../state/LiveSessions';
@@ -54,6 +54,8 @@ export type SurfacesFocusHint = 'auto' | 'terminal' | 'device';
 type SelectedSurfaceKind = 'none' | 'terminal' | 'device' | 'picker';
 
 let surfacesDeviceWatchSeq: number = 0;
+// Keep the departure across pages even if the synchronous preferences write failed.
+let terminalLeftAt: number = 0;
 
 function rawIdFromFullSession(fullSessionId: string): string {
   const idx = fullSessionId.indexOf('/');
@@ -164,6 +166,11 @@ export struct SurfacesPage {
     return !state.loaded || state.locked || state.authenticating;
   }
 
+  private rememberDeparture(leftAt: number): void {
+    terminalLeftAt = leftAt;
+    writeAppearancePref(APPEARANCE_KEY_TERMINAL_LEFT, leftAt);
+  }
+
   syncTerminalLock(): void {
     const visible = this.isOnScreen && this.foreground && (this.terminalOnly
       ? this.terminalAllowed() && this.store.hostOnline(this.hostId) : this.selectedKind === 'terminal');
@@ -172,7 +179,7 @@ export struct SurfacesPage {
     this.unlockError = '';
     if (!visible) {
       this.lockMachine.onBackground();
-      writeAppearancePref(APPEARANCE_KEY_TERMINAL_LEFT, this.lockMachine.leftAt ?? Date.now());
+      this.rememberDeparture(this.lockMachine.leftAt ?? Date.now());
       this.locked = true;
       this.addSheetOpen = false;
       this.renameSheetOpen = false;
@@ -180,10 +187,10 @@ export struct SurfacesPage {
       this.fontSheetOpen = false;
       return;
     }
-    const stored = loadStoredNumberPref(APPEARANCE_KEY_TERMINAL_LEFT, 0);
+    const stored = loadStoredNumberPref(APPEARANCE_KEY_TERMINAL_LEFT, 0) || terminalLeftAt;
     this.lockMachine = new TerminalLockMachine(stored > 0 ? stored : null);
     this.locked = this.lockMachine.onForeground();
-    if (!this.locked && stored > 0) writeAppearancePref(APPEARANCE_KEY_TERMINAL_LEFT, 0);
+    if (!this.locked && stored > 0) this.rememberDeparture(0);
     securityLock.lockIfDue();
     this.securityChanged();
   }
@@ -203,8 +210,7 @@ export struct SurfacesPage {
       .catch((): AuthAttemptOutcome => 'error');
     if (machine !== this.lockMachine || !this.terminalPresent) return;
     const state = securityLock.snapshot();
-    const noCredential = result === 'notEnrolled' && state.capability.pin === 'notEnrolled' &&
-      !hasAnyEnrolledAuth(state.capability);
+    const noCredential = result === 'notEnrolled' && hasNoDeviceAuth(state.capability);
     const confirmed = !this.appLocked() && (result === 'success' || noCredential);
     if (!machine.finishUnlock(attempt, confirmed)) return;
     this.locked = machine.locked;
@@ -213,7 +219,7 @@ export struct SurfacesPage {
       this.unlockError = result === 'canceled' ? text.authCanceled : text.authFailed;
       return;
     }
-    writeAppearancePref(APPEARANCE_KEY_TERMINAL_LEFT, 0);
+    this.rememberDeparture(0);
     this.openFirst();
   }
 

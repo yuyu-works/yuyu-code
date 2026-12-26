@@ -3,7 +3,7 @@ import { stripTypeScriptTypes } from 'node:module';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { terminalPageText } from '../main/ets/yuyu/YuyuProjectToolsText.ts';
-import { hasAnyEnrolledAuth } from '../main/ets/state/SecurityLockModel.ts';
+import { hasNoDeviceAuth } from '../main/ets/state/SecurityLockModel.ts';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as protocol from '../main/ets/state/TerminalProtocol.ts';
@@ -18,7 +18,10 @@ function surfaces(options = {}) {
   const kept = options.kept ?? {};
   const prefs = load('state/AppearancePrefs.ets', { preferences: { getPreferencesSync: () => ({
     getSync: (key, fallback) => kept[key] ?? fallback,
-    putSync: (key, value) => { kept[key] = value; },
+    putSync: (key, value) => {
+      if (options.writeFails) throw new Error('unavailable');
+      kept[key] = value;
+    },
     flush: async () => {},
   }) } });
   prefs.initializeAppearancePrefs({});
@@ -28,7 +31,7 @@ function surfaces(options = {}) {
     confirmIdentity: async () => { prompts.push(true); return options.auth?.() ?? 'success'; },
   };
   const { SurfacesPage } = load('pages/SurfacesPage.ets', {
-    ...kit, ...protocol, ...prefs, hasAnyEnrolledAuth, terminalPageText, ...load('theme/TerminalDevicesStrings.ets'),
+    ...kit, ...protocol, ...prefs, hasNoDeviceAuth, terminalPageText, ...load('theme/TerminalDevicesStrings.ets'),
     securityLock, emptySecuritySnapshot: () => security, parseMobileDeviceWireEvent,
     formatLiveCopy: (t, k, v) => t.replace('{' + k + '}', v),
   });
@@ -164,6 +167,29 @@ test('a short stay away clears the timer and a phone with no credentials may ret
   await tick();
   assert.equal(back.page.locked, false);
   assert.equal(back.created.length, 1);
+});
+
+test('an unknown authentication method does not count as a phone without credentials', async () => {
+  const view = surfaces({ kept: { 'terminal.leftAt': Date.now() - 300000 }, auth: () => 'notEnrolled',
+    security: { capability: { pin: 'notEnrolled', face: 'unknown', fingerprint: 'unsupported' } } });
+  await tick();
+  assert.equal(view.page.locked, true, 'an unknown method must keep the terminal locked');
+  assert.deepEqual(view.created, []);
+});
+
+test('a failed preference write cannot erase a background interval', async t => {
+  const left = Date.now();
+  const view = surfaces({ writeFails: true, auth: () => 'canceled', list: () => [info('one')] });
+  await tick();
+  textOn(view.page);
+  view.page.foreground = false;
+  textOn(view.page);
+  t.mock.method(Date, 'now', () => left + 310000);
+  view.page.foreground = true;
+  textOn(view.page);
+  await tick();
+  assert.equal(view.page.locked, true, 'keep the departure even when the write failed');
+  assert.equal(view.prompts.length, 1);
 });
 
 test('the terminal drops queued input, pasted text, key bar bytes and interrupts when locked', async () => {
@@ -313,8 +339,10 @@ test('an old attach reply cannot replace the active terminal replay', async () =
     },
   });
   const pending = page.attachNow();
+  page.emulator.feed('previous');
   page.terminalId = 'new';
   page.onTerminalChanged();
+  assert.equal(page.emulator.plainLines()[0], '');
   await tick();
   late.resolve('stale');
   await pending;

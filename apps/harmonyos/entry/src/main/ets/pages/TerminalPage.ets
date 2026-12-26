@@ -129,6 +129,8 @@ export struct TerminalPage {
     this.info = this.initialInfo;
     this.tapGuardOpen = false;
     this.scrollOffset = 0;
+    this.emulator.reset();
+    this.redraw();
     void this.attachNow();
   }
 
