@@ -23,6 +23,7 @@ const REQUEST_TIMEOUT_MS: Map<string, number> = new Map<string, number>([
   ['storage.scan', 120000],
   ['plugins.refs', 30000],
   ['plugins.linkCard', 30000],
+  ['market.undoExtensionChange', 120000],
   ['sessions.watch', 60000],
   ['sessions.snapshot', 60000],
   ['sessions.show', 60000],

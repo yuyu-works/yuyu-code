@@ -466,7 +466,7 @@ import {
   extensionChangeWaits,
   matchesPendingConfig,
 } from '@yuyu/kit';
-import type { ExtensionChangeDecision, ExtensionChangeRpcOutcome, ThreadEntry } from '@yuyu/kit';
+import type { ExtensionChangeDecision, ExtensionChangeEntry, ExtensionChangeRpcOutcome, ExtensionUndoState, ThreadEntry } from '@yuyu/kit';
 import { accountSession, accountTransport, daemonRequests, refreshAccount } from './AccountState';
 import {
   appStoreFallbackError,
@@ -1101,6 +1101,7 @@ export class AppStore implements BotGrantLabelStore {
   homeFlatProjectOrder: string[] = [];
   pendingAsksBySession: Record<string, PendingSessionAskState> = {};
   dismissedExtensionChangesBySession: Record<string, string[]> = {};
+  private extensionUndos: Record<string, ExtensionUndoState> = {};
   private pendingAskInFlight: Set<string> = new Set();
   private pendingAskNeedsDrain: boolean = false;
   requestSheetOpen: boolean = false;
@@ -7776,6 +7777,71 @@ export class AppStore implements BotGrantLabelStore {
     }
   }
 
+  private extensionUndoKey(sessionId: string, entryId: string): string {
+    return sessionId.split('/')[0] + '/' + JSON.stringify([sessionId, entryId]);
+  }
+
+  extensionUndoState(sessionId: string, entryId: string): ExtensionUndoState {
+    return this.extensionUndos[this.extensionUndoKey(sessionId, entryId)] ?? 'idle';
+  }
+
+  async undoExtensionChange(sessionId: string, entryId: string): Promise<void> {
+    const target = this.target(sessionId);
+    const hostId = sessionId.split('/')[0];
+    const state = this.extensionUndoState(sessionId, entryId);
+    if (!target || state === 'busy' || state === 'conflict' || state === 'unsupported' ||
+      sessionId !== hostId + '/' + target.id || this.findSession(sessionId)?.hostId !== hostId) return;
+    const current = (): boolean => this.activeSessionId === sessionId && this.isLive(sessionId) &&
+      this.sameSessionConnection(sessionId, target);
+    const entry = (): ExtensionChangeEntry | undefined => target.client.wire.thread(target.id)?.entries
+      .find((item: ThreadEntry): boolean => item.kind === 'extension_change' && item.id === entryId)?.extensionChange;
+    const canSend = (): boolean => current() && entry()?.canUndo === true;
+    if (!canSend()) return;
+    const key = this.extensionUndoKey(sessionId, entryId);
+    this.extensionUndos = recordSet<ExtensionUndoState>(this.extensionUndos, key, 'busy');
+    let next: ExtensionUndoState = 'uncertain';
+    let acknowledged = false;
+    try {
+      // An uncertain receipt only permits a read. A second write needs a fresh record and another tap.
+      if (state !== 'uncertain') {
+        try {
+          await target.client.call(target.client.wire.undoExtensionChange(target.id, entryId), undefined, canSend);
+          acknowledged = true;
+        } catch (error) {
+          if (error instanceof HostCallError) {
+            if (error.code === 'permission_denied' || error.code === 'denied' || error.code === 'restricted' || error.code === 'forbidden') {
+              next = 'denied';
+              return;
+            }
+            if (error.code === 'conflict' || error.code === 'stale' || error.reason === 'stale') next = 'conflict';
+            else if (error.code === 'unknown_method' || error.code === 'method_not_found') {
+              next = 'unsupported';
+              return;
+            }
+          }
+        }
+      }
+      if (!current()) return;
+      const live = entry();
+      if (live?.outcome?.undone || live?.outcome?.stale) {
+        next = 'idle';
+        return;
+      }
+      const update = await target.client.call(target.client.wire.snapshotSession(target.id));
+      if (!current() || !update.thread) return;
+      const refreshed = entry();
+      if (refreshed?.outcome?.undone || refreshed?.outcome?.stale) next = 'idle';
+      else if (next !== 'conflict' && !acknowledged && refreshed?.canUndo) next = 'retry';
+    } catch {
+      // Keep the read-only status check available across a reconnect.
+    } finally {
+      if (this.extensionUndos[key] === 'busy') {
+        this.extensionUndos = next === 'idle' ? recordDropKey(this.extensionUndos, key) :
+          recordSet<ExtensionUndoState>(this.extensionUndos, key, next);
+      }
+    }
+  }
+
   async answerMcpChange(sessionId: string, entryId: string, decision: McpChangeDecision): Promise<void> {
     const target = this.target(sessionId);
     if (target !== undefined) {
@@ -9589,6 +9655,7 @@ export class AppStore implements BotGrantLabelStore {
     this.clearAllPairingRequests();
     this.closeSession();
     this.dismissedExtensionChangesBySession = {};
+    this.extensionUndos = {};
     this.sendCoordinator.disposeAll();
     this.stopAllReadAheads();
     this.hostSummariesByHost.clear();
@@ -13218,6 +13285,7 @@ export class AppStore implements BotGrantLabelStore {
     this.hostOfflineSince = recordDropKey(this.hostOfflineSince, hostId);
     this.setHostSlow(hostId, false);
     this.pendingAsksBySession = recordDropPrefix(this.pendingAsksBySession, hostId + '/');
+    this.extensionUndos = recordDropPrefix(this.extensionUndos, hostId + '/');
     this.dismissedExtensionChangesBySession = recordDropPrefix(this.dismissedExtensionChangesBySession, hostId + '/');
     this.tasks = this.tasks.filter((t: TaskSummary): boolean => t.hostId !== hostId);
     this.taskSessions = this.taskSessions.filter((s: SessionSummary): boolean => s.hostId !== hostId);

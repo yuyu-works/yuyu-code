@@ -77,6 +77,8 @@ export interface ExtensionChangeEntry {
   device?: FromDevice;
 }
 
+export type ExtensionUndoState = 'idle' | 'busy' | 'uncertain' | 'retry' | 'denied' | 'conflict' | 'unsupported';
+
 export type ExtensionChangeRpcOutcomeKind = 'ok' | 'already_answered' | 'failed';
 
 export interface ExtensionChangeRpcOutcome {

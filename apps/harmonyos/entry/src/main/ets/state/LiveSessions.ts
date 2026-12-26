@@ -3982,6 +3982,10 @@ export class LiveSessions {
     return this.request('market.answerMcpChange', { sessionId: identifier(sessionId), entryId: identifier(entryId), decision });
   }
 
+  undoExtensionChange(sessionId: string, entryId: string): LiveSessionRequest {
+    return this.request('market.undoExtensionChange', { sessionId: identifier(sessionId), entryId: identifier(entryId) });
+  }
+
   undoMcpChange(sessionId: string, entryId: string): LiveSessionRequest {
     return this.request('market.undoMcpChange', { sessionId: identifier(sessionId), entryId: identifier(entryId) });
   }

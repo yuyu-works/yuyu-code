@@ -7,6 +7,7 @@ import type {
   ExtensionChangeCardState,
   ExtensionChangeDecision,
   ExtensionChangeEntry,
+  ExtensionUndoState,
   ExtensionKind,
   ExtensionSwitchValue,
 } from '../../../../../yuyu_kit/src/main/ets/index';
@@ -250,6 +251,23 @@ export function extensionChangeInFlightLabel(
 
 export function extensionChangeAlreadyAnsweredText(language: string): string {
   return copyFor(language).alreadyAnsweredElsewhere;
+}
+
+export function extensionUndoCheckLabel(language: string): string {
+  return language.toLowerCase().startsWith('zh') ? '核实状态' : 'Check status';
+}
+
+export function extensionUndoError(state: ExtensionUndoState, language: string): string {
+  const zh = language.toLowerCase().startsWith('zh');
+  switch (state) {
+    case 'uncertain': return zh ? '还不能确认是否已撤销，请核实电脑上的记录。' :
+      'Undo is unconfirmed. Check the record on the computer.';
+    case 'retry': return zh ? '电脑上的记录仍未撤销，可以重试。' : 'The change is still in place. You can try again.';
+    case 'conflict': return zh ? '后来已有改动，无法再撤销。' : 'A later change prevents undo.';
+    case 'denied': return zh ? '没有权限撤销这次改动。' : 'No permission to undo this change.';
+    case 'unsupported': return zh ? '这台电脑不支持撤销扩展改动。' : 'This computer cannot undo extension changes.';
+    default: return '';
+  }
 }
 
 export function extensionChangeErrorText(
