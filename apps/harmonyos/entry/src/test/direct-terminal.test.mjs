@@ -653,9 +653,10 @@ async function filePanel(route, options = {}) {
     hostWriteGuard: () => () => !options.expired,
     listProjectFiles: async () => ({ paths: ['src/a.ts', 'top.txt'], truncated: false }),
     gitChangesDetailed: async () => [],
+    canReadProjectFiles: () => true, hostConnectionGeneration: () => 1, watchProjectFiles: () => () => {},
   });
   const { FilesPage } = load('components/FilesPage.ets', {
-    ...kit, ...view.prefs, ...load('theme/GitFilesStrings.ets'), fileDrafts, projectFilesText, terminalPageText, hostFilesCopy,
+    emptySecuritySnapshot: () => ({ locked: false }), ...kit, ...view.prefs, ...load('theme/GitFilesStrings.ets'), fileDrafts, projectFilesText, terminalPageText, hostFilesCopy,
     SurfacesPage: view.SurfacesPage, scaledFont: n => n,
   });
   const parts = { ...load('theme/WorkbenchSwarmStrings.ets'), FilesPage };

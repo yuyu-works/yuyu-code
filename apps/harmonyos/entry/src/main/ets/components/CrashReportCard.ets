@@ -54,7 +54,7 @@ export struct CrashReportCard {
   private locks: number = -1;
   private visible: boolean = false;
   private expiry: number = -1;
-  private stopWatching: (() => void) | undefined;
+  private stopWatching?: () => void;
 
   aboutToAppear(): void {
     this.visible = true;

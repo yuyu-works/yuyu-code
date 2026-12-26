@@ -101,7 +101,7 @@ const READ_ONLY = new Set([
   'devices.watchList',
   'diagnostics.status',
   'file.archive', 'file.read',
-  'files.list', 'files.listFolder', 'files.read', 'files.search',
+  'files.list', 'files.listFolder', 'files.read', 'files.search', 'files.unwatch', 'files.watch',
   'forwards.listPorts', 'forwards.status',
   'fs.listDir', 'fs.read', 'fs.roots', 'fs.stat',
   'git.avatarUrl', 'git.branches', 'git.changes', 'git.commit', 'git.currentPullRequest', 'git.fileDiff',
