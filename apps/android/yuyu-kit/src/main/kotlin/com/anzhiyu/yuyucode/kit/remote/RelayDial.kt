@@ -470,7 +470,8 @@ object RelayDial {
                                     socket.close()
                                     return@launch skip()
                                 }
-                                if (!events.trySend(DialEvent.Joined(socket, endpoint, tierIndex)).isSuccess) {
+                                attempted(relayOrigin, RelayAttempt.JOINED)
+                                if (!events.trySend(DialEvent.Joined(socket, current, tierIndex)).isSuccess) {
                                     socket.close()
                                 }
                                 return@launch
@@ -556,19 +557,29 @@ object RelayDial {
                     startNextAuto()
                 }
 
+                // A joined socket belongs to the receiver while it checks any change since the reply.
+                suspend fun accept(joined: DialEvent.Joined): Boolean {
+                    var accepted = false
+                    try {
+                        val current = authorized(joined.endpoint)
+                        accepted = current != null && current.token == joined.endpoint.token
+                        return accepted
+                    } finally {
+                        if (!accepted) joined.socket.close()
+                    }
+                }
+
                 var chosen: RelayDialResult? = null
                 try {
                     while (chosen == null) {
                         val next = events.receive()
-                        val event = if (next is DialEvent.Joined && !permitted(next.endpoint)) {
-                            next.socket.close()
-                            DialEvent.Settled(null, sendsToken = true, tierIndex = next.tierIndex)
+                        val event = if (next is DialEvent.Joined && !accept(next)) {
+                            DialEvent.Settled(null, sendsToken = next.endpoint.sendsToken, tierIndex = next.tierIndex)
                         } else {
                             next
                         }
                         when (event) {
                             is DialEvent.Joined -> {
-                                attempted(event.endpoint.origin, RelayAttempt.JOINED)
                                 chosen = RelayDialResult.Joined(event.socket, event.endpoint.origin)
                             }
                             is DialEvent.Settled -> {

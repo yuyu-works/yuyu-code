@@ -342,13 +342,13 @@ class YuyuNodesTest {
     }
 
     @Test
-    fun `a grant expiring during open or join leaves the own candidate in the race`() = withCloud { cloud ->
-        val service = cloud.service
-        service.setForeground(false)
-        service.hostRegions(HOST, message("relay.regions", response, listOf("main", "jp-1")))
-        val node = cloud.endpoints().first { Relay.nodeOfToken(it.token.orEmpty()) == "jp-1" }
-        val own = RelayEndpoint("https://own.example.com", sendsToken = false)
-        for (duringOpen in listOf(true, false)) {
+    fun `a grant expiring during open or join leaves the own candidate in the race`() {
+        for (expiry in listOf("open", "join", "queued")) withCloud { cloud ->
+            val service = cloud.service
+            service.setForeground(false)
+            service.hostRegions(HOST, message("relay.regions", response, listOf("main", "jp-1")))
+            val node = cloud.endpoints().first { Relay.nodeOfToken(it.token.orEmpty()) == "jp-1" }
+            val own = RelayEndpoint("https://own.example.com", sendsToken = false)
             val grant = cloud.grants.get().getValue("jp-1").copy(expiresAtMs = cloud.clock.get() + 1)
             cloud.grants.set(cloud.grants.get() + ("jp-1" to grant))
             service.token(service.token())
@@ -360,11 +360,11 @@ class YuyuNodesTest {
                 open = { url, _ ->
                     if ("own.example.com" in url) JoiningSocket(0) else object : RelaySocket by JoiningSocket(0) {
                         override suspend fun open() {
-                            if (duringOpen) cloud.clock.incrementAndGet()
+                            if (expiry == "open") cloud.clock.incrementAndGet()
                         }
                         override fun send(message: RelaySocketMessage) { sent = true }
                         override suspend fun receive(): RelaySocketMessage {
-                            cloud.clock.incrementAndGet()
+                            if (expiry == "join") cloud.clock.incrementAndGet()
                             return RelaySocketMessage.Text("""{"type":"joined"}""")
                         }
                         override fun close() { closed = true }
@@ -374,11 +374,16 @@ class YuyuNodesTest {
             val outcome = access.dial(
                 id = "a".repeat(26), timeoutMs = 2_000, tokenTimeoutMs = 2_000,
                 plan = { plans++; listOf(node, own) to RelayRoutingMode.AUTO },
+                attempted = { origin, result, _ ->
+                    if (expiry == "queued" && origin == node.origin && result == RelayAttempt.JOINED) {
+                        cloud.clock.incrementAndGet()
+                    }
+                },
             )
             val joined = outcome.result as RelayDialResult.Joined
             joined.socket.close()
             assertEquals(own.origin, joined.relay)
-            assertEquals(!duringOpen, sent)
+            assertEquals(expiry != "open", sent)
             assertTrue(closed)
             assertEquals(1, plans)
         }
