@@ -679,6 +679,11 @@ export class ThreadStore {
     return this.readAll({ op: 'sentRefs', after })
   }
 
+  /** The sent copies of attachments these sessions refer to, serialized with writes and removals. */
+  sentRefsOf(sessionIds: readonly string[]): Promise<string[]> {
+    return this.request({ op: 'sentRefsOf', sessionIds: [...sessionIds] })
+  }
+
   /** The bytes a session keeps under this hash; null when it keeps none. */
   blob(sessionId: string, hash: string): Promise<StoredBlob | null> {
     return this.read({ op: 'blob', sessionId, hash }, sessionId)

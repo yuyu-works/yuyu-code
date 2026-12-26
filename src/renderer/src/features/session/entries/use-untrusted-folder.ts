@@ -3,13 +3,12 @@ import { useThreadsStore } from '@renderer/stores/threads'
 
 /**
  * Why Kiro CLI offers no lasting allow in this session: `asked` is the card that waits for the
- * folder's answer, null when the user said no to trusting it. Null where neither is so, as after a
- * no to one of its servers alone.
+ * folder's answer, null after a refusal. A server refusal alone only explains the banner.
  */
 export function useUntrustedFolder(
   sessionId: string,
   agentId: AgentId | null,
-): { asked: string | null } | null {
+): { asked: string | null; servers?: string[] } | null {
   const kiro = agentId !== null && harnessOf(agentId) === 'kiro'
   const asked = useThreadsStore((s) => {
     const state = kiro ? s.replicas[sessionId]?.state : null
@@ -20,8 +19,10 @@ export function useUntrustedFolder(
       }) ?? null
     )
   })
-  const declined = useThreadsStore(
-    (s) => kiro && s.replicas[sessionId]?.state?.session.projectConfigSkipped?.folderTrust === true,
+  const skipped = useThreadsStore((s) =>
+    kiro ? s.replicas[sessionId]?.state?.session.projectConfigSkipped : null,
   )
-  return asked || declined ? { asked } : null
+  if (asked || skipped?.folderTrust) return { asked }
+  const servers = skipped?.kiroSkippedServers
+  return servers?.length ? { asked: null, servers } : null
 }

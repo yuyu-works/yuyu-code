@@ -20,7 +20,7 @@ import type {
   ImportableSessions, InstalledYuyuPlugin, LastRequest, LastTurnInfo, LastTurnLimit, LightAgentChoice,
   McpToolRef, MarketPublishDecision, MarketPublishVisibility, McpChangeDecision, MemoryBackendStatusResponse, MemoryDraft, MemoryEntry,
   MemoryImportResult, MemoryImportScan, MemoryImportSource, MemoryListResult, MemoryOverview, MemoryProvidersConfig, MemoryScope, MoveQueuedResult, NewWorktree, NoProject,
-  OutlineEntry, OutputSpeed, OutputSpeedReading, OutputSpeedSample, OutputSpeedTotals, OwnRelayCheck,
+  OutlineEntry, OutputSpeed, OutputSpeedFirstToken, OutputSpeedReading, OutputSpeedSample, OutputSpeedTotals, OwnRelayCheck,
   PendingSessionProvider, PermissionOption,
   PlanProgress, PlanStep, ProblemReportOutcome, Project, ProjectHooksChoice, ProjectIcon, ProjectMcpChoice,
   ProjectRepository, ProjectWorktreeSettings, PromptCacheDrop, PromptCacheDropReason, PullRequestRef,
@@ -892,7 +892,7 @@ function mapSpeedTotals(value: unknown): OutputSpeedTotals | undefined {
   return totals;
 }
 
-function mapOutputSpeed(value: unknown): OutputSpeed | undefined {
+export function mapOutputSpeed(value: unknown): OutputSpeed | undefined {
   const raw = optionalObject(value);
   if (raw === undefined) return undefined;
   const rawLast = optionalObject(raw.last);
@@ -906,6 +906,10 @@ function mapOutputSpeed(value: unknown): OutputSpeed | undefined {
   };
   const firstTokenMs = optionalNumber(rawLast.firstTokenMs);
   if (firstTokenMs !== undefined && firstTokenMs >= 0) last.firstTokenMs = firstTokenMs;
+  const streamedTokens = optionalNumber(rawLast.streamedTokens);
+  if (streamedTokens !== undefined && streamedTokens >= 0) {
+    last.streamedTokens = Math.round(streamedTokens);
+  }
   const recent: OutputSpeedReading[] = [];
   if (Array.isArray(raw.recent)) {
     for (const item of raw.recent) {
@@ -914,7 +918,17 @@ function mapOutputSpeed(value: unknown): OutputSpeed | undefined {
       recent.push({ rate: Math.max(0, number(row.rate)), approx: row.approx === true });
     }
   }
-  return { last, recent, turn, session };
+  const speed: OutputSpeed = { last, recent, turn, session };
+  const rawFirstToken = optionalObject(raw.firstToken);
+  if (rawFirstToken !== undefined) {
+    const ms = optionalNumber(rawFirstToken.ms);
+    const requests = optionalNumber(rawFirstToken.requests);
+    if (ms !== undefined && ms >= 0 && requests !== undefined && Math.round(requests) > 0) {
+      const firstToken: OutputSpeedFirstToken = { ms, requests: Math.round(requests) };
+      speed.firstToken = firstToken;
+    }
+  }
+  return speed;
 }
 
 function mapLastRequest(value: unknown): LastRequest | undefined {
@@ -4172,7 +4186,12 @@ export class LiveSessions {
   // Agents, Harnesses & Providers
   agentEnvironment(): LiveSessionRequest { return this.request('agents.environment', null); }
   reloadEnvironment(): LiveSessionRequest { return this.request('agents.reloadEnvironment', null); }
-  checkAgents(): LiveSessionRequest { return this.request('agents.check', null); }
+  checkAgents(agentId?: string): LiveSessionRequest {
+    if (agentId !== undefined && agentId.length > 0) {
+      return this.request('agents.check', { agentId: identifier(agentId) });
+    }
+    return this.request('agents.check', null);
+  }
   checkAgentUpdates(): LiveSessionRequest { return this.request('agents.checkUpdates', null); }
 
   installAgentMethod(agentId: string, methodId?: string): LiveSessionRequest {
@@ -5595,7 +5614,7 @@ export class LiveSessions {
         ...(sessionListRemovedIds === undefined ? {} : { sessionListRemovedIds }),
       };
     }
-    if (request.method === 'agents.list') {
+    if (request.method === 'agents.list' || (request.method === 'agents.check' && Array.isArray(result))) {
       const agents: LiveAgent[] = [];
       const allAgents: LiveAgentStatus[] = [];
       const names: Map<string, string> = new Map();
@@ -5632,13 +5651,14 @@ export class LiveSessions {
           packageInstalled: typeof pkg.installed === 'boolean' ? pkg.installed : undefined,
           packageIsSdk: typeof pkg.isSdk === 'boolean' ? pkg.isSdk : undefined,
           hasInstallMethods: Array.isArray(agent.installMethods) && agent.installMethods.length > 0,
-          taskState: text(taskObj?.state) || undefined,
+          taskState: text(taskObj?.state) || text(taskObj?.status) || (taskObj !== undefined ? 'running' : undefined),
           taskError: text(taskObj?.error) || undefined,
           accountEmail,
         };
         allAgents.push(statusEntry);
         const missing = ['not-installed', 'node-missing', 'node-outdated'].includes(stateStr);
-        if (!missing && agent.registered !== false && agent.disabled !== true && agent.hidden !== true &&
+        if (!missing && agent.registered !== false && agent.uninstalled !== true &&
+          agent.disabled !== true && agent.hidden !== true &&
           (pkg.installed !== false || (agent.cli !== undefined && agent.cli !== null))) {
           const entry: LiveAgent = { id, name };
           if (accountEmail !== undefined) entry.accountEmail = accountEmail;
@@ -5659,12 +5679,16 @@ export class LiveSessions {
         }
       }
       this.agentNames = names;
+      const richAgents = parseRichAgentList(result).map((agent: RichAgentStatus): RichAgentStatus => this.keepInstallLog(agent));
+      if (request.method === 'agents.check') {
+        return { agents, allAgents, richAgents };
+      }
       this.summaryCache.clear();
       const lists = this.partitionedLists();
       return {
         agents,
         allAgents,
-        richAgents: parseRichAgentList(result).map((agent: RichAgentStatus): RichAgentStatus => this.keepInstallLog(agent)),
+        richAgents,
         sessions: lists.topLevel,
         subSessions: lists.subSessions,
         archivedSessions: lists.archivedSessions,

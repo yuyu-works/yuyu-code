@@ -3,7 +3,6 @@
 
 import type { PortError } from '@shared/port-rpc'
 import {
-  encodeRemoteDesktopControlMessage,
   REMOTE_DESKTOP_CONTROL_CHANNEL,
   REMOTE_DESKTOP_ID,
   REMOTE_DESKTOP_VIDEO_CHANNEL,
@@ -14,6 +13,7 @@ import {
   type RemoteDesktopVideoPacket,
   type RemoteDesktopViewerToHostControl,
 } from '@shared/remote-desktop'
+import { MoveWriter } from '@shared/remote-desktop-moves'
 import { remoteDesktopClosedFor } from '@shared/remote-desktop-comeback'
 import type { MuxStream } from '@shared/remote/stream-mux'
 import type { ClientDataLane } from './data-lane'
@@ -33,6 +33,7 @@ const FIRST_BARRIER = -1
 const MAX_UNSENT = 128
 
 export class HostViewer {
+  private readonly moves = new MoveWriter()
   private control: MuxStream | null = null
   private video: MuxStream | null = null
   private over = false
@@ -110,11 +111,7 @@ export class HostViewer {
       return
     }
     if (this.control.closed) return
-    try {
-      void this.control.write(encodeRemoteDesktopControlMessage(message)).catch(() => {})
-    } catch {
-      // Ignore malformed outbound control frames.
-    }
+    this.moves.control(this.control, message)
   }
 
   /** Whether the host has read all that was written here before, asked `within` milliseconds. */
@@ -136,6 +133,7 @@ export class HostViewer {
   close(): void {
     if (this.over) return
     this.over = true
+    this.moves.clear()
     for (const stream of [this.video, this.control]) {
       if (stream && !stream.closed) void stream.cancel().catch(() => {})
     }

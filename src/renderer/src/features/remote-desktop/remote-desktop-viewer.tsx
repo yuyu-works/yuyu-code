@@ -15,8 +15,6 @@ import {
   type CompositionEvent,
   type FocusEvent,
   type KeyboardEvent,
-  type MouseEvent,
-  type PointerEvent,
   type ReactNode,
   type WheelEvent,
 } from 'react'
@@ -38,9 +36,6 @@ import { useTranslation } from 'react-i18next'
 import {
   fitRemoteDesktopViewport,
   normalizeRemoteDesktopCoords,
-  type RemoteDesktopCursorShape,
-  type RemoteDesktopModifier,
-  type RemoteDesktopMouseButton,
   type RemoteDesktopNoticeCode,
   type RemoteDesktopQuality,
   type RemoteDesktopRouteKind,
@@ -81,11 +76,8 @@ import {
   disconnectRemoteDesktopSession,
   offerRemoteDesktopClipboard,
   pasteIntoRemoteDesktop,
-  reconcileRemoteDesktopModifiers,
   reconnectRemoteDesktopSession,
-  releaseRemoteDesktopInputs,
   remoteDesktopSessionKey,
-  remoteDesktopTakesClicks,
   selectRemoteDesktopDisplay,
   sendRemoteDesktopInput,
   sendRemoteDesktopKeyEvent,
@@ -96,7 +88,8 @@ import {
   type RemoteDesktopAttachOptions,
 } from '@renderer/stores/remote-desktop-sessions'
 import { ClipboardBanner } from './clipboard-banner'
-import { RemoteDesktopMousePresses, type RemoteDesktopPress } from './mouse-presses'
+import { ViewerCursor } from './watched-cursor'
+import { useRemotePointer } from './remote-pointer'
 import { formatRemoteDesktopViewerError, p2pReasonCopyKey } from './viewer-error'
 import { useViewerBarFold } from './viewer-bar-fold'
 import { useViewerFullscreen } from './viewer-fullscreen'
@@ -132,26 +125,6 @@ const SCREEN_SAVER_COPY = {
 
 function supportsWebCodecs(): boolean {
   return typeof VideoDecoder === 'function' && typeof EncodedVideoChunk === 'function'
-}
-
-function mouseButtonOf(button: number): RemoteDesktopMouseButton {
-  if (button === 2) return 'right'
-  if (button === 1) return 'middle'
-  return 'left'
-}
-
-function modifiersOf(event: {
-  metaKey: boolean
-  ctrlKey: boolean
-  altKey: boolean
-  shiftKey: boolean
-}): RemoteDesktopModifier[] {
-  const mods: RemoteDesktopModifier[] = []
-  if (event.metaKey) mods.push('meta')
-  if (event.ctrlKey) mods.push('ctrl')
-  if (event.altKey) mods.push('alt')
-  if (event.shiftKey) mods.push('shift')
-  return mods
 }
 
 function normalizedCoords(
@@ -190,65 +163,6 @@ function captureCanvasThumbnail(canvas: HTMLCanvasElement | null): string | null
   } catch {
     return null
   }
-}
-
-function CursorGlyph({ shape }: { shape: RemoteDesktopCursorShape }) {
-  if (shape === 'ibeam') {
-    return (
-      <svg width="14" height="20" viewBox="0 0 14 20" fill="none" aria-hidden>
-        <path
-          d="M4 2H10M4 18H10M7 2V18"
-          stroke="currentColor"
-          strokeWidth="1.6"
-          strokeLinecap="round"
-        />
-      </svg>
-    )
-  }
-  if (shape === 'crosshair') {
-    return (
-      <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden>
-        <path d="M9 2V16M2 9H16" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-      </svg>
-    )
-  }
-  if (shape === 'resizeHorizontal') {
-    return (
-      <svg width="20" height="14" viewBox="0 0 20 14" fill="none" aria-hidden>
-        <path
-          d="M2 7H18M5 4L2 7L5 10M15 4L18 7L15 10"
-          stroke="currentColor"
-          strokeWidth="1.5"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-      </svg>
-    )
-  }
-  if (shape === 'resizeVertical') {
-    return (
-      <svg width="14" height="20" viewBox="0 0 14 20" fill="none" aria-hidden>
-        <path
-          d="M7 2V18M4 5L7 2L10 5M4 15L7 18L10 15"
-          stroke="currentColor"
-          strokeWidth="1.5"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-      </svg>
-    )
-  }
-  return (
-    <svg width="18" height="22" viewBox="0 0 18 22" fill="none" aria-hidden>
-      <path
-        d="M2 2L15.5 11.4L9.2 12.6L6.4 18.6L2 2Z"
-        fill="var(--bg-surface)"
-        stroke="currentColor"
-        strokeWidth="1.5"
-        strokeLinejoin="round"
-      />
-    </svg>
-  )
 }
 
 function RelayFailure({ error }: { error: RemoteDesktopViewerError }) {
@@ -325,20 +239,15 @@ export function RemoteDesktopViewer({
   const [hudOpen, setHudOpen] = useState(false)
   const [moreOpen, setMoreOpen] = useState(false)
   const [switching, setSwitching] = useState(false)
-  const [localCursorVisible, setLocalCursorVisible] = useState(false)
   const pageRef = useRef<HTMLDivElement | null>(null)
   const fullscreen = useViewerFullscreen(pageRef)
   const attachRef = useRef(attach)
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const canvasCtxRef = useRef<CanvasRenderingContext2D | null>(null)
-  const cursorElRef = useRef<HTMLSpanElement | null>(null)
   const stageRef = useRef<HTMLDivElement | null>(null)
   const imeRef = useRef<HTMLTextAreaElement | null>(null)
   const hudWrapRef = useRef<HTMLDivElement | null>(null)
-  const pendingMoveRef = useRef<{ x: number; y: number } | null>(null)
-  const pressesRef = useRef(new RemoteDesktopMousePresses())
-  const moveRafRef = useRef<number | null>(null)
   const pendingWheelRef = useRef<{ deltaX: number; deltaY: number; x: number; y: number } | null>(
     null,
   )
@@ -376,6 +285,10 @@ export function RemoteDesktopViewer({
   const hostStats = session?.hostStats ?? null
   const clipboardNotice = phase === 'live' ? (session?.clipboardNotice ?? null) : null
   const sharing = phase === 'live' && mode === 'control' && session?.sharesClipboard === true
+  const { handlers, onPointerDown, blur } = useRemotePointer(
+    hostId,
+    phase === 'live' && mode === 'control',
+  )
   const modeRef = useRef(mode)
   useEffect(() => {
     modeRef.current = mode
@@ -445,16 +358,13 @@ export function RemoteDesktopViewer({
     hasDrawnLiveFrameRef.current = false
     const canvas = canvasRef.current
     const sink = {
+      canvas,
       drawFrame: drawFrameToCanvas,
       resizeCanvas,
     }
     attachRemoteDesktopViewer(hostId, displayName, sink, attachRef.current)
 
     return () => {
-      if (moveRafRef.current !== null) {
-        cancelAnimationFrame(moveRafRef.current)
-        moveRafRef.current = null
-      }
       if (wheelRafRef.current !== null) {
         cancelAnimationFrame(wheelRafRef.current)
         wheelRafRef.current = null
@@ -471,15 +381,6 @@ export function RemoteDesktopViewer({
     }
     document.addEventListener('visibilitychange', onVisibility)
     return () => document.removeEventListener('visibilitychange', onVisibility)
-  }, [hostId])
-
-  // Release any held remote keys/modifiers if the local window loses focus.
-  useEffect(() => {
-    const onWindowBlur = (): void => {
-      releaseRemoteDesktopInputs(hostId)
-    }
-    window.addEventListener('blur', onWindowBlur)
-    return () => window.removeEventListener('blur', onWindowBlur)
   }, [hostId])
 
   // Track the available inner content box of `.k-rd-stage` so `.k-rd-viewport` always scales
@@ -544,16 +445,6 @@ export function RemoteDesktopViewer({
     }
   }, [hudOpen])
 
-  const flushPendingPointerMove = useCallback(() => {
-    if (moveRafRef.current !== null) {
-      cancelAnimationFrame(moveRafRef.current)
-      moveRafRef.current = null
-    }
-    const pt = pendingMoveRef.current
-    pendingMoveRef.current = null
-    if (pt) sendRemoteDesktopInput(hostId, { kind: 'mouseMove', x: pt.x, y: pt.y })
-  }, [hostId])
-
   const focusInputSink = useCallback(() => {
     imeRef.current?.focus({ preventScroll: true })
   }, [])
@@ -568,109 +459,6 @@ export function RemoteDesktopViewer({
   useEffect(() => {
     if (wakesOnInput && document.activeElement === document.body) focusInputSink()
   }, [wakesOnInput, focusInputSink])
-
-  const updateLocalCursorPos = useCallback((x: number, y: number) => {
-    const el = cursorElRef.current
-    if (el) {
-      el.style.left = `${x * 100}%`
-      el.style.top = `${y * 100}%`
-    }
-  }, [])
-
-  const handlePointerMove = useCallback(
-    (event: PointerEvent<HTMLCanvasElement>) => {
-      const canvas = canvasRef.current
-      if (!canvas || modeRef.current !== 'control') return
-      const native = event.nativeEvent as globalThis.PointerEvent & {
-        getCoalescedEvents?: () => globalThis.PointerEvent[]
-      }
-      const coalesced =
-        typeof native.getCoalescedEvents === 'function' ? native.getCoalescedEvents() : null
-      const latest = coalesced && coalesced.length > 0 ? coalesced[coalesced.length - 1]! : event
-      const coords = normalizedCoords(canvas, latest.clientX, latest.clientY)
-      if (!cursorIncluded) {
-        updateLocalCursorPos(coords.x, coords.y)
-        setLocalCursorVisible(true)
-      }
-      pendingMoveRef.current = coords
-      if (moveRafRef.current === null) {
-        moveRafRef.current = requestAnimationFrame(() => {
-          moveRafRef.current = null
-          const pt = pendingMoveRef.current
-          pendingMoveRef.current = null
-          if (pt) sendRemoteDesktopInput(hostId, { kind: 'mouseMove', x: pt.x, y: pt.y })
-        })
-      }
-    },
-    [cursorIncluded, hostId, updateLocalCursorPos],
-  )
-
-  const sendPress = useCallback(
-    (event: MouseEvent<HTMLCanvasElement>, press: RemoteDesktopPress) => {
-      const canvas = canvasRef.current
-      if (!canvas) return
-      event.preventDefault()
-      flushPendingPointerMove()
-      reconcileRemoteDesktopModifiers(hostId, event)
-      const coords = normalizedCoords(canvas, event.clientX, event.clientY)
-      if (!cursorIncluded && press.action !== 'doubleClick') {
-        updateLocalCursorPos(coords.x, coords.y)
-      }
-      sendRemoteDesktopInput(hostId, {
-        kind: 'mouseButton',
-        button: mouseButtonOf(event.button),
-        x: coords.x,
-        y: coords.y,
-        modifiers: modifiersOf(event),
-        ...press,
-      })
-    },
-    [cursorIncluded, flushPendingPointerMove, hostId, updateLocalCursorPos],
-  )
-
-  const handlePointerDown = useCallback(
-    (event: PointerEvent<HTMLCanvasElement>) => {
-      const canvas = canvasRef.current
-      if (canvas) {
-        const coords = normalizedCoords(canvas, event.clientX, event.clientY)
-        placeInputSink(coords.x, coords.y)
-      }
-      focusInputSink()
-      if (modeRef.current !== 'control') return
-      const press = pressesRef.current.pointerDown(
-        event.pointerType,
-        remoteDesktopTakesClicks(hostId),
-      )
-      if (press) sendPress(event, press)
-    },
-    [focusInputSink, hostId, placeInputSink, sendPress],
-  )
-
-  const handleMouseDown = useCallback(
-    (event: MouseEvent<HTMLCanvasElement>) => {
-      if (modeRef.current !== 'control') return
-      const press = pressesRef.current.mouseDown(event.detail)
-      if (press) sendPress(event, press)
-    },
-    [sendPress],
-  )
-
-  const handlePointerUp = useCallback(
-    (event: PointerEvent<HTMLCanvasElement>) => {
-      if (modeRef.current !== 'control') return
-      sendPress(event, pressesRef.current.pointerUp())
-    },
-    [sendPress],
-  )
-
-  const handleDoubleClick = useCallback(
-    (event: MouseEvent<HTMLCanvasElement>) => {
-      if (modeRef.current !== 'control') return
-      const press = pressesRef.current.doubleClick()
-      if (press) sendPress(event, press)
-    },
-    [sendPress],
-  )
 
   const handleWheel = useCallback(
     (event: WheelEvent<HTMLCanvasElement>) => {
@@ -762,10 +550,10 @@ export function RemoteDesktopViewer({
   const handleStageBlur = useCallback(
     (event: FocusEvent<HTMLDivElement>) => {
       if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-        releaseRemoteDesktopInputs(hostId)
+        blur()
       }
     },
-    [hostId],
+    [blur],
   )
 
   // Something may have been copied in this window since.
@@ -779,9 +567,9 @@ export function RemoteDesktopViewer({
   )
 
   const handleToggleCaptureShortcuts = useCallback(() => {
-    releaseRemoteDesktopInputs(hostId)
+    blur()
     setCaptureShortcuts((v) => !v)
-  }, [hostId])
+  }, [blur])
 
   const handleCompositionStart = useCallback(() => {
     composingRef.current = true
@@ -941,13 +729,13 @@ export function RemoteDesktopViewer({
   )
   const fullscreenLabel = t(fullscreen.active ? 'viewer.exitFullscreen' : 'viewer.fullscreen')
   const toggleFullscreen = (): void => {
-    releaseRemoteDesktopInputs(hostId)
+    blur()
     setMoreOpen(false)
     void fullscreen.toggle()
     focusInputSink()
   }
-  const showLocalCursor =
-    phase === 'live' && hasFirstFrame && !cursorIncluded && (cursor.visible || localCursorVisible)
+  const showWatchedCursor =
+    phase === 'live' && hasFirstFrame && !cursorIncluded && mode === 'view' && cursor.visible
   const isRestrictedError =
     phase === 'error' &&
     (viewerError?.officialRelayRestricted === true || viewerError?.code === 'restricted')
@@ -1304,12 +1092,13 @@ export function RemoteDesktopViewer({
             className="k-rd-canvas"
             aria-label={t('viewer.canvasLabel', { host: displayName })}
             data-readonly={mode === 'view'}
-            data-hide-cursor={showLocalCursor && mode === 'control'}
-            onPointerMove={handlePointerMove}
-            onPointerDown={handlePointerDown}
-            onMouseDown={handleMouseDown}
-            onPointerUp={handlePointerUp}
-            onDoubleClick={handleDoubleClick}
+            {...handlers}
+            onPointerDown={(event) => {
+              const point = normalizedCoords(event.currentTarget, event.clientX, event.clientY)
+              placeInputSink(point.x, point.y)
+              focusInputSink()
+              onPointerDown?.(event)
+            }}
             onWheel={handleWheel}
             onContextMenu={(e) => e.preventDefault()}
           />
@@ -1329,18 +1118,7 @@ export function RemoteDesktopViewer({
               if (!composingRef.current) e.target.value = ''
             }}
           />
-          {showLocalCursor && (
-            <span
-              ref={cursorElRef}
-              className="k-rd-cursor"
-              style={{
-                left: `${cursor.x * 100}%`,
-                top: `${cursor.y * 100}%`,
-              }}
-            >
-              <CursorGlyph shape={cursor.shape} />
-            </span>
-          )}
+          {showWatchedCursor && <ViewerCursor cursor={cursor} />}
         </div>
 
         {consent && (

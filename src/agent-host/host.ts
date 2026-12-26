@@ -2085,6 +2085,10 @@ export class AgentHost {
       servers: () => this.settings.marketplace.mcp,
       insight: (serverId) => this.mcpInsight(serverId)[0] ?? null,
       lastCheck: (serverId) => this.mcpCheckStates.get(serverId) ?? null,
+      canCheck: ({ sessionId, external }) =>
+        external
+          ? this.sessions.turnLevel(sessionId) !== 'read'
+          : this.sessions.canCheckMcpServer(sessionId),
       check: (server, project) =>
         this.checkMcpServer(server, this.marketKeys.get(server.id) ?? new Map(), project),
       failedCalls: (serverId, limit) => this.mcpCalls.list({ serverId, failed: true, limit }),
@@ -2449,7 +2453,10 @@ export class AgentHost {
       headers: (server) => {
         const env = this.env.agentEnv()
         const headers = serverHeaders(server, this.marketKeys, { env, platform })
-        return typeof headers === 'string' ? {} : headers
+        if (typeof headers === 'string') {
+          throw new Error(this.hasHeldKeys(server.id) ? t('hostError.mcpKeysHeld') : headers)
+        }
+        return headers
       },
       keep: (serverId, state) => this.keepSignIn(serverId, state),
       changed: (serverId, connection, loginId, error) =>
