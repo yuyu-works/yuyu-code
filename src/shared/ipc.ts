@@ -362,6 +362,7 @@ export type AppCommand =
   | { kind: 'open-usage' }
   | {
       kind: 'open-subscription'
+      group?: string | null
       agentId?: AgentId
       hostId?: string | null
       notice?: { title: string; body: string }

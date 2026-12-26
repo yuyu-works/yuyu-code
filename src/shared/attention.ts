@@ -9,7 +9,7 @@ import { isNotificationSoundScenario, type NotificationSoundScenario } from './n
 import type { PlanLimitNoticeLevel } from './plan-limits'
 import type { HostAttention } from './remote/host-admin'
 import type { SettingsFile } from './settings'
-import { validExpiryEvent } from './subscription-expiry'
+import { isExpiryKey, validExpiryEvent } from './subscription-expiry'
 import { cutText } from './whole-text'
 
 /** Boolean notification toggle keys on `SettingsFile['notifications']`. */
@@ -81,10 +81,14 @@ export function attentionTarget(
   if (typeof message.title !== 'string' || typeof message.body !== 'string') return null
   if (message.kind === 'subscription-expiry') {
     if (!validExpiryEvent(message)) return null
+    const single = message.agentId && message.items?.length === 1 ? message.items[0] : undefined
     return {
       key: 'subscription:' + message.key,
       command: {
         kind: 'open-subscription',
+        ...(single && isExpiryKey(single.group)
+          ? { group: single.anonymous ? null : single.group }
+          : {}),
         ...(message.agentId ? { agentId: message.agentId } : {}),
       },
     }

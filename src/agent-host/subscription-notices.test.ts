@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os'
 import { ExpiryReceipts } from './host/subscription-receipts'
 import { describe, expect, it } from 'vitest'
 import type { AgentStatus } from '@shared/agent-host'
+import { attentionTarget } from '@shared/attention'
+import { matchesExpiryAgent } from '@shared/subscription-expiry'
 import type { AgentSubscription } from '@shared/agent-subscription'
 import { SubscriptionNotices, expiryMessage, type ExpiryState } from './subscription-notices'
 
@@ -157,6 +159,30 @@ describe('subscription reminders on the host calendar', () => {
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
+  })
+
+  it('rechecks the account on click and retargets a pending notice when a profile goes away', () => {
+    const a = profile()
+    const b = profile('codex~b')
+    const f = fixture(at(25), [a, b])
+    const first = f.alerts()[0]!
+    const command = attentionTarget(first)?.command
+    if (command?.kind !== 'open-subscription' || !command.agentId) throw new Error('No route')
+    expect(matchesExpiryAgent([a], command.agentId, command.group)).toBe(true)
+    expect(matchesExpiryAgent([profile('codex', 'another')], command.agentId, command.group)).toBe(
+      false,
+    )
+    expect(matchesExpiryAgent([{ ...a, disabled: true }], command.agentId, command.group)).toBe(
+      false,
+    )
+    expect(matchesExpiryAgent([b], command.agentId, command.group)).toBe(false)
+    f.agents.shift()
+    f.notices.check()
+    expect(f.alerts()[1]).toMatchObject({ key: first.key, agentId: b.id })
+    a.account = null
+    expect(matchesExpiryAgent([a], command.agentId, command.group)).toBe(false)
+    expect(matchesExpiryAgent([a], a.id, null)).toBe(true)
+    expect(matchesExpiryAgent([b], b.id, null)).toBe(false)
   })
 
   it('uses opaque stable markers, distinct workspaces and host-local anonymous profiles', () => {

@@ -5,9 +5,14 @@ import {
   createDeepLinkNavigationCoordinator,
   type DeepLinkFailureReason,
 } from '@shared/deep-link-navigation'
+import type { AppCommand } from '@shared/ipc'
+import { matchesExpiryAgent } from '@shared/subscription-expiry'
 import { TEAM_INSTANCES } from '@shared/yuyu/features'
 import { emitAppEvent } from '@renderer/app/events'
-import { openHostSettingsItem } from '@renderer/features/settings/host-sections'
+import {
+  openComputerSettings,
+  openHostSettingsItem,
+} from '@renderer/features/settings/host-sections'
 import { setUsageHostFilter, setUsageView } from '@renderer/stores/usage'
 import { eventToast, toast } from '@renderer/components/ui/toast'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
@@ -18,7 +23,7 @@ import { openOverviewDecision } from '@renderer/features/overview/use-overview'
 import { toggleActiveSidePanel } from '@renderer/features/shell/open-surfaces'
 import { openUpdatesFromCommand } from '@renderer/features/updates/open-updates'
 import { recordAction, watchNavigation } from '@renderer/lib/action-log'
-import { sessionHost } from '@renderer/lib/host'
+import { hostAt, sessionHost } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
 import { multiHost } from '@renderer/lib/platform'
@@ -30,7 +35,7 @@ import { landArtifact } from '@renderer/stores/artifact-walk'
 import { useConnectionStore } from '@renderer/stores/connection'
 import { openPlacedLine } from '@renderer/features/slots/placed-line'
 import { confirmDebugRestart } from '@renderer/stores/debug'
-import { useHostsStore } from '@renderer/stores/hosts'
+import { isHostOnline, otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { showQuitHint } from '@renderer/stores/quit-hint'
 import { openReport } from '@renderer/stores/report'
@@ -68,6 +73,33 @@ import { navigateHistory, toggleHistory } from './history'
 import { hostListed, hostListsFailed, subscribeHostLists } from './host-sessions'
 import { isAutomaticNavigation } from './navigation-context'
 import { layerOpen, popupOpen } from './shortcuts'
+
+async function openSubscription(
+  command: Extract<AppCommand, { kind: 'open-subscription' }>,
+): Promise<void> {
+  const { hostId, agentId, group } = command
+  const host = hostId ?? null
+  if (agentId) {
+    // Settings falls back to this computer if a remote host disconnects. Never pass it a
+    // stale agent id: another computer can have an unrelated profile with the same id.
+    const online = () =>
+      host === null ||
+      isHostOnline(otherHosts(useHostsStore.getState()).find((h) => h.id === host)?.connection)
+    if (!online()) return openComputerSettings(host)
+    try {
+      const agents = await hostAt(host, 'agents.list', undefined)
+      if (!online()) return openComputerSettings(host)
+      if (matchesExpiryAgent(agents, agentId, group)) {
+        return openHostSettingsItem(host, 'agents', agentId)
+      }
+    } catch {
+      if (host !== null) return openComputerSettings(host)
+    }
+  }
+  setUsageHostFilter(hostId === undefined ? null : (hostId ?? THIS_COMPUTER))
+  setUsageView('quota')
+  openUsage()
+}
 
 function deepLinkFailureToastKey(reason: DeepLinkFailureReason) {
   switch (reason) {
@@ -280,15 +312,7 @@ export function useAppCommands(): void {
         case 'open-subscription': {
           const open = () => {
             coordinator.cancel()
-            if (command.agentId) {
-              openHostSettingsItem(command.hostId ?? null, 'agents', command.agentId)
-            } else {
-              setUsageHostFilter(
-                command.hostId === undefined ? null : (command.hostId ?? THIS_COMPUTER),
-              )
-              setUsageView('quota')
-              openUsage()
-            }
+            void openSubscription(command)
           }
           if (command.notice) {
             eventToast(

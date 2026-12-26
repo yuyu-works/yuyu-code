@@ -3,13 +3,14 @@ import { join } from 'node:path'
 import { acrossComputers, isCalendarDay } from '@shared/agent-subscription'
 import { isAgentId } from '@shared/agents'
 import {
+  expiryKey,
   isExpiryKey,
   validExpiryEvent,
   type ExpiryAttention,
   type ExpiryItem,
 } from '@shared/subscription-expiry'
 import { writeFileAtomic } from '../../main/json-file'
-import { expiryKey, expiryMessage, safeAgentName, stopFirst } from '../subscription-notices'
+import { expiryMessage, safeAgentName, stopFirst } from '../subscription-notices'
 
 /** Rebuild the visible text and the sealed route from a small set of validated fields. */
 export function readExpiryItems(message: ExpiryAttention): ExpiryItem[] | null {
@@ -21,6 +22,7 @@ export function readExpiryItems(message: ExpiryAttention): ExpiryItem[] | null {
       return null
     const { key, group, agentId, name, routines, bots, soon } = raw
     const item: ExpiryItem = { key, group, agentId }
+    if (raw.anonymous === true) item.anonymous = true
     if (typeof name === 'string') item.name = safeAgentName(name)
     if (routines && Number.isSafeInteger(routines) && routines > 0) item.routines = routines
     if (bots && Number.isSafeInteger(bots) && bots > 0) item.bots = bots

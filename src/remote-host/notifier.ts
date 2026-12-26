@@ -601,7 +601,7 @@ export class Notifier {
         return (
           choices.subscriptionExpiry !== false &&
           !this.options.notifiesItself?.(device.id) &&
-          this.expiryJobs.get(device.id)?.has(job.subject) === true
+          this.expiryItems(job) !== undefined
         )
       }
       if (event.kind === 'permission') {
@@ -833,7 +833,7 @@ export class Notifier {
   private expiryChanged(): void {
     const attention = this.expiry
     if (!attention) return
-    const active = new Set(attention.items!.map((item) => item.key))
+    const active = new Map(attention.items!.map((item) => [item.key, item.agentId]))
     for (const device of this.options.devices()) {
       const subject = subjectOf(attention)
       const queued = device.id + '\n' + subject
@@ -842,7 +842,10 @@ export class Notifier {
       const jobs = this.expiryJobs.get(device.id)
       if (jobs) {
         for (const [tag, items] of jobs) {
-          if (wants(device.push.choices, attention) && items.every((item) => active.has(item.key)))
+          if (
+            wants(device.push.choices, attention) &&
+            items.every((item) => active.get(item.key) === item.agentId)
+          )
             continue
           jobs.delete(tag)
           this.options.send({
@@ -897,17 +900,23 @@ export class Notifier {
     })
   }
 
+  // A replacement profile can inherit the same event key. A late result for the old
+  // route must neither remove nor acknowledge its replacement.
+  private expiryItems(job: PushJob): ExpiryItem[] | undefined {
+    if (job.type !== 'alert' || job.event.kind !== 'subscription-expiry') return
+    const items = this.expiryJobs.get(job.deviceId)?.get(job.subject)
+    if (items?.length === 1 && items[0]!.agentId !== job.event.agentId) return
+    return items
+  }
+
   /** Release an unsent batch so a later change of presence or preferences can retry it. */
   notSent(job: PushJob): void {
-    if (job.type === 'alert' && job.event.kind === 'subscription-expiry') {
-      this.expiryJobs.get(job.deviceId)?.delete(job.subject)
-    }
+    if (this.expiryItems(job)) this.expiryJobs.get(job.deviceId)?.delete(job.subject)
   }
 
   /** Queueing, retrying and rejecting a push never write a receipt. */
   accepted(job: PushJob): void {
-    if (job.type !== 'alert' || job.event.kind !== 'subscription-expiry') return
-    const items = this.expiryJobs.get(job.deviceId)?.get(job.subject)
+    const items = this.expiryItems(job)
     if (items)
       void this.receipts.accepted(job.deviceId, items).catch(() => this.options.receiptError?.())
   }

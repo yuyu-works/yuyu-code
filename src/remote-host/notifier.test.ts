@@ -1325,6 +1325,29 @@ describe('subscription notifications', () => {
     notifier.stop()
   })
 
+  it('replaces a queued route without accepting a late result for the old agent', async () => {
+    vi.useFakeTimers()
+    const phone = makeDevice()
+    const jobs: PushJob[] = []
+    const notifier = new Notifier({
+      devices: () => [phone],
+      showing: () => false,
+      mergeMs: 10,
+      send: (job) => jobs.push(job),
+    })
+    const item = { group: 'c'.repeat(32), key: 'd'.repeat(32), agentId: 'codex' as const }
+    notifier.attention(parseAttention(expiryMessage([item], 'en'))!)
+    await vi.advanceTimersByTimeAsync(10)
+    notifier.attention(parseAttention(expiryMessage([{ ...item, agentId: 'codex~two' }], 'en'))!)
+    await vi.advanceTimersByTimeAsync(10)
+    expect(jobs[1]).toMatchObject({ type: 'background', event: { kind: 'withdraw' } })
+    expect(jobs[2]).toMatchObject({ event: { agentId: 'codex~two', key: item.key } })
+    expect(notifier.isJobValid(jobs[0]!)).toBe(false)
+    notifier.notSent(jobs[0]!)
+    expect(notifier.isJobValid(jobs[2]!)).toBe(true)
+    notifier.stop()
+  })
+
   it('checks each device again after the delay, groups only unseen items and withdraws by tag', async () => {
     vi.useFakeTimers()
     const phone = makeDevice()

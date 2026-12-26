@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { AgentStatus } from '@shared/agent-host'
@@ -8,16 +8,15 @@ import type { Locale } from '@shared/locale'
 import { template, type MessageTemplate } from '@shared/message-templates'
 import { planAccountKeys } from '@shared/plan-accounts'
 import { localDay } from '@shared/remote/relay-report'
-import { isExpiryKey, type ExpiryAttention, type ExpiryItem } from '@shared/subscription-expiry'
+import {
+  eligibleForExpiry,
+  expiryKey,
+  isExpiryKey,
+  type ExpiryAttention,
+  type ExpiryItem,
+} from '@shared/subscription-expiry'
 import { templateText } from '@shared/template-text'
 import { writeFileAtomic } from '../main/json-file'
-
-export function expiryKey(...parts: (string | number)[]): string {
-  return createHash('sha256')
-    .update(JSON.stringify(['subscription-expiry', ...parts]))
-    .digest('hex')
-    .slice(0, 32)
-}
 
 // Labels and account names can contain an email, an id or even a pasted credential.
 export function safeAgentName(name: string, id?: string): string | undefined {
@@ -194,9 +193,7 @@ export class SubscriptionNotices {
       () => this.check(),
       Math.min(60_000, boundary.getTime() - now),
     )
-    const agents = this.options
-      .statuses()
-      .filter((a) => a.subscription && !a.disabled && a.registered !== false && !a.officialDisabled)
+    const agents = this.options.statuses().filter(eligibleForExpiry)
     const keys = planAccountKeys(agents)
     const accounts = new Map<string, AgentStatus[]>()
     for (const agent of agents) {
@@ -219,6 +216,7 @@ export class SubscriptionNotices {
       const stop = state.stops[group]
       const item = {
         group,
+        ...(!keys.of(agent) ? { anonymous: true as const } : {}),
         agentId: agent.id,
         name: safeAgentName(agent.name, agent.account?.id),
         routines: sum(all, 'routines'),
@@ -227,7 +225,8 @@ export class SubscriptionNotices {
       if (stopped) {
         const episode = expiryKey(group, stopped.subscription!.stopped!.at)
         if (stop?.episode === episode) {
-          if (prior && !prior.soon) next.set(group, prior)
+          if (prior && !prior.soon)
+            next.set(group, prior.agentId === agent.id ? prior : { ...item, key: prior.key })
           continue
         }
         if (!profiles.some((a) => a.id === refused)) continue
@@ -250,7 +249,10 @@ export class SubscriptionNotices {
       const key =
         days > 1 || (days === 1 && beforeTen) ? weekKey : expiryKey(group, best.date.day, 1)
       if (prior?.soon?.weekKey === weekKey && (prior.key === key || key === weekKey)) {
-        next.set(group, prior)
+        next.set(
+          group,
+          prior.agentId === agent.id ? prior : { ...item, key: prior.key, soon: prior.soon },
+        )
       } else next.set(group, { ...item, key, soon: { date: best.date, days, weekKey } })
     }
     if (

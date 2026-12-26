@@ -1,7 +1,8 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { expiryKey, expiryMessage } from '../agent-host/subscription-notices'
+import { expiryKey } from '@shared/subscription-expiry'
+import { expiryMessage } from '../agent-host/subscription-notices'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { DiscoveryRequestEvent } from '@shared/remote/discovery'
 import type { HostAttention } from '@shared/remote/host-admin'
@@ -666,6 +667,7 @@ it('records only a shown reminder and keeps the remote agent target in a focused
         kind: 'open-subscription',
         hostId: 'remote',
         agentId: 'codex',
+        group: 'a'.repeat(32),
         notice: expect.objectContaining({ title: expect.stringContaining('Studio') }),
       }),
     )

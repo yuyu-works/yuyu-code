@@ -1,5 +1,9 @@
 // The preference can be saved before reminders ship. No scheduler, presentation or receipts
 // until the feature is on.
+import { sha256 } from '@noble/hashes/sha2.js'
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js'
+import type { AgentStatus } from './agent-host'
+import { planAccountKeys } from './plan-accounts'
 import { isAgentId, type AgentId } from './agents'
 import type { SubscriptionDate } from './agent-subscription'
 import type { NotificationTemplates } from './message-templates'
@@ -18,6 +22,7 @@ export interface ExpiryEvent {
 /** One host's candidate, before a recipient filters and groups the items it has yet to hear. */
 export interface ExpiryItem {
   group: string
+  anonymous?: true
   key: string
   agentId: AgentId
   name?: string
@@ -31,6 +36,32 @@ export interface ExpiryAttention extends ExpiryEvent, NotificationTemplates {
   title: string
   body: string
   items: ExpiryItem[]
+}
+
+export function expiryKey(...parts: (string | number)[]): string {
+  const data = utf8ToBytes(JSON.stringify(['subscription-expiry', ...parts]))
+  return bytesToHex(sha256(data).subarray(0, 16))
+}
+
+export function eligibleForExpiry(agent: AgentStatus): boolean {
+  return Boolean(
+    agent.subscription && !agent.disabled && agent.registered !== false && !agent.officialDisabled,
+  )
+}
+
+/** A cached click must not follow a profile to the next account signed in there. */
+export function matchesExpiryAgent(
+  statuses: AgentStatus[],
+  id: AgentId,
+  group?: string | null,
+): boolean {
+  const agents = statuses.filter(eligibleForExpiry)
+  const agent = agents.find((candidate) => candidate.id === id)
+  if (!agent) return false
+  // Web Push carries only the event key and agent id.
+  if (group === undefined) return true
+  const key = planAccountKeys(agents).of(agent)
+  return key ? group === expiryKey('profile', key) : group === null
 }
 
 export function isExpiryKey(value: unknown): value is string {
