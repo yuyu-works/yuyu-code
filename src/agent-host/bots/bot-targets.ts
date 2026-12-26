@@ -1367,6 +1367,7 @@ export class BotTargets {
     botId: string
     projectPaths: readonly string[]
     cleanupGrants?: boolean
+    review?: (changesGrant: boolean) => void
   }): Promise<{
     hostName: string
     removedProjects: { path: string; name: string }[]
@@ -1408,6 +1409,7 @@ export class BotTargets {
     const alreadyGone: string[] = []
     const cleanupKeys = new Set<string>()
     const handledKeys = new Set<string>()
+    const selected: Project[] = []
 
     for (const raw of params.projectPaths) {
       const directKey = normalizeBotProjectPath(raw, platform)
@@ -1456,22 +1458,24 @@ export class BotTargets {
       const pathKeys = (await this.targetPaths(null, found.path))
         .map((p) => normalizeBotProjectPath(p, platform))
         .filter((k) => k.length > 0)
-      const removed = await this.host.deps.removeProject(found.path)
-      if (removed) {
-        removedProjects.push({ path: found.path, name: found.name })
-      } else {
-        alreadyGone.push(found.path)
-      }
+      selected.push(found)
       if (primaryKey) cleanupKeys.add(primaryKey)
       for (const k of pathKeys) cleanupKeys.add(k)
     }
 
+    const remove = async (changesGrant: boolean) => {
+      params.review?.(changesGrant)
+      for (const { path, name } of selected) {
+        if (await this.host.deps.removeProject!(path)) removedProjects.push({ path, name })
+        else alreadyGone.push(path)
+      }
+    }
     let removedGrantCount = 0
     if (params.cleanupGrants !== false && cleanupKeys.size > 0) {
       let nextBot: Bot | null = null
       await this.host.writeBot(bot.id, async () => {
         const current = this.host.bots.get(bot.id)
-        if (!current) return
+        if (!current) throw notFound(`Bot ${bot.id} not found`)
         const kept: BotGrant[] = []
         for (const grant of current.grants) {
           if (grant.kind === 'project' && grant.hostId === null) {
@@ -1485,6 +1489,7 @@ export class BotTargets {
           }
           kept.push(grant)
         }
+        await remove(removedGrantCount > 0)
         if (removedGrantCount > 0) {
           const draft: Bot = {
             ...current,
@@ -1501,7 +1506,7 @@ export class BotTargets {
         }
         await this.host.emitBotChanged(changed)
       }
-    }
+    } else await remove(false)
 
     return {
       hostName,

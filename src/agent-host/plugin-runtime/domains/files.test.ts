@@ -422,6 +422,46 @@ describe('what stays closed', () => {
     ).toMatchObject({ text: 'work' })
   })
 
+  it('keeps default OpenClaw archives private in home and project folders', async () => {
+    const { anywhere, home, project } = await setup()
+    const archive = '2026-06-01T10-20-30.123+08-00-openclaw-backup.tar.gz'
+    for (const folder of [home, project]) {
+      const file = path.join(folder, archive)
+      await writeFile(file, 'fixture')
+      await expect(anywhere('files.read', { path: file })).rejects.toThrow(/not open/)
+      expect(JSON.stringify(await anywhere('files.list', { path: folder }))).not.toContain(archive)
+      expect(
+        JSON.stringify(await anywhere('files.search', { path: folder, query: 'fixture' })),
+      ).not.toContain(archive)
+    }
+    const ordinary = path.join(project, 'notes.tar.gz')
+    await writeFile(ordinary, 'notes')
+    expect(await anywhere('files.read', { path: ordinary })).toMatchObject({ text: 'notes' })
+  })
+
+  it('opens the default OpenClaw workspace for reading while keeping its neighbors private', async () => {
+    const { anywhere, home } = await setup()
+    const workspace = path.join(home, '.openclaw', 'workspace')
+    await mkdir(workspace, { recursive: true })
+    await writeFile(path.join(workspace, 'notes.md'), 'notes')
+    await writeFile(path.join(home, '.openclaw', 'config.json'), 'private')
+    expect(await anywhere('files.read', { path: '~/.openclaw/workspace/notes.md' })).toMatchObject({
+      text: 'notes',
+    })
+    await expect(
+      anywhere('files.write', { path: '~/.openclaw/workspace/notes.md', text: 'new' }),
+    ).rejects.toThrow(/not open/)
+    if (!windows) {
+      await symlink('../config.json', path.join(workspace, 'linked'))
+      await expect(
+        anywhere('files.read', { path: '~/.openclaw/workspace/linked' }),
+      ).rejects.toThrow(/not open/)
+    }
+    await expect(anywhere('files.read', { path: '~/.openclaw/config.json' })).rejects.toThrow(
+      /not open/,
+    )
+  })
+
   it('keeps a plugin out of all of the folder of OpenClaw and of Doubao CLI', async () => {
     const { anywhere, home, project } = await setup()
     const data =

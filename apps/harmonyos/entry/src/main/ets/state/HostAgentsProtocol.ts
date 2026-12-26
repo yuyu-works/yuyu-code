@@ -78,7 +78,7 @@ function parseAccount(v: unknown): AgentAccountInfo | undefined {
   };
 }
 
-function parseSubscription(v: unknown): AgentSubscriptionInfo | undefined {
+export function parseSubscription(v: unknown): AgentSubscriptionInfo | undefined {
   const o = obj(v);
   if (o === undefined) return undefined;
   const date = obj(o.date);

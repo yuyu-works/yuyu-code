@@ -290,6 +290,8 @@
   "notice.archivedByAgent": {"en":"{{agent}} archived this session","zh":"{{agent}} 已归档此会话"},
   "notice.backgroundEnded": {"en":"Background task ended","zh":"后台任务结束"},
   "notice.backgroundWork": {"en":"background work","zh":"后台任务"},
+  "notice.botModeRetry.description": {"en":"The agent could not switch to the stricter mode this message needs. The message will be retried automatically. You can keep writing here.","zh":"智能体没能切换到这条消息需要的更严模式。稍后会自动重试，你可以继续在这里发消息。"},
+  "notice.botModeRetry.title": {"en":"A Bot message is still queued","zh":"一条 Bot 消息还在排队"},
   "notice.botReportStalled.description": {"en":"No output or tool activity arrived after waking the Bot and retrying once. Click Retry or send a message to continue.","zh":"唤醒 Bot 并自动重试一次后仍未收到任何输出或工具活动。可点击重试或发送消息继续。"},
   "notice.botReportStalled.title": {"en":"{{agent}} did not respond to the work report","zh":"{{agent}} 未响应工作汇报"},
   "notice.botReportsPaused.description": {"en":"{{count}} consecutive work reports woke this Bot since your last message. Send a message to resume automatic reports.","zh":"自你上一条消息以来，工作回报已连续自动唤醒这个 Bot {{count}} 次。发一条消息即可恢复自动回报。"},

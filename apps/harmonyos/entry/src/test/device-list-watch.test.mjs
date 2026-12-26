@@ -4,6 +4,8 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import { load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { deviceOpenMatches, parseMobileDeviceWireEvent } from '../main/ets/state/MobileDeviceProtocol.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import * as drafts from '../main/ets/state/ComposerDrafts.ts';
 import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
@@ -203,4 +205,166 @@ test('AppStore silently ignores unknown_method and method_not_found from older h
   retryStore.deviceListWatchersByHost.get('h1')?.resumed();
   await retryStore.flushDeviceListWatch('h1');
   assert.equal(watchAttempts, 2);
+});
+
+const free = { id: 'phone', state: 'booted', name: 'Phone', kind: 'simulator', platform: 'ios', problems: [] };
+const used = { ...free, sessionId: 's' };
+const other = { hostId: 'h2', id: 'h2/s', title: 'Other computer' };
+const mine = { hostId: 'h1', id: 'h1/s', title: 'My session', projectPath: '/project' };
+const settle = () => new Promise(resolve => setImmediate(resolve));
+
+async function deviceList(t, devices = [], sessions = [other, mine], pageName = 'HostDevicesPage') {
+  const calls = [], toasts = [];
+  const store = {
+    sessions, listMobileDevicesFull: async () => devices, fetchDevicesEnvironment: async () => ({ ios: true }),
+    listTerminalsFull: async () => [], hostById: () => ({}), findSession: id => sessions.find(s => s.id === id),
+    listAllowedDevices: async () => ['phone'], forgetAllowedDevice: async (...args) => calls.push(['forget',...args]),
+    isHostConnected: () => true, desktopReachable: () => true,
+    retainDeviceListWatch: (host, token) => calls.push(['retain',host,token]),
+    releaseDeviceListWatch: (host, token) => calls.push(['release',host,token]),
+    onHostEvent: fn => { store.event = fn; return () => { store.event = null; }; },
+    deviceOpen: async (...args) => { calls.push(['open',...args]); return used; },
+    showToast: message => toasts.push(message),
+  };
+  const parts = {
+    ...kit, ...load('theme/TerminalDevicesStrings.ets'), deviceOpenMatches, parseMobileDeviceWireEvent, parseTerminalWireEvent: () => null,
+    ...await import('../main/ets/yuyu/YuyuDeviceText.ts'),
+  };
+  const component = load('pages/' + pageName + '.ets', parts)[pageName];
+  const page = open(component, {
+    hostId: 'h1', palette: {}, language: 'en', store, sessionId: mine.id,
+    onOpen: (...args) => calls.push(['view', ...args]),
+  });
+  t.after(() => page.aboutToDisappear());
+  await settle();
+  return { store, page, calls, toasts, actions: () => calls.filter(([type]) => ['open','view','forget'].includes(type)) };
+}
+
+test('an empty computer explains how to find devices and a free one needs a local session', async t => {
+  const { page, store, actions } = await deviceList(t, [], [other]);
+  assert.match(textOn(page), /No devices/);
+  store.event('h1', { type: 'devices.changed', raw: { devices: [free] } });
+  page.selectDevice(free);
+  assert.match(textOn(page), /Create a session/);
+  assert.doesNotMatch(textOn(page), /Other computer/);
+  assert.deepEqual(actions(), []);
+});
+
+test('occupied device opens only its matching computer and session, a missing owner never opens', async t => {
+  const { page, actions, toasts, store } = await deviceList(t, [used]);
+  assert.match(textOn(page), /My session/);
+  await page.selectDevice(used);
+  assert.deepEqual(actions(), [['view', mine.id, 'phone']]);
+  store.sessions = [other];
+  await page.selectDevice(used);
+  assert.equal(actions().length, 1);
+  assert.match(toasts.at(-1), /refresh/i);
+});
+
+test('cancellation and a lease taken during selection never issue open', async t => {
+  const { page, store, actions } = await deviceList(t, [free]);
+  page.selectDevice(free);
+  page.cancelChoice();
+  await page.chooseSession(mine);
+  page.selectDevice(free);
+  await page.chooseSession(other);
+  store.listMobileDevicesFull = async () => [{ ...used, sessionId: 'someone' }];
+  await page.chooseSession(mine);
+  assert.deepEqual(actions(), []);
+});
+
+test('opening a free device waits for success and cannot navigate back across a host change', async t => {
+  const { page, store, calls, actions } = await deviceList(t, [free]);
+  let resolve;
+  store.deviceOpen = (...args) => {
+    calls.push(['open', ...args]);
+    return new Promise(r => { resolve = r; });
+  };
+  page.selectDevice(free);
+  const choosing = page.chooseSession(mine);
+  await settle();
+  assert.deepEqual(actions(), [['open','h1','phone','s']]);
+  page.hostId = 'h2';
+  page.onHostChanged();
+  resolve(used);
+  await choosing;
+  page.aboutToDisappear();
+  assert.equal(actions().length, 1);
+  const subscriptions = calls.filter(([k]) => k === 'retain' || k === 'release');
+  assert.deepEqual(subscriptions.map(([k,h]) => [k,h]), [
+    ['retain','h1'],['release','h1'],['retain','h2'],['release','h2'],
+  ]);
+  assert.equal(subscriptions[0][2], subscriptions[1][2]);
+  assert.equal(subscriptions[2][2], subscriptions[3][2]);
+  assert.equal(store.event, null);
+});
+
+test('one open uses the raw session, then navigates with the full id', async t => {
+  const { page, actions } = await deviceList(t, [free]);
+  page.selectDevice(free);
+  await Promise.all([page.chooseSession(mine), page.chooseSession(mine)]);
+  assert.deepEqual(actions(), [['open','h1','phone','s'],['view','h1/s','phone']]);
+});
+
+test('the session picker waits before selecting and never takes an operator from another session', async t => {
+  const held = { ...used, id: 'busy', sessionId: 'other', operator: { user: true } };
+  const { page, store, calls, actions } = await deviceList(t, [free,held], [mine], 'SurfacesPage');
+  assert.deepEqual(page.openDevices(), []);
+  await page.openDeviceSurface(held);
+  assert.deepEqual(actions(), []);
+  let resolve;
+  store.deviceOpen = (...args) => {
+    calls.push(['open',...args]);
+    return new Promise(r => { resolve = r; });
+  };
+  const opening = page.openDeviceSurface(free);
+  await settle();
+  assert.equal(page.selectedDevice(), null);
+  resolve(used);
+  await opening;
+  assert.equal(page.selectedDevice()?.id, 'phone');
+  assert.deepEqual(actions(), [['open','h1','phone','s']]);
+});
+
+test('allowed mobile devices still use the independent forget request', async t => {
+  const { page, actions } = await deviceList(t, [used], [mine], 'HostDevicesSettingsPage');
+  await page.forget('phone');
+  assert.deepEqual(actions(), [['forget','h1','phone']]);
+});
+
+test('opening a particular device goes to that tab, never another held device', async t => {
+  const { page, actions } = await deviceList(t, [{ ...used, id: 'first' }, used], [mine], 'SurfacesPage');
+  page.initialFocus = 'device';
+  page.initialDeviceId = 'phone';
+  page.pickDefaultSelection();
+  assert.equal(page.selectedDevice()?.id, 'phone');
+  page.initialDeviceId = 'missing';
+  page.pickDefaultSelection();
+  assert.equal(page.selectedDevice(), null);
+  assert.deepEqual(actions(), []);
+});
+
+test('a live change of owner beats an older device list request in the session picker', async t => {
+  const { page, store, actions } = await deviceList(t, [free], [mine], 'SurfacesPage');
+  let resolve;
+  store.listMobileDevicesFull = () => new Promise(r => { resolve = r; });
+  const opening = page.openDeviceSurface(free);
+  store.event('h1', { type: 'devices.changed', raw: { devices: [{ ...used, sessionId: 'other' }] } });
+  resolve([free]);
+  await opening;
+  assert.deepEqual(actions(), []);
+});
+
+test('booting an Android virtual device selects its new serial on both paths', async t => {
+  const avd = { ...free, platform: 'android', kind: 'emulator', id: 'avd:Pixel', state: 'shutdown' };
+  const booted = { ...avd, sessionId: 's', state: 'booted', id: 'android:emulator-5554' };
+  const host = await deviceList(t, [avd]);
+  host.store.deviceOpen = async () => booted;
+  host.page.selectDevice(avd);
+  await host.page.chooseSession(mine);
+  assert.deepEqual(host.actions(), [['view',mine.id,booted.id]]);
+  const session = await deviceList(t, [avd], [mine], 'SurfacesPage');
+  session.store.deviceOpen = async () => booted;
+  await session.page.openDeviceSurface(avd);
+  assert.equal(session.page.selectedDevice()?.id, booted.id);
 });

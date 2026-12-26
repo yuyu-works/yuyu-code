@@ -887,6 +887,8 @@ export interface SessionRecord {
   codexStuckCompactionModel?: string
   /** Last known config option values (mode, model, effort, etc.), kept across wakes without a stored thread. */
   config?: Record<string, string | boolean>
+  /** The new agent has yet to accept the first prompt's choices in config. */
+  pendingFirstStart?: true
   pinnedAt?: number // when the user pinned it, which orders pinned sessions
   pinScope?: SessionPinScope // 'project' keeps it at top of its project; omitted means global Pinned group
   archivedAt?: number // when the user archived it; off the sidebar while set
@@ -2540,6 +2542,7 @@ export function parseSessionsFile(
         ? { codexStuckCompactionModel: item.codexStuckCompactionModel.trim() }
         : {}),
       ...configValuesOf(item.config),
+      ...(item.pendingFirstStart === true ? { pendingFirstStart: true as const } : {}),
       ...(isTime(item.pinnedAt) ? { pinnedAt: item.pinnedAt } : {}),
       ...(isTime(item.pinnedAt) &&
       item.pinScope === 'project' &&

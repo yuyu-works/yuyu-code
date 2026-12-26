@@ -175,7 +175,7 @@ export function SshAccessCard({
                 <p className="text-[calc(12px*var(--ui-scale))] text-secondary">
                   {t('ssh.access.subtitle', {
                     count: entry.targets.length,
-                    host: hostLabel ?? 'localhost',
+                    host: markHidden(hostLabel ?? 'localhost'),
                   })}
                 </p>
               </div>
@@ -432,7 +432,7 @@ function SshAccessLine({
           <span className="truncate">{summary}</span>
           {entry.device && (
             <span className="text-[calc(11px*var(--ui-scale))] text-tertiary">
-              · {t('ssh.approvedFrom', { device: entry.device.name })}
+              · {t('ssh.approvedFrom', { device: markHidden(entry.device.name) })}
             </span>
           )}
           <HugeiconsIcon
