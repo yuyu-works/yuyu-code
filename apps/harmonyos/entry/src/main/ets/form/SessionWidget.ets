@@ -51,23 +51,23 @@ class Launcher implements SessionCardSink {
 
   async refresh(latest: (name?: string) => Object | null): Promise<void> {
     const forms = await formProvider.getPublishedRunningFormInfos();
-    const perForm: Map<string, CardChoice> = new Map();
+    const perForm: Map<string, CardChoice | null | undefined> = new Map();
     const choices: Map<string, CardChoice[]> = new Map();
     for (const form of forms) {
       const name = form.formName;
       if (name !== 'Bot' && name !== 'Project' && name !== 'Overview') continue;
-      const choice = selection(this.filesDir, form.formId);
-      if (!choice) continue;
+      const choice = selection(this.filesDir, form.formId, latest(name) as HomeSnapshot | null);
       perForm.set(form.formId, choice);
+      if (!choice) continue;
       const list: CardChoice[] = choices.get(name) ?? [];
-      list.push(choice);
+      list.push({ formId: form.formId, id: choice.id, ownerId: choice.ownerId });
       choices.set(name, list);
     }
     sessionCardFeed.setChoices(choices);
     const updates: Promise<void>[] = [];
     for (const form of forms) {
       const name = form.formName;
-      const choice = perForm.get(form.formId) ?? null;
+      const choice = perForm.has(form.formId) ? perForm.get(form.formId) : null;
       const data = formData(name, latest(name), form.dimension, this.scale, choice);
       if (data !== null) updates.push(formProvider.updateForm(form.formId, data));
     }
@@ -95,7 +95,8 @@ function showCardDetails(): boolean {
 
 export function updateSessionCard(store: AppStore, freshHost?: string): void {
   sessionCardFeed.update(store.sessionCardHosts(), store.sessions, showCardDetails(), freshHost, cardUsesChinese(), store.bots,
-    (id: string): Project[] => store.projectsForHost(id), store.failedListHosts, store.planLimitDisplayMode);
+    (id: string): Project[] => store.projectsForHost(id), store.failedListHosts, store.planLimitDisplayMode,
+    store.sessionCardHostsReady);
 }
 
 export async function readCardUsage(store: AppStore): Promise<void> {
@@ -128,7 +129,7 @@ export async function cardEditor(formId: string, owner: number): Promise<CardEdi
     for (const form of forms) {
       const name = form.formName;
       if (form.formId === formId && (name === 'Bot' || name === 'Project' || name === 'Overview')) {
-        const choice = selection(launcher.filesDir, formId);
+        const choice = selection(launcher.filesDir, formId, storedHome(launcher.filesDir, name));
         return { formId, name, owner, selected: choice?.id ?? '' };
       }
     }
@@ -136,9 +137,9 @@ export async function cardEditor(formId: string, owner: number): Promise<CardEdi
   return null;
 }
 
-export async function chooseCard(editor: CardEditor, id: string): Promise<boolean> {
+export async function chooseCard(editor: CardEditor, id: string, active: () => boolean = (): boolean => true): Promise<boolean> {
   const current = await cardEditor(editor.formId, editor.owner);
-  if (current === null || current.name !== editor.name || !sessionCardFeed.belongsTo(editor.owner) ||
+  if (!active() || current === null || current.name !== editor.name || !sessionCardFeed.belongsTo(editor.owner) ||
     securityLock.snapshot().locked) return false;
   const snapshot = sessionCardFeed.current(editor.name);
   if (!id) {

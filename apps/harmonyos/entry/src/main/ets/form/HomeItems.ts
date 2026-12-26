@@ -119,15 +119,19 @@ export function widgetRows(name: string, source: HomeSnapshot, choices: CardChoi
   data.ready = source.ready;
   data.displayMode = source.displayMode;
   displayRows(name, source, data, '');
-  const seen: Set<string> = new Set();
+  const seen: Map<string, CardPick> = new Map();
   const hosts: Set<string> = new Set();
   for (const choice of choices) {
-    if (choice.ownerId !== source.ownerId || seen.has(choice.id)) continue;
-    seen.add(choice.id);
-    hosts.add(choice.id.split('/')[0]);
-    const pick: CardPick = { id: choice.id, waiting: [], bots: [], limits: [], projects: [] };
-    displayRows(name, source, pick, choice.id);
-    data.picks.push(pick);
+    if (choice.ownerId !== source.ownerId) continue;
+    let pick = seen.get(choice.id);
+    if (!pick) {
+      hosts.add(choice.id.split('/')[0]);
+      pick = { id: choice.id, waiting: [], bots: [], limits: [], projects: [], formIds: [] };
+      seen.set(choice.id, pick);
+      displayRows(name, source, pick, choice.id);
+      data.picks.push(pick);
+    }
+    if (choice.formId) pick.formIds?.push(choice.formId);
   }
   data.hosts = source.hosts.filter(host => hosts.has(host.id));
   return data;

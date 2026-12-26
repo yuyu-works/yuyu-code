@@ -31,6 +31,7 @@ export interface RankedRow extends HomeRow {
 }
 
 export interface CardChoice {
+  formId?: string;
   ownerId: string;
   id: string;
 }
@@ -63,11 +64,13 @@ export interface HomeView {
 }
 
 export interface CardPick extends HomeView {
+  formIds?: string[];
   id: string;
 }
 
 export interface HomeSnapshot extends HomeView {
   ready: boolean;
+  hostsReady?: boolean;
   ownerId: string;
   hosts: CardComputer[];
   updatedAt: number;
@@ -189,6 +192,8 @@ export function readHome(raw: string): HomeSnapshot | null {
     const data = homeSnapshot();
     if (typeof value.ready !== 'boolean') return null;
     data.ready = value.ready;
+    if (value.hostsReady !== undefined && typeof value.hostsReady !== 'boolean') return null;
+    data.hostsReady = value.hostsReady;
     if (value.displayMode !== undefined && value.displayMode !== 'used' && value.displayMode !== 'left') return null;
     data.displayMode = value.displayMode;
     data.updatedAt = value.updatedAt;
@@ -199,9 +204,18 @@ export function readHome(raw: string): HomeSnapshot | null {
       data.hosts.push({ id: host.id, offline: host.offline, loading: host.loading });
     }
     if (!readView(value, data) || !Array.isArray(value.picks) || value.picks.length > 256) return null;
+    const forms: Set<string> = new Set();
     for (const item of value.picks) {
       if (!cardHost(item.id) && !validCardId(item.id)) return null;
       const pick: CardPick = { id: item.id, projects: [], waiting: [], bots: [], limits: [] };
+      if (item.formIds !== undefined) {
+        if (!Array.isArray(item.formIds) || item.formIds.length > 256) return null;
+        for (const formId of item.formIds) {
+          if (typeof formId !== 'string' || !/^[0-9]{1,20}$/.test(formId) || forms.has(formId)) return null;
+          forms.add(formId);
+        }
+        pick.formIds = item.formIds;
+      }
       if (!readView(item, pick)) return null;
       data.picks.push(pick);
     }
