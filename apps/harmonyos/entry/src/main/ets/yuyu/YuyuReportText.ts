@@ -76,6 +76,8 @@ export interface PhoneReportWords {
   saved: string;
   saveFailed: string;
   retry: string;
+  uncertain: string;
+  feedbackChecked: string;
   receipt: string;
   partial: string;
   changed: string;
@@ -112,8 +114,10 @@ const EN_REPORT: PhoneReportWords = {
   saved: 'Phone ZIP saved',
   saveFailed: 'Could not save the phone ZIP. Check available space and try again.',
   retry: 'Retry phone upload',
+  uncertain: 'The phone report may have arrived. Check My account › Feedback on the website before deciding whether to resend it.',
+  feedbackChecked: 'I checked my feedback list',
   receipt: 'Computer reference',
-  partial: 'Computer sent. Only the phone ZIP needs another try.',
+  partial: 'Computer report received. Resending will upload only the phone ZIP.',
   changed: 'The account or server changed. Reopen the report to start again.',
   destination: 'Send to the Yuyu Code account service',
 };
@@ -148,8 +152,10 @@ const ZH_REPORT: PhoneReportWords = {
   saved: '已保存手机压缩包',
   saveFailed: '未能保存手机压缩包，请检查剩余空间后重试。',
   retry: '重试发送手机包',
+  uncertain: '没收到手机报告编号，不确定有没有送到。请先到官网的「我的账号 › 反馈」核对，再决定是否重发。',
+  feedbackChecked: '已核对反馈列表',
   receipt: '电脑报告编号',
-  partial: '电脑包已发送，只需重试手机包。',
+  partial: '电脑包已收到。再次发送时只会上传手机包。',
   changed: '账号或服务器已更换，请重新打开报告。',
   destination: '发送到鱼鱼 Code 账号服务',
 };

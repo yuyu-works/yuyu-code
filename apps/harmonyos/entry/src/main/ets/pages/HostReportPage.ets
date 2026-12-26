@@ -1,7 +1,7 @@
 import type { common } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
 import {
-  ACCOUNT_ORIGIN, formatDiskBytes, isOutboundUrlAllowed, makePhoneReport, OFFICIAL_INSTANCE_ID,
+  ACCOUNT_ORIGIN, AccountError, formatDiskBytes, isOutboundUrlAllowed, makePhoneReport, OFFICIAL_INSTANCE_ID,
   REPORT_MAX_SHOTS, REPORT_PATH, safeReportText, sameReportOwner, validReportId,
 } from '@yuyu/kit';
 import type {
@@ -74,6 +74,7 @@ export struct HostReportPage {
   @State draftError: string = '';
   @State drafting: boolean = false;
   @State computerReceipt: string = '';
+  @State checkFeedback: boolean = false;
   @State closed: boolean = false;
   @StorageProp(ACCOUNT_STATE_KEY) @Watch('checkOwner') accountState: AccountViewState | undefined = undefined;
   @StorageProp(INSTANCE_STATE_KEY) @Watch('checkOwner') instanceState: InstanceViewSnapshot | undefined = undefined;
@@ -103,6 +104,7 @@ export struct HostReportPage {
   private discard(): void {
     this.closed = true;
     this.invalidate();
+    this.checkFeedback = false;
     this.draftRevision++;
     this.description = '';
     this.draftError = '';
@@ -176,7 +178,8 @@ export struct HostReportPage {
   private cloudEnabled(): boolean {
     return this.permitted() && accountSession.state.status === 'signedIn' &&
       (this.accountState === undefined || this.accountState.status === 'signedIn') &&
-      (!this.includeComputer || this.mayContactHost());
+      (!this.includeComputer || (this.computerReceipt.length > 0
+        ? this.store.hostById(this.selectedHostId) !== undefined : this.mayContactHost()));
   }
 
   private busy(): boolean {
@@ -184,10 +187,14 @@ export struct HostReportPage {
   }
 
   private invalidate(): void {
+    this.computerReceipt = '';
+    this.invalidatePhone();
+  }
+
+  private invalidatePhone(): void {
     this.revision++;
     this.phone = null;
-    this.builtReport = null;
-    this.computerReceipt = '';
+    if (this.computerReceipt.length === 0) this.builtReport = null;
     this.errorText = '';
     this.saved = false;
   }
@@ -229,7 +236,7 @@ export struct HostReportPage {
       const shots = await pickReportShots(this.getUIContext().getHostContext() as common.UIAbilityContext,
         REPORT_MAX_SHOTS - this.shots.length, (): boolean => this.current());
       if (!this.current() || shots.length === 0) return;
-      this.invalidate();
+      this.invalidatePhone();
       this.checking = this.shots.length;
       this.shots = this.shots.concat(shots);
     } catch {
@@ -247,7 +254,7 @@ export struct HostReportPage {
   private async maskShot(stripe: number): Promise<void> {
     if (this.busy() || !this.current() || this.checking < 0) return;
     const index = this.checking;
-    this.invalidate();
+    this.invalidatePhone();
     this.processing = true;
     this.approved = this.approved.filter((item: ReportShot): boolean => item !== this.shots[index]);
     try {
@@ -272,7 +279,7 @@ export struct HostReportPage {
 
   private removeShot(index: number): void {
     if (this.busy() || !this.current()) return;
-    this.invalidate();
+    this.invalidatePhone();
     this.dropShot(index);
   }
 
@@ -305,7 +312,7 @@ export struct HostReportPage {
       this.errorText = this.words().review;
       return;
     }
-    this.invalidate();
+    this.invalidatePhone();
     this.building = true;
     const revision = this.revision;
     const id = this.selectedHostId;
@@ -315,7 +322,7 @@ export struct HostReportPage {
       const range = this.selectedRange();
       const log = this.includeLog ? this.store.phoneReportLog.text(this.owner, range) : '';
       const phone = makePhoneReport(this.description, log, this.shots.map((shot: ReportShot): Uint8Array => shot.bytes));
-      if (this.includeComputer) {
+      if (this.includeComputer && this.computerReceipt.length === 0) {
         if (phone.description.length > 9979) {
           this.errorText = this.words().tooLong;
           return;
@@ -359,7 +366,8 @@ export struct HostReportPage {
   }
 
   private async submitBundle(): Promise<void> {
-    if (this.busy() || !this.current() || !this.cloudEnabled() || this.phone === null || this.submitted !== null) return;
+    if (this.busy() || !this.current() || this.checkFeedback || !this.cloudEnabled() ||
+      this.phone === null || this.submitted !== null) return;
     const phone = this.phone;
     const id = this.selectedHostId;
     const revision = this.revision;
@@ -379,7 +387,7 @@ export struct HostReportPage {
       if (!allowed()) return;
       const receipt = await accountSession.submitReport(phone, getAppVersionName(), this.computerReceipt, allowed);
       if (!current()) return;
-      if (!validReportId(receipt)) throw new Error('invalid_request');
+      if (typeof receipt !== 'string' || !validReportId(receipt)) throw new AccountError('report_unconfirmed');
       this.submitted = { id: receipt };
       this.phone = null;
       this.builtReport = null;
@@ -388,7 +396,11 @@ export struct HostReportPage {
       this.checking = -1;
     } catch (err) {
       if (current()) {
-        this.errorText = formatReportSubmitError(err, this.strings.language, yuyuUiCopy(this.strings.language).reportSendFailed);
+        if (err instanceof AccountError && err.code === 'report_unconfirmed') {
+          this.checkFeedback = true;
+        } else {
+          this.errorText = formatReportSubmitError(err, this.strings.language, yuyuUiCopy(this.strings.language).reportSendFailed);
+        }
       }
     } finally {
       this.sending = false;
@@ -425,7 +437,8 @@ export struct HostReportPage {
   }
 
   @Builder
-  private ExtraToggle(label: () => string, value: () => boolean, onChange: (next: boolean) => void) {
+  private ExtraToggle(label: () => string, value: () => boolean, onChange: (next: boolean) => void,
+    phoneOnly: boolean = false) {
     Row() {
       Text(label())
         .fontSize(scaledFont(14.5, this.store.textSizeIndex))
@@ -435,7 +448,8 @@ export struct HostReportPage {
         .selectedColor(this.palette.switchOn)
         .onChange((isOn: boolean): void => {
           onChange(isOn);
-          this.invalidate();
+          if (phoneOnly) this.invalidatePhone();
+          else this.invalidate();
         });
     }
     .padding({ left: 14, right: 14, top: 8, bottom: 8 })
@@ -548,7 +562,9 @@ export struct HostReportPage {
           if (this.computerReceipt.length > 0) {
             Text(this.words().receipt + ' · ' + this.computerReceipt)
               .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink)
-            Text(this.words().partial).fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2)
+            if (!this.checkFeedback) {
+              Text(this.words().partial).fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2)
+            }
           }
         }
         Button(this.words().save).width('100%').height(44).borderRadius(12)
@@ -558,7 +574,13 @@ export struct HostReportPage {
         if (this.saved) {
           Text(this.words().saved).fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2)
         }
-        if (this.cloudEnabled()) {
+        if (this.checkFeedback) {
+          Text(this.words().uncertain).fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink)
+          Button(this.words().feedbackChecked).width('100%').height(44).borderRadius(12)
+            .fontSize(scaledFont(15, this.store.textSizeIndex)).fontWeight(600)
+            .fontColor(this.palette.control).backgroundColor(this.palette.controlTint).enabled(!this.busy())
+            .onClick((): void => { this.checkFeedback = false; })
+        } else if (this.cloudEnabled()) {
           Text(this.words().destination).fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2)
           Button(this.computerReceipt.length > 0 ? this.words().retry : hostAdminStrings(this.strings.language).reportSendAction)
             .width('100%').height(44).borderRadius(12)
@@ -715,7 +737,8 @@ export struct HostReportPage {
                   (v: boolean): void => { this.includeComputer = v; });
               }
               this.Photos()
-              this.ExtraToggle((): string => this.words().log, (): boolean => this.includeLog, (v: boolean): void => { this.includeLog = v; });
+              this.ExtraToggle((): string => this.words().log, (): boolean => this.includeLog,
+                (v: boolean): void => { this.includeLog = v; }, true);
 
               // Log time range
               Column({ space: 8 }) {
