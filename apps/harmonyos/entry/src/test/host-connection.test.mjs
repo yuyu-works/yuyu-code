@@ -2275,3 +2275,42 @@ test('an old connection cannot update metadata while a replacement key is being 
   assert.equal(JSON.parse(f.stored(desk.id)).name, 'new');
   assert.equal(f.secret(desk.id)[0], 2);
 });
+test('retry shares a new device key read after a temporary storage failure', async () => {
+  const f = storeFixture();
+  const key = f.key;
+  let reads = 0;
+  f.key = async () => {
+    if (++reads === 1) throw new Error('locked');
+    return key();
+  };
+  await f.store.pairWithComputers(pairingRows, 'account-one');
+  assert.deepEqual(f.store.pairing.members.map(m => m.phase), ['failed', 'failed', 'failed']);
+  assert.equal(reads, 1);
+  const attempts = f.store.pairing.members.map(m => m.attempt);
+  await Promise.all(attempts.slice(0, 2).map(a => f.store.retryPairingMember(a)));
+  assert.equal(reads, 2);
+  assert.equal(f.pairings.length, 2);
+  assert.ok(f.pairings.every(m => !m.group && !m.matches));
+  assert.equal(f.store.pairing.members[2].phase, 'failed');
+});
+
+test('leaving the app stops pending comparisons and approvals but keeps the scanner input', async () => {
+  const f = await groupFixture();
+  const [a, b, c] = f.pairings;
+  readyMember(a);
+  readyMember(b);
+  await f.store.confirmPairingMember(f.store.pairing.members[0].attempt);
+  f.store.setForeground(false);
+  assert.equal(f.store.pairing.active, false);
+  assert.ok(f.pairings.every(member => member.cancelled));
+  addedMember(a);
+  addedMember(b);
+  readyMember(c);
+  assert.deepEqual(f.saved, []);
+  assert.deepEqual(f.connected, []);
+  assert.equal(f.store.pairingReviews.length, 1);
+  f.store.openPairingSheet();
+  f.store.setForeground(false);
+  assert.equal(f.store.pairing.active, true);
+  assert.equal(f.store.pairing.step, 'input');
+});

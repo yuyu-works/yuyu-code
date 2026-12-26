@@ -912,7 +912,7 @@ interface PairingMember extends PairingMemberView {
 interface AccountPairingRound {
   generation: number;
   session: number;
-  key: Promise<X25519KeyPair>;
+  key?: Promise<X25519KeyPair>;
   account?: string;
   group?: DiscoveryPairGroup;
   members: PairingMember[];
@@ -9478,7 +9478,9 @@ export class AppStore implements BotGrantLabelStore {
   setForeground(foreground: boolean): void {
     const returning = foreground && !this.foreground;
     this.foreground = foreground;
-    if (!foreground && (this.pairing.step === 'daemonAdd' || this.pairing.step === 'adding')) {
+    // A QR scan can background the input sheet. Once a connection starts, leaving cancels it.
+    if (!foreground && (this.pairing.step === 'connecting' || this.pairing.step === 'verifying' ||
+      this.pairing.step === 'daemonAdd' || this.pairing.step === 'adding')) {
       this.closePairingSheet();
     }
     if (foreground) this.usageFeed?.tick();
@@ -11769,7 +11771,7 @@ export class AppStore implements BotGrantLabelStore {
     if (this.isAppLocked()) return;
     this.closePairingSheet();
     const round: AccountPairingRound = {
-      generation: this.pairingGeneration, session: accountSession.sessionGeneration, key: deviceKey(),
+      generation: this.pairingGeneration, session: accountSession.sessionGeneration,
       account: accountSession.state.status === 'signedIn' ? accountSession.state.reading?.account.id : undefined,
       group, members: targets.map(target => this.newPairingMember(target)), code: '',
     };
@@ -11810,9 +11812,19 @@ export class AppStore implements BotGrantLabelStore {
     const target = member.target;
     const isOwn = isOwnRelayDiscoveredHost(target);
     const sessionGeneration = round.session;
+    // Share first-use key creation. A failed read must not poison individual retries.
+    const pendingKey = round.key ?? deviceKey();
+    round.key = pendingKey;
+    let key: X25519KeyPair;
     try {
-      const key = await round.key;
-      if (!this.isCurrentMember(round, member)) return;
+      key = await pendingKey;
+    } catch {
+      if (round.key === pendingKey) round.key = undefined;
+      if (this.isCurrentMember(round, member)) this.failMember(round, member, 'storage');
+      return;
+    }
+    if (!this.isCurrentMember(round, member)) return;
+    try {
       const model = deviceInfo.marketName || deviceInfo.productModel || 'HarmonyOS';
       const signedInAccountId = round.account;
       const pairing = new AccountPairing(target, key, () => buildHarmonyHello(
