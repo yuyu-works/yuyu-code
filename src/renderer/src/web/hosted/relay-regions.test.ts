@@ -14,7 +14,7 @@ import {
 import vectors from '@shared/remote/relay-vectors.json'
 import nodeVectors from '@shared/remote/node-vectors.json'
 import { HostedAccount, type AccountEnv } from './account'
-import { HostedRelay, RELAY_PREFERENCE_STORAGE_KEY } from './relay-regions'
+import { HostedRelay, RELAY_PREFERENCE_STORAGE_KEY, RELAY_REST_STORAGE_KEY } from './relay-regions'
 
 vi.mock(import('@shared/yuyu/features'), async (original) => ({
   ...(await original()),
@@ -154,6 +154,41 @@ describe('HostedRelay preference persistence, routing, and relay.own handling', 
   const fakeAccount = {
     accessToken: async () => 'account-access-token',
   } as unknown as HostedAccount
+
+  it('remembers rests across page loads while leaving manual and last-resort routes usable', async () => {
+    const { pinged } = mockNetwork()
+    const storage = memoryStorage()
+    const load = async () => {
+      const relay = new HostedRelay(fakeAccount, MAIN, 'https://account.test', KEYS, storage)
+      await relay.token()
+      await relay.refreshSpeeds()
+      return relay
+    }
+    const other = 'https://other.relay.kettu.sh'
+    const urls = (relay: HostedRelay, named = [MAIN, HK, other]) =>
+      relay.endpoints('h', named).map((entry) => entry.url)
+    const first = await load()
+    first.dialed(HK, 'answered')
+    first.dialed(HK, 'unreachable')
+    first.dialed(HK, 'joined')
+    first.failed(HK)
+    expect(urls(first)).toContain(HK)
+    first.failed(HK)
+    expect(urls(first)).not.toContain(HK)
+    pinged.length = 0
+    const next = await load()
+    expect(pinged).toContain(HK)
+    expect(urls(next)).not.toContain(HK)
+    expect(urls(next, [MAIN, HK])).toContain(HK)
+    next.setPreference('official:hk-1')
+    expect(urls(next)[0]).toBe(HK)
+    next.setPreference('auto')
+    const saved = storage.data.get(RELAY_REST_STORAGE_KEY)!
+    for (const contents of ['bad', saved.replace('"version":1', '"version":2')]) {
+      storage.setItem(RELAY_REST_STORAGE_KEY, contents)
+      expect(urls(await load())).toContain(HK)
+    }
+  })
 
   it('loads and persists RelayPreference safely in storage and handles storage errors', () => {
     const storage = memoryStorage({ [RELAY_PREFERENCE_STORAGE_KEY]: 'official:hk-1' })
