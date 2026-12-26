@@ -3229,16 +3229,25 @@ export class TeamManager {
         )
       }
     }
+    const view = this.pendingView(ctx, teamId, pe)
     return {
-      ...this.pendingView(ctx, teamId, pe),
-      challenges: live.map((c) => ({
-        approverAccountId: c.approverAccountId,
-        approverName: names.get(c.approverAccountId) ?? nameIn(c.approverDisplayName),
-        approverDeviceId: c.approverDeviceId,
-        approverFingerprint: fingerprint({ sign: fromBase64(c.signPk), kem: fromBase64(c.kemPk) }),
-        nonceBase64: c.nonce,
-        expiresAt: c.expiresAt,
-      })),
+      ...view,
+      challenges: live.map((c) => {
+        const pinned = c.approverDeviceId === pe.lockedApproverDeviceId
+        if (pinned && view.challenges[0]) return view.challenges[0]
+        // Older requests kept the keys before they also kept the rest of the check.
+        const sign = pinned ? pe.lockedApproverSignB64 : c.signPk
+        const kem = pinned ? pe.lockedApproverKemB64 : c.kemPk
+        return {
+          approverAccountId: c.approverAccountId,
+          approverName: names.get(c.approverAccountId) ?? nameIn(c.approverDisplayName),
+          approverDeviceId: c.approverDeviceId,
+          approverFingerprint:
+            sign && kem ? fingerprint({ sign: fromBase64(sign), kem: fromBase64(kem) }) : '',
+          nonceBase64: c.nonce,
+          expiresAt: c.expiresAt,
+        }
+      }),
       safetyCode: code,
       expired,
       // Each device can check a request only once, so nobody can start over on this one.

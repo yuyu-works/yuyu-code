@@ -4276,6 +4276,20 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     },
   )
 
+  it('shows the fingerprint it locked for the safety code', async () => {
+    const { computer, teamId, requestId, safetyCode } = await newComputer('my other one')
+    const [locked] = pendingOf(computer, teamId)!.challenges
+    const [check] = server.teams.get(teamId)!.requests.get(requestId)!.challenges
+    const other = generateDevice()
+    check!.signPk = toBase64(other.sign)
+    check!.kemPk = toBase64(other.kem)
+    await computer.syncTeam(server.instanceId, teamId)
+    expect(pendingOf(computer, teamId)).toMatchObject({
+      safetyCode,
+      challenges: [{ approverFingerprint: locked!.approverFingerprint }],
+    })
+  })
+
   it('says what keeps out a member who said no after the approval', async () => {
     const { owner, computer, teamId, requestId, approve } = await newComputer('from an open invite')
     await approve()
