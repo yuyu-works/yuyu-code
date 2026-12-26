@@ -242,6 +242,23 @@ test('retry reads changes without fetching a remote, replaying a write or showin
   assert.match(textOn(page), /Not a Git repository/);
 });
 
+test('expanding an empty commit explains the result only after its files arrive', async () => {
+  const { page } = changes();
+  await tick();
+  page.status = branch(1, 0);
+  const wait = Promise.withResolvers();
+  page.store.gitCommitDetails = () => wait.promise;
+  controls(page).find(c => c.label === 'chevron-right').press();
+  assert.doesNotMatch(textOn(page), /This commit changes no files/);
+  wait.resolve({ oid: '0000001', files: [] });
+  await tick();
+  assert.match(textOn(page), /This commit changes no files/);
+  page.language = 'zh-CN';
+  assert.match(textOn(page), /这次提交没有改动文件/);
+  controls(page).find(c => c.label === 'chevron-down').press();
+  assert.doesNotMatch(textOn(page), /这次提交没有改动文件/);
+});
+
 test('an empty commit still shows its subject and explicitly reports no changed files', async () => {
   const { page } = changes();
   await tick();

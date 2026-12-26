@@ -801,6 +801,10 @@ export struct ChangesPage {
       .width('100%').padding({ left: 32, top: 4, bottom: 4 });
     } else if (this.commitDetailsByOid[commit.oid] !== undefined) {
       Column({ space: 4 }) {
+        if (this.commitDetailsByOid[commit.oid].files.length === 0) {
+          Text(yuyuUiCopy(this.language).gitEmptyCommit)
+            .fontSize(13).fontColor(this.palette.ink2).width('100%');
+        }
         ForEach(
           this.commitDetailsByOid[commit.oid].files,
           (cFile: GitChangedFileItem, cIdx: number) => {
