@@ -151,7 +151,7 @@ export struct HostNotificationsSettingsPage {
             .width('100%');
           }
 
-          if (this.loadFailure !== null) {
+          if (this.loadFailure !== null && this.store.hostSwitchStatus(this.hostId, 'notifications') === '') {
             if (this.loadFailure.kind === 'older') {
               Row({ space: 10 }) {
                 YuyuIcon({ icon: 'info', iconSize: 18, tint: this.palette.ink3 });
@@ -187,7 +187,11 @@ export struct HostNotificationsSettingsPage {
             }
           }
 
-          if (this.loading && this.notifState() === undefined) {
+          if (this.store.hostSwitchStatus(this.hostId, 'notifications') !== '') {
+            Text(this.store.hostSwitchStatus(this.hostId, 'notifications'))
+              .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink2).width('100%')
+              .onClick((): void => { if (!this.loading && this.store.hostOnline(this.hostId)) void this.load(); });
+          } else if (this.loading && this.notifState() === undefined) {
             Row() {
               TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 20 });
             }.padding({ top: 32 }).justifyContent(FlexAlign.Center).width('100%');

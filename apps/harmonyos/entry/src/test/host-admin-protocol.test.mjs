@@ -922,6 +922,11 @@ function notifications(disk, computers, account = 'a') {
       if (method === 'notifications.set') {
         sent.push({ hostId, params });
         Object.assign(choices, params.choices);
+        if (disk.disconnect) {
+          store.hosts.find(h => h.id === hostId).signal = 'offline';
+          store.notifyHostConnectionChanged(hostId);
+          throw new Error('Request cancelled');
+        }
         if (disk.drop) throw new Error('Request cancelled');
       }
       client.receive({ id, type: 'response', result: { choices: structuredClone(choices) } });
@@ -1127,4 +1132,34 @@ test('only enabled computers contribute pairing alerts and live attention sounds
   assert.equal(store.allowsHostSound('h1', { type: 'host:attention', raw: { kind: 'routine-ended' } }), false);
   assert.equal(store.allowsHostSound('h2', { type: 'host:sound', raw: { scenario: 'turnEnded' } }), false);
   assert.equal(store.allowsHostSound('h2', { type: 'host:attention', raw: { kind: 'permission' } }), true);
+});
+
+test('a lost notification receipt blocks both the source switch and category writes until reconnect reads choices', async () => {
+  const kit = await import('../../../yuyu_kit/src/main/ets/index.ts');
+  const copy = await import('../main/ets/yuyu/YuyuServerCopy.ts');
+  const disk = new Map();
+  disk.disconnect = true;
+  const { store, sent } = notifications(disk, { h1: { permission: true, turnEnded: true } });
+  const { NotificationSource } = load('components/HostNotificationSources.ets', { ...kit, ...copy });
+  const parts = { ...kit, ...copy, scaledFont: n => n };
+  Object.assign(parts, load('theme/HostAdminStrings.ets', parts));
+  const { HostNotificationsSettingsPage } = load('pages/HostNotificationsSettingsPage.ets', parts);
+  const props = { store, hostId: 'h1', palette: {}, strings: { language: 'en', connectionOffline: 'Offline' } };
+  const source = open(NotificationSource, props);
+  const details = open(HostNotificationsSettingsPage, props);
+  await new Promise(setImmediate);
+  await source.change(false);
+  assert.match(source.status(), /check.*reconnect/i);
+  assert.match(textOn(details), /check.*reconnect/i);
+  store.hosts[0].signal = 'connected';
+  await store.updateHostNotifications('h1', { permission: false });
+  assert.equal(sent.length, 1);
+  store.notifyHostConnectionChanged('h1');
+  await new Promise(setImmediate);
+  assert.equal(store.hostNotificationsEnabled('h1'), false);
+  assert.equal(store.hostSwitchStatus('h1', 'notifications'), '');
+  assert.equal(source.reading, 'ready');
+  assert.equal(sent.length, 1);
+  source.aboutToDisappear();
+  details.aboutToDisappear();
 });

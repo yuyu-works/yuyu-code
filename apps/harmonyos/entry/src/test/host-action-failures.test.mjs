@@ -244,6 +244,7 @@ test('a computer that drops the connection to restart as asked did not refuse', 
   assert.ok(textOn(page).includes(copy.updateRestarting));
 });
 
+Object.assign(parts, load('theme/ProvidersThemesStrings.ets', parts), await import('../main/ets/yuyu/YuyuRoutineText.ts'));
 const { HostGeneralSettingsPage } = load('pages/HostGeneralSettingsPage.ets', parts);
 
 async function computerSettings() {
@@ -262,16 +263,34 @@ async function computerSettings() {
     const { id, method, params } = JSON.parse(raw);
     if (method === 'settings.update') {
       if (mac.queue) await mac.queue.promise;
-      if (!canSend?.()) throw new Error('offline');
+      if (mac.unsent || !canSend?.()) throw new Error('offline');
+      if (mac.refuse) {
+        client.receive({ type: 'error', id, error: { code: 'restricted', message: 'Denied' } });
+        return;
+      }
       sent.push(params);
       for (const [group, fields] of Object.entries(params.patch)) Object.assign(settings[group], fields);
-      if (mac.drop) throw new Error('Request cancelled');
+      if (mac.disconnect) {
+        store.hosts[0].signal = 'offline';
+        store.notifyHostConnectionChanged('h1');
+      }
+      if (mac.responseError) throw mac.responseError;
+      if (mac.drop || mac.disconnect) throw new Error('Request cancelled');
     }
-    if (method === 'settings.get') mac.reads = (mac.reads ?? 0) + 1;
+    if (method === 'settings.get') {
+      mac.reads = (mac.reads ?? 0) + 1;
+      if (mac.failRead) throw new Error('host_restarted');
+      if (mac.holdRead) {
+        const snapshot = structuredClone(settings);
+        await mac.holdRead.promise;
+        client.receive({ type: 'response', id, result: snapshot });
+        return;
+      }
+    }
     client.receive({ type: 'response', id, result: structuredClone(settings) });
   }, change => store.receiveUpdate('h1', change));
   store.clients.set('h1', client);
-  store.loadHostAdminCore = async () => { await client.call(client.wire.getHostSettings()); };
+  store.loadHostAdminCore = id => store.refreshHostSettings(id);
   store.fetchIdleRelease = async () => undefined;
   store.fetchHostLightAgents = async () => [];
   mac.page = await show(HostGeneralSettingsPage, mac);
@@ -366,4 +385,99 @@ test('permission switches disclose the same access and password handling as the 
       assert.equal(page.switchNote(field), general[field].description);
     }
   }
+});
+
+for (const [field, next] of [['strictPermissions', false], ['agentPasswords', true],
+  ['backgroundFetch', true], ['autoFixMaxFailures', 5]]) {
+  test(`a disconnected ${field} stays unconfirmed until this computer answers a fresh read`, async () => {
+    const mac = await computerSettings();
+    const { store, page, auth, sent } = mac;
+    auth.resolve('success');
+    mac.disconnect = true;
+    await page.changeSetting(field, next);
+    assert.match(store.hostSwitchStatus('h1', 'settings', field), /check.*reconnect/i);
+    assert.match(textOn(page), /check.*reconnect/i);
+    assert.equal(store.hostSwitchStatus('h2', 'settings'), '');
+    assert.equal(page.canChange(), false);
+    assert.equal(mac.reads, 1);
+    mac.holdRead = Promise.withResolvers();
+    store.hosts[0].signal = 'connected';
+    store.notifyHostConnectionChanged('h1');
+    await settled();
+    const waiting = textOn(page);
+    await page.changeSetting(field, next);
+    assert.equal(sent.length, 1);
+    mac.holdRead.resolve();
+    await settled();
+    assert.match(waiting, /checking/i);
+    assert.equal(page.setting(field), next);
+    assert.equal(page.canChange(), true);
+    assert.equal(store.hostSwitchStatus('h1', 'settings'), '');
+    assert.equal(mac.reads, 2);
+    assert.deepEqual(told, []);
+    page.aboutToDisappear();
+  });
+}
+
+test('an unreadable receipt and failed read survive leaving the page until an authoritative read, even if unchanged', async () => {
+  const mac = await computerSettings();
+  const { store, page, sent } = mac;
+  const ResponseError = kit.HostResponseError ?? class HostResponseError extends Error {
+    constructor(code) { super(code); this.code = code; }
+  };
+  mac.responseError = new ResponseError('invalid_message');
+  mac.failRead = true;
+  await page.changeSetting('backgroundFetch', true);
+  assert.equal(page.canChange(), false);
+  assert.equal(mac.reads, 2);
+  page.aboutToDisappear();
+  store.effectiveAppLanguage = () => 'zh-CN';
+  const back = await show(HostGeneralSettingsPage, mac);
+  assert.match(store.hostSwitchStatus('h1', 'settings'), /核对/);
+  assert.match(textOn(back), /点按核对/);
+  await back.changeSetting('backgroundFetch', true);
+  assert.equal(sent.length, 1);
+  mac.failRead = false;
+  mac.settings.git.backgroundFetch = false;
+  await back.load(false);
+  assert.equal(back.setting('backgroundFetch'), false);
+  assert.equal(back.canChange(), true);
+  assert.equal(store.hostSwitchStatus('h1', 'settings'), '');
+  assert.equal(sent.length, 1);
+  back.aboutToDisappear();
+});
+
+test('only a definitely unsent switch offers retry and a host refusal keeps its own reason', async () => {
+  const mac = await computerSettings();
+  mac.unsent = true;
+  await assert.rejects(mac.page.changeSetting('backgroundFetch', true), /not sent.*try again/i);
+  mac.unsent = false;
+  mac.refuse = true;
+  await assert.rejects(mac.page.changeSetting('backgroundFetch', true), /Denied/);
+  assert.equal(mac.reads, 1);
+  assert.equal(mac.store.hostSwitchStatus('h1', 'settings'), '');
+  assert.equal(mac.page.canChange(), true);
+  mac.page.aboutToDisappear();
+});
+
+test('a read already in flight before the missing receipt cannot settle a new write', async () => {
+  const mac = await computerSettings();
+  const hold = mac.holdRead = Promise.withResolvers();
+  const oldRead = mac.store.refreshHostSettings('h1');
+  await settled();
+  mac.holdRead = undefined;
+  mac.failRead = mac.drop = true;
+  try {
+    await mac.page.changeSetting('backgroundFetch', true);
+  } finally {
+    hold.resolve();
+    await oldRead;
+  }
+  assert.match(textOn(mac.page), /tap to check/i);
+  assert.equal(mac.sent.length, 1);
+  mac.failRead = false;
+  await mac.page.load(false);
+  assert.equal(mac.page.setting('backgroundFetch'), true);
+  assert.equal(mac.page.canChange(), true);
+  mac.page.aboutToDisappear();
 });

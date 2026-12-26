@@ -719,7 +719,7 @@ import {
 } from './BotHelpers';
 import type { BotHandoffTasks, PendingBotAsk, WaitingBotWorkItem } from './BotHelpers';
 import type { ImportCopies } from './HostImportState';
-import { HostCallError, HostSessions } from './HostSessions';
+import { HostCallError, HostSessions, isUnsentHostRequest } from './HostSessions';
 import type { HostFilesView } from './HostFilesState';
 import { slowConnectionBannerText } from '../yuyu/YuyuPendingText';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
@@ -823,6 +823,14 @@ import type {
   SwarmSnapshot,
 } from './SwarmProtocol';
 import { i18n } from '@kit.LocalizationKit';
+
+type HostSwitchGroup = 'settings' | 'notifications' | 'memory';
+
+interface PendingHostSwitch {
+  field: string;
+  reads?: number;
+  readable: (update: LiveSessionUpdate) => boolean;
+}
 
 interface AttentionSound {
   kind?: string;
@@ -1567,6 +1575,7 @@ export class AppStore implements BotGrantLabelStore {
   hostPluginsByHost: Record<string, InstalledYuyuPlugin[]> = {};
   hostNotificationsByHost: Record<string, HostNotificationsState> = {};
   private readonly notificationWrites: Set<string> = new Set();
+  private pendingHostSwitches: Record<string, PendingHostSwitch> = {};
   hostRichAgentsByHost: Record<string, RichAgentStatus[]> = {};
   hostEnvironmentByHost: Record<string, HostEnvironmentInfo> = {};
   hostAdminRevision: number = 0;
@@ -4398,7 +4407,7 @@ export class AppStore implements BotGrantLabelStore {
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) return;
     try {
-      const update = await client.call(client.wire.getHostSettings());
+      const update = await this.readHostSwitch(hostId, 'settings', client, client.wire.getHostSettings());
       if (update.cloudEnabled !== undefined) this.setHostCloudEnabled(hostId, update.cloudEnabled);
       if (update.promptSuggestions !== undefined) {
         this.promptSuggestionsByHost = recordSet(this.promptSuggestionsByHost, hostId, update.promptSuggestions);
@@ -6346,9 +6355,12 @@ export class AppStore implements BotGrantLabelStore {
     }
   }
 
-  async memoryOverview(hostId: string): Promise<MemoryOverview> {
+  async memoryOverview(hostId: string, forSwitches?: () => boolean): Promise<MemoryOverview> {
     const client = this.requireBotClient(hostId);
-    const res = await client.call(client.wire.memoryOverview());
+    // Memory overviews live on their page. A read for a different view cannot update the switches.
+    const request = client.wire.memoryOverview();
+    const res = forSwitches === undefined ? await client.call(request) :
+      await this.readHostSwitch(hostId, 'memory', client, request, forSwitches);
     if (res.memoryOverview !== undefined) return res.memoryOverview;
     const empty: MemoryOverview = { enabled: false, global: [], projects: [], importable: 0 };
     return empty;
@@ -6453,14 +6465,26 @@ export class AppStore implements BotGrantLabelStore {
     return res.memoryEntry;
   }
 
-  async setMemoryEnabled(hostId: string, enabled: boolean): Promise<void> {
+  private async changeMemorySwitch(hostId: string, enabled: boolean, bot: boolean): Promise<void> {
     const client = this.requireBotClient(hostId);
-    await client.call(client.wire.setMemoryEnabled(enabled), undefined, this.hostWriteGuard(hostId));
+    const valid = this.hostWriteGuard(hostId);
+    const check: PendingHostSwitch = {
+      field: bot ? 'botEnabled' : 'enabled',
+      readable: (answer: LiveSessionUpdate): boolean => {
+        const overview = answer.result as MemoryOverview | undefined;
+        return typeof (bot ? overview?.botEnabled : overview?.enabled) === 'boolean' && answer.memoryOverview !== undefined;
+      },
+    };
+    await this.writeHostSwitch(hostId, 'memory', check, (): Promise<LiveSessionUpdate> =>
+      client.call(bot ? client.wire.setBotMemoryEnabled(enabled) : client.wire.setMemoryEnabled(enabled), undefined, valid));
+  }
+
+  async setMemoryEnabled(hostId: string, enabled: boolean): Promise<void> {
+    await this.changeMemorySwitch(hostId, enabled, false);
   }
 
   async setBotMemoryEnabled(hostId: string, enabled: boolean): Promise<void> {
-    const client = this.requireBotClient(hostId);
-    await client.call(client.wire.setBotMemoryEnabled(enabled), undefined, this.hostWriteGuard(hostId));
+    await this.changeMemorySwitch(hostId, enabled, true);
   }
 
   async memoryImportScan(hostId: string): Promise<MemoryImportScan> {
@@ -9584,6 +9608,7 @@ export class AppStore implements BotGrantLabelStore {
     this.sessionViewers = {};
     this.mutedSessionsByHost = {};
     this.hostNotificationsByHost = {};
+    this.pendingHostSwitches = {};
     this.hostSettingsByHost = {};
     this.gitStatusByKey = {};
     this.sessionTerminalsByHost = {};
@@ -10788,7 +10813,7 @@ export class AppStore implements BotGrantLabelStore {
     const client = this.clients.get(hostId);
     if (!client || !this.hostOnline(hostId)) return;
     try {
-      const res = await client.call(client.wire.getNotifications());
+      const res = await this.readHostSwitch(hostId, 'notifications', client, client.wire.getNotifications());
       if (this.clients.get(hostId) === client && res.mutedSessions !== undefined) {
         this.mutedSessionsByHost = recordSet(this.mutedSessionsByHost, hostId, res.mutedSessions);
       }
@@ -13255,6 +13280,7 @@ export class AppStore implements BotGrantLabelStore {
     this.hostSharingByHost = recordDropKey(this.hostSharingByHost, hostId);
     this.hostPluginsByHost = recordDropKey(this.hostPluginsByHost, hostId);
     this.hostNotificationsByHost = recordDropKey(this.hostNotificationsByHost, hostId);
+    this.pendingHostSwitches = recordDropPrefix(this.pendingHostSwitches, hostId + '/');
     this.hostRichAgentsByHost = recordDropKey(this.hostRichAgentsByHost, hostId);
     this.hostEnvironmentByHost = recordDropKey(this.hostEnvironmentByHost, hostId);
     this.stopHostLoadTimerOnly(hostId);
@@ -13519,7 +13545,7 @@ export class AppStore implements BotGrantLabelStore {
     if (client === undefined || !this.hostOnline(hostId)) return;
     await Promise.all([
       client.call(client.wire.hostInfo()).catch((): void => {}),
-      client.call(client.wire.getHostSettings()).catch((): void => {}),
+      this.readHostSwitch(hostId, 'settings', client, client.wire.getHostSettings()).catch((): void => {}),
       client.call(client.wire.diagnosticsStatus()).catch((): void => {}),
       client.call(client.wire.updatesStatus()).then((): void => {
         this.hostUpdateSupportedByHost = recordSet(this.hostUpdateSupportedByHost, hostId, true);
@@ -13591,6 +13617,69 @@ export class AppStore implements BotGrantLabelStore {
   }
 
   // Bind a confirmation to the pairing, account and unlocked connection that asked for it.
+  hostSwitchStatus(hostId: string, group: HostSwitchGroup, field?: string): string {
+    void this.hostAdminRevision;
+    const check = this.pendingHostSwitches[hostId + '/' + group];
+    if (check === undefined || (field !== undefined && check.field !== field)) return '';
+    const zh = this.effectiveAppLanguage() === 'zh-CN';
+    if (!this.hostOnline(hostId)) return zh ? '结果待核实，重连后核对' : 'Will check after reconnecting';
+    if ((check.reads ?? 0) > 0) return zh ? '正在与电脑核对…' : 'Checking with the computer…';
+    return zh ? '结果待核实，点按核对' : 'Result pending. Tap to check';
+  }
+
+  // Keep only a description of the answer we need. Never retain a write to replay on reconnect.
+  private async writeHostSwitch(
+    hostId: string, group: HostSwitchGroup, check: PendingHostSwitch,
+    send: () => Promise<LiveSessionUpdate>,
+  ): Promise<void> {
+    const key = hostId + '/' + group;
+    if (this.pendingHostSwitches[key] !== undefined) return;
+    const generation = this.hostGeneration;
+    try {
+      const answer = await send();
+      if (check.readable(answer)) return;
+    } catch (err) {
+      if (isUnsentHostRequest(err as Error)) {
+        throw new Error(this.effectiveAppLanguage() === 'zh-CN' ?
+          '设置未发出，请重试。' : 'Change not sent. Try again.');
+      }
+      if (err instanceof HostCallError) throw err as Error;
+      // A lost or unreadable reply, including HostResponseError, cannot tell us whether it was saved.
+    }
+    if (generation !== this.hostGeneration || this.hostById(hostId) === undefined) return;
+    this.pendingHostSwitches = recordSet(this.pendingHostSwitches, key, check);
+    // Memory writes only acknowledge the request. The page reads the overview to confirm both switches.
+    if (this.hostOnline(hostId)) {
+      if (group === 'settings') await this.refreshHostSettings(hostId);
+      if (group === 'notifications') await this.refreshHostNotifications(hostId);
+    }
+  }
+
+  private async readHostSwitch(
+    hostId: string, group: HostSwitchGroup, client: HostSessions, request: LiveSessionRequest,
+    current?: () => boolean,
+  ): Promise<LiveSessionUpdate> {
+    const key = hostId + '/' + group;
+    const check = this.pendingHostSwitches[key];
+    // A snapshot already in flight when the write failed cannot settle it.
+    if (check === undefined) return client.call(request);
+    const connection = this.hostConnectionGeneration(hostId);
+    check.reads = (check.reads ?? 0) + 1;
+    this.hostAdminRevision++;
+    try {
+      const answer = await client.call(request);
+      if (check === this.pendingHostSwitches[key] && this.clients.get(hostId) === client &&
+        connection === this.hostConnectionGeneration(hostId) && this.hostOnline(hostId) &&
+        (current === undefined || current()) && check.readable(answer)) {
+        this.pendingHostSwitches = recordDropKey(this.pendingHostSwitches, key);
+      }
+      return answer;
+    } finally {
+      check.reads = (check.reads ?? 1) - 1;
+      this.hostAdminRevision++;
+    }
+  }
+
   // HostLink also calls this right before the first frame, after any queued attachment.
   private hostWriteGuard(hostId: string): () => boolean {
     const client = this.requireHostClient(hostId);
@@ -13619,6 +13708,7 @@ export class AppStore implements BotGrantLabelStore {
       return (await client.call(client.wire.updateHostSettings(patch))).hostSettings;
     }
 
+    if (this.pendingHostSwitches[hostId + '/settings'] !== undefined) return undefined;
     const original = this.hostSettingsByHost[hostId];
     const current = this.hostWriteGuard(hostId);
     const valid = (): boolean => current() && active !== undefined && active() &&
@@ -13633,14 +13723,21 @@ export class AppStore implements BotGrantLabelStore {
       }
     }
     if (!valid()) throw new Error(changed);
-    try {
-      await client.call(client.wire.updateHostSettings(patch), undefined, valid);
-    } catch (err) {
-      if (err instanceof HostCallError || !current()) throw err as Error;
-      // No receipt: the computer may already have applied the change.
-      await client.call(client.wire.getHostSettings());
-      if (!current() || original === this.hostSettingsByHost[hostId]) throw err as Error;
-    }
+    const field = strict !== undefined ? 'strictPermissions' : passwords !== undefined ? 'agentPasswords' :
+      patch.git?.backgroundFetch !== undefined ? 'backgroundFetch' : 'autoFixMaxFailures';
+    const check: PendingHostSwitch = {
+      field,
+      readable: (answer: LiveSessionUpdate): boolean => {
+        const settings = answer.hostSettings;
+        if (field === 'strictPermissions') return settings?.general.strictPermissions !== undefined;
+        if (field === 'agentPasswords') return settings?.general.agentPasswords !== undefined;
+        if (field === 'backgroundFetch') return settings?.git.backgroundFetch !== undefined;
+        return settings?.git.autoFixMaxFailures !== undefined;
+      },
+    };
+    await this.writeHostSwitch(hostId, 'settings', check, (): Promise<LiveSessionUpdate> =>
+      client.call(client.wire.updateHostSettings(patch), undefined, valid));
+    if (this.pendingHostSwitches[hostId + '/settings'] !== undefined) return undefined;
     return this.hostSettingsByHost[hostId];
   }
 
@@ -14230,6 +14327,7 @@ export class AppStore implements BotGrantLabelStore {
   }
 
   async setHostNotificationsEnabled(hostId: string, on: boolean): Promise<void> {
+    if (this.pendingHostSwitches[hostId + '/notifications'] !== undefined) return;
     const wasOn = this.hostNotificationsEnabled(hostId);
     if (wasOn === undefined || wasOn === on || this.notificationWrites.has(hostId)) return;
     const current = this.hostWriteGuard(hostId);
@@ -14263,6 +14361,7 @@ export class AppStore implements BotGrantLabelStore {
       if (!valid()) throw new Error('offline');
       const patch = notificationKindsPatch(state.choices, restore, peers, on);
       await this.updateHostNotifications(hostId, patch, valid);
+      if (this.pendingHostSwitches[hostId + '/notifications'] !== undefined) return;
       if (this.hostNotificationsEnabled(hostId) !== on) throw new Error(this.effectiveAppLanguage() === 'zh-CN' ?
         '电脑未确认通知设置。' : 'The computer did not confirm the notification settings.');
     } finally {
@@ -14272,7 +14371,7 @@ export class AppStore implements BotGrantLabelStore {
 
   async refreshHostNotificationState(hostId: string): Promise<HostNotificationsState | undefined> {
     const client = this.requireHostClient(hostId);
-    const res = await client.call(client.wire.getNotifications());
+    const res = await this.readHostSwitch(hostId, 'notifications', client, client.wire.getNotifications());
     return res.notificationsState;
   }
 
@@ -14281,16 +14380,27 @@ export class AppStore implements BotGrantLabelStore {
   ): Promise<HostNotificationsState | undefined> {
     const client = this.requireHostClient(hostId);
     const current = this.hostWriteGuard(hostId);
-    try {
-      const res = await client.call(client.wire.setNotifications(patch), undefined, valid ?? current);
-      return res.notificationsState ?? this.hostNotificationsByHost[hostId];
-    } catch (err) {
-      if (err instanceof HostCallError || !current()) throw err as Error;
-      const state = await this.refreshHostNotificationState(hostId);
-      if (state === undefined || !current()) throw err as Error;
-      if (!notificationPatchMatches(state.choices, patch)) throw err as Error;
-      return state;
+    const fields = Object.keys(patch);
+    const check: PendingHostSwitch = {
+      field: 'choices',
+      readable: (answer: LiveSessionUpdate): boolean => {
+        const choices = (answer.result as HostNotificationsState | undefined)?.choices;
+        if (choices === undefined || choices === null || answer.notificationsState === undefined) return false;
+        const offered = offeredNotificationKinds(answer.notificationsState.choices);
+        return fields.every((key: string): boolean => key === 'muted' ? Array.isArray(choices.muted) :
+          key === 'onlyAway' ? typeof choices.onlyAway === 'boolean' :
+          key === 'details' ? typeof choices.details === 'boolean' : offered.includes(key as NotificationKindKey));
+      },
+    };
+    await this.writeHostSwitch(hostId, 'notifications', check, (): Promise<LiveSessionUpdate> =>
+      client.call(client.wire.setNotifications(patch), undefined, valid ?? current));
+    if (this.pendingHostSwitches[hostId + '/notifications'] !== undefined) return undefined;
+    const state = this.hostNotificationsByHost[hostId];
+    if (state === undefined || !notificationPatchMatches(state.choices, patch)) {
+      throw new Error(this.effectiveAppLanguage() === 'zh-CN' ?
+        '电脑未确认通知设置。' : 'The computer did not confirm the notification settings.');
     }
+    return state;
   }
 
   // Agents, Harnesses, Providers & Environment
