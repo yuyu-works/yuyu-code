@@ -855,6 +855,13 @@ final class RemoteDesktopStream {
     enqueueInput(.wheel(deltaX: deltaX, deltaY: deltaY, x: x, y: y))
   }
 
+  /// Taps an on-screen sticky modifier, flushing any waiting canvas click first so it does not consume the modifier.
+  func tapModifier(_ modifier: RemoteDesktopModifier) {
+    stopScrollGlide()
+    settleTap()
+    stickyModifiers.tap(modifier, at: ProcessInfo.processInfo.systemUptime)
+  }
+
   /// Sends a W3C `KeyboardEvent.code` key action, merging active sticky modifiers.
   func sendKey(
     code: String,
