@@ -64,7 +64,7 @@ import type {
   TeamUnsupportedTarget,
   ThemeMode,
 } from '@yuyu/kit';
-import { ACCOUNT_STATE_KEY, accountSession, signInAccount } from '../state/AccountState';
+import { ACCOUNT_STATE_KEY, accountScopeKey, accountSession, signInAccount } from '../state/AccountState';
 import { emptyInstanceSnapshot, INSTANCE_STATE_KEY, instanceStore, InstanceViewSnapshot } from '../state/InstanceStore';
 import { InstanceGatePage } from './InstanceGatePage';
 import { handleActiveCertVerifyBackPress, InstanceCertVerifyPage, InstanceFlowEnd } from './InstanceServerVerifyPage';
@@ -210,6 +210,7 @@ import { HostRolesPage } from './HostRolesPage';
 import { HostNotificationsSettingsPage } from './HostNotificationsSettingsPage';
 import { HostPluginsSettingsPage } from './HostPluginsSettingsPage';
 import { HostReportPage } from './HostReportPage';
+import type { ReportRoute } from './HostReportPage';
 import { HostSharingSettingsPage } from './HostSharingSettingsPage';
 import { HostUpdatesPage } from './HostUpdatesPage';
 import { HostArtifactsPermissionsPage } from './HostArtifactsPermissionsPage';
@@ -336,7 +337,7 @@ interface SharedSessionDestination {
   sessionId: string;
 }
 
-interface NavRoute {
+interface NavRoute extends ReportRoute {
   id: number;
   kind: NavRouteKind;
   hostId?: string;
@@ -773,6 +774,11 @@ struct Index {
 
   private pushRoute(route: NavRoute): void {
     this.navStack = this.navStack.concat([route]);
+  }
+
+  private reportRoute(id: number): ReportRoute | undefined {
+    return this.navStack.find((route: NavRoute): boolean => route.id === id &&
+      (route.kind === 'host_report' || (route.kind === 'settings' && this.settingsSubPage === 'report')));
   }
 
   private replaceRoutes(routes: NavRoute[]): void {
@@ -1992,6 +1998,12 @@ struct Index {
   }
 
   syncHostAccount(): void {
+    for (const route of this.navStack) {
+      const owner = route.reportDraft?.owner;
+      if (owner && (owner.generation !== accountSession.sessionGeneration || owner.scope !== accountScopeKey())) {
+        route.reportDraft = undefined;
+      }
+    }
     this.store.accountChanged();
     this.consumeSystemShare();
     if (this.linkHostsReady) this.consumeDeepLink();
@@ -3017,6 +3029,7 @@ struct Index {
       });
     } else if (route.kind === 'host_report') {
       HostReportPage({
+        reportRoute: (): ReportRoute | undefined => this.reportRoute(route.id),
         store: this.store,
         hostId: route.hostId ?? '',
         recordedFrom: route.recordedFrom ?? 0,
@@ -3450,6 +3463,7 @@ struct Index {
       });
     } else if (route.kind === 'settings') {
       SettingsPage({
+        reportRoute: (): ReportRoute | undefined => this.reportRoute(route.id),
         isDark: this.isDark(),
         store: this.store,
         palette: this.palette(),
