@@ -1076,6 +1076,35 @@
         "required": ["threadId"]
       },
       "ThreadCompactStartResponse": { "type": "object" },
+      "ThreadBackgroundTerminalsListParams": {
+        "type": "object",
+        "properties": {
+          "cursor": { "type": ["string", "null"] },
+          "limit": { "type": ["integer", "null"] },
+          "threadId": { "type": "string" }
+        },
+        "required": ["threadId"]
+      },
+      "ThreadBackgroundTerminal": {
+        "type": "object",
+        "properties": {
+          "command": { "type": "string" },
+          "cwd": { "$ref": "#/definitions/v2/LegacyAppPathString" },
+          "itemId": { "type": "string" }
+        },
+        "required": ["command", "cwd", "itemId"]
+      },
+      "ThreadBackgroundTerminalsListResponse": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": { "$ref": "#/definitions/v2/ThreadBackgroundTerminal" }
+          },
+          "nextCursor": { "type": ["string", "null"] }
+        },
+        "required": ["data"]
+      },
       "ThreadRevertParams": {
         "type": "object",
         "properties": { "beforeTurnId": { "type": "string" }, "threadId": { "type": "string" } },
@@ -2395,6 +2424,16 @@
             "method": { "type": "string", "enum": ["thread/compact/start"] },
             "params": { "$ref": "#/definitions/v2/ThreadCompactStartParams" },
             "result": { "$ref": "#/definitions/v2/ThreadCompactStartResponse" }
+          },
+          "required": ["id", "method", "params"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": { "$ref": "#/definitions/v2/RequestId" },
+            "method": { "type": "string", "enum": ["thread/backgroundTerminals/list"] },
+            "params": { "$ref": "#/definitions/v2/ThreadBackgroundTerminalsListParams" },
+            "result": { "$ref": "#/definitions/v2/ThreadBackgroundTerminalsListResponse" }
           },
           "required": ["id", "method", "params"]
         },

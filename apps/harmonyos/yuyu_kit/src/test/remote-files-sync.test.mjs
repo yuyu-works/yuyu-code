@@ -15,6 +15,7 @@ import {
   parseHostConfigSyncState,
   parseHostFsListDir,
   parseHostFsRoots,
+  parseHostFsWrite,
   parseHostInboxStatus,
   parseRawFileRead,
   parseUserForwardsStatus,
@@ -122,8 +123,6 @@ test('HostAdminProtocol & RemoteFilesSyncProtocol parse and encode unlocked remo
 
   const rawRead = parseRawFileRead({ name: 'a.bin', size: 3, mimeType: 'application/octet-stream', offset: 0, length: 3, bytes: 'AQID' });
   assert.equal(rawRead?.name, 'a.bin');
-  assert.equal(parseHostFsRoots({ roots: [{ id: 'home', label: 'Home', path: '/Users/a', kind: 'home' }] }).roots.length, 1);
-  assert.equal(parseHostFsListDir({ path: '/Users/a', entries: [{ name: 'doc.pdf', path: '/Users/a/doc.pdf', kind: 'file', size: 12 }] }).entries.length, 1);
   assert.equal(parseUserForwardsStatus({ allowUserForwards: true, active: [] }).allowUserForwards, true);
   assert.equal(parseDiscoveredPorts([{ port: 3000, host: '127.0.0.1', label: 'vite' }]).length, 1);
   assert.equal(parseHostInboxStatus({ dir: '/tmp/inbox', requireConfirm: false, recent: [] }).dir, '/tmp/inbox');
@@ -397,3 +396,44 @@ test('Requests about plugins, agents and the shell use the names the computer re
     'agents.providerAction', { agentId: 'a1', providerId: 'openrouter', action: 'set-key', key: 'k' },
   ]);
 });
+
+test('host files keep the computer home and separator', () => {
+  const result = { home: 'C:\\Users\\鱼', sep: '\\', roots: [{ path: 'C:\\', label: 'C:', kind: 'drive' }] };
+  assert.deepEqual(parseHostFsRoots(result), result);
+});
+
+test('host files keep link targets and access flags', () => {
+  const result = { path: '/', parent: null, entries: [
+    { name: '资料 #1', path: '/资料 #1', kind: 'symlink', targetKind: 'dir',
+      readable: false, writable: true, hidden: false, size: 12, mtimeMs: 42 },
+  ], truncated: true };
+  assert.deepEqual(parseHostFsListDir(result), result);
+  assert.throws(() => parseHostFsListDir({ path: '/' }));
+});
+
+test('host files accept a write receipt without a path and reject incomplete receipts', () => {
+  const result = { version: 'abc', size: 0 };
+  assert.deepEqual(parseHostFsWrite(result), result);
+  assert.equal(parseHostFsWrite({ path: '/a', size: 0 }), undefined);
+  assert.equal(parseHostFsWrite({ version: 'abc' }), undefined);
+});
+
+test('host files request text and read back its version', () => {
+  const live = new LiveSessions();
+  const request = live.fsRead('/a', true);
+  assert.deepEqual(request.params, { path: '/a', asText: true });
+  const result = { kind: 'text', text: 'ok', version: 'v1', size: 2, path: '/a', editable: true };
+  assert.deepEqual(live.receive({ type: 'response', id: request.id, result }).fileContent, result);
+});
+
+for (const [method, build, params] of [
+  ['fs.write', live => live.fsWrite('/a', 'hi', 'v'), { path: '/a', text: 'hi', version: 'v' }],
+  ['fs.delete', live => live.fsDelete(['/a']), { paths: ['/a'] }],
+  ['files.upload', live => live.filesUpload('/p', 'a'), { projectPath: '/p', path: 'a', source: { bytes: null } }],
+]) {
+  test('host files build ' + method, () => {
+    const request = build(new LiveSessions());
+    assert.equal(request.method, method);
+    assert.deepEqual(request.params, params);
+  });
+}

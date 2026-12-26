@@ -290,6 +290,7 @@ export class LiveHost {
         getSponsorNode: this.options.getSponsorNode,
         isRelayBarred: this.options.isRelayBarred,
         prepareRelayToken: this.options.prepareRelayToken,
+        relayCredentialCheck: this.options.relayCredentialCheck,
         resolveRelayTargets: this.options.resolveRelayTargets,
         isOfficialRelayAllowed: this.options.isOfficialRelayAllowed,
         onRelayAttempted: this.options.onRelayAttempted,
