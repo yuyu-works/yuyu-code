@@ -588,6 +588,29 @@ describe("a session's own way back to the folder", () => {
     asksTrust = true
   })
 
+  it("names only Kiro's skipped servers in a trusted folder", async () => {
+    agent = 'kiro'
+    const own = server('doc\u200bs')
+    const other = server('mail', ['.mcp.json'])
+    servers = [own, other]
+    ownDigestsFor = byFile
+    const { sessions, projectHooks, projectMcp, start, trusted } = await launch()
+    const folder = await realpath(repo)
+    projectHooks.answer(folder, digest, 'use', 'kiro')
+    projectMcp.answer(folder, servers, 'skip')
+    const id = await start()
+    const skipped = async () => (await sessions.snapshot(id)).session.projectConfigSkipped
+    expect(trusted.at(-1)).toBe(false)
+    expect(await skipped()).toMatchObject({ mcpCount: 2, kiroSkippedServers: [own.name] })
+    expect(projectMcp.allowed(folder, own)).toBe(false)
+    projectMcp.answer(folder, [own], 'use')
+    const next = await start()
+    expect(trusted.at(-1)).toBe(true)
+    const remaining = (await sessions.snapshot(next)).session.projectConfigSkipped
+    expect(remaining?.mcpCount).toBe(1)
+    expect(remaining?.kiroSkippedServers).toBeUndefined()
+  })
+
   it('trusts it for its agent alone, also when the sessions of others reconnect', async () => {
     const app = await launch()
     const { sessions, projectHooks, trusted, consents, start } = app

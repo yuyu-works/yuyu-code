@@ -17,6 +17,7 @@ export struct AgentGuide {
   @Prop hostId: string = '';
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
+  onChanged: () => void = () => {};
 
   @State installingId: string = '';
   @State redetecting: boolean = false;
@@ -38,6 +39,7 @@ export struct AgentGuide {
     this.errorText = '';
     try {
       await this.store.installHostAgent(this.hostId, agent.id);
+      this.onChanged();
     } catch (e) {
       this.errorText = (e as Error).message;
     } finally {
@@ -51,6 +53,7 @@ export struct AgentGuide {
     this.errorText = '';
     try {
       await this.store.redetectHostAgents(this.hostId);
+      this.onChanged();
     } catch (e) {
       this.errorText = (e as Error).message;
     } finally {

@@ -387,6 +387,7 @@ describe('Data Lane 60 秒空闲回收与透明重建', () => {
     const clientChannel: DeviceChannel = {
       handshakeHash: new Uint8Array(32),
       handshakeMs: 0,
+      received: 0,
       onMessage: (listener) => {
         clientJsonListener = listener
       },
@@ -965,6 +966,7 @@ describe('Data Lane 跨版本不支持 lane.open 快失败与脱敏诊断日志'
     const clientChannel: DeviceChannel = {
       handshakeHash: new Uint8Array(32),
       handshakeMs: 0,
+      received: 0,
       onMessage: (listener) => {
         clientJsonListener = listener
       },

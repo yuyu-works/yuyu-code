@@ -148,7 +148,6 @@ import com.anzhiyu.yuyucode.kit.client.hostDetails
 import com.anzhiyu.yuyucode.kit.client.hostSettings
 import com.anzhiyu.yuyucode.kit.client.importMemory
 import com.anzhiyu.yuyucode.kit.client.inboxStatus
-import com.anzhiyu.yuyucode.kit.client.installAgent
 import com.anzhiyu.yuyucode.kit.client.isCloudflareToken
 import com.anzhiyu.yuyucode.kit.client.lightAgents
 import com.anzhiyu.yuyucode.kit.client.listLoopbackPorts
@@ -185,7 +184,6 @@ import com.anzhiyu.yuyucode.kit.client.renameDevice
 import com.anzhiyu.yuyucode.kit.remote.isAgentNameTooLong
 import com.anzhiyu.yuyucode.kit.remote.normalizedAgentName
 import com.anzhiyu.yuyucode.kit.client.retryDirect
-import com.anzhiyu.yuyucode.kit.client.retryFailed
 import com.anzhiyu.yuyucode.kit.client.retryRelay
 import com.anzhiyu.yuyucode.kit.client.saveMemory
 import com.anzhiyu.yuyucode.kit.client.setAgentBinary
@@ -820,20 +818,22 @@ private fun HostHarnessesManagePage(
         }
     }
 
-    fun runHarnessAction(agentId: String, block: suspend () -> Unit) {
+    fun runHarnessAction(agentId: String, refreshHost: Boolean = true, block: suspend () -> Unit) {
         busyIds = busyIds + agentId
         error = null
         scope.launch {
-            runCatching { block() }
-                .onSuccess {
-                    reload()
-                    host.refreshAll()
-                }
-                .onFailure {
-                    error = it.message ?: YuyuStrings.t("Action failed")
-                    reload()
-                }
-            busyIds = busyIds - agentId
+            try {
+                block()
+                reload()
+                if (refreshHost) host.refreshAll()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                error = t.message ?: YuyuStrings.t("Action failed")
+                reload()
+            } finally {
+                busyIds = busyIds - agentId
+            }
         }
     }
 
@@ -948,7 +948,7 @@ private fun HostHarnessesManagePage(
                             onUpdateCli = { runHarnessAction(agent.id) { host.client.updateProgram(agent.id) } },
                             onReinstall = { runHarnessAction(agent.id) { host.client.reinstallHarness(agent.id) } },
                             onCancel = { runHarnessAction(agent.id) { host.client.cancelAgentTask(agent.id) } },
-                            onRetry = { runHarnessAction(agent.id) { host.client.retryFailed(agent) } },
+                            onRetry = { runHarnessAction(agent.id, refreshHost = false) { host.retryFailedAgent(agent) } },
                             onToggleSkip = {
                                 runHarnessAction(agent.id) {
                                     if (agent.updateSkipped == true) host.client.unskipAgentUpdate(agent.id)
@@ -983,7 +983,7 @@ private fun HostHarnessesManagePage(
                             onUpdateCli = { runHarnessAction(agent.id) { host.client.updateProgram(agent.id) } },
                             onReinstall = { runHarnessAction(agent.id) { host.client.reinstallHarness(agent.id) } },
                             onCancel = { runHarnessAction(agent.id) { host.client.cancelAgentTask(agent.id) } },
-                            onRetry = { runHarnessAction(agent.id) { host.client.retryFailed(agent) } },
+                            onRetry = { runHarnessAction(agent.id, refreshHost = false) { host.retryFailedAgent(agent) } },
                             onToggleSkip = {},
                             onUninstall = {
                                 uninstallRemoveProgram = false
@@ -1009,8 +1009,8 @@ private fun HostHarnessesManagePage(
                                 if (methods.size > 1 && !agent.canReinstall) {
                                     installMethodTarget = agent
                                 } else {
-                                    runHarnessAction(agent.id) {
-                                        host.client.installAgent(agent.id, agent.installMethod)
+                                    runHarnessAction(agent.id, refreshHost = false) {
+                                        host.installAndRegisterAgent(agent, agent.installMethod)
                                     }
                                 }
                             },
@@ -1018,7 +1018,7 @@ private fun HostHarnessesManagePage(
                             onUpdateCli = {},
                             onReinstall = {},
                             onCancel = { runHarnessAction(agent.id) { host.client.cancelAgentTask(agent.id) } },
-                            onRetry = { runHarnessAction(agent.id) { host.client.retryFailed(agent) } },
+                            onRetry = { runHarnessAction(agent.id, refreshHost = false) { host.retryFailedAgent(agent) } },
                             onToggleSkip = {},
                             onUninstall = {},
                             onOpenDetail = {
@@ -1073,8 +1073,8 @@ private fun HostHarnessesManagePage(
                                 }
                                 .clickable(enabled = presentation.isClickable, role = Role.Button) {
                                     installMethodTarget = null
-                                    runHarnessAction(target.id) {
-                                        host.client.installAgent(target.id, method.id)
+                                    runHarnessAction(target.id, refreshHost = false) {
+                                        host.installAndRegisterAgent(target, method.id)
                                     }
                                 },
                         ) {
@@ -1504,20 +1504,22 @@ fun HarnessDetailScreen(
         }
     }
 
-    fun runAction(block: suspend () -> Unit) {
+    fun runAction(refreshHost: Boolean = true, block: suspend () -> Unit) {
         busy = true
         error = null
         scope.launch {
-            runCatching { block() }
-                .onSuccess {
-                    reload()
-                    host.refreshAll()
-                }
-                .onFailure {
-                    error = it.message ?: YuyuStrings.t("Action failed")
-                    reload()
-                }
-            busy = false
+            try {
+                block()
+                reload()
+                if (refreshHost) host.refreshAll()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                error = t.message ?: YuyuStrings.t("Action failed")
+                reload()
+            } finally {
+                busy = false
+            }
         }
     }
 
@@ -1678,7 +1680,7 @@ fun HarnessDetailScreen(
                                     compact = true,
                                     enabled = !busy && !isRunning,
                                     onClick = {
-                                        runAction { host.client.installAgent(harness.id, harness.installMethod) }
+                                        runAction(refreshHost = false) { host.installAndRegisterAgent(harness, harness.installMethod) }
                                     },
                                 )
                             } else {
@@ -2000,17 +2002,26 @@ fun HarnessLogScreen(
                                     busy = true
                                     error = null
                                     scope.launch {
-                                        runCatching {
+                                        try {
                                             if (isUpdate && task?.method != null) {
                                                 host.client.updateProgram(harnessId)
+                                                harness = host.client.agents().firstOrNull { it.id == harnessId }
+                                                host.refreshAll()
                                             } else if (isUpdate) {
                                                 host.client.updateAgent(harnessId)
+                                                harness = host.client.agents().firstOrNull { it.id == harnessId }
+                                                host.refreshAll()
                                             } else {
-                                                harness?.let { host.client.retryFailed(it) }
+                                                harness?.let { host.retryFailedAgent(it) }
+                                                harness = host.client.agents().firstOrNull { it.id == harnessId }
                                             }
-                                            harness = host.client.agents().firstOrNull { it.id == harnessId }
-                                        }.onFailure { error = it.message }
-                                        busy = false
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (t: Throwable) {
+                                            error = t.message
+                                        } finally {
+                                            busy = false
+                                        }
                                     }
                                 },
                             )

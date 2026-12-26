@@ -767,7 +767,15 @@ import type { RunningSendMode, TurnNoticeKind } from '@yuyu/kit';
 import { resolvePlanLimitDisplayMode } from './UsageLimitsModel';
 import type { PlanLimitDisplayMode } from './UsageLimitsModel';
 import { TEXT_SCALE_STEPS, setTextSizePinned } from '../theme/Typography';
-import { disabledAgentsWith } from './AgentSettingsModel';
+import {
+  addAgentsPatch,
+  disabledAgentsWith,
+  findLiveAgentStatus,
+  harnessKeyForAgent,
+  needsInstallAfterTakeBack,
+  shouldRegisterInstalledAgent,
+  takeBackHarnessPatch,
+} from './AgentSettingsModel';
 import type { AutoCompactSettings } from './SessionInfoModel';
 import { UsageFeed } from './UsageFeed';
 import { UsageLimitsFeed } from './UsageLimitsFeed';
@@ -3823,10 +3831,7 @@ export class AppStore implements BotGrantLabelStore {
   }
 
   async installHostAgent(hostId: string, agentId: string): Promise<void> {
-    const client = this.clients.get(hostId);
-    if (client === undefined || !this.hostOnline(hostId)) throw new Error('Host is offline');
-    await client.call(client.wire.installAgent(agentId));
-    void this.refreshHostAgents(hostId);
+    await this.installHostAgentMethod(hostId, agentId);
   }
 
   sessionOutputsFor(hostId: string, fullOrRawSessionId: string): SessionOutputs | undefined {
@@ -13857,7 +13862,41 @@ export class AppStore implements BotGrantLabelStore {
 
   async installHostAgentMethod(hostId: string, agentId: string, methodId?: string): Promise<void> {
     const client = this.requireHostClient(hostId);
-    await client.call(client.wire.installAgentMethod(agentId, methodId));
+    const cachedStatus = findLiveAgentStatus(this.allAgentsByHost[hostId], agentId);
+    const richList = this.hostRichAgentsByHost[hostId] ?? [];
+    let cachedRich: RichAgentStatus | undefined = undefined;
+    for (let i = 0; i < richList.length; i++) {
+      if (richList[i].id === agentId) {
+        cachedRich = richList[i];
+        break;
+      }
+    }
+    const wasUninstalled = cachedStatus?.uninstalled === true || cachedRich?.uninstalled === true;
+    let current: LiveAgentStatus | undefined = cachedStatus;
+    let needsInstall = true;
+
+    if (wasUninstalled) {
+      const takeBackKey = harnessKeyForAgent(agentId, cachedStatus, cachedRich);
+      await client.call(client.wire.updateHostSettings(takeBackHarnessPatch(takeBackKey)));
+      const checkedRes = await client.call(client.wire.checkAgents(agentId));
+      current = findLiveAgentStatus(checkedRes.allAgents, agentId);
+      if (current === undefined || current.uninstalled || current.taskState === 'running' || current.state === 'installing') {
+        await this.refreshHostAgents(hostId).catch((): void => {});
+        return;
+      }
+      needsInstall = needsInstallAfterTakeBack(current);
+    }
+
+    if (needsInstall) {
+      await client.call(client.wire.installAgentMethod(agentId, methodId));
+      const checkedRes = await client.call(client.wire.checkAgents(agentId));
+      current = findLiveAgentStatus(checkedRes.allAgents, agentId);
+    }
+
+    if (current !== undefined && shouldRegisterInstalledAgent(current)) {
+      const harnessKey = harnessKeyForAgent(agentId, current, cachedRich);
+      await client.call(client.wire.updateHostSettings(addAgentsPatch(harnessKey)));
+    }
     await this.refreshHostAgents(hostId).catch((): void => {});
   }
 

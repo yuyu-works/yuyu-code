@@ -80,6 +80,7 @@ import { originOf, BrowserOrigins, type BrowserOriginStore } from './origins'
 import { PageOverlay, type OverlayParent } from './overlay'
 import { encodeNativeImageToDataUrl } from './png-encoder'
 import { BrowserPolicy, isAllowedNavigation, isHttp } from './policy'
+import { installPrompt } from './prompt'
 import {
   IDLE_TAB_RELEASE_MS,
   idleTabsToRelease,
@@ -3568,6 +3569,7 @@ export class BrowserViews {
       if (!debuggerSession.isAttached()) {
         try {
           debuggerSession.attach('1.3')
+          installPrompt(debuggerSession, false)
         } catch (error) {
           log.warn(`Could not reattach page debugger: ${(error as Error).message}`)
           this.invalidateTab(tab)
@@ -4800,6 +4802,7 @@ export class BrowserViews {
       )
     })
     void debuggerSession.sendCommand('Page.enable').catch(() => {})
+    installPrompt(debuggerSession, true)
     void debuggerSession.sendCommand('Runtime.enable').catch(() => {})
     void debuggerSession.sendCommand('Log.enable').catch(() => {})
   }
