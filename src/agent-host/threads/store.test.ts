@@ -990,4 +990,64 @@ describe('Transferable 零拷贝辅助与大线程/Blob 回传', () => {
     const found = await store.search(['searchable_repaired_null_entry_token'])
     expect(found.candidates.map((c) => c.sessionId)).toEqual(['s-null-service'])
   })
+
+  it('serializes sentRefsOf ahead of a following remove even while the reader worker is busy', async () => {
+    let releaseReader = (): void => {}
+    const readerGate = new Promise<void>((resolve) => {
+      releaseReader = resolve
+    })
+    let heldOutline = false
+    const readerOps: string[] = []
+
+    const store = open((data) => {
+      const inner = inThreadWorker(data)
+      if (!data.reader) return inner
+      return {
+        ...inner,
+        postMessage(request) {
+          readerOps.push(request.op)
+          if (!heldOutline && request.op === 'outline') {
+            heldOutline = true
+            void readerGate.then(() => inner.postMessage(request))
+            return
+          }
+          inner.postMessage(request)
+        },
+      }
+    })
+    await store.ready
+    const hash = 'a'.repeat(64)
+    await store.write('s-sent-order', {
+      head: { agentId: 'claude-code', acpSessionId: 'acp-sent-order' },
+      entries: [
+        {
+          pos: 0,
+          entry: {
+            kind: 'user',
+            id: 'u1',
+            content: [{ type: 'text', text: `See file:///data/attachments/sent/${hash}.pdf` }],
+          },
+        },
+      ],
+    })
+    // Wait until the background reader worker is ready and serving reads.
+    await vi.waitFor(async () => {
+      readerOps.length = 0
+      await store.head('s-sent-order')
+      expect(readerOps).toEqual(['head'])
+    })
+
+    // Block the reader worker, then issue sentRefsOf immediately followed by remove.
+    const blockedOutline = store.outline('s-sent-order')
+    await vi.waitFor(() => expect(heldOutline).toBe(true))
+
+    const refs = store.sentRefsOf(['s-sent-order'])
+    const removed = store.remove(['s-sent-order'])
+
+    await removed
+    releaseReader()
+    await blockedOutline
+
+    expect(await refs).toEqual([hash])
+  })
 })
