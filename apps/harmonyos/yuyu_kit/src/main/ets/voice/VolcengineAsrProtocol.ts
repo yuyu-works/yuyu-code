@@ -32,6 +32,14 @@ export function maskVoiceSecret(secret: string): string {
   return !s ? '' : s.length <= 6 ? '•'.repeat(Math.max(4, s.length)) : '••••••' + s.slice(-4);
 }
 
+export function redactVoiceSecrets(text: string, auth: VoiceCredentials): string {
+  let safe = text;
+  for (const value of [auth.apiKey, auth.appId, auth.accessToken]) {
+    if (value.length >= 4) safe = safe.split(value).join('[redacted]');
+  }
+  return safe;
+}
+
 function headerValue(value: string): string {
   if (typeof value !== 'string' || !/^[!-~]+$/.test(value.trim())) throw new Error('credentials');
   return value.trim();

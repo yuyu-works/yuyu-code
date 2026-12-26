@@ -31,7 +31,10 @@ import type {
 } from '@yuyu/kit';
 import { shouldTrimAvatarMemoryOnLevel } from '../state/AccountAvatarCache';
 import { accountAvatarStore } from '../state/AccountAvatarStore';
-import { accountSession, initializeAccount, observeAccountState, refreshAccount } from '../state/AccountState';
+import { voiceVault } from '../state/VoiceVault';
+import { voiceText } from '../yuyu/YuyuVoiceText';
+import { showAppToast } from '../components/ToastOverlay';
+import { accountScopeKey, accountSession, initializeAccount, observeAccountState, refreshAccount } from '../state/AccountState';
 import { SecureAccountVault } from '../state/AccountVault';
 import { botAvatarImageStore } from '../state/BotAvatarImageStore';
 import { initializeDeviceCache } from '../state/DeviceCacheStore';
@@ -138,6 +141,12 @@ export default class EntryAbility extends UIAbility {
     accountAvatarStore.ensureStorageInitialized();
     botAvatarImageStore.ensureStorageInitialized();
     observeAccountState((state: AccountViewState): void => {
+      try {
+        voiceVault.bind(accountScopeKey(), state);
+      } catch {
+        const copy = voiceText(effectiveAppLanguageTag(loadAppearancePrefs().language, i18n.System.getSystemLanguage()));
+        showAppToast(voiceVault.needsRemoval ? copy.clearError : copy.readError);
+      }
       accountAvatarStore.onAccountState(state);
     });
     initializeDrafts(this.context);

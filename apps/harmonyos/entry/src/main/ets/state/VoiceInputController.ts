@@ -1,3 +1,5 @@
+import type { AsrFailure } from '../../../../../yuyu_kit/src/main/ets/voice/VolcengineAsrProtocol';
+
 export interface VoiceDraft {
   target: string;
   text: string;
@@ -6,12 +8,15 @@ export interface VoiceDraft {
 
 export interface VoiceListener {
   started(): void;
-  result(text: string): void;
+  current(): boolean;
+  cancelled(): void;
+  result(text: string, replace?: boolean): void;
   complete(): void;
-  failed(): void;
+  failed(reason?: AsrFailure): void;
 }
 
 export interface VoiceEngine {
+  readonly timeoutFailure?: AsrFailure;
   start(listener: VoiceListener): void;
   finish(): void;
   cancel(): void;
@@ -34,6 +39,9 @@ export type VoicePhase = 'idle' | 'permission' | 'preparing' | 'recording' | 'fi
 export class VoiceInputController {
   phase: VoicePhase = 'idle';
   seconds: number = 0;
+  failure?: AsrFailure;
+  private words: string = '';
+  private original?: VoiceDraft;
   private port: VoiceInputPort;
   private generation: number = 0;
   private engine?: VoiceEngine;
@@ -66,6 +74,8 @@ export class VoiceInputController {
   async start(original: VoiceDraft = this.port.draft()): Promise<void> {
     if (!this.showMicrophone || this.active) return;
     const id = ++this.generation;
+    this.failure = undefined;
+    this.original = original;
     this.phase = 'permission';
     if (!this.current(id, original)) return;
     this.port.changed();
@@ -86,8 +96,9 @@ export class VoiceInputController {
         return;
       }
       this.engine = engine;
-      let words = '';
       engine.start({
+        current: (): boolean => this.current(id, original),
+        cancelled: (): void => { if (id === this.generation) this.cancel(); },
         started: (): void => {
           if (!this.current(id, original) || this.phase !== 'preparing') return;
           clearTimeout(this.timeout);
@@ -103,18 +114,17 @@ export class VoiceInputController {
           }, 59000);
           this.port.changed();
         },
-        result: (text: string): void => {
-          // Long recognition delivers a separate final result for each clause.
-          if (id === this.generation) words += text.trim();
+        result: (text: string, replace: boolean = false): void => {
+          // System finals are clauses. Volcengine revises the entire transcript.
+          if (id === this.generation) this.words = replace ? text.trim() : this.words + text.trim();
         },
         complete: (): void => {
           if (!this.current(id, original)) return;
+          const words = this.words;
           this.end(words.length > 0 ? 'idle' : 'empty', false);
-          if (words.length === 0) return;
-          const at = Math.min(original.caret < 0 ? original.text.length : original.caret, original.text.length);
-          this.port.insert(original.text.slice(0, at) + words + original.text.slice(at), at + words.length);
+          if (words.length > 0) this.insert(original, words);
         },
-        failed: (): void => this.fail(id),
+        failed: (reason?: AsrFailure): void => this.fail(id, reason),
       });
     } catch {
       this.fail(id);
@@ -146,8 +156,17 @@ export class VoiceInputController {
     if (this.active) this.end('idle');
   }
 
-  private fail(id: number): void {
-    if (id === this.generation) this.end('failed');
+  private insert(original: VoiceDraft, words: string): void {
+    const at = Math.min(original.caret < 0 ? original.text.length : original.caret, original.text.length);
+    this.port.insert(original.text.slice(0, at) + words + original.text.slice(at), at + words.length);
+  }
+
+  private fail(id: number, reason?: AsrFailure): void {
+    const original = this.original;
+    if (!original || !this.current(id, original)) return;
+    this.failure = reason ?? this.engine?.timeoutFailure;
+    if (this.words && this.failure) this.insert(original, this.words);
+    this.end('failed');
   }
 
   private end(phase: VoicePhase, cancel: boolean = true): void {
@@ -157,6 +176,8 @@ export class VoiceInputController {
     clearTimeout(this.timeout);
     const engine = this.engine;
     this.engine = undefined;
+    this.original = undefined;
+    this.words = '';
     this.seconds = 0;
     this.phase = phase;
     if (engine) {

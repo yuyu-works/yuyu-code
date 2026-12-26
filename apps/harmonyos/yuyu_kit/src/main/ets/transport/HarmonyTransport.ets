@@ -92,7 +92,7 @@ abstract class BufferedTransport implements FrameTransport {
  * verifies the leaf certificate's SPKI against the pin the signed region list carries before a
  * byte of payload is sent — the pin is the only trust anchor, as in Kettu for iOS RelayPin.
  */
-class PinnedSocket {
+export class PinnedSocket {
   private readonly tls: socket.TLSSocket = socket.constructTLSSocketInstance();
   private released: boolean = false;
   private listenersAttached: boolean = false;
@@ -194,9 +194,12 @@ class PinnedSocket {
     target: PinnedTarget,
     timeoutMs: number,
     skipRemoteValidation: boolean = true,
+    useHostname: boolean = false,
   ): Promise<Uint8Array> {
     const tls = this.tls;
-    const address = await socketAddress(target.host, target.port);
+    // Keep the DNS name for SNI when using the system trust store on a public service.
+    const address: socket.NetAddress = useHostname ? { address: target.host, port: target.port, family: 1 } :
+      await socketAddress(target.host, target.port);
     if (this.closed) throw new Error('pinned TLS closed');
     const ipv6 = address.family === 2;
     await tls.bind({ address: ipv6 ? '::' : '0.0.0.0', family: ipv6 ? 2 : 1, port: 0 });
@@ -211,7 +214,7 @@ class PinnedSocket {
       this.die(null);
     });
     tls.on('error', (err: BusinessError): void => {
-      hilog.warn(0x0000, 'YuyuCode', 'instance TLS error %{public}d %{public}s', err?.code ?? -1, err?.message ?? '');
+      if (!useHostname) hilog.warn(0x0000, 'YuyuCode', 'instance TLS error %{public}d %{public}s', err?.code ?? -1, err?.message ?? '');
       this.die(new Error('instance TLS failed'));
     });
     const secureOptions: socket.TLSSecureOptions = { protocols: [socket.Protocol.TLSv12, socket.Protocol.TLSv13] };
@@ -686,7 +689,7 @@ interface SplitFrame {
   rest: Uint8Array;
 }
 
-function readFrame(bytes: Uint8Array): SplitFrame | null {
+export function readFrame(bytes: Uint8Array, limit: number = MAX_RELAY_MESSAGE): SplitFrame | null {
   if (bytes.length < 2) {
     return null;
   }
@@ -707,13 +710,13 @@ function readFrame(bytes: Uint8Array): SplitFrame | null {
     length = view.getUint32(6);
     offset = 10;
   }
-  if (length > MAX_RELAY_MESSAGE) throw new Error('relay frame too large');
+  if (length > limit) throw new Error('relay frame too large');
   if (bytes.length < offset + length) return null;
   const payload = bytes.slice(offset, offset + length);
   return { frame: { opcode, final, payload }, rest: bytes.slice(offset + length) };
 }
 
-async function writeFrame(stream: PinnedSocket, opcode: number, payload: Uint8Array,
+export async function writeFrame(stream: PinnedSocket, opcode: number, payload: Uint8Array,
   beforeWrite?: () => void): Promise<void> {
   // Clients must mask every frame.
   const mask = currentCryptoPrimitives().randomBytes(4);

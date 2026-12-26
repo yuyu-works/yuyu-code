@@ -291,9 +291,10 @@ function recordingBar(t, options = {}) {
   const { VoiceRecordingBar } = load('components/VoiceRecordingBar.ets', {
     backSteps: options.backSteps ?? new BackSteps(),
     commonEventManager, VoiceInputController, createVoiceEngine: system.createVoiceEngine,
+    VOLCENGINE_SELECTED: 'cloud', voiceVault: options.vault, VolcengineVoiceInput: options.cloudEngine,
     supportsVoiceInput: () => true, voiceText: () => ({}), emptySecuritySnapshot: () => security,
     HOST_FOREGROUND_KEY: 'foreground', APP_INACTIVE_PRIVACY_KEY: 'inactive', SECURITY_LOCK_STATE_KEY: 'security',
-    AppStorage: { get: key => ({ foreground: true, inactive: false, security })[key] },
+    AppStorage: { get: key => ({ foreground: true, inactive: false, security, cloud: options.cloud })[key] },
     requestMicrophone: async () => { calls.push('request'); return options.permission ?? true; },
   });
   const draft = () => ({ target: 'mac/session', text: 'ab', caret: 1 });
@@ -503,4 +504,28 @@ test('a native confirmation releases capture before the dialog appears', async t
   complete();
   assert.deepEqual(changes, []);
   assert.deepEqual(calls.slice(-4), ['cancel', 'shutdown', 'unsubscribe', 'dialog']);
+});
+
+test('switching recognition while microphone permission is pending affects the next recording only', async t => {
+  const pending = Promise.withResolvers();
+  const started = [];
+  const options = {
+    permission: pending.promise, cloud: true,
+    vault: { load: () => ({ selected: true }), revision: 1 },
+    cloudEngine: class {
+      start(listener) { started.push('cloud'); listener.started(); }
+      cancel() {}
+      shutdown() {}
+    },
+  };
+  const first = recordingBar(t, options);
+  options.cloud = false;
+  pending.resolve(true);
+  await settled();
+  assert.deepEqual(started, ['cloud']);
+  assert.equal(first.calls.includes('startListening'), false);
+  first.bar.cancel();
+  const second = recordingBar(t, options);
+  await settled();
+  assert.equal(second.calls.includes('startListening'), true);
 });

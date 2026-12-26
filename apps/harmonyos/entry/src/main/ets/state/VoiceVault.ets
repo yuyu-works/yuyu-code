@@ -1,0 +1,120 @@
+import { asset } from '@kit.AssetStoreKit';
+import type { BusinessError } from '@kit.BasicServicesKit';
+import { AccountViewState, normalizeVoiceCredentials, utf8Decode, utf8Encode, VoiceCredentials, VoicePolish } from '@yuyu/kit';
+
+export const VOLCENGINE_SELECTED = 'voice.volcengine';
+export const VOICE_OWNER_REVISION = 'voice.ownerRevision';
+
+export interface VoiceGrant {
+  auth: VoiceCredentials;
+  polish: VoicePolish;
+  consent: boolean;
+}
+
+export interface VoiceRecord extends VoiceGrant {
+  owner: string;
+  selected: boolean;
+}
+
+// Keep the grant, credentials and selection in a single device-only record. No plaintext cache.
+class VoiceVault {
+  private owner: string = '';
+  private pendingRemoval: boolean = false;
+  private scope?: string;
+  private observers: Set<() => void> = new Set();
+  revision: number = 0;
+
+  get needsRemoval(): boolean { return this.pendingRemoval; }
+
+  watch(cancel: () => void): () => void {
+    this.observers.add(cancel);
+    return (): void => { this.observers.delete(cancel); };
+  }
+
+  private invalidate(): void {
+    this.revision++;
+    this.observers.forEach((cancel: () => void): void => cancel());
+    AppStorage.setOrCreate<boolean>(VOLCENGINE_SELECTED, false);
+    AppStorage.setOrCreate<number>(VOICE_OWNER_REVISION, this.revision);
+  }
+
+  bind(scope: string, state: AccountViewState): void {
+    if (state.status === 'loading') return;
+    const owner = state.error === 'storage' && !state.reading ? '' :
+      JSON.stringify([scope, state.reading?.account.id ?? '']);
+    const switched = this.scope !== undefined && scope !== this.scope;
+    this.scope = scope;
+    if (owner === this.owner && !this.pendingRemoval && !switched) return;
+    const changed = this.owner !== '' && owner !== this.owner;
+    this.owner = owner;
+    if (this.pendingRemoval || switched || (changed && owner !== '')) {
+      this.clear();
+      return;
+    }
+    this.invalidate();
+    if (owner !== '') AppStorage.setOrCreate<boolean>(VOLCENGINE_SELECTED, this.load()?.selected === true);
+  }
+
+  private query(): asset.AssetMap {
+    const query: asset.AssetMap = new Map();
+    query.set(asset.Tag.ALIAS, utf8Encode('yuyu-voice-v1'));
+    return query;
+  }
+
+  load(): VoiceRecord | null {
+    if (this.pendingRemoval || !this.owner) throw new Error('storage');
+    const query = this.query();
+    query.set(asset.Tag.RETURN_TYPE, asset.ReturnType.ALL);
+    try {
+      const rows = asset.querySync(query);
+      const record = JSON.parse(utf8Decode(rows[0].get(asset.Tag.SECRET) as Uint8Array)) as VoiceRecord;
+      if (typeof record.owner !== 'string') throw new Error('storage');
+      if (record.owner !== this.owner) {
+        this.clear();
+        return null;
+      }
+      const p = record.polish;
+      if (record.consent !== true || typeof record.selected !== 'boolean' ||
+        typeof p.numbers !== 'boolean' || typeof p.refine !== 'boolean' ||
+        typeof p.punctuation !== 'boolean' || typeof p.fillers !== 'boolean') throw new Error('storage');
+      record.auth = normalizeVoiceCredentials(record.auth);
+      return record;
+    } catch (error) {
+      if ((error as BusinessError).code === asset.ErrorCode.NOT_FOUND) return null;
+      throw new Error('storage');
+    }
+  }
+
+  save(grant: VoiceGrant, selected: boolean): void {
+    if (!grant.consent) throw new Error('consent');
+    if (!this.owner || this.pendingRemoval) throw new Error('storage');
+    const record: VoiceRecord = {
+      owner: this.owner, auth: normalizeVoiceCredentials(grant.auth), polish: grant.polish, selected, consent: grant.consent,
+    };
+    const row = this.query();
+    row.set(asset.Tag.SECRET, utf8Encode(JSON.stringify(record)));
+    row.set(asset.Tag.ACCESSIBILITY, asset.Accessibility.DEVICE_UNLOCKED);
+    row.set(asset.Tag.SYNC_TYPE, asset.SyncType.NEVER);
+    row.set(asset.Tag.WRAP_TYPE, asset.WrapType.NEVER);
+    row.set(asset.Tag.CONFLICT_RESOLUTION, asset.ConflictResolution.OVERWRITE);
+    try {
+      asset.addSync(row);
+    } catch {
+      throw new Error('storage');
+    }
+    AppStorage.setOrCreate<boolean>(VOLCENGINE_SELECTED, selected);
+  }
+
+  clear(): void {
+    this.pendingRemoval = true;
+    this.invalidate();
+    try {
+      asset.removeSync(this.query());
+    } catch (error) {
+      if ((error as BusinessError).code !== asset.ErrorCode.NOT_FOUND) throw new Error('storage');
+    }
+    this.pendingRemoval = false;
+  }
+}
+
+export const voiceVault = new VoiceVault();
