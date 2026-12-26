@@ -103,8 +103,10 @@ export function availableRelays<T>(
   main: string,
   manual: string | null,
   now: number,
+  pending?: { has(url: string): boolean },
 ): T[] {
-  const resting = (url: string): boolean => (history[url]?.until ?? 0) > now
+  const resting = (url: string): boolean =>
+    (history[url]?.until ?? 0) > now || pending?.has(url) === true
   if (candidates.every((entry) => urlOf(entry) === main || resting(urlOf(entry))))
     return [...candidates]
   return candidates.filter((entry) => {

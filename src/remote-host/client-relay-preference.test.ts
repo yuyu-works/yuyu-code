@@ -351,13 +351,19 @@ describe('HostClient relay preference routing and credential isolation', () => {
       ],
     })
     const routes = () => t.client.regionRoutes(t.host.relay, t.host.id).map((r) => r.url)
+    const found = [{ url: HK }, { url: 'https://other.relay.kettu.sh' }]
+    const discovery = () =>
+      t.client.discoveryRelayEndpoints(found, 'client-token').map((entry) => entry.url)
     expect(routes()).toContain(HK)
+    expect(discovery()).toContain(HK)
     for (let i = 0; i < 3; i++) regions.failed!(HK)
+    expect(discovery()).not.toContain(HK)
     expect(routes()).not.toContain(HK)
     expect(routes()).toContain(SH)
     expect(routes()).toContain(MAIN)
     t.client.setRelayPreference('official:hk-1')
     expect(routes()).toContain(HK)
+    expect(discovery()).toContain(HK)
   })
 
   it('tries nodes by speed, ordinary sponsors alone counting 30 ms slower', async () => {

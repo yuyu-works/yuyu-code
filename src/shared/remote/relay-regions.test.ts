@@ -1127,6 +1127,7 @@ describe('DeviceRegions relay preference', () => {
     devices.options.times.options.ping = () => pending.promise
     for (let i = 0; i < 3; i++) devices.recordFailure(HK)
     devices.resumeRetries(true)
+    expect(devices.ranked('host-1')?.map((r) => r.url)).not.toContain(HK)
     devices.recordJoin(HK)
     pending.reject(new Error('old network'))
     await pending.promise.catch(() => {})

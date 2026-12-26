@@ -5551,7 +5551,9 @@ export class HostClient {
     if (token && hasOfficial && !seen.has(client.main) && allowedDomain.has(client.main)) {
       endpoints.push({ url: client.main, token })
     }
-    return endpoints
+    const cloud = endpoints.filter((entry) => entry.token !== null)
+    const available = new Set(this.availableRelays(cloud, []))
+    return endpoints.filter((entry) => entry.token === null || available.has(entry))
   }
 
   /**

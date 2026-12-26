@@ -864,7 +864,7 @@ export class DeviceRegions {
     // A network change, sign-out or a newer outcome supersedes this request.
     if (this.retrying.get(url) !== attempt) return
     this.record({ kind: reached ? 'reachable' : 'unreachable', url })
-    if (!reached) this.options.restChanged?.()
+    this.options.restChanged?.()
   }
 
   available<T>(candidates: readonly T[], urlOf: (entry: T) => string, manual: string | null): T[] {
@@ -875,6 +875,7 @@ export class DeviceRegions {
       this.options.source.main,
       manual,
       this.now(),
+      this.retrying,
     )
   }
 
