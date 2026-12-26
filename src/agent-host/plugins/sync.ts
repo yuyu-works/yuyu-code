@@ -59,6 +59,7 @@ export interface PluginSyncResult {
   warning?: string
   /** It is not what the user agreed to elsewhere, so only the user can install it here. */
   byHand?: true
+  downloadFailed?: true
 }
 
 interface FetchedPlugin {
@@ -175,6 +176,7 @@ export class PluginSync<Fetched extends FetchedPlugin> {
       return {
         status: 'skipped',
         warning: message,
+        downloadFailed: true,
         ...(source.kind === 'github' && { byHand: true }),
       }
     }

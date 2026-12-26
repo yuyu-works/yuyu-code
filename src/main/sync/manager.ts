@@ -90,6 +90,13 @@ import {
   type SyncKeyStore,
 } from './crypto'
 import { isSameRevision, lostPlugins, mayStillExist, wasUninstalled } from './deletions'
+import {
+  clearPendingApply,
+  notePendingApply,
+  pluginIssue,
+  waitingForDownload,
+  type PendingApply,
+} from './pending-apply'
 import { matchPluginIds, otherPluginEntry, pluginAt } from './plugin-ids'
 import { approvalIdFor, ExecutableApprovalGate, inspectExecutableCandidate } from './gate'
 import {
@@ -706,7 +713,7 @@ interface StagedExecutableEntry {
  */
 type Unanswered = string[]
 
-interface PersistedItemState extends BesideItem {
+interface PersistedItemState extends BesideItem, PendingApply {
   /** Before editing client preferences, so a retry can still tell which fields both sides changed. */
   preferenceBase?: Record<string, unknown>
   etag: string | null
@@ -715,18 +722,6 @@ interface PersistedItemState extends BesideItem {
   remoteItemId?: string
   /** 为 true 时表示远端条目被门禁挂起/拒绝，未落盘到本机，绝不视为本机删除反向删云端。 */
   gated?: boolean
-  /**
-   * Set when a remote item could not be applied locally yet (`'deferred'` e.g. unmapped project,
-   * `'failed'` for transient write failure). Never tombstoned as a local deletion; retried on
-   * subsequent syncs until applied.
-   */
-  pendingApply?: 'deferred' | 'failed'
-  /** Machine-readable reason recorded alongside `pendingApply` (e.g. `single_host_remote_owner`). */
-  pendingApplyReason?: string
-  /** What this computer had when the item could not be written; null for nothing. */
-  pendingLocalChecksum?: string | null
-  /** A checksum alone cannot tell a listing drop from a user edit during a failed write. */
-  pendingProvider?: unknown
   /** Local checksum after applying a remote record that intentionally omitted local-only fields. */
   preservedLocalChecksum?: string
   /** What this computer made of the version it was given, which nobody changed here. */
@@ -1098,13 +1093,6 @@ const NOTHING_BESIDE = {
   presetOrigins: undefined,
   keyTargets: undefined,
 } satisfies Partial<PersistedItemState>
-
-function clearPendingApply(entry: PersistedItemState): void {
-  delete entry.pendingApply
-  delete entry.pendingApplyReason
-  delete entry.pendingLocalChecksum
-  delete entry.pendingProvider
-}
 
 function withoutPending(entry: PersistedItemState): PersistedItemState {
   const rest = { ...entry }
@@ -3832,7 +3820,11 @@ export class ConfigSyncManager {
     if (knownLogical !== null) {
       const known = state.items[itemKey(domain, knownLogical)]
       // This computer's own write coming back, or one it has already taken.
-      const isTaken = known && !known.gated && !known.pendingApply && !known.reread
+      const isTaken =
+        known &&
+        !known.gated &&
+        (!known.pendingApply || waitingForDownload(known, now)) &&
+        !known.reread
       if (isTaken && isSameRevision(known, meta)) {
         const needsSecret =
           domain === 'secrets' &&
@@ -4308,7 +4300,7 @@ export class ConfigSyncManager {
       ) {
         continue
       }
-      if (inBatch.has(key)) continue
+      if (inBatch.has(key) || waitingForDownload(entry, round.now)) continue
       if (!this.isItemEnabled(domain, itemId, value)) continue
       if (local.gaps.has(domain, itemId)) continue
       if (this.hasUnresolvedConflict(domain, itemId, round.state)) continue
@@ -5872,7 +5864,8 @@ export class ConfigSyncManager {
 
     if (existing.pendingApply) {
       const choice = this.choiceChecksum(local, itemId, value)
-      if (existing.pendingApplyReason === INSTALL_BY_HAND) {
+      if (pluginIssue(existing.pendingApplyReason)) {
+        delete existing.retryPluginAt
         delete existing.pendingApplyReason
         // Installed as asked, it takes the settings in the cloud, unless its user chose some here.
         if (local.exported.untouchedPlugins?.includes(itemId))
@@ -6104,7 +6097,7 @@ export class ConfigSyncManager {
       })
     }
     for (const { pendingApplyReason: reason, record } of Object.values(round.state.items)) {
-      if (reason === INSTALL_BY_HAND) this.addIssue(round, 'plugins', record.itemId, reason)
+      if (pluginIssue(reason)) this.addIssue(round, 'plugins', record.itemId, reason)
     }
     this.state.issues = [...round.issues.values()]
   }
@@ -6831,9 +6824,7 @@ export class ConfigSyncManager {
       const outcome = outcomeByKey.get(key)
       if (outcome && (outcome.status === 'deferred' || outcome.status === 'failed')) {
         if (entry && !entry.record.deleted && !entry.gated) {
-          entry.pendingApply = outcome.status
-          if (outcome.reason) entry.pendingApplyReason = outcome.reason
-          else delete entry.pendingApplyReason
+          notePendingApply(entry, outcome.status, outcome.reason, this.now())
         }
       } else {
         appliedKeys.add(key)
