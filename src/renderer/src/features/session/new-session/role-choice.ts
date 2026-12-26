@@ -1,9 +1,11 @@
+import { useEffect } from 'react'
 import { create } from 'zustand'
 import type { AgentStatus, YuyuRole } from '@shared/agent-host'
 import { harnessOf } from '@shared/agents'
 import type { AgentId, ConfigOption } from '@shared/thread'
+import { loadYuyuRoles, useYuyuRoles } from '@renderer/stores/yuyu-roles'
 import { isSelect } from '@renderer/features/session/composer/options'
-import { setOption } from './prepared'
+import { clearRoleDrafts, setOption } from './prepared'
 
 // The role New session starts the next session as, by its reference. It lasts until that session
 // starts or the user picks it again to drop it; what it suggests is applied to the tray once.
@@ -28,8 +30,26 @@ export const useRoleChoice = create<RoleChoiceStore>(() => ({
   notices: [],
 }))
 
+/** Workflow steps supply their own roles. */
+export function useStartRole(
+  hostId: string | null,
+  workflowMode: boolean,
+): {
+  roles: YuyuRole[]
+  role: YuyuRole | null
+} {
+  const roles = useYuyuRoles(hostId)
+  useEffect(() => {
+    void loadYuyuRoles(hostId)
+  }, [hostId])
+  const roleRef = useRoleChoice((s) => s.ref)
+  const role = workflowMode ? null : (roles.find((r) => r.ref === roleRef) ?? null)
+  return { roles, role }
+}
+
 /** Picks the role, or drops it when it is the one chosen. */
 export function toggleRole(ref: string): void {
+  clearRoleDrafts()
   useRoleChoice.setState((s) => ({
     ref: s.ref === ref ? null : ref,
     applied: null,
@@ -38,7 +58,8 @@ export function toggleRole(ref: string): void {
 }
 
 /** The session started; the next one starts with no role. */
-export function roleStarted(): void {
+export function roleStarted(consumed = true): void {
+  clearRoleDrafts(consumed)
   useRoleChoice.setState({ ref: null, applied: null, notices: [] })
 }
 
@@ -106,24 +127,28 @@ const shown = (option: ConfigOption | undefined): string =>
  * the user chose another agent than the role suggests.
  */
 export function applyRole(
-  role: YuyuRole,
+  role: YuyuRole | null,
   agentId: AgentId | null,
   agents: readonly Pick<AgentStatus, 'id'>[],
   hostId: string | null,
   config: readonly ConfigOption[] | null,
 ): void {
-  const { suggests } = role
   const store = useRoleChoice.getState()
-  const fits =
-    !suggests.agent || (agentId !== null && suggestedAgent(agents, suggests.agent) === agentId)
-  if (!agentId || !fits) {
+  const wanted = role?.suggests.agent
+  if (!role || !agentId || (wanted && suggestedAgent(agents, wanted) !== agentId)) {
+    clearRoleDrafts()
     if (store.applied || store.notices.length > 0)
       useRoleChoice.setState({ applied: null, notices: [] })
     return
   }
-  if (!config) return
-  const key = `${role.ref}|${agentId}`
+  const { suggests } = role
+  const key = JSON.stringify([hostId, role.ref, agentId])
   const fresh = store.applied?.key !== key
+  if (fresh) clearRoleDrafts()
+  if (!config) {
+    if (fresh && store.applied) useRoleChoice.setState({ applied: null, notices: [] })
+    return
+  }
   const applied =
     fresh || !store.applied ? { key, model: false, effort: false } : { ...store.applied }
   const found: RoleNotice[] = []
@@ -136,10 +161,10 @@ export function applyRole(
       const value = matchChoice(model, suggests.model)
       if (value === null) {
         found.push({ kind: 'model', wanted: suggests.model, actual: shown(model) })
-      } else if (model && value !== model.value) {
-        setOption(hostId, agentId, model.id, value)
+      } else if (model) {
+        setOption(hostId, agentId, model.id, value, { sendToPrepared: false, fromRole: true })
         // The model's own efforts show once it is picked.
-        waits = true
+        waits = model.value !== value
       }
     }
   }
@@ -149,8 +174,8 @@ export function applyRole(
       const value = matchChoice(effort, suggests.effort)
       if (value === null) {
         found.push({ kind: 'effort', wanted: suggests.effort, actual: shown(effort) })
-      } else if (effort && value !== effort.value) {
-        setOption(hostId, agentId, effort.id, value)
+      } else if (effort) {
+        setOption(hostId, agentId, effort.id, value, { sendToPrepared: false, fromRole: true })
       }
     }
   }

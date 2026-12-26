@@ -163,7 +163,7 @@ import {
 import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { showDraftProvider } from '@renderer/stores/shown-provider'
-import { loadYuyuRoles, useYuyuRoles } from '@renderer/stores/yuyu-roles'
+import { loadYuyuRoles } from '@renderer/stores/yuyu-roles'
 import { useHostWorkflows, useWorkflowsStore } from '@renderer/stores/workflows'
 import { useTasksStore } from '@renderer/stores/tasks'
 import {
@@ -294,6 +294,7 @@ import {
   suggestedAgent,
   toggleRole,
   useRoleChoice,
+  useStartRole,
 } from './new-session/role-choice'
 import { usePreparedCommands } from './new-session/use-prepared-commands'
 import { useStartConfig } from './new-session/use-start-config'
@@ -1120,7 +1121,8 @@ function DraftComposer({
         : null,
     [parent, agentId, parentConfig, cachedEntry?.config],
   )
-  const config = useStartConfig(agentId, undefined, hostId, inheritedMode)
+  const { roles, role } = useStartRole(hostId, workflowMode)
+  const config = useStartConfig(agentId, undefined, hostId, inheritedMode, !!role)
   const providerState = useAgentProviderConfig(hostId, agentId)
   const { providers: hostProviders, config: agentProviderConfig } = providerState
   // 记录用户在当前 (hostId, agentId) 下显式选中的服务商或官方登录；未选时为 undefined。
@@ -1167,16 +1169,9 @@ function DraftComposer({
     if (!paneId || !agentId) return
     return showDraftProvider(paneId, { hostId, agentId, providerId: shownProviderId })
   }, [paneId, hostId, agentId, shownProviderId])
-  // The role chosen for the next session, which a workflow's steps replace with their own.
-  const roles = useYuyuRoles(hostId)
-  useEffect(() => {
-    void loadYuyuRoles(hostId)
-  }, [hostId])
-  const roleRef = useRoleChoice((s) => s.ref)
-  const role = workflowMode ? null : (roles.find((r) => r.ref === roleRef) ?? null)
   const roleAgents = useMemo(() => (onAgents ?? []).filter(canStart), [onAgents])
   useEffect(() => {
-    if (role) applyRole(role, agentId, roleAgents, hostId, config)
+    applyRole(role, agentId, roleAgents, hostId, config)
   }, [role, agentId, roleAgents, hostId, config])
   const model = config?.find((o): o is SelectOption => o.category === 'model' && isSelect(o))
   const activePicks = useAgentOptionsStore((s) =>
@@ -1508,6 +1503,7 @@ function DraftComposer({
               startMode: true,
               inheritedMode,
               prepared: preparedList,
+              role: !!role,
             })
           : null
       const providerEffortPick = providerEffortId ? picks?.[providerEffortId] : undefined
@@ -2159,7 +2155,7 @@ function DraftComposer({
   const stableKeyDown = useStableCallback(onKeyDown)
   const stableChooseRole = useStableCallback(chooseRole)
   const stableClearRole = useCallback(() => {
-    roleStarted()
+    roleStarted(false)
     requestAnimationFrame(() => editor.current?.focus())
   }, [editor])
   const stablePick = useStableCallback(pick)

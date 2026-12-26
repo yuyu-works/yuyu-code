@@ -170,6 +170,8 @@ function heldBy(
  * effective config stands under any unsettled `picks`.
  */
 export interface StartFlags {
+  /** Role starts borrow prepared values even when a draft pick matches the native default. */
+  role?: boolean
   startMode?: boolean
   inheritedMode?: { optionId: string; value: string } | null
   prepared?: readonly ConfigOption[]
@@ -331,6 +333,7 @@ export function preparedConfig(
   noLevels?: readonly string[],
   speeds?: Readonly<Record<string, ConfigOption>>,
   noSpeeds?: readonly string[],
+  role = false,
 ): ConfigOption[] {
   const model = config.find((o) => o.category === 'model' && o.type === 'select')
   const modelPick = model ? picks[model.id] : undefined
@@ -353,7 +356,9 @@ export function preparedConfig(
       // 目标模型已知不支持思考等级时，在等待上游返回前立即隐藏旧思考等级。
       if (noLevel) return []
       const base = levels[pickedModel] ?? option
-      const pick = heldBy(base, picks[base.id])
+      // A role model stays local. Its cached default must not hide an acknowledged effort pick.
+      const settled = role && base.id === option.id ? option.value : undefined
+      const pick = heldBy(base, picks[base.id] ?? settled)
       return [pick !== null ? { ...base, value: pick } : base]
     }
     if (isSpeedOption(option) && typeof pickedModel === 'string') {
@@ -482,6 +487,7 @@ export function startValues(
         entry?.noLevels,
         entry?.speeds,
         entry?.noSpeeds,
+        flags.role,
       )
     : startConfig(entry!, picks, flags)
   const model = entry?.config.find((o) => o.category === 'model' && o.type === 'select')
@@ -509,6 +515,10 @@ export function startValues(
       (start?.optionId === option.id || inherited?.optionId === option.id) &&
       picks[option.id] === option.value
     const speedPicked = isSpeedOption(option) && speedValueForOption(option, picks) === option.value
+    const rolePick =
+      flags.role &&
+      (option.category === 'model' || option.category === 'thought_level') &&
+      picks[option.id] === option.value
     const preparedMode = flags.prepared !== undefined && option.category === 'mode'
     const level = option.category === 'thought_level' && !ownModel
     const rememberedHeld =
@@ -521,6 +531,7 @@ export function startValues(
     if (
       picked ||
       speedPicked ||
+      rolePick ||
       preparedMode ||
       level ||
       overridesRemembered ||
