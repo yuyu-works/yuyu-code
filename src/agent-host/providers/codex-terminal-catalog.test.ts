@@ -47,7 +47,8 @@ async function setup(config = '') {
   const backups = {
     writeFile: async ({ nextText }) => {
       const before = await readFile(file, 'utf8')
-      const after = await nextText(before, async () => [])
+      const edit = await nextText(before, undefined)
+      const after = edit && typeof edit === 'object' ? edit.text : edit
       if (after === null || after === before) return { written: false, backupId: null }
       await writeFile(file, after)
       return { written: true, backupId: null }

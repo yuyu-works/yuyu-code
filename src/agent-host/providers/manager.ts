@@ -59,7 +59,7 @@ import { providerAccess } from './access'
 import { noteLightLaunch, runLightLaunch, type LightLaunchParams } from './light-launches'
 import type { ProviderUserContext } from './acp-launch'
 import { leaseForMarker, sendsHeaders, type RequestMarker } from '../letter/marker' // yuyu: ours
-import { managedProviderKey, validateModelId } from './backup'
+import { managedProviderKey, validateBaseUrl, validateModelId, validateSecretToken } from './backup'
 import { clientDiscovery, clientProvider } from './client-view'
 import { geminiProviderHome } from './gemini-home'
 import type { CodexTerminalCatalogs } from './codex-terminal-catalog'
@@ -1212,13 +1212,13 @@ export class AgentProviderManager {
   private async applyUpdateBinding(
     agentId: AgentId,
     input: AgentProviderBindingUpdateInput,
+    current = this.getConfig(agentId),
   ): Promise<AgentProvidersConfig> {
     const ctx = this.terminalContext(agentId)
     const provider = await this.port.getProvider(input.providerId)
     if (!provider) throw new Error(`Unknown provider: ${input.providerId}`)
     resolveRequiredProviderRoute(ctx.harnessId, provider, { convert: true })
 
-    const current = this.getConfig(agentId)
     const existing = current.bindings.find((b) => b.providerId === input.providerId)
     // Changing a setting never turns a provider on: the agent's switch and an import do.
     if (!existing) throw new Error(`Provider is not enabled for this agent: ${input.providerId}`)
@@ -1255,12 +1255,6 @@ export class AgentProviderManager {
       if (input.terminal.enabled) {
         if (effectiveRoute.kind !== 'direct') {
           throw new Error('Converted providers cannot be written to terminal configuration')
-        }
-        // Only one provider binding per agent may own top-level terminal config keys at a time.
-        for (const other of current.bindings) {
-          if (other.providerId !== input.providerId && other.terminal?.enabled) {
-            await this.disableTerminalForBinding(ctx, other)
-          }
         }
         nextTerminal = await this.enableTerminalForBinding(
           ctx,
@@ -1424,13 +1418,14 @@ export class AgentProviderManager {
           (b) => b.providerId === fromId && b.terminal?.enabled,
         )
         const harnessId = this.deps.agents.harnessOf(agentId)
-        const writesTerminal = terminal && harnessId && supportsModelProviders(harnessId)
-        if (writesTerminal) {
-          await this.disableTerminalForBinding(this.terminalContext(agentId), terminal)
-        }
-        await this.saveConfig(agentId, next)
-        if (writesTerminal) {
-          await this.applyUpdateBinding(agentId, { providerId: toId, terminal: { enabled: true } })
+        if (terminal && harnessId && supportsModelProviders(harnessId)) {
+          await this.applyUpdateBinding(
+            agentId,
+            { providerId: toId, terminal: { enabled: true } },
+            next,
+          )
+        } else {
+          await this.saveConfig(agentId, next)
         }
       }).catch((error: unknown) => {
         this.deps.log?.(
@@ -2185,6 +2180,15 @@ export class AgentProviderManager {
     if (!provider.isLocal && provider.authKind !== 'none' && !directKey) {
       throw new Error(`No API key is stored for ${provider.name}`)
     }
+    // Claude Code replaces the same fields in one edit. Other configs name the old provider.
+    if (ctx.harnessId !== 'claude-code') {
+      for (const other of this.getConfig(ctx.agentId).bindings) {
+        if (other.providerId === provider.id || !other.terminal?.enabled) continue
+        validateBaseUrl(endpoint, protocol)
+        if (directKey) validateSecretToken(directKey)
+        await this.disableTerminalForBinding(ctx, other)
+      }
+    }
     const { backupId, written } = await this.writeTerminal({
       ...ctx,
       provider,
@@ -2193,7 +2197,6 @@ export class AgentProviderManager {
       baseUrl: endpoint,
       token: directKey,
       backups: this.deps.backups,
-      rewrite: previous?.enabled === true,
     })
     if (written) {
       await this.deps.onTerminalConfigChanged?.(ctx.agentId, false)

@@ -2,7 +2,7 @@
 // for use in a terminal, and what is left there afterwards (#1287).
 
 import { randomBytes } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -10,7 +10,6 @@ import type { AgentProvidersConfig } from '@shared/agent-providers'
 import {
   configBackupsLedgerFile,
   MAX_CONFIG_BACKUPS,
-  pruneSealedBackups,
   SealedConfigBackups,
   type SealedConfigBackupLedger,
 } from '../config-backup'
@@ -93,6 +92,18 @@ async function terminalOf(agentId: 'claude-code' | 'pi', own?: object) {
   }
   return {
     file,
+    ledger,
+    port,
+    repeatClear: async (id: string) => {
+      const saved = config
+      await update(id, { enabled: false })
+      config = saved
+      manager = start()
+      await update(id, { enabled: false })
+    },
+    restart: () => {
+      manager = start()
+    },
     manager: () => manager,
     /** Starts over without the sealed copies of what the file held, or without their record. */
     async forget(lost: 'record' | 'copies'): Promise<void> {
@@ -114,9 +125,7 @@ async function terminalOf(agentId: 'claude-code' | 'pi', own?: object) {
     /** Starts over with the record as older versions kept it, which did not say what is whose. */
     async age(): Promise<void> {
       const record = JSON.parse(await readFile(ledger, 'utf8')) as SealedConfigBackupLedger
-      const bucket = record.agents[agentId]!
-      bucket.backups = pruneSealedBackups(bucket.backups).kept
-      for (const backup of bucket.backups) delete backup.own
+      record.agents[agentId] = { backups: record.agents[agentId]!.backups }
       await writeFile(ledger, JSON.stringify(record))
       manager = start()
     },
@@ -124,7 +133,7 @@ async function terminalOf(agentId: 'claude-code' | 'pi', own?: object) {
     choose: (id: string, mainModel: string) => update(id, { mainModel }),
     /** Changes the binding more often than copies are kept. */
     async chooseOften(id: string): Promise<void> {
-      for (let i = 0; i <= MAX_CONFIG_BACKUPS; i++) {
+      for (let i = 0; i < MAX_CONFIG_BACKUPS + 5; i++) {
         await update(id, { mainModel: i % 2 === 0 ? 'model-b' : 'model-a' })
       }
     },
@@ -227,20 +236,118 @@ describe('a provider in the terminal configuration of Claude Code', () => {
       expect(await terminal.read()).toEqual(NOW)
     })
 
-    it('leaves that when an older version wrote it', async () => {
+    it('clears only the legacy settings without a takeover record', async () => {
       const { terminal, id } = await again()
       await terminal.age()
-      await terminal.choose(id, 'model-b')
       await terminal.takeBack(id)
-      expect(await terminal.read()).toEqual(NOW)
+      expect(await terminal.read()).toEqual({ ...REMOVED, apiKeyHelper: '' })
     })
+  })
 
-    it('is only removed when an older version no longer has a copy of that', async () => {
-      const { terminal, id } = await again()
-      await terminal.chooseOften(id)
-      await terminal.age()
-      await terminal.takeBack(id)
-      expect(await terminal.read()).toEqual(REMOVED)
+  it('leaves a different symlink target untouched', async () => {
+    const terminal = await terminalOf('claude-code')
+    const a = terminal.file + '.a'
+    const b = terminal.file + '.b'
+    const other = { env: { ANTHROPIC_MODEL: 'other' } }
+    await writeFile(a, JSON.stringify(OWN))
+    await writeFile(b, JSON.stringify(other))
+    await symlink(a, terminal.file)
+    const id = await terminal.add(LOCAL, { authKind: 'none' })
+    await terminal.write(id)
+    await unlink(terminal.file)
+    await symlink(b, terminal.file)
+    await terminal.takeBack(id)
+    expect(await terminal.read()).toEqual(other)
+  })
+
+  it.each([false, true])('keeps address and helper together (rewrite: %s)', async (rewrite) => {
+    const terminal = await terminalOf('claude-code', OWN)
+    const id = await terminal.add(REMOTE, { authKind: 'bearer', key: KEY })
+    await terminal.write(id)
+    const current = await terminal.read()
+    current.env.ANTHROPIC_BASE_URL = LOCAL
+    current.apiKeyHelper = 'another-helper'
+    current.env.ANTHROPIC_MODEL = 'edited'
+    await writeFile(terminal.file, JSON.stringify(current))
+    if (rewrite) await terminal.chooseOften(id)
+    await terminal.takeBack(id)
+    expect(await terminal.read()).toEqual({
+      theme: 'dark',
+      apiKeyHelper: 'another-helper',
+      env: { FOO: 'bar', ANTHROPIC_BASE_URL: LOCAL, ANTHROPIC_MODEL: 'edited' },
+    })
+  })
+
+  it('restores the whole group after 25 changes and a restart', async () => {
+    const terminal = await terminalOf('claude-code', OWN)
+    const id = await terminal.add(LOCAL, { authKind: 'none' })
+    await terminal.write(id)
+    await terminal.chooseOften(id)
+    terminal.restart()
+    const backups = await terminal.manager().listTerminalBackups('claude-code')
+    expect(backups).toHaveLength(MAX_CONFIG_BACKUPS + 1)
+    expect(await readFile(terminal.ledger, 'utf8')).not.toMatch(/sk-test-fixture|own-key|own-model/)
+    await terminal.takeBack(id)
+    expect(await terminal.read()).toEqual(OWN)
+  })
+
+  it('keeps the settings the user restored from a backup', async () => {
+    const terminal = await terminalOf('claude-code', OWN)
+    const id = await terminal.add(LOCAL, { authKind: 'none' })
+    await terminal.write(id)
+    const [first] = await terminal.manager().listTerminalBackups('claude-code')
+    await terminal.takeBack(id)
+    await writeFile(terminal.file, JSON.stringify({ env: { ANTHROPIC_MODEL: 'later' } }))
+    await terminal.write(id)
+    await terminal.manager().restoreTerminalBackup('claude-code', first!.id)
+    terminal.restart()
+    await terminal.takeBack(id)
+    expect(await terminal.read()).toEqual(OWN)
+  })
+
+  it('preserves the original settings when a provider changes id', async () => {
+    const terminal = await terminalOf('claude-code', OWN)
+    const id = await terminal.add(LOCAL, { authKind: 'none' })
+    const moved = await terminal.add(REMOTE, { authKind: 'bearer', key: KEY })
+    await terminal.write(id)
+    await terminal.manager().handleProviderMoved(id, moved)
+    expect((await terminal.read()).env.ANTHROPIC_AUTH_TOKEN).toBe(KEY)
+    await terminal.takeBack(moved)
+    expect(await terminal.read()).toEqual(OWN)
+  })
+
+  it('keeps the current config and switch when the new provider needs a key', async () => {
+    const terminal = await terminalOf('claude-code', OWN)
+    const id = await terminal.add(LOCAL, { authKind: 'none' })
+    const next = await terminal.add(REMOTE, { authKind: 'bearer' })
+    await terminal.write(id)
+    const text = await terminal.text()
+    const config = terminal.manager().getConfig('claude-code')
+    await expect(terminal.write(next)).rejects.toThrow('No API key')
+    expect(await terminal.text()).toBe(text)
+    expect(terminal.manager().getConfig('claude-code')).toEqual(config)
+    await terminal.takeBack(id)
+    expect(await terminal.read()).toEqual(OWN)
+  })
+
+  it('restores the window fields independently of an edited model', async () => {
+    const env = {
+      ...OWN.env,
+      CLAUDE_CODE_MAX_CONTEXT_TOKENS: '128000',
+      CLAUDE_CODE_AUTO_COMPACT_WINDOW: '64000',
+    }
+    const terminal = await terminalOf('claude-code', { ...OWN, env })
+    const id = await terminal.add(LOCAL, { authKind: 'none' })
+    await terminal.write(id)
+    const settings = await terminal.read()
+    settings.env.ANTHROPIC_MODEL = 'edited'
+    settings.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = '32000'
+    await writeFile(terminal.file, JSON.stringify(settings))
+    await terminal.choose(id, 'model-b')
+    await terminal.takeBack(id)
+    expect(await terminal.read()).toEqual({
+      ...OWN,
+      env: { ...env, ANTHROPIC_MODEL: 'edited', CLAUDE_CODE_AUTO_COMPACT_WINDOW: '32000' },
     })
   })
 
@@ -275,18 +382,32 @@ describe('a provider in the terminal configuration of Claude Code', () => {
     expect(await terminal.read()).toEqual({ theme: 'dark', apiKeyHelper })
   })
 
-  it.each(['record', 'copies'] as const)(
-    'is gone once taken back, though the %s of what the file held cannot be read',
-    async (lost) => {
-      const terminal = await terminalOf('claude-code', OWN)
-      const id = await terminal.add(REMOTE, { authKind: 'bearer', key: KEY })
-      await terminal.write(id)
-      await terminal.forget(lost)
-      await terminal.choose(id, 'model-b')
-      await terminal.takeBack(id)
-      expect(await terminal.read()).toEqual({ theme: 'dark', env: { FOO: 'bar' } })
-    },
-  )
+  it('retains the takeover even without the rotating copies', async () => {
+    const terminal = await terminalOf('claude-code', OWN)
+    const id = await terminal.add(REMOTE, { authKind: 'bearer', key: KEY })
+    await terminal.write(id)
+    await terminal.forget('copies')
+    await terminal.choose(id, 'model-b')
+    await terminal.takeBack(id)
+    expect(await terminal.read()).toEqual(OWN)
+  })
+
+  it('clears a legacy config even when the backup ledger is missing', async () => {
+    const terminal = await terminalOf('claude-code', OWN)
+    const id = await terminal.add(REMOTE, { authKind: 'bearer', key: KEY })
+    await terminal.write(id)
+    await terminal.forget('record')
+    await terminal.takeBack(id)
+    expect(await terminal.read()).toEqual({ theme: 'dark', apiKeyHelper: '', env: { FOO: 'bar' } })
+  })
+
+  it('leaves restored settings alone if a clear is repeated after a restart', async () => {
+    const terminal = await terminalOf('claude-code', OWN)
+    const id = await terminal.add(LOCAL, { authKind: 'none' })
+    await terminal.write(id)
+    await terminal.repeatClear(id)
+    expect(await terminal.read()).toEqual(OWN)
+  })
 
   it('is not found in the file as one with a key', async () => {
     const terminal = await terminalOf('claude-code')
@@ -317,6 +438,24 @@ describe('a provider in the terminal configuration of Pi', () => {
     ['is on this computer and has no key', LOCAL, { authKind: 'bearer' }],
   ] as const)('gets a placeholder when it %s', async (_, url, provider) => {
     expect(await providerOf(url, provider)).toMatchObject([{ baseUrl: url, apiKey: PLACEHOLDER }])
+  })
+
+  it('keeps the previous entry if a replacement address is invalid', async () => {
+    const terminal = await terminalOf('pi')
+    const id = await terminal.add(LOCAL, { authKind: 'none' })
+    const next = await terminal.add(REMOTE, { authKind: 'none' })
+    await terminal.write(id)
+    const text = await terminal.text()
+    const config = terminal.manager().getConfig('pi')
+    const get = terminal.port.getProvider.bind(terminal.port)
+    terminal.port.getProvider = async (providerId) => {
+      const entry = await get(providerId)
+      if (!entry || providerId !== next) return entry
+      return { ...entry, endpoints: { anthropic: 'invalid' } }
+    }
+    await expect(terminal.write(next)).rejects.toThrow()
+    expect(await terminal.text()).toBe(text)
+    expect(terminal.manager().getConfig('pi')).toEqual(config)
   })
 
   it('gets its key when it has one, and is refused when it needs one', async () => {

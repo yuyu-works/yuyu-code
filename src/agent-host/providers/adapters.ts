@@ -65,6 +65,7 @@ import {
   validateSecretToken,
 } from './backup'
 import type { ProviderAccess } from './access'
+import { claudeTerminalEdit } from './claude-terminal'
 import { clientDiscovery } from './client-view'
 import { buildAcpProviderLaunch, type ProviderUserContext } from './acp-launch'
 import type { ProviderDaemon } from './hermes-gateway'
@@ -254,8 +255,6 @@ export interface TerminalWriteParams extends TerminalConfigContext {
   token: string | null
   /** 写入前用于自动加密备份原文件的备份管理器。 */
   backups: SealedConfigBackups
-  /** Whether the file holds this binding already, so that what is replaced is not the user's own. */
-  rewrite?: boolean
   /** Writes the catalog Codex needs for the model's window; null without one. */
   codexCatalog?: (model: string, window: CodexWindow | null) => Promise<string | null>
 }
@@ -1487,34 +1486,24 @@ export async function writeTerminalProviderConfig(
     agentId: params.agentId,
     file,
     reason: 'write',
-    own: !params.rewrite,
-    nextText: (before) => {
+    nextText: (before, previous) => {
       const text = before ?? ''
       switch (params.harnessId) {
         case 'claude-code': {
-          const { apiKeyHelper } = parseJsoncObject(file, text)
-          const encodedHeaders = formatAnthropicCustomHeaders(customHeaders)
-          const credentials = claudeCredentials(params.provider, token, customHeaders)
-          const changes: { path: string[]; value: unknown }[] = [
-            // Its key would be sent to this provider as well.
-            ...(nonEmpty(apiKeyHelper) ? [{ path: ['apiKeyHelper'], value: '' }] : []),
-            { path: ['env', 'ANTHROPIC_BASE_URL'], value: baseUrl },
-            { path: ['env', 'ANTHROPIC_API_KEY'], value: credentials.ANTHROPIC_API_KEY },
-            { path: ['env', 'ANTHROPIC_AUTH_TOKEN'], value: credentials.ANTHROPIC_AUTH_TOKEN },
-            { path: ['env', 'ANTHROPIC_CUSTOM_HEADERS'], value: encodedHeaders ?? '' },
-            { path: ['env', 'ANTHROPIC_MODEL'], value: model },
-            { path: ['env', 'ANTHROPIC_SMALL_FAST_MODEL'], value: fastModel },
-            { path: ['env', 'CLAUDE_CODE_SUBAGENT_MODEL'], value: subagentModel },
-            {
-              path: ['env', 'CLAUDE_CODE_MAX_CONTEXT_TOKENS'],
-              value: contextWindow ? String(contextWindow) : undefined,
-            },
-            {
-              path: ['env', 'CLAUDE_CODE_AUTO_COMPACT_WINDOW'],
-              value: contextWindow ? String(contextWindow) : undefined,
-            },
-          ]
-          return applyJsoncChanges(text, changes)
+          const settings = parseJsoncObject(file, text)
+          const window = contextWindow ? String(contextWindow) : undefined
+          const { changes, takeover } = claudeTerminalEdit(settings, previous, {
+            apiKeyHelper: nonEmpty(settings.apiKeyHelper) ? '' : settings.apiKeyHelper,
+            ANTHROPIC_BASE_URL: baseUrl,
+            ...claudeCredentials(params.provider, token, customHeaders),
+            ANTHROPIC_CUSTOM_HEADERS: formatAnthropicCustomHeaders(customHeaders) ?? '',
+            ANTHROPIC_MODEL: model,
+            ANTHROPIC_SMALL_FAST_MODEL: fastModel,
+            CLAUDE_CODE_SUBAGENT_MODEL: subagentModel,
+            CLAUDE_CODE_MAX_CONTEXT_TOKENS: window,
+            CLAUDE_CODE_AUTO_COMPACT_WINDOW: window,
+          })
+          return { text: changes.length ? applyJsoncChanges(text, changes) : null, takeover }
         }
 
         case 'codex': {
@@ -1751,45 +1740,15 @@ export async function clearTerminalProviderConfig(params: TerminalClearParams): 
     agentId: params.agentId,
     file,
     reason: 'clear',
-    nextText: async (before, earlier) => {
+    nextText: (before, previous) => {
+      if (params.harnessId === 'claude-code') {
+        if (previous === null || !before?.trim()) return { text: null, takeover: null }
+        const settings = parseJsoncObject(file, before)
+        const { changes } = claudeTerminalEdit(settings, previous)
+        return { text: changes.length ? applyJsoncChanges(before, changes) : null, takeover: null }
+      }
       if (!before || before.trim() === '') return null
       switch (params.harnessId) {
-        case 'claude-code': {
-          const parsed = parseJsoncObject(file, before)
-          if (!isObject(parsed.env)) return null
-          const managedKeys = [
-            'ANTHROPIC_BASE_URL',
-            'ANTHROPIC_AUTH_TOKEN',
-            'ANTHROPIC_API_KEY',
-            'ANTHROPIC_CUSTOM_HEADERS',
-            'ANTHROPIC_MODEL',
-            'ANTHROPIC_SMALL_FAST_MODEL',
-            'CLAUDE_CODE_SUBAGENT_MODEL',
-            'CLAUDE_CODE_MAX_CONTEXT_TOKENS',
-            'CLAUDE_CODE_AUTO_COMPACT_WINDOW',
-          ]
-          if (!managedKeys.some((k) => k in (parsed.env as Record<string, unknown>))) return null
-          const replaced = (await earlier()).map(({ own, text }) => ({
-            own,
-            settings: parseJsoncObject(file, text),
-          }))
-          const found = replaced.find(({ own }) => own)?.settings.env
-          const own = isObject(found) ? found : {}
-          const kept = [
-            ...Object.keys(parsed.env).filter((k) => !managedKeys.includes(k)),
-            ...managedKeys.filter((k) => k in own),
-          ]
-          const changes: { path: string[]; value: unknown }[] =
-            kept.length === 0
-              ? [{ path: ['env'], value: undefined }]
-              : managedKeys.map((k) => ({ path: ['env', k], value: own[k] }))
-          if (parsed.apiKeyHelper === '') {
-            const helpers = replaced.map(({ settings }) => nonEmpty(settings.apiKeyHelper))
-            changes.push({ path: ['apiKeyHelper'], value: helpers.find((h) => h !== null) })
-          }
-          return applyJsoncChanges(before, changes)
-        }
-
         case 'codex': {
           const parsed: unknown = parseToml(before)
           if (!isObject(parsed)) return null
