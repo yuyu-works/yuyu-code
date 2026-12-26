@@ -33,6 +33,8 @@ import type {
   RichAgentStatus,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { storageDestination } from '../state/HostStorageProtocol';
+import { hostStorageStrings } from '../theme/HostStorageStrings';
 import type { LiveProject } from '../state/LiveSessions';
 import {
   emptyRelaySnapshot,
@@ -73,6 +75,8 @@ export type HostManageDestination =
   | 'harnesses'
   | 'memory'
   | 'computerUse'
+  | 'storage'
+  | 'importSessions'
   | 'diagnostics'
   | 'report'
   | 'sharing'
@@ -296,11 +300,29 @@ export struct HostViewPage {
     .onClick((): void => { this.activeSubPage = sub; });
   }
 
+  private storageEntry(): HostManageDestination | undefined {
+    const _rev = this.store.hostAdminRevision;
+    void _rev;
+    const details = this.store.hostDetailsByHost?.[this.hostId];
+    return details === undefined ? undefined : storageDestination(details);
+  }
+
   @Builder
-  private ManageRow(icon: string, label: string, dest: HostManageDestination, badge: string = '', tint: string = '') {
+  private StorageEntry() {
+    if (this.storageEntry() === 'storage') {
+      this.ManageRow('database', (): string => hostStorageStrings(this.strings.language).storage, 'storage');
+      Divider().color(this.palette.lineSubtle).margin({ left: 44 });
+    } else if (this.storageEntry() === 'importSessions') {
+      this.ManageRow('download', (): string => hostStorageStrings(this.strings.language).imports, 'importSessions');
+      Divider().color(this.palette.lineSubtle).margin({ left: 44 });
+    }
+  }
+
+  @Builder
+  private ManageRow(icon: string, label: string | (() => string), dest: HostManageDestination, badge: string = '', tint: string = '') {
     Row({ space: 12 }) {
       YuyuIcon({ icon, iconSize: 18, tint: tint.length > 0 ? tint : this.palette.ink2 });
-      Text(label)
+      Text(typeof label === 'string' ? label : label())
         .fontSize(scaledFont(15, this.store.textSizeIndex))
         .fontColor(this.palette.ink)
         .layoutWeight(1);
@@ -946,6 +968,7 @@ export struct HostViewPage {
                 Divider().color(this.palette.lineSubtle).margin({ left: 44 });
                 this.ManageRow('computer', hostAdminStrings(this.strings.language).hostManageComputerUse, 'computerUse');
                 Divider().color(this.palette.lineSubtle).margin({ left: 44 });
+                this.StorageEntry();
                 this.ManageRow('bell', hostAdminStrings(this.strings.language).hostManageNotifications, 'notifications');
                 Divider().color(this.palette.lineSubtle).margin({ left: 44 });
                 this.ManageRow('globe', hostAdminStrings(this.strings.language).hostManageSharing, 'sharing');

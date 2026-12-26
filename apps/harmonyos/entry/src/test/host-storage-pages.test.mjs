@@ -1,0 +1,108 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { setImmediate } from 'node:timers/promises';
+import { controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { formatDiskBytes } from '../../../yuyu_kit/src/main/ets/index.ts';
+import { HostStorageState, canClean } from '../main/ets/state/HostStorageState.ts';
+import { HostImportState } from '../main/ets/state/HostImportState.ts';
+import { storageDestination } from '../main/ets/state/HostStorageProtocol.ts';
+
+function parts() {
+  return { HostStorageState, HostImportState, canClean, formatDiskBytes, storageDestination, scaledFont: n => n,
+    ...load('theme/HostAdminStrings.ets'), ...load('theme/HostStorageStrings.ets') };
+}
+
+function button(page, name) {
+  const control = controls(page).find(c => c.label.includes(name));
+  assert.ok(control, 'missing control ' + name);
+  return control;
+}
+
+const computer = requestHost => ({
+  hostId: 'a', palette: {}, strings: { language: 'en' },
+  store: { requestHost, textSizeIndex: 2, hostOnline: () => true, hostConnectionGeneration: () => 1,
+    hostDetails: () => ({ storage: true, sessionImportV2: true }),
+    onHostConnectionChange: () => () => {}, refreshHostProjects: async () => {} },
+});
+
+test('computer management follows both capabilities and the current language', () => {
+  const { HostViewPage } = load('pages/HostViewPage.ets', parts());
+  const page = Object.create(HostViewPage.struct.prototype);
+  const opened = [];
+  const details = {};
+  Object.assign(page, computer(), { build: page.StorageEntry, onNavigate: dest => opened.push(dest) });
+  page.store.hostDetailsByHost = { a: details };
+  assert.equal(controls(page).length, 0);
+  details.sessionImportV2 = true;
+  button(page, 'External sessions').press();
+  details.storage = true;
+  button(page, 'Storage').press();
+  page.strings = { language: 'zh-CN' };
+  assert.match(textOn(page), /存储/);
+  assert.deepEqual(opened, ['importSessions', 'storage']);
+});
+
+test('cleanup names each action, preserves history and redraws the returned scan and errors', async () => {
+  const { HostStoragePage } = load('pages/HostStoragePage.ets', parts());
+  const categories = ['threads', 'searchIndex', 'caches', 'future'].map(id =>
+    ({ id, bytes: 12, fileCount: 1, protected: false, cleanable: true, rebuilds: id === 'searchIndex' }));
+  const scan = { scannedAt: 5, totalBytes: 48, cleanableBytes: 24, categories };
+  const writes = [];
+  let dialog;
+  const props = computer(async (id, method, params) => {
+    if (method === 'storage.scan') return scan;
+    writes.push(params.categories);
+    return { freedBytes: 8, items: [{ id: 'caches', ok: false, error: 'locked' }, { id: 'searchIndex', ok: true }],
+      scan: { ...scan, totalBytes: 40, categories: categories.map(c => c.id === 'searchIndex' ? { ...c, bytes: 4 } : c) } };
+  });
+  const page = open(HostStoragePage, { ...props, getUIContext: () => ({ showAlertDialog(d) { dialog = d; } }) });
+  await setImmediate();
+  assert.ok(button(page, 'External sessions'));
+  assert.ok(!controls(page).some(c => /future|threads\.db/.test(c.label)));
+  button(page, 'search.db').press();
+  button(page, 'HTTP').press();
+  button(page, 'Clean selected').press();
+  assert.deepEqual(writes, []);
+  assert.match(dialog.message, /Rebuild.*search\.db/);
+  assert.match(dialog.message, /Cookies/);
+  assert.match(dialog.message, /Read-only/);
+  dialog.secondaryButton.action();
+  await setImmediate();
+  assert.deepEqual(writes, [['searchIndex', 'caches']]);
+  assert.match(textOn(page), /locked/);
+  assert.ok(textOn(page).includes(formatDiskBytes(40)), 'stale storage total');
+  page.strings = { language: 'zh-CN' };
+  assert.match(textOn(page), /会话历史数据库/);
+  page.aboutToDisappear();
+});
+
+test('the import list shows all eight reasons and retries only failed rows', async () => {
+  const { HostImportSessionsPage } = load('pages/HostImportSessionsPage.ets', parts());
+  const codes = ['cwd_missing', 'held_outside', 'unregistered_config_dir', 'not_found', 'busy',
+    'agent_unavailable', 'invalid_params', 'internal'];
+  const sessions = Array.from({ length: 10 }, (_, i) => ({ dedupeKey: 'codex\0config\0' + i,
+    harnessId: 'codex', acpSessionId: String(i), title: 'Title ' + i, tooLarge: i === 9 }));
+  const sends = [];
+  const page = open(HostImportSessionsPage, computer(async (id, method, params) => {
+    if (!params.items) return { sessions };
+    sends.push(params.items.length);
+    return { results: params.items.map(({ clientKey }, i) => i === 8 || sends.length > 1
+      ? { clientKey, ok: true } : { clientKey, ok: false, error: { code: codes[i] } }) };
+  }));
+  await setImmediate();
+  assert.match(textOn(page), /too large/i);
+  button(page, 'Select all').press();
+  button(page, 'Import 9').press();
+  await setImmediate();
+  for (const language of ['en', 'zh-CN']) {
+    page.strings = { language };
+    const reasons = codes.map(code => parts().importFailure(code, language));
+    assert.equal(new Set(reasons).size, 8, 'failure codes share a generic message');
+    for (const reason of reasons) assert.ok(textOn(page).includes(reason), 'missing failure reason ' + reason);
+  }
+  button(page, '仅重试失败').press();
+  await setImmediate();
+  assert.deepEqual(sends, [9, 8]);
+  assert.match(textOn(page), /已导入 8 \/ 共 8/);
+  page.aboutToDisappear();
+});
