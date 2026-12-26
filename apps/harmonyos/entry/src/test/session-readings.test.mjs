@@ -32,7 +32,7 @@ function launcher(files = new Map(), user = 'one', locked = false) {
       getPublishedRunningFormInfos: async () => [{ formId: '7', formName: 'Sessions' }],
       updateForm: async (_, value) => shown.push(value),
     },
-    securityLock: { snapshot: () => ({ enabled: locked }) },
+    securityLock: { snapshot: () => ({ enabled: locked, loaded: true }) },
     notificationController: { snapshot: () => ({ prefs: { showDetails: true } }) },
   });
   api.observeCardAccount('app', 'official', signedIn(user));

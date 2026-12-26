@@ -50,7 +50,6 @@ export struct YuyuRoutinesPage {
   onConfirmDelete: (hostId: string, routineId: string) => void = () => {};
 
   @State private view: RoutinesView = routinesView([], [], '', []);
-  @State private revision: number = 0;
   @State private menuOpen: boolean = false;
   @State private anchor: PopAnchor = { x: 0, y: 0, width: 0, height: 0, hostWidth: 0, hostHeight: 0 };
   private menuKey: string = '';
@@ -75,7 +74,6 @@ export struct YuyuRoutinesPage {
     }));
     this.view = routinesView(hosts, this.store.routines, id, this.support,
       this.store.globalNeedItems(), this.hostsFailed());
-    this.revision++;
     if (this.menuOpen && !this.current()) this.menuOpen = false;
     for (const row of this.view.rows) {
       if (!row.host.online || !row.history) this.requested.delete(row.key);
@@ -185,6 +183,18 @@ export struct YuyuRoutinesPage {
 
   private marks(row: RoutineCard): RoutineMark[] {
     return routineStrip(row.routine, row.history ? this.store.routineRunsFor(row.host.id, row.routine.id) : []);
+  }
+
+  // ForEach retains the original builder arguments. Include the rendered values
+  // and action targets, but keep the card mounted for unrelated store changes.
+  private cardKey(row: RoutineCard): string {
+    const r = row.routine;
+    return JSON.stringify([
+      row.key, this.language, r.name, r.botId, r.agentId, this.schedule(row),
+      r.state, r.enabled, r.nextRunAt, this.when(r), r.activeRun?.status, this.status(row),
+      this.marks(row), r.unseen.ended > 0 || r.unseen.failed > 0,
+      row.sessionId, row.need?.id, row.need?.request?.id, row.host.online, row.actions, row.canRun, row.history,
+    ]);
   }
 
   private color(status: string): string {
@@ -395,7 +405,7 @@ export struct YuyuRoutinesPage {
           this.Empty();
           ForEach(this.view.rows, (row: RoutineCard) => {
             this.Card(row);
-          }, (row: RoutineCard): string => row.key + '/' + this.revision + '/' + this.language);
+          }, (row: RoutineCard): string => this.cardKey(row));
           if (this.view.rows.length > 0) {
             Text(routinesWords(this.language).legend).fontSize(scaledFont(TypeSize.detail, this.textSizeIndex)).fontColor(this.palette.ink3);
             if (this.view.percents.length > 0) {
