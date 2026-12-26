@@ -61,6 +61,9 @@ export struct FilesPage {
   @State private query: string = '';
   @State private searchMatches: FileSearchMatch[] = [];
   @State private searchingText: boolean = false;
+  @State private searchFailed: boolean = false;
+  @State private searchTruncated: boolean = false;
+  private searchVersion: number = 0;
   @State private previewPath: string = '';
   @State private previewLine: number = 0;
   @State private previewEditOnOpen: boolean = false;
@@ -122,6 +125,8 @@ export struct FilesPage {
     this.promptOpen = false;
     this.deleteConfirmOpen = false;
     this.searchingText = false;
+    this.searchFailed = false;
+    this.searchTruncated = false;
     this.reviewOpen = false;
     this.reviewItems = [];
     // ArkUI updates hostId and projectPath one at a time. Never read a mixed pair.
@@ -194,26 +199,24 @@ export struct FilesPage {
   private async runContentSearch(rawQuery: string): Promise<void> {
     const project = this.projectPath;
     const host = this.hostId;
+    const version = ++this.searchVersion;
+    this.searchMatches = [];
+    this.searchFailed = false;
+    this.searchTruncated = false;
+    this.searchingText = false;
     const q = rawQuery.slice(1).trim();
-    if (q.length < 2) {
-      this.searchMatches = [];
-      return;
-    }
+    if (!rawQuery.startsWith('?') || q.length < 2) return;
     const owner = this.store.fileDraftRevision;
     const revision = this.projectRevision;
-    const current = (): boolean => revision === this.projectRevision && owner === this.store.fileDraftRevision &&
-      host === this.hostId && project === this.projectPath && rawQuery === this.query;
     this.searchingText = true;
-    try {
-      const res = await this.store.searchProjectFiles(this.hostId, this.projectPath, q);
-      if (current()) {
-        this.searchMatches = res !== null ? res.matches : [];
-      }
-    } catch {
-      if (current()) this.searchMatches = [];
-    } finally {
-      if (revision === this.projectRevision && owner === this.store.fileDraftRevision) this.searchingText = false;
-    }
+    const result = await this.store.searchProjectFiles(host, project, q).catch((): null => null);
+    if (version !== this.searchVersion || revision !== this.projectRevision ||
+      owner !== this.store.fileDraftRevision || host !== this.hostId ||
+      project !== this.projectPath || rawQuery !== this.query) return;
+    this.searchMatches = result?.matches ?? [];
+    this.searchTruncated = result?.truncated === true;
+    this.searchFailed = result === null;
+    this.searchingText = false;
   }
 
   private resetReads(): void {
@@ -635,8 +638,7 @@ export struct FilesPage {
             .borderRadius(10).padding({ left: 10, right: 10, top: 8, bottom: 8 }).layoutWeight(1)
             .onChange((v: string): void => {
               this.query = v;
-              if (v.startsWith('?')) void this.runContentSearch(v);
-              else this.searchMatches = [];
+              void this.runContentSearch(v);
             });
 
           Row() { YuyuIcon({ icon: 'plus', iconSize: 16, tint: this.palette.control }); }
@@ -673,13 +675,13 @@ export struct FilesPage {
 
       Divider().color(this.palette.lineSubtle);
 
-      if (this.list.truncated && !this.loading) {
+      if (this.list.truncated && !this.loading && !this.query.startsWith('?')) {
         Text(projectFilesText(this.language).partialList).fontSize(12).fontColor(this.palette.ink3).padding(6);
       }
-      if (this.loading) {
+      if (this.loading && !this.query.startsWith('?')) {
         Column() { TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 20 }); }
           .layoutWeight(1).width('100%').justifyContent(FlexAlign.Center);
-      } else if (this.errorText.length > 0) {
+      } else if (this.errorText.length > 0 && !this.query.startsWith('?')) {
         Column({ space: 8 }) {
           Text(this.errorText).fontSize(13.5).fontColor(this.palette.danger);
           Button(this.zh() ? '重试' : 'Retry').height(34).onClick((): void => { void this.reload(); });
@@ -688,7 +690,22 @@ export struct FilesPage {
         if (this.searchingText) {
           Column() { TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 18 }); }
             .layoutWeight(1).width('100%').justifyContent(FlexAlign.Center);
+        } else if (this.searchFailed || this.searchMatches.length === 0) {
+          Column({ space: 8 }) {
+            if (this.searchFailed) {
+              Text(this.store.hostOnline(this.hostId) ? projectFilesText(this.language).searchFailed
+                : projectFilesText(this.language).offline).fontColor(this.palette.ink2);
+              Button(projectFilesText(this.language).retry).height(34)
+                .onClick((): void => { void this.runContentSearch(this.query); });
+            } else {
+              Text(this.query.slice(1).trim().length < 2 ? projectFilesText(this.language).searchHint
+                : projectFilesText(this.language).noMatches).fontColor(this.palette.ink2);
+            }
+          }.layoutWeight(1).width('100%').justifyContent(FlexAlign.Center).padding(20);
         } else {
+          if (this.searchTruncated) {
+            Text(projectFilesText(this.language).partialSearch).fontSize(12).fontColor(this.palette.ink3).padding(6);
+          }
           List({ space: 4 }) {
             ForEach(this.searchMatches, (m: FileSearchMatch, idx: number) => {
               ListItem() {
@@ -706,7 +723,7 @@ export struct FilesPage {
                   this.previewOpen = true;
                 });
               }
-            }, (m: FileSearchMatch, idx: number): string => `${idx}:${m.path}:${m.line}`);
+            }, (m: FileSearchMatch, idx: number): string => `${this.searchVersion}:${idx}:${m.path}:${m.line}`);
           }.layoutWeight(1).width('100%').padding(12);
         }
       } else {

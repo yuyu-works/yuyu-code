@@ -46,7 +46,7 @@ import { desktopStrings } from '../yuyu/RemoteDesktopStrings';
 import { connectionSponsorStrings } from '../yuyu/ConnectionStrings';
 import { showAppToast } from '../components/ToastOverlay';
 import { hostRenamedText } from '../yuyu/YuyuHostText';
-import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
+import { isUnknownMethodError, rpcFailureWords } from '../yuyu/YuyuServerCopy';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { accountUnreachableText } from '../yuyu/YuyuRemoteText';
 import type { YuyuStrings } from '../theme/Strings';
@@ -1846,12 +1846,12 @@ export struct HostAddedSetupSheet {
           this.nameError = rpcFailureWords(err, this.strings.language, yuyuUiCopy(this.strings.language).saveFailed);
         }
       }
-      const saved = await this.store.updateHostNotifications(this.hostId, {
+      const canFinish = await this.store.updateHostNotifications(this.hostId, {
         permission: this.notifyPermission,
         turnEnded: this.notifyTurnEnded,
         errors: this.notifyErrors,
-      }).catch(() => undefined);
-      if (saved === undefined) {
+      }).then((state): boolean => state !== undefined, (err: Error): boolean => isUnknownMethodError(err));
+      if (!canFinish) {
         this.restoreNotifications();
         showAppToast(this.strings.language === 'zh-CN' ?
           '无法确认通知设置已保存，请重试。' : 'Could not confirm notification settings. Try again.',

@@ -26,7 +26,7 @@ import type {
   GitPullRequestFull,
   GitRepoStatus,
 } from '@yuyu/kit';
-import type { GitHubReferences } from '../state/GitHubReferences';
+import type { GitHubReferences, ReferenceStatus } from '../state/GitHubReferences';
 import type { GitHubDetail } from '../state/GitFilesProtocol';
 import { instanceStore } from '../state/InstanceStore';
 import { formatFileCount, yuyuUiCopy } from '../yuyu/YuyuUiCopy';
@@ -963,12 +963,14 @@ export struct GitHubReferenceSheet {
   @Prop language: AppLanguage = 'en';
   onClose: () => void = () => {};
   @State private detail: GitHubDetail | undefined = undefined;
+  @State private status: ReferenceStatus = 'loading';
   @State private avatar: string = '';
   private generation: number = 0;
   private changed = (): void => {
     const ref = parseGitHubReference(this.url);
     const previous = this.detail?.author?.login;
     this.detail = ref ? this.references?.lookup(ref) : undefined;
+    this.status = ref && this.references ? this.references.status(ref) : 'unsupported';
     const login = this.detail?.author?.login;
     if (previous === login && this.avatar) return;
     this.avatar = '';
@@ -1044,6 +1046,16 @@ export struct GitHubReferenceSheet {
                   Text(String(this.detail.comments)).fontSize(13).fontColor(this.palette.ink3);
                 }
               }
+            } else if (this.status === 'failed') {
+              Text(yuyuUiCopy(this.language).githubFailed).fontSize(14).fontColor(this.palette.ink2);
+              Button(yuyuUiCopy(this.language).githubRetry).onClick((): void => {
+                const ref = parseGitHubReference(this.url);
+                if (ref) this.references?.retry(ref);
+              });
+            } else {
+              Text(this.status === 'loading' ? yuyuUiCopy(this.language).githubLoading :
+                this.status === 'offline' ? yuyuUiCopy(this.language).githubOffline :
+                  yuyuUiCopy(this.language).githubUnsupported).fontSize(14).fontColor(this.palette.ink2);
             }
             Button(gitFilesCopy(this.language).openOnGitHub)
               .height(38).width('100%').fontSize(14).fontColor(this.palette.onFill)

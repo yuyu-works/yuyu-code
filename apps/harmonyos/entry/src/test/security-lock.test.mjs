@@ -252,6 +252,8 @@ function createSecurityLockHarness(initialPrefs = { lockEnabled: true, lockTimeo
 
   const preferences = {
     getPreferencesSync: () => ({
+      hasSync: (k) => prefMap.has(k),
+      deleteSync: (k) => prefMap.delete(k),
       getSync: (k, fallback) => (prefMap.has(k) ? prefMap.get(k) : fallback),
       putSync: (k, v) => { prefMap.set(k, v); },
       flush: async () => {},
@@ -321,7 +323,7 @@ function createSecurityLockHarness(initialPrefs = { lockEnabled: true, lockTimeo
   });
   store.initialize({});
   return {
-    store, userAuth,
+    store, userAuth, preferences, prefMap,
     advance(ms) { now += ms; },
     emitAuthResult(code, authType) {
       assert.ok(pendingCallback, 'expected active userAuth prompt callback');
@@ -602,5 +604,103 @@ test('Keep the selected biometric policy until the device reports its methods', 
   await unlockFreshStore(h);
   h.userAuth.getAvailableStatus = () => { throw Object.assign(new Error('status'), { code: USER_AUTH_TIMEOUT }); };
   assert.notEqual(await h.store.setEnabled(false, 'Disable'), 'success');
+  assert.equal(h.store.snapshot().enabled, true);
+});
+
+test('lock settings distinguish first launch, saved choices and a retryable read', async () => {
+  const h = createSecurityLockHarness({});
+  assert.equal(h.store.snapshot().locked, false);
+  const open = h.preferences.getPreferencesSync;
+  h.preferences.getPreferencesSync = () => { throw new Error('open'); };
+  h.store.initialize({});
+  assert.equal(h.store.snapshot().locked, true);
+  assert.equal(h.store.snapshot().readFailed, true);
+  h.preferences.getPreferencesSync = open;
+  h.prefMap.set('lockEnabled', false);
+  assert.equal(await h.store.unlock('Retry'), 'success');
+  assert.equal(h.store.snapshot().readFailed, false);
+  assert.equal(h.store.snapshot().enabled, false);
+
+  const prefs = open();
+  h.preferences.getPreferencesSync = () => ({
+    ...prefs, getSync(key, fallback) {
+      if (key === 'lockEnabled') throw new Error('read');
+      return prefs.getSync(key, fallback);
+    },
+  });
+  h.store.initialize({});
+  assert.equal(h.store.snapshot().locked, true);
+  h.prefMap.set('lockEnabled', true);
+  h.prefMap.set('lockTimeoutMs', LOCK_TIMEOUT_5_MIN);
+  h.preferences.getPreferencesSync = open;
+  const retry = h.store.unlock('Retry');
+  assert.equal(h.store.snapshot().locked, true);
+  h.emitAuthResult(USER_AUTH_SUCCESS);
+  assert.equal(await retry, 'success');
+  assert.equal(h.store.snapshot().timeoutMs, LOCK_TIMEOUT_5_MIN);
+  assert.equal(h.store.snapshot().readFailed, false);
+});
+
+test('persistent read errors allow device verification or confirmed absence of credentials', async () => {
+  const h = createSecurityLockHarness();
+  h.preferences.getPreferencesSync = () => { throw new Error('unavailable'); };
+  h.userAuth.getAvailableStatus = (type) => {
+    if (type !== 1) throw Object.assign(new Error('none'), { code: USER_AUTH_NOT_ENROLLED });
+  };
+  h.store.initialize({});
+  const retry = h.store.unlock('Retry');
+  h.emitAuthResult(USER_AUTH_CANCELED);
+  assert.equal(await retry, 'canceled');
+  await unlockFreshStore(h);
+  assert.equal(h.store.snapshot().readFailed, true);
+  h.store.onBackground();
+  h.store.onForeground();
+  assert.equal(h.store.snapshot().locked, true);
+  h.userAuth.getAvailableStatus = () => { throw Object.assign(new Error('busy'), { code: USER_AUTH_BUSY }); };
+  assert.equal(await h.store.unlock('Retry'), 'canceled');
+  assert.equal(h.store.snapshot().locked, true);
+  h.userAuth.getAvailableStatus = () => { throw Object.assign(new Error('none'), { code: USER_AUTH_NOT_ENROLLED }); };
+  h.store.onForeground();
+  assert.equal(h.store.snapshot().locked, true);
+  assert.equal(await h.store.unlock('Retry'), 'success');
+  assert.equal(h.store.snapshot().locked, false);
+  assert.equal(h.store.snapshot().readFailed, true);
+});
+
+test('lock settings reflect only flushed values, including when disabling without credentials', async () => {
+  for (const [initial, key, field, next, change] of [
+    [false, 'lockEnabled', 'enabled', true, (s) => s.setEnabled(true, 'Enable')],
+    [true, 'lockEnabled', 'enabled', false, (s) => s.setEnabled(false, 'Disable')],
+    [true, 'lockTimeoutMs', 'timeoutMs', LOCK_TIMEOUT_5_MIN, (s) => s.setTimeoutMs(LOCK_TIMEOUT_5_MIN, 'Delay')],
+    [true, 'allowPinFallback', 'allowPinFallback', false, (s) => s.setAllowPinFallback(false, 'PIN')],
+  ]) {
+    for (const failure of ['put', 'flush', 'none']) {
+      const h = createSecurityLockHarness({ lockEnabled: initial });
+      if (initial) await unlockFreshStore(h);
+      const old = h.store.snapshot()[field];
+      const previous = h.prefMap.get(key);
+      const prefs = h.store.prefs;
+      const pending = Promise.withResolvers();
+      const flushing = Promise.withResolvers();
+      if (failure === 'put') prefs.putSync = () => { throw new Error('put'); };
+      prefs.flush = () => { flushing.resolve(); return pending.promise; };
+      const result = change(h.store);
+      h.emitAuthResult(USER_AUTH_SUCCESS);
+      if (failure !== 'put') {
+        await flushing.promise;
+        assert.equal(h.store.snapshot()[field], old);
+        if (failure === 'flush') pending.reject(new Error('flush'));
+        else pending.resolve();
+      }
+      assert.equal(await result, failure === 'none' ? 'success' : 'saveFailed');
+      assert.equal(h.store.snapshot()[field], failure === 'none' ? next : old);
+      assert.equal(h.prefMap.get(key), failure === 'none' ? next : previous);
+    }
+  }
+  const h = createSecurityLockHarness();
+  h.userAuth.getAvailableStatus = () => { throw Object.assign(new Error('none'), { code: USER_AUTH_NOT_ENROLLED }); };
+  h.store.refreshCapability();
+  h.store.prefs.flush = async () => { throw new Error('flush'); };
+  assert.equal(await h.store.setEnabled(false, 'Disable'), 'saveFailed');
   assert.equal(h.store.snapshot().enabled, true);
 });
