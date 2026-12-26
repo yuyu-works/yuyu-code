@@ -1831,9 +1831,21 @@ export interface ReturnedMessage {
   content: UserContent[]
 }
 
+// A window asks only for the lists it can name. Earlier windows assume every other
+// record is a Bot job, and earlier hosts reject nonempty parameters.
+export const DAMAGED_LISTS = [
+  'projects',
+  'routines',
+  'returned',
+  'agent-inbox',
+  'workflow-suggestions',
+  'devices',
+  'hosts',
+] as const
+
 /** yuyu: a file of the host that did not all read, and where it is kept as it was. */
 export interface DamagedRecordsNotice {
-  kind: 'sessions' | 'bot-requests' | 'bot-handoffs'
+  kind: 'sessions' | 'bot-requests' | 'bot-handoffs' | (typeof DAMAGED_LISTS)[number]
   /** How many records did not read, or null when the file gave nothing at all. */
   count: number | null
   /** The copy's path on the host's computer. */
@@ -4090,7 +4102,10 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
     result: ShortageStopResult
   }
   // yuyu: the files that did not all read since the last time anyone asked, each told once
-  'host.takeDamagedRecords': { params: void; result: DamagedRecordsNotice[] }
+  'host.takeDamagedRecords': {
+    params: void | { kinds: readonly string[] }
+    result: DamagedRecordsNotice[]
+  }
   // yuyu: unreadable records or backup copies currently pausing auto-archive on this host
   'sessions.idleArchivePause': { params: void; result: IdleArchivePause }
   // Stops one background task of the session, as the session board's Stop does.

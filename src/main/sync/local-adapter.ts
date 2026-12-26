@@ -59,6 +59,7 @@ import {
 import { USER_COMMANDS_DIR } from '../../agent-host/commands/service'
 import { USER_ROLES_DIR } from '../../agent-host/roles/service'
 import type { MarketKeys, MarketKeyValues } from '../market-keys'
+import { hasDamagedCopy } from '../../agent-host/damaged-lists'
 import { unreadFiles } from '../unread-files'
 import type { SettingsStore } from '../settings'
 import { mergeSettings, SettingsError, validateSettingsPatch } from '../settings-schema'
@@ -841,6 +842,14 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
 
     const unavailableScopes: SyncUnavailableScope[] =
       hostSnapshot === null ? [...ALL_HOST_SYNC_SCOPES] : [...hostSnapshot.unavailableScopes]
+    // Neither a partial list nor the clean rewrite on a later start proves a deletion.
+    if (
+      hostSnapshot &&
+      !unavailableScopes.includes('optional.routines') &&
+      (await hasDamagedCopy(join(this.deps.userDataPath, 'state', 'routines.json')))
+    ) {
+      unavailableScopes.push('optional.routines')
+    }
     const missingScopes: SyncUnavailableScope[] = []
     for (const [scope, folder] of [
       ['commandsRoles.commands', commands],

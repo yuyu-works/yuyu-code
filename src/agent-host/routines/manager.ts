@@ -441,7 +441,7 @@ export class RoutinesManager {
         this.routines.set(routine.id, routine)
       }
     }
-    if (this.deps.file.status === 'corrupt') {
+    if (this.deps.file.status === 'corrupt' && file.routines.length === 0) {
       this.problem = { reason: 'corrupt', backup: this.deps.file.backupPath }
     } else if (this.deps.file.status === 'newer') {
       this.problem = { reason: 'newer', backup: null }
@@ -544,6 +544,8 @@ export class RoutinesManager {
   async listRawForSync(): Promise<Routine[]> {
     if (!this.loaded) await this.load()
     if (this.problem?.reason === 'newer') throw new Error('routines.json is from a newer version')
+    if (this.deps.file.unread && (await this.deps.file.refreshUnread()))
+      throw new Error('routines.json could not be read in full')
     return [...this.routines.values()]
       .sort((a, b) => a.createdAt - b.createdAt)
       .map((routine) => structuredClone(asSynced(routine)))

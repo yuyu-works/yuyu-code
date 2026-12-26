@@ -3,12 +3,12 @@
 
 import { access, readdir } from 'node:fs/promises'
 import path from 'node:path'
-import type { DamagedRecordsNotice } from '@shared/agent-host'
+import { DAMAGED_LISTS, type DamagedRecordsNotice } from '@shared/agent-host'
 import { JsonFile, type DamagedFile, type LogFn } from './storage'
 
 export type DamagedKind = DamagedRecordsNotice['kind']
 
-const KINDS: readonly DamagedKind[] = ['sessions', 'bot-requests', 'bot-handoffs']
+const KINDS: readonly DamagedKind[] = ['sessions', 'bot-requests', 'bot-handoffs', ...DAMAGED_LISTS]
 
 /** The files that tell which work is still open and what waits for the user. */
 const OPEN_WORK = [
@@ -89,6 +89,13 @@ export function sessionUses(record: unknown): string[] | null {
 /** What a record of each kind hangs on: what it came out of, and the worktree a session works in. */
 const USES: Record<DamagedKind, (record: Record<string, unknown>) => unknown[]> = {
   sessions: (record) => sessionUses(record) ?? [null],
+  projects: ({ icon }) => (isRecord(icon) && icon.kind === 'image' ? [icon.value] : []),
+  routines: () => [],
+  returned: ({ sessionId }) => [sessionId ?? []],
+  'agent-inbox': ({ sessionId }) => [sessionId],
+  'workflow-suggestions': ({ hash }) => [hash],
+  devices: () => [],
+  hosts: () => [],
   'bot-requests': ({ parentRequestId }) => [parentRequestId ?? []],
   'bot-handoffs': ({ parentHandoffId: id }) => (typeof id === 'string' ? [id] : []),
 }
@@ -215,9 +222,13 @@ export class DamagedRecords {
         kind,
         backup: name,
         count: records === null ? null : records.length,
-        ids: records && allTold(records, ({ id, sessionId }) => [id, sessionId ?? []]),
+        ids:
+          records &&
+          allTold(records, ({ id, sessionId, path }) =>
+            kind === 'projects' ? [path] : [id, sessionId ?? []],
+          ),
         // Whatever is listed after a file that gave nothing is newer than what it held.
-        uses: records ? allTold(records, USES[kind]) : [],
+        uses: records ? allTold(records, USES[kind]) : kind === 'projects' ? null : [],
         told: false,
       }
       this.entries.push(entry)
@@ -260,8 +271,8 @@ export class DamagedRecords {
   }
 
   /** What the user was not told of yet, given once. */
-  async take(): Promise<DamagedRecordsNotice[]> {
-    const entries = [...this.entries]
+  async take(kinds: readonly string[] = KINDS): Promise<DamagedRecordsNotice[]> {
+    const entries = this.entries.filter(({ kind }) => kinds.includes(kind))
     const states = await Promise.all(entries.map((entry) => this.probe(entry)))
     const fresh: DamagedEntry[] = []
     for (let i = 0; i < entries.length; i++) {

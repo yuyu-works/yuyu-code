@@ -42,6 +42,7 @@ import {
 } from '@shared/git'
 import type { Platform } from '@shared/platform'
 import type { LinkFolderAdd } from '@shared/files'
+import type { DamagedRecords } from './damaged-records'
 import { HostError, invalidParams, notFound } from './errors'
 import type { Exec } from './git/exec'
 import { t } from './i18n'
@@ -72,6 +73,7 @@ export const MAX_PROJECT_FOLDERS = 50
 
 export interface ProjectsDeps {
   file: JsonFile<ProjectsFile>
+  damaged?: Pick<DamagedRecords, 'mayUse'>
   /** Directory for cached project icon images; defaults to `<state>/project-icons`. */
   iconsDir?: string
   platform: Platform
@@ -317,7 +319,7 @@ export class Projects {
 
   private async cleanupUnusedIcon(fileName: string): Promise<void> {
     const referenced = this.referencedIconFiles()
-    if (referenced.has(fileName)) return
+    if (referenced.has(fileName) || this.deps.damaged?.mayUse('projects', fileName)) return
     this.iconDataUrls.delete(fileName)
     await this.iconCache?.deleteIfUnused(fileName, referenced)
   }

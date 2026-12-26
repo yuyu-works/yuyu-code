@@ -1058,3 +1058,26 @@ it('leaves a session it made one of the user when the routine is deleted here af
   expect((await window.request('routines.list', undefined)).routines).toEqual([])
   expect(kept()).toEqual(['pinned'])
 })
+
+it('keeps the history and session of a damaged routine across startup and recovery', async () => {
+  const userDataPath = await tempFolder('routine-history-')
+  const first = await start({ userDataPath })
+  const good = await createRoutine(first.window)
+  const id = await createRoutine(first.window, { name: 'Unread' })
+  const sessionId = await runsOf(first, id).run('previous')
+  await first.host.stop()
+  const file = path.join(userDataPath, 'state', 'routines.json')
+  const original = await readFile(file, 'utf8')
+  const saved = JSON.parse(original) as { routines: { id: string; prompt: string }[] }
+  for (const item of saved.routines) if (item.id === id) item.prompt = ''
+  await writeFile(file, JSON.stringify(saved))
+  const next = await start({ userDataPath })
+  const list = await next.window.request('routines.list', undefined)
+  expect(list.routines.map((item) => item.id)).toEqual([good])
+  expect(next.host.host.sessions.has(sessionId)).toBe(true)
+  await next.host.stop()
+  await writeFile(file, original)
+  const restored = await start({ userDataPath })
+  const page = await restored.window.request('routines.runs', { routineId: id })
+  expect(page.runs).toMatchObject([{ sessionId, session: { id: sessionId } }])
+})

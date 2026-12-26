@@ -34,6 +34,7 @@ import type tls from 'node:tls'
 import { mkdir, readFile, realpath, stat } from 'node:fs/promises'
 import WebSocket from 'ws'
 import {
+  DAMAGED_LISTS,
   hasActiveBackgroundWork,
   type AgentOptions,
   type AgentStatus,
@@ -2366,7 +2367,10 @@ export class AgentHost {
       },
     })
     this.projects = new Projects({
-      file: projectsFile(options.userDataPath, log),
+      damaged: this.damaged,
+      file: projectsFile(options.userDataPath, log, (damage) =>
+        this.damaged.note('projects', damage),
+      ),
       platform,
       exec: this.execRunner.exec,
       moves: folderMoves,
@@ -3884,7 +3888,9 @@ export class AgentHost {
       }),
       damaged: this.damaged,
       runningSessions: runningSessionsFile(options.userDataPath, log),
-      returned: returnedFile(options.userDataPath, log),
+      returned: returnedFile(options.userDataPath, log, (damage) =>
+        this.damaged.note('returned', damage),
+      ),
       sends: sendsFile(options.userDataPath, log),
       projectMcp: new ProjectMcpAnswers(projectMcpFile(options.userDataPath, log)),
       projectHooks: new ProjectHooksAnswers(projectHooksFile(options.userDataPath, log)),
@@ -4763,7 +4769,9 @@ export class AgentHost {
     this.routines = new RoutinesManager({
       runsHeld: () => this.runsHeld(),
       userDataPath: options.userDataPath,
-      file: routinesFile(options.userDataPath, log),
+      file: routinesFile(options.userDataPath, log, (damage) =>
+        this.damaged.note('routines', damage),
+      ),
       threads: this.threads,
       sessions: {
         ...routineSessions(this.sessions, () => this.env.ready()),
@@ -12582,10 +12590,8 @@ export class AgentHost {
       'host.shortage.watch': ({ list }, { portId }) => this.shortage.watch(portId, list),
       'host.shortage.unwatch': (_, { portId }) => this.shortage.unwatch(portId),
       'host.shortage.stop': ({ id, confirmed }) => this.shortage.stopProcess(id, confirmed),
-      'host.takeDamagedRecords': async () =>
-        (await this.damaged.take()).filter(
-          ({ kind }) => kind !== 'sessions' && kind !== 'bot-requests' && kind !== 'bot-handoffs',
-        ), // yuyu: ours
+      'host.takeDamagedRecords': (params) =>
+        this.damaged.take(DAMAGED_LISTS.filter((kind) => params?.kinds.includes(kind))),
       'sessions.idleArchivePause': async () => ({
         files: await this.idleArchivePause.refresh(),
       }), // yuyu: ours

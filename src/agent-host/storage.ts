@@ -110,6 +110,7 @@ import { inWriteTurn, replaceFile, writeTemporary } from '../main/atomic-write'
 import type { LimitsOwner } from './agent-manager/limits-owner'
 import type { AgentInit, ForkPoint, RewindPoint } from './connection'
 import { corruptName, DamagedOriginal, renameWithRetry, type DamagedFile } from './damaged-original'
+import { readable, type ListParser, type ReportDamage } from './damaged-lists'
 import type { StorageWriteOutcome } from './disk-full'
 import { LAST_TURN_REASONS } from './sessions/last-turn-reasons'
 import { movedChatFields, type MovedBotChat } from './sessions/moved-chat-record'
@@ -276,7 +277,7 @@ export interface JsonFileOptions<T> {
    * Returns the parsed data, or an error message when the data is not valid. A list may hand the
    * records that do not read to `damaged` and go on with the others.
    */
-  parse(data: Record<string, unknown>, damaged: (record: unknown) => void): T | string
+  parse: ListParser<T>
   /** Keeps the original and what did not read of it before the file is written again. */
   unreadable?: UnreadableEntries
   /** The list name `unreadable` keeps entries under when `parse` reports damaged records. */
@@ -287,7 +288,7 @@ export interface JsonFileOptions<T> {
    * Told what did not read. The file is not moved aside or written again before this resolves to
    * true, once that is on the disk; until then every write tells it again.
    */
-  onDamaged?: (damaged: DamagedFile) => Promise<boolean>
+  onDamaged?: ReportDamage
   debounceMs?: number
   /** Written without indentation, for a large file that is rewritten often. */
   compact?: boolean
@@ -438,9 +439,8 @@ export class JsonFile<T> {
     }
     if (migrated.kind === 'invalid') return this.recover(migrated.reason)
     const damaged: unknown[] = []
-    const parsed = this.options.parse(unreadable?.join(migrated.data) ?? migrated.data, (record) =>
-      damaged.push(record),
-    )
+    const data = unreadable?.join(migrated.data) ?? migrated.data
+    const parsed = await this.options.parse(data, (record) => damaged.push(record))
     if (typeof parsed === 'string') return this.recover(parsed)
     this.status = migrated.from === this.options.version ? 'ok' : 'migrated'
     if (this.status === 'migrated') {
@@ -1338,14 +1338,17 @@ function holdOf(value: unknown): Pick<Routine, 'hold'> {
   return { hold: isRoutineHold(value) ? value : { outside: true, level: 'read' } }
 }
 
-/** A routine that does not parse fails the file, which is then moved aside. */
-export function parseRoutinesFile(data: Record<string, unknown>): RoutinesFile | string {
+export function parseRoutinesFile(
+  data: Record<string, unknown>,
+  damaged?: (record: unknown) => void,
+): RoutinesFile | string {
   if (!Array.isArray(data.routines)) return 'routines is not a list'
   const routines: Routine[] = []
   for (const [index, item] of data.routines.entries()) {
     const routine = routineOf(item)
-    if (!routine) return `routine ${index} is malformed`
-    routines.push(routine)
+    if (routine) routines.push(routine)
+    else if (damaged) damaged(item)
+    else return `routine ${index} is malformed`
   }
   return { version: 1, routines }
 }
@@ -1475,7 +1478,10 @@ const isNullable =
   (value: unknown): value is V | null =>
     value === null || guard(value)
 
-export function parseProjectsFile(data: Record<string, unknown>): ProjectsFile | string {
+export function parseProjectsFile(
+  data: Record<string, unknown>,
+  damaged?: (record: unknown) => void,
+): ProjectsFile | string {
   if (!Array.isArray(data.projects)) return 'projects is not a list'
   const projectGroups = parseProjectGroups(data.projectGroups)
   const validGroupIds = new Set(projectGroups.map((group) => group.id))
@@ -1488,7 +1494,9 @@ export function parseProjectsFile(data: Record<string, unknown>): ProjectsFile |
       !isTime(item.addedAt) ||
       !isTime(item.lastOpenedAt)
     ) {
-      return `project ${index} is malformed`
+      if (!damaged) return `project ${index} is malformed`
+      damaged(item)
+      continue
     }
     const folders = Array.isArray(item.folders)
       ? [
@@ -2601,16 +2609,20 @@ export function parseProjectHooksFile(data: Record<string, unknown>): ProjectHoo
   return { version: 2, folders }
 }
 
-export function parseReturnedFile(data: Record<string, unknown>): ReturnedFile | string {
+export function parseReturnedFile(
+  data: Record<string, unknown>,
+  damaged?: (record: unknown) => void,
+): ReturnedFile | string {
   if (!Array.isArray(data.messages)) return 'messages is not a list'
   const nullableString = isNullable(isString)
-  const messages = data.messages.filter(
+  const messages = readable(
+    data.messages,
     (item): item is ReturnedFile['messages'][number] =>
       isRecord(item) &&
       nullableString(item.sessionId) &&
       isTime(item.at) &&
-      Array.isArray(item.content) &&
-      item.content.every(isUserContent),
+      isContentList(item.content),
+    damaged,
   )
   return { version: 1, messages }
 }
@@ -2930,12 +2942,17 @@ export function parseAgentProcessesFile(
   return { version: 1, processes }
 }
 
-export function projectsFile(userDataPath: string, log: LogFn): JsonFile<ProjectsFile> {
+export function projectsFile(
+  userDataPath: string,
+  log: LogFn,
+  onDamaged?: ReportDamage,
+): JsonFile<ProjectsFile> {
   return new JsonFile<ProjectsFile>({
     file: path.join(userDataPath, 'state', 'projects.json'),
     version: PROJECTS_VERSION,
     migrations: PROJECTS_MIGRATIONS,
     parse: parseProjectsFile,
+    onDamaged,
     empty: () => ({ version: 1, projects: [] }),
     log,
     stamp: true,
@@ -3034,12 +3051,17 @@ export function sessionsFile(
   })
 }
 
-export function returnedFile(userDataPath: string, log: LogFn): JsonFile<ReturnedFile> {
+export function returnedFile(
+  userDataPath: string,
+  log: LogFn,
+  onDamaged?: ReportDamage,
+): JsonFile<ReturnedFile> {
   return new JsonFile<ReturnedFile>({
     file: path.join(userDataPath, 'state', 'returned.json'),
     version: RETURNED_VERSION,
     migrations: RETURNED_MIGRATIONS,
     parse: parseReturnedFile,
+    onDamaged,
     empty: () => ({ version: 1, messages: [] }),
     log,
     // Written at once: a quit right after the message was kept must not lose it.
@@ -3097,12 +3119,17 @@ export function agentProcessesFile(userDataPath: string, log: LogFn): JsonFile<A
   })
 }
 
-export function routinesFile(userDataPath: string, log: LogFn): JsonFile<RoutinesFile> {
+export function routinesFile(
+  userDataPath: string,
+  log: LogFn,
+  onDamaged?: ReportDamage,
+): JsonFile<RoutinesFile> {
   return new JsonFile<RoutinesFile>({
     file: path.join(userDataPath, 'state', 'routines.json'),
     version: ROUTINES_VERSION,
     migrations: ROUTINES_MIGRATIONS,
     parse: parseRoutinesFile,
+    onDamaged,
     empty: () => ({ version: 1, routines: [] }),
     log,
     stamp: true,
