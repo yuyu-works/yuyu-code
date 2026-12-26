@@ -94,7 +94,7 @@ function testClock(t) {
  * this network, and how long it takes to answer a handshake or a ping there. Whatever else it sends
  * comes at once, behind what it sent before; with `everyMs` it sends something that often.
  */
-async function session(t, lines, { everyMs = 0, relay, linkOptions, trials = false } = {}) {
+async function session(t, lines, { everyMs = 0, relay, linkOptions, trials = false, network = false } = {}) {
   const clock = testClock(t);
   const hostKey = await currentCryptoPrimitives().generateX25519KeyPair();
   const key = await currentCryptoPrimitives().generateX25519KeyPair();
@@ -187,6 +187,7 @@ async function session(t, lines, { everyMs = 0, relay, linkOptions, trials = fal
     onRelayDrain: (origin, _official, probe) => { if (!probe) f.link.relayDrained(origin); }, ...linkOptions,
   }, { onState: state => f.states.push(state), onConnected() {}, onReceive() {} });
   t.after(() => f.link.close());
+  if (network !== null) f.link.networkChanged(network);
   f.link.start({
     id, hostKey: id, name: 'Desktop', platform: 'linux', version: '1', route: 'relay', addresses, relay: named,
   }, key);
@@ -727,4 +728,26 @@ test('a drain on the extra connection to the same relay leaves the session alone
   await f.pass(5000);
   assert.equal(active.closed, false);
   assert.equal(f.current, active);
+});
+
+test('cellular and unknown networks compare by handshake without sending any trial traffic', async t => {
+  for (const network of [true, null]) await t.test(String(network), async () => {
+    const f = await session(t, { [RELAY_URL]: 300, [HK]: 80 }, { network, trials: true });
+    await f.pass(12000);
+    assert.equal(f.pads.length, 0);
+    assert.equal(f.current.path, HK);
+  });
+});
+
+test('on cellular a backlog does not pull long replies and wifi allows them again', async t => {
+  const f = await session(t, { [RELAY_URL]: 140, [HK]: 320 }, { network: true, trials: true });
+  f.behind.set(RELAY_URL, 25000);
+  f.rate.set(HK, 200000);
+  f.every(4000, () => f.current.send({ type: 'event', event: { type: 'text', text: 'a'.repeat(8000) } }));
+  await f.pass(50000);
+  assert.equal(f.pads.length, 0);
+  f.link.networkChanged(false);
+  await f.pass(90000);
+  assert.ok(f.pads.some(p => p.pad === 16384));
+  assert.equal(f.current.path, HK);
 });

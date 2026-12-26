@@ -224,6 +224,7 @@ class RelayRegionStore {
   // Keep raw timings for display. This second queue never blocks the first reading or its UI.
   private readonly waits: Map<string, WaitRecord> = new Map();
   private waitsChanged: boolean = false;
+  private cellularOnly: boolean | null = null;
   private readonly waitScheduler: RelayMeasureScheduler = new RelayMeasureScheduler({
     now: (): number => this.now(),
     canMeasure: (target: RelayMeasureTarget): boolean => this.canTimeWait(target),
@@ -452,13 +453,25 @@ class RelayRegionStore {
    * Forgets the relays' failures on the network before, and cancels in-flight relay probes so stale
    * sockets never block retries.
    */
-  networkChanged(): void {
+  networkChanged(cellularOnly: boolean | null = null): void {
+    this.cellularOnly = cellularOnly;
     const cleared = this.failureTracker.clearFailures() || this.waits.size > 0;
     this.waits.clear();
     this.waitsChanged = false;
     this.cancelMeasurements();
     if (cleared) {
       this.publish();
+    }
+    // The first reading may already be fresh when the network becomes known.
+    if (cellularOnly === false && this.foreground) {
+      const targets: RelayMeasureTarget[] = [];
+      for (const origin of this.times.keys()) {
+        targets.push({ origin, pin: this.measuredPinOf(origin), own: false });
+      }
+      for (const own of this.ownRelays.values()) {
+        targets.push({ origin: own.url, pin: own.pin ?? null, own: true });
+      }
+      void this.waitScheduler.schedule(targets, false).catch((): void => {});
     }
   }
 
@@ -2565,7 +2578,7 @@ class RelayRegionStore {
   private async measureTargets(targets: RelayMeasureTarget[], all: boolean): Promise<void> {
     const epoch = this.measureScheduler.currentEpoch;
     await this.measureScheduler.schedule(targets, all);
-    if (this.foreground && epoch === this.measureScheduler.currentEpoch) {
+    if (this.foreground && this.cellularOnly === false && epoch === this.measureScheduler.currentEpoch) {
       void this.waitScheduler.schedule(targets, false).catch((): void => {});
     }
   }
@@ -2578,7 +2591,7 @@ class RelayRegionStore {
   }
 
   private canTimeWait(target: RelayMeasureTarget): boolean {
-    if (!this.canMeasure(target)) return false;
+    if (this.cellularOnly !== false || !this.canMeasure(target)) return false;
     const raw = (target.own ? this.ownTimes : this.times).get(target.origin)?.rtt;
     if (raw === undefined || raw === null) return false;
     if (target.own) {
