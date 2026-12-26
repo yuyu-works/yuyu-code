@@ -225,16 +225,29 @@ internal fun HomeCardTag(label: String, expanded: Boolean, onClick: () -> Unit) 
     }
 }
 
+internal fun waitingBadgeDiameter(fontScale: Float): Float = 20f * fontScale.coerceIn(1f, 1.3f)
+
 @Composable
 internal fun HomeCardStatus(waiting: Int, running: Boolean, unread: Boolean) {
     val colors = Palette.colors
     when {
-        waiting > 0 -> Box(
-            Modifier.sizeIn(minWidth = 20.dp, minHeight = 20.dp).background(colors.attDot, CircleShape)
-                .semantics { contentDescription = YuyuStrings.tf("%lld need you", waiting) },
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(waiting.toString(), color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+        waiting > 0 -> {
+            val density = LocalDensity.current
+            val diameter = waitingBadgeDiameter(density.fontScale).dp
+            val textSize = with(density) { (diameter * 0.65f).toSp() }
+            val badge = if (waiting < 10) Modifier.size(diameter)
+                else Modifier.height(diameter).widthIn(min = diameter)
+            Box(
+                badge.background(colors.attDot, CircleShape)
+                    .semantics { contentDescription = YuyuStrings.tf("%lld need you", waiting) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    waiting.toString(), Modifier.padding(horizontal = if (waiting < 10) 0.dp else diameter * 0.23f),
+                    color = Color.White, fontWeight = FontWeight.SemiBold,
+                    fontSize = textSize, lineHeight = textSize, maxLines = 1,
+                )
+            }
         }
         running -> DotMatrix(Modifier.semantics { contentDescription = YuyuStrings.t("Running") })
         unread -> Box(Modifier.size(9.dp).background(colors.control, CircleShape).semantics {
