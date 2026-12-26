@@ -1959,7 +1959,9 @@ class RemoteChannel private constructor(
                     endQuietLocked(showing = true)
                     val wakeNow = regionUpdatedWhileAttempting
                     regionUpdatedWhileAttempting = false
-                    val showImmediately = manualRetryPending || retryFromMissed || !isTransientFailureLocked()
+                    // Pause the timer during a lookup, but count the whole wait once a round has failed.
+                    val overdue = reconnectingClock?.let { it.elapsedIncludingWaitMs() >= timing.reconnectingMs } == true
+                    val showImmediately = overdue || manualRetryPending || retryFromMissed || !isTransientFailureLocked()
                     manualRetryPending = false
                     retryFromMissed = false
                     if (result !is AttemptResult.Closing) {

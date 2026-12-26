@@ -31,6 +31,7 @@ import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.kit.account.AccountHttpFetcher
 import com.anzhiyu.yuyucode.kit.account.AccountHttpResponse
 import com.anzhiyu.yuyucode.kit.account.RelayToken
+import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.core.jsonObj
 import com.anzhiyu.yuyucode.kit.core.str
 import java.io.File
@@ -661,6 +662,58 @@ class RelayColdStartAndReconnectFixTest {
             assertEquals(listOf(Relay.connectMessage("old"), Relay.connectMessage("new")), sent)
         } finally {
             channel.stop()
+        }
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `each timed out token round ends a long reconnect and fails its queued requests`() = runTest {
+        val key = NoiseKeyPair.generate()
+        val relay = HostRelay(id = Relay.hostId(key.publicKey), urls = listOf(Relay.MAIN))
+        val (client, host) = MemoryTransport.pair()
+        backgroundScope.launch { serveHost(key, host, relay)() }
+        val unavailable = CompletableDeferred<String?>()
+        val timing = RemoteChannel.Timing()
+        var asked = 0
+        val channel = RemoteChannel(
+            host = KnownHost(name = "Mac", publicKey = key.publicKey, relay = relay),
+            client = testClient,
+            deviceKey = { NoiseKeyPair.generate() },
+            relay = RemoteChannel.RelayAccess(
+                token = { if (++asked == 1) "initial" else unavailable.await() },
+                open = { _, _ -> BridgedRelaySocket(client) },
+            ),
+            timing = timing,
+            nowMonotonicMs = { testScheduler.currentTime },
+            dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        try {
+            channel.start()
+            withTimeout(1_000) { channel.connectionState.first { it is ConnectionState.Online } }
+            host.close()
+            repeat(2) { round ->
+                withTimeout(3_000) { channel.connectionState.first { it is ConnectionState.Reconnecting } }
+                val began = testScheduler.currentTime
+                val queued = async(start = CoroutineStart.UNDISPATCHED) {
+                    try {
+                        channel.request("probe", jsonObj())
+                        null
+                    } catch (error: HostRpcException) {
+                        error.code
+                    }
+                }
+                delay(timing.tokenMs - 1)
+                assertTrue(channel.connectionState.value is ConnectionState.Reconnecting)
+                assertFalse(queued.isCompleted)
+                val failed = withTimeout(50) { channel.connectionState.first { it is ConnectionState.Failed } }
+                assertEquals(ConnectionFailure.TOKEN_REFRESH_FAILED, (failed as ConnectionState.Failed).failure)
+                assertEquals("offline", withTimeout(50) { queued.await() })
+                assertEquals(timing.tokenMs, testScheduler.currentTime - began)
+                assertEquals(round + 2, asked)
+            }
+        } finally {
+            channel.stop()
+            unavailable.complete(null)
         }
     }
 

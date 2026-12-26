@@ -61,6 +61,8 @@ internal class RelayTokenWait(val nowMs: () -> Long = { System.nanoTime() / 1_00
 
     val waiting: Boolean get() = synchronized(this) { resumed != null }
 
+    fun elapsedIncludingWaitMs(): Long = nowMs() - start
+
     fun update(waiting: Boolean) {
         val signal = synchronized(this) {
             if (waiting) {
