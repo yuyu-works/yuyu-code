@@ -1,3 +1,5 @@
+import { parsePluginLinks } from './PluginPanelProtocol';
+import type { PluginLinkDecl } from './PluginPanelProtocol';
 import type {
   AddOwnRelayInput, AgentCapabilities, AgentInboxAnswer, AgentInboxChangedEvent, AgentInboxItem, AgentInboxListStatus,
   AgentQuestion, AgentSignInLinkEvent, ArtifactCommentThread, ArtifactSummary, AttachmentRecord,
@@ -217,6 +219,7 @@ export interface PluginRefSource {
   title: string;
   icon?: string;
   mentions: PluginMentionDecl[];
+  links: PluginLinkDecl[];
 }
 
 export interface PluginMentionItem {
@@ -409,6 +412,7 @@ export interface LiveSessionAck {
 }
 
 export interface LiveSessionError {
+  unreadable?: boolean;
   code: string;
   message: string;
   reason?: string;
@@ -458,11 +462,23 @@ export interface PublishedArtifactMark {
   access: 'code' | 'public';
 }
 
-/**
- * Why the computer refused a sharing request. It says so in an ordinary answer, `{ failed, message }`,
- * which read as a status would be one with nothing published. Connecting reads its own failure.
- */
-function refusedSharing(method: string, result: unknown): LiveSessionError | undefined {
+/** Some methods carry an explicit failure in a normal response, before any success fields are read. */
+function resultFailure(method: string, result: unknown): LiveSessionError | undefined {
+  if (method === 'routines.list') {
+    const problem = object(result).problem;
+    if (problem === null) return undefined;
+    const reason = text(object(problem).reason).trim();
+    if (!reason) throw new Error('Missing routine problem reason');
+    return { code: 'routines_problem', message: 'Routines unavailable: ' + reason, reason, method };
+  }
+  if (method === 'host.report') {
+    const report = object(result);
+    if (report.ok !== false) return undefined;
+    const reason = text(report.reason).trim();
+    if (!reason) throw new Error('Missing report failure reason');
+    return { code: 'report_build_failed', message: reason, reason, method };
+  }
+  // Connecting reads its own failure. Other sharing failures would look like an empty status.
   if (!method.startsWith('sharing.') || method === 'sharing.connect') return undefined;
   const answer = optionalObject(result);
   const reason = text(answer?.failed);
@@ -1810,6 +1826,7 @@ function parsePluginRefs(value: unknown): PluginRefSource[] {
       title: text(row.title) || text(row.name) || pluginId,
       icon: text(row.icon) || undefined,
       mentions,
+      links: Array.isArray(row.links) ? parsePluginLinks(row.links) : [],
     });
   }
   return sources;
@@ -3997,6 +4014,10 @@ export class LiveSessions {
     return this.request('market.answerMcpChange', { sessionId: identifier(sessionId), entryId: identifier(entryId), decision });
   }
 
+  undoExtensionChange(sessionId: string, entryId: string): LiveSessionRequest {
+    return this.request('market.undoExtensionChange', { sessionId: identifier(sessionId), entryId: identifier(entryId) });
+  }
+
   undoMcpChange(sessionId: string, entryId: string): LiveSessionRequest {
     return this.request('market.undoMcpChange', { sessionId: identifier(sessionId), entryId: identifier(entryId) });
   }
@@ -4628,7 +4649,7 @@ export class LiveSessions {
             params: data.params, marketCode: text(data.code) || undefined } };
         }
         if (pending.removed) return { ack: { requestId: id, method: request.method, sessionId } };
-        const refusal = refusedSharing(request.method, raw.result);
+        const refusal = resultFailure(request.method, raw.result);
         if (refusal !== undefined) {
           refusal.requestId = id;
           return { error: refusal };
@@ -4951,7 +4972,7 @@ export class LiveSessions {
         return { error, resyncSessionId };
       }
       const error: LiveSessionError = {
-        code: 'invalid_message', message: cause instanceof Error ? cause.message : 'Invalid session message',
+        unreadable: true, code: 'invalid_message', message: cause instanceof Error ? cause.message : 'Invalid session message',
         requestId: request?.id, method: request?.method, sessionId,
       };
       return { error, resyncSessionId };
@@ -4997,7 +5018,6 @@ export class LiveSessions {
     }
     if (request.method === 'routines.list') {
       const raw = object(result);
-      if (raw.problem !== null) throw new Error('Routines unavailable: ' + identifier(object(raw.problem).reason));
       const routines = array(raw.routines).map((value: unknown): SearchRoutine => {
         const routine = object(value);
         if (typeof routine.name !== 'string' || typeof routine.prompt !== 'string' || typeof routine.enabled !== 'boolean') {
@@ -5270,7 +5290,7 @@ export class LiveSessions {
     if (request.method === 'host.report') {
       const raw = optionalObject(result);
       if (raw?.ok !== true || !text(raw?.ref)) {
-        throw new Error(text(raw?.reason) || 'Failed to build problem report');
+        throw new Error('Invalid problem report');
       }
       const files = Array.isArray(raw.files) ? raw.files.length : 0;
       return {

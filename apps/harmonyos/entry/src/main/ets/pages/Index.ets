@@ -209,7 +209,6 @@ import { HostArtifactsPermissionsPage } from './HostArtifactsPermissionsPage';
 import { HostDevicesPage } from './HostDevicesPage';
 import { SurfacesPage } from './SurfacesPage';
 import { HostDevicesSettingsPage } from './HostDevicesSettingsPage';
-import { SurfacesPage } from './SurfacesPage';
 import { HostManageDestination, HostViewPage } from './HostViewPage';
 import { RemoteDesktopPage } from './RemoteDesktopPage';
 import { MarketplacePluginPage } from './MarketplacePluginPage';
@@ -248,6 +247,7 @@ import { TeamPage } from './TeamPage';
 import { TeamUnsupportedPage } from './TeamUnsupportedPage';
 import { UsageTabView } from './UsageTabView';
 import { GlobalSearchPage } from './GlobalSearchPage';
+import { marketLinkNotice } from '../yuyu/YuyuMarketText';
 import { SearchMarketplace } from './SearchMarketplace';
 import { WelcomeView } from './WelcomeView';
 import { WorkflowDetailPage } from './WorkflowDetailPage';
@@ -370,6 +370,7 @@ interface NavRoute {
   marketSpace?: MarketplaceSpace;
   marketCategory?: MarketplaceCategory;
   marketQuery?: string;
+  marketplaceAddress?: string;
   initialPrompt?: string;
   teamId?: string;
   teamPage?: TeamPageKind;
@@ -419,6 +420,7 @@ struct Index {
   // Animated launch splash covering the live app beneath until it flies out.
   @State @Watch('syncActiveMainTab') splashActive: boolean = true;
   @State shellReady: boolean = false;
+  private linkHostsReady: boolean = false;
   @State @Watch('syncActiveMainTab') currentTab: number = 0;
   @State tabScrolled: boolean = false;
   @State computerPickerOpen: boolean = false;
@@ -1871,7 +1873,7 @@ struct Index {
     this.syncHostAccount();
     // Before the computers connect, or the first to come online would find nothing to send.
     this.store.loadOfflineBotShares();
-    this.store.restoreHosts();
+    void this.restoreHostsForLinks();
     this.applyDemoLaunch();
     this.consumePairingLink();
     this.consumeDeepLink();
@@ -1904,6 +1906,12 @@ struct Index {
     this.store.closeConnections();
   }
 
+  private async restoreHostsForLinks(): Promise<void> {
+    await this.store.restoreHosts();
+    this.linkHostsReady = true;
+    this.consumeDeepLink();
+  }
+
   syncHostForeground(): void {
     this.store.setForeground(this.hostForeground);
     this.teamFlows?.setInFront(this.hostForeground);
@@ -1926,6 +1934,7 @@ struct Index {
 
   syncHostAccount(): void {
     this.store.accountChanged();
+    if (this.linkHostsReady) this.consumeDeepLink();
     const accountId = accountSession.state.reading?.account.id ?? '';
     if (this.teamFlowAccountId.length > 0 && accountId.length > 0 && this.teamFlowAccountId !== accountId) {
       this.teamFlows?.close();
@@ -1972,6 +1981,7 @@ struct Index {
       // Whatever server comes next, the first run is not what this device was in.
       this.store.finishOnboarding();
     }
+    if (!this.isGated() && this.linkHostsReady) this.consumeDeepLink();
     const alert = this.instanceState.certAlert;
     if (alert === null) {
       this.dismissedCertAlertAtMs = 0;
@@ -2194,9 +2204,10 @@ struct Index {
 
   consumeDeepLink(): void {
     if (this.security.locked || this.pendingDeepLink.length === 0) return;
-    const raw = this.pendingDeepLink;
+    const link = this.parsePendingEnvelope(this.pendingDeepLink);
+    if (link?.kind === 'marketplace' && (!this.linkHostsReady || this.account.status === 'loading' ||
+      this.splashActive || this.isGated())) return;
     this.pendingDeepLink = '';
-    const link = this.parsePendingEnvelope(raw);
     if (link === null) return;
     this.routeExternalDeepLink(link);
   }
@@ -2269,6 +2280,25 @@ struct Index {
 
   private routeExternalDeepLink(link: ExternalDeepLink): void {
     if (this.security.locked) return;
+    if (link.kind === 'marketplace') {
+      if (!link.marketplaceAddress) {
+        this.store.showToast(marketLinkNotice('invalid', this.strings().language));
+        return;
+      }
+      const top = this.topRoute();
+      if (top?.kind === 'market' && top.marketplaceAddress === link.marketplaceAddress) return;
+      this.store.dropArtifactLink();
+      const route: NavRoute = {
+        id: this.nextRouteId(),
+        kind: 'market',
+        hostId: (top?.kind === 'market' ? top.hostId : undefined) ?? this.store.selectedHostId ?? '',
+        marketplaceAddress: link.marketplaceAddress,
+      };
+      if (top?.kind === 'market') this.navStack = this.navStack.slice(0, -1).concat([route]);
+      else this.pushRoute(route);
+      if (this.store.showsOnboarding) this.store.showToast(marketLinkNotice('offline', this.strings().language));
+      return;
+    }
     this.store.dropArtifactLink();
     if (link.kind === 'notification_action') {
       const fullId = this.qualifyDeepLinkSessionId(link.hostId, link.sessionId);
@@ -2633,6 +2663,12 @@ struct Index {
         initialSpace: route.marketSpace ?? 'discover',
         initialCategory: route.marketCategory ?? 'all',
         initialQuery: route.marketQuery ?? '',
+        initialAddress: route.marketplaceAddress ?? '',
+        locked: this.security.locked,
+        onLinkState: (address: string, hostId: string): void => {
+          route.marketplaceAddress = address;
+          route.hostId = hostId;
+        },
         onBack: (): void => { this.popRoute(); },
         onOpenMcpServer: (hId: string, srvId: string): void => this.openMcpServer(hId, srvId),
         onOpenWorkflow: (hId: string, wfId: string): void => this.openWorkflowDetail(hId, wfId),
@@ -3860,6 +3896,7 @@ struct Index {
           reduceMotion: this.store.reduceMotion,
           onDone: () => {
             this.splashActive = false;
+            this.consumeDeepLink();
           },
         });
       }

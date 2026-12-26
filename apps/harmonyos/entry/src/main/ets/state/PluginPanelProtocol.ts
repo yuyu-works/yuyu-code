@@ -799,3 +799,124 @@ export function removeOpenedPluginPanel(hostId: string, panelId: string, availab
   next.delete(panelId);
   openedPanelIdsByHost.set(hostId, next);
 }
+
+// MARK: - Plugin links in replies
+
+export interface PluginLinkDecl {
+  id: string;
+  patterns: string[];
+}
+
+interface PluginLinkSource {
+  pluginId: string;
+  title: string;
+  links: PluginLinkDecl[];
+}
+
+export interface PluginLinkTarget {
+  pluginId: string;
+  title: string;
+  link: string;
+  url: string;
+}
+
+export interface PluginLinkCard {
+  title: string;
+  subtitle: string;
+  body: string;
+  badges: PluginViewBadge[];
+  fields: PluginViewField[];
+}
+
+export interface PluginLinkResult {
+  card?: PluginLinkCard;
+  error?: string;
+}
+
+// Keep in sync with networkDomain and parseLinkPattern in the host.
+const LINK_DOMAIN = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+
+function linkParts(path: string): string[] {
+  const parts = path.length > 1 ? path.slice(1).split('/') : [];
+  if (parts.length > 1 && parts[parts.length - 1] === '') parts.pop();
+  return parts;
+}
+
+function validLinkPattern(pattern: string): boolean {
+  if (pattern.length > 200 || !pattern.startsWith('https://') || /[?#\s\\]/.test(pattern)) return false;
+  const slash = pattern.indexOf('/', 8);
+  const domain = pattern.slice(8, slash < 0 ? pattern.length : slash).toLowerCase();
+  if (!LINK_DOMAIN.test(domain.startsWith('*.') ? domain.slice(2) : domain)) return false;
+  const parts = slash < 0 ? [] : linkParts(pattern.slice(slash));
+  if (parts.length > 12) return false;
+  const names = new Set<string>();
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    if (part === '**') return i === parts.length - 1;
+    if (part === '*') continue;
+    if (/^\{[a-z][a-zA-Z0-9_]{0,31}\}$/.test(part)) {
+      if (names.has(part) || names.size >= 8) return false;
+      names.add(part);
+    } else if (part === '.' || part === '..' || !/^[A-Za-z0-9._~%:@!$&'()+,;=-]{1,100}$/.test(part)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function parsePluginLinks(raw: Object[]): PluginLinkDecl[] {
+  const links: PluginLinkDecl[] = [];
+  for (const value of raw) {
+    const row = obj(value);
+    const id = str(row?.id);
+    if (!/^[a-z][a-z0-9-]{0,39}$/.test(id)) continue;
+    const patterns = strArray(row?.patterns).filter(validLinkPattern);
+    if (patterns.length > 0) links.push({ id, patterns });
+  }
+  return links;
+}
+
+function matchesPluginPattern(pattern: string, host: string, path: string[]): boolean {
+  const slash = pattern.indexOf('/', 8);
+  const domain = pattern.slice(8, slash < 0 ? pattern.length : slash).toLowerCase();
+  if (domain.startsWith('*.') ? !host.endsWith(domain.slice(1)) : host !== domain) return false;
+  const parts = slash < 0 ? [] : linkParts(pattern.slice(slash));
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    if (part === '**') return true;
+    if (!path[i] || (part !== '*' && !part.startsWith('{') && part !== path[i])) return false;
+  }
+  return path.length === parts.length;
+}
+
+export function matchPluginLink(sources: PluginLinkSource[], url: string): PluginLinkTarget | undefined {
+  // Never strip credentials or a non-default port to make an authority match.
+  const match = /^https:\/\/([a-z0-9.-]+)(?::443)?(\/[^?#]*)?(?:[?#].*)?$/i.exec(url);
+  if (!match || /[\s\\\x00-\x1f]/.test(url)) return undefined;
+  const host = match[1].toLowerCase();
+  if (!LINK_DOMAIN.test(host)) return undefined;
+  const path = linkParts(match[2] ?? '');
+  if (path.some((part: string): boolean => /^(?:\.|%2e){1,2}$/i.test(part))) return undefined;
+  for (const source of sources) {
+    for (const link of source.links) {
+      if (link.patterns.some((rule: string): boolean => validLinkPattern(rule) && matchesPluginPattern(rule, host, path))) {
+        return { pluginId: source.pluginId, title: source.title, link: link.id, url };
+      }
+    }
+  }
+  return undefined;
+}
+
+export function parsePluginLinkResult(raw: Object | null): PluginLinkResult {
+  const result = obj(raw);
+  if (result?.ok === false) return { error: str(obj(result.error)?.code) || 'invalid' };
+  const card = obj(result?.card);
+  const title = str(card?.title).trim();
+  if (result?.ok !== true || !card || !title) return { error: 'invalid' };
+  return { card: {
+    title, subtitle: str(card.subtitle).trim(), body: str(card.body).trim(),
+    badges: parseBadges(card.badges).filter((badge: PluginViewBadge): boolean => badge.text.trim().length > 0),
+    fields: parseDetailFields(card.fields).filter((field: PluginViewField): boolean =>
+      field.label.trim().length > 0 && field.value.trim().length > 0),
+  } };
+}

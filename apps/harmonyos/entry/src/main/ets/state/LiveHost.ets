@@ -724,6 +724,9 @@ export class LiveHost {
   private createConnection(generation: number): HostConnection {
     this.checkActive(generation);
     const callbacks: LiveHostCallbacks = {
+      onResponseFailure: (id: number, cause: string): void => {
+        if (this.generation === generation) this.pairingCalls?.cancelRequest(id, cause);
+      },
       onReceive: (json: string): void => {
         if (this.generation !== generation) return;
         if (this.pairingCalls !== null) this.pairingCalls.receive(json);
