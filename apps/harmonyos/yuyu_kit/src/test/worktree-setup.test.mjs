@@ -34,6 +34,7 @@ function phone(t, state = 'setup-failed') {
       store.syncSelection();
     }
   }, id => cancelled.push(id));
+  client.isAppLocked = () => store.appLocked === true;
   store.clients = new Map([['mac', client]]);
   // src/agent-host/host.ts:4613-4614, without the optional list revision.
   function push(...args) {
@@ -90,7 +91,7 @@ function summary(state, id = 'a', message = 'initial failure', extra = {}) {
 }
 
 for (const [button, change] of [['Skip', 'setup'], ['Retry', 'setup'], ['Retry', 'session'], ['Skip', 'identical'],
-  ['Skip', 'connection'], ['Skip', 'failure'], ['Retry', 'closed'], ['Retry', 'unrelated']]) {
+  ['Skip', 'connection'], ['Skip', 'failure'], ['Retry', 'closed'], ['Retry', 'locked'], ['Skip', 'locked'], ['Retry', 'unrelated']]) {
   test(button + ' queued behind an attachment checks for a change to ' + change, async t => {
     const f = phone(t);
     const card = f.show();
@@ -122,6 +123,7 @@ for (const [button, change] of [['Skip', 'setup'], ['Retry', 'setup'], ['Retry',
     else if (change === 'connection') f.store.accountConnectionEpoch++;
     else if (change === 'failure') f.push('setup-failed', 'a', 'changed');
     else if (change === 'identical') f.push('setup-failed');
+    else if (change === 'locked') f.store.appLocked = true;
     else if (change === 'closed') card.aboutToDisappear();
     else f.push('setup-failed', 'b');
     void link.send(JSON.stringify({ type: 'request', id: 101, method: 'sessions.list' }));
@@ -132,6 +134,35 @@ for (const [button, change] of [['Skip', 'setup'], ['Retry', 'setup'], ['Retry',
       change === 'unrelated' ? ['worktrees.retrySetup'] : change === 'identical' ? ['worktrees.skipSetup'] : []);
   });
 }
+
+test('the app lock allows setup output but refuses retry and skip before sending', async t => {
+  const f = phone(t);
+  f.store.appLocked = true;
+  f.show();
+  await f.log('failed');
+  f.store.failSend = true;
+  for (const action of ['retry', 'skip']) {
+    await assert.rejects(f.store.runWorktreeSetup('mac/a', action, () => true, () => {}),
+      /Unlock the app|请先解锁应用/);
+  }
+  assert.deepEqual(f.sent.map(r => r.method), ['worktrees.setupLog']);
+});
+
+test('skip needs a fresh confirmation after the app locks and unlocks', async t => {
+  const f = phone(t);
+  const lock = { lockCount: 0, snapshot: () => ({ locked: f.store.appLocked }) };
+  f.show({ securityLock: lock });
+  await f.log('failed');
+  f.press('Skip');
+  const before = f.dialog;
+  lock.lockCount++;
+  before.secondaryButton.action();
+  assert.notEqual(f.dialog, before);
+  assert.equal(f.sent.length, 1);
+  f.dialog.secondaryButton.action();
+  assert.equal(f.sent.at(-1).method, 'worktrees.skipSetup');
+  await f.reply();
+});
 
 test('setup log reads use the local session id and reject a malformed answer', async t => {
   const f = phone(t);
