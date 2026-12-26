@@ -1459,22 +1459,33 @@ describe('a child session of work a Bot sent out', () => {
   async function start(there = false) {
     const h = await setUp()
     const chat = await h.say('Check the project')
-    const work = await startWork(h, chat, 'project', { there })
     const host = there ? h.far : h.home
-    expect(await askedFor(h, work)).toEqual([])
+    // Start the child while home still tracks the remote work. Once the first turn ends
+    // without any pending work, home stops answering requests for the finished job.
+    const started = Promise.withResolvers<void>()
+    if (there) {
+      const { sessions } = host.host
+      const requests = sessions.requests.bind(sessions)
+      vi.spyOn(sessions, 'requests').mockImplementationOnce(async (...args) => {
+        await started.promise
+        return requests(...args)
+      })
+    }
+    const work = await startWork(h, chat, 'project', { there })
+    if (!there) expect(await askedFor(h, work)).toEqual([])
     const child = async (report: boolean) => {
       const part = { agent: 'fake-agent', title: 'Part', prompt: 'Look', report }
       const { id } = await callTool(host, work, 'start_session', part)
       await turnsEnded(host, id as string, 1)
       return id as string
     }
-    return { h, work, host, child, sessions: host.host.sessions }
+    return { h, work, host, child, sessions: host.host.sessions, resume: started.resolve }
   }
 
   it.each([false, true])(
     'keeps Full access on the completion report (remote work: %s)',
     async (there) => {
-      const { h, work, host, child, sessions } = await start(there)
+      const { h, work, host, child, sessions, resume } = await start(there)
       // The remote worker has no local Bot ledger. Exercise a known origin at the session
       // boundary, and the unknown origin of a tool call separately.
       const id = there
@@ -1486,10 +1497,7 @@ describe('a child session of work a Bot sent out', () => {
             turnOrigin: sessions.workOrigin(work)!,
           })
         : await child(true)
-      if (there) {
-        await expect.poll(() => sessions.workReceived(work), PATIENT).toBe('continued')
-        h.tellHome(work)
-      }
+      resume()
       const asked = await askedFor(h, work, 2)
       const { entries } = await host.host.sessions.snapshot(work)
       expect(
@@ -1507,12 +1515,13 @@ describe('a child session of work a Bot sent out', () => {
   )
 
   it('keeps an unknown remote origin out of Full access', async () => {
-    const { work, child, sessions, host } = await start(true)
+    const { h, work, child, sessions, host, resume } = await start(true)
     expect(host.host.bots.originOf(work)).toBeUndefined()
     const id = await child(true)
+    resume()
     expect(sessions.workOrigin(id)).toBeUndefined()
-    await expect.poll(() => sessions.workReceived(work), PATIENT).toBeUndefined()
-    expect((await sessions.requests(work)).fullAccess).toBeUndefined()
+    expect(await askedFor(h, work, 2)).toEqual(BOTH)
+    expect(sessions.workReceived(work)).toBeUndefined()
     expect(sessions.accessTier(work)).toBe('ask')
   })
 
