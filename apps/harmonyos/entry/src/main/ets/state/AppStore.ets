@@ -707,7 +707,7 @@ import type { BotHandoffTasks, PendingBotAsk, WaitingBotWorkItem } from './BotHe
 import { HostCallError, HostSessions } from './HostSessions';
 import { slowConnectionBannerText } from '../yuyu/YuyuPendingText';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
-import type { ComputerLiveConnection, ComputerLiveStatus, DesktopConnection, DesktopEvent, SessionComputerUseState } from '@yuyu/kit';
+import type { ComputerLiveConnection, ComputerLiveStatus, DesktopConnection, DesktopEnd, DesktopEvent, SessionComputerUseState } from '@yuyu/kit';
 import { currentHostStorageScope, LiveHost } from './LiveHost';
 import type { NativeHostCallbacks, StoredHosts } from './LiveHost';
 import { finishInBackground } from './BackgroundWork';
@@ -11143,7 +11143,7 @@ export class AppStore implements BotGrantLabelStore {
   }
 
   desktopConnection(hostId: string, onEvent: (event: DesktopEvent) => void,
-    onDisconnect: () => void): DesktopConnection | undefined {
+    onDisconnect: (why: DesktopEnd) => void): DesktopConnection | undefined {
     if (!this.desktopReachable(hostId)) return undefined;
     return this.connections.get(hostId)?.desktopConnection(hostId, onEvent, onDisconnect);
   }
