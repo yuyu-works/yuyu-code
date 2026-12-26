@@ -1,7 +1,5 @@
-// Kettu's own gates follow who set off the running turn, not the session as a whole: Full access
-// passes what it may in the owner's own turns alone (#9132), and only those apply an ordinary
-// change to Kettu's own setup directly (#8694). What Bots and Routines are takes more in every mode:
-// the user's own words alone, and nothing beside them that calls tools itself (#1087).
+// The app's gates follow the origin of the work. Full access may carry over to a delegated
+// turn, but changing Bots and Routines requires the user's own request.
 
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
@@ -64,7 +62,7 @@ const ALWAYS_ASKED: GateAction[] = [
   'ssh.exec.risky',
   'device.erase',
 ]
-/** What Full access passes, in the owner's own turns alone. */
+/** What Full access passes without requiring a direct user request. */
 const FOR_THE_OWNER: GateAction[] = [
   'settings.change',
   'extension.install',
@@ -422,12 +420,13 @@ describe('the Full access tier of delegated work', () => {
       record('mine', FULL, { workOrigin: 'owner' }),
       record('part', FULL, child),
       record('lower', AUTO, child),
+      record('unverified', FULL, { ...child, workOrigin: 'continued' }),
       record('step', FULL, { origin: 'task', workOrigin: 'owner' }),
       record('agent', FULL, { origin: 'subagent', parentId: 'mine' }),
     ])
     const tier = (id: string) => h.sessions.accessTier(id)
     expect(tier('part')).toBe('full')
-    for (const id of ['lower', 'step', 'agent']) expect(tier(id), id).toBe('ask')
+    for (const id of ['lower', 'step', 'agent', 'unverified']) expect(tier(id), id).toBe('ask')
     await h.say('part', { source: 'routine' })
     await h.started('part')
     const { live } = h.sessions as unknown as { live: Map<string, Live> }

@@ -1409,6 +1409,25 @@ describe('Full access for local work under Strict permissions', () => {
     expect(await surfaces(h.home, pluginCallerId('plugin-ext', 1))).toEqual(gated)
   })
 
+  it('leaves the project untouched when access is revoked during inspection', async () => {
+    const h = await setUp()
+    const { bots, sessions } = h.home.host
+    const id = await startWork(h, await h.say('Check'), 'local', { prompt: '/cancel' })
+    const folder = await tempFolder('kettu-register-')
+    const inspect = bots.inspectRegisterProject.bind(bots)
+    const apply = vi.spyOn(bots, 'applyTargetAccessGrant')
+    vi.spyOn(bots, 'inspectRegisterProject').mockImplementationOnce(async (params) => {
+      const result = await inspect(params)
+      expect(result).toMatchObject({ kind: 'ask', grants: false })
+      expect(sessions.gatePasses(id, 'project.register')).toBe(true)
+      await h.window.request('bots.update', { botId: h.botId, changes: { grants: [] } })
+      return result
+    })
+    const project = { path: folder, level: 'full', reason: 'Check the project' }
+    expect(await change(h, id, 'register_project', project)).toBe('asked')
+    expect(apply).not.toHaveBeenCalled()
+  })
+
   it.each(['lowered', 'revoked', 'paused'])('checks the grant again when %s', async (change) => {
     const h = await setUp()
     const { sessions } = h.home.host
