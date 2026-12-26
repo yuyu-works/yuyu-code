@@ -435,6 +435,14 @@ fun PluginHomeScreen(
                                 color = colors.ink,
                             )
                         }
+                        if (held.script) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = YuyuStrings.t("Now runs a script"),
+                                style = YuyuType.facts,
+                                color = colors.warning,
+                            )
+                        }
                         if (held.permissions.isNotEmpty()) {
                             Spacer(Modifier.height(6.dp))
                             PluginPermission.listed(held.permissions).forEach { perm ->
