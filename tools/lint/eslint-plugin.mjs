@@ -1604,14 +1604,13 @@ const noFixedWaits = {
     schema: [{ type: 'object', additionalProperties: { type: 'integer', minimum: 0 } }],
     messages: {
       fixed:
-        'Wait for the event, use vi.waitFor for a condition, or use fake timers. If real time is essential, put // real-time: <reason> on the preceding line.',
+        'Wait for the event or advance fake timers. Replace manual polling with vi.waitFor. If real time is essential, put // real-time: <reason> on the preceding line. If an upstream sync adds fixed waits, increase the count for that file in tools/lint/test-waits.json.',
     },
   },
   create(context) {
     const { sourceCode } = context
     const file = relative(ROOT, context.filename).split(sep).join('/')
     const limit = context.options[0]?.[file] ?? 0
-    let fake = false
     /** @type {import('eslint').Rule.Node[]} */
     const waits = []
 
@@ -1665,19 +1664,13 @@ const noFixedWaits = {
 
     return {
       NewExpression(node) {
-        if (!fake && positiveConstant(promiseDelay(node))) record(node)
+        if (positiveConstant(promiseDelay(node))) record(node)
       },
       CallExpression(node) {
-        if (fake) return
-        const call = memberCall(node)
-        if (call?.method === 'useFakeTimers' && /^(vi|vitest|jest)$/.test(call.receiver.name)) {
-          fake = true
-        } else if (positiveConstant(node.arguments[0]) && sleepHelper(node.callee)) {
-          record(node)
-        }
+        if (positiveConstant(node.arguments[0]) && sleepHelper(node.callee)) record(node)
       },
       'Program:exit'() {
-        const count = fake ? 0 : waits.length
+        const count = waits.length
         if (count < limit) {
           const action = count ? `lower the count from ${limit} to ${count}` : 'remove the entry'
           console.warn(`${file}: ${action} in tools/lint/test-waits.json`)

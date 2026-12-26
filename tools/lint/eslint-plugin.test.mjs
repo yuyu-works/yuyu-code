@@ -8,8 +8,11 @@
 // window drawn on frames of its own.
 import { RuleTester } from 'eslint'
 import tseslint from 'typescript-eslint'
-import { describe, it } from 'vitest'
 import { rules } from './eslint-plugin.mjs'
+
+const { describe, it } = process.env.NODE_TEST_CONTEXT
+  ? await import('node:test')
+  : await import('vitest')
 
 RuleTester.describe = describe
 RuleTester.it = it
@@ -502,8 +505,6 @@ tester.run('no-fixed-waits', rules['no-fixed-waits'], {
     'const wait = (ms) => (now += ms); wait(100)',
     'const wait = (n) => Array.from({ length: n }); wait(10)',
     'await vi.advanceTimersByTimeAsync(50); vi.advanceTimersByTime(25)',
-    `${fixed}; vi.useFakeTimers()`,
-    'vi.useFakeTimers(); await sleep(20)',
     'await Promise.race([ready, new Promise((r) => setTimeout(r, 500))])',
     'await Promise.race([ready, sleep(500).then(() => false)])',
     'const timeout = sleep(500); await Promise.race([ready, timeout])',
@@ -512,6 +513,9 @@ tester.run('no-fixed-waits', rules['no-fixed-waits'], {
   ],
   invalid: [
     waits(fixed),
+    waits(`${fixed}; vi.useFakeTimers()`),
+    waits('vi.useFakeTimers(); await sleep(20)'),
+    waits('while (!ready()) await sleep(20)'),
     waits('await new Promise<void>((r) => { setTimeout(() => r(), 10) })'),
     waits('await act(() => new Promise((done) => setTimeout(done, 20)))'),
     waits('const rest = (ms) => new Promise((r) => setTimeout(r, ms)); await rest(100)'),

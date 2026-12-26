@@ -26,7 +26,9 @@ Seen 2026-12-18 (#44, #105, #136), 2026-12-19 (#178, #198, #199, #207).
 
 ## Wait for what a test checks
 
-Real delays and fixtures still being written make tests depend on scheduling. Wait for the specific readiness event or queue, or advance only the timer the assertion depends on. Stop or drain background writers before cleanup and snapshot only completed writes when the test needs a live host. Do not judge by elapsed real time: give the test its own clock, or compare two costs. ESLint's `yuyu/no-fixed-waits` rejects new fixed delays in tests beyond the per-file counts in `tools/lint/test-waits.json`.
+Real delays and fixtures still being written make tests depend on scheduling. Wait for the specific readiness event or queue. Replace manual polling with `vi.waitFor`. With fake timers, advance only the timer the assertion depends on with `vi.advanceTimersByTimeAsync`. Stop or drain background writers before cleanup and snapshot only completed writes when the test needs a live host. Do not judge by elapsed real time: give the test its own clock, or compare two costs.
+
+ESLint's `yuyu/no-fixed-waits` counts fixed delays even in files that call `vi.useFakeTimers()`. If an upstream sync adds fixed waits, raise the count for that file in `tools/lint/test-waits.json`.
 
 Seen 2026-12-18 (#89, #118, #127), 2026-12-19 (#239), 2026-12-20 (#308, #316, #320, #322, #393), 2026-12-21 (#429, #511, #539, #558, #562), 2026-12-22 (#535, #622, #712, #714, #756, #786, #805, #811), 2026-12-23 (#971, #1020, #1037, #1082, #1139, #1148, #1157, #1164, #1286).
 
