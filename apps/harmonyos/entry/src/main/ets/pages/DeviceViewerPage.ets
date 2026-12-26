@@ -109,7 +109,8 @@ export struct DeviceViewerPage {
   private generation: number = 0;
   private route: string = '';
   private blocked: boolean = false;
-  private watching: boolean = false;
+  private pendingText: string = '';
+  @State private watching: boolean = false;
   private pendingSeed: string = '';
   private pendingAck: number = 0;
   private decoding: number = 0;
@@ -147,6 +148,7 @@ export struct DeviceViewerPage {
   onHostChanged(): void {
     if (!this.isOnScreen) return;
     this.syncDeviceListWatch();
+    this.textDraft = '';
     this.stopStream();
     this.route = '';
     this.blocked = false;
@@ -319,7 +321,7 @@ export struct DeviceViewerPage {
     this.appearance = null;
     this.keyboardOpen = false;
     this.keysSheetOpen = false;
-    this.textDraft = '';
+    this.pendingText = '';
     this.tapGuardOpen = false;
     this.streamState = this.blocked ? 'error' : 'stopped';
   }
@@ -455,8 +457,19 @@ export struct DeviceViewerPage {
       this.device = current;
       this.inputQueue = new MobileDeviceInputQueue(async (input: MobileDeviceInput): Promise<void> => {
         if (token !== this.generation || !this.active() || (!this.watching && !this.fallbackReason)) return;
-        try { await this.store.deviceSendInput(host, id, session, input); }
-        catch (error) { if (token === this.generation) this.requestFailed(error as Error); }
+        if (input.type === 'text' && (!this.canType() || id !== this.device.id || session !== this.sessionId || host !== this.hostId)) {
+          this.pendingText = '';
+          this.store.showToast(devicePreviewText(this.language).textNotSent);
+          return;
+        }
+        try {
+          await this.store.deviceSendInput(host, id, session, input);
+          if (input.type === 'text' && token === this.generation) {
+            const remaining = this.pendingText.slice(input.text.length);
+            if (this.textDraft === this.pendingText) this.textDraft = remaining;
+            this.pendingText = remaining;
+          }
+        } catch (error) { if (token === this.generation) this.requestFailed(error as Error); }
       });
       this.preview = new MobileDevicePreview({
         configure: (screen: MobileDeviceScreen, codec: 'avc' | 'hevc', sets: Uint8Array): boolean =>
@@ -592,11 +605,24 @@ export struct DeviceViewerPage {
     this.inputQueue?.enqueue({ type: 'touch', phase, x, y, finger: 0 });
   }
 
+  private canType(): boolean {
+    return this.device.input && this.device.id === this.initialDevice.id &&
+      this.device.sessionId === this.sessionId && this.sessionId.length > 0 &&
+      (this.watching || this.fallbackReason.length > 0) && this.inputQueue !== null && this.active();
+  }
+
   private sendText(): void {
+    if (this.pendingText.length > 0 || !this.textDraft) return;
+    const queue = this.inputQueue;
     const chunks = prepareMobileDeviceTextChunks(this.textDraft);
-    this.textDraft = '';
+    if (!queue || !this.canType() || chunks.length === 0) {
+      this.store.showToast(devicePreviewText(this.language).textNotSent);
+      return;
+    }
+    this.pendingText = chunks.join('');
+    this.textDraft = this.pendingText;
     for (let i = 0; i < chunks.length; i++) {
-      this.inputQueue?.enqueue({ type: 'text', text: chunks[i] });
+      queue.enqueue({ type: 'text', text: chunks[i] });
     }
   }
 
@@ -700,10 +726,10 @@ export struct DeviceViewerPage {
     } else if (this.liveVideo && !this.savingMovie) {
       items.push({ value: this.copy().record, action: (): void => this.startRecording() });
     }
-    if (this.device.input) {
+    if (this.canType()) {
       items.push({
         value: this.keyboardOpen ? this.copy().hideKeyboard : this.copy().typeOnDevice,
-        action: (): void => { this.keyboardOpen = !this.keyboardOpen; },
+        action: (): void => { if (this.canType()) this.keyboardOpen = !this.keyboardOpen; },
       });
     }
     if (this.appearance !== null) {
@@ -940,7 +966,7 @@ export struct DeviceViewerPage {
       }
 
       // Soft keyboard text bar
-      if (this.keyboardOpen && this.device.input) {
+      if (this.keyboardOpen && this.canType()) {
         Row({ space: 8 }) {
           TextInput({ text: this.textDraft, placeholder: this.copy().sendTextPlaceholder })
             .fontSize(14).fontColor(this.palette.ink).backgroundColor(this.palette.card)

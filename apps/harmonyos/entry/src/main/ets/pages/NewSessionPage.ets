@@ -142,7 +142,13 @@ export struct NewSessionPage {
   onResumeShare: (id: string, hostId?: string, path?: string) => void = () => {};
   @State sharedTiles: DraftTile[] = [];
   private shareBox?: AttachmentDraft;
-  private tilesChanged: () => void = (): void => { this.sharedTiles = this.shareBox?.items ?? []; };
+  @State retryableFiles: DraftTile[] = [];
+  @State reuploading: boolean = false;
+  private tilesChanged: () => void = (): void => {
+    this.sharedTiles = this.shareBox?.items ?? [];
+    this.retryableFiles = this.sharedTiles.filter((tile: DraftTile): boolean =>
+      !!tile.expired && this.store.canReuploadShare(this.shareId, tile.key));
+  };
   onBack: () => void = () => {};
   onCreated: (id: string) => void = () => {};
   onCreatedTask?: (hostId: string, taskId: string) => void;
@@ -195,6 +201,7 @@ export struct NewSessionPage {
   @State starting: boolean = false;
   @State failed: boolean = false;
   @State shareUnconfirmed: boolean = false;
+  @State shareWriteFailed: boolean = false;
   @State card: ComposerCardKind = 'none';
   @State geometry: ComposerGeometry = { controlsY: 0, trayItemY: 0, composerY: 0 };
 
@@ -543,6 +550,23 @@ export struct NewSessionPage {
   private canAttach(): boolean {
     return !this.starting && this.host() !== undefined &&
       this.tiles().length < ATTACHMENT_COUNT && this.store.canUpload(this.hostId);
+  }
+
+  private async reuploadSharedFile(key: string): Promise<void> {
+    if (this.reuploading || !this.visible || !this.shareCurrent() || !this.shareId) return;
+    this.reuploading = true;
+    try {
+      await this.store.reuploadSharedFile(this.shareId, this.initialHostId, this.initialProjectPath, key);
+    } catch (error) {
+      if (!this.visible || !this.shareCurrent()) return;
+      const message = (error as Error).message;
+      const copy = personalAgentCopy(this.lang());
+      this.store.showToast(message === 'share_upload_unconfirmed' ? copy.shareUploadUnconfirmed :
+        message === 'share_draft_write' ? copy.shareNotStored : copy.shareReuploadFailed);
+      this.tilesChanged();
+    } finally {
+      this.reuploading = false;
+    }
   }
 
   private async pickAttachment(source: AttachmentSource): Promise<void> {
@@ -1045,6 +1069,7 @@ export struct NewSessionPage {
     this.failed = false;
     this.prompt = text;
     this.store.setDraft(this.draftId(), text);
+    if (this.shareId) this.shareUnconfirmed = this.store.sharedSendUnconfirmed(this.shareId);
   }
 
   private insertMentionTrigger(): void {
@@ -1073,6 +1098,7 @@ export struct NewSessionPage {
     if (this.modeTab === 'workflow' ? this.selectedWorkflow() === undefined || !this.prompt.trim() : this.hasNoModelSources()) return;
     this.starting = true;
     this.failed = false;
+    this.shareWriteFailed = false;
     const text = this.prompt.trim();
     const options = startValues(this.effectiveConfig(), this.picks);
     const preparedId = this.currentPreparedConfig() !== undefined ? this.preparedId : '';
@@ -1119,6 +1145,7 @@ export struct NewSessionPage {
       }
     } catch (error) {
       this.shareUnconfirmed = !!this.shareId && (error as Error).message === 'share_unconfirmed';
+      this.shareWriteFailed = !!this.shareId && (error as Error).message === 'share_draft_write';
       this.failed = !this.shareUnconfirmed;
     } finally {
       this.starting = false;
@@ -1491,8 +1518,18 @@ export struct NewSessionPage {
               }
             }
 
+            ForEach(this.retryableFiles, (tile: DraftTile) => {
+              Button(personalAgentCopy(this.lang()).shareReupload.replace('{name}', tile.name))
+                .fontSize(scaledFont(14, this.store.textSizeIndex))
+                .fontColor(this.palette.control)
+                .backgroundColor(this.palette.controlTint)
+                .enabled(!this.reuploading && this.store.canUpload(this.initialHostId))
+                .onClick((): void => { void this.reuploadSharedFile(tile.key); });
+            }, (tile: DraftTile): string => tile.key);
+
             if (this.shareUnconfirmed || this.failed) {
-              Text(this.shareUnconfirmed ? personalAgentCopy(this.lang()).shareSendUnconfirmed : this.strings.nsStartFailed)
+              Text(this.shareUnconfirmed ? personalAgentCopy(this.lang()).shareSendUnconfirmed :
+                this.shareWriteFailed ? personalAgentCopy(this.lang()).shareNotStored : this.strings.nsStartFailed)
                 .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                 .fontColor(this.palette.dangerStrong)
                 .textAlign(TextAlign.Center)
