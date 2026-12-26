@@ -944,6 +944,16 @@ export class PathPings {
     if (this.backlogMs > 0) this.load?.backlog();
   }
 
+  networkChanged(): void {
+    this.stop();
+    this.looked = null;
+    this.rates = [];
+    this.behindMs = 0;
+    this.lateSince = null;
+    this.wasLate = false;
+    this.heldUntil = 0;
+  }
+
   /** Times nothing more until the next ping. */
   stop(): void {
     clearTimeout(this.timer);

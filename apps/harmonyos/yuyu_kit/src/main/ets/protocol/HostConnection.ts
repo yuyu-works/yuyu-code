@@ -231,6 +231,7 @@ export interface LiveHostCallbacks {
   onVerificationCode: (code: string) => void;
   /** Reports a round trip measured while no PathPings times the path, as on a standby. */
   onRoundTrip?: (ms: number) => void;
+  trialAllowed?: () => boolean;
   /** Called once per waiting-request relay ping after relayWaitingEarlyCompareMs without dropping the socket. */
   onEarlyCompare?: () => void;
   /** Whether this device left after `time`. How a dial begun before that ends says nothing of its relay. */
@@ -495,7 +496,9 @@ export class HostConnection {
       throw new Error('Path trial ended');
     }
     await this.channel.send({ kind: 'json', value: { type: 'ping', pad } }, {
-      priority: 'high', canSend: (): boolean => !cut.aborted && (this.beforeHello || this.isStandby),
+      priority: 'high',
+      canSend: (): boolean => !cut.aborted && (this.beforeHello || this.isStandby) &&
+        this.callbacks.trialAllowed?.() === true,
     });
   });
   private pingSending: boolean = false;
@@ -785,6 +788,10 @@ export class HostConnection {
       void this.control(pace);
     }
     this.scheduleHeartbeat();
+  }
+
+  networkChanged(): void {
+    this.pings?.networkChanged();
   }
 
   probe(): void {
@@ -1889,7 +1896,9 @@ export class HostConnection {
         staticKey: key, remoteStaticKey: publicKey, psk: secret,
       });
       const started = Date.now();
-      await transport.send(await handshake.writeMessage());
+      const first = await handshake.writeMessage();
+      if (this.ended !== null || signal?.aborted) throw new RelayDialCancelledError();
+      await transport.send(first);
       await handshake.readMessage(await reader.receive(10000));
       if (signal?.aborted) throw new RelayDialCancelledError();
       return { key: route.key, rtt: Date.now() - started, kind: route.kind, address: route.address,

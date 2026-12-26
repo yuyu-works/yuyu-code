@@ -528,3 +528,24 @@ test('a trial cancelled during its first send never writes the remaining pads', 
   await new Promise(setImmediate);
   assert.deepEqual(asked, [1]);
 });
+
+test('backlog trials only pad the best two eligible paths and respect recent measurements', async t => {
+  clock(t);
+  const times = new PathTimes();
+  const channels = [];
+  const paths = [];
+  for (let i = 0; i < 4; i++) {
+    const f = await trialChannel();
+    channels.push(f);
+    times.sample(String(i), 400 - 100 * i);
+    paths.push({ key: String(i), relay: true, channel: f.channel });
+  }
+  times.carries('3', 1000, 900);
+  const first = channels[0];
+  const active = first.trial.tryPaths(times, paths, first.cut.signal);
+  await new Promise(setImmediate);
+  assert.deepEqual(channels.map(f => f.asked.length), [0, 5, 5, 0]);
+  first.cut.abort();
+  await active;
+  assert.equal(times.pace('1'), null);
+});
