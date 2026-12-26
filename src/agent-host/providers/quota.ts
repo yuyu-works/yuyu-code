@@ -8,7 +8,6 @@ import {
   providerQuotaSourceKey,
   type ExternalQuotaCard,
 } from '@shared/external-quotas'
-import { sanitizeUrlSecrets } from '@shared/left-out-values'
 import {
   resolveProviderQuotaUrl,
   type ModelProvider,
@@ -47,12 +46,12 @@ function buildQuotaHeaders(
   return headers
 }
 
-function validateSafeQuotaUrl(raw: string): string | null {
+function validateSafeQuotaUrl(raw: string): URL | null {
   try {
     const parsed = new URL(raw)
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
     if (parsed.username || parsed.password) return null
-    return parsed.toString()
+    return parsed
   } catch {
     return null
   }
@@ -112,7 +111,7 @@ export async function readProviderQuotas(
   // A custom quota path can use the provider's credentials only on a configured origin.
   const origins = keyOriginsOf(provider.endpoints)
   if (fallbackBaseUrl) origins.push(...keyOriginsOf({ chat: fallbackBaseUrl }))
-  if (!origins.includes(new URL(safeUrl).origin)) {
+  if (!origins.includes(safeUrl.origin)) {
     return {
       ok: false,
       url: null,
@@ -121,12 +120,23 @@ export async function readProviderQuotas(
     }
   }
   const headers = buildQuotaHeaders(provider.headers, provider.authKind, apiKey)
-  const redact = providerErrorRedactor(apiKey, { ...provider, baseUrl: fallbackBaseUrl }, true)
-  const { url } = sanitizeUrlSecrets(safeUrl)
+  // An endpoint can use any parameter name. Cover both the wire spelling and the decoded value.
+  const queryValues = new Set(safeUrl.searchParams.values())
+  for (const pair of safeUrl.search.slice(1).split('&')) {
+    const separator = pair.indexOf('=')
+    if (separator >= 0) queryValues.add(pair.slice(separator + 1))
+  }
+  const redact = providerErrorRedactor(
+    apiKey,
+    { ...provider, baseUrl: fallbackBaseUrl },
+    true,
+    queryValues,
+  )
+  const url = safeUrl.origin + safeUrl.pathname
   const startedAt = Date.now()
 
   try {
-    const response = await fetchFn(safeUrl, {
+    const response = await fetchFn(safeUrl.href, {
       method: 'GET',
       headers,
       redirect: 'error',
