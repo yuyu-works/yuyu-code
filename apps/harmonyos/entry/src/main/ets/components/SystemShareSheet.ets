@@ -383,7 +383,8 @@ export struct SystemShareSheet {
     const ids = draft.sharedFileIds;
     const files = draft.attachments ?? [];
     const note = this.noteText;
-    const edited = !!draft.shareSends?.length || !!note.trim() || !!item.note.trim() || (ids !== undefined &&
+    const edited = this.store.sharedDraftNeedsConfirmation(id) || !!draft.shareSends?.length || !!note.trim() ||
+      !!item.note.trim() || (ids !== undefined &&
       (draft.text !== composeSharedPrompt(item.payload, '') || files.length !== item.payload.fileItems.length ||
         files.some((file: AttachmentRecord, i: number): boolean => file.id !== ids[i])));
     if (edited) {
