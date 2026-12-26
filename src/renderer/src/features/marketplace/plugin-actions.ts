@@ -56,6 +56,7 @@ export async function installPlan(
   const required = plan.requires?.flatMap((needed) => needed.plan?.token ?? []) ?? []
   const plugin = await scope.request('plugins.install', {
     token: plan.token,
+    shown: ['serverInputs'],
     ...(plan.recall ? { acceptRecall: plan.recall.id } : {}),
     ...(required.length > 0 ? { required } : {}),
   })
@@ -277,7 +278,7 @@ export async function applyHeldUpdate(
     const next = await scope.request('plugins.applyUpdate', {
       pluginId: plugin.id,
       updateToken: plugin.held?.updateToken,
-      shown: ['access'],
+      shown: ['access', 'serverInputs'],
     })
     scope.useMarketplaceStore.getState().putPlugin(next)
     toast(

@@ -513,6 +513,7 @@ export interface SettingsSnapshot {
 /** `plugins`: the change is the plugin service's own, the only one that may remove a plugin's items. */
 export type SettingsCall =
   | { kind: 'read' }
+  | { kind: 'confirmPluginKeys'; serverId: string; now: string[] }
   // `plugins` and `copies` are for the plugin and skill services' own patches.
   | { kind: 'change'; patch: SettingsPatch; plugins?: true; copies?: true }
   | { kind: 'addAgent'; harnessId: HarnessId; name: string; configDir: string }

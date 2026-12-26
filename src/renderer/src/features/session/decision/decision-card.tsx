@@ -21,6 +21,7 @@ import {
   type DecisionOption,
   type DecisionSnapshot,
 } from '@shared/decision'
+import { markHidden } from '@shared/hidden-text'
 import type { DecisionEntry } from '@shared/thread'
 import { host } from '@renderer/lib/host'
 import { isMac } from '@renderer/lib/platform'
@@ -375,7 +376,9 @@ export function DecisionFullCard({
                   {shown.answer.pendingDispatch
                     ? t('decision.undoGraceHint')
                     : shown.answer.device
-                      ? t('decision.answeredOnDevice', { device: shown.answer.device.name })
+                      ? t('decision.answeredOnDevice', {
+                          device: markHidden(shown.answer.device.name),
+                        })
                       : t('decision.sentBackToSession')}
                 </small>
               </div>
@@ -681,7 +684,9 @@ export const DecisionThreadCard = memo(function DecisionThreadCard({
             </span>
             {entry.version > 1 && <span className="ks-dec__version">v{entry.version}</span>}
             {entry.answer?.device && (
-              <span className="ks-dec-settled__device">· {entry.answer.device.name}</span>
+              <span className="ks-dec-settled__device">
+                · {markHidden(entry.answer.device.name)}
+              </span>
             )}
           </button>
           {entry.status === 'answered' && (

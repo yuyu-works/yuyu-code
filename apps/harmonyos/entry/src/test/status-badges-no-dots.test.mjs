@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { devicePreviewText } from '../main/ets/yuyu/YuyuDeviceText.ts';
 import { hostFilesCopy } from '../main/ets/yuyu/YuyuHostFilesText.ts';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import * as sessionInfo from '../main/ets/state/SessionInfoModel.ts';
@@ -70,7 +71,7 @@ function makeParts(extra = {}) {
     usageLimitsWindows: () => [],
     ...botHelpers,
     botWorkAskedInChats,
-    hostFilesCopy, yuyuUiCopy,
+    devicePreviewText, hostFilesCopy, yuyuUiCopy,
     ...teamText,
     usageLimitsText,
     $r: (name) => name,
