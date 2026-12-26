@@ -49,13 +49,19 @@ internal fun BotListRoute(
     onNavigate: (AppRoute) -> Unit,
     onBack: () -> Unit,
     dispatched: Boolean = false,
+    projectId: String? = null,
 ) {
     if (!homeCardsEnabled()) {
         if (dispatched) BotWorkRecordScreen(app, host, botId, onNavigate, onBack)
         else BotPageScreen(app, host, botId, onNavigate, onBack)
         return
     }
-    CardBotChatsPage(app, host, botId, onNavigate, onBack, dispatched, index = rememberDispatchedRows(app))
+    val index = rememberDispatchedRows(app)
+    // A removed project leaves the user on the Bot's unfiltered Dispatched tab.
+    val batch = projectId?.let { index.projects[it] }
+    key(host.id, botId, batch?.id, dispatched) {
+        CardBotChatsPage(app, host, botId, onNavigate, onBack, dispatched, index, batch)
+    }
 }
 
 @Composable

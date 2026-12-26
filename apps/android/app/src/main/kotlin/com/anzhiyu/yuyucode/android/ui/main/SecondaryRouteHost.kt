@@ -1011,6 +1011,7 @@ fun SecondaryRouteHost(
             if (host != null) {
                 BotListRoute(
                     dispatched = true,
+                    projectId = route.projectId,
                     app = app,
                     host = host,
                     botId = route.botId,
