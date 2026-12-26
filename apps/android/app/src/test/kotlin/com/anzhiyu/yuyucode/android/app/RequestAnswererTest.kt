@@ -125,6 +125,62 @@ class RequestAnswererTest {
     }
 
     @Test
+    fun batchRechecksEachPermissionBeforeDispatch() = runBlocking {
+        val channel = FixtureChannel().respondOk("permissions.respond")
+        val current = mutableMapOf<String, ThreadRequest.Permission>()
+        val answers = RequestAnswerer(
+            client = HostClient(channel),
+            scope = scope,
+            mayAuthorize = { _, _ -> error("Already verified") },
+            computerName = { "Test" },
+            currentRequest = { session, _ -> current[session] },
+        )
+        val targets = listOf("changed", "gone", "progress").map { id ->
+            current[id] = request
+            BatchPermissionTarget(id, id, request, answers)
+        }
+        var checks = 0
+        val result = executeBatchPermissionAnswers(targets, allow = true, verifyBatchAllow = {
+            checks++
+            current["changed"] = request.copy(tool = request.tool.copy(rawInput = """{"path":"other"}"""))
+            current.remove("gone")
+            current["progress"] = request.copy(tool = request.tool.copy(
+                status = ToolEntry.Status.IN_PROGRESS, content = listOf(ToolContent.Markdown("Running")),
+            ))
+            true
+        })
+        assertEquals(1, checks)
+        assertEquals(listOf("progress"), result.dispatchedIds)
+        assertEquals(1, channel.recorded.size)
+        assertFalse(answers.of("changed").hides(request))
+        assertFalse(answers.of("gone").hides(request))
+        assertTrue(answers.of("progress").hides(request))
+    }
+
+    @Test
+    fun memberOptionsRecheckTheOriginalCardAfterVerification() {
+        val progress = request.copy(tool = request.tool.copy(content = listOf(ToolContent.Markdown("Reading"))))
+        val changed = request.copy(tool = request.tool.copy(rawInput = """{"path":"docs/b"}"""))
+        for (current in listOf(changed, null, progress)) {
+            val gate = CompletableDeferred<Boolean>()
+            val channel = FixtureChannel().respondOk("permissions.respond")
+            val answers = RequestAnswerer(
+                client = HostClient(channel),
+                scope = scope,
+                mayAuthorize = { _, _ -> gate.await() },
+                computerName = { "Test" },
+                currentRequest = { _, _ -> current },
+            )
+            assertTrue(answers.answerPermissionOption(
+                "member", permission.requestId, options.first().id, allows = true, request = request,
+            ))
+            gate.complete(true)
+            assertEquals(if (current == progress) 1 else 0, channel.recorded.size)
+            assertEquals(current == progress, answers.of("member").hides(request))
+        }
+    }
+
+    @Test
     fun sessionOptionFromNotificationStillNeedsVerification() {
         val channel = FixtureChannel().respondOk("permissions.respond")
         var checks = 0
@@ -706,15 +762,6 @@ class RequestAnswererTest {
         val channelA = FixtureChannel().respondOk("permissions.respond")
         val channelB = FixtureChannel().fail("permissions.respond", "offline", "Computer offline")
         var perItemMayAllowCalls = 0
-        val answererA = answerer(channelA, mayAllow = {
-            perItemMayAllowCalls += 1
-            true
-        })
-        val answererB = answerer(channelB, mayAllow = {
-            perItemMayAllowCalls += 1
-            true
-        })
-
         val permA = ThreadRequest.Permission(
             tool = ToolEntry(id = "t-a", title = "Edit A", toolKind = ToolEntry.Kind.EDIT),
             permission = PendingPermission(requestId = "req-a", options = options),
@@ -723,6 +770,15 @@ class RequestAnswererTest {
             tool = ToolEntry(id = "t-b", title = "Edit B", toolKind = ToolEntry.Kind.EDIT),
             permission = PendingPermission(requestId = "req-b", options = options),
         )
+        fun batchAnswerer(channel: FixtureChannel, card: ThreadRequest.Permission) = RequestAnswerer(
+            client = HostClient(channel),
+            scope = scope,
+            mayAuthorize = { _, _ -> perItemMayAllowCalls++; true },
+            currentRequest = { _, _ -> card },
+            computerName = { "Test" },
+        )
+        val answererA = batchAnswerer(channelA, permA)
+        val answererB = batchAnswerer(channelB, permB)
         val targets = listOf(
             BatchPermissionTarget("e-a", "s-a", permA, answererA),
             BatchPermissionTarget("e-b", "s-b", permB, answererB),
@@ -1291,6 +1347,7 @@ class RequestAnswererTest {
                 )
             },
             computerName = { "Studio" },
+            currentRequest = { _, id -> request.takeIf { it.answerKey == id } },
         )
 
         val fullReq = ThreadRequest.BotTargetAccess(

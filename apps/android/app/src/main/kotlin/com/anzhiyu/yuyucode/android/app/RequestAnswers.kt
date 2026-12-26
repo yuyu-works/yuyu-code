@@ -335,18 +335,20 @@ class RequestAnswerer(
         )
     }
 
-    /** Notifications and member cards already have an option ID, without the rest of the card. */
+    /** Only notifications lack a complete card to compare after verification. */
     internal fun answerPermissionOption(
         sessionId: String,
         requestId: String,
         optionId: String,
         allows: Boolean,
+        request: ThreadRequest? = null,
         onAccepted: () -> Unit = {},
         onFailed: (String) -> Unit = {},
         onAnswered: (Any?) -> Unit = {},
     ): Boolean = send(
         sessionId = sessionId,
         requestId = requestId,
+        request = request,
         allows = allows || grantsSessionAccess(optionId),
         grantsFullAccess = grantsSessionAccess(optionId),
         call = { it.respondToPermission(sessionId, requestId, optionId) },
@@ -375,7 +377,8 @@ class RequestAnswerer(
         val key = sessionId to requestId
         if (!sending.add(key)) return false
         val checkAllow = allows && !skipVerification
-        val subject = if (checkAllow || grantsFullAccess) request?.approvalSubject() else null
+        val batchAllow = skipVerification && request is ThreadRequest.Permission
+        val subject = if (checkAllow || grantsFullAccess || batchAllow) request?.approvalSubject() else null
         onAccepted()
         scope.launch {
             try {
@@ -393,7 +396,8 @@ class RequestAnswerer(
                     }
                     if (!authorized) return@launch
                 }
-                fun changedWhileWaiting() = waited && currentRequest(sessionId, requestId)?.approvalSubject() != subject
+                fun changedWhileWaiting() = (waited || batchAllow) &&
+                    currentRequest(sessionId, requestId)?.approvalSubject() != subject
                 if (changedWhileWaiting()) return@launch
                 edit(sessionId) { it.copy(hidden = it.hidden + requestId, failures = it.failures - requestId) }
                 val result = try {
@@ -1082,15 +1086,15 @@ internal suspend fun executeBatchPermissionAnswers(
     if (allow && !verifyBatchAllow()) {
         return BatchPermissionDispatch(verified = false, dispatchedIds = emptyList())
     }
-    val dispatched = mutableListOf<String>()
     val failed = java.util.concurrent.ConcurrentHashMap<String, String>()
-    val pending = mutableListOf<CompletableDeferred<Unit>>()
+    val pending = mutableListOf<CompletableDeferred<String?>>()
     for (target in targets) {
         if (allow && target.request.tool.rawInput != null &&
             !buildPermissionRequestPresentation(target.request).fitsOneLine
         ) continue
         val (decision, payload) = batchPermissionAnswerSpec(target.request.permission, allow = allow) ?: continue
-        val done = CompletableDeferred<Unit>()
+        val done = CompletableDeferred<String?>()
+        var dispatchedId: String? = null
         val started = target.answerer.answer(
             sessionId = target.sessionId,
             request = target.request,
@@ -1098,21 +1102,21 @@ internal suspend fun executeBatchPermissionAnswers(
             payload = payload,
             skipVerification = allow,
             onFailed = { reason ->
+                dispatchedId = target.entryId
                 failed[target.entryId] = reason
                 onItemFailed(target.entryId, reason)
             },
-            onAnswered = { target.onAnswered() },
-            onSettled = { done.complete(Unit) },
+            onAnswered = {
+                dispatchedId = target.entryId
+                target.onAnswered()
+            },
+            onSettled = { done.complete(dispatchedId) },
         )
-        if (started) {
-            dispatched += target.entryId
-            pending += done
-        }
+        if (started) pending += done
     }
-    pending.awaitAll()
     return BatchPermissionDispatch(
         verified = true,
-        dispatchedIds = dispatched,
+        dispatchedIds = pending.awaitAll().filterNotNull(),
         failedIds = failed.toMap(),
     )
 }
