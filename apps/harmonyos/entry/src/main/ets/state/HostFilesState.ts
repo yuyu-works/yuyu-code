@@ -65,21 +65,29 @@ function validName(name: string, windows: boolean): boolean {
 export function uploadDestination(folder: string, projects: Project[], name: string): UploadTarget | undefined {
   const windows = /^[A-Za-z]:[\\/]/.test(folder) || folder.startsWith('\\\\');
   if (!validName(name, windows) || (!windows && !folder.startsWith('/'))) return undefined;
-  const full = windows ? folder.replace(/\\/g, '/') : folder;
-  if (full.split('/').some((s: string): boolean => s === '.' || s === '..')) return undefined;
-  const key = windows ? full.toLowerCase() : full;
+  const parts = (windows ? folder.replace(/\\/g, '/') : folder).replace(/\/+$/, '').split('/');
+  if (parts.some((s: string): boolean => s === '.' || s === '..')) return undefined;
   let best = -1;
   let target: UploadTarget | undefined;
   for (const project of projects) {
     if (!project.path || project.missing) continue;
-    const path = windows ? project.path.replace(/\\/g, '/').toLowerCase() : project.path;
-    const root = path.replace(/\/+$/, '');
-    if (root.length <= best || (key !== root && !key.startsWith(root + '/'))) continue;
-    const sub = full.slice(root.length + 1).replace(/\/+$/, '');
-    target = { projectPath: project.path, path: sub ? sub + '/' + name : name };
+    const path = windows ? project.path.replace(/\\/g, '/') : project.path;
+    const root = path.replace(/\/+$/, '').split('/');
+    if (root.length <= best || root.length > parts.length) continue;
+    if (!root.every((part: string, index: number): boolean =>
+      windows ? part.toLowerCase() === parts[index].toLowerCase() : part === parts[index])) continue;
+    target = { projectPath: project.path, path: parts.slice(root.length).concat([name]).join('/') };
     best = root.length;
   }
   return target;
+}
+
+function uploadPath(target: UploadTarget): string {
+  const root = target.projectPath;
+  if (/^[A-Za-z]:[\\/]/.test(root) || root.startsWith('\\\\') || root.startsWith('//')) {
+    return hostFolderJoin(root.replace(/\//g, '\\'), target.path.replace(/\//g, '\\'));
+  }
+  return hostFolderJoin(root, target.path);
 }
 
 function problem(error: Error): string {
@@ -301,7 +309,7 @@ export class HostFilesState {
         await this.mutate(visit, client, client.wire.filesUpload(dest.projectPath, dest.path), file.bytes);
       } catch (error) {
         if (!isFileConflictError(error) || !this.current(visit)) throw error;
-        if (!await confirm('replace', hostFolderJoin(this.path, file.name)) || !this.current(visit)) return false;
+        if (!await confirm('replace', uploadPath(dest)) || !this.current(visit)) return false;
         const now = this.target(file.name);
         if (now?.projectPath !== dest.projectPath || now.path !== dest.path ||
             this.store.requireHostClient(this.host) !== client) return false;

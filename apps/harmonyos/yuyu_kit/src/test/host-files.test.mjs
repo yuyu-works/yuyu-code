@@ -348,3 +348,27 @@ test('a mismatched listing or entry cannot redirect an operation away from the o
   await f.state.list('/p');
   assert.equal(f.state.listed, false);
 });
+
+for (const [projectPath, folder, expected] of [
+  ['C:\\İ', 'C:\\İ\\X', 'C:\\İ\\X\\a.txt'],
+  ['\\\\server\\İ', '\\\\server\\İ\\X', '\\\\server\\İ\\X\\a.txt'],
+  ['c:/Repo/', 'C:\\repo\\X', 'c:\\Repo\\X\\a.txt'],
+]) {
+  test('upload confirmation follows the wire target under ' + projectPath, async () => {
+    const f = phone('win', folder, 'win32');
+    f.projects = [{ path: projectPath }];
+    await f.state.start();
+    const base = f.answer;
+    f.answer = (m, p) => {
+      if (m !== 'files.upload') return base(m, p);
+      if (!p.replace) throw fail('conflict');
+      return null;
+    };
+    const prompts = [];
+    await f.state.upload(async () => ({ name: 'a.txt', bytes: Uint8Array.of(1) }),
+      async (action, path) => { prompts.push([action, path]); return true; });
+    const params = { projectPath, path: 'X/a.txt', source: { bytes: null } };
+    assert.deepEqual(f.changes().map(c => c.params), [params, { ...params, replace: true }]);
+    assert.deepEqual(prompts, [['replace', expected]]);
+  });
+}
