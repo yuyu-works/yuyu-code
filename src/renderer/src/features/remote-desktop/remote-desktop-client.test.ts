@@ -1952,8 +1952,6 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     if (end === 'cancel') pointer.onPointerCancel(event(0, 0))
     if (end === 'lost') pointer.onLostPointerCapture(event(0, 0))
     if (end === 'blur') pointer.blur()
-    pointer.onLostPointerCapture(outside)
-    pointer.onPointerUp(outside)
     const inputs = t.fake.sent.flatMap((m) => (m.type === 'input' ? [m.event] : []))
     expect(inputs).toMatchObject([
       { kind: 'mouseButton', button: 'right', action: 'down', x: 0.5, y: 0.5 },
@@ -1963,6 +1961,11 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     expect(t.fake.sent.filter((m) => m.type === 'input.releaseAll')).toHaveLength(
       end === 'up' ? 0 : 1,
     )
+
+    const sent = t.fake.sent.length
+    pointer.onLostPointerCapture(outside)
+    pointer.onPointerUp(outside)
+    expect(t.fake.sent).toHaveLength(sent)
   })
 
   it('renders at most ten times for 120 frames and repeated cursor reports in a second', async () => {
