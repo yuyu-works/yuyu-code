@@ -375,7 +375,7 @@ test('a slash command selected before the composer redraws survives a late compl
 function shell() {
   return {
     layoutMetrics: () => ({ isSplit: false, canDockSidebar: false }),
-    store: { activeSessionId: 'session', newlyPairedHostId: '', pairing: {}, frontPairingRequest: null },
+    store: { activeSessionId: 'session', newlyPairedHostId: '', pairing: {}, pairingReviews: [], frontPairingRequest: null },
     shareView: {}, teamStep: null, teamUnsupportedTarget: null,
   };
 }
@@ -503,4 +503,17 @@ test('a native confirmation releases capture before the dialog appears', async t
   complete();
   assert.deepEqual(changes, []);
   assert.deepEqual(calls.slice(-4), ['cancel', 'shutdown', 'unsubscribe', 'dialog']);
+});
+
+test('a pairing review that appears on its own stops the recording immediately', async t => {
+  const backSteps = new BackSteps();
+  const app = shell();
+  const draw = panels(t, backSteps, 'Index', app);
+  const { calls, changes, complete } = recordingBar(t, { backSteps });
+  await settled();
+  app.store.pairingReviews = ['pending'];
+  draw();
+  assert.deepEqual(calls.slice(-3), ['cancel', 'shutdown', 'unsubscribe']);
+  complete();
+  assert.deepEqual(changes, []);
 });
