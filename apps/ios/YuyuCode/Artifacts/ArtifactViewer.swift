@@ -67,6 +67,7 @@ final class ArtifactViewerModel {
   /// Whether it was in Recently deleted when it first showed here.
   private(set) var openedDeleted: Bool?
   var stopped = false
+  @ObservationIgnored weak var currentPage: WKWebView?
   private(set) var viewing = true
   @ObservationIgnored private var readNumber = 0
   var blocked: URL?
@@ -925,8 +926,11 @@ struct ArtifactViewer: View {
             layout: canvas, version: shown.version, controls: controls,
             safe: safe, topBar: topRoom, bottomBar: bottomRoom, chromeHidden: chromeHidden,
             author: { authorName($0) }
-          ) { page in
-            page.blank ? nil : pageFrame(configuration, url: model.handler.url(version: shown.version, page: page))
+          ) { [reload = model.reloads, canvasID = model.sheet] page in
+            guard !page.blank else { return nil }
+            return pageFrame(configuration, url: model.handler.url(version: shown.version, page: page)) {
+              webStopped(version: shown.version, reload: reload, canvasID: canvasID)
+            }
           }
           // Each canvas of a document opens fitted, as a canvas of its own.
           .id("\(model.reloads)/\(model.sheet ?? "")")
@@ -952,9 +956,9 @@ struct ArtifactViewer: View {
           configuration: configuration, origin: model.handler.origin,
           url: model.handler.url(version: shown.version, path: model.pagePath),
           onBlocked: { model.blocked = $0 },
-          onStopped: { [reload = model.reloads] in
-            guard model.viewing, model.shown?.version == shown.version, model.reloads == reload else { return }
-            model.stopped = true
+          onMount: { model.currentPage = $0 },
+          onStopped: { [reload = model.reloads] page in
+            webStopped(version: shown.version, reload: reload, page: page)
           }, onScroll: scrolled,
           pins: sheet == .comments ? Comments.pins(model.threads ?? []) : [],
           mark: { [handler = model.handler, path = model.pagePath] in handler.marks[path] }
@@ -994,12 +998,29 @@ struct ArtifactViewer: View {
     }
   }
 
-  private func pageFrame(_ configuration: WKWebViewConfiguration, url: URL) -> CanvasFrame {
+  /// Only the viewer knows whether the stopped web view still represents the visible version.
+  @MainActor
+  private func webStopped(version: Int, reload: Int, page: WKWebView? = nil, canvasID: String? = nil) {
+    guard showsPage, model.shown?.version == version, model.reloads == reload else { return }
+    if let page {
+      guard model.currentPage === page, model.shown?.kind == .page else { return }
+      let visible = page.visibleInArtifactViewer
+      model.stopped = true
+      guard visible else { return }
+    } else {
+      guard model.canvas != nil, model.sheet == canvasID, controls.pageStopped else { return }
+    }
+    NotificationCenter.default.post(name: Notification.Name("YuyuVisibleArtifactWebStopped"), object: nil)
+  }
+
+  private func pageFrame(
+    _ configuration: WKWebViewConfiguration, url: URL, onVisibleStop: @escaping () -> Void
+  ) -> CanvasFrame {
     let guardian = ArtifactWebGuard(origin: model.handler.origin)
     guardian.home = url
     guardian.onBlocked = { model.blocked = $0 }
     let view = ArtifactWeb.webView(configuration, guard: guardian)
-    return CanvasFrame(view: view, guardian: guardian)
+    return CanvasFrame(view: view, guardian: guardian, onVisibleStop: onVisibleStop)
   }
 
   // MARK: Bars

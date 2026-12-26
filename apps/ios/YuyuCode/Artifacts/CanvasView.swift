@@ -85,6 +85,7 @@ final class CanvasControls {
 struct CanvasFrame {
   let view: WKWebView
   let guardian: ArtifactWebGuard
+  let onVisibleStop: () -> Void
 
   func retire() {
     guardian.retire(view)
@@ -562,11 +563,16 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
     guard let frame = makeFrame?(layout.pages[index].page), let url = frame.guardian.home else { return nil }
     let guardian = frame.guardian
     guardian.onStopped = { [weak self, weak guardian] in
-      guard let self, let guardian, controls.view === self, live[index]?.guardian === guardian else { return }
-      stopped.insert(index)
+      guard let self, let guardian, controls.view === self, let current = live[index],
+        current.guardian === guardian, stopped.insert(index).inserted
+      else { return }
+      let visible = (controls.focused ?? selected) == index && current.view.visibleInArtifactViewer
       release(index)
       if controls.focused == index { focus(nil) }
-      if selected == index { controls.pageStopped = true }
+      if selected == index {
+        controls.pageStopped = true
+        if visible { current.onVisibleStop() }
+      }
     }
     opened.insert(index)
     live[index] = frame

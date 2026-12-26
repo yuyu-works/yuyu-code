@@ -2,13 +2,29 @@ import SwiftUI
 import WebKit
 import YuyuKit
 
+extension WKWebView {
+  /// Check the actual window at termination, before a canvas removes its stopped view.
+  var visibleInArtifactViewer: Bool {
+    guard let window, window.windowScene?.activationState == .foregroundActive else { return false }
+    var rect = convert(bounds, to: window)
+    var ancestor: UIView? = self
+    while let view = ancestor {
+      guard !view.isHidden, view.alpha > 0 else { return false }
+      if view.clipsToBounds { rect = rect.intersection(view.convert(view.bounds, to: window)) }
+      ancestor = view.superview
+    }
+    return !rect.intersection(window.bounds).isEmpty
+  }
+}
+
 /// A single page filling the screen, live and interactive.
 struct ArtifactPage: UIViewRepresentable {
   let configuration: WKWebViewConfiguration
   let origin: String
   let url: URL
   let onBlocked: (URL) -> Void
-  let onStopped: () -> Void
+  let onMount: (WKWebView) -> Void
+  let onStopped: (WKWebView) -> Void
   /// How far the page moved down since the last call; up is negative.
   var onScroll: ((CGFloat) -> Void)?
   /// The open comments' pins, while the comments show.
@@ -33,6 +49,7 @@ struct ArtifactPage: UIViewRepresentable {
       last = y
       MainActor.assumeIsolated { guardian?.onScroll?(delta) }
     }
+    onMount(view)
     load(view, guardian)
     return view
   }
@@ -44,7 +61,6 @@ struct ArtifactPage: UIViewRepresentable {
   func updateUIView(_ view: WKWebView, context: Context) {
     guard !context.coordinator.requests.invalidated else { return }
     context.coordinator.onBlocked = onBlocked
-    context.coordinator.onStopped = onStopped
     context.coordinator.onScroll = onScroll
     context.coordinator.pinMark = mark
     if context.coordinator.home != url { load(view, context.coordinator) }
@@ -59,7 +75,9 @@ struct ArtifactPage: UIViewRepresentable {
   private func load(_ view: WKWebView, _ guardian: ArtifactWebGuard) {
     guardian.home = url
     guardian.onBlocked = onBlocked
-    guardian.onStopped = onStopped
+    guardian.onStopped = { [weak view, onStopped] in
+      if let view { onStopped(view) }
+    }
     // Once loaded, the page's own ground runs under the glass bar instead of white, and the pins
     // come back on the page's new document.
     guardian.onLoaded = { [weak view, weak guardian] in
