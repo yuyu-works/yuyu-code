@@ -5,27 +5,38 @@ type Tracked = Readonly<
   Record<string, { record: { domain: string; itemId: string; deleted?: boolean } }>
 >
 
-/** Keep using a lone legacy entry's wire key and ETag, without creating a duplicate. */
+/** The two reads around a remote uninstall must agree even after its entry became a tombstone. */
 export function matchPluginIds(exported: ExportedSyncItems, items: Tracked): void {
-  const { plugins } = exported
-  if (!Object.keys(plugins).length) return
+  const { plugins, untouchedPlugins } = exported
+  const local = new Map(Object.keys(plugins).map((id) => [canonicalPluginId(id), id]))
+  if (!local.size) return
+  const matches = new Map<string, Tracked[string]['record']>()
   for (const { record } of Object.values(items)) {
-    if (record.domain !== 'plugins' || record.deleted) continue
-    const id = record.itemId
-    const canonical = canonicalPluginId(id)
-    const current = items[`plugins\0${canonical}`]
-    if (id === canonical || (current && !current.record.deleted)) continue
-    const local = plugins[canonical]
-    if (!local) continue
-    plugins[id] = { ...local, id }
-    delete plugins[canonical]
-    if (exported.untouchedPlugins?.includes(canonical)) exported.untouchedPlugins.push(id)
+    if (record.domain !== 'plugins') continue
+    const here = local.get(canonicalPluginId(record.itemId))
+    if (!here) continue
+    const current = matches.get(here)
+    if (
+      !current ||
+      (current.deleted && !record.deleted) ||
+      (current.deleted === record.deleted && record.itemId === here)
+    ) {
+      matches.set(here, record)
+    }
+  }
+  for (const [here, { itemId: id }] of matches) {
+    if (here === id) continue
+    plugins[id] = { ...plugins[here]!, id }
+    delete plugins[here]
+    if (untouchedPlugins?.includes(here)) untouchedPlugins.push(id)
   }
 }
 
-/** A second spelling may arrive before or after the list on disk was read. */
+/** Compare the same plugin under the requested key on both sides of the merge. */
 export function pluginAt(plugins: ExportedSyncItems['plugins'], id: string) {
-  return plugins[id] ?? plugins[canonicalPluginId(id)]
+  if (Object.hasOwn(plugins, id)) return plugins[id]
+  const local = plugins[canonicalPluginId(id)]
+  return local && { ...local, id }
 }
 
 /** Retiring one of two cloud keys must not uninstall the one plugin they refer to. */
