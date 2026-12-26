@@ -101,16 +101,18 @@ export struct UsageLimitsResetSheet {
       const code = await this.request.spend(target, this.spendReset);
       completed = code === 'reset';
       if (!completed) {
-        this.failure = code === 'unsupported' ? usageWords(this.language).unsupported :
-          usageLimitsSpendError(code, this.agentTitle(), this.language);
+        const words = usageWords(this.language);
+        if (code === 'unsupported') this.failure = words.unsupported;
+        else if (code === 'not_sent') this.failure = words.resetNotSent;
+        else if (code === 'other') this.failure = words.resetUnknown;
+        else this.failure = usageLimitsSpendError(code, this.agentTitle(), this.language);
       } else {
         try {
           await this.refreshAfterReset(card);
         } catch { /* refresh is best-effort */ }
       }
     } catch {
-      this.failure = usageLimitsText(this.language, "Couldn't confirm the reset. Try again to check the same request.",
-        '无法确认重置结果。请重试以查询同一请求。');
+      this.failure = usageWords(this.language).resetUnknown;
     } finally {
       this.busy = false;
       this.onBusyChange(false);

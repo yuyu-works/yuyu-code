@@ -3,7 +3,7 @@ import { showAppToast } from '../../components/ToastOverlay';
 import type { UsageFile } from '../../components/UsageExport';
 import { shareUsage } from '../../components/UsageShare';
 import type { AppStore } from '../../state/AppStore';
-import { HostCallError, isUnsentHostRequest } from '../../state/HostSessions';
+import { HostCallError, HostRequestNotStarted, isUnsentHostRequest } from '../../state/HostSessions';
 import { reportedPlans } from '../../state/UsageLimitsFeed';
 import type { UsageLimitsFeed } from '../../state/UsageLimitsFeed';
 import { usageLimitsSpendable } from '../../state/UsageLimitsModel';
@@ -61,7 +61,12 @@ export async function spendConfirmedReset(store: AppStore, feed: UsageLimitsFeed
   credit: string, request: string, valid: () => boolean): Promise<string> {
   if (!valid()) return 'no_credit';
   const id = target.hostId;
-  const plans = reportedPlans(id, await store.requestHost(id, 'agents.list', null, undefined, valid));
+  let plans: UsageLimitsCards;
+  try {
+    plans = reportedPlans(id, await store.requestHost(id, 'agents.list', null, undefined, valid));
+  } catch (error) {
+    return isUnknownMethodError(error) ? 'unsupported' : 'not_sent';
+  }
   if (!valid() || !resetCard(target, plans, credit)) return 'no_credit';
   return store.spendUsageReset(id, target.agentId, credit, request, feed);
 }
@@ -73,9 +78,15 @@ export async function checkUsageRecord(store: AppStore, target: UsageTarget, age
   return valid() && recordAvailable(target, status, agent);
 }
 
+export function usageDidNotRun(error: Error): boolean {
+  if (error instanceof HostRequestNotStarted || isUnsentHostRequest(error)) return true;
+  // A scan can report an internal error after it has already replaced part of the history.
+  return error instanceof HostCallError && ['busy', 'forbidden', 'restricted', 'invalid_params', 'permission_denied'].includes(error.code);
+}
+
 export function recordFailure(words: UsageWords, clear: boolean, sent: boolean, error: Error): string {
   if (isUnknownMethodError(error)) return words.unsupported;
-  const uncertain = sent && !(error instanceof HostCallError) && !isUnsentHostRequest(error);
+  const uncertain = sent && !usageDidNotRun(error);
   if (clear) return uncertain ? words.clearUnknown : words.clearFailed;
   return uncertain ? words.importUnknown : words.importFailed;
 }

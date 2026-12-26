@@ -10,7 +10,7 @@ import * as limitModel from '../main/ets/state/UsageLimitsModel.ts';
 import * as limitFormat from '../main/ets/state/UsageLimitsFormat.ts';
 import * as words from '../main/ets/yuyu/parity/YuyuUsageText.ts';
 import { parseUsageStatus } from '../main/ets/state/UsageProtocol.ts';
-import { HostCallError, isUnsentHostRequest } from '../main/ets/state/HostSessions.ts';
+import { HostCallError, HostRequestNotStarted, isUnsentHostRequest } from '../main/ets/state/HostSessions.ts';
 import { isUnknownMethodError } from '../main/ets/yuyu/YuyuServerCopy.ts';
 import { openApp } from './app-store.mjs';
 
@@ -49,7 +49,7 @@ function route(t, id = '', plans = new Map()) {
     },
   };
   const parts = {
-    ...limitModel, ...limitFormat, ...words, isUnknownMethodError, HostCallError, isUnsentHostRequest, parseUsageStatus,
+    ...limitModel, ...limitFormat, ...words, isUnknownMethodError, HostCallError, HostRequestNotStarted, isUnsentHostRequest, parseUsageStatus,
     scaledFont: n => n, util: { generateRandomUUID: () => 'TEST-ID' },
     UsageLimitsResetSheet: props => { reset = props; },
     showAppToast: message => toast.push(message),
@@ -418,7 +418,7 @@ for (const [action, method] of [['logs', 'usage.reimport'], ['clear', 'usage.cle
     for (const unknown of [false, true]) {
       const f = route(t, 'a');
       await settle();
-      intercept(f, method, () => { throw unknown ? new Error('timeout') : new HostCallError('bad', 'denied'); });
+      intercept(f, method, () => { throw unknown ? new Error('timeout') : new HostCallError('forbidden', 'denied'); });
       confirmRecords(f, action);
       await settle();
       assert.match(f.toast.at(-1), unknown ? /confirm whether/ : action === 'logs' ? /re-import logs/ : /clear usage/);
@@ -711,6 +711,50 @@ test('older computers are identified at the final read and at each usage action'
         assert.equal(f.toast.at(-1), words.usageWords('en').unsupported);
       }
       assert.equal(writes(f).length, failed === read ? 0 : 1);
+    }
+  }
+});
+
+test('a reply with an unknown outcome does not say that a reset was unused or a record was unchanged', async t => {
+  for (const [action, method] of [['reset', 'agents.spendReset'], ['logs', 'usage.reimport'], ['clear', 'usage.clearRecord']]) {
+    for (const reply of ['unrecognized', 'internal']) {
+      const f = route(t, 'a', new Map([['a', plan()]]));
+      await settle();
+      intercept(f, method, () => {
+        if (reply === 'internal') throw new HostCallError('internal', 'read failed');
+        return { code: 'new_outcome' };
+      });
+      if (action === 'reset') {
+        const sheet = f.openReset();
+        await sheet.confirm();
+        assert.match(sheet.failure, /confirm the reset.*same request/i);
+        assert.equal(f.toast.length, 0);
+      } else {
+        confirmRecords(f, action);
+        await settle();
+        assert.match(f.toast.at(-1), /confirm whether/);
+      }
+      assert.equal(writes(f).length, 1);
+    }
+  }
+});
+
+test('a failed final read or a canceled queue entry is distinct from a lost receipt', async t => {
+  for (const action of ['reset', 'clear', 'logs']) {
+    const f = route(t, 'a', new Map([['a', plan()]]));
+    await settle();
+    if (action === 'reset') {
+      intercept(f, 'agents.list', () => { throw new Error('timeout'); });
+      const sheet = f.openReset();
+      await sheet.confirm();
+      assert.match(sheet.failure, /not sent/i);
+      assert.deepEqual(writes(f), []);
+    } else {
+      intercept(f, action === 'clear' ? 'usage.clearRecord' : 'usage.reimport',
+        () => { throw new HostRequestNotStarted('Request timed out'); });
+      confirmRecords(f, action);
+      await settle();
+      assert.equal(f.toast.at(-1), action === 'clear' ? words.usageWords('en').clearFailed : words.usageWords('en').importFailed);
     }
   }
 });

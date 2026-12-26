@@ -19,7 +19,7 @@ import type { ThemePalette } from '../../theme/Palette';
 import type { AppLanguage } from '../../theme/Strings';
 import { isUnknownMethodError } from '../YuyuServerCopy';
 import { checkUsageRecord, exportUsageFile, logIdentity, recordAvailable, recordFailure, recordHost, resetCard,
-  spendConfirmedReset, UsageRecordsSheet } from './YuyuUsageActions';
+  spendConfirmedReset, usageDidNotRun, UsageRecordsSheet } from './YuyuUsageActions';
 import type { UsageTarget } from './YuyuUsageActions';
 import { usageWords } from './YuyuUsageText';
 import { planSummary, usageCalendar } from './YuyuUsageModel';
@@ -145,6 +145,9 @@ export struct YuyuUsageRoute {
         this.pending.add(request);
       }, canSend, write ? 'noReplay' : undefined);
       if (!valid()) throw new Error('Cancelled');
+      if (write && method !== 'agents.spendReset' && reply !== null && reply !== undefined) {
+        throw new Error('Unexpected usage receipt');
+      }
       if (method === 'agents.list') {
         reportedPlans(id, reply);
         this.failed.delete(id);
@@ -371,6 +374,7 @@ export struct YuyuUsageRoute {
       return await spendConfirmedReset(this.store, this.limits, target, credit, request, valid);
     } catch (error) {
       if (isUnknownMethodError(error)) return 'unsupported';
+      if (usageDidNotRun(error as Error)) return 'not_sent';
       throw error as Error;
     } finally {
       if (this.permitWrite === valid) this.permitWrite = undefined;

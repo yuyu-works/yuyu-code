@@ -35,6 +35,8 @@ export class UsageWords {
   notShared: string = 'File not shared. Try again.';
   saveFailed: string = 'Could not save the display preference.';
   resetDone: string = 'Reset applied.';
+  resetNotSent: string = 'Reset request not sent. Check the plan again.';
+  resetUnknown: string = "Couldn't confirm the reset. Check your credits first. Retrying here uses the same request.";
   changed: string = 'This choice is no longer available. Read usage again.';
   cancel: string = 'Cancel';
   close: string = 'Close';
@@ -43,10 +45,10 @@ export class UsageWords {
   reimport: string = 'Re-import';
   importing: string = 'Re-importing agent logs…';
   importFailed: string = "Couldn't re-import logs.";
-  importUnknown: string = "Couldn't confirm whether the logs were re-imported.";
+  importUnknown: string = "Couldn't confirm whether the logs were re-imported. Some records may have changed.";
   cleared: string = "Cleared Yuyu Code's usage record.";
   clearFailed: string = "Couldn't clear usage record.";
-  clearUnknown: string = "Couldn't confirm whether the usage record was cleared.";
+  clearUnknown: string = "Couldn't confirm whether the usage record was cleared. Check usage first.";
 
   requests(count: number): string { return count + (this === zh ? ' 次请求' : ' requests'); }
 
@@ -117,6 +119,8 @@ zh.unreported = '未报告额度';
 zh.notShared = '文件未分享，可重试。';
 zh.saveFailed = '无法保存显示方式。';
 zh.resetDone = '已应用额度重置。';
+zh.resetNotSent = '未发出重置请求，请重新核对套餐。';
+zh.resetUnknown = '无法确认重置结果，请先核对剩余次数。在此重试会沿用同一请求。';
 zh.changed = '此选项已不可用，请重新读取用量。';
 zh.cancel = '取消';
 zh.close = '关闭';
@@ -125,10 +129,10 @@ zh.notRead = '尚未读取';
 zh.reimport = '重新导入';
 zh.importing = '正在重新导入智能体日志…';
 zh.importFailed = '无法重新导入日志。';
-zh.importUnknown = '无法确认日志是否已重新导入。';
+zh.importUnknown = '无法确认日志是否已重新导入，部分记录可能已更改。';
 zh.cleared = '已清除鱼鱼 Code 的用量记录。';
 zh.clearFailed = '无法清除用量记录。';
-zh.clearUnknown = '无法确认用量记录是否已清除。';
+zh.clearUnknown = '无法确认用量记录是否已清除，请先核对记录。';
 zh.syncFailed = '日志同步失败。';
 
 export function usageWords(language: string): UsageWords {
