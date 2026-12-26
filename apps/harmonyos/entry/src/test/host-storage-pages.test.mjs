@@ -299,3 +299,59 @@ test('a failed reconnect scan still shows the uncertain cleanup result', async (
   assert.match(textOn(page), /未收到完整的清理结果/);
   page.aboutToDisappear();
 });
+
+function copyImport() {
+  const { HostImportSessionsPage } = load('pages/HostImportSessionsPage.ets', parts());
+  const sessions = ['held', 'ordinary'].map(key => ({
+    dedupeKey: key, title: key, harnessId: 'codex', acpSessionId: key, held: key === 'held',
+  }));
+  const writes = [];
+  const replies = [];
+  const props = computer(async (id, method, params) => {
+    if (!params.items) return { sessions };
+    writes.push(params.items);
+    const reply = Promise.withResolvers();
+    replies.push(reply);
+    return reply.promise;
+  });
+  return {
+    async enter() {
+      const page = open(HostImportSessionsPage, props);
+      await setImmediate();
+      return page;
+    },
+    async answer(index, code) {
+      replies[index].resolve({ results: writes[index].map(({ clientKey }) => code
+        ? { clientKey, ok: false, error: { code } } : { clientKey, ok: true }) });
+      await setImmediate();
+    },
+    forks: () => writes.flat().filter(item => item.fork === true).length,
+    writes,
+  };
+}
+
+for (const active of [true, false]) {
+  test('late fork success ' + (active ? 'after reopening' : 'between visits') + ' prevents another copy', async () => {
+    const host = copyImport();
+    const first = await host.enter();
+    button(first, 'held').press();
+    button(first, 'Import 1').press();
+    first.aboutToDisappear();
+    if (!active) await host.answer(0);
+    const page = await host.enter();
+    if (active) await host.answer(0);
+    const visible = page.model.rows.map(row => row.dedupeKey);
+    button(page, 'Refresh').press();
+    await setImmediate();
+    button(page, 'Select all').press();
+    button(page, 'Import ').press();
+    assert.equal(host.forks(), 1, 'late success allowed another fork');
+    assert.deepEqual(visible, ['ordinary']);
+    assert.deepEqual(host.writes[1].map(item => item.acpSessionId), ['ordinary']);
+    await host.answer(1);
+    page.aboutToDisappear();
+    const next = await host.enter();
+    assert.ok(button(next, 'held'), 'late success suppressed a later visit');
+    next.aboutToDisappear();
+  });
+}
