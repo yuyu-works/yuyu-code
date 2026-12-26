@@ -30,6 +30,18 @@ function sameChoice(a: UsageRange, b: UsageRange): boolean {
   return a.kind === b.kind && a.days === b.days && a.from === b.from && a.to === b.to;
 }
 
+export function effectiveUsageRange(choice: UsageRange, page: UsagePage | null): UsageRange {
+  if (!page?.cached) return choice;
+  const today = page.calendar.day(Date.now());
+  const requested = page.calendar.range(choice, today, page.summary.first);
+  if (requested.from === page.range.from && requested.to === page.range.to) return choice;
+  if (page.range.to === page.calendar.add(1, today) && page.range.from === page.calendar.add(-6, today)) {
+    return { kind: 'days', days: 7 };
+  }
+  // Custom filter bounds include the last day, while the page ends at the next midnight.
+  return { kind: 'custom', from: page.range.from, to: page.calendar.add(-1, page.range.to) };
+}
+
 /**
  * Re-slices a cached UsagePage (whose `days` span at least the 53-week heatmap window) to a newly
  * chosen range while the host is offline, preventing crashes or blank dashboards offline.

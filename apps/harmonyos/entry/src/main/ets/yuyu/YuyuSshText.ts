@@ -32,6 +32,16 @@ export function sshEditOnComputer(language: string): string {
   return language.toLowerCase().startsWith('zh') ? '请在电脑上编辑这条凭据。' : 'Edit this credential on the computer.';
 }
 
+export function sshDeleteCredentialTitle(label: string, language: string): string {
+  return language.toLowerCase().startsWith('zh') ? `删除凭据「${label}」？` : `Delete credential “${label}”?`;
+}
+
+export function sshDeleteCredentialMessage(language: string): string {
+  return language.toLowerCase().startsWith('zh')
+    ? '如果有服务器还在使用这条凭据，请先为它们指定其他凭据。'
+    : 'If any servers use this credential, assign them another one first.';
+}
+
 /** Status badge label for a Git-only SSH host probe result. */
 export function sshProbeGitOnlyBadgeText(language: string): string {
   return language.toLowerCase().startsWith('zh') ? '仅用于 Git' : 'Git only';
