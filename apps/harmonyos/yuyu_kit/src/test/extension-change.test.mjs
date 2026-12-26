@@ -23,7 +23,7 @@ import * as botHelpers from '../../../entry/src/main/ets/state/BotHelpers.ts';
 import * as drafts from '../../../entry/src/main/ets/state/ComposerDrafts.ts';
 import { normalizeLoadedDraft } from '../../../entry/src/main/ets/state/DraftTypes.ts';
 import * as sends from '../../../entry/src/main/ets/state/PendingSend.ts';
-import { HostCallError, HostSessions } from '../../../entry/src/main/ets/state/HostSessions.ts';
+import { HostCallError, HostSessions, isUnsentHostRequest } from '../../../entry/src/main/ets/state/HostSessions.ts';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
 import * as requestStore from '../../../entry/src/main/ets/state/RequestStore.ts';
 import { SessionSendCoordinator } from '../../../entry/src/main/ets/state/SessionSendCoordinator.ts';
@@ -118,6 +118,7 @@ function createAppStoreHarness() {
     withThread,
     HostCallError,
     HostSessions,
+    isUnsentHostRequest,
     showAppToast: () => {},
     askLinkConfirmation: () => true,
     writeAppearancePref: () => {},
@@ -168,7 +169,8 @@ function createAppStoreHarness() {
   const client = new HostSessions(
     hostId,
     'WorkMac',
-    async (raw) => {
+    async (raw, _upload, _onRawResponse, canSend) => {
+      if (canSend && !canSend()) throw new Error('Request cancelled');
       const req = JSON.parse(raw);
       rpcCalls.push(req);
       if (rpcHandler) {
@@ -1528,6 +1530,9 @@ test('undo targets one original host session and entry, locks double taps and wa
   assert.deepEqual(h.requests().map(r => r.params), [{ sessionId: h.rawSessionId, entryId: 'ext-1', locale: 'en' }]);
   assert.notEqual(h.entry().outcome.undone, true);
   assert.equal(h.state(), 'uncertain');
+  await h.undo();
+  assert.equal(h.state(), 'uncertain');
+  assert.equal(h.requests().length, 1);
   h.setSnapshot(undoSnapshot({ undone: true }, 2));
   await h.undo();
   assert.equal(h.entry().outcome.undone, true);
@@ -1539,7 +1544,30 @@ test('undo targets one original host session and entry, locks double taps and wa
   assert.equal(h.requests().length, 1);
 });
 
-test('a lost undo reply checks the current record before allowing a manual retry', async t => {
+test('an undo timeout keeps repeated status checks read-only until the record settles', async t => {
+  const h = await undoHarness(t);
+  h.setRpcHandler((req, client) => {
+    if (req.method !== 'market.undoExtensionChange') return false;
+    client.cancelRequest(req.id, 'Request timed out');
+    return true;
+  });
+  const snapshots = () => h.rpcCalls.filter(req => req.method === 'sessions.snapshot').length;
+  const before = snapshots();
+  for (let i = 1; i <= 3; i++) {
+    await h.undo();
+    assert.equal(h.entry().canUndo, true);
+    assert.equal(h.state(), 'uncertain');
+    assert.equal(h.requests().length, 1);
+    assert.equal(snapshots(), before + i);
+  }
+  h.setSnapshot(undoSnapshot({ undone: true }, 2));
+  await h.undo();
+  assert.equal(h.state(), 'idle');
+  assert.equal(h.entry().outcome.undone, true);
+  assert.equal(h.requests().length, 1);
+});
+
+test('a lost undo reply stays unconfirmed after reconnecting to an unchanged record', async t => {
   const h = await undoHarness(t);
   h.setRpcHandler(req => {
     if (req.method === 'market.undoExtensionChange') {
@@ -1555,13 +1583,53 @@ test('a lost undo reply checks the current record before allowing a manual retry
   h.setRpcHandler(null);
   await h.undo();
   assert.equal(h.requests().length, 1);
+  assert.equal(h.state(), 'uncertain');
+  h.setSnapshot(undoSnapshot({ undone: true }, 2));
+  await h.undo();
+  assert.equal(h.requests().length, 1);
+  assert.equal(h.entry().outcome.undone, true);
+  await h.store.loadSession(h.fullSessionId, true);
+  assert.equal(h.entry().canUndo, false);
+});
+
+test('only a local offline refusal proves that undo was never sent', async t => {
+  const h = await undoHarness(t);
+  h.setRpcHandler(req => {
+    if (req.method === 'market.undoExtensionChange') throw new Error('offline');
+  });
+  await h.undo();
   assert.equal(h.state(), 'retry');
+  h.setRpcHandler((req, client) => {
+    if (req.method !== 'market.undoExtensionChange') return false;
+    client.receive({ type: 'error', id: req.id, error: { code: 'internal', message: 'offline' } });
+    return true;
+  });
+  await h.undo();
+  assert.equal(h.state(), 'uncertain');
+  await h.undo();
+  assert.equal(h.requests().length, 2);
+});
+
+test('a blocked undo or an explicit host rejection permits a fresh tap', async t => {
+  const h = await undoHarness(t);
+  h.client.isAppLocked = () => true;
+  await h.undo();
+  assert.equal(h.state(), 'retry');
+  h.client.isAppLocked = () => false;
+  assert.equal(h.requests().length, 0);
+  h.setRpcHandler((req, client) => {
+    if (req.method !== 'market.undoExtensionChange') return false;
+    client.receive({ type: 'error', id: req.id, error: { code: 'unavailable', message: 'Undo failed' } });
+    return true;
+  });
+  await h.undo();
+  assert.equal(h.requests().length, 1);
+  assert.equal(h.state(), 'retry');
+  h.setRpcHandler(null);
   h.setSnapshot(undoSnapshot({ undone: true }, 2));
   await h.undo();
   assert.equal(h.requests().length, 2);
   assert.equal(h.entry().outcome.undone, true);
-  await h.store.loadSession(h.fullSessionId, true);
-  assert.equal(h.entry().canUndo, false);
 });
 
 test('a conflict refreshes remote undo or stale state, and permission errors stay visible', async t => {

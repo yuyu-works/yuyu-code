@@ -711,7 +711,7 @@ import {
 } from './BotHelpers';
 import type { BotHandoffTasks, PendingBotAsk, WaitingBotWorkItem } from './BotHelpers';
 import type { ImportCopies } from './HostImportState';
-import { HostCallError, HostSessions } from './HostSessions';
+import { HostCallError, HostSessions, isUnsentHostRequest } from './HostSessions';
 import type { HostFilesView } from './HostFilesState';
 import { slowConnectionBannerText } from '../yuyu/YuyuPendingText';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
@@ -7803,13 +7803,17 @@ export class AppStore implements BotGrantLabelStore {
     const key = this.extensionUndoKey(sessionId, entryId);
     this.extensionUndos = recordSet<ExtensionUndoState>(this.extensionUndos, key, 'busy');
     let next: ExtensionUndoState = 'uncertain';
-    let acknowledged = false;
     try {
-      // An uncertain receipt only permits a read. A second write needs a fresh record and another tap.
+      // The host can still be undoing the change while a snapshot says it is undoable.
       if (state !== 'uncertain') {
+        let passedSendCheck = false;
         try {
-          await target.client.call(target.client.wire.undoExtensionChange(target.id, entryId), undefined, canSend);
-          acknowledged = true;
+          const request = target.client.wire.undoExtensionChange(target.id, entryId);
+          await target.client.call(request, undefined, (): boolean => {
+            // The link checks this once, after the app lock and before the first write.
+            passedSendCheck = canSend();
+            return passedSendCheck;
+          });
         } catch (error) {
           if (error instanceof HostCallError) {
             if (error.code === 'permission_denied' || error.code === 'denied' || error.code === 'restricted' || error.code === 'forbidden') {
@@ -7820,7 +7824,12 @@ export class AppStore implements BotGrantLabelStore {
             else if (error.code === 'unknown_method' || error.code === 'method_not_found') {
               next = 'unsupported';
               return;
+            } else if (error.code === 'unavailable' || error.code === 'invalid_params' || error.code === 'not_found') {
+              next = 'retry';
             }
+          } else if (!passedSendCheck || isUnsentHostRequest(error as Error)) {
+            next = 'retry';
+            return;
           }
         }
       }
@@ -7834,7 +7843,6 @@ export class AppStore implements BotGrantLabelStore {
       if (!current() || !update.thread) return;
       const refreshed = entry();
       if (refreshed?.outcome?.undone || refreshed?.outcome?.stale) next = 'idle';
-      else if (next !== 'conflict' && !acknowledged && refreshed?.canUndo) next = 'retry';
     } catch {
       // Keep the read-only status check available across a reconnect.
     } finally {
