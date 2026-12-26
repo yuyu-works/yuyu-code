@@ -289,7 +289,6 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'sessions.copyBotWork': AGENT_MS,
   'sessions.deleteBotWork': AGENT_MS,
   'sessions.botWorkDelivery': AGENT_MS,
-  'sessions.rereadHistory': AGENT_MS,
   'sessions.branches': AGENT_MS,
   'sessions.switchBranch': AGENT_MS,
   'worktrees.inspect': AGENT_MS,

@@ -220,3 +220,18 @@ test('a click goes out with the count it has, and without one that is out of ran
     }
   }
 });
+
+test('only the desktop control stream offers clipboard sharing', async t => {
+  const { opens } = await pair(t);
+  assert.equal(opens[0].meta.clipboard, true);
+  assert.equal(opens[1].meta.clipboard, undefined);
+});
+
+test('clipboard parts stop at the input gate when control ends', async t => {
+  const { session, controls } = await pair(t);
+  const part = { type: 'clipboard', id: 0, part: 0, parts: 1, text: 'paste', paste: true };
+  await session.clipboard(part);
+  await session.setMode('view');
+  await assert.rejects(session.clipboard(part), /view-only/);
+  assert.deepEqual(controls.filter(message => message.type === 'clipboard'), [part]);
+});

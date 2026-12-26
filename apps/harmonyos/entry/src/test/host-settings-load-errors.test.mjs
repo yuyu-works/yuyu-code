@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as artifactsProtocol from '../main/ets/state/ArtifactsProtocol.ts';
-import { HostSessions } from '../main/ets/state/HostSessions.ts';
+import { HostSessions, isUnsentHostRequest } from '../main/ets/state/HostSessions.ts';
 import * as mobileDeviceProblems from '../main/ets/state/MobileDeviceProblems.ts';
 import * as mobileDeviceProtocol from '../main/ets/state/MobileDeviceProtocol.ts';
 import * as providerEdits from '../main/ets/state/ProviderEdits.ts';
@@ -30,6 +30,7 @@ afterEach(async () => {
 });
 
 const parts = {
+  isUnsentHostRequest,
   ...kit,
   ...serverCopy,
   ...artifactsProtocol,
@@ -59,6 +60,8 @@ const { HostArtifactsPermissionsPage } = load('pages/HostArtifactsPermissionsPag
 const { HostDevicesSettingsPage } = load('pages/HostDevicesSettingsPage.ets', parts);
 const { HostNotificationsSettingsPage } = load('pages/HostNotificationsSettingsPage.ets', parts);
 const { HostSharingSettingsPage } = load('pages/HostSharingSettingsPage.ets', parts);
+Object.assign(parts, load('state/SshConfigImport.ets', parts));
+Object.assign(parts, load('components/SshConfigImportSheet.ets', parts));
 const { SshServersPage } = load('pages/SshServersPage.ets', parts);
 Object.assign(parts, load('components/ProviderAgents.ets', parts));
 const { ModelProvidersPage } = load('pages/ModelProvidersPage.ets', parts);
@@ -158,14 +161,14 @@ function paired(handlers = {}, { online = true } = {}) {
   setOnline(online);
   const mac = { store, asked: [], handlers: { ...handlers }, setOnline };
   const client = new HostSessions('h1', 'Studio Mac', async (raw) => {
-    const { id, method } = JSON.parse(raw);
+    const { id, method, params } = JSON.parse(raw);
     mac.asked.push(method);
     const reply = (rest) => client.receive(JSON.parse(JSON.stringify({ id, ...rest })));
     const handler = mac.handlers[method];
     if (handler === undefined) {
       return reply({ type: 'error', error: { code: 'unknown_method', message: `Unknown method "${method}"` } });
     }
-    const outcome = typeof handler === 'function' ? await handler() : handler;
+    const outcome = typeof handler === 'function' ? await handler(params) : handler;
     if (outcome && outcome.__error !== undefined) {
       return reply({ type: 'error', error: outcome.__error });
     }
@@ -456,6 +459,369 @@ test('SshServersPage shows error + Retry instead of empty list, keeps prior list
   });
   const emptyPage = await openPage(SshServersPage, emptyMac, 'en');
   assert.ok(textOn(emptyPage).includes(pt.sshEmptyServers), textOn(emptyPage));
+});
+
+const SSH_WEB = {
+  alias: 'web', username: 'user', host: 'web.example', port: 2222, jumpAlias: 'gateway',
+  source: 'ssh_config', configFile: 'config.d/web', future: { extra: true },
+};
+
+test('SSH import stays hidden on old computers and distinguishes timeouts, unreadable and empty configs', async () => {
+  const title = 'Import from SSH config';
+  const mac = paired({ 'sshVault.get': SSH_VAULT });
+  const page = await openPage(SshServersPage, mac);
+  assert.ok(!textOn(page).includes(title));
+  mac.handlers['sshVault.discoverConfig'] = rpcError('timeout', 'Unknown method');
+  await page.reloadAll();
+  await settled();
+  const beforeOpen = mac.asked.length;
+  await press(page, title);
+  assert.deepEqual(mac.asked.slice(beforeOpen), ['sshVault.discoverConfig']);
+  mac.handlers['sshVault.discoverConfig'] = { state: 'failed', reason: 'denied' };
+  await press(page, 'Retry');
+  assert.match(textOn(page), /denied/);
+  mac.handlers['sshVault.discoverConfig'] = { state: 'ok', candidates: [] };
+  await press(page, 'Retry');
+  assert.match(textOn(page), /No servers in/);
+  page.lang = 'zh-CN';
+  assert.match(textOn(page), /没有服务器/);
+});
+
+test('SSH imports a filtered selection unchanged once, closes and shows the updated vault', async () => {
+  const answer = Promise.withResolvers();
+  let sent;
+  const mac = paired({
+    'sshVault.get': { ...SSH_VAULT, enabled: false },
+    'sshVault.discoverConfig': { state: 'ok', candidates: [
+      SSH_WEB, { ...SSH_WEB, alias: 'old', alreadyAdded: true },
+      { ...SSH_WEB, alias: 'repo', gitOnly: true }, { ...SSH_WEB, alias: 'other', jumpAlias: 'elsewhere' }],
+      nonAsciiHosts: ['主机'] },
+    'sshVault.importServers': params => { sent = params; return answer.promise; },
+  });
+  const page = await openPage(SshServersPage, mac, 'zh-CN');
+  await press(page, '从 SSH 配置导入');
+  for (const word of ['user@web.example:2222', 'gateway', '已添加', '只用来收发代码', '主机', '名字里有中文等字符，导不进来']) {
+    assert.ok(textOn(page).includes(word), word);
+  }
+  assert.ok(!controls(page).some(c => c.label.startsWith('old ')));
+  assert.ok(!textOn(page).includes(SSH_WEB.configFile));
+  all(page, 'TextInput')[0].onChange[0]('gate');
+  assert.ok(!textOn(page).includes('elsewhere'));
+  await press(page, '全选');
+  const submit = controls(page).find(c => c.label === '导入 1 台');
+  assert.ok(submit, textOn(page));
+  submit.press();
+  submit.press();
+  await settled();
+  assert.deepEqual(sent, { candidates: [SSH_WEB] });
+  assert.equal(mac.asked.filter(m => m === 'sshVault.importServers').length, 1);
+  const added = { ...SSH_WEB, id: 'w', alias: 'new-web' };
+  mac.handlers['sshVault.get'] = { ...SSH_VAULT, servers: [added] };
+  answer.resolve({ imported: [added], skipped: [] });
+  await settled();
+  assert.equal(all(page, 'TextInput').length, 0);
+  assert.match(textOn(page), /new-web/);
+});
+
+async function chooseSshServer() {
+  const mac = paired({
+    'sshVault.get': SSH_VAULT,
+    'sshVault.discoverConfig': { state: 'ok', candidates: [SSH_WEB] },
+  });
+  const page = await openPage(SshServersPage, mac);
+  await press(page, 'Import from SSH config');
+  await press(page, 'Select all');
+  return { mac, page };
+}
+
+function sshSheetOptions(page) {
+  return all(page, 'Column').find(c => c.bindSheet?.[0]).bindSheet[2];
+}
+
+function startSshSwipe(page) {
+  const options = sshSheetOptions(page);
+  assert.equal(options.onWillDismiss, undefined);
+  options.onWillDisappear?.();
+  // A swipe writes back the binding and unmounts the sheet when the animation ends.
+  return () => {
+    page.importOpen = false;
+    assert.equal(all(page, 'SshConfigImportSheet').length, 0);
+  };
+}
+
+async function closeSshSheet(page) {
+  const options = sshSheetOptions(page);
+  await press(page, 'Close');
+  assert.equal(page.importOpen, false);
+  options.onWillDisappear?.();
+}
+
+test('SSH swipe cancels a check that answers before the sheet unmounts', async () => {
+  const { mac, page } = await chooseSshServer();
+  const check = Promise.withResolvers();
+  mac.handlers['sshVault.get'] = () => check.promise;
+  await press(page, 'Import 1');
+  assert.equal(page.importer.phase, 'checking');
+  const finishSwipe = startSshSwipe(page);
+  check.resolve(SSH_VAULT);
+  await settled();
+  assert.equal(mac.asked.filter(m => m === 'sshVault.importServers').length, 0);
+  finishSwipe();
+});
+
+test('SSH swipe preserves skips that arrive before the sheet unmounts', async () => {
+  const { mac, page } = await chooseSshServer();
+  const answer = Promise.withResolvers();
+  mac.handlers['sshVault.importServers'] = () => answer.promise;
+  await press(page, 'Import 1');
+  assert.equal(page.importer.phase, 'sending');
+  const finishSwipe = startSshSwipe(page);
+  answer.resolve({ imported: [], skipped: ['web'] });
+  await settled();
+  assert.deepEqual(page.importer.skipped.map(row => row.alias), ['web']);
+  finishSwipe();
+  await press(page, 'Import from SSH config');
+  assert.match(textOn(page), /Skipped servers.*web.*rejected/);
+  assert.equal(mac.asked.filter(m => m === 'sshVault.importServers').length, 1);
+});
+
+test('SSH swipe keeps an uncertain outcome received during the exit animation', async () => {
+  const { mac, page } = await chooseSshServer();
+  const answer = Promise.withResolvers();
+  mac.handlers['sshVault.importServers'] = () => answer.promise;
+  await press(page, 'Import 1');
+  assert.equal(page.importer.phase, 'sending');
+  const finishSwipe = startSshSwipe(page);
+  answer.resolve(rpcError('timeout', 'timeout'));
+  await settled();
+  assert.equal(page.importer.uncertain, true);
+  finishSwipe();
+  await press(page, 'Import from SSH config');
+  assert.match(textOn(page), /The import may have gone through/);
+  assert.equal(mac.asked.filter(m => m === 'sshVault.importServers').length, 1);
+});
+
+test('SSH Close cancels the check before the write even if the sheet is still disappearing', async () => {
+  const { mac, page } = await chooseSshServer();
+  const check = Promise.withResolvers();
+  mac.handlers['sshVault.get'] = () => check.promise;
+  await press(page, 'Import 1');
+  assert.equal(page.importer.phase, 'checking');
+  await closeSshSheet(page);
+  check.resolve(SSH_VAULT);
+  await settled();
+  assert.ok(!mac.asked.includes('sshVault.importServers'));
+});
+
+test('SSH Close leaves a sent import running and the late reply updates the page', async () => {
+  const { mac, page } = await chooseSshServer();
+  const answer = Promise.withResolvers();
+  mac.handlers['sshVault.importServers'] = () => answer.promise;
+  await press(page, 'Import 1');
+  assert.equal(page.importer.phase, 'sending');
+  await closeSshSheet(page);
+  assert.equal(all(page, 'SshConfigImportSheet').length, 0);
+  const added = { ...SSH_WEB, id: 'new' };
+  mac.handlers['sshVault.get'] = { ...SSH_VAULT, servers: [added] };
+  answer.resolve({ imported: [added], skipped: [] });
+  await settled();
+  assert.match(textOn(page), /web.example/);
+  await press(page, 'Import from SSH config');
+  assert.equal(all(page, 'TextInput').length, 1);
+});
+
+test('SSH swipe and reopen show the same import, then show background skips once', async () => {
+  const { mac, page } = await chooseSshServer();
+  const answer = Promise.withResolvers();
+  mac.handlers['sshVault.importServers'] = () => answer.promise;
+  await press(page, 'Import 1');
+  const finishSwipe = startSshSwipe(page);
+  finishSwipe();
+  const requests = mac.asked.length;
+  await press(page, 'Import from SSH config');
+  assert.match(textOn(page), /Importing/);
+  assert.equal(mac.asked.length, requests);
+  assert.ok(!controls(page).some(c => c.label === 'Import 1'));
+  await closeSshSheet(page);
+  answer.resolve({ imported: [], skipped: ['web'] });
+  await settled();
+  assert.equal(all(page, 'SshConfigImportSheet').length, 0);
+  const beforeResults = mac.asked.length;
+  await press(page, 'Import from SSH config');
+  assert.deepEqual(mac.asked.slice(beforeResults), ['sshVault.discoverConfig']);
+  assert.match(textOn(page), /Skipped servers.*web.*rejected/);
+  await closeSshSheet(page);
+  await press(page, 'Import from SSH config');
+  assert.doesNotMatch(textOn(page), /Skipped servers/);
+  assert.equal(all(page, 'TextInput').length, 1);
+  assert.equal(mac.asked.filter(m => m === 'sshVault.importServers').length, 1);
+});
+
+test('SSH closing during refresh preserves the receipt and retries only the failed read', async () => {
+  const { mac, page } = await chooseSshServer();
+  const refresh = Promise.withResolvers();
+  mac.handlers['sshVault.importServers'] = () => {
+    mac.handlers['sshVault.get'] = () => refresh.promise;
+    return { imported: [], skipped: ['web'] };
+  };
+  await press(page, 'Import 1');
+  assert.equal(page.importer.phase, 'refreshing');
+  await closeSshSheet(page);
+  assert.equal(all(page, 'SshConfigImportSheet').length, 0);
+  const count = mac.asked.length;
+  await press(page, 'Import from SSH config');
+  assert.equal(page.importer.phase, 'refreshing');
+  refresh.resolve(rpcError('timeout', 'timeout'));
+  await settled();
+  await closeSshSheet(page);
+  await press(page, 'Import from SSH config');
+  assert.match(textOn(page), /refresh the server list/);
+  assert.equal(mac.asked.length, count);
+  mac.handlers['sshVault.get'] = SSH_VAULT;
+  await press(page, 'Retry');
+  assert.deepEqual(mac.asked.slice(count), ['sshVault.get']);
+  assert.match(textOn(page), /Skipped servers.*web/);
+});
+
+test('SSH shows background skips even when discovery fails', async () => {
+  const { mac, page } = await chooseSshServer();
+  const answer = Promise.withResolvers();
+  mac.handlers['sshVault.importServers'] = () => answer.promise;
+  await press(page, 'Import 1');
+  await closeSshSheet(page);
+  assert.equal(all(page, 'SshConfigImportSheet').length, 0);
+  answer.resolve({ imported: [], skipped: ['web'] });
+  await settled();
+  mac.handlers['sshVault.discoverConfig'] = { state: 'failed', reason: 'denied' };
+  await press(page, 'Import from SSH config');
+  assert.match(textOn(page), /Skipped servers.*web/);
+  assert.equal(page.importer.phase, 'failed');
+  await closeSshSheet(page);
+  await press(page, 'Import from SSH config');
+  assert.match(textOn(page), /denied/);
+  assert.doesNotMatch(textOn(page), /Skipped servers/);
+});
+
+test('SSH first open after deleting an added server lets the user pick it again', async () => {
+  const saved = { ...SSH_WEB, id: 'w' };
+  const mac = paired({
+    'sshVault.get': { ...SSH_VAULT, servers: [saved] },
+    'sshVault.discoverConfig': { state: 'ok', candidates: [{ ...SSH_WEB, alreadyAdded: true }] },
+    'sshVault.deleteServers': { ...SSH_VAULT, servers: [] },
+  });
+  const page = await openPage(SshServersPage, mac);
+  assert.ok(page.importer.added(0));
+  page.openServerDetail(page.vault.servers[0]);
+  await page.confirmDeleteServer();
+  assert.equal(page.vault.servers.length, 0);
+  mac.handlers['sshVault.discoverConfig'] = { state: 'ok', candidates: [SSH_WEB] };
+  await press(page, 'Import from SSH config');
+  await press(page, 'Select all');
+  assert.ok(controls(page).some(c => c.label === 'Import 1'));
+  assert.deepEqual(mac.asked.slice(-2), ['sshVault.deleteServers', 'sshVault.discoverConfig']);
+});
+
+test('SSH reopening during discovery waits for the same read without showing stale candidates', async () => {
+  const mac = paired({
+    'sshVault.get': SSH_VAULT,
+    'sshVault.discoverConfig': { state: 'ok', candidates: [SSH_WEB] },
+  });
+  const page = await openPage(SshServersPage, mac);
+  const discovery = Promise.withResolvers();
+  mac.handlers['sshVault.discoverConfig'] = () => discovery.promise;
+  const count = mac.asked.length;
+  await press(page, 'Import from SSH config');
+  assert.doesNotMatch(textOn(page), /web.example/);
+  await closeSshSheet(page);
+  await press(page, 'Import from SSH config');
+  assert.deepEqual(mac.asked.slice(count), ['sshVault.discoverConfig']);
+  discovery.resolve({ state: 'ok', candidates: [{ ...SSH_WEB, host: 'fresh.example' }] });
+  await settled();
+  assert.match(textOn(page), /fresh.example/);
+});
+
+test('SSH closing and reopening reads a fresh configuration and clears the old selection', async () => {
+  const mac = paired({
+    'sshVault.get': SSH_VAULT,
+    'sshVault.discoverConfig': { state: 'ok', candidates: [SSH_WEB] },
+  });
+  const page = await openPage(SshServersPage, mac);
+  await press(page, 'Import from SSH config');
+  await press(page, 'Select all');
+  await closeSshSheet(page);
+  textOn(page);
+  mac.handlers['sshVault.discoverConfig'] = { state: 'ok', candidates: [{ ...SSH_WEB, host: 'new.example' }] };
+  await press(page, 'Import from SSH config');
+  assert.match(textOn(page), /new.example/);
+  assert.ok(!controls(page).some(c => c.label === 'Import 1'));
+});
+
+test('SSH keeps skipped hosts and their reasons on the sheet', async () => {
+  const mac = paired({
+    'sshVault.get': SSH_VAULT,
+    'sshVault.discoverConfig': { state: 'ok', candidates: [SSH_WEB, { ...SSH_WEB, alias: 'invalid', port: -1 }] },
+    'sshVault.importServers': () => {
+      mac.handlers['sshVault.get'] = { ...SSH_VAULT, servers: [{ ...SSH_WEB, id: 'w' }] };
+      return { imported: [], skipped: ['web', 'invalid'] };
+    },
+  });
+  const page = await openPage(SshServersPage, mac, 'zh-CN');
+  await press(page, '从 SSH 配置导入');
+  await press(page, '全选');
+  await press(page, '导入 2 台');
+  assert.match(textOn(page), /web.*已经有了.*invalid.*名字、地址或端口电脑不收/);
+  page.lang = 'en';
+  assert.match(textOn(page), /Already added/);
+});
+
+test('SSH distinguishes a local refusal from a lost import reply', async () => {
+  const { mac, page } = await chooseSshServer();
+  const client = mac.store.clients.get('h1');
+  const send = client.send;
+  client.send = async raw => {
+    if (JSON.parse(raw).method === 'sshVault.importServers') throw new Error('offline');
+    return send(raw);
+  };
+  await press(page, 'Import 1');
+  assert.equal(mac.asked.includes('sshVault.importServers'), false);
+  assert.match(textOn(page), /Import request was not sent/);
+  assert.doesNotMatch(textOn(page), /may have gone through/);
+  page.lang = 'zh-CN';
+  assert.match(textOn(page), /导入请求没有发出去/);
+  assert.doesNotMatch(textOn(page), /不知道导进去没有/);
+  client.send = send;
+  mac.handlers['sshVault.importServers'] = () => { throw new Error('Request cancelled'); };
+  await press(page, '导入 1 台');
+  assert.match(textOn(page), /不知道导进去没有/);
+  assert.doesNotMatch(textOn(page), /导入请求没有发出去/);
+  assert.equal(mac.asked.filter(m => m === 'sshVault.importServers').length, 1);
+});
+
+test('SSH shows the uncertain outcome and reloads the config on reconnect without replay', async () => {
+  const answer = Promise.withResolvers();
+  const mac = paired({
+    'sshVault.get': SSH_VAULT,
+    'sshVault.discoverConfig': { state: 'ok', candidates: [SSH_WEB] },
+    'sshVault.importServers': () => answer.promise,
+  });
+  const page = await openPage(SshServersPage, mac, 'zh-CN');
+  const discoveries = () => mac.asked.filter(m => m === 'sshVault.discoverConfig').length;
+  assert.equal(discoveries(), 1);
+  await press(page, '从 SSH 配置导入');
+  assert.equal(discoveries(), 2);
+  await press(page, '全选');
+  await press(page, '导入 1 台');
+  mac.setOnline(false);
+  assert.match(textOn(page), /不知道导进去没有/);
+  mac.handlers['sshVault.discoverConfig'] = { state: 'ok', candidates: [
+    { ...SSH_WEB, alreadyAdded: true }, { ...SSH_WEB, alias: 'next', host: 'next.example' }] };
+  mac.setOnline(true);
+  answer.resolve({ imported: [SSH_WEB], skipped: [] });
+  await settled();
+  assert.match(textOn(page), /已添加.*next.example/);
+  assert.equal(mac.asked.filter(m => m === 'sshVault.importServers').length, 1);
+  assert.equal(discoveries(), 3);
+  assert.ok(!controls(page).some(c => c.label.startsWith('导入 ')));
 });
 
 test('ModelProvidersPage shows error + Retry without empty card, keeps prior list, handles older host', async () => {

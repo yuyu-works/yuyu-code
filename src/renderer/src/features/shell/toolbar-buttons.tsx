@@ -1,3 +1,4 @@
+import { Badge } from '@renderer/components/ui/badge'
 import { useState, type ReactElement, type ReactNode } from 'react'
 import {
   Activity01Icon,
@@ -528,16 +529,20 @@ function ToolbarMoreButtonMenu({ folded }: { folded: readonly ToolbarItem[] }) {
                 <MenuGlyph icon={Activity01Icon} />
                 <span>{t('toolbar.items.activity')}</span>
                 {activityTone && activitySummary && (
-                  <span className="ml-auto inline-flex max-w-36 items-center gap-1.5 pl-4 text-small text-tertiary">
-                    <span
-                      aria-hidden
-                      className={cn(
-                        'size-1.5 shrink-0 rounded-full',
-                        activityDotToneClass(activityTone),
-                      )}
-                    />
+                  <Badge
+                    className="ml-auto max-w-36"
+                    variant={
+                      activityTone === 'waiting'
+                        ? 'attention'
+                        : activityTone === 'interrupted'
+                          ? 'warning'
+                          : activityTone === 'background'
+                            ? 'neutral'
+                            : 'info'
+                    }
+                  >
                     <span className="truncate">{activitySummary}</span>
-                  </span>
+                  </Badge>
                 )}
               </DropdownMenuItem>
             )
