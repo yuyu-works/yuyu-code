@@ -215,14 +215,18 @@ test('a chip, a quick action, the menu and a pending banner only call the curren
   data.hosts[1] = host('b', 'offline');
   menu.find(entry => entry.name === '屏幕').action();
   assert.ok(!textOn(page).includes('屏幕'));
+  button(page, page.strings.hostsDetails).press();
   assert.equal(data.selectedHostId, 'global');
   data.frontPairingRequest = { key: 'first', device: { name: 'Phone' }, targets: [{ hostName: 'Mac' }] };
   data.pendingPairingCount = 1;
   const pending = button(page, 'Phone');
   data.frontPairingRequest = { key: 'next', device: { name: 'Tablet' }, targets: [{ hostName: 'Other' }] };
   pending.press();
+  const previous = button(page, 'Tablet');
+  data.hostConnectionGeneration = () => 8;
+  previous.press();
   button(page, 'Tablet').press();
-  assert.deepEqual(calls, [['a', 'remoteDesktop'], ['b', 'remoteDesktop'], ['ask', 'b'], ['review', 'next']]);
+  assert.deepEqual(calls, [['a', 'remoteDesktop'], ['b', 'remoteDesktop'], ['ask', 'b'], ['b', 'details'], ['review', 'next']]);
 });
 
 test('adding a computer exposes only current discovery choices and forwards the existing pairing flow', () => {
@@ -237,6 +241,9 @@ test('adding a computer exposes only current discovery choices and forwards the 
   button(page, 'Scan the code').press();
   const single = button(page, 'Desk a');
   const group = button(page, 'Connect all');
+  single.press();
+  group.press();
+  page.actionEpoch++;
   single.press();
   group.press();
   page.account = kit.initialAccountState();

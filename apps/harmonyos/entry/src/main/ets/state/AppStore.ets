@@ -14286,13 +14286,15 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.pairing = { active: true, kind: 'link', step: 'connecting', verificationCode: '', errorMessage: '', failure: '' };
   }
 
-  async removeHost(hostId: string): Promise<void> {
-    if (this.isAppLocked()) return;
+  async removeHost(hostId: string, samePairing?: () => boolean): Promise<void> {
+    if (this.isAppLocked() || (samePairing && !samePairing())) return;
     const choicesKey = this.notificationChoicesKey(hostId);
     try { await LiveHost.forgetHost(hostId); } catch {
+      if (samePairing && !samePairing()) return;
       this.hostStorageError = true;
       return;
     }
+    if (samePairing && !samePairing()) return;
     this.clearMcpInstalls(hostId);
     deleteAppearancePref(choicesKey);
     if (this.hostFilesView?.hostId === hostId) this.hostFilesView = undefined;
@@ -14742,7 +14744,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
    * Renames a computer. A connected one takes the name itself, so a refusal throws and changes nothing.
    * One that is not connected keeps its own name, and only this device shows the new one.
    */
-  async renameHost(hostId: string, name: string): Promise<HostRename> {
+  async renameHost(hostId: string, name: string, current?: () => boolean): Promise<HostRename> {
+    if (current && !current()) throw new Error('offline');
     if (!this.hostOnline(hostId)) {
       const saved = this.savedHosts.get(hostId);
       if (saved === undefined) throw new Error('offline');
@@ -14753,7 +14756,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       return 'this_device';
     }
     const client = this.requireHostClient(hostId);
-    const reply = await client.call(client.wire.updateHostSettings({ remote: { name } }));
+    const reply = await client.call(client.wire.updateHostSettings({ remote: { name } }), undefined, current,
+      current ? 'noReplay' : undefined);
+    if (current && !current()) return 'computer';
     const taken = reply.hostSettings?.remote.name ?? '';
     const saved = this.savedHosts.get(hostId);
     const shown = taken.length > 0 ? taken : name;

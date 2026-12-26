@@ -1,20 +1,39 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate as settle } from 'node:timers/promises';
-import { load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import * as model from '../main/ets/yuyu/parity/YuyuComputersModel.ts';
+import { rpcFailureWords } from '../main/ets/yuyu/YuyuServerCopy.ts';
+import { hostRenamedText } from '../main/ets/yuyu/YuyuHostText.ts';
+import { yuyuUiCopy } from '../main/ets/yuyu/YuyuUiCopy.ts';
 import { HostCallError } from '../main/ets/state/HostSessions.ts';
 import { RolesProtocol, rolesUnsupported } from '../main/ets/state/RolesProtocol.ts';
 
 const screen = { supported: true, installed: true, enabled: true, permissionsReady: true };
+const { stringsFor } = load('theme/Strings.ets');
+const device = id => ({ id, name: 'Desk ' + id, state: { kind: 'connect', host: {
+  relayId: id.repeat(26), publicKey: 'key-' + id, relays: ['relay'],
+} } });
 function mount(t, hostId = '') {
   const connections = new Set(), watching = new Set(), events = new Set(), calls = [], opened = [];
   const failed = new Set(['b']), old = new Set(['old']), responses = new Map();
-  const accountSession = { sessionGeneration: 1 };
+  const account = { status: 'signedIn', instanceId: 'one', reading: { account: { id: 'me' } } };
+  const accountSession = { sessionGeneration: 1, state: account };
+  const dialogs = [], messages = [], writes = [];
+  const devices = { status: 'ready', owner: 'me', computers: [device('m'), device('n')] };
+  const instance = { activeId: 'one', policy: { allowDeviceListManagement: true, allowOfficialRelay: true } };
   const generation = { a: 1, b: 1, c: 1, old: 1 };
   const listen = group => fn => { group.add(fn); return () => group.delete(fn); };
   const store = {
+    pairing: { active: false }, textSizeIndex: 2, showToast: msg => messages.push(msg),
+    async reconnect(id) { writes.push(['retry', id]); },
+    async removeHost(id) { writes.push(['remove', id]); store.hosts = store.hosts.filter(h => h.id !== id); },
+    openPairingSheet() { writes.push(['pair']); },
+    reopenPairingRequestSheet() { writes.push(['review']); },
+    async pairWithComputer(row) { writes.push(['one', row.id]); },
+    async pairWithComputers(rows, owner) { writes.push(['all', owner, ...rows.map(row => row.id)]); },
+    async renameHost(id, name, current) { writes.push(['rename', id, name, current]); return 'computer'; },
     hosts: Object.keys(generation).map(id => ({ id, pairedAt: 1, name: id, terminalAllowed: true,
       signal: id === 'c' ? 'offline' : 'connected', connection: id === 'c' ? 'offline' : 'direct' })),
     sessions: [{ hostId: 'a', phase: 'running' }], selectedHostId: 'c',
@@ -42,18 +61,26 @@ function mount(t, hostId = '') {
     },
   };
   let child;
-  const { YuyuComputersRoute } = load('yuyu/parity/YuyuComputersRoute.ets', {
+  const parts = {
     ...kit, ...model, accountSession, HostCallError, RolesProtocol, rolesUnsupported,
-    emptyAccountComputers: () => ({ status: 'ready' }), emptyOwnRelayComputers: () => ({ status: 'ready' }),
+    rpcFailureWords, hostRenamedText, yuyuUiCopy, showAppToast: msg => messages.push(msg),
+    ...load('theme/HostAdminStrings.ets', kit), ...load('theme/Typography.ets'), emptyInstanceSnapshot: () => instance,
+    emptyAccountComputers: () => ({ status: 'ready', computers: [] }),
+    emptyOwnRelayComputers: () => ({ status: 'ready', computers: [] }),
+  };
+  const { YuyuComputersRoute } = load('yuyu/parity/YuyuComputersRoute.ets', {
+    ...parts, ...load('yuyu/parity/YuyuComputersActions.ets', parts), ...load('components/HostRenameSheet.ets', parts),
     YuyuComputersPage: props => { child = props; },
   });
-  const page = open(YuyuComputersRoute, { store, hostId, strings: { language: 'en' }, palette: {},
+  const page = open(YuyuComputersRoute, { store, hostId, account, instance, devices, strings: stringsFor('en'), palette: {},
+    getUIContext: () => ({ showAlertDialog: options => dialogs.push(options) }),
     onOpen: link => opened.push(link), onHost: (...args) => opened.push(args) });
   t.after(() => page.aboutToDisappear());
   const props = () => { textOn(page); return child; };
   const view = () => model.computersModel(store, props().pairingsRead, child.choice, child.facts, {});
   props();
-  return { accountSession, calls, connections, events, failed, generation, opened, page, props, responses, store, view, watching };
+  return { accountSession, calls, connections, devices, dialogs, events, failed, generation, messages, opened,
+    page, props, responses, store, view, watching, writes };
 }
 
 test('computers distinguish loaded, failed, offline and unsupported session lists', async t => {
@@ -78,7 +105,7 @@ test('retry distinguishes a confirmed empty list and keeps local navigation and 
   assert.equal(f.view().chosen.counts.total, 0);
   assert.ok(f.view().chosen.quick.includes('remoteDesktop'));
   f.props().onHost('b', 'updates');
-  assert.deepEqual(f.opened, ['refresh', ['b', 'updates']]);
+  assert.deepEqual(f.opened, [['b', 'updates']]);
   f.props().onChoose('old');
   await settle();
   assert.equal(f.store.selectedHostId, 'c');
@@ -151,4 +178,132 @@ test('a failed store list is retried once and an empty result survives a local s
   await settle();
   assert.equal(f.view().chosen.state, 'empty');
   assert.equal(f.calls.filter(([id, method]) => id === 'b' && method === 'sessions.list').length, 1);
+});
+
+test('offline details are navigable and reconnect is local, guarded and only started once', async t => {
+  const f = mount(t, 'c');
+  assert.ok(f.view().chosen.sections.some(s => s.group !== 'later' && s.actions.includes('details')));
+  f.props().onHost('c', 'details');
+  const retry = f.props().onHost;
+  retry('c', 'retry');
+  retry('c', 'retry');
+  await settle();
+  assert.deepEqual(f.writes, [['retry', 'c']]);
+  assert.deepEqual(f.opened, [['c', 'details']]);
+  const failed = mount(t, 'c');
+  failed.store.reconnect = async () => { throw new Error('Unavailable'); };
+  failed.props().onHost('c', 'retry');
+  await settle();
+  assert.equal(failed.messages.length, 1);
+  const stale = mount(t, 'c');
+  const action = stale.props().onHost;
+  stale.generation.c++;
+  action('c', 'retry');
+  assert.deepEqual(stale.writes, []);
+});
+
+test('removal needs explicit confirmation of the same pairing, connection and account', async t => {
+  for (const change of ['none', 'account', 'paired', 'connection', 'gone', 'cancel', 'failed']) {
+    const f = mount(t, 'c');
+    const remove = f.props().onRequestRemove;
+    remove('c');
+    remove('c');
+    assert.equal(f.dialogs.length, 1);
+    assert.deepEqual(f.writes, []);
+    const [dialog] = f.dialogs;
+    assert.match(dialog.title, /Remove c /);
+    if (change === 'account') f.accountSession.sessionGeneration++;
+    if (change === 'paired') f.store.hosts[2].pairedAt++;
+    if (change === 'connection') f.generation.c++;
+    if (change === 'gone') f.store.hosts.splice(2, 1);
+    if (change === 'failed') f.store.removeHost = async () => { f.store.hostStorageError = true; };
+    if (change === 'cancel') dialog.primaryButton.action();
+    dialog.secondaryButton.action();
+    dialog.secondaryButton.action();
+    await settle();
+    assert.deepEqual(f.writes, change === 'none' ? [['remove', 'c']] : [], change);
+    assert.equal(f.messages.length, change === 'failed' ? 1 : 0);
+  }
+});
+
+test('scan and code share a panel and review only reopens a matching pending request', async t => {
+  for (const action of ['scan', 'code', 'review']) {
+    for (const stop of ['none', 'owner', 'changed', 'error']) {
+      const f = mount(t);
+      f.store.frontPairingRequest = { key: 'one', targets: [{ hostId: 'a' }] };
+      f.store.pairingRequestDismissed = true;
+      const props = f.props();
+      if (stop === 'owner') f.accountSession.sessionGeneration++;
+      if (stop === 'changed') {
+        f.store.frontPairingRequest = { key: 'other', targets: [{ hostId: 'b' }] };
+        f.store.pairing.active = true;
+      }
+      if (stop === 'error') {
+        f.store.openPairingSheet = f.store.reopenPairingRequestSheet = () => { throw new Error('Failed'); };
+      }
+      const run = () => action === 'review' ? props.onReviewPairing('one') : props.onOpen(action);
+      run();
+      run();
+      await settle();
+      assert.deepEqual(f.writes, stop === 'none' ? [[action === 'review' ? 'review' : 'pair']] : []);
+      assert.deepEqual(f.opened, []);
+      assert.equal(f.messages.length, stop === 'error' ? 1 : 0);
+    }
+  }
+});
+
+test('pairing checks the current discovery selection and never broadens a group', async t => {
+  for (const batch of [false, true]) {
+    for (const stop of ['none', 'account', 'owner', 'changed', 'gone', 'error']) {
+      const f = mount(t);
+      const rows = structuredClone(f.devices.computers);
+      const ui = f.props();
+      if (stop === 'account') f.accountSession.sessionGeneration++;
+      if (stop === 'owner') f.devices.owner = 'other';
+      if (stop === 'changed') f.devices.computers[0].state.host.publicKey = 'replaced';
+      if (stop === 'gone') f.devices.computers.shift();
+      if (stop === 'error') {
+        f.store.pairWithComputer = f.store.pairWithComputers = async () => { throw new Error('Pairing failed'); };
+      }
+      const run = () => batch ? ui.onConnectAll(rows, 'me') : ui.onConnect(rows[0]);
+      run();
+      run();
+      await settle();
+      assert.deepEqual(f.writes, stop === 'none' ? [batch ? ['all', 'me', 'm', 'n'] : ['one', 'm']] : [], stop);
+      assert.equal(f.messages.length, stop === 'error' ? 1 : 0);
+    }
+  }
+  const f = mount(t);
+  const before = f.devices.computers.slice();
+  f.devices.computers.push(device('p'));
+  f.props().onConnectAll(before, 'me');
+  assert.deepEqual(f.writes, []);
+});
+
+test('host rename uses the host sheet, guards its send and retains input on failure', async t => {
+  for (const outcome of ['success', 'failed', 'changed', 'offline']) {
+    const f = mount(t, 'a');
+    const gate = Promise.withResolvers();
+    f.store.renameHost = (id, name, current) => { f.writes.push([id, name, current]); return gate.promise; };
+    f.props().onHost('a', 'rename');
+    assert.equal(f.opened.length, 0);
+    all(f.page, 'TextInput')[0].onChange[0]('  New name  ');
+    const save = controls(f.page).find(c => c.label === 'Save').press;
+    if (outcome === 'offline') f.store.hostOnline = () => false;
+    save();
+    save();
+    if (outcome === 'offline') {
+      assert.deepEqual(f.writes, []);
+      continue;
+    }
+    assert.equal(f.writes.length, 1);
+    assert.deepEqual(f.writes[0].slice(0, 2), ['a', 'New name']);
+    if (outcome === 'changed') f.generation.a++;
+    assert.equal(f.writes[0][2](), outcome !== 'changed');
+    if (outcome === 'failed') gate.reject(new Error('Save failed'));
+    else gate.resolve('computer');
+    await settle();
+    if (outcome === 'failed') assert.match(textOn(f.page), /Save failed/);
+    assert.equal(f.messages.length, outcome === 'success' ? 1 : 0);
+  }
 });
