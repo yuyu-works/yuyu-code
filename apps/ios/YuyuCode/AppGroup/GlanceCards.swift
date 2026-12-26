@@ -290,72 +290,36 @@ extension AppModel {
   /// Adds up what the computers' agents used, for the Usage widget: when one connects, and then
   /// every quarter hour while the app is in front.
   func keepSpend(_ file: AppGroupFile<UsageSnapshot>) async {
-    var read: [String: (summary: UsageSummary, at: ContinuousClock.Instant)] = [:]
+    var usage = WidgetUsage()
     while !Task.isCancelled {
-      let calendar = UsageCalendar()
-      let today = calendar.day(of: Date.now.timeIntervalSince1970 * 1000)
-      let range = calendar.range(.days(30), today: today, first: nil)
-      let starts = calendar.dayStarts(range)
+      usage = WidgetUsage(previous: usage)
       var changed = false
       if UIApplication.shared.applicationState == .active {
         for host in hosts where host.state == .connected && !host.wasRemoved {
-          if let last = read[host.id], ContinuousClock.now - last.at < .seconds(900) { continue }
+          if let last = usage.readings[host.id], ContinuousClock.now - last.at < .seconds(900) { continue }
           guard
             let summary = try? await host.client.usageSummary(
-              dayStarts: starts, from: range.from, to: range.to, scope: .computer)
+              dayStarts: usage.starts, from: usage.range.from, to: usage.range.to, scope: .computer)
           else { continue }
-          read[host.id] = (summary, .now)
+          usage.readings[host.id] = (summary.days, .now)
           changed = true
         }
       }
       if changed, var snapshot = await Self.readFile(file) {
-        let spend = spend(of: read.values.map(\.summary), days: starts.count, today: starts.last ?? 0)
-        if snapshot.spend != spend {
-          snapshot.spend = spend
-          snapshot.todayTokens = spend.today
+        let previous = snapshot.spend
+        usage.apply(to: &snapshot, harness: AgentMark.harness, name: LiveNames.agent, other: String(localized: "Other"))
+        if snapshot.spend != previous {
           try? await Self.writeFile(snapshot, to: file)
           WidgetCenter.shared.reloadTimelines(ofKind: "usage")
         }
       }
       let connected = Set(hosts.filter { $0.state == .connected }.map(\.id))
-      if connected.subtracting(read.keys).isEmpty {
+      if connected.subtracting(usage.readings.keys).isEmpty {
         try? await Task.sleep(for: .seconds(900))
       } else {
         try? await Task.sleep(for: .seconds(20))
       }
     }
-  }
-
-  private func spend(of summaries: [UsageSummary], days: Int, today: Double) -> UsageSnapshot.Spend {
-    let rows = summaries.flatMap(\.days)
-    func total(_ rows: [DayUsage]) -> (tokens: Int, cost: Double?, costs: [UsageSnapshot.Spend.CurrencyAmount]?) {
-      let summed = rows.reduce(into: TokenParts()) { $0.add($1.parts) }
-      let priced = summed.pricedCurrencies.compactMap { entry in
-        entry.parts.cost.map { UsageSnapshot.Spend.CurrencyAmount(currency: entry.currency, amount: $0) }
-      }
-      let usdOnly = priced.count == 1 && priced[0].currency == "USD" ? priced[0].amount : nil
-      return (summed.total, usdOnly, priced.isEmpty ? nil : priced)
-    }
-    let byAgent = Dictionary(grouping: rows) { AgentMark.harness($0.agentId) }
-    let ranked = byAgent.map { ($0.key, total($0.value).tokens) }.sorted { $0.1 > $1.1 }.map(\.0)
-    let shown = Array(ranked.prefix(ranked.count > 5 ? 4 : 5))
-    let first = days - UsageSnapshot.Spend.shownDays
-    let bars = (first..<days).map { day in
-      let today = rows.filter { $0.day == day }
-      var parts = shown.map { agent in
-        today.filter { AgentMark.harness($0.agentId) == agent }.reduce(0) { $0 + $1.parts.total }
-      }
-      if ranked.count > 5 {
-        parts.append(today.filter { !shown.contains(AgentMark.harness($0.agentId)) }.reduce(0) { $0 + $1.parts.total })
-      }
-      return parts
-    }
-    let now = total(rows.filter { $0.day == days - 1 })
-    let month = total(rows)
-    return UsageSnapshot.Spend(
-      days: bars, agents: shown.map(LiveNames.agent) + (ranked.count > 5 ? [String(localized: "Other")] : []),
-      today: now.tokens, todayCost: now.cost, month: month.tokens, monthCost: month.cost, day: today,
-      todayCosts: now.costs, monthCosts: month.costs)
   }
 }
 
