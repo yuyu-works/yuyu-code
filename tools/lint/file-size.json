@@ -61,7 +61,7 @@
   "src/main/sync/local-adapter.ts": 3000,
   "src/main/sync/manager.ts": 6850,
   "src/main/sync/provider.ts": 2700,
-  "src/main/sync/service.ts": 2750,
+  "src/main/sync/service.ts": 2700,
   "src/main/teams/manager.ts": 7750,
   "src/main/themes.ts": 3850,
   "src/main/updater.ts": 3950,

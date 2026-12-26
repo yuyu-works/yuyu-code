@@ -307,6 +307,16 @@ describe('the official relay', () => {
 })
 
 describe('YUYU_STRINGS', () => {
+  it('lets the receiving host determine the webhook key parameter in both languages', () => {
+    for (const locale of ['en', 'zh-CN']) {
+      const resources = {
+        [locale]: { bots: upstream(locale, 'bots') },
+      } as Parameters<typeof brandResources>[0]
+      const bots = brandResources(resources)[locale].bots
+      expect(at(bots, 'manage.webhookKeyOther')).toContain('?{{keyParam}}=')
+    }
+  })
+
   it('asks for an import link in the form the app takes', () => {
     for (const locale of ['en', 'zh-CN'] as const) {
       const settings = brandResources({

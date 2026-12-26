@@ -7,6 +7,7 @@
 //   channel entries, routines, Private mode & handoff collaboration rules/exceptions, notifications,
 //   guardrails & limits, Move home computer, Export .zip, Reset default chat, and BotDeleteSheet.
 
+import { showAppAlert } from '../state/AppAlert';
 import { securityLock } from '../state/SecurityLockStore';
 import { fullAccessVerifyPrompt } from '../yuyu/YuyuNewBotText';
 import { common } from '@kit.AbilityKit';
@@ -146,6 +147,7 @@ const ROUTING_MODES: BotRoutingMode[] = ['auto', 'confirm'];
 
 @Component
 export struct BotSettingsPage {
+  private closed: boolean = false;
   @ObjectLink store: AppStore;
   @Prop hostId: string;
   @Prop botId: string;
@@ -228,6 +230,7 @@ export struct BotSettingsPage {
   }
 
   aboutToDisappear(): void {
+    this.closed = true;
     if (this.initScrollTimer >= 0) {
       clearTimeout(this.initScrollTimer);
       this.initScrollTimer = -1;
@@ -561,6 +564,25 @@ export struct BotSettingsPage {
     return mcpToolGrantsOf(this.grants(bot));
   }
 
+  private confirmFullChatLevel(): void {
+    const bot = this.bot();
+    if (bot === undefined || bot.chatLevel === 'full') return;
+    const s = botV2Strings(this.lang());
+    const hostId = this.hostId;
+    const botId = this.botId;
+    showAppAlert(this.getUIContext(), {
+      title: s.fullAccessConfirmTitle,
+      message: s.fullAccessConfirmBody,
+      primaryButton: { value: s.cancel, action: (): void => {} },
+      secondaryButton: {
+        value: s.grantFullAccessAction,
+        fontColor: this.palette.dangerStrong,
+        action: (): void => { void this.patchBot({ chatLevel: 'full' }); },
+      },
+    }, (): boolean => !this.closed && this.hostId === hostId && this.bot()?.id === botId,
+      (): void => this.confirmFullChatLevel());
+  }
+
   private updateGrantLevel(bot: BotView, grant: BotGrant, nextLevel: BotGrantLevel): void {
     if (botGrantIsFullAccess(grant) && nextLevel === 'full') return;
     const apply = (): void => {
@@ -572,7 +594,10 @@ export struct BotSettingsPage {
     };
     if (nextLevel === 'full') {
       const s = botV2Strings(this.lang());
-      this.getUIContext().showAlertDialog({
+      const hostId = this.hostId;
+      const botId = this.botId;
+      const before = JSON.stringify(this.grants(bot));
+      showAppAlert(this.getUIContext(), {
         title: s.fullAccessConfirmTitle,
         message: s.fullAccessConfirmBody,
         primaryButton: { value: s.cancel, action: (): void => {} },
@@ -581,7 +606,9 @@ export struct BotSettingsPage {
           fontColor: this.palette.dangerStrong,
           action: (): void => apply(),
         },
-      });
+      }, (): boolean => !this.closed && this.hostId === hostId && this.bot()?.id === botId &&
+        JSON.stringify(this.grants(this.bot()!)) === before,
+        (): void => this.updateGrantLevel(bot, grant, nextLevel));
       return;
     }
     apply();
@@ -813,23 +840,31 @@ export struct BotSettingsPage {
       const kept = this.store.hostWelcomeFeatures(this.hostId).includes(BOT_MOVE_KEEPS_CHATS_FEATURE);
       message += `\n\n${movedBotChatsText(this.lang(), this.hostName(), kept)}`;
     }
-    this.getUIContext().showAlertDialog({
+    const hostId = this.hostId;
+    const botId = this.botId;
+    const targetId = targetHost.id;
+    showAppAlert(this.getUIContext(), {
       title: s.moveHomeConfirmTitle.replace('{name}', b.name).replace('{host}', targetHost.name),
       message,
       primaryButton: { value: s.cancel, action: (): void => {} },
       secondaryButton: {
         value: s.moveAction,
         fontColor: this.palette.control,
-        action: (): void => { void this.performMoveHome(targetHost.id); },
+        action: (): void => { void this.performMoveHome(hostId, botId, targetId); },
       },
-    });
+    }, (): boolean => !this.closed && this.hostId === hostId && this.bot()?.id === botId &&
+      this.store.hostById(targetId) !== undefined,
+      (): void => {
+        const next = this.store.hostById(targetId);
+        if (next !== undefined) this.confirmMoveHome(next);
+      });
   }
 
-  private async performMoveHome(targetHostId: string): Promise<void> {
+  private async performMoveHome(hostId: string, botId: string, targetHostId: string): Promise<void> {
     if (this.movingHome) return;
     this.movingHome = true;
     try {
-      await this.store.moveBotHome(this.hostId, this.botId, targetHostId);
+      await this.store.moveBotHome(hostId, botId, targetHostId);
       this.store.showToast(botV2Strings(this.lang()).movedHomeToast, '', undefined, 'check-circle');
       this.onDeleted();
     } catch (error) {
@@ -843,7 +878,9 @@ export struct BotSettingsPage {
     const b = this.bot();
     if (b === undefined) return;
     const s = botV2Strings(this.lang());
-    this.getUIContext().showAlertDialog({
+    const hostId = this.hostId;
+    const botId = this.botId;
+    showAppAlert(this.getUIContext(), {
       title: s.resetDefaultChatTitle,
       message: s.resetDefaultChatBody.replace('{name}', b.name),
       primaryButton: { value: s.cancel, action: (): void => {} },
@@ -851,12 +888,13 @@ export struct BotSettingsPage {
         value: s.resetAction,
         fontColor: this.palette.dangerStrong,
         action: (): void => {
-          void this.store.resetBotMain(this.hostId, this.botId).then((): void => {
+          void this.store.resetBotMain(hostId, botId).then((): void => {
             this.store.showToast(s.resetDefaultChatToast, '', undefined, 'refresh');
           }).catch((error: Error): void => this.showPersonalError(error, b));
         },
       },
-    });
+    }, (): boolean => !this.closed && this.hostId === hostId && this.bot()?.id === botId,
+      (): void => this.confirmResetDefaultChat());
   }
 
   private grantAskTitle(ask: BotGrantAsk): string {
@@ -1809,22 +1847,8 @@ export struct BotSettingsPage {
                 .borderRadius(9)
                 .enabled(this.online())
                 .onClick((): void => {
-                  if (lvl === 'full' && this.bot()?.chatLevel === lvl) return;
-                  if (lvl === 'full') {
-                    const s = botV2Strings(this.lang());
-                    this.getUIContext().showAlertDialog({
-                      title: s.fullAccessConfirmTitle,
-                      message: s.fullAccessConfirmBody,
-                      primaryButton: { value: s.cancel, action: (): void => {} },
-                      secondaryButton: {
-                        value: s.grantFullAccessAction,
-                        fontColor: this.palette.dangerStrong,
-                        action: (): void => { void this.patchBot({ chatLevel: lvl }); },
-                      },
-                    });
-                  } else {
-                    void this.patchBot({ chatLevel: lvl });
-                  }
+                  if (lvl === 'full') this.confirmFullChatLevel();
+                  else void this.patchBot({ chatLevel: lvl });
                 });
             }, (lvl: BotGrantLevel): string => `dcl-${lvl}`);
           }

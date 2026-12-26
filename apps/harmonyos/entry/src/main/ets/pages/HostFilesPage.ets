@@ -1,0 +1,408 @@
+import { common } from '@kit.AbilityKit';
+import type { HostFolderCrumb, HostFsEntry, HostFsRoot } from '@yuyu/kit';
+import { openLocalDeliverable, saveLocalDeliverables, shareLocalDeliverables } from '../components/ArtifactExportHelper';
+import { PageTitleBar } from '../components/PageTitleBar';
+import { YuyuIcon } from '../components/YuyuIcon';
+import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { hostFilesCopy } from '../yuyu/YuyuHostFilesText';
+import type { AppStore } from '../state/AppStore';
+import { openHostDownload, pickHostUpload } from '../state/HostFileTransfer';
+import { HostFilesState } from '../state/HostFilesState';
+import type { FileEditorIO, FileQuestion, HostUpload } from '../state/HostFilesState';
+import type { HostFileContent } from '../state/LiveSessions';
+import { gitFilesCopy, GitFilesCopy } from '../theme/GitFilesStrings';
+import { hostAdminStrings } from '../theme/HostAdminStrings';
+import type { ThemePalette } from '../theme/Palette';
+import type { YuyuStrings } from '../theme/Strings';
+import { scaledFont } from '../theme/Typography';
+import { FileEditorPage } from './FileEditorPage';
+
+class HostFileRows implements IDataSource {
+  private items: HostFsEntry[] = [];
+  private listeners: Set<DataChangeListener> = new Set();
+  revision: number = 0;
+
+  replace(items: HostFsEntry[]): void {
+    if (items === this.items) return;
+    this.items = items;
+    this.revision++;
+    this.listeners.forEach((listener: DataChangeListener): void => listener.onDataReloaded());
+  }
+
+  totalCount(): number { return this.items.length; }
+  getData(index: number): HostFsEntry { return this.items[index]; }
+  registerDataChangeListener(listener: DataChangeListener): void { this.listeners.add(listener); }
+  unregisterDataChangeListener(listener: DataChangeListener): void { this.listeners.delete(listener); }
+}
+
+function directory(entry: HostFsEntry): boolean {
+  return entry.kind === 'dir' || entry.targetKind === 'dir';
+}
+
+function fileSize(size: number): string {
+  if (size < 1024) return size + ' B';
+  if (size < 1048576) return (size / 1024).toFixed(1) + ' KB';
+  return (size / 1048576).toFixed(1) + ' MB';
+}
+
+@Component
+export struct HostFilesPage {
+  @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
+  @ObjectLink store: AppStore;
+  @Prop @Watch('openHost') hostId: string = '';
+  @Prop palette: ThemePalette;
+  @Prop isDark: boolean = false;
+  @Prop strings: YuyuStrings;
+  onBack: () => void = () => {};
+
+  private rows: HostFileRows = new HostFileRows();
+  private files?: HostFilesState;
+  private selected: HostFsEntry | null = null;
+  private access?: FileEditorIO;
+  private content?: HostFileContent;
+  @State private revision: number = 0;
+  @State private naming: boolean = false;
+  @State private draft: string = '';
+  @State private editing: boolean = false;
+  @State private reading: boolean = false;
+  @State private localError: string = '';
+
+  aboutToAppear(): void { this.openHost(); }
+
+  aboutToDisappear(): void {
+    this.files?.close();
+    this.files = undefined;
+  }
+
+  private openHost(): void {
+    this.files?.close();
+    this.editing = false;
+    this.selected = null;
+    this.access = undefined;
+    this.content = undefined;
+    const files = new HostFilesState(this.store, this.hostId, (): void => {
+      if (files !== this.files) return;
+      if (files.loading) {
+        this.naming = false;
+        this.localError = '';
+        this.reading = false;
+      }
+      this.rows.replace(files.entries);
+      this.revision++;
+    });
+    this.files = files;
+    const draft = files.draft;
+    if (draft !== undefined) {
+      this.selected = draft.entry;
+      this.access = files.editor(draft.entry);
+      this.content = { kind: 'text', path: draft.entry.path, text: draft.savedText, version: draft.version };
+      this.editing = true;
+    }
+    void files.start();
+  }
+
+  private model(): HostFilesState {
+    void this.revision;
+    return this.files as HostFilesState;
+  }
+
+  private copy(): GitFilesCopy {
+    return gitFilesCopy(this.strings.language);
+  }
+
+  private rootName(root: HostFsRoot): string {
+    if (root.kind === 'home') return hostAdminStrings(this.strings.language).folderHome;
+    if (root.kind === 'desktop') return hostFilesCopy(this.strings.language).hostDesktop;
+    if (root.kind === 'downloads') return hostFilesCopy(this.strings.language).hostDownloads;
+    if (root.kind === 'documents') return hostFilesCopy(this.strings.language).hostDocuments;
+    return root.label;
+  }
+
+  private errorText(): string {
+    const copy = this.copy();
+    const words = hostFilesCopy(this.strings.language);
+    const error = this.localError || this.model().error;
+    if (error === 'forbidden') return words.hostForbidden;
+    if (error === 'incomplete') return words.hostIncomplete;
+    if (error === 'invalidName') return copy.invalidName;
+    if (error === 'tooLarge') return words.hostUploadLimit;
+    if (error === 'conflict') return copy.alreadyExists;
+    if (error === 'readOnly') return words.hostReadOnly;
+    if (error === 'offline') return hostAdminStrings(this.strings.language).hostOfflineNotice;
+    return error ? words.hostFailed : '';
+  }
+
+  private async confirm(action: FileQuestion, path: string, reason: string = ''): Promise<boolean> {
+    const copy = this.copy();
+    const words = hostFilesCopy(this.strings.language);
+    const label = action === 'replace' ? words.hostReplace :
+      action === 'permanent' ? copy.deleteForGood : copy.moveToTrash;
+    const hint = action === 'replace' ? words.hostReplaceHint :
+      action === 'permanent' ? words.hostDeleteHint.replace('{reason}', (): string => reason ? '\n' + reason : '') : copy.trashHint;
+    try {
+      const result = await this.getUIContext().getPromptAction().showDialog({
+        title: label,
+        message: hint + '\n\n' + path,
+        buttons: [
+          { text: words.hostCancel, color: this.palette.ink2 },
+          { text: label, color: this.palette.dangerStrong },
+        ],
+      });
+      return result.index === 1;
+    } catch {
+      return false;
+    }
+  }
+
+  private upload(): void {
+    this.localError = '';
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    void this.model().upload((): Promise<HostUpload | undefined> => pickHostUpload(context),
+      (action: FileQuestion, path: string): Promise<boolean> => this.confirm(action, path));
+  }
+
+  private async download(entry: HostFsEntry, action: 'preview' | 'save' | 'share'): Promise<void> {
+    const files = this.model();
+    if (files.busy || this.reading || !files.entries.includes(entry)) return;
+    this.localError = '';
+    this.reading = true;
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const sink = await openHostDownload(context, entry.name);
+      if (!await files.download(entry, sink)) return;
+      if (files !== this.files || !files.entries.includes(entry)) {
+        await sink.discard();
+        return;
+      }
+      if (action === 'preview') await openLocalDeliverable(context, sink.file);
+      else if (action === 'share') {
+        if (!await shareLocalDeliverables(context, [sink.file])) throw new Error('failed');
+      } else {
+        try {
+          await saveLocalDeliverables(context, [sink.file]);
+        } finally {
+          await sink.discard();
+        }
+      }
+    } catch {
+      if (files === this.files && files.entries.includes(entry)) this.localError = 'failed';
+    } finally {
+      if (files === this.files && files.entries.includes(entry)) this.reading = false;
+    }
+  }
+
+  private async edit(entry: HostFsEntry): Promise<void> {
+    const files = this.model();
+    if (files.busy || this.reading || !files.entries.includes(entry)) return;
+    this.localError = '';
+    this.reading = true;
+    try {
+      const io = files.editor(entry);
+      const content = await io.read();
+      if (files !== this.files || !files.entries.includes(entry)) return;
+      this.access = io;
+      this.content = content;
+      this.selected = entry;
+      this.editing = true;
+    } catch (error) {
+      if (files === this.files && files.entries.includes(entry)) this.localError = (error as Error).message;
+    } finally {
+      if (files === this.files && files.entries.includes(entry)) this.reading = false;
+    }
+  }
+
+  private openName(entry: HostFsEntry | null): void {
+    if (entry !== null && !this.model().entries.includes(entry)) return;
+    this.localError = '';
+    this.selected = entry;
+    this.draft = entry?.name ?? '';
+    this.naming = true;
+  }
+
+  private menu(entry: HostFsEntry): MenuElement[] {
+    const copy = this.copy();
+    const words = hostFilesCopy(this.strings.language);
+    const items: MenuElement[] = [];
+    if (!directory(entry) && entry.readable && entry.targetKind !== 'broken') {
+      items.push({ value: words.hostPreview, action: (): void => { void this.download(entry, 'preview'); } });
+      if (entry.writable) items.push({ value: copy.editAction, action: (): void => { void this.edit(entry); } });
+      items.push({ value: words.hostDownload, action: (): void => { void this.download(entry, 'save'); } });
+      items.push({ value: words.hostShare, action: (): void => { void this.download(entry, 'share'); } });
+    }
+    items.push({ value: copy.rename, action: (): void => this.openName(entry) });
+    items.push({ value: copy.deleteAction, action: (): void => {
+      this.localError = '';
+      void this.model().remove(entry,
+        (action: FileQuestion, path: string, reason?: string): Promise<boolean> => this.confirm(action, path, reason));
+    } });
+    return items;
+  }
+
+  @Builder
+  private NameSheet() {
+    Column({ space: 16 }) {
+      Text(this.selected === null ? this.copy().newFolder : this.copy().rename)
+        .fontSize(17).fontWeight(600).fontColor(this.palette.ink);
+      TextInput({ text: this.draft })
+        .fontColor(this.palette.ink).backgroundColor(this.palette.subtle)
+        .onChange((text: string): void => { this.draft = text; });
+      Row({ space: 12 }) {
+        Button(this.copy().cancel).layoutWeight(1).fontColor(this.palette.ink)
+          .backgroundColor(this.palette.subtle).onClick((): void => { this.naming = false; });
+        Button(this.selected === null ? this.copy().create : this.copy().rename)
+          .layoutWeight(1).fontColor(this.palette.onFill).backgroundColor(this.palette.control)
+          .enabled(this.draft.trim().length > 0)
+          .onClick((): void => {
+            this.naming = false;
+            void this.model().name(this.selected, this.draft);
+          });
+      }.width('100%');
+    }.padding(20).width('100%').backgroundColor(this.palette.card);
+  }
+
+  @Builder
+  private Locations() {
+    Scroll() {
+      Row({ space: 8 }) {
+        ForEach(this.model().roots, (root: HostFsRoot) => {
+          Button(this.rootName(root)).height(34).fontSize(14)
+            .fontColor(this.model().path === root.path ? this.palette.control : this.palette.ink2)
+            .backgroundColor(this.model().path === root.path ? this.palette.controlTint : this.palette.card)
+            .onClick((): void => { void this.model().list(root.path); });
+        }, (root: HostFsRoot): string => root.path + this.strings.language);
+      }
+    }.width('100%').scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).align(Alignment.Start);
+    Row({ space: 6 }) {
+      Row() { YuyuIcon({ icon: 'chevron-up', iconSize: 16, tint: this.palette.ink2 }); }
+        .width(36).height(38).justifyContent(FlexAlign.Center).accessibilityText(hostFilesCopy(this.strings.language).hostUp)
+        .enabled(this.model().parent() !== undefined).opacity(this.model().parent() ? 1 : 0.4)
+        .onClick((): void => {
+          const parent = this.model().parent();
+          if (parent) void this.model().list(parent);
+        });
+      Scroll() {
+        Row({ space: 6 }) {
+          ForEach(this.model().crumbs(), (crumb: HostFolderCrumb) => {
+            Text(crumb.name).fontColor(this.palette.control).fontSize(14)
+              .padding({ top: 10, bottom: 10 })
+              .onClick((): void => { void this.model().list(crumb.path); });
+            if (crumb.path !== this.model().path) {
+              YuyuIcon({ icon: 'chevron-right', iconSize: 12, tint: this.palette.ink3 });
+            }
+          }, (crumb: HostFolderCrumb): string => crumb.path);
+        }
+      }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).layoutWeight(1).align(Alignment.Start);
+      Row() { YuyuIcon({ icon: 'refresh', iconSize: 16, tint: this.palette.ink2 }); }
+        .width(36).height(38).justifyContent(FlexAlign.Center)
+        .accessibilityText(hostAdminStrings(this.strings.language).refresh)
+        .onClick((): void => { void this.model().list(this.model().path); });
+    }.width('100%').borderRadius(12).backgroundColor(this.palette.card);
+    Scroll() {
+      Row({ space: 10 }) {
+        Row({ space: 2 }) {
+          Toggle({ type: ToggleType.Switch, isOn: this.model().hidden })
+            .selectedColor(this.palette.control).scale({ x: 0.8, y: 0.8 })
+            .onChange((on: boolean): void => {
+              if (on !== this.model().hidden) void this.model().list(this.model().path, on);
+            });
+          Text(this.copy().showHidden).fontSize(13).fontColor(this.palette.ink2);
+        }
+        if (this.model().listed) {
+          Button(this.copy().newFolder).height(34).fontSize(14).fontColor(this.palette.control)
+            .backgroundColor(this.palette.controlTint).onClick((): void => this.openName(null));
+        }
+        if (this.model().canUpload()) {
+          Button(hostFilesCopy(this.strings.language).hostUpload).height(34).fontSize(14).fontColor(this.palette.onFill)
+            .backgroundColor(this.palette.control).onClick((): void => this.upload());
+        }
+      }
+    }.width('100%').scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).align(Alignment.Start);
+  }
+
+  @Builder
+  private Listing() {
+    List() {
+      LazyForEach(this.rows, (entry: HostFsEntry) => {
+        ListItem() {
+          Row() {
+            Row({ space: 10 }) {
+              YuyuIcon({ icon: directory(entry) ? 'folder' : 'file', iconSize: 20,
+                tint: directory(entry) ? this.palette.folder : this.palette.ink2 });
+              Text(entry.name).layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink);
+              if (!entry.readable) {
+                YuyuIcon({ icon: 'lock', iconSize: 15, tint: this.palette.ink3 });
+              } else if (directory(entry)) {
+                YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.ink3 });
+              } else {
+                Text(fileSize(entry.size)).fontSize(12).fontColor(this.palette.ink3);
+              }
+            }.height(52).layoutWeight(1).onClick((): void => {
+              if (!entry.readable) this.localError = 'forbidden';
+              else if (directory(entry)) void this.model().list(entry.path);
+              else void this.download(entry, 'preview');
+            });
+            Row() { YuyuIcon({ icon: 'more', iconSize: 18, tint: this.palette.ink2 }); }
+              .width(44).height(52).justifyContent(FlexAlign.Center)
+              .accessibilityText(hostFilesCopy(this.strings.language).hostMore).bindMenu(this.menu(entry));
+          }.padding({ left: 14 }).width('100%');
+        }
+      }, (entry: HostFsEntry): string => this.rows.revision + ':' + entry.path);
+    }.layoutWeight(1).width('100%').backgroundColor(this.palette.card).borderRadius(14)
+      .divider({ strokeWidth: 0.5, color: this.palette.lineSubtle, startMargin: 44 });
+  }
+
+  build() {
+    Column() {
+      if (this.editing) {
+        FileEditorPage({
+          store: this.store, hostId: this.hostId, relativePath: this.selected?.name ?? '',
+          access: this.access, initialText: this.content?.text ?? '', initialVersion: this.content?.version ?? '',
+          palette: this.palette, language: this.strings.language, isDark: this.isDark,
+          onClose: (): void => {
+            this.model().clearDraft();
+            this.editing = false;
+            this.content = undefined;
+            this.access = undefined;
+            void this.model().list(this.model().path);
+          },
+        });
+      } else {
+        PageTitleBar({
+          title: hostFilesCopy(this.strings.language).hostManageFiles,
+          subtitle: this.store.hostById(this.hostId)?.name ?? '',
+          backLabel: hostAdminStrings(this.strings.language).back,
+          palette: this.palette, isDark: this.isDark, textStep: this.store.textSizeIndex,
+          onBack: (): void => this.onBack(),
+        });
+        Column({ space: 10 }) {
+          this.Locations();
+          if (this.model().uncertain) {
+            Text(hostFilesCopy(this.strings.language).hostUnconfirmed).fontColor(this.palette.warning).fontSize(14)
+              .padding(10).backgroundColor(this.palette.card).borderRadius(10).width('100%');
+          }
+          if (this.errorText()) {
+            Text(this.errorText()).fontColor(this.palette.dangerStrong).fontSize(14).width('100%');
+          }
+          if (this.model().loading || this.model().busy || this.reading) {
+            Text(this.model().loading ? hostAdminStrings(this.strings.language).loading : hostFilesCopy(this.strings.language).hostWorking)
+              .fontSize(14).fontColor(this.palette.ink2);
+          }
+          if (this.model().truncated) {
+            Text(hostFilesCopy(this.strings.language).hostTruncated.replace('{count}', String(this.rows.totalCount())))
+              .fontSize(13).fontColor(this.palette.ink2).width('100%');
+          }
+          if (this.model().listed && this.rows.totalCount() === 0) {
+            Text(hostFilesCopy(this.strings.language).hostEmpty).fontSize(14).fontColor(this.palette.ink3).padding(24);
+          } else if (this.model().listed) {
+            this.Listing();
+          }
+        }.width('100%').layoutWeight(1).enabled(!this.model().busy && !this.reading)
+          .padding({ left: 14, right: 14, bottom: this.bottomInset + 12, top: 8 });
+        Column().height(0).width(0).bindSheet($$this.naming, this.NameSheet, {
+          height: SheetSize.FIT_CONTENT, showClose: false,
+        });
+      }
+    }.width('100%').height('100%').backgroundColor(this.palette.desk);
+  }
+}

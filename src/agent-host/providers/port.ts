@@ -8,6 +8,7 @@ import type {
   ProviderEndpoints,
   ProviderModel,
   ProviderPreset,
+  ProviderProtocol,
 } from '@shared/providers'
 import type { ProviderLibraryService } from './index'
 
@@ -41,6 +42,8 @@ export interface ProviderLibraryPort {
   readProviderKey(providerId: string): Promise<string | null>
   /** 将发现或迁移得到的服务商写入模型服务商库并返回新视图。 */
   importProvider(input: ImportProviderPayload): Promise<ModelProvider>
+  /** A print of what requests reach the provider with now, to compare; null when it is not listed. */
+  accessOf?(providerId: string, protocol: ProviderProtocol): string | null
   /** Tests a provider again when its last test ran out of time on a protocol, once a run. */
   retestTimedOut?(providerId: string): Promise<void>
   /** The preset a provider was added from, for its console links. */
@@ -91,6 +94,9 @@ export function createHostProviderLibraryPort(
     },
     async readProviderKey(providerId) {
       return library.getSecretKey(providerId)
+    },
+    accessOf(providerId, protocol) {
+      return library.accessOf(providerId, protocol)
     },
     async retestTimedOut(providerId) {
       await library.retestTimedOut(providerId)
