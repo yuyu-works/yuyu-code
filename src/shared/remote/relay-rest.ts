@@ -1,0 +1,104 @@
+// Each device keeps this history locally, separate from short-lived path scores and reports.
+const HOUR = 3_600_000
+const DAY = 24 * HOUR
+const OUTAGE_MS = 30_000
+export const RELAY_STABLE_MS = 600_000
+
+interface RelayRecord {
+  failures: number[]
+  joins: number[]
+  rests: number
+  until: number
+  lastFailure: number | null
+}
+
+export type RelayHistory = Record<string, RelayRecord>
+export type RelayEvent =
+  | { kind: 'unreachable' | 'dropped' | 'joined' | 'answered' | 'closed'; url: string }
+  | { kind: 'stable'; url: string; since: number }
+  | { kind: 'network' }
+
+function duration(rests: number): number {
+  return rests === 1 ? HOUR : rests === 2 ? 4 * HOUR : DAY
+}
+
+export function recentRelays(history: RelayHistory, now: number): RelayHistory {
+  const kept: RelayHistory = {}
+  for (const [url, node] of Object.entries(history)) {
+    const failures = node.failures.filter((at) => at > now - DAY)
+    const joins = node.joins.filter((at) => at > now - DAY)
+    const lastFailure =
+      node.lastFailure !== null && node.lastFailure >= now - OUTAGE_MS ? node.lastFailure : null
+    if (failures.length || joins.length || node.rests || lastFailure !== null) {
+      kept[url] = { ...node, failures, joins, lastFailure }
+    }
+  }
+  return kept
+}
+
+/** Times are milliseconds. A join and a later unexpected drop are separate outcomes. */
+export function relayEvent(
+  history: RelayHistory,
+  main: string,
+  event: RelayEvent,
+  now: number,
+): RelayHistory {
+  const next = recentRelays(history, now)
+  if (event.kind === 'network') {
+    for (const node of Object.values(next)) {
+      node.lastFailure = null
+      node.until = 0
+    }
+    return next
+  }
+  const { url } = event
+  if (event.kind === 'stable') {
+    if (now - event.since >= RELAY_STABLE_MS) delete next[url]
+    return next
+  }
+  if (event.kind === 'answered' || event.kind === 'closed') return next
+  const node = (next[url] ??= { failures: [], joins: [], rests: 0, until: 0, lastFailure: null })
+  if (event.kind === 'joined') {
+    node.joins.push(now)
+    return next
+  }
+
+  // Keep even a discounted failure as evidence for the next node in the same outage.
+  node.lastFailure = now
+  if (Object.keys(next).some((other) => other !== url && next[other]!.lastFailure !== null)) {
+    for (const entry of Object.values(next)) {
+      entry.failures = entry.failures.filter((at) => at < now - OUTAGE_MS)
+      if (entry.until > now && entry.until - duration(entry.rests) >= now - OUTAGE_MS) {
+        entry.until = 0
+        entry.rests--
+      }
+    }
+    return next
+  }
+
+  if (url === main) return next
+  const count = node.failures.push(now)
+  const frequent = count >= 3 && count * 10 >= (count + node.joins.length) * 3
+  // A manual or last-resort dial during a rest cannot extend it. A failed retry can,
+  // even when the failures that led to the first rest have aged out.
+  if (node.until <= now && (node.rests > 0 || frequent)) {
+    node.until = now + duration(++node.rests)
+  }
+  return next
+}
+
+/** Keep the original order and fall back to the full set if only the main relay would remain. */
+export function availableRelays<T>(
+  candidates: readonly T[],
+  urlOf: (candidate: T) => string,
+  history: RelayHistory,
+  main: string,
+  manual: string | null,
+  now: number,
+): T[] {
+  const usable = candidates.filter((candidate) => {
+    const url = urlOf(candidate)
+    return url === main || url === manual || (history[url]?.until ?? 0) <= now
+  })
+  return usable.some((candidate) => urlOf(candidate) !== main) ? usable : [...candidates]
+}
