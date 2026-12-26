@@ -8,6 +8,8 @@ struct UsageView: View {
   @Environment(AppModel.self) private var app
   @Environment(\.inSplitLayout) private var inSplitLayout
   @AppStorage(PlanLimitDisplayMode.storageKey) private var displayMode = PlanLimitDisplayMode.used
+  @AppStorage("usageHideAccountNames") private var hidden = false
+  @AppStorage("usageAccountNumbers") private var recorded = Data()
   @AppStorage("quotaSort") private var storedSort = QuotaSort.risk
   private var sort: QuotaSort {
     !YuyuBrand.SUBSCRIPTION_DATES && storedSort == .expiry ? .risk : storedSort
@@ -59,8 +61,15 @@ struct UsageView: View {
 
   var body: some View {
     let hosts = hosts
+    let readings = app.planReadings
+    var numbers = (try? JSONDecoder().decode(UsageAccountNumbers.self, from: recorded)) ?? UsageAccountNumbers()
+    let aliases = numbers.labels(
+      hosts: app.hosts.map { ($0.id, $0.agents.listedAgents) }, accounts: readings.accounts,
+      history: model.used.values.flatMap(\.self).sorted())
+    let names = UsageNames(hosts: hosts, aliases: hidden ? aliases : nil, keys: readings.accounts, focus: model.focus)
     let quota = QuotaBoard(
-      hosts: hosts, readings: app.planReadings, used: model.used, reads: model.limitReads, sort: sort, saved: order,
+      hosts: hosts, readings: readings, aliases: names.aliases, used: model.used, reads: model.limitReads, sort: sort,
+      saved: order,
       now: now.timeIntervalSince1970 * 1000)
     ScrollView {
       LazyVStack(alignment: .leading, spacing: 0, pinnedViews: .sectionHeaders) {
@@ -75,7 +84,7 @@ struct UsageView: View {
             reading: model.isImporting || model.board == nil && hosts.contains(where: \.mayAnswer),
             quota: quota, displayMode: displayMode)
           switch part {
-          case .stats: stats(hosts, quota)
+          case .stats: stats(hosts, quota, names)
           case .quota:
             QuotaView(
               board: quota, hosts: hosts, oneHost: hosts.count == 1,
@@ -93,7 +102,11 @@ struct UsageView: View {
     .scrollPosition($position)
     .environment(\.quotaCurrencySymbols, currencySymbols(quota))
     .listGround()
-    .modifier(UsageBar(model: model, hosts: hosts, hostId: $hostId, now: now))
+    .modifier(UsageBar(model: model, hosts: hosts, hostId: $hostId, hidden: $hidden, now: now))
+    .onChange(of: numbers, initial: true) { _, next in
+      if let data = try? JSONEncoder().encode(next) { recorded = data }
+    }
+    .onChange(of: hidden) { toast = nil }
     .overlay(alignment: .bottom) { toastView }
     .task(id: hosts.map { "\($0.id)/\($0.state.isConnected)" }) { await model.open(hosts) }
     .task(id: hosts.filter { $0.state.isConnected && $0.known.contains(.agents) }.map(\.id)) {
@@ -113,7 +126,7 @@ struct UsageView: View {
     }
     .onChange(of: model.refusal) { _, text in
       guard let text else { return }
-      say(text)
+      say(names.failure(text))
       model.refusal = nil
     }
     .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
@@ -127,11 +140,14 @@ struct UsageView: View {
 
   // MARK: Statistics
 
-  @ViewBuilder private func stats(_ hosts: [HostModel], _ quota: QuotaBoard) -> some View {
+  @ViewBuilder private func stats(_ hosts: [HostModel], _ quota: QuotaBoard, _ names: UsageNames) -> some View {
     if model.board != nil, !model.neverCounted {
       Section {
-        UsageTools(model: model, hosts: hosts, windows: windows(quota)) { export($0) }
-        StatsView(model: model, hosts: hosts)
+        UsageTools(
+          model: model, hosts: hosts, names: names, accountName: account(quota)?.name,
+          windows: windows(quota)
+        ) { export($0, names) }
+        StatsView(model: model, hosts: hosts, names: names)
       } header: {
         UsageRangeBar(model: model) { datesShown = true }
           .padding(.horizontal, 16)
@@ -139,7 +155,7 @@ struct UsageView: View {
           .padding(.horizontal, -16)
       }
     } else {
-      StatsView(model: model, hosts: hosts)
+      StatsView(model: model, hosts: hosts, names: names)
     }
   }
 
@@ -184,13 +200,13 @@ struct UsageView: View {
     return found.count == 1 ? found[0] : nil
   }
 
-  private func export(_ format: UsageExport.Format) {
+  private func export(_ format: UsageExport.Format, _ names: UsageNames) {
     guard let page = model.page, let board = model.board else { return }
     let place = hosts.count == 1 ? hosts[0].displayName : String(localized: "All computers")
     let file = UsageExport(
       page: page, board: board, window: model.window, focus: model.focus, metric: model.metric, place: place,
-      names: UsageNames(hosts: hosts))
-    do { UsageExport.share(try file.write(format)) } catch { say(error.localizedDescription) }
+      names: names)
+    do { UsageExport.share(try file.write(format)) } catch { say(names.failure(error.localizedDescription)) }
   }
 
   // MARK: Moves
@@ -204,7 +220,7 @@ struct UsageView: View {
 
   /// An account's card opens its statistics.
   private func open(_ card: QuotaCard) {
-    model.choose(focus: .account(card.card, name: card.name))
+    model.choose(focus: .account(card.card))
     show(.stats)
   }
 
@@ -217,7 +233,7 @@ struct UsageView: View {
       })
     else { return }
     wanted = nil
-    model.choose(focus: .account(card.card, name: card.name))
+    model.choose(focus: .account(card.card))
     if YuyuBrand.SUBSCRIPTION_DATES {
       opened = card.id
       return
@@ -279,6 +295,7 @@ private struct UsageBar: ViewModifier {
   let model: UsagePageModel
   let hosts: [HostModel]
   @Binding var hostId: String?
+  @Binding var hidden: Bool
   let now: Date
   @Environment(AppModel.self) private var app
   @Environment(\.accessibilityReduceMotion) private var still
@@ -288,12 +305,21 @@ private struct UsageBar: ViewModifier {
       .navigationBarTitleDisplayMode(.inline)
       .yuyuNavigationTitle(Text("Usage")) { subtitle }
       .toolbar {
-        ToolbarItem(placement: .topBarTrailing) {
+        ToolbarItemGroup(placement: .topBarTrailing) {
+          Button {
+            withAnimation(still ? nil : .easeInOut(duration: 0.2)) { hidden.toggle() }
+          } label: {
+            Image(icon: hidden ? .eyeOff : .eye).font(Typography.icon(20))
+              .frame(width: 44, height: 44).contentShape(Rectangle())
+          }
+          .accessibilityLabel(Text(hidden ? "Show account names" : "Hide account names", tableName: "Yuyu"))
+          .accessibilityIdentifier("usage-privacy")
           Button {
             Task { await model.refresh() }
           } label: {
             Image(icon: .refresh).font(Typography.icon(20))
               .modifier(UsageSpin(on: model.busy && !still))
+              .frame(width: 44, height: 44).contentShape(Rectangle())
           }
           .disabled(model.busy || !hosts.contains { $0.state.isConnected })
           .accessibilityLabel(Text("Read again"))

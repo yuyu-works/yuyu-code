@@ -49,7 +49,7 @@ struct QuotaAccountRow: View {
         AgentMark(card.card.agentId, size: 22)
         VStack(alignment: .leading, spacing: 2) {
           HStack(spacing: 6) {
-            Text(verbatim: card.name).font(.callout.weight(.semibold))
+            Text(verbatim: card.name).contentTransition(.opacity).font(.callout.weight(.semibold))
             if let tier = card.card.tier { KindTag(Text(verbatim: tier)) }
           }
           Text(verbatim: card.card.hostNames.joined(separator: " · ")).foregroundStyle(Palette.ink3)
@@ -169,17 +169,23 @@ private struct QuotaAttention: View {
       if card.risk == .login, let place = card.card.expired, let host = app.host(place.hostId),
         let item = host.agents.first(where: { $0.id == place.agentId })
       {
-        Button {
-          signingIn = true
-        } label: {
-          Text("Sign in again", tableName: "Yuyu")
-        }
-        .buttonStyle(.primary(.small)).disabled(!host.state.isConnected)
-        .drawer(isPresented: $signingIn) { AgentSignInDrawer(host: host, agent: item) }
+        signInButton(item, host: host)
       } else {
         SubscriptionWebsite(agentId: card.card.agentId).buttonStyle(.bordered)
       }
     }.font(.footnote).foregroundStyle(Palette.ink2)
+  }
+
+  private func signInButton(_ original: AgentStatus, host: HostModel) -> some View {
+    var item = original
+    if card.card.namesHidden { item.name = card.name }
+    return Button {
+      signingIn = true
+    } label: {
+      Text("Sign in again", tableName: "Yuyu")
+    }
+    .buttonStyle(.primary(.small)).disabled(!host.state.isConnected)
+    .drawer(isPresented: $signingIn) { AgentSignInDrawer(host: host, agent: item) }
   }
 }
 

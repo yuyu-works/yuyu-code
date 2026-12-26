@@ -1,6 +1,28 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Hide account names": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "隐藏账号名称"
+          }
+        }
+      }
+    },
+    "Show account names": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示账号名称"
+          }
+        }
+      }
+    },
     "Subscription expiry": {
       "extractionState": "manual",
       "localizations": {

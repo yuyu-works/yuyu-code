@@ -495,7 +495,8 @@ private struct QuotaHead<Mark: View>: View {
   private func row(placed: Bool) -> some View {
     HStack(spacing: 9) {
       mark
-      Text(verbatim: name).font(Typography.scaled(16, .semibold, relativeTo: .callout)).tracking(-0.32)
+      Text(verbatim: name).contentTransition(.opacity).font(Typography.scaled(16, .semibold, relativeTo: .callout))
+        .tracking(-0.32)
         .foregroundStyle(Palette.ink).lineLimit(placed ? 1 : nil).multilineTextAlignment(.leading).layoutPriority(1)
       if let tier, !typeSize.isAccessibilitySize {
         KindTag(Text(verbatim: tier)).layoutPriority(placed ? 0 : 2)
