@@ -33,6 +33,7 @@ export type SshProbeErrorCode =
   | 'no_credential'
   | 'agent_unavailable'
   | 'host_key_untrusted'
+  | 'known_hosts_unreadable'
   | 'host_key_changed'
   | 'timeout'
   | 'dns_failed'

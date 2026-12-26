@@ -22,6 +22,7 @@ import {
   defaultUserKnownHostsFiles,
   evaluateKnownHostsTrust,
   formatKnownHostsHostPattern,
+  KnownHostsReadError,
   sshKnownHostsFile,
 } from '../../main/ssh-known-hosts'
 import { probeManagedSshServer } from './client-pool'
@@ -267,6 +268,13 @@ export async function probeSshDraft(
     }
   } catch (error) {
     if (signal?.aborted) return cancelled()
+    if (error instanceof KnownHostsReadError) {
+      return {
+        status: 'error',
+        errorCode: 'known_hosts_unreadable',
+        error: sanitizeSshRawError(error.detail),
+      }
+    }
     return {
       status: 'error',
       errorCode: 'unknown',

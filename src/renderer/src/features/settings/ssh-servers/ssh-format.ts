@@ -281,6 +281,11 @@ export function formatProbeErrorSummary(
       return tSsh('probeError.detail.agentUnavailable', { alias })
     case 'host_key_untrusted':
       return tSsh('probeError.detail.hostKeyUntrusted', { alias })
+    case 'known_hosts_unreadable':
+      return tSsh('probeError.detail.knownHostsUnreadable', {
+        alias,
+        detail: probeRawErrorText(server) ?? 'known_hosts',
+      })
     case 'host_key_changed':
       return tSsh('probeError.detail.hostKeyChanged', { alias })
     case 'timeout':

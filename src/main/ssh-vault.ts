@@ -1027,7 +1027,11 @@ export class SshVault {
       if (result.remoteOs) server.remoteOs = result.remoteOs
       if (result.remoteOsLabel) server.remoteOsLabel = result.remoteOsLabel
 
-      if (serverSignInMode(server) === 'ssh_config') {
+      // A failed read says nothing about the endpoint or key of a live connection.
+      if (
+        serverSignInMode(server) === 'ssh_config' &&
+        result.errorCode !== 'known_hosts_unreadable'
+      ) {
         if (result.resolvedHost && isValidSshHost(result.resolvedHost)) {
           server.host = result.resolvedHost
         }

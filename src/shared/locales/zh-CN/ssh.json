@@ -42,6 +42,7 @@
       "passphraseInvalid": "无法解密 {{alias}} 的私钥，私钥口令（Passphrase）可能不正确。",
       "agentUnavailable": "无法连接 SSH Agent 或未找到 {{alias}} 匹配的密钥，请确认代理正在运行且已解锁。",
       "publickeyRejected": "{{alias}} 拒绝了当前配置的公钥，请确认对应公钥已添加到服务器的 authorized_keys。",
+      "knownHostsUnreadable": "无法读取 SSH 主机密钥文件，暂时无法验证 {{alias}}（{{detail}}）。请修复文件后重试。",
       "hostKeyUntrusted": "{{alias}} 的主机密钥尚未信任，请重新检测以核对并信任其指纹。",
       "hostKeyChanged": "{{alias}} 的主机密钥与上次信任的记录不一致，已出于安全考虑停止连接。",
       "timeout": "连接 {{alias}}（{{host}}:{{port}}）超时，请检查主机地址、端口、防火墙或 VPN。",

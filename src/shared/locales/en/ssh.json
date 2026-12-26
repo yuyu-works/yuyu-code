@@ -42,6 +42,7 @@
       "passphraseInvalid": "Could not decrypt the private key for {{alias}}. The passphrase may be incorrect.",
       "agentUnavailable": "Could not reach the SSH agent or find a matching key for {{alias}}. Check that your agent is running and unlocked.",
       "publickeyRejected": "{{alias}} rejected the public key configured for this server. Verify that the matching public key is in authorized_keys.",
+      "knownHostsUnreadable": "Could not verify {{alias}} because an SSH host key file could not be read ({{detail}}). Fix the file and try again.",
       "hostKeyUntrusted": "The host key for {{alias}} is not trusted yet. Check again to inspect and trust its fingerprint.",
       "hostKeyChanged": "The host key for {{alias}} changed since it was last trusted. Connection was stopped for safety.",
       "timeout": "Connection to {{alias}} ({{host}}:{{port}}) timed out. Check the address, port, firewall, or VPN.",
