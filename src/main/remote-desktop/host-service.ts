@@ -1436,6 +1436,7 @@ export class RemoteDesktopHostService {
       reason === 'plugin_stopped' || reason === 'disabled' ? 'remote_disabled' : 'idle',
     )
     const active = [...this.viewers.values()]
+    for (const viewer of active) viewer.closing = true
     const hadRemoteController = active.some(
       (v) => v.mode === 'control' && v.caller.via !== 'local' && v.caller.kind !== 'agent',
     )
@@ -1467,22 +1468,23 @@ export class RemoteDesktopHostService {
       this.cleanupAgentSession(session, `Remote Desktop closed: ${reason}`)
     }
 
-    for (const viewer of active) {
-      viewer.closing = true
-      this.releaseTrackedKeys(viewer)
-      await this.drainPluginControls(viewer)
-      this.emitToViewer(viewer, {
-        type: 'remoteDesktop.closed',
-        viewerId: viewer.viewerId,
-        reason,
-      })
-      viewer.portEntry?.viewerIds.delete(viewer.viewerId)
-      // Viewers read the reason in these words when the goodbye got lost on a full line.
-      viewer.dataLaneVideo?.close({ code: 'unavailable', message: `Closed: ${reason}` })
-      viewer.dataLaneControl?.close({ code: 'unavailable', message: `Closed: ${reason}` })
-      await this.drainPluginControls(viewer)
-      await viewer.pluginStreams.close().catch(() => {})
-    }
+    await Promise.all(
+      active.map(async (viewer) => {
+        this.releaseTrackedKeys(viewer)
+        await this.drainPluginControls(viewer)
+        this.emitToViewer(viewer, {
+          type: 'remoteDesktop.closed',
+          viewerId: viewer.viewerId,
+          reason,
+        })
+        viewer.portEntry?.viewerIds.delete(viewer.viewerId)
+        // Viewers read the reason in these words when the goodbye got lost on a full line.
+        viewer.dataLaneVideo?.close({ code: 'unavailable', message: `Closed: ${reason}` })
+        viewer.dataLaneControl?.close({ code: 'unavailable', message: `Closed: ${reason}` })
+        await this.drainPluginControls(viewer)
+        await viewer.pluginStreams.close().catch(() => {})
+      }),
+    )
 
     await this.bridge.disconnectAll().catch(() => {})
     this.syncDisplaySleepBlocker()

@@ -6961,15 +6961,15 @@ describe('media controls on the video port', () => {
       getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }),
     })
     const viewerId = 'rd_media'
-    async function attach(channel: string) {
+    async function attach(channel: string, id = viewerId) {
       const sent: RemoteDesktopLanePortMessage[] = []
       let receive!: (msg: unknown) => void
       let close!: () => void
       await new Promise<void>((resolve, reject) => {
         service.connectDataLanePort(
-          { deviceId: 'paired', deviceName: 'Viewer', via, role: 'owner' },
+          { deviceId: id, deviceName: 'Viewer', via, role: 'owner' },
           channel,
-          { viewerId, mode: 'view', quality: 'auto', ...(media ? { media: true } : {}) },
+          { viewerId: id, mode: 'view', quality: 'auto', ...(media ? { media: true } : {}) },
           {
             send(msg) {
               sent.push(msg)
@@ -6995,7 +6995,16 @@ describe('media controls on the video port', () => {
     const handle = bridge.viewerHandles.get(viewerId)!
     const send = (msg: Record<string, unknown>) =>
       control.receive({ type: 'lane.data', data: encodeRemoteDesktopControlMessage(msg) })
-    return { handle, video, control, service, send, replace: () => attach('rd/video') }
+    return {
+      bridge,
+      attach,
+      handle,
+      video,
+      control,
+      service,
+      send,
+      replace: () => attach('rd/video'),
+    }
   }
 
   const ack = { type: 'lane.ack', ok: true }
@@ -7041,6 +7050,48 @@ describe('media controls on the video port', () => {
       }
     },
   )
+
+  it('stops every picture on owner disconnect even when the first control write stalls', async () => {
+    const { service, bridge, attach, handle, video } = await start()
+    const held = Promise.withResolvers<void>()
+    try {
+      const viewerId = 'rd_second'
+      const control = await attach('rd/control', viewerId)
+      const otherVideo = await attach('rd/video', viewerId)
+      const other = bridge.viewerHandles.get(viewerId)!
+      const write = vi.spyOn(handle, 'sendControl').mockReturnValueOnce(held.promise)
+      video.receive(rate)
+      expect(write).toHaveBeenCalledWith({ ...rate, type: 'video.rate' })
+
+      const done = service.disconnectByOwner()
+      for (const viewer of [handle, other]) viewer.emitVideo(picture('key', 1))
+      for (const port of [video, otherVideo]) {
+        expect(port.sent.filter((m) => m.type === 'lane.data')).toEqual([])
+      }
+
+      await vi.waitFor(() => expect(other.closeCalls).toBe(1))
+      const reason = 'host_disconnected'
+      const goodbye = encodeRemoteDesktopControlMessage({
+        type: 'session.closed',
+        viewerId,
+        reason,
+      })
+      expect(control.sent).toContainEqual({ type: 'lane.data', data: goodbye })
+      expect(otherVideo.sent.at(-1)).toMatchObject({
+        type: 'lane.close',
+        error: { message: `Closed: ${reason}` },
+      })
+      expect(handle.closeCalls).toBe(0)
+      expect(bridge.disconnectAllCalls).toBe(0)
+      held.resolve()
+      await done
+      expect(handle.closeCalls).toBe(1)
+      expect(bridge.disconnectAllCalls).toBe(1)
+    } finally {
+      held.resolve()
+      await service.dispose()
+    }
+  })
 
   it('sends limits after the ack and only accepts bounded rates from the current video port', async () => {
     const { service, video, control, handle, replace, send } = await start()
