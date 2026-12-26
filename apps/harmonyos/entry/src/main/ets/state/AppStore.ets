@@ -537,7 +537,7 @@ import {
 import type { AttachmentSource } from './AttachmentPicker';
 import type {
   AgentStartOptions, ArtifactContent, ArtifactFile, PublishedArtifactMark, AttachmentRecord,
-  ConversationSearch, FileSearchResult, GitChangedFile, GitFileDiffResult, GitPullRequestDetail, HostFileContent,
+  ConversationSearch, FileSearchResult, GitChangedFile, GitFileDiffResult, HostFileContent,
   HostFileList, HostFolderListing, HostMobileDevice, HostTerminalInfo, HostWireEvent, LiveAgent, LiveAgentStatus, LiveProject, LiveSessionRequest, TaskWorktreeRemoved,
   LiveSessions, LiveSessionUpdate, ModelRequestsOverviewData, ModelRequestsPageData, PluginMentionSearchResult, PluginRefSource,
   ProjectUpdatePatch, RewoundContentResult, SearchRoutine, SessionFindResult, TaskOutputResult, TaskUpdatePatch,
@@ -9307,6 +9307,10 @@ export class AppStore implements BotGrantLabelStore {
     if (!locked) this.notifyHostAvailabilityChanged('');
   }
 
+  get inForeground(): boolean {
+    return this.foreground;
+  }
+
   setForeground(foreground: boolean): void {
     const returning = foreground && !this.foreground;
     this.foreground = foreground;
@@ -10905,14 +10909,6 @@ export class AppStore implements BotGrantLabelStore {
     const diff = (await client.call(client.wire.fileDiff(folder, path, oldPath, ref))).gitFileDiff;
     if (!diff) throw new Error('Missing diff');
     return diff;
-  }
-
-  async fetchPullRequest(hostId: string, url: string): Promise<GitPullRequestDetail> {
-    const client = this.clients.get(hostId);
-    if (!client || !this.hostOnline(hostId)) throw new Error('Host is offline');
-    const pr = (await client.call(client.wire.pullRequest(url))).pullRequestDetail;
-    if (!pr) throw new Error('Missing pull request');
-    return pr;
   }
 
   async listProjectFiles(hostId: string, folder: string): Promise<HostFileList> {

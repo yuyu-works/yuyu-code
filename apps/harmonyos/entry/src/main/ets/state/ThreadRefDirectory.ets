@@ -14,6 +14,8 @@ import type {
 import type { AppLanguage } from '../theme/Strings';
 import { threadRefMarkLabel, threadRefStrings } from '../theme/ThreadRefStrings';
 import type { AppStore } from './AppStore';
+import type { HostWireEvent } from './LiveSessions';
+import { GitHubReferences } from './GitHubReferences';
 
 // Lists change several times in one update from a computer; the texts look once after them all.
 const SETTLE_MS = 50;
@@ -26,6 +28,11 @@ export class ThreadRefDirectory implements ThreadRefLookup {
   /** Set by the thread's page: what a tap and a long press on a reference do. */
   onOpen: (target: ThreadRefTarget) => void = () => {};
   onDetails: (target: ThreadRefTarget) => void = () => {};
+
+  github?: GitHubReferences;
+  onGitHub: (url: string) => void = () => {};
+  private sessionId: string = '';
+  private stopEvents?: () => void;
 
   private index: ThreadRefIndex = new ThreadRefIndex();
   private sessionLists: SessionSummary[][] = [];
@@ -42,7 +49,24 @@ export class ThreadRefDirectory implements ThreadRefLookup {
   private disposed: boolean = false;
 
   /** Takes the store's lists. Called on every change of the store, so it only compares them. */
-  sync(store: AppStore, threadHostId: string, language: AppLanguage): void {
+  sync(store: AppStore, threadHostId: string, language: AppLanguage, sessionId: string = '', folder: string = ''): void {
+    if (this.sessionId !== sessionId) {
+      this.github?.dispose();
+      this.stopEvents?.();
+      this.sessionId = sessionId;
+      const refs = new GitHubReferences(threadHostId, (method: string, params: Object): Promise<Object | null> =>
+        store.requestHost(threadHostId, method, params));
+      refs.onOpen = this.onGitHub;
+      this.github = refs;
+      this.stopEvents = store.onHostEvent((id: string, event: HostWireEvent): void => {
+        if (event.type === 'git.reference') refs.receive(id, event.raw);
+      });
+    }
+    if (this.github !== undefined) {
+      const current = store.activeSessionId === sessionId;
+      this.github.setActive(current && store.inForeground && store.isHostConnected(threadHostId));
+      this.github.setRepository(current ? store.gitStatusFor(threadHostId, folder)?.github : undefined);
+    }
     const lists: SessionSummary[][] = [
       store.sessions, store.subSessions, store.botSessions, store.taskSessions, store.archivedSessions,
     ];
@@ -95,6 +119,8 @@ export class ThreadRefDirectory implements ThreadRefLookup {
 
   dispose(): void {
     this.disposed = true;
+    this.stopEvents?.();
+    this.github?.dispose();
     clearTimeout(this.timer);
     this.timer = -1;
   }

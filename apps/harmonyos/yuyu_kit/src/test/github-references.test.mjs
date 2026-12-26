@@ -1,0 +1,298 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import * as kit from '../main/ets/index.ts';
+import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
+
+import { load, open, textOn, controls, all } from './ets-page.mjs';
+import * as ui from '../../../entry/src/main/ets/yuyu/YuyuUiCopy.ts';
+import { GitHubReferences } from '../../../entry/src/main/ets/state/GitHubReferences.ts';
+
+const repo = { owner: 'Acme', repo: 'demo' };
+const base = 'https://github.com/Acme/demo';
+const issue = (n) => `${base}/issues/${n}`;
+const pull = (n) => `${base}/pull/${n}`;
+const urls = (text, project) => kit.extractComposerLinkChips(text, project).map(ref => ref.url);
+const found = (n, state = 'open') => ({
+  kind: 'issue',
+  issue: { ...repo, number: n, url: issue(n), title: 'Keep <b>literal</b>', state,
+    author: { login: 'dev', name: 'Dev' }, labels: [{ name: 'bug' }], comments: 3 },
+});
+
+test('drafts and messages resolve explicit URLs, named references and repository-only numbers', () => {
+  const text = `#1 **Acme/demo#2** [files](https://www.github.com/Acme/demo/pull/3/files?x=1#diff) ${issue(4)}.`;
+  assert.deepEqual(urls(text), [issue(2), pull(3), issue(4)]);
+  assert.deepEqual(urls(text, repo), [issue(1), issue(2), pull(3), issue(4)]);
+  assert.deepEqual(urls('| Link |\n| --- |\n| #5 |', repo), [issue(5)]);
+  assert.deepEqual(urls(`#3 acme/DEMO#3 ${pull(3)}`, repo), [issue(3)]);
+  const spans = kit.linkGitHubMentions(kit.markdownSpans('see #1 or Acme/demo#2'), repo);
+  assert.deepEqual(spans.filter(s => s.url).map(s => [s.text, s.url]), [['#1', issue(1)], ['Acme/demo#2', issue(2)]]);
+});
+
+test('code, other destinations, lookalike hosts, entities and invalid numbers stay text', () => {
+  assert.deepEqual(urls([
+    '`#1` `' + pull(2) + '` [#3](https://example.org) https://example.org/a/b#4',
+    'http://github.com/Acme/demo/pull/5 https://github.com.evil/Acme/demo/issues/6',
+    'https://github.com@evil.test/Acme/demo/pull/7 https://github.com:443/Acme/demo/issues/8',
+    'https://github.com/Acme/../issues/9 https://github.com/Acme/demo/pull/0',
+    '#0 &#10; path/Acme/demo#11 #12x #13-foo #1234567890 ##14 #15th',
+    '~~~', 'Acme/demo#16 ' + issue(17), '~~~',
+  ].join('\n'), repo), []);
+});
+
+test('the live session exposes the project remote and delivers git.reference', () => {
+  const wire = new LiveSessions('h', 'host');
+  const status = wire.gitStatus('/project', 'panel');
+  const response = wire.receive({ type: 'response', id: status.id,
+    result: { projectPath: '/project', repo: { root: '/project' }, remote: { github: repo } } });
+  assert.deepEqual(response.gitStatus.github, repo);
+  const event = { type: 'git.reference', url: issue(1), found: found(1) };
+  assert.deepEqual(wire.receive({ type: 'event', event })?.hostEvent?.raw, event);
+});
+
+async function page(answer) {
+  const calls = [];
+  const refs = new GitHubReferences('h', async (method, params) => {
+    calls.push({ method, ...params });
+    if (method === 'git.watchReferences') return;
+    return answer(method, params);
+  });
+  return { refs, calls };
+}
+
+const drain = () => new Promise(resolve => setImmediate(resolve));
+const ignore = () => {};
+
+test('twenty visible references share reads and one watch across rows and scrolling', async () => {
+  const { refs, calls } = await page((method, params) => found(Number(params.url.split('/').pop())));
+  const all = kit.extractComposerLinkChips(Array.from({ length: 20 }, (_, i) => `#${i + 1}`).join(' '), repo);
+  const second = () => {};
+  refs.show(all, ignore);
+  refs.show(kit.extractComposerLinkChips(`${pull(1)} acme/DEMO#2`), second);
+  await drain();
+  refs.flush();
+  assert.equal(calls.filter(c => c.method === 'git.issue').length, 20);
+  assert.deepEqual(calls.map(c => c.url).filter(Boolean), all.map(r => r.url));
+  assert.deepEqual(calls.at(-1), { method: 'git.watchReferences', urls: all.map(r => r.url) });
+  refs.hide(ignore);
+  refs.flush();
+  assert.deepEqual(calls.at(-1).urls, [issue(1), issue(2)]);
+  refs.show(all, ignore);
+  await drain();
+  refs.flush();
+  assert.equal(calls.filter(c => c.url).length, 20);
+  refs.dispose();
+  assert.deepEqual(calls.at(-1), { method: 'git.watchReferences', urls: [] });
+});
+
+test('an issue can resolve to a draft PR, update to merged and release its watch', async () => {
+  const pr = { ...repo, url: pull(2), number: 2, title: 'New PR', state: 'draft', head: 'fix', base: 'dev' };
+  const { refs, calls } = await page(() => ({ kind: 'pull', pullRequest: pr }));
+  const [ref] = kit.extractComposerLinkChips('#2', repo);
+  refs.show([ref], ignore);
+  await drain();
+  refs.flush();
+  assert.equal(refs.lookup(ref)?.pr?.state, 'draft');
+  const event = { type: 'git.reference', url: issue(2),
+    found: { kind: 'pull', pullRequest: { ...pr, state: 'merged' } } };
+  refs.receive('elsewhere', event);
+  assert.equal(refs.lookup(ref)?.state, 'draft');
+  refs.receive('h', event);
+  refs.flush();
+  assert.equal(refs.lookup(ref)?.state, 'merged');
+  assert.deepEqual(calls.at(-1).urls, []);
+  refs.dispose();
+});
+
+test('a late answer cannot replace a newer event or reach the next session', async () => {
+  const old = Promise.withResolvers();
+  const first = await page(() => old.promise);
+  const [ref] = kit.extractComposerLinkChips('#1', repo);
+  let changed = 0;
+  first.refs.show([ref], () => changed++);
+  first.refs.flush();
+  first.refs.receive('h', { type: 'git.reference', url: issue(1), found: found(1, 'completed') });
+  assert.equal(first.refs.lookup(ref)?.state, 'completed');
+  first.refs.flush();
+  assert.deepEqual(first.calls.at(-1).urls, []);
+  const next = await page(() => found(1));
+  first.refs.dispose();
+  next.refs.show([ref], ignore);
+  old.resolve(found(1, 'not_planned'));
+  await drain();
+  assert.equal(changed, 1);
+  assert.equal(first.refs.lookup(ref), undefined);
+  assert.equal(next.refs.lookup(ref)?.state, 'open');
+  next.refs.dispose();
+});
+
+test('a denied read, old host, mismatched result or unsafe address leaves a usable link', async () => {
+  const { refs, calls } = await page((method, params) => {
+    if (params.url === issue(1)) throw new Error('permission denied');
+    if (params.url === issue(2)) return found(3);
+    if (params.url === issue(3)) return { kind: 'issue', issue: { ...found(3).issue, url: 'https://evil.test' } };
+    throw new Error('unknown method');
+  });
+  const links = kit.extractComposerLinkChips('#1 #2 #3 #4', repo);
+  refs.show(links, ignore);
+  await drain();
+  refs.flush();
+  assert.deepEqual(links.map(ref => refs.link(ref)), [issue(1), issue(2), issue(3), issue(4)]);
+  assert.equal(calls.filter(c => c.url).length, 4);
+  refs.dispose();
+});
+
+test('PR details, text and avatar use the host and only GitHub destinations', async () => {
+  const { refs, calls } = await page((method, params) => method === 'git.avatarUrl'
+    ? params.login === 'dev' ? 'https://avatars.githubusercontent.com/u/123?v=4' : 'https://avatars.githubusercontent.com.evil/u/1'
+    : { ...found(8).issue, url: pull(8), state: 'closed', body: '<b>not HTML</b>' });
+  const [ref] = kit.extractComposerLinkChips(pull(8));
+  refs.show([ref], ignore);
+  await drain();
+  assert.deepEqual(calls[0], { method: 'git.pullRequest', url: pull(8) });
+  assert.equal(refs.lookup(ref)?.body, '<b>not HTML</b>');
+  assert.equal(refs.lookup(ref)?.author.login, 'dev');
+  assert.equal(await refs.avatar('dev'), 'https://avatars.githubusercontent.com/u/123?v=4');
+  assert.equal(await refs.avatar('other'), '');
+  assert.equal(await refs.avatar('../bad'), '');
+  assert.equal(calls.filter(c => c.method === 'git.avatarUrl').length, 2);
+  refs.dispose();
+});
+
+function surfaces(external) {
+  const parts = {
+    ...kit, ...ui, ...load('theme/GitFilesStrings.ets'),
+    scaledFont: size => size, MONO_FONT_FAMILY: 'mono', $r: () => '',
+    themeProseFontFamily: () => '', themeCodeFontFamily: () => '',
+    inlineMathStore: { ensureStorageInitialized() {} },
+    instanceStore: { isUrlAllowed: () => true },
+    askLinkConfirmation: url => external.push(url),
+  };
+  Object.assign(parts, load('components/GitHubReferenceChip.ets', parts));
+  Object.assign(parts, load('components/GitSheets.ets', parts));
+  return { ...parts, ...load('components/MarkdownText.ets', parts) };
+}
+
+test('only visible Markdown follows a number, taps open its live sheet and failures open the link', async () => {
+  const external = [];
+  const { MarkdownText, GitHubReferenceSheet } = surfaces(external);
+  const { refs, calls } = await page((method, params) => {
+    if (method === 'git.avatarUrl') return 'https://avatars.githubusercontent.com/u/1';
+    if (params.url === issue(2)) throw new Error('private');
+    return found(1);
+  });
+  const opened = [];
+  refs.onOpen = url => opened.push(url);
+  const message = open(MarkdownText, {
+    blocks: kit.parseMarkdown('check #1 #2'), palette: {}, language: 'en', threadRefs: { github: refs },
+  });
+  assert.equal(calls.length, 0);
+  all(message, 'Column')[0].onVisibleAreaChange[1](true);
+  refs.setRepository(repo);
+  textOn(message);
+  await drain();
+  assert.match(textOn(message), /Keep <b>literal<\/b> open/);
+  refs.flush();
+  controls(message).find(c => c.label === '#1').press();
+  controls(message).find(c => c.label === '#2').press();
+  assert.deepEqual(opened, [issue(1)]);
+  assert.deepEqual(external, [issue(2)]);
+  const sheet = open(GitHubReferenceSheet, { references: refs, url: opened[0], palette: {}, language: 'en' });
+  await drain();
+  assert.match(textOn(sheet), /Issue Acme\/demo#1.*Keep <b>literal<\/b>.*Dev dev/);
+  assert.equal(all(sheet, 'Image').length, 1);
+  refs.receive('h', { type: 'git.reference', url: issue(1), found: found(1, 'not_planned') });
+  sheet.language = 'zh-CN';
+  assert.match(textOn(sheet), /议题 Acme\/demo#1.*不计划处理/);
+  assert.match(textOn(message), /Not planned/);
+  assert.equal(calls.filter(c => c.method === 'git.issue').length, 2);
+  sheet.aboutToDisappear();
+  message.aboutToDisappear();
+  refs.dispose();
+});
+
+test('closed and draft PRs render without interpreting author, title or body as actions', async () => {
+  const external = [];
+  const { GitHubReferenceSheet } = surfaces(external);
+  const pr = { ...found(5).issue, url: pull(5), title: '[text](https://example.org)', state: 'draft',
+    head: 'topic', base: 'dev', body: '[body](https://example.org)', author: { login: 'dev', name: '<img>' },
+    checks: { state: 'pending', runs: [{ name: 'test', url: 'https://example.org', outcome: 'pending' }] } };
+  const { refs } = await page(method => method === 'git.avatarUrl' ? null : pr);
+  const sheet = open(GitHubReferenceSheet, { references: refs, url: pull(5), palette: {}, language: 'zh-CN' });
+  await drain();
+  refs.flush();
+  assert.match(textOn(sheet), /\[text\].*topic → dev.*草稿.*<img> dev.*body/);
+  controls(sheet).find(c => c.label.includes('test')).press();
+  assert.deepEqual(external, []);
+  refs.receive('h', { type: 'git.reference', url: pull(5),
+    found: { kind: 'pull', pullRequest: { ...pr, state: 'closed', changedFiles: 1,
+      checks: { state: 'passing', passed: 1, runs: [{ name: 'test', url: pull(5) + '/checks', outcome: 'passed' }] },
+    } } });
+  sheet.language = 'en';
+  assert.match(textOn(sheet), /closed.*1 file/);
+  controls(sheet).find(c => c.label.includes('test')).press();
+  assert.deepEqual(external.splice(0), [pull(5) + '/checks']);
+  controls(sheet).find(c => c.label === 'Open on GitHub').press();
+  assert.deepEqual(external, [pull(5)]);
+  sheet.aboutToDisappear();
+  refs.dispose();
+});
+
+test('a new event wins against the original read on the same page, and backgrounding stops watches', async () => {
+  const pending = Promise.withResolvers();
+  const { refs, calls } = await page(() => pending.promise);
+  const [ref] = kit.extractComposerLinkChips(issue(1));
+  refs.show([ref], ignore);
+  refs.flush();
+  const newer = found(1);
+  newer.issue.title = 'edited';
+  refs.receive('h', { type: 'git.reference', url: issue(1), found: newer });
+  pending.resolve(found(1));
+  await drain();
+  assert.equal(refs.lookup(ref)?.title, 'edited');
+  refs.setActive(false);
+  assert.deepEqual(calls.at(-1).urls, []);
+  refs.setActive(true);
+  assert.deepEqual(calls.at(-1).urls, [issue(1)]);
+  refs.hide(ignore);
+  refs.flush();
+  assert.deepEqual(calls.at(-1).urls, []);
+  refs.dispose();
+});
+
+test('switching the composer and directory drops the previous repository, host listener and pending reads', async () => {
+  const { ThreadRefDirectory } = load('state/ThreadRefDirectory.ets', { ...kit, GitHubReferences });
+  const { ComposerBar } = load('components/ComposerBar.ets', {
+    ...kit, PendingActionTracker: class { dispose() {} },
+  });
+  const directory = new ThreadRefDirectory();
+  const pending = Promise.withResolvers();
+  const listeners = new Set();
+  const store = {
+    hosts: [], activeSessionId: 'h/a', inForeground: true, isHostConnected: () => true,
+    gitStatusFor: (host, path) => path === '/one' ? { github: repo } : {},
+    onHostEvent: listener => { listeners.add(listener); return () => listeners.delete(listener); },
+    requestHost: (host, method) => method === 'git.issue' ? pending.promise : Promise.resolve(null),
+  };
+  directory.sync(store, 'h', 'en', store.activeSessionId, '/one');
+  const composer = open(ComposerBar, { session: { id: 'h/a' }, draft: { text: '#1' }, threadRefs: directory });
+  try {
+    assert.equal(composer.chips[0]?.url, issue(1));
+    const ref = composer.chips[0];
+    let changes = 0;
+    directory.github.show([ref], () => changes++);
+    store.activeSessionId = 'h/b';
+    directory.sync(store, 'h', 'en', store.activeSessionId, '/two');
+    composer.session = { id: 'h/b' };
+    composer.bindReferences();
+    assert.equal(listeners.size, 1);
+    assert.deepEqual(composer.chips, []);
+    pending.resolve(found(1));
+    await drain();
+    assert.equal(changes, 0);
+    assert.equal(directory.github.lookup(ref), undefined);
+  } finally {
+    composer.aboutToDisappear();
+    directory.dispose();
+  }
+  assert.equal(listeners.size, 0);
+});

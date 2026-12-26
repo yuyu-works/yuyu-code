@@ -272,25 +272,6 @@ export interface GitFileDiffResult {
   tooLargeReason?: FileDiffTooLargeReason;
 }
 
-export interface GitPullRequestDetail {
-  url: string;
-  owner: string;
-  repo: string;
-  number: number;
-  title: string;
-  state: string;
-  head: string;
-  base: string;
-  checksState: string;
-  checksPassed: number;
-  checksFailed: number;
-  checksPending: number;
-  additions?: number;
-  deletions?: number;
-  changedFiles?: number;
-  authorLogin?: string;
-}
-
 export interface HostFileList {
   paths: string[];
   truncated: boolean;
@@ -620,7 +601,6 @@ export interface LiveSessionUpdate {
   gitStatus?: GitPanelStatus;
   gitChanges?: GitChangedFile[];
   gitFileDiff?: GitFileDiffResult;
-  pullRequestDetail?: GitPullRequestDetail;
   fileList?: HostFileList;
   fileContent?: HostFileContent;
   terminals?: HostTerminalInfo[];
@@ -1175,6 +1155,10 @@ function mapGitPanelStatus(value: unknown): GitPanelStatus | undefined {
     changeCount,
     changes,
   };
+  const github = optionalObject(optionalObject(raw.remote)?.github);
+  if (hasRepo && github && text(github.owner) && text(github.repo)) {
+    status.github = { owner: text(github.owner), repo: text(github.repo) };
+  }
   const branch = text(head?.branch);
   if (branch.length > 0) status.branch = branch;
   const headOid = text(head?.oid);
@@ -1215,35 +1199,6 @@ function mapGitFileDiff(value: unknown): GitFileDiffResult {
   const reason = normalizeFileDiffTooLargeReason(raw.tooLargeReason);
   if (reason !== undefined) res.tooLargeReason = reason;
   return res;
-}
-
-function mapPullRequestDetail(value: unknown): GitPullRequestDetail {
-  const raw = object(value);
-  const checks = optionalObject(raw.checks);
-  const author = optionalObject(raw.author);
-  const detail: GitPullRequestDetail = {
-    url: text(raw.url),
-    owner: text(raw.owner),
-    repo: text(raw.repo),
-    number: Math.round(number(raw.number)),
-    title: text(raw.title),
-    state: text(raw.state) || 'open',
-    head: text(raw.head),
-    base: text(raw.base),
-    checksState: text(checks?.state) || 'none',
-    checksPassed: Math.max(0, Math.round(number(checks?.passed))),
-    checksFailed: Math.max(0, Math.round(number(checks?.failed))),
-    checksPending: Math.max(0, Math.round(number(checks?.pending))),
-  };
-  const additions = optionalNumber(raw.additions);
-  if (additions !== undefined) detail.additions = Math.max(0, Math.round(additions));
-  const deletions = optionalNumber(raw.deletions);
-  if (deletions !== undefined) detail.deletions = Math.max(0, Math.round(deletions));
-  const changedFiles = optionalNumber(raw.changedFiles);
-  if (changedFiles !== undefined) detail.changedFiles = Math.max(0, Math.round(changedFiles));
-  const login = text(author?.login);
-  if (login.length > 0) detail.authorLogin = login;
-  return detail;
 }
 
 function mapFileList(value: unknown): HostFileList {
@@ -3362,10 +3317,6 @@ export class LiveSessions {
     return this.request('git.fileDiff', { projectPath, path, oldPath, ref });
   }
 
-  pullRequest(url: string): LiveSessionRequest {
-    return this.request('git.pullRequest', { url });
-  }
-
   listFiles(projectPath: string): LiveSessionRequest {
     return this.request('files.list', { projectPath });
   }
@@ -4794,7 +4745,7 @@ export class LiveSessions {
         return this.publishThread(sessionId, next);
       }
       const eventType = text(event.type);
-      if (eventType === 'git.pr' ||
+      if (eventType === 'git.pr' || eventType === 'git.reference' ||
         eventType === 'themes.changed' ||
         eventType === 'host:sound' ||
         eventType === 'host:attention' ||
@@ -5806,9 +5757,6 @@ export class LiveSessions {
     }
     if (request.method === 'git.fileDiff') {
       return { gitFileDiff: mapGitFileDiff(result) };
-    }
-    if (request.method === 'git.pullRequest') {
-      return { pullRequestDetail: mapPullRequestDetail(result) };
     }
     if (request.method === 'files.list') {
       return { fileList: mapFileList(result) };

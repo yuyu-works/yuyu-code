@@ -12,6 +12,7 @@ import type {
   GitCommitDetails,
   GitCommitSummary,
   GitGhState,
+  GitHubReference,
   GitHubRepoSlug,
   GitOperationKind,
   GitOperationResult,
@@ -26,6 +27,8 @@ import type {
   GitToolsInfo,
   GitTrackingInfo,
 } from '../../../../../yuyu_kit/src/main/ets/index';
+
+import { parseGitHubReference } from '../../../../../yuyu_kit/src/main/ets/model/GitHubReference';
 
 type WireObject = Record<string, unknown>;
 
@@ -279,10 +282,7 @@ export function parseGitPullRequestFull(raw: unknown): GitPullRequestFull | null
     rawMergeable === 'clean' || rawMergeable === 'conflicting' || rawMergeable === 'blocked'
       ? rawMergeable
       : 'unknown';
-  const authObj = obj(o.author);
-  const author: GitPullRequestAuthor | null = authObj !== undefined && str(authObj.login).length > 0
-    ? { login: str(authObj.login), name: typeof authObj.name === 'string' ? authObj.name : null, bot: authObj.bot === true }
-    : null;
+  const author = parseGitAuthor(o);
 
   const out: GitPullRequestFull = {
     url,
@@ -468,4 +468,88 @@ export function isTrashUnavailableError(err: unknown): boolean {
   if (err === null || err === undefined || typeof err !== 'object') return false;
   const rec = err as Record<string, unknown>;
   return rec['code'] === 'unavailable';
+}
+
+export interface GitHubDetail {
+  ref: GitHubReference;
+  title: string;
+  state: string;
+  author: GitPullRequestAuthor | null;
+  body: string;
+  pr?: GitPullRequestFull;
+  labels?: string[];
+  comments?: number;
+  closedBy?: GitHubReference;
+}
+
+function parseGitAuthor(record: WireObject): GitPullRequestAuthor | null {
+  const a = obj(record.author);
+  if (!a || !str(a.login)) return null;
+  return { login: str(a.login), name: optStr(a.name) ?? null, bot: a.bot === true };
+}
+
+export function parseGitHubDetail(requested: GitHubReference, raw: Object | null, direct = false): GitHubDetail | undefined {
+  const result = obj(raw);
+  const pr = direct || result?.kind === 'pull';
+  const item = direct ? result : obj(pr ? result?.pullRequest : result?.kind === 'issue' ? result.issue : null);
+  if (!item || !str(item.title).trim()) return undefined;
+  const ref = parseGitHubReference(str(item.url));
+  if (!ref || ref.key !== requested.key || ref.kind !== (pr ? 'pr' : 'issue') ||
+    ref.number !== item.number || ref.owner.toLowerCase() !== str(item.owner).toLowerCase() ||
+    ref.repo.toLowerCase() !== str(item.repo).toLowerCase()) return undefined;
+  const detail: GitHubDetail = {
+    ref, title: str(item.title), state: str(item.state), author: parseGitAuthor(item), body: str(item.body),
+  };
+  if (pr) {
+    const value = parseGitPullRequestFull(item);
+    if (!value || value.state === 'other') return undefined;
+    detail.pr = value;
+    detail.state = value.state;
+  } else {
+    if (!['open', 'completed', 'not_planned'].includes(detail.state)) return undefined;
+    const labels: string[] = [];
+    if (Array.isArray(item.labels)) {
+      for (const label of item.labels.slice(0, 3)) {
+        const name = str(obj(label)?.name);
+        if (name) labels.push(name);
+      }
+    }
+    detail.labels = labels;
+    detail.comments = optNum(item.comments);
+    const closedBy = parseGitHubReference(str(obj(item.closedBy)?.url));
+    if (closedBy?.kind === 'pr') detail.closedBy = closedBy;
+  }
+  return detail;
+}
+
+export interface GitHubChange {
+  url: string;
+  detail: GitHubDetail;
+}
+
+export function parseGitHubChange(raw: Object): GitHubChange | undefined {
+  const event = obj(raw);
+  if (event?.type !== 'git.reference') return undefined;
+  const ref = parseGitHubReference(str(event.url));
+  if (!ref) return undefined;
+  const detail = parseGitHubDetail(ref, obj(event.found) ?? null);
+  return detail ? { url: ref.url, detail } : undefined;
+}
+
+export type GitHubRequest = (method: string, params: Object) => Promise<Object | null>;
+
+export async function readGitHubReference(request: GitHubRequest, ref: GitHubReference): Promise<GitHubDetail | undefined> {
+  const pr = ref.kind === 'pr';
+  const raw = await request(pr ? 'git.pullRequest' : 'git.issue', { url: ref.url });
+  return parseGitHubDetail(ref, raw, pr);
+}
+
+export async function readGitHubAvatar(request: GitHubRequest, login: string): Promise<string> {
+  if (!/^[A-Za-z0-9][\w-]{0,99}(?:\[bot\])?$/.test(login)) return '';
+  const url = str(await request('git.avatarUrl', { login }));
+  return /^https:\/\/avatars\.githubusercontent\.com\/[^\s\\]+$/.test(url) ? url : '';
+}
+
+export async function watchGitHubReferences(request: GitHubRequest, urls: string[]): Promise<void> {
+  await request('git.watchReferences', { urls });
 }

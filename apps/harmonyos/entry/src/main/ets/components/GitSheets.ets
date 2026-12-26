@@ -10,6 +10,8 @@ import {
   formatCommitMessage,
   isValidBranchName,
   isValidGitHubRepoName,
+  markdownPlainText,
+  parseGitHubReference,
   pullRequestStateLabel,
   splitCommitMessage,
   suggestPullRequestDraft,
@@ -20,12 +22,18 @@ import type {
   GitChangedFileItem,
   GitCheckRun,
   GitCommitSummary,
+  GitPullRequestAuthor,
   GitPullRequestFull,
   GitRepoStatus,
 } from '@yuyu/kit';
+import type { GitHubReferences } from '../state/GitHubReferences';
+import type { GitHubDetail } from '../state/GitFilesProtocol';
+import { instanceStore } from '../state/InstanceStore';
+import { formatFileCount, yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import type { AppStore } from '../state/AppStore';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
+import { referenceStateLabel } from './GitHubReferenceChip';
 import { gitFilesCopy } from '../theme/GitFilesStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { YuyuIcon } from './YuyuIcon';
@@ -776,12 +784,24 @@ export struct PublishRepoSheet {
 @Component
 export struct FullPullRequestSheet {
   @Prop pr: GitPullRequestFull;
+  @Prop avatar: string = '';
+  @Prop body: string = '';
   @Prop palette: ThemePalette;
   @Prop language: AppLanguage = 'en';
   onClose: () => void = () => {};
 
   private copy() {
     return gitFilesCopy(this.language);
+  }
+
+  private reviewLabel(): string {
+    const copy = yuyuUiCopy(this.language);
+    switch (this.pr.review) {
+      case 'approved': return copy.prApproved;
+      case 'review_required': return copy.prReviewRequired;
+      case 'changes_requested': return copy.prChangesRequested;
+      default: return '';
+    }
   }
 
   private copyRef(): void {
@@ -793,7 +813,8 @@ export struct FullPullRequestSheet {
   build() {
     Column({ space: 0 }) {
       Row({ space: 10 }) {
-        Text(`PR #${this.pr.number}`)
+        Text('PR ' + this.pr.owner + '/' + this.pr.repo + '#' + this.pr.number)
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
           .fontSize(17).fontWeight(600).fontColor(this.palette.ink).layoutWeight(1);
         Row() {
           YuyuIcon({ icon: 'close', iconSize: 16, tint: this.palette.ink3 });
@@ -815,12 +836,13 @@ export struct FullPullRequestSheet {
           Row({ space: 8 }) {
             Text(pullRequestStateLabel(this.pr.state, this.language))
               .fontSize(11).fontWeight(600)
-              .fontColor(this.pr.state === 'merged' ? this.palette.violet : this.pr.state === 'closed' ? this.palette.danger : this.palette.success)
+              .fontColor(this.pr.state === 'merged' ? this.palette.violet : this.pr.state === 'closed' ? this.palette.danger :
+                this.pr.state === 'draft' ? this.palette.ink2 : this.palette.success)
               .padding({ left: 8, right: 8, top: 3, bottom: 3 })
               .borderRadius(8)
               .backgroundColor(this.palette.subtle);
-            if (this.pr.review !== null) {
-              Text(this.pr.review.replace(/_/g, ' '))
+            if (this.reviewLabel()) {
+              Text(this.reviewLabel())
                 .fontSize(11).fontColor(this.palette.ink2)
                 .padding({ left: 8, right: 8, top: 3, bottom: 3 })
                 .borderRadius(8).backgroundColor(this.palette.subtle);
@@ -831,11 +853,19 @@ export struct FullPullRequestSheet {
             }
           }
 
-          if (this.pr.checks.runs.length > 0) {
+          if (this.pr.changedFiles !== undefined) {
+            Text(formatFileCount(this.pr.changedFiles, this.language))
+              .fontSize(12).fontColor(this.palette.ink3);
+          }
+          ReferenceDescription({
+            author: this.pr.author, avatar: this.avatar, body: this.body, palette: this.palette,
+          });
+          if (this.pr.checks.state !== 'none' || this.pr.checks.runs.length > 0) {
             Column({ space: 6 }) {
-              Text(this.language === 'zh-CN'
-                ? `检查项 (${this.pr.checks.passed} 通过 · ${this.pr.checks.failed} 失败 · ${this.pr.checks.pending} 运行中)`
-                : `Checks (${this.pr.checks.passed} passed · ${this.pr.checks.failed} failed · ${this.pr.checks.pending} pending)`)
+              Text(yuyuUiCopy(this.language).prChecksSummary
+                .replace('{passed}', String(this.pr.checks.passed))
+                .replace('{failed}', String(this.pr.checks.failed))
+                .replace('{pending}', String(this.pr.checks.pending)))
                 .fontSize(12.5).fontWeight(FontWeight.Medium).fontColor(this.palette.ink3);
 
               ForEach(this.pr.checks.runs, (run: GitCheckRun) => {
@@ -850,9 +880,10 @@ export struct FullPullRequestSheet {
                 }
                 .width('100%').padding(10).borderRadius(10).backgroundColor(this.palette.subtle)
                 .onClick((): void => {
-                  if (run.url !== null) askLinkConfirmation(run.url);
+                  if (run.url && /^https:\/\/(?:www\.)?github\.com\//.test(run.url)) askLinkConfirmation(run.url);
                 });
-              }, (run: GitCheckRun, idx: number): string => `${idx}:${run.name}`);
+              }, (run: GitCheckRun, idx: number): string =>
+                JSON.stringify([String(idx), run.name, run.outcome, run.url ?? '']));
             }.alignItems(HorizontalAlign.Start).width('100%');
           }
 
@@ -864,7 +895,11 @@ export struct FullPullRequestSheet {
             Button(this.copy().openOnGitHub)
               .height(38).layoutWeight(1).fontSize(13.5).fontWeight(600).fontColor(this.palette.onFill)
               .backgroundColor(this.palette.control).borderRadius(12)
-              .onClick((): void => { askLinkConfirmation(this.pr.url); });
+              .enabled(parseGitHubReference(this.pr.url) !== null)
+              .onClick((): void => {
+                const ref = parseGitHubReference(this.pr.url);
+                if (ref) askLinkConfirmation(ref.url);
+              });
           }.width('100%').margin({ top: 6 });
         }
         .padding(16).alignItems(HorizontalAlign.Start);
@@ -873,5 +908,143 @@ export struct FullPullRequestSheet {
       .layoutWeight(1).width('100%');
     }
     .width('100%').height('100%').backgroundColor(this.palette.card);
+  }
+}
+
+@Component
+struct ReferenceDescription {
+  @Prop author: GitPullRequestAuthor | null = null;
+  @Prop avatar: string = '';
+  @Prop body: string = '';
+  @Prop palette: ThemePalette;
+
+  build() {
+    Column({ space: 10 }) {
+      if (this.author) {
+        Row({ space: 8 }) {
+          if (this.avatar && instanceStore.isUrlAllowed(this.avatar, 'avatar')) {
+            Image(this.avatar).width(24).height(24).borderRadius(12);
+          } else {
+            Text(this.author.login.slice(0, 1).toUpperCase())
+              .width(24).height(24).fontSize(13).fontColor(this.palette.ink2).textAlign(TextAlign.Center)
+              .backgroundColor(this.palette.subtle).borderRadius(12);
+          }
+          Text(this.author.name || this.author.login).fontSize(14).fontWeight(500).fontColor(this.palette.ink)
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1);
+          if (this.author.name && this.author.name !== this.author.login) {
+            Text(this.author.login).fontSize(13).fontColor(this.palette.ink3)
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1);
+          }
+        }
+      }
+      if (this.body.length > 0) {
+        Text(markdownPlainText(this.body)).fontSize(14).fontColor(this.palette.ink2).width('100%')
+          .copyOption(CopyOptions.LocalDevice);
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start);
+  }
+}
+
+@Component
+export struct GitHubReferenceSheet {
+  references?: GitHubReferences;
+  @Prop @Watch('follow') url: string = '';
+  @Prop palette: ThemePalette;
+  @Prop language: AppLanguage = 'en';
+  onClose: () => void = () => {};
+  @State private detail: GitHubDetail | undefined = undefined;
+  @State private avatar: string = '';
+  private generation: number = 0;
+  private changed = (): void => {
+    const ref = parseGitHubReference(this.url);
+    const previous = this.detail?.author?.login;
+    this.detail = ref ? this.references?.lookup(ref) : undefined;
+    const login = this.detail?.author?.login;
+    if (previous === login && this.avatar) return;
+    this.avatar = '';
+    const generation = ++this.generation;
+    if (!login || !this.references) return;
+    void this.references.avatar(login).then((url: string): void => {
+      if (this.generation === generation) this.avatar = url;
+    });
+  };
+
+  aboutToAppear(): void {
+    this.follow();
+  }
+
+  private follow(): void {
+    this.references?.hide(this.changed);
+    this.avatar = '';
+    const ref = parseGitHubReference(this.url);
+    if (ref) this.references?.show([ref], this.changed);
+    this.changed();
+  }
+
+  aboutToDisappear(): void {
+    this.generation++;
+    this.references?.hide(this.changed);
+  }
+
+  build() {
+    if (this.detail?.pr) {
+      FullPullRequestSheet({
+        pr: this.detail.pr, avatar: this.avatar, body: this.detail.body,
+        palette: this.palette, language: this.language, onClose: this.onClose,
+      });
+    } else {
+      Column({ space: 12 }) {
+        Row({ space: 10 }) {
+          Text(this.detail ? yuyuUiCopy(this.language).githubIssue + ' ' + this.detail.ref.label : this.url)
+            .fontSize(17).fontWeight(600).fontColor(this.palette.ink).layoutWeight(1)
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
+          Button() {
+            YuyuIcon({ icon: 'close', iconSize: 16, tint: this.palette.ink3 });
+          }.width(32).height(32).borderRadius(16).backgroundColor(this.palette.subtle)
+            .onClick((): void => this.onClose());
+        }.width('100%');
+        Divider().color(this.palette.lineSubtle);
+        Scroll() {
+          Column({ space: 12 }) {
+            if (this.detail) {
+              Text(referenceStateLabel(this.detail.state, this.language))
+                .fontSize(12).fontWeight(600)
+                .fontColor(this.detail.state === 'open' ? this.palette.success :
+                  this.detail.state === 'completed' ? this.palette.violet : this.palette.ink2)
+                .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                .borderRadius(8).backgroundColor(this.palette.subtle);
+              Text(this.detail.title).fontSize(16).fontWeight(600).fontColor(this.palette.ink);
+              if (this.detail.closedBy) {
+                Text(yuyuUiCopy(this.language).githubClosedBy + ' ' + this.detail.closedBy.label)
+                  .fontSize(14).fontColor(this.palette.control)
+                  .onClick((): void => {
+                    const pr = this.detail?.closedBy;
+                    if (pr) this.references?.onOpen(pr.url);
+                  });
+              }
+              if (this.detail.labels?.length) {
+                Text(this.detail.labels.join(' · ')).fontSize(13).fontColor(this.palette.ink2);
+              }
+              ReferenceDescription({
+                author: this.detail.author, avatar: this.avatar, body: this.detail.body, palette: this.palette,
+              });
+              if (this.detail.comments !== undefined) {
+                Row({ space: 6 }) {
+                  YuyuIcon({ icon: 'chat', iconSize: 14, tint: this.palette.ink3 });
+                  Text(String(this.detail.comments)).fontSize(13).fontColor(this.palette.ink3);
+                }
+              }
+            }
+            Button(gitFilesCopy(this.language).openOnGitHub)
+              .height(38).width('100%').fontSize(14).fontColor(this.palette.onFill)
+              .backgroundColor(this.palette.control).borderRadius(12)
+              .onClick((): void => {
+                const ref = parseGitHubReference(this.url);
+                if (ref) askLinkConfirmation(ref.url);
+              });
+          }.width('100%').alignItems(HorizontalAlign.Start);
+        }.layoutWeight(1).align(Alignment.Top).width('100%');
+      }.padding(16).width('100%').height('100%').backgroundColor(this.palette.card);
+    }
   }
 }
