@@ -193,6 +193,8 @@ import { HostAgentsPage } from './HostAgentsPage';
 import { HostDiagnosticsPage } from './HostDiagnosticsPage';
 import { HostGeneralSettingsPage } from './HostGeneralSettingsPage';
 import { HostHarnessesPage } from './HostHarnessesPage';
+import { HostStoragePage } from './HostStoragePage';
+import { HostImportSessionsPage } from './HostImportSessionsPage';
 import { HostLoadPage } from './HostLoadPage';
 import { HostMemoryPage } from './HostMemoryPage';
 import { HostRolesPage } from './HostRolesPage';
@@ -279,6 +281,8 @@ type NavRouteKind =
   | 'worktreeSettings'
   | 'hosts'
   | 'host_view'
+  | 'host_storage'
+  | 'host_import_sessions'
   | 'host_load'
   | 'host_desktop'
   | 'host_diagnostics'
@@ -1311,6 +1315,8 @@ struct Index {
     else if (dest === 'remoteDesktop') kind = 'host_desktop';
     else if (dest === 'diagnostics') kind = 'host_diagnostics';
     else if (dest === 'computerUse') kind = 'host_computer_use';
+    else if (dest === 'storage') kind = 'host_storage';
+    else if (dest === 'importSessions') kind = 'host_import_sessions';
     else if (dest === 'updates') kind = 'host_updates';
     else if (dest === 'memory') kind = 'host_memory';
     else if (dest === 'agents') kind = 'host_agents';
@@ -2716,6 +2722,25 @@ struct Index {
         onNavigate: (dest: HostManageDestination, span?: RecordedSpan): void =>
           this.openHostManage(route.hostId ?? '', dest, span),
         onOpenAgent: (agentId: string): void => this.openHostAgentDetail(route.hostId ?? '', agentId),
+      });
+    } else if (route.kind === 'host_storage') {
+      HostStoragePage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        palette: this.palette(),
+        isDark: this.isDark(),
+        strings: this.strings(),
+        onBack: (): void => { this.popRoute(); },
+        onImport: (): void => this.openHostManage(route.hostId ?? '', 'importSessions'),
+      });
+    } else if (route.kind === 'host_import_sessions') {
+      HostImportSessionsPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        palette: this.palette(),
+        isDark: this.isDark(),
+        strings: this.strings(),
+        onBack: (): void => { this.popRoute(); },
       });
     } else if (route.kind === 'host_load') {
       HostLoadPage({
@@ -4600,7 +4625,7 @@ struct Index {
             gradientMask: { maskColor: this.palette().app },
             systemMaterialEffect: GLASS_MATERIAL,
             miniBar: {
-              miniBarBuilder: () => this.ComposeButton(),
+              miniBarBuilder: (): void => this.ComposeButton(),
               miniBarWidth: { smallWidth: `${DOCK_HEIGHT}vp`, mediumWidth: `${DOCK_HEIGHT}vp`, largeWidth: `${DOCK_HEIGHT}vp` },
               onBarStyleChange: (_miniStyle: HdsBarStyle, tabStyle: HdsBarStyle) => {
                 this.dockExpanded = tabStyle === HdsBarStyle.EXPAND;

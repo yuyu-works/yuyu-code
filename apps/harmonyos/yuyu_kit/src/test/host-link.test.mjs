@@ -507,6 +507,21 @@ test('unread role writes never replay on resume, while role reads still recover'
   assert.deepEqual(await Promise.all(writes), ['offline', 'offline']);
 });
 
+test('reconnecting never sends a storage cleanup or an import batch again', async t => {
+  const f = await fixture(t, n => n > 1 ? { resumed: { request: 0 } } : {});
+  const writes = ['storage.clean', 'sessions.importBatch'].map((method, i) =>
+    f.link.send(JSON.stringify({ type: 'request', id: i + 1, method, params: {} })).catch(e => e.message));
+  await until(() => f.rounds[0].requests.length === 2);
+  f.rounds[0].drop();
+  await until(() => f.connections.length === 2);
+  const read = f.link.send(JSON.stringify({ type: 'request', id: 3, method: 'storage.scan', params: null }));
+  await until(() => f.rounds[1].requests.some(r => r.method === 'storage.scan'));
+  await f.rounds[1].send({ type: 'response', id: f.rounds[1].requests.at(-1).id, result: {} });
+  await read;
+  assert.deepEqual(f.rounds[1].requests.map(r => r.method), ['storage.scan'], 'writes replayed on resume');
+  assert.deepEqual(await Promise.all(writes), ['Request cancelled', 'Request cancelled']);
+});
+
 test('fresh host session rejects uncertain sent writes instead of replaying them', async t => {
   const f = await fixture(t);
   const pending = f.link.send(JSON.stringify({ type: 'request', id: 7, method: 'sessions.prompt', params: {} }));

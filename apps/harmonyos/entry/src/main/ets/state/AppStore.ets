@@ -705,6 +705,7 @@ import {
   waitingBotWorkCountForBot,
 } from './BotHelpers';
 import type { BotHandoffTasks, PendingBotAsk, WaitingBotWorkItem } from './BotHelpers';
+import type { ImportCopies } from './HostImportState';
 import { HostCallError, HostSessions } from './HostSessions';
 import { slowConnectionBannerText } from '../yuyu/YuyuPendingText';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
@@ -1529,6 +1530,7 @@ export class AppStore implements BotGrantLabelStore {
 
   // HM-6 Host Admin Suite, Live Load, Fleet Updates & Wire Protocol caches
   hostDetailsByHost: Record<string, HostDetails> = {};
+  readonly importCopiesByHost: Map<string, ImportCopies> = new Map();
   hostSettingsByHost: Record<string, HostSettings> = {};
   hostForwardsByHost: Record<string, UserForwardsStatus> = {};
   hostInboxByHost: Record<string, HostInboxStatus> = {};
@@ -13169,6 +13171,7 @@ export class AppStore implements BotGrantLabelStore {
     this.hostEnvironmentByHost = recordDropKey(this.hostEnvironmentByHost, hostId);
     this.stopHostLoadTimerOnly(hostId);
     this.hostLoadWatchCounts.delete(hostId);
+    this.importCopiesByHost.delete(hostId);
     this.syncSelection();
     if (this.selectedHostId === hostId) {
       this.selectedHostId = null;
