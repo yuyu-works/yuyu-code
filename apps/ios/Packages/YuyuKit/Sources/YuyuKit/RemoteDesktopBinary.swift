@@ -737,7 +737,13 @@ public final class RemoteDesktopBinarySession: Sendable {
   public struct Route: Sendable {
     fileprivate let way: RDViewerWay
     /// The node it led through.
-    fileprivate let node: RDNode?
+    public let node: RDNode?
+    fileprivate var isSwitch = false
+
+    /// A deliberate switch must either reach this exact route or report failure.
+    public static func switching(to node: RDNode) -> Self {
+      Self(way: .node, node: node, isSwitch: true)
+    }
   }
 
   /// The computer's viewer for this session, on one of the ways there.
@@ -865,6 +871,13 @@ public final class RemoteDesktopBinarySession: Sendable {
     state.withLock { $0.closed }
   }
 
+  /// Closing starts before the host can answer whether it ended the picture.
+  var canSwitchNode: Bool {
+    state.withLock {
+      !$0.closed && !$0.receivedServerClose && $0.viewer?.isLive == true && $0.viewer?.closing == nil
+    }
+  }
+
   /// Opens a new binary Remote Desktop session against `remote`, strictly enforcing `.noCommunity`.
   /// `last` is the way of the picture it takes the place of, which is tried before the others.
   /// A sponsor's node is used where `isNodeApproved` says that the user agreed to it before, or
@@ -974,8 +987,9 @@ public final class RemoteDesktopBinarySession: Sendable {
       end(holds ? .error(error) : .closed(reason: nil, transportDropped: true, routeKind: nil))
     }
 
+    let switching = last?.isSwitch == true
     // Legacy host without `"data-lane"`: ONLY permit RPC fallback when not on a blocked community/main relay.
-    if ctx.isConnected, !ctx.supportsDataLane, !ctx.isOnBlockedRdRelay {
+    if !switching, ctx.isConnected, !ctx.supportsDataLane, !ctx.isOnBlockedRdRelay {
       log("Desktop: left to the session's connection, as the host is too old for one of its own")
       return end(.fallbackRpc(routeKind: ctx.sessionRoute))
     }
@@ -995,9 +1009,13 @@ public final class RemoteDesktopBinarySession: Sendable {
       $0.toReplace = params.replaces
       $0.stages = stages
     }
-    let node = consent.map { RDNodeWay(via: remote, context: ctx, consent: $0, last: last?.node, keepalive: keepalive) }
+    let node = consent.map {
+      RDNodeWay(
+        via: remote, context: ctx, consent: $0, last: last?.node, allowFallback: !switching, keepalive: keepalive)
+    }
+    let ways = node == nil ? stages.ways : stages.ways.union([.node])
     let dial = RDViewerDial(
-      RDViewerRace(ctx, ways: node == nil ? stages.ways : stages.ways.union([.node]), last: last?.way),
+      RDViewerRace(ctx, ways: switching ? [.node] : ways, last: last?.way),
       clock: ctx.clock, onRelaysTurn: { [weak self] in self?.emit(.phase(.connecting, routeKind: nil)) }
     ) { [weak self] dial, attempt in
       if attempt.way == .node {
@@ -1050,7 +1068,7 @@ public final class RemoteDesktopBinarySession: Sendable {
       await fail(stages.error(after: failure))
     } catch let error as HostRequestError {
       // Fall back to legacy RPC ONLY if an older host responded `unavailable` on an allowed path.
-      if error.code == "unavailable", !ctx.isOnBlockedRdRelay {
+      if !switching, error.code == "unavailable", !ctx.isOnBlockedRdRelay {
         end(.fallbackRpc(routeKind: ctx.sessionRoute))
       } else if error.code == "forbidden" {
         end(.error(error))
