@@ -1311,6 +1311,48 @@ it('keeps queued card times and sources on the host', async () => {
   }
 })
 
+function openingWake(h: Computers, chat: string) {
+  const wake = new WakeCause((effect) => event(h.home, chat, effect))
+  const read = (frame: object) => wake.observe({ ...frame, session_id: chat } as SdkMessage)
+  const command = { type: 'command_lifecycle', state: 'started' }
+  wake.sent('prompt')
+  read({ ...command, command_uuid: 'prompt' })
+  return { wake, read, command }
+}
+
+it.each([
+  ['stopped', false],
+  ['undated', false],
+  ['earlier', false],
+  ['earlier', true],
+] as const)('asks after a %s task in the opening request (remote: %s)', async (kind, there) => {
+  const h = await setUp()
+  const chat = await h.say('Build')
+  await turnsEnded(h.home, chat, 1)
+  const { wake, read } = openingWake(h, chat)
+  read({
+    type: 'system',
+    subtype: 'background_tasks_changed',
+    tasks: [
+      { task_id: 'build', start_time: Date.now() },
+      { task_id: 'other', ...(kind === 'earlier' ? { start_time: 1 } : {}) },
+    ],
+  })
+  const done = { type: 'system', subtype: 'task_notification', status: 'completed' }
+  read({ ...done, task_id: 'build', status: kind === 'stopped' ? 'stopped' : 'completed' })
+  if (kind === 'undated') read({ ...done, task_id: 'other' })
+  wake.start()
+  if (kind === 'earlier') {
+    expect(h.home.host.sessions.workOrigin(chat)).toBe('continued')
+    read({ ...done, task_id: 'other' })
+  }
+  read({ type: 'stream_event', event: { type: 'message_start' } })
+  expect(h.home.host.sessions.workOrigin(chat)).toBe('unattended')
+  const work = await startWork(h, chat, 'after', { there })
+  event(h.home, chat, ended)
+  expect(await askedFor(h, work)).toEqual(BOTH)
+})
+
 it.each([
   ['child', 'before'],
   ['child', 'after'],
@@ -1329,11 +1371,7 @@ it.each([
       thread.findLastIndex((entry) => entry.kind === 'turn_end'),
     )
   }, PATIENT)
-  const wake = new WakeCause((effect) => event(h.home, chat, effect))
-  const read = (frame: object) => wake.observe({ ...frame, session_id: chat } as SdkMessage)
-  const command = { type: 'command_lifecycle', state: 'started' }
-  wake.sent('prompt')
-  read({ ...command, command_uuid: 'prompt' })
+  const { wake, read, command } = openingWake(h, chat)
   read({
     type: 'system',
     subtype: 'background_tasks_changed',
@@ -1357,6 +1395,7 @@ it.each([
   expect(sessions.workOrigin(chat)).toBe('unattended')
   expect((await entries()).filter((entry) => entry.kind === 'turn_end')).toHaveLength(1)
   await h.window.request('sessions.cancel', { sessionId: chat })
+  await turnsEnded(h.home, chat, 2)
   await h.window.untilStatus(chat, 'ready')
   expect((await entries()).filter((entry) => entry.kind === 'turn_end')).toHaveLength(2)
   expect(await askedFor(h, await startWork(h, chat, 'joined'))).toEqual(BOTH)

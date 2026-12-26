@@ -37,6 +37,7 @@ function query(withLifecycle = true) {
   return {
     read,
     effects,
+    wake,
     start(...frames: object[]) {
       read(...frames)
       wake.start()
@@ -87,6 +88,13 @@ describe('what wakes Claude Code', () => {
     const q = query()
     q.read(listed(task), { ...done, ...fields }, done)
     expect(q.start(init)).toStrictEqual([started])
+  })
+
+  it('does not reuse a task the user stopped even when it reports completion', () => {
+    const q = query()
+    q.read(listed(task))
+    q.wake.stop('build')
+    expect(q.start(listed(task), done, init)).toStrictEqual([started])
   })
 
   it.each([undefined, 0, Number.NaN, Number.POSITIVE_INFINITY, Date.now() + 60_000])(
