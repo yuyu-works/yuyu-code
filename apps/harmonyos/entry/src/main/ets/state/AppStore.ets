@@ -1793,7 +1793,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   private attachmentDrafts: Map<string, AttachmentDraft> = new Map();
   private draftImageReads: Map<string, DraftImageRead> = new Map();
   draftImageUnsupported: Record<string, boolean> = {};
-  private unusedAttachments: Map<string, Set<string>> = new Map();
+  private unusedAttachments: Map<string, Map<string, string>> = new Map();
   sessionIssue: string = '';
   queuedSend: string = '';
   pageLoading: boolean = false;
@@ -9715,28 +9715,48 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return client;
   }
 
+  private attachmentOwner(hostId: string): string {
+    return JSON.stringify([this.hostPairingKey(hostId), accountSession.sessionGeneration, accountSession.state.status,
+      accountSession.state.reading?.account.id, this.savedHosts.get(hostId)?.account]);
+  }
+
   private discardAttachment(hostId: string, id: string): void {
     let unused = this.unusedAttachments.get(hostId);
     if (unused === undefined) {
-      unused = new Set<string>();
+      unused = new Map<string, string>();
       this.unusedAttachments.set(hostId, unused);
     }
-    unused.add(id);
+    unused.set(id, this.attachmentOwner(hostId));
     this.releaseAttachments(hostId);
+  }
+
+  private resumeAttachmentCleanup(): void {
+    for (const id of this.unusedAttachments.keys()) this.releaseAttachments(id);
   }
 
   private releaseAttachments(hostId: string): void {
     const client = this.clients.get(hostId);
     const unused = this.unusedAttachments.get(hostId);
-    if (!this.canUpload(hostId) || client === undefined || unused === undefined) return;
-    for (const id of Array.from(unused)) {
+    if (!unused || !unused.size || !this.foreground || this.isAppLocked() || !this.canUpload(hostId) || !client) return;
+    unused.forEach((owner: string, id: string): void => {
       unused.delete(id);
-      void client.call(client.wire.removeAttachment(id)).catch((): void => { unused.add(id); });
-    }
+      const current = (): boolean => owner === this.attachmentOwner(hostId);
+      if (!current()) return;
+      const locks = securityLock.lockCount;
+      void client.call(client.wire.removeAttachment(id), undefined, current).catch((error: Error): void => {
+        if (!current()) return;
+        unused.set(id, owner);
+        // Unlock can precede the rejection of a queued request.
+        if (locks !== securityLock.lockCount && (isUnsentHostRequest(error) || error instanceof HostRequestNotStarted)) {
+          this.releaseAttachments(hostId);
+        }
+      });
+    });
   }
 
   makeAttachmentDraft(hostId: string, saved: AttachmentRecord[], changed: () => void,
     current?: () => boolean): AttachmentDraft {
+    const owner = this.attachmentOwner(hostId);
     return new AttachmentDraft(hostId, saved, {
       add: async (name: string, data: UploadData): Promise<AttachmentRecord> => {
         const client = this.clientFor(hostId);
@@ -9752,7 +9772,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         return result.attachment;
       },
       remove: (recordId: string): void => {
-        if (!current || current()) this.discardAttachment(hostId, recordId);
+        if (owner === this.attachmentOwner(hostId) && (!current || current())) this.discardAttachment(hostId, recordId);
       },
       held: async (ids: string[]): Promise<string[]> => {
         const client = this.clientFor(hostId);
@@ -10838,7 +10858,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   setDesktopLocked(locked: boolean): void {
     if (this.desktopLocked === locked) {
-      if (!locked) this.resumeShares();
+      if (!locked) {
+        this.resumeShares();
+        this.resumeAttachmentCleanup();
+      }
       return;
     }
     this.desktopLocked = locked;
@@ -10847,6 +10870,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     for (const link of this.connections.values()) link.setDesktopLocked(locked);
     if (!locked) {
       this.resumeShares();
+      this.resumeAttachmentCleanup();
       this.connectDeferredPairs();
       this.notifyHostAvailabilityChanged('');
       for (const id of this.mcpInstalls.keys()) void this.retryMcpRestores(id);
@@ -10878,6 +10902,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.notifyReadAheadUpdate();
     if (returning) {
       this.resumeShares();
+      this.resumeAttachmentCleanup();
       this.connectDeferredPairs();
       // The store may be readable by now.
       if (this.hostsUnread) void this.restoreHosts();

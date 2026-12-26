@@ -3094,3 +3094,72 @@ test('a paired direct computer accepts session changes from a signed-out phone',
   assert.equal(await store.pinSession('h1/work', false), false);
   assert.equal(peer.requests.length, 3);
 });
+
+test('a queued camera cleanup follows an unlock that precedes the local refusal', async t => {
+  const { store, peer, draft, add, securityLock, connection, result, link } = await cameraDraft(t);
+  connection.setDesktopLocked = () => {};
+  peer.onMessage = ({ value }) => {
+    if (value?.type === 'request') return peer.send({ type: 'response', id: value.id,
+      result: value.method === 'attachments.add' ? result : null });
+  };
+  await add();
+  const held = Promise.withResolvers();
+  t.after(held.resolve);
+  peer.blockWrites = held.promise;
+  link.connection.sendPing();
+  draft.remove(draft.items[0].key);
+  await until(() => link.connection.channel.normalQueue.length === 1);
+  securityLock.isLocked = true;
+  securityLock.lockCount++;
+  store.setDesktopLocked(true);
+  securityLock.isLocked = false;
+  store.setDesktopLocked(false);
+  held.resolve();
+  await until(() => peer.requests.length === 2);
+  assert.deepEqual(peer.requests.map(r => r.method), ['attachments.add', 'attachments.remove']);
+  assert.equal(peer.requests[1].params.id, result.id);
+});
+
+for (const resume of ['unlock', 'foreground', 'different pairing', 'different account']) {
+  test('a removed camera attachment is released on the original computer after ' + resume, async t => {
+    const { store, peer, draft, add, securityLock, connection, result } = await cameraDraft(t);
+    connection.setDesktopLocked = () => {};
+    connection.setForeground = () => {};
+    store.refreshDevices = async () => {};
+    store.readChangingLists = () => {};
+    store.loadHostList = async () => {};
+    store.scheduleNotificationSync = () => {};
+    store.pruneExpiredPairingRequests = () => {};
+    const upload = add();
+    await until(() => peer.requests.length === 1);
+    assert.equal(peer.requests[0].method, 'attachments.add');
+    draft.remove(draft.items[0].key);
+    securityLock.isLocked = true;
+    securityLock.lockCount++;
+    store.setDesktopLocked(true);
+    await peer.send({ type: 'response', id: peer.requests[0].id, result });
+    await upload;
+    await delay(0);
+    assert.equal(draft.items.length, 0);
+    assert.equal(peer.requests.length, 1);
+    if (resume === 'different pairing') store.hostPairingKey = () => 'replacement';
+    if (resume === 'different account') store.savedHosts.get('h1').account = 'other';
+    if (resume === 'foreground') store.foreground = false;
+    securityLock.isLocked = false;
+    store.setDesktopLocked(false);
+    if (resume === 'foreground') {
+      await delay(0);
+      assert.equal(peer.requests.length, 1);
+      store.setForeground(true);
+    }
+    store.setDesktopLocked(false);
+    if (!resume.startsWith('different')) {
+      await until(() => peer.requests.length === 2);
+      assert.equal(peer.requests[1].method, 'attachments.remove');
+      assert.equal(peer.requests[1].params.id, result.id);
+      await peer.send({ type: 'response', id: peer.requests[1].id, result: null });
+    }
+    await delay(0);
+    assert.equal(peer.requests.length, resume.startsWith('different') ? 1 : 2);
+  });
+}
