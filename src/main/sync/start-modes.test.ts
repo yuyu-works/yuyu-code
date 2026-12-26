@@ -4,8 +4,10 @@
 
 import { afterEach, describe, expect, it } from 'vitest'
 import type { SettingsPatch } from '@shared/settings'
+import { decryptSyncJson, encryptSyncJson } from './crypto'
 import { FakeSyncGateway } from './fake-gateway'
-import { device, manager, removeDevices } from './test-devices'
+import type { SettingFields } from './settings-merge'
+import { device, gatewayBackend, manager, removeDevices } from './test-devices'
 
 afterEach(removeDevices)
 
@@ -52,7 +54,28 @@ async function account() {
       },
     }
   }
-  return { gateway, computer }
+  // 0.2.13 replaces the whole setting and writes no per-entry merge marker.
+  const clearOnOldVersion = async () => {
+    const { schemaVersion, itemId, blob, etag } = gateway.item('acc', 'agent-defaults')
+    const { generation: vaultGeneration, keyId } = gateway.vault('acc')
+    const domain = 'settings'
+    const at = { masterKey: key!, accountId: 'acc', domain, schemaVersion, itemId } as const
+    const payload = decryptSyncJson<{ fields: SettingFields }>({ ...at, ciphertext: blob })
+    const lamport = Math.max(...Object.values(payload.fields).map((field) => field.lamport)) + 1
+    payload.fields.startModes = { value: {}, lamport, updatedAt: Date.now(), deviceId: 'dev-old' }
+    const { ciphertext } = encryptSyncJson({ ...at, vaultGeneration, payload })
+    const put = await gatewayBackend(gateway, 'acc', 'dev-old').put({
+      domain,
+      itemId,
+      schemaVersion,
+      vaultGeneration,
+      ciphertext,
+      ifMatch: etag,
+      keyId: keyId!,
+    })
+    expect(put.ok).toBe(true)
+  }
+  return { gateway, computer, clearOnOldVersion }
 }
 
 /** Two computers that have synced `modes`. */
@@ -242,6 +265,31 @@ describe('a start mode two computers changed', () => {
 })
 
 describe('a start mode a computer joins with', () => {
+  it.each([STRICT, WIDE])('leaves a cleared cloud empty when joining with %s', async (codex) => {
+    const { computer, a, b } = await pair({ codex: CODEX })
+    a.set({ codex: null })
+    await settle(a, b)
+    expect(modesOf([a, b])).toEqual([{}, {}])
+
+    const c = await computer('dev-c', { codex })
+    expect(await c.sync()).toEqual({ asked: 0, pushed: 0 })
+    expect(c.modes()).toEqual({})
+    await c.restart()
+    await settle(a, b, c)
+    expect(modesOf([a, b, c])).toEqual([{}, {}, {}])
+  })
+
+  it('honors a clear written by 0.2.13 before the computer joined', async () => {
+    const { computer, clearOnOldVersion } = await account()
+    const a = await computer('dev-a', { codex: CODEX })
+    await a.sync()
+    await clearOnOldVersion()
+    const b = await computer('dev-b', { codex: STRICT })
+    expect(await b.sync()).toEqual({ asked: 0, pushed: 0 })
+    await settle(a, b)
+    expect(modesOf([a, b])).toEqual([{}, {}])
+  })
+
   it('gives way to a stricter one', async () => {
     const { computer, a, b } = await pair({ codex: STRICT, 'claude-code': 'plan' })
     const c = await computer('dev-c', { codex: WIDE, 'claude-code': 'bypassPermissions' })

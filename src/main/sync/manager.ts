@@ -3767,6 +3767,11 @@ export class ConfigSyncManager {
     const groupId = payloadGroupId ?? knownLogical ?? meta.itemId
     incoming.remoteSettings.set(groupId, payload.fields)
     const previous = state.settingsGroups[groupId]
+    // An empty map clears modes brought to a first sync, both in the merge and on disk.
+    const modes = payload.fields[START_MODES]
+    if (!hasSyncedGroup(previous, this.hadSettings()) && sameValue(modes?.value, {})) {
+      incoming.syncedModes = new Set(Object.keys(local.exported.settings[START_MODES] ?? {}))
+    }
     const chosen = Object.entries(local.exported.settings).filter(([key]) => !local.unset.has(key))
     const { etag, revision } = fetched
     const cloud = { etag, revision, remoteItemId: meta.itemId, fields: payload.fields }
