@@ -2,7 +2,7 @@ import { AbilityConstant } from '@kit.AbilityKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
-import { encodeHex, safeReportText, utf8Encode } from '@yuyu/kit';
+import { encodeHex, RECOVERY_INSTANCE_ID, safeReportText, utf8Encode } from '@yuyu/kit';
 import { accountScopeKey, accountSession } from './AccountState';
 import { getAppVersionName } from './AppVersion';
 import { securityLock } from './SecurityLockStore';
@@ -29,14 +29,19 @@ const LIMIT = 8;
 const MAX_BYTES = 512;
 const FILE = /^\d{13}-[a-f0-9]{64}\.json$/;
 
-function exitKind(reason: AbilityConstant.LastExitReason): ExitKind | undefined {
+function exitKind(reason: AbilityConstant.LastExitReason): ExitKind | 'system' | 'normal' | 'unknown' {
   switch (reason) {
     case AbilityConstant.LastExitReason.CPP_CRASH: return 'crash';
     case AbilityConstant.LastExitReason.ABILITY_NOT_RESPONDING:
     case AbilityConstant.LastExitReason.APP_FREEZE: return 'freeze';
     case AbilityConstant.LastExitReason.JS_ERROR: return 'script';
-    // System reclamation, updates and ordinary exits are never inferred to be faults from a message.
-    default: return undefined;
+    case AbilityConstant.LastExitReason.NORMAL:
+    case AbilityConstant.LastExitReason.USER_REQUEST: return 'normal';
+    case AbilityConstant.LastExitReason.RESOURCE_CONTROL:
+    case AbilityConstant.LastExitReason.PERFORMANCE_CONTROL:
+    case AbilityConstant.LastExitReason.SIGNAL:
+    case AbilityConstant.LastExitReason.UPGRADE: return 'system';
+    default: return 'unknown';
   }
 }
 
@@ -58,7 +63,7 @@ function appVersion(value: string): string {
 function ownerSuffix(): string {
   const scope = accountScopeKey();
   const state = accountSession.state;
-  if (!scope || state.error === 'storage') return '';
+  if (!scope || scope === RECOVERY_INSTANCE_ID || state.error === 'storage') return '';
   const id = state.reading?.account.id ?? '';
   if (state.status === 'signedIn' ? !id : state.status !== 'signedOut' || id.length > 0) return '';
   try {
@@ -96,7 +101,7 @@ function read(path: string, at: number): ExitRecord | undefined {
     const raw = fileIo.readTextSync(path);
     const r = JSON.parse(raw) as ExitRecord;
     if (r.at !== at || typeof r.estimated !== 'boolean' || typeof r.seen !== 'boolean' ||
-      typeof r.checkFeedback !== 'boolean' || !Number.isInteger(r.api) || r.api < 1 || r.api > 999 ||
+      typeof r.checkFeedback !== 'boolean' || !Number.isInteger(r.api) || r.api < 0 || r.api > 999 ||
       !['crash', 'freeze', 'script'].includes(r.kind) || typeof r.detail !== 'string' ||
       exitDetail(r.kind, r.detail) !== r.detail || typeof r.version !== 'string' ||
       appVersion(r.version) !== r.version || Object.keys(r).length !== 8) return undefined;
@@ -109,6 +114,7 @@ function read(path: string, at: number): ExitRecord | undefined {
 export class CrashReportStore {
   private directory: string = '';
   private now: () => number;
+  private sending: Set<string> = new Set();
 
   constructor(now: () => number = Date.now) {
     this.now = now;
@@ -119,7 +125,8 @@ export class CrashReportStore {
     if (this.directory || !filesDir) return;
     this.directory = filesDir + '/exit-reports/';
     try {
-      const kind = exitKind(launch.lastExitReason);
+      const reason = exitKind(launch.lastExitReason);
+      const kind = reason === 'normal' || reason === 'system' || reason === 'unknown' ? undefined : reason;
       if (!fileIo.accessSync(this.directory)) {
         if (!kind) return;
         fileIo.mkdirSync(this.directory);
@@ -130,16 +137,19 @@ export class CrashReportStore {
       if (!owner) return;
       const now = this.now();
       const stamp = launch.lastExitDetailInfo?.timestamp ?? 0;
-      const estimated = !Number.isSafeInteger(stamp) || stamp <= 0;
-      const at = estimated ? now : stamp < 10000000000 ? stamp * 1000 : stamp;
-      if (at > now || now - at >= EXIT_KEEP_MS) return;
+      const time = stamp < 10000000000 ? stamp * 1000 : stamp;
+      const estimated = !Number.isSafeInteger(time) || time <= 0 || time > now;
+      const at = estimated ? now : time;
+      if (now - at >= EXIT_KEEP_MS) return;
       // Keep just a timestamp after removal so another launch cannot recreate the same event.
       const last = this.directory + 'last-exit';
       if (names.some((name: string): boolean => name.startsWith(at.toString() + '-')) ||
-        (fileIo.accessSync(last) && fileIo.statSync(last).size <= 13 && Number(fileIo.readTextSync(last)) >= at)) return;
+        (fileIo.accessSync(last) && Number(fileIo.readTextSync(last)) >= at)) return;
+      const api = deviceInfo.sdkApiVersion;
       const record: ExitRecord = {
         at, estimated, kind, detail: exitDetail(kind, launch.lastExitMessage ?? ''),
-        version: appVersion(getAppVersionName()), api: deviceInfo.sdkApiVersion, seen: false, checkFeedback: false,
+        version: appVersion(getAppVersionName()), api: Number.isInteger(api) && api > 0 && api < 1000 ? api : 0,
+        seen: false, checkFeedback: false,
       };
       if (write(this.directory + at.toString() + owner, JSON.stringify(record))) {
         write(last, at.toString());
@@ -162,6 +172,9 @@ export class CrashReportStore {
           kept.push(name);
           continue;
         }
+      } else if (name === 'last-exit') {
+        const at = fileIo.statSync(path).size === 13 ? Number(fileIo.readTextSync(path)) : 0;
+        if (at <= now && now - at < EXIT_KEEP_MS) continue;
       } else if (!name.endsWith('.tmp')) {
         continue;
       }
@@ -207,8 +220,35 @@ export class CrashReportStore {
     return write(this.directory + id, JSON.stringify(record));
   }
 
+  // Mark the outcome unknown before leaving the device, including across an app restart.
+  beginSend(id: string): boolean {
+    const record = this.current(id);
+    if (!record || !record.seen || record.checkFeedback || this.sending.has(id)) return false;
+    record.checkFeedback = true;
+    if (!write(this.directory + id, JSON.stringify(record))) return false;
+    this.sending.add(id);
+    return true;
+  }
+
+  finishSend(id: string, result: 'received' | 'refused' | 'unknown'): void {
+    if (!this.sending.delete(id)) return;
+    // A late receipt belongs to the exact file that started the upload, even after navigation.
+    if (result === 'received') {
+      try { fileIo.unlinkSync(this.directory + id); } catch { /* Keep the check reminder. */ }
+    } else if (result === 'refused') {
+      this.checked(id);
+    }
+  }
+
+  checked(id: string): boolean {
+    const record = this.current(id);
+    if (!record || this.sending.has(id)) return false;
+    record.checkFeedback = false;
+    return write(this.directory + id, JSON.stringify(record));
+  }
+
   remove(id: string): boolean {
-    if (!this.current(id)) return false;
+    if (!this.current(id) || this.sending.has(id)) return false;
     try {
       fileIo.unlinkSync(this.directory + id);
       return true;

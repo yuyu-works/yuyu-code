@@ -82,6 +82,22 @@ export interface ReportRoute {
   reportReceipt?: ReportReceipt;
 }
 
+export function reportServiceAllowed(store: AppStore, instanceState: InstanceViewSnapshot | undefined): boolean {
+  if (instanceState !== undefined && (!instanceState.initialized || instanceState.gate !== '' ||
+    instanceState.activeId !== OFFICIAL_INSTANCE_ID)) return false;
+  const scope = accountScopeKey();
+  if (instanceStore.activeScopeKey() !== scope || scope !== OFFICIAL_INSTANCE_ID) return false;
+  const policy = instanceStore.activePolicy();
+  if (policy.mode !== 'hosted' || policy.instanceId !== OFFICIAL_INSTANCE_ID ||
+    policy.origin !== ACCOUNT_ORIGIN || policy.isPrivateInstance || policy.policyBlocked || policy.onboardingPending ||
+    !policy.allowCloudSync || !policy.allowPublicSharing || !policy.allowOfficialAccount ||
+    !isOutboundUrlAllowed(policy.origin + REPORT_PATH, 'account_api', policy).allowed) return false;
+  // A summary defaults to enabled. Only an explicit setting can authorize a report,
+  // and switching to phone-only must not bypass another computer's cloud prohibition.
+  return store.hosts.every((h: HostSummary): boolean =>
+    store.cloudEnabledByHost[h.id] === true && h.cloudEnabled !== false);
+}
+
 @Component
 export struct HostReportPage {
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
@@ -289,19 +305,8 @@ export struct HostReportPage {
   }
 
   private permitted(): boolean {
-    if (this.instanceState !== undefined && (!this.instanceState.initialized || this.instanceState.gate !== '' ||
-      this.instanceState.activeId !== OFFICIAL_INSTANCE_ID)) return false;
-    if (this.closed || !sameReportOwner(this.owner, this.currentOwner()) ||
-      instanceStore.activeScopeKey() !== this.owner.scope || this.owner.scope !== OFFICIAL_INSTANCE_ID) return false;
-    const policy = instanceStore.activePolicy();
-    if (policy.mode !== 'hosted' || policy.instanceId !== OFFICIAL_INSTANCE_ID ||
-      policy.origin !== ACCOUNT_ORIGIN || policy.isPrivateInstance || policy.policyBlocked || policy.onboardingPending ||
-      !policy.allowCloudSync || !policy.allowPublicSharing || !policy.allowOfficialAccount ||
-      !isOutboundUrlAllowed(policy.origin + REPORT_PATH, 'account_api', policy).allowed) return false;
-    // A summary defaults to enabled. Only an explicit setting can authorize a report,
-    // and switching to phone-only must not bypass another computer's cloud prohibition.
-    return this.store.hosts.every((h: HostSummary): boolean =>
-      this.store.cloudEnabledByHost[h.id] === true && h.cloudEnabled !== false);
+    return !this.closed && sameReportOwner(this.owner, this.currentOwner()) &&
+      reportServiceAllowed(this.store, this.instanceState);
   }
 
   private mayContactHost(): boolean {

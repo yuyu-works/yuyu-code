@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import * as words from '../main/ets/yuyu/YuyuReportText.ts';
+import { controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 
 const reasons = {
   UNKNOWN: 0, ABILITY_NOT_RESPONDING: 1, NORMAL: 2, CPP_CRASH: 3, JS_ERROR: 4, APP_FREEZE: 5,
@@ -13,7 +14,7 @@ const reasons = {
 };
 const day = 86400000;
 
-export function fixture(t) {
+function fixture(t) {
   const root = fs.mkdtempSync(join(tmpdir(), 'exit-report-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const env = {
@@ -43,7 +44,7 @@ export function fixture(t) {
       },
     },
   };
-  const { CrashReportStore } = load('state/CrashReportStore.ets', parts);
+  const { CrashReportStore, EXIT_KEEP_MS } = load('state/CrashReportStore.ets', parts);
   const launch = (reason, at = env.now, message = '') => ({
     lastExitReason: reasons[reason] ?? reason, lastExitMessage: message,
     lastExitDetailInfo: { timestamp: at, exitMsg: 'private diagnostic', processName: 'private process' },
@@ -54,7 +55,7 @@ export function fixture(t) {
     return store;
   };
   const files = () => fs.readdirSync(root, { recursive: true }).filter(p => p.endsWith('.json')).map(p => join(root, p));
-  return { root, env, launch, start, files, parts };
+  return { root, env, launch, start, files, parts: { ...parts, EXIT_KEEP_MS } };
 }
 
 test('only process crashes, freezes and script errors produce reports, never a message alone', t => {
@@ -161,4 +162,239 @@ test('an interrupted update preserves the complete draft and never marks another
   env.shortWrite = true;
   assert.equal(store.markSeen(report.id), false);
   assert.deepEqual(start().list(), [report]);
+});
+
+function review(t, signedIn = true) {
+  const { start, env, parts } = fixture(t);
+  env.now = Date.now() - 5000;
+  if (!signedIn) env.accountSession.state = { status: 'signedOut', reading: null };
+  start('APP_FREEZE');
+  const crashReports = start('JS_ERROR', ++env.now, 'TypeError: private conversation');
+  const calls = [];
+  const policy = kit.evaluateInstancePolicy(kit.createOfficialInstanceRecord(), '1.2.3', env.now, {});
+  const store = { hosts: [], cloudEnabledByHost: {}, textSizeIndex: 2 };
+  env.accountSession.submitReport = async (report, version, host, allowed) => {
+    assert.equal(host, '');
+    assert.ok(allowed());
+    calls.push(report);
+    return env.submit ? env.submit(allowed) : 'KR-123ABC';
+  };
+  const scope = {
+    ...parts, ...words, crashReports, ...load('theme/HostAdminStrings.ets'),
+    instanceStore: { activePolicy: () => policy, activeScopeKey: () => env.scope },
+    setTimeout: () => 1, clearTimeout() {}, scaledFont: size => size, emptySecuritySnapshot: () => ({ locked: false }),
+    savePhoneReport: async (_, bytes, current) => {
+      if (env.save) return env.save(current);
+      assert.ok(current());
+      env.saved = bytes;
+      return true;
+    },
+  };
+  const { reportServiceAllowed } = load('pages/HostReportPage.ets', scope);
+  const { CrashReportCard } = load('components/CrashReportCard.ets', { ...scope, reportServiceAllowed });
+  const show = (language = 'en') => open(CrashReportCard, {
+    language, palette: {}, store, account: env.accountSession.state,
+    security: { locked: env.securityLock.isLocked },
+    getUIContext: () => ({ getHostContext: () => ({}) }),
+  });
+  return { env, store, calls, show, policy, crashReports, CrashReportCard };
+}
+
+function tap(page, label) {
+  const button = controls(page).find(c => label.test(c.label));
+  assert.ok(button, 'Expected ' + label + ' in ' + textOn(page));
+  button.press();
+}
+
+const settle = () => new Promise(resolve => setImmediate(resolve));
+
+test('Help opens one full preview offline and exports exactly that description without a sign-in', async t => {
+  const { show, env, crashReports, calls } = review(t, false);
+  const page = show();
+  assert.match(textOn(page), /Unsent reports/);
+  assert.doesNotMatch(textOn(page), /TypeError/);
+  tap(page, /Script error/);
+  assert.deepEqual(crashReports.list().map(d => d.seen), [true, false]);
+  assert.match(textOn(page), /TypeError/);
+  assert.match(textOn(page), /1\.2\.3/);
+  assert.match(textOn(page), /HarmonyOS API 23/);
+  assert.doesNotMatch(textOn(page), /private|Send report|redacted/i);
+  tap(page, /Save phone ZIP/);
+  await settle();
+  const zip = Buffer.from(env.saved);
+  const length = zip.readUInt32LE(18);
+  const description = zip.subarray(30 + zip.readUInt16LE(26)).subarray(0, length).toString();
+  assert.ok(textOn(page).includes(description));
+  assert.deepEqual(env.saved, kit.makePhoneReport(description, '', []).bytes);
+  assert.equal(crashReports.list().length, 2);
+  assert.deepEqual(calls, []);
+  const zh = show('zh-CN');
+  tap(zh, /卡死/);
+  assert.match(textOn(zh), /保存手机压缩包/);
+  assert.doesNotMatch(textOn(zh), /TypeError|发送问题报告/);
+});
+
+test('manual upload requires an eligible service and a valid receipt removes only the reviewed report', async t => {
+  const { show, store, crashReports, calls, policy } = review(t);
+  const page = show();
+  tap(page, /Script error/);
+  assert.equal(calls.length, 0);
+  store.hosts.push({ id: 'host' });
+  assert.doesNotMatch(textOn(page), /Send report/);
+  store.cloudEnabledByHost.host = true;
+  policy.allowCloudSync = false;
+  assert.doesNotMatch(textOn(page), /Send report/);
+  policy.allowCloudSync = true;
+  tap(page, /Send report/);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].files.map(f => f.name), ['description.txt']);
+  assert.match(calls[0].description, /TypeError/);
+  assert.doesNotMatch(Buffer.from(calls[0].bytes).toString(), /private|official|pairing/i);
+  await settle();
+  assert.match(textOn(page), /KR-123ABC/);
+  assert.deepEqual(crashReports.list().map(d => [d.kind, d.seen]), [['freeze', false]]);
+});
+
+test('refusals can be retried, but an unknown outcome survives reopening until manually checked', async t => {
+  const { show, env, calls, crashReports } = review(t);
+  let page = show();
+  tap(page, /Script error/);
+  env.submit = async () => { throw new kit.AccountError('rate_limited'); };
+  tap(page, /Send report/);
+  await settle();
+  assert.match(textOn(page), /Too many reports/);
+  env.submit = async () => 'invalid';
+  tap(page, /Send report/);
+  await settle();
+  assert.match(textOn(page), /may have arrived/);
+  assert.equal(crashReports.list().length, 2);
+  page.aboutToDisappear();
+  page = show();
+  tap(page, /Script error/);
+  assert.doesNotMatch(textOn(page), /Send report/);
+  tap(page, /I checked my feedback list/);
+  assert.equal(calls.length, 2);
+  assert.match(textOn(page), /Send report/);
+});
+
+test('deletion is confirmed for the selected report and cannot dismiss an unseen notice', t => {
+  const { show, crashReports, calls } = review(t);
+  const page = show();
+  tap(page, /Script error/);
+  tap(page, /Delete draft/);
+  assert.equal(crashReports.list().length, 2);
+  tap(page, /Cancel/);
+  tap(page, /Delete draft/);
+  tap(page, /Confirm deletion/);
+  assert.deepEqual(crashReports.list().map(d => [d.kind, d.seen]), [['freeze', false]]);
+  assert.doesNotMatch(textOn(page), /TypeError/);
+  assert.deepEqual(calls, []);
+});
+
+test('locked, covered and retired pages cannot expose a preview or finish exporting it', async t => {
+  for (const change of ['lock', 'account', 'close']) {
+    const { show, env, calls, crashReports } = review(t);
+    env.securityLock.isLocked = true;
+    assert.equal(textOn(show()), '');
+    env.securityLock.isLocked = false;
+    const page = show();
+    tap(page, /Script error/);
+    const oldSend = controls(page).find(c => c.label.includes('Send report')).press;
+    let allowed;
+    env.save = async current => { allowed = current; return false; };
+    tap(page, /Save phone ZIP/);
+    if (change === 'lock') {
+      env.securityLock.isLocked = true;
+      env.securityLock.lockCount++;
+      page.security = { locked: true };
+    } else if (change === 'account') {
+      env.accountSession.sessionGeneration++;
+      page.account = env.accountSession.state = { status: 'signedOut' };
+    } else page.aboutToDisappear();
+    assert.doesNotMatch(textOn(page), /TypeError|Send report/);
+    assert.equal(allowed(), false);
+    await settle();
+    oldSend();
+    assert.deepEqual(calls, []);
+    assert.equal(crashReports.list().length, change === 'close' ? 2 : 0);
+  }
+});
+
+test('a late response cannot send twice or clear a different report while the page is covered', async t => {
+  const { show, env, calls, crashReports } = review(t);
+  const deferred = Promise.withResolvers();
+  let authorized;
+  env.submit = allowed => { authorized = allowed; return deferred.promise; };
+  const page = show();
+  tap(page, /Script error/);
+  tap(page, /Send report/);
+  page.aboutToDisappear();
+  assert.equal(authorized(), false);
+  const other = show();
+  tap(other, /App freeze/);
+  deferred.resolve('KR-123ABC');
+  await settle();
+  assert.doesNotMatch(textOn(other), /KR-123ABC|TypeError/);
+  assert.deepEqual(crashReports.list().map(d => d.kind), ['freeze']);
+  assert.equal(calls.length, 1);
+});
+
+test('internal errors and transport failures never make a draft safe to retry on their own', async t => {
+  for (const code of ['service', 'report_unconfirmed']) {
+    const { show, env, calls, crashReports } = review(t);
+    const page = show();
+    tap(page, /Script error/);
+    env.submit = async () => { throw new kit.AccountError(code); };
+    tap(page, /Send report/);
+    await settle();
+    assert.equal(calls.length, 1);
+    assert.equal(crashReports.list()[0].checkFeedback, true);
+    assert.doesNotMatch(textOn(page), /Send report/);
+  }
+});
+
+test('the deduplication timestamp expires with the drafts, even if the account is gone', t => {
+  const { start, env, root } = fixture(t);
+  start('JS_ERROR');
+  env.now += 7 * day;
+  env.accountSession.state = { status: 'signedOut' };
+  start();
+  assert.deepEqual(fs.readdirSync(join(root, 'exit-reports')), []);
+});
+
+test('an unrecognized clock value uses the reopening time and never drops a fresh fault', t => {
+  const { start, env } = fixture(t);
+  const [draft] = start('JS_ERROR', env.now * 1000).list();
+  assert.equal(draft.at, env.now);
+  assert.ok(draft.estimated);
+});
+
+test('a nonnumeric system property cannot add arbitrary text to a draft', t => {
+  const { start, env, files } = fixture(t);
+  env.sdkApiVersion = '/home/private/conversation';
+  start('JS_ERROR');
+  assert.ok(files().every(p => !fs.readFileSync(p, 'utf8').includes('private')));
+});
+
+test('opening Help leaves notices unread and locking unmounts the whole preview', t => {
+  const { store, env, crashReports, CrashReportCard } = review(t, false);
+  const { SettingsPage } = load('pages/SettingsPage.ets', {
+    ...kit, CrashReportCard, getAppVersionName: () => '1.2.3', getAppVersionCode: () => 1, deviceInfo: {},
+    providersThemesStrings: () => ({}), scaledFont: n => n, HELP_FAQ_ITEMS: [],
+    YuyuType: { section: { size: 12 } }, LengthMetrics: { vp: n => n },
+  });
+  const help = Object.assign(Object.create(SettingsPage.struct.prototype), {
+    build: SettingsPage.struct.prototype.HelpContent, security: { locked: false },
+    store, palette: {}, livePalette: () => ({}), strings: { language: 'en' }, StarRow() {},
+  });
+  assert.match(textOn(help), /Unsent reports/);
+  assert.deepEqual(crashReports.list().map(d => d.seen), [false, false]);
+  tap(help, /Script error/);
+  assert.match(textOn(help), /TypeError/);
+  env.securityLock.isLocked = help.security.locked = true;
+  assert.doesNotMatch(textOn(help), /Unsent reports|TypeError/);
+  env.securityLock.isLocked = help.security.locked = false;
+  assert.match(textOn(help), /Unsent reports/);
+  assert.doesNotMatch(textOn(help), /TypeError/);
+  assert.deepEqual(crashReports.list().map(d => d.seen), [true, false]);
 });
