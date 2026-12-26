@@ -192,6 +192,8 @@ class NotificationController {
   private enabled: boolean = false;
   private permissionRequested: boolean = false;
   private activeWaitingCount: number = 0;
+  private waitingRevision: number = 0;
+  private waitingSync: Promise<void> = Promise.resolve();
   private rev: number = 0;
   private publishedWaitingIds: Map<string, number> = new Map();
   private publishedSessionKeys: Map<string, Set<string>> = new Map();
@@ -390,7 +392,19 @@ class NotificationController {
       return;
     }
 
-    void this.syncBadgeNumber(totalWaiting);
+    // A new account can arrive while the system is still accepting the previous notification.
+    // Reconcile in order so the next pass can withdraw every completed publication.
+    const revision = ++this.waitingRevision;
+    const sync = this.waitingSync.then((): Promise<void> =>
+      this.reconcileWaiting(revision, items, totalWaiting, isForeground, language, activeSessionId));
+    this.waitingSync = sync.catch((): void => {});
+    await sync;
+  }
+
+  private async reconcileWaiting(revision: number, items: NeedItem[], totalWaiting: number,
+    isForeground: boolean, language: AppLanguage, activeSessionId: string | null): Promise<void> {
+    if (revision !== this.waitingRevision) return;
+    await this.syncBadgeNumber(totalWaiting);
 
     const activeKeys = new Set<string>();
     for (let i = 0; i < items.length; i++) {
@@ -400,6 +414,7 @@ class NotificationController {
     // Withdraw any notifications whose waiting request was already answered or dismissed.
     const existingEntries = Array.from(this.publishedWaitingIds.entries());
     for (let i = 0; i < existingEntries.length; i++) {
+      if (revision !== this.waitingRevision) return;
       const key = existingEntries[i][0];
       const notifId = existingEntries[i][1];
       if (!activeKeys.has(key)) {
@@ -418,6 +433,7 @@ class NotificationController {
 
     if (this.prefs.requests) {
       for (let i = 0; i < items.length; i++) {
+        if (revision !== this.waitingRevision) return;
         const item = items[i];
         const alreadyPublished = this.publishedWaitingIds.has(item.id);
         if (alreadyPublished && !languageChanged) {
@@ -430,6 +446,7 @@ class NotificationController {
         await this.publishWaitingItem(item, language, copy, alreadyPublished);
       }
     }
+    if (revision !== this.waitingRevision) return;
     this.lastPublishedLanguage = language;
 
     // Live summary notification groups waiting counts in the shade when >= 2 items wait (or liveUpdates enabled).
@@ -816,6 +833,7 @@ class NotificationController {
     copy: SystemTabletStrings,
     silent: boolean = false,
   ): Promise<void> {
+    const revision = this.waitingRevision;
     const zh = language === 'zh-CN';
     const notifId = stableNotificationId(`need:${item.id}`);
     const openReq = item.request?.asks ?? item.request;
@@ -860,6 +878,7 @@ class NotificationController {
 
     const tapParams = this.deepLinkForNeedItem(item);
     const tapAgent = await this.createWantAgent(tapParams, notifId);
+    if (revision !== this.waitingRevision) return;
     const actionButtons: notificationManager.NotificationActionButton[] = [];
     const sessionPage: NotificationDeepLinkParams = item.sessionId !== undefined && item.sessionId.length > 0
       ? { kind: 'session', hostId: item.hostId, sessionId: item.sessionId, entryId: openReq?.entryId }
@@ -982,6 +1001,10 @@ class NotificationController {
       actionButtons: actionButtons.length > 0 ? actionButtons : undefined,
     };
 
+    if (revision !== this.waitingRevision) {
+      if (!this.publishedWaitingIds.has(item.id)) this.subjects.forget(notifId);
+      return;
+    }
     const scenario = resolveWaitingItemSoundScenario(item.kind, item.session?.origin);
     const ok = await this.publishWithSound(request, scenario, silent);
     if (ok) {
@@ -1015,7 +1038,9 @@ class NotificationController {
         : firstReq?.entry?.question?.prompt ?? '';
       body = permCmd.length > 0 ? `${first.title} · ${permCmd}` : `${first.title} · ${first.hostName}`;
     }
+    const revision = this.waitingRevision;
     const overviewAgent = await this.createWantAgent({ kind: 'overview' }, SUMMARY_NOTIFICATION_ID);
+    if (revision !== this.waitingRevision) return;
     const buttons: notificationManager.NotificationActionButton[] = [];
     if (overviewAgent !== undefined) {
       buttons.push({ title: copy.notifActionViewAll, wantAgent: overviewAgent });

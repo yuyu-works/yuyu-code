@@ -1051,3 +1051,68 @@ test('approval preference changes only after a successful flush and rolls back c
     assert.equal(on.start().controller.snapshot().prefs.requireAuthBeforeAllow, !previous);
   }
 });
+
+for (const state of ['muted', 'visible', 'preparing', 'publishing']) {
+  test('account changes reconcile waiting alerts and the badge while ' + state, async () => {
+    const enabled = state !== 'muted';
+    const { openApp } = await import('./app-store.mjs');
+    const { buildGlobalNeedItems } = await import('../main/ets/state/RequestStore.ts');
+    const accountSession = { state: { status: 'signedIn', reading: { account: { id: 'a' } } } };
+    const { store } = openApp(new Map(), { accountSession, buildGlobalNeedItems, SUBSCRIPTION_DATES: false,
+      relayRegions: { accountChanged() {} } });
+    store.botShareQueue = () => ({ accountChanged() {} });
+    store.closePairingSheet = store.refreshDevices = () => {};
+    const host = { id: 'h1', hostKey: 'h1', name: 'Mac', platform: 'darwin', route: 'direct', addresses: [], account: 'a' };
+    store.connections.get('h1').accountChanged = () => {
+      if (accountSession.state.reading.account.id === 'a') store.showHost(host, 'connected');
+      else store.showHost(host, 'unreachable', 'other_account');
+    };
+    store.accountChanged();
+    const id = 'h1/work';
+    store.sessions = [{ id, hostId: 'h1', hostName: 'Mac', agentId: 'pi', title: 'Work', updatedAt: 12,
+      phase: 'needs_you', pendingRequestCount: 1, projectPath: '/app', projectName: 'App' }];
+    store.hostNotificationsByHost.h1 = { signedIn: true, choices: { permission: enabled, turnEnded: false, errors: false } };
+    const device = phone();
+    const { controller } = device.start();
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const published = [];
+    for (const method of ['createWantAgent', 'publishRequest']) {
+      const original = controller[method].bind(controller);
+      controller[method] = async (...args) => {
+        if (method === 'publishRequest') published.push(args[0].id);
+        if (state === (method === 'createWantAgent' ? 'preparing' : 'publishing')) {
+          entered.resolve();
+          await release.promise;
+        }
+        return original(...args);
+      };
+    }
+    let posted;
+    store.onNotificationStateChanged = (items, count) => {
+      posted = controller.syncWaitingItems(items, count, false, 'en');
+    };
+    store.syncNotificationsNow();
+    const first = posted;
+    if (state === 'preparing' || state === 'publishing') {
+      await entered.promise;
+    } else {
+      await first;
+      assert.equal(device.shade.size > 0, enabled);
+    }
+    assert.equal(controller.snapshot().activeWaitingCount, enabled ? 1 : 0);
+    accountSession.state.reading.account.id = 'b';
+    store.accountChanged();
+    release.resolve();
+    await Promise.all([first, posted]);
+    if (state === 'preparing') assert.equal(published.length, 0);
+    assert.equal(store.hosts[0].connectionReason, 'other_account');
+    assert.equal(controller.snapshot().activeWaitingCount, 0);
+    assert.equal(device.shade.size, 0);
+    store.syncNotificationsNow();
+    await posted;
+    assert.equal(controller.snapshot().activeWaitingCount, 0);
+    assert.equal(device.shade.size, 0);
+    assert.equal(store.globalNeedItems().length, 1);
+  });
+}

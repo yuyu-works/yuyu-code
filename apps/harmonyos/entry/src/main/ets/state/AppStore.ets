@@ -1957,7 +1957,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const hook = this.onNotificationStateChanged;
     if (hook === null) return;
     const pairing = this.pairingNotificationSummary();
-    const waiting = this.globalNeedItems().filter((item: NeedItem): boolean => {
+    const hostIds = tabComputers(this.hosts).map((host: HostSummary): string => host.id);
+    const waiting = this.globalNeedItems(hostIds).filter((item: NeedItem): boolean => {
       const kind: NotificationKindKey = item.request !== undefined ? 'permission' :
         item.kind === 'task' ? 'tasks' : item.kind === 'routine_run' ? 'routines' : 'permission';
       return this.allowsLocalNotification(item.hostId, kind);
@@ -10896,6 +10897,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     relayRegions.accountChanged();
     for (const link of this.connections.values()) link.accountChanged();
     this.notifyHostConnectionChanged('');
+    this.syncNotificationsNow();
     if (hadPending) this.refreshPendingAsks();
     this.resumeShares();
     void this.refreshDevices();
