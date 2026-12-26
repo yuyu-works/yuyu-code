@@ -263,6 +263,7 @@ class RelayRegionStore {
       if (this.refreshing) await this.refreshing;
     },
     exchange: () => accountSession.rdRelayToken(),
+    preferredId: (): string | undefined => this.preference.kind === 'official' ? this.preference.id : undefined,
     refresh: (read: RdRead): Promise<boolean> => this.tryRefreshFromOrigin(RELAY_URL, null, read.etag, true, read),
     latency: (origin: string): number | null => this.rttForOrigin(origin),
     persist: async (history: string): Promise<void> => {

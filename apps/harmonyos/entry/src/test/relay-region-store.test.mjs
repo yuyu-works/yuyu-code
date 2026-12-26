@@ -2979,7 +2979,7 @@ test('only the last approved server, account, node, generation and pin survive a
   assert.equal((await consent()).approved(), false);
 });
 
-test('a returning desktop prefers its last node only while it still has a matching grant', async () => {
+async function multiDesktop() {
   const f = desktopFixture();
   f.answer.sponsors = rd.multiSponsors;
   const { nodes } = await f.verifySponsors(rd.multiSponsors);
@@ -2988,6 +2988,37 @@ test('a returning desktop prefers its last node only while it still has a matchi
     f.tokens.set(node.id, { token: 'kr2.' + encoded(body) + '.' + rd.token.split('.')[2], expiresAtMs: body.e });
   }
   await f.initialize();
+  return { f, nodes };
+}
+
+test('RD preference applies only to new pictures with usable grants', async () => {
+  const { f, nodes } = await multiDesktop();
+  const first = await f.store.rdGrant();
+  const other = nodes.find(n => n.id !== first.node.id);
+  f.store.setPreference({ kind: 'official', id: other.id });
+  const chosen = await f.store.rdGrant();
+  assert.equal(chosen.node.id, other.id, 'use the available preference');
+  assert.equal((await f.store.rdGrant(undefined, first.node)).node.id, first.node.id, 'reconnect');
+  assert.equal((await f.store.rdGrant(first)).node.id, first.node.id, 'confirm preparation');
+  f.store.setPreference({ kind: 'official', id: 'missing' });
+  assert.equal((await f.store.rdGrant()).node.id, first.node.id);
+  f.store.setPreference({ kind: 'auto' });
+  assert.equal((await f.store.rdGrant()).node.id, first.node.id);
+
+  f.store.setPreference({ kind: 'official', id: first.node.id });
+  f.wall += 60001;
+  f.rotate();
+  const renewed = await f.store.renewRdGrant(chosen, false);
+  assert.equal(renewed.node.id, rd.regionId, 'renew the prepared node');
+  f.wall += 60001;
+  f.tokens.delete(first.node.id);
+  f.rotate();
+  assert.ok(await f.store.renewRdGrant(renewed, false));
+  assert.equal((await f.store.rdGrant()).node.id, rd.regionId, 'skip an unusable preference');
+});
+
+test('a returning desktop prefers its last node only while it still has a matching grant', async () => {
+  const { f, nodes } = await multiDesktop();
   const first = await f.store.rdGrant();
   const other = nodes.find(n => n.id !== first.node.id);
   assert.equal((await f.store.rdGrant(undefined, other)).node.id, other.id, 'use the last node');

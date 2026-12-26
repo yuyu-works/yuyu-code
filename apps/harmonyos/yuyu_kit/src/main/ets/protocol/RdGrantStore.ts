@@ -16,6 +16,7 @@ interface GrantSource {
   ready(): Promise<void>;
   exchange(): Promise<RdCredentialSet | null>;
   refresh(request: RdRead): Promise<boolean>;
+  preferredId(): string | undefined;
   latency(origin: string): number | null;
   persist(metadata: string): Promise<void>;
   changed(): void;
@@ -256,6 +257,9 @@ export class RdGrantStore {
       if (!previous) {
         const last = preferred && this.grants.get(preferred.id);
         if (last && preferred && matches(last.node, preferred) && this.current(last)) return last;
+        const id = this.source.preferredId();
+        const choice = id && this.grants.get(id);
+        if (choice && this.current(choice)) return choice;
         for (const node of rankRdNodes(this.nodes, origin => this.source.latency(origin))) {
           const grant = this.grants.get(node.id);
           if (grant && this.current(grant)) return grant;
