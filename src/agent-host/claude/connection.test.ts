@@ -4029,7 +4029,7 @@ describe('a turn', () => {
         const held = route === 'behind calls'
         const outcome = await s.connection.steer(sessionId, [{ type: 'text', text }], {
           behindCalls: held ? { read: () => {}, unread: () => {} } : undefined,
-          betweenSteps: route === 'between steps',
+          betweenSteps: route === 'between steps' ? true : undefined,
         })
         expect(outcome).toBe(held ? 'held' : 'injected')
         await settle()
