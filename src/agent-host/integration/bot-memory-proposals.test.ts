@@ -192,6 +192,22 @@ describe('reviewing Bot memories from a paired device', { timeout: 45000 }, () =
     expect(await list()).toEqual([])
   })
 
+  it('keeps all proposals when the session list is incomplete', async () => {
+    const dir = await tempFolder('bot-memory-')
+    const { botId, propose, list } = await setup(dir)
+    await propose()
+    await propose()
+    const pending = await list()
+    expect(pending).toHaveLength(2)
+    await running.stop()
+    const file = path.join(dir, 'state', 'sessions.json')
+    const index = JSON.parse(await readFile(file, 'utf8')) as { version: number }
+    await writeFile(file, JSON.stringify({ ...index, version: index.version + 1 }))
+    running = await startTestHost({ userDataPath: dir })
+    expect(running.host.sessions.listIncomplete).toBe(true)
+    expect(await running.connect().request('bots.memoryProposals', { botId })).toEqual(pending)
+  })
+
   it.each(['gone', 'damaged', 'archived'])(
     'checks the source on restart when it is %s',
     async (state) => {
