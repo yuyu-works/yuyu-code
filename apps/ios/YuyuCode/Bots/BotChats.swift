@@ -49,8 +49,16 @@ extension BotChatList {
     // One mark at the end, for what matters most: it waits, it works, it has something new, else when.
     let at = summary?.updatedAt ?? chat.updatedAt
     let time = isMain || warm || working || unread || on || at <= 0 ? nil : RelativeTime.brief(at)
+    let agent = (summary?.agentId).flatMap { $0.isEmpty ? nil : $0 } ?? bot.agentId
+    let mark = Group {
+      if !agent.isEmpty {
+        AgentMark(agent, size: 18)
+      } else {
+        Image(icon: .chat).font(Typography.icon(18))
+      }
+    }
     let item = PopItem.row(
-      name, icon: isMain ? .home : chat.icon, value: warm ? String(localized: "Needs you") : time,
+      name, art: mark, value: warm ? String(localized: "Needs you") : time,
       warm: warm, on: on
     ) {
       if !on { pick(id) }
