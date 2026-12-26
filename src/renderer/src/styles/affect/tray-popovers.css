@@ -941,6 +941,11 @@ button.kettu-ctx__part-row:focus-visible {
   font-size: calc(10.5px * var(--type-scale-caption) * var(--ui-scale));
 }
 .kettu-ctx__mcp-facts {
+  width: fit-content;
+  max-width: 100%;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-subtle);
   display: flex;
   align-items: center;
   gap: calc(5px * var(--spacing-scale));
@@ -956,34 +961,16 @@ button.kettu-ctx__part-row:focus-visible {
   white-space: nowrap;
 }
 .kettu-ctx__mcp-facts[data-tone='error'] {
+  background: var(--danger-tint);
   color: var(--danger);
 }
 .kettu-ctx__mcp-facts[data-tone='warn'] {
+  background: var(--warning-tint);
   color: var(--warning);
 }
-.kettu-ctx__mcp-state-dot {
-  flex: none;
-  width: 5px;
-  height: 5px;
-  border-radius: 999px;
-  background: var(--composer-faint);
-}
-.kettu-ctx__mcp-state-dot[data-tone='on'] {
-  background: var(--success);
-}
-.kettu-ctx__mcp-state-dot[data-tone='idle'] {
-  background: transparent;
-  box-shadow: inset 0 0 0 1.25px var(--composer-faint);
-}
-.kettu-ctx__mcp-state-dot[data-tone='warn'] {
-  background: var(--warning);
-}
-.kettu-ctx__mcp-state-dot[data-tone='error'] {
-  background: var(--danger);
-}
-.kettu-ctx__mcp-state-dot[data-tone='off'] {
-  background: var(--composer-faint);
-  opacity: 0.6;
+.kettu-ctx__mcp-facts[data-tone='on'] {
+  background: var(--success-tint);
+  color: var(--success);
 }
 .kettu-ctx__mcp-tokens {
   flex: none;
