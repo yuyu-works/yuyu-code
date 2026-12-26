@@ -17,6 +17,8 @@ import { MTU } from './packet'
 export const MEDIA_CHANNEL = 'rd/media'
 // A fresh key on the reliable stream can take longer than a brief media outage.
 export const MEDIA_SILENCE_MS = 4000
+// A node learns a changed source port only on the next authenticated ICE check (about 4-6 s).
+const NODE_SILENCE_MS = 7000
 const MID = 'v'
 const RTP_HEADER = 12
 const PAYLOAD_TYPE = 96
@@ -129,6 +131,7 @@ export class MediaLine {
   private track?: Track
   private stream?: MediaStream
   private opened = false
+  private relayed = false
   private closed = false
   private described = false
   private remoteSet = false
@@ -299,6 +302,12 @@ export class MediaLine {
       if (this.closed || this.opened) return
       this.opened = true
       this.cancelTimeout?.()
+      try {
+        const pair = this.pc?.getSelectedCandidatePair()
+        this.relayed = pair?.local.type === 'relay' || pair?.remote.type === 'relay'
+      } catch {
+        // Missing path diagnostics must not prevent the track from opening.
+      }
       this.events.open()
     }
     track.onOpen(open)
@@ -320,8 +329,11 @@ export class MediaLine {
   }
 
   get viaNode(): boolean {
-    const pair = this.pc?.getSelectedCandidatePair()
-    return pair?.local.type === 'relay' || pair?.remote.type === 'relay'
+    return this.relayed
+  }
+
+  get silenceMs(): number {
+    return this.relayed ? NODE_SILENCE_MS : MEDIA_SILENCE_MS
   }
 
   send(bytes: Uint8Array): void {

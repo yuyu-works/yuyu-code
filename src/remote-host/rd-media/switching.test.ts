@@ -36,6 +36,7 @@ function path(timer: MediaClock) {
   let seed = 77
   const link = {
     loss: 0.1,
+    relay: false,
     dropPictures: false,
     dropReports: false,
     sent: 0,
@@ -88,6 +89,9 @@ function path(timer: MediaClock) {
     incoming: (t: Track) => void = () => {}
     constructor() {
       tracks.push(this.track)
+    }
+    getSelectedCandidatePair() {
+      return { local: { type: 'host' }, remote: { type: link.relay ? 'relay' : 'host' } }
     }
     onLocalCandidate() {}
     onStateChange() {}
@@ -286,6 +290,28 @@ it('switches at a fresh key over a lossy 230 ms path, ignoring delayed video acr
     expect(s.shown[i].at - s.shown[i - 1].at).toBeLessThan(1000)
   expect(s.video).not.toContain(s.shown.at(-1)!.seq)
   expect(s.reasons).toEqual([])
+  s.close()
+})
+
+it('allows a relay to learn a new port on the next ICE check, but still bounds an outage', () => {
+  const s = setup()
+  s.link.relay = true
+  s.link.loss = 0
+  s.connect()
+  s.run(60)
+  expect(s.host.onMedia).toBe(true)
+  const shown = s.shown.length
+  s.link.loss = 1
+  s.advance(6000)
+  expect(s.reasons).toEqual([])
+  s.link.loss = 0
+  s.run(45)
+  expect(s.host.onMedia).toBe(true)
+  expect(s.shown.length).toBeGreaterThan(shown)
+  expect(s.reasons).toEqual([])
+  s.link.loss = 1
+  s.advance(7100)
+  expect(s.reasons).toEqual(['silent'])
   s.close()
 })
 

@@ -1,6 +1,5 @@
 import type { RemoteDesktopVideoPacket } from '@shared/remote-desktop'
 import {
-  MEDIA_SILENCE_MS,
   MediaLine,
   systemClock,
   type MediaClock,
@@ -157,9 +156,9 @@ export class MediaHost {
 
   private tick(): boolean {
     const sender = this.sender
-    if (!sender) return false
-    if (this.clock.now() - (sender.lastReceived ?? this.openedAt) >= MEDIA_SILENCE_MS) {
-      this.line?.back('silent')
+    if (!sender || !this.line) return false
+    if (this.clock.now() - (sender.lastReceived ?? this.openedAt) >= this.line.silenceMs) {
+      this.line.back('silent')
       return false
     }
     sender.tick()
