@@ -266,3 +266,27 @@ test('the GitHub consent screen displays MCP commands and hosts before computer 
   assert.match(shown, /files.*Runs.*node server.js --tools.*docs.*Connects to.*docs.example:8443.*Install on/);
   assert.doesNotMatch(shown, /secret|installSheetPluginNoScript/);
 });
+
+test('installing from a listing marks only the computer and item that succeeded', async () => {
+  const { load } = await import('../../../yuyu_kit/src/test/ets-page.mjs');
+  const kit = await import('../../../yuyu_kit/src/main/ets/index.ts');
+  let sheet;
+  const { MarketplaceItemPage } = load('pages/MarketplaceItemPage.ets', {
+    ...kit, MarketplaceInstallSheet: props => { sheet = props; },
+  });
+  const changed = [];
+  const page = Object.assign(new MarketplaceItemPage.struct(), {
+    hostId: 'A', item: { kind: 'plugin', source: 'community', id: 'example' },
+    onInstalledChanged: id => changed.push(id),
+  });
+  page.InstallSheetBuilder();
+  sheet.onInstalled('B');
+  assert.equal(page.isInstalledNow(), false);
+  await page.handlePrimaryInstallTap();
+  assert.equal(page.installSheetOpen, true);
+  page.hostId = 'B';
+  assert.equal(page.isInstalledNow(), true);
+  page.item = { ...page.item, id: 'different' };
+  assert.equal(page.isInstalledNow(), false);
+  assert.deepEqual(changed, ['B']);
+});

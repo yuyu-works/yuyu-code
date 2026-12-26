@@ -568,12 +568,16 @@ export struct MarketplaceInstallSheet {
           await this.loadPluginPlan();
           return;
         }
+        const done = batch.targets.filter((t: PluginTarget): boolean => t.status === 'done')
+          .map((t: PluginTarget): string => t.id);
         await batch.submit(plan, (): void => {
           if (this.batch === batch) this.pluginTargets = batch.targets.slice();
         });
         if (this.batch !== batch) return;
+        for (const target of batch.targets) {
+          if (target.status === 'done' && !done.includes(target.id)) this.onInstalled(target.id);
+        }
         if (batch.targets[0].status === 'done') {
-          this.onInstalled(host);
           if (!batch.targets.some((t: PluginTarget): boolean => t.id !== host && t.selected)) {
             this.pluginPlan = null;
             this.finishedCleanly = true;
