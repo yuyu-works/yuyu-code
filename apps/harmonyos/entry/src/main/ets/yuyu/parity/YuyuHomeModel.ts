@@ -5,7 +5,7 @@ import {
 } from '../../../../../../yuyu_kit/src/main/ets/index';
 import type {
   BotChannelView, BotChat, BotView, HomeChild, HomeNode, HomeTreeProjectMeta, HomeProjectLayout, HomeProjectRowModel, HomeProjectSort,
-  HomeProjectStyle, HostSummary, NoProject, Project, SessionSummary, TaskStepSummary, TaskSummary,
+  HomeProjectStyle, HostSummary, NoProject, PlanProgress, Project, SessionSummary, TaskStepSummary, TaskSummary,
 } from '../../../../../../yuyu_kit/src/main/ets/index';
 
 import type { SwarmSidebarMember } from '../../state/SwarmProtocol';
@@ -79,6 +79,7 @@ export interface HomeLine {
   channel?: BotChannelView;
   members?: SwarmSidebarMember[];
   dispatchedBy?: BotView;
+  pinnedProjectName?: string;
   batch?: number;
   waiting: number;
   running: number;
@@ -94,6 +95,7 @@ export interface HomeBlock {
   project?: HomeProjectRowModel;
   bot?: BotView;
   lines: HomeLine[];
+  total: number;
   unplaced?: HomeLine[];
   running: number;
   waiting: number;
@@ -122,6 +124,12 @@ export interface HomeView {
   failedPairing: boolean;
 }
 
+export function homeProgress(plan?: PlanProgress): string {
+  if (!plan || plan.total <= 0 || plan.done >= plan.total) return '';
+  const step = (plan.current?.index ?? plan.total - 1) + 1;
+  return Math.min(plan.total, Math.max(1, step)) + '/' + plan.total;
+}
+
 export function homeOnline(host: HostSummary): boolean {
   return host.connection !== 'offline' && (host.signal === undefined || host.signal === 'connected');
 }
@@ -141,11 +149,12 @@ function byActivity(a: HomeLine, b: HomeLine): number {
 
 function sessionLine(node: HomeNode, input: HomeInput): HomeLine {
   const s = node.session;
+  const waiting = node.needsYou ? Math.max(1, node.requests) : 0;
   return {
     members: s ? input.swarmBySession?.[s.id] : undefined,
     key: node.id, hostId: node.hostId, node, session: s, title: homeNodeTitle(node),
     agentId: s?.agentId ?? node.task?.agents[0] ?? '', updatedAt: node.updatedAt,
-    waiting: node.needsYou ? Math.max(1, node.requests) : 0, running: node.running ? 1 : 0,
+    waiting, running: !waiting && node.running ? 1 : 0,
     fresh: homeNodeUnseen(node), failed: node.failed,
   };
 }
@@ -164,13 +173,13 @@ function botBlock(host: HostSummary, reading: HomeReading | undefined, bot: BotV
   const lines = chats.map((chat: BotChat): HomeLine => {
     const id = chat.sessionId ?? '';
     const session = id ? sessions.get(id.startsWith(host.id + '/') ? id : host.id + '/' + id) : undefined;
+    const waiting = Math.max(session?.pendingRequestCount ?? 0, session?.phase === 'needs_you' ? 1 : 0);
     const channel = chat.channel ? channels.find((c: BotChannelView): boolean =>
       c.hostId === host.id && c.channelKey === chat.channel?.channelKey) : undefined;
     return {
       key: chat.id, hostId: host.id, bot, chat, channel, session, title: chat.title || session?.title || '',
       agentId: session?.agentId || bot.agentId, updatedAt: session?.updatedAt ?? chat.updatedAt,
-      waiting: Math.max(session?.pendingRequestCount ?? 0, session?.phase === 'needs_you' ? 1 : 0),
-      running: session?.phase === 'running' ? 1 : 0, fresh: session?.unread ?? false,
+      waiting, running: !waiting && session?.phase === 'running' ? 1 : 0, fresh: session?.unread ?? false,
       failed: session?.phase === 'error',
     };
   });
@@ -178,7 +187,7 @@ function botBlock(host: HostSummary, reading: HomeReading | undefined, bot: BotV
   const ordered = lines.slice(0, 1).concat(lines.slice(1).sort((a: HomeLine, b: HomeLine): number =>
     byActivity(a, b) || b.updatedAt - a.updatedAt));
   return summarize({ key: 'bot:' + host.id + '/' + bot.id, kind: 'bot', host, reading, bot,
-    lines: ordered, unplaced, waiting: 0, running: 0, open: true, drilldown: false });
+    lines: ordered, total: ordered.length, unplaced, waiting: 0, running: 0, open: true, drilldown: false });
 }
 
 function section(key: string, kind: HomeSectionKind, blocks: HomeBlock[], hidden: number = 0,
@@ -215,7 +224,7 @@ export function homeStack(block: HomeBlock, choice: HomeSelection): HomeStack | 
   const sent = block.kind === 'bot' && !choice.hidden.length;
   const stack: HomeStack = {
     kind: sent ? 'sent' : block.bot ? 'chats' : 'project',
-    total: sent ? rest.length : block.lines.length,
+    total: sent ? rest.length : block.total,
     marks: rest.slice(0, 4).map((line: HomeLine): string => line.agentId),
     running: choice.stack?.running ?? 0, waiting: choice.stack?.waiting ?? 0,
     fresh: choice.stack?.fresh ?? 0, names: [],
@@ -232,9 +241,9 @@ export function homeStack(block: HomeBlock, choice: HomeSelection): HomeStack | 
 }
 
 function workLine(s: SessionSummary): HomeLine {
+  const waiting = Math.max(s.pendingRequestCount, s.phase === 'needs_you' ? 1 : 0);
   return { key: s.id, hostId: s.hostId, session: s, title: s.title, agentId: s.agentId, updatedAt: s.updatedAt,
-    waiting: Math.max(s.pendingRequestCount, s.phase === 'needs_you' ? 1 : 0),
-    running: s.phase === 'running' ? 1 : 0, fresh: s.unread, failed: s.phase === 'error' };
+    waiting, running: !waiting && s.phase === 'running' ? 1 : 0, fresh: s.unread, failed: s.phase === 'error' };
 }
 
 interface HomeWork {
@@ -324,8 +333,15 @@ export function homeView(input: HomeInput): HomeView {
     !task.archivedAt && !hiddenTasks.has(task.hostId + '/task/' + task.id));
   const tree = buildHomeGroups(sessions, tasks, input.taskSessions ?? [], null);
   const nodes = tree.needsYou.concat(tree.running, tree.recent);
+  const pinsByHost = new Map<string, HomeNode[]>();
   // The tree owns these nodes. Swarm activity is supplied separately from session snapshots.
   for (const node of nodes) {
+    // A pin can arrive before its project list, so collect it independently of the folder rows.
+    if (node.pinnedAt !== undefined) {
+      const pins = pinsByHost.get(node.hostId) ?? [];
+      pins.push(node);
+      pinsByHost.set(node.hostId, pins);
+    }
     if (!node.session) continue;
     const members = input.swarmBySession?.[node.session.id] ?? [];
     if (members.some((member: SwarmSidebarMember): boolean => member.working)) node.running = true;
@@ -376,7 +392,6 @@ export function homeView(input: HomeInput): HomeView {
     const blocks = byHost.get(host.id) ?? [];
     const prefs = input.noProjectByHost?.[host.id];
     let hidden = 0;
-    const pinnedNodes: HomeNode[] = [];
     for (const row of group.items) {
       const path = row.project?.path ?? null;
       const key = homeProjectFoldKey(host.id, path);
@@ -385,10 +400,14 @@ export function homeView(input: HomeInput): HomeView {
         prefs?.pinnedSessionSort, prefs?.pinnedSessionOrder);
       const lines: HomeLine[] = [];
       for (const node of ordered) {
-        if (node.pinnedAt !== undefined) pinnedNodes.push(node);
-        else lines.push(sessionLine(node, input));
+        if (node.pinnedAt === undefined) lines.push(sessionLine(node, input));
       }
-      for (const line of work.placed.get(key) ?? []) lines.push(line);
+      // Pinned nodes are shown separately but still belong to this project's total.
+      let total = row.nodes.length;
+      for (const line of work.placed.get(key) ?? []) {
+        lines.push(line);
+        total += line.batch ?? 1;
+      }
       if (!lines.length && !input.showEmpty) {
         if (!row.nodes.length) hidden++;
         continue;
@@ -397,17 +416,29 @@ export function homeView(input: HomeInput): HomeView {
         lines.sort((a: HomeLine, b: HomeLine): number => b.updatedAt - a.updatedAt);
       }
       const drilldown = input.style === 'drilldown' || !lines.length;
-      const block = summarize({ kind: 'project', key, host, reading, project: row, lines: lines.sort(byActivity),
+      const block = summarize({ kind: 'project', key, host, reading, project: row, total, lines: lines.sort(byActivity),
         running: 0, waiting: 0, open: !drilldown && defaults[key], drilldown });
       blocks.push(block);
       projects.set(row.id, block);
     }
     hiddenTotal += hidden;
     const current = section(homeHostFoldKey(host.id), 'host', blocks, hidden, host, reading);
-    const pins = orderProjectTreeNodes(pinnedNodes, 'activity', undefined, prefs?.pinnedSessionSort,
-      prefs?.pinnedSessionOrder).map((node: HomeNode): HomeLine => sessionLine(node, input));
+    const pins: HomeLine[] = [];
+    const pinnedNodes = pinsByHost.get(host.id) ?? [];
+    if (pinnedNodes.length) {
+      const byPath = new Map<string, Project>();
+      for (const project of input.projectsByHost[host.id] ?? []) byPath.set(project.path, project);
+      for (const node of orderProjectTreeNodes(pinnedNodes, 'activity', undefined, prefs?.pinnedSessionSort,
+        prefs?.pinnedSessionOrder)) {
+        const project = byPath.get(node.projectPath);
+        if (project?.archivedAt !== undefined && !node.scratch) continue;
+        const line = sessionLine(node, input);
+        line.pinnedProjectName = project?.name || node.session?.projectName || node.task?.projectName;
+        pins.push(line);
+      }
+    }
     if (pins.length > 0) {
-      const pinBlock = summarize({ key: 'pinned:' + host.id, kind: 'pinned', host, reading, lines: pins,
+      const pinBlock = summarize({ key: 'pinned:' + host.id, kind: 'pinned', host, reading, lines: pins, total: pins.length,
         waiting: 0, running: 0, open: true, drilldown: false });
       pinned.push(pinBlock);
       current.running += pinBlock.running;

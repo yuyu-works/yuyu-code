@@ -21,9 +21,16 @@ export interface HomeFace {
   imageUrl?: string;
 }
 
+export interface HomeCardCounts {
+  running?: string;
+  waiting?: string;
+  rest?: string;
+}
+
 export interface HomeCardData {
   title: string;
   subtitle: string;
+  counts?: HomeCardCounts;
   detail?: string;
   agentId?: string;
   agentName?: string;
@@ -254,6 +261,16 @@ export struct YuyuHomeCard {
   onToggle: () => void = () => {};
   onLongPress: () => void = () => {};
 
+  private spokenLabel(): string {
+    if (this.data.accessibilityLabel) return this.data.accessibilityLabel;
+    const counts = this.data.counts;
+    if (counts) {
+      return [this.data.title, counts.running ?? '', counts.waiting ?? '', counts.rest ?? '']
+        .filter((part: string): boolean => !!part).join(' · ');
+    }
+    return [this.data.title, this.data.subtitle, this.data.detail ?? ''].join(' ');
+  }
+
   private subtitleColor(): string {
     if (this.data.state === 'wait') return this.palette.att;
     if (this.data.state === 'error') return this.palette.danger;
@@ -270,12 +287,31 @@ export struct YuyuHomeCard {
         .maxLines(this.textSizeIndex > 2 ? 3 : 1).textOverflow({ overflow: TextOverflow.Ellipsis });
       Row({ space: 4 }) {
         Text() {
-          Span(this.data.subtitle).fontColor(this.subtitleColor());
-          if (this.data.detail) {
-            Span((this.data.subtitle ? ' · ' : '') + this.data.detail).fontColor(this.palette.ink3);
+          if (this.data.counts) {
+            if (this.data.counts.running) {
+              Span(this.data.counts.running).fontColor(this.palette.ink).fontWeight(FontWeight.Medium);
+            }
+            if (this.data.counts.waiting) {
+              if (this.data.counts.running) {
+                Span(' · ').fontColor(this.palette.ink3);
+              }
+              Span(this.data.counts.waiting).fontColor(this.palette.att);
+            }
+            if (this.data.counts.rest) {
+              Span((this.data.counts.running || this.data.counts.waiting ? ' · ' : '') + this.data.counts.rest)
+                .fontColor(this.palette.ink3);
+            }
+          } else {
+            Span(this.data.subtitle).fontColor(this.subtitleColor());
+            if (this.data.detail) {
+              Span((this.data.subtitle ? ' · ' : '') + this.data.detail).fontColor(this.palette.ink3);
+            }
           }
         }.fontSize(scaledFont(13.5, this.textSizeIndex)).lineHeight(scaledFont(18, this.textSizeIndex) + 'fp')
           .maxLines(this.textSizeIndex > 2 ? 3 : 1).textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1);
+        if (this.data.stacked) {
+          YuyuIcon({ icon: 'chevron-right', iconSize: 13, tint: this.palette.ink3 });
+        }
         if (this.data.tag) {
           Row() {
             Text(this.data.tag).fontSize(scaledFont(12, this.textSizeIndex)).fontColor(this.palette.ink2)
@@ -319,8 +355,7 @@ export struct YuyuHomeCard {
           }
         }.width('100%').constraintSize({ minHeight: 66 })
           .padding({ left: 13, right: this.data.toggleLabel ? 4 : 16, top: 8, bottom: 8 })
-          .accessibilityText(this.data.accessibilityLabel ?? [this.data.title, this.data.subtitle,
-            this.data.detail ?? ''].join(' ')).accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(this.spokenLabel()).accessibilityRole(AccessibilityRoleType.BUTTON)
           .onClick((): void => this.onTap())
           .gesture(LongPressGesture().onAction((): void => this.onLongPress()));
         if (this.data.expanded && this.childrenContent) {
@@ -374,6 +409,14 @@ export struct YuyuHomeHeading {
   }
 
   @Builder
+  private DeviceName() {
+    if (this.data.detail) {
+      Text(this.data.detail).fontSize(scaledFont(14, this.textSizeIndex)).fontColor(this.palette.ink3)
+        .maxLines(this.textSizeIndex > 2 ? 3 : 1).textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1);
+    }
+  }
+
+  @Builder
   private Bot() {
     if (this.data.face) {
       HomeAvatar({ face: this.data.face, palette: this.palette, isDark: this.isDark, reduceMotion: this.reduceMotion });
@@ -381,10 +424,12 @@ export struct YuyuHomeHeading {
     Column({ space: 2 }) {
       Row({ space: 6 }) {
         Text(this.data.title).fontSize(scaledFont(17, this.textSizeIndex)).fontWeight(FontWeight.Bold)
-          .fontColor(this.palette.ink).flexShrink(1);
+          .fontColor(this.palette.ink).maxLines(this.textSizeIndex > 2 ? 2 : 1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1);
         if (this.data.agentId) {
           YuyuHomeSmallMark({ agentId: this.data.agentId, palette: this.palette, isDark: this.isDark });
         }
+        this.DeviceName();
       }
       Row({ space: 5 }) {
         Text() {
@@ -395,12 +440,10 @@ export struct YuyuHomeHeading {
             Span(this.data.waitingText + ' · ').fontColor(this.palette.att);
           }
           Span(this.data.total ?? '').fontColor(this.palette.ink3);
-          if (this.data.detail) {
-            Span(' · ' + this.data.detail).fontColor(this.palette.ink3);
-          }
-        }.fontSize(scaledFont(14, this.textSizeIndex)).flexShrink(1);
+        }.fontSize(scaledFont(14, this.textSizeIndex)).maxLines(this.textSizeIndex > 2 ? 3 : 1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1);
         this.Chevron();
-      }
+      }.width('100%').justifyContent(FlexAlign.Start);
     }.alignItems(HorizontalAlign.Start).layoutWeight(1).margin({ left: 3 });
   }
 
@@ -415,14 +458,24 @@ export struct YuyuHomeHeading {
       }.width(42);
     }
     Row({ space: 6 }) {
-      Text(this.data.title).fontSize(scaledFont(this.data.kind === 'host' ? 22 : 17, this.textSizeIndex))
-        .fontWeight(this.card() ? FontWeight.Medium : FontWeight.Bold).fontColor(this.palette.ink).flexShrink(1);
-      if (this.data.total) {
-        Text(this.data.total).fontSize(scaledFont(15, this.textSizeIndex)).fontColor(this.palette.ink3);
-      }
-      if (this.data.detail) {
-        Text(this.data.detail).fontSize(scaledFont(14, this.textSizeIndex))
-          .fontColor(this.data.reconnecting ? this.palette.warning : this.palette.ink3).flexShrink(1);
+      if (this.data.kind === 'project') {
+        Text(this.data.title).fontSize(scaledFont(17, this.textSizeIndex))
+          .fontWeight(this.card() ? FontWeight.Medium : FontWeight.Bold).fontColor(this.palette.ink)
+          .maxLines(this.textSizeIndex > 2 ? 3 : 1).textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1);
+        if (this.data.total) {
+          Text(this.data.total).fontSize(scaledFont(15, this.textSizeIndex)).fontColor(this.palette.ink3);
+        }
+        this.DeviceName();
+      } else {
+        Text(this.data.title).fontSize(scaledFont(this.data.kind === 'host' ? 22 : 17, this.textSizeIndex))
+          .fontWeight(FontWeight.Bold).fontColor(this.palette.ink)
+          .maxLines(this.textSizeIndex > 2 ? 2 : 1).textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1);
+        if (this.data.detail) {
+          Text(this.data.detail).fontSize(scaledFont(14, this.textSizeIndex))
+            .fontColor(this.data.reconnecting ? this.palette.warning : this.palette.ink3)
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(0)
+            .constraintSize({ maxWidth: '60%' });
+        }
       }
       if (this.data.kind === 'host' || this.data.kind === 'project') {
         this.Chevron();
@@ -433,7 +486,7 @@ export struct YuyuHomeHeading {
 
   build() {
     Column() {
-      if (this.data.joinAbove) {
+      if (this.card() && this.data.joinAbove) {
         Divider().strokeWidth(0.5).color(this.palette.line).margin({ left: 65 });
       }
       Row() {
@@ -458,7 +511,9 @@ export struct YuyuHomeHeading {
       }.width('100%').padding({ left: 12, right: this.data.addLabel ? 4 : 16 })
         .opacity(this.data.offline ? 0.56 : 1);
     }.width('100%').backgroundColor(this.card() ? this.palette.card : this.palette.desk)
-      .borderRadius({ topLeft: this.data.joinAbove ? 0 : 18, topRight: this.data.joinAbove ? 0 : 18,
-        bottomLeft: this.data.joinBelow ? 0 : 18, bottomRight: this.data.joinBelow ? 0 : 18 });
+      .borderRadius(this.card() ? {
+        topLeft: this.data.joinAbove ? 0 : 18, topRight: this.data.joinAbove ? 0 : 18,
+        bottomLeft: this.data.joinBelow ? 0 : 18, bottomRight: this.data.joinBelow ? 0 : 18,
+      } : 0);
   }
 }
