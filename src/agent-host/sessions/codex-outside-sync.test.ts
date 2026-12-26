@@ -585,6 +585,54 @@ describe('manual history reload', () => {
     expect(read).not.toHaveBeenCalled()
   })
 
+  it('commits only inserted images with their messages before publishing', async () => {
+    const saved = makeTurnEntries(1, 'First', 'One')
+    const check = original(saved)
+    const image: ThreadEntry = {
+      kind: 'user', id: 'm:image',
+      content: [{ type: 'ref', ref: { kind: 'attachment', attachment: {
+        id: 'image', name: 'Image', type: 'image', sent: 'image', uri: null, size: 3, mimeType: 'image/png',
+      } } }],
+    }
+    const { sessions, threads, id } = await cached('codex', saved, async (target) => {
+      await replay(saved)(target)
+      target.apply({
+        patches: [{ op: 'entry.add', entry: image }],
+        effects: ['u-1', 'm:image'].map((entryId) => ({
+          kind: 'replayImage', entryId, attachmentId: 'image', mimeType: 'image/png',
+          data: entryId === 'u-1' ? 'BAUG' : 'AQID',
+        })),
+      })
+    })
+    const before = await sessions.open(id)
+    const writing = deferred<ThreadWrite>()
+    const gate = deferred<void>()
+    const write = threads.store.write.bind(threads.store)
+    threads.store.write = async (sid, change) => {
+      writing.resolve(change)
+      await gate.promise
+      await write(sid, change)
+    }
+    const reload = sessions.rereadHistory(id)
+    try {
+      const change = await writing.promise
+      const pending = await sessions.open(id)
+      check(pending.entries)
+      expect(pending.entries).toEqual(saved)
+      expect(pending.seq).toBe(before.seq)
+      expect(change.blobs).toHaveLength(1)
+      expect(change.entries.at(-1)?.entry).toMatchObject({
+        content: [{ ref: { attachment: { blob: change.blobs![0]!.hash } } }],
+      })
+    } finally {
+      gate.resolve()
+      await reload
+    }
+    const after = (await sessions.open(id)).entries
+    check(after)
+    expect(after.map((entry) => entry.id)).toEqual(['u-1', 'a-1', 'm:image'])
+  })
+
   it('does not publish or retry a history write when the disk fills', async () => {
     const saved = makeTurnEntries(1, 'First', 'One')
     const check = original(saved)
