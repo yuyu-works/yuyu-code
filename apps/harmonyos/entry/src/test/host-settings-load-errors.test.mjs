@@ -1772,6 +1772,36 @@ test('ModelProvidersPage refreshes clean detail drafts when endpoints change bef
   assert.equal(page.apiKeyDraft, '');
 });
 
+test('post-pairing notification failures restore the choices and allow retry', async () => {
+  const notices = [];
+  const { HostAddedSetupSheet } = load('pages/HostsView.ets', {
+    ...parts, showAppToast: message => notices.push(message),
+  });
+  const choices = { permission: true, turnEnded: false, errors: true };
+  let dismissed = false;
+  const store = {
+    hostById: () => ({ name: 'Studio' }),
+    hostNotificationsByHost: { h1: { choices } },
+    updateHostNotifications: async () => { throw new Error('offline'); },
+  };
+  const page = open(HostAddedSetupSheet, {
+    store, hostId: 'h1', strings: { language: 'en' }, palette: {}, onDismiss: () => { dismissed = true; },
+  });
+  for (const pending of [false, true]) {
+    if (pending) store.updateHostNotifications = async () => undefined;
+    Object.assign(page, { notifyPermission: false, notifyTurnEnded: true, notifyErrors: false });
+    await page.finish();
+    assert.equal(dismissed, false);
+    assert.match(notices.at(-1), /notification/i);
+    assert.deepEqual([page.notifyPermission, page.notifyTurnEnded, page.notifyErrors], [true, false, true]);
+    assert.equal(page.saving, false);
+  }
+  assert.equal(notices.length, 2);
+  store.updateHostNotifications = async () => ({ choices });
+  await page.finish();
+  assert.equal(dismissed, true);
+});
+
 test('subscription expiry is gated, follows the host and rolls back on disconnect before a retry', async () => {
   const Page = load('pages/HostNotificationsSettingsPage.ets', { ...parts, SUBSCRIPTION_DATES: true })
     .HostNotificationsSettingsPage;
