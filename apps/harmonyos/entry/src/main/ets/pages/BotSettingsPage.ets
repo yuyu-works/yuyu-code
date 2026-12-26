@@ -291,6 +291,20 @@ export struct BotSettingsPage {
     return this.store.botById(this.hostId, this.botId);
   }
 
+  // Menu builders get a snapshot when opened. Check the target again on selection.
+  private menuBot(shown: BotView): BotView | undefined {
+    const live = this.bot();
+    if (this.closed || !this.online() || live === undefined || live.id !== shown.id || live.hostId !== shown.hostId) {
+      return undefined;
+    }
+    return live;
+  }
+
+  private menuGrantsCurrent(shown: BotView): boolean {
+    const live = this.menuBot(shown);
+    return live !== undefined && JSON.stringify(this.grants(live)) === JSON.stringify(this.grants(shown));
+  }
+
   private hostName(): string {
     return this.store.hostById(this.hostId)?.name ?? this.hostId;
   }
@@ -367,12 +381,13 @@ export struct BotSettingsPage {
   }
 
   private async saveRoutingMode(bot: BotView, mode: BotRoutingMode): Promise<void> {
-    if (!this.online() || this.savingPersonal || mode === this.routingMode()) return;
+    const live = this.menuBot(bot);
+    if (live === undefined || !this.store.isPersonalBot(live) || this.savingPersonal || mode === this.routingMode()) return;
     this.savingPersonal = true;
     try {
-      await this.store.setPersonalBot(this.hostId, bot.id, mode);
+      await this.store.setPersonalBot(this.hostId, live.id, mode);
     } catch (error) {
-      this.showPersonalError(error as Error, bot);
+      this.showPersonalError(error as Error, live);
     } finally {
       this.savingPersonal = false;
     }
@@ -647,8 +662,9 @@ export struct BotSettingsPage {
   }
 
   private updateGrantLevel(bot: BotView, grant: BotGrant, nextLevel: BotGrantLevel): void {
-    if (botGrantIsFullAccess(grant) && nextLevel === 'full') return;
+    if (!this.menuGrantsCurrent(bot) || (botGrantIsFullAccess(grant) && nextLevel === 'full')) return;
     const apply = (): void => {
+      if (!this.menuGrantsCurrent(bot)) return;
       const all = this.grants(bot);
       const targetId = botGrantId(grant);
       const edited = this.placeAndSshGrants(bot).map((g: BotGrant): BotGrant =>
@@ -678,9 +694,8 @@ export struct BotSettingsPage {
   }
 
   private updateGrantSshLevel(bot: BotView, grant: BotGrant, nextLevel: BotSshGrantLevel): void {
-    if (grant.kind !== 'ssh' || grant.level === nextLevel || this.closed || this.bot()?.id !== bot.id) return;
+    if (grant.kind !== 'ssh' || grant.level === nextLevel || !this.menuGrantsCurrent(bot)) return;
     const all = this.grants(bot);
-    if (JSON.stringify(all) !== JSON.stringify(this.grants(this.bot()!))) return;
     const targetId = botGrantId(grant);
     const edited = this.placeAndSshGrants(bot).map((g: BotGrant): BotGrant =>
       botGrantId(g) === targetId ? botGrantWithSshLevel(g, nextLevel) : g);
@@ -688,6 +703,7 @@ export struct BotSettingsPage {
   }
 
   private removeGrant(bot: BotView, grant: BotGrant): void {
+    if (!this.menuGrantsCurrent(bot)) return;
     const all = this.grants(bot);
     const targetId = botGrantId(grant);
     const edited = this.placeAndSshGrants(bot).filter((g: BotGrant): boolean => botGrantId(g) !== targetId);
@@ -856,7 +872,9 @@ export struct BotSettingsPage {
   }
 
   private setLimit(bot: BotView, field: BotLimitField, value: number | null): void {
-    const cur = bot.limits;
+    const live = this.menuBot(bot);
+    if (live === undefined) return;
+    const cur = live.limits;
     const next: BotLimits = {
       maxConcurrent: field === 'concurrent' ? value : cur.maxConcurrent,
       maxDaily: field === 'daily' ? value : cur.maxDaily,
@@ -992,6 +1010,7 @@ export struct BotSettingsPage {
       ForEach(this.store.hostAgentsByHost[this.hostId] ?? [], (agent: LiveAgent) => {
         MenuItem({ content: (bot.agentId === agent.id ? '✓ ' : '') + agent.name })
           .onClick((): void => {
+            if (this.menuBot(bot) === undefined) return;
             void this.patchBot({ agentId: agent.id, clearModel: true, clearEffort: true });
           });
       }, (a: LiveAgent): string => a.id);
@@ -1012,12 +1031,17 @@ export struct BotSettingsPage {
   private ModelMenu(bot: BotView) {
     Menu() {
       MenuItem({ content: ((bot.model?.length ?? 0) === 0 ? '✓ ' : '') + botV2Strings(this.lang()).agentDefault })
-        .onClick((): void => { void this.patchBot({ clearModel: true, clearEffort: true }); });
+        .onClick((): void => {
+          if (this.menuBot(bot)?.agentId !== bot.agentId) return;
+          void this.patchBot({ clearModel: true, clearEffort: true });
+        });
       ForEach(this.modelChoices(bot), (choice: ConfigChoice) => {
         MenuItem({ content: (bot.model === choice.value ? '✓ ' : '') + choice.name })
           .onClick((): void => {
-            const nextEffort = this.store.selectableEffortOption(this.hostId, bot.agentId, choice.value);
-            const currentEffort = bot.effort ?? '';
+            const live = this.menuBot(bot);
+            if (live === undefined || live.agentId !== bot.agentId) return;
+            const nextEffort = this.store.selectableEffortOption(this.hostId, live.agentId, choice.value);
+            const currentEffort = live.effort ?? '';
             const keepEffort =
               currentEffort.length > 0 &&
               nextEffort !== undefined &&
@@ -1031,14 +1055,24 @@ export struct BotSettingsPage {
     }
   }
 
+  private setMenuEffort(bot: BotView, effort?: string): void {
+    const live = this.menuBot(bot);
+    if (live === undefined || live.agentId !== bot.agentId || live.model !== bot.model) return;
+    if (effort === undefined) {
+      void this.patchBot({ clearEffort: true });
+    } else {
+      void this.patchBot({ effort });
+    }
+  }
+
   @Builder
   private EffortMenu(bot: BotView) {
     Menu() {
       MenuItem({ content: ((bot.effort ?? '').length === 0 || bot.effort === 'default' ? '✓ ' : '') + botV2Strings(this.lang()).agentDefault })
-        .onClick((): void => { void this.patchBot({ clearEffort: true }); });
+        .onClick((): void => this.setMenuEffort(bot));
       ForEach(this.effortChoices(bot), (choice: ConfigChoice) => {
         MenuItem({ content: (bot.effort === choice.value ? '✓ ' : '') + choice.name })
-          .onClick((): void => { void this.patchBot({ effort: choice.value }); });
+          .onClick((): void => this.setMenuEffort(bot, choice.value));
       }, (c: ConfigChoice): string => `se-${c.value}`);
     }
   }
@@ -1080,16 +1114,12 @@ export struct BotSettingsPage {
       MenuItem({
         content: (this.limitValueOf(bot, field) === null ? '✓ ' : '') + botV2Strings(this.lang()).unlimitedLabel,
       })
-        .onClick((): void => {
-          if (this.online()) this.setLimit(bot, field, null);
-        });
+        .onClick((): void => this.setLimit(bot, field, null));
       ForEach(this.limitChoices(field, this.limitValueOf(bot, field)), (n: number) => {
         MenuItem({
           content: (this.limitValueOf(bot, field) === n ? '✓ ' : '') + this.formatLimitChoice(field, n),
         })
-          .onClick((): void => {
-            if (this.online()) this.setLimit(bot, field, n);
-          });
+          .onClick((): void => this.setLimit(bot, field, n));
       }, (n: number): string => `lim-${field}-${n}`);
     }
   }
@@ -1120,7 +1150,7 @@ export struct BotSettingsPage {
     .padding({ left: 14, right: 14, top: 12, bottom: 12 })
     .alignItems(VerticalAlign.Center)
     .enabled(this.online())
-    .bindMenu((): void => { this.LimitMenu(this.bot()!, field); });
+    .bindMenu(this.LimitMenu(this.bot()!, field));
   }
 
   @Builder
@@ -1749,7 +1779,7 @@ export struct BotSettingsPage {
               .padding(14)
               .alignItems(VerticalAlign.Center)
               .enabled(this.online() && !this.savingPersonal)
-              .bindMenu((): void => { this.RoutingModeMenu(this.bot()!); });
+              .bindMenu(this.RoutingModeMenu(this.bot()!));
             }
           } else {
             Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 14 });
@@ -1858,7 +1888,7 @@ export struct BotSettingsPage {
         .width('100%')
         .padding({ left: 14, right: 14, top: 13, bottom: 13 })
         .enabled(this.online())
-        .bindMenu((): void => { this.AgentMenu(this.bot()!); });
+        .bindMenu(this.AgentMenu(this.bot()!));
 
         if (this.modelChoices(this.bot()!).length > 0) {
           Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 14 });
@@ -1875,7 +1905,7 @@ export struct BotSettingsPage {
           .width('100%')
           .padding({ left: 14, right: 14, top: 13, bottom: 13 })
           .enabled(this.online())
-          .bindMenu((): void => { this.ModelMenu(this.bot()!); });
+          .bindMenu(this.ModelMenu(this.bot()!));
         }
 
         if (this.effortChoices(this.bot()!).length > 0) {
@@ -1893,7 +1923,7 @@ export struct BotSettingsPage {
           .width('100%')
           .padding({ left: 14, right: 14, top: 13, bottom: 13 })
           .enabled(this.online())
-          .bindMenu((): void => { this.EffortMenu(this.bot()!); });
+          .bindMenu(this.EffortMenu(this.bot()!));
         }
 
         Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 14 });
@@ -2054,7 +2084,7 @@ export struct BotSettingsPage {
                 YuyuIcon({ icon: 'chevron-down', iconSize: 11, tint: this.palette.faint });
               }
               .enabled(this.online())
-              .bindMenu((): void => { this.GrantLevelMenu(this.bot()!, grant); });
+              .bindMenu(this.GrantLevelMenu(this.bot()!, grant));
             }
             .width('100%')
             .padding({ left: 13, right: 13, top: 11, bottom: 11 });
