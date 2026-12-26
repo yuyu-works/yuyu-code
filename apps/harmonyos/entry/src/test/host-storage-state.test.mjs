@@ -248,6 +248,8 @@ test('a cleanup with a missing receipt cannot be repeated from the old scan', as
   await state.clean();
   assert.equal(writes, 1, 'missing cleanup receipt allowed a second write');
   assert.equal(state.cleanFailed, true);
+  await state.refresh();
+  assert.equal(state.cleanFailed, false, 'successful rescan still asks for another scan');
 });
 
 test('a stale read after returning to the same host cannot replace its fresh list', async () => {

@@ -41,11 +41,11 @@ export class HostStorageState {
     this.result = undefined;
     this.selected.clear();
     this.confirmation = [];
-    if (online) await this.refresh();
+    if (online) await this.refresh(true);
     else this.changed();
   }
 
-  async refresh(): Promise<void> {
+  async refresh(reconnecting: boolean = false): Promise<void> {
     if (!this.online || this.loading || this.cleaning) return;
     const epoch = this.epoch;
     this.loading = true;
@@ -55,6 +55,7 @@ export class HostStorageState {
       const scan = await this.client.scan(this.hostId);
       if (epoch !== this.epoch) return;
       this.apply(scan);
+      if (!reconnecting) this.cleanFailed = false;
       this.result = undefined;
     } catch {
       if (epoch !== this.epoch) return;

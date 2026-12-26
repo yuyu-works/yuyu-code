@@ -34,7 +34,7 @@ import type {
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import { storageDestination } from '../state/HostStorageProtocol';
-import { hostStorageStrings } from '../theme/HostStorageStrings';
+import { hostStorageStrings } from '../yuyu/HostStorageStrings';
 import type { LiveProject } from '../state/LiveSessions';
 import {
   emptyRelaySnapshot,

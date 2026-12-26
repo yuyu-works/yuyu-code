@@ -9,7 +9,7 @@ import { storageDestination } from '../main/ets/state/HostStorageProtocol.ts';
 
 function parts() {
   return { HostStorageState, HostImportState, canClean, formatDiskBytes, storageDestination, scaledFont: n => n,
-    ...load('theme/HostAdminStrings.ets'), ...load('theme/HostStorageStrings.ets') };
+    ...load('theme/HostAdminStrings.ets'), ...load('yuyu/HostStorageStrings.ets') };
 }
 
 function button(page, name) {
@@ -104,5 +104,32 @@ test('the import list shows all eight reasons and retries only failed rows', asy
   await setImmediate();
   assert.deepEqual(sends, [9, 8]);
   assert.match(textOn(page), /已导入 8 \/ 共 8/);
+  page.aboutToDisappear();
+});
+
+test('a reconnect redraws uncertain copies and requires a manual choice', async () => {
+  const { HostImportSessionsPage } = load('pages/HostImportSessionsPage.ets', parts());
+  const reply = Promise.withResolvers();
+  const held = { dedupeKey: 'fork', title: 'Other tool', acpSessionId: 'id', harnessId: 'codex', held: true };
+  const props = computer(async (id, method) => method === 'sessions.importBatch' ? reply.promise : { sessions: [held] });
+  let online = true;
+  let changed;
+  props.store.onHostConnectionChange = listener => { changed = listener; return () => {}; };
+  props.store.hostOnline = () => online;
+  const page = open(HostImportSessionsPage, props);
+  await setImmediate();
+  button(page, 'Select all').press();
+  button(page, 'Import 1').press();
+  online = false;
+  changed('a');
+  assert.match(textOn(page), /Offline/);
+  online = true;
+  changed('a');
+  reply.resolve({ results: [{ clientKey: 'fork', ok: true }] });
+  await setImmediate();
+  assert.match(textOn(page), /A copy may already exist/);
+  assert.equal(controls(page).some(c => c.label.includes('Select all')), false);
+  button(page, 'Other tool').press();
+  assert.ok(button(page, 'Import 1'));
   page.aboutToDisappear();
 });

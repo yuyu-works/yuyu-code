@@ -1,4 +1,4 @@
-import type { AppLanguage } from './Strings';
+import type { AppLanguage } from '../theme/Strings';
 
 export interface HostStorageStrings {
   storage: string;

@@ -5,7 +5,7 @@ import type { AppStore } from '../state/AppStore';
 import { HostImportState } from '../state/HostImportState';
 import type { FoundSession } from '../state/HostStorageProtocol';
 import { hostAdminStrings } from '../theme/HostAdminStrings';
-import { hostStorageStrings, HostStorageStrings, importFailure } from '../theme/HostStorageStrings';
+import { hostStorageStrings, HostStorageStrings, importFailure } from '../yuyu/HostStorageStrings';
 import type { ThemePalette } from '../theme/Palette';
 import type { YuyuStrings } from '../theme/Strings';
 import { scaledFont } from '../theme/Typography';

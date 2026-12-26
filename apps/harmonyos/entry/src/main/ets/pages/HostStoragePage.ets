@@ -6,7 +6,7 @@ import type { AppStore } from '../state/AppStore';
 import type { StorageCategory, StorageCleanItem } from '../state/HostStorageProtocol';
 import { canClean, HostStorageState } from '../state/HostStorageState';
 import { hostAdminStrings } from '../theme/HostAdminStrings';
-import { categoryCopy, hostStorageStrings, HostStorageStrings } from '../theme/HostStorageStrings';
+import { categoryCopy, hostStorageStrings, HostStorageStrings } from '../yuyu/HostStorageStrings';
 import type { ThemePalette } from '../theme/Palette';
 import type { YuyuStrings } from '../theme/Strings';
 import { scaledFont } from '../theme/Typography';
