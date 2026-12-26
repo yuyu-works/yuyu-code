@@ -3302,8 +3302,9 @@ export class LiveSessions {
 
   createSession(agentId: string, projectPath: string | null, options: Record<string, string | boolean> = {},
     promptText?: string, preparedId?: string, attachments: AttachmentRecord[] = [], parentId?: string,
-    worktree?: NewWorktree, provider?: SessionProviderView | null, role?: string): LiveSessionRequest {
+    worktree?: NewWorktree, provider?: SessionProviderView | null, role?: string, requestId?: string): LiveSessionRequest {
     const params: WireObject = { agentId: identifier(agentId), projectPath, options };
+    if (requestId !== undefined) params.requestId = requestId;
     const content = messageContent(promptText ?? '', attachments);
     if (content.length > 0) params.prompt = content;
     if (preparedId !== undefined && preparedId.length > 0) params.preparedId = preparedId;
