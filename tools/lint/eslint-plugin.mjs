@@ -31,6 +31,9 @@
 //    for Infinity, setInterval that sets a component's state, and a function that always asks for its
 //    next animation frame. CSS animations need no rule: lib/loop-beat.ts finds them by itself.
 //    It does not see a frame loop that can end; the GUI smoke test counts the frames of a running turn.
+// 10. no-fixed-waits: tests wait for an event or condition. Existing waits have a per-file limit.
+import { relative, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { colorLiteralMessage, findColorLiterals } from './color-literals.mjs'
 
 /** @type {import('eslint').Rule.RuleModule} */
@@ -1549,6 +1552,142 @@ const oneBeat = {
   },
 }
 
+const ROOT = fileURLToPath(new URL('../../', import.meta.url))
+const WAIT_NAMES = new Set(['sleep', 'delay', 'wait', 'pause', 'passing', 'waitForDebounce'])
+
+/** A single expression, leaving out executors that also listen for an event. @param {any} fn */
+function singleExpression(fn) {
+  let expr = fn?.body
+  if (expr?.type === 'BlockStatement') {
+    if (expr.body.length !== 1) return
+    const statement = expr.body[0]
+    expr = statement.type === 'ReturnStatement' ? statement.argument : statement.expression
+  }
+  if (expr?.type === 'AwaitExpression' || expr?.operator === 'void') expr = expr.argument
+  return unwrapExpression(expr)
+}
+
+/** The duration of a promise whose only work is to resolve after a timeout. @param {any} node */
+function promiseDelay(node) {
+  if (node?.type !== 'NewExpression' || node.callee.name !== 'Promise') return
+  const executor = node.arguments[0]
+  const resolve = executor?.params?.[0]?.name
+  const timer = singleExpression(executor)
+  if (!resolve || timer?.type !== 'CallExpression') return
+  const { callee, arguments: args } = timer
+  if (
+    callee.name !== 'setTimeout' &&
+    !(callee.property?.name === 'setTimeout' && /^(window|globalThis)$/.test(callee.object.name))
+  ) {
+    return
+  }
+  const callback = args[0]
+  if (callback?.name === resolve || singleExpression(callback)?.callee?.name === resolve) {
+    return unwrapExpression(args[1])
+  }
+}
+
+/** @param {any} node */
+function isRaceTimeout(node) {
+  for (let parent = node.parent; parent; parent = parent.parent) {
+    if (isFunction(parent) || parent.type === 'AwaitExpression') return false
+    const call = memberCall(parent)
+    if (call?.method === 'race' && call.receiver.name === 'Promise') return true
+  }
+  return false
+}
+
+/** @type {import('eslint').Rule.RuleModule} */
+const noFixedWaits = {
+  meta: {
+    type: 'problem',
+    schema: [{ type: 'object', additionalProperties: { type: 'integer', minimum: 0 } }],
+    messages: {
+      fixed:
+        'Wait for the event, use vi.waitFor for a condition, or use fake timers. If real time is essential, put // real-time: <reason> on the preceding line.',
+    },
+  },
+  create(context) {
+    const { sourceCode } = context
+    const file = relative(ROOT, context.filename).split(sep).join('/')
+    const limit = context.options[0]?.[file] ?? 0
+    let fake = false
+    /** @type {import('eslint').Rule.Node[]} */
+    const waits = []
+
+    /** @param {any} arg */
+    function positiveConstant(arg) {
+      let value = unwrapExpression(arg)
+      if (value?.type === 'Identifier') {
+        const def = findVariable(sourceCode.getScope(value), value.name)?.defs[0]
+        if (def?.parent?.kind !== 'const') return false
+        value = unwrapExpression(def.node.init)
+      }
+      return typeof value?.value === 'number' && value.value > 0
+    }
+
+    /** @param {any} callee */
+    function sleepHelper(callee) {
+      if (callee.type === 'MemberExpression') return callee.property.name === 'waitForTimeout'
+      if (callee.type !== 'Identifier') return false
+      const def = findVariable(sourceCode.getScope(callee), callee.name)?.defs[0]
+      if (!def) return WAIT_NAMES.has(callee.name)
+      if (def.type === 'ImportBinding') {
+        const name = def.node.imported?.name ?? callee.name
+        return (
+          WAIT_NAMES.has(name) ||
+          (name === 'setTimeout' && /^(node:)?timers\/promises$/.test(def.parent.source.value))
+        )
+      }
+      // A local wait() can also advance a test clock or build a list of ticks.
+      const fn = selectorFunction(sourceCode, callee)
+      if (!fn) return false
+      let body = singleExpression(fn)
+      if (body?.callee?.name === 'act') body = singleExpression(body.arguments[0])
+      const ms = promiseDelay(body)
+      const param = fn.params[0]
+      return ms?.type === 'Identifier' && ms.name === (param?.left ?? param)?.name
+    }
+
+    /** @param {any} node */
+    function record(node) {
+      if (isRaceTimeout(node)) return
+      // A timeout may be declared just before the race. A separate await still counts.
+      const binding = node.parent
+      if (binding.type === 'VariableDeclarator' && binding.id.type === 'Identifier') {
+        const [variable] = sourceCode.getDeclaredVariables(binding)
+        const reads = variable?.references.filter((ref) => ref.isRead())
+        if (reads?.length && reads.every((ref) => isRaceTimeout(ref.identifier))) return
+      }
+      const previous = sourceCode.lines[node.loc.start.line - 2] ?? ''
+      if (!/^\s*\/\/\s*real-time:\s*\S/.test(previous)) waits.push(node)
+    }
+
+    return {
+      NewExpression(node) {
+        if (!fake && positiveConstant(promiseDelay(node))) record(node)
+      },
+      CallExpression(node) {
+        if (fake) return
+        const call = memberCall(node)
+        if (call?.method === 'useFakeTimers' && /^(vi|vitest|jest)$/.test(call.receiver.name)) {
+          fake = true
+        } else if (positiveConstant(node.arguments[0]) && sleepHelper(node.callee)) {
+          record(node)
+        }
+      },
+      'Program:exit'() {
+        const count = fake ? 0 : waits.length
+        if (count < limit) {
+          const action = count ? `lower the count from ${limit} to ${count}` : 'remove the entry'
+          console.warn(`${file}: ${action} in tools/lint/test-waits.json`)
+        }
+        for (let i = limit; i < count; i++) context.report({ node: waits[i], messageId: 'fixed' })
+      },
+    }
+  },
+}
+
 export const rules = {
   'no-color-literals': noColorLiterals,
   'no-unstable-store-selector': noUnstableStoreSelector,
@@ -1562,6 +1701,7 @@ export const rules = {
   'child-env': childEnv,
   'no-bare-watch': noBareWatch,
   'one-beat': oneBeat,
+  'no-fixed-waits': noFixedWaits,
 }
 
 export default { meta: { name: 'yuyu' }, rules }
