@@ -182,8 +182,8 @@ class PathMovesTest {
     }
 
     @Test
-    fun `cuts a trial short on drain silence network change or a manual pick`() {
-        for (cause in listOf(Cause.DRAIN, Cause.UNANSWERED, Cause.NETWORK_CHANGE, Cause.PICK)) onTestClock {
+    fun `cuts a trial short on drop drain silence network change or a manual pick`() {
+        for (cause in Cause.entries) onTestClock {
             trials = true
             here.ms = 250
             here.hangs = false
@@ -192,8 +192,10 @@ class PathMovesTest {
             own.trialDelay = NEVER
             connect(relay = HostRelay(id = relayId, urls = listOf(here.name), own = OwnRelayEndpoint(own.name)))
             until { own.pads.isNotEmpty() }
+            val probe = own.end
             val start = currentTime
             when (cause) {
+                Cause.DROP -> here.end.close()
                 Cause.DRAIN -> here.end.send(OUT_OF_SERVICE)
                 Cause.UNANSWERED -> {
                     here.hangs = true
@@ -204,7 +206,11 @@ class PathMovesTest {
                     channel.networkChanged()
                 }
                 Cause.PICK -> channel.setRelayRoutePreference(HostRelayPreference.OWN)
-                else -> error("Unexpected cause")
+            }
+            if (cause == Cause.DROP || cause == Cause.NETWORK_CHANGE || cause == Cause.PICK) {
+                // The old comparison releases the socket before even the next handshake can finish.
+                runCurrent()
+                assertTrue(probe.isClosed, "$cause")
             }
             until { path() == own.name }
             assertTrue(currentTime - start < (if (cause == Cause.UNANSWERED) 5_500 else cause.withinMs), "$cause")
