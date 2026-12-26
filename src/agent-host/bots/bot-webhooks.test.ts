@@ -621,7 +621,7 @@ describe('Bot webhook entries', () => {
   )
 
   it.each(['application/json', 'application/x-www-form-urlencoded'])(
-    'ignores the entry secret as a session key in a %s body',
+    'preserves the raw %s body without using the entry secret as a session key',
     async (contentType) => {
       const { bot, webhookId, secret } = await botWithEntry({ authMode: 'token' })
       const headers = { Authorization: `Bearer ${secret}`, 'Content-Type': contentType }
@@ -635,6 +635,7 @@ describe('Bot webhook entries', () => {
       expect(sessions.created).toHaveLength(1)
       expect((await manager.workOf(bot.id))[0].source.webhookKey).toBeFalsy()
       expect(sessions.created[0].prompt).not.toContain('key="')
+      expect(sessions.created[0].prompt).toContain(`\n${body}\n`)
     },
   )
 
