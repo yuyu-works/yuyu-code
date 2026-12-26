@@ -70,8 +70,9 @@ export async function readClaudeProfile(file: string, log: LogFn): Promise<Claud
       email: value('emailAddress'),
       ...('subscriptionCreatedAt' in fields ? { began: time(fields.subscriptionCreatedAt) } : {}),
     }
-  } catch (error) {
-    log('warn', `Could not parse ${file}: ${(error as Error).message}`)
+  } catch {
+    // The parser's own words quote the file, which holds the account's address.
+    log('warn', `Could not parse ${file}`)
     return null
   }
 }
