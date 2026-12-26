@@ -49,12 +49,13 @@ function pair() {
 }
 
 // A lossless link with a 60 ms round trip and a serialized forward queue.
-function desktop(mbps = 50) {
+function desktop(mbps = 50, tickMs = 3) {
   const { timer, advance } = clock()
   const { now } = timer
   const frames: Uint8Array[] = []
   const shown: Uint8Array[] = []
   const stats = { peak: 0, bytes: 0, fills: 0, requests: 0, keyEnd: 0 }
+  const path = { mbps }
   let free = 0
   const sender = new MediaSender({
     now,
@@ -67,7 +68,7 @@ function desktop(mbps = 50) {
         else stats.keyEnd = now()
       }
       stats.bytes += packet.length
-      free = Math.max(free, now()) + ((packet.length + 64) * 8) / (mbps * 1000)
+      free = Math.max(free, now()) + ((packet.length + 64) * 8) / (path.mbps * 1000)
       stats.peak = Math.max(stats.peak, free - now())
       timer.after(30 + free - now(), () => receiver.receive(packet))
     },
@@ -92,7 +93,7 @@ function desktop(mbps = 50) {
     const end = now() + ms
     while (now() < end) {
       advance(1)
-      if (now() % 3 === 0) sender.tick()
+      if (now() % tickMs === 0) sender.tick()
       if (now() % 8 === 0) receiver.tick()
     }
   }
@@ -114,6 +115,7 @@ function desktop(mbps = 50) {
     motion,
     frames,
     shown,
+    path,
     stats,
     queued: () => Math.max(0, free - now()),
   }
@@ -182,6 +184,32 @@ describe('still desktop probes', () => {
     d.sender.setLimits({ bps: 8_000_000, fps: 60 })
     d.motion(2000)
     expect(d.sender.target.fps).toBe(60)
+  })
+
+  it('stops filling while draining after a drop from 20 to 3 Mbps', () => {
+    // A 6 ms tick puts the first congestion report just inside a probe.
+    const d = desktop(20, 6)
+    d.capture(60_000)
+    d.run(900)
+    d.path.mbps = 3
+    d.capture(24_000)
+    d.run(100)
+    const rate = d.sender['rate']
+    let sawDrain = false
+    let fillsWhileDraining = 0
+    for (let ms = 0; ms < 1000; ms++) {
+      if (ms % 33 === 0) d.capture(1000)
+      const before = d.stats.fills
+      d.run(1)
+      if (rate.congested) {
+        sawDrain = true
+        fillsWhileDraining += d.stats.fills - before
+      }
+    }
+    expect(sawDrain).toBe(true)
+    expect(rate.congested).toBe(false)
+    expect(d.stats.requests).toBe(0)
+    expect(fillsWhileDraining).toBe(0)
   })
 })
 

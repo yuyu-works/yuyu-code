@@ -80,7 +80,7 @@ export class MediaRate {
   }
 
   private get gain(): number {
-    if (!this.current.probe || this.spare) return 1
+    if (!this.current.probe || this.spare || this.draining || this.cut) return 1
     return Math.max(1, Math.min(this.starting ? 1.8 : 1.25, this.maximum / this.width))
   }
 
