@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CancellationToken } from 'electron-updater'
 import { DEFAULT_SETTINGS, type SettingsFile } from '@shared/settings'
-import { isUpdateSilenced, shownSkippedVersion } from '@shared/updates'
+import { isMissedUpdate, isUpdateSilenced, shownSkippedVersion } from '@shared/updates'
 import type { AppState, AppStateStore } from './app-state'
 import { readUpdateHandoff } from './update-handoff'
 import { GITHUB_SOURCE, SourceRun, type UpdateSource } from './update-sources'
@@ -57,6 +57,7 @@ const mockState = vi.hoisted(() => ({
   squirrel: null as EventEmitter | null,
   autoUpdater: null as FakeAutoUpdater | null,
   checkedCallback: null as ((run: SourceRun) => void) | null,
+  resumeVersion: undefined as (() => string | undefined) | undefined,
   downloadSourceCallback: null as (() => UpdateSource | null) | null,
   broadcast: vi.fn(),
   inApplications: false,
@@ -109,10 +110,12 @@ vi.mock('./update-provider', () => ({
     _Token: unknown,
     deps: {
       checked: (run: SourceRun) => void
+      resumeVersion?: () => string | undefined
       downloadSource: () => UpdateSource | null
     },
   ) => {
     mockState.checkedCallback = deps.checked
+    mockState.resumeVersion = deps.resumeVersion
     mockState.downloadSourceCallback = deps.downloadSource
     return class {}
   },
@@ -1043,7 +1046,7 @@ describe('how often updates are checked by themselves', () => {
     expect(appState.get().dismissedUpdate).toBeNull()
     expect(isUpdateSilenced(updater.getStatus(), missed)).toBe(false)
     auto.emit('update-not-available', { version: '0.1.81' })
-    expect(updater.getStatus().missedUpdate).toBeUndefined()
+    expect(isMissedUpdate(updater.getStatus())).toBe(true)
     await launch('stable', null, 'off')
     expect(checks()).toBe(1)
     expect(auto.downloadUpdate).toHaveBeenCalledOnce()
@@ -1051,7 +1054,9 @@ describe('how often updates are checked by themselves', () => {
 
   it.each(['newer', 'withdrawn'])('does not resume a %s release', async (result) => {
     const found = result === 'newer'
+    let requested: string | undefined
     mockState.autoUpdater?.checkForUpdates.mockImplementationOnce(async () => {
+      requested = mockState.resumeVersion?.()
       const updateInfo = { version: found ? '0.1.83' : '0.1.81', files: [] }
       mockState.autoUpdater?.emit(found ? 'update-available' : 'update-not-available', updateInfo)
       return { isUpdateAvailable: found, updateInfo }
@@ -1059,7 +1064,10 @@ describe('how often updates are checked by themselves', () => {
     const { updater, checks } = await launch('stable', null, 'off', null, missed)
     await vi.waitFor(() => expect(checks()).toBe(1))
     expect(updater.getStatus().state.kind).toBe(found ? 'available' : 'idle')
-    expect(updater.getStatus().missedUpdate).toBeUndefined()
+    expect(updater.getStatus().missedUpdate).toBe(missed)
+    expect(isMissedUpdate(updater.getStatus())).toBe(false)
+    expect(requested).toBe(missed)
+    expect(mockState.resumeVersion?.()).toBeUndefined()
     expect(mockState.autoUpdater?.downloadUpdate).not.toHaveBeenCalled()
   })
 

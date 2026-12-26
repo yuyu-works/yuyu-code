@@ -2993,6 +2993,7 @@ export class Updater {
             channel: () => this.channelChecks.running?.channel ?? this.updateChannel(),
             rolloutSeed: () => this.rolloutSeed(),
             manual: () => this.manual,
+            resumeVersion: () => this.activeCheck?.resumeVersion,
             readyVersion: () =>
               this.status.state.kind === 'ready' ? this.status.state.version : null,
             now: this.now,
@@ -3835,8 +3836,6 @@ export class Updater {
         lifecycleChanged = true
         break
       case 'not-available':
-        // A withdrawn release can stay ready, but the check no longer offers it.
-        if (this.status.missedUpdate) lifecycleChanged = true
         if (event.clearReady) {
           this.acceptedPhase = false
           this.outcome = null
@@ -3882,9 +3881,7 @@ export class Updater {
       ...(base.offSystemVolume ? { offSystemVolume: true } : {}),
       current: base.current,
       updatedFrom: base.updatedFrom,
-      ...(this.lastAvailable === this.deps.missedUpdate
-        ? { missedUpdate: this.lastAvailable }
-        : {}),
+      ...(this.deps.missedUpdate ? { missedUpdate: this.deps.missedUpdate } : {}),
       dismissed: base.dismissed,
       skipped: this.skippedVersion(),
       ...(state.kind === 'ready' &&

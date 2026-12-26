@@ -103,6 +103,7 @@ export interface AppUpdateText {
 export function appUpdateText(notice: AppUpdateNotice): AppUpdateText {
   const { version } = notice
   const missed = 'missed' in notice && notice.missed
+  const waitingToRestart = notice.kind === 'ready' && notice.waiting !== null
   const text = (
     title: string,
     note: string,
@@ -113,7 +114,7 @@ export function appUpdateText(notice: AppUpdateNotice): AppUpdateText {
   ): AppUpdateText => ({
     title: missed ? i18n.t('updates:app.missed') : title,
     note,
-    rowNote,
+    rowNote: missed && !waitingToRestart ? i18n.t('updates:app.missed') : rowNote,
     action,
     actionLabel,
     href,
