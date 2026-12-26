@@ -7093,6 +7093,22 @@ describe('media controls on the video port', () => {
     }
   })
 
+  it('ignores quality changes from the replaced control port', async () => {
+    const { service, attach, replace, send, handle } = await start()
+    try {
+      const current = await attach('rd/control')
+      const next = await replace()
+      const quality = { type: 'session.setQuality', quality: 'smooth' }
+      send(quality)
+      expect(next.sent).toEqual([ack, { type: 'lane.limits', bitrateBps: 12_000_000, fps: 60 }])
+      expect(handle.sentControls).not.toContainEqual(quality)
+      current.receive({ type: 'lane.data', data: encodeRemoteDesktopControlMessage(quality) })
+      expect(next.sent.at(-1)).toEqual({ type: 'lane.limits', bitrateBps: 2_500_000, fps: 30 })
+    } finally {
+      await service.dispose()
+    }
+  })
+
   it('sends limits after the ack and only accepts bounded rates from the current video port', async () => {
     const { service, video, control, handle, replace, send } = await start()
     try {

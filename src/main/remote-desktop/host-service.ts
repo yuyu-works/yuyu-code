@@ -2168,7 +2168,7 @@ export class RemoteDesktopHostService {
     }
 
     onData((chunk) => {
-      if (laneClosed || targetViewer.closing) return
+      if (laneClosed || targetViewer.closing || targetViewer.dataLaneControl !== sink) return
       const decoded = controlDecoder.push(chunk)
       if (!decoded.ok) {
         this.log.warn(
