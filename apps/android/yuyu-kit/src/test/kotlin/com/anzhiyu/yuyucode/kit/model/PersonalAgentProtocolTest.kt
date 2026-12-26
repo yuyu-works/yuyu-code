@@ -661,6 +661,20 @@ class PersonalAgentProtocolTest {
     }
 
     @Test
+    fun `only interrupted routines offer a fresh run`() {
+        val run = YuyuJson.decodeFromString(
+            BotRequest.serializer(),
+            """{"id":"run","botId":"notes","status":"failed","errorCode":"bot_routine_interrupted",
+               "source":{"kind":"routine","routineId":"daily"}}""",
+        )
+        assertEquals(BotNotDoneCategory.INTERRUPTED, run.notDoneCategory)
+        assertEquals("daily", run.interruptedRoutineId)
+        val failed = run.copy(errorCode = null)
+        assertEquals(BotNotDoneCategory.FAILED, failed.notDoneCategory)
+        assertNull(failed.interruptedRoutineId)
+    }
+
+    @Test
     fun `work a restart interrupted is told from work that asks something`() {
         fun job(fields: String) = YuyuJson.decodeFromString(
             BotRequest.serializer(),
