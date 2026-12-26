@@ -84,6 +84,35 @@ struct HomeCardDetail: View {
   }
 }
 
+/// Drop the total before the computer name, keeping the full line for VoiceOver.
+private struct HomeCountLine: View {
+  let detail: Text
+  let activity: Text?
+  var computer: String?
+  let open: Bool
+  @Environment(\.dynamicTypeSize) private var size
+
+  var body: some View {
+    let full = computer.map { Text("\(detail) · \($0)") } ?? detail
+    HStack(spacing: 5) {
+      if size.isAccessibilitySize {
+        full.fixedSize(horizontal: false, vertical: true)
+      } else {
+        ViewThatFits(in: .horizontal) {
+          full.fixedSize()
+          if let activity, let computer {
+            Text("\(activity) · \(computer)").fixedSize()
+          }
+          activity ?? computer.map { Text(verbatim: $0) } ?? detail
+        }.lineLimit(1)
+      }
+      HomeDisclosure(open: open)
+    }
+    .foregroundStyle(Palette.ink3).multilineTextAlignment(.leading)
+    .accessibilityElement(children: .ignore).accessibilityLabel(full)
+  }
+}
+
 struct HomeCardTag: View {
   let title: Text
   let expanded: Bool
@@ -108,6 +137,7 @@ struct HomeCardLabel: View {
   let mark: HomeCardMark
   let title: Text
   let detail: Text
+  var compactDetail: Text?
   var end: HomeCardEnd = .none
   var unread = false
   var tag: HomeCardTag?
@@ -130,6 +160,9 @@ struct HomeCardLabel: View {
               HomeCardDetail(text: detail).allowsHitTesting(false).accessibilityHidden(open != nil); tag
             }
           }
+        } else if let compactDetail {
+          HomeCountLine(detail: detail, activity: compactDetail, open: false)
+            .font(Typography.scaled(13.5, relativeTo: .footnote))
         } else {
           HStack(spacing: 5) {
             HomeCardDetail(text: detail).lineLimit(size > .large ? nil : 1)
@@ -262,6 +295,7 @@ struct HomeCardStack: View {
   let mark: HomeCardMark
   let title: Text
   let detail: Text
+  var compactDetail: Text?
   var end: HomeCardEnd = .none
   var dim = false
   var selected = false
@@ -271,7 +305,8 @@ struct HomeCardStack: View {
 
   var body: some View {
     Button(action: open) {
-      HomeCardLabel(mark: mark, title: title, detail: detail, end: end, unread: true, link: true)
+      HomeCardLabel(
+        mark: mark, title: title, detail: detail, compactDetail: compactDetail, end: end, unread: true, link: true)
     }
     .buttonStyle(HomeCardPressStyle())
     .accessibilityElement(children: .combine)
@@ -376,6 +411,7 @@ struct HomeBotTitle<Avatar: View>: View {
   let name: String
   let agentId: String
   let detail: Text
+  let activity: Text?
   let open: Bool
   var computer: String?
   @ViewBuilder let avatar: Avatar
@@ -388,12 +424,8 @@ struct HomeBotTitle<Avatar: View>: View {
           Text(verbatim: name).font(Typography.scaled(17, .semibold, relativeTo: .body)).lineLimit(1)
           AgentMark(agentId, size: 15)
         }.foregroundStyle(Palette.ink)
-        HStack(spacing: 5) {
-          (computer.map { Text("\(detail) · \($0)") } ?? detail).font(Typography.scaled(14, relativeTo: .subheadline))
-            .foregroundStyle(Palette.ink3)
-            .fixedSize(horizontal: false, vertical: true)
-          HomeDisclosure(open: open)
-        }
+        HomeCountLine(detail: detail, activity: activity, computer: computer, open: open)
+          .font(Typography.scaled(14, relativeTo: .subheadline))
       }.multilineTextAlignment(.leading).padding(.vertical, 6)
       Spacer(minLength: 0)
     }.frame(minHeight: open ? 62 : 66).contentShape(Rectangle())

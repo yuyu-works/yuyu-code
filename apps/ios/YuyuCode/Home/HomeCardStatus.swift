@@ -13,10 +13,11 @@ struct HomeCardStatus {
     return words.dropFirst().reduce(first) { Text("\($0) · \($1)") }
   }
 
-  static func counts(running: Int, waiting: Int, total: Text) -> Text {
-    joined([
+  static func activity(running: Int, waiting: Int) -> Text? {
+    guard running > 0 || waiting > 0 else { return nil }
+    return joined([
       running > 0 ? Text("\(running) running").fontWeight(.medium).foregroundStyle(Palette.ink) : nil,
-      waiting > 0 ? Text("\(waiting) need you").foregroundStyle(Palette.att) : nil, total,
+      waiting > 0 ? Text("\(waiting) need you").foregroundStyle(Palette.att) : nil,
     ])
   }
 
