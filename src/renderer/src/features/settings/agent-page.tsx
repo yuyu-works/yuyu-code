@@ -67,12 +67,12 @@ import {
   useHasOtherAgents,
   VENDORS,
 } from './agent-helpers'
-import { ControlError, IconAction, Pill, SetButton, SetInput } from './controls'
+import { ControlError, IconAction, Pill, SetButton, SetInput, Skel } from './controls'
 import { AntigravityLoginDialog } from './antigravity-login-dialog'
 import { consumePendingAgyLogin } from './antigravity-login-state'
 import { AgentCapabilitiesGroup } from './agent-capabilities'
 import { FavoriteModelsGroup } from './favorite-models'
-import { GroupLabel, ItemPageHeader, RowFrame, RowGroup, RowText } from './rows'
+import { GroupLabel, ItemPageHeader, Notice, RowFrame, RowGroup, RowText } from './rows'
 import { useScopedDot } from './use-scoped-dot'
 import { RenameDialog, DangerGroup } from './agent-danger'
 import { sourcesLine } from './agent-sources-line'
@@ -88,7 +88,15 @@ export function AgentPage({ agentId }: { agentId: AgentId }) {
 }
 
 /** The page's header, without an agent once it is gone from the list. */
-function AgentPageHeader({ status, actions }: { status: AgentStatus | null; actions?: ReactNode }) {
+function AgentPageHeader({
+  status,
+  settling = false,
+  actions,
+}: {
+  status: AgentStatus | null
+  settling?: boolean
+  actions?: ReactNode
+}) {
   const { t } = useTranslation('settings')
   const dot = useScopedDot(status ?? null)
   const account = status?.account?.kind === 'none' ? null : status?.account
@@ -108,7 +116,7 @@ function AgentPageHeader({ status, actions }: { status: AgentStatus | null; acti
       subtitle={subtitle && <span className="k-name">{subtitle}</span>}
       actions={actions}
     >
-      {status && <AgentPageLine status={status} />}
+      {status && <AgentPageLine status={status} settling={settling} />}
     </ItemPageHeader>
   )
 }
@@ -137,13 +145,13 @@ function AgentTitle({ status }: { status: AgentStatus }) {
 }
 
 /** The line under it: the agent's state and the harness it runs on. */
-function AgentPageLine({ status }: { status: AgentStatus }) {
+function AgentPageLine({ status, settling }: { status: AgentStatus; settling: boolean }) {
   const { t } = useTranslation(['settings', 'agents'])
   const { hostId } = useHostScope()
   const sources = useAgentProviderConfig(hostId, status.id)
   const { providers: hostProviders, config: providerConfig } = sources
   const r = readiness(status)
-  const ready = r.kind === 'ready'
+  const ready = r.kind === 'ready' && !settling
   const officialDisabled = officialSourceOff(sources, status)
   const usableProviders =
     officialDisabled || r.kind === 'sign-in'
@@ -198,7 +206,7 @@ function AgentPageLine({ status }: { status: AgentStatus }) {
     </>
   ) : (
     <>
-      <AgentStateLine status={status} />
+      <AgentStateLine status={status} starting={settling} />
       <span className="k-name">· {harness}</span>
     </>
   )
@@ -318,6 +326,13 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
     (status.canLogout && status.signIn === 'signed-in')
   const started = useStartedSignIn(hostId, status.id)
   const choosingCodex = codex && (signInFor === status.id || !!started)
+  // Codex names its account only once it runs. Until then that is not known, rather than none.
+  const settling =
+    status.harnessId === 'codex' &&
+    !status.disabled &&
+    (r.kind === 'ready' || r.kind === 'starting' || r.kind === 'sign-in') &&
+    (started?.authorized === true || (status.signIn === 'unknown' && reading))
+  const accountPending = settling && (!status.account || status.account.kind === 'none')
 
   const actions = (
     <>
@@ -338,7 +353,7 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
 
   return (
     <div>
-      <AgentPageHeader status={status} actions={actions} />
+      <AgentPageHeader status={status} settling={settling} actions={actions} />
 
       <div>
         <EnableGroup status={status} />
@@ -392,7 +407,7 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
                 onAuthenticate={(methodId) =>
                   act(async () => {
                     setCredentialsClearedFor(null)
-                    if (await signInAgent(hostId, status.id, methodId)) setSignInFor(null)
+                    await signInAgent(hostId, status.id, methodId, () => setSignInFor(null))
                   })
                 }
                 {...(status.canClearCredentials && {
@@ -423,6 +438,11 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
           <p className="ui-sg-hint k-error" data-wrap="">
             {error}
           </p>
+        )}
+        {status.signInWaits && !officialDisabled && !choosingCodex && (
+          <Notice variant="info" title={t('session:signIn.codex.waitsTitle')}>
+            {t('session:signIn.codex.waits', { agent: status.name })}
+          </Notice>
         )}
 
         {officialDisabled && !accountExpanded ? (
@@ -477,7 +497,7 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
                 reading={reading}
                 onSignIn={(command) => signInTerminal(status, command, hostId)}
               />
-            ) : hasAccountRows ? (
+            ) : hasAccountRows || accountPending ? (
               <section className="k-group" aria-label={t('agents.account')}>
                 <GroupLabel
                   group={{
@@ -515,6 +535,12 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
                     </p>
                   )}
                 <RowGroup>
+                  {accountPending &&
+                    [112, 176].map((width) => (
+                      <RowFrame key={width} text={<RowText name={<Skel width={40} />} />}>
+                        <Skel width={width} />
+                      </RowFrame>
+                    ))}
                   {/* A subscription's label is its plan; the other kinds, and a DeepSeek account,
                       which has none, name how the agent signs in. */}
                   {accountLabel && (
@@ -596,7 +622,7 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
                       {status.canLogout && status.signIn === 'signed-in' && !status.disabled && (
                         <SetButton
                           variant="destructive"
-                          disabled={busy}
+                          disabled={busy || !!started}
                           onClick={() => (status.sharesSignIn ? setSigningOut(true) : signOut())}
                         >
                           {t('agents.signOut')}
@@ -620,11 +646,13 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
                         </SetButton>
                       ) : codex ? (
                         <SetButton
-                          disabled={busy || status.disabled}
+                          disabled={busy || !!started || status.disabled}
                           onClick={() => setSignInFor(choosingCodex ? null : status.id)}
                         >
                           {t(
-                            choosingCodex ? 'common:actions.cancel' : 'session:signIn.codex.again',
+                            choosingCodex && !started
+                              ? 'common:actions.cancel'
+                              : 'session:signIn.codex.again',
                           )}
                         </SetButton>
                       ) : (
@@ -671,7 +699,7 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
         status.account?.kind === 'api_key' ||
         status.account?.kind === 'gateway' ||
         dshAccount ? null : (
-          <UsageGroup status={status} reading={reading} running={running} />
+          <UsageGroup status={status} reading={reading || settling} running={running} />
         )}
 
         <FavoriteModelsGroup key={status.id} status={status} />

@@ -78,6 +78,8 @@ const sha = (data: string | Buffer) => createHash('sha256').update(data).digest(
 const SKILL = '---\nname: changelog-writer\ndescription: One line per change.\n---\n\nWrite it.\n'
 
 interface Fake {
+  /** The refusals for too many requests still to come, by call and file: the wait each names. */
+  limited?: Record<string, (number | undefined)[]>
   /** The service takes every call and answers none. */
   silent?: boolean
   shared?: MarketSharedListing
@@ -114,12 +116,14 @@ function service(
     icon?: (icon: MarketIcon | null | undefined) => Promise<string | null>
     appVersion?: string
     catalogEnabled?: () => boolean
+    wait?: (ms: number) => Promise<void>
   } = {},
 ) {
   return new MarketCommunityService({
     userDataPath: root,
     log,
     now: extra.now,
+    wait: extra.wait,
     icon: extra.icon,
     appVersion: extra.appVersion,
     catalogEnabled: extra.catalogEnabled,
@@ -128,6 +132,16 @@ function service(
     call: (async (call: MarketCall) => {
       f.calls.push(call)
       if (f.silent) return new Promise(() => {})
+      const refusals = f.limited?.[call.kind === 'file' ? call.path : call.kind]
+      if (refusals?.length) {
+        const retryAfterMs = refusals.shift()
+        throw new MarketCallError({
+          code: 'rate_limited',
+          status: 429,
+          message: 'Too many requests',
+          ...(retryAfterMs !== undefined && { retryAfterMs }),
+        })
+      }
       switch (call.kind) {
         case 'directory':
           return call.cursor
@@ -304,6 +318,75 @@ describe('MarketCommunityService', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  describe('downloading an avatar pack while requests are limited', () => {
+    const pack = { abcdefgh23: listing({ kind: 'avatar-pack' }) }
+    const files = { 'avatars.json': '{}', 'assets/idle.png': 'png' }
+    const waits: number[] = []
+    const wait = async (ms: number) => void waits.push(ms)
+    beforeEach(() => void waits.splice(0))
+    const asked = (f: Fake, file: string) =>
+      f.calls.filter((call) => call.kind === 'file' && call.path === file).length
+
+    it('waits as long as the service asks and gets every file', async () => {
+      const f = fake({
+        listings: pack,
+        files,
+        limited: { listing: [1_000], version: [3_000], 'assets/idle.png': [5_000, undefined] },
+      })
+      const { files: got } = await service(f, { wait }).download('abcdefgh23', 'avatar-pack')
+      expect(got.map((file) => [file.path, file.data.toString()])).toEqual(Object.entries(files))
+      expect(waits).toEqual([1_000, 3_000, 5_000, 1_000])
+      expect(asked(f, 'avatars.json')).toBe(1)
+      expect(asked(f, 'assets/idle.png')).toBe(3)
+    })
+
+    it('gives up after two retries, and at once when the wait is too long', async () => {
+      const f = fake({ listings: pack, files, limited: { 'assets/idle.png': [1, 1, 1] } })
+      await expect(
+        service(f, { wait }).download('abcdefgh23', 'avatar-pack'),
+      ).rejects.toMatchObject({ code: 'unavailable' })
+      expect(asked(f, 'assets/idle.png')).toBe(3)
+      const long = fake({ listings: pack, files, limited: { 'assets/idle.png': [3_600_000] } })
+      await expect(
+        service(long, { wait }).download('abcdefgh23', 'avatar-pack'),
+      ).rejects.toMatchObject({ code: 'unavailable' })
+      expect(asked(long, 'assets/idle.png')).toBe(1)
+      expect(waits).toEqual([1, 1])
+    })
+
+    it('asks once for an avatar image that comes, and again only for a limited one', async () => {
+      const png = Buffer.alloc(24)
+      png.write('\x89PNG\r\n\x1a\n', 0, 'latin1')
+      png.write('IHDR', 12, 'latin1')
+      png.writeUInt32BE(128, 16)
+      png.writeUInt32BE(128, 20)
+      const answers = [429, 429, 200, 404]
+      let calls = 0
+      const icons = new MarketIcons({
+        dir: path.join(root, 'icons'),
+        log,
+        wait,
+        call: async () => {
+          const status = answers[calls++]
+          if (status === 200) return { data: png.toString('base64'), sha256: null }
+          throw new MarketCallError({
+            code: 'x',
+            status: status!,
+            message: 'x',
+            retryAfterMs: 2_000,
+          })
+        },
+      })
+      const asset = { url: '/a', type: 'image/png' as const, sha256: sha(png) }
+      const expected = `data:image/png;base64,${png.toString('base64')}`
+      expect(await icons.avatarAssetDataUrl(asset)).toBe(expected)
+      expect(await icons.avatarAssetDataUrl(asset)).toBe(expected)
+      expect([calls, waits]).toEqual([3, [2_000, 2_000]])
+      expect(await icons.avatarAssetDataUrl({ ...asset, sha256: sha('other') })).toBeNull()
+      expect(calls).toBe(4)
+    })
   })
 
   it('reads no file and runs nothing before Install', async () => {

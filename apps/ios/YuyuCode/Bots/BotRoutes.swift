@@ -477,7 +477,7 @@ struct BotGrantLevelPill: View {
       .padding(.horizontal, compact ? 6 : 8)
       .padding(.vertical, compact ? 2.5 : 3.5)
       .background(style.tint, in: Capsule())
-      .fixedSize()
+      .fixedSize(horizontal: false, vertical: true)
   }
 }
 
@@ -493,6 +493,6 @@ struct BotSshLevelPill: View {
       .padding(.horizontal, 7)
       .padding(.vertical, 3)
       .background(style.tint, in: Capsule())
-      .fixedSize()
+      .fixedSize(horizontal: false, vertical: true)
   }
 }

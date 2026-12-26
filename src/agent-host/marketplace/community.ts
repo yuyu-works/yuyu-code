@@ -57,6 +57,7 @@ import { parseWorkflow, problemText, workflowHash } from '../workflow/format'
 import type { CommunityOrigin } from '../workflow/library'
 import { NEEDS_FILE_BYTES, neededKettu, needsFile } from './listing-needs'
 import { WORKFLOW_FILE, publishLimitsFor, utf8 } from './publish-check'
+import { askAgainWhenLimited, type Wait } from './limited-calls'
 import { MarketCallError } from './publish-tools'
 import { catalogServer } from './registry'
 
@@ -186,6 +187,9 @@ export async function writeFolder(dir: string, files: readonly DownloadedFile[])
   }
 }
 
+/** Runs a call, again where that is wanted. */
+type Ask = <T>(call: () => Promise<T>) => Promise<T>
+
 export interface CommunityDeps {
   userDataPath: string
   /** This Kettu's version, which a listing may be too new for. */
@@ -218,6 +222,7 @@ export interface CommunityDeps {
   /** A Bot avatar pack sample asset (PNG, WebP, or sanitized SVG) as a checked data URL. */
   avatarAsset?(asset: MarketAvatarPackAsset | null | undefined): Promise<string | null>
   now?: () => number
+  wait?: Wait
 }
 
 async function readThemeMarketplaceIds(userDataPath: string): Promise<string[]> {
@@ -949,7 +954,9 @@ export class MarketCommunityService {
     pluginReview?: MarketPluginReview
   }> {
     if (!isPublishableKind(kind)) throw refuse(t('marketCommunity.otherKind'))
-    const current = await this.listed(id)
+    const ask: Ask = (call) =>
+      kind === 'avatar-pack' ? askAgainWhenLimited(call, this.deps.wait) : call()
+    const current = await this.listed(id, ask)
     if (current.kind !== kind) throw refuse(t('marketCommunity.otherKind'))
     if (
       publishedVersion !== undefined &&
@@ -961,7 +968,8 @@ export class MarketCommunityService {
     }
     const listing = publishedVersion ? { ...current, version: publishedVersion } : current
     const version = await this.api(
-      () => this.deps.call({ kind: 'version', id: listing.id, version: listing.version }),
+      () =>
+        ask(() => this.deps.call({ kind: 'version', id: listing.id, version: listing.version })),
       { anonymousNotFoundAsAuth: true },
     )
     checkFileList(version.files, kind)
@@ -973,12 +981,14 @@ export class MarketCommunityService {
         const file = version.files[at]!
         const answer = await this.api(
           () =>
-            this.deps.call({
-              kind: 'file',
-              id: listing.id,
-              version: listing.version,
-              path: file.path,
-            }),
+            ask(() =>
+              this.deps.call({
+                kind: 'file',
+                id: listing.id,
+                version: listing.version,
+                path: file.path,
+              }),
+            ),
           { anonymousNotFoundAsAuth: true },
         )
         const data = Buffer.from(answer.data, 'base64')
@@ -1128,8 +1138,8 @@ export class MarketCommunityService {
   }
 
   /** A listing the host may install, or why not. */
-  private async listed(id: string): Promise<MarketListing> {
-    const found = await this.read(id, !this.deps.account())
+  private async listed(id: string, ask?: Ask): Promise<MarketListing> {
+    const found = await this.read(id, !this.deps.account(), ask)
     if (found.state === 'listed') return found.listing
     throw new HostError(
       'not_found',
@@ -1140,6 +1150,7 @@ export class MarketCommunityService {
   private async read(
     id: string,
     anonymousPrivateOrMissingAsAuth = false,
+    ask: Ask = (call) => call(),
   ): Promise<{ state: 'listed'; listing: MarketListing } | { state: 'taken-down' | 'gone' }> {
     if (!this.isCatalogEnabled()) {
       throw new HostError('auth_required', t('marketCommunity.signedOut'))
@@ -1147,7 +1158,7 @@ export class MarketCommunityService {
     if (!LISTING_ID.test(id)) throw refuse(t('marketCommunity.notListing'))
     let listing: MarketListing
     try {
-      listing = await this.deps.call({ kind: 'listing', id })
+      listing = await ask(() => this.deps.call({ kind: 'listing', id }))
     } catch (error) {
       if (error instanceof MarketCallError) {
         if (error.failure.code === 'taken_down') return { state: 'taken-down' }

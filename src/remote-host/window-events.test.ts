@@ -51,13 +51,12 @@ describe('DirectWindowEvents direct remote RPC routing', () => {
     const win = makeWindowPort()
     events.connectWindow(1, win.channel)
     const toMain = vi.fn()
-    const prompt = {
-      type: 'event',
-      event: { type: 'agents.signInLink', agentId: 'codex', signInId: 'current' },
+    for (const type of ['agents.signInLink', 'agents.signInAuthorized']) {
+      const prompt = { type: 'event', event: { type, agentId: 'codex', signInId: 'current' } }
+      events.dispatch(HOST_A, prompt, toMain)
+      expect(toMain).toHaveBeenLastCalledWith(prompt)
     }
-    events.dispatch(HOST_A, prompt, toMain)
     expect(win.sent).toEqual([])
-    expect(toMain).toHaveBeenCalledWith(prompt)
     expect(MAIN_ONLY_REMOTE_METHODS.has('agents.authenticate')).toBe(true)
   })
 

@@ -609,7 +609,10 @@ export class HostSessions {
           signInId?: unknown
         }
       | undefined
-    if (message.type === 'event' && event?.type === 'agents.signInLink') {
+    if (
+      message.type === 'event' &&
+      (event?.type === 'agents.signInLink' || event?.type === 'agents.signInAuthorized')
+    ) {
       // Windows share one connection to this host. Never broadcast a login URL or device code.
       for (const request of this.inFlight.values()) {
         const { signIn, asker } = request

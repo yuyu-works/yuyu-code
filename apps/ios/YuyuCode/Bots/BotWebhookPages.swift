@@ -1,6 +1,6 @@
-import YuyuKit
 import SwiftUI
 import UIKit
+import YuyuKit
 
 // One webhook: its address, how it is checked, what the Bot does with a call, its secret and its
 // calls; making a new one; and its secret, shown once.
@@ -131,6 +131,7 @@ struct BotWebhookDetailPage: View {
   let webhookId: String
 
   @Environment(\.dismiss) private var dismiss
+  @Environment(AppModel.self) private var app
   @State private var name = ""
   @State private var instruction = ""
   @State private var maxLevel: BotGrantLevel = .read
@@ -138,6 +139,7 @@ struct BotWebhookDetailPage: View {
   @State private var authHeader = ""
   @State private var callbackUrl = ""
   @State private var selectedProjectPath = ""
+  @State private var projectChanged = false
   @State private var saving = false
   @State private var rotating = false
   @State private var confirmRotate = false
@@ -162,7 +164,7 @@ struct BotWebhookDetailPage: View {
         let fullUrl = bot.webhookBaseUrl.map {
           "\($0.trimmingCharacters(in: CharacterSet(charactersIn: "/")))/\(webhook.id)"
         }
-        let grantedProjects = bot.grantedProjects
+        let grantedProjects = BotPlaces.grantedProjects(for: bot, on: host, app: app)
         Form {
           Section {
             Toggle(
@@ -272,7 +274,22 @@ struct BotWebhookDetailPage: View {
                 .lineLimit(3...6)
             }
             webhookLevelRow($maxLevel)
-            webhookPlaceRow($selectedProjectPath, projects: grantedProjects.map { ($0.path, $0.name) })
+            webhookPlaceRow(
+              Binding(
+                get: { selectedProjectPath },
+                set: { next in
+                  if next != selectedProjectPath {
+                    selectedProjectPath = next
+                    projectChanged = true
+                  }
+                }
+              ),
+              projects: grantedProjects.map { ($0.path, $0.name) },
+              fallbackProjectName: selectedProjectPath.isEmpty
+                ? nil
+                : BotPlaces.projectName(
+                  hostId: webhook.project?.hostId, path: selectedProjectPath, on: host, app: app)
+            )
             TextField("Callback URL (optional)", text: $callbackUrl)
               .textInputAutocapitalization(.never)
               .autocorrectionDisabled()
@@ -330,6 +347,7 @@ struct BotWebhookDetailPage: View {
           authHeader = webhook.authHeader ?? ""
           callbackUrl = webhook.callbackUrl ?? ""
           selectedProjectPath = webhook.project?.path ?? ""
+          projectChanged = false
         }
         .alert("Rotate signing secret?", isPresented: $confirmRotate) {
           Button("Rotate", role: .destructive) { rotateSecret(bot: bot) }
@@ -384,32 +402,23 @@ struct BotWebhookDetailPage: View {
   private func save(bot: BotView, webhook: BotWebhook, grantedProjects: [BotChannelProject]) {
     guard authHeaderValid else { return }
     saving = true
-    let cb = callbackUrl.trimmingCharacters(in: .whitespacesAndNewlines)
-    let proj: BotChannelProject? =
-      selectedProjectPath.isEmpty
-      ? nil
-      : grantedProjects.first { $0.path == selectedProjectPath }
-    let nextAuthHeader: String?? =
-      if authMode == .token {
-        .some(cleanBotWebhookAuthHeader(authHeader))
-      } else if webhook.authHeader != nil {
-        .some(nil)
-      } else {
-        nil
-      }
-    let input = BotWebhookInput(
-      name: name.trimmingCharacters(in: .whitespacesAndNewlines),
-      instruction: instruction.trimmingCharacters(in: .whitespacesAndNewlines),
+    let input = BotWebhookInput.makeUpdate(
+      existing: webhook,
+      name: name,
+      instruction: instruction,
       maxLevel: maxLevel,
-      callbackUrl: .some(cb.isEmpty ? nil : cb),
+      callbackUrl: callbackUrl,
       authMode: authMode,
-      authHeader: nextAuthHeader,
-      project: .some(proj)
+      authHeader: authHeader,
+      selectedProjectPath: selectedProjectPath,
+      projectChanged: projectChanged,
+      grantedProjects: grantedProjects
     )
     Task {
       defer { saving = false }
       do {
         _ = try await host.updateBotWebhook(botId: bot.id, webhookId: webhookId, changes: input)
+        projectChanged = false
       } catch {
         failure = host.words(for: error)
       }
@@ -447,6 +456,7 @@ struct BotNewWebhookDrawer: View {
   let onCreated: (BotWebhookSecretResult) -> Void
 
   @Environment(\.putAway) private var putAway
+  @Environment(AppModel.self) private var app
   @State private var name = ""
   @State private var instruction = ""
   @State private var maxLevel: BotGrantLevel = .read
@@ -461,7 +471,7 @@ struct BotNewWebhookDrawer: View {
     authMode != .token || isValidBotWebhookAuthHeaderInput(authHeader)
   }
 
-  private var grantedProjects: [BotChannelProject] { bot.grantedProjects }
+  private var grantedProjects: [BotChannelProject] { BotPlaces.grantedProjects(for: bot, on: host, app: app) }
 
   var body: some View {
     VStack(spacing: 0) {
@@ -711,11 +721,15 @@ struct BotWebhookSecretDrawer: View {
 }
 
 @MainActor private func webhookPlaceRow(
-  _ path: Binding<String>, projects: [(path: String, name: String)]
+  _ path: Binding<String>, projects: [(path: String, name: String)], fallbackProjectName: String? = nil
 ) -> BotChoiceRow {
   let own = String(localized: "Bot workspace (default)")
+  let currentValue =
+    projects.first { $0.path == path.wrappedValue }?.name
+    ?? (path.wrappedValue.isEmpty ? own : fallbackProjectName)
+    ?? own
   return BotChoiceRow(
-    title: Text("Run in"), value: projects.first { $0.path == path.wrappedValue }?.name ?? own
+    title: Text("Run in"), value: currentValue
   ) {
     [.row(own, icon: .home, on: path.wrappedValue.isEmpty) { path.wrappedValue = "" }]
       + projects.map { project in
