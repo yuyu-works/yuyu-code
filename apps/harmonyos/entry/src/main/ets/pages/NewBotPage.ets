@@ -10,6 +10,7 @@ import { showAppAlert } from '../state/AppAlert';
 import {
   BOT_DEFAULT_CHAT_LEVEL,
   BOT_EXAMPLE_SPECS,
+  BOT_GRANT_LEVELS,
   botGrantDisplayLabel,
   botGrantId,
   botGrantIsFullAccess,
@@ -61,6 +62,10 @@ import {
   homeComputerSwitchedText,
   reconfirmFullAccessGrantMessage,
   reconfirmFullChatLevelMessage,
+  sshExecutionAction,
+  sshExecutionMessage,
+  sshExecutionTarget,
+  sshServerChangedText,
 } from '../yuyu/YuyuNewBotText';
 import { securityLock } from '../state/SecurityLockStore';
 import { finishInBackground } from '../state/BackgroundWork';
@@ -114,10 +119,11 @@ export struct NewBotPage {
   private originHostId: string = '';
   private verifiedFullGrantIds: Set<string> = new Set<string>();
   private verifiedFullChatLevel: boolean = false;
+  private verifiedSsh: Map<string, string> = new Map<string, string>();
   private pendingFullGrants: BotGrant[] = [];
   private pendingFullChatLevel: boolean = false;
   private closed: boolean = false;
-  private fullConfirmDialogOpen: boolean = false;
+  @State fullConfirmDialogOpen: boolean = false;
 
   aboutToAppear(): void {
     this.originHostId = this.initialHostId;
@@ -222,6 +228,7 @@ export struct NewBotPage {
   private handleHomeComputerSwitched(): void {
     this.addResourceOpen = false;
     this.verifiedFullGrantIds.clear();
+    this.verifiedSsh.clear();
     this.verifiedFullChatLevel = false;
     const split = partitionGrantsForHomeSwitch(this.grants, this.pendingFullGrants);
     this.grants = split.keptGrants;
@@ -233,16 +240,33 @@ export struct NewBotPage {
     this.presentNextFullAccessConfirm();
   }
 
+  private chooseChatLevel(level: BotGrantLevel): void {
+    if (this.closed || this.creating || this.fullConfirmDialogOpen || level === this.chatLevel) return;
+    this.verifiedFullChatLevel = false;
+    if (level !== 'full') {
+      this.chatLevel = level;
+      return;
+    }
+    this.pendingFullChatLevel = true;
+    this.presentNextFullAccessConfirm();
+  }
+
   private dismissPendingFullChatLevel(): void {
     this.pendingFullChatLevel = false;
     this.finishFullAccessConfirm();
   }
 
   private async confirmPendingFullChatLevel(expectedHostId: string): Promise<void> {
+    const name = this.name;
+    const before = this.chatLevel;
+    const locks = securityLock.lockCount;
+    const generation = this.store.hostConnectionGeneration(expectedHostId);
     this.pendingFullChatLevel = false;
     try {
       const ok = await securityLock.confirmRoutineFullAccess(fullAccessVerifyPrompt(this.lang()));
-      if (ok && !this.closed && this.hostId === expectedHostId) {
+      if (ok && !this.closed && this.hostId === expectedHostId && this.name === name && this.chatLevel === before &&
+        this.store.isHostConnected(expectedHostId) && generation === this.store.hostConnectionGeneration(expectedHostId) &&
+        !securityLock.isLocked && securityLock.lockCount === locks) {
         this.chatLevel = 'full';
         this.verifiedFullChatLevel = true;
       }
@@ -257,16 +281,28 @@ export struct NewBotPage {
   }
 
   private async confirmPendingFullGrant(target: BotGrant, expectedHostId: string): Promise<void> {
+    const name = this.name;
+    const locks = securityLock.lockCount;
+    const generation = this.store.hostConnectionGeneration(expectedHostId);
+    const key = this.sshKey(target);
     this.pendingFullGrants = this.pendingFullGrants.slice(1);
     try {
       const ok = await securityLock.confirmRoutineFullAccess(fullAccessVerifyPrompt(this.lang()));
-      if (ok && !this.closed && this.hostId === expectedHostId) {
+      if (ok && !this.closed && this.hostId === expectedHostId && this.name === name &&
+        this.store.isHostConnected(expectedHostId) && generation === this.store.hostConnectionGeneration(expectedHostId) &&
+        !securityLock.isLocked && securityLock.lockCount === locks && key === this.sshKey(target)) {
         this.grants = mergeBotGrants(this.grants, [target]);
         this.verifiedFullGrantIds.add(botGrantId(target));
+        if (key !== undefined) this.verifiedSsh.set(botGrantId(target), key);
       }
     } finally {
       this.finishFullAccessConfirm();
     }
+  }
+
+  private sshKey(grant: BotGrant): string | undefined {
+    if (grant.kind !== 'ssh') return undefined;
+    return sshExecutionTarget(grant, this.store.sshServersForHost(this.hostId))?.key;
   }
 
   private finishFullAccessConfirm(): void {
@@ -278,12 +314,15 @@ export struct NewBotPage {
     if (this.closed || this.fullConfirmDialogOpen) return;
     const s = botV2Strings(this.lang());
     const expectedHostId = this.hostId;
+    const bot = this.name;
+    const home = this.homeHostDisplayName(expectedHostId);
+    const current = (): boolean => !this.closed && this.hostId === expectedHostId && this.name === bot &&
+      this.store.isHostConnected(expectedHostId) && this.homeHostDisplayName(expectedHostId) === home;
     if (this.pendingFullChatLevel) {
       this.fullConfirmDialogOpen = true;
-      const computerName = this.store.hostById(this.hostId)?.name ?? this.hostId;
       showAppAlert(this.getUIContext(), {
         title: s.fullAccessConfirmTitle,
-        message: reconfirmFullChatLevelMessage(this.lang(), this.name, computerName),
+        message: reconfirmFullChatLevelMessage(this.lang(), bot, home),
         cancel: (): void => this.dismissPendingFullChatLevel(),
         primaryButton: {
           value: s.cancel,
@@ -293,7 +332,7 @@ export struct NewBotPage {
           value: s.grantFullAccessAction,
           fontColor: this.palette.dangerStrong,
           action: (): void => {
-            if (this.hostId !== expectedHostId) this.finishFullAccessConfirm();
+            if (!current()) this.dismissPendingFullChatLevel();
             else void this.confirmPendingFullChatLevel(expectedHostId);
           },
         },
@@ -303,20 +342,26 @@ export struct NewBotPage {
     if (this.pendingFullGrants.length === 0) return;
     const target = this.pendingFullGrants[0];
     this.fullConfirmDialogOpen = true;
-    const targetLabel = this.grantLabel(target);
+    const ssh = target.kind === 'ssh' ? sshExecutionTarget(target, this.store.sshServersForHost(expectedHostId)) : undefined;
+    if (target.kind === 'ssh' && ssh === undefined) {
+      this.createError = sshServerChangedText(this.lang());
+      this.dismissPendingFullGrant();
+      return;
+    }
     showAppAlert(this.getUIContext(), {
-      title: s.fullAccessConfirmTitle,
-      message: reconfirmFullAccessGrantMessage(this.lang(), this.name, targetLabel),
+      title: ssh !== undefined ? s.sshLevelLabel : s.fullAccessConfirmTitle,
+      message: ssh !== undefined ? sshExecutionMessage(this.lang(), bot, home, [ssh.label]) :
+        reconfirmFullAccessGrantMessage(this.lang(), bot, this.grantLabel(target)),
       cancel: (): void => this.dismissPendingFullGrant(),
       primaryButton: {
         value: s.cancel,
         action: (): void => this.dismissPendingFullGrant(),
       },
       secondaryButton: {
-        value: s.grantFullAccessAction,
+        value: ssh !== undefined ? sshExecutionAction(this.lang()) : s.grantFullAccessAction,
         fontColor: this.palette.dangerStrong,
         action: (): void => {
-          if (this.hostId !== expectedHostId) this.finishFullAccessConfirm();
+          if (!current() || ssh?.key !== this.sshKey(target)) this.dismissPendingFullGrant();
           else void this.confirmPendingFullGrant(target, expectedHostId);
         },
       },
@@ -394,7 +439,7 @@ export struct NewBotPage {
   }
 
   private canCreate(): boolean {
-    return !this.closed && !this.created && !this.creating &&
+    return !this.closed && !this.created && !this.creating && !this.fullConfirmDialogOpen &&
       this.hostId.length > 0 && isPairedBotHomeHost(this.store.hostById(this.hostId)) &&
       this.store.isHostConnected(this.hostId) &&
       this.name.trim().length > 0 &&
@@ -410,6 +455,14 @@ export struct NewBotPage {
 
   private async submitCreate(): Promise<void> {
     if (!this.canCreate()) return;
+    const unconfirmed = this.grants.filter((g: BotGrant): boolean => g.kind === 'ssh' && g.level === 'exec' &&
+      (!this.verifiedSsh.has(botGrantId(g)) || this.verifiedSsh.get(botGrantId(g)) !== this.sshKey(g)));
+    if (unconfirmed.length > 0) {
+      this.pendingFullGrants = unconfirmed;
+      this.grants = this.grants.filter((g: BotGrant): boolean => !unconfirmed.includes(g));
+      this.presentNextFullAccessConfirm();
+      return;
+    }
     const locks = securityLock.lockCount;
     const targetHostId = this.hostId;
     const generation = this.store.hostConnectionGeneration(targetHostId);
@@ -449,6 +502,15 @@ export struct NewBotPage {
           return;
         }
       }
+      const exec = this.grants.filter((g: BotGrant): boolean => g.kind === 'ssh' && g.level === 'exec');
+      if (exec.length > 0) {
+        const vault = await store.getSshVault(targetHostId);
+        if (exec.some((g: BotGrant): boolean =>
+          sshExecutionTarget(g, vault.servers)?.key !== this.verifiedSsh.get(botGrantId(g)))) {
+          this.createError = sshServerChangedText(this.lang());
+          return;
+        }
+      }
       const projectError = await checkBotProjects(store, targetHostId, draft.grants ?? [], this.lang());
       if (projectError) {
         this.createError = projectError;
@@ -472,6 +534,7 @@ export struct NewBotPage {
         !isPairedBotHomeHost(store.hostById(targetHostId)) || !store.isHostConnected(targetHostId) ||
         generation !== store.hostConnectionGeneration(targetHostId) || this.name.trim() !== trimmedName ||
         this.agentId !== draft.agentId || this.chatLevel !== draft.chatLevel ||
+        exec.some((g: BotGrant): boolean => this.sshKey(g) !== this.verifiedSsh.get(botGrantId(g))) ||
         JSON.stringify(this.grants) !== JSON.stringify(draft.grants)) return;
       const created: BotView = await store.createBot(targetHostId, draft);
       this.created = true;
@@ -596,8 +659,14 @@ export struct NewBotPage {
         if (this.hostId === expectedHostId) this.addResourceOpen = false;
       },
       onAddGrants: (added: BotGrant[]): void => {
-        if (!this.addResourceOpen || this.hostId !== expectedHostId) return;
-        this.grants = mergeBotGrants(this.grants, added);
+        if (!this.addResourceOpen || this.hostId !== expectedHostId || this.closed || this.creating ||
+          this.fullConfirmDialogOpen || !this.store.isHostConnected(expectedHostId)) return;
+        const exec = added.filter((g: BotGrant): boolean => g.kind === 'ssh' && g.level === 'exec');
+        this.grants = mergeBotGrants(this.grants, added.filter((g: BotGrant): boolean => !exec.includes(g)));
+        if (exec.length > 0) {
+          this.pendingFullGrants = exec;
+          this.presentNextFullAccessConfirm();
+        }
       },
     });
   }
@@ -1007,6 +1076,38 @@ export struct NewBotPage {
             }
           }
 
+          ListItem() {
+            Column({ space: 8 }) {
+              Text(botV2Strings(this.lang()).defaultChatLevel)
+                .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                .fontColor(this.palette.ink)
+                .width('100%');
+              Row({ space: 6 }) {
+                ForEach(BOT_GRANT_LEVELS, (level: BotGrantLevel) => {
+                  Text(grantLevelShort(level, this.lang()))
+                    .layoutWeight(1)
+                    .textAlign(TextAlign.Center)
+                    .fontSize(scaledFont(12, this.store.textSizeIndex))
+                    .fontColor(this.chatLevel === level
+                      ? (level === 'full' ? this.palette.dangerStrong : this.palette.primaryInk) : this.palette.ink2)
+                    .backgroundColor(this.chatLevel === level
+                      ? (level === 'full' ? this.palette.dangerTint : this.palette.primaryBg) : this.palette.subtle)
+                    .padding({ top: 7, bottom: 7 })
+                    .borderRadius(9)
+                    .accessibilitySelected(this.chatLevel === level)
+                    .enabled(!this.creating && this.store.isHostConnected(this.hostId))
+                    .onClick((): void => this.chooseChatLevel(level));
+                }, (level: BotGrantLevel): string => `chat-${level}-${this.chatLevel === level}`);
+              }
+              .width('100%');
+            }
+            .width('100%')
+            .padding(14)
+            .backgroundColor(this.palette.card)
+            .borderRadius(15)
+            .border({ width: 0.5, color: this.palette.line });
+          }
+
           // Initial resources
           ListItem() {
             Column({ space: 8 }) {
@@ -1078,6 +1179,7 @@ export struct NewBotPage {
                     .onClick((): void => {
                       const gid = botGrantId(g);
                       this.verifiedFullGrantIds.delete(gid);
+                      this.verifiedSsh.delete(gid);
                       this.grants = this.grants.filter((x: BotGrant): boolean => botGrantId(x) !== gid);
                     });
                   }

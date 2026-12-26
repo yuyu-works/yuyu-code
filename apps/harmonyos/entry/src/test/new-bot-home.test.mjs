@@ -3,6 +3,7 @@ import { setImmediate } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import * as kit from '@yuyu/kit';
 import { controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import * as accessText from '../main/ets/yuyu/YuyuNewBotText.ts';
 import {
   fullAccessVerifyPrompt,
   proposalErrorText,
@@ -143,6 +144,7 @@ function loadNewBotPage(extraParts = {}) {
   };
   return load('pages/NewBotPage.ets', {
     ...kit,
+    ...accessText,
     ...load('yuyu/YuyuNewBotProposal.ets', kit),
     proposalErrorText,
     finishInBackground: (work) => work(),
@@ -1162,4 +1164,96 @@ test('a current project must match the selected computer as well as the exact pa
     assert.equal(page.created, path === '/repo');
     if (path !== '/repo') assert.match(page.createError, /repo/);
   }
+});
+
+const sshExec = { kind: 'ssh', serverId: 'ops', name: 'untrusted', level: 'exec' };
+const server = { id: 'ops', name: 'Build Mac', alias: 'build', host: 'build.test', port: 2222, username: 'ops' };
+
+function accessForm(language = 'en') {
+  const dialogs = [];
+  const creates = [];
+  let sheet;
+  const page = newBotForm({ BotAddResourceSheet: (props) => { sheet = props; } }, {
+    strings: { language }, getUIContext: () => ({ showAlertDialog: (dialog) => dialogs.push(dialog) }),
+  });
+  page.store.sshServersByHost = { a: [{ ...server }], b: [{ ...server, name: '', host: 'other.test' }] };
+  page.store.getSshVault = async (host) => ({ enabled: true, servers: page.store.sshServersByHost[host] });
+  page.store.createBot = async (host, draft) => { creates.push({ host, draft }); return { id: 'made' }; };
+  function add(grants) {
+    page.addResourceOpen = true;
+    textOn(page);
+    sheet.onAddGrants(grants);
+    sheet.onDismiss();
+  }
+  return { page, dialogs, creates, add };
+}
+
+test('adding SSH execution names the Bot, home and real server, and cancel leaves read access alone', async () => {
+  for (const lang of ['en', 'zh-CN']) {
+    const { page, dialogs, add } = accessForm(lang);
+    const read = { ...sshExec, level: 'read' };
+    add([read]);
+    assert.equal(dialogs.length, 0);
+    add([sshExec]);
+    assert.equal(dialogs.length, 1);
+    for (const label of ['Assistant', 'First', 'Build Mac', 'ops@build.test:2222']) {
+      assert.ok(dialogs[0].message.includes(label));
+    }
+    assert.doesNotMatch(dialogs[0].message, /untrusted/);
+    assert.match(dialogs[0].message, lang === 'en' ? /run commands/i : /执行命令/);
+    await page.submitCreate();
+    assert.equal(page.created, false);
+    dialogs[0].cancel();
+    assert.deepEqual(page.grants, [read]);
+  }
+});
+
+test('SSH execution approval follows neither a changed address nor a new home with the same server ID', async () => {
+  const { page, dialogs, add } = accessForm();
+  add([sshExec]);
+  assert.equal(dialogs.length, 1);
+  page.store.sshServersByHost.a[0].host = 'moved.test';
+  dialogs.shift().secondaryButton.action();
+  await setImmediate();
+  assert.deepEqual(page.grants, []);
+  add([sshExec]);
+  dialogs.shift().secondaryButton.action();
+  await setImmediate();
+  assert.equal(page.grants[0].level, 'exec');
+  page.selectHomeHost(page.store.hosts[1]);
+  assert.deepEqual(page.grants, []);
+  assert.match(dialogs[0].message, /Second/);
+  assert.match(dialogs[0].message, /build.*ops@other.test:2222/);
+  dialogs[0].primaryButton.action();
+  assert.deepEqual(page.grants, []);
+});
+
+test('a prefilled execution grant needs confirmation, and the server is checked again at creation', async () => {
+  const { page, dialogs, creates } = accessForm();
+  page.grants = [sshExec];
+  await page.submitCreate();
+  assert.equal(creates.length, 0);
+  assert.equal(dialogs.length, 1);
+  dialogs.shift().secondaryButton.action();
+  await setImmediate();
+  page.store.getSshVault = async () => ({ enabled: true, servers: [{ ...server, port: 22 }] });
+  await page.submitCreate();
+  assert.equal(creates.length, 0);
+  assert.match(page.createError, /SSH/);
+});
+
+test('full chat access is an explicit choice for this home, cancel keeps the selected level', async () => {
+  const { page, dialogs, creates } = accessForm();
+  page.chatLevel = 'read';
+  const choose = () => controls(page).find((item) => item.label === 'full').press();
+  choose();
+  assert.match(dialogs[0].message, /First.*Assistant/);
+  dialogs.shift().primaryButton.action();
+  assert.equal(page.chatLevel, 'read');
+  choose();
+  dialogs.shift().secondaryButton.action();
+  await setImmediate();
+  assert.equal(page.chatLevel, 'full');
+  await page.submitCreate();
+  assert.equal(creates[0].draft.chatLevel, 'full');
 });

@@ -1,6 +1,8 @@
 // Yuyu Code's own bilingual copy for NewBotPage notices and full-access re-confirmation.
 // Upstream sync replaces entry/src/main/ets/theme/*Strings.ets verbatim, so Yuyu-only copy lives here.
 
+import { managedSshServerEndpoint } from '../../../../../yuyu_kit/src/main/ets/model/BotModelsV2';
+import type { BotGrant, ManagedSshServer } from '../../../../../yuyu_kit/src/main/ets/model/BotModelsV2';
 import { visibleInlineText } from '../../../../../yuyu_kit/src/main/ets/model/PermissionTarget';
 
 function isZh(language: string): boolean {
@@ -50,4 +52,41 @@ export function proposalErrorText(language: string, unavailable: boolean): strin
   if (unavailable) return isZh(language) ? '无法核实原来的建议，请重试。' : 'Could not check the original proposal. Try again.';
   return isZh(language) ? '这条建议已处理或内容有变，请回到原对话查看。' :
     'This proposal was handled or changed. Check the original conversation.';
+}
+
+export interface SshExecutionTarget {
+  key: string;
+  label: string;
+}
+
+// Server IDs are local to a computer. Bind consent to the real address, not the proposed label.
+export function sshExecutionTarget(grant: BotGrant, servers: ManagedSshServer[]): SshExecutionTarget | undefined {
+  if (grant.kind !== 'ssh' || grant.level !== 'exec') return undefined;
+  const id = grant.serverId;
+  const server = servers.find((item: ManagedSshServer): boolean => item.id === id && item.deletedAt === undefined);
+  if (server === undefined || !server.host.trim()) return undefined;
+  const name = server.name?.trim() || server.alias.trim() || id;
+  return {
+    key: JSON.stringify([id, name, server.host, String(server.port), server.username]),
+    label: `${visibleInlineText(name)} (${visibleInlineText(managedSshServerEndpoint(server))})`,
+  };
+}
+
+export function sshExecutionMessage(language: string, botName: string, home: string, targets: string[]): string {
+  const bot = visibleInlineText(botName.trim());
+  const computer = visibleInlineText(home);
+  const servers = targets.join('\n');
+  if (isZh(language)) {
+    return `${bot ? '「' + bot + '」' : '该 Bot'}将可以从「${computer}」通过 SSH 在以下服务器上执行命令。\n${servers}`;
+  }
+  return `${bot || 'This Bot'} on “${computer}” will be able to run commands over SSH on:\n${servers}`;
+}
+
+export function sshExecutionAction(language: string): string {
+  return isZh(language) ? '允许执行命令' : 'Allow running commands';
+}
+
+export function sshServerChangedText(language: string): string {
+  return isZh(language) ? '无法核实 SSH 服务器的名称和地址，请重新选择。' :
+    'Could not verify the SSH server name and address. Select the server again.';
 }
