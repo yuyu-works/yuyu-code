@@ -413,6 +413,57 @@ test('general settings read shows loading, a failed first read and a working ret
   assert.doesNotMatch(textOn(cold), /Could not load settings|Retry/);
 });
 
+test('a settings push during the first read enables editing and loads models without a retry', async () => {
+  const mac = await computerSettings();
+  const { store, settings } = mac;
+  mac.page.aboutToDisappear();
+  store.hostSettingsByHost = {};
+  let modelReads = 0;
+  store.fetchHostLightAgents = async () => { modelReads++; return []; };
+  const hold = mac.holdRead = Promise.withResolvers();
+  const page = await show(HostGeneralSettingsPage, mac);
+  settings.git.worktreeRoot = '/new';
+  settings.general.promptSuggestions = false;
+  pushSettings(mac);
+  hold.resolve();
+  await settled();
+  assert.equal(page.canChange(), true);
+  assert.doesNotMatch(textOn(page), /cached settings|Retry/i);
+  assert.equal(page.worktreeDirDraft, '/new');
+  assert.equal(store.promptSuggestionsByHost.h1, false);
+  assert.equal(modelReads, 1);
+});
+
+test('an older read continuation does not reapply settings after a newer push', async () => {
+  const mac = await computerSettings();
+  const read = mac.store.refreshHostSettings('h1');
+  mac.settings.general.promptSuggestions = false;
+  pushSettings(mac);
+  assert.equal(await read, true);
+  assert.equal(mac.store.promptSuggestionsByHost.h1, false);
+});
+
+test('only a successful read with fresh settings on the same connection can enable editing', async () => {
+  for (const reason of ['cache', 'offline', 'reconnected', 'replaced', 'failed']) {
+    const mac = await computerSettings();
+    const { store } = mac;
+    const hold = mac.holdRead = Promise.withResolvers();
+    const reading = store.refreshHostSettings('h1');
+    await settled();
+    if (reason === 'cache') {
+      store.clients.get('h1').receive({ type: 'settings.changed', settings: 'invalid' });
+    } else {
+      pushSettings(mac);
+    }
+    if (reason === 'offline') store.hosts[0].signal = 'offline';
+    if (reason === 'reconnected') store.connections.get('h1').connectionGeneration = 1;
+    if (reason === 'replaced') store.clients.delete('h1');
+    if (reason === 'failed') hold.reject(new Error('Timed out'));
+    else hold.resolve();
+    assert.equal(await reading, false, reason);
+  }
+});
+
 test('general settings read labels cached values, preserves drafts and separates offline from failure', async () => {
   const mac = await computerSettings();
   const { store, page } = mac;
