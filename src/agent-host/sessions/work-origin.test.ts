@@ -1541,14 +1541,29 @@ describe('what a session sends out', () => {
         return h
       }
 
-      it('asks after another session follows a message that failed before dispatch', async () => {
-        for (const when of ['connecting', 'sending'] as const) {
+      it.each(['connecting', 'sending'] as const)(
+        'asks after another session follows a message that failed before dispatch (%s)',
+        async (when) => {
           const failed = await failBeforeSending(when)
           // A failed connection accepts no messages until the session reopens.
           const h = when === 'connecting' ? await setup([]) : failed
           await h.turn('own', () => h.tell('own', from('owner')))
-          expect(h.sessions.workOrigin('own'), when).toBe('unattended')
-        }
+          expect(h.sessions.workOrigin('own')).toBe('unattended')
+        },
+      )
+
+      it('asks when another session follows an agent exit after connection but before dispatch', async () => {
+        const h = await setup([record('own')])
+        await h.turn('own', () => h.tell('own', outside))
+        const sessions = h.sessions as unknown as { agentExited(agentId: string): void }
+        vi.spyOn(h.sessions.runningTurns, 'give').mockImplementationOnce(async () => {
+          sessions.agentExited('claude-code')
+        })
+        await h.say('own', 'user', 'My message')
+        await vi.waitFor(() => expect(h.sessions.summary('own').status).toBe('closed'), PATIENT)
+        expect(h.got).toHaveLength(1)
+        await h.turn('own', () => h.tell('own', from('owner')))
+        expect(h.sessions.workOrigin('own')).toBe('unattended')
       })
 
       it("keeps the user's own origin on retry after a failure before dispatch", async () => {

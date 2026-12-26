@@ -34723,6 +34723,7 @@ export class SessionManager {
   ): string | null {
     const first = !turn.ended
     turn.ended = true
+    if (first) this.noteFailedPrompt(live, turn)
     // After the caller sets the session's status, which the plugins read with the summary.
     if (first && this.deps.plugins?.wants('session.turnEnded')) {
       const durationMs = Math.max(0, this.now() - turn.startedAt)
@@ -36266,7 +36267,12 @@ export class SessionManager {
 
   /** A failed prompt is still the user's to retry, but cannot make earlier work theirs. */
   private noteFailedPrompt(live: Live, turn: Turn): void {
-    if (turn.promptDispatched || live.ownSinceBefore !== undefined) return
+    if (
+      turn.promptDispatched ||
+      live.ownSinceBefore !== undefined ||
+      live.record.ownSince === undefined
+    )
+      return
     delete live.record.ownSince
     this.workOrigins.saveOrigin(live, live.record, true, undefined)
   }
@@ -36313,7 +36319,6 @@ export class SessionManager {
       this.convergeSubagentsOnProcessExit(live)
       return
     }
-    this.noteFailedPrompt(live, turn)
     const conversionFailure = this.resolveConversionFailure(live, error)
     // 使用第三方模型服务商的单会话鉴权失败绝不升级为智能体全局登录锁定，仅在当前会话报错可重试。
     const authRequired =
@@ -36899,7 +36904,6 @@ export class SessionManager {
 
   /** The session could not attach for the turn: it fails as a start does, and Retry sends again. */
   private failConnect(live: Live, turn: Turn, error: unknown): void {
-    this.noteFailedPrompt(live, turn)
     const conversionFailure = this.resolveConversionFailure(live, error)
     if (conversionFailure) {
       // Sidecar startup failure ends this turn with the dedicated protocol conversion notice
