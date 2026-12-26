@@ -688,6 +688,7 @@ import {
   type RankedHarness,
   type StartedScope,
 } from './started-mode'
+import { HomeGrant } from './sessions/home-grant'
 import {
   botWorkHoldsFullAccess,
   canUseFullAccessTier,
@@ -1362,6 +1363,10 @@ export class SessionManager {
   /** 为 true 时在下次序列化前清空片段缓存并全量重建（用于批量修改或未指明脏 ID 的兜底路径）。 */
   private dirtyAllSerialized = true
   private readonly live = new Map<string, Live>()
+  private readonly homeGrant = new HomeGrant(
+    (id, includeOffline) => this.homeGrantScope(id, includeOffline),
+    (id) => this.touch(id),
+  )
   private readonly ownerTurns = new RoutineOwnerTurns((id) => this.deps.mcp?.toolsChanged?.(id))
   /** Monotonic per-agent skill/config generation used to invalidate cached draft command probes. */
   private readonly skillGeneration = new Map<AgentId, number>()
@@ -3302,6 +3307,7 @@ export class SessionManager {
       ...(record.botDelivery ? { botDeliveryAt: record.botDelivery.reportedAt } : {}),
       ...(record.missingBotTools ? { missingBotTools: record.missingBotTools } : {}),
       ...(record.botResumedAt !== undefined ? { botResumedAt: record.botResumedAt } : {}),
+      ...this.homeGrant.summary(sessionId),
       ...(record.received && record.bot?.homeHostId != null
         ? { botReceived: record.received }
         : {}),
@@ -4239,6 +4245,7 @@ export class SessionManager {
     const live = this.live.get(sessionId)
     if (live && this.droppedPrepared.has(live)) return
     if (this.records.has(sessionId)) this.dirtySerializedIds.add(sessionId)
+    this.homeGrant.invalidateIfChanged(sessionId)
     const summary = this.summary(sessionId)
     if (live) live.stillShown = summary.stillRunning ?? null
     const prev = this.lastSummaries.get(sessionId)
@@ -7783,15 +7790,7 @@ export class SessionManager {
     return deliveryNextText(delivery)
   }
 
-  /**
-   * What the Bot's home computer asks of the delivery of work it sent here; only that computer
-   * may, and only for its own work.
-   */
-  async botWorkDelivery(
-    sessionId: string,
-    op: BotWorkDeliveryOp,
-    callerId: string | null,
-  ): Promise<BotWorkDeliveryAnswer> {
+  private workFromHome(sessionId: string, callerId: string | null): SessionRecord {
     const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
     if (
       !record ||
@@ -7802,6 +7801,21 @@ export class SessionManager {
     ) {
       throw new HostError('forbidden', 'Only the Bot’s home computer reaches the work it sent.')
     }
+    return record
+  }
+
+  botWorkFullAccess(sessionId: string, id: string, holds: boolean, callerId: string | null): void {
+    this.workFromHome(sessionId, callerId)
+    this.homeGrant.answer(sessionId, id, holds)
+  }
+
+  /** Only the Bot's home computer may read, answer or clean up the delivery of work it sent. */
+  async botWorkDelivery(
+    sessionId: string,
+    op: BotWorkDeliveryOp,
+    callerId: string | null,
+  ): Promise<BotWorkDeliveryAnswer> {
+    const record = this.workFromHome(sessionId, callerId)
     if (op.op === 'read') return { delivery: record.botDelivery ?? null }
     if (op.op === 'sync') {
       // The home's answers win; what the session reported stays as it reported it.
@@ -15619,6 +15633,7 @@ export class SessionManager {
   }
 
   portClosed(portId: string): void {
+    this.homeGrant.portClosed()
     this.cancelLocalImport(portId)
     const slot = this.preparedSlots.get(portId)
     for (const live of [slot?.current, slot?.next]) if (live) void this.dropPrepared(live)
@@ -31181,6 +31196,7 @@ export class SessionManager {
     recoverGoneWorktree?: boolean,
     retryNoticeId: string | null = null,
   ): Turn {
+    this.homeGrant.reset(live.id)
     const retriesOwn = entryId !== null && entryId === live.unsentOwnEntryId
     live.unsentOwnEntryId = null
     this.workOrigins.noteWorkOrigin(live, retriesOwn ? [{ own: true, source: 'user' }] : prompts)
@@ -34923,6 +34939,7 @@ export class SessionManager {
   ): string | null {
     const first = !turn.ended
     turn.ended = true
+    if (first) this.homeGrant.reset(live.id)
     if (first) this.noteFailedPrompt(live, turn)
     // After the caller sets the session's status, which the plugins read with the summary.
     if (first && this.deps.plugins?.wants('session.turnEnded')) {
@@ -43599,7 +43616,40 @@ export class SessionManager {
     return { rank: Math.min(policyRank, savedRank) as ModeRank, planning: false }
   }
 
-  /** The app's cards honor Full access for direct turns and verified local work. */
+  withHomeGrant<T>(id: string, eligible: boolean, run: () => Promise<T>): Promise<T> {
+    if (!this.live.get(id)?.record.bot?.homeHostId) return run()
+    const turn = this.runningTurn(id)
+    return this.homeGrant.forTool(id, eligible, () => this.runningTurn(id) === turn, run)
+  }
+
+  private homeGrantScope(sessionId: string, includeOffline = false): string | undefined {
+    const live = this.live.get(sessionId)
+    const record = live?.record
+    const bot = record?.bot
+    if (
+      !live ||
+      !record ||
+      record.origin !== 'bot_work' ||
+      !bot?.homeHostId ||
+      !canUseFullAccessTier(record, live, this.deps, true) ||
+      this.isChannelTurn(sessionId) ||
+      !fullAccessHolds(this.workOrigin(sessionId)) ||
+      !this.surfaceAccessOf(sessionId).fullAccess ||
+      (!includeOffline && !this.deps.botHomeConnected?.(bot.homeHostId))
+    ) {
+      return undefined
+    }
+    return JSON.stringify([
+      bot.homeHostId,
+      bot.botId,
+      bot.requestId,
+      record.received,
+      this.workOrigin(sessionId),
+      effectiveModeOf(record.agentId, live.thread.session.config)?.value,
+    ])
+  }
+
+  /** The app's cards honor Full access for direct turns and verified work. */
   accessTier(sessionId: string): AccessTier {
     if (this.isSessionFullAccess(sessionId)) return 'full'
     const live = this.live.get(sessionId)
@@ -43608,7 +43658,7 @@ export class SessionManager {
       !record ||
       this.isChannelTurn(sessionId) ||
       !fullAccessHolds(this.workOrigin(sessionId)) ||
-      !canUseFullAccessTier(record, live, this.deps)
+      !canUseFullAccessTier(record, live, this.deps, this.homeGrant.forCurrentCall(sessionId))
     ) {
       return 'ask'
     }

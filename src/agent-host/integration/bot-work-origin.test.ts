@@ -38,6 +38,7 @@ import type { ArtifactServiceDeps } from '../artifacts/service'
 import { isBotToolAllowedForRole } from '../bots/tools'
 import type { ComputerUseDeps } from '../computer/service'
 import { heldSinceCall, type GateAction, type GateDecision } from '../permission-gates'
+import type { McpToolsDeps } from '../marketplace/mcp-tools'
 import type { MapperEffect } from '../session-updates'
 import { FakeAppServer, turn } from '../testing/fake-app-server'
 import {
@@ -223,7 +224,7 @@ async function setUp(options: SetUp = {}) {
   }
   const tellHome = (id: string) =>
     home.host.botRemoteEvent(botRemoteSessionUpdateEvent(FAR, far.host.sessions.summary(id)))
-  return { home, far, window, farWindow: far.connect(), botId, say, tellHome, startHome }
+  return { home, far, ports, window, farWindow: far.connect(), botId, say, tellHome, startHome }
 }
 
 type Computers = Awaited<ReturnType<typeof setUp>>
@@ -1822,6 +1823,322 @@ describe('Full access for local work under Strict permissions', () => {
     expect(held()).toBe(false)
     expect(sessions.accessTier(id)).toBe('ask')
   })
+})
+
+describe('the grant for app confirmations on another computer', () => {
+  async function remoteWork() {
+    const h = await setUp({ surfaces: true })
+    const { host } = h.far
+    const { sessions } = host
+    const { settings } = host as unknown as { settings: { strictPermissions: boolean } }
+    settings.strictPermissions = true
+    const id = await startWork(h, await h.say('Check'), 'remote', {
+      there: true,
+      prompt: '/cancel',
+    })
+    const answer = vi.spyOn(sessions, 'botWorkFullAccess')
+    const entries = async () => (await sessions.snapshot(id)).entries
+    const write = async (title: string) => {
+      const entry = { layer: 'global', title, description: 'When to use it', body: 'A note.' }
+      await callTool(h.far, id, 'remember', entry)
+      return (await entries()).findLast((item) => item.kind === 'memory' && item.title === title)
+    }
+    return { ...h, id, host, sessions, answer, entries, write }
+  }
+
+  it('writes global memory directly and records each write with just one check', async () => {
+    const h = await remoteWork()
+    for (const title of ['One', 'Two']) {
+      expect(await h.write(title)).toMatchObject({ status: 'written', layer: 'global' })
+    }
+    expect(h.answer).toHaveBeenCalledExactlyOnceWith(h.id, expect.any(String), true, HOME)
+  })
+
+  it('adds a library MCP server without a waiting card and records the addition', async () => {
+    const h = await remoteWork()
+    const args = { config: 'node example-server.js', everyone: true }
+    const { deps } = h.host.artifactService as unknown as { deps: ArtifactServiceDeps }
+    const mcp = deps.mcp as unknown as { deps: McpToolsDeps }
+    const put = vi.spyOn(mcp.deps, 'put').mockResolvedValue()
+    vi.spyOn(mcp.deps, 'check').mockResolvedValue({ state: 'checking' })
+    expect(await callTool(h.far, h.id, 'add_mcp_server', args)).toMatchObject({ done: true })
+    expect(put).toHaveBeenCalledOnce()
+    expect(await h.entries()).toContainEqual(
+      expect.objectContaining({ kind: 'mcp_change', action: 'add', outcome: { kind: 'done' } }),
+    )
+  })
+
+  it('records a browser upload after refreshing a check that expired during preparation', async () => {
+    const h = await remoteWork()
+    const upload = {
+      id: 'upload-1',
+      site: 'example.com',
+      url: 'https://example.com/upload',
+      files: [{ path: '/repo/report.pdf', name: 'report.pdf', size: 123 }],
+    }
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(100)
+    const browser = vi.spyOn(h.host, 'browserCall').mockImplementation(async (request) => {
+      if (request.allowUpload === upload.id) {
+        const value = { files: upload.files, url: upload.url, title: 'Example', snapshot: '' }
+        return { result: { text: 'Uploaded', value } }
+      }
+      clock.mockReturnValue(15_100)
+      return { error: { code: 'needs_allow', message: 'Confirm upload', upload } }
+    })
+    try {
+      const input = { ref: 'e1', paths: [upload.files[0]!.path] }
+      await callTool(h.far, h.id, 'browser_upload_file', input)
+      expect(browser).toHaveBeenCalledTimes(2)
+      expect(h.answer).toHaveBeenCalledTimes(2)
+      expect(await h.entries()).toContainEqual(
+        expect.objectContaining({ kind: 'control_note', surface: 'browser', event: 'used' }),
+      )
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it('opens a physical device and records its use without asking', async () => {
+    const h = await remoteWork()
+    const phone = { id: 'phone', name: 'Phone', kind: 'physical' }
+    const call = vi.spyOn(h.host, 'deviceCall').mockImplementation(async () => ({
+      result: { text: 'Ready', value: { devices: [phone] } },
+    }))
+    await callTool(h.far, h.id, 'device_open', { deviceId: phone.id })
+    expect(call).toHaveBeenCalledWith(expect.objectContaining({ kind: 'open' }))
+    expect(await h.entries()).toContainEqual(
+      expect.objectContaining({ kind: 'control_note', surface: 'device', event: 'used' }),
+    )
+  })
+
+  function mockSurface(
+    h: Awaited<ReturnType<typeof remoteWork>>,
+    surface: 'phone' | 'app',
+    decision: 'session' | 'deny',
+  ) {
+    const acted = vi.fn()
+    const asked = vi.fn()
+    if (surface === 'phone') {
+      const phone = { id: 'phone', name: 'Phone', kind: 'physical' }
+      vi.spyOn(h.host, 'deviceCall').mockImplementation(async (call) => {
+        if (call.kind === 'open') acted()
+        return { result: { text: 'Ready', value: { devices: [phone] } } }
+      })
+      vi.spyOn(h.sessions, 'deviceAccessAsked').mockImplementation(async () => {
+        asked()
+        return decision
+      })
+      const use = () => callTool(h.far, h.id, 'device_open', { deviceId: phone.id })
+      return { use, acted, asked }
+    }
+    const { computer } = h.host as unknown as {
+      computer: { deps: ComputerUseDeps; answer(id: number, decision: 'session' | 'deny'): boolean }
+    }
+    const { deps } = computer
+    const app = { pid: 891234, name: 'Editor', bundle_id: 'example.editor' }
+    Object.assign(deps.settings(), { enabled: true, pauseOnUse: false, allowedApps: [] })
+    deps.permissions = async () => ({ accessibility: true, screenRecording: true })
+    deps.driver = {
+      call: async (tool) => {
+        if (tool === 'click') acted()
+        return { content: [], structuredContent: { apps: [app] } }
+      },
+      stop: async () => {},
+    }
+    deps.asked = (_sessionId, id) => {
+      asked()
+      computer.answer(id, decision)
+    }
+    deps.settled = () => {}
+    const args = { pid: app.pid, window_id: 1, x: 5, y: 5 }
+    const use = () => callTool(h.far, h.id, 'computer_click', args)
+    return { use, acted, asked }
+  }
+
+  for (const surface of ['phone', 'app'] as const) {
+    it.each(['expired', 'disconnected', 'revoked'] as const)(
+      `checks the same ${surface} again when remote access is %s`,
+      async (change) => {
+        const h = await remoteWork()
+        const decision = change === 'disconnected' ? 'session' : 'deny'
+        const { use, acted, asked } = mockSurface(h, surface, decision)
+        const clock = vi.spyOn(performance, 'now').mockReturnValue(100)
+        try {
+          await use()
+          expect(h.answer).toHaveBeenCalledExactlyOnceWith(h.id, expect.any(String), true, HOME)
+          expect(acted).toHaveBeenCalledOnce()
+          expect(asked).not.toHaveBeenCalled()
+          if (change === 'disconnected') {
+            h.ports.far.disconnect()
+            await use()
+            expect(asked).toHaveBeenCalledOnce()
+            // Only the user's explicit session approval covers the next operation.
+            await use()
+            expect(asked).toHaveBeenCalledOnce()
+            expect(acted).toHaveBeenCalledTimes(3)
+            expect(h.answer).toHaveBeenCalledOnce()
+            return
+          }
+          if (change === 'revoked') {
+            await h.window.request('bots.update', { botId: h.botId, changes: { grants: [] } })
+          } else {
+            vi.spyOn(h.home.host, 'botRemoteEvent').mockImplementation(() => {})
+          }
+          clock.mockReturnValue(15_100)
+          await expect(use()).rejects.toThrow()
+          expect(asked).toHaveBeenCalledOnce()
+          expect(acted).toHaveBeenCalledOnce()
+          if (change === 'revoked') {
+            expect(h.answer).toHaveBeenLastCalledWith(h.id, expect.any(String), false, HOME)
+          } else {
+            expect(h.answer).toHaveBeenCalledOnce()
+          }
+        } finally {
+          clock.mockRestore()
+        }
+      },
+    )
+  }
+
+  it.each(['lowered', 'revoked', 'paused'])(
+    'asks when the grant is %s before the reply',
+    async (change) => {
+      const h = await remoteWork()
+      const { botId } = h
+      const send = h.home.host.botRemoteEvent.bind(h.home.host)
+      const check = Promise.withResolvers<Parameters<typeof send>[0]>()
+      vi.spyOn(h.home.host, 'botRemoteEvent').mockImplementation((event) => {
+        if (event.kind === 'session_update' && event.grantCheck) check.resolve(event)
+        else send(event)
+      })
+      const writing = h.write('One')
+      const event = await check.promise
+      if (change === 'paused') await h.window.request('bots.setPaused', { botId, paused: true })
+      else {
+        const grant = { kind: 'computer', hostId: FAR, level: 'commands' } as const
+        const changes = { grants: change === 'lowered' ? [grant] : [] }
+        await h.window.request('bots.update', { botId, changes })
+      }
+      send(event)
+      expect(await writing).toMatchObject({ status: 'proposed' })
+      expect(h.answer).toHaveBeenCalledExactlyOnceWith(h.id, expect.any(String), false, HOME)
+    },
+  )
+
+  it('accepts only the paired home and its pending check id', async () => {
+    const h = await remoteWork()
+    vi.spyOn(h.home.host, 'botRemoteEvent').mockImplementation(() => {})
+    const writing = h.write('One')
+    const id = await vi.waitFor(() => {
+      const check = h.sessions.summary(h.id).botGrantCheck
+      if (!check) throw new Error('Waiting for the check')
+      return check
+    }, PATIENT)
+    const payload = { sessionId: h.id, id, holds: true }
+    const other = h.far.connect({ id: 'c'.repeat(32), name: 'Other' })
+    for (const port of [h.farWindow, other]) {
+      await expect(port.request('sessions.botWorkFullAccess', payload)).rejects.toMatchObject({
+        code: 'forbidden',
+      })
+    }
+    const invalid = { ...payload, holds: 1 as unknown as boolean }
+    await expect(h.ports.far.request('sessions.botWorkFullAccess', invalid)).rejects.toMatchObject({
+      code: 'invalid_params',
+    })
+    await h.ports.far.request('sessions.botWorkFullAccess', { ...payload, id: 'different' })
+    expect(h.sessions.summary(h.id).botGrantCheck).toBe(id)
+    await h.ports.far.request('sessions.botWorkFullAccess', { ...payload, holds: false })
+    expect(await writing).toMatchObject({ status: 'proposed' })
+  })
+
+  it('joins the least trusted origin before answering each distinct check once', async () => {
+    const h = await remoteWork()
+    const event = botRemoteSessionUpdateEvent(FAR, h.sessions.summary(h.id))
+    const first = { ...event, received: 'outside' as const, grantCheck: 'first' }
+    const second = { ...event, grantCheck: 'second' }
+    const send = (update: typeof event) => h.home.host.bots.onRemoteEvent(update)
+    await Promise.all([send(first), send(first), send(second), send(second)])
+    await vi.waitFor(() => expect(h.answer).toHaveBeenCalledTimes(2), PATIENT)
+    expect(h.answer).toHaveBeenCalledWith(h.id, 'first', false, HOME)
+    expect(h.answer).toHaveBeenCalledWith(h.id, 'second', false, HOME)
+  })
+
+  it('does not answer yes when another caller has asked for this work', async () => {
+    const h = await remoteWork()
+    const { requests } = h.home.host.bots as unknown as { requests: Map<string, BotRequest> }
+    const request = [...requests.values()].find((item) => item.sessionId === h.id)!
+    request.askedByOthers = true
+    expect(await h.write('One')).toMatchObject({ status: 'proposed' })
+    expect(h.answer).toHaveBeenCalledWith(h.id, expect.any(String), false, HOME)
+  })
+
+  it('keeps the usual card when an older worker sends no check', async () => {
+    const h = await remoteWork()
+    const { deps } = h.host.artifactService as unknown as { deps: ArtifactServiceDeps }
+    delete deps.withHomeGrant
+    expect(await h.write('Legacy')).toMatchObject({ status: 'proposed' })
+    expect(h.answer).not.toHaveBeenCalled()
+  })
+
+  it('asks once per turn when an older home ignores the check', async () => {
+    const h = await remoteWork()
+    const send = h.home.host.botRemoteEvent.bind(h.home.host)
+    const checks = new Set<string>()
+    vi.spyOn(h.home.host, 'botRemoteEvent').mockImplementation((event) => {
+      if (event.kind === 'session_update' && event.grantCheck) {
+        checks.add(event.grantCheck)
+        delete event.grantCheck
+      }
+      send(event)
+    })
+    expect(await h.write('One')).toMatchObject({ status: 'proposed' })
+    expect(await h.write('Two')).toMatchObject({ status: 'proposed' })
+    expect(checks.size).toBe(1)
+    expect(h.answer).not.toHaveBeenCalled()
+  })
+
+  it('does not send a check while the home is disconnected', async () => {
+    const h = await remoteWork()
+    h.ports.far.disconnect()
+    const send = vi.spyOn(h.sessions, 'summary')
+    expect(await h.write('Offline')).toMatchObject({ status: 'proposed' })
+    expect(send.mock.results.some((result) => result.value?.botGrantCheck)).toBe(false)
+    expect(h.answer).not.toHaveBeenCalled()
+  })
+
+  it('uses the original deadline if the grant is revoked just after a yes', async () => {
+    const h = await remoteWork()
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(100)
+    try {
+      expect(await h.write('First')).toMatchObject({ status: 'written' })
+      await h.window.request('bots.update', { botId: h.botId, changes: { grants: [] } })
+      clock.mockReturnValue(15_099)
+      expect(await h.write('Second')).toMatchObject({ status: 'written' })
+      expect(h.answer).toHaveBeenCalledOnce()
+      clock.mockReturnValue(15_100)
+      expect(await h.write('Third')).toMatchObject({ status: 'proposed' })
+      expect(h.answer).toHaveBeenLastCalledWith(h.id, expect.any(String), false, HOME)
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  // These tools require a different role or a local Bot before they reach the app gate.
+  it.each(['settings.change', 'extension.install', 'project.register'] as const)(
+    'checks the current grant for %s without widening other gates',
+    async (action) => {
+      const { sessions, id } = await remoteWork()
+      await sessions.withHomeGrant(id, true, async () => {
+        expect(sessions.gate(id, action)).toBe('allow')
+        expect(sessions.actsForUser(id)).toBe(false)
+        expect(sessions.gate(id, 'bot.change')).toBe('default')
+        expect(sessions.gate(id, 'routine.change')).toBe('default')
+        expect(sessions.gate(id, 'marketplace.publish')).toBe('ask')
+        expect(sessions.gate(id, 'marketplace.delete')).toBe('ask')
+        expect(sessions.gate(id, 'device.erase')).toBe('ask')
+      })
+    },
+  )
 })
 
 describe('a child session of work a Bot sent out', () => {

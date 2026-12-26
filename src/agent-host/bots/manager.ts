@@ -18085,6 +18085,23 @@ export class BotManager {
         ...(event.received !== undefined ? { received: event.received } : {}),
         ...(event.droppedCalls ? { droppedCalls: event.droppedCalls } : {}),
       }
+      if (event.grantCheck && event.botRequestId) {
+        const { hostId, sessionId, grantCheck: id, botRequestId } = event
+        if (this.requests.isAway(botRequestId)) await this.requests.recall([botRequestId])
+        const req = this.requests.get(botRequestId)
+        if (req && !this.isIgnoredRemoteSession(req, sessionId)) {
+          await this.workOrigins.answerGrantCheck(
+            event,
+            req,
+            () =>
+              this.askedTurn(req) === null &&
+              this.workHasFullAccess(req.botId, hostId, sessionId, req.id),
+            (holds) => {
+              void this.callRemote({ kind: 'confirm_full_access', hostId, sessionId, id, holds })
+            },
+          )
+        }
+      }
       if (event.botRequestId && this.dispatchingRemote.has(event.botRequestId)) {
         const inFlight = this.requests.get(event.botRequestId)
         if (

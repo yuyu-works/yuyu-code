@@ -913,6 +913,87 @@ describe('the Full access tier of delegated work', () => {
     await h.finish('part')
   })
 
+  it('keeps the original check deadline across a disconnect until the next turn', async () => {
+    const bot = { ...botRef('main'), homeHostId: 'home', requestId: 'job' }
+    const work = record('work', FULL, { origin: 'bot_work', bot, received: 'owner' })
+    let connected = true
+    const h = await setup([work], {}, { botHomeConnected: () => connected })
+    const { sessions } = h
+    const check = () => sessions.summary('work').botGrantCheck
+    const use = () => sessions.withHomeGrant('work', true, async () => sessions.accessTier('work'))
+    await h.say('work')
+    await h.started('work')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const first = use()
+      const id = check()
+      expect(id).toBeTruthy()
+      vi.advanceTimersByTime(2_000)
+      connected = false
+      sessions.portClosed('home')
+      const manager = sessions as unknown as { touch(id: string): void }
+      manager.touch('work')
+      vi.advanceTimersByTime(2_999)
+      expect(check()).toBe(id)
+      vi.advanceTimersByTime(1)
+      expect(check()).toBeUndefined()
+      expect(await first).toBe('ask')
+      connected = true
+      const retry = use()
+      expect(check()).toBeUndefined()
+      expect(await retry).toBe('ask')
+    } finally {
+      vi.useRealTimers()
+    }
+    await h.finish('work')
+    await h.say('work')
+    await h.started('work')
+    const next = use()
+    expect(check()).toBeTruthy()
+    sessions.botWorkFullAccess('work', check()!, true, 'home')
+    expect(await next).toBe('full')
+    connected = false
+    sessions.portClosed('home')
+    connected = true
+    const again = use()
+    expect(check()).toBeTruthy()
+    sessions.botWorkFullAccess('work', check()!, false, 'home')
+    expect(await again).toBe('ask')
+    await h.finish('work')
+  })
+
+  it.each(['outside message', 'pending mode', 'turn change'])(
+    'discards a remote reply on %s',
+    async (change) => {
+      const bot = { ...botRef('main'), homeHostId: 'home', requestId: 'job' }
+      const work = record('work', FULL, { origin: 'bot_work', bot, received: 'owner' })
+      const h = await setup([work], {}, { botHomeConnected: () => true })
+      await h.say('work')
+      await h.started('work')
+      const { sessions } = h
+      const waiting = sessions.withHomeGrant('work', true, async () => sessions.accessTier('work'))
+      const id = sessions.summary('work').botGrantCheck
+      expect(id).toBeTruthy()
+      if (change === 'outside message') {
+        const sender: FromSession = { ...from('chat'), outside: true, ceiling: 'full' }
+        expect(await h.tell('work', sender)).toEqual({ delivered: 'steered' })
+        expect(sessions.workReceived('work')).toBe('outside')
+      } else if (change === 'pending mode') {
+        const { live } = sessions as unknown as { live: Map<string, Live> }
+        const mode = live.get('work')!.thread.session.config.find((o) => o.category === 'mode')!
+        mode.pending = { value: AUTO, wait: 'restarting' }
+      } else {
+        await h.finish('work')
+        await h.say('work')
+        await h.started('work')
+      }
+      sessions.botWorkFullAccess('work', id!, true, 'home')
+      expect(await waiting).toBe('ask')
+      expect(sessions.summary('work').botGrantCheck).toBeUndefined()
+      await h.finish('work')
+    },
+  )
+
   it('requires a local Bot grant, a full turn and trusted history on every call', async () => {
     const bot = botRef('main')
     const work = record('work', FULL, { origin: 'bot_work', bot, received: 'owner' })

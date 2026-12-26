@@ -610,6 +610,7 @@ import type { ComputerLiveReason } from '@shared/remote/computer-live'
 import { SessionFiles } from './session-files'
 import { SessionToolSets } from './sessions/session-tool-sets'
 import { SessionManager } from './sessions'
+import { afterPreflight } from './sessions/home-grant'
 import type { SessionMcp } from './sessions/deps'
 import {
   canonicalizeConfigDir,
@@ -1854,7 +1855,7 @@ export class AgentHost {
         if (patch) await this.memory.setProviders({ patch })
         this.hub.broadcast({ type: 'plugins.changed' })
       },
-      local: () => this.settingsLocal(),
+      local: () => afterPreflight(this.settingsLocal()),
       workflowSteps: {
         library: () => this.workflowLibrary,
         agents: () => this.workflowStepAgents(),
@@ -2127,18 +2128,20 @@ export class AgentHost {
       project: async (value) => {
         const found = this.projects.find(value)
         if (found) return found.path
-        const canonical = await this.projects.resolveDirectory(value).catch(() => null)
+        const canonical = await afterPreflight(
+          this.projects.resolveDirectory(value).catch(() => null),
+        )
         return canonical === null ? null : (this.projects.find(canonical)?.path ?? null)
       },
       sessionFolder: (sessionId) =>
         this.sessions.sessionFolder(sessionId) ?? this.sessions.sessionProject(sessionId),
       detectSignIn: (url) => this.marketConnections.detect(url, {}),
       catalogServer: async (id) => {
-        const catalog = await this.marketCatalog.catalog(false, true)
+        const catalog = await afterPreflight(this.marketCatalog.catalog(false, true))
         const listed = catalog.sections.flatMap((section) => section.items)
         const found = listed.find((item) => item.id === id)
         if (found) return found
-        const search = await this.marketCatalog.search(id.split('/').pop() ?? id)
+        const search = await afterPreflight(this.marketCatalog.search(id.split('/').pop() ?? id))
         return search.items.find((item) => item.id === id) ?? null
       },
       put: async (servers) => {
@@ -2161,9 +2164,9 @@ export class AgentHost {
         return own !== null && isInside(folder, own, this.options.platform ?? process.platform)
       },
       searchCommunity: (query) => this.marketCommunity.directory(query),
-      getListing: (id) => this.marketCommunity.listing(id),
+      getListing: (id) => afterPreflight(this.marketCommunity.listing(id)),
       skillCatalog: async () => {
-        const res = await this.marketSkills.skills(false, true)
+        const res = await afterPreflight(this.marketSkills.skills(false, true))
         return { catalog: res.catalog, error: res.error }
       },
       searchMcpCatalog: async (query) => {
@@ -2183,8 +2186,8 @@ export class AgentHost {
         return { items, error: catalog.error }
       },
       mcpServers: () => this.settings.marketplace.mcp,
-      listPlugins: () => this.plugins.list(),
-      inspectPlugin: (source) => this.plugins.inspect(source, false, ['access']),
+      listPlugins: () => afterPreflight(this.plugins.list()),
+      inspectPlugin: (source) => afterPreflight(this.plugins.inspect(source, false, ['access'])),
       pluginChanges: (token) => this.plugins.changes(token),
       installPlugin: async (token, shown) => {
         const plugin = await this.plugins.install(token, undefined, [], shown)
@@ -2211,7 +2214,7 @@ export class AgentHost {
       listSkills: () => this.settings.marketplace.skills,
       builtinSkills: () => this.marketSkills.builtinSkills().skills,
       disabledBuiltinSkills: () => this.settings.marketplace.disabledBuiltinSkills ?? [],
-      previewLocalSkill: (folder) => this.marketSkills.previewLocalSkill(folder),
+      previewLocalSkill: (folder) => afterPreflight(this.marketSkills.previewLocalSkill(folder)),
       releaseLocalSkill: (folder) => this.marketSkills.releaseLocal(folder),
       addSkill: (source) => this.marketSkills.add(source),
       putSkills: async (skills) => {
@@ -2235,7 +2238,7 @@ export class AgentHost {
         })
       },
       listThemes: async () => {
-        const res = await this.themeCall({ kind: 'list' })
+        const res = await afterPreflight(this.themeCall({ kind: 'list' }))
         if (res.kind !== 'list') throw new Error('Unexpected theme list response.')
         return { chosen: res.chosen, themes: res.themes }
       },
@@ -2295,8 +2298,9 @@ export class AgentHost {
       resolveAgentSwitch: (current, changes) => this.bots.resolveAgentSwitch(current, changes),
       delete: (botId) => this.bots.delete(botId),
       inspectTargetAccess: (params) => this.bots.inspectTargetAccess(params),
-      inspectRegisterProject: (params) => this.bots.inspectRegisterProject(params),
-      inspectUnregisterProjects: (params) => this.bots.inspectUnregisterProjects(params),
+      inspectRegisterProject: (params) => afterPreflight(this.bots.inspectRegisterProject(params)),
+      inspectUnregisterProjects: (params) =>
+        afterPreflight(this.bots.inspectUnregisterProjects(params)),
       applyUnregisterProjects: (params) => this.bots.applyUnregisterProjects(params),
       applyTargetAccessGrant: (params) => this.bots.applyTargetAccessGrant(params),
       accessWaitMs: (sessionId) =>
@@ -3160,6 +3164,7 @@ export class AgentHost {
       })),
       sessionTitle: (sessionId) => this.sessions.title(sessionId),
       pluginTitle: (pluginId) => this.plugins.titleOf(pluginId),
+      withHomeGrant: (id, eligible, run) => this.sessions.withHomeGrant(id, eligible, run),
       runningTurn: (sessionId) => this.sessions.runningTurn(sessionId),
       documentCreated: async (id) => {
         if (!this.settings.documentProjectFiles) return null
@@ -3225,7 +3230,7 @@ export class AgentHost {
       resolveDeliverableArtifact: (sessionId, artifactId) =>
         this.bots?.resolveDeliverableArtifact(sessionId, artifactId) ?? null,
       readRemoteArtifact: (params) => this.bots.proxyRemoteArtifact(params),
-      browserCall: (request, caller) => this.browserCall(request, caller),
+      browserCall: (request, caller) => afterPreflight(this.browserCall(request, caller)),
       browserAccess: {
         // A paired browser only knows session grants. Keep its existing policy until it
         // can honor a single call, without widening what the peer saves.
@@ -3280,7 +3285,8 @@ export class AgentHost {
       },
       browserSession: (sessionId) => this.sessions.browserSession(sessionId),
       devices: {
-        call: (call) => this.deviceCall(call),
+        call: (call) =>
+          call.kind === 'list' ? afterPreflight(this.deviceCall(call)) : this.deviceCall(call),
         agentName: (sessionId) =>
           isExternalStarter(sessionId) ? 'External MCP' : this.sessions.agentName(sessionId),
         ask: (sessionId, deviceId, deviceName) =>
@@ -4479,6 +4485,8 @@ export class AgentHost {
       },
       botReadRoots: (botId, sessionId) => this.bots?.readRoots(botId, sessionId) ?? [],
       botWriteRoots: (botId, sessionId) => this.bots?.writeRoots(botId, sessionId) ?? [],
+      botHomeConnected: (deviceId) =>
+        this.hub.interactivePorts().some((port) => this.hub.deviceOf(port)?.id === deviceId),
       botWorkHasFullAccess: (botId, sessionId, requestId) =>
         this.bots?.workHasFullAccess(botId, null, sessionId, requestId) ?? false,
       botWorkReceived: (sessionId, bot, received) =>
@@ -12919,6 +12927,8 @@ export class AgentHost {
       'sessions.copyBotWork': async ({ sessionId }) => ({
         session: await sessions.copyBotWorkSession(sessionId),
       }),
+      'sessions.botWorkFullAccess': ({ sessionId, id, holds }, { device }) =>
+        sessions.botWorkFullAccess(sessionId, id, holds, device?.id ?? null),
       'sessions.botWorkDelivery': ({ sessionId, ...op }, { device }) =>
         sessions.botWorkDelivery(sessionId, op, device?.id ?? null),
       'sessions.deleteBotWork': async ({ sessionId }) => {
