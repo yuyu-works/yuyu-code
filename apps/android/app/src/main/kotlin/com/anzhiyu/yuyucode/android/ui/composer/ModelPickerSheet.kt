@@ -374,6 +374,7 @@ fun ModelPickerSheet(
     onPickProvider: ((ModelPickerProviderSelection) -> Unit)? = null,
     /** A retry opens directly on the agent list and closes on selection. */
     retryAgentIds: Set<String>? = null,
+    newSessionAgents: List<AgentStatus>? = null,
 ) {
     val colors = Palette.colors
     val haptics = rememberYuyuHaptics()
@@ -1793,8 +1794,8 @@ fun ModelPickerSheet(
                     }
 
                     ModelPickerLevel.Agents -> {
-                        val availableAgents = remember(hostState.agents, retryAgentIds) {
-                            val agents = hostState.agents.menuAgents()
+                        val availableAgents = remember(hostState.agents, retryAgentIds, newSessionAgents) {
+                            val agents = newSessionAgents ?: hostState.agents.menuAgents()
                             if (retryAgentIds == null) agents.ifEmpty { hostState.agents }
                             else agents.filter { it.id in retryAgentIds }
                         }

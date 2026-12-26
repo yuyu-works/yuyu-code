@@ -8,6 +8,7 @@ import type { ModeRank } from '@shared/permission-modes'
 import { askingModeForScope, type PermissionScope } from '@shared/routines'
 import type { AgentId, ConfigOption, FromSession } from '@shared/thread'
 import { t } from '../i18n'
+import { ownModeOf } from './bot-levels'
 import type { Live } from './live'
 
 /** As the session is, or in `mode` with Kettu answering inside `scope`. */
@@ -22,21 +23,19 @@ export function planBotTurn(
   rankOf: (agentId: AgentId, config: readonly ConfigOption[]) => ModeRank | null,
 ): BotTurnPlan | null {
   const config = live.thread.session.config
-  const restore = live.record.botTurnRestore
+  const option = config.find(
+    (candidate) => candidate.category === 'mode' && candidate.type === 'select',
+  )
   // While a Bot's lowered mode is still set, the user's own mode is the one to compare with.
-  const userConfig = restore
-    ? config.map((option) =>
-        option.id === restore.optionId ? { ...option, value: restore.value } : option,
-      )
-    : config
+  const own = ownModeOf(live)
+  const userConfig = config.map((item) =>
+    item === option && own !== null ? { ...item, value: own } : item,
+  )
   const agentId = live.record.agentId
   if (outside && level === 'read' && readHoldOf(agentId) === 'none') return null
   const turn = botTurnLevel(level, rankOf(agentId, userConfig))
   if (!turn.lowers || turn.level === 'full') return { mode: null }
   const asking = askingModeForScope(agentId, scopeLevelOf(turn.level))
-  const option = config.find(
-    (candidate) => candidate.category === 'mode' && candidate.type === 'select',
-  )
   if (asking === null || !option || !option.choices?.some((c) => c.value === asking)) {
     return null
   }
