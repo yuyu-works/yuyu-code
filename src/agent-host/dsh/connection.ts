@@ -3078,6 +3078,8 @@ function keepsToPrompt(turn: Turn, source: string | undefined): boolean {
   return (
     source === 'user' ||
     source === 'runtime-context' ||
+    // Only clock readings and validated time zones, unlike todo, card or model labels.
+    source === 'time-context' ||
     source === 'skill-catalog' ||
     source?.startsWith('hooks-') === true
   )
