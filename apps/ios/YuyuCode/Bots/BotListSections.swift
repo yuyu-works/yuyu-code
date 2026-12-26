@@ -179,7 +179,7 @@ struct BotListPick<Content: View>: View {
       }
       .homeCardSurface(selected: on)
     }
-    .buttonStyle(RowPressStyle())
+    .buttonStyle(HomeCardPressStyle())
     .accessibilityElement(children: .combine)
     .accessibilityAddTraits(on ? .isSelected : [])
   }
