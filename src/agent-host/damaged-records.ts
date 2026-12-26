@@ -6,6 +6,7 @@ import path from 'node:path'
 import { DAMAGED_LISTS, type DamagedRecordsNotice } from '@shared/agent-host'
 import { DEVICE_ID } from '@shared/remote/device'
 import { ROUTINE_ID } from '@shared/routines'
+import type { OpenList } from './damaged-lists'
 import { JsonFile, type DamagedFile, type LogFn } from './storage'
 
 export type DamagedKind = DamagedRecordsNotice['kind']
@@ -167,6 +168,10 @@ export class DamagedRecords {
       log,
       debounceMs: 0,
     })
+  }
+
+  openList<T>(kind: (typeof DAMAGED_LISTS)[number], open: OpenList<T>): JsonFile<T> {
+    return open(this.userDataPath, this.log, (damage) => this.note(kind, damage))
   }
 
   async load(): Promise<void> {
@@ -395,6 +400,10 @@ export class DamagedRecords {
         this.log('warn', `Could not read damaged ${kind} records: ${String(error)}`)
       }
     }
+  }
+
+  takeLists(kinds: readonly string[] = []): Promise<DamagedRecordsNotice[]> {
+    return this.take(DAMAGED_LISTS.filter((kind) => kinds.includes(kind)))
   }
 
   /** What the user was not told of yet, given once. */

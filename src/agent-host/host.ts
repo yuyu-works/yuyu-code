@@ -34,7 +34,6 @@ import type tls from 'node:tls'
 import { mkdir, readFile, realpath, stat } from 'node:fs/promises'
 import WebSocket from 'ws'
 import {
-  DAMAGED_LISTS,
   hasActiveBackgroundWork,
   type AgentOptions,
   type AgentStatus,
@@ -1929,9 +1928,7 @@ export class AgentHost {
       onResumed: () => this.idleArchiver.resume(),
       log,
     })
-    const inboxFile = agentInboxFile(options.userDataPath, log, (damage) =>
-      this.damaged.note('agent-inbox', damage),
-    )
+    const inboxFile = this.damaged.openList('agent-inbox', agentInboxFile)
     this.cardFiles.push(inboxFile)
     this.agentInbox = new AgentInboxStore({
       file: inboxFile,
@@ -2406,9 +2403,7 @@ export class AgentHost {
     })
     this.projects = new Projects({
       damaged: this.damaged,
-      file: projectsFile(options.userDataPath, log, (damage) =>
-        this.damaged.note('projects', damage),
-      ),
+      file: this.damaged.openList('projects', projectsFile),
       platform,
       exec: this.execRunner.exec,
       moves: folderMoves,
@@ -3934,9 +3929,7 @@ export class AgentHost {
       }),
       damaged: this.damaged,
       runningSessions: runningSessionsFile(options.userDataPath, log),
-      returned: returnedFile(options.userDataPath, log, (damage) =>
-        this.damaged.note('returned', damage),
-      ),
+      returned: this.damaged.openList('returned', returnedFile),
       sends: sendsFile(options.userDataPath, log),
       projectMcp: new ProjectMcpAnswers(projectMcpFile(options.userDataPath, log)),
       projectHooks: new ProjectHooksAnswers(projectHooksFile(options.userDataPath, log)),
@@ -4817,9 +4810,7 @@ export class AgentHost {
     this.routines = new RoutinesManager({
       runsHeld: () => this.runsHeld(),
       userDataPath: options.userDataPath,
-      file: routinesFile(options.userDataPath, log, (damage) =>
-        this.damaged.note('routines', damage),
-      ),
+      file: this.damaged.openList('routines', routinesFile),
       threads: this.threads,
       sessions: {
         ...routineSessions(this.sessions, () => this.env.ready()),
@@ -5667,9 +5658,7 @@ export class AgentHost {
       log,
     })
     const taskGit = createTaskGit(this.execRunner.exec)
-    const cardsFile = suggestionsFile(options.userDataPath, log, (damage) =>
-      this.damaged.note('workflow-suggestions', damage),
-    )
+    const cardsFile = this.damaged.openList('workflow-suggestions', suggestionsFile)
     this.cardFiles.push(cardsFile)
     this.idleArchivePause.add(
       this.damaged,
@@ -12665,8 +12654,7 @@ export class AgentHost {
       'host.shortage.watch': ({ list }, { portId }) => this.shortage.watch(portId, list),
       'host.shortage.unwatch': (_, { portId }) => this.shortage.unwatch(portId),
       'host.shortage.stop': ({ id, confirmed }) => this.shortage.stopProcess(id, confirmed),
-      'host.takeDamagedRecords': (params) =>
-        this.damaged.take(DAMAGED_LISTS.filter((kind) => params?.kinds.includes(kind))),
+      'host.takeDamagedRecords': (params) => this.damaged.takeLists(params?.kinds),
       'sessions.idleArchivePause': async () => ({
         files: await this.idleArchivePause.refresh(),
       }), // yuyu: ours
