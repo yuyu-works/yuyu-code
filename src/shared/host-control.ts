@@ -1468,7 +1468,7 @@ export type MainToRemoteHost =
   | { type: 'remote-host:hosts-measure-relays'; requestId: number }
   // Remote access turned off: devices hear `remote_off` and nothing listens, while the
   // connections to other hosts go on. Answered by remote-host:stop-serving once the device files
-  // are written for the last time, which main then reads and changes itself.
+  // are ready for main to take over, or with written: false while the worker retries.
   | { type: 'remote-host:stop-serving'; requestId: number }
   // The answer to remote-host:open-host-port: the port travels in the transfer list.
   | { type: 'remote-host:host-port'; requestId: number }
@@ -1977,5 +1977,6 @@ export type RemoteHostToMain =
       payload: unknown
     }
   | { type: 'remote-host:reset'; requestId: number; ok: boolean }
-  | { type: 'remote-host:stop-serving'; requestId: number }
+  | { type: 'remote-host:stop-serving'; requestId: number; written?: boolean }
+  | { type: 'remote-host:serve-failed' }
   | { type: 'remote-host:stopped' }

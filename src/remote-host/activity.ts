@@ -192,9 +192,17 @@ export class ActivityLog {
    * Writes what is noted. Terminals that ended sessions left open are noted closed first, since no
    * device can open them again once this run ends.
    */
-  flush(): Promise<void> {
+  async flush(): Promise<void> {
+    await this.flushWritten()
+  }
+
+  flushWritten(): Promise<boolean> {
     this.settle(true)
-    return this.file.flush()
+    return this.file.flushWritten()
+  }
+
+  discard(): void {
+    this.file.discard()
   }
 
   release(): Promise<boolean> {

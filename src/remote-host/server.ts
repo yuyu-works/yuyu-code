@@ -931,7 +931,7 @@ export class RemoteServer {
   }
 
   /** Tells every device why, ends every connection and writes the devices' last connections. */
-  async stop(reason: 'remote_off' | 'stopping'): Promise<void> {
+  async stop(reason: 'remote_off' | 'stopping', onPending?: () => void): Promise<void> {
     this.stopped = true
     this.resetRdRelay(undefined, `by this computer (${reason})`)
     if (this.refusedTimer) clearTimeout(this.refusedTimer)
@@ -950,7 +950,9 @@ export class RemoteServer {
       ...[...this.dataLanes].map((lane) => lane.close(reason)),
     ])
     await this.pairings.drain()
-    await Promise.all([this.options.devices.release(), this.options.activity.flush()])
+    const { devices, activity } = this.options
+    const [written] = await Promise.all([devices.release(), activity.flush()])
+    if (!written) onPending?.()
   }
 
   note(id: string, event: NewActivity): void {

@@ -624,7 +624,7 @@ describe('daemon pairing at the device limit', () => {
       h.pair()
       await h.failed()
       expect(h.requests).toEqual(['pairing.rollback'])
-      expect(h.rollback).toHaveReturnedWith('closing')
+      await expect(h.rollback.mock.results[0]?.value).resolves.toBe(true)
       expect(h.pairingStates.at(-1)).toHaveProperty('cleanup', 'removed')
       expect(h.devices.list()).toHaveLength(0)
       expect((await DeviceStore.load(h.hostDir, log)).list()).toHaveLength(0)
@@ -679,9 +679,9 @@ describe('daemon pairing at the device limit', () => {
 
   it('reports unconfirmed cleanup with the quota failure when the rollback connection drops without a receipt', async () => {
     const h = await setup()
-    h.rollback.mockImplementationOnce(() => {
+    h.rollback.mockImplementationOnce(async () => {
       h.disconnect()
-      return 'closing'
+      return false
     })
     h.pair()
     await h.failed()
@@ -693,7 +693,7 @@ describe('daemon pairing at the device limit', () => {
 
   it('bounds a stalled rollback when cancel and shutdown race a failure', async () => {
     const h = await setup()
-    h.rollback.mockReturnValueOnce('closing')
+    h.rollback.mockReturnValueOnce(new Promise<boolean>(() => {}))
     h.pair()
     await expect.poll(() => h.requests.length, POLL).toBe(1)
     h.client.closePairing(1)

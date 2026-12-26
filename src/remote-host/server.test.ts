@@ -6,6 +6,7 @@ import net from 'node:net'
 import path from 'node:path'
 import JSZip from 'jszip'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { DamagedRecords } from '../agent-host/damaged-records'
 import { blockFileWrites, clearBlockedFileWrites } from '../main/testing/block-write'
 import type { HostMethod } from '@shared/agent-host'
 import type { PortChannel } from '@shared/port-channel'
@@ -3142,14 +3143,19 @@ describe('devices not seen for 90 days', () => {
   })
 })
 
-it('releases devices on stop despite a write failure', async () => {
+it('keeps the last write retryable when stopping fails to release devices', async () => {
   const t = await setup()
   vi.useFakeTimers()
   try {
     const unblock = blockFileWrites(path.join(t.dir, 'remote', 'devices.json'))
     t.devices.connected(t.phone.id)
-    await t.server.stop('remote_off')
+    const pending = vi.fn()
+    await t.server.stop('remote_off', pending)
+    expect(pending).toHaveBeenCalledOnce()
     unblock()
+    await vi.runOnlyPendingTimersAsync()
+    expect(await t.devices.flushWritten()).toBe(true)
+    expect(await t.devices.release()).toBe(true)
     const current = await DeviceStore.load(t.dir, () => {})
     expect(await current.remove(t.phone.id)).toBe(true)
     await vi.advanceTimersByTimeAsync(65_000)
@@ -3162,6 +3168,21 @@ it('releases devices on stop despite a write failure', async () => {
 })
 
 describe('reset', () => {
+  it('retries reset after the list was written but its damage ledger failed', async () => {
+    const t = await setup()
+    const { ledger } = t.devices as unknown as { ledger: DamagedRecords }
+    const file = path.join(t.dir, 'remote', 'damaged-devices.json')
+    const unblock = blockFileWrites(file)
+    const damage = { backup: 'devices.corrupt-1.json', records: [null] }
+    expect(await ledger.note('devices', damage)).toBe(false)
+    await expect(t.server.reset()).rejects.toThrow('Could not finish writing paired devices')
+    const list = await readFile(path.join(t.dir, 'remote', 'devices.json'), 'utf8')
+    expect(JSON.parse(list).devices).toEqual([])
+    unblock()
+    await expect(t.server.reset()).resolves.toBeUndefined()
+    expect(await readFile(file, 'utf8')).toContain('devices.corrupt-1.json')
+  })
+
   it('fails a reset while the empty device list cannot be written and retries it', async () => {
     const t = await setup()
     const file = path.join(t.dir, 'remote', 'devices.json')

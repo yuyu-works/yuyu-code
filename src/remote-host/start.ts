@@ -609,6 +609,7 @@ export function startRemoteHost(
   let rdLocale = 'en'
   // What serves devices now, for the regions to reach.
   let live: Serving | null = null
+  let pendingDevices: DeviceStore | null = null
   const twoWay = new TwoWayPairing({
     client: () => client,
     server: () => live?.server ?? null,
@@ -1353,7 +1354,7 @@ export function startRemoteHost(
             log('warn', 'Linked devices cannot connect until host revocations can be checked')
         }
       } finally {
-        if (!client) await hosts?.release()
+        if (!client && hosts && !(await hosts.release())) hosts.discard()
       }
     }
     notifications?.setWaiting(waiting)
@@ -1760,9 +1761,17 @@ export function startRemoteHost(
     }
   }
 
+  async function finishDeviceWrites(): Promise<boolean> {
+    if (!pendingDevices) return true
+    if (!(await pendingDevices.release())) return false
+    pendingDevices = null
+    return true
+  }
+
   async function stopServing(
     current: Serving | null,
     reason: 'remote_off' | 'stopping',
+    exiting = false,
   ): Promise<null> {
     liveActivity = null
     if (!current) return null
@@ -1778,7 +1787,11 @@ export function startRemoteHost(
     current.ownSwitches.clear()
     current.direct.stop()
     current.loopback?.stop()
-    await Promise.all([current.server.stop(reason), current.relayMoves])
+    const stopping = current.server.stop(reason, () => {
+      log('error', 'Could not finish writing paired devices')
+      if (!exiting) pendingDevices = current.server.options.devices
+    })
+    await Promise.all([stopping, current.relayMoves])
     notifyRelayNodes()
     return null
   }
@@ -2113,6 +2126,12 @@ export function startRemoteHost(
         withRunning(() => {
           serving = serving.then(async (current) => {
             if (current) return current
+            // A rollback can still be pending in the previous writer. Never load stale grants.
+            if (!(await finishDeviceWrites())) {
+              log('error', 'Could not read the paired devices')
+              send({ type: 'remote-host:serve-failed' })
+              return null
+            }
             const started = await serve({
               privateKey,
               plainTextKey: plainTextKey === true,
@@ -2134,7 +2153,9 @@ export function startRemoteHost(
         withRunning(() => {
           serving = serving.then((current) => stopServing(current, 'remote_off'))
           if (Number.isSafeInteger(requestId)) {
-            void serving.then(() => send({ type: 'remote-host:stop-serving', requestId }))
+            void serving.then(() =>
+              send({ type: 'remote-host:stop-serving', requestId, written: !pendingDevices }),
+            )
           }
         })
         break
@@ -3111,7 +3132,12 @@ export function startRemoteHost(
           remoteBridge.dispose()
           finishNodeRefresh?.()
           const kept = regions?.stop()
-          const stopped = serving.then((current) => stopServing(current, reason))
+          const stopped = serving.then(async (current) => {
+            if (!(await finishDeviceWrites())) {
+              log('error', 'Could not finish writing paired devices')
+            }
+            return stopServing(current, reason, true)
+          })
           serving = stopped
           await Promise.all([transferJobs.stop(), fileTransfer.close()])
           await Promise.all([stopped, client?.stop(), kept, pluginStreamBus.dispose()])

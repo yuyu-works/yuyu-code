@@ -55,10 +55,12 @@ it.each(['devices.json', 'damaged-devices.json'])(
     const old = await loadStoredDevices(dir, log)
     expect(vi.getTimerCount()).toBeGreaterThan(0)
     expect(old.list().map(({ id }) => id)).toEqual([paired.id])
-    await old.release()
-    const timers = vi.getTimerCount()
+    await expect(old.release()).rejects.toThrow()
+    expect(vi.getTimerCount()).toBeGreaterThan(0)
     expect(await readFile(file, 'utf8')).toBe(text)
     unblock()
+    await old.release()
+    expect(vi.getTimerCount()).toBe(0)
     vi.setSystemTime(Date.now() + 1000)
     const current = await DeviceStore.load(dir, log)
     expect(await current.remove(paired.id)).toBe(true)
@@ -71,9 +73,51 @@ it.each(['devices.json', 'damaged-devices.json'])(
     expect(after.list()).toEqual([])
     expect(after.removedWithKey(Buffer.from(paired.publicKey, 'base64'))?.id).toBe(paired.id)
     expect(await readFile(ledger, 'utf8')).toBe(saved)
-    expect(timers).toBe(0)
   },
 )
+
+it('keeps main edits writable while the activity file blocks handoff', async () => {
+  const { dir, remote } = await setup()
+  const paired = await peer(1)
+  const file = join(remote, 'devices.json')
+  await writeFile(file, JSON.stringify({ version: 1, devices: [paired] }))
+  const old = await loadStoredDevices(dir, log)
+  const unblock = blockFileWrites(join(remote, 'activity.json'))
+  expect(await old.rename(paired.id, 'Updated')).toBe(true)
+  await expect(old.release()).rejects.toThrow()
+  unblock()
+  expect(await old.remove(paired.id)).toBe(true)
+  await old.release()
+  expect((await DeviceStore.load(dir, log)).list()).toEqual([])
+})
+
+it('preserves a device read error if releasing its ledger also fails', async () => {
+  const { dir, remote } = await setup()
+  await mkdir(join(remote, 'devices.json'))
+  const cleanup = vi
+    .spyOn(DamagedRecords.prototype, 'release')
+    .mockRejectedValueOnce(new Error('cleanup'))
+  try {
+    await expect(DeviceStore.load(dir, log)).rejects.toMatchObject({ code: 'EISDIR' })
+    expect(cleanup).toHaveBeenCalled()
+  } finally {
+    cleanup.mockRestore()
+  }
+})
+
+it('preserves an activity read error if releasing devices also fails', async () => {
+  const { dir, remote } = await setup()
+  await mkdir(join(remote, 'activity.json'))
+  const cleanup = vi
+    .spyOn(DeviceStore.prototype, 'release')
+    .mockRejectedValueOnce(new Error('cleanup'))
+  try {
+    await expect(loadStoredDevices(dir, log)).rejects.toMatchObject({ code: 'EISDIR' })
+    expect(cleanup).toHaveBeenCalled()
+  } finally {
+    cleanup.mockRestore()
+  }
+})
 
 it('retires a device writer when loading activity fails first', async () => {
   const { dir, remote } = await setup()

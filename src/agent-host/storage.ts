@@ -112,6 +112,7 @@ import type { AgentInit, ForkPoint, RewindPoint } from './connection'
 import { corruptName, DamagedOriginal, renameWithRetry, type DamagedFile } from './damaged-original'
 import { readable, type ListParser, type ReportDamage } from './damaged-lists'
 import type { StorageWriteOutcome } from './disk-full'
+import { releaseFiles } from './file-handoff'
 import { LAST_TURN_REASONS } from './sessions/last-turn-reasons'
 import { movedChatFields, type MovedBotChat } from './sessions/moved-chat-record'
 import { withoutCommands } from './sessions/prompt-sender'
@@ -552,17 +553,16 @@ export class JsonFile<T> {
     if (this.timer !== null) {
       if (dueAt >= this.timerDueAt) return
       clearTimeout(this.timer)
-      this.timer = null
     }
     this.timerDueAt = dueAt
-    this.timer = setTimeout(() => {
-      this.timer = null
-      this.timerDueAt = 0
-      void this.writePending()
-    }, delay)
+    this.timer = setTimeout(() => void this.flushWritten(), delay)
   }
 
-  private writePending(): Promise<boolean> {
+  /** `flush`, resolving to whether the last write reached the disk. */
+  flushWritten(): Promise<boolean> {
+    if (this.timer) clearTimeout(this.timer)
+    this.timer = null
+    this.timerDueAt = 0
     const data = this.pending
     if (data === null) return this.writing
     const writeGen = this.pendingGeneration
@@ -627,17 +627,16 @@ export class JsonFile<T> {
     if (this.timer || this.retryTimer) return
     const delay = Math.min((this.options.retryMs ?? 5_000) * 2 ** this.failures, MAX_RETRY_MS)
     this.failures++
-    this.retryTimer = setTimeout(() => {
-      this.retryTimer = null
-      void this.writePending()
-    }, delay)
+    this.retryTimer = setTimeout(() => void this.flushWritten(), delay)
     this.retryTimer.unref?.()
   }
 
-  /** Drain pending writes once. Neither later saves nor failures can queue another write. */
+  get dirty(): boolean {
+    return this.generation !== this.persistedGeneration
+  }
+
   release(): Promise<boolean> {
-    this.readOnly = true
-    return this.flushWritten()
+    return releaseFiles(this)
   }
 
   /** Writes what is pending now, and waits for writes in flight. */
@@ -645,14 +644,12 @@ export class JsonFile<T> {
     await this.flushWritten()
   }
 
-  /** `flush`, resolving to whether the last write reached the disk. */
-  flushWritten(): Promise<boolean> {
-    if (this.timer) {
-      clearTimeout(this.timer)
-      this.timer = null
-      this.timerDueAt = 0
-    }
-    return this.writePending()
+  /** Drop automatic repairs from a temporary reader that never took ownership. */
+  discard(): void {
+    this.readOnly = true
+    this.pending = null
+    if (this.timer) clearTimeout(this.timer)
+    this.clearRetry()
   }
 }
 

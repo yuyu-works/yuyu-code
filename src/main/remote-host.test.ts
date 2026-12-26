@@ -1463,6 +1463,57 @@ describe('RemoteHost change queue failure isolation (#6938)', () => {
     await expect(host.stop()).resolves.toBeUndefined()
   })
 
+  it('does not reload stale devices while the worker still owns a failed write', async () => {
+    const devices = vi.fn(async () => ({
+      list: () => [],
+      remove: async () => false,
+      rename: async () => false,
+      activity: () => [],
+      release: async () => {},
+    }))
+    const { host } = createRemoteHost({ hostsKnown: async () => true, devices })
+    await host.setEnabled(true)
+    const child = fakeHosts.instances.at(0)
+    if (!child) throw new Error('Missing worker')
+    const disabled = host.setEnabled(false)
+    const stop = () => child.posted.find((msg) => msg.type === 'remote-host:stop-serving')
+    await expect.poll(stop).toBeDefined()
+    const message = stop()
+    if (!message) throw new Error('Missing stop request')
+    child.emit({ ...message, written: false })
+    await disabled
+    expect(devices).not.toHaveBeenCalled()
+    await host.setEnabled(true)
+    child.emit({ type: 'remote-host:serve-failed' })
+    expect(host.state).toBe('failed')
+    await host.setEnabled(false)
+    expect(devices).not.toHaveBeenCalled()
+    await host.setEnabled(true)
+    expect(host.state).toBe('starting')
+    await host.stop()
+  })
+
+  it('keeps the device writer in main until it can hand off to the worker', async () => {
+    const release = vi.fn(async () => {}).mockRejectedValueOnce(new Error('Write failed'))
+    const { host } = createRemoteHost({
+      devices: async () => ({
+        list: () => [],
+        remove: async () => false,
+        rename: async () => false,
+        activity: () => [],
+        release,
+      }),
+    })
+    await host.setEnabled(false)
+    await host.setEnabled(true)
+    expect(host.state).toBe('failed')
+    expect(fakeHosts.instances).toHaveLength(0)
+    await host.setEnabled(true)
+    expect(release).toHaveBeenCalledTimes(2)
+    expect(host.state).toBe('starting')
+    await host.stop()
+  })
+
   it('still releases devices and isolates the queue when stop() encounters an end() rejection', async () => {
     const release = vi.fn(async () => {})
     const host = new RemoteHost({

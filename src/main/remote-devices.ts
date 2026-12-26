@@ -20,7 +20,7 @@ export async function hasStoredHosts(dir: string, log: LogFn): Promise<boolean> 
   const hosts = read.kind === 'ok' ? (read.value as { hosts?: unknown } | null)?.hosts : null
   if (Array.isArray(hosts)) return hosts.length > 0
   const store = await HostStore.load(dir, log)
-  await store.release()
+  if (!(await store.release())) store.discard()
   if (!store.hasSnapshot) throw new Error('remote/hosts.json cannot be read')
   return store.list().length > 0
 }
@@ -41,13 +41,23 @@ export async function loadStoredDevices(userDataPath: string, log: LogFn): Promi
     DeviceStore.load(userDataPath, log),
     ActivityLog.load(userDataPath, log),
   ])
+  // An incomplete load never accepted edits. Its automatic repairs must not outlive it.
+  const cleanup = async (store: DeviceStore | ActivityLog): Promise<void> => {
+    try {
+      await store.release()
+    } catch (error) {
+      log('error', `Could not release device files: ${String(error)}`)
+    } finally {
+      store.discard()
+    }
+  }
   if (paired.status === 'rejected') {
-    if (events.status === 'fulfilled') await events.value.release()
+    if (events.status === 'fulfilled') await cleanup(events.value)
     throw paired.reason
   }
   const devices = paired.value
   if (events.status === 'rejected') {
-    await devices.release()
+    await cleanup(devices)
     throw events.reason
   }
   const activity = events.value
@@ -71,7 +81,12 @@ export async function loadStoredDevices(userDataPath: string, log: LogFn): Promi
     },
     activity: (id) => activity.list(id),
     release: async () => {
-      await Promise.all([devices.release(), activity.release()])
+      // Main serializes edits with handoff. Check activity before retiring the device writer.
+      if (!(await activity.flushWritten())) {
+        throw new Error('Could not finish writing device activity')
+      }
+      if (!(await devices.release())) throw new Error('Could not finish writing paired devices')
+      await activity.release()
     },
   }
 }

@@ -12,6 +12,7 @@ import { blockFileWrites, clearBlockedFileWrites } from '../main/testing/block-w
 import type { MainToRemoteHost, RemoteHostStatus, RemoteHostToMain } from '@shared/host-control'
 import type { ControlChannel } from '@shared/port-channel'
 import { FakeRelays } from '@shared/remote/fake-relay'
+import { parsePairingLink } from '@shared/remote/pairing'
 import { generateKeyPair, importKeyPair } from '@shared/remote/noise'
 import {
   HOSTS_FEATURE,
@@ -360,6 +361,81 @@ async function createHarness(options?: {
 
   return { harness, initMessage }
 }
+
+it.each([false, true])(
+  'finishes a failed approval rollback before serving again (still blocked on first restart: %s)',
+  async (stillBlocked) => {
+    const { harness, initMessage } = await createHarness()
+    const pairing = () => harness.messages.findLast((msg) => msg.type === 'remote-host:pairing')
+    harness.send({ type: 'remote-host:pair', codeId: 1 })
+    await expect.poll(pairing).toMatchObject({ pairing: { state: 'waiting' } })
+    const message = pairing()
+    if (message?.type !== 'remote-host:pairing' || message.pairing.state !== 'waiting') {
+      throw new Error('Expected a pairing link')
+    }
+    const payload = parsePairingLink(message.pairing.link)
+    const { privateKey, direct } = initMessage
+    if (!payload || !privateKey || !direct) throw new Error('Missing pairing data')
+    const [transport, incoming] = memoryTransports()
+    harness.accept(incoming)
+    const key = await generateKeyPair()
+    const device = await connectDevice({
+      transport,
+      hostKey: payload.hostKey,
+      key,
+      psk: payload.secret,
+      hello: { device: { name: 'Tablet', model: 'iPad' }, features: ['pairing-rollback-v2'] },
+    })
+    await expect.poll(pairing).toMatchObject({ pairing: { state: 'confirm' } })
+    const written = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    const add = RemoteServer.prototype.addDevice
+    async function pause(this: InstanceType<typeof RemoteServer>, ...args: Parameters<typeof add>) {
+      const added = await add.apply(this, args)
+      written.resolve()
+      await resume.promise
+      return added
+    }
+    const approval = vi.spyOn(RemoteServer.prototype, 'addDevice').mockImplementationOnce(pause)
+    const dir = initMessage.userDataPath
+    const restart = () =>
+      harness.send({
+        type: 'remote-host:serve',
+        privateKey,
+        plainTextKey: initMessage.plainTextKey,
+        direct,
+      })
+    try {
+      harness.send({ type: 'remote-host:pair-answer', codeId: 1, add: true, name: 'Tablet' })
+      await written.promise
+      const unblock = blockFileWrites(path.join(dir, 'remote', 'devices.json'))
+      const stopping = harness.stop()
+      await device.closing
+      resume.resolve()
+      await stopping
+      if (stillBlocked) {
+        const before = harness.latestStatus()
+        restart()
+        await expect
+          .poll(() => harness.messages.some((msg) => msg.type === 'remote-host:serve-failed'))
+          .toBe(true)
+        expect(harness.latestStatus()).toBe(before)
+      }
+      unblock()
+    } finally {
+      resume.resolve()
+      approval.mockRestore()
+    }
+
+    const before = harness.latestStatus()
+    restart()
+    await expect.poll(harness.latestStatus).not.toBe(before)
+    expect(harness.latestStatus()?.devices).toEqual([])
+    const after = await DeviceStore.load(dir, () => {})
+    expect(after.withKey(key.publicKey)).toBeNull()
+    expect(after.removedWithKey(key.publicKey)).not.toBeNull()
+  },
+)
 
 describe('two-way revocation on startup', () => {
   it.each([

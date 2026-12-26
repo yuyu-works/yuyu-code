@@ -6,6 +6,7 @@ import path from 'node:path'
 import { DAMAGED_LISTS, type DamagedRecordsNotice } from '@shared/agent-host'
 import { DEVICE_ID } from '@shared/remote/device'
 import { ROUTINE_ID } from '@shared/routines'
+import { releaseFiles } from './file-handoff'
 import { JsonFile, type DamagedFile, type LogFn } from './storage'
 
 export type DamagedKind = DamagedRecordsNotice['kind']
@@ -254,15 +255,13 @@ export class DamagedRecords {
   }
 
   /** The owner's last write can still need to record damage. Release its ledger last. */
-  async release<T>(owner: JsonFile<T>): Promise<boolean> {
-    let written: boolean
-    let recorded: boolean
-    try {
-      written = await owner.release()
-    } finally {
-      recorded = await this.file.release()
-    }
-    return written && recorded
+  release<T>(owner: JsonFile<T>): Promise<boolean> {
+    return releaseFiles(owner, this.file)
+  }
+
+  discard<T>(owner: JsonFile<T>): void {
+    owner.discard()
+    this.file.discard()
   }
 
   flush(): Promise<void> {

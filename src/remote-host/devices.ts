@@ -239,7 +239,13 @@ export class DeviceStore {
         now,
       )
     } catch (error) {
-      await ledger.release(file)
+      try {
+        await ledger.release(file)
+      } catch (cleanup) {
+        log('error', `Could not release paired devices: ${String(cleanup)}`)
+      } finally {
+        ledger.discard(file)
+      }
       throw error
     }
   }
@@ -570,6 +576,10 @@ export class DeviceStore {
     this.save()
     await this.flush()
     return true
+  }
+
+  discard(): void {
+    this.ledger.discard(this.file)
   }
 
   async release(): Promise<boolean> {

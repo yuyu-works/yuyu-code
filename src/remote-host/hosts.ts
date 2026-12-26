@@ -287,8 +287,12 @@ export class HostStore {
     await this.file.flush()
   }
 
-  async release(): Promise<void> {
-    await this.damaged.release(this.file)
+  discard(): void {
+    this.damaged.discard(this.file)
+  }
+
+  release(): Promise<boolean> {
+    return this.damaged.release(this.file)
   }
 
   flush(): Promise<void> {
