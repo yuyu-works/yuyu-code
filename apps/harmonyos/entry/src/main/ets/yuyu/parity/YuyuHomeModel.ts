@@ -1,0 +1,248 @@
+import {
+  allBotChats, buildHomeGroups, buildHomeProjectsSnapshot, homeHostFoldKey, homeNodeTitle,
+  homeNodeUnseen, homeProjectFoldKey, homeTreeProjectMeta, orderProjectTreeNodes, resolveHomeTreeOpenStates,
+} from '../../../../../../yuyu_kit/src/main/ets/index';
+import type {
+  BotChannelView, BotChat, BotView, HomeNode, HomeProjectLayout, HomeProjectRowModel, HomeProjectSort,
+  HomeProjectStyle, HostSummary, NoProject, Project, SessionSummary, TaskSummary,
+} from '../../../../../../yuyu_kit/src/main/ets/index';
+
+export type HomeState = 'reading' | 'failed' | 'offline' | 'empty' | 'ready';
+
+export interface HomeReading {
+  hostId: string;
+  phase: 'reading' | 'failed' | 'ready';
+  missing?: string[];
+  offlineSince?: number;
+  updateRequired?: boolean;
+}
+
+export interface HomeInput {
+  hosts: HostSummary[];
+  hostsUnread?: boolean;
+  readings: HomeReading[];
+  sessions: SessionSummary[];
+  subSessions?: SessionSummary[];
+  tasks?: TaskSummary[];
+  taskSessions?: SessionSummary[];
+  projectsByHost: Record<string, Project[]>;
+  noProjectByHost?: Record<string, NoProject>;
+  // AppStore.bots has already passed through BotChatsOrder at the transport boundary.
+  bots: BotView[];
+  botSessions?: SessionSummary[];
+  channels?: BotChannelView[];
+  dustHiddenSessionIds?: string[];
+  dustHiddenTaskIds?: string[];
+  layout?: HomeProjectLayout;
+  style?: HomeProjectStyle;
+  sort?: HomeProjectSort;
+  flatOrder?: string[];
+  showEmpty?: boolean;
+  showBots?: boolean;
+}
+
+export interface HomeLine {
+  key: string;
+  hostId: string;
+  title: string;
+  agentId: string;
+  updatedAt: number;
+  session?: SessionSummary;
+  node?: HomeNode;
+  chat?: BotChat;
+  bot?: BotView;
+  channel?: BotChannelView;
+  waiting: number;
+  running: number;
+  fresh: boolean;
+  failed: boolean;
+}
+
+export interface HomeBlock {
+  key: string;
+  kind: 'project' | 'bot' | 'pinned';
+  host: HostSummary;
+  reading?: HomeReading;
+  project?: HomeProjectRowModel;
+  bot?: BotView;
+  lines: HomeLine[];
+  running: number;
+  waiting: number;
+  open: boolean;
+  drilldown: boolean;
+}
+
+export type HomeSectionKind = 'host' | 'bots' | 'projects' | 'pinned' | 'notice';
+
+export interface HomeSection {
+  key: string;
+  kind: HomeSectionKind;
+  host?: HostSummary;
+  reading?: HomeReading;
+  state: HomeState;
+  blocks: HomeBlock[];
+  running: number;
+  waiting: number;
+  hidden: number;
+}
+
+export interface HomeView {
+  sections: HomeSection[];
+  empty: boolean;
+  pair: boolean;
+  failedPairing: boolean;
+}
+
+export function homeOnline(host: HostSummary): boolean {
+  return host.connection !== 'offline' && (host.signal === undefined || host.signal === 'connected');
+}
+
+export function homeCan(host: HostSummary, reading: HomeReading | undefined, method: string): boolean {
+  return host.connectionReason !== 'update_host' && homeOnline(host) && reading?.phase === 'ready' && !reading.updateRequired &&
+    !(reading.missing ?? []).includes(method);
+}
+
+function priority(line: HomeLine): number {
+  return line.waiting > 0 ? 0 : line.running > 0 ? 1 : line.fresh ? 2 : 3;
+}
+
+function byActivity(a: HomeLine, b: HomeLine): number {
+  return priority(a) - priority(b);
+}
+
+function sessionLine(node: HomeNode): HomeLine {
+  const s = node.session;
+  return {
+    key: node.id, hostId: node.hostId, node, session: s, title: homeNodeTitle(node),
+    agentId: s?.agentId ?? node.task?.agents[0] ?? '', updatedAt: node.updatedAt,
+    waiting: node.needsYou ? Math.max(1, node.requests) : 0, running: node.running ? 1 : 0,
+    fresh: homeNodeUnseen(node), failed: node.failed,
+  };
+}
+
+function summarize(block: HomeBlock): HomeBlock {
+  for (const line of block.lines) {
+    block.running += line.running;
+    if (line.waiting > 0) block.waiting++;
+  }
+  return block;
+}
+
+function botBlock(host: HostSummary, reading: HomeReading | undefined, bot: BotView,
+  sessions: Map<string, SessionSummary>, channels: BotChannelView[]): HomeBlock {
+  const chats = allBotChats(bot).filter((chat: BotChat): boolean => !chat.archived);
+  const lines = chats.map((chat: BotChat): HomeLine => {
+    const id = chat.sessionId ?? '';
+    const session = id ? sessions.get(id.startsWith(host.id + '/') ? id : host.id + '/' + id) : undefined;
+    const channel = chat.channel ? channels.find((c: BotChannelView): boolean =>
+      c.hostId === host.id && c.channelKey === chat.channel?.channelKey) : undefined;
+    return {
+      key: chat.id, hostId: host.id, bot, chat, channel, session, title: chat.title || session?.title || '',
+      agentId: session?.agentId || bot.agentId, updatedAt: session?.updatedAt ?? chat.updatedAt,
+      waiting: Math.max(session?.pendingRequestCount ?? 0, session?.phase === 'needs_you' ? 1 : 0),
+      running: session?.phase === 'running' ? 1 : 0, fresh: session?.unread ?? false,
+      failed: session?.phase === 'error',
+    };
+  });
+  // allBotChats puts the current default first, even if the original main chat was archived.
+  const ordered = lines.slice(0, 1).concat(lines.slice(1).sort(byActivity));
+  return summarize({ key: 'bot:' + host.id + '/' + bot.id, kind: 'bot', host, reading, bot,
+    lines: ordered, waiting: 0, running: 0, open: true, drilldown: false });
+}
+
+function section(key: string, kind: HomeSectionKind, blocks: HomeBlock[], hidden: number = 0,
+  host?: HostSummary, reading?: HomeReading): HomeSection {
+  let state: HomeState = blocks.length > 0 ? 'ready' : 'empty';
+  if (host) {
+    if (!homeOnline(host)) state = 'offline';
+    else if (reading?.phase !== 'ready') state = reading?.phase === 'failed' ? 'failed' : 'reading';
+  }
+  let waiting = 0;
+  let running = 0;
+  for (const block of blocks) {
+    running += block.running;
+    waiting += block.waiting;
+  }
+  return { key, kind, host, reading, state, blocks, hidden, running, waiting };
+}
+
+export function homeView(input: HomeInput): HomeView {
+  const layout = input.layout ?? 'computer';
+  const hiddenSessions = new Set<string>(input.dustHiddenSessionIds ?? []);
+  const hiddenTasks = new Set<string>(input.dustHiddenTaskIds ?? []);
+  const sessions = input.sessions.concat(input.subSessions ?? []).filter((s: SessionSummary): boolean =>
+    !hiddenSessions.has(s.id) && !s.archivedAt && s.bot?.role !== 'main');
+  const tasks = (input.tasks ?? []).filter((task: TaskSummary): boolean =>
+    !task.archivedAt && !hiddenTasks.has(task.hostId + '/task/' + task.id));
+  const tree = buildHomeGroups(sessions, tasks, input.taskSessions ?? [], null);
+  const nodes = tree.needsYou.concat(tree.running, tree.recent);
+  const snap = buildHomeProjectsSnapshot(input.hosts, input.projectsByHost, nodes,
+    true, layout, input.sort ?? 'custom', input.showEmpty ?? false, input.flatOrder ?? [], input.noProjectByHost);
+  const byId = new Map<string, SessionSummary>();
+  for (const s of input.sessions.concat(input.botSessions ?? [])) byId.set(s.id, s);
+  const sections: HomeSection[] = [];
+  const pinned: HomeBlock[] = [];
+  const bots: HomeBlock[] = [];
+  const projects = new Map<string, HomeBlock>();
+  const defaults = resolveHomeTreeOpenStates(snap.allDisplayedItems.map(homeTreeProjectMeta), {});
+  for (const group of snap.groups) {
+    const host = group.host;
+    const reading = input.readings.find((read: HomeReading): boolean => read.hostId === host.id);
+    const blocks: HomeBlock[] = [];
+    if (input.showBots !== false && !reading?.missing?.includes('bots.list')) {
+      for (const bot of input.bots) {
+        if (bot.hostId !== host.id) continue;
+        const block = botBlock(host, reading, bot, byId, input.channels ?? []);
+        blocks.push(block);
+        bots.push(block);
+      }
+    }
+    const prefs = input.noProjectByHost?.[host.id];
+    const pins: HomeLine[] = [];
+    for (const row of group.items) {
+      const path = row.project?.path ?? null;
+      const key = homeProjectFoldKey(host.id, path);
+      const order = row.project ?? prefs;
+      const ordered = orderProjectTreeNodes(row.nodes, order?.sessionSort ?? 'activity', order?.sessionOrder,
+        prefs?.pinnedSessionSort, prefs?.pinnedSessionOrder);
+      const lines: HomeLine[] = [];
+      for (const node of ordered) {
+        if (node.pinnedAt !== undefined) pins.push(sessionLine(node));
+        else lines.push(sessionLine(node));
+      }
+      if (!lines.length && !input.showEmpty) continue;
+      const drilldown = input.style === 'drilldown' || !lines.length;
+      const block = summarize({ kind: 'project', key, host, reading, project: row, lines: lines.sort(byActivity),
+        running: 0, waiting: 0, open: !drilldown && defaults[key], drilldown });
+      blocks.push(block);
+      projects.set(row.id, block);
+    }
+    const current = section(homeHostFoldKey(host.id), 'host', blocks, group.hiddenEmptyCount, host, reading);
+    if (pins.length > 0) {
+      const pinBlock = summarize({ key: 'pinned:' + host.id, kind: 'pinned', host, reading, lines: pins,
+        waiting: 0, running: 0, open: true, drilldown: false });
+      pinned.push(pinBlock);
+      current.running += pinBlock.running;
+      current.waiting += pinBlock.waiting;
+      if (current.state === 'empty') current.state = 'ready';
+    }
+    if (layout === 'computer') sections.push(current);
+    else if (current.state !== 'ready' && current.state !== 'empty' || reading?.updateRequired || host.connectionReason === 'update_host') {
+      current.blocks = [];
+      current.kind = 'notice';
+      sections.push(current);
+    }
+  }
+  if (pinned.length) sections.unshift(section('pinned', 'pinned', pinned));
+  if (layout === 'flat') {
+    if (bots.length) sections.push(section('bots', 'bots', bots));
+    const flat: HomeBlock[] = [];
+    for (const row of snap.flatItems) {
+      const block = projects.get(row.id);
+      if (block) flat.push(block);
+    }
+    if (flat.length || snap.hiddenEmptyCount) sections.push(section('projects', 'projects', flat, snap.hiddenEmptyCount));
+  }
+  return { sections, failedPairing: !!input.hostsUnread, pair: !input.hostsUnread && !input.hosts.length,
+    empty: !input.hostsUnread && input.hosts.length > 0 && sections.length === 0 };
+}

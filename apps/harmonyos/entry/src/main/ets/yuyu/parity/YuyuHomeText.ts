@@ -1,0 +1,62 @@
+export interface HomeWords {
+  pinned: string;
+  projects: string;
+  noProject: string;
+  main: string;
+  chat: string;
+  newChat: string;
+  newSession: string;
+  loading: string;
+  failed: string;
+  empty: string;
+  hidden: string;
+  pair: string;
+  pairingFailed: string;
+  offline: string;
+  unreachable: string;
+  reconnecting: string;
+  direct: string;
+  relay: string;
+  update: string;
+  retry: string;
+  busy: string;
+  approve: string;
+  error: string;
+  done: string;
+  unread: string;
+}
+
+const zh: HomeWords = {
+  pinned: '已置顶', projects: '项目', noProject: '无项目', main: '主对话', chat: '对话',
+  newChat: '新建对话', newSession: '新建会话', loading: '正在读取', failed: '没读到会话',
+  empty: '还没有会话', hidden: '显示空项目', pair: '添加电脑', pairingFailed: '没读到配对信息',
+  offline: '离线', unreachable: '连不上这台电脑', reconnecting: '正在重连', direct: '内网', relay: '中继',
+  update: '更新电脑端', retry: '重试', busy: '正在运行', approve: '等你批准',
+  error: '出错了', done: '完成', unread: '未读',
+};
+
+const en: HomeWords = {
+  pinned: 'Pinned', projects: 'Projects', noProject: 'No project', main: 'Main chat', chat: 'Chat',
+  newChat: 'New chat', newSession: 'New session', loading: 'Loading', failed: 'Couldn’t read sessions',
+  empty: 'No sessions yet', hidden: 'Show empty projects', pair: 'Add computer', pairingFailed: 'Couldn’t read pairings',
+  offline: 'Offline', unreachable: 'Can’t connect to this computer', reconnecting: 'Reconnecting',
+  direct: 'Local', relay: 'Relay', update: 'Update computer', retry: 'Retry', busy: 'Running',
+  approve: 'Needs approval', error: 'Error', done: 'Done', unread: 'Unread',
+};
+
+export function homeWords(language: string): HomeWords {
+  return language === 'zh-CN' ? zh : en;
+}
+
+export function homeRunning(n: number, language: string): string {
+  return language === 'zh-CN' ? n + ' 个运行中' : n + ' running';
+}
+
+export function homeWaiting(n: number, language: string): string {
+  return language === 'zh-CN' ? n + ' 个等你' : n + (n === 1 ? ' needs you' : ' need you');
+}
+
+export function homeTotal(n: number, chats: boolean, language: string): string {
+  if (language === 'zh-CN') return '共 ' + n + (chats ? ' 个对话' : ' 个会话');
+  return n + (chats ? ' chat' : ' session') + (n === 1 ? '' : 's');
+}
