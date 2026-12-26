@@ -10,7 +10,6 @@
 // 8. BotWorkRequestCard (bot_work_request)
 // 9. BotWorkReadOnlyBar (SessionDetailPage bottom bar when session.origin === 'bot_work')
 
-import { backSteps } from '../state/BackSteps';
 import {
   botChatForSessionId,
   botDeliveryAwaitsAction,
@@ -89,6 +88,7 @@ import type {
   BotNoticeDisplay,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { backSteps } from '../state/BackSteps';
 import { discardQuestion } from '../state/WorktreeQuestions';
 import { resolveProtectedPalette } from '../theme/Palette';
 import type { ThemePalette } from '../theme/Palette';

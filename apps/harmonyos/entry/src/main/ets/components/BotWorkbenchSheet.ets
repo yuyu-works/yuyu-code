@@ -1,7 +1,6 @@
 // 4-segment Bot Workbench sheet (Work / Files / Channels / Details) + Workspace File Preview & ROLE.md Editor —
 // 1:1 port of Kettu for iOS BotWorkbenchSheet.swift.
 
-import { backSteps } from '../state/BackSteps';
 import { pasteboard } from '@kit.BasicServicesKit';
 import {
   authorizedBotTargets,
@@ -25,6 +24,7 @@ import type {
   ConfigChoice,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { backSteps } from '../state/BackSteps';
 import { formatBytes } from '../state/DeviceCache';
 import type { AgentStartOptions } from '../state/LiveSessions';
 import type { ThemePalette } from '../theme/Palette';
