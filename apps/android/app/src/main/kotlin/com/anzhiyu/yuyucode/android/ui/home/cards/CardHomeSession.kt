@@ -1,6 +1,7 @@
 package com.anzhiyu.yuyucode.android.ui.home.cards
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -29,7 +30,6 @@ import com.anzhiyu.yuyucode.android.ui.home.HomeChild
 import com.anzhiyu.yuyucode.android.ui.home.HomeNode
 import com.anzhiyu.yuyucode.android.ui.home.displayTitle
 import com.anzhiyu.yuyucode.android.ui.home.formatElapsedSince
-import com.anzhiyu.yuyucode.android.ui.home.formatShortAgo
 import com.anzhiyu.yuyucode.android.ui.home.isWaitingUser
 import com.anzhiyu.yuyucode.android.ui.home.isWorking
 import com.anzhiyu.yuyucode.android.ui.swarm.SwarmMemberMark
@@ -157,12 +157,15 @@ internal fun CardSessionTree(
                     detail = if (step != null && step.rounds > 1) YuyuStrings.tf("Round %lld", step.rounds)
                         else summary?.currentWorkText(),
                     status = status, unread = item.isUnread,
-                    time = summary?.updatedAt?.let { formatShortAgo(it, nowMs) },
+                    time = summary?.updatedAt?.let { formatCardTime(it, nowMs) },
                 ) {
                     val mark = item.agentId
                     when {
                         item.startedHere -> YuyuIconView(YuyuIcon.Chat, size = 16.dp, tint = colors.ink3)
                         !mark.isNullOrBlank() -> AgentMark(mark, size = 17.dp)
+                        step != null && status != StepState.NEEDS_YOU &&
+                            status != StepState.DONE && status != StepState.ERROR ->
+                            Spacer(Modifier.size(14.dp).border(1.5.dp, colors.lineStrong, CircleShape))
                         else -> YuyuIconView(YuyuIcon.User, size = 16.dp, tint = colors.ink3)
                     }
                 }
