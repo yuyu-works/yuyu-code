@@ -159,6 +159,10 @@ export class SessionWorkOrigins {
 
   /** A message that did not come through the app joins even an idle session. */
   heardElsewhere(live: Live): void {
+    const record = this.rootRecordOf(live.record)
+    // With neither origin, an idle session would still count as the user's first turn.
+    if (record.workOrigin === undefined && record.turnOrigin === undefined)
+      record.workOrigin = 'unattended'
     this.noteWorkOrigin(live, [{ own: false, source: 'elsewhere' }], { joins: true })
   }
 
