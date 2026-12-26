@@ -416,6 +416,7 @@ data class ManagedSshServer(
     val tier: Tier = Tier.STANDARD,
     val note: String = "",
     val deletedAt: Double? = null,
+    val name: String? = null,
 ) {
     @Serializable(with = ManagedSshTierSerializer::class)
     enum class Tier(val rawValue: String) {
