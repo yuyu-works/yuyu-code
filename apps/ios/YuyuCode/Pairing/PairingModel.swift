@@ -303,8 +303,12 @@ final class PairingModel {
 
         guard owner.isCurrent else { throw CancellationError() }
         @MainActor func commitPairing() throws -> Bool {
-          guard let saved = try links.accept(channel, for: request) else { return false }
-          step = .added(app.added(saved, on: channel))
+          do {
+            guard let saved = try links.accept(channel, for: request) else { return false }
+            step = .added(app.added(saved, on: channel))
+          } catch {
+            throw PairingError.storage
+          }
           return true
         }
 
