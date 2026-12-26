@@ -56,6 +56,8 @@ export interface TerminalInfoFull {
   shell: string;
   title: string;
   busy: boolean;
+  /** False when the computer did not report busy, so we cannot tell whether a program runs. */
+  busyKnown?: boolean;
   exitCode?: number;
   createdAt: number;
   sessionId?: string;
@@ -67,6 +69,17 @@ export interface TerminalInfoFull {
   agentAllowed?: boolean;
   agentAsks?: boolean;
   stale?: boolean;
+}
+
+/**
+ * Whether closing a terminal must ask first: yes while a program runs or when its state cannot be
+ * told, no once it has ended or is confirmed idle at its prompt.
+ */
+export function terminalNeedsCloseConfirm(info: TerminalInfoFull | null | undefined): boolean {
+  if (info === null || info === undefined) return true;
+  if (info.stale === true || info.exitCode !== undefined) return false;
+  if (info.busyKnown === false) return true;
+  return info.busy;
 }
 
 export function terminalDisplayName(info: TerminalInfoFull): string {
@@ -219,6 +232,12 @@ function rgbToHex(r: number, g: number, b: number): string {
 
 type ParserState = 'ground' | 'esc' | 'csi' | 'osc' | 'osc_esc';
 
+interface ResizedGrid {
+  grid: TerminalCell[][];
+  cursorRow: number;
+  deltaRow: number;
+}
+
 export class Vt100Emulator {
   cols: number;
   rows: number;
@@ -280,27 +299,86 @@ export class Vt100Emulator {
     this.oscBuf = '';
   }
 
+  private resizeRowWidth(old: TerminalCell[] | null, cols: number): TerminalCell[] {
+    const line = makeBlankRow(cols);
+    if (old !== null) {
+      const copyLen = Math.min(old.length, cols);
+      for (let col = 0; col < copyLen; col++) line[col] = old[col];
+    }
+    return line;
+  }
+
+  private resizeGrid(
+    source: TerminalCell[][],
+    cursorRow: number,
+    nextCols: number,
+    nextRows: number,
+    useScrollback: boolean,
+  ): ResizedGrid {
+    const oldRows = source.length;
+    let working: TerminalCell[][] = source.slice();
+    let nextCursorRow = cursorRow;
+    let deltaRow = 0;
+
+    if (useScrollback && nextRows < oldRows && nextCursorRow >= nextRows) {
+      // Keep the cursor and newest lines visible when the viewport shrinks by moving top rows into scrollback.
+      const shift = Math.min(nextCursorRow - (nextRows - 1), working.length);
+      for (let i = 0; i < shift; i++) {
+        this.scrollback.push(working[i]);
+        if (this.scrollback.length > TERMINAL_SCROLLBACK_LIMIT) {
+          this.scrollback.shift();
+        }
+      }
+      working = working.slice(shift);
+      nextCursorRow = Math.max(0, nextCursorRow - shift);
+      deltaRow = -shift;
+    } else if (useScrollback && nextRows > oldRows && this.scrollback.length > 0) {
+      // Pull lines back from scrollback when the viewport grows (e.g. keyboard dismissed or rotated back).
+      const pull = Math.min(nextRows - oldRows, this.scrollback.length);
+      const pulled = this.scrollback.splice(this.scrollback.length - pull, pull);
+      working = pulled.concat(working);
+      nextCursorRow += pull;
+      deltaRow = pull;
+    }
+
+    const nextGrid: TerminalCell[][] = [];
+    for (let row = 0; row < nextRows; row++) {
+      const old = row < working.length ? working[row] : null;
+      nextGrid.push(this.resizeRowWidth(old, nextCols));
+    }
+    return {
+      grid: nextGrid,
+      cursorRow: Math.max(0, Math.min(nextRows - 1, nextCursorRow)),
+      deltaRow,
+    };
+  }
+
   resize(nextCols: number, nextRows: number): void {
     const c = Math.max(20, Math.min(1000, Math.floor(nextCols)));
     const r = Math.max(8, Math.min(500, Math.floor(nextRows)));
     if (c === this.cols && r === this.rows) return;
-    const nextGrid: TerminalCell[][] = [];
-    for (let row = 0; row < r; row++) {
-      const old = row < this.grid.length ? this.grid[row] : null;
-      const line = makeBlankRow(c);
-      if (old !== null) {
-        const copyLen = Math.min(old.length, c);
-        for (let col = 0; col < copyLen; col++) line[col] = old[col];
+    if (this.usingAltScreen) {
+      const alt = this.resizeGrid(this.grid, this.cursorRow, c, r, false);
+      this.grid = alt.grid;
+      this.cursorRow = alt.cursorRow;
+      if (this.savedMainGrid !== null) {
+        const main = this.resizeGrid(this.savedMainGrid, this.savedMainCursorRow, c, r, true);
+        this.savedMainGrid = main.grid;
+        this.savedMainCursorRow = main.cursorRow;
+        this.savedMainCursorCol = Math.min(this.savedMainCursorCol, c - 1);
       }
-      nextGrid.push(line);
+    } else {
+      const main = this.resizeGrid(this.grid, this.cursorRow, c, r, true);
+      this.grid = main.grid;
+      this.cursorRow = main.cursorRow;
+      this.savedRow = Math.max(0, Math.min(r - 1, this.savedRow + main.deltaRow));
     }
     this.cols = c;
     this.rows = r;
-    this.grid = nextGrid;
     this.scrollTop = 0;
     this.scrollBottom = r - 1;
-    this.cursorRow = Math.min(this.cursorRow, r - 1);
     this.cursorCol = Math.min(this.cursorCol, c - 1);
+    this.savedCol = Math.min(this.savedCol, c - 1);
   }
 
   get scrollbackLength(): number {

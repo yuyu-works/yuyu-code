@@ -47,7 +47,6 @@ import {
   scanAnswer,
   scanCode,
   signEnrollment,
-  verifyEnrollment,
   verifyInvite,
 } from '@shared/team-crypto/identity'
 import {
@@ -161,6 +160,7 @@ import type { InstanceFetch } from '../instances/tls'
 import type { IdentityCipher } from '../remote-identity'
 import { canProtectSecrets } from '../secret-storage'
 import { reportAlarm, type RaisedAlarm } from './alarm'
+import { approvalError, readEnrollment } from './enrollment'
 import {
   TeamHttpClient,
   type TeamHttpError,
@@ -770,6 +770,7 @@ type ApprovalFault =
 
 /** How the chain says a device was let in, and the device that signed for it. */
 interface Approval {
+  requestId?: string
   method: number
   approverDeviceId: string
   signer: Keys
@@ -781,7 +782,12 @@ function approvalOf(deviceId: string, replay: VerifiedReplay): Approval | null {
       if (op.code !== 6 || bytesToUuid(deviceID(op.keys)) !== deviceId) continue
       const signer = replay.statesBySeq.get(commit.seq)?.devices.get(bytesToHex(commit.signer))
       if (!signer) return null
-      return { method: op.method, approverDeviceId: bytesToUuid(commit.signer), signer }
+      return {
+        requestId: op.request && bytesToUuid(op.request),
+        method: op.method,
+        approverDeviceId: bytesToUuid(commit.signer),
+        signer,
+      }
     }
   }
   return null
@@ -841,22 +847,6 @@ function lockedChallenge(pe: StoredPendingEnrollment): TeamSasChallengeView | nu
     nonceBase64: lockedApproverNonceB64,
     expiresAt: lockedCheck.expiresAt,
   }
-}
-
-/** A request's own signed words. The server only passes them on, so what it adds must agree. */
-function readEnrollment(ctx: TeamTransportContext, teamId: string, wire: WireDeviceRequest) {
-  const request = verifyEnrollment({
-    body: fromBase64(wire.body),
-    signature: fromBase64(wire.signature),
-  })
-  const same =
-    bytesToUuid(request.instance) === ctx.instanceUuid &&
-    bytesToUuid(request.team) === teamId &&
-    bytesToUuid(request.request) === wire.requestId &&
-    bytesToUuid(request.account) === wire.accountId &&
-    bytesToUuid(deviceID(request)) === wire.deviceId
-  if (!same) throw new ProtocolError('invalid_object')
-  return request
 }
 
 /** Opens one recipient's key envelopes into `keys`. Returns the epochs that would not open. */
@@ -1832,16 +1822,11 @@ export class TeamManager {
     head?: Head,
     rolledBack?: TeamRolledBackItem[],
   ): Promise<void> {
-    const alarm = await this.lockForAlarm(
-      ctx,
-      teamId,
-      localState,
-      reasonCode,
-      messageText,
+    const alarm = await this.lockForAlarm(ctx, teamId, localState, reasonCode, messageText, {
       projectId,
       head,
       rolledBack,
-    )
+    })
     if (alarm) reportAlarm(ctx, teamId, alarm)
   }
 
@@ -1852,10 +1837,20 @@ export class TeamManager {
     localState: StoredTeamState,
     reasonCode: string,
     messageText: string,
-    projectId?: string,
-    head?: Head,
-    rolledBack?: TeamRolledBackItem[],
+    options: {
+      projectId?: string
+      head?: Head
+      rolledBack?: TeamRolledBackItem[]
+      stopping?: LocalTeam
+    },
   ): Promise<RaisedAlarm | null> {
+    const { projectId, head, rolledBack, stopping } = options
+    const standing = lockOf(localState, projectId)
+    const repeated =
+      !stopping &&
+      standing.level === 'alarm' &&
+      standing.reasonCode === reasonCode &&
+      standing.message === messageText
     const lock: TeamScopeLockState = {
       level: 'alarm',
       reasonCode,
@@ -1863,13 +1858,24 @@ export class TeamManager {
       detectedAt: this.now(),
       ...(rolledBack ? { rolledBack } : {}),
     }
-    const isNew = this.isNewAlarm(teamId, projectId, lockOf(localState, projectId), reasonCode)
+    const isNew = this.isNewAlarm(teamId, projectId, standing, reasonCode)
     if (projectId) {
       localState.projectLockStates[projectId] = lock
     } else {
+      lock.alarmId = repeated && standing.alarmId ? standing.alarmId : generateUuidV4()
       localState.lockState = lock
     }
-    await this.saveState(account, teamId, localState)
+    if (stopping) {
+      const pending = stopping.secrets?.pendingEnrollment
+      if (reasonCode === 'code_mismatch_approved' && pending?.ownerDevice) {
+        lock.ownerDevice = true
+      }
+      localState.safetyCodeOnly = true
+      await this.wipe(account, teamId, false, localState)
+      stopping.secrets = null
+    } else {
+      await this.saveState(account, teamId, localState)
+    }
     const shown = this.details.get(teamId)
     if (shown) this.show(applyLocks(shown, localState))
     this.options.log.warn('Team security alarm triggered', {
@@ -2373,6 +2379,7 @@ export class TeamManager {
       // The approver had the code, so it was revealed even if the answer to that got lost.
       pending.revealed = true
       pending.approvalWaits = true
+      pending.ownerDevice = replay.state.owner === bytesToHex(uuidToBytes(ctx.accountId))
       return 'settled'
     }
     if (!fault && approval?.method === 1) {
@@ -2417,7 +2424,7 @@ export class TeamManager {
   }
 
   /**
-   * Ends this computer's request, its keys first, and raises the alarm about it here. The next one
+   * Ends this computer's request and raises the alarm before clearing its keys. The next one
    * goes by a safety code only. Gives what is left to tell the server.
    */
   private async stopRequest(
@@ -2428,11 +2435,10 @@ export class TeamManager {
     message: string,
     head?: Head,
   ): Promise<RaisedAlarm | null> {
-    const { localState } = local
-    await this.wipe(account, teamId, false)
-    local.secrets = null
-    localState.safetyCodeOnly = true
-    return this.lockForAlarm(account, teamId, localState, reason, message, undefined, head)
+    return this.lockForAlarm(account, teamId, local.localState, reason, message, {
+      head,
+      stopping: local,
+    })
   }
 
   /**
@@ -2813,10 +2819,18 @@ export class TeamManager {
     { storageKey, accountId }: TeamAccountContext,
     teamId: string,
     removed: boolean,
+    stopped?: StoredTeamState,
   ): Promise<StoredTeamState> {
     const { userDataPath, wiped } = this.options
     const notice = removed ? { byName: null, at: this.now(), keysCleared: true } : null
-    const state = await wipeTeamSecretsAndCache(userDataPath, storageKey, accountId, teamId, notice)
+    const state = await wipeTeamSecretsAndCache(
+      userDataPath,
+      storageKey,
+      accountId,
+      teamId,
+      notice,
+      stopped,
+    )
     wiped?.(teamId, teamDirPath(userDataPath, storageKey, accountId, teamId))
     return state
   }
@@ -3211,16 +3225,25 @@ export class TeamManager {
         )
       }
     }
+    const view = this.pendingView(ctx, teamId, pe)
     return {
-      ...this.pendingView(ctx, teamId, pe),
-      challenges: live.map((c) => ({
-        approverAccountId: c.approverAccountId,
-        approverName: names.get(c.approverAccountId) ?? nameIn(c.approverDisplayName),
-        approverDeviceId: c.approverDeviceId,
-        approverFingerprint: fingerprint({ sign: fromBase64(c.signPk), kem: fromBase64(c.kemPk) }),
-        nonceBase64: c.nonce,
-        expiresAt: c.expiresAt,
-      })),
+      ...view,
+      challenges: live.map((c) => {
+        const pinned = c.approverDeviceId === pe.lockedApproverDeviceId
+        if (pinned && view.challenges[0]) return view.challenges[0]
+        // Older requests kept the keys before they also kept the rest of the check.
+        const sign = pinned ? pe.lockedApproverSignB64 : c.signPk
+        const kem = pinned ? pe.lockedApproverKemB64 : c.kemPk
+        return {
+          approverAccountId: c.approverAccountId,
+          approverName: names.get(c.approverAccountId) ?? nameIn(c.approverDisplayName),
+          approverDeviceId: c.approverDeviceId,
+          approverFingerprint:
+            sign && kem ? fingerprint({ sign: fromBase64(sign), kem: fromBase64(kem) }) : '',
+          nonceBase64: c.nonce,
+          expiresAt: c.expiresAt,
+        }
+      }),
       safetyCode: code,
       expired,
       // Each device can check a request only once, so nobody can start over on this one.
@@ -4693,6 +4716,7 @@ export class TeamManager {
   async joinAndEnrollFromInvite(
     rawInput: string,
     explicitInstanceId?: string,
+    acknowledgedAlarmId?: string,
   ): Promise<TeamActionResult<Joined>> {
     if (!(await this.ensureKeyring())) return { ok: false, code: 'keyring_unavailable' }
     const preview = await this.previewInviteWithChain(rawInput, explicitInstanceId)
@@ -4704,7 +4728,7 @@ export class TeamManager {
       preview.data
 
     return this.act<Joined>(teamId, async () => {
-      const held = await this.takeStock(ctx, teamId)
+      const held = await this.takeStock(ctx, teamId, acknowledgedAlarmId)
       if (!held.ok) return held
       if (held.device) return { ok: true, data: { teamId, status: 'active', requestId: null } }
       if (held.waiting) {
@@ -4717,6 +4741,7 @@ export class TeamManager {
       if (claimRes.data.teamId !== teamId) return { ok: false, code: 'service' }
       this.teamInstances.set(teamId, ctx.instanceId)
       const enrolled = await this.createDeviceEnrollmentInternal({
+        acknowledgedAlarmId,
         ctx,
         http,
         teamId,
@@ -4741,12 +4766,13 @@ export class TeamManager {
   async startOwnDeviceEnrollment(
     teamId: string,
     explicitInstanceId?: string,
+    acknowledgedAlarmId?: string,
   ): Promise<TeamActionResult<{ requestId: string }>> {
     if (!(await this.ensureKeyring())) return { ok: false, code: 'keyring_unavailable' }
     const resolved = await this.resolveTeamContext(teamId, explicitInstanceId)
     if (!resolved) return { ok: false, code: 'unauthorized' }
     const { ctx, http } = resolved
-    const held = await this.takeStock(ctx, teamId)
+    const held = await this.takeStock(ctx, teamId, acknowledgedAlarmId)
     if (!held.ok) return held
     const { asked, device, waiting } = held
     if (waiting) return { ok: true, data: { requestId: waiting.requestId } }
@@ -4756,6 +4782,7 @@ export class TeamManager {
         : { ok: false, code: 'validation' }
     }
     const res = await this.createDeviceEnrollmentInternal({
+      acknowledgedAlarmId,
       ctx,
       http,
       teamId,
@@ -4767,6 +4794,16 @@ export class TeamManager {
     return { ok: true, data: { requestId: res.data.requestId } }
   }
 
+  /** Check the alarm that was actually shown, including after a sync or invite claim. */
+  private async enrollmentState(ctx: TeamTransportContext, teamId: string, alarmId?: string) {
+    const local = await this.readLocal(ctx, teamId)
+    const lock = local.localState.lockState
+    if (lock.level !== 'alarm' || (alarmId && alarmId === lock.alarmId)) return local
+    const connection = this.details.get(teamId)?.summary.connection ?? 'offline'
+    this.show(this.savedDetail(ctx, teamId, local, connection))
+    return null
+  }
+
   /**
    * What this computer holds of a team before it asks for approval. The server is asked first: a
    * request about to be replaced may just have been approved, and its keys are only here; a device
@@ -4776,6 +4813,7 @@ export class TeamManager {
   private async takeStock(
     ctx: TeamTransportContext,
     teamId: string,
+    acknowledgedAlarmId?: string,
   ): Promise<
     | {
         ok: true
@@ -4785,12 +4823,15 @@ export class TeamManager {
       }
     | TeamFailure
   > {
-    const before = (await this.readLocal(ctx, teamId)).secrets
-    const asked = before?.pendingEnrollment ?? null
-    if (!asked && !before?.device) return { ok: true, device: null, asked, waiting: null }
+    const before = await this.enrollmentState(ctx, teamId, acknowledgedAlarmId)
+    if (!before) return { ok: false, code: 'scope_locked' }
+    const asked = before.secrets?.pendingEnrollment ?? null
+    if (!asked && !before.secrets?.device) return { ok: true, device: null, asked, waiting: null }
     const synced = await this.syncTeam(ctx.instanceId, teamId)
     if (!synced.ok) return synced
-    const { secrets, localState } = await this.readLocal(ctx, teamId)
+    const after = await this.enrollmentState(ctx, teamId, acknowledgedAlarmId)
+    if (!after) return { ok: false, code: 'scope_locked' }
+    const { secrets, localState } = after
     const pending = secrets?.pendingEnrollment
     const waiting = pending?.approvalWaits ? pending : null
     if (!secrets?.device) return { ok: true, device: null, asked, waiting }
@@ -4799,6 +4840,7 @@ export class TeamManager {
   }
 
   private async createDeviceEnrollmentInternal(params: {
+    acknowledgedAlarmId?: string
     ctx: TeamTransportContext
     http: TeamHttpClient
     teamId: string
@@ -4809,10 +4851,13 @@ export class TeamManager {
     inviteAnchor?: StoredPendingEnrollment['inviteAnchor']
   }): Promise<TeamActionResult<{ requestId: string; deviceId: string }>> {
     const { ctx, http, teamId, inviteId, secretV, method4Preview, inviteAnchor } = params
-    const { secrets, keysUnread, localState } = await this.readLocal(ctx, teamId)
+    const local = await this.enrollmentState(ctx, teamId, params.acknowledgedAlarmId)
+    if (!local) return { ok: false, code: 'scope_locked' }
+    const { secrets, keysUnread, localState } = local
     if (secrets?.device) return { ok: false, code: 'validation' }
     // Keys that were dropped or do not open leave nothing to go by, now or when asked again.
-    const safetyCodeOnly = localState.safetyCodeOnly || keysUnread
+    const safetyCodeOnly =
+      localState.safetyCodeOnly || keysUnread || localState.lockState.level === 'alarm'
     const dev = generateDevice()
     const deviceNonce = randomBytes(16)
     const scanSecret = randomBytes(16)
@@ -4915,9 +4960,27 @@ export class TeamManager {
     if (!res.ok) {
       return isServerRefusal(res) ? { ok: false, code: 'request_expired' } : mapHttpError(res)
     }
-    if (res.data.status !== 'pending') return { ok: false, code: 'request_expired' }
+    const wire = res.data
+    if (wire.requestId !== requestId) return { ok: false, code: 'service' }
+    if (wire.status !== 'pending' && wire.status !== 'approved') {
+      return { ok: false, code: 'request_expired' }
+    }
     try {
-      return { ok: true, wire: res.data, request: readEnrollment(ctx, teamId, res.data) }
+      const request = readEnrollment(ctx, teamId, wire)
+      if (wire.status === 'pending') return { ok: true, wire, request }
+
+      // Only the signed addition of this device for this request can settle a lost reply.
+      const synced = await this.syncTeam(ctx.instanceId, teamId)
+      if (!synced.ok) return synced
+      const { localState } = await this.readLocal(ctx, teamId)
+      const replay = this.replayTeamChain(ctx, teamId, localState.teamChain)
+      const device = replay.state.devices.get(bytesToHex(deviceID(request)))
+      const approved =
+        device &&
+        !device.revoked &&
+        device.account === bytesToHex(request.account) &&
+        approvalOf(wire.deviceId, replay)?.requestId === requestId
+      return { ok: false, code: approved ? 'already_approved' : 'request_expired' }
     } catch {
       return { ok: false, code: 'service' }
     }
@@ -4933,9 +4996,17 @@ export class TeamManager {
     const { ctx, http, secrets } = team
     const read = await this.readRequest(ctx, http, teamId, requestId)
     if (!read.ok) return read
+    const { state } = this.replayTeamChain(ctx, teamId, team.localState.teamChain)
+    const actor = bytesToHex(uuidToBytes(ctx.accountId))
+    const target = bytesToHex(read.request.account)
+    const denied = approvalError(state, actor, target, actor === target ? 'own-sas' : 'admin-sas')
+    if (denied) return { ok: false, code: denied }
     const { deviceId } = secrets.device
     const mine = read.wire.challenges.find((c) => c.approverDeviceId === deviceId)
     let check = secrets.approverChallenges[requestId]
+    if (mine && !check && read.wire.accountId === ctx.accountId && !read.wire.revealedNonce) {
+      return { ok: false, code: 'scan_answered' }
+    }
     // A device checks a request once. When that has run out, or its nonce is lost, or the new
     // device already compares with someone else, only a new request can be checked.
     const over = mine ? !check || !this.isLive(mine) : Boolean(read.wire.revealedNonce)
@@ -5064,6 +5135,7 @@ export class TeamManager {
     if (!account) return { ok: false, code: 'unauthorized' }
     const local = await this.readLocal(account, teamId)
     if (local.keysUnread) return { ok: false, code: 'keyring_unavailable' }
+    if (isLocked(local.localState)) return { ok: false, code: 'scope_locked' }
     const { secrets } = local
     const pending = secrets?.pendingEnrollment
     if (!secrets || pending?.requestId !== requestId || !pending.revealed) {
@@ -5075,7 +5147,8 @@ export class TeamManager {
       await this.saveSecrets(account, teamId, secrets)
     } else {
       const message = 'The user said that the approver has another safety code.'
-      alarm = await this.stopRequest(account, teamId, local, 'code_mismatch', message)
+      const reason = pending.approvalWaits ? 'code_mismatch_approved' : 'code_mismatch'
+      alarm = await this.stopRequest(account, teamId, local, reason, message)
     }
     // Shown before the server is asked, which may take long to give up on.
     const connection = this.details.get(teamId)?.summary.connection ?? 'offline'
@@ -5155,26 +5228,9 @@ export class TeamManager {
     const teamState = teamReplay.state
     const myAccountHex = bytesToHex(uuidToBytes(ctx.accountId))
     const targetHex = bytesToHex(uuidToBytes(reqAccountId))
-    const existingActiveCount = [...teamState.devices.values()].filter(
-      (d) => !d.revoked && d.kind <= 2 && d.account === targetHex,
-    ).length
-    const isOwnRequest = reqAccountId === ctx.accountId
-
-    // Explicitly enforce approval method vs target account and active device count preconditions.
-    if (params.method === 'own-qr' || params.method === 'own-sas') {
-      if (!isOwnRequest || existingActiveCount === 0) {
-        return { ok: false, code: 'unauthorized' }
-      }
-    } else {
-      if (
-        isOwnRequest ||
-        existingActiveCount > 0 ||
-        !isTeamManager(teamState, myAccountHex) ||
-        targetHex === teamState.owner
-      ) {
-        return { ok: false, code: 'unauthorized' }
-      }
-    }
+    const denied = approvalError(teamState, myAccountHex, targetHex, params.method)
+    if (denied) return { ok: false, code: denied }
+    const isNewMember = myAccountHex !== targetHex
 
     // Method-specific verification (zero bypass!).
     if (params.method === 'own-qr') {
@@ -5286,9 +5342,8 @@ export class TeamManager {
 
     const signing = toSigningDevice(secrets.device)
     let projectGrantId: string | null = null
-    const isNewMember = existingActiveCount === 0
     try {
-      if (existingActiveCount > 0) {
+      if (!isNewMember) {
         // Own additional device (method 1 or 2): no rotation, lazy backfill TK and all project PKs.
         const built = buildTeamAddOwnDeviceCommit({
           state: teamState,
@@ -5311,7 +5366,13 @@ export class TeamManager {
           teamCommit: encodeEnvelopeJson(built),
           backfillEnvelopes: teamBackfill.slice(0, BACKFILL_BATCH_MAX),
         })
-        if (!res.ok) return mapDeviceError(res)
+        if (!res.ok) {
+          if (res.fromServer && res.status === 409 && res.errorCode === 'team_conflict') {
+            const current = await this.readRequest(ctx, http, params.teamId, params.requestId)
+            if (!current.ok) return current
+          }
+          return mapDeviceError(res)
+        }
 
         // Upload any remaining team backfill batches (> 500 epochs) via POST T/envelopes.
         for (let i = BACKFILL_BATCH_MAX; i < teamBackfill.length; i += BACKFILL_BATCH_MAX) {

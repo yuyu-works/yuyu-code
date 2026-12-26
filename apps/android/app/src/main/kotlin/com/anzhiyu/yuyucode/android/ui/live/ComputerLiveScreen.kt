@@ -341,7 +341,7 @@ fun ComputerLiveScreen(
             ActiveComputerWindow(
                 computer = requireNotNull(liveComputer), agentName = agentName, elapsedSec = elapsedSec,
                 window = stream.state, busy = busy || !host.isOnline,
-                onRefresh = { if (stream.state.failed) stream.start() else stream.refresh() },
+                onRefresh = { if (stream.state.failed) stream.reconnect() else stream.refresh() },
                 onDisplayed = { stream.displayed(it) },
                 onTakeOver = { stream.takeOver(it) },
                 onClick = { picture, u, v -> stream.click(picture, u, v) },

@@ -22,6 +22,7 @@ import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.model.computerLiveReasonCode
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /** Local results for one failed dial. These are never inferred from host error text. */
 data class DataLaneAttempts(
@@ -158,6 +159,28 @@ class ClientDataLane(
     private val lock = Any()
     private val muxTransport = NoiseStreamMuxTransport(transport = transport, sendChannel = sendChannel)
     private var _closed: Boolean = false
+    @Volatile internal var rdWithdrawn = false
+        private set
+    private var rdOwner: RemoteChannel? = null
+
+    internal fun endDesktop(withdrawn: Boolean) {
+        if (withdrawn) rdWithdrawn = true
+        close()
+    }
+
+    private fun keepDesktop(via: RemoteChannel, ctx: RemoteChannel.DataLaneContext): Boolean {
+        if (rd != null) return via.isRdRelayActive(rd.binding)
+        if (!via.keepRdViewer(ctx, this, routeKind, ::endDesktop)) return false
+        synchronized(lock) {
+            if (!_closed) {
+                rdOwner = via
+                return true
+            }
+        }
+        via.releaseRdViewer(this)
+        return false
+    }
+
     private var _closingReason: ClosingReason? = null
     private var heardAtMs: Long = nowMonotonicMs()
     private var pingedAtMs: Long? = null
@@ -167,6 +190,11 @@ class ClientDataLane(
 
     private val rd = transport as? RdRelayTransport
     private var window: ComputerLiveStreamScope? = null
+    internal val rdCloseCode: Int? get() = rd?.closeCode
+    internal val rdNode: RdNodeRef? get() = rd?.nodeRef
+    @Volatile internal var rdStreamEnded = false
+        private set
+    internal val rdViewerId: String? get() = rd?.binding?.viewerId
     val rdNodeName: String? get() = rd?.nodeName
 
     private val mux: StreamMux = StreamMux(
@@ -313,6 +341,7 @@ class ClientDataLane(
     private fun handleActiveCountChange(count: Int) {
         if (isClosed) return
         if (rd?.pairEnded(count) == true) {
+            rdStreamEnded = true
             end()
         } else if (count > 0) {
             cancelIdleTimer()
@@ -377,6 +406,7 @@ class ClientDataLane(
             info
         } ?: return
 
+        rdOwner?.releaseRdViewer(this)
         teardown.idle?.cancel()
         teardown.keepalive?.cancel()
         teardown.read?.cancel()
@@ -413,7 +443,7 @@ class ClientDataLane(
         suspend fun openComputerLive(
             via: RemoteChannel,
             viewerId: String,
-            approveNode: suspend (String) -> Boolean = { false },
+            approveNode: (suspend (String) -> Boolean)? = { false },
             languageTag: String = Locale.getDefault().toLanguageTag(),
             onStage: ((DialStage) -> Unit)? = null,
             onClose: (HostRpcException) -> Unit = {},
@@ -496,6 +526,7 @@ class ClientDataLane(
             welcomeTimeoutMs: Long = DataLaneConstants.WELCOME_TIMEOUT_MS,
             idleTimeoutMs: Long = DataLaneConstants.IDLE_TIMEOUT_MS,
             computerLiveViewer: String? = null,
+            desktop: Boolean = false,
             onEnded: (() -> Unit)? = null,
         ): ClientDataLane {
             val deadline = dataLaneScope.launch {
@@ -565,6 +596,8 @@ class ClientDataLane(
                             welcomeVersion = welcome.version,
                             welcomeFeatures = welcome.features,
                             idleTimeoutMs = idleTimeoutMs,
+                            quietIntervalMs = if (desktop) 3000L else 10_000L,
+                            answerTimeoutMs = if (desktop) 3000L else 5000L,
                             onEnded = onEnded,
                         ).also { if (rd == null && viewer != null) it.window = ComputerLiveStreamScope(viewer) }
                     }
@@ -615,7 +648,7 @@ class ClientDataLane(
          * Dials an independent `role: "data"` lane to the host of [via], strictly enforcing [policy].
          *
          * For Remote Desktop policies ([DataLaneRelayPolicy.NO_COMMUNITY] / [DataLaneRelayPolicy.NO_OFFICIAL]),
-         * enforces strict staged order:
+         * a desktop viewer races these stages. Other callers keep the following order:
          * 1. Direct LAN/VPN addresses
          * 2. WebRTC P2P NAT Traversal (`kettu-data`)
          * 3. Permitted relays in effective chain order (`own-relay` & paid `official-relay` ONLY under
@@ -636,7 +669,7 @@ class ClientDataLane(
             via, via.dataLaneContext(), policy, bypassP2pBackoff, timeoutMs, onStage, onEnded, rd,
         )
 
-        private suspend fun dial(
+        internal suspend fun dial(
             via: RemoteChannel,
             ctx: RemoteChannel.DataLaneContext,
             policy: DataLaneRelayPolicy,
@@ -647,6 +680,7 @@ class ClientDataLane(
             rd: RdRelayRequest?,
         ): ClientDataLane {
             val viewer = rd?.takeIf { it.purpose == COMPUTER_LIVE_FEATURE }?.viewerId
+            val desktop = rd != null && viewer == null && policy == DataLaneRelayPolicy.NO_COMMUNITY
             if (viewer != null) {
                 if (!ctx.isConnected) throw HostRpcException("host_offline", "Host is offline", reason = HostRpcException.REASON_HOST_OFFLINE)
                 if (!ctx.supportsComputerLive) throw HostRpcException("unavailable", "Update the host", reason = HostRpcException.REASON_UPDATE_HOST)
@@ -680,238 +714,315 @@ class ClientDataLane(
             )
 
             val directConnected = AtomicBoolean(false)
-            var directTimedOut = false
-            var p2pStage = if (ctx.isConnected) DataLaneAttempts.P2p.UNSUPPORTED else DataLaneAttempts.P2p.NO_CONTROL
-            var relayStage = DataLaneAttempts.Relay.NO_ROUTE
+            val directTimedOut = AtomicBoolean(false)
+            val p2pStage = AtomicReference(if (ctx.isConnected) DataLaneAttempts.P2p.UNSUPPORTED else DataLaneAttempts.P2p.NO_CONTROL)
+            val relayStage = AtomicReference(DataLaneAttempts.Relay.NO_ROUTE)
             fun attempts() = DataLaneAttempts(
                 direct = when {
                     directConnected.get() -> DataLaneAttempts.Direct.HANDSHAKE_FAILED
-                    directTimedOut -> DataLaneAttempts.Direct.TIMED_OUT
+                    directTimedOut.get() -> DataLaneAttempts.Direct.TIMED_OUT
                     ctx.addresses.isNotEmpty() -> DataLaneAttempts.Direct.UNREACHABLE
                     ctx.host.addresses.isNotEmpty() -> DataLaneAttempts.Direct.FILTERED
                     else -> DataLaneAttempts.Direct.NO_ADDRESS
                 },
-                p2p = p2pStage,
-                relay = relayStage,
+                p2p = p2pStage.get(),
+                relay = relayStage.get(),
             )
 
-            // Stage 1: Direct LAN / VPN addresses first.
-            if (ctx.addresses.isNotEmpty()) {
-                onStage?.invoke(DialStage.DIALING_DIRECT)
-                val directTimeoutMs = if (ctx.supportsP2p || hasPermittedRelays) {
-                    minOf(timeoutMs, DataLaneConstants.OFFICIAL_RELAY_DIRECT_TIMEOUT_MS)
-                } else {
-                    timeoutMs
-                }
-                try {
-                    val (transport, routeKind) = dialDirectTransport(
-                        addresses = ctx.addresses,
-                        connect = { address ->
-                            val tr = ctx.connect(address)
-                            try {
-                                currentCoroutineContext().ensureActive()
-                                directConnected.set(true)
-                                AuthenticatedDirect(tr, authenticate(tr, hostKey, key))
-                            } catch (e: Throwable) {
-                                tr.close()
-                                throw e
-                            }
-                        },
-                        timeoutMs = directTimeoutMs,
-                        onTimeout = { directTimedOut = true },
-                    )
-                    if (!routeKind.satisfies(ordinaryPolicy)) {
-                        transport.close()
-                        throw officialRelayRestrictedError(p2pReason = P2pFailureReason.UNSUPPORTED)
+            suspend fun direct(ended: (() -> Unit)?): ClientDataLane? {
+                if (ctx.addresses.isNotEmpty()) {
+                    onStage?.invoke(DialStage.DIALING_DIRECT)
+                    val directTimeoutMs = if (ctx.supportsP2p || hasPermittedRelays) {
+                        minOf(timeoutMs, DataLaneConstants.OFFICIAL_RELAY_DIRECT_TIMEOUT_MS)
+                    } else {
+                        timeoutMs
                     }
-                    return handshake(
-                        transport = transport,
-                        hostKey = hostKey,
-                        deviceKey = key,
-                        client = ctx.client,
-                        routeKind = routeKind,
-                        p2pFeature = ctx.hasLocalPeers,
-                        computerLiveViewer = viewer,
-                        onEnded = onEnded,
-                    )
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: HostRpcException) {
-                    if (e.code == "unavailable" || e.code == "forbidden" || e.isOfficialRelayRestricted) {
-                        throw e
-                    }
-                } catch (_: Throwable) {
-                    // Direct path unreachable; proceed to Stage 2 (P2P) and Stage 3 (permitted relays).
-                }
-            }
-
-            // Stage 2: WebRTC P2P NAT Traversal (`kettu-data`).
-            var p2pError: HostRpcException? = null
-            if (ctx.isConnected && ctx.supportsP2p) {
-                p2pStage = DataLaneAttempts.P2p.NEGOTIATION_FAILED
-                try {
-                    return dialP2p(
-                        via = via,
-                        ctx = ctx,
-                        hostKey = hostKey,
-                        deviceKey = key,
-                        bypassBackoff = bypassP2pBackoff,
-                        onStage = onStage,
-                        computerLiveViewer = viewer,
-                        onOpened = { p2pStage = DataLaneAttempts.P2p.HANDSHAKE_FAILED },
-                        onEnded = onEnded,
-                    )
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: HostRpcException) {
-                    if (e.code == "unavailable" || e.code == "forbidden") throw e
-                    p2pError = e
-                }
-            }
-
-            // Stage 3: Permitted relays in effective chain order (own / paid official-relay ONLY for RD).
-            // Fetch/refresh the relay token BEFORE resolving endpoints so RelayRegionService does not
-            // filter out official/regional nodes when the cached relay token is cold or expired.
-            var relaySelection: DataLaneRelaySelection? = null
-            if (hostRelay != null && relayAccess != null) {
-                val tokenTimeoutMs = if (timeoutMs == DEFAULT_DIAL_TIMEOUT_MS) DEFAULT_TOKEN_TIMEOUT_MS else timeoutMs
-                val prefetchCloudToken = shouldPrefetchCloudToken(
-                    ctx = ctx,
-                    policy = ordinaryPolicy,
-                )
-                var currentToken: String? = if (prefetchCloudToken) {
-                    fetchRelayToken(relayAccess = relayAccess, refused = null, timeoutMs = tokenTimeoutMs)
-                } else {
-                    null
-                }
-                var selection = resolveRelays()
-                if (!prefetchCloudToken && currentToken == null && selection.endpoints.any { it.sendsToken }) {
-                    currentToken = fetchRelayToken(relayAccess = relayAccess, refused = null, timeoutMs = tokenTimeoutMs)
-                    if (currentToken != null) {
-                        selection = resolveRelays()
-                    }
-                }
-                relaySelection = selection
-
-                var dialList = if (currentToken != null) {
-                    selection.endpoints
-                } else {
-                    selection.endpoints.filter { !it.sendsToken }
-                }
-                if (dialList.isNotEmpty()) {
-                    relayStage = DataLaneAttempts.Relay.FAILED
-                    onStage?.invoke(DialStage.DIALING_RELAY)
-
-                    suspend fun dialRelays(
-                        relays: List<RelayEndpoint>,
-                        tok: String?,
-                        mode: RelayRoutingMode,
-                    ): RelayDialResult = try {
-                        RelayDial.dial(
-                            relays = relays,
-                            id = hostRelay.id,
-                            token = tok,
-                            timeoutMs = timeoutMs,
-                            staggerMs = relayAccess.staggerMs,
-                            mode = mode,
-                            open = relayAccess.open,
+                    try {
+                        val (transport, routeKind) = dialDirectTransport(
+                            addresses = ctx.addresses,
+                            connect = { address ->
+                                val tr = ctx.connect(address)
+                                try {
+                                    currentCoroutineContext().ensureActive()
+                                    directConnected.set(true)
+                                    AuthenticatedDirect(tr, authenticate(tr, hostKey, key))
+                                } catch (e: Throwable) {
+                                    tr.close()
+                                    throw e
+                                }
+                            },
+                            timeoutMs = directTimeoutMs,
+                            onTimeout = { directTimedOut.set(true) },
+                        )
+                        if (!routeKind.satisfies(ordinaryPolicy)) {
+                            transport.close()
+                            throw officialRelayRestrictedError(p2pReason = P2pFailureReason.UNSUPPORTED)
+                        }
+                        return handshake(
+                            transport = transport,
+                            hostKey = hostKey,
+                            deviceKey = key,
+                            client = ctx.client,
+                            routeKind = routeKind,
+                            p2pFeature = ctx.hasLocalPeers,
+                            computerLiveViewer = viewer,
+                            desktop = desktop,
+                            onEnded = ended,
                         )
                     } catch (e: CancellationException) {
                         throw e
+                    } catch (e: HostRpcException) {
+                        if (e.code == "unavailable" || e.code == "forbidden" || e.isOfficialRelayRestricted) {
+                            throw e
+                        }
                     } catch (_: Throwable) {
-                        RelayDialResult.Unreachable
+                        // Direct path unreachable; proceed to Stage 2 (P2P) and Stage 3 (permitted relays).
                     }
+                }
+                return null
+            }
 
-                    var dialRes: RelayDialResult? = dialRelays(dialList, currentToken, selection.mode)
-                    val authRejected = dialRes is RelayDialResult.Forbidden ||
-                        (dialRes is RelayDialResult.Refused && dialRes.refusal == RelayRefusal.UNAUTHORIZED)
-                    if (dialList.any { it.sendsToken } && currentToken != null && authRejected) {
-                        val fresh = fetchRelayToken(
-                            relayAccess = relayAccess,
-                            refused = currentToken,
-                            timeoutMs = tokenTimeoutMs,
+            var p2pError: HostRpcException? = null
+            suspend fun punch(again: Boolean, ended: (() -> Unit)?): ClientDataLane? {
+                if (ctx.isConnected && ctx.supportsP2p) {
+                    p2pStage.set(DataLaneAttempts.P2p.NEGOTIATION_FAILED)
+                    try {
+                        return dialP2p(
+                            via = via,
+                            ctx = ctx,
+                            hostKey = hostKey,
+                            deviceKey = key,
+                            bypassBackoff = bypassP2pBackoff || again,
+                            onStage = onStage,
+                            computerLiveViewer = viewer,
+                            desktop = desktop,
+                            trace = rd?.trace,
+                            onOpened = { p2pStage.set(DataLaneAttempts.P2p.HANDSHAKE_FAILED) },
+                            onEnded = ended,
                         )
-                        if (fresh != null && fresh != currentToken) {
-                            currentToken = fresh
-                            selection = resolveRelays()
-                            relaySelection = selection
-                            dialList = selection.endpoints
-                            dialRes = if (dialList.isNotEmpty()) {
-                                dialRelays(dialList, currentToken, selection.mode)
-                            } else {
-                                null
-                            }
-                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: HostRpcException) {
+                        if (e.code == "unavailable" || e.code == "forbidden") throw e
+                        p2pError = e
                     }
+                }
+                return null
+            }
 
-                    when (val settled = dialRes) {
-                        is RelayDialResult.Joined -> {
-                            val joinedEp = dialList.firstOrNull { it.origin == settled.relay }
-                            val routeKind = classifyJoinedRelayRoute(
-                                origin = settled.relay,
-                                endpoint = joinedEp,
-                                regions = relayAccess.regions,
-                                mainOrigin = mainOrigin,
-                            )
-                            // Defense-in-depth fail-closed policy assertion.
-                            if (!routeKind.satisfies(ordinaryPolicy) ||
-                                (viewer != null && (joinedEp == null || !permittedWindowRelay(joinedEp)))
-                            ) {
-                                settled.socket.close()
-                                throw officialRelayRestrictedError(p2pReason = P2pFailureReason.UNSUPPORTED)
-                            }
-                            val transport = RelayTransport(settled.socket)
-                            return handshake(
-                                transport = transport,
-                                hostKey = hostKey,
-                                deviceKey = key,
-                                client = ctx.client,
-                                routeKind = routeKind,
-                                p2pFeature = ctx.hasLocalPeers,
-                                computerLiveViewer = viewer,
-                                onEnded = onEnded,
-                            )
-                        }
-                        RelayDialResult.Forbidden -> {
-                            if (dialList.any { it.sendsToken }) {
-                                throw HostRpcException(
-                                    "forbidden",
-                                    "Relay rejected this account for data lane.",
-                                    reason = HostRpcException.REASON_DATA_LANE_FORBIDDEN,
-                                )
-                            }
-                        }
-                        is RelayDialResult.Refused -> {
-                            if (settled.refusal == RelayRefusal.UNAUTHORIZED && dialList.any { it.sendsToken }) {
-                                throw HostRpcException(
-                                    "forbidden",
-                                    "Relay rejected authentication for data lane.",
-                                    reason = HostRpcException.REASON_DATA_LANE_FORBIDDEN,
-                                )
-                            }
-                        }
-                        else -> Unit
+            var relaySelection: DataLaneRelaySelection? = null
+            suspend fun ordinary(ended: (() -> Unit)?): ClientDataLane? {
+                // Fetch/refresh the relay token BEFORE resolving endpoints so RelayRegionService does not
+                // filter out official/regional nodes when the cached relay token is cold or expired.
+                if (hostRelay != null && relayAccess != null) {
+                    val tokenTimeoutMs = if (timeoutMs == DEFAULT_DIAL_TIMEOUT_MS) DEFAULT_TOKEN_TIMEOUT_MS else timeoutMs
+                    val prefetchCloudToken = shouldPrefetchCloudToken(
+                        ctx = ctx,
+                        policy = ordinaryPolicy,
+                    )
+                    var currentToken: String? = if (prefetchCloudToken) {
+                        fetchRelayToken(relayAccess = relayAccess, refused = null, timeoutMs = tokenTimeoutMs)
+                    } else {
+                        null
                     }
+                    var selection = resolveRelays()
+                    if (!prefetchCloudToken && currentToken == null && selection.endpoints.any { it.sendsToken }) {
+                        currentToken = fetchRelayToken(relayAccess = relayAccess, refused = null, timeoutMs = tokenTimeoutMs)
+                        if (currentToken != null) {
+                            selection = resolveRelays()
+                        }
+                    }
+                    relaySelection = selection
+
+                    var dialList = if (currentToken != null) {
+                        selection.endpoints
+                    } else {
+                        selection.endpoints.filter { !it.sendsToken }
+                    }
+                    if (dialList.isNotEmpty()) {
+                        relayStage.set(DataLaneAttempts.Relay.FAILED)
+                        onStage?.invoke(DialStage.DIALING_RELAY)
+
+                        suspend fun dialRelays(
+                            relays: List<RelayEndpoint>,
+                            tok: String?,
+                            mode: RelayRoutingMode,
+                        ): RelayDialResult = try {
+                            RelayDial.dial(
+                                relays = relays,
+                                id = hostRelay.id,
+                                token = tok,
+                                timeoutMs = timeoutMs,
+                                staggerMs = relayAccess.staggerMs,
+                                mode = mode,
+                                open = relayAccess.open,
+                            )
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            RelayDialResult.Unreachable
+                        }
+
+                        var dialRes: RelayDialResult? = dialRelays(dialList, currentToken, selection.mode)
+                        val authRejected = dialRes is RelayDialResult.Forbidden ||
+                            (dialRes is RelayDialResult.Refused && dialRes.refusal == RelayRefusal.UNAUTHORIZED)
+                        if (dialList.any { it.sendsToken } && currentToken != null && authRejected) {
+                            val fresh = fetchRelayToken(
+                                relayAccess = relayAccess,
+                                refused = currentToken,
+                                timeoutMs = tokenTimeoutMs,
+                            )
+                            if (fresh != null && fresh != currentToken) {
+                                currentToken = fresh
+                                selection = resolveRelays()
+                                relaySelection = selection
+                                dialList = selection.endpoints
+                                dialRes = if (dialList.isNotEmpty()) {
+                                    dialRelays(dialList, currentToken, selection.mode)
+                                } else {
+                                    null
+                                }
+                            }
+                        }
+
+                        when (val settled = dialRes) {
+                            is RelayDialResult.Joined -> {
+                                val joinedEp = dialList.firstOrNull { it.origin == settled.relay }
+                                val routeKind = classifyJoinedRelayRoute(
+                                    origin = settled.relay,
+                                    endpoint = joinedEp,
+                                    regions = relayAccess.regions,
+                                    mainOrigin = mainOrigin,
+                                )
+                                // Defense-in-depth fail-closed policy assertion.
+                                if (!routeKind.satisfies(ordinaryPolicy) ||
+                                    (viewer != null && (joinedEp == null || !permittedWindowRelay(joinedEp)))
+                                ) {
+                                    settled.socket.close()
+                                    throw officialRelayRestrictedError(p2pReason = P2pFailureReason.UNSUPPORTED)
+                                }
+                                val transport = RelayTransport(settled.socket)
+                                return handshake(
+                                    transport = transport,
+                                    hostKey = hostKey,
+                                    deviceKey = key,
+                                    client = ctx.client,
+                                    routeKind = routeKind,
+                                    p2pFeature = ctx.hasLocalPeers,
+                                    computerLiveViewer = viewer,
+                                    desktop = desktop,
+                                    onEnded = ended,
+                                )
+                            }
+                            RelayDialResult.Forbidden -> {
+                                if (dialList.any { it.sendsToken }) {
+                                    throw HostRpcException(
+                                        "forbidden",
+                                        "Relay rejected this account for data lane.",
+                                        reason = HostRpcException.REASON_DATA_LANE_FORBIDDEN,
+                                    )
+                                }
+                            }
+                            is RelayDialResult.Refused -> {
+                                if (settled.refusal == RelayRefusal.UNAUTHORIZED && dialList.any { it.sendsToken }) {
+                                    throw HostRpcException(
+                                        "forbidden",
+                                        "Relay rejected authentication for data lane.",
+                                        reason = HostRpcException.REASON_DATA_LANE_FORBIDDEN,
+                                    )
+                                }
+                            }
+                            else -> Unit
+                        }
+                    }
+                }
+                return null
+            }
+
+            if (rd != null && desktop) {
+                val ways = buildSet {
+                    if (ctx.addresses.isNotEmpty()) add(RdWay.DIRECT)
+                    if (ctx.isConnected && ctx.supportsP2p) add(RdWay.PUNCH)
+                    if (hasPermittedRelays) add(RdWay.RELAY)
+                    if (rd.consent != null && ctx.isConnected && hostRelay != null && relayAccess?.regions != null) add(RdWay.NODE)
+                }
+                val race = RdViewerRace(ways, rd.lastWay, ctx.currentReach is HostReach.Relay, ctx.punchFailed)
+                val start = rd.nowMs()
+                val dial = RdViewerDial(race, rd.nowMs, ClientDataLane::close)
+                val chosen = AtomicReference<RdWay?>()
+                var nodeError: HostRpcException? = null
+                val node = RdNodeAttempt(rd, dial)
+                val lane = dial.run(accept = { way, candidate ->
+                    chosen.set(way)
+                    node.taken = way == RdWay.NODE
+                    val accepted = !candidate.isClosed && candidate.keepDesktop(via, ctx) && rd.accept(candidate)
+                    if (!accepted) {
+                        node.taken = false
+                        chosen.set(null)
+                    }
+                    accepted
+                }) { way, again ->
+                    val ended: () -> Unit = { if (chosen.get() == way) onEnded?.invoke() }
+                    rd.trace?.started(way)
+                    val result = when (way) {
+                        RdWay.DIRECT -> direct(ended)
+                        RdWay.PUNCH -> {
+                            if (!via.rdCurrent(ctx)) return@run null
+                            val result = punch(again, ended)
+                            via.rdPunchResult(ctx, failed = result == null)
+                            result
+                        }
+                        RdWay.RELAY -> ordinary(ended)
+                        RdWay.NODE -> try {
+                            node.begin(again)
+                            dialRdRelay(
+                                via, ctx, rd, key, attempts(), P2pFailureReason.UNSUPPORTED, null,
+                                timeoutMs, onStage, ended, node,
+                            )
+                        } catch (e: HostRpcException) {
+                            rd.trace?.ended(way, e.dataLaneAttempts?.relay)
+                            if (!e.isOfficialRelayRestricted) throw e
+                            if (rd.lastNode != null && (e.dataLaneAttempts?.relay == DataLaneAttempts.Relay.ACCOUNT_LIMIT ||
+                                    e.dataLaneAttempts?.relay == DataLaneAttempts.Relay.BUSY)
+                            ) throw e
+                            nodeError = e
+                            if (node.broken && via.rdCurrent(ctx)) throw RdViewerDial.Broken()
+                            return@run null
+                        }
+                    }
+                    rd.trace?.ended(way, if (result != null) null else when (way) {
+                        RdWay.DIRECT -> attempts().direct
+                        RdWay.PUNCH -> p2pStage.get()
+                        RdWay.RELAY -> relayStage.get()
+                        RdWay.NODE -> DataLaneAttempts.Relay.NO_ROUTE
+                    })
+                    result
+                }
+                if (lane != null) {
+                    if (race.punchLate(rd.nowMs() - start)) via.rdPunchResult(ctx, failed = true)
+                    return lane
+                }
+                nodeError?.let { error ->
+                    val details = error.dataLaneAttempts ?: throw error
+                    throw officialRelayRestrictedError(
+                        p2pError?.p2pReason ?: P2pFailureReason.UNSUPPORTED, p2pError?.retryAfterMs,
+                        attempts().copy(relay = details.relay, nodeName = details.nodeName, maxStreams = details.maxStreams),
+                    )
+                }
+            } else {
+                direct(onEnded)?.let { return it }
+                punch(false, onEnded)?.let { return it }
+                ordinary(onEnded)?.let { return it }
+                if (rd != null && policy != DataLaneRelayPolicy.NO_OFFICIAL && ctx.isConnected) {
+                    dialRdRelay(
+                        via, ctx, rd, key, attempts(), p2pError?.p2pReason ?: P2pFailureReason.UNSUPPORTED,
+                        p2pError?.retryAfterMs, timeoutMs, onStage, onEnded,
+                    )?.let { return it }
                 }
             }
 
-            if (rd != null && policy != DataLaneRelayPolicy.NO_OFFICIAL && ctx.isConnected) {
-                dialRdRelay(
-                    via = via,
-                    ctx = ctx,
-                    request = rd,
-                    deviceKey = key,
-                    attempts = attempts(),
-                    p2pReason = p2pError?.p2pReason ?: P2pFailureReason.UNSUPPORTED,
-                    retryAfterMs = p2pError?.retryAfterMs,
-                    timeoutMs = timeoutMs,
-                    onStage = onStage,
-                    onEnded = onEnded,
-                )?.let { return it }
-            }
-
-            if (p2pError != null) {
-                throw officialRelayRestrictedError(p2pError.p2pReason, p2pError.retryAfterMs, attempts())
+            p2pError?.let {
+                throw officialRelayRestrictedError(it.p2pReason, it.retryAfterMs, attempts())
             }
             val finalSelection = relaySelection ?: resolveRelays()
             val hasBlockedCloudFallback = finalSelection.excludedBlockedRelay ||
@@ -1066,6 +1177,8 @@ class ClientDataLane(
             bypassBackoff: Boolean,
             onStage: ((DialStage) -> Unit)?,
             computerLiveViewer: String?,
+            desktop: Boolean,
+            trace: RdDesktopTrace?,
             onOpened: () -> Unit,
             onEnded: (() -> Unit)?,
         ): ClientDataLane {
@@ -1077,13 +1190,17 @@ class ClientDataLane(
             }
             onStage?.invoke(DialStage.PUNCHING_P2P)
 
+            val punch = trace?.punch()
             val transport = try {
-                via.openP2pDataTransport(bypassBackoff = bypassBackoff)
+                via.openP2pDataTransport(bypassBackoff = bypassBackoff, trace = punch).also { punch?.finish() }
             } catch (e: CancellationException) {
+                punch?.finish(cancelled = true)
                 throw e
             } catch (e: P2pPunchException) {
+                punch?.finish(e.reason)
                 throw officialRelayRestrictedError(p2pReason = e.reason, retryAfterMs = e.retryAfterMs)
             } catch (_: Throwable) {
+                punch?.finish(P2pFailureReason.ICE_FAILED)
                 throw officialRelayRestrictedError(p2pReason = P2pFailureReason.ICE_FAILED)
             }
 
@@ -1097,6 +1214,7 @@ class ClientDataLane(
                     routeKind = DataLaneRouteKind.P2P,
                     p2pFeature = ctx.hasLocalPeers,
                     computerLiveViewer = computerLiveViewer,
+                    desktop = desktop,
                     onEnded = onEnded,
                 )
             } catch (e: CancellationException) {
