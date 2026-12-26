@@ -43,13 +43,7 @@ struct TabTopBar<Actions: View>: View {
       .padding(.horizontal, -4)
       .fixedSize()
       .accessibilityLabel("You")
-      if showsUsage {
-        ViewThatFits(in: .horizontal) {
-          ComputerScope()
-          ComputerScope(compact: true)
-        }
-        .layoutPriority(-1)
-      } else if home {
+      if home {
         ComputerScope().layoutPriority(-1)
       }
       Spacer(minLength: 0)
