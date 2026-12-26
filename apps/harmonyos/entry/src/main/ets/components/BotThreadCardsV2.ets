@@ -173,7 +173,7 @@ export struct BotReceiptCard {
         });
       } else if ((this.liveReq(job.requestId)?.status ?? job.status) === 'waiting_user' ||
         (this.liveReq(job.requestId)?.status ?? job.status) === 'approval_timeout') {
-        Column().width(7).height(7).borderRadius(3.5).backgroundColor(this.palette.attDot);
+        YuyuIcon({ icon: 'alert-circle', iconSize: 14, tint: this.palette.att });
       } else if (agentMarkMedia(job.agentId, this.isDark) !== null) {
         Image(agentMarkMedia(job.agentId, this.isDark) as Resource)
           .width(14)

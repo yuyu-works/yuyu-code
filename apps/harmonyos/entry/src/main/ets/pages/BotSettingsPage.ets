@@ -611,7 +611,6 @@ export struct BotSettingsPage {
     }
     const s = botStrings(lang);
     if (ho.status === 'completed') return s.completed;
-    if (ho.status === 'failed') return s.failed;
     const status = botHandoffState(this.hostId, ho, this.store.botRequests).status;
     switch (status) {
       case 'waiting_user': return s.needsApproval;
@@ -628,11 +627,15 @@ export struct BotSettingsPage {
   private handoffStatusInk(ho: BotHandoffView): string {
     if (ho.reassignedTo !== undefined) return this.palette.ink3;
     if (ho.status === 'completed') return this.palette.success;
-    if (ho.status === 'failed') return this.palette.dangerStrong;
     switch (botHandoffState(this.hostId, ho, this.store.botRequests).status) {
       case 'waiting_user': return this.palette.att;
       case 'waiting_host': return this.palette.warning;
-      case 'queued': return this.palette.ink3;
+      case 'queued':
+      case 'cancelled':
+      case 'expired':
+        return this.palette.ink3;
+      case 'failed':
+        return this.palette.dangerStrong;
       default: return this.palette.success;
     }
   }
@@ -640,11 +643,15 @@ export struct BotSettingsPage {
   private handoffStatusTint(ho: BotHandoffView): string {
     if (ho.reassignedTo !== undefined) return this.palette.subtle;
     if (ho.status === 'completed') return this.palette.successTint;
-    if (ho.status === 'failed') return this.palette.dangerTint;
     switch (botHandoffState(this.hostId, ho, this.store.botRequests).status) {
       case 'waiting_user': return this.palette.attTint;
       case 'waiting_host': return this.palette.warningTint;
-      case 'queued': return this.palette.subtle;
+      case 'queued':
+      case 'cancelled':
+      case 'expired':
+        return this.palette.subtle;
+      case 'failed':
+        return this.palette.dangerTint;
       default: return this.palette.successTint;
     }
   }

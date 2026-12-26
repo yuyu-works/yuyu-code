@@ -260,4 +260,17 @@ class RequestFoldsTest {
         assertFalse(requestFoldBlocksDecision(wfReq, WorkflowSuggestion.Reply.NOT_SAVE.rawValue))
         assertFalse(requestFoldBlocksDecision(wfReq, WorkflowSuggestion.Reply.ANOTHER.rawValue))
     }
+    @Test
+    fun `compiled RequestDockAndCards has no unused InlinePendingRequestCard bypass`() {
+        val dockClass = Class.forName("com.anzhiyu.yuyucode.android.ui.requests.RequestDockAndCardsKt")
+        val methodNames = dockClass.declaredMethods.map { it.name }.toSet()
+        assertFalse(
+            "InlinePendingRequestCard" in methodNames,
+            "Unused InlinePendingRequestCard bypasses RequestDock AnswerPause/fold gates and must stay removed",
+        )
+        assertFalse(
+            "answersOnCard" in methodNames,
+            "Dead helper answersOnCard must be removed together with InlinePendingRequestCard",
+        )
+    }
 }
