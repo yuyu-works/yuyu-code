@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next'
 import type { ToolEntry } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
+import { sessionFolder } from '@renderer/lib/session-folder'
 import { cn } from '@renderer/lib/utils'
 import { agentName as agentLabel } from '@renderer/stores/agents'
 import { useBotsStore } from '@renderer/stores/bots'
@@ -14,6 +15,8 @@ import { useEntry, useEntryAnimation } from '../use-thread'
 import { ElicitationCard, ElicitationSettled } from './elicitation-card'
 import { revealWaiting } from './helpers'
 import { PermissionEntry } from './permission-card'
+import { WorkChangesNoticeProvider } from './work-changes-notice'
+import { hasOmittedWorkChanges } from './work-changes-state'
 import { PersonalAskCard, PersonalAsked } from './personal-ask-card'
 import { PlanCard, PlanSettled } from './plan-card'
 import { AnsweredAsk } from './question-card'
@@ -59,6 +62,7 @@ export const BotWorkRequestEntry = memo(function BotWorkRequestEntry({
       locations: entry.locations,
       content: entry.content ?? [],
       ...(entry.rawInput !== undefined ? { rawInput: entry.rawInput } : {}),
+      ...(entry.commandInput ? { commandInput: entry.commandInput } : {}),
       ...(entry.reason ? { description: entry.reason } : {}),
       permission: entry.permission,
       permissionResult: entry.permissionResult,
@@ -80,9 +84,9 @@ export const BotWorkRequestEntry = memo(function BotWorkRequestEntry({
   if (!entry || !synthetic) return null
 
   const workAgentName = askerName ?? agentLabel(entry.workAgentId, entry.workHostId)
-  const workProjectPath = workSummary?.projectPath ?? ''
+  const workFolder = workSummary ? sessionFolder(workSummary) : ''
   const openWork = () => {
-    openSession(entry.workSessionId, workProjectPath)
+    openSession(entry.workSessionId, workSummary?.projectPath ?? '')
   }
 
   const job = (
@@ -159,15 +163,18 @@ export const BotWorkRequestEntry = memo(function BotWorkRequestEntry({
       )
     } else {
       card = (
-        <PermissionEntry
-          key={permission.requestId}
-          {...common}
-          projectPath={workProjectPath}
-          media={[]}
-          agentIdOverride={entry.workAgentId}
-          hostIdOverride={entry.workHostId}
-          hideStepCard
-        />
+        <WorkChangesNoticeProvider onOpen={hasOmittedWorkChanges(entry) ? openWork : null}>
+          <PermissionEntry
+            key={permission.requestId}
+            {...common}
+            projectPath={workFolder}
+            media={[]}
+            agentIdOverride={entry.workAgentId}
+            hostIdOverride={entry.workHostId}
+            configSessionId={entry.workSessionId}
+            hideStepCard
+          />
+        </WorkChangesNoticeProvider>
       )
     }
   } else if (typeof result === 'object' && result?.questions) {
@@ -194,11 +201,12 @@ export const BotWorkRequestEntry = memo(function BotWorkRequestEntry({
         ref={ref}
         sessionId={sessionId}
         entry={synthetic}
-        projectPath={workProjectPath}
+        projectPath={workFolder}
         agentName={workAgentName}
         media={[]}
         agentIdOverride={entry.workAgentId}
         hostIdOverride={entry.workHostId}
+        configSessionId={entry.workSessionId}
         hideStepCard
       />
     )

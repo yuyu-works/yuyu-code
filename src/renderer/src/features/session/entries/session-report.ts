@@ -62,6 +62,8 @@ export function reportFailureReasonLabel(reason: SessionFailureReason | undefine
       return i18n.t('session:sessionReport.failureReason.rate_limit')
     case 'auth_required':
       return i18n.t('session:sessionReport.failureReason.auth_required')
+    case 'subscription_stopped':
+      return i18n.t('session:sessionReport.failureReason.subscription_stopped')
     case 'context_overflow':
       return i18n.t('session:sessionReport.failureReason.context_overflow')
     case 'service_unavailable':

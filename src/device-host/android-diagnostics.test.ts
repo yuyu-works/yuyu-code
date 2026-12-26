@@ -38,7 +38,6 @@ const CONFLICT_MESSAGE =
   'UiAutomationService android.accessibilityservice.IAccessibilityServiceClient$Stub$Proxy@7a3b4c5 already registered!'
 
 const tempDirs: string[] = []
-const activeServers: net.Server[] = []
 
 async function makeTempDir(): Promise<string> {
   const dir = await mkdtemp(path.join(tmpdir(), 'kettu-android-diag-test-'))
@@ -85,6 +84,26 @@ function createFakeHelperProcess(): FakeHelperProcess {
     return true
   }
   return proc
+}
+
+function spawnReadyHelper(args: string[], secret: string, commands: string): ChildProcess {
+  const socketName = args[args.indexOf('sessionSocket') + 1]
+  const proc = createFakeHelperProcess()
+  queueMicrotask(() => {
+    proc.stdout.emit(
+      'data',
+      [
+        'INSTRUMENTATION_STATUS: agentDeviceProtocol=android-snapshot-helper-v1',
+        'INSTRUMENTATION_STATUS: sessionReady=true',
+        `INSTRUMENTATION_STATUS: sessionSocket=${socketName}`,
+        `INSTRUMENTATION_STATUS: sessionSecret=${secret}`,
+        `INSTRUMENTATION_STATUS: sessionCommands=${commands}`,
+        'INSTRUMENTATION_STATUS_CODE: 2',
+        '',
+      ].join('\n'),
+    )
+  })
+  return proc as unknown as ChildProcess
 }
 
 interface HelperSessionServer {
@@ -134,7 +153,6 @@ async function startFakeHelperSessionServer(
       }
     })
   })
-  activeServers.push(server)
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject)
     server.listen(port, '127.0.0.1', () => {
@@ -177,14 +195,6 @@ function buildValidOneShotInstrumentationOutput(): string {
 }
 
 afterEach(async () => {
-  await Promise.all(
-    activeServers.splice(0).map(
-      (server) =>
-        new Promise<void>((resolve) => {
-          server.close(() => resolve())
-        }),
-    ),
-  )
   await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
 })
 
@@ -478,7 +488,7 @@ describe('patched agent-device Android snapshot fail-fast and input error detect
   function makeInstalledHelperProvider(
     execCalls: string[][],
     extra: {
-      onForward?: (port: number) => void
+      onForward?: (port: number) => Promise<{ exitCode: number; stdout: string; stderr: string }>
       onOneShotInstrument?: (args: string[]) => { exitCode: number; stdout: string; stderr: string }
       spawn?: (args: string[]) => ChildProcess
     } = {},
@@ -486,8 +496,8 @@ describe('patched agent-device Android snapshot fail-fast and input error detect
     return {
       exec: async (args: string[]) => {
         execCalls.push(args)
-        if (args[0] === 'forward' && args[1]?.startsWith('tcp:')) {
-          extra.onForward?.(Number(args[1].slice(4)))
+        if (extra.onForward && args[0] === 'forward' && args[1]?.startsWith('tcp:')) {
+          return extra.onForward(Number(args[1].slice(4)))
         }
         const joined = args.join(' ')
         if (joined.includes('pm path')) {
@@ -530,82 +540,108 @@ describe('patched agent-device Android snapshot fail-fast and input error detect
     }
   }
 
-  it('fails fast on persistent helper UiAutomationService already-registered conflict without falling back to one-shot instrumentation', async () => {
+  async function snapshotWithHelper(
+    execCalls: string[][],
+    errorType: string,
+    message: string,
+    commands: string,
+    onOneShotInstrument?: () => { exitCode: number; stdout: string; stderr: string },
+  ) {
     const { execMod, mechanics, hostCtx } = await loadPatchedModules()
-    const fakeArtifact = await makeFakeArtifact()
+    const helperArtifact = await makeFakeArtifact()
     await mechanics.resetAndroidSnapshotHelperSessions()
     mechanics.resetAndroidSnapshotHelperInstallCache()
 
-    const execCalls: string[][] = []
-    let forwardedPort = 0
+    for (let attempt = 1; ; attempt++) {
+      const servers: HelperSessionServer[] = []
+      let secret: string | undefined
+      let bindError: NodeJS.ErrnoException | undefined
+      const calls: string[][] = []
+      const helperAdb = makeInstalledHelperProvider(calls, {
+        onForward: async (port) => {
+          try {
+            // Exercise the race between agent-device releasing its port and adb binding it.
+            if (attempt === 1) servers.push(await startFakeHelperSessionServer(port, () => null))
+            const server = await startFakeHelperSessionServer(port, (line) => {
+              const [, requestId = ''] = line.split(' ')
+              return [
+                'agentDeviceProtocol=android-snapshot-helper-v1',
+                'outputFormat=uiautomator-xml',
+                `requestId=${requestId}`,
+                'ok=false',
+                `errorType=${errorType}`,
+                `message=${message}`,
+                '',
+                '',
+              ].join('\n')
+            })
+            servers.push(server)
+            secret = server.secretHex
+            return { exitCode: 0, stdout: '', stderr: '' }
+          } catch (error) {
+            bindError = error as NodeJS.ErrnoException
+            if (bindError.code !== 'EADDRINUSE') throw error
+            return {
+              exitCode: 1,
+              stdout: '',
+              stderr: 'cannot bind listener: Address already in use',
+            }
+          }
+        },
+        spawn: (args) => {
+          if (!secret) throw bindError ?? new Error('Helper spawned before forwarding')
+          return spawnReadyHelper(args, secret, commands)
+        },
+        onOneShotInstrument,
+      })
 
-    const helperAdb = makeInstalledHelperProvider(execCalls, {
-      onForward: (port) => {
-        forwardedPort = port
-      },
-      spawn: (args: string[]) => {
-        const socketIdx = args.indexOf('sessionSocket')
-        const socketName = socketIdx >= 0 ? args[socketIdx + 1] : ''
-        const proc = createFakeHelperProcess()
-        void startFakeHelperSessionServer(forwardedPort, (cmdLine) => {
-          const [, requestId = ''] = cmdLine.split(' ')
-          return [
-            'agentDeviceProtocol=android-snapshot-helper-v1',
-            'outputFormat=uiautomator-xml',
-            `requestId=${requestId}`,
-            'ok=false',
-            'errorType=java.lang.IllegalStateException',
-            `message=${CONFLICT_MESSAGE}`,
-            '',
-            '',
-          ].join('\n')
-        }).then(({ secretHex }) => {
-          proc.stdout.emit(
-            'data',
-            [
-              'INSTRUMENTATION_STATUS: agentDeviceProtocol=android-snapshot-helper-v1',
-              'INSTRUMENTATION_STATUS: sessionReady=true',
-              `INSTRUMENTATION_STATUS: sessionSocket=${socketName}`,
-              `INSTRUMENTATION_STATUS: sessionSecret=${secretHex}`,
-              'INSTRUMENTATION_STATUS: sessionCommands=input,screenshot,focus,snapshot-immediate,snapshot-short-idle',
-              'INSTRUMENTATION_STATUS_CODE: 2',
-              '',
-            ].join('\n'),
-          )
-        })
-        return proc as unknown as ChildProcess
-      },
-    })
-
-    try {
-      let caught: (Error & { details?: Record<string, unknown> }) | null = null
       try {
-        await execMod.b(hostCtx, () =>
-          mechanics.snapshotAndroid(fakeDevice, {
-            helperAdb,
-            helperArtifact: fakeArtifact,
-          }),
+        // A failed forward can itself trigger one-shot fallback, even a successful one.
+        const snapshot = await execMod.b(hostCtx, () =>
+          mechanics.snapshotAndroid(fakeDevice, { helperAdb, helperArtifact }),
         )
+        if (!bindError) return snapshot
       } catch (error) {
-        caught = error as Error & { details?: Record<string, unknown> }
+        if (!bindError) throw error
+      } finally {
+        if (!bindError) execCalls.push(...calls)
+        try {
+          await mechanics.resetAndroidSnapshotHelperSessions()
+        } finally {
+          mechanics.resetAndroidSnapshotHelperInstallCache()
+          await Promise.all(servers.map((server) => server.close()))
+        }
       }
-
-      expect(caught).not.toBeNull()
-      expect(caught?.message).toContain(CONFLICT_MESSAGE)
-      expect(caught?.details?.androidCaptureFailureReason).toBe('uiautomation-conflict')
-      expect(caught?.details?.retriable).toBe(false)
-      expect(String(caught?.details?.hint ?? '')).toContain('UiAutomation')
-      expect(String(caught?.details?.hint ?? '')).not.toContain('adb kill-server')
-
-      // Must NOT invoke one-shot instrumentation fallback at all.
-      const oneShotCalls = execCalls.filter(
-        (args) => args.includes('instrument') && !args.includes('authenticated-session-v1'),
-      )
-      expect(oneShotCalls).toEqual([])
-    } finally {
-      await mechanics.resetAndroidSnapshotHelperSessions()
-      mechanics.resetAndroidSnapshotHelperInstallCache()
+      if (bindError.code !== 'EADDRINUSE' || attempt === 3) throw bindError
     }
+  }
+
+  it('fails fast on persistent helper UiAutomationService already-registered conflict without falling back to one-shot instrumentation', async () => {
+    const execCalls: string[][] = []
+    let caught: (Error & { details?: Record<string, unknown> }) | null = null
+    try {
+      await snapshotWithHelper(
+        execCalls,
+        'java.lang.IllegalStateException',
+        CONFLICT_MESSAGE,
+        'input,screenshot,focus,snapshot-immediate,snapshot-short-idle',
+      )
+    } catch (error) {
+      caught = error as Error & { details?: Record<string, unknown> }
+    }
+
+    expect(caught).not.toBeNull()
+    expect(caught?.message).toContain(CONFLICT_MESSAGE)
+    expect(caught?.details?.androidCaptureFailureReason).toBe('uiautomation-conflict')
+    expect(caught?.details?.retriable).toBe(false)
+    expect(String(caught?.details?.hint ?? '')).toContain('UiAutomation')
+    expect(String(caught?.details?.hint ?? '')).not.toContain('adb kill-server')
+
+    // Must NOT invoke one-shot instrumentation fallback at all.
+    const oneShotCalls = execCalls.filter(
+      (args) => args.includes('instrument') && !args.includes('authenticated-session-v1'),
+    )
+    expect(oneShotCalls).toEqual([])
   })
 
   it('fails fast when persistent helper exits before ready with a UiAutomation conflict in instrumentation output', async () => {
@@ -665,74 +701,20 @@ describe('patched agent-device Android snapshot fail-fast and input error detect
   })
 
   it('preserves one-shot instrumentation fallback for normal transient persistent helper failures', async () => {
-    const { execMod, mechanics, hostCtx } = await loadPatchedModules()
-    const fakeArtifact = await makeFakeArtifact()
-    await mechanics.resetAndroidSnapshotHelperSessions()
-    mechanics.resetAndroidSnapshotHelperInstallCache()
-
     const execCalls: string[][] = []
-    let forwardedPort = 0
+    const snapshot = await snapshotWithHelper(
+      execCalls,
+      'java.io.IOException',
+      'Transient binder disconnect',
+      'input,screenshot,focus',
+      () => ({ exitCode: 0, stdout: buildValidOneShotInstrumentationOutput(), stderr: '' }),
+    )
 
-    const helperAdb = makeInstalledHelperProvider(execCalls, {
-      onForward: (port) => {
-        forwardedPort = port
-      },
-      onOneShotInstrument: () => ({
-        exitCode: 0,
-        stdout: buildValidOneShotInstrumentationOutput(),
-        stderr: '',
-      }),
-      spawn: (args: string[]) => {
-        const socketIdx = args.indexOf('sessionSocket')
-        const socketName = socketIdx >= 0 ? args[socketIdx + 1] : ''
-        const proc = createFakeHelperProcess()
-        void startFakeHelperSessionServer(forwardedPort, (cmdLine) => {
-          const [, requestId = ''] = cmdLine.split(' ')
-          return [
-            'agentDeviceProtocol=android-snapshot-helper-v1',
-            'outputFormat=uiautomator-xml',
-            `requestId=${requestId}`,
-            'ok=false',
-            'errorType=java.io.IOException',
-            'message=Transient binder disconnect',
-            '',
-            '',
-          ].join('\n')
-        }).then(({ secretHex }) => {
-          proc.stdout.emit(
-            'data',
-            [
-              'INSTRUMENTATION_STATUS: agentDeviceProtocol=android-snapshot-helper-v1',
-              'INSTRUMENTATION_STATUS: sessionReady=true',
-              `INSTRUMENTATION_STATUS: sessionSocket=${socketName}`,
-              `INSTRUMENTATION_STATUS: sessionSecret=${secretHex}`,
-              'INSTRUMENTATION_STATUS: sessionCommands=input,screenshot,focus',
-              'INSTRUMENTATION_STATUS_CODE: 2',
-              '',
-            ].join('\n'),
-          )
-        })
-        return proc as unknown as ChildProcess
-      },
-    })
-
-    try {
-      const snapshot = await execMod.b(hostCtx, () =>
-        mechanics.snapshotAndroid(fakeDevice, {
-          helperAdb,
-          helperArtifact: fakeArtifact,
-        }),
-      )
-
-      expect(snapshot.nodes.length).toBeGreaterThan(0)
-      const oneShotCalls = execCalls.filter(
-        (args) => args.includes('instrument') && !args.includes('authenticated-session-v1'),
-      )
-      expect(oneShotCalls.length).toBe(1)
-    } finally {
-      await mechanics.resetAndroidSnapshotHelperSessions()
-      mechanics.resetAndroidSnapshotHelperInstallCache()
-    }
+    expect(snapshot.nodes.length).toBeGreaterThan(0)
+    const oneShotCalls = execCalls.filter(
+      (args) => args.includes('instrument') && !args.includes('authenticated-session-v1'),
+    )
+    expect(oneShotCalls.length).toBe(1)
   })
 
   it('surfaces UiAutomation conflict during press --settle instead of claiming the action succeeded, while keeping transient settle failures non-fatal', async () => {

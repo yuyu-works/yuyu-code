@@ -11,7 +11,7 @@ import {
   type ProjectScriptErrorCode,
 } from '@shared/project-scripts'
 import type { SshAuditRecord } from '@shared/ssh-vault'
-import type { BotReceiptJob, SshAccessEntry } from '@shared/thread'
+import type { BotReceiptJob, SshAccessEntry, SshExecEntry } from '@shared/thread'
 import { ErrorBoundaryFallback } from '@renderer/components/ui/error-boundary'
 import { HandoffTaskRow } from '@renderer/features/bots/bot-handoff-task-row'
 import { disconnectLocalRemoteDesktopViewers } from '@renderer/features/remote-desktop/remote-desktop-client'
@@ -22,6 +22,7 @@ import {
 } from '@renderer/features/session/entries/handoff-cards'
 import { PersonalWorkTicket } from '@renderer/features/session/entries/personal-routing-ticket'
 import { SshAccessCard } from '@renderer/features/session/entries/ssh-access-entry'
+import { SshExecApprovalCard } from '@renderer/features/session/entries/ssh-exec-entry'
 import { GenUiNodeView } from '@renderer/features/session/genui/genui-nodes'
 import {
   formatMermaidRenderError,
@@ -249,6 +250,47 @@ describe('renderer i18n regressions', () => {
       }
     },
   )
+
+  it.each([
+    ['en', 'PROD'],
+    ['zh-CN', '生产'],
+  ] as const)('localizes PROD badges on SSH exec cards in %s', (language, prodLabel) => {
+    applyLanguage(language)
+    const entry: SshExecEntry = {
+      kind: 'ssh_exec',
+      id: 'ssh-exec-1',
+      targets: [
+        {
+          id: 'srv-1',
+          alias: 'api-prod-1',
+          endpoint: '10.0.0.10:22',
+          tier: 'production',
+        },
+      ],
+      command: 'systemctl status nginx',
+      hasProduction: true,
+      highRiskMatches: [],
+      defaultCanary: false,
+      canaryTargetAlias: 'api-prod-1',
+      fullAccessOverride: false,
+      expiresAt: Date.now() + 60_000,
+      phase: 'pending_exec',
+      outcome: null,
+      after: null,
+    }
+    const html = render(
+      createElement(SshExecApprovalCard, {
+        sessionId: 's-1',
+        entry,
+        agentName: 'Codex',
+      }),
+    )
+    expect(html).not.toMatch(/{{[^{}]+}}/)
+    expect(html.split(`>${prodLabel}<`).length - 1).toBe(2)
+    if (language === 'zh-CN') {
+      expect(html).not.toContain('>PROD<')
+    }
+  })
 
   it.each([
     ['en', 'Decrease Retries', 'Increase Retries'],

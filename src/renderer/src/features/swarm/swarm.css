@@ -708,3 +708,8 @@
 .kettu-composer .ksw-model-trigger .ui-ccc__chevron {
   margin-left: -2px;
 }
+
+[data-answer-pause] .ui-alc__btn {
+  cursor: default;
+  opacity: 0.5;
+}

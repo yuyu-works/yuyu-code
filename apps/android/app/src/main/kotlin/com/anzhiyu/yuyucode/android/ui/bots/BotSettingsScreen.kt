@@ -2548,6 +2548,7 @@ fun BotAddResourceSheet(
     existingGrants: List<BotGrant>,
     onAdd: (BotGrant) -> Unit,
     onDismiss: () -> Unit,
+    onSshExecution: ((BotGrant.Ssh, ManagedSshServer) -> Unit)? = null,
 ) {
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
@@ -2814,7 +2815,11 @@ fun BotAddResourceSheet(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clickable { onAdd(candidate) }
+                                        .clickable {
+                                            if (candidate.level == BotSshGrantLevel.EXEC && onSshExecution != null) {
+                                                onSshExecution(candidate, srv)
+                                            } else onAdd(candidate)
+                                        }
                                         .padding(horizontal = 14.dp, vertical = 11.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),

@@ -15,6 +15,7 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
 import type { BotSshGrantLevel } from '@shared/bots'
+import { markHidden } from '@shared/hidden-text'
 import { sshServerDisplayName } from '@shared/ssh-vault'
 import type { BotSshAccessDecision, BotSshAccessEntry as Entry } from '@shared/thread'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
@@ -28,6 +29,8 @@ import { cn } from '@renderer/lib/utils'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { revealWaiting } from './helpers'
+import { hasMarkedHidden } from './approval-text'
+import { HiddenTextNotice } from './tool-parts'
 import { useAnswering } from './use-answering'
 
 export const BotSshAccessEntry = memo(function BotSshAccessEntry({
@@ -104,10 +107,11 @@ function BotSshAccessCard({
             ) : undefined,
           }}
           action={action}
-          target={sshServerDisplayName(entry)}
-          targetDetail={entry.endpoint}
+          target={markHidden(sshServerDisplayName(entry))}
+          targetDetail={markHidden(entry.endpoint)}
           toolIcon={<Icon icon={ServerStack01Icon} size={12} />}
           risk="risky"
+          confirmKey={entry.production && level === 'exec' ? 'mod-enter' : 'enter'}
           reason={entry.reason || undefined}
           scopes={['once']}
           decision={null}
@@ -152,6 +156,7 @@ function BotSshAccessCard({
           }}
         >
           <div className="ks-bot-access__body">
+            {hasMarkedHidden(sshServerDisplayName(entry), entry.endpoint) && <HiddenTextNotice />}
             <div className="ks-bot-access__level">
               {entry.production && (
                 <span className="ks-bot-access__prod">{t('bots:grants.production')}</span>

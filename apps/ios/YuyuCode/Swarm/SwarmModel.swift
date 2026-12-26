@@ -198,7 +198,7 @@ final class SwarmSessionModel {
         }
       }
       if added == 0 && !optimisticallyAnswered.contains("\(sid):pending") {
-        let activityText = binding.summary.activity?.title.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let activityText = binding.summary.activity?.shownText
         out.append(
           SwarmPendingApproval(
             memberName: binding.memberName,
@@ -451,7 +451,7 @@ final class SwarmSessionModel {
     // keep subject and rejectOptionId so the popover offers only Open request and Reject.
     if let plain = SwarmPendingApproval(
       entry: entry, memberName: binding.memberName, sessionId: binding.sessionId, requestedAt: requestedAt,
-      fallbackTitle: fallbackTitle, folder: binding.summary.folder.nilIfEmpty)
+      fallbackTitle: fallbackTitle, folder: binding.summary.folder.nilIfEmpty, builtinName: ToolName.localizedName)
     {
       return plain
     }

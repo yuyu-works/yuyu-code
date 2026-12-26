@@ -11,7 +11,8 @@ import {
   encodeRemoteDesktopControlMessage,
   RemoteDesktopControlDecoder,
 } from '@shared/remote-desktop'
-import { MTU } from './packet'
+import type { IceCredentials, RegisterUdp } from '../rd-relay-udp'
+import { encodeSide, MTU, SIDE } from './packet'
 
 export const MEDIA_CHANNEL = 'rd/media'
 // A fresh key on the reliable stream can take longer than a brief media outage.
@@ -42,10 +43,12 @@ export interface MediaConnection {
   peers: Pick<typeof import('node-datachannel'), 'PeerConnection' | 'Video'>
   stun: readonly string[]
   turn?: readonly IceServer[]
+  register?: RegisterUdp
 }
 interface Events {
   open(): void
   packet(bytes: Uint8Array): void
+  side?(data: Uint8Array): void
   back(reason: BackReason): void
 }
 type Candidate = { type: 'media.candidate'; candidate: string; mid: string }
@@ -53,6 +56,12 @@ type Signal =
   | Candidate
   | { type: 'media.offer' | 'media.answer'; sdp: string }
   | { type: 'media.back'; reason: BackReason }
+
+function credentials(sdp: string): IceCredentials | undefined {
+  const ufrag = /^a=ice-ufrag:([a-zA-Z0-9+/]{4,256})$/m.exec(sdp)?.[1]
+  const pwd = /^a=ice-pwd:([a-zA-Z0-9+/]{22,256})$/m.exec(sdp)?.[1]
+  return ufrag && pwd ? { ufrag, pwd } : undefined
+}
 
 function validCandidate(candidate: unknown): candidate is string {
   if (
@@ -121,6 +130,7 @@ export class MediaLine {
   private track?: Track
   private stream?: MediaStream
   private opened = false
+  private relayed = false
   private closed = false
   private described = false
   private remoteSet = false
@@ -181,7 +191,7 @@ export class MediaLine {
     }
   }
 
-  private create(): PeerConnection {
+  private create(device?: IceCredentials): PeerConnection {
     const { peers, stun, turn = [] } = this.connection
     const pc = (this.pc = new peers.PeerConnection('rd-media', {
       iceServers: [...selectStunServers(stun), ...turn],
@@ -191,6 +201,7 @@ export class MediaLine {
       this.described = true
       this.write({ type: type === 'offer' ? 'media.offer' : 'media.answer', sdp })
       for (const candidate of this.pending.splice(0)) this.write(candidate)
+      if (device && type === 'answer') void this.addRelay(pc, device, sdp)
     })
     pc.onLocalCandidate((candidate, mid) => {
       if (
@@ -213,6 +224,25 @@ export class MediaLine {
     pc.onIceStateChange(stateChanged)
     pc.onTrack((track) => this.attach(track))
     return pc
+  }
+
+  private async addRelay(pc: PeerConnection, device: IceCredentials, sdp: string): Promise<void> {
+    const { register } = this.connection
+    const host = credentials(sdp)
+    if (!host || !register || this.closed) return
+    const abort = new AbortController()
+    this.cleanup.push(() => abort.abort())
+    try {
+      const node = await register(host, device, abort.signal)
+      if (!node || this.closed || this.opened || this.localCount >= MAX_P2P_CANDIDATES) return
+      const candidate = `candidate:1 1 UDP 1 ${node.address} ${node.port} typ relay raddr 0.0.0.0 rport 0`
+      if (!validCandidate(candidate)) return
+      pc.addRemoteCandidate(candidate, MID)
+      this.localCount++
+      this.write({ type: 'media.candidate', candidate, mid: MID })
+    } catch {
+      // Direct checks continue even if this optional candidate cannot be added.
+    }
   }
 
   private signal(role: 'host' | 'viewer', message: unknown): void {
@@ -242,7 +272,9 @@ export class MediaLine {
         if (count === null || count > MAX_P2P_CANDIDATES) return this.back('failed')
         this.candidates = count
         this.remoteSet = true
-        const pc = offer ? this.create() : this.pc
+        const pc = offer
+          ? this.create(this.connection.register ? credentials(msg.sdp) : undefined)
+          : this.pc
         if (!pc) return this.back('failed')
         pc.setRemoteDescription(msg.sdp, offer ? 'offer' : 'answer')
         return
@@ -269,6 +301,12 @@ export class MediaLine {
       if (this.closed || this.opened) return
       this.opened = true
       this.cancelTimeout?.()
+      try {
+        const pair = this.pc?.getSelectedCandidatePair()
+        this.relayed = pair?.local.type === 'relay' || pair?.remote.type === 'relay'
+      } catch {
+        // Missing path diagnostics must not prevent the track from opening.
+      }
       this.events.open()
     }
     track.onOpen(open)
@@ -284,13 +322,24 @@ export class MediaLine {
         packet[1] !== PAYLOAD_TYPE
       )
         return
-      this.events.packet(packet.subarray(RTP_HEADER))
+      // Side traffic must not count as media activity or wake either poller.
+      if (packet[RTP_HEADER] === SIDE) this.events.side?.(packet.subarray(RTP_HEADER + 1))
+      else this.events.packet(packet.subarray(RTP_HEADER))
     })
     if (track.isOpen()) open()
   }
 
-  send(bytes: Uint8Array): void {
-    if (this.closed || !this.opened || !bytes.length || bytes.length > MTU) return
+  get viaNode(): boolean {
+    return this.relayed
+  }
+
+  sendSide(data: Uint8Array): boolean {
+    const packet = encodeSide(data)
+    return packet !== null && this.send(packet)
+  }
+
+  send(bytes: Uint8Array): boolean {
+    if (this.closed || !this.opened || !bytes.length || bytes.length > MTU) return false
     const packet = Buffer.allocUnsafe(RTP_HEADER + bytes.length)
     packet[0] = 0x80
     packet[1] = PAYLOAD_TYPE
@@ -300,9 +349,10 @@ export class MediaLine {
     packet.set(bytes, RTP_HEADER)
     try {
       // A full socket queue can refuse one datagram without closing the track.
-      this.track?.sendMessageBinary(packet)
+      return this.track?.sendMessageBinary(packet) ?? false
     } catch {
       this.back('failed')
+      return false
     }
   }
 
