@@ -14763,7 +14763,7 @@ export class AppStore implements BotGrantLabelStore {
       if (!started && err instanceof Error && !(err instanceof HostCallError) && err.message === 'Request cancelled') {
         throw new Error('offline');
       }
-      throw err;
+      throw err instanceof Error ? err : new Error(String(err));
     }
   }
 
