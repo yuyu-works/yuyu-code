@@ -1,7 +1,7 @@
-import YuyuKit
 import Observation
 import SwiftUI
 import WebKit
+import YuyuKit
 
 /// An artifact as the viewer shows it: the version on screen, the latest unless one was picked,
 /// read and laid out; its record from the lists; and the sessions using it now.
@@ -67,6 +67,8 @@ final class ArtifactViewerModel {
   /// Whether it was in Recently deleted when it first showed here.
   private(set) var openedDeleted: Bool?
   var stopped = false
+  private(set) var viewing = true
+  @ObservationIgnored private var readNumber = 0
   var blocked: URL?
   var actionError: String?
   /// Counts reloads, for the web views to load their page again.
@@ -207,6 +209,7 @@ final class ArtifactViewerModel {
 
   /// Opens it and follows the host's changes while the viewer shows.
   func start() async {
+    viewing = true
     if !isRemoteDeliverable {
       ArtifactOpens.opened(host.id, id)
     }
@@ -305,6 +308,9 @@ final class ArtifactViewerModel {
   }
 
   func stop() {
+    viewing = false
+    readNumber += 1
+    reloads += 1
     let client = host.client
     let id = id
     let remote = isRemoteDeliverable
@@ -315,6 +321,9 @@ final class ArtifactViewerModel {
   }
 
   func read() async {
+    guard viewing, !Task.isCancelled else { return }
+    readNumber += 1
+    let number = readNumber
     let scope = deliverableScope
     do {
       let content = try await host.client.readArtifact(
@@ -323,20 +332,27 @@ final class ArtifactViewerModel {
         hostId: scope.hostId,
         sessionId: scope.sessionId
       )
+      guard number == readNumber, !Task.isCancelled else { return }
+      let kind = try await kind(of: content)
+      guard number == readNumber, !Task.isCancelled else { return }
+      if shown?.version != content.version { stopped = false }
       handler.remember(content)
       if case .file(let path) = initialPlace {
         pagePath = content.has(path) ? path : ArtifactPaths.entry
       }
-      shown = Shown(version: content.version, title: content.title, kind: try await kind(of: content))
+      shown = Shown(version: content.version, title: content.title, kind: kind)
       applyDesktopView()
       announced = max(announced, picked == nil ? content.version : 0)
       layOut()
       failure = nil
     } catch let error as HostRequestError where error.code == "host_offline" {
+      guard number == readNumber, !Task.isCancelled else { return }
       failure = .sourceOffline(error.message.isEmpty ? nil : error.message)
     } catch let error as HostRequestError where error.code == "not_found" {
+      guard number == readNumber, !Task.isCancelled else { return }
       failure = .notFound
     } catch {
+      guard number == readNumber, !Task.isCancelled else { return }
       if let words = host.words(for: error) { failure = .failed(words) }
     }
   }
@@ -569,7 +585,7 @@ struct ArtifactViewer: View {
 
   /// 单页聚焦放大后自动隐藏顶底控制栏以释放全屏阅读空间；弹窗或菜单打开时强制恢复可见。
   private var chromeHidden: Bool {
-    controls.focused != nil && controls.chromeHidden && sheet == nil && !menuOpen
+    showsPage && model.canvas != nil && controls.focused != nil && controls.chromeHidden && sheet == nil && !menuOpen
   }
 
   /// Shows the manual landscape/portrait toggle button on portrait-locked phones.
@@ -814,7 +830,7 @@ struct ArtifactViewer: View {
   }
 
   private var showsPage: Bool {
-    model.failure == nil && !model.gone && !model.stopped && model.configuration != nil
+    model.viewing && model.failure == nil && !model.gone && !model.stopped && model.configuration != nil
   }
 
   /// The canvas page on screen, which a new comment is left on, and the file it is in: a canvas
@@ -896,7 +912,7 @@ struct ArtifactViewer: View {
         Button("Reload") { model.reload() }
           .buttonStyle(.secondary)
       }
-    } else if let shown = model.shown, let configuration = model.configuration {
+    } else if model.viewing, let shown = model.shown, let configuration = model.configuration {
       switch shown.kind {
       case .canvas, .board:
         if let canvas = model.canvas, !canvas.pages.isEmpty || !canvas.notes.isEmpty {
@@ -930,11 +946,15 @@ struct ArtifactViewer: View {
         ArtifactPage(
           configuration: configuration, origin: model.handler.origin,
           url: model.handler.url(version: shown.version, path: model.pagePath),
-          onBlocked: { model.blocked = $0 }, onStopped: { model.stopped = true }, onScroll: scrolled,
+          onBlocked: { model.blocked = $0 },
+          onStopped: { [reload = model.reloads] in
+            guard model.viewing, model.shown?.version == shown.version, model.reloads == reload else { return }
+            model.stopped = true
+          }, onScroll: scrolled,
           pins: sheet == .comments ? Comments.pins(model.threads ?? []) : [],
           mark: { [handler = model.handler, path = model.pagePath] in handler.marks[path] }
         )
-        .id(model.reloads)
+        .id("\(shown.version)/\(model.reloads)")
         // The page scrolls under the glass bar; the web view keeps its top clear of it.
         .ignoresSafeArea()
       case .document(let markdown):
@@ -973,9 +993,7 @@ struct ArtifactViewer: View {
     let guardian = ArtifactWebGuard(origin: model.handler.origin)
     guardian.home = url
     guardian.onBlocked = { model.blocked = $0 }
-    guardian.onStopped = { model.stopped = true }
     let view = ArtifactWeb.webView(configuration, guard: guardian)
-    view.load(URLRequest(url: url))
     return CanvasFrame(view: view, guardian: guardian)
   }
 
@@ -1457,6 +1475,11 @@ struct ArtifactViewer: View {
       if let active = model.activeSession, showsPage, controls.drawingRect == nil || controls.focused != nil {
         writingTag(active)
       }
+      if showsPage, model.canvas != nil, controls.pageStopped {
+        StatusCapsule(lead: Text("The page stopped"), action: Text("Reload")) {
+          controls.focus(controls.selected)
+        }
+      }
       if let blocked = model.blocked, let name = blocked.host() {
         HStack(spacing: 10) {
           Text("This page tried to open \(name)")
@@ -1904,70 +1927,6 @@ private struct StatusCapsule: View {
     .padding(.trailing, 5)
     .frame(minHeight: 44)
     .yuyuGlass(in: Capsule())
-  }
-}
-
-/// A single page filling the screen, live and interactive.
-struct ArtifactPage: UIViewRepresentable {
-  let configuration: WKWebViewConfiguration
-  let origin: String
-  let url: URL
-  let onBlocked: (URL) -> Void
-  let onStopped: () -> Void
-  /// How far the page moved down since the last call; up is negative.
-  var onScroll: ((CGFloat) -> Void)?
-  /// The open comments' pins, while the comments show.
-  var pins: [CommentPinPlace] = []
-  /// The mark the page's elements were served with.
-  var mark: () -> String? = { nil }
-
-  func makeCoordinator() -> ArtifactWebGuard { ArtifactWebGuard(origin: origin) }
-
-  func makeUIView(context: Context) -> WKWebView {
-    let view = ArtifactWeb.webView(configuration, guard: context.coordinator)
-    // The app's ground until the page draws, so a dark viewer does not flash white while it loads.
-    view.isOpaque = false
-    view.backgroundColor = UIColor(Palette.app)
-    let guardian = context.coordinator
-    var last: CGFloat = 0
-    guardian.scrolling = view.scrollView.observe(\.contentOffset, options: [.new]) { scrollView, _ in
-      let y = scrollView.contentOffset.y
-      // Rubber-banding past either end is not a scroll.
-      guard y >= 0, y <= scrollView.contentSize.height - scrollView.bounds.height else { return }
-      let delta = y - last
-      last = y
-      MainActor.assumeIsolated { guardian.onScroll?(delta) }
-    }
-    load(view, guardian)
-    return view
-  }
-
-  func updateUIView(_ view: WKWebView, context: Context) {
-    context.coordinator.onBlocked = onBlocked
-    context.coordinator.onStopped = onStopped
-    context.coordinator.onScroll = onScroll
-    context.coordinator.pinMark = mark
-    if context.coordinator.home != url { load(view, context.coordinator) }
-    let style: UIUserInterfaceStyle = context.environment.colorScheme == .dark ? .dark : .light
-    if context.coordinator.pins != pins || context.coordinator.pinStyle != style {
-      context.coordinator.pins = pins
-      context.coordinator.pinStyle = style
-      context.coordinator.showPins(view)
-    }
-  }
-
-  private func load(_ view: WKWebView, _ guardian: ArtifactWebGuard) {
-    guardian.home = url
-    guardian.onBlocked = onBlocked
-    guardian.onStopped = onStopped
-    // Once loaded, the page's own ground runs under the glass bar instead of white, and the pins
-    // come back on the page's new document.
-    guardian.onLoaded = { [weak view, weak guardian] in
-      guard let view else { return }
-      view.isOpaque = true
-      guardian?.showPins(view)
-    }
-    view.load(URLRequest(url: url))
   }
 }
 

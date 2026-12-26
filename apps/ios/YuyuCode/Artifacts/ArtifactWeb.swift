@@ -11,6 +11,23 @@ enum ArtifactWeb {
   /// narrow enough that its text stays readable once fitted to a phone.
   static let desktopWidth = 1024
 
+  /// A selected page and up to two nearby files. Inline pages all execute the same document,
+  /// so load only the selection there, regardless of the byte count.
+  static let previewLimit = 3
+
+  static func previewIndices(_ pages: [PlacedPage], selected: Int, near: [Int]) -> [Int] {
+    guard pages.indices.contains(selected) else { return [] }
+    let page = pages[selected].page
+    if page.file == nil && !page.blank { return [selected] }
+    let candidates = [selected] + near.filter { $0 != selected }
+    return Array(candidates.filter { !pages[$0].page.blank }.prefix(previewLimit))
+  }
+
+  static func thumbnailPages(_ pages: [PlacedPage]) -> [PlacedPage] {
+    let files = pages.lazy.filter { !$0.page.blank }
+    return Array(files.prefix(files.first?.page.file == nil ? 1 : previewLimit))
+  }
+
   /// The rule list that blocks every load but the page's own origin and the CDNs, compiled once.
   private static var rules: Task<WKContentRuleList?, Never>?
 
@@ -564,7 +581,8 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
     } else {
       pages = Canvas.layout(Canvas.rows(html: content.html)).pages
     }
-    return .html(Self.thumbnailDocument(pages: pages, url: { self.url(version: version, page: $0) }))
+    return .html(
+      Self.thumbnailDocument(pages: ArtifactWeb.thumbnailPages(pages), url: { self.url(version: version, page: $0) }))
   }
 
   private func respond(_ load: Load, _ answer: Answer) {
