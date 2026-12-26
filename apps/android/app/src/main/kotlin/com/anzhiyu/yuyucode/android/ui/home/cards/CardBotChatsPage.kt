@@ -333,7 +333,7 @@ private fun BotLists(
                     if (showArchivedWork) items(archivedWork, key = { "archived/${it.id}" }) { session ->
                         HomeSessionCard(
                             title = session.displayTitle,
-                            subtitle = formatShortAgo(session.archivedAt ?: session.updatedAt, now),
+                            subtitle = formatCardTime(session.archivedAt ?: session.updatedAt, now),
                             agentId = session.agentId.ifBlank { bot.agentId },
                             onClick = { onNavigate(AppRoute.Session(SessionRef(batch.host.id, session.id))) },
                         )

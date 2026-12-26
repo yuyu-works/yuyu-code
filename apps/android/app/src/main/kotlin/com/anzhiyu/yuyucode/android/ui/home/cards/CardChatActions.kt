@@ -14,7 +14,6 @@ import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
 import com.anzhiyu.yuyucode.android.ui.common.SwipeRowAction
 import com.anzhiyu.yuyucode.android.ui.home.HomeBotItem
 import com.anzhiyu.yuyucode.android.ui.home.HomeNode
-import com.anzhiyu.yuyucode.android.ui.home.formatShortAgo
 import com.anzhiyu.yuyucode.kit.model.BotChat
 import com.anzhiyu.yuyucode.kit.model.BotChatKind
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
@@ -141,7 +140,7 @@ internal fun BotListChatRow(
             CardSessionTree(
                 node = node,
                 title = if (main) YuyuStrings.t("Main chat") else chatDisplayTitle(chat, bot, byId),
-                subtitle = if (chat.archived || (session == null && asks.isEmpty())) formatShortAgo(chat.updatedAt, now)
+                subtitle = if (chat.archived || (session == null && asks.isEmpty())) formatCardTime(chat.updatedAt, now)
                     else nodeSubtitle(node, asks, now),
                 agent = agent, nowMs = now, onSession = onSession,
                 channel = channel?.displayShortLabel ?: channelKey?.substringAfterLast(':'),
