@@ -2480,6 +2480,8 @@ export class LiveSessions {
   private readonly hostId: string;
   private hostName: string;
   private nextId: number = 1;
+  private settingsThrough: number = 0;
+  private notificationsThrough: number = 0;
   private pending: Map<number, PendingRequest> = new Map();
   private summaries: Map<string, WireObject> = new Map();
   private setupFailures: Map<string, number> = new Map();
@@ -3176,6 +3178,9 @@ export class LiveSessions {
   }
   setMemoryEnabled(enabled: boolean): LiveSessionRequest {
     return this.request('memory.setEnabled', { enabled });
+  }
+  setBotMemoryEnabled(enabled: boolean): LiveSessionRequest {
+    return this.request('memory.setBotEnabled', { enabled });
   }
   setMemoryProviders(config: MemoryProvidersConfig): LiveSessionRequest {
     return this.request('memory.setProviders', encodeMemoryProvidersConfig(config));
@@ -4603,6 +4608,16 @@ export class LiveSessions {
             params: data.params, marketCode: text(data.code) || undefined } };
         }
         if (pending.removed) return { ack: { requestId: id, method: request.method, sessionId } };
+        // A later snapshot or a settings event already describes the computer. Settle the
+        // original call without republishing its older state (including the raw result).
+        if (request.method === 'settings.get' || request.method === 'settings.update') {
+          if (id <= this.settingsThrough) return { ack: { requestId: id, method: request.method } };
+          this.settingsThrough = id;
+        }
+        if (request.method === 'notifications.get' || request.method === 'notifications.set') {
+          if (id <= this.notificationsThrough) return { ack: { requestId: id, method: request.method } };
+          this.notificationsThrough = id;
+        }
         const refusal = refusedSharing(request.method, raw.result);
         if (refusal !== undefined) {
           refusal.requestId = id;
@@ -4665,7 +4680,7 @@ export class LiveSessions {
         return { hostEnvironment: parseHostEnvironment(event.environment ?? event) };
       }
       if (event.type === 'memory.changed') {
-        return { memoryChanged: true };
+        return { memoryChanged: true, hostEvent: wireEvent(event) };
       }
       if (event.type === 'providers.changed') {
         return { providersChanged: true, hostEvent: wireEvent(event) };
@@ -4693,6 +4708,7 @@ export class LiveSessions {
           : {};
       }
       if (event.type === 'settings.changed') {
+        this.settingsThrough = this.nextId - 1;
         const rawSettings = event.settings ?? event;
         const settingsObj = optionalObject(rawSettings);
         const cloud = optionalObject(settingsObj?.cloud);

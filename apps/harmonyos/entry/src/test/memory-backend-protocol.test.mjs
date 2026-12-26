@@ -399,6 +399,8 @@ test('HostMemoryPage provider picker labels ready options as Available instead o
     const store = {
       textSizeIndex: 2,
       reduceMotion: true,
+      onHostConnectionChange: () => () => {},
+      onHostEvent: () => () => {},
       isHostConnected: () => true,
       hostById: () => ({ id: 'mac', name: 'Mac' }),
       botsForHost: () => [],
@@ -424,4 +426,68 @@ test('HostMemoryPage provider picker labels ready options as Available instead o
     assert.ok(shown.includes(setupLabel), `${lang}: needs_setup option should keep "${setupLabel}"`);
     page.aboutToDisappear?.();
   }
+});
+
+test('Bot memory is optional and changes independently from main memory', () => {
+  const wire = new LiveSessions('h1', 'Mac');
+  assert.equal(parseMemoryOverview({ enabled: true }).botEnabled, undefined);
+  assert.equal(parseMemoryOverview({ enabled: true, botEnabled: false }).botEnabled, false);
+  const req = wire.setBotMemoryEnabled(true);
+  assert.equal(req.method, 'memory.setBotEnabled');
+  assert.deepEqual(req.params, { enabled: true });
+  assert.equal(wire.setMemoryEnabled(false).method, 'memory.setEnabled');
+  assert.equal(wire.receive({ type: 'memory.changed' }).memoryChanged, true);
+});
+
+test('memory events supersede slow reads without replacing the editor or retrying a lost Bot write', async () => {
+  const { openApp } = await import('./app-store.mjs');
+  const { HostSessions } = await import('../main/ets/state/HostSessions.ts');
+  const { store } = openApp();
+  const calls = [];
+  let held;
+  const state = { enabled: true, botEnabled: false, global: [], projects: [] };
+  const client = new HostSessions('h1', 'Mac', async (raw) => {
+    const { id, method, params } = JSON.parse(raw);
+    calls.push({ method, params });
+    if (method === 'memory.setBotEnabled') {
+      state.botEnabled = params.enabled;
+      throw new Error('Request cancelled');
+    }
+    if (method === 'memory.setEnabled') state.enabled = params.enabled;
+    const result = method === 'memory.overview' ? structuredClone(state) : [];
+    if (held && method === 'memory.overview') await held.promise;
+    client.receive({ id, type: 'response', result });
+  }, change => store.receiveUpdate('h1', change));
+  store.clients.set('h1', client);
+  const { HostMemoryPage } = load('pages/HostMemoryPage.ets', { ...kit, yuyuUiCopy });
+  const page = open(HostMemoryPage, { store, hostId: 'h1', strings: { language: 'en' } });
+  const tick = () => new Promise(setImmediate);
+  await tick();
+  const draft = { body: 'not saved' };
+  page.editingEntry = draft;
+  await page.toggleEnabled(true, true);
+  assert.equal(page.overview.enabled, true);
+  assert.equal(page.overview.botEnabled, true);
+  await page.toggleEnabled(false);
+  assert.equal(page.overview.botEnabled, true);
+  assert.equal(page.overview.enabled, false);
+  const slow = held = Promise.withResolvers();
+  client.receive({ type: 'memory.changed' });
+  await tick();
+  held = undefined;
+  state.botEnabled = false;
+  client.receive({ type: 'memory.changed' });
+  await tick();
+  slow.resolve();
+  await tick();
+  assert.equal(page.overview.botEnabled, false);
+  assert.equal(page.editingEntry, draft);
+  assert.deepEqual(calls.filter(r => !['memory.overview', 'memory.list'].includes(r.method)), [
+    { method: 'memory.setBotEnabled', params: { enabled: true } },
+    { method: 'memory.setEnabled', params: { enabled: false } },
+  ]);
+  page.aboutToDisappear();
+  const n = calls.length;
+  client.receive({ type: 'memory.changed' });
+  assert.equal(calls.length, n);
 });

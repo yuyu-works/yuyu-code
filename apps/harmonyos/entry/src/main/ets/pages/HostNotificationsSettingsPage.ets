@@ -7,6 +7,7 @@
 import {
   isNotificationKindEnabled,
   offeredNotificationKinds,
+  setNotificationKind,
 } from '@yuyu/kit';
 import type {
   HostNotificationsPatch,
@@ -33,7 +34,7 @@ import type { HostLoadFailure } from '../yuyu/YuyuServerCopy';
 export struct HostNotificationsSettingsPage {
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   @ObjectLink store: AppStore;
-  @Prop hostId: string = '';
+  @Prop @Watch('load') hostId: string = '';
   @Prop palette: ThemePalette;
   @Prop isDark: boolean = false;
   @Prop strings: YuyuStrings;
@@ -42,8 +43,18 @@ export struct HostNotificationsSettingsPage {
   @State loading: boolean = true;
   @State loadFailure: HostLoadFailure | null = null;
   private loadSeq: number = 0;
+  private stop: () => void = () => {};
+
+  aboutToDisappear(): void {
+    this.stop();
+    this.loadSeq++;
+  }
+
 
   aboutToAppear(): void {
+    this.stop = this.store.onHostConnectionChange((id: string): void => {
+      if (id === '' || id === this.hostId) void this.load();
+    });
     void this.load();
   }
 
@@ -67,7 +78,8 @@ export struct HostNotificationsSettingsPage {
   private notifState(): HostNotificationsState | undefined {
     const _rev = this.store.hostAdminRevision;
     void _rev;
-    return this.store.hostNotificationsByHost[this.hostId];
+    const state = this.store.hostNotificationsByHost[this.hostId];
+    return state && offeredNotificationKinds(state.choices).length > 0 ? state : undefined;
   }
 
   private kindLabel(kind: NotificationKindKey): string {
@@ -87,14 +99,10 @@ export struct HostNotificationsSettingsPage {
 
   private async toggleKind(kind: NotificationKindKey, value: boolean): Promise<void> {
     const patch: HostNotificationsPatch = {};
-    if (kind === 'permission') patch.permission = value;
-    else if (kind === 'turnEnded') patch.turnEnded = value;
-    else if (kind === 'errors') patch.errors = value;
-    else if (kind === 'routines') patch.routines = value;
-    else if (kind === 'tasks') patch.tasks = value;
-    else if (kind === 'planLimits') patch.planLimits = value;
-    else if (kind === 'updates') patch.updates = value;
-    else if (kind === 'device') patch.device = value;
+    const choices = this.notifState()?.choices;
+    if (!choices || !offeredNotificationKinds(choices).includes(kind) ||
+      isNotificationKindEnabled(choices, kind) === value) return;
+    setNotificationKind(patch, kind, value);
     await this.store.updateHostNotifications(this.hostId, patch);
   }
 
@@ -211,6 +219,7 @@ export struct HostNotificationsSettingsPage {
                       Text(this.kindLabel(kind))
                         .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink).layoutWeight(1);
                       HostSwitch({
+                        usable: !this.loading && this.loadFailure === null && this.store.hostOnline(this.hostId),
                         on: isNotificationKindEnabled(this.notifState()!.choices, kind),
                         palette: this.palette,
                         language: this.strings.language,
@@ -239,6 +248,7 @@ export struct HostNotificationsSettingsPage {
                       .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
                   }.alignItems(HorizontalAlign.Start).layoutWeight(1);
                   HostSwitch({
+                    usable: !this.loading && this.loadFailure === null && this.store.hostOnline(this.hostId),
                     on: this.notifState()!.choices.onlyAway,
                     palette: this.palette,
                     language: this.strings.language,
@@ -259,6 +269,7 @@ export struct HostNotificationsSettingsPage {
                       .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
                   }.alignItems(HorizontalAlign.Start).layoutWeight(1);
                   HostSwitch({
+                    usable: !this.loading && this.loadFailure === null && this.store.hostOnline(this.hostId),
                     on: this.notifState()!.choices.details,
                     palette: this.palette,
                     language: this.strings.language,

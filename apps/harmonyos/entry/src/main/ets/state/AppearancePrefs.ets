@@ -136,6 +136,31 @@ export function writeStoredStringListPref(key: string, values: string[]): void {
   writeAppearancePref(key, JSON.stringify(values));
 }
 
+// A setting that controls a later action needs a durable write. Restore the cached
+// value too, so flushing another preference cannot commit a failed change.
+export async function saveAppearancePref(key: string, value: string | boolean): Promise<boolean> {
+  const prefs = storage;
+  if (prefs === undefined) return false;
+  try {
+    const existed = prefs.hasSync(key);
+    const previous = prefs.getSync(key, value);
+    prefs.putSync(key, value);
+    try {
+      await prefs.flush();
+      return true;
+    } catch {
+      if (prefs.getSync(key, '') === value) {
+        if (existed) prefs.putSync(key, previous);
+        else prefs.deleteSync(key);
+        await prefs.flush();
+      }
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
 export function writeAppearancePref(key: string, value: string | number | boolean): void {
   if (storage === undefined) {
     return;

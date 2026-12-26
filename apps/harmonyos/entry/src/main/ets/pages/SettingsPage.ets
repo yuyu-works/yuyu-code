@@ -45,6 +45,7 @@ import {
 } from '@yuyu/kit';
 import { AccountAvatar, AccountLimitBar, AccountPill } from '../components/AccountParts';
 import { HostIcon } from '../components/HostIcon';
+import { HostNotificationSources } from '../components/HostNotificationSources';
 import { NotificationSoundRows } from '../components/NotificationSoundRows';
 import { soundSectionNote, soundSectionTitle } from '../yuyu/YuyuSoundText';
 import { AccountPage, companyAccountView } from './AccountPage';
@@ -2870,45 +2871,13 @@ export struct SettingsPage {
         textSizeIndex: this.store.textSizeIndex,
       });
       Column() {
-        if (this.store.hosts.length === 0) {
-          Text(this.isZh() ? '还没有已配对的电脑' : 'No paired computers yet')
-            .fontSize(scaledFont(14, this.store.textSizeIndex))
-            .fontColor(this.livePalette().ink3)
-            .padding(14)
-            .width('100%');
-        } else {
-          ForEach(this.store.hosts, (host: HostSummary, idx: number) => {
-            if (idx > 0) {
-              this.RowDivider();
-            }
-            Row({ space: 12 }) {
-              Stack() {
-                HostIcon({
-                  platform: host.platform,
-                  iconSize: 20,
-                  tint: host.connection === 'offline' ? this.livePalette().ink3 : this.livePalette().ink,
-                });
-              }
-              .width(24);
-              Text(host.name)
-                .fontSize(scaledFont(16, this.store.textSizeIndex))
-                .fontColor(this.livePalette().ink)
-                .layoutWeight(1)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis });
-              Text(host.connection === 'offline' ? this.strings.connectionOffline : this.strings.youOn)
-                .fontSize(scaledFont(13.5, this.store.textSizeIndex))
-                .fontColor(this.livePalette().ink3);
-              YuyuIcon({ icon: 'chevron-right', iconSize: 16, tint: this.livePalette().faint });
-            }
-            .width('100%')
-            .padding({ left: 14, right: 14, top: 13, bottom: 13 })
-            .onClick((): void => {
-              this.notifHostId = host.id;
-              this.openSub('hostNotifications');
-            });
-          }, (host: HostSummary): string => `notif-${host.id}`);
-        }
+        HostNotificationSources({
+          store: this.store, palette: this.livePalette(), strings: this.strings,
+          openDetails: (hostId: string): void => {
+            this.notifHostId = hostId;
+            this.openSub('hostNotifications');
+          },
+        });
       }
       .groupCard();
 

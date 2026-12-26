@@ -16,6 +16,9 @@ type SendRequest = (
 ) => Promise<void>;
 
 const REQUEST_TIMEOUT_MS: Map<string, number> = new Map<string, number>([
+  ['settings.get', 60000], ['settings.update', 60000],
+  ['notifications.get', 60000], ['notifications.set', 60000],
+  ['memory.overview', 60000], ['memory.setEnabled', 60000], ['memory.setBotEnabled', 60000],
   ['agents.draftReport', 60000],
   ['sessions.open', 120000],
   ['sessions.importBatch', 120000],

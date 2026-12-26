@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { openApp } from './app-store.mjs';
+import { load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import { HostSessions } from '../main/ets/state/HostSessions.ts';
 import { parseHostSettings, parseInstalledPlugin, parseRelayRegionSamples } from '../main/ets/state/HostAdminProtocol.ts';
@@ -883,4 +885,168 @@ test('phone events ignore revoked pairings and computers from another account', 
   store.showHost({ ...host, account: 'current' }, 'connected');
   assert.match(phoneLog(store), /connection connected$/);
   assert.doesNotMatch(phoneLog(store), /private-name|current|old/);
+});
+
+test('settings preserve false and non-preset Git limits and ignore replies older than an event', () => {
+  const wire = new LiveSessions('h1', 'Mac');
+  for (const n of [1, 4, 20, -1, 0, 1.2, 21, '3', undefined]) {
+    const st = parseHostSettings({ general: { strictPermissions: false, agentPasswords: false },
+      git: { backgroundFetch: false, autoFixMaxFailures: n } });
+    assert.equal(st.general.strictPermissions, false);
+    assert.equal(st.general.agentPasswords, false);
+    assert.equal(st.git.backgroundFetch, false);
+    assert.equal(st.git.autoFixMaxFailures, [1, 4, 20].includes(n) ? n : undefined);
+  }
+  assert.equal(parseHostSettings({}).general.strictPermissions, undefined);
+  assert.equal(parseHostSettings({}).git.backgroundFetch, undefined);
+  const stale = wire.getHostSettings();
+  const patch = { general: { agentPasswords: false } };
+  assert.deepEqual(wire.updateHostSettings(patch).params, { patch });
+  assert.equal(wire.receive({ type: 'settings.changed', settings: patch }).hostSettings.general.agentPasswords, false);
+  assert.equal(wire.receive({ type: 'response', id: stale.id, result: { general: { agentPasswords: true } } }).hostSettings, undefined);
+});
+
+function notifications(disk, computers, account = 'a') {
+  const prefs = load('state/AppearancePrefs.ets', { preferences: { getPreferencesSync: () => ({
+    getSync: (k, fallback) => disk.get(k) ?? fallback, hasSync: k => disk.has(k),
+    putSync: (k, v) => disk.set(k, v), deleteSync: k => disk.delete(k),
+    flush: async () => { if (disk.fail) throw new Error('full'); },
+  }) } });
+  prefs.initializeAppearancePrefs({});
+  const { store } = openApp(disk, { ...prefs, LiveHost: { forgetHost: async () => {} }, accountSession: { state: { status: 'signedIn', reading: { account: { id: account } } } } });
+  store.hosts = Object.keys(computers).map(id => ({ id, name: id, signal: 'connected', connection: 'direct' }));
+  const sent = [];
+  for (const [hostId, choices] of Object.entries(computers)) {
+    const client = new HostSessions(hostId, hostId, async (raw) => {
+      const { id, method, params } = JSON.parse(raw);
+      if (method === 'notifications.set') {
+        sent.push({ hostId, params });
+        Object.assign(choices, params.choices);
+        if (disk.drop) throw new Error('Request cancelled');
+      }
+      client.receive({ id, type: 'response', result: { choices: structuredClone(choices) } });
+    }, update => store.receiveUpdate(hostId, update));
+    store.clients.set(hostId, client);
+  }
+  return { store, sent, read: () => Promise.all(store.hosts.map(h => store.refreshHostNotificationState(h.id))) };
+}
+
+test('notification choices survive off and restart without touching another computer or delivery preferences', async () => {
+  const disk = new Map();
+  const off = { permission: false, turnEnded: false, errors: false, routines: false };
+  const computers = { h1: { ...off, tasks: true, muted: ['s1'], onlyAway: true, details: false }, h2: { ...off, errors: true } };
+  const phone = notifications(disk, computers);
+  assert.equal(phone.store.hostNotificationsEnabled('h1'), undefined);
+  await phone.read();
+  await phone.store.updateHostNotifications('h1', { turnEnded: true });
+  assert.equal(phone.store.hostNotificationsEnabled('h1'), true);
+  await phone.store.setHostNotificationsEnabled('h1', false);
+  assert.deepEqual(phone.sent[1], { hostId: 'h1', params: { choices: { ...off, tasks: false } } });
+  assert.equal(phone.store.hostNotificationsEnabled('h1'), false);
+  assert.equal(phone.store.hostNotificationsEnabled('h2'), true);
+  const reboot = notifications(disk, computers);
+  await reboot.read();
+  disk.drop = true;
+  await reboot.store.setHostNotificationsEnabled('h1', true);
+  assert.deepEqual(reboot.sent, [{ hostId: 'h1', params: { choices: { ...off, tasks: true, turnEnded: true } } }]);
+  assert.deepEqual(reboot.store.hostNotificationsByHost.h1.choices.muted, ['s1']);
+  assert.equal(computers.h1.details, false);
+  assert.equal(computers.h1.onlyAway, true);
+  assert.equal(computers.h2.errors, true);
+});
+
+test('a failed flush, unread or offline host never issues a notification write', async () => {
+  const disk = new Map();
+  disk.fail = true;
+  const phone = notifications(disk, { h1: { permission: true, turnEnded: false, errors: false, routines: false }, old: {} });
+  await phone.read();
+  await assert.rejects(phone.store.setHostNotificationsEnabled('h1', false));
+  assert.equal(phone.store.hostNotificationsEnabled('h1'), true);
+  assert.equal(phone.store.hostNotificationsEnabled('old'), undefined);
+  await phone.store.setHostNotificationsEnabled('old', true).catch(() => {});
+  phone.store.hosts = [];
+  await phone.store.setHostNotificationsEnabled('h1', false).catch(() => {});
+  assert.deepEqual(phone.sent, []);
+  assert.equal(disk.size, 0);
+});
+
+test('notification restore uses supported choices from peers or defaults when the saved types are unavailable', async () => {
+  const disk = new Map();
+  const off = { permission: false, turnEnded: false, errors: false, routines: false };
+  const computers = { h1: { ...off, tasks: true }, h2: { ...off, routines: true } };
+  const phone = notifications(disk, computers);
+  await phone.read();
+  await phone.store.setHostNotificationsEnabled('h1', false);
+  const switched = notifications(disk, computers, 'b');
+  await switched.read();
+  await switched.store.setHostNotificationsEnabled('h1', true);
+  assert.deepEqual(switched.sent[0].params, { choices: { ...off, tasks: false, routines: true } });
+  const older = notifications(disk, { h1: { ...off } });
+  await older.read();
+  await older.store.setHostNotificationsEnabled('h1', true);
+  assert.deepEqual(older.sent[0].params, { choices: { permission: true, turnEnded: true, errors: true, routines: false } });
+});
+
+test('empty notification sources explain system denial without requesting permission', () => {
+  const { store } = notifications(new Map(), {});
+  const { HostNotificationSources } = load('components/HostNotificationSources.ets', {
+    scaledFont: n => n, emptyNotificationSnapshot: () => ({ loaded: true, enabled: false }),
+    notificationController: { refreshPermission: async () => false },
+  });
+  const page = open(HostNotificationSources, { store, palette: {}, strings: { language: 'en' } });
+  assert.match(textOn(page), /System notifications are off/);
+  assert.match(textOn(page), /No paired computers/);
+});
+
+test('forgetting a pairing clears notification choices for that computer across accounts', async () => {
+  const disk = new Map();
+  const off = { permission: false, turnEnded: false, errors: false, routines: false };
+  for (const owner of ['a', 'b']) {
+    const phone = notifications(disk, { h1: { ...off, tasks: true } }, owner);
+    await phone.read();
+    await phone.store.setHostNotificationsEnabled('h1', false);
+  }
+  const phone = notifications(disk, { h1: { ...off }, h2: { ...off, routines: true } });
+  await phone.read();
+  await phone.store.setHostNotificationsEnabled('h2', false);
+  phone.store.unreadableHostIds = ['h1'];
+  phone.store.removableHostIds = ['h1'];
+  assert.equal(await phone.store.removeUnreadableHosts(), null);
+  const paired = notifications(disk, { h1: { ...off, tasks: false }, h2: { ...off } }, 'b');
+  await paired.read();
+  await paired.store.setHostNotificationsEnabled('h1', true);
+  assert.equal(paired.sent[0].params.choices.tasks, false);
+  assert.equal(disk.size, 1);
+});
+
+test('the notification source tracks the detail page, offline state and reconnect', async () => {
+  const kit = await import('../../../yuyu_kit/src/main/ets/index.ts');
+  const copy = await import('../main/ets/yuyu/YuyuServerCopy.ts');
+  const choices = { permission: true, turnEnded: false, errors: false, routines: false, muted: ['s1'] };
+  const { store, sent } = notifications(new Map(), { h1: choices });
+  const { NotificationSource } = load('components/HostNotificationSources.ets', { ...kit, ...copy });
+  const { HostNotificationsSettingsPage } = load('pages/HostNotificationsSettingsPage.ets', { ...kit, ...copy });
+  const tick = () => new Promise(setImmediate);
+  const props = { store, hostId: 'h1', palette: {}, strings: { language: 'en', connectionOffline: 'Offline' } };
+  const source = open(NotificationSource, props);
+  assert.equal(source.reading, 'loading');
+  await tick();
+  assert.equal(source.reading, 'ready');
+  const detail = open(HostNotificationsSettingsPage, props);
+  await tick();
+  await detail.toggleKind('permission', false);
+  await detail.toggleKind('tasks', true);
+  assert.deepEqual(sent, [{ hostId: 'h1', params: { choices: { permission: false } } }]);
+  assert.equal(store.hostNotificationsEnabled('h1'), false);
+  store.hosts[0].signal = 'offline';
+  store.notifyHostConnectionChanged('h1');
+  assert.equal(source.status(), 'Offline');
+  choices.errors = true;
+  store.hosts[0].signal = 'connected';
+  store.notifyHostConnectionChanged('h1');
+  await tick();
+  assert.equal(store.hostNotificationsEnabled('h1'), true);
+  assert.deepEqual(detail.notifState().choices.muted, ['s1']);
+  source.aboutToDisappear();
+  detail.aboutToDisappear();
 });

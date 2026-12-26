@@ -237,6 +237,11 @@ import {
   HostEnvironmentInfo,
   HostInboxStatus,
   HostLoad,
+  enabledNotificationKinds,
+  HostNotificationChoices,
+  notificationPatchMatches,
+  notificationKindsPatch,
+  offeredNotificationKinds,
   HostNotificationsPatch,
   HostNotificationsState,
   HostRelayCapabilities,
@@ -755,7 +760,7 @@ import {
   APPEARANCE_KEY_RUNNING_SEND_MODE, APPEARANCE_KEY_STAR_RECORD, APPEARANCE_KEY_TEXT_SIZE_FOLLOWS_SYSTEM,
   APPEARANCE_KEY_TEXT_SIZE_INDEX, APPEARANCE_KEY_THEME, deleteAppearancePref, loadAppearancePrefs, loadHomeFolds,
   loadStoredBooleanPref, loadStoredOptionalBooleanPref, loadStoredStringListPref, loadStoredStringPref,
-  writeAppearancePref,
+  saveAppearancePref, writeAppearancePref,
   writeHomeFolds, writeStoredStringListPref,
 } from './AppearancePrefs';
 import {
@@ -1554,6 +1559,7 @@ export class AppStore implements BotGrantLabelStore {
   hostSharingByHost: Record<string, SharingStatus> = {};
   hostPluginsByHost: Record<string, InstalledYuyuPlugin[]> = {};
   hostNotificationsByHost: Record<string, HostNotificationsState> = {};
+  private readonly notificationWrites: Set<string> = new Set();
   hostRichAgentsByHost: Record<string, RichAgentStatus[]> = {};
   hostEnvironmentByHost: Record<string, HostEnvironmentInfo> = {};
   hostAdminRevision: number = 0;
@@ -6434,7 +6440,12 @@ export class AppStore implements BotGrantLabelStore {
 
   async setMemoryEnabled(hostId: string, enabled: boolean): Promise<void> {
     const client = this.requireBotClient(hostId);
-    await client.call(client.wire.setMemoryEnabled(enabled));
+    await client.call(client.wire.setMemoryEnabled(enabled), undefined, this.hostWriteGuard(hostId));
+  }
+
+  async setBotMemoryEnabled(hostId: string, enabled: boolean): Promise<void> {
+    const client = this.requireBotClient(hostId);
+    await client.call(client.wire.setBotMemoryEnabled(enabled), undefined, this.hostWriteGuard(hostId));
   }
 
   async memoryImportScan(hostId: string): Promise<MemoryImportScan> {
@@ -9557,6 +9568,8 @@ export class AppStore implements BotGrantLabelStore {
     this.publishedArtifacts = new Map();
     this.sessionViewers = {};
     this.mutedSessionsByHost = {};
+    this.hostNotificationsByHost = {};
+    this.hostSettingsByHost = {};
     this.gitStatusByKey = {};
     this.sessionTerminalsByHost = {};
     this.sessionDevicesByHost = {};
@@ -12435,6 +12448,7 @@ export class AppStore implements BotGrantLabelStore {
         this.clients.get(id)?.setConnected(false);
         this.disconnectGitWatches(id);
         if (reason === 'removed' || reason === 'rejected') {
+          deleteAppearancePref(this.notificationChoicesKey(id));
           this.stopReadAhead(id);
           this.hostSummariesByHost.delete(id);
           this.deletedSessionsByHost.delete(id);
@@ -12829,7 +12843,9 @@ export class AppStore implements BotGrantLabelStore {
       // Paired again meanwhile, so the record is a good one now.
       if (this.savedHosts.has(id)) { continue; }
       try {
+        const choicesKey = this.notificationChoicesKey(id);
         await LiveHost.forgetHost(id);
+        deleteAppearancePref(choicesKey);
       } catch (error) {
         return (error as Error).message;
       }
@@ -13057,10 +13073,12 @@ export class AppStore implements BotGrantLabelStore {
 
   async removeHost(hostId: string): Promise<void> {
     if (this.isAppLocked()) return;
+    const choicesKey = this.notificationChoicesKey(hostId);
     try { await LiveHost.forgetHost(hostId); } catch {
       this.hostStorageError = true;
       return;
     }
+    deleteAppearancePref(choicesKey);
     if (this.hostFilesView?.hostId === hostId) this.hostFilesView = undefined;
     this.stopReadAhead(hostId);
     this.hostSummariesByHost.delete(hostId);
@@ -13552,10 +13570,58 @@ export class AppStore implements BotGrantLabelStore {
     if (summary !== undefined) this.showHost(host, this.signal(summary), summary.connectionReason);
   }
 
-  async updateHostSettingsPatch(hostId: string, patch: HostSettingsPatch): Promise<HostSettings | undefined> {
+  // Bind a confirmation to the pairing, account and unlocked connection that asked for it.
+  // HostLink also calls this right before the first frame, after any queued attachment.
+  private hostWriteGuard(hostId: string): () => boolean {
     const client = this.requireHostClient(hostId);
-    const res = await client.call(client.wire.updateHostSettings(patch));
-    return res.hostSettings;
+    const connection = this.hostConnectionGeneration(hostId);
+    const scope = currentHostStorageScope();
+    const session = accountSession.sessionGeneration;
+    const owner = accountSession.state.reading?.account.id;
+    const status = accountSession.state.status;
+    const pairedOwner = this.savedHosts.get(hostId)?.account;
+    const locks = securityLock.lockCount;
+    return (): boolean => this.foreground && !this.isAppLocked() && securityLock.lockCount === locks &&
+      this.hostOnline(hostId) && this.clients.get(hostId) === client && this.hostConnectionGeneration(hostId) === connection &&
+      scope === currentHostStorageScope() && session === accountSession.sessionGeneration &&
+      accountSession.state.status === status && accountSession.state.reading?.account.id === owner &&
+      this.savedHosts.get(hostId)?.account === pairedOwner &&
+      (pairedOwner === undefined || (status === 'signedIn' && owner === pairedOwner));
+  }
+
+  async updateHostSettingsPatch(
+    hostId: string, patch: HostSettingsPatch, active?: () => boolean,
+  ): Promise<HostSettings | undefined> {
+    const client = this.requireHostClient(hostId);
+    const strict = patch.general?.strictPermissions;
+    const passwords = patch.general?.agentPasswords;
+    if (active === undefined && strict === undefined && passwords === undefined) {
+      return (await client.call(client.wire.updateHostSettings(patch))).hostSettings;
+    }
+
+    const original = this.hostSettingsByHost[hostId];
+    const current = this.hostWriteGuard(hostId);
+    const valid = (): boolean => current() && active !== undefined && active() &&
+      original !== undefined && original === this.hostSettingsByHost[hostId];
+    const changed = this.effectiveAppLanguage() === 'zh-CN' ?
+      '当前电脑或设置已变更，请重新确认。' : 'The computer or its settings changed. Check again.';
+    if (!valid()) throw new Error(changed);
+    if (strict === false || passwords === true) {
+      const text = yuyuSecurityText(this.effectiveAppLanguage());
+      if (await securityLock.verifySensitiveAction(text.verificationRequired) !== 'success') {
+        throw new Error(text.verificationRequired);
+      }
+    }
+    if (!valid()) throw new Error(changed);
+    try {
+      await client.call(client.wire.updateHostSettings(patch), undefined, valid);
+    } catch (err) {
+      if (err instanceof HostCallError || !current()) throw err as Error;
+      // No receipt: the computer may already have applied the change.
+      await client.call(client.wire.getHostSettings());
+      if (!current() || original === this.hostSettingsByHost[hostId]) throw err as Error;
+    }
+    return this.hostSettingsByHost[hostId];
   }
 
   async setHostShellPath(hostId: string, shellPath: string): Promise<void> {
@@ -14110,16 +14176,80 @@ export class AppStore implements BotGrantLabelStore {
   }
 
   // Per-host Notification Choices
+  hostNotificationsEnabled(hostId: string): boolean | undefined {
+    const choices = this.hostNotificationsByHost[hostId]?.choices;
+    if (choices === undefined || offeredNotificationKinds(choices).length === 0) return undefined;
+    return enabledNotificationKinds(choices).length > 0;
+  }
+
+  // Keep every account's choices under the pairing so forgetting it removes them together.
+  // A private scope is 29 bytes and a host id is 43, within the 80-byte preference key limit.
+  private notificationChoicesKey(hostId: string): string {
+    return 'nf.' + currentHostStorageScope() + '.' + hostId;
+  }
+
+  async setHostNotificationsEnabled(hostId: string, on: boolean): Promise<void> {
+    const wasOn = this.hostNotificationsEnabled(hostId);
+    if (wasOn === undefined || wasOn === on || this.notificationWrites.has(hostId)) return;
+    const current = this.hostWriteGuard(hostId);
+    const state = this.hostNotificationsByHost[hostId];
+    const valid = (): boolean => current() && this.hostNotificationsByHost[hostId] === state;
+    if (!valid()) throw new Error('offline');
+    this.notificationWrites.add(hostId);
+    try {
+      const key = this.notificationChoicesKey(hostId);
+      const account = accountSession.state.status === 'signedIn' ? accountSession.state.reading?.account.id : '';
+      const prefix = JSON.stringify(account ?? '') + ':';
+      const saved = loadStoredStringListPref(key);
+      const peers: HostNotificationChoices[] = [];
+      let restore: string[] = [];
+      if (on) {
+        restore = saved.filter((item: string): boolean => item.startsWith(prefix))
+          .map((item: string): string => item.substring(prefix.length));
+        for (const host of this.hosts) {
+          if (host.id !== hostId && this.hostOnline(host.id) && this.hostNotificationsEnabled(host.id)) {
+            peers.push(this.hostNotificationsByHost[host.id].choices);
+          }
+        }
+      } else {
+        const keep = saved.filter((item: string): boolean => !item.startsWith(prefix));
+        for (const kind of enabledNotificationKinds(state.choices)) keep.push(prefix + kind);
+        if (!await saveAppearancePref(key, JSON.stringify(keep))) {
+          throw new Error(this.effectiveAppLanguage() === 'zh-CN' ?
+            '未能保存通知类型，已保留原设置。' : 'Could not save notification types. Your choices are unchanged.');
+        }
+      }
+      if (!valid()) throw new Error('offline');
+      const patch = notificationKindsPatch(state.choices, restore, peers, on);
+      await this.updateHostNotifications(hostId, patch, valid);
+      if (this.hostNotificationsEnabled(hostId) !== on) throw new Error(this.effectiveAppLanguage() === 'zh-CN' ?
+        '电脑未确认通知设置。' : 'The computer did not confirm the notification settings.');
+    } finally {
+      this.notificationWrites.delete(hostId);
+    }
+  }
+
   async refreshHostNotificationState(hostId: string): Promise<HostNotificationsState | undefined> {
     const client = this.requireHostClient(hostId);
     const res = await client.call(client.wire.getNotifications());
     return res.notificationsState;
   }
 
-  async updateHostNotifications(hostId: string, patch: HostNotificationsPatch): Promise<HostNotificationsState | undefined> {
+  async updateHostNotifications(
+    hostId: string, patch: HostNotificationsPatch, valid?: () => boolean,
+  ): Promise<HostNotificationsState | undefined> {
     const client = this.requireHostClient(hostId);
-    const res = await client.call(client.wire.setNotifications(patch));
-    return res.notificationsState;
+    const current = this.hostWriteGuard(hostId);
+    try {
+      const res = await client.call(client.wire.setNotifications(patch), undefined, valid ?? current);
+      return res.notificationsState ?? this.hostNotificationsByHost[hostId];
+    } catch (err) {
+      if (err instanceof HostCallError || !current()) throw err as Error;
+      const state = await this.refreshHostNotificationState(hostId);
+      if (state === undefined || !current()) throw err as Error;
+      if (!notificationPatchMatches(state.choices, patch)) throw err as Error;
+      return state;
+    }
   }
 
   // Agents, Harnesses, Providers & Environment

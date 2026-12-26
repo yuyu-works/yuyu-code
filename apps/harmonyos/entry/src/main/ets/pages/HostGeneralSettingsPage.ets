@@ -6,7 +6,7 @@
 // - Git default branch & worktree directory
 // - Usage alerts, Cloud features, Workflows toggles
 
-import type { HostSettings, IdleReleaseState, LightAgentChoice, RichAgentStatus } from '@yuyu/kit';
+import type { HostSettings, HostSettingsPatch, IdleReleaseState, LightAgentChoice, RichAgentStatus } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import type { ThemePalette } from '../theme/Palette';
 import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
@@ -21,11 +21,14 @@ import { yuyuRoutineText } from '../yuyu/YuyuRoutineText';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 
+type GeneralSwitch = 'strictPermissions' | 'agentPasswords' | 'backgroundFetch';
+type GeneralSetting = GeneralSwitch | 'autoFixMaxFailures';
+
 @Component
 export struct HostGeneralSettingsPage {
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   @ObjectLink store: AppStore;
-  @Prop hostId: string = '';
+  @Prop @Watch('switchHost') hostId: string = '';
   @Prop palette: ThemePalette;
   @Prop isDark: boolean = false;
   @Prop strings: YuyuStrings;
@@ -38,13 +41,42 @@ export struct HostGeneralSettingsPage {
   @State lightAgents: LightAgentChoice[] = [];
   @State saving: boolean = false;
 
+  @State changing: boolean = false;
+  @State fresh: boolean = false;
+  private visit: number = 0;
+  private stopWatching: () => void = () => {};
+
   aboutToAppear(): void {
-    void this.load();
+    this.stopWatching = this.store.onHostConnectionChange((id: string): void => {
+      if (id === '' || id === this.hostId) void this.load(false);
+    });
+    void this.load(true);
   }
 
-  private async load(): Promise<void> {
-    await this.store.loadHostAdminCore(this.hostId);
+  aboutToDisappear(): void {
+    this.visit++;
+    this.fresh = false;
+    this.stopWatching();
+  }
+
+  private switchHost(): void {
+    this.shellPathDraft = '';
+    this.defaultBranchDraft = '';
+    this.worktreeDirDraft = '';
+    void this.load(true);
+  }
+
+  private async load(initial: boolean): Promise<void> {
+    const visit = ++this.visit;
+    const id = this.hostId;
+    this.fresh = false;
+    const before = this.settings();
+    if (initial) await this.store.loadHostAdminCore(id);
+    else await this.store.refreshHostSettings(id);
+    if (visit !== this.visit || id !== this.hostId) return;
     const st = this.settings();
+    this.fresh = st !== undefined && st !== before;
+    if (!initial) return;
     if (st !== undefined) {
       this.shellPathDraft = st.general.shellPath;
       this.defaultBranchDraft = st.git.defaultBranch;
@@ -62,6 +94,45 @@ export struct HostGeneralSettingsPage {
     const _rev = this.store.hostAdminRevision;
     void _rev;
     return this.store.hostSettingsByHost[this.hostId];
+  }
+
+  private setting(field: GeneralSetting): boolean | number | undefined {
+    const st = this.settings();
+    if (field === 'strictPermissions') return st?.general.strictPermissions;
+    if (field === 'agentPasswords') return st?.general.agentPasswords;
+    if (field === 'backgroundFetch') return st?.git.backgroundFetch;
+    return st?.git.autoFixMaxFailures;
+  }
+
+  private canChange(): boolean {
+    return this.fresh && !this.changing && this.store.hostOnline(this.hostId);
+  }
+
+  private async changeSetting(field: GeneralSetting, next: boolean | number): Promise<void> {
+    const original = this.setting(field);
+    if (!this.canChange() || original === undefined || original === next) return;
+    const id = this.hostId;
+    const visit = this.visit;
+    const active = (): boolean => visit === this.visit && id === this.hostId && this.setting(field) === original;
+    const patch: HostSettingsPatch = {};
+    if (field === 'autoFixMaxFailures') {
+      if (typeof next !== 'number' || ![1, 2, 3, 5, 10, 20].includes(next)) return;
+      patch.git = { autoFixMaxFailures: next };
+    } else {
+      if (typeof next !== 'boolean') return;
+      if (field === 'backgroundFetch') patch.git = { backgroundFetch: next };
+      else if (field === 'strictPermissions') patch.general = { strictPermissions: next };
+      else patch.general = { agentPasswords: next };
+    }
+    this.changing = true;
+    try {
+      await this.store.updateHostSettingsPatch(id, patch, active);
+      if (visit === this.visit && this.setting(field) !== next) {
+        throw new Error(yuyuUiCopy(this.strings.language).saveFailed);
+      }
+    } finally {
+      this.changing = false;
+    }
   }
 
   private enabledAgents(): RichAgentStatus[] {
@@ -101,6 +172,40 @@ export struct HostGeneralSettingsPage {
     }
   }
 
+  @Builder
+  private SwitchRow(field: GeneralSwitch) {
+    Row({ space: 10 }) {
+      Column({ space: 2 }) {
+        Text(this.switchTitle(field))
+          .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink);
+        Text(this.switchNote(field))
+          .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
+      }.alignItems(HorizontalAlign.Start).layoutWeight(1);
+      HostSwitch({
+        label: this.switchTitle(field),
+        usable: this.canChange(),
+        on: this.setting(field) === true,
+        current: (): boolean => this.setting(field) === true,
+        change: (on: boolean): Promise<void> => this.changeSetting(field, on),
+        palette: this.palette, language: this.strings.language,
+      });
+    }.width('100%').padding({ left: 14, right: 14, top: 10, bottom: 10 });
+  }
+
+  private switchTitle(field: GeneralSwitch): string {
+    const zh = this.strings.language === 'zh-CN';
+    if (field === 'strictPermissions') return zh ? '严格权限' : 'Strict permissions';
+    if (field === 'agentPasswords') return zh ? '允许智能体输入密码' : 'Let agents type passwords';
+    return zh ? 'Git 后台获取' : 'Fetch Git updates in the background';
+  }
+
+  private switchNote(field: GeneralSwitch): string {
+    const zh = this.strings.language === 'zh-CN';
+    if (field === 'strictPermissions') return zh ? '执行只读以外的操作前先询问。' : 'Ask before any action beyond reading.';
+    if (field === 'agentPasswords') return zh ? '每次输入前仍会询问你。' : 'Agents still ask each time.';
+    return zh ? '定期从远程仓库获取更新。' : 'Check remote repositories periodically for changes.';
+  }
+
   build() {
     Column() {
       PageTitleBar({
@@ -115,6 +220,17 @@ export struct HostGeneralSettingsPage {
       Scroll() {
         Column({ space: 16 }) {
           if (this.settings() !== undefined) {
+            if (this.setting('strictPermissions') !== undefined || this.setting('agentPasswords') !== undefined) {
+              Column() {
+                if (this.setting('strictPermissions') !== undefined) {
+                  this.SwitchRow('strictPermissions');
+                }
+                if (this.setting('agentPasswords') !== undefined) {
+                  this.SwitchRow('agentPasswords');
+                }
+              }.borderRadius(14).backgroundColor(this.palette.card).width('100%');
+            }
+
             // Core toggles
             Column() {
               Row({ space: 10 }) {
@@ -312,6 +428,29 @@ export struct HostGeneralSettingsPage {
               }
               .padding(14).borderRadius(14).backgroundColor(this.palette.card)
               .border({ width: 0.5, color: this.palette.line }).width('100%');
+            }
+
+            if (this.setting('backgroundFetch') !== undefined || this.setting('autoFixMaxFailures') !== undefined) {
+              Column() {
+                if (this.setting('backgroundFetch') !== undefined) {
+                  this.SwitchRow('backgroundFetch');
+                }
+                if (this.setting('autoFixMaxFailures') !== undefined) {
+                  Row({ space: 10 }) {
+                    Text(this.strings.language === 'zh-CN' ? '自动修复连续失败上限' : 'Consecutive AutoFix failure limit')
+                      .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink).layoutWeight(1);
+                    Button(String(this.setting('autoFixMaxFailures')))
+                      .fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
+                      .enabled(this.canChange())
+                      .bindMenu([1, 2, 3, 5, 10, 20].map((n: number): MenuElement => {
+                        return {
+                          value: String(n),
+                          action: (): void => toastFailure(this.changeSetting('autoFixMaxFailures', n), this.strings.language),
+                        };
+                      }));
+                  }.padding(14).width('100%');
+                }
+              }.borderRadius(14).backgroundColor(this.palette.card).width('100%');
             }
 
             // Shell PATH & Git fields

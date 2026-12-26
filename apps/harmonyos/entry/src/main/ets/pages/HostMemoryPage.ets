@@ -45,6 +45,8 @@ import type {
   MemoryScope,
   PluginMemoryBackendInfo,
 } from '@yuyu/kit';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
+import type { HostWireEvent } from '../state/LiveSessions';
 import type { AppStore } from '../state/AppStore';
 import type { ThemePalette } from '../theme/Palette';
 import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
@@ -90,7 +92,7 @@ interface ProviderPickerOption {
 export struct HostMemoryPage {
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   @ObjectLink store: AppStore;
-  @Prop hostId: string = '';
+  @Prop @Watch('changeHost') hostId: string = '';
   @Prop palette: ThemePalette;
   @Prop isDark: boolean = false;
   @Prop strings: YuyuStrings;
@@ -122,11 +124,39 @@ export struct HostMemoryPage {
   private searchTimerId: number = -1;
   private entriesLoadGen: number = 0;
 
+  @State writingMemory: boolean = false;
+  @State overviewReady: boolean = false;
+  private overviewSeq: number = 0;
+  private visit: number = 0;
+  private stopMemory: () => void = () => {};
+  private stopConnection: () => void = () => {};
+
+  private changeHost(): void {
+    this.visit++;
+    this.overview = null;
+    this.entriesLoadGen++;
+    void this.reloadAll();
+  }
+
   aboutToAppear(): void {
+    this.stopMemory = this.store.onHostEvent((id: string, event: HostWireEvent): void => {
+      if (id === this.hostId && event.type === 'memory.changed') void this.reloadAll(this.overview === null);
+    });
+    this.stopConnection = this.store.onHostConnectionChange((id: string): void => {
+      if (id !== '' && id !== this.hostId) return;
+      this.visit++;
+      this.overviewSeq++;
+      this.overviewReady = false;
+      if (this.store.hostOnline(this.hostId)) void this.reloadAll(this.overview === null);
+    });
     void this.reloadAll();
   }
 
   aboutToDisappear(): void {
+    this.visit++;
+    this.overviewSeq++;
+    this.stopMemory();
+    this.stopConnection();
     this.clearSearchTimer();
     this.entriesLoadGen++;
   }
@@ -205,12 +235,18 @@ export struct HostMemoryPage {
     }
   }
 
-  private async reloadAll(): Promise<void> {
-    this.loading = true;
+  private async reloadAll(entries: boolean = true): Promise<void> {
+    const seq = ++this.overviewSeq;
+    const id = this.hostId;
+    this.overviewReady = false;
+    if (entries) this.loading = true;
     this.errorText = '';
     try {
-      const ov = await this.store.memoryOverview(this.hostId);
+      const ov = await this.store.memoryOverview(id);
+      if (seq !== this.overviewSeq || id !== this.hostId) return;
       this.overview = ov;
+      this.overviewReady = true;
+      if (!entries) return;
       if (!this.initializedExpansion) {
         this.initializedExpansion = true;
         this.perLayerExpanded = countMemoryLayerOverrides(resolveMemoryProvidersConfig(ov)) > 0;
@@ -224,9 +260,10 @@ export struct HostMemoryPage {
       }
       await this.loadScopeEntries(false);
     } catch (err) {
+      if (seq !== this.overviewSeq) return;
       this.errorText = err instanceof Error ? err.message : hostAdminStrings(this.strings.language).hostOfflineNotice;
     } finally {
-      this.loading = false;
+      if (seq === this.overviewSeq) this.loading = false;
     }
   }
 
@@ -324,9 +361,29 @@ export struct HostMemoryPage {
       e.body.toLowerCase().includes(q));
   }
 
-  private async toggleEnabled(next: boolean): Promise<void> {
-    await this.store.setMemoryEnabled(this.hostId, next);
-    await this.reloadAll();
+  private async toggleEnabled(next: boolean, bot: boolean = false): Promise<void> {
+    const current = (): boolean | undefined => bot ? this.overview?.botEnabled : this.overview?.enabled;
+    if (!this.overviewReady || this.writingMemory || current() === undefined || current() === next) return;
+    const id = this.hostId;
+    const visit = this.visit;
+    this.writingMemory = true;
+    try {
+      let failure: Error | undefined = undefined;
+      try {
+        if (bot) await this.store.setBotMemoryEnabled(id, next);
+        else await this.store.setMemoryEnabled(id, next);
+      } catch (err) {
+        failure = err as Error;
+      }
+      if (visit !== this.visit || id !== this.hostId) return;
+      await this.reloadAll(false);
+      if (visit !== this.visit || id !== this.hostId) return;
+      if (!this.overviewReady || current() !== next) {
+        throw failure ?? new Error(yuyuUiCopy(this.strings.language).saveFailed);
+      }
+    } finally {
+      this.writingMemory = false;
+    }
   }
 
   private async applyProvidersConfig(nextConfig: MemoryProvidersConfig, toastText?: string): Promise<void> {
@@ -719,6 +776,7 @@ export struct HostMemoryPage {
                   .fontColor(this.palette.ink)
                   .layoutWeight(1);
                 HostSwitch({
+                  usable: this.overviewReady && !this.writingMemory,
                   on: this.overview?.enabled === true,
                   palette: this.palette,
                   language: this.strings.language,
@@ -728,6 +786,26 @@ export struct HostMemoryPage {
               }
               .padding({ left: 14, right: 14, top: 10, bottom: 10 })
               .width('100%');
+
+              if (this.overview?.botEnabled !== undefined) {
+                Divider().color(this.palette.lineSubtle).margin({ left: 14 });
+                Row({ space: 10 }) {
+                  Column({ space: 2 }) {
+                    Text(this.strings.language === 'zh-CN' ? 'Bot 记忆' : 'Bot memory')
+                      .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink);
+                    Text(this.strings.language === 'zh-CN' ? '适用于这台电脑上的所有 Bot。' : 'Applies to all Bots on this computer.')
+                      .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
+                  }.alignItems(HorizontalAlign.Start).layoutWeight(1);
+                  HostSwitch({
+                    on: this.overview?.botEnabled === true,
+                    usable: this.overviewReady && !this.writingMemory,
+                    palette: this.palette,
+                    language: this.strings.language,
+                    current: (): boolean => this.overview?.botEnabled === true,
+                    change: (isOn: boolean): Promise<void> => this.toggleEnabled(isOn, true),
+                  });
+                }.padding({ left: 14, right: 14, top: 10, bottom: 10 }).width('100%');
+              }
 
               if (this.overview?.enabled === true && this.availableBackends().length === 0) {
                 Divider().color(this.palette.lineSubtle).margin({ left: 14 });

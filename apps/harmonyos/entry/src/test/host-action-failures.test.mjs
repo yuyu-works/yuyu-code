@@ -243,3 +243,114 @@ test('a computer that drops the connection to restart as asked did not refuse', 
   assert.deepEqual([told, mac.store.hostUpdateErrorByHost.h1], [[], undefined]);
   assert.ok(textOn(page).includes(copy.updateRestarting));
 });
+
+const { HostGeneralSettingsPage } = load('pages/HostGeneralSettingsPage.ets', parts);
+
+async function computerSettings() {
+  const auth = Promise.withResolvers();
+  const lock = { isLocked: false, lockCount: 0, attempts: 0, verifySensitiveAction() {
+    this.attempts++;
+    return auth.promise;
+  } };
+  const account = { state: { status: 'signedIn', reading: { account: { id: 'one' } } }, sessionGeneration: 1 };
+  const { store } = openApp(new Map(), { securityLock: lock, accountSession: account });
+  const settings = { general: { strictPermissions: true, agentPasswords: false },
+    git: { defaultBranch: 'main', backgroundFetch: false, autoFixMaxFailures: 4 } };
+  const sent = [];
+  const mac = { store, lock, auth, account, settings, sent };
+  const client = new HostSessions('h1', 'Mac', async (raw, _bytes, _receive, canSend) => {
+    const { id, method, params } = JSON.parse(raw);
+    if (method === 'settings.update') {
+      if (mac.queue) await mac.queue.promise;
+      if (!canSend?.()) throw new Error('offline');
+      sent.push(params);
+      for (const [group, fields] of Object.entries(params.patch)) Object.assign(settings[group], fields);
+      if (mac.drop) throw new Error('Request cancelled');
+    }
+    if (method === 'settings.get') mac.reads = (mac.reads ?? 0) + 1;
+    client.receive({ type: 'response', id, result: structuredClone(settings) });
+  }, change => store.receiveUpdate('h1', change));
+  store.clients.set('h1', client);
+  store.loadHostAdminCore = async () => { await client.call(client.wire.getHostSettings()); };
+  store.fetchIdleRelease = async () => undefined;
+  store.fetchHostLightAgents = async () => [];
+  mac.page = await show(HostGeneralSettingsPage, mac);
+  mac.page.defaultBranchDraft = 'unsaved';
+  return mac;
+}
+
+for (const [field, loose] of [['strictPermissions', false], ['agentPasswords', true]]) {
+  test(`verify before relaxing ${field}, then send just the chosen permission once`, async () => {
+    const { page, lock, auth, sent } = await computerSettings();
+    await page.changeSetting(field, !loose);
+    assert.equal(lock.attempts, 0);
+    const change = page.changeSetting(field, loose);
+    await settled();
+    assert.equal(lock.attempts, 1);
+    assert.deepEqual(sent, []);
+    await page.changeSetting(field, loose);
+    auth.resolve('success');
+    await change;
+    assert.deepEqual(sent, [{ patch: { general: { [field]: loose } } }]);
+    await page.changeSetting(field, !loose);
+    assert.equal(lock.attempts, 1);
+    assert.deepEqual(sent[1], { patch: { general: { [field]: !loose } } });
+  });
+
+  test(`failed or stale verification never sends ${field}`, async () => {
+    for (const reason of ['busy', 'canceled', 'failed', 'unavailable', 'notEnrolled', 'locked', 'relocked',
+      'host', 'left', 'offline', 'reconnected', 'account', 'session', 'signedOut', 'value', 'queued']) {
+      const mac = await computerSettings();
+      const { page, store, lock, account, auth, sent } = mac;
+      const change = page.changeSetting(field, loose).catch(() => {});
+      if (reason === 'host') page.hostId = 'other';
+      if (reason === 'left') page.aboutToDisappear();
+      if (reason === 'locked') lock.isLocked = true;
+      if (reason === 'relocked') lock.lockCount++;
+      if (reason === 'offline') store.hosts = [];
+      if (reason === 'reconnected') store.connections.get('h1').connectionGeneration = 1;
+      if (reason === 'signedOut') account.state.status = 'signedOut';
+      if (reason === 'account') account.state.reading.account.id = 'two';
+      if (reason === 'session') account.sessionGeneration++;
+      if (reason === 'value') store.hostSettingsByHost.h1.general[field] = loose;
+      if (reason === 'queued') mac.queue = Promise.withResolvers();
+      auth.resolve(['busy', 'canceled', 'failed', 'unavailable', 'notEnrolled'].includes(reason) ? reason : 'success');
+      if (mac.queue) {
+        await settled();
+        page.aboutToDisappear();
+        mac.queue.resolve();
+      }
+      await change;
+      assert.equal(lock.attempts, 1, reason);
+      assert.deepEqual(sent, [], reason);
+    }
+  });
+}
+
+test('Git changes leave drafts alone and read back after a lost response', async () => {
+  const mac = await computerSettings();
+  mac.drop = true;
+  await mac.page.changeSetting('backgroundFetch', true);
+  await mac.page.changeSetting('autoFixMaxFailures', 5);
+  assert.equal(mac.reads, 3);
+  assert.equal(mac.lock.attempts, 0);
+  assert.equal(mac.page.defaultBranchDraft, 'unsaved');
+  assert.deepEqual(mac.sent, [{ patch: { git: { backgroundFetch: true } } },
+    { patch: { git: { autoFixMaxFailures: 5 } } }]);
+});
+
+test('never challenge unavailable permissions, or apply a late grant after a different settings snapshot', async () => {
+  const { page, store, lock, auth, sent } = await computerSettings();
+  const state = store.hostSettingsByHost.h1;
+  delete state.general.strictPermissions;
+  await page.changeSetting('strictPermissions', false);
+  lock.isLocked = true;
+  await page.changeSetting('agentPasswords', true).catch(() => {});
+  assert.equal(lock.attempts, 0);
+  lock.isLocked = false;
+  const change = page.changeSetting('agentPasswords', true).catch(() => {});
+  store.clients.get('h1').receive({ type: 'settings.changed', settings: structuredClone(state) });
+  auth.resolve('success');
+  await change;
+  assert.deepEqual(sent, []);
+});
