@@ -504,7 +504,13 @@ export function RemoteDesktopViewer({
 
   // Full screen, there is nothing of this app's to use a shortcut on but the bar.
   const capturing = captureShortcuts || (fullscreen.active && mode === 'control')
-  const showShortcutAccess = useSystemKeys(hostId, capturing, phase, mode)
+  const showShortcutAccess = useSystemKeys(
+    hostId,
+    capturing,
+    phase,
+    mode,
+    fullscreen.active ? 'fullscreen' : stageRef,
+  )
 
   const handleKeyDown = useCallback(
     (event: KeyboardEvent<HTMLDivElement>) => {

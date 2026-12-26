@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type RefObject } from 'react'
 import type { RemoteDesktopMode } from '@shared/remote-desktop'
 import {
   releaseRemoteDesktopInputs,
@@ -12,17 +12,25 @@ export function watchSystemKeys(
   phase: RemoteDesktopSessionPhase,
   mode: RemoteDesktopMode,
   needsAccess: (missing: boolean) => void,
+  scope: HTMLElement | 'fullscreen' | null,
 ): (() => void) | undefined {
   const keys = window.kettu.remoteDesktop.systemKeys
-  if (!keys || !capturing || phase !== 'live' || mode !== 'control') return
+  if (!keys || !capturing || phase !== 'live' || mode !== 'control' || !scope) return
+
+  const stage = scope === 'fullscreen' ? null : scope
+  const focused = () =>
+    !document.hidden && document.hasFocus() && (!stage || stage.contains(document.activeElement))
 
   let cancel: (() => void) | undefined
   function stop(): void {
     cancel?.()
     cancel = undefined
   }
+  const leaveStage = (event: FocusEvent): void => {
+    if (!stage?.contains(event.relatedTarget as Node | null)) stop()
+  }
   const update = (): void => {
-    if (document.hidden || !document.hasFocus()) return stop()
+    if (!focused()) return stop()
     if (cancel) return
     let active = true
     let sent = false
@@ -36,7 +44,7 @@ export function watchSystemKeys(
       if (event.type === 'ready') needsAccess(false)
       if (event.type === 'accessibility') needsAccess(true)
       if (event.type === 'stopped') release()
-      if (event.type === 'key' && !document.hidden && document.hasFocus()) {
+      if (event.type === 'key' && focused()) {
         sendRemoteDesktopKeyEvent(hostId, event.action, event, { captureShortcuts: true })
         sent = true
       }
@@ -46,11 +54,15 @@ export function watchSystemKeys(
       unsubscribe()
     }
   }
+  stage?.addEventListener('focusin', update)
+  stage?.addEventListener('focusout', leaveStage)
   window.addEventListener('focus', update)
   window.addEventListener('blur', stop)
   document.addEventListener('visibilitychange', update)
   update()
   return () => {
+    stage?.removeEventListener('focusin', update)
+    stage?.removeEventListener('focusout', leaveStage)
     window.removeEventListener('focus', update)
     window.removeEventListener('blur', stop)
     document.removeEventListener('visibilitychange', update)
@@ -63,11 +75,20 @@ export function useSystemKeys(
   capturing: boolean,
   phase: RemoteDesktopSessionPhase,
   mode: RemoteDesktopMode,
+  scope: RefObject<HTMLElement | null> | 'fullscreen',
 ): boolean {
   const [missing, setMissing] = useState(false)
   useEffect(
-    () => watchSystemKeys(hostId, capturing, phase, mode, setMissing),
-    [hostId, capturing, phase, mode],
+    () =>
+      watchSystemKeys(
+        hostId,
+        capturing,
+        phase,
+        mode,
+        setMissing,
+        scope === 'fullscreen' ? scope : scope.current,
+      ),
+    [hostId, capturing, phase, mode, scope],
   )
   return missing && phase === 'live' && mode === 'control'
 }
