@@ -15,6 +15,7 @@ import type { ControlOutcome } from '@shared/control'
 import type { ComputerAppDecision } from '@shared/computer-use'
 import type { PortDevice } from '@shared/remote/device'
 import type { BotGrantLevel } from '@shared/bots'
+import type { MappedDriveRoot } from '@shared/mapped-drive'
 import type { PermissionScope } from '@shared/routines'
 import type {
   AgentId,
@@ -191,6 +192,8 @@ export interface Turn {
   wakeAfterRestore?: true
   /** What must finish before the agent gets the prompt; the turn fails when it does. */
   ready?: Promise<void>
+  /** Whose message it opened with; not told of several that went as one. */
+  source?: TurnSource
   /** What it opened with, as it goes back to the queue when it has to wait for the user after all. */
   openedWith?: QueuedPrompt
   /** Whether its message goes to the agent (`giving`) or got there (`given`); unset before. */
@@ -406,6 +409,8 @@ export interface StartedModeAsk {
 export interface StartedModeHold {
   starter: ModeRank | null
   wanted: string | null
+  /** A plan explicitly selected for a retry, never inherited from the starter. */
+  explicitPlan?: true
   scope: StartedScope
   ceiling: ModeRank | null
   /**
@@ -656,8 +661,12 @@ export interface Live {
   originSaved: Promise<void> | null
   /** The origin of work sent out from the turn before the last one. */
   workOriginBefore: TurnOrigin | undefined
+  /** Whether that work was still the user's own before the last turn began. */
+  stillOwnBefore: boolean
+  /** The prompt that can start the user's work again if its very next turn retries it. */
+  unsentOwnEntryId: string | null
   /** That of the running turn without what its agent went on with by itself; null before that. */
-  workOriginAsked: { origin: TurnOrigin | undefined } | null
+  workOriginAsked: { origin: TurnOrigin | undefined; stillOwn: boolean } | null
   /**
    * The origin of the last turn's own prompts, whatever else ran beside it; undefined when unknown
    * or before the first turn since the session was loaded.
@@ -726,6 +735,8 @@ export interface Live {
   routineUserTakenOver: boolean
   /** Set while a Bot's message runs in this user session under `routineScope`, cleared at its end. */
   botTurn: boolean
+  /** The ceiling for each attempt, independent of the mode the owner picks for later. */
+  botTurnMode?: { optionId: string; mode: string }
   /** Someone outside's turn, or the background work it left: what it runs at, and what to put back. */
   outsideTurn: OutsideTurn | null
   /** A session another session's agent or a workflow started: what its mode is held to. */
@@ -808,7 +819,15 @@ export interface Live {
   sendNextInterSession: boolean
   /** Inter-session reports and tool messages waiting outside the user-visible composer queue. */
   pendingInterSession: QueuedPrompt[]
-  /** Micro-batch timer coalescing simultaneous inter-session reports into one delivery. */
+  /** Consecutive refusals to take the mode of this queued message. */
+  botModeRetry?: { id: string; failures: number }
+  /** A user's prompt must let this choice settle before restoring its own mode. */
+  preparingBotMode?: {
+    item: QueuedPrompt
+    plan: { optionId: string; mode: string }
+    ready: Promise<void>
+  }
+  /** Coalesces simultaneous reports or retries a Bot message once its delay expires. */
   interSessionTimer: ReturnType<typeof setTimeout> | null
   /** Serializes concurrent async inter-session steering/delivery attempts on this session. */
   deliveringInterSession: boolean
@@ -853,6 +872,12 @@ export interface Live {
   unreadSuggestTurnId: string | null
   /** Latest Codex model confirmed by a completed turn or resumed thread on this live session. */
   codexLastCompletedModel: string | null
+  /** Original launch mapping for interpreting relative paths, even after verification fails. */
+  launchMapping?: MappedDriveRoot | null
+  /** Verified Windows mapped drive root currently bound to this live session, if any. */
+  activeMappedDrive?: MappedDriveRoot | null
+  /** True once this live session has checked or emitted the plain-UNC CLAUDE.md info notice. */
+  uncClaudeMdNoticed?: boolean
 }
 
 export interface YuyuQueuedMeta {

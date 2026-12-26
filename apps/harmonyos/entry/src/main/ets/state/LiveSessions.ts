@@ -13,7 +13,7 @@ import type {
   CloudflareConnectionResult, ComputerAppChoice, ComputerUseStatus, ConfigChoice,
   ContentRefItem, ControlAskAnswer, DelegatedDaemon, DeviceAccessChoice, DeviceActivityEntry, DeviceReport,
   DiagnosticsStopRecordingResult, DiffFile, DiffLine, DiscoveryAnswerResult, FileDiffTooLargeReason,
-  DiscoveryRequestEvent, ElicitationFormValue, ExtensionChangeDecision, FromBotInfo, GenUiStateMap, GitHubStarState,
+  DeviceJoin, DiscoveryRequestEvent, ElicitationFormValue, ExtensionChangeDecision, FromBotInfo, GenUiStateMap, GitHubStarState,
   GitPanelChanges, GitPanelStatus, HostDetails, HostDiagnosticsStatus, HostEnvironmentInfo,
   HostInboxStatus, HostLoad, HostNotificationsPatch, HostNotificationsState,
   HostSettings, HostSettingsPatch, HostUpdateStatus, IdleReleaseState, ImageBlobRef, ImportableSession,
@@ -22,7 +22,7 @@ import type {
   MemoryImportResult, MemoryImportScan, MemoryImportSource, MemoryListResult, MemoryOverview, MemoryProvidersConfig, MemoryScope, MoveQueuedResult, NewWorktree, NoProject,
   OutlineEntry, OutputSpeed, OutputSpeedFirstToken, OutputSpeedReading, OutputSpeedSample, OutputSpeedTotals, OwnRelayCheck,
   PendingSessionProvider, PermissionOption,
-  PlanProgress, PlanStep, ProblemReportOutcome, Project, ProjectHooksChoice, ProjectIcon, ProjectMcpChoice,
+  PlanProgress, PlanStep, ProblemReportOutcome, Project, ProjectFolderList, ProjectHooksChoice, ProjectIcon, ProjectMcpChoice,
   ProjectRepository, ProjectWorktreeSettings, PromptCacheDrop, PromptCacheDropReason, PullRequestRef,
   QuestionAnswer, QuestionChoice, QuestionPrompt, QuestionResult, QueuedMessage, RelayRegionSample, RelayRoutingMode, ReportContext,
   ReportExtra, ReportRange, RetrySwitchAgentParams, RichAgentStatus, Routine,
@@ -44,7 +44,7 @@ import {
   botRoutineTitle, buildAgentInboxLaterParams, buildAgentInboxListParams, buildAgentInboxMarkReadParams, buildMoveQueuedParams, commandOfInput,
   DEFAULT_WORKTREE_BRANCH_TEMPLATE, emptyReplies, encodeProjectIcon, MOVE_QUEUED_METHOD, normalizeFileDiffTooLargeReason, parseAgentInboxChangedEvent, parseAgentInboxCountResult,
   parseAgentInboxItemResult, parseAgentInboxListResult, parseExtensionChangeEntry, parseHostMessage, parseMoveQueuedResult, parseNoticeMessages,
-  parsePendingConfig, parsePermissionRisk, parsePermissionRuleMeta, parseProjectIcon, parseQuestionEnd, parseRequestTexts,
+  parseDeviceJoin, parsePendingConfig, parsePermissionRisk, parsePermissionRuleMeta, parseProjectIcon, parseQuestionEnd, parseRequestTexts,
   parseSessionBrowserTabs, parseSessionComputerUseState, parseSshBuiltInTool, parseSummarySavedCommits, parseWorktreeHolds,
   parseWorktreeInspection, parseWorktreeKept, parseWorktreeSaved, permissionCommandOf, questionFirstLine, registerDecisionEntry,
   registerKettuEvent, registerSessionContinuesAt,
@@ -117,6 +117,8 @@ import {
   parseIdleReleaseState, parseInstalledPlugins, parseOwnRelayCheck, parseRelayRegionSamples,
   parseSharingStatus, parseSubmittedReport,
 } from './HostAdminProtocol';
+import { validSubscriptionDay } from './UsageSubscriptions';
+import type { SubscriptionChange } from './UsageSubscriptions';
 import {
   parseClaudeSettings, parseHostEnvironment,
   parseLightAgents, parseRichAgentList, parseRichAgentStatus,
@@ -137,7 +139,7 @@ import {
 import type { RawSessionThreadState } from './DraftTypes';
 import { parseAutoCompactSettings } from './SessionInfoModel';
 import type { AutoCompactSettings } from './SessionInfoModel';
-import { parseForwardsChangedEvent, parseInboxChangedEvent } from './RemoteFilesSyncProtocol';
+import { parseForwardsChangedEvent, parseHostFsRoots, parseInboxChangedEvent } from './RemoteFilesSyncProtocol';
 import { messageContent, OptimisticSend } from './OptimisticSend';
 import type { OptimisticReceipt } from './OptimisticSend';
 import { withSessionChanges } from './SessionUpdates';
@@ -277,6 +279,9 @@ export interface GitFileDiffResult {
 
 export interface HostFileList {
   paths: string[];
+  folders?: string[];
+  ignored?: string[];
+  ignoredFolders?: string[];
   truncated: boolean;
 }
 
@@ -606,6 +611,8 @@ export interface LiveSessionUpdate {
   gitChanges?: GitChangedFile[];
   gitFileDiff?: GitFileDiffResult;
   fileList?: HostFileList;
+  projectFolder?: ProjectFolderList;
+  homeFolder?: string;
   fileContent?: HostFileContent;
   terminals?: HostTerminalInfo[];
   mobileDevices?: HostMobileDevice[];
@@ -637,6 +644,7 @@ export interface LiveSessionUpdate {
   modelRequestsPage?: ModelRequestsPageData | null;
   modelRequestRawText?: string;
   mutedSessions?: string[];
+  deviceJoin?: DeviceJoin;
   discoveryEvent?: DiscoveryRequestEvent;
   pendingDiscovery?: DiscoveryRequestEvent | null;
   answerDiscoveryResult?: DiscoveryAnswerResult;
@@ -1248,16 +1256,22 @@ function mapGitFileDiff(value: unknown): GitFileDiffResult {
   return res;
 }
 
+function filePaths(value: Object[]): string[] {
+  const paths: string[] = [];
+  for (const item of value) {
+    const p = text(item);
+    if (p.length > 0) paths.push(p);
+  }
+  return paths;
+}
+
 function mapFileList(value: unknown): HostFileList {
   const raw = object(value);
-  const paths: string[] = [];
-  if (Array.isArray(raw.paths)) {
-    for (const item of raw.paths) {
-      const p = text(item);
-      if (p.length > 0) paths.push(p);
-    }
-  }
-  return { paths, truncated: raw.truncated === true };
+  const list: HostFileList = { paths: Array.isArray(raw.paths) ? filePaths(raw.paths) : [], truncated: raw.truncated === true };
+  if (Array.isArray(raw.folders)) list.folders = filePaths(raw.folders);
+  if (Array.isArray(raw.ignored)) list.ignored = filePaths(raw.ignored);
+  if (Array.isArray(raw.ignoredFolders)) list.ignoredFolders = filePaths(raw.ignoredFolders);
+  return list;
 }
 
 function mapFileContent(value: unknown): HostFileContent {
@@ -3239,11 +3253,12 @@ export class LiveSessions {
 
   createSession(agentId: string, projectPath: string | null, options: Record<string, string | boolean> = {},
     promptText?: string, preparedId?: string, attachments: AttachmentRecord[] = [], parentId?: string,
-    worktree?: NewWorktree, provider?: SessionProviderView | null): LiveSessionRequest {
+    worktree?: NewWorktree, provider?: SessionProviderView | null, role?: string): LiveSessionRequest {
     const params: WireObject = { agentId: identifier(agentId), projectPath, options };
     const content = messageContent(promptText ?? '', attachments);
     if (content.length > 0) params.prompt = content;
     if (preparedId !== undefined && preparedId.length > 0) params.preparedId = preparedId;
+    if (role !== undefined && role.length > 0) params.role = role;
     if (parentId !== undefined && parentId.length > 0) params.parentId = parentId;
     if (worktree !== undefined) {
       const wt: WireObject = { base: worktree.base };
@@ -3401,6 +3416,10 @@ export class LiveSessions {
     return this.request('files.list', { projectPath });
   }
 
+  listProjectFolder(projectPath: string, path: string): LiveSessionRequest {
+    return this.request('files.listFolder', { projectPath, path });
+  }
+
   readFile(projectPath: string, path: string): LiveSessionRequest {
     return this.request('files.read', { projectPath, path });
   }
@@ -3422,12 +3441,28 @@ export class LiveSessions {
     return this.request('fs.roots', {});
   }
 
-  fsListDir(path: string, includeHidden: boolean = false): LiveSessionRequest {
-    return this.request('fs.listDir', { path, includeHidden });
+  fsListDir(path: string, includeHidden: boolean = false, limit?: number): LiveSessionRequest {
+    const params: WireObject = { path, includeHidden };
+    if (limit !== undefined) params.limit = limit;
+    return this.request('fs.listDir', params);
   }
 
-  fsRead(path: string): LiveSessionRequest {
-    return this.request('fs.read', { path });
+  fsRead(path: string, asText: boolean = false): LiveSessionRequest {
+    return this.request('fs.read', { path, asText });
+  }
+
+  fsWrite(path: string, text: string, version: string | null): LiveSessionRequest {
+    return this.request('fs.write', { path, text, version });
+  }
+
+  fsDelete(paths: string[], permanently: boolean = false): LiveSessionRequest {
+    return this.request('fs.delete', permanently ? { paths, permanently } : { paths });
+  }
+
+  filesUpload(projectPath: string, path: string, replace: boolean = false): LiveSessionRequest {
+    const params: WireObject = { projectPath, path, source: { bytes: null } };
+    if (replace) params.replace = true;
+    return this.request('files.upload', params);
   }
 
   fsMkdir(path: string): LiveSessionRequest {
@@ -4303,6 +4338,20 @@ export class LiveSessions {
     return this.request('agents.refreshAccount', { agentId: identifier(agentId) });
   }
 
+  setAgentSubscription(agentId: string, change: SubscriptionChange): LiveSessionRequest {
+    const params: Record<string, Object | null> = { agentId: identifier(agentId) };
+    if (change.day === undefined && change.renews === undefined) throw new Error('Missing subscription change');
+    if (change.day !== undefined) {
+      if (change.day !== null && !validSubscriptionDay(change.day)) throw new Error('Invalid subscription day');
+      params['day'] = change.day;
+    }
+    if (change.renews !== undefined) {
+      if (change.renews !== null && typeof change.renews !== 'boolean') throw new Error('Invalid renewal choice');
+      params['renews'] = change.renews;
+    }
+    return this.request('agents.setSubscription', params);
+  }
+
   /** Saves a key for the agent, or for one of the providers it signs in to by itself. */
   setAgentApiKey(agentId: string, key: string, providerId?: string): LiveSessionRequest {
     if (providerId !== undefined && providerId.length > 0) {
@@ -4651,6 +4700,9 @@ export class LiveSessions {
       if (event.type === REMOTE_DISCOVERY_EVENT) {
         const discoveryEvent = parseDiscoveryRequestEvent(event.event);
         return discoveryEvent !== null ? { discoveryEvent } : {};
+      }
+      if (event.type === 'remote.deviceJoined') {
+        return { deviceJoin: parseDeviceJoin(event) };
       }
       if (event.type === 'remote.changed') {
         return { remoteChanged: (event.status ?? event) as Object | null };
@@ -5852,7 +5904,18 @@ export class LiveSessions {
     if (request.method === 'files.list') {
       return { fileList: mapFileList(result) };
     }
-    if (request.method === 'files.read') {
+    if (request.method === 'files.listFolder') {
+      const raw = object(result);
+      if (!Array.isArray(raw.files) || !Array.isArray(raw.folders)) throw new Error('Malformed folder listing');
+      return { projectFolder: {
+        files: filePaths(raw.files), folders: filePaths(raw.folders), truncated: raw.truncated === true,
+      } };
+    }
+    if (request.method === 'fs.roots') {
+      const roots = parseHostFsRoots(result);
+      return { homeFolder: roots.home || roots.roots.find(root => root.kind === 'home')?.path };
+    }
+    if (request.method === 'files.read' || request.method === 'fs.read') {
       return { fileContent: mapFileContent(result) };
     }
     if (request.method === 'terminals.list') {

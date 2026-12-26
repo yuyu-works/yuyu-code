@@ -166,9 +166,6 @@ import { DEFAULT_SETTINGS, piPermissionModesEnabled, type HostSettings } from '@
 import {
   runOf,
   serverFor,
-  serverName,
-  specInputs,
-  type CatalogServer,
   type MarketConnection,
   MARKET_NAME,
   type MarketServer,
@@ -526,6 +523,7 @@ import { TerminalRuns } from './host/terminal-runs'
 import { sweepLeftoverWritesLater } from './host/leftover-writes'
 import { stopForPairedHost } from './host/tool-stop'
 import { stopSessionTree } from './sessions/remote-cascade'
+import { MappedDriveResolver } from './mapped-paths'
 import { Projects } from './projects'
 import type { ProjectFolderChangeResult, ProjectFolderMove } from '@shared/project-move'
 import { stopAgyWorker } from './acp/agy-worker-client'
@@ -571,8 +569,6 @@ import { taskWorktreeRemoval } from './workflow/branch-worktrees'
 import { TaskEngine, type TaskSessionHooksRef, type WrittenDocument } from './workflow/engine'
 import {
   DEFAULT_WORKFLOW_STEP_AGENT,
-  keptTool,
-  type SuggestedTool,
   type WorkflowSettings,
   type TaskSummary,
   type TaskView,
@@ -583,6 +579,7 @@ import { createTaskGit } from './workflow/git'
 import { optionsOfPick, pickOfOptions, workflowAgents } from './workflow/host-agents'
 import { approveForAgent, saveForAgent } from './workflow/agent-approval'
 import { WorkflowLibrary, workflowsFile } from './workflow/library'
+import { WorkflowMarketTools } from './host/workflow-market-tools'
 import { WorkflowSuggestions, suggestionsFile } from './workflow/suggestions'
 import { needsYouBody } from './workflow/ask-user'
 import { publishWorkflowPrompt } from './workflow/prompts'
@@ -778,6 +775,7 @@ export class AgentHost {
   /** 主机上是否找到了设备工具；探测完成前为 null，按找到处理。 */
   private devicesFound: boolean | null = null
   readonly projects: Projects
+  private readonly mappedDrives: MappedDriveResolver
   /** The change of a project's folder under way, which holds every new run. */
   private readonly folderChange: HostFolderChange
   readonly scratch: ScratchFolders
@@ -2040,7 +2038,7 @@ export class AgentHost {
     })
     this.routineTools = new RoutineTools({
       list: () => this.routines.list(),
-      create: (draft, by) => this.routines.create(draft, by),
+      create: (draft, by, check) => this.routines.create(draft, by, check),
       update: (routineId, changes, by) => this.routines.update(routineId, changes, by),
       delete: (routineId) => this.routines.delete(routineId),
       runNow: async (routineId, by, sessionId) => {
@@ -2090,12 +2088,11 @@ export class AgentHost {
       },
       folder: (value) => this.projects.resolveDirectory(value).catch(() => null),
       ask: (sessionId, ask) => this.sessions.routineAsked(sessionId, ask, ROUTINE_WAIT_MS),
-      settle: (sessionId, entryId, outcome) =>
-        this.sessions.routineSettled(sessionId, entryId, outcome),
+      settle: (...args) => this.sessions.routineSettled(...args),
       directApply: (sessionId) => this.sessions.directConfigAccess(sessionId),
+      routineCreateTurn: (sessionId) => this.sessions.routineCreateTurn(sessionId),
       gate: (sessionId, action) => this.sessions.gate(sessionId, action),
-      recordApplied: (sessionId, ask, outcome) =>
-        this.sessions.routineApplied(sessionId, ask, outcome),
+      recordApplied: (...args) => this.sessions.routineApplied(...args),
     })
     const botLibrary = new BotLibrary({
       library: () => this.settings.marketplace,
@@ -2189,8 +2186,8 @@ export class AgentHost {
       listPlugins: () => this.plugins.list(),
       inspectPlugin: (source) => this.plugins.inspect(source, false, ['access']),
       pluginChanges: (token) => this.plugins.changes(token),
-      installPlugin: async (token) => {
-        const plugin = await this.plugins.install(token)
+      installPlugin: async (token, shown) => {
+        const plugin = await this.plugins.install(token, undefined, [], shown)
         await this.pluginScripts.whenReady()
         // A script stopped for crashing runs again once its folder is loaded again.
         if (plugin.contents.script) await this.pluginHost.enable(plugin.id)
@@ -2410,6 +2407,7 @@ export class AgentHost {
         }
       },
     })
+    this.mappedDrives = new MappedDriveResolver({ platform })
     this.scratch = new ScratchFolders(
       path.join(options.userDataPath, 'scratch'),
       platform,
@@ -2554,6 +2552,7 @@ export class AgentHost {
       publicFetch: publicNet,
       declaredLocal: (server) => this.plugins.declaresLocal(server),
       processes: { platform, trees: this.trees },
+      resolveLaunchPath: (folder) => this.resolveLaunchPath(folder),
     })
     this.mcpDiscovery = new McpDiscoveryService({
       seen: seenMcpFile(options.userDataPath, log),
@@ -2820,7 +2819,7 @@ export class AgentHost {
           settings: () => this.settings.computerUse,
           allowAppsDirectly: (sessionId) =>
             pluginOfCaller(sessionId) === null &&
-            (this.sessions.isSessionFullAccess(sessionId) ||
+            (this.sessions.accessTier(sessionId) === 'full' ||
               this.sessions.relaxedSurfaceAccess(sessionId)),
           turnRefusal: (sessionId) => this.sessions.computerRefusal(sessionId),
           sessionTitle: (sessionId) => this.sessions.title(sessionId) ?? 'Untitled',
@@ -3228,10 +3227,18 @@ export class AgentHost {
       readRemoteArtifact: (params) => this.bots.proxyRemoteArtifact(params),
       browserCall: (request, caller) => this.browserCall(request, caller),
       browserAccess: {
+        // A paired browser only knows session grants. Keep its existing policy until it
+        // can honor a single call, without widening what the peer saves.
+        tabScope: (id) => {
+          if (this.resolveBrowserTarget(id).kind === 'main') return 'once'
+          return this.sessions.isSessionFullAccess(id) || this.sessions.relaxedSurfaceAccess(id)
+            ? 'session'
+            : 'ask'
+        },
         fullAccess: (sessionId) =>
           isExternalStarter(sessionId) || pluginOfCaller(sessionId) !== null
             ? false
-            : this.sessions.isSessionFullAccess(sessionId) ||
+            : this.sessions.accessTier(sessionId) === 'full' ||
               this.sessions.relaxedSurfaceAccess(sessionId),
         uploadDirect: (sessionId) =>
           !isExternalStarter(sessionId) &&
@@ -3282,7 +3289,7 @@ export class AgentHost {
         fullAccess: (sessionId) =>
           isExternalStarter(sessionId) || pluginOfCaller(sessionId) !== null
             ? false
-            : this.sessions.isSessionFullAccess(sessionId) ||
+            : this.sessions.accessTier(sessionId) === 'full' ||
               this.sessions.relaxedSurfaceAccess(sessionId),
         physicalDirect: (sessionId) =>
           !isExternalStarter(sessionId) &&
@@ -3306,7 +3313,7 @@ export class AgentHost {
             planning,
             fullAccess:
               !planning &&
-              (this.sessions.isSessionFullAccess(sessionId) ||
+              (this.sessions.accessTier(sessionId) === 'full' ||
                 this.sessions.relaxedSurfaceAccess(sessionId)),
           }
         },
@@ -3699,6 +3706,7 @@ export class AgentHost {
       isOfficialDisabled: (agentId) => this.agentProviders?.isOfficialDisabled(agentId) ?? false,
       hasUsableBoundProvider: (agentId) => this.hasUsableBoundProviderFor(agentId),
       proxyHealth: this.proxyHealth,
+      resolveLaunchPath: (folder) => this.resolveLaunchPath(folder),
     })
     const routineHooks: RoutineSessionHooksRef = { current: null }
     const taskHooks: TaskSessionHooksRef = { current: null }
@@ -3733,6 +3741,7 @@ export class AgentHost {
       },
       takenByPullRequest: (projectPath, branch) =>
         this.git?.branchPullRequests(projectPath).has(branch) ?? false,
+      resolveLaunchPath: (folder, projectPath) => this.resolveLaunchPath(folder, projectPath),
       log,
     })
     this.idleRelease = new IdleRelease({
@@ -3900,6 +3909,7 @@ export class AgentHost {
       },
       protocolBridge: this.protocolBridge,
       projects: this.projects,
+      mappedDriveResolver: this.mappedDrives,
       scratch: this.scratch,
       worktrees: this.worktrees,
       stepGit: createTaskGit(this.execRunner.exec),
@@ -5136,6 +5146,7 @@ export class AgentHost {
         worktreeState: (sessionId) => this.sessions.worktreeState(sessionId),
         botWorktreeOf: (botId, sessionId) => this.sessions.botWorktreeOf(botId, sessionId),
         workOrigin: (sessionId) => this.sessions.workOrigin(sessionId),
+        turnWorkOrigin: (sessionId) => this.sessions.turnWorkOrigin(sessionId),
         workReceived: (sessionId) => this.sessions.workReceived(sessionId),
         turnOrigin: (sessionId) =>
           this.sessions.has(sessionId) ||
@@ -5664,6 +5675,12 @@ export class AgentHost {
         refresh: () => Promise.resolve(),
       },
     )
+    const workflowMarketTools = new WorkflowMarketTools(
+      this.marketCommunity,
+      this.marketCatalog,
+      this.marketSkills,
+      (call) => this.settingsCall(call),
+    )
     this.workflowSuggestions = new WorkflowSuggestions({
       file: cardsFile,
       dir: path.join(options.userDataPath, 'workflow-cards'),
@@ -5676,8 +5693,8 @@ export class AgentHost {
       tools: {
         kept: () => this.settings.marketplace,
         connected: (serverId) => this.marketConnections.view()[serverId]?.state === 'connected',
-        resolve: (kind, ref) => this.marketTool(kind, ref),
-        install: (tool) => this.installMarketTool(tool),
+        resolve: (kind, ref) => workflowMarketTools.resolve(kind, ref),
+        install: (tool) => workflowMarketTools.install(tool),
       },
       tasks: {
         start: (params, from, given) => this.tasks.start(params, from, given),
@@ -6266,12 +6283,25 @@ export class AgentHost {
    * The folders terminals may open in, sent when they change: the projects, discovered repository
    * roots, scratch folders and sessions' worktrees.
    */
+  private async resolveLaunchPath(folder: string, preferredProjectPath?: string): Promise<string> {
+    const resolved = await this.mappedDrives.resolveLaunchPath(
+      folder,
+      this.projects.mappedDriveRoots(preferredProjectPath),
+    )
+    return resolved.cwd
+  }
+
   private sendFolders(): void {
     const paths = [...this.projects.terminalPaths(), ...this.sessions.sessionFolders()]
-    const key = paths.join('\n')
+    const mappedRoots = this.projects.mappedDriveRoots()
+    const key = `${paths.join('\n')}\0${mappedRoots.map((root) => `${root.driveRoot}=${root.shareRoot}`).join('\n')}`
     if (key === this.sentFolders) return
     this.sentFolders = key
-    this.options.send({ type: 'host:projects', paths })
+    this.options.send({
+      type: 'host:projects',
+      paths,
+      ...(mappedRoots.length > 0 ? { mappedRoots } : {}),
+    })
   }
 
   private broadcast(event: HostEvent): void {
@@ -7081,113 +7111,6 @@ export class AgentHost {
     await this.agents.openCodeSkillsChanged()
   }
 
-  /**
-   * The Marketplace entry a workflow names a tool by, as its card shows it: a Kettu Marketplace
-   * listing, an MCP Registry server or a skill of the catalog; null when there is none.
-   */
-  private async marketTool(kind: 'mcp' | 'skill', ref: string): Promise<SuggestedTool | null> {
-    const listing = listingIdOf(ref)
-    if (kind === 'mcp') {
-      let server: CatalogServer | null
-      if (listing) {
-        const found = await this.marketCommunity.listing(listing)
-        server =
-          found.state === 'listed' && found.listing.kind === 'mcp-server' ? found.server : null
-      } else {
-        server = (await this.marketCatalog.search(ref)).items.find((s) => s.id === ref) ?? null
-      }
-      if (!server) return null
-      const setup =
-        server.spec.type === 'http' && server.spec.oauth
-          ? 'sign-in'
-          : specInputs(server.spec).some((input) => input.required)
-            ? 'keys'
-            : 'none'
-      return {
-        kind,
-        ref,
-        title: server.title,
-        description: server.description || null,
-        server,
-        skill: null,
-        setup,
-      }
-    }
-    if (listing) {
-      const found = await this.marketCommunity.listing(listing)
-      if (found.state !== 'listed' || found.listing.kind !== 'skill') return null
-      return {
-        kind,
-        ref,
-        title: found.listing.name,
-        description: found.listing.description || null,
-        server: null,
-        skill: { kind: 'kettu', id: listing },
-        setup: 'none',
-      }
-    }
-    const skill = (await this.marketSkills.skills()).catalog.find((s) => s.id === ref)
-    if (!skill) return null
-    return {
-      kind,
-      ref,
-      title: skill.name,
-      description: skill.description || null,
-      server: null,
-      skill: { kind: 'catalog', id: ref },
-      setup: 'none',
-    }
-  }
-
-  /**
-   * Installs a tool a workflow card's Start names, for every agent as the Marketplace installs by
-   * default, or turns on the one Kettu keeps off. The change is an edit of the list its owner
-   * holds, so it never writes over another install made meanwhile.
-   */
-  private async installMarketTool(tool: SuggestedTool): Promise<void> {
-    const { marketplace } = (await this.settingsCall({ kind: 'read' })).file
-    if (tool.kind === 'skill') {
-      const own = keptTool(marketplace.skills, tool.ref)
-      if (own?.on) return
-      let entry: MarketSkill
-      if (own) {
-        entry = { ...own, on: true }
-      } else {
-        if (!tool.skill) throw notFound(t('workflow.toolGone', { name: tool.title }))
-        entry = { ...(await this.marketSkills.add(tool.skill)), agents: 'all', on: true }
-      }
-      await this.settingsCall({
-        kind: 'change',
-        patch: { marketplace: { skillsEdit: { put: [entry] } } },
-      })
-      return
-    }
-    const own = keptTool(marketplace.mcp, tool.ref)
-    if (own?.on) return
-    let entry: MarketServer
-    if (own) {
-      entry = { ...own, on: true }
-    } else {
-      const server = tool.server
-      if (!server) throw notFound(t('workflow.toolGone', { name: tool.title }))
-      const kettu = listingIdOf(server.id) !== null
-      entry = {
-        id: server.id,
-        name: serverName(kettu ? server.title : server.id, marketplace.mcp),
-        title: server.title,
-        source: kettu ? 'kettu' : 'registry',
-        version: server.version,
-        spec: server.spec,
-        agents: 'all',
-        on: true,
-      }
-    }
-    await this.settingsCall({
-      kind: 'change',
-      patch: { marketplace: { mcpEdit: { put: [entry] } } },
-    })
-  }
-
   /** Makes a Marketplace API call through main or the daemon, which hold the access token. */
   private marketCall<K extends MarketCall['kind']>(
     call: Extract<MarketCall, { kind: K }>,
@@ -7705,6 +7628,10 @@ export class AgentHost {
     if (!call) return
     this.protocolBridgeCalls.delete(callId)
     call.settle(answer)
+  }
+
+  private canConfirmPluginKeys(device: PortDevice | null): boolean {
+    return device?.browser === true && !this.options.isDesktopApp && !this.options.hasMainBrowser
   }
 
   /** Low-level settings call returning the full `SettingsCallAnswer` (including `addedAgentId`). */
@@ -9313,6 +9240,7 @@ export class AgentHost {
         await this.sessions.agentsRemoved([agentId])
       },
       system: this.pluginSystem,
+      resolveLaunchPath: (folder, projectPath) => this.resolveLaunchPath(folder, projectPath),
       wake: (pluginId, trigger) => this.readyPluginHost.activate(pluginId, trigger),
       trash: (paths) => this.trash(paths),
       tell: (pluginId, event, payload) => this.pluginEvents.to(pluginId, event, payload),
@@ -10755,7 +10683,7 @@ export class AgentHost {
     const page = request.sessionId
     const previousRoute = this.browserRoutes.get(page)
     const target = this.resolveBrowserTarget(page)
-    if (target.kind === 'gone') {
+    if (target.kind === 'gone' || (request.allowTabOnce && target.kind !== 'main')) {
       return { error: { code: 'unavailable', message: BROWSER_GONE } }
     }
     const routeForCall = routeOfTarget(target, this.hub, this.options.hasMainBrowser === true)
@@ -10779,7 +10707,7 @@ export class AgentHost {
     const strictOrigins =
       !isExternalStarter(page) &&
       pluginOfCaller(page) === null &&
-      this.sessions.isSessionFullAccess(page)
+      this.sessions.accessTier(page) === 'full'
         ? false
         : this.settings.strictPermissions === true ||
           isExternalStarter(page) ||
@@ -10852,6 +10780,7 @@ export class AgentHost {
         args: request.args,
         projectPath: request.projectPath,
         ...(request.allowTab ? { allowTab: request.allowTab } : {}),
+        ...(request.allowTabOnce ? { allowTabOnce: request.allowTabOnce } : {}),
         ...(request.allowTarget ? { allowTarget: request.allowTarget } : {}),
         ...(request.allowUpload ? { allowUpload: request.allowUpload } : {}),
         ...(request.isolated ? { isolated: true } : {}),
@@ -11966,7 +11895,17 @@ export class AgentHost {
       'market.search': ({ query }) => this.marketCatalog.search(query),
       'market.keys': () => keyState(this.settings.marketplace.mcp, this.marketKeys),
       'market.heldKeys': (_, { device }) =>
-        heldKeyState(this.settings.marketplace.mcp, this.marketKeys, device === null),
+        heldKeyState(
+          this.settings.marketplace.mcp,
+          this.marketKeys,
+          device === null,
+          this.canConfirmPluginKeys(device),
+        ),
+      'market.confirmPluginKeys': async ({ serverId, now }, { device }) => {
+        if (!this.canConfirmPluginKeys(device))
+          throw new HostError('forbidden', t('hostError.confirmKeyHere'))
+        await this.settingsCall({ kind: 'confirmPluginKeys', serverId, now })
+      },
       'market.discoverMcp': () => this.mcpDiscovery.scan(),
       'market.dismissMcpNotice': ({ id }) => this.mcpDiscovery.dismiss(id),
       'market.importMcp': ({ choices }) => this.installMcp(this.mcpDiscovery.prepare(choices)),
@@ -13374,8 +13313,8 @@ export class AgentHost {
       'plugins.list': async () => ({ plugins: await this.plugins.list() }),
       'plugins.inspect': ({ source, platform, shown }) =>
         this.plugins.inspect(source, platform === 2, shown),
-      'plugins.install': async ({ token, acceptRecall, required }) => {
-        const plugin = await this.plugins.install(token, acceptRecall, required)
+      'plugins.install': async ({ token, acceptRecall, required, shown }) => {
+        const plugin = await this.plugins.install(token, acceptRecall, required, shown)
         await this.pluginScripts.whenReady()
         return plugin
       },

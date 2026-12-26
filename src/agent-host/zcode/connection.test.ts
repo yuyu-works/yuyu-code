@@ -19,6 +19,7 @@ import {
   type SessionTarget,
 } from '../connection'
 import type { HostedSpawn, HostedSpawnOptions } from '../driver'
+import { MappedDriveResolver } from '../mapped-paths'
 import { newTurnScope, type MapperContext } from '../session-updates'
 import { ZCODE_OAUTH_ZAI } from './auth'
 import { ZCodeConnection } from './connection'
@@ -122,6 +123,51 @@ function createTarget(): { target: SessionTarget; thread: () => ThreadState } {
 }
 
 describe('ZCodeConnection', () => {
+  it('rechecks the mapped drive for each ZCode prompt and collection', async () => {
+    const home = await makeTempDir()
+    const calls: HostedSpawnOptions[] = []
+    const conn = new ZCodeConnection({
+      def: ZCODE,
+      hooks: { traffic: () => {}, account: () => {}, ignored: () => {}, log: () => {} },
+      spec: {
+        command: 'zcode.exe',
+        args: [],
+        env: {},
+        shell: false,
+        display: { command: 'zcode.exe', args: [], env: {} },
+      },
+      env: { USERPROFILE: home },
+      home,
+      platform: 'win32',
+      spawn: (options) => {
+        calls.push(options)
+        return mockChild(({ stdout, close }) => {
+          stdout.write(
+            JSON.stringify({ type: 'result', sessionId: 'remote', response: 'ok' }) + '\n',
+          )
+          close(0)
+        }, options.signal)
+      },
+    })
+    const check = vi.spyOn(MappedDriveResolver.prototype, 'verifyMapping').mockResolvedValue(true)
+    try {
+      const canonicalCwd = '\\\\server\\share\\repo'
+      const { sessionId } = await conn.newSession('Z:\\repo', { canonicalCwd })
+      const prompt = () => conn.prompt(sessionId, [{ type: 'text', text: 'Hi' }])
+      await prompt()
+      check.mockResolvedValue(false)
+      await prompt()
+      await conn.collect(sessionId, 'Title')
+      const expected = ['Z:\\repo', canonicalCwd, canonicalCwd]
+      expect(calls.map((call) => call.cwd)).toEqual(expected)
+      expect(calls.map(({ args }) => args[args.indexOf('--cwd') + 1])).toEqual(expected)
+      expect(check).toHaveBeenCalledTimes(3)
+    } finally {
+      check.mockRestore()
+      conn.close()
+    }
+  })
+
   it('支持零启动认证探测、托管 OAuth、多轮 --resume、模式切换、图片附件与未登录错误映射', async () => {
     const root = await makeTempDir()
     const home = path.join(root, 'home')

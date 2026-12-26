@@ -834,7 +834,9 @@ export interface SessionOptions {
   workspace?: string
   /** Bot main conversation context block (role, memory, authorized targets, active work). */
   botContext?: string
-  /** Extra authorized directories outside `cwd` granted to this session. */
+  /** Canonical session directory when `cwd` uses a Windows mapped drive letter, for permission checks. */
+  canonicalCwd?: string
+  /** Canonical roots granted to the session, never their mapped launch aliases. */
   additionalDirectories?: readonly string[]
   /** Remote session ID carried by a Tier B imported session (for example ZCode `zcodeSid`). */
   importedRemoteSessionId?: string
@@ -1018,6 +1020,11 @@ export interface AgentConnection {
    */
   mayRunUntoldSubagents?(sessionId: string): boolean
   /**
+   * Whether commands of the session's earlier turns still run, which end with the session. Only on
+   * an agent that has to be asked; the host hears from the others as such work starts and ends.
+   */
+  runsUntoldCommands?(sessionId: string, signal?: AbortSignal): Promise<boolean>
+  /**
    * Explicitly reports whether this live connection supports native `/compact` (false overrides
    * version-based assumptions when a runtime rejects the underlying RPC method).
    */
@@ -1044,6 +1051,8 @@ export interface AgentConnection {
    * Antigravity restarts for full access; null when it stays in the one it is in.
    */
   nextModeOf?(sessionId: string): string | null
+  /** Applies the new mode to an already dispatched turn. False if any part stays wider. */
+  holdTurn?(sessionId: string, signal: AbortSignal): Promise<boolean>
   /**
    * How an open session titles itself, when a specific session differs from the connection-wide
    * `capabilities.ownTitles` (for example, a Claude Code session on a custom gateway whose model

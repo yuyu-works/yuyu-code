@@ -45,6 +45,7 @@ export interface AccountComputersState {
   /** loading: never asked or asking now; ready: merged rows are current;
    * unavailable: the relay did not answer; signedOut: no valid sign-in. */
   status: 'loading' | 'ready' | 'unavailable' | 'signedOut';
+  owner?: string;
   computers: AccountComputer[];
 }
 
@@ -194,7 +195,7 @@ export async function refreshAccountComputers(known: KnownHostRef[]): Promise<Ac
       credential = await relayRegions.mainCredential();
     }
   }
-  const clients = await clientsReading;
+  // Use the credential now. Waiting for clients could take it past expiry.
   if (!current()) return null;
   let listed: AccountHost[] | null = null;
   if (credential !== null && relayRegions.relayOn) {
@@ -217,18 +218,20 @@ export async function refreshAccountComputers(known: KnownHostRef[]): Promise<Ac
       if (!current()) return null;
       if (renewed !== null && renewed !== credential && relayRegions.relayOn) {
         result = await collectAccountHosts(queryNodes, renewed, [], fetchNode);
+        if (result.kind === 'signedOut' && current()) accountSession.refuseRelayCredential(renewed);
       }
     }
     if (result.kind === 'listed') {
       listed = result.hosts;
     }
   }
+  const clients = await clientsReading;
   if (!current()) return null;
   if (!relayRegions.relayOn) listed = null;
   const rows = clients === null ? publishNow.computers : mergeAccountComputers(listed, clients, known, account);
   publish({
     status: listed === null || clients === null ? 'unavailable' : 'ready',
-    computers: rows,
+    owner: account, computers: rows,
   });
   return listed;
 }

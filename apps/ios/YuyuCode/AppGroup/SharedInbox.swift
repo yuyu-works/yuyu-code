@@ -1,7 +1,7 @@
-import YuyuKit
 import Observation
 import SwiftUI
 import UniformTypeIdentifiers
+import YuyuKit
 import os
 
 /// Where something shared from another app went, for the navigation to open.
@@ -48,6 +48,7 @@ extension AppModel {
   /// session's share into its draft, the latest share for New session into `shared`, Bot shares
   /// either handed off right away, queued locally while offline, or loaded into the Bot's draft.
   func receiveShares() {
+    guard lock.canProcessShares else { return }
     #if DEBUG
       if PersonalAgentGallery.isOn && PersonalAgentGallery.queue != nil { return }
     #endif
@@ -59,9 +60,10 @@ extension AppModel {
     // The folder is read off the main actor, so its disk does not hold up the frame the app comes
     // forward in.
     Task {
-      while receivesSharesAgain {
+      while receivesSharesAgain && lock.canProcessShares {
         receivesSharesAgain = false
         let pending = await Task.detached(priority: .userInitiated) { store.pending() }.value
+        guard lock.canProcessShares else { break }
         if !pending.isEmpty || !pendingOfflineBotShares.isEmpty { place(pending, from: store) }
       }
       receivingShares = false
@@ -236,6 +238,7 @@ extension AppModel {
   /// Automatic flushes only retry `.queued` shares; pass `includeFailed: true` only when the
   /// user explicitly taps Retry after inspecting the error or conversation.
   func flushOfflineBotShares(for hostId: String, includeFailed: Bool = false) {
+    guard lock.canProcessShares else { return }
     guard let store = PendingShareStore.appGroup,
       let host = host(hostId),
       !host.wasRemoved,
@@ -371,23 +374,33 @@ extension AppModel {
   ) {
     guard !cancelledBotShareIds.contains(share.id) else { return }
     guard scheduledBotShareIds.insert(share.id).inserted else { return }
-    let hostId = host.id
-    botShareSerialQueue.enqueue(hostId: hostId) { [weak self] in
-      await self?.performBotShareSend(share, host: host, botId: botId, botName: botName, openChat: openChat)
+    let batch = botShareBatch
+    botShareSerialQueue.enqueue(hostId: host.id) { [weak self] in
+      await self?.performBotShareSend(
+        share, batch: batch, host: host, botId: botId, botName: botName, openChat: openChat)
     }
+  }
+
+  /// The next read schedules the whole waiting batch in disk order, including its first item.
+  private func pauseBotShares() {
+    botShareBatch = UUID()
+    scheduledBotShareIds.formIntersection(inFlightBotShareIds)
   }
 
   private func performBotShareSend(
     _ share: PendingShare,
+    batch: UUID,
     host: HostModel,
     botId: String,
     botName: String?,
     openChat: Bool
   ) async {
+    guard batch == botShareBatch else { return }
     defer {
       scheduledBotShareIds.remove(share.id)
       inFlightBotShareIds.remove(share.id)
     }
+    guard lock.canProcessShares else { return pauseBotShares() }
     guard let store = PendingShareStore.appGroup else { return }
     guard !cancelledBotShareIds.contains(share.id), store.contains(share.id) else {
       pendingOfflineBotShares.removeAll { $0.id == share.id }
@@ -427,6 +440,19 @@ extension AppModel {
     }
     upsertOfflineBotShare(sendingShare)
 
+    func requeue() {
+      var queued = share
+      queued.queuedOffline = true
+      queued.deliveryStatus = .queued
+      queued.lastError = nil
+      queued.uncertainDelivery = nil
+      if store.updateIfPresent(queued) {
+        upsertOfflineBotShare(queued)
+      } else {
+        pendingOfflineBotShares.removeAll { $0.id == share.id }
+      }
+    }
+
     var sendDispatched = false
     do {
       var contentBlocks: [UserContent] = []
@@ -439,11 +465,19 @@ extension AppModel {
         }
         for (url, meta) in zip(fileURLs, fileMeta) {
           let data = try await Task.detached(priority: .userInitiated) { try Data(contentsOf: url) }.value
+          guard lock.canProcessShares else {
+            pauseBotShares()
+            return requeue()
+          }
           let ext = url.pathExtension
           let fallbackMime = meta.kind == .image ? "image/jpeg" : "application/octet-stream"
           let mime = UTType(filenameExtension: ext)?.preferredMIMEType ?? fallbackMime
           let record = try await host.client.addAttachment(
             bytes: data, mimeType: mime, name: meta.name, thumb: nil)
+          guard lock.canProcessShares else {
+            pauseBotShares()
+            return requeue()
+          }
           contentBlocks.append(.ref(.attachment(record)))
         }
       }
@@ -506,16 +540,8 @@ extension AppModel {
         }
         toast = Toast(message: detail, action: String(localized: "OK")) {}
       case .retryWhenOnline:
-        var queued = share
-        queued.queuedOffline = true
-        queued.deliveryStatus = .queued
-        queued.lastError = nil
-        queued.uncertainDelivery = nil
-        if store.updateIfPresent(queued) {
-          upsertOfflineBotShare(queued)
-        } else {
-          pendingOfflineBotShares.removeAll { $0.id == share.id }
-        }
+        if !lock.canProcessShares { pauseBotShares() }
+        requeue()
       }
     }
   }

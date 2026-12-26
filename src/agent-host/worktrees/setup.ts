@@ -5,6 +5,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import path from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import type { Platform } from '@shared/platform'
+import { isWindowsUncPath } from '../mapped-paths'
 import { LOG_LIMIT } from '../git/operations'
 import { stopTrees, type ProcessControl } from '../process-tree'
 import { defaultShell } from '../shell-env'
@@ -23,6 +24,7 @@ export interface ShellCommand {
   args: string[]
   /** cmd.exe parses its own command line, so the quotes are written as it expects. */
   verbatim: boolean
+  extraEnv?: Record<string, string>
 }
 
 export function shellCommand(
@@ -32,6 +34,19 @@ export function shellCommand(
 ): ShellCommand {
   if (platform === 'win32') {
     const file = env.ComSpec ?? env.COMSPEC ?? 'cmd.exe'
+    if (env.KETTU_WORKTREE_PATH && isWindowsUncPath(env.KETTU_WORKTREE_PATH)) {
+      // cmd rejects a UNC cwd. Enter it first, then give a separate cmd the original command
+      // so its operators and %CD% are parsed only after pushd succeeded.
+      const enter = 'pushd "!KETTU_WORKTREE_PATH!" || exit /b 1'
+      const run = '"!KETTU_SETUP_SHELL!" /d /s /c "!KETTU_SETUP_COMMAND!"'
+      const leave = 'set "KETTU_SETUP_EXIT=!errorlevel!" & popd & exit /b !KETTU_SETUP_EXIT!'
+      return {
+        file,
+        args: ['/d', '/e:on', '/v:on', '/s', '/c', `"${enter} & ${run} & ${leave}"`],
+        extraEnv: { KETTU_SETUP_SHELL: file, KETTU_SETUP_COMMAND: command },
+        verbatim: true,
+      }
+    }
     return { file, args: ['/d', '/s', '/c', `"${command}"`], verbatim: true }
   }
   const file = defaultShell(platform, env)
@@ -101,7 +116,7 @@ export function runSetup(
     try {
       child = spawn(shell.file, shell.args, {
         cwd: options.cwd,
-        env,
+        env: shell.extraEnv ? { ...env, ...shell.extraEnv } : env,
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
         windowsVerbatimArguments: shell.verbatim,
