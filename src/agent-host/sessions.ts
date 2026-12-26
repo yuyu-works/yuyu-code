@@ -1039,6 +1039,7 @@ import {
   rewindForkAnchor,
   rewindSessionStart,
 } from './sessions/fork'
+import { setUserStartOptions, roleFitsAgent, isRoleSuggestion } from './sessions/user-start-options'
 import {
   isSyntheticOnlyConfig,
   modeOptionId,
@@ -16519,69 +16520,20 @@ export class SessionManager {
           params.parentId !== undefined
             ? await this.inheritedParentModeOf(params.parentId, params.agentId)
             : {}
-        const rawPreparedOptions = this.preparedOptionsOf(params, projectPath, options, portId)
-        const preparedOptions = record.provider
-          ? this.withoutRememberedModels(params.agentId, rawPreparedOptions)
-          : rawPreparedOptions
-        const { options: effectiveOptions, stripped: strippedFollowModes } =
-          this.withoutUntouchedFollowPreparedMode(params, projectPath, options, portId)
-        if (strippedFollowModes.length > 0 && live.explicitStartKeys) {
-          for (const id of strippedFollowModes) live.explicitStartKeys.delete(id)
-        }
-        live.startValues = mergeStartValues(
+        setUserStartOptions(live, {
           knownOptions,
           remembered,
           startMode,
           inherited,
-          preparedOptions,
-          effectiveOptions,
-        )
-        const modeIds = this.modeOptionIdsOf(params.agentId)
-        const hasAnyModeKey = (layer: Readonly<Record<string, string | boolean>>): boolean =>
-          Object.keys(layer).some((k) => modeIds.has(k) || k === 'mode')
-        const rememberedModes = new Set<string>()
-        const inheritedModes = new Set<string>()
-        const skipRemember = new Set<string>()
-        if (record.provider) {
-          for (const modelId of this.modelOptionIdsOf(params.agentId)) {
-            skipRemember.add(modelId)
-          }
+          prepared: this.matchingReadyPrepared(params, projectPath, portId),
+          hasPreparedId: params.preparedId !== undefined,
+          options,
+          modeIds: this.modeOptionIdsOf(params.agentId),
+          providerModelIds: record.provider ? this.modelOptionIdsOf(params.agentId) : [],
+        })
+        if (role && roleFitsAgent(role.suggests, params.agentId, this.deps.agents)) {
+          live.startRoleSuggestions = role.suggests
         }
-        const startHasMode = hasAnyModeKey(startMode)
-        const inheritedHasMode = hasAnyModeKey(inherited)
-        const preparedHasMode = hasAnyModeKey(preparedOptions)
-        const optionsHasMode = hasAnyModeKey(effectiveOptions)
-        for (const id of Object.keys(remembered)) {
-          if (
-            modeIds.has(id) &&
-            !startHasMode &&
-            !inheritedHasMode &&
-            !preparedHasMode &&
-            !optionsHasMode
-          ) {
-            rememberedModes.add(id)
-            skipRemember.add(id)
-          }
-        }
-        for (const id of Object.keys(startMode)) {
-          if (!inheritedHasMode && !preparedHasMode && !optionsHasMode) {
-            skipRemember.add(id)
-          }
-        }
-        for (const id of Object.keys(inherited)) {
-          if (!preparedHasMode && !optionsHasMode) {
-            inheritedModes.add(id)
-            skipRemember.add(id)
-          } else if (
-            !optionsHasMode ||
-            (params.preparedId !== undefined && options[id] === inherited[id])
-          ) {
-            skipRemember.add(id)
-          }
-        }
-        if (rememberedModes.size > 0) live.rememberedModeKeys = rememberedModes
-        if (inheritedModes.size > 0) live.inheritedModeKeys = inheritedModes
-        if (skipRemember.size > 0) live.skipRememberKeys = skipRemember
       }
       this.syncRunningSnapshot()
       await this.startNew(live)
@@ -18339,68 +18291,6 @@ export class SessionManager {
   }
 
   /**
-   * Drops untouched permission mode values echoed from a prepared session that is still following
-   * the agent's native config (`followNativeMode`), so non-adopted starts (such as a new worktree)
-   * keep following local config without turning it into an explicit override or remembered mode.
-   */
-  private withoutUntouchedFollowPreparedMode(
-    params: {
-      agentId: AgentId
-      projectPath: string | null
-      parentId?: string
-      preparedId?: string
-    },
-    projectPath: string,
-    options: Record<string, string | boolean>,
-    portId?: string,
-  ): { options: Record<string, string | boolean>; stripped: string[] } {
-    const asked = this.matchingReadyPrepared(params, projectPath, portId)
-    if (!asked?.prepared?.followNativeMode) return { options, stripped: [] }
-    const stripped: string[] = []
-    let next: Record<string, string | boolean> | null = null
-    for (const option of asked.thread.session.config) {
-      if (option.category !== 'mode') continue
-      if (options[option.id] === option.value) {
-        if (next === null) next = { ...options }
-        delete next[option.id]
-        stripped.push(option.id)
-      }
-    }
-    return { options: next ?? options, stripped }
-  }
-
-  /**
-   * Effective config values from a referenced prepared session that could not be adopted (for
-   * example because the new session runs in a new worktree or as a role), so one-off choices
-   * such as permission mode still carry into the created session.
-   */
-  private preparedOptionsOf(
-    params: {
-      agentId: AgentId
-      projectPath: string | null
-      parentId?: string
-      preparedId?: string
-    },
-    projectPath: string,
-    options: Record<string, string | boolean>,
-    portId?: string,
-  ): Record<string, string | boolean> {
-    const asked = this.matchingReadyPrepared(params, projectPath, portId)
-    if (!asked?.prepared) return {}
-    const config = asked.thread.session.config
-    const model = config.find((o) => o.category === 'model' && o.type === 'select')
-    const switchedModel =
-      model !== undefined && model.id in options && options[model.id] !== model.value
-    const values: Record<string, string | boolean> = {}
-    for (const option of config) {
-      if (switchedModel && option.category === 'thought_level') continue
-      if (option.category === 'mode' && asked.prepared.followNativeMode) continue
-      values[option.id] = option.value
-    }
-    return values
-  }
-
-  /**
    * Verifies that `canonicalTarget` stays within at least one canonical authorized grant root
    * after symlink resolution and passes extra-folder safety checks. Fail-closed on traversal
    * segments, unresolvable/broken roots, secret directories, or symlink escapes.
@@ -19089,6 +18979,7 @@ export class SessionManager {
         live.routineScope === null &&
         live.routineMode === null,
       skipRemember: live.skipRememberKeys,
+      suggestions: live.startRoleSuggestions,
       stop: () => gone() || aborted() || runtime.connection.isClosed,
     })
     if (gone()) {
@@ -19363,6 +19254,7 @@ export class SessionManager {
       restore = false,
       remember = true,
       skipRemember,
+      suggestions,
       from,
       stop,
       resend,
@@ -19373,6 +19265,7 @@ export class SessionManager {
       remember?: boolean
       /** Specific option ids populated from defaults/inheritance that must not overwrite remembered values. */
       skipRemember?: ReadonlySet<string>
+      suggestions?: Live['startRoleSuggestions']
       from?: ConfigOption[]
       stop?: () => boolean
       /** Options sent even when they look unchanged, since the agent may not have kept them. */
@@ -19384,7 +19277,11 @@ export class SessionManager {
     const { agentId } = live.record
     const own = this.isOwnRecord(live.record)
     const canRemember = (id: string, option: ConfigOption): boolean =>
-      !restore && remember && !skipRemember?.has(id) && (own || option.category === 'mode')
+      !restore &&
+      remember &&
+      !skipRemember?.has(id) &&
+      (own || option.category === 'mode') &&
+      !isRoleSuggestion(suggestions, option, options[id])
     let held = from
     const current = (): ConfigOption[] => held ?? live.thread.session.config
     for (const id of startOrder(current(), Object.keys(options))) {

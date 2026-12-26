@@ -5,6 +5,7 @@ import type {
   ContextBreakdown,
   LastTurnLimit,
   PlanProgress,
+  RoleSuggests,
   StartNotice,
   StillRunning,
 } from '@shared/agent-host'
@@ -697,6 +698,8 @@ export interface Live {
   explicitStartCategories?: Set<ConfigOption['category']>
   /** Option ids in `startValues` that came from defaults/inheritance and must not be remembered. */
   skipRememberKeys?: Set<string>
+  /** Only for the original user start, including a retry after sign-in. */
+  startRoleSuggestions?: RoleSuggests
   /** Mode option ids populated solely from remembered state, dropped silently if unoffered. */
   rememberedModeKeys?: Set<string>
   /** Mode option ids auto-inherited from a parent session, re-clamped against live `session/new` choices. */

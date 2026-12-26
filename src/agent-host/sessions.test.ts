@@ -57181,3 +57181,124 @@ describe('creating new top-level sessions on an existing worktree (#5763)', () =
     await sessions.flush()
   })
 })
+
+describe('role start options', () => {
+  const both = { model: 'B', effort: 'HIGH' }
+  const values = (engine: string, depth: string) => ({ engine, depth })
+  const defaults = values('a', 'low')
+  const suggested = values('b', 'high')
+
+  it.each([
+    ['fresh', both, suggested, defaults],
+    ['prepared', both, suggested, defaults],
+    ['model override', both, values('c', 'high'), values('c', 'low')],
+    ['effort override', both, values('b', 'medium'), values('a', 'medium')],
+    ['already active', both, suggested, defaults],
+    ['effort only', { effort: 'high' }, values('c', 'high'), values('c', 'low')],
+    ['manual', null, suggested, suggested],
+    ['names', { model: 'model B', effort: 'DEEP' }, suggested, defaults],
+    ['new levels', both, suggested, defaults],
+    ['missing', { model: 'other', effort: 'extreme' }, suggested, suggested],
+    ['another agent', { ...both, agent: 'pi' }, suggested, suggested],
+  ] as const)('%s', async (scenario, suggests, picks, expected) => {
+    const config = ({ engine, depth }: typeof defaults): ConfigOption[] => [
+      {
+        id: 'engine',
+        category: 'model',
+        name: 'Model',
+        type: 'select',
+        value: engine,
+        choices: ['a', 'b', 'c'].map((value) => ({ value, name: `Model ${value}` })),
+      },
+      {
+        id: 'depth',
+        category: 'thought_level',
+        name: 'Reasoning',
+        type: 'select',
+        value: depth,
+        choices: [
+          { value: 'low', name: 'Low' },
+          { value: 'medium', name: 'Medium' },
+          ...(scenario === 'new levels' && engine === 'a' ? [] : [{ value: 'high', name: 'Deep' }]),
+        ],
+      },
+    ]
+    const agentId = 'codex'
+    const base = { agentId, projectPath: dir } as const
+    const options = new AgentOptionsStore({ file: agentOptionsFile(dir, log), changed: () => {} })
+    const initial = scenario === 'already active' ? suggested : defaults
+    const own = config(initial)
+    options.started(agentId, own, dir)
+    options.chose(agentId, own[0]!, 'a', own)
+    options.chose(agentId, own[1]!, 'low', own)
+    const states = new Map<string, typeof defaults>()
+    const runtime = {
+      agentId,
+      init: { capabilities: { prompt: {}, closeSession: true } },
+      connection: {
+        isClosed: false,
+        closed: new Promise<void>(() => {}),
+        register: () => {},
+        unregister: () => {},
+        closeSession: async () => {},
+        newSession: async () => {
+          const sessionId = `role-${states.size}`
+          states.set(sessionId, { ...initial })
+          return { sessionId, config: config(initial) }
+        },
+        setConfigOption: async (id: string, key: string, value: string) => {
+          const next = { ...states.get(id)!, [key]: value }
+          states.set(id, next)
+          return config(next)
+        },
+      },
+    }
+    const { sessions } = manager(
+      {},
+      {
+        options,
+        agents: {
+          ids: () => [agentId],
+          name: () => 'Codex',
+          signedIn: () => {},
+          status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+        },
+        roles: {
+          resolve: async (ref) => ({
+            ref,
+            title: 'Writer',
+            instructions: 'Write.',
+            needs: { skills: [], mcp: [] },
+            suggests: suggests ?? {},
+          }),
+          find: async () => null,
+        },
+      },
+    )
+    await sessions.load()
+    const prepared = scenario === 'prepared' ? await sessions.prepare(base, 'win') : null
+    const first = await sessions.create(
+      {
+        ...base,
+        ...(prepared && { preparedId: prepared.id }),
+        ...(suggests && { role: 'writer' }),
+        options: picks,
+      },
+      'win',
+    )
+    const actual = async (id: string) =>
+      Object.fromEntries((await sessions.snapshot(id)).session.config.map((o) => [o.id, o.value]))
+    expect(await actual(first.id)).toMatchObject(picks)
+    expect(options.rememberedOf(agentId)).toEqual(expected)
+    if (prepared) await sessions.discard(prepared.id)
+    const next = await sessions.create(base, 'win')
+    expect(await actual(next.id)).toMatchObject(expected)
+    if (scenario === 'fresh') {
+      await sessions.setConfigOption(first.id, 'depth', 'medium')
+      expect(options.rememberedOf(agentId)).toEqual(values('a', 'medium'))
+    }
+    await options.flush()
+  })
+})
