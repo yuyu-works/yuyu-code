@@ -3,6 +3,7 @@
 import { homedir } from 'node:os'
 import path from 'node:path'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
+import type { HostAppIssue } from '@shared/agent-host'
 import type {
   BrowserCallAnswer,
   BrowserCallRequest,
@@ -36,7 +37,6 @@ import {
   isControlStep,
   type SurfaceAccessAnswer,
 } from '@shared/control'
-import type { HostAppIssue } from '@shared/yuyu/host-shortage'
 import { tYuyu } from '../i18n'
 import { imageType } from '../media'
 import type { Caller } from './tools'
@@ -57,7 +57,7 @@ export type BrowserToolDeps = {
   /** Runs a call on main, which drives the session's page; `caller` is the calling session. */
   call(request: BrowserCallRequest, caller: string): Promise<BrowserCallAnswer>
   /** Only calls still waiting on this computer's main process can have this problem. */
-  mainIssue?(callId: number): HostAppIssue | undefined
+  mainBrowser?: { pending: ReadonlyMap<number, unknown>; issue(): HostAppIssue | undefined }
   /** The session whose page a call drives: a subagent's calls use the session it runs under. */
   pageOf(sessionId: string): string | null
   /** The project of the session whose page a call drives; '' when it has none to name. */
@@ -1508,7 +1508,8 @@ export class BrowserTools {
     const settle = (): void => {
       if (timer) clearTimeout(timer)
       timer = setTimeout(() => {
-        const issue = this.deps.mainIssue?.(request.callId)
+        const main = this.deps.mainBrowser
+        const issue = main?.pending.has(request.callId) ? main.issue() : undefined
         resolve({
           error: {
             code: 'timeout',

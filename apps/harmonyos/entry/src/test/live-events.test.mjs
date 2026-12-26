@@ -46,7 +46,7 @@ const EVENTS = {
   'diagnostics.changed': { status: {} },
   'updates.changed': { status: {} },
   'host.load': { load: { cpu: { percent: 10 }, memory: { used: 1, total: 2, state: 'plenty' } } },
-  'host.shortage': { shortage: null, app: 'suspended' },
+  'host.app': { issue: 'suspended' },
   'plugins.changed': {},
   'agent.status': { status: { id: 'codex', name: 'Codex', state: 'ready' } },
   'agents.signInLink': { agentId: 'codex', url: 'https://auth.openai.com/codex/device', signInId: 's1', deviceCode: 'ABCD-1234' },
@@ -203,15 +203,17 @@ function connect(...ids) {
 }
 const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
 
-test('app notices follow their host and clear on recovery or an older host response', () => {
+test('app notices follow their host and ignore resource readings', () => {
   const { store, hosts } = connect('h1', 'h2');
-  hosts.h1.event({ type: 'host.shortage', shortage: null, app: 'suspended' });
-  hosts.h2.event({ type: 'host.shortage', shortage: null, app: 'unresponsive' });
+  hosts.h1.event({ type: 'host.app', issue: 'suspended' });
+  hosts.h2.event({ type: 'host.app', issue: 'unresponsive' });
   assert.equal(store.appIssues.h1, 'suspended');
   hosts.h1.event({ type: 'host.shortage', shortage: null });
+  assert.equal(store.appIssues.h1, 'suspended');
+  hosts.h1.event({ type: 'host.app', issue: null });
   assert.equal(store.appIssues.h1, undefined);
   assert.equal(store.appIssues.h2, 'unresponsive');
-  hosts.h2.event({ type: 'host.shortage', shortage: null, app: 'future' });
+  hosts.h2.event({ type: 'host.app', issue: 'future' });
   assert.equal(store.appIssues.h2, undefined);
 });
 

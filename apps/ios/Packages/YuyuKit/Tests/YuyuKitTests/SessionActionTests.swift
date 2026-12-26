@@ -210,10 +210,11 @@ private struct FailingChannel: HostChannel {
   }
 
   @Test func readsAppIssuesAndClearsThemOnRecovery() {
-    #expect(HostAppIssue(event: ["type": "host.shortage", "app": "suspended"]) == .suspended)
-    #expect(HostAppIssue(event: ["type": "host.shortage", "app": "unresponsive"]) == .unresponsive)
-    #expect(HostAppIssue(event: ["type": "host.shortage", "shortage": nil]) == nil)
-    #expect(HostAppIssue(event: ["type": "host.shortage", "app": "future"]) == nil)
+    #expect(HostAppIssue(event: ["type": "host.app", "issue": "suspended"]) == .suspended)
+    #expect(HostAppIssue(event: ["type": "host.app", "issue": "unresponsive"]) == .unresponsive)
+    #expect(HostAppIssue(event: ["type": "host.app", "issue": nil]) == nil)
+    #expect(HostAppIssue(event: ["type": "host.shortage", "issue": "suspended"]) == nil)
+    #expect(HostAppIssue(event: ["type": "host.app", "issue": "future"]) == nil)
   }
 
   @Test func readsTheOtherViewersOfASession() {

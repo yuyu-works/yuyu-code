@@ -215,6 +215,7 @@ import { hostLoadClosed, hostLoadOpened, receiveLoad } from '@renderer/stores/ho
 import {
   hostShortageClosed,
   hostShortageOpened,
+  receiveAppIssue,
   receiveShortage,
 } from '@renderer/stores/host-shortage' // yuyu: ours
 import { receiveLetter } from '@renderer/stores/letter' // yuyu: ours
@@ -584,6 +585,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       return
     case 'host.load':
       receiveLoad(hostId, event.load)
+      return
+    case 'host.app':
+      receiveAppIssue(hostId, event.issue)
       return
     case 'host.shortage': // yuyu: ours
       receiveShortage(hostId, event)
@@ -1284,7 +1288,11 @@ export function bootstrap(): Promise<unknown> {
     const pages = initSessionPages()
     initHostSessions({
       event: (hostId, event) => onHostEvent(event, hostId),
-      connected: (hostId) => rewatchHost(hostId),
+      connected: (hostId) => {
+        // A fresh notice can arrive before the lists finish loading and opened runs.
+        receiveAppIssue(hostId, null)
+        rewatchHost(hostId)
+      },
       opened: (hostId) => {
         pages?.opened(hostId)
         draftReportHostOpened(hostId)

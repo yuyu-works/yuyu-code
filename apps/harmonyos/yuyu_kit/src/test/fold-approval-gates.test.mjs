@@ -1400,6 +1400,7 @@ test('Bot work session RequestDock states when edit content is missing while sti
         pageLoading: false,
         threadError: '',
         sessionIssue: '',
+        appIssues: {},
         sessionSyncPending: false,
         agentOptionsByHost: {},
         agentProvidersByHost: {},

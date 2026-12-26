@@ -2413,7 +2413,7 @@ final class HostModel: Identifiable {
           }
           app?.pairingRequests.receive(event, from: self)
         }
-        if type == "host.shortage" { appIssue = HostAppIssue(event: json) }
+        if type == "host.app" { appIssue = HostAppIssue(event: json) }
         if let (sessionId, list) = SessionViewer.event(json) { viewers[sessionId] = list.isEmpty ? nil : list }
         browserTabs.handleEvent(json)
         if type == "sshVault.changed",

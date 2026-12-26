@@ -4,12 +4,12 @@
 
 import { useEffect, useId } from 'react'
 import { create } from 'zustand'
+import type { HostAppIssue } from '@shared/agent-host'
 import {
   SHORTAGE_LEASE_MS,
   shortageAnswer,
   stillDismissed,
   undismissed,
-  type HostAppIssue,
   type HostShortage,
   type HostShortageState,
   type ShortageResource,
@@ -40,7 +40,6 @@ export const useHostShortageStore = create<HostShortageStore>()(() => ({
 
 interface Watch {
   hostId: string | null
-  revision: number
   count: number
   timer: ReturnType<typeof setInterval>
   /** Whether the host was last asked to list the processes. */
@@ -64,11 +63,10 @@ function ask(key: string): void {
   const { short, dismissed } = useHostShortageStore.getState()
   const list = !short[key] || undismissed(short[key], dismissed[key]) !== null
   watch.list = list
-  const revision = ++watch.revision
   shortageAnswer(hostAt(watch.hostId, 'host.shortage.watch', { list })).then(
-    (state) => {
+    (shortage) => {
       warned.delete(key)
-      if (watches.get(key) === watch && watch.revision === revision) receive(key, state)
+      if (watches.get(key) === watch) receive(key, shortage)
     },
     (error: unknown) => {
       if (warned.has(key)) return
@@ -78,11 +76,10 @@ function ask(key: string): void {
   )
 }
 
-function receive(key: string, { shortage, app }: HostShortageState): void {
+function receive(key: string, shortage: HostShortage | null): void {
   useHostShortageStore.setState((state) => {
     const kept = stillDismissed(shortage, state.dismissed[key])
     return {
-      app: app ? { ...state.app, [key]: app } : without(state.app, key),
       short: shortage ? { ...state.short, [key]: shortage } : without(state.short, key),
       dismissed: kept.length ? { ...state.dismissed, [key]: kept } : without(state.dismissed, key),
     }
@@ -108,13 +105,7 @@ function watchShortage(hostId: string | null): () => void {
   const key = keyOf(hostId)
   let watch = watches.get(key)
   if (!watch) {
-    watch = {
-      hostId,
-      count: 0,
-      revision: 0,
-      list: null,
-      timer: setInterval(() => ask(key), RENEW_MS),
-    }
+    watch = { hostId, count: 0, list: null, timer: setInterval(() => ask(key), RENEW_MS) }
     watches.set(key, watch)
   }
   const mine = watch
@@ -123,19 +114,21 @@ function watchShortage(hostId: string | null): () => void {
     if (--mine.count > 0) return
     clearInterval(mine.timer)
     if (watches.get(key) === mine) watches.delete(key)
-    useHostShortageStore.setState((state) => ({ app: without(state.app, key) }))
     void hostAt(hostId, 'host.shortage.unwatch', undefined).catch(() => {})
   }
 }
 
-/** One of a host's `host.shortage` events. */
-export function receiveShortage(hostId: string | null, state: HostShortageState): void {
+/** App changes belong to the connection, independent of the resource watch. */
+export function receiveAppIssue(hostId: string | null, issue: HostAppIssue | null): void {
   const key = keyOf(hostId)
-  const watch = watches.get(key)
-  if (!watch) return
-  // An answer still on its way must not bring back a notice that just cleared.
-  watch.revision++
-  receive(key, state)
+  useHostShortageStore.setState(({ app }) => ({
+    app: issue ? { ...app, [key]: issue } : without(app, key),
+  }))
+}
+
+/** One of a host's `host.shortage` events. */
+export function receiveShortage(hostId: string | null, { shortage }: HostShortageState): void {
+  if (watches.has(keyOf(hostId))) receive(keyOf(hostId), shortage)
 }
 
 /** A new connection to the host, or this computer's host started again: it is asked again. */
@@ -145,8 +138,6 @@ export function hostShortageOpened(hostId: string | null): void {
 
 /** The connection to the host ended, so what it said may no longer hold. */
 export function hostShortageClosed(hostId: string): void {
-  const watch = watches.get(hostId)
-  if (watch) watch.revision++
   useHostShortageStore.setState((state) => ({
     short: without(state.short, hostId),
     app: without(state.app, hostId),
@@ -169,7 +160,10 @@ export function dismissShortage(hostId: string | null): void {
  * The shortage the calling place shows for its host, watching for it meanwhile. Of the panes that
  * show sessions of one host only the first gets it, so one computer's notice never shows twice.
  */
-export function useShortage(hostId: string | null): HostShortageState {
+export function useShortage(hostId: string | null): {
+  shortage: HostShortage | null
+  app?: HostAppIssue
+} {
   const key = keyOf(hostId)
   const seat = useId()
   useEffect(() => {

@@ -6447,6 +6447,8 @@ export interface SessionListDelta {
 /** One that has a session in front: the host's own windows as one, or a paired device. */
 export type SessionViewer = { kind: 'host' } | { kind: 'device'; id: string; name: string }
 
+export type HostAppIssue = 'suspended' | 'unresponsive'
+
 export type HostEvent =
   | { type: 'session.patches'; batch: PatchBatch }
   | { type: 'sessions.importProgress'; id: string; done: number }
@@ -6539,7 +6541,9 @@ export type HostEvent =
   | { type: 'idleArchive.changed'; pause: IdleArchivePause } // yuyu: ours
   // To a port watching the host's load: the reading.
   | { type: 'host.load'; load: HostLoad }
-  // Watchers receive resource readings. Other devices receive only changes to the app state.
+  // Paired devices hear about a stalled desktop app and its recovery, even without a watch.
+  | { type: 'host.app'; issue: HostAppIssue | null }
+  // yuyu: to a port watching for a shortage; null once there is room again
   | ({ type: 'host.shortage' } & HostShortageState)
   | { type: 'artifacts.changed' } // the list changed; a page showing it reads again
   | { type: 'artifacts.version'; id: string; version: number }

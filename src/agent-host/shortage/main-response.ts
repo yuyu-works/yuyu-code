@@ -1,5 +1,5 @@
+import type { HostAppIssue } from '@shared/agent-host'
 import type { Platform } from '@shared/platform'
-import type { HostAppIssue } from '@shared/yuyu/host-shortage'
 
 const POLL_MS = 10_000
 const SILENCE_MS = 60_000
@@ -8,7 +8,7 @@ export interface MainProbe {
   desktop: boolean
   platform: Platform
   ping(): void
-  underPressure(now: number): boolean
+  underPressure(): boolean
   devices(): string[]
 }
 
@@ -36,11 +36,13 @@ export function watchMain(
   log: (level: 'info' | 'warn', message: string) => void,
   changed: (issue: HostAppIssue | undefined) => void,
 ) {
-  let clock: Clock = { at: now(), silentMs: 0 }
+  // Startup can take longer than the silence limit. Wait for a first answer.
+  let clock: Clock | undefined
   const timer = setInterval(() => {
+    if (!clock) return main.ping()
     const before = clock
     const at = now()
-    clock = advance(clock, at, main.platform === 'darwin' && main.underPressure(at))
+    clock = advance(clock, at, main.platform === 'darwin' && main.underPressure())
     if (!before.issue && clock.issue) {
       log(
         'warn',
@@ -57,7 +59,7 @@ export function watchMain(
   return {
     answered(): void {
       const at = now()
-      if (clock.issue) {
+      if (clock?.issue) {
         const seconds = Math.round(advance(clock, at, false).silentMs / 1000)
         log('info', `Main responded again after ${seconds} s.`)
         changed(undefined)

@@ -2,13 +2,12 @@
 // while either is short. With room it only reads the two figures, every CALM_READ_MS; processes are
 // listed only while something is short and a client wants the list. The app probe needs no reads.
 
-import type { HostEvent } from '@shared/agent-host'
+import type { HostAppIssue, HostEvent } from '@shared/agent-host'
 import {
   SHORTAGE_LEASE_MS,
   diskRoom,
   memoryRoom,
   type DiskFigures,
-  type HostAppIssue,
   type HostShortage,
   type HostShortageState,
   type MemoryFigures,
@@ -116,12 +115,9 @@ export class ShortageMonitor {
     if (main?.desktop) {
       const changed = (issue: HostAppIssue | undefined): void => {
         this.issue = issue
-        this.tell()
-        // Phones have no resource watch. Only the app state goes to these ports.
-        const devices = main.devices()
-        this.tellApp(devices.filter((id) => !this.watchers.has(id)))
+        this.tellApp(main.devices())
       }
-      this.probe = watchMain(main, () => this.now(), deps.log, changed)
+      this.probe = watchMain(main, () => performance.now(), deps.log, changed)
     }
   }
 
@@ -138,13 +134,7 @@ export class ShortageMonitor {
   }
 
   private tellApp(ports: string[]): void {
-    if (ports.length) {
-      this.deps.send(ports, {
-        type: 'host.shortage',
-        shortage: null,
-        ...(this.issue ? { app: this.issue } : {}),
-      })
-    }
+    if (ports.length) this.deps.send(ports, { type: 'host.app', issue: this.issue ?? null })
   }
 
   private now(): number {
@@ -189,9 +179,8 @@ export class ShortageMonitor {
   }
 
   state(): HostShortageState {
-    const app = this.issue ? { app: this.issue } : {}
     const { figures } = this
-    if (!figures || (!this.memory.short && !this.disk.short)) return { shortage: null, ...app }
+    if (!figures || (!this.memory.short && !this.disk.short)) return { shortage: null }
     const shortage: HostShortage = {
       ...(this.memory.short
         ? { memory: { available: figures.memory.available, total: figures.memory.total } }
@@ -200,7 +189,7 @@ export class ShortageMonitor {
       processes: this.processes,
       ...(this.unlisted ? { unlisted: true as const } : {}),
     }
-    return { shortage, ...app }
+    return { shortage }
   }
 
   private expire(): void {

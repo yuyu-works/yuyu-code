@@ -3621,8 +3621,8 @@ enum class HostAppIssue {
 
     companion object {
         fun fromEvent(json: JsonElement?): HostAppIssue? {
-            if (json.str("type") != "host.shortage") return null
-            return when (json.str("app")) {
+            if (json.str("type") != "host.app") return null
+            return when (json.str("issue")) {
                 "suspended" -> SUSPENDED
                 "unresponsive" -> UNRESPONSIVE
                 else -> null

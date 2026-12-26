@@ -85,20 +85,32 @@ describe('the shortage monitor', () => {
     return { state, read, list, stop, sent, monitor, ping, log }
   }
 
+  it('only probes until main first answers, however long startup takes', () => {
+    const { monitor, ping, log, sent } = setup(figures(100), 'darwin', true)
+    vi.advanceTimersByTime(180_000)
+    expect(ping.mock.calls.length).toBeGreaterThan(1)
+    expect(log).not.toHaveBeenCalled()
+    expect(sent).toEqual([])
+    monitor.stop()
+  })
+
   it('warns once after a minute and reports the whole silence once on recovery', () => {
     const { monitor, ping, log, read, sent } = setup(figures(100), 'darwin', true)
+    monitor.mainAnswered()
     vi.advanceTimersByTime(59_999)
     expect(log).not.toHaveBeenCalled()
     vi.advanceTimersByTime(30_001)
     expect(log.mock.calls).toEqual([['warn', expect.stringMatching(/macOS.*suspended/)]])
-    expect(monitor.state()).toEqual({ shortage: null, app: 'suspended' })
-    expect(sent).toHaveLength(1)
+    expect(monitor.state()).toEqual({ shortage: null })
+    expect(sent).toEqual([
+      { ports: ['phone', 'remote'], event: { type: 'host.app', issue: 'suspended' } },
+    ])
     monitor.mainAnswered()
     monitor.mainAnswered()
     expect(log.mock.calls.slice(1)).toEqual([['info', expect.stringContaining('90 s')]])
     expect(sent.at(-1)).toEqual({
       ports: ['phone', 'remote'],
-      event: { type: 'host.shortage', shortage: null },
+      event: { type: 'host.app', issue: null },
     })
     expect(read).not.toHaveBeenCalled()
     monitor.stop()
@@ -107,19 +119,34 @@ describe('the shortage monitor', () => {
     expect(ping).not.toHaveBeenCalled()
   })
 
-  it('starts a fresh minute after a clock jump or an answer', () => {
-    const { monitor, log, ping } = setup(figures(100), 'darwin')
+  it('does not count changes to the system time towards silence', () => {
+    const { monitor, log } = setup(figures(100), 'darwin')
+    monitor.mainAnswered()
+    for (let i = 0; i < 4; i++) {
+      vi.setSystemTime(Date.now() + 9_000)
+      vi.advanceTimersByTime(10_000)
+    }
+    expect(log).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(20_000)
+    expect(monitor.app).toBe('unresponsive')
+    monitor.stop()
+  })
+
+  it('starts a fresh minute after a long gap in its own ticks or an answer', () => {
+    const { monitor, log } = setup(figures(100), 'darwin')
+    monitor.mainAnswered()
     vi.advanceTimersByTime(50_000)
-    vi.setSystemTime(Date.now() + 3_600_000)
+    const now = performance.now.bind(performance)
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now() + 3_600_000)
     vi.advanceTimersByTime(50_000)
-    expect(ping).toHaveBeenCalled()
     expect(log).not.toHaveBeenCalled()
     monitor.mainAnswered()
     vi.advanceTimersByTime(59_999)
     expect(log).not.toHaveBeenCalled()
     vi.advanceTimersByTime(1)
-    expect(monitor.state()).toEqual({ shortage: null, app: 'unresponsive' })
+    expect(monitor.app).toBe('unresponsive')
     expect(log.mock.calls).toEqual([['warn', expect.not.stringContaining('macOS')]])
+    clock.mockRestore()
     monitor.stop()
   })
 
@@ -134,31 +161,30 @@ describe('the shortage monitor', () => {
 
   it('tells a late device about a stall without blaming macOS on another platform', () => {
     const { monitor, sent } = setup(figures(100), 'win32', true)
+    monitor.mainAnswered()
     vi.advanceTimersByTime(60_000)
     monitor.deviceConnected('late')
     expect(sent.at(-1)).toEqual({
       ports: ['late'],
-      event: { type: 'host.shortage', shortage: null, app: 'unresponsive' },
+      event: { type: 'host.app', issue: 'unresponsive' },
     })
     monitor.stop()
   })
 
-  it('keeps process lists for watchers and sends only app changes to other devices', async () => {
+  it('never reports resource relief for app changes, even after a watch expires', async () => {
     const { monitor, sent } = setup(figures(4), 'darwin')
     await monitor.watch('remote', true)
-    await vi.advanceTimersByTimeAsync(65_000)
-    expect(await monitor.watch('remote', true)).toMatchObject({
-      app: 'unresponsive',
-      shortage: { processes: [ROW] },
-    })
-    expect(sent.filter(({ ports }) => ports.includes('phone'))).toEqual([
-      { ports: ['phone'], event: { type: 'host.shortage', shortage: null, app: 'unresponsive' } },
-    ])
     monitor.mainAnswered()
-    expect(sent.filter(({ ports }) => ports.includes('remote')).at(-1)?.event).toEqual({
-      type: 'host.shortage',
-      shortage: monitor.state().shortage,
-    })
+    await vi.advanceTimersByTimeAsync(65_000)
+    expect(sent.filter(({ ports }) => ports.includes('phone'))).toEqual([
+      { ports: ['phone', 'remote'], event: { type: 'host.app', issue: 'unresponsive' } },
+    ])
+    expect(await monitor.watch('remote', true)).toEqual({ shortage: monitor.state().shortage })
+    expect(monitor.state().shortage?.processes).toEqual([ROW])
+    await vi.advanceTimersByTimeAsync(SHORTAGE_LEASE_MS + 1)
+    sent.length = 0
+    monitor.mainAnswered()
+    expect(sent).toEqual([{ ports: ['phone', 'remote'], event: { type: 'host.app', issue: null } }])
     monitor.stop()
   })
 

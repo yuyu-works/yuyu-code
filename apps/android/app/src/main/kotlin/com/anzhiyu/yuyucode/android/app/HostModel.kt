@@ -2469,7 +2469,7 @@ class HostModel(
                     if (parsed.type == "devices.restarted") {
                         deviceListWatcher.onDevicesRestarted()
                     }
-                    if (parsed.type == "host.shortage") {
+                    if (parsed.type == "host.app") {
                         _state.update { it.copy(appIssue = HostAppIssue.fromEvent(parsed.json)) }
                     }
                     val hostLoad = HostLoad.fromEvent(parsed.json)

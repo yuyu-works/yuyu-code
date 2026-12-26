@@ -4561,8 +4561,8 @@ export class LiveSessions {
         const snapshot = parseHostLoad(event.load ?? event);
         return snapshot !== undefined ? { hostLoad: snapshot } : {};
       }
-      if (event.type === 'host.shortage') {
-        const issue = text(event.app);
+      if (event.type === 'host.app') {
+        const issue = text(event.issue);
         return { appIssue: issue === 'suspended' || issue === 'unresponsive' ? issue : '' };
       }
       if (event.type === 'plugins.changed') {

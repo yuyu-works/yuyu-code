@@ -38,15 +38,15 @@ class DecisionAndSessionProtocolTest {
 
     @Test
     fun `reads app issues and clears them on recovery`() {
-        fun read(app: String?) = HostAppIssue.fromEvent(buildJsonObject {
-            put("type", "host.shortage")
-            put("shortage", JsonNull)
-            if (app != null) put("app", app)
+        fun read(issue: String?, type: String = "host.app") = HostAppIssue.fromEvent(buildJsonObject {
+            put("type", type)
+            put("issue", issue)
         })
         assertEquals(HostAppIssue.SUSPENDED, read("suspended"))
         assertEquals(HostAppIssue.UNRESPONSIVE, read("unresponsive"))
         assertNull(read(null))
         assertNull(read("future"))
+        assertNull(read("suspended", "host.shortage"))
     }
 
     // ========================================================================

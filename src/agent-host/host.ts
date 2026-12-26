@@ -3197,7 +3197,7 @@ export class AgentHost {
         this.bots?.resolveDeliverableArtifact(sessionId, artifactId) ?? null,
       readRemoteArtifact: (params) => this.bots.proxyRemoteArtifact(params),
       browserCall: (request, caller) => this.browserCall(request, caller),
-      mainIssue: (callId) => (this.browserCalls.has(callId) ? this.shortage.app : undefined),
+      mainBrowser: { pending: this.browserCalls, issue: () => this.shortage.app },
       browserAccess: {
         fullAccess: (sessionId) =>
           isExternalStarter(sessionId) || pluginOfCaller(sessionId) !== null
@@ -6654,7 +6654,7 @@ export class AgentHost {
         desktop: this.options.isDesktopApp === true,
         platform,
         ping: () => this.options.send({ type: 'host:main-ping' }),
-        underPressure: (now) => this.idleRelease.underPressure(now),
+        underPressure: () => this.idleRelease.underPressure(Date.now()),
         devices: () => this.hub.interactivePorts().filter((id) => this.hub.deviceOf(id)),
       },
       read: async () => {
