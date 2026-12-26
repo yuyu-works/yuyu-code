@@ -26,6 +26,7 @@ import (
 	"github.com/yuyu-works/yuyu-code/services/relay/internal/certs"
 	"github.com/yuyu-works/yuyu-code/services/relay/internal/stunserver"
 	"github.com/yuyu-works/yuyu-code/services/relay/internal/tokencheck"
+	"github.com/yuyu-works/yuyu-code/services/relay/internal/udprelay"
 	"github.com/yuyu-works/yuyu-code/services/relay/relay"
 )
 
@@ -106,6 +107,7 @@ type Options struct {
 	Dir        string
 	Listen     string
 	STUNListen string
+	RDUDP      bool
 	Port       int
 	Version    string
 	Logf       func(string, ...any)
@@ -131,6 +133,7 @@ type Node struct {
 	started  time.Time
 	client   *http.Client
 	relay    *relay.Relay
+	udp      *udprelay.Forwarder
 	verifier *tokencheck.Verifier
 	meter    *meter
 	// updates is nil for a node that does not update itself.
@@ -218,6 +221,10 @@ func New(opts Options) (*Node, error) {
 	core.Origin = func(*http.Request) string { return "https://" + n.address() }
 	core.RDAdmission = tokencheck.RDAdmission{Verifier: n.verifier}
 	core.RDOrigin = n.rdOrigin
+	if opts.RDUDP {
+		n.udp = new(udprelay.Forwarder)
+		core.RDUDP = n.udp
+	}
 	core.Address = remoteAddress
 	core.Features = func() []string { return []string{relay.FeatureRelayTokens, relay.FeatureDrain} }
 	core.Version = opts.Version
@@ -425,7 +432,7 @@ func (n *Node) live(ctx context.Context, code string) error {
 				stun = nil
 			} else if allowed && stun == nil {
 				var err error
-				stun, err = stunserver.Start(n.opts.STUNListen, n.opts.Logf)
+				stun, err = stunserver.StartWithUDP(n.opts.STUNListen, n.opts.Logf, n.udp)
 				if err != nil {
 					return fmt.Errorf("KETTU_RELAY_STUN_LISTEN: %w", err)
 				}

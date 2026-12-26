@@ -20,6 +20,11 @@ export class KeyedTurns {
       if (this.last.get(key) === settled) this.last.delete(key)
     }
   }
+
+  /** What runs or waits for `key` by now, until it is over; undefined for nothing. */
+  pending(key: string): Promise<void> | undefined {
+    return this.last.get(key)
+  }
 }
 
 /**

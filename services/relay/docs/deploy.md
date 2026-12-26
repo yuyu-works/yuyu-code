@@ -169,9 +169,9 @@ on your server, it goes back to the one before by itself. If you do not want tha
 
 The program is in `/opt/yuyu-node`, its data in `/var/lib/yuyu-node`, with the versions it updated to,
 and its settings in `/etc/yuyu-node.env`: `KETTU_RELAY_NODE` (the account service's origin),
-`KETTU_RELAY_LISTEN`, `KETTU_RELAY_DATA`, `KETTU_RELAY_AUTO_UPDATE`, and, if you like, the connection
-limits below. A node takes no other setting. Without limits of yours it holds 1000 connections, or what
-the service sets for it.
+`KETTU_RELAY_LISTEN`, `KETTU_RELAY_DATA`, `KETTU_RELAY_AUTO_UPDATE`, and optionally
+`KETTU_RELAY_STUN_LISTEN`, `KETTU_RELAY_RD_UDP` and the connection limits below. A node takes no
+other setting. Without limits of yours it holds 1000 connections, or what the service sets for it.
 
 ## Settings
 
@@ -183,6 +183,7 @@ All settings are environment variables. Set at most one of the first three, whic
 | `KETTU_RELAY_URL` | | Serve plain http behind your proxy; this is the https address people use. |
 | `KETTU_RELAY_IP` | | Serve https at this IP address with a self-signed certificate. |
 | `KETTU_RELAY_LISTEN` | `:443`, or `127.0.0.1:8798` behind a proxy or on one computer | The address to listen on. With a domain or an IP, a port other than 443 becomes part of the relay's address. |
+| `KETTU_RELAY_RD_UDP` | `off` | Sponsor nodes can set `on` to forward desktop video over UDP. Requires `KETTU_RELAY_STUN_LISTEN` and STUN approval. |
 | `KETTU_RELAY_HTTP_LISTEN` | `:80` | With a domain: Let's Encrypt's http challenge and the redirect to https. `off` for none. |
 | `KETTU_RELAY_DATA` | `/data` in Docker, else the user's config directory | Where the key, certificates and web client are kept. |
 | `KETTU_RELAY_ACCESS_KEY` | | The access key, instead of the key file. It is never printed in full, and `yuyu-relay key reset` cannot change it. |

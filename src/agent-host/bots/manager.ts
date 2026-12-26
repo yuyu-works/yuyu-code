@@ -301,7 +301,6 @@ import type {
   SessionInterruptedReason,
   SlashCommand,
   StopReason,
-  ThreadEntry,
   ToolEntry,
   UserContent,
 } from '@shared/thread'
@@ -327,7 +326,6 @@ import { routineAccessRevokedNotice } from '../routines/hooks'
 import { matchServiceTier, offeredServiceTierMeta } from '../started-options'
 import {
   isOwnOrigin,
-  isTurnOrigin,
   leastTrusted,
   mayReadOwnWork,
   outsideMark,
@@ -538,6 +536,8 @@ import { ChannelReplies, stillAnswers } from './channel-replies'
 import type { TurnSender } from '../sessions/outside-turns'
 import { readNotHeld } from '../sessions/read-hold'
 import { RequestWorkers } from './request-worker'
+import { originOfChat, originOfSource, remoteWorkRequests } from './work-origins'
+import { cutByRestart, hasCard, isUnreadWork, queuesAfter, type QueueChange } from './work-state'
 import { WorkLevels } from './work-levels'
 import { OnceGrants } from './once-grants'
 import {
@@ -592,37 +592,6 @@ const PLAN_APPROVAL_LEVELS: ReadonlyMap<string, BotGrantLevel> = new Map([
   ['exit-plan-auto', 'commands'],
   ['implement', 'read'],
 ])
-
-/**
- * Whether the session still stands where its host's stop cut its turn off. Quitting stops the
- * agents, so that turn reads as failed as well, until the session's next one.
- */
-function cutByRestart(update: {
-  status: string
-  interrupted?: SessionInterrupted | null
-}): boolean {
-  return update.interrupted != null && (update.status === 'ready' || update.status === 'closed')
-}
-
-/** Whether work stands as waiting on a card. Read back from disk, only the times of it are left. */
-function hasCard(request: BotRequest): boolean {
-  return (
-    Boolean(request.escalatedEntryId || request.waitingTitle) ||
-    request.waitingUserSince !== undefined ||
-    request.askedAt !== undefined
-  )
-}
-
-/** Work that failed only because the record of its session did not read, and still points at it. */
-function isUnreadWork(request: BotRequest): boolean {
-  return (
-    request.status === 'failed' &&
-    request.errorCode === 'bot_session_damaged' &&
-    request.sessionId !== null &&
-    request.archivedAt === null &&
-    !request.supersededBy
-  )
-}
 
 /** Told to a session that would hand on what someone else set off. */
 const OUTSIDE_HANDOFF_REFUSAL =
@@ -1119,7 +1088,7 @@ export class BotManager {
       handoffServing: (requestId) => this.handoffServing(requestId),
       outsideChatOf: (bot, sessionId) => this.outsideChatOf(bot, sessionId),
       isRequestFromOutside: (request) => this.isRequestFromOutside(request),
-      unreadRequest: (requestId) => this.unreadRequest(requestId),
+      unreadRequest: (requestId) => this.badRequest(requestId),
       assertReadHeld: (request) => this.assertReadHeld(request),
       findLatestRequestForSession: (hostId, sessionId) =>
         this.findLatestRequestForSession(hostId, sessionId),
@@ -1156,6 +1125,7 @@ export class BotManager {
       changed: (state) => this.deps.emit({ type: 'bot.groupsChanged', state }),
     })
     this.moves = new BotMoves({
+      pendingWebhooks: (botId) => this.webhookSessions.pendingCount(botId),
       deps: this.deps,
       storage: this.storage,
       channels: this.channels,
@@ -1719,6 +1689,7 @@ export class BotManager {
 
   private async doDispose(): Promise<void> {
     this.disposed = true
+    this.webhookSessions.reserved.clear()
     const olderCalls = this.webhookCalls.forOlder()
     if (this.loaded) {
       this.lastRuntime = { ...this.runtimeSnapshot(), webhookDeliveries: olderCalls }
@@ -2973,7 +2944,11 @@ export class BotManager {
   /** Whether work out of memory came from outside, a group's chat included. */
   private isStartOutside(start: BotRequestStart): boolean {
     const bot = this.bots.get(start.botId)
-    return start.outside || (bot !== undefined && !!this.outsideChatOf(bot, start.sourceSessionId))
+    return (
+      start.outside ||
+      this.badRequest(start.parentId) ||
+      (bot !== undefined && !!this.outsideChatOf(bot, start.sourceSessionId))
+    )
   }
 
   /**
@@ -2996,8 +2971,7 @@ export class BotManager {
       else if (start.sourceSessionId) from.push(start.sourceSessionId)
       const serving = this.handoffServing(start.id)
       if (serving) from.push(serving.sourceSessionId)
-      const req = this.requests.get(start.id)
-      if (req && this.unreadRequest(req.parentRequestId)) channel = true
+      if (this.badRequest(start.parentId)) channel = true
     }
     return { channel, from }
   }
@@ -3042,7 +3016,7 @@ export class BotManager {
         if (
           cur.turnCeiling ||
           cur.turnOrigin === 'outside' ||
-          this.unreadRequest(cur.parentRequestId) ||
+          this.badRequest(cur.parentRequestId) ||
           (!isOwnerBotSource(cur.source.kind) && cur.source.kind !== 'handoff')
         ) {
           origin = 'outside'
@@ -3068,7 +3042,7 @@ export class BotManager {
       const kind = ref.sourceKind
       if (
         (kind !== undefined && !isOwnerBotSource(kind) && kind !== 'handoff') ||
-        this.unreadRequest(ref.requestId) ||
+        this.badRequest(ref.requestId) ||
         this.workLineOf(sessionId).some((start) => this.isStartOutside(start))
       ) {
         return { origin: 'outside', chain: [ref.botId], botId: ref.botId }
@@ -5960,7 +5934,11 @@ export class BotManager {
       : this.worksOfHandoff(liveHandoff ?? { id: endedHandoff!.id, requestIds: [] })
     const kept = {
       turnOrigin: this.originOfWorks(works),
-      keptCeiling: lowestGrantLevel(...works.map((work) => work && this.outsideCeiling(work))),
+      // Whoever asked for it may do less by now than when it began.
+      keptCeiling: lowestGrantLevel(
+        ...works.map((work) => work && this.outsideCeiling(work)),
+        ...works.map((work) => work && this.workLevels.entryCeilingNow(work)),
+      ),
     }
 
     const now = this.now()
@@ -7198,8 +7176,8 @@ export class BotManager {
    * once no work of its own still runs. Its chats stay here, archived and read-only, and work
    * sessions stay owned by the Bot with their home host updated.
    */
-  moveHome(botId: string, hostId: string): Promise<void> {
-    return this.moves.moveHome(botId, hostId)
+  moveHome(botId: string, hostId: string, skipUnread?: string): Promise<void> {
+    return this.moves.moveHome(botId, hostId, skipUnread)
   }
 
   /**
@@ -12128,7 +12106,7 @@ export class BotManager {
 
   private async dispatchInternal(
     params: DispatchParams,
-    internal?: { skipQueueCap?: boolean },
+    internal?: { skipQueueCap: () => boolean },
   ): Promise<BotRequest> {
     await this.load()
     await this.requests.recall([params.retryOf, params.after])
@@ -12236,7 +12214,7 @@ export class BotManager {
         retried,
         before,
         parent,
-        internal?.skipQueueCap === true,
+        internal?.skipQueueCap,
       )
     }
     const targetHostId = params.targetHostId ?? null
@@ -12446,7 +12424,7 @@ export class BotManager {
           ...(writesInPlace ? { inPlace: true as const } : {}),
         })
     if (
-      !internal?.skipQueueCap &&
+      !internal?.skipQueueCap() &&
       (before || offline || writerAhead || !this.hasConcurrencySlot(freshBot))
     ) {
       this.assertQueueRoom(freshBot, turnOrigin)
@@ -12636,6 +12614,16 @@ export class BotManager {
       current = next
     }
     return current
+  }
+
+  /** A removed backup says nothing about the origin of missing work. */
+  private badRequest(id: string | null | undefined): boolean {
+    if (!id || this.requests.has(id)) return false
+    return (
+      this.unreadRequest(id) ||
+      this.storage.unreadable[0].releasedId(id) ||
+      this.storage.unreadable[2].releasedId(id)
+    )
   }
 
   /** Whether a request that is not in the ledger may only be one whose record did not read. */
@@ -13018,7 +13006,7 @@ export class BotManager {
     retried: BotRequest | null,
     before: BotRequest | null,
     parent?: BotRequest,
-    skipQueueCap = false,
+    skipQueueCap?: () => boolean,
   ): Promise<BotRequest> {
     const fromMainChat = fromMain && this.isMainChatSource(bot, params.source)
     const now = this.now()
@@ -13119,7 +13107,7 @@ export class BotManager {
     this.assertNoDependencyCycle(retried, resolvedBefore)
     if (retried) this.assertRetryable(retried)
     const freshBot = this.bots.get(bot.id) ?? bot
-    if (!skipQueueCap && (resolvedBefore || !this.hasConcurrencySlot(freshBot))) {
+    if (!skipQueueCap?.() && (resolvedBefore || !this.hasConcurrencySlot(freshBot))) {
       this.assertQueueRoom(freshBot, turnOrigin)
     }
     const activeSlot = fromMainChat ? this.mainTurnOf(bot, params.source) : null
@@ -13306,7 +13294,7 @@ export class BotManager {
   }
 
   /** How many non-owner requests and keyed webhook calls wait in line for this Bot. */
-  private queuedCount(botId: string): number {
+  private queuedCount(botId: string, except?: string): number {
     let count = 0
     for (const r of this.requests.values()) {
       if (
@@ -13319,7 +13307,7 @@ export class BotManager {
         count++
       }
     }
-    return count + this.webhookSessions.waitingCount(botId)
+    return count + this.webhookSessions.waitingCount(botId, except)
   }
 
   /** Checks queue room before asking the user for a grant card when the work would have to wait. */
@@ -13356,9 +13344,9 @@ export class BotManager {
   }
 
   /** Refuses non-owner work that would wait in a Bot's line once the line is full. */
-  private assertQueueRoom(bot: Bot, turnOrigin: TurnOrigin | undefined): void {
+  private assertQueueRoom(bot: Bot, turnOrigin: TurnOrigin | undefined, except?: string): void {
     if (mayReadOwnWork(turnOrigin)) return
-    if (this.queuedCount(bot.id) < BOT_QUEUE_MAX) return
+    if (this.queuedCount(bot.id, except) < BOT_QUEUE_MAX) return
     throw new HostError(
       'conflict',
       t('bot.work.queueFull', { name: bot.name, max: BOT_QUEUE_MAX }),
@@ -13513,13 +13501,11 @@ export class BotManager {
   }
 
   /** Runs the line of the request's Bot and of every other Bot with work waiting for it. */
-  private drainAfter(request: BotRequest, options?: { waitersOnly?: boolean }): void {
-    const botIds = new Set(options?.waitersOnly ? [] : [request.botId])
-    for (const other of this.requests.values()) {
-      if (other.status === 'queued' && other.waitsFor === request.id) botIds.add(other.botId)
-    }
-    this.scheduleDrainForBots(botIds)
-    this.wakeWaitingMessages()
+  private drainAfter(request: BotRequest, change: QueueChange = 'work'): void {
+    const limit = this.globalSettings().maxConcurrent
+    const queues = queuesAfter(request, this.requests.values(), limit, change)
+    if (change !== 'slot' || queues.size) this.scheduleDrainForBots(queues)
+    if (change !== 'slot') this.wakeWaitingMessages()
   }
 
   /** Whether a group's chat asked for it, also once that chat is deleted. */
@@ -13553,7 +13539,7 @@ export class BotManager {
       }
       levels.push(cur.turnCeiling)
       // Nothing tells that it began with the user, or what outside work it goes back to.
-      if (this.unreadRequest(cur.parentRequestId)) levels.push('read')
+      if (this.badRequest(cur.parentRequestId)) levels.push('read')
       cur = cur.parentRequestId ? this.requests.get(cur.parentRequestId) : undefined
     }
     return lowestGrantLevel(...levels) ?? null
@@ -13883,6 +13869,34 @@ export class BotManager {
     this.scheduleDrainForBots(this.bots.keys())
   }
 
+  private limited(bot: Bot): boolean {
+    return bot.limits.maxConcurrent !== null || this.globalSettings().maxConcurrent !== null
+  }
+
+  /** A keyed follow-up can be ready before the queue finishes looking up its targets. */
+  private earlierWorkReady(bot: Bot, at: number): boolean {
+    if (!this.limited(bot)) return false
+    for (const work of this.requests.values()) {
+      if (
+        work.botId !== bot.id ||
+        !isInLine(work) ||
+        work.archivedAt !== null ||
+        botQueueKey(work) > at ||
+        (work.targetHostId !== null &&
+          !this.targets.remoteTargetsCache.some(
+            (t) => t.hostId === work.targetHostId && hostReachable(t),
+          )) ||
+        isQueuedResume(work) ||
+        this.awaitedState(work).kind !== 'go' ||
+        this.writerAhead(work)
+      ) {
+        continue
+      }
+      return true
+    }
+    return false
+  }
+
   private hasConcurrencySlot(bot: Bot, options?: { excludeIds?: ReadonlySet<string> }): boolean {
     if (this.deps.runsHeld?.()) return false
     const botLimit = bot.limits.maxConcurrent
@@ -13893,7 +13907,7 @@ export class BotManager {
     let globalRunning = 0
     for (const r of this.requests.values()) {
       if (excludeIds?.has(r.id) || r.archivedAt !== null || r.supersededBy) continue
-      if (holdsBotSlot(r)) {
+      if (holdsBotSlot(r) || this.launching.has(r.id) || this.webhookSessions.reserved.has(r.id)) {
         globalRunning++
         if (r.botId === bot.id) botRunning++
       }
@@ -14495,7 +14509,8 @@ export class BotManager {
     if (!options?.fromDispatch) {
       await this.reconcileHandoffsForRequest(request, { allowSettle: true })
     }
-    if (request.status === 'failed' || request.status === 'waiting_host') {
+    const notStarted = request.status === 'failed' || request.status === 'waiting_host'
+    if (notStarted) {
       this.refreshReleaseForRequest(latestBot, request)
     } else if (postLaunchRemoteUpdate && request.status === 'running' && request.sessionId) {
       if (
@@ -14517,7 +14532,8 @@ export class BotManager {
       await this.reconcileLocalRequestState(request, { treatMissingAsFailed: false })
     }
     // Work that waited while this one started goes now, unless it changes files in place.
-    if (writer && !this.holdsFolder(request)) this.drainAfter(request, { waitersOnly: true })
+    if (notStarted && this.limited(bot)) this.drainAfter(request)
+    else if (writer && !this.holdsFolder(request)) this.drainAfter(request, 'writer')
     // Its webhook may have been lowered while the session started.
     this.webhookSessions.wake(request)
     return request
@@ -16858,6 +16874,7 @@ export class BotManager {
       )
       return answerNow({ status: 'invalid_signature' })
     }
+    if (this.moves.isMoving(bot.id)) return answerNow({ status: 'rate_limited' })
     if (!hook.enabled) return refuse('off', t('bot.webhook.notTaken'))
     if (bot.paused) {
       await this.recordPausedCall(bot, {
@@ -16894,15 +16911,26 @@ export class BotManager {
       this.seenSignatures.set(signature, now + WEBHOOK_SEEN_MS)
     }
     this.deps.log('info', `Webhook ${hook.id}: call ${call.deliveryId} for bot ${bot.id}`)
+    const routedCall = this.webhookSessions.routingCall(bot.id, call.deliveryId)
     const outcome = this.routeWebhookCall(bot, hook, call, secret)
+      .finally(routedCall)
       .catch((error: unknown): RoutedWebhookCall => {
         const cause = webhookRefusal(error)
+        if (cause === 'queue_storage_full') {
+          const reason = t('bot.webhook.storageFull')
+          return { answer: { status: 'rejected', reason }, cause, detail: reason }
+        }
         const reason = outsideReason(error)
         const detail = this.ownReason(error)
         // Asks the caller to try again: 429 with `Retry-After`, where `rejected` would be final.
         const busy = error instanceof HostError && error.code === 'conflict'
         if (busy || cause === 'host_offline') {
-          return { answer: { status: 'rate_limited' }, reason, ...(cause ? { cause } : {}) }
+          return {
+            answer: { status: 'rate_limited' },
+            reason,
+            ...(cause ? { cause } : {}),
+            ...(cause === 'conversation_full' ? { detail: t('bot.webhook.conversationFull') } : {}),
+          }
         }
         return {
           answer: { status: 'rejected', reason },
@@ -16918,8 +16946,13 @@ export class BotManager {
         return routed
       })
     let timer: ReturnType<typeof setTimeout> | undefined
+    let recorded = false
     const deadline = new Promise<WebhookAnswer>((resolve) => {
-      timer = setTimeout(() => resolve({ status: 'accepted' }), WEBHOOK_ANSWER_MS)
+      timer = setTimeout(() => {
+        recorded = this.webhookSessions.answered(call.deliveryId)
+        if (recorded) record({ status: 'accepted' })
+        resolve({ status: 'accepted' })
+      }, WEBHOOK_ANSWER_MS)
       timer.unref?.()
     })
     let answer: WebhookAnswer
@@ -16929,7 +16962,7 @@ export class BotManager {
       clearTimeout(timer)
     }
     // The list shows what the caller got, with the work the call led to once that is known.
-    void outcome.then((routed) => record(answer, routed))
+    if (!recorded) void outcome.then((routed) => record(answer, routed))
     return answer
   }
 
@@ -17180,9 +17213,13 @@ export class BotManager {
             undefined,
           ),
       hasSlot: (bot) => this.hasConcurrencySlot(bot),
-      mustWait: (bot, request, level) =>
-        !this.hasConcurrencySlot(bot) || this.writerAhead({ ...request, level }) !== null,
-      assertQueueRoom: (bot) => this.assertQueueRoom(bot, 'outside'),
+      limited: (bot) => this.limited(bot),
+      slotReleased: (request) => this.drainAfter(request, 'slot'),
+      mustWait: (bot, request, level, at) =>
+        !this.hasConcurrencySlot(bot) ||
+        this.writerAhead({ ...request, level }) !== null ||
+        this.earlierWorkReady(bot, at),
+      assertQueueRoom: (bot, except) => this.assertQueueRoom(bot, 'outside', except),
       assertQuota: (bot, request) =>
         this.assertUnattendedPlanQuota(
           bot,
@@ -17335,7 +17372,7 @@ export class BotManager {
     hook: BotWebhook,
     call: Pick<WebhookWaitingCall, 'deliveryId' | 'title' | 'data' | 'key'>,
     dedupKey: string | null,
-    options?: { alreadyAccepted?: boolean },
+    options?: { alreadyAccepted: () => boolean },
   ): Promise<BotRequest> {
     const role = (await this.refreshRole(bot.id)).markdown.trim()
     ;({ bot, hook } = this.webhookNow(bot.id, hook.id))
@@ -17369,7 +17406,7 @@ export class BotManager {
           asked: cutText(hook.instruction.trim(), ASKED_CHARS),
         },
       },
-      options?.alreadyAccepted ? { skipQueueCap: true } : undefined,
+      options ? { skipQueueCap: options.alreadyAccepted } : undefined,
     )
   }
 
@@ -21705,6 +21742,10 @@ export class BotManager {
         if (!next.waitsFor && !(next.inPlace && this.writerAhead(next))) return
         continue
       }
+      if (this.limited(freshBot) && this.hasConcurrencySlot(freshBot)) {
+        await this.webhookSessions.giveEarlierKeysATurn(botId, botQueueKey(next))
+        if (this.disposed || !isInLine(next)) continue
+      }
       if (!this.hasConcurrencySlot(freshBot)) {
         // Its wait is over, so it now waits for a slot like any queued work.
         if (waited) await this.queueAgain(bot, next)
@@ -21823,7 +21864,7 @@ export class BotManager {
         await this.queueAgain(bot, next)
         continue
       }
-      await this.launchRequest(bot, next)
+      if (this.hasConcurrencySlot(freshBot)) await this.launchRequest(bot, next)
     }
   }
 
@@ -23546,45 +23587,6 @@ interface PendingPushDelivery {
 function remotePermissionId(hostId: string, sessionId: string, requestId: string): string {
   const source = JSON.stringify([hostId, sessionId, requestId])
   return `remote-${createHash('sha256').update(source).digest('hex')}`
-}
-
-/** The least trusted a turn in the chat is: a group's holds someone else's text. */
-function originOfChat(chat: BotChat): TurnOrigin {
-  if (chat.kind !== 'channel') return 'owner'
-  return isBotOutsideChat(chat) ? 'outside' : 'owner_channel'
-}
-
-/** The least trusted work of `source` is, as far as the source and the chat it names still tell. */
-function originOfSource(bot: Bot | undefined, source: BotRequestSource): TurnOrigin {
-  if (!isOwnerBotSource(source.kind) && source.kind !== 'handoff') return 'outside'
-  const chat = bot ? botChatOfSession(bot, source.sessionId) : null
-  return chat ? originOfChat(chat) : 'owner'
-}
-
-/**
- * A remote session's waiting entries, those it says run in Full access and what it has received by
- * then, undefined when it does not say; null when malformed.
- */
-function remoteWorkRequests(data: unknown): {
-  entries: ThreadEntry[]
-  fullAccess: ReadonlySet<unknown>
-  received: TurnOrigin | undefined
-} | null {
-  if (Array.isArray(data)) {
-    return { entries: data as ThreadEntry[], fullAccess: new Set(), received: undefined }
-  }
-  if (typeof data !== 'object' || data === null) return null
-  const { entries, fullAccess, received } = data as {
-    entries?: unknown
-    fullAccess?: unknown
-    received?: unknown
-  }
-  if (!Array.isArray(entries)) return null
-  return {
-    entries: entries as ThreadEntry[],
-    fullAccess: new Set(Array.isArray(fullAccess) ? fullAccess : []),
-    received: isTurnOrigin(received) ? received : undefined,
-  }
 }
 
 /** Whether the folder is still where it was made, not a link the work put there to lead outside. */
