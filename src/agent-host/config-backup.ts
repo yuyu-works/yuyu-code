@@ -343,18 +343,28 @@ export class SealedConfigBackups {
     return key
   }
 
-  /** A different target has no active edits. Only legacy files lack a record altogether. */
+  /** A changed target is released. A missing or unreadable record uses legacy handling. */
   private takeover(
     key: Buffer,
     sealed: string | null | undefined,
     target: string,
   ): ConfigTakeover | null | undefined {
     if (sealed == null) return sealed
-    const record: unknown = JSON.parse(unseal(key, Buffer.from(sealed, 'base64')))
-    if (!isRecord(record) || !isRecord(record.own) || !isRecord(record.wrote)) {
-      throw new Error('Invalid config takeover record')
+    try {
+      const record: unknown = JSON.parse(unseal(key, Buffer.from(sealed, 'base64')))
+      if (
+        !isRecord(record) ||
+        typeof record.target !== 'string' ||
+        !isRecord(record.own) ||
+        !isRecord(record.wrote)
+      ) {
+        throw new Error('Invalid config takeover record')
+      }
+      return record.target === target ? { own: record.own, wrote: record.wrote } : null
+    } catch {
+      this.deps.log('warn', 'Could not read the terminal config takeover record')
+      return undefined
     }
-    return record.target === target ? { own: record.own, wrote: record.wrote } : null
   }
 
   /** Seals the current contents before writing and keeps the takeover with the same agent. */

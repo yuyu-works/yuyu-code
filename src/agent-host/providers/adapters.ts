@@ -255,6 +255,8 @@ export interface TerminalWriteParams extends TerminalConfigContext {
   token: string | null
   /** 写入前用于自动加密备份原文件的备份管理器。 */
   backups: SealedConfigBackups
+  /** An existing binding can predate Claude Code takeover records. */
+  terminalEnabled?: boolean
   /** Writes the catalog Codex needs for the model's window; null without one. */
   codexCatalog?: (model: string, window: CodexWindow | null) => Promise<string | null>
 }
@@ -1492,7 +1494,7 @@ export async function writeTerminalProviderConfig(
         case 'claude-code': {
           const settings = parseJsoncObject(file, text)
           const window = contextWindow ? String(contextWindow) : undefined
-          const { changes, takeover } = claudeTerminalEdit(settings, previous, {
+          const wrote = {
             apiKeyHelper: nonEmpty(settings.apiKeyHelper) ? '' : settings.apiKeyHelper,
             ANTHROPIC_BASE_URL: baseUrl,
             ...claudeCredentials(params.provider, token, customHeaders),
@@ -1502,7 +1504,13 @@ export async function writeTerminalProviderConfig(
             CLAUDE_CODE_SUBAGENT_MODEL: subagentModel,
             CLAUDE_CODE_MAX_CONTEXT_TOKENS: window,
             CLAUDE_CODE_AUTO_COMPACT_WINDOW: window,
-          })
+          }
+          const { changes, takeover } = claudeTerminalEdit(
+            settings,
+            previous,
+            wrote,
+            params.terminalEnabled,
+          )
           return { text: changes.length ? applyJsoncChanges(text, changes) : null, takeover }
         }
 

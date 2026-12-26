@@ -55,13 +55,18 @@ async function terminalOf(agentId: 'claude-code' | 'pi', own?: object) {
   const port = createHostProviderLibraryPort(library)
   const ledger = path.join(home, 'backups.json')
   const copies = path.join(home, 'backups')
-  const sealKey = randomBytes(32)
+  let sealKey = randomBytes(32)
+  const warnings: string[] = []
+  const log = (level: string, message: string) => {
+    if (level === 'warn') warnings.push(message)
+  }
   let config: AgentProvidersConfig = { bindings: [] }
   const start = (): AgentProviderManager =>
     new AgentProviderManager({
       home,
       platform: 'darwin',
       port,
+      log,
       agents: {
         harnessOf: () => agentId,
         nameOf: () => agentId,
@@ -79,7 +84,7 @@ async function terminalOf(agentId: 'claude-code' | 'pi', own?: object) {
       backups: new SealedConfigBackups({
         folder: copies,
         ledger: configBackupsLedgerFile(ledger, () => {}),
-        log: () => {},
+        log,
         key: () => sealKey,
       }),
     })
@@ -94,6 +99,11 @@ async function terminalOf(agentId: 'claude-code' | 'pi', own?: object) {
     file,
     ledger,
     port,
+    warnings,
+    rotateBackupKey: () => {
+      sealKey = randomBytes(32)
+      manager = start()
+    },
     repeatClear: async (id: string) => {
       const saved = config
       await update(id, { enabled: false })
@@ -244,6 +254,38 @@ describe('a provider in the terminal configuration of Claude Code', () => {
     })
   })
 
+  it.each(['model', 'provider'])('clears a legacy binding after a %s change', async (change) => {
+    const own = { apiKeyHelper: OWN.apiKeyHelper, env: { FOO: 'bar' } }
+    const terminal = await terminalOf('claude-code', own)
+    const a = await terminal.add(REMOTE, { authKind: 'bearer', key: KEY })
+    const b = await terminal.add(LOCAL, { authKind: 'none' })
+    await terminal.write(a)
+    // The previous version left the helper alone and only set the active credential.
+    const settings = await terminal.read()
+    settings.apiKeyHelper = own.apiKeyHelper
+    delete settings.env.ANTHROPIC_API_KEY
+    delete settings.env.ANTHROPIC_CUSTOM_HEADERS
+    await writeFile(terminal.file, JSON.stringify(settings))
+    await terminal.age()
+
+    if (change === 'model') await terminal.choose(a, 'model-b')
+    else await terminal.write(b)
+    expect((await terminal.read()).apiKeyHelper).toBe('')
+    await terminal.takeBack(change === 'model' ? a : b)
+    expect(await terminal.read()).toEqual(own)
+  })
+
+  it('clears the terminal settings when the backup key has changed', async () => {
+    const own = { env: { FOO: 'bar' } }
+    const terminal = await terminalOf('claude-code', own)
+    const id = await terminal.add(REMOTE, { authKind: 'bearer', key: KEY })
+    await terminal.write(id)
+    terminal.rotateBackupKey()
+    await terminal.takeBack(id)
+    expect(await terminal.read()).toEqual(own)
+    expect(terminal.warnings).toHaveLength(1)
+  })
+
   it('leaves a different symlink target untouched', async () => {
     const terminal = await terminalOf('claude-code')
     const a = terminal.file + '.a'
@@ -314,6 +356,23 @@ describe('a provider in the terminal configuration of Claude Code', () => {
     expect((await terminal.read()).env.ANTHROPIC_AUTH_TOKEN).toBe(KEY)
     await terminal.takeBack(moved)
     expect(await terminal.read()).toEqual(OWN)
+  })
+
+  it('moves references even when the new provider cannot be written', async () => {
+    const terminal = await terminalOf('claude-code', OWN)
+    const moved = await terminal.add(REMOTE, { authKind: 'bearer' })
+    const id = await terminal.add(LOCAL, { authKind: 'none' })
+    await terminal.write(id)
+    const manager = terminal.manager()
+    await manager.setDefaultSelection('claude-code', { kind: 'provider', providerId: id })
+    const before = await terminal.text()
+    await manager.handleProviderMoved(id, moved)
+    expect(manager.getConfig('claude-code')).toMatchObject({
+      bindings: [{ providerId: moved, terminal: { enabled: true } }],
+      defaultSelection: { kind: 'provider', providerId: moved },
+    })
+    expect(await terminal.text()).toBe(before)
+    expect(terminal.warnings).toHaveLength(1)
   })
 
   it('keeps the current config and switch when the new provider needs a key', async () => {

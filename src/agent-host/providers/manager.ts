@@ -507,11 +507,12 @@ export class AgentProviderManager {
     agentId: AgentId,
     next: AgentProvidersConfig,
     meta?: AgentProvidersChangeMeta,
+    syncAddedCodex = true,
   ): Promise<void> {
     await this.deps.persistence.write(agentId, next)
     if (this.deps.agents.harnessOf(agentId) === 'opencode') {
       await this.refreshOpenCodeCacheForAgent(agentId, true)
-    } else if (this.isAddedCodexAgent(agentId)) {
+    } else if (syncAddedCodex && this.isAddedCodexAgent(agentId)) {
       await this.syncAddedCodexConfigForAgent(agentId)
     }
     this.deps.onChange?.(agentId, next, meta)
@@ -1414,18 +1415,24 @@ export class AgentProviderManager {
         const moved = moveProviderRefs(current, fromId, toId)
         if (moved === current) return
         const next = { ...moved, bindings: mergeProviderBindings(moved.bindings) }
-        const terminal = current.bindings.find(
-          (b) => b.providerId === fromId && b.terminal?.enabled,
-        )
+        const terminal = current.bindings.find((b) => b.providerId === fromId)?.terminal
         const harnessId = this.deps.agents.harnessOf(agentId)
-        if (terminal && harnessId && supportsModelProviders(harnessId)) {
+        if (!terminal?.enabled || !harnessId || !supportsModelProviders(harnessId)) {
+          await this.saveConfig(agentId, next)
+          return
+        }
+        try {
           await this.applyUpdateBinding(
             agentId,
             { providerId: toId, terminal: { enabled: true } },
             next,
           )
-        } else {
-          await this.saveConfig(agentId, next)
+        } catch {
+          this.deps.log?.('warn', `Could not update the terminal config for ${agentId}`)
+          // A binding already using the new id may have won the merge. Keep the switch
+          // and save the references without retrying the terminal write.
+          next.bindings = next.bindings.map((b) => (b.providerId === toId ? { ...b, terminal } : b))
+          await this.saveConfig(agentId, next, undefined, false)
         }
       }).catch((error: unknown) => {
         this.deps.log?.(
@@ -2180,9 +2187,10 @@ export class AgentProviderManager {
     if (!provider.isLocal && provider.authKind !== 'none' && !directKey) {
       throw new Error(`No API key is stored for ${provider.name}`)
     }
+    const { bindings } = this.getConfig(ctx.agentId)
     // Claude Code replaces the same fields in one edit. Other configs name the old provider.
     if (ctx.harnessId !== 'claude-code') {
-      for (const other of this.getConfig(ctx.agentId).bindings) {
+      for (const other of bindings) {
         if (other.providerId === provider.id || !other.terminal?.enabled) continue
         validateBaseUrl(endpoint, protocol)
         if (directKey) validateSecretToken(directKey)
@@ -2196,6 +2204,7 @@ export class AgentProviderManager {
       protocol,
       baseUrl: endpoint,
       token: directKey,
+      terminalEnabled: bindings.some((b) => b.terminal?.enabled),
       backups: this.deps.backups,
     })
     if (written) {

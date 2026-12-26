@@ -27,10 +27,11 @@ export function claudeTerminalEdit(
   settings: Settings,
   previous: ConfigTakeover | null | undefined,
   wrote?: Record<Field, unknown>,
+  terminalEnabled = false,
 ): { changes: Change[]; takeover: ConfigTakeover | null } {
   const env = isObject(settings.env) ? settings.env : {}
   const current = (key: Field) => (key === 'apiKeyHelper' ? settings[key] : env[key])
-  const legacyClear = previous === undefined && !wrote
+  const legacy = previous === undefined && (!wrote || terminalEnabled)
   const own: Settings = {}
   const changes: Change[] = []
   const remaining = new Set(Object.keys(env))
@@ -38,9 +39,9 @@ export function claudeTerminalEdit(
     const intact = previous && group.every((key) => current(key) === previous.wrote[key])
     for (const key of group) {
       const value = current(key)
-      if (legacyClear) {
+      if (legacy) {
         // Earlier versions managed only the environment variables.
-        if (key === 'apiKeyHelper') continue
+        if (key === 'apiKeyHelper') own[key] = value
       } else if (intact) {
         own[key] = previous.own[key]
       } else if (!previous || value !== previous.wrote[key]) {
