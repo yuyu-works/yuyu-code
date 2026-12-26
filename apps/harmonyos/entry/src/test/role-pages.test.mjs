@@ -338,7 +338,7 @@ function rolePage(draft, owner = 'alice') {
   });
   Object.assign(page.store, {
     workflowOwner: () => owner, projectWorkflow: () => '', draftOptions: () => undefined, setDraftOptions() {},
-    restoreAttachments() {}, flushDraft() {}, availableAgents: async () => [{ id: 'pi' }, { id: 'codex~one' }],
+    restoreAttachments() {}, closeDraftBox() {}, availableAgents: async () => [{ id: 'pi' }, { id: 'codex~one' }],
     listProjects: async () => [], refreshWorkflows() {}, refreshAgentOptions() {}, refreshPluginRefs() {},
     refreshHostModelProviders() {}, rows: [{ ...plugin, suggests: { agent: 'codex', model: 'Large' } }],
   });
