@@ -1166,7 +1166,9 @@ private fun RelayConsentDialog(name: String, onAnswer: (Boolean) -> Unit) {
             text = {
                 Text(
                     text = YuyuStrings.t(
-                        "If direct and P2P connections fail, two signed-in devices can send end-to-end encrypted video through a sponsored node marked for Remote Desktop. The node sees connection addresses, timing and traffic volume. It cannot see the video. Turn on “Official nodes only” to disable this.",
+                        "When neither a direct nor a P2P connection gets through, this sponsored node forwards your end-to-end encrypted video. Once allowed, every connection prepares this route as well. It sees connection addresses, times and traffic volume, but cannot see your screen.",
+                    ) + "\n\n" + YuyuStrings.t(
+                        "To stop using sponsored nodes, turn on “Official nodes only” in Settings › Connection.",
                     ),
                     style = YuyuType.body,
                     modifier = Modifier.verticalScroll(rememberScrollState()),
