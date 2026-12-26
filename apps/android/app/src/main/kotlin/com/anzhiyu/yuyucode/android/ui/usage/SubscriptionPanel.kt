@@ -129,9 +129,12 @@ private fun SubscriptionEditor(card: PlanCardItem, sub: Subscription, actions: S
         if (sub.date?.source == "user") TextButton(enabled = enabled,
             onClick = { actions.run(card, SubscriptionChange.Day(null)) }) { Text(t("Clear date")) }
     }
-    Text(if (targets.isEmpty()) t("No matching computer is online")
-        else tf("Saved only on %@", targets.map { it.hostName }.distinct().joinToString(", ")),
-        style = YuyuType.tag, color = colors.ink3)
+    val where = when {
+        targets.isNotEmpty() -> tf("Saved only on %@", targets.map { it.hostName }.distinct().joinToString(", "))
+        card.hosts.none { it.editable } -> t("Sign in with a verifiable account to edit this plan.")
+        else -> t("No matching computer is online")
+    }
+    Text(where, style = YuyuType.tag, color = colors.ink3)
     if (picking) PlanDateDialog(sub, enabled, onDismiss = { picking = false }) { day ->
         picking = false
         actions.run(card, SubscriptionChange.Day(day))

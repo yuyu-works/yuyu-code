@@ -183,9 +183,10 @@ private fun SubscriptionRow(
             }
             if (status.errors.isNotEmpty()) {
                 val actions = rememberSubscriptionActions(app)
-                YuyuButton(text = t("Try again"), compact = true, loading = actions.press.shows,
-                    enabled = !actions.press.waits, onClick = { actions.run(card) })
-                PlanActionError(card, actions)
+                if (actions.error == null) {
+                    YuyuButton(text = t("Try again"), compact = true, loading = actions.press.shows,
+                        enabled = !actions.press.waits, onClick = { actions.run(card) })
+                } else PlanActionError(card, actions)
             }
             val tightest = card.limits.tightest(now)
             val shown = if (card.limits.cardGroups(now).usesModelGroupPresentation()) listOfNotNull(tightest)

@@ -111,6 +111,7 @@ import com.anzhiyu.yuyucode.android.widget.WidgetSessionItem
 import com.anzhiyu.yuyucode.android.widget.WidgetSessionsSnapshot
 import com.anzhiyu.yuyucode.android.widget.WidgetSnapshotStore
 import com.anzhiyu.yuyucode.android.widget.buildWidgetPlanHostInput
+import com.anzhiyu.yuyucode.android.widget.carryInvalidations
 import com.anzhiyu.yuyucode.android.ui.newsession.NewSessionDrafts
 import com.anzhiyu.yuyucode.android.widget.resolveWidgetRequest
 import com.anzhiyu.yuyucode.kit.account.AccountAvatarStore
@@ -220,6 +221,7 @@ import com.anzhiyu.yuyucode.kit.teams.ScannedDevice
 import com.anzhiyu.yuyucode.kit.teams.TeamStanding
 import com.anzhiyu.yuyucode.kit.voice.VoiceInputSecretStore
 import com.anzhiyu.yuyucode.kit.voice.VolcenginePolishOptions
+import com.anzhiyu.yuyucode.kit.push.PushHosts
 import com.anzhiyu.yuyucode.kit.push.PushNotice
 import com.anzhiyu.yuyucode.kit.push.PushPresentation
 import com.anzhiyu.yuyucode.kit.yuyu.HostMessage
@@ -2649,9 +2651,9 @@ class AppModel(val context: Context) {
             return
         }
         // Push identifies the signing key. Routes identify the paired connection instead.
-        val host = hostModels.values.singleOrNull {
-            !it.isDeviceForgotten && it.knownHost.signingId == notice.host
-        } ?: return
+        val paired = hostModels.values.filterNot { it.isDeviceForgotten }.map { it.currentKnownHost }
+        val target = PushHosts.fromKnownHosts(paired).hosts.singleOrNull { it.id == notice.host } ?: return
+        val host = hostModels[target.appId] ?: return
         val agent = notice.agentId
         val route = when {
             agent == null -> AppRoute.Usage(host.id)
@@ -4387,12 +4389,15 @@ class AppModel(val context: Context) {
     /** Serializes widget snapshot writes on IO with latest-wins conflation so rapid syncs cannot reorder. */
     private fun enqueueWidgetSync(pending: PendingWidgetSync) {
         synchronized(widgetSyncLock) {
-            val preserveForceRefresh = pendingWidgetSync?.forcePlanWidgetRefresh == true
-            pendingWidgetSync = if (preserveForceRefresh && !pending.forcePlanWidgetRefresh) {
-                pending.copy(forcePlanWidgetRefresh = true)
-            } else {
-                pending
-            }
+            val previous = pendingWidgetSync
+            val inputs = if (subscriptionPlansEnabled && previous != null) {
+                val byHost = previous.planHosts.associateBy { it.hostId }
+                pending.planHosts.map { it.carryInvalidations(byHost[it.hostId]) }
+            } else pending.planHosts
+            pendingWidgetSync = pending.copy(
+                forcePlanWidgetRefresh = pending.forcePlanWidgetRefresh || previous?.forcePlanWidgetRefresh == true,
+                planHosts = inputs,
+            )
             if (widgetSyncJob?.isActive == true) return
             widgetSyncJob = scope.launch(Dispatchers.IO) {
                 try {

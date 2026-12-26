@@ -7701,10 +7701,14 @@ fun AgentDetailScreen(
     // Keep the request above the lazy list so scrolling the account card away cannot restart it.
     val shownAgent = if (subscriptionPlansEnabled && host.hasAuthoritativeAgents) {
         hostUi.agents.firstOrNull { it.id == agentId }
+            ?: agent?.takeIf { it.disabled == true || it.hidden == true }
     } else agent
     val plan = if (subscriptionPlansEnabled && shownAgent != null) {
         val hosts = app.state.collectAsState().value.hosts
-        val snapshots = hosts.map { it.state.collectAsState().value.agents }
+        val snapshots = hosts.map {
+            val snapshot = it.state.collectAsState().value
+            snapshot.agents to snapshot.linkVisual
+        }
         remember(hosts, snapshots, shownAgent, host) {
             buildPlanCards(hosts).singleOrNull { card ->
                 card.cardKey == shownAgent.planKey(host.id) &&
@@ -9919,7 +9923,9 @@ fun HostNotificationsScreen(
             return
         }
         runCatching {
-            val loaded = notificationsMutex.withLock { remote.notifications() }
+            val loaded = if (subscriptionPlansEnabled) {
+                notificationsMutex.withLock { remote.notifications() }
+            } else remote.notifications()
             state = loaded
             choicesState = choicesState.reset(loaded.choices)
             host.rememberNotificationChoices(loaded.choices)
