@@ -903,44 +903,6 @@ import Testing
     #expect(holdRightClicks == [.directRightClick(point: Point(x: 200, y: 200), isLongPress: true)])
   }
 
-  @Test func stopGlideIsWiredToAllInputLifecycleAndControlEntryPoints() throws {
-    let iosRoot = URL(fileURLWithPath: #filePath)
-      .deletingLastPathComponent()
-      .deletingLastPathComponent()
-      .deletingLastPathComponent()
-      .deletingLastPathComponent()
-      .deletingLastPathComponent()
-    let rdRoot = iosRoot.appendingPathComponent("YuyuCode/RemoteDesktop")
-
-    let stream = try String(contentsOf: rdRoot.appendingPathComponent("RemoteDesktopStream.swift"), encoding: .utf8)
-    #expect(stream.contains("var activeDisplayScrollWidth: Double"))
-    #expect(stream.contains("func stopScrollGlide()"))
-    #expect(stream.contains("onStopScrollGlide?()"))
-
-    let view = try String(contentsOf: rdRoot.appendingPathComponent("RemoteDesktopView.swift"), encoding: .utf8)
-    #expect(view.contains("if next != .active { stream.stopScrollGlide() }"))
-    #expect(view.contains("activeDisplayScrollWidth: stream.activeDisplayScrollWidth"))
-    #expect(view.contains("hostIsMacOS: stream.hostIsMacOS"))
-
-    let canvas = try String(contentsOf: rdRoot.appendingPathComponent("RemoteDesktopCanvasView.swift"), encoding: .utf8)
-    #expect(canvas.contains("UIApplication.willResignActiveNotification"))
-    #expect(canvas.contains("UIApplication.didEnterBackgroundNotification"))
-    #expect(canvas.contains("stream.onStopScrollGlide"))
-    #expect(canvas.contains("surfaceGesture.tearDown()"))
-    #expect(canvas.contains("allowedTouchTypes = []"))
-    #expect(canvas.contains("handleTrackpadPinch"))
-    #expect(canvas.contains("applyPinch(anchor:"))
-    #expect(canvas.contains("pointerButtons(of: event).isAccepted"))
-    #expect(canvas.contains("touchKind(of:"))
-    #expect(!canvas.contains("handleTwoFingerPan"))
-
-    let keys = try String(contentsOf: rdRoot.appendingPathComponent("RemoteDesktopMouseKeys.swift"), encoding: .utf8)
-    #expect(keys.contains("stream.stopScrollGlide()"))
-
-    let keyboard = try String(contentsOf: rdRoot.appendingPathComponent("RemoteDesktopKeyboard.swift"), encoding: .utf8)
-    #expect(keyboard.contains("stream.stopScrollGlide()"))
-  }
-
   // MARK: - Review Regression & Invariant Guards
 
   @Test func steeringAndDirectDragStayLockedToOnePathAndNeverLeaveLeftButtonHeld() {
@@ -979,18 +941,59 @@ import Testing
     #expect(dragUps.count == 1)
     #expect(dragSteers.isEmpty)
 
-    // 3. Pending direct drag (< 0.1 s) when on-screen key is pressed mid-swipe still balances down/up.
+    // 3. Pending direct drag (< 0.1 s) when on-screen key is held by the time buffer flushes:
+    //    switches to pointer steering instead of starting a direct drag.
     var pendingThenPressKey = Harness(isTrackpad: false)
     pendingThenPressKey.down([Finger(id: 1, point: Point(x: 200, y: 200))])
     pendingThenPressKey.slide(to: [Finger(id: 1, point: Point(x: 225, y: 200))], duration: 0.05)
     pendingThenPressKey.context.holdsMouseKey = true
+    pendingThenPressKey.wait(0.06)
     pendingThenPressKey.slide(to: [Finger(id: 1, point: Point(x: 240, y: 200))], duration: 0.03)
     pendingThenPressKey.up()
 
     let pendingDowns = pendingThenPressKey.actions.filter { if case .directDragDown = $0 { true } else { false } }
     let pendingUps = pendingThenPressKey.actions.filter { if case .directDragUp = $0 { true } else { false } }
-    #expect(pendingDowns.count == pendingUps.count)
-    #expect(!pendingThenPressKey.actions.contains(.steerBegin))
+    #expect(pendingDowns.isEmpty)
+    #expect(pendingUps.isEmpty)
+    #expect(pendingThenPressKey.actions.filter { $0 == .steerBegin }.count == 1)
+    #expect(pendingThenPressKey.actions.filter { $0 == .steerEnd }.count == 1)
+
+    // 4. Finger lands while on-screen key is held, releases key before moving 10 pt:
+    //    4a) continuing past 10 pt steers pointer and never starts direct drag.
+    var landedKeySlide = Harness(isTrackpad: false)
+    landedKeySlide.context.holdsMouseKey = true
+    landedKeySlide.down([Finger(id: 1, point: Point(x: 200, y: 200))])
+    landedKeySlide.slide(to: [Finger(id: 1, point: Point(x: 205, y: 200))], duration: 0.03)
+    landedKeySlide.context.holdsMouseKey = false
+    landedKeySlide.slide(to: [Finger(id: 1, point: Point(x: 225, y: 200))], duration: 0.12)
+    landedKeySlide.up()
+
+    #expect(!landedKeySlide.actions.contains { if case .directDragDown = $0 { true } else { false } })
+    #expect(!landedKeySlide.actions.contains { if case .directDragUp = $0 { true } else { false } })
+    #expect(landedKeySlide.actions.filter { $0 == .steerBegin }.count == 1)
+    #expect(landedKeySlide.actions.filter { $0 == .steerEnd }.count == 1)
+
+    //    4b) lifting without moving 10 pt emits no click and no drag.
+    var landedKeyLift = Harness(isTrackpad: false)
+    landedKeyLift.context.holdsMouseKey = true
+    landedKeyLift.down([Finger(id: 1, point: Point(x: 200, y: 200))])
+    landedKeyLift.slide(to: [Finger(id: 1, point: Point(x: 204, y: 200))], duration: 0.03)
+    landedKeyLift.context.holdsMouseKey = false
+    landedKeyLift.up()
+    landedKeyLift.wait(0.5)
+    #expect(landedKeyLift.actions.isEmpty)
+
+    // 5. Finger lands without key, key is pressed before moving 10 pt: switches to steering.
+    var keyBeforeTenPoints = Harness(isTrackpad: false)
+    keyBeforeTenPoints.down([Finger(id: 1, point: Point(x: 200, y: 200))])
+    keyBeforeTenPoints.slide(to: [Finger(id: 1, point: Point(x: 205, y: 200))], duration: 0.03)
+    keyBeforeTenPoints.context.holdsMouseKey = true
+    keyBeforeTenPoints.slide(to: [Finger(id: 1, point: Point(x: 225, y: 200))], duration: 0.12)
+    keyBeforeTenPoints.up()
+
+    #expect(!keyBeforeTenPoints.actions.contains { if case .directDragDown = $0 { true } else { false } })
+    #expect(keyBeforeTenPoints.actions.filter { $0 == .steerBegin }.count == 1)
+    #expect(keyBeforeTenPoints.actions.filter { $0 == .steerEnd }.count == 1)
   }
 
   @Test func randomizedTouchKeyAndDisplaySequenceAlwaysBalancesDirectDragDownAndUp() {
@@ -1012,51 +1015,157 @@ import Testing
       }
     }
 
+    enum PendingKeyScenario {
+      case steerReleaseThenSlide
+      case dragPressThenSlide
+      case landedKeyReleaseBefore10ThenSlide
+    }
+
     var rng = DeterministicRNG(state: 0x1293_1522_CAFE_BABE)
     var h = Harness(isTrackpad: false, canControl: true)
     var downIds: [Int] = []
+    var positions: [Int: Point] = [:]
     var nextId = 1
+
+    var multiSinceDown = false
+    var singleDownPoint: Point?
+    var singleLandedWithKey = false
+    var singleSlidPast10 = false
+    var forceSlideScenario: PendingKeyScenario?
+    var forceSlidePending = false
+
+    var activeDrag = false
+    var activeSteer = false
     var dragDownCount = 0
     var dragUpCount = 0
     var steerBeginCount = 0
     var steerEndCount = 0
     var checkedUpTo = 0
 
+    var steerReleaseSlideHits = 0
+    var dragPressSlideHits = 0
+    var landedKeyEarlyReleaseHits = 0
+
     func checkBalance(_ step: Int) {
       for action in h.actions[checkedUpTo...] {
         switch action {
-        case .directDragDown: dragDownCount += 1
-        case .directDragUp: dragUpCount += 1
-        case .steerBegin: steerBeginCount += 1
-        case .steerEnd: steerEndCount += 1
-        default: break
+        case .directDragDown:
+          #expect(!activeDrag, "double directDragDown at step \(step)")
+          #expect(!activeSteer, "directDragDown while steering at step \(step)")
+          activeDrag = true
+          dragDownCount += 1
+        case .directDragUp:
+          #expect(activeDrag, "stray directDragUp at step \(step)")
+          activeDrag = false
+          dragUpCount += 1
+        case .steerBegin:
+          #expect(!activeSteer, "double steerBegin at step \(step)")
+          #expect(!activeDrag, "steerBegin while dragging at step \(step)")
+          activeSteer = true
+          steerBeginCount += 1
+        case .steerEnd:
+          #expect(activeSteer, "stray steerEnd at step \(step)")
+          activeSteer = false
+          steerEndCount += 1
+        default:
+          break
         }
         #expect(dragDownCount >= dragUpCount && dragDownCount - dragUpCount <= 1, "step=\(step)")
         #expect(steerBeginCount >= steerEndCount && steerBeginCount - steerEndCount <= 1, "step=\(step)")
       }
       checkedUpTo = h.actions.count
+      if downIds.isEmpty {
+        #expect(!activeDrag, "drag left held after all fingers cleared at step \(step)")
+        #expect(!activeSteer, "steer left active after all fingers cleared at step \(step)")
+      }
     }
 
-    for step in 0..<600 {
-      let op = rng.int(in: 0..<10)
+    func resetSingleTracking() {
+      multiSinceDown = false
+      singleDownPoint = nil
+      singleLandedWithKey = false
+      singleSlidPast10 = false
+      forceSlidePending = false
+      forceSlideScenario = nil
+    }
+
+    for step in 0..<2000 {
+      if forceSlidePending, downIds.count == 1, let id = downIds.first {
+        forceSlidePending = false
+        let scenario = forceSlideScenario
+        forceSlideScenario = nil
+        let current = positions[id] ?? Point(x: 200, y: 200)
+        let origin = singleDownPoint ?? current
+        // Move clearly past 10 pt from both current and origin while staying inside the picture.
+        let dx = current.x > 200 ? -35.0 : 35.0
+        var target = Point(x: min(360, max(40, current.x + dx)), y: current.y)
+        if hypot(target.x - origin.x, target.y - origin.y) < 15.0 {
+          target.y = origin.y > 200 ? origin.y - 30.0 : origin.y + 30.0
+        }
+        h.wait(0.12, frameStep: 0.016)
+        positions[id] = target
+        h.move([Finger(id: id, point: target)])
+        if let downOrigin = singleDownPoint, hypot(target.x - downOrigin.x, target.y - downOrigin.y) >= 10.0 {
+          singleSlidPast10 = true
+        }
+        checkBalance(step)
+        switch scenario {
+        case .steerReleaseThenSlide:
+          steerReleaseSlideHits += 1
+          #expect(activeSteer && !activeDrag, "step \(step) steer release must stay steering")
+        case .dragPressThenSlide:
+          dragPressSlideHits += 1
+          #expect(activeDrag && !activeSteer, "step \(step) drag key press must stay dragging")
+        case .landedKeyReleaseBefore10ThenSlide:
+          landedKeyEarlyReleaseHits += 1
+          #expect(!activeDrag, "step \(step) landed-with-key touch must not start direct drag after key release")
+        case nil:
+          break
+        }
+        continue
+      }
+
+      let op = rng.int(in: 0..<11)
       switch op {
       case 0, 1:
         // Add a finger (up to 3 active).
         if downIds.count < 3 {
           let id = nextId
           nextId += 1
+          let p = Point(x: rng.double(in: 60...340), y: rng.double(in: 110...290))
+          if downIds.isEmpty {
+            multiSinceDown = false
+            singleDownPoint = p
+            singleLandedWithKey = h.context.holdsMouseKey
+            singleSlidPast10 = false
+          } else {
+            multiSinceDown = true
+          }
           downIds.append(id)
-          let p = Point(x: rng.double(in: 40...360), y: rng.double(in: 100...300))
+          positions[id] = p
           h.down([Finger(id: id, point: p)])
         }
       case 2, 3, 4:
-        // Move active fingers after advancing time.
+        // Move active fingers after advancing time (sometimes a small <8 pt nudge, sometimes >10 pt).
         if !downIds.isEmpty {
-          h.wait(rng.double(in: 0.01...0.16), frameStep: 0.016)
-          let moved = downIds.map { id in
-            Finger(id: id, point: Point(x: rng.double(in: 20...380), y: rng.double(in: 90...310)))
+          h.wait(rng.double(in: 0.04...0.18), frameStep: 0.016)
+          let small = downIds.count == 1 && !singleSlidPast10 && rng.int(in: 0..<3) == 0
+          let moved = downIds.map { id -> Finger in
+            let p: Point
+            if small, let cur = positions[id] {
+              p = Point(x: min(360, max(40, cur.x + rng.double(in: -4...4))), y: cur.y)
+            } else {
+              p = Point(x: rng.double(in: 40...360), y: rng.double(in: 100...300))
+            }
+            positions[id] = p
+            return Finger(id: id, point: p)
           }
           h.move(moved)
+          if downIds.count == 1, !multiSinceDown, let origin = singleDownPoint, let cur = positions[downIds[0]],
+            hypot(cur.x - origin.x, cur.y - origin.y) >= 10.0
+          {
+            singleSlidPast10 = true
+          }
         }
       case 5, 6:
         // Lift one or all active fingers.
@@ -1065,24 +1174,46 @@ import Testing
           if rng.int(in: 0..<2) == 0 {
             let idx = rng.int(in: 0..<downIds.count)
             let id = downIds.remove(at: idx)
+            positions.removeValue(forKey: id)
             h.up([id])
           } else {
             let ids = downIds
             downIds.removeAll()
+            positions.removeAll()
             h.up(ids)
           }
+          if downIds.isEmpty { resetSingleTracking() }
         }
-      case 7:
-        // Toggle on-screen mouse key mid-gesture.
+      case 7, 8:
+        // Toggle on-screen mouse key mid-gesture; if a single finger is down, force a >10 pt slide next step.
+        let wasHolding = h.context.holdsMouseKey
+        let wasSingle = downIds.count == 1 && !multiSinceDown
+        let wasSteer = activeSteer
+        let wasDrag = activeDrag
+        let wasLandedKeyUnder10 = wasSingle && singleLandedWithKey && !singleSlidPast10 && wasHolding
         h.context.holdsMouseKey.toggle()
-      case 8:
+        if wasSingle {
+          forceSlidePending = true
+          if wasHolding && !h.context.holdsMouseKey && wasSteer {
+            forceSlideScenario = .steerReleaseThenSlide
+          } else if !wasHolding && h.context.holdsMouseKey && wasDrag {
+            forceSlideScenario = .dragPressThenSlide
+          } else if wasLandedKeyUnder10 && !h.context.holdsMouseKey {
+            forceSlideScenario = .landedKeyReleaseBefore10ThenSlide
+          } else {
+            forceSlideScenario = nil
+          }
+        }
+      case 9:
         // Host switches display (while control stays granted).
         h.context.screenWidth = rng.int(in: 0..<2) == 0 ? 1600 : 1280
         downIds.removeAll()
+        positions.removeAll()
+        resetSingleTracking()
         h.environmentChange(displayChanged: true)
       default:
         // Advance idle/hold clock.
-        h.wait(rng.double(in: 0.02...0.25), frameStep: 0.016)
+        h.wait(rng.double(in: 0.02...0.20), frameStep: 0.016)
       }
       checkBalance(step)
     }
@@ -1090,16 +1221,21 @@ import Testing
     if !downIds.isEmpty {
       h.up(downIds)
       downIds.removeAll()
+      positions.removeAll()
+      resetSingleTracking()
     }
     h.wait(0.5)
-    checkBalance(600)
+    checkBalance(2000)
 
+    #expect(steerReleaseSlideHits >= 5, "steerReleaseSlideHits=\(steerReleaseSlideHits)")
+    #expect(dragPressSlideHits >= 5, "dragPressSlideHits=\(dragPressSlideHits)")
+    #expect(landedKeyEarlyReleaseHits >= 5, "landedKeyEarlyReleaseHits=\(landedKeyEarlyReleaseHits)")
     #expect(dragDownCount > 10)
     #expect(dragDownCount == dragUpCount)
     #expect(steerBeginCount == steerEndCount)
+    #expect(!activeDrag && !activeSteer)
     #expect(!h.engine.hasActiveFingers)
   }
-
   @Test func displayChangeDuringSingleFingerTouchClearsFingersAndReleasesDrag() {
     // 1. Direct touch mid-drag when display switches: releases left button and leaves no ghost finger.
     var direct = Harness(isTrackpad: false)

@@ -423,6 +423,9 @@ public struct RemoteDesktopCanvasTouch: Sendable {
   private var isDirectDragging = false
   private var isDirectLongPressed = false
   private var directSlid = false
+  /// True when a direct-mode finger landed while an on-screen mouse key was held, locking this
+  /// touch to pointer steering even if the key is released before 10 pt or before lift.
+  private var landedForSteering = false
   private var isSteering = false
   private var isViewOnlyPanning = false
   private var longPressDeadline: TimeInterval?
@@ -538,6 +541,7 @@ public struct RemoteDesktopCanvasTouch: Sendable {
       isDirectDragging = false
       isDirectLongPressed = false
       directSlid = false
+      landedForSteering = false
       isSteering = false
       isViewOnlyPanning = false
       pendingDirectDrag = false
@@ -556,6 +560,7 @@ public struct RemoteDesktopCanvasTouch: Sendable {
         firstDownPoint = first.point
         lastSinglePoint = first.point
         lastSingleTime = time
+        landedForSteering = !usesTrackpadForTouch && context.canControl && context.holdsMouseKey
         waitsForSecondFinger = context.canControl && !context.holdsMouseKey && first.kind.waitsForSecondFinger
 
         if usesTrackpadForTouch {
@@ -675,7 +680,7 @@ public struct RemoteDesktopCanvasTouch: Sendable {
     }
 
     let inDirectDragPath = directSlid || pendingDirectDrag || isDirectDragging
-    if !inDirectDragPath && (isSteering || context.holdsMouseKey) {
+    if !inDirectDragPath && (landedForSteering || isSteering || context.holdsMouseKey) {
       waitsForSecondFinger = false
       longPressDeadline = nil
       let dt = max(0.004, time - lastSingleTime)
@@ -793,6 +798,7 @@ public struct RemoteDesktopCanvasTouch: Sendable {
 
     let liftPoint = ended.last?.point ?? lastSinglePoint
     lastSinglePoint = liftPoint
+    lastSingleTime = time
     longPressDeadline = nil
 
     if usesTrackpadForTouch {
@@ -805,7 +811,7 @@ public struct RemoteDesktopCanvasTouch: Sendable {
 
     if pendingDirectDrag {
       out += flushEarly(in: context)
-    } else if !directSlid, !isDirectLongPressed, !isSteering, !isViewOnlyPanning,
+    } else if !directSlid, !isDirectLongPressed, !landedForSteering, !isSteering, !isViewOnlyPanning,
       context.canControl, !context.holdsMouseKey,
       Self.distance(liftPoint, firstDownPoint) >= RemoteDesktopTrackpadTouch.slideDistance
     {
@@ -827,7 +833,7 @@ public struct RemoteDesktopCanvasTouch: Sendable {
     }
     if isViewOnlyPanning {
       isViewOnlyPanning = false
-    } else if !endedSteering, !endedDirectDrag, !isDirectLongPressed, !directSlid, !caughtGlide,
+    } else if !endedSteering, !landedForSteering, !endedDirectDrag, !isDirectLongPressed, !directSlid, !caughtGlide,
       context.canControl, !context.holdsMouseKey,
       time - firstDownTime <= RemoteDesktopTrackpadTouch.tapTime
     {
@@ -983,6 +989,7 @@ public struct RemoteDesktopCanvasTouch: Sendable {
     isDirectDragging = false
     isDirectLongPressed = false
     directSlid = false
+    landedForSteering = false
     isSteering = false
     isViewOnlyPanning = false
     longPressDeadline = nil
@@ -991,8 +998,9 @@ public struct RemoteDesktopCanvasTouch: Sendable {
   private mutating func enterMultiTouch(at time: TimeInterval, in context: Context) -> [Action] {
     var out: [Action] = []
     singleFingerActed =
-      isDirectDragging || isDirectLongPressed || directSlid || trackpad.isFollowing
+      isDirectDragging || isDirectLongPressed || directSlid || landedForSteering || trackpad.isFollowing
       || !earlyTrackpadActions.isEmpty || pendingDirectDrag || isSteering || isViewOnlyPanning
+    landedForSteering = false
 
     waitsForSecondFinger = false
     longPressDeadline = nil
@@ -1061,6 +1069,20 @@ public struct RemoteDesktopCanvasTouch: Sendable {
 
   private mutating func beginDirectDrag(to current: Point, in context: Context) -> [Action] {
     var out: [Action] = []
+    if context.holdsMouseKey || landedForSteering {
+      directSlid = false
+      pendingDirectDrag = false
+      waitsForSecondFinger = false
+      landedForSteering = true
+      isSteering = true
+      out.append(.steerBegin)
+      let dx = current.x - firstDownPoint.x
+      let dy = current.y - firstDownPoint.y
+      if dx != 0 || dy != 0 {
+        out.append(.steerMove(dx: dx, dy: dy, dt: max(0.004, lastSingleTime - firstDownTime)))
+      }
+      return out
+    }
     if let pending = pendingDirectTap {
       pendingDirectTap = nil
       out.append(.directClick(point: pending.point, order: .first))

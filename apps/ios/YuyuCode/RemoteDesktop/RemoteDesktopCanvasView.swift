@@ -223,17 +223,7 @@ final class RemoteDesktopCanvasUIView: UIView {
     if !canControl {
       surfaceGesture.stopGlide()
     }
-    if modeChanged || countsChanged || !canControl || displayChanged {
-      if isPanTrackingTrackpad || surfaceGesture.isTrackpadFollowing {
-        isPanTrackingTrackpad = false
-        stream.endTrackpadInteraction()
-      }
-      if isTrackpadDragging || isDirectDragging {
-        isTrackpadDragging = false
-        isDirectDragging = false
-        stream.releaseHeldButtons()
-      }
-    }
+    let wasFollowing = isPanTrackingTrackpad || surfaceGesture.isTrackpadFollowing
     if modeChanged || countsChanged || controlLost || displayChanged {
       let actions = surfaceGesture.handleEnvironmentChange(
         modeChanged: modeChanged,
@@ -243,6 +233,17 @@ final class RemoteDesktopCanvasUIView: UIView {
         countsClicks: countsClicks
       )
       if !actions.isEmpty { perform(actions) }
+    }
+    if modeChanged || countsChanged || !canControl || displayChanged {
+      if isPanTrackingTrackpad || wasFollowing {
+        isPanTrackingTrackpad = false
+        stream.endTrackpadInteraction()
+      }
+      if isTrackpadDragging || isDirectDragging {
+        isTrackpadDragging = false
+        isDirectDragging = false
+        stream.releaseHeldButtons()
+      }
     }
     if let pictureSize, pictureSize.width > 0, pictureSize.height > 0, pictureSize != self.videoSize {
       self.videoSize = pictureSize
@@ -626,13 +627,15 @@ private final class RemoteDesktopSurfaceGesture: UIGestureRecognizer {
   }
 
   func tearDown() {
-    _ = engine.stopGlide()
-    if !activeTouches.isEmpty {
-      let remaining = activeTouches.map { makeFinger(for: $0) }
-      activeTouches.removeAll()
-      fingerIds.removeAll()
-      _ = engine.touchesCancelled(remaining, at: ProcessInfo.processInfo.systemUptime, in: contextProvider())
-    }
+    let context = contextProvider()
+    let actions = handleEnvironmentChange(
+      modeChanged: false,
+      countsChanged: false,
+      controlLost: !context.canControl,
+      displayChanged: true,
+      countsClicks: context.countsClicks
+    )
+    if !actions.isEmpty { perform(actions) }
     clock?.invalidate()
     clock = nil
   }
