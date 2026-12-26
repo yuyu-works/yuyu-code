@@ -104,3 +104,63 @@ test('verified plugin updates count and GitHub skills keep their subfolder', asy
     id: 'github:user/repo/examples/test', origin: 'https://github.com/user/repo', sourceLabel: 'github',
   }), { source: { kind: 'github', url: 'https://github.com/user/repo/tree/HEAD/examples/test' } });
 });
+
+function detail(check) {
+  const messages = [];
+  const before = plugin.parseInstalledPlugin({ id: 'p', revision: 'r1', contents: { version: '1' } });
+  const { MarketplacePluginPage } = load('pages/MarketplacePluginPage.ets', {
+    ...parts, marketplaceStrings: () => ({ ...parts.marketplaceStrings(), pluginHeldUpdateTitle: 'Needs approval' }),
+  });
+  const page = Object.assign(new MarketplacePluginPage.struct(), {
+    store: {
+      hostPluginsByHost: { A: [before] }, checkHostPluginUpdates: check,
+      showToast: message => messages.push(message),
+    },
+    hostId: 'A', pluginId: 'p', strings: { language: 'en' },
+  });
+  return { page, messages, before };
+}
+
+test('the check reply distinguishes errors, review, manual updates and same-version revisions', async () => {
+  for (const [change, message] of [
+    [{ availableUpdate: { version: '2', revision: 'r2' } }, 'Found 2'],
+    [{ availableUpdate: { revision: 'r2' } }, 'Available'],
+    [{ held: { updateToken: 'review' } }, 'Needs approval'],
+    [{ updateError: 'Could not download', availableUpdate: { version: '2' } }, 'Could not download'],
+    [{ revision: 'r2' }, 'Updated'], [{}, 'Up to date'], [null, 'Check failed'],
+  ]) {
+    const { page, messages, before } = detail(async () => change ? [plugin.parseInstalledPlugin({
+      id: 'p', revision: 'r1', contents: { version: '1' }, ...change,
+    })] : []);
+    await page.runCheckUpdates();
+    assert.deepEqual(messages, [message]);
+    if (change?.availableUpdate && !change.updateError) {
+      assert.equal(page.statusLabel({ ...before, ...change }), 'Available');
+    }
+  }
+});
+
+test('a plugin result arriving after switching computers is ignored', async () => {
+  const pending = Promise.withResolvers();
+  const { page, messages, before } = detail(() => pending.promise);
+  const checking = page.runCheckUpdates();
+  page.hostId = 'B';
+  pending.resolve([before]);
+  await checking;
+  assert.deepEqual(messages, []);
+});
+
+test('a missing check reply requires a fresh plugin list and propagates read failure', async () => {
+  const { openApp } = await import('./app-store.mjs');
+  const { store } = openApp();
+  const list = [plugin.parseInstalledPlugin(offer)];
+  const client = store.clients.get('h1');
+  client.call = async () => ({ installedPlugins: list });
+  store.refreshHostPlugins = async (_host, fresh) => {
+    assert.equal(fresh, true);
+    throw new Error('offline');
+  };
+  assert.deepEqual(await store.checkHostPluginUpdates('h1'), list);
+  client.call = async () => ({});
+  await assert.rejects(store.checkHostPluginUpdates('h1'), /offline/);
+});

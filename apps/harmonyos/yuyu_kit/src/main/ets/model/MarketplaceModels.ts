@@ -1806,17 +1806,17 @@ export function buildInstalledSummary(sources: MarketplaceInstalledRawSources): 
         attentionReason = 'Needs setup';
         attentionKind = 'needs_setup';
         attention.pluginSetup++;
+      } else if (updateError !== null) {
+        status = 'error';
+        needsAttention = true;
+        attentionReason = updateError;
+        attention.pluginError++;
       } else if (held !== null) {
         status = 'update_available';
         needsAttention = true;
         attentionReason = 'Update needs approval';
         attentionKind = 'update_needs_approval';
         attention.pluginUpdate++;
-      } else if (updateError !== null) {
-        status = 'error';
-        needsAttention = true;
-        attentionReason = updateError;
-        attention.pluginError++;
       } else if (available !== null) {
         status = 'update_available';
       } else if (scriptState === 'active') {
