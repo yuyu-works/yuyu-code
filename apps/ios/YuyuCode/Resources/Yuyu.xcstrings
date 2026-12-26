@@ -1,6 +1,17 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Earliest expiry": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最早到期"
+          }
+        }
+      }
+    },
     "Update on your computer.": {
       "extractionState": "manual",
       "localizations": {

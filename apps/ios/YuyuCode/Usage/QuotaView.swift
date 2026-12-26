@@ -62,7 +62,7 @@ struct QuotaView: View {
 
   private var order: some View {
     PopButton {
-      QuotaSort.allCases.map { each in
+      QuotaSort.allCases.filter { YuyuBrand.SUBSCRIPTION_DATES || $0 != .expiry }.map { each in
         .row(Self.name(each), icon: Self.icon(each), on: each == sort) { sort = each }
       }
     } label: {
@@ -80,6 +80,7 @@ struct QuotaView: View {
     case .reset: String(localized: "Soonest reset")
     case .name: String(localized: "Account name")
     case .custom: String(localized: "Custom order")
+    case .expiry: String(localized: "Earliest expiry", table: "Yuyu")
     }
   }
 
@@ -89,6 +90,7 @@ struct QuotaView: View {
     case .reset: .clock
     case .name: .text
     case .custom: .drag
+    case .expiry: .calendar
     }
   }
 

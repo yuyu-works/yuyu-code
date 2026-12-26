@@ -8,7 +8,10 @@ struct UsageView: View {
   @Environment(AppModel.self) private var app
   @Environment(\.inSplitLayout) private var inSplitLayout
   @AppStorage(PlanLimitDisplayMode.storageKey) private var displayMode = PlanLimitDisplayMode.used
-  @AppStorage("quotaSort") private var sort = QuotaSort.risk
+  @AppStorage("quotaSort") private var storedSort = QuotaSort.risk
+  private var sort: QuotaSort {
+    !YuyuBrand.SUBSCRIPTION_DATES && storedSort == .expiry ? .risk : storedSort
+  }
   /// The accounts' own order, a key a line.
   @AppStorage("quotaOrder") private var savedOrder = ""
   @State private var model = UsagePageModel()
@@ -75,7 +78,8 @@ struct UsageView: View {
           case .stats: stats(hosts, quota)
           case .quota:
             QuotaView(
-              board: quota, hosts: hosts, oneHost: hosts.count == 1, sort: $sort, opened: $opened,
+              board: quota, hosts: hosts, oneHost: hosts.count == 1,
+              sort: Binding(get: { sort }, set: { storedSort = $0 }), opened: $opened,
               open: { card in open(card) }, retry: { card in Task { await model.retry(card.card) } },
               spend: { spending = $0 }, reorder: { savedOrder = $0.joined(separator: "\t") })
           }
