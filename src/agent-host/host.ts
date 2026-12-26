@@ -3231,6 +3231,14 @@ export class AgentHost {
       readRemoteArtifact: (params) => this.bots.proxyRemoteArtifact(params),
       browserCall: (request, caller) => this.browserCall(request, caller),
       browserAccess: {
+        // A paired browser only knows session grants. Keep its existing policy until it
+        // can honor a single call, without widening what the peer saves.
+        tabScope: (id) => {
+          if (this.resolveBrowserTarget(id).kind === 'main') return 'once'
+          return this.sessions.isSessionFullAccess(id) || this.sessions.relaxedSurfaceAccess(id)
+            ? 'session'
+            : 'ask'
+        },
         fullAccess: (sessionId) =>
           isExternalStarter(sessionId) || pluginOfCaller(sessionId) !== null
             ? false
@@ -10780,7 +10788,7 @@ export class AgentHost {
     const page = request.sessionId
     const previousRoute = this.browserRoutes.get(page)
     const target = this.resolveBrowserTarget(page)
-    if (target.kind === 'gone') {
+    if (target.kind === 'gone' || (request.allowTabOnce && target.kind !== 'main')) {
       return { error: { code: 'unavailable', message: BROWSER_GONE } }
     }
     const routeForCall = routeOfTarget(target, this.hub, this.options.hasMainBrowser === true)
@@ -10877,6 +10885,7 @@ export class AgentHost {
         args: request.args,
         projectPath: request.projectPath,
         ...(request.allowTab ? { allowTab: request.allowTab } : {}),
+        ...(request.allowTabOnce ? { allowTabOnce: request.allowTabOnce } : {}),
         ...(request.allowTarget ? { allowTarget: request.allowTarget } : {}),
         ...(request.allowUpload ? { allowUpload: request.allowUpload } : {}),
         ...(request.isolated ? { isolated: true } : {}),

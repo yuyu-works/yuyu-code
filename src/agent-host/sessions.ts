@@ -1038,6 +1038,11 @@ import {
 import {
   isSyntheticOnlyConfig,
   modeOptionId,
+  resetFirstStart,
+  finishFirstStart,
+  pendingStartPermission,
+  savedConfigMode,
+  restoredOptions,
   agentValues,
   replacedNotice,
   unmetValues,
@@ -12892,6 +12897,7 @@ export class SessionManager {
       return this.enforcedModeFromStartedHold(record, live.startedMode)
     }
     const policy = live?.taskPermission ?? record.permissionPolicy ?? null
+    if (record.pendingFirstStart) return pendingStartPermission(record, policy?.level ?? 'ask')
     if (policy?.level) return policy.level
     const legacy = this.resolveLegacyPiStartedHold(record)
     if (legacy) return this.enforcedModeFromStartedHold(record, legacy.hold)
@@ -14066,6 +14072,7 @@ export class SessionManager {
     }
     if (
       !isTakeoverCarry(live.record.carry) &&
+      !live.record.pendingFirstStart &&
       session.config.length > 0 &&
       !isSyntheticOnlyConfig(session.config)
     ) {
@@ -18587,7 +18594,18 @@ export class SessionManager {
    * start fails with `not_found`.
    */
   private startNew(live: Live): Promise<void> {
-    const start = this.deps.agents.whileOpening(live.record.agentId, this.openNew(live))
+    if (live.record.pendingFirstStart && !live.first) return this.runOpening(live)
+    const opening = this.openNew(live).catch(async (error: unknown) => {
+      if (!live.record.pendingFirstStart || live.thread.session.status !== 'starting') throw error
+      if (!this.isLiveCurrent(live.id, live)) throw error
+      await this.letGo(live).catch(() => {})
+      if (!this.isLiveCurrent(live.id, live)) throw error
+      live.record.acpSessionId = ''
+      this.update(live, { acpSessionId: '', config: [] })
+      this.persist(live)
+      throw this.failStart(live, error, { action: 'create' })
+    })
+    const start = this.deps.agents.whileOpening(live.record.agentId, opening)
     this.starts.add(start)
     const settled = (): void => void this.starts.delete(start)
     start.then(settled, settled)
@@ -18978,6 +18996,7 @@ export class SessionManager {
       throw routineStartCancelled()
     }
     const finalConfig = live.thread.session.config
+    finishFirstStart(live, finalConfig, live.startValues)
     // Clear the startup-only mode hold once a user session's, Bot main/work session's, or
     // policy-resolved task step's initial mode is settled so later resumes preserve the effective mode directly.
     if (
@@ -19882,6 +19901,7 @@ export class SessionManager {
         : configuredOrDefault
     const allowFullAccess = this.allowsAgentFullAccess(agentId)
     hold.ceiling = heldCeiling(hold, harness, agentMode)
+    if (hold.explicitPlan) return
     const inherits = hold.scope === 'same-scope' && hold.starter !== null && !hold.byPlugin
     const fallback = inherits
       ? inheritedMode(harness, hold.ceiling, { allowFullAccess })
@@ -19945,9 +19965,9 @@ export class SessionManager {
       ceiling,
       typeof held === 'string' ? (modeRank(harness, held) ?? 1) : ceiling,
     ) as ModeRank
-    const allowed = startableModes(harness, limit, {
-      allowFullAccess: this.allowsAgentFullAccess(agentId),
-    })
+    const allowed = live.startedMode?.explicitPlan
+      ? ['plan']
+      : startableModes(harness, limit, { allowFullAccess: this.allowsAgentFullAccess(agentId) })
     const currentValue = (): string | null => {
       const latest = live.thread.session.config.find(
         (candidate) => candidate.id === optionId && candidate.type === 'select',
@@ -20480,7 +20500,8 @@ export class SessionManager {
     const afterCleanIdleRelease = this.cleanIdleReleased.delete(live.id)
     const reconnectModeId = modeOptionId(live.record.agentId)
     const reconnectInitialMode =
-      attachBase.enforcePermissions && harnessOf(live.record.agentId) === 'codex'
+      (attachBase.enforcePermissions || live.record.pendingFirstStart) &&
+      harnessOf(live.record.agentId) === 'codex'
         ? await this.explicitInitialMode(
             live,
             typeof resumeMode === 'string' && reconnectModeId !== null
@@ -23014,7 +23035,7 @@ export class SessionManager {
             : (switchAgent.options ?? {}),
           switchAgent.summarize === true,
           switchAgent.provider,
-          activeHandoff,
+          { ...activeHandoff, retry: true },
           roleTransition,
         )
         if (!this.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation)) return false
@@ -24762,7 +24783,7 @@ export class SessionManager {
           live.connectionAgentId === null ||
           live.connectionAgentId === live.record.agentId) &&
         (runtimeConnection === undefined || runtimeConnection === live.connection)
-      if (agentMatches && live.record.acpSessionId !== '') {
+      if (agentMatches && live.record.acpSessionId !== '' && !live.record.pendingFirstStart) {
         return Promise.resolve(live.connection)
       }
       if (live.record.acpSessionId !== '') {
@@ -24829,6 +24850,7 @@ export class SessionManager {
     },
   ): Promise<AgentConnection> {
     const { record } = live
+    if (record.pendingFirstStart) targetMode = undefined
     const expectedAgentId = record.agentId
     const expectedGeneration = live.handoffGeneration ?? 0
     let own = live.thread.session.config
@@ -24885,7 +24907,7 @@ export class SessionManager {
       baseAttach: SessionOptions,
     ): Promise<string | undefined> => {
       if (harnessOf(record.agentId) !== 'codex') return undefined
-      if (baseAttach.enforcePermissions) {
+      if (baseAttach.enforcePermissions || record.pendingFirstStart) {
         const modeId = modeOptionId(record.agentId)
         const modeValues =
           typeof resumeMode === 'string' && modeId !== null ? { [modeId]: resumeMode } : {}
@@ -25968,18 +25990,8 @@ export class SessionManager {
 
   /** Returns the session's saved permission mode from `own` config, `record.config`, or task policy. */
   private savedModeOf(live: Live, own: readonly ConfigOption[]): string | undefined {
-    const mode = own.find((option) => option.category === 'mode')?.value
-    if (typeof mode === 'string') return mode
-    const saved = live.record.config
-    if (saved) {
-      const knownId = modeOptionId(live.record.agentId)
-      if (knownId !== null && typeof saved[knownId] === 'string') return saved[knownId]
-      if (typeof saved[SYNTHETIC_MODE_ID] === 'string') return saved[SYNTHETIC_MODE_ID]
-      const cached = this.deps.options?.get(live.record.agentId)?.config ?? []
-      const cachedMode = cached.find((option) => option.category === 'mode')
-      const cachedValue = cachedMode ? saved[cachedMode.id] : undefined
-      if (typeof cachedValue === 'string') return cachedValue
-    }
+    const saved = savedConfigMode(live.record, own, this.deps.options)
+    if (saved !== undefined) return saved
     const policy = live.taskPermission ?? live.record.permissionPolicy ?? null
     if (policy && live.record.origin === 'task') {
       return resolveWorkflowStepPermission({
@@ -26069,7 +26081,10 @@ export class SessionManager {
         }
       }
     }
-    const useRecordFallback = !takeover && effectiveOwn.length === 0 && record.config !== undefined
+    const useRecordFallback =
+      !takeover &&
+      (record.pendingFirstStart || effectiveOwn.length === 0) &&
+      record.config !== undefined
     let values: Record<string, string | boolean>
     let skipRemember: Set<string> | undefined
     if (takeover) {
@@ -26235,18 +26250,9 @@ export class SessionManager {
       : baseWanted
     if (useRecordFallback) {
       const cached = this.deps.options?.get(record.agentId)?.config ?? []
-      const extra: ConfigOption[] = []
-      for (const [id, value] of Object.entries(values)) {
-        const resolved =
-          resolveStartOption(config, id, value, { carryThoughtLevel: false }) ??
-          resolveStartOption(initialConfig, id, value, { carryThoughtLevel: false }) ??
-          resolveStartOption(cached, id, value, { carryThoughtLevel: false })
-        if (resolved && !extra.some((option) => option.id === resolved.option.id)) {
-          extra.push({ ...resolved.option, value: resolved.value })
-        }
-      }
-      wanted = extra
+      wanted = restoredOptions(values, config, initialConfig, cached)
     }
+    if (!gone() && !connection.isClosed) finishFirstStart(live, config, values, wanted)
     return { config, wanted }
   }
 
@@ -28455,7 +28461,7 @@ export class SessionManager {
     values: Record<string, string | boolean>,
     summarize: boolean,
     provider?: SessionProviderView | null,
-    handoff?: { token: symbol; generation: number },
+    handoff?: { token: symbol; generation: number; retry?: boolean },
     roleTransition?: { kind: 'set'; role: FoundRole } | { kind: 'clear'; previousTitle: string },
     maxRank?: ModeRank,
   ): Promise<boolean> {
@@ -28572,6 +28578,8 @@ export class SessionManager {
       })
       assertOwned()
       const { back, earlier, fromTurn } = result
+      const first =
+        handoff?.retry && from !== agentId && !record.acpSessionId && !record.lastTurn && live.first
       if (record.acpSessionId && (from !== agentId || record.acpSessionId !== back?.acpSessionId)) {
         this.keepReplacedUpstreamSent(live)
       }
@@ -28645,7 +28653,7 @@ export class SessionManager {
       delete record.suggestRoute
       if (earlier.length > 0) record.earlier = earlier
       maxRank = stricterRank(maxRank, record.carry?.maxRank)
-      record.carry = {
+      const carry = {
         entryId,
         fromTurn,
         ...(summarize ? { summarize: true } : {}),
@@ -28653,13 +28661,23 @@ export class SessionManager {
         ...(Object.keys(fallbackValues).length > 0 ? { fallbackValues } : {}),
         ...(maxRank !== undefined ? { maxRank } : {}),
       }
+      delete record.config
+      delete record.pendingFirstStart
+      if (first) {
+        resetFirstStart(
+          live,
+          carry,
+          this.deps,
+          (values) => this.scopedStartValues(agentId, values),
+          this.allowsAgentFullAccess(agentId),
+        )
+      } else record.carry = carry
       // As a fork does: a title of its own, so one the new agent gives its session does not replace it.
       const title = record.customTitle ?? live.thread.session.title
       if (title !== null && record.customTitle === undefined) record.customTitle = title
       delete record.cache
       delete record.model
       delete record.effort
-      delete record.config
       const usage = live.thread.session.usage
       const cached =
         from === agentId && provider === undefined && prevConfig.length > 0
@@ -28713,9 +28731,11 @@ export class SessionManager {
         acpSessionId: record.acpSessionId,
         role: record.role ? { name: record.role.name, title: record.role.title } : null,
         provider: record.provider ? { ...record.provider } : null,
-        config: botPolicy
-          ? this.botWorkTakeoverConfig(live, cached, record.carry)
-          : this.previewTakeoverConfig(agentId, cached, record.carry),
+        config: first
+          ? chosenConfig(cached, live.startValues)
+          : botPolicy
+            ? this.botWorkTakeoverConfig(live, cached, carry)
+            : this.previewTakeoverConfig(agentId, cached, carry),
         commands: [],
         // The totals stay the session's; the context is the new agent's, unknown until it reports.
         usage: usage ? { used: 0, size: 0, cost: usage.cost, tokens: usage.tokens } : null,

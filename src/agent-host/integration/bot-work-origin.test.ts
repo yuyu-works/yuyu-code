@@ -1449,7 +1449,9 @@ describe('Full access for local work under Strict permissions', () => {
     })
     const project = { path: folder, level: 'full', reason: 'Check the project' }
     expect(await change(h, id, 'register_project', project)).toBe('asked')
-    expect(await bots.inspectRegisterProject({ ...project, botId: h.botId, level: 'full' })).toMatchObject({
+    expect(
+      await bots.inspectRegisterProject({ ...project, botId: h.botId, level: 'full' }),
+    ).toMatchObject({
       kind: 'ask',
       grants: true,
     })

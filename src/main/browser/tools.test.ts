@@ -86,7 +86,16 @@ describe('BrowserTools screenshot forwarding', () => {
     vi.spyOn(views, 'userTabFor').mockReturnValue({ id: 'tab-1', title: 'User tab' })
     const once = { allowTabOnce: 'tab-1', strictOrigins: true }
     const snap = () => tools.call(2, 's1', 'browser_take_screenshot', {})
-    const answer = await tools.call(1, 's1', 'browser_take_screenshot', {}, '', undefined, undefined, once)
+    const answer = await tools.call(
+      1,
+      's1',
+      'browser_take_screenshot',
+      {},
+      '',
+      undefined,
+      undefined,
+      once,
+    )
     expect(views.allowTab).not.toHaveBeenCalled()
     expect(await snap()).toMatchObject({ error: { code: 'needs_allow' } })
     expect(answer).toEqual({
