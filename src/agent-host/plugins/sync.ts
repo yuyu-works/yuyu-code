@@ -74,7 +74,7 @@ export interface PluginSyncHost<Fetched extends FetchedPlugin> {
   accessDigests(record: PluginRecord): Promise<PluginAccessDigests | null>
   /** The id a source's plugin has on this computer. */
   idOf(source: PluginSource): string
-  fetch(source: PluginSource): Promise<Fetched>
+  fetch(source: PluginSource, revision: string | null): Promise<Fetched>
   verifySync?(source: PluginSource, fetched: Fetched, item: HostSyncPluginItem): void
   /** Whether an update from one to the other waits for the user, whatever it changes. */
   reviews(source: PluginSource, before: PluginContents, after: PluginContents): boolean
@@ -167,12 +167,16 @@ export class PluginSync<Fetched extends FetchedPlugin> {
     // 远端新增插件：通过既有下载与包安全检查管线拉取并安装
     let fetched: Fetched
     try {
-      fetched = await this.host.fetch(source)
+      fetched = await this.host.fetch(source, item.revision)
       this.host.verifySync?.(source, fetched, item)
     } catch (error) {
       const message = `Failed to download synced plugin ${item.id}: ${logText(error)}`
       this.deps.log('warn', message)
-      return { status: 'skipped', warning: message }
+      return {
+        status: 'skipped',
+        warning: message,
+        ...(source.kind === 'github' && { byHand: true }),
+      }
     }
 
     // 纵深防线：核对实际下载包的能力未超出 S6 审批清单，防范远端包能力膨胀绕过门禁
