@@ -24,6 +24,7 @@ interface Segment {
   probe: boolean
   packets: number
   bytes: number
+  offered: number
 }
 
 interface Measurement {
@@ -79,12 +80,24 @@ export class MediaRate {
   }
 
   private get gain(): number {
-    if (!this.current.probe) return 1
+    if (!this.current.probe || this.spare) return 1
     return Math.max(1, Math.min(this.starting ? 1.8 : 1.25, this.maximum / this.width))
   }
 
-  get probeBytes(): number {
-    return this.gain > 1 ? (this.width * this.gain) / 8 / this.fps : 0
+  get probing(): boolean {
+    return this.gain > 1
+  }
+
+  hungry(now: number): boolean {
+    const gain = this.gain
+    if (gain <= 1) return false
+    const { start, bytes } = this.current
+    const latest = this.recent.at(-1)
+    if (latest && this.backedUp(latest.low)) return false
+    // Budget a full packet before filling. After startup leave an idle burst
+    // for the next picture instead.
+    const reserve = this.starting ? MTU : 3 * MTU
+    return (bytes + reserve) * 8000 < this.width * gain * (now - start)
   }
 
   get bytesPerSecond(): number {
@@ -110,7 +123,7 @@ export class MediaRate {
   private open(serial: number, start: number): Segment {
     const probe = serial >= this.nextProbe && !this.draining && !this.spare
     if (probe) this.nextProbe = serial + (this.starting ? 2 : this.probeInterval)
-    const segment = { serial, start, probe, packets: 0, bytes: 0 }
+    const segment = { serial, start, probe, packets: 0, bytes: 0, offered: 0 }
     this.segments.set(serial & 0xffff, segment)
     this.segments.delete((serial - 50) & 0xffff)
     return segment
@@ -119,7 +132,11 @@ export class MediaRate {
   tick(now: number): void {
     if (now > this.recoverUntil) this.previousWidth = 0
     const duration = this.current.probe ? 200 : Math.max(200, this.rtt)
-    if (now - this.current.start >= duration) this.current = this.open(this.current.serial + 1, now)
+    const elapsed = now - this.current.start
+    if (elapsed < duration) return
+    // Count what actually left the sender, including packets a full queue dropped.
+    this.current.offered = (this.current.bytes * 8000) / elapsed
+    this.current = this.open(this.current.serial + 1, now)
   }
 
   sent(bytes: number, resent: boolean): void {
@@ -148,8 +165,19 @@ export class MediaRate {
     return low - this.baseline.reduce((best, s) => Math.min(best, s.low), low)
   }
 
+  private backedUp(low: number): boolean {
+    return this.queue(low) > this.normal + Math.max(20, 3 * this.variation)
+  }
+
   private delivered(bytes: number, duration: number): number {
     return (bytes * 8000) / duration / (1 - this.protection.loss)
+  }
+
+  // Wi-Fi goes quiet for about 100 ms now and then and delivers the backlog in
+  // a burst. A narrower path spreads the packets out instead.
+  private span(s: Sample): number {
+    const spread = s.last - s.first
+    return spread - (s.idle * s.count > 4 * spread ? s.idle : 0)
   }
 
   private drain(now: number, delivered: number): void {
@@ -198,10 +226,7 @@ export class MediaRate {
     // A growing queue and a stretched packet train together can signal a
     // sudden capacity drop before the first full segment has been reported.
     const tail = latest.remote
-    // Wi-Fi goes quiet for about 100 ms now and then and delivers the backlog in
-    // a burst. A narrower path spreads the packets out instead.
-    const spread = tail.last - tail.first
-    const span = spread - (tail.idle * tail.count > 4 * spread ? tail.idle : 0)
+    const span = this.span(tail)
     const offered = tail.lastSent - tail.firstSent
     const carried = span > 0 ? this.delivered(tail.bytes, span) : 0
     const severe = offered < span * 0.4 && carried < this.width * 0.45
@@ -212,14 +237,16 @@ export class MediaRate {
       offered >= 0 &&
       offered < span * 0.75 &&
       this.recent.length >= checks &&
-      this.recent
-        .slice(-checks)
-        .every((s) => this.queue(s.low) > this.normal + Math.max(20, 3 * this.variation)) &&
+      this.recent.slice(-checks).every((s) => this.backedUp(s.low)) &&
       carried < this.width * 0.75
     ) {
       this.drain(now, carried)
       this.retarget()
     }
+    // On a still desktop there may be no later packet to mark the end of
+    // this probe. A closed segment with every packet accounted for is final.
+    if (latest.local.probe && latest.local !== this.current && tail.count === latest.local.packets)
+      samples.push(latest)
     for (const { local, remote } of samples) {
       this.judged = local.serial
       if (local.packets >= 5 && remote.last - remote.first >= 50) this.evaluate(local, remote, now)
@@ -291,20 +318,28 @@ export class MediaRate {
         this.variation += (Math.abs(queue - this.normal) - this.variation) * 0.05
       }
       if (local.probe && !this.draining && !this.cut) {
-        if (delivered > this.width * 1.1) {
+        const span = this.span(sample)
+        const carried = this.starting
+          ? Math.min(local.offered, span > 0 ? this.delivered(sample.bytes, span) : local.offered)
+          : delivered
+        if (carried > this.width * 1.1) {
           this.probeInterval = PROBE_INTERVAL
           this.nextProbe = Math.min(
             this.nextProbe,
             this.current.serial + (this.width < this.previousWidth ? 1 : 2),
           )
-        } else {
+        } else if (local.offered > this.width * 1.1) {
+          // A probe that never went out any faster says nothing about the path.
           this.starting = false
-          this.probeInterval = Math.min(40, this.probeInterval * 2)
+          // Keep trying at the normal interval while recovering a recent rate.
+          if (this.width >= this.previousWidth) {
+            this.probeInterval = Math.min(40, this.probeInterval * 2)
+          }
           this.nextProbe = Math.max(this.nextProbe, local.serial + this.probeInterval)
         }
         this.width = Math.max(
           this.width,
-          Math.min(delivered, this.width * (this.starting ? 1.8 : 1.25)),
+          Math.min(carried, this.width * (this.starting ? 1.8 : 1.25)),
         )
       }
     }

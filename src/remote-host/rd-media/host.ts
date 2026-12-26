@@ -160,7 +160,7 @@ export class MediaHost {
     }
     sender.tick()
     this.update()
-    return sender.queuedMs > 0
+    return sender.queuedMs > 0 || sender.probing
   }
 
   private update(): void {
