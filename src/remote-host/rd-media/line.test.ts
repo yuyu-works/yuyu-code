@@ -104,6 +104,8 @@ function simulate(path: Path, seed: number, limits?: { bps: number; fps: number 
   const delays: number[] = []
   let fresh = Infinity
   let lowest = Infinity
+  let lastFps: number | undefined
+  let changes = 0
   const originals = new Map<number, Uint8Array>()
   const receiver = new MediaReceiver({
     now,
@@ -129,7 +131,12 @@ function simulate(path: Path, seed: number, limits?: { bps: number; fps: number 
     if (time === out.next()) receiver.receive(out.take())
     else if (time === back.next()) {
       sender.receive(back.take())
-      if (time >= FROM && time < CUT) lowest = Math.min(lowest, sender.target.bps)
+      if (time >= FROM && time < CUT) {
+        const { bps, fps } = sender.target
+        lowest = Math.min(lowest, bps)
+        if (lastFps !== undefined && lastFps !== fps) changes++
+        lastFps = fps
+      }
     } else if (time === tx) {
       if (time >= capture) {
         const { bps, fps, key, ready } = sender.target
@@ -171,6 +178,7 @@ function simulate(path: Path, seed: number, limits?: { bps: number; fps: number 
     gap: Math.max(gap, CUT - last),
     fresh,
     lowest,
+    changes,
   }
 }
 
@@ -238,6 +246,18 @@ it('keeps the encoder rate up through short Wi-Fi pauses followed by a burst', (
   console.info('Wi-Fi minimum Mbps by seed', rates)
   expect(rates.every(Number.isFinite)).toBe(true)
   expect(Math.min(...rates)).toBeGreaterThanOrEqual(7)
+})
+
+it.each([11.5, 3.8])('limits frame rate changes on a %s Mbps path', (mbps) => {
+  const rows = [1, 2, 3].map((seed) =>
+    simulate({ mbps, loss: 3 }, seed, { bps: 12_000_000, fps: 60 }),
+  )
+  console.info(
+    mbps,
+    'Mbps frame rate changes',
+    rows.map(({ changes, fps }) => ({ changes, fps })),
+  )
+  for (const row of rows) expect(row.changes).toBeLessThanOrEqual(10)
 })
 
 it('maintains delivery with 15.6 ms timers on both peers', () => {
