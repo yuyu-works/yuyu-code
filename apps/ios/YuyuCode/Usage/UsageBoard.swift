@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// Everything the statistics draw for the filters, worked out once when an answer or a filter
 /// changes, so no view adds anything up.
@@ -88,7 +88,7 @@ struct UsageBoard {
   var parts: TokenParts
   var allParts: TokenParts
   var currencies: [String]
-  let currencySymbols: UsageCurrencySymbols
+  var currencySymbols = UsageCurrencySymbols()
   var currency: String
   var figures: [UsageMetric: Figure]
   /// Active days, or the hours so far of one day.
@@ -146,7 +146,6 @@ struct UsageBoard {
     parts = inRange.reduce(into: TokenParts()) { $0.add($1.parts) }
     allParts = computedAllParts
     self.currencies = resolvedCurrencies
-    self.currencySymbols = UsageCurrencySymbols(resolvedCurrencies)
     self.currency = currency
     activeDays = inRange.count { $0.total > 0 }
     dayCount = inRange.count

@@ -1,14 +1,10 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// The two cards on top, each its part's answer in short and the switch to it.
 struct UsageTiles: View {
   @Binding var part: UsagePart
-  private var currencySymbols: UsageCurrencySymbols {
-    guard let tile else { return .init() }
-    return UsageCurrencySymbols(
-      tile.currencyCosts.map(\.currency) + tile.spark.flatMap { $0.currencyCosts.map(\.currency) })
-  }
+  @Environment(\.quotaCurrencySymbols) private var currencySymbols
 
   let tile: UsageTile?
   let reading: Bool
@@ -96,8 +92,7 @@ struct UsageTiles: View {
       .padding(.top, 8)
       (bar.value > 0
         ? Text(verbatim: UsageWords.costSummary(bar.currencyCosts, fallback: bar.cost, symbols: currencySymbols) ?? " ")
-        : Text("No usage")
-      ).modifier(TileFoot())
+        : Text("No usage")).modifier(TileFoot())
       Spacer(minLength: 8)
       UsageSpark(values: tile.spark.map(\.value), read: day)
     } else if let tile, tile.month > 0 || tile.today > 0 {
@@ -172,7 +167,7 @@ struct UsageTiles: View {
     .fixedSize(horizontal: false, vertical: true)
     .frame(minHeight: 34)
     .padding(.top, 8)
-    Text(verbatim: window.map { QuotaWindowRow.status($0, now: quota.now, symbols: quota.currencySymbols) } ?? " ")
+    Text(verbatim: window.map { QuotaWindowRow.status($0, now: quota.now, symbols: currencySymbols) } ?? " ")
       .modifier(TileFoot())
   }
 

@@ -7,6 +7,10 @@ import YuyuKit
     let root = URL(fileURLWithPath: #filePath)
       .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
       .deletingLastPathComponent().deletingLastPathComponent()
+    let page = try String(contentsOf: root.appendingPathComponent("YuyuCode/Usage/UsageView.swift"), encoding: .utf8)
+    for source in ["board.rows[model.group", "tile.currencyCosts", "quota.currencies", "board.allParts"] {
+      #expect(page.contains(source))
+    }
     for name in ["UsageBoard", "UsageTrend", "StatsView", "QuotaView"] {
       let file = root.appendingPathComponent("YuyuCode/Usage/\(name).swift")
       let source = try String(contentsOf: file, encoding: .utf8)

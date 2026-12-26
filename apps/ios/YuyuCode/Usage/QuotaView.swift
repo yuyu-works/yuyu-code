@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// Plan quota: how the shares read and in which order, a card an account with a row a window, and
 /// the sources the computers read beside their agents.
@@ -35,7 +35,6 @@ struct QuotaView: View {
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
-    .environment(\.quotaCurrencySymbols, board.currencySymbols)
   }
 
   // MARK: Tools
@@ -376,7 +375,7 @@ final class QuotaFrames {
 }
 
 extension EnvironmentValues {
-  @Entry fileprivate var quotaCurrencySymbols = UsageCurrencySymbols()
+  @Entry var quotaCurrencySymbols = UsageCurrencySymbols()
   @Entry var quotaFrames = QuotaFrames()
 }
 

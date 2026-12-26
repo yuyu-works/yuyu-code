@@ -7,11 +7,14 @@ struct StatsView: View {
   let model: UsagePageModel
   let hosts: [HostModel]
   @Environment(AppModel.self) private var app
+  @Environment(\.quotaCurrencySymbols) private var currencySymbols
 
   var body: some View {
-    LazyVStack(alignment: .leading, spacing: 0) {
+    var board = model.board
+    board?.currencySymbols = currencySymbols
+    return LazyVStack(alignment: .leading, spacing: 0) {
       if model.isImporting { UsageReadingRow(model: model) }
-      if let board = model.board, !(model.isImporting && model.neverCounted) {
+      if let board, !(model.isImporting && model.neverCounted) {
         if board.empty {
           empty
         } else {
