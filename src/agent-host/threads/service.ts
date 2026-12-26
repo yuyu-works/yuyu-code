@@ -174,7 +174,7 @@ function run(
 ): RunResult {
   switch (request.op) {
     case 'load':
-      return encodedResult(db.loadEncoded(request.sessionId))
+      return encodedResult(db.loadEncoded(request.sessionId, undefined, request.strict))
     case 'window':
       return encodedResult(db.windowEncoded(request.sessionId, request.linkless))
     case 'blob': {

@@ -1,6 +1,7 @@
 // The thread database: every session's entries in one SQLite file, read a page at a time.
 // node:sqlite is synchronous, so this runs in the thread worker, never on the host's event loop.
 
+import { makeHistoryGaps } from './history-insert'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, renameSync, statfsSync } from 'node:fs'
@@ -2326,18 +2327,22 @@ export class ThreadDb {
    * - 小线程（总 UTF-8 字节 < 16KB）：直接解析返回对象；
    * - 大线程（>= 16KB）：返回独立独占分片 `entryChunks`，供 worker 以 Transferable 零拷贝传回宿主侧逐片解析。
    */
-  loadEncoded(sessionId: string, chunkTargetBytes = LOAD_CHUNK_TARGET_BYTES): EncodedLoad | null {
-    return this.guard((sql) => {
+  loadEncoded(sessionId: string, chunkTargetBytes = LOAD_CHUNK_TARGET_BYTES, strict = false): EncodedLoad | null {
+    const read = (sql: Statements): EncodedLoad | null => {
       const head = this.headOf(sql, sessionId)
-      if (!head) return null
-      return this.encodeRows(
+      if (!head && (!strict || !sql.thread.get(sessionId))) return null
+      const result = head && this.encodeRows(
         sql,
         sessionId,
         head,
         sql.range.iterate(sessionId, 0, END),
         chunkTargetBytes,
+        strict,
       )
-    }, null)
+      if (!result && strict) throw new ThreadDbError('Unreadable thread history', 'corrupt')
+      return result
+    }
+    return strict ? this.must(read) : this.guard(read, null)
   }
 
   /**
@@ -2392,12 +2397,14 @@ export class ThreadDb {
     head: ThreadHead & { session: StoredSession },
     rows: Iterable<Row>,
     chunkTargetBytes: number,
+    strict = false,
   ): EncodedLoad | null {
     // 暂存区条目通常很少，直接容错解析，确保单条损坏不影响主线程加载。
     const setAside: PositionedEntry[] = []
     for (const row of sql.setAside.all(sessionId)) {
       const entry = this.entryOf(sql, sessionId, row, 'refs')
       if (entry) setAside.push({ pos: Number(row.pos), entry })
+      else if (strict) return null
     }
     const { session, ...rest } = head
 
@@ -2645,10 +2652,16 @@ export class ThreadDb {
    */
   writeNormalized(sessionId: string, change: ThreadWrite): PositionedEntry[] | null {
     this.outputsRefCache.delete(sessionId)
-    return this.guard((sql, db) => {
+    const write = (sql: Statements, db: DatabaseSync): PositionedEntry[] | null => {
       let normalizedEntries: PositionedEntry[] | null = null
       this.transaction(db, () => {
         const prior = sql.thread.get(sessionId)
+        const conflict = () => new ThreadDbError('History changed during reread', 'conflict')
+        let saved: Set<string> | undefined
+        if (change.insertOnly) {
+          if (prior?.agent_id !== change.head.agentId || prior.acp_session_id !== change.head.acpSessionId) throw conflict()
+          saved = makeHistoryGaps(db, sessionId, change, conflict)
+        }
         const priorUpdatedAt = prior ? Number(prior.updated_at) : null
         // Writing whole drops the session's bytes with its rows; those its entries name stay.
         const kept: StoredBlob[] = []
@@ -2709,6 +2722,10 @@ export class ThreadDb {
           const item = entries[i]!
           const { pos } = item
           let entry = item.entry
+          if (saved) {
+            if (saved.has(entry.id)) continue
+            if (!isThreadEntry(entry)) throw conflict()
+          }
           if (!hasValidEntryShape(entry)) {
             this.log('warn', `Skipped malformed entry at pos ${pos} of session ${sessionId}`)
             normalizedEntries ??= entries.slice(0, i)
@@ -2766,7 +2783,8 @@ export class ThreadDb {
         }
       }
       return normalizedEntries
-    }, null)
+    }
+    return change.insertOnly ? this.must(write) : this.guard(write, null)
   }
 
   /** The bytes a session keeps under this hash, as for a sent attachment; null when none. */
