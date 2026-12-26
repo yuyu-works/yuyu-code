@@ -451,7 +451,7 @@ function shell() {
   return {
     layoutMetrics: () => ({ isSplit: false, canDockSidebar: false }),
     store: { activeSessionId: 'session', newlyPairedHostId: '', pairing: {}, pairingReviews: [], frontPairingRequest: null },
-    shareView: {}, teamStep: null, teamUnsupportedTarget: null,
+    shareView: {}, editCard: null, teamStep: null, teamUnsupportedTarget: null,
   };
 }
 
@@ -656,4 +656,18 @@ test('docked Bot details allow starting and continuing dictation', async t => {
   assert.equal(files.previewEntry, null);
   assert.equal(second.bar.phase, 'recording');
   assert.equal(second.calls.includes('cancel'), false);
+});
+
+test('opening the widget picker stops dictation and rejects its late transcript', async t => {
+  const backSteps = new BackSteps();
+  const app = shell();
+  const draw = panels(t, backSteps, 'Index', app);
+  const { bar, calls, changes, complete } = recordingBar(t, { backSteps });
+  await settled();
+  assert.equal(bar.phase, 'recording');
+  app.editCard = { name: 'Project', formId: '12' };
+  draw();
+  assert.deepEqual(calls.slice(-3), ['cancel', 'shutdown', 'unsubscribe']);
+  complete();
+  assert.deepEqual(changes, []);
 });

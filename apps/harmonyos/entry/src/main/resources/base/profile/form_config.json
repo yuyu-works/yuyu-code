@@ -69,6 +69,81 @@
       "updateEnabled": true,
       "defaultDimension": "2*4",
       "supportDimensions": ["2*4", "4*4"],
+      "updateDuration": 1,
+      "formConfigAbility": "ability://EntryAbility"
+    },
+    {
+      "name": "Bot",
+      "displayName": "$string:bot_card_name",
+      "description": "$string:bot_card_description",
+      "src": "./ets/form/HomeCard.ets",
+      "uiSyntax": "arkts",
+      "window": {
+        "designWidth": 720,
+        "autoDesignWidth": true
+      },
+      "isDefault": false,
+      "colorMode": "auto",
+      "isDynamic": true,
+      "updateEnabled": true,
+      "defaultDimension": "2*4",
+      "supportDimensions": ["2*2", "2*4"],
+      "updateDuration": 1,
+      "formConfigAbility": "ability://EntryAbility"
+    },
+    {
+      "name": "Bots",
+      "displayName": "$string:bots_card_name",
+      "description": "$string:bots_card_description",
+      "src": "./ets/form/HomeCard.ets",
+      "uiSyntax": "arkts",
+      "window": {
+        "designWidth": 720,
+        "autoDesignWidth": true
+      },
+      "isDefault": false,
+      "colorMode": "auto",
+      "isDynamic": true,
+      "updateEnabled": true,
+      "defaultDimension": "2*4",
+      "supportDimensions": ["2*4", "4*4"],
+      "updateDuration": 1
+    },
+    {
+      "name": "Project",
+      "displayName": "$string:project_card_name",
+      "description": "$string:project_card_description",
+      "src": "./ets/form/HomeCard.ets",
+      "uiSyntax": "arkts",
+      "window": {
+        "designWidth": 720,
+        "autoDesignWidth": true
+      },
+      "isDefault": false,
+      "colorMode": "auto",
+      "isDynamic": true,
+      "updateEnabled": true,
+      "defaultDimension": "2*4",
+      "supportDimensions": ["2*2", "2*4", "4*4"],
+      "updateDuration": 1,
+      "formConfigAbility": "ability://EntryAbility"
+    },
+    {
+      "name": "Projects",
+      "displayName": "$string:projects_card_name",
+      "description": "$string:projects_card_description",
+      "src": "./ets/form/HomeCard.ets",
+      "uiSyntax": "arkts",
+      "window": {
+        "designWidth": 720,
+        "autoDesignWidth": true
+      },
+      "isDefault": false,
+      "colorMode": "auto",
+      "isDynamic": true,
+      "updateEnabled": true,
+      "defaultDimension": "2*4",
+      "supportDimensions": ["2*4", "4*4"],
       "updateDuration": 1
     }
   ]
