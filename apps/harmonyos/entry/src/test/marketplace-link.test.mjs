@@ -52,3 +52,13 @@ test('item and publisher pages only share a canonical web address', () => {
   item.item = { ...item.item, source: 'skills', websiteUrl: 'https://example.org' };
   assert.equal(item.shareLinkUrl(), '');
 });
+
+test('a missing slug in the detail does not turn its id into a page address', () => {
+  const { MarketplaceItemPage } = load('pages/MarketplaceItemPage.ets', kit);
+  const item = new MarketplaceItemPage.struct();
+  item.item = { source: 'community', publisher: 'alex', slug: 'report' };
+  item.detail = kit.parseCommunityListingDetail({ state: 'listed', listing: {
+    name: 'Report', id: 'abcdefgh23', handle: 'alex',
+  } });
+  assert.equal(item.shareLinkUrl(), 'https://code.anzhiyu.com/marketplace/@alex/report');
+});

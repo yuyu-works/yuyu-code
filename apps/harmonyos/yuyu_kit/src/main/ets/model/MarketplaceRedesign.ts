@@ -1133,7 +1133,7 @@ export function parseCommunityListingDetail(raw: Object | null | undefined): Com
     id,
     name,
     handle: strOf(listing['handle']),
-    slug: strOf(listing['slug']) || id,
+    slug: strOf(listing['slug']),
     kind: mapRawKind(strOf(listing['kind'])),
     description: strOf(listing['description']),
     about: strOf(listing['about']),

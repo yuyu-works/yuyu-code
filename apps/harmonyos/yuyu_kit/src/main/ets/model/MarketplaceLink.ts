@@ -8,7 +8,7 @@ export function isMarketplaceUri(raw: string): boolean {
   return /^\s*yuyu:\/\/(?:[^/?#]*@)?marketplace(?:[:/?#]|$)/i.test(raw);
 }
 
-function address(handle: string, slug: string): string {
+export function marketplaceListingAddress(handle: string, slug: string): string {
   if (!NAME.test(handle) || !NAME.test(slug)) return '';
   return `@${handle.toLowerCase()}/${slug.toLowerCase()}`;
 }
@@ -20,13 +20,13 @@ export function parseMarketplaceLink(raw: string): string {
   if (parts.length !== 2) return '';
   try {
     const author = decodeURIComponent(parts[0]);
-    return author.startsWith('@') ? address(author.slice(1), decodeURIComponent(parts[1])) : '';
+    return author.startsWith('@') ? marketplaceListingAddress(author.slice(1), decodeURIComponent(parts[1])) : '';
   } catch {
     return '';
   }
 }
 
 export function marketplaceListingUrl(handle: string, slug: string): string {
-  const path = address(handle.replace(/^@/, ''), slug);
+  const path = marketplaceListingAddress(handle.replace(/^@/, ''), slug);
   return path.length > 0 ? `${YUYU_SITE}/marketplace/${path}` : '';
 }

@@ -935,7 +935,7 @@ function extractPlatformHint(rec: WireRecord): string | null {
 // ============================================================================
 // ============================================================================
 
-function parseCommunityItem(raw: unknown): MarketplaceDiscoverItem | null {
+export function parseCommunityItem(raw: unknown): MarketplaceDiscoverItem | null {
   const rec = asRecord(raw);
   if (rec === null) return null;
   const id = asTrimmedString(rec['id']);

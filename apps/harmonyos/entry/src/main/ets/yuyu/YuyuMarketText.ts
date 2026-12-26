@@ -125,6 +125,11 @@ export function marketLinkNotice(reason: string, language: string): string {
   const zh = language.toLowerCase().startsWith('zh');
   switch (reason) {
     case 'invalid': return zh ? '市场链接无效，请检查作者和条目名。' : 'Invalid Marketplace link. Check the author and listing name.';
+    case 'choose': return zh ? '选择一台电脑打开这个市场条目。' : 'Choose a computer to open this Marketplace listing.';
+    case 'opening': return zh ? '正在打开市场条目…' : 'Opening Marketplace listing…';
+    case 'gone': return zh ? '找不到这个市场条目。' : 'Marketplace listing not found.';
+    case 'taken-down': return zh ? '已下架' : 'Taken down';
+    case 'newer': return yuyuPluginUpdateOnComputer(language);
     case 'offline': return zh ? '连接电脑后即可打开这条市场链接。' : 'Connect a computer to open this Marketplace listing.';
     default: return zh ? '无法读取这个条目。' : 'Couldn’t read this listing.';
   }

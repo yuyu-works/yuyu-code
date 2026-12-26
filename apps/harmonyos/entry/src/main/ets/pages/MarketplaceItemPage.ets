@@ -85,6 +85,7 @@ export struct MarketplaceItemPage {
   @StorageLink(THEME_SELECTED_ID_KEY) selectedThemeId: string = KETTU_THEME_BUILTIN_ID;
   @ObjectLink store: AppStore;
   @Prop item: MarketplaceDiscoverItem;
+  initialDetail: CommunityListingDetail | null = null;
   @Prop hostId: string = '';
   @Prop installed: boolean = false;
   @Prop palette: ThemePalette = DARK_PALETTE;
@@ -115,6 +116,7 @@ export struct MarketplaceItemPage {
 
   aboutToAppear(): void {
     this.justInstalled = this.installed;
+    this.detail = this.initialDetail;
     void this.loadRemoteDetails();
   }
 
@@ -257,9 +259,8 @@ export struct MarketplaceItemPage {
     const gen = ++this.loadGen;
     this.loadingDetail = true;
     try {
-      const listingPromise = this.store.fetchCommunityListing(this.hostId, this.item.id).catch(
-        (): CommunityListingDetail | null => null,
-      );
+      const listingPromise = this.initialDetail !== null ? Promise.resolve(this.initialDetail) :
+        this.store.fetchCommunityListing(this.hostId, this.item.id).catch((): CommunityListingDetail | null => null);
       const workflowPromise = this.item.kind === 'workflow'
         ? this.store.fetchCommunityWorkflow(this.hostId, this.item.id).catch(
           (): CommunityWorkflowDetail | null => null,
