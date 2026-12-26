@@ -2429,6 +2429,7 @@
         "nameTakenFile": "这个名字是 Kettu 插件自己的文件占着的。"
       }
     },
+    "requiredPlugins": "请先安装所需的插件：{{plugins}}。",
     "consentNeedsUpdate": "这里显示不全这个插件要的权限。请更新 Kettu，或者在那台电脑上操作。"
   },
   "commands": {

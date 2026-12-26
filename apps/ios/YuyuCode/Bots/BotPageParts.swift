@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 // What a Bot's pages share: the title with its picture under it, rows that open a page, saving a
 // change, and what a Bot is doing in one line.
@@ -362,41 +362,23 @@ struct BotChipFlow: Layout {
   func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
     let proposedWidth = GeometrySafety.proposalWidth(proposal.width)
     let maxWidth = proposedWidth ?? .infinity
-    let gap = GeometrySafety.nonNegativeFinite(spacing)
-    var x: CGFloat = 0
-    var y: CGFloat = 0
-    var rowHeight: CGFloat = 0
-    var widest: CGFloat = 0
-    for view in subviews {
-      let size = size(of: view, within: maxWidth)
-      let (width, height) = (size.width, size.height)
-      if x > 0 && x + width > maxWidth {
-        x = 0
-        y += rowHeight + gap
-        rowHeight = 0
-      }
-      rowHeight = max(rowHeight, height)
-      x += width + gap
-      widest = max(widest, x - gap)
-    }
-    return CGSize(width: proposedWidth ?? widest, height: y + rowHeight)
+    let measured = subviews.map { size(of: $0, within: maxWidth) }
+    let result = BotGrantRowLayout.arrangeChips(
+      sizes: measured, maxWidth: maxWidth, spacing: GeometrySafety.nonNegativeFinite(spacing))
+    return CGSize(width: proposedWidth ?? result.totalSize.width, height: result.totalSize.height)
   }
 
   func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-    let gap = GeometrySafety.nonNegativeFinite(spacing)
-    var x = bounds.minX
-    var y = bounds.minY
-    var rowHeight: CGFloat = 0
-    for view in subviews {
-      let size = size(of: view, within: bounds.width)
-      if x > bounds.minX && x + size.width > bounds.maxX {
-        x = bounds.minX
-        y += rowHeight + gap
-        rowHeight = 0
-      }
-      view.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
-      rowHeight = max(rowHeight, size.height)
-      x += size.width + gap
+    let maxWidth = GeometrySafety.nonNegativeFinite(bounds.width)
+    let measured = subviews.map { size(of: $0, within: maxWidth) }
+    let result = BotGrantRowLayout.arrangeChips(
+      sizes: measured,
+      maxWidth: maxWidth,
+      spacing: GeometrySafety.nonNegativeFinite(spacing),
+      origin: bounds.origin
+    )
+    for (view, frame) in zip(subviews, result.frames) {
+      view.place(at: frame.origin, proposal: ProposedViewSize(frame.size))
     }
   }
 }

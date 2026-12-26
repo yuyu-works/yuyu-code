@@ -14,6 +14,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import {
   REMOTE_DESKTOP_IDLE_SUSPEND_MS,
+  remoteDesktopSwitch,
   type RemoteDesktopHostStatus,
 } from '@shared/remote-desktop'
 import { isHostOnCommunityRelay } from '@shared/remote/relay-ui-model'
@@ -88,7 +89,7 @@ export function RemoteDesktopHub() {
   const unknownHosts = useUnknownRemoteDesktopHosts()
   const sessionsByKey = useRemoteDesktopSessionsStore((s) => s.byKey)
   const recentActivity = useRemoteDesktopSessionsStore((s) => s.recentActivity)
-  const rdEnabled = useSettingsStore((s) => s.settings.remoteDesktop.enabled)
+  const rdEnabled = useSettingsStore((s) => s.loaded && remoteDesktopSwitch(s.settings) === true)
   const allowRemoteAgentAutomation = useSettingsStore(
     (s) => s.settings.computerUse.allowRemoteAgentAutomation,
   )

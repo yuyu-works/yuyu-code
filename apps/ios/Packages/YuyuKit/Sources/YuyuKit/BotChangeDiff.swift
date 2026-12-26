@@ -175,6 +175,7 @@ public struct BotChangeDiff: Hashable, Sendable {
     case (.computer(_, _, let a), .computer(_, _, let b)): a == b
     case (.ssh(_, _, let a), .ssh(_, _, let b)): a == b
     case (.mcpTool, .mcpTool): true
+    case (.unsupported(let a), .unsupported(let b)): a == b
     default: false
     }
   }

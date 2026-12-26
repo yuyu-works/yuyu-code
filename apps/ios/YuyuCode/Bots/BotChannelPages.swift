@@ -1,6 +1,6 @@
-import YuyuKit
 import SwiftUI
 import UIKit
+import YuyuKit
 
 // Who can give a Bot work from outside: its chat channels and one channel's page.
 
@@ -32,7 +32,8 @@ struct BotChannelsPage: View {
           Text("Always on").fixedSize()
         } label: {
           TwoLineLabel(
-            title: Text(verbatim: YuyuBrand.shownName), note: Text("Its chats on your computers and phone"), icon: .phone)
+            title: Text(verbatim: YuyuBrand.shownName), note: Text("Its chats on your computers and phone"),
+            icon: .phone)
         }
       } header: {
         Text("You")
@@ -88,7 +89,8 @@ struct BotChannelsPage: View {
           Text(verbatim: channel.shownTitle(locale: WorkflowLocale.code)), note: note(channel, binding))
         Spacer(minLength: 8)
         Pill(
-          !binding.enabled ? Text("Off") : (binding.maxLevel ?? .read) == .read ? Text("Read only") : Text("Can change"),
+          !binding.enabled
+            ? Text("Off") : (binding.maxLevel ?? .read) == .read ? Text("Read only") : Text("Can change"),
           tone: binding.enabled ? state.tone : .neutral)
       }
     }
@@ -231,7 +233,9 @@ struct BotChannelPage: View {
       Section("Where it works") {
         BotChoiceRow(
           title: Text("Project"), icon: .folder,
-          value: binding.project?.name ?? String(localized: "\(bot.name)’s workspace")
+          value: binding.project.map {
+            BotPlaces.projectName(hostId: $0.hostId, path: $0.path, on: host, app: app)
+          } ?? String(localized: "\(bot.name)’s workspace")
         ) { projects(bot) }
         BotChoiceRow(title: Text("Agent"), icon: .cpu, value: agent(bot)) { agents(bot) }
       }
@@ -249,6 +253,7 @@ struct BotChannelPage: View {
         BotChannelConnectDrawer(host: host, botId: bot.id, channel: channel, spec: spec, existing: connection)
       }
     }
+    .task(id: online) { if online { await host.refreshBotTargets() } }
     .alert("Disconnect \(title)?", isPresented: $disconnecting) {
       Button("Disconnect", role: .destructive) { disconnect() }
       Button("Cancel", role: .cancel) {}
@@ -400,7 +405,7 @@ struct BotChannelPage: View {
         bind(BotChannelBindingPatch(project: .some(nil)))
       }
     ]
-      + bot.grantedProjects.map { project in
+      + BotPlaces.grantedProjects(for: bot, on: host, app: app).map { project in
         .row(project.name, art: ProjectFolderMark(size: 16), on: binding.project?.path == project.path) {
           bind(BotChannelBindingPatch(project: .some(project)))
         }
@@ -550,16 +555,6 @@ struct BotChannelPage: View {
   }
 
   @Environment(AppModel.self) private var app
-}
-
-extension BotView {
-  /// The projects it may touch, as a channel or webhook names the one it works in.
-  var grantedProjects: [BotChannelProject] {
-    effectiveGrants.compactMap { grant in
-      guard case .project(let hostId, _, let path, let name, _) = grant else { return nil }
-      return BotChannelProject(hostId: hostId, path: path, name: name ?? SessionLocationInfo.lastPathComponent(path))
-    }
-  }
 }
 
 /// The keys a service needs to connect, as its plugin lists them. They go to the computer's keychain.

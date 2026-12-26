@@ -3,6 +3,7 @@
 
 import { compareNativePluginVersions } from './native-plugins'
 import { PortRequestError, type PortConnectionState } from './port-rpc'
+import type { SettingsFile } from './settings'
 import {
   parseClipboardPart,
   type RemoteDesktopClipboardPart,
@@ -192,6 +193,13 @@ export const DEFAULT_REMOTE_DESKTOP_SETTINGS: RemoteDesktopSettings = {
   autoLockOnDisconnect: false,
   smartModifierMap: true,
   shareClipboard: true,
+}
+
+/** An unset switch cannot be turned on until the local settings have been read and migrated. */
+export function remoteDesktopSwitch(settings: SettingsFile): boolean | undefined {
+  return !settings.unread && settings.remoteDesktopVersion === 1
+    ? settings.remoteDesktop.enabled
+    : undefined
 }
 
 export interface RemoteDesktopPermissions {
