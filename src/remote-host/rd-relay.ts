@@ -20,6 +20,7 @@ import {
 } from '@shared/remote/rd-relay'
 import type { Transport } from '@shared/remote/transport'
 import { webSocketTransport } from '@shared/remote/websocket-transport'
+import { udpRegistration, type RegisterUdp } from './rd-relay-udp'
 import { openRelaySocket, readRelayInfo } from './relay-net'
 
 export interface RdCatalog {
@@ -96,7 +97,7 @@ function matches(previous: RdRelayGrant, next: RdRelayGrant | null): next is RdR
 interface HostRegistration {
   id: string
   key: RelayKey
-  accept(transport: Transport, grant: RdRelayGrant): void
+  accept(transport: Transport, grant: RdRelayGrant, register?: RegisterUdp): void
   /** `code` is the node's when it closed the registration. */
   lost(reason: RdRelayReason, code?: number): void
 }
@@ -114,7 +115,7 @@ interface Connection {
   grant: RdRelayGrant
   signal: AbortSignal
   /** Fulfilled once the login may go to the node. */
-  cleared: Promise<void>
+  cleared: Promise<boolean>
   lost(reason: RdRelayReason, code?: number): void
 }
 
@@ -241,17 +242,18 @@ export class RdRelay {
    * What a login waits for: main lists the node as before when it is asked `again`, and the node
    * says that it carries desktops, which leaves a connection open there for the next socket.
    */
-  private clear(grant: RdRelayGrant, again: boolean): Promise<void> {
+  private clear(grant: RdRelayGrant, again: boolean): Promise<boolean> {
     const listed = again ? this.catalog.rdGrant(grant.id) : Promise.resolve(grant)
     const cleared = Promise.all([
       listed.then((now) => {
         if (!matches(grant, now)) throw new RdRelayFailure('unavailable')
       }),
       readRelayInfo(grant.url + '/v1', grant.pin).then((info) => {
-        if (!parseRelayInfo(info)?.features.includes(RD_RELAY_FEATURE))
-          throw new RdRelayFailure('failed')
+        const features = parseRelayInfo(info)?.features
+        if (!features?.includes(RD_RELAY_FEATURE)) throw new RdRelayFailure('failed')
+        return features.includes('rd-udp-v1')
       }),
-    ]).then(() => {})
+    ]).then(([, udp]) => udp)
     // Whoever waits for it may have given up by then.
     cleared.catch(() => {})
     return cleared
@@ -303,6 +305,7 @@ export class RdRelay {
       true,
     )
     return new Promise((resolve, reject) => {
+      let udp = false
       let signed = false
       let ready = false
       let settled = false
@@ -371,7 +374,7 @@ export class RdRelay {
         void webSocketTransport(device, true).then(
           (transport) => {
             if (stopped || !matches(grant, this.catalog.rdCurrent(grant.id))) transport.close()
-            else host.accept(transport, grant)
+            else host.accept(transport, grant, udp ? udpRegistration(device, grant.url) : undefined)
           },
           () => device.close(),
         )
@@ -399,7 +402,10 @@ export class RdRelay {
         if (msg?.type === 'challenge' && !challenged) {
           challenged = true
           void cleared
-            .then(() => signInMessage(host.key, grant.url, id, msg.nonce, grant.token))
+            .then((supported) => {
+              udp = supported
+              return signInMessage(host.key, grant.url, id, msg.nonce, grant.token)
+            })
             .then((message) => {
               if (stopped || socket.readyState !== socket.OPEN) return
               if (!matches(grant, this.catalog.rdCurrent(grant.id)) || !valid(grant))

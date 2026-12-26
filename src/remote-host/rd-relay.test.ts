@@ -15,6 +15,7 @@ import {
 import type { PortChannel } from '@shared/port-channel'
 import vector from '@shared/remote/rd-relay-vectors.json'
 import type { HostClientOptions } from './client'
+import type { RegisterUdp } from './rd-relay-udp'
 import { RdRelay } from './rd-relay'
 import { registrationLost } from './rd-relay-preparations'
 import * as relayNet from './relay-net'
@@ -57,6 +58,12 @@ async function setup(
   const credentials = selfSigned()
   const paths: string[] = []
   const messages: { type: string; token: string; signature?: string }[] = []
+  const udp = {
+    supported: false,
+    register: undefined as RegisterUdp | undefined,
+    messages: [] as unknown[],
+    reply: (port?: number) => accepted?.send(JSON.stringify({ type: 'udp', port })),
+  }
   const policy = { supported: true, redirect: false, code: 0, retry: false, unanswered: 0 }
   const held: { info?: Promise<void> } = {}
   const lines: { path: string; line: Socket }[] = []
@@ -72,7 +79,9 @@ async function setup(
       JSON.stringify({
         relay: 'yuyu',
         protocol: 1,
-        features: policy.supported ? [RD_RELAY_FEATURE] : [],
+        features: policy.supported
+          ? [RD_RELAY_FEATURE, ...(udp.supported ? ['rd-udp-v1'] : [])]
+          : [],
       }),
     )
   })
@@ -98,6 +107,7 @@ async function setup(
       ws.on('close', () => paired.close())
       paired.on('close', () => ws.close())
       ws.on('message', (data, binary) => {
+        if (!binary) udp.messages.push(JSON.parse(data.toString()))
         if (binary && !unanswered) {
           bytes += Buffer.byteLength(data.toString())
           paired.send(data)
@@ -178,11 +188,13 @@ async function setup(
         {
           id,
           key,
-          accept: (transport, grant) =>
+          accept: (transport, grant, register) => {
+            udp.register = register
             env.server.acceptRdRelay(transport, {
               regionId: grant.id,
               generation: grant.generation,
-            }),
+            })
+          },
           lost: (reason, code) => env.server.resetRdRelay(binding, registrationLost(reason, code)),
         },
         binding,
@@ -262,6 +274,7 @@ async function setup(
     hang,
     showFrame: (seq: number) => picture?.send({ type: 'lane.data', data: frameNumbered(seq) }),
     grants,
+    udp,
     policy,
     held,
     messages,
@@ -317,6 +330,68 @@ describe('the paired desktop relay path', () => {
       ui.close()
     },
   )
+
+  const hostIce = { ufrag: 'host', pwd: 'h'.repeat(24) }
+  const deviceIce = { ufrag: 'device', pwd: 'd'.repeat(24) }
+
+  it('registers UDP on the accepted socket and withdraws only its newest pair', async () => {
+    const env = await setup()
+    onTestFinished(env.close)
+    const { udp } = env
+    udp.supported = true
+    await env.reach()
+    expect(udp.register).toBeTypeOf('function')
+    const old = new AbortController()
+    const first = udp.register!(hostIce, deviceIce, old.signal)
+    await vi.waitFor(() =>
+      expect(udp.messages).toEqual([{ type: 'udp', host: hostIce, device: deviceIce }]),
+    )
+    udp.reply(3478)
+    await expect(first).resolves.toEqual({ address: '127.0.0.1', port: 3478 })
+    const current = new AbortController()
+    const next = udp.register!({ ...hostIce, ufrag: 'next' }, deviceIce, current.signal)
+    old.abort()
+    await vi.waitFor(() => expect(udp.messages).toHaveLength(2))
+    udp.reply(4000)
+    await expect(next).resolves.toEqual({ address: '127.0.0.1', port: 4000 })
+    current.abort()
+    const last = udp.register!(hostIce, deviceIce, new AbortController().signal)
+    await vi.waitFor(() => expect(udp.messages).toHaveLength(4))
+    expect(udp.messages[2]).toEqual({ type: 'udp' })
+    udp.reply()
+    udp.reply(5000)
+    await expect(last).resolves.toEqual({ address: '127.0.0.1', port: 5000 })
+  })
+
+  it('treats UDP refusal, timeout, late replies and disconnection as optional', async () => {
+    const env = await setup()
+    onTestFinished(env.close)
+    const { udp } = env
+    udp.supported = true
+    const { lane } = await env.reach()
+    expect(udp.register).toBeTypeOf('function')
+    const ask = () => udp.register!(hostIce, deviceIce, new AbortController().signal)
+    const refused = ask()
+    await vi.waitFor(() => expect(udp.messages).toHaveLength(1))
+    udp.reply()
+    await expect(refused).resolves.toBeNull()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const timed = ask()
+      vi.advanceTimersByTime(5000)
+      await expect(timed).resolves.toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(lane.closed).toBe(false)
+    const pending = ask()
+    await vi.waitFor(() => expect(udp.messages).toHaveLength(4))
+    udp.reply(3478)
+    udp.reply()
+    env.refuse('pair', 1000)
+    await expect(pending).resolves.toBeNull()
+    await expect(ask()).resolves.toBeNull()
+  })
 
   it('shares a ready registration until the last pending viewer leaves', async () => {
     const env = await setup()
@@ -584,6 +659,8 @@ describe('the paired desktop relay path', () => {
       ),
     )
     expect(env.messages).toHaveLength(4)
+    expect(env.udp.register).toBeUndefined()
+    expect(env.udp.messages).toEqual([])
     env.grants.host = env.issue('d'.repeat(32))
     env.hostRelay.changed()
     await vi.waitFor(() => expect(env.live()).toBe(0))
