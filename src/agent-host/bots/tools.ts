@@ -2481,7 +2481,8 @@ export class BotTools {
         level: askedLevel,
         folder: cardFolder,
         registerProject: true,
-        review: (plan) => check(!plan.inheritedByComputer || !!plan.snapshot.existingFolderGrantLevel),
+        review: (plan) =>
+          check(!plan.inheritedByComputer || !!plan.snapshot.existingFolderGrantLevel),
       }),
     )
     if (applied) {

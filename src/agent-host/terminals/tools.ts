@@ -513,8 +513,11 @@ export class TerminalTools {
       decision = await this.grant(sessionId, terminal.id)
     } else if (
       access.fullAccess &&
-      (call.kind === 'read' || call.kind === 'wait' || call.kind === 'input' ||
-        call.kind === 'stop' || call.kind === 'run') &&
+      (call.kind === 'read' ||
+        call.kind === 'wait' ||
+        call.kind === 'input' ||
+        call.kind === 'stop' ||
+        call.kind === 'run') &&
       call.terminalId === terminal.id &&
       this.deps.accessOf(sessionId).fullAccess
     ) {
