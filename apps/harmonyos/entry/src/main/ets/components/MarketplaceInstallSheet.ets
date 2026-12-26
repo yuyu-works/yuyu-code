@@ -3,6 +3,7 @@
 // - MCP bundles (.mcpb prepare -> configure -> commit -> ready)
 // - Plugins (plugins.inspect review -> what it adds + Commands & Roles + permissions -> install -> ready)
 
+import { marketControls } from '../yuyu/YuyuMarketText';
 import { common } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { openGuardedExternalLink } from '../state/ExternalLinkGuard';
@@ -39,6 +40,8 @@ import { TurnDots } from './TurnDots';
 import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
 import type { HostWireEvent, LiveAgent } from '../state/LiveSessions';
 import { parseMarketWireEvent } from '../state/McpProtocol';
+import { PluginInstallBatch, PluginTarget, pendingTargets } from '../state/PluginInstallBatch';
+import { PluginInstallTargets } from './PluginInstallTargets';
 import { MarketplaceStrings, marketplaceStrings } from '../theme/MarketplaceStrings';
 import { DARK_PALETTE, ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
@@ -79,7 +82,7 @@ export struct MarketplaceInstallSheet {
   @Prop item: MarketplaceDiscoverItem;
   @Prop detail: CommunityListingDetail | null = null;
   @Prop mode: MarketplaceInstallMode = 'mcp_sheet';
-  @Prop initialHostId: string = '';
+  @Prop @Watch('initialHostChanged') initialHostId: string = '';
   @Prop palette: ThemePalette = DARK_PALETTE;
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
@@ -107,6 +110,8 @@ export struct MarketplaceInstallSheet {
   @State private deviceNowMs: number = Date.now();
 
   // Plugin consent state
+  private batch: PluginInstallBatch | null = null;
+  @State private pluginTargets: PluginTarget[] = [];
   @State private pluginPlan: InspectedPluginPlan | null = null;
 
   // Bundle state
@@ -314,11 +319,10 @@ export struct MarketplaceInstallSheet {
   private cleanupPendingWork(): void {
     const hId = this.selectedHostId;
     if (hId.length === 0) return;
-    if (this.pluginPlan !== null) {
-      const token = this.pluginPlan.token;
-      this.pluginPlan = null;
-      void this.store.discardInspectedPlugin(hId, token).catch((): void => {});
-    }
+    this.batch?.cancel();
+    this.batch = null;
+    this.pluginTargets = [];
+    this.pluginPlan = null;
     if (this.bundlePlan !== null && this.bundlePlan.token !== null) {
       const token = this.bundlePlan.token;
       this.bundlePlan = null;
@@ -360,16 +364,15 @@ export struct MarketplaceInstallSheet {
     const gen = ++this.prepareGen;
     this.stage = 'loading';
     this.errorText = '';
-    if (this.pluginPlan !== null) {
-      void this.store.discardInspectedPlugin(this.selectedHostId, this.pluginPlan.token).catch((): void => {});
-      this.pluginPlan = null;
-    }
+    this.batch?.cancel();
+    this.pluginPlan = null;
+    this.pluginTargets = [];
+    const batch = new PluginInstallBatch(this.store, this.selectedHostId, 'kettu', this.item.id);
+    this.batch = batch;
     try {
-      const plan = await this.store.inspectPluginSource(this.selectedHostId, 'kettu', this.item.id);
-      if (gen !== this.prepareGen) {
-        if (plan !== null) void this.store.discardInspectedPlugin(this.selectedHostId, plan.token).catch((): void => {});
-        return;
-      }
+      const plan = await batch.prepare();
+      if (gen !== this.prepareGen || this.batch !== batch) return;
+      this.pluginTargets = batch.targets.slice();
       if (plan === null) {
         this.errorText = this.lang === 'zh-CN' ? '未能读取插件清单。' : 'Could not inspect this plugin.';
       }
@@ -422,7 +425,15 @@ export struct MarketplaceInstallSheet {
     }
   }
 
+  private initialHostChanged(): void {
+    if (this.mode === 'plugin_consent') {
+      this.cleanupPendingWork();
+      this.onClose();
+    }
+  }
+
   private switchTargetHost(hostId: string): void {
+    if (this.submitting) return;
     if (hostId === this.selectedHostId) {
       this.hostPickerExpanded = false;
       return;
@@ -449,7 +460,7 @@ export struct MarketplaceInstallSheet {
   private canSubmitForm(): boolean {
     if (this.submitting) return false;
     if (this.mode === 'plugin_consent') {
-      return this.pluginPlan !== null && this.pluginPlan.blocked === null;
+      return this.pluginPlan !== null && this.pluginPlan.blocked === null && pendingTargets(this.pluginTargets);
     }
     if (this.mode === 'mcp_bundle') {
       if (this.bundlePlan === null || this.bundlePlan.token === null || this.bundlePlan.blocked !== null) {
@@ -480,12 +491,26 @@ export struct MarketplaceInstallSheet {
     this.errorText = '';
     try {
       if (this.mode === 'plugin_consent' && this.pluginPlan !== null) {
-        const token = this.pluginPlan.token;
-        await this.store.installInspectedPlugin(this.selectedHostId, token);
-        this.pluginPlan = null;
-        this.finishedCleanly = true;
-        this.stage = 'ready';
-        this.onInstalled(this.selectedHostId);
+        const batch = this.batch;
+        if (batch === null) return;
+        const plan = this.pluginPlan;
+        const host = this.selectedHostId;
+        if (!plan.consent && this.pluginTargets[0]?.status) {
+          await this.loadPluginPlan();
+          return;
+        }
+        await batch.submit(plan, (): void => {
+          if (this.batch === batch) this.pluginTargets = batch.targets.slice();
+        });
+        if (this.batch !== batch) return;
+        if (batch.targets[0].status === 'done') {
+          this.onInstalled(host);
+          if (!batch.targets.some((t: PluginTarget): boolean => t.id !== host && t.selected)) {
+            this.pluginPlan = null;
+            this.finishedCleanly = true;
+            this.stage = 'ready';
+          }
+        }
         return;
       }
 
@@ -648,6 +673,7 @@ export struct MarketplaceInstallSheet {
         if (this.stage === 'waiting' || this.stage === 'device') {
           void this.cancelAndRollback();
         } else {
+          this.batch?.cancel();
           this.onClose();
         }
       });
@@ -931,13 +957,6 @@ export struct MarketplaceInstallSheet {
         .padding(14)
         .borderRadius(16)
         .backgroundColor(this.palette.dangerTint);
-      }
-
-      if (plan.replaces !== null) {
-        Text(this.ms().installSheetPluginReplaces.replace('{version}', plan.replaces))
-          .fontSize(scaledFont(12.5, this.textSizeIndex))
-          .fontColor(this.palette.ink2)
-          .padding({ left: 4 });
       }
 
       // What it adds summary card
@@ -1306,7 +1325,13 @@ export struct MarketplaceInstallSheet {
 
   private primaryButtonLabel(): string {
     if (this.submitting) return this.ms().actionInstalling;
-    if (this.mode === 'plugin_consent') return this.ms().installSheetPluginInstallCta;
+    if (this.mode === 'plugin_consent') {
+      if (this.pluginTargets.some((t: PluginTarget): boolean => t.status.length > 0)) {
+        return this.pluginTargets.every((t: PluginTarget): boolean => !t.selected || t.status === 'done')
+          ? this.ms().actionInstalled : marketControls(this.lang).installRetry;
+      }
+      return this.ms().installSheetPluginInstallCta;
+    }
     if (this.mode === 'mcp_bundle') {
       return this.ms().installSheetBundleInstallCta.replace('{host}', this.currentHostName());
     }
@@ -1652,7 +1677,23 @@ export struct MarketplaceInstallSheet {
             } else if (this.mode === 'plugin_consent') {
               this.HostPickerCard();
               if (this.pluginPlan !== null) {
-                this.PluginConsentContent(this.pluginPlan);
+                PluginInstallTargets({
+                  targets: this.pluginTargets,
+                  replaces: this.pluginPlan.replaces ?? '',
+                  busy: this.submitting,
+                  language: this.lang,
+                  textSizeIndex: this.textSizeIndex,
+                  palette: this.palette,
+                  onToggle: (id: string): void => {
+                    if (this.batch !== null) {
+                      this.batch.toggle(id);
+                      this.pluginTargets = this.batch.targets.slice();
+                    }
+                  },
+                });
+                ForEach([this.pluginPlan], (plan: InspectedPluginPlan) => {
+                  this.PluginConsentContent(plan);
+                }, (): string => String(this.prepareGen));
               }
             } else if (this.mode === 'mcp_bundle') {
               this.HostPickerCard();
@@ -1682,7 +1723,8 @@ export struct MarketplaceInstallSheet {
             .onClick((): void => {
               void this.submitInstall();
             });
-          Button(this.ms().actionCancel)
+          Button(this.pluginTargets.some((t: PluginTarget): boolean => t.status === 'done')
+            ? this.ms().actionDone : this.ms().actionCancel)
             .type(ButtonType.Capsule)
             .width('100%')
             .height(40)
@@ -1690,7 +1732,10 @@ export struct MarketplaceInstallSheet {
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.control)
             .backgroundColor(this.palette.subtle)
-            .onClick((): void => this.onClose());
+            .onClick((): void => {
+              this.batch?.cancel();
+              this.onClose();
+            });
         }
         .width('100%')
         .padding({ left: 20, right: 20, top: 8, bottom: 24 });

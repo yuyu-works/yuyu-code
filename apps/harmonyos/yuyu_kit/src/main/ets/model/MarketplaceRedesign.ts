@@ -171,6 +171,10 @@ export interface InspectedPluginNamedItem {
 
 /** Parsed `plugins.inspect` response (`PluginPlan`). */
 export interface InspectedPluginPlan {
+  /** Complete wire contents, including fields the summary does not display. */
+  consent: string | null;
+  sourceKind: string;
+  sourceValue: string;
   token: string;
   name: string;
   title: string;
@@ -1301,6 +1305,23 @@ function extractProgramLabel(raw: unknown): string {
 }
 
 /** Decodes `plugins.inspect` response (`PluginPlan`). */
+function orderedContents(value: Object | null): string {
+  if (Array.isArray(value)) return '[' + value.map(orderedContents).join(',') + ']';
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  const record = value as Record<string, Object | null>;
+  return '{' + Object.keys(record).sort().map((key: string): string =>
+    JSON.stringify(key) + ':' + orderedContents(record[key])).join(',') + '}';
+}
+
+function completeConsent(c: WireRec): string | null {
+  if (!strOf(c['name']) || !(typeof c['version'] === 'string' || c['version'] === null) ||
+    !(c['script'] === null || recOf(c['script']) !== null)) return null;
+  const lists = ['permissions', 'events', 'skills', 'commands', 'roles', 'workflows', 'themes',
+    'templates', 'servers', 'tools', 'views', 'mentions', 'allows'];
+  if (lists.some((key: string): boolean => !Array.isArray(c[key]))) return null;
+  return orderedContents(c);
+}
+
 export function parseInspectedPluginPlan(raw: Object | null | undefined): InspectedPluginPlan | null {
   const rec = recOf(raw);
   if (rec === null) return null;
@@ -1364,8 +1385,13 @@ export function parseInspectedPluginPlan(raw: Object | null | undefined): Inspec
   const nativeSource = programsRec !== null ? optStrOf(programsRec['source']) : null;
   const hasNative = c['native'] === true || programsRec !== null || plannedProgramRec !== null || nativePrograms.length > 0;
 
+  const source = recOf(rec['source']);
+  const sourceKind = strOf(source?.['kind']);
   return {
     token,
+    sourceKind,
+    sourceValue: strOf(source?.[sourceKind === 'github' ? 'url' : 'id']),
+    consent: completeConsent(c),
     name: strOf(c['name']),
     title: strOf(c['title']) || strOf(c['name']),
     description: strOf(c['description']),

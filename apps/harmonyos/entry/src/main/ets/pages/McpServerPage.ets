@@ -2,6 +2,7 @@
 // Overview / Tools / Calls / Logs / Settings, plus real-time `market.*` subscriptions,
 // McpToolReviewSheet, McpKeysSheet, and McpConnectSheet integration.
 
+import { marketControls } from '../yuyu/YuyuMarketText';
 import {
   activeMcpTerminalNames,
   formatMcpCommandLine,
@@ -1367,11 +1368,11 @@ export struct McpServerPage {
       if (this.signInKey() && !this.signInFlow()) {
         Column({ space: 8 }) {
           if (this.detectionKey === this.signInKey() && (this.detection === 'failed' || this.detection === 'agent')) {
-            Text(this.detection === 'agent' ? this.ms().agentSignIn : this.ms().detectFailed)
+            Text(this.detection === 'agent' ? marketControls(this.strings.language).agentSignIn : marketControls(this.strings.language).detectFailed)
               .fontSize(scaledFont(14, this.store.textSizeIndex))
               .fontColor(this.palette.ink2);
           }
-          Button(this.detection === 'checking' ? this.ms().detecting : this.ms().detectSignIn)
+          Button(this.detection === 'checking' ? marketControls(this.strings.language).detecting : marketControls(this.strings.language).detectSignIn)
             .fontColor(this.palette.control)
             .backgroundColor(this.palette.controlTint)
             .enabled(!this.saving && this.detection !== 'checking')

@@ -36,3 +36,55 @@ export function yuyuPluginNativeNote(language: string): string {
     ? '包含会在电脑上直接运行的本机程序，不受脚本权限限制。'
     : 'Includes a native program that runs directly on your computer outside script permissions.';
 }
+
+export interface MarketControls {
+  youCannotPublish: string;
+  youReadFailed: string;
+  agentSignIn: string;
+  detectSignIn: string;
+  detecting: string;
+  detectFailed: string;
+  installComputers: string;
+  installDifferent: string;
+  installReplacement: string;
+  installOffline: string;
+  installDenied: string;
+  installFailed: string;
+  installRetry: string;
+}
+
+const CONTROLS_EN: MarketControls = {
+  youCannotPublish: "You don’t have permission to publish on this computer.",
+  youReadFailed: "Couldn’t read publishing information. Check the connection or update the computer app.",
+  agentSignIn: "You may need to sign in through the agent.",
+  detectSignIn: "Check sign-in method",
+  detecting: "Checking sign-in method…",
+  detectFailed: "Couldn’t check the sign-in method. Check the address and try again.",
+  installComputers: "Install on",
+  installDifferent: "The version, permissions or package contents changed. Review it on this computer.",
+  installReplacement: "Would replace an installation. Review it on this computer.",
+  installOffline: "Computer disconnected",
+  installDenied: "No permission to install",
+  installFailed: "Couldn’t install the plugin",
+  installRetry: "Check again and retry",
+};
+
+const CONTROLS_ZH: MarketControls = {
+  youCannotPublish: "你没有在这台电脑上发布的权限。",
+  youReadFailed: "无法读取发布信息。请检查连接或更新电脑端。",
+  agentSignIn: "这台服务器可能需要通过智能体登录。",
+  detectSignIn: "检查登录方式",
+  detecting: "正在检查登录方式…",
+  detectFailed: "无法检查登录方式，请检查地址后重试。",
+  installComputers: "安装到以下电脑",
+  installDifferent: "版本、权限或包内容有变化，请在这台电脑上重新确认。",
+  installReplacement: "会替换已有插件，请在这台电脑上重新确认。",
+  installOffline: "电脑已断开连接",
+  installDenied: "没有安装权限",
+  installFailed: "未能安装插件",
+  installRetry: "重新检查并重试",
+};
+
+export function marketControls(language: string): MarketControls {
+  return language.toLowerCase().startsWith('zh') ? CONTROLS_ZH : CONTROLS_EN;
+}

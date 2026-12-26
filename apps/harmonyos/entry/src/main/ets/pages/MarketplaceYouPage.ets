@@ -4,6 +4,7 @@
 //   3-column stats strip, Needs you card (Fix in a session + Review and publish / Discard drafts),
 //   Your listings card -> MarketplaceListingManagePage, and + Publish -> MarketplacePublishSheet.
 
+import { marketControls } from '../yuyu/YuyuMarketText';
 import {
   buildFixListingPrompt,
   computeAvatarInitial,
@@ -350,7 +351,7 @@ export struct MarketplaceYouPage {
           .layoutWeight(1);
         } else if (this.publishedResult === null && this.publishingState !== 'signedOut') {
           Column({ space: 14 }) {
-            Text(this.publishingState === 'denied' ? this.ms().youCannotPublish : this.ms().youReadFailed)
+            Text(this.publishingState === 'denied' ? marketControls(this.strings.language).youCannotPublish : marketControls(this.strings.language).youReadFailed)
               .fontSize(scaledFont(15, this.textSizeIndex))
               .fontColor(this.palette.ink2)
               .textAlign(TextAlign.Center);

@@ -1,0 +1,149 @@
+import type { HostSummary, InstalledYuyuPlugin, InspectedPluginPlan } from '../../../../../yuyu_kit/src/main/ets/index';
+import { isMarketplaceHostOnline } from '../../../../../yuyu_kit/src/main/ets/index';
+import { HostCallError } from './HostSessions';
+
+type RemoteSource = 'github' | 'kettu';
+
+interface PluginComputers {
+  hosts: HostSummary[];
+  refreshHostPlugins(hostId: string): Promise<InstalledYuyuPlugin[]>;
+  inspectPluginSource(hostId: string, kind: RemoteSource, value: string): Promise<InspectedPluginPlan | null>;
+  installInspectedPlugin(hostId: string, token: string): Promise<void>;
+  discardInspectedPlugin(hostId: string, token: string): Promise<void>;
+}
+
+export interface PluginTarget {
+  id: string;
+  name: string;
+  selected: boolean;
+  status: string;
+}
+
+export function pendingTargets(targets: PluginTarget[]): boolean {
+  return targets[0]?.selected === true && targets.some((t: PluginTarget): boolean => t.selected && t.status !== 'done');
+}
+
+/** A single consent, scoped to the computer whose inspection the person saw. */
+export class PluginInstallBatch {
+  targets: PluginTarget[] = [];
+  private primaryPlan: InspectedPluginPlan | null = null;
+  private unused: string = '';
+  private cancelled: boolean = false;
+  private busy: boolean = false;
+  private store: PluginComputers;
+  private primary: string;
+  private kind: RemoteSource;
+  private value: string;
+
+  constructor(store: PluginComputers, primary: string, kind: RemoteSource, value: string) {
+    this.store = store;
+    this.primary = primary;
+    this.kind = kind;
+    this.value = value;
+  }
+
+  private online(id: string): boolean {
+    return isMarketplaceHostOnline(this.store.hosts.find((h: HostSummary): boolean => h.id === id));
+  }
+
+  private matches(plan: InspectedPluginPlan): boolean {
+    return plan.sourceKind === this.kind && plan.sourceValue === this.value;
+  }
+
+  private async installed(id: string): Promise<boolean> {
+    const list = await this.store.refreshHostPlugins(id);
+    return list.some((plugin: InstalledYuyuPlugin): boolean => plugin.source.kind === this.kind &&
+      (this.kind === 'github' ? plugin.source.url : plugin.source.id) === this.value);
+  }
+
+  async prepare(): Promise<InspectedPluginPlan | null> {
+    const plan = await this.store.inspectPluginSource(this.primary, this.kind, this.value);
+    if (!plan) return null;
+    if (this.cancelled || (plan.sourceKind && !this.matches(plan))) {
+      this.release(this.primary, plan.token);
+      return null;
+    }
+    this.primaryPlan = plan;
+    this.unused = plan.token;
+    const origin = this.store.hosts.find((h: HostSummary): boolean => h.id === this.primary);
+    this.targets = [{ id: this.primary, name: origin?.name ?? this.primary, selected: !plan.replaces, status: '' }];
+    if (plan.consent && !plan.blocked && this.matches(plan)) {
+      const others = this.store.hosts.filter((h: HostSummary): boolean => h.id !== this.primary && this.online(h.id));
+      const eligible = await Promise.all(others.map(async (h: HostSummary): Promise<boolean> =>
+        !await this.installed(h.id).catch((): boolean => true)));
+      if (this.cancelled) return null;
+      others.forEach((h: HostSummary, index: number): void => {
+        if (eligible[index] && this.online(h.id)) {
+          this.targets.push({ id: h.id, name: h.name, selected: false, status: '' });
+        }
+      });
+    }
+    return plan;
+  }
+
+  toggle(id: string): void {
+    if (this.busy || this.cancelled || (id === this.primary && !this.primaryPlan?.replaces)) return;
+    const target = this.targets.find((t: PluginTarget): boolean => t.id === id);
+    if (target && target.status !== 'done') target.selected = !target.selected;
+  }
+
+  private release(id: string, token: string): void {
+    void this.store.discardInspectedPlugin(id, token).catch((): void => {});
+  }
+
+  cancel(): void {
+    this.cancelled = true;
+    if (this.unused) this.release(this.primary, this.unused);
+    this.unused = '';
+  }
+
+  async submit(accepted: InspectedPluginPlan, changed: () => void = () => {}): Promise<void> {
+    if (this.cancelled || this.busy || !this.primaryPlan || !this.targets[0]?.selected ||
+      this.primaryPlan.blocked || this.primaryPlan.token !== accepted.token ||
+      this.primaryPlan.consent !== accepted.consent || this.primaryPlan.replaces !== accepted.replaces) return;
+    this.busy = true;
+    const targets = this.targets.filter((t: PluginTarget): boolean => t.selected && t.status !== 'done');
+    try {
+      await Promise.all(targets.map(async (target: PluginTarget): Promise<void> => {
+        target.status = 'checking';
+        const result = await this.installOne(target, accepted);
+        if (!this.cancelled) {
+          target.status = result;
+          changed();
+        }
+      }));
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private async installOne(target: PluginTarget, accepted: InspectedPluginPlan): Promise<string> {
+    const id = target.id;
+    const primary = id === this.primary;
+    let token = primary ? this.unused : '';
+    if (primary) this.unused = '';
+    try {
+      if (!this.online(id)) return 'offline';
+      if (!token) {
+        if (!primary && await this.installed(id)) return 'replaces';
+        if (this.cancelled || !target.selected || !this.online(id)) return 'offline';
+        const own = await this.store.inspectPluginSource(id, this.kind, this.value);
+        if (!own) return 'failed';
+        token = own.token;
+        if (own.blocked) return 'blocked';
+        if (own.replaces !== (primary ? accepted.replaces : null)) return 'replaces';
+        if (!accepted.consent || own.consent !== accepted.consent || !this.matches(own)) return 'changed';
+      }
+      if (this.cancelled || !target.selected || !this.online(id)) return 'offline';
+      // The store refreshes this computer's plugins after a successful install.
+      await this.store.installInspectedPlugin(id, token);
+      token = '';
+      return 'done';
+    } catch (err) {
+      if (!this.online(id) || (err instanceof Error && err.message === 'offline')) return 'offline';
+      return err instanceof HostCallError && err.code === 'forbidden' ? 'denied' : 'failed';
+    } finally {
+      if (token) this.release(id, token);
+    }
+  }
+}

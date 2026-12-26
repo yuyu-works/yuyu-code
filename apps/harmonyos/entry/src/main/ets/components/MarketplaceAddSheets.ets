@@ -4,6 +4,7 @@
 // 3. MarketplaceAddFolderSheet: pick a folder on the host via HostFolderBrowser to add Skill / Plugin / .mcpb bundle
 // 4. MarketplaceBuiltInSheet: view Kettu's built-in MCP server & toggle kettu-* built-in skills
 
+import { marketControls } from '../yuyu/YuyuMarketText';
 import {
   formatMcpCommandLine,
   isValidMcpServerName,
@@ -32,6 +33,8 @@ import { YuyuIcon } from './YuyuIcon';
 import { MarketItemTile, MarketRadioDot } from './MarketplaceTiles';
 import { TurnDots } from './TurnDots';
 import type { AppStore } from '../state/AppStore';
+import { PluginInstallBatch, PluginTarget, pendingTargets } from '../state/PluginInstallBatch';
+import { PluginInstallTargets } from './PluginInstallTargets';
 import { MarketplaceStrings, marketplaceStrings } from '../theme/MarketplaceStrings';
 import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
 import { DARK_PALETTE, ThemePalette } from '../theme/Palette';
@@ -452,7 +455,7 @@ export struct MarketplaceImportAllSheet {
 @Component
 export struct MarketplaceAddGitHubSheet {
   @ObjectLink store: AppStore;
-  @Prop hostId: string = '';
+  @Prop @Watch('cancelPlugin') hostId: string = '';
   @Prop hostName: string = '';
   @Prop palette: ThemePalette = DARK_PALETTE;
   @Prop strings: YuyuStrings;
@@ -464,14 +467,19 @@ export struct MarketplaceAddGitHubSheet {
   @State private url: string = '';
   @State private busy: boolean = false;
   @State private errorText: string = '';
+  private batch: PluginInstallBatch | null = null;
+  @State private pluginTargets: PluginTarget[] = [];
   @State private pluginPlan: InspectedPluginPlan | null = null;
 
   aboutToDisappear(): void {
-    if (this.pluginPlan !== null) {
-      const tok = this.pluginPlan.token;
-      this.pluginPlan = null;
-      void this.store.discardInspectedPlugin(this.hostId, tok).catch((): void => {});
-    }
+    this.cancelPlugin();
+  }
+
+  private cancelPlugin(): void {
+    this.batch?.cancel();
+    this.batch = null;
+    this.pluginPlan = null;
+    this.pluginTargets = [];
   }
 
   private ms(): MarketplaceStrings {
@@ -495,7 +503,12 @@ export struct MarketplaceAddGitHubSheet {
         this.store.showToast(this.ms().addGitHubAddedToast.replace('{host}', this.hostName));
         this.onClose();
       } else {
-        const plan = await this.store.inspectPluginSource(this.hostId, 'github', trimmed);
+        this.cancelPlugin();
+        const batch = new PluginInstallBatch(this.store, this.hostId, 'github', trimmed);
+        this.batch = batch;
+        const plan = await batch.prepare();
+        if (this.batch !== batch) return;
+        this.pluginTargets = batch.targets.slice();
         if (plan === null) {
           throw new Error(this.strings.language === 'zh-CN' ? '未能读取插件仓库内容。' : 'Could not inspect this plugin repository.');
         }
@@ -513,10 +526,20 @@ export struct MarketplaceAddGitHubSheet {
     this.busy = true;
     this.errorText = '';
     try {
-      const tok = this.pluginPlan.token;
-      await this.store.installInspectedPlugin(this.hostId, tok);
-      this.pluginPlan = null;
+      const batch = this.batch;
+      if (batch === null) return;
+      if (!this.pluginPlan.consent && this.pluginTargets[0]?.status) {
+        this.busy = false;
+        await this.handleContinue();
+        return;
+      }
+      await batch.submit(this.pluginPlan, (): void => {
+        if (this.batch === batch) this.pluginTargets = batch.targets.slice();
+      });
+      if (this.batch !== batch || batch.targets[0].status !== 'done') return;
       this.onAdded();
+      if (batch.targets.some((t: PluginTarget): boolean => t.id !== this.hostId && t.selected)) return;
+      this.pluginPlan = null;
       this.store.showToast(this.ms().addGitHubAddedToast.replace('{host}', this.hostName));
       this.onClose();
     } catch (err) {
@@ -540,7 +563,7 @@ export struct MarketplaceAddGitHubSheet {
         .width(36)
         .height(36)
         .backgroundColor(this.palette.subtle)
-        .onClick((): void => this.onClose());
+        .onClick((): void => { this.cancelPlugin(); this.onClose(); });
       }
       .width('100%')
       .padding({ left: 20, right: 16, top: 16, bottom: 12 });
@@ -601,6 +624,20 @@ export struct MarketplaceAddGitHubSheet {
                 .width('100%')
                 .alignItems(HorizontalAlign.Start);
               }
+              PluginInstallTargets({
+                targets: this.pluginTargets,
+                replaces: this.pluginPlan.replaces ?? '',
+                busy: this.busy,
+                language: this.strings.language,
+                textSizeIndex: this.textSizeIndex,
+                palette: this.palette,
+                onToggle: (id: string): void => {
+                  if (this.batch !== null) {
+                    this.batch.toggle(id);
+                    this.pluginTargets = this.batch.targets.slice();
+                  }
+                },
+              });
               if (this.pluginPlan.blocked !== null) {
                 Text(`${this.ms().installSheetPluginBlocked}: ${this.pluginPlan.blocked}`)
                   .fontSize(scaledFont(13, this.textSizeIndex))
@@ -768,15 +805,18 @@ export struct MarketplaceAddGitHubSheet {
 
       Column({ space: 10 }) {
         if (this.pluginPlan !== null) {
-          Button(this.busy ? this.ms().actionInstalling : this.ms().installSheetPluginInstallCta)
+          Button(this.busy ? this.ms().actionInstalling :
+            this.pluginTargets.some((t: PluginTarget): boolean => t.status.length > 0)
+              ? (pendingTargets(this.pluginTargets) ? marketControls(this.strings.language).installRetry : this.ms().actionInstalled)
+              : this.ms().installSheetPluginInstallCta)
             .type(ButtonType.Capsule)
             .width('100%')
             .height(40)
             .fontSize(scaledFont(15, this.textSizeIndex))
             .fontWeight(FontWeight.Medium)
             .fontColor('#FFFFFF')
-            .backgroundColor(!this.busy && this.pluginPlan.blocked === null ? this.palette.control : this.palette.disabled)
-            .enabled(!this.busy && this.pluginPlan.blocked === null)
+            .backgroundColor(!this.busy && this.pluginPlan.blocked === null && pendingTargets(this.pluginTargets) ? this.palette.control : this.palette.disabled)
+            .enabled(!this.busy && this.pluginPlan.blocked === null && pendingTargets(this.pluginTargets))
             .onClick((): void => {
               void this.confirmPluginInstall();
             });
@@ -794,7 +834,8 @@ export struct MarketplaceAddGitHubSheet {
               void this.handleContinue();
             });
         }
-        Button(this.ms().actionCancel)
+        Button(this.pluginTargets.some((t: PluginTarget): boolean => t.status === 'done')
+          ? this.ms().actionDone : this.ms().actionCancel)
           .type(ButtonType.Capsule)
           .width('100%')
           .height(40)
@@ -802,7 +843,7 @@ export struct MarketplaceAddGitHubSheet {
           .fontWeight(FontWeight.Medium)
           .fontColor(this.palette.control)
           .backgroundColor(this.palette.subtle)
-          .onClick((): void => this.onClose());
+          .onClick((): void => { this.cancelPlugin(); this.onClose(); });
       }
       .width('100%')
       .padding({ left: 20, right: 20, top: 8, bottom: 24 });
@@ -837,7 +878,7 @@ export struct MarketplaceAddGitHubSheet {
 @Component
 export struct MarketplaceAddFolderSheet {
   @ObjectLink store: AppStore;
-  @Prop hostId: string = '';
+  @Prop @Watch('folderHostChanged') hostId: string = '';
   @Prop hostName: string = '';
   @Prop windows: boolean = false;
   @Prop palette: ThemePalette = DARK_PALETTE;
@@ -859,16 +900,28 @@ export struct MarketplaceAddFolderSheet {
     this.cleanupPlans();
   }
 
+  private folderGeneration: number = 0;
+  private planHost: string = '';
+  @State private replaceAccepted: boolean = false;
+
+  private folderHostChanged(): void {
+    this.folderPath = '';
+    this.browsing = false;
+    this.cleanupPlans();
+    this.onClose();
+  }
+
   private cleanupPlans(): void {
+    this.folderGeneration++;
     if (this.pluginPlan !== null) {
       const tok = this.pluginPlan.token;
       this.pluginPlan = null;
-      void this.store.discardInspectedPlugin(this.hostId, tok).catch((): void => {});
+      void this.store.discardInspectedPlugin(this.planHost, tok).catch((): void => {});
     }
     if (this.bundlePlan !== null && this.bundlePlan.token !== null) {
       const tok = this.bundlePlan.token;
       this.bundlePlan = null;
-      void this.store.cancelBundle(this.hostId, tok).catch((): void => {});
+      void this.store.cancelBundle(this.planHost, tok).catch((): void => {});
     }
   }
 
@@ -879,6 +932,9 @@ export struct MarketplaceAddFolderSheet {
   private async handleContinue(): Promise<void> {
     const trimmed = this.folderPath.trim();
     if (trimmed.length === 0 || this.busy) return;
+    const host = this.hostId;
+    this.planHost = host;
+    const generation = ++this.folderGeneration;
     this.busy = true;
     this.errorText = '';
     try {
@@ -888,13 +944,22 @@ export struct MarketplaceAddFolderSheet {
         this.store.showToast(this.ms().addGitHubAddedToast.replace('{host}', this.hostName));
         this.onClose();
       } else if (this.kind === 'plugin') {
-        const plan = await this.store.inspectPluginSource(this.hostId, 'local', trimmed);
+        const plan = await this.store.inspectPluginSource(host, 'local', trimmed);
+        if (host !== this.hostId || generation !== this.folderGeneration) {
+          if (plan !== null) void this.store.discardInspectedPlugin(host, plan.token).catch((): void => {});
+          return;
+        }
+        this.replaceAccepted = false;
         if (plan === null) {
           throw new Error(this.strings.language === 'zh-CN' ? '未能识别此插件文件夹。' : 'Could not inspect this plugin folder.');
         }
         this.pluginPlan = plan;
       } else {
-        const plan = await this.store.prepareLocalBundle(this.hostId, trimmed);
+        const plan = await this.store.prepareLocalBundle(host, trimmed);
+        if (host !== this.hostId || generation !== this.folderGeneration) {
+          if (plan?.token) void this.store.cancelBundle(host, plan.token).catch((): void => {});
+          return;
+        }
         if (plan === null) {
           throw new Error(this.strings.language === 'zh-CN' ? '未能读取 .mcpb 扩展包。' : 'Could not prepare this MCP bundle.');
         }
@@ -914,7 +979,9 @@ export struct MarketplaceAddFolderSheet {
   }
 
   private folderPlanBlocked(): boolean {
-    if (this.pluginPlan !== null && this.pluginPlan.blocked !== null) return true;
+    if (this.planHost !== this.hostId) return true;
+    if (this.pluginPlan !== null && (this.pluginPlan.blocked !== null ||
+      (this.pluginPlan.replaces !== null && !this.replaceAccepted))) return true;
     if (this.bundlePlan !== null && (this.bundlePlan.blocked !== null || this.bundlePlan.token === null)) return true;
     return false;
   }
@@ -926,8 +993,13 @@ export struct MarketplaceAddFolderSheet {
     try {
       if (this.pluginPlan !== null) {
         const tok = this.pluginPlan.token;
-        await this.store.installInspectedPlugin(this.hostId, tok);
         this.pluginPlan = null;
+        try {
+          await this.store.installInspectedPlugin(this.planHost, tok);
+        } catch (err) {
+          void this.store.discardInspectedPlugin(this.planHost, tok).catch((): void => {});
+          throw err instanceof Error ? err : new Error(String(err));
+        }
       } else if (this.bundlePlan !== null && this.bundlePlan.token !== null) {
         const tok = this.bundlePlan.token;
         await this.store.commitBundle(this.hostId, tok, this.bundleValues);
@@ -1044,6 +1116,14 @@ export struct MarketplaceAddFolderSheet {
                   }
                   .width('100%')
                   .alignItems(HorizontalAlign.Start);
+                }
+                if (this.pluginPlan.replaces !== null) {
+                  Row({ space: 10 }) {
+                    Text(this.ms().installSheetPluginReplaces.replace('{version}', this.pluginPlan.replaces))
+                      .fontColor(this.palette.att).layoutWeight(1);
+                    Checkbox().select(this.replaceAccepted)
+                      .onChange((checked: boolean): void => { this.replaceAccepted = checked; });
+                  }.width('100%');
                 }
                 if (this.pluginPlan.blocked !== null) {
                   Text(`${this.ms().installSheetPluginBlocked}: ${this.pluginPlan.blocked}`)
