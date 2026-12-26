@@ -278,6 +278,9 @@
     width: calc(184px * var(--ui-scale));
     padding: 12px 8px 10px 10px;
   }
+  :root[data-client='desktop'] .kettu-settings__search kbd {
+    display: none;
+  }
 }
 
 /* Every page starts at the same left edge; the wider Harnesses page grows to the right only. */
@@ -660,6 +663,25 @@
 :is(.kettu-settings, .kettu-sd) .k-line > .k-grow {
   flex: 1 1 auto;
   min-width: 0;
+}
+/* Leave room for the description before moving the controls together to the next line.
+   The protected account row lives outside the page's container. */
+[data-client='desktop']
+  :is(.kettu-settings, .kettu-sd)
+  :is(.k-account, .k-line:has(> .ui-sg-control), .k-about) {
+  flex-wrap: wrap;
+  row-gap: var(--space-2);
+}
+[data-client='desktop']
+  .kettu-settings
+  :is(.k-line:has(> .ui-sg-control), .k-about)
+  > .ui-sg-label {
+  flex-basis: 12em;
+}
+@container ui-as-main (max-width: 440px) {
+  [data-client='desktop'] .kettu-settings [data-setting-row='default-engine'] .ui-segc {
+    --ui-segc-px: calc(6px * var(--spacing-scale));
+  }
 }
 /* Buttons never squeeze into an ellipsis next to a long label, as in affectUI's rows */
 :is(.kettu-settings, .kettu-sd) .k-line > :is(button, .ui-buttonc) {
