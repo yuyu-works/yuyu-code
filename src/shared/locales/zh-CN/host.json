@@ -46,12 +46,6 @@
       "emptyPrompt": "请先填写要委派的任务内容"
     },
     "cannotLoad": "{{agent}} 不支持加载或恢复会话",
-    "reloadBusy": "请等会话空闲后再重新读取历史。",
-    "reloadQueued": "请先发送或移除排队的消息，再重新读取历史。",
-    "reloadHeld": "其他程序正在使用这个会话。请先在那边关闭会话，再重试。",
-    "reloadUnsupported": "这个会话不支持重新读取历史。",
-    "reloadFailed": "智能体的历史记录不存在、为空或无法读取。已保存的对话没有改动。",
-    "reloadSaveFailed": "已重新读取历史，但未能保存。请检查磁盘空间后重试。",
     "cannotSteer": "{{agent}} 不支持在对话进行中接收消息",
     "cannotFork": "{{agent}} 不支持复制会话",
     "cannotForkAgyVersion": "{{agent}} {{version}} 不支持原生会话分叉，请将 Antigravity CLI 升级至 {{minVersion}} 或更高版本。",
@@ -446,6 +440,10 @@
     "fullAccessNotCarried": {
       "title": "没有带上完全访问",
       "description": "这个会话在 Kettu 外面是完全访问。Kettu 不以完全访问接上会话，这里改成了「{{mode}}」。"
+    },
+    "claudeUncInstructionsSkipped": {
+      "title": "网络路径下未加载 CLAUDE.md",
+      "description": "Claude Code 从网络路径（UNC）启动时不会读取 CLAUDE.md。请把共享文件夹映射成盘符，再从该盘符重新打开项目。"
     },
     "updateResumed": {
       "title": "更新重启后已自动继续",

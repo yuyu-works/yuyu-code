@@ -42,6 +42,7 @@ import {
   type MapperEffect,
   type MapperOutput,
 } from '../session-updates'
+import { MappedDriveResolver } from '../mapped-paths'
 import { FakeChild, FakeClaudeSdk, type FakeQuery } from '../testing/fake-claude-sdk'
 import { AgentOptionsStore, agentOptionsFile } from '../agent-options'
 import { offered, pickedValues } from '../started-options'
@@ -4505,6 +4506,36 @@ describe('ultracode', () => {
     expect(option(config)?.value).toBe('default')
   })
 
+  it('rechecks the mapped drive before reopening a Claude query', async () => {
+    const s = await setup({}, {}, { platform: 'win32' })
+    const canonicalCwd = '\\\\server\\share\\repo'
+    const check = vi.spyOn(MappedDriveResolver.prototype, 'verifyMapping').mockResolvedValue(true)
+    try {
+      const { sessionId } = await s.connection.newSession('Z:\\repo', { canonicalCwd })
+      expect(s.sdk.last.options.cwd).toBe('Z:\\repo')
+      const close = (query: FakeQuery) => {
+        query.running()
+        query.close()
+      }
+      s.sdk.script = close
+      const prompt = () => s.connection.prompt(sessionId, [{ type: 'text', text: 'Hi' }])
+      await expect(prompt()).rejects.toBeInstanceOf(AgentRequestError)
+      check.mockResolvedValue(false)
+      s.sdk.script = new FakeClaudeSdk().script
+      await prompt()
+      expect(s.sdk.last.options.cwd).toBe(canonicalCwd)
+      s.sdk.script = close
+      await expect(prompt()).rejects.toBeInstanceOf(AgentRequestError)
+      check.mockResolvedValue(true)
+      s.sdk.script = new FakeClaudeSdk().script
+      await prompt()
+      expect(s.sdk.last.options.cwd).toBe('Z:\\repo')
+      expect(check).toHaveBeenCalledTimes(3)
+    } finally {
+      check.mockRestore()
+    }
+  })
+
   it('reapplies an explicit value when the query reopens', async () => {
     const s = await setup()
     const { sessionId } = await s.connection.newSession('/repo')
@@ -5655,24 +5686,6 @@ describe('sessions', () => {
     abort.abort(new Error('stop'))
     await expect(again).rejects.toThrow('stop')
     expect(stopped.entries().length).toBeLessThan(3_000)
-  })
-
-  it('reads stored messages without starting a query', async () => {
-    const { sdk, connection } = await setup()
-    sdk.history.set('h1', [
-      {
-        type: 'user',
-        uuid: 'u1',
-        session_id: 'h1',
-        parent_tool_use_id: null,
-        message: { role: 'user', content: 'First' },
-      },
-    ])
-    const target = new Target()
-    target.replaying = true
-    await connection.replayHistory!('h1', '/repo', target, {})
-    expect(target.entries()).toMatchObject([{ kind: 'user', id: 'm:u1' }])
-    expect(sdk.queries).toHaveLength(0)
   })
 
   it('replays a history into the thread, images and file links included', async () => {

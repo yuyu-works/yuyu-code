@@ -940,7 +940,6 @@ export function sessionsValidators(
         ...(o.worktree === undefined ? {} : { worktree: o.worktree }),
       }
     },
-    'sessions.rereadHistory': session,
     'sessions.branches': session,
     'sessions.switchBranch': (params) => {
       const o = fields(params)

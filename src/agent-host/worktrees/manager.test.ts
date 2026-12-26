@@ -3,6 +3,7 @@ import { DEFAULT_WORKTREE_SETTINGS, type SetupMinutes } from '@shared/git'
 import type { Platform } from '@shared/platform'
 import type { WorktreeRecord } from '../storage'
 import type { WorktreeGit, WorktreeInspection } from './api'
+import { shellCommand } from './setup'
 import { MAX_SETUP_LOG_ENTRIES, WorktreeManager, type PrepareState } from './manager'
 
 const PLATFORM = process.platform as Platform
@@ -653,5 +654,70 @@ describe('WorktreeManager setup time limit (#10196)', () => {
   it('does not call a command that failed on its own out of time', async () => {
     const { failure } = await failing(30, false)
     expect(failure).toEqual({ stage: 'setup', exitCode: 1, message: 'Resolving packages' })
+  })
+})
+
+describe('WorktreeManager.prepare Windows mapped drive launch path (#1457)', () => {
+  it('resolves setup cwd, projectPath, and repositories through resolveLaunchPath on Windows', async () => {
+    const seen: Array<{ cwd: string; projectPath: string; repositories?: readonly string[] }> = []
+    const launches: ReturnType<typeof shellCommand>[] = []
+    let connected = true
+    const manager = new WorktreeManager({
+      git: makeGitStub({
+        runSetup: async (command, options) => {
+          launches.push(shellCommand(command, 'win32', { KETTU_WORKTREE_PATH: options.cwd }))
+          seen.push({
+            cwd: options.cwd,
+            projectPath: options.projectPath,
+            repositories: options.repositories,
+          })
+          return { exitCode: 0, timedOut: false, tail: '' }
+        },
+      }),
+      platform: 'win32',
+      settings: () => ({
+        ...DEFAULT_WORKTREE_SETTINGS,
+        setup: 'echo ok',
+      }),
+      root: () => null,
+      env: async () => ({}),
+      resolveLaunchPath: async (folder) =>
+        connected ? folder.replace(/^\\\\server\\share/i, 'Z:') : folder,
+      log: () => undefined,
+    })
+
+    const record = makeRecord({
+      path: '\\\\server\\share\\repo-worktrees\\feat-1',
+      repositories: [
+        {
+          repo: '\\\\server\\share\\repo',
+          path: '\\\\server\\share\\repo-worktrees\\feat-1',
+          base: 'main',
+          baseOid: '0123456789abcdef',
+        },
+      ],
+    })
+    await manager.prepare('\\\\server\\share\\repo', record, () => undefined)
+    expect(seen).toEqual([
+      {
+        cwd: 'Z:\\repo-worktrees\\feat-1',
+        projectPath: 'Z:\\repo',
+        repositories: ['Z:\\repo-worktrees\\feat-1'],
+      },
+    ])
+
+    expect(launches[0]!.args).toEqual(['/d', '/s', '/c', '"echo ok"'])
+
+    // Disconnected drive falls back cleanly to canonical UNC.
+    connected = false
+    await manager.prepare('\\\\server\\share\\repo', record, () => undefined)
+    expect(seen[1]).toEqual({
+      cwd: '\\\\server\\share\\repo-worktrees\\feat-1',
+      projectPath: '\\\\server\\share\\repo',
+      repositories: ['\\\\server\\share\\repo-worktrees\\feat-1'],
+    })
+    expect(launches[1]!.args.at(-1)).toContain('pushd "!KETTU_WORKTREE_PATH!" || exit /b 1')
+    expect(launches[1]!.args.at(-1)).not.toContain('echo ok')
+    expect(launches[1]!.extraEnv?.KETTU_SETUP_COMMAND).toBe('echo ok')
   })
 })

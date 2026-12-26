@@ -115,10 +115,11 @@ import type { StorageWriteOutcome } from './disk-full'
 import { LAST_TURN_REASONS } from './sessions/last-turn-reasons'
 import { movedChatFields, type MovedBotChat } from './sessions/moved-chat-record'
 import { withoutCommands } from './sessions/prompt-sender'
-import { isTurnOrigin, isTurnSource, type TurnOrigin } from './turn-origin'
+import { isTurnOrigin, isTurnSource, queuedSource, type TurnOrigin } from './turn-origin'
 import { UnreadableEntries, type UnreadableEntry } from './unreadable'
 import { isVersion } from './versions'
 import { isPathBases, type PathBase } from './workflow/model'
+import { launchCwdField, mappedPathField } from './mapped-paths'
 import { agentCopiesOf, type AgentDirCopy } from './worktrees/agent-copies'
 
 export type LogFn = (
@@ -667,6 +668,8 @@ export class JsonFile<T> {
 
 export interface ProjectRecord {
   path: string
+  /** Windows mapped drive path last used to open this project when `path` is its UNC target. */
+  mappedPath?: string
   name: string
   /** Set when `name` was chosen by the user rather than derived from the folder basename. */
   customName?: true
@@ -757,6 +760,8 @@ export interface SessionRecord {
   agentId: AgentId
   acpSessionId: string
   projectPath: string
+  /** Windows mapped drive directory used when this session was started; absent for legacy or UNC starts. */
+  launchCwd?: string
   /** 标记该会话属于无项目（Scratch）会话，便于自定义根目录变更或重启后持续兼容识别。 */
   scratch?: true
   /** Primary path of the owning project when `projectPath` is an additional source folder. */
@@ -817,6 +822,13 @@ export interface SessionRecord {
    * turn left behind still runs.
    */
   workOrigin?: TurnOrigin
+  /**
+   * Set while Full access holds for all that reached the session since the user last started a turn
+   * there, or since it began. Without it, no report or message of another session goes on with
+   * their work: what came before may have told the agent what to do then. It is read back only with
+   * `workOrigin`: a first turn may have begun since a new session was saved.
+   */
+  stillOwn?: true
   /** A Bot's work: the least trusted of all it ever received, absent when unknown. */
   received?: TurnOrigin
   /** Set while all that a Bot work session's last turn was sent may run at the Bot's Full access. */
@@ -1511,40 +1523,20 @@ export function parseProjectsFile(data: Record<string, unknown>): ProjectsFile |
     ) {
       return `project ${index} is malformed`
     }
-    const folders = Array.isArray(item.folders)
-      ? [
-          ...new Set(
-            item.folders.filter(
-              (folder): folder is string =>
-                isString(folder) && folder !== '' && folder !== item.path,
-            ),
-          ),
-        ]
-      : []
-    const ignoreRepositories = Array.isArray(item.ignoreRepositories)
-      ? [
-          ...new Set(
-            item.ignoreRepositories.filter(
-              (entry): entry is string => isString(entry) && entry !== '',
-            ),
-          ),
-        ]
-      : []
-    const rememberedRepositories = Array.isArray(item.rememberedRepositories)
-      ? [
-          ...new Set(
-            item.rememberedRepositories.filter(
-              (entry): entry is string => isString(entry) && entry !== '',
-            ),
-          ),
-        ]
-      : []
+    const uniqueStrings = (raw: unknown, exclude?: string): string[] =>
+      Array.isArray(raw)
+        ? [...new Set(raw.filter((v): v is string => isString(v) && v !== '' && v !== exclude))]
+        : []
+    const folders = uniqueStrings(item.folders, item.path)
+    const ignoreRepositories = uniqueStrings(item.ignoreRepositories)
+    const rememberedRepositories = uniqueStrings(item.rememberedRepositories)
     const icon = parseProjectIcon(item.icon)
     const scripts = parseProjectScripts(item.scripts)
     const sessionOrder = parseSessionOrder(item.sessionOrder)
     const groupId = sanitizeProjectGroupId(item.groupId, validGroupIds)
     projects.push({
       path: item.path,
+      ...mappedPathField(item.mappedPath, item.path),
       name: item.name,
       ...(item.customName === true ? { customName: true as const } : {}),
       ...(icon ? { icon } : {}),
@@ -1673,7 +1665,8 @@ function withFrom(item: QueuedPrompt, onMalformed?: () => void): QueuedPrompt[] 
     interSessionKind === 'notification' || interSessionKind === 'directive'
       ? { ...withChannel, interSessionKind: interSessionKind as InterSessionKind }
       : withChannel
-  const rest: QueuedPrompt = isTurnSource(source) ? { ...withKind, source } : withKind
+  const queued = isTurnSource(source) ? queuedSource(source) : undefined
+  const rest: QueuedPrompt = queued ? { ...withKind, source: queued } : withKind
   const parsedFrom = parseFromSession(from)
   // A Bot's message that lost its level would run without it; it is dropped instead.
   if (!parsedFrom && isRecord(from) && from.bot !== undefined) return []
@@ -2468,6 +2461,7 @@ export function parseSessionsFile(
       agentId: item.agentId as AgentId,
       acpSessionId: item.acpSessionId,
       projectPath: item.projectPath,
+      ...launchCwdField(item.launchCwd),
       ...(item.scratch === true ? { scratch: true as const } : {}),
       ...(isString(item.projectOwner) && item.projectOwner !== ''
         ? { projectOwner: item.projectOwner }
@@ -2504,6 +2498,9 @@ export function parseSessionsFile(
         : {}),
       ...(item.workOrigin !== undefined
         ? { workOrigin: isTurnOrigin(item.workOrigin) ? item.workOrigin : ('outside' as const) }
+        : {}),
+      ...(item.stillOwn === true && isTurnOrigin(item.workOrigin)
+        ? { stillOwn: true as const }
         : {}),
       ...(item.received !== undefined
         ? { received: isTurnOrigin(item.received) ? item.received : ('outside' as const) }

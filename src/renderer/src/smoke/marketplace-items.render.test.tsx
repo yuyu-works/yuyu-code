@@ -1,11 +1,14 @@
 import { act, cleanup, render } from '@testing-library/react'
-import { afterEach, describe, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import type { MarketListing, PublishKind } from '@shared/market-publish'
 import type { CatalogServer, CatalogSkill } from '@shared/marketplace'
 import { Root } from '@renderer/app/root'
+import { TooltipProvider } from '@renderer/components/ui/tooltip'
+import { McpProjectsChoice } from '@renderer/features/marketplace/mcp-server-tabs'
 import { itemKey } from '@renderer/features/marketplace/model'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useMarketplaceStore } from '@renderer/stores/marketplace'
+import { useProjectsStore } from '@renderer/stores/projects'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { openMarketplace } from '@renderer/stores/view'
 import { mountGuard, seedStores, settle } from './fixtures'
@@ -86,6 +89,28 @@ const KINDS: readonly PublishKind[] = [
   'theme',
   'avatar-pack',
 ]
+
+it('keeps the full project path on shortened MCP access rows', () => {
+  seedStores()
+  const path = useProjectsStore.getState().projects[0]!.path
+  const { container } = render(
+    <TooltipProvider>
+      <McpProjectsChoice
+        server={{
+          ...SERVER,
+          source: 'registry',
+          name: 'notes',
+          agents: 'all',
+          on: true,
+          projects: { mode: 'only', paths: [path] },
+        }}
+      />
+    </TooltipProvider>,
+  )
+  const row = container.querySelector('.k-mcp-project-list code')
+  expect(row?.textContent).toMatch(/^~\//)
+  expect(row?.getAttribute('title')).toBe(path)
+})
 
 describe.each(['en', 'zh-CN'] as const)('Marketplace item pages mount (%s)', (locale) => {
   it('opens every kind of item page without a crash', { timeout: 40_000 }, async () => {

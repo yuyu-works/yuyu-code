@@ -1517,6 +1517,35 @@ describe('the host files', () => {
     })
   })
 
+  it('loads a saved resume as a late continuation in the queue and the running snapshot', async () => {
+    const item = {
+      id: 'q1',
+      content: [{ type: 'text' as const, text: 'Go on' }],
+      at: 1,
+      source: 'resume' as const,
+    }
+    const index = sessionsFile(dir, log)
+    index.save({ version: 1, sessions: [{ ...session, queue: [item] }] })
+    const running = runningSessionsFile(dir, log)
+    running.save({
+      version: 1,
+      updatedAt: 2,
+      gracefulShutdown: false,
+      sessions: [
+        {
+          sessionId: session.id,
+          startedAt: 1,
+          waitingForUser: false,
+          message: { item, entryId: 'e:1' },
+        },
+      ],
+    })
+    await Promise.all([index.flush(), running.flush()])
+    const queued = (await sessionsFile(dir, log).load()).sessions[0]!.queue![0]!
+    const held = (await runningSessionsFile(dir, log).load()).sessions[0]!.message!.item
+    expect([queued.source, held.source]).toEqual(['late_resume', 'late_resume'])
+  })
+
   it('keeps who queued a prompt and whether they asked for no report of its turn', () => {
     const from = { sessionId: 's-parent', title: 'Build login' }
     const item = { id: 'q1', content: [{ type: 'text' as const, text: 'Review it' }], at: 1 }
@@ -4079,6 +4108,99 @@ describe('the host files', () => {
         sourceSessionId: 'z-local-7',
         historyInOriginalTool: true,
       })
+    }
+  })
+})
+
+describe('Windows mapped drive persistence fields (#1457)', () => {
+  it('parses and normalizes ProjectRecord.mappedPath and SessionRecord.launchCwd while keeping legacy records intact', () => {
+    const projects = parseProjectsFile({
+      version: 1,
+      projects: [
+        {
+          path: '\\\\server\\share\\repo',
+          name: 'repo',
+          addedAt: 1,
+          lastOpenedAt: 2,
+          mappedPath: 'z:/repo/',
+        },
+        {
+          path: '\\\\server\\share\\legacy',
+          name: 'legacy',
+          addedAt: 1,
+          lastOpenedAt: 2,
+        },
+        {
+          path: 'C:\\local\\repo',
+          name: 'local',
+          addedAt: 1,
+          lastOpenedAt: 2,
+          mappedPath: 'S:\\repo',
+        },
+      ],
+    })
+    expect(typeof projects).not.toBe('string')
+    if (typeof projects !== 'string') {
+      expect(projects.projects[0]?.mappedPath).toBe('Z:\\repo')
+      expect(projects.projects[1]?.mappedPath).toBeUndefined()
+      // Non-UNC project must drop any invalid mappedPath.
+      expect(projects.projects[2]?.mappedPath).toBeUndefined()
+    }
+
+    const sessions = parseSessionsFile({
+      version: 1,
+      sessions: [
+        {
+          id: 'new-mapped',
+          agentId: 'claude-code',
+          acpSessionId: 'acp-1',
+          projectPath: '\\\\server\\share\\repo',
+          launchCwd: 'z:/repo/',
+          title: null,
+          createdAt: 1,
+          updatedAt: 2,
+          lastViewedAt: 2,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+        },
+        {
+          id: 'legacy-unc',
+          agentId: 'claude-code',
+          acpSessionId: 'acp-2',
+          projectPath: '\\\\server\\share\\repo',
+          title: null,
+          createdAt: 1,
+          updatedAt: 2,
+          lastViewedAt: 2,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+        },
+        {
+          id: 'invalid-launch-cwd',
+          agentId: 'claude-code',
+          acpSessionId: 'acp-3',
+          projectPath: '\\\\server\\share\\repo',
+          launchCwd: '\\\\server\\share\\repo',
+          title: null,
+          createdAt: 1,
+          updatedAt: 2,
+          lastViewedAt: 2,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+        },
+      ],
+    })
+    expect(typeof sessions).not.toBe('string')
+    if (typeof sessions !== 'string') {
+      expect(sessions.sessions[0]?.launchCwd).toBe('Z:\\repo')
+      expect(sessions.sessions[1]?.launchCwd).toBeUndefined()
+      expect(sessions.sessions[2]?.launchCwd).toBeUndefined()
     }
   })
 })
