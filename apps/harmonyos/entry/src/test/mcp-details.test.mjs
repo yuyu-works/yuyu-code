@@ -401,3 +401,20 @@ test('editing a different field during Save still compares with the value the us
   assert.match(page.errorText, /changed/i);
   assert.equal(page.editCommand, 'typed-during-save');
 });
+
+test('MCP calls can read the last thirty days while keeping the tool and failure filters', async () => {
+  const { page, store } = detail();
+  page.tab = 'calls';
+  page.callsQuery = 'search';
+  page.callsFailedOnly = true;
+  const reads = [];
+  store.fetchMcpCalls = async (...args) => { reads.push(args); return []; };
+  const before = Date.now();
+  controls(page).find(c => c.label === '30d').press();
+  await settle();
+  const span = 30 * 86400000;
+  assert.equal(reads.length, 1);
+  assert.deepEqual(reads[0].slice(0, 3), ['A', 'test', true]);
+  assert.equal(reads[0][4], 'search');
+  assert.ok(reads[0][3] >= before - span && reads[0][3] <= Date.now() - span);
+});

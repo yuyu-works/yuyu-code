@@ -61,7 +61,7 @@ import { BackArrow } from '../components/BackStep';
 
 type InspectorTab = 'overview' | 'tools' | 'calls' | 'logs' | 'settings';
 type ToolFilter = 'all' | 'on' | 'off' | 'held';
-type CallsRange = '1h' | '24h' | '7d';
+type CallsRange = '1h' | '24h' | '7d' | '30d';
 type RunMode = 'session' | 'folder' | 'all' | 'agent';
 
 interface McpSettingsDraft {
@@ -479,7 +479,8 @@ export struct McpServerPage {
     this.expandedCallKey = '';
     this.calls = [];
     try {
-      const spanMs = range === '1h' ? 3600 * 1000 : (range === '7d' ? 7 : 1) * 24 * 3600 * 1000;
+      const days = range === '30d' ? 30 : (range === '7d' ? 7 : 1);
+      const spanMs = (range === '1h' ? 1 : days * 24) * 3600 * 1000;
       const list = await this.store.fetchMcpCalls(host, id, failed, Date.now() - spanMs, query);
       if (current()) this.calls = list;
     } catch {
@@ -1868,11 +1869,13 @@ export struct McpServerPage {
           .borderRadius(999)
           .backgroundColor(this.callsFailedOnly ? this.palette.dangerTint : this.palette.subtle)
           .onClick((): void => { this.callsFailedOnly = true; void this.loadCalls(); });
+      }
+      .width('100%');
 
-        Blank();
-
-        ForEach(['1h', '24h', '7d'] as CallsRange[], (r: CallsRange) => {
-          Text(r === '1h' ? this.ms().range1h : (r === '7d' ? this.ms().range7d : this.ms().range24h))
+      Row({ space: 6 }) {
+        ForEach(['1h', '24h', '7d', '30d'] as CallsRange[], (r: CallsRange) => {
+          Text(r === '1h' ? this.ms().range1h : (r === '24h' ? this.ms().range24h :
+            (r === '7d' ? this.ms().range7d : marketControls(this.strings.language).range30d)))
             .fontSize(scaledFont(12, this.store.textSizeIndex))
             .fontColor(this.callsRange === r ? this.palette.control : this.palette.ink3)
             .padding({ left: 8, right: 8, top: 5, bottom: 5 })
