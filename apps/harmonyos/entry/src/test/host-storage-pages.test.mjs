@@ -224,3 +224,44 @@ test('a late receipt clears only its own pending copy after leaving', async () =
   assert.doesNotMatch(textOn(third), /A copy may already exist/, 'late rejection kept a warning');
   third.aboutToDisappear();
 });
+
+test('the incomplete list warning clears in both languages after a full read', async () => {
+  const { HostImportSessionsPage } = load('pages/HostImportSessionsPage.ets', parts());
+  const sessions = ['codex', 'claude-code', 'gemini'].map(harnessId => ({
+    harnessId, dedupeKey: harnessId, acpSessionId: harnessId, title: 'From ' + harnessId,
+  }));
+  const pages = [
+    { sessions, warnings: [] },
+    { sessions: [sessions[2]], unreadable: [{ harnessId: 'codex', count: 2 }], nextCursor: 'more' },
+    { sessions: [], warnings: [{ harnessId: 'claude-code', agentId: null, message: 'unavailable' }] },
+    { sessions: [sessions[2]], warnings: [] },
+  ];
+  const page = open(HostImportSessionsPage, computer(async () => pages.shift()));
+  await setImmediate();
+  button(page, 'Select all').press();
+  button(page, 'Refresh').press();
+  await setImmediate();
+  assert.match(textOn(page), /list may be incomplete/i, 'partial discovery had no warning');
+  assert.ok(button(page, 'Import 3'));
+  for (const row of sessions) assert.ok(textOn(page).includes(row.title));
+  page.strings = { language: 'zh-CN' };
+  assert.match(textOn(page), /有些会话这次没读出来，列表可能不全/);
+  button(page, '刷新').press();
+  await setImmediate();
+  assert.doesNotMatch(textOn(page), /列表可能不全|From codex|From claude-code/);
+  page.strings = { language: 'en' };
+  assert.doesNotMatch(textOn(page), /list may be incomplete/i);
+  assert.ok(button(page, 'Import 1'));
+  page.aboutToDisappear();
+});
+
+test('an unreadable first listing does not claim there are no sessions', async () => {
+  const { HostImportSessionsPage } = load('pages/HostImportSessionsPage.ets', parts());
+  const page = open(HostImportSessionsPage, computer(async () => ({
+    sessions: [], warnings: [], unreadable: [{ harnessId: 'codex', count: 1 }],
+  })));
+  await setImmediate();
+  assert.doesNotMatch(textOn(page), /No external sessions/, 'incomplete list shown as empty');
+  assert.match(textOn(page), /list may be incomplete/i);
+  page.aboutToDisappear();
+});

@@ -95,7 +95,9 @@ export struct HostImportSessionsPage {
         .backgroundColor(this.palette.card).fontColor(this.palette.control)
         .enabled(this.data().ready()).onClick((): void => { void this.model.refresh(); });
     }.width('100%');
-    if (this.visibleRows().length === 0) {
+    if (this.data().incomplete && this.data().rows.length === 0) {
+      Blank();
+    } else if (this.visibleRows().length === 0) {
       Text(this.data().rows.length ? this.copy().noMatch : this.copy().none)
         .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink2).layoutWeight(1);
     } else {
@@ -186,6 +188,10 @@ export struct HostImportSessionsPage {
           Text(this.data().interrupted ? this.copy().interrupted : this.copy().note)
             .fontSize(scaledFont(13, this.store.textSizeIndex))
             .fontColor(this.data().interrupted ? this.palette.warning : this.palette.ink2).width('100%');
+          if (this.data().incomplete) {
+            Text(this.copy().incomplete).fontSize(scaledFont(13, this.store.textSizeIndex))
+              .fontColor(this.palette.warning).width('100%');
+          }
           this.Sessions();
           this.Actions();
         }

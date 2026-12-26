@@ -38,6 +38,7 @@ export class HostImportState {
   sending: boolean = false;
   stopping: boolean = false;
   interrupted: boolean = false;
+  incomplete: boolean = false;
   imported: number = 0;
   total: number = 0;
   rows: FoundSession[] = [];
@@ -70,6 +71,7 @@ export class HostImportState {
       this.errors.clear();
       this.completed.clear();
       this.interrupted = false;
+      this.incomplete = false;
       this.imported = 0;
       this.total = 0;
     }
@@ -108,13 +110,16 @@ export class HostImportState {
     this.changed();
     const found = new Map<string, FoundSession>();
     const cursors = new Set<string>();
+    const missingTools = new Set<string>();
     let cursor: string | undefined = undefined;
     try {
       do {
         const page = await this.client.discover(this.hostId, cursor);
         if (epoch !== this.epoch) return;
+        for (const warning of page.warnings ?? []) missingTools.add(warning.harnessId);
+        for (const unreadable of page.unreadable ?? []) missingTools.add(unreadable.harnessId);
         for (const row of page.sessions) {
-          if (!row.imported && !this.completed.has(row.dedupeKey)) found.set(row.dedupeKey, row);
+          if (!this.completed.has(row.dedupeKey)) found.set(row.dedupeKey, row);
         }
         cursor = page.nextCursor ?? undefined;
         if (cursor !== undefined) {
@@ -122,16 +127,18 @@ export class HostImportState {
           cursors.add(cursor);
         }
       } while (cursor !== undefined);
-      // Only a complete listing may enable another write. An ordinary import
-      // becoming a copy also needs a new choice.
+      // Absence only means removal for tools that were read successfully.
+      this.incomplete = missingTools.size > 0;
       for (const old of this.rows) {
         const row = found.get(old.dedupeKey);
-        if (!row || row.tooLarge || (row.held && !old.held)) {
+        if (!row && missingTools.has(old.harnessId)) {
+          found.set(old.dedupeKey, old);
+        } else if (!row || row.imported || row.tooLarge || (row.held && !old.held)) {
           this.selected.delete(old.dedupeKey);
           this.errors.delete(old.dedupeKey);
         }
       }
-      this.rows = Array.from(found.values());
+      this.rows = Array.from(found.values()).filter((row: FoundSession): boolean => !row.imported);
     } catch {
       if (epoch !== this.epoch) return;
       this.loadFailed = true;

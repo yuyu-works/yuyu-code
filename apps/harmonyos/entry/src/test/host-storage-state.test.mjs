@@ -388,3 +388,31 @@ test('a disconnect while splitting leaves only the in-flight copy uncertain', as
   assert.deepEqual([...state.selected], ['k2']);
   assert.equal(state.imported, 1);
 });
+
+test('partial discovery keeps picks and errors only for tools missing on any page', async () => {
+  const all = ['codex', 'claude-code', 'gemini'].map((harnessId, i) => ({ ...session(i), harnessId }));
+  const pages = [
+    { sessions: all, warnings: [] },
+    { sessions: [], warnings: [{ harnessId: 'codex', agentId: 'work', message: 'unavailable' }], nextCursor: 'more' },
+    { sessions: [], warnings: [], unreadable: [{ harnessId: 'claude-code', count: 1 }] },
+    { sessions: [all[1]], warnings: [] },
+  ];
+  const state = new HostImportState({ async requestHost(id, method, params) {
+    if (!params.items) return pages.shift();
+    return { results: params.items.map(({ clientKey }) => ({ clientKey, ok: false, error: { code: 'busy' } })) };
+  } }, silent);
+  await state.sync('a', true);
+  state.selectAll('');
+  await state.run();
+  state.selectAll('');
+  await state.refresh();
+  assert.deepEqual(state.rows, all.slice(0, 2), 'partially read tools lost their previous sessions');
+  assert.deepEqual([...state.selected], ['k0', 'k1']);
+  assert.deepEqual([...state.errors], [['k0', 'busy'], ['k1', 'busy']]);
+  assert.equal(state.incomplete, true);
+  await state.refresh();
+  assert.deepEqual(state.rows, [all[1]], 'complete discovery kept a missing row');
+  assert.deepEqual([...state.selected], ['k1']);
+  assert.deepEqual([...state.errors], [['k1', 'busy']]);
+  assert.equal(state.incomplete, false);
+});

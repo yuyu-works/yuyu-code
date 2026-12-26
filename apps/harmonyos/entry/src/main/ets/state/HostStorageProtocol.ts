@@ -53,8 +53,21 @@ export interface FoundSession {
   imported: boolean;
 }
 
+interface DiscoveryWarning {
+  harnessId: string;
+  agentId?: string | null;
+  message: string;
+}
+
+interface UnreadableHistories {
+  harnessId: string;
+  count: number;
+}
+
 interface FoundPage {
   sessions: FoundSession[];
+  warnings?: DiscoveryWarning[];
+  unreadable?: UnreadableHistories[];
   nextCursor?: string | null;
 }
 
@@ -165,7 +178,9 @@ export class HostStorageClient {
   async discover(hostId: string, cursor?: string): Promise<FoundPage> {
     const params: DiscoveryParams = { hideEmpty: true, hideImported: true, limit: 200, cursor };
     const page = await this.host.requestHost(hostId, 'sessions.discoverImportable', params) as FoundPage | null;
-    if (!page || !Array.isArray(page.sessions) || (page.nextCursor != null && !validText(page.nextCursor))) {
+    if (!page || !Array.isArray(page.sessions) || (page.nextCursor != null && !validText(page.nextCursor)) ||
+      (page.warnings !== undefined && !Array.isArray(page.warnings)) ||
+      (page.unreadable !== undefined && !Array.isArray(page.unreadable))) {
       throw new Error('Invalid session page');
     }
     for (const row of page.sessions) {

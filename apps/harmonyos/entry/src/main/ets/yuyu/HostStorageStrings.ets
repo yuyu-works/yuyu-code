@@ -17,6 +17,7 @@ export interface HostStorageStrings {
   itemFailed: string;
   finding: string;
   failed: string;
+  incomplete: string;
   none: string;
   noMatch: string;
   search: string;
@@ -57,6 +58,7 @@ const en: HostStorageStrings = {
   itemFailed: 'Couldn’t clean this category.',
   finding: 'Looking for external sessions…',
   failed: 'Couldn’t read the entire list. Refresh before importing.',
+  incomplete: 'Some sessions couldn’t be read this time. The list may be incomplete.',
   none: 'No external sessions to import.',
   noMatch: 'No matching sessions.',
   search: 'Search sessions, agents or folders',
@@ -115,6 +117,7 @@ const zh: HostStorageStrings = {
   itemFailed: '此项清理失败。',
   finding: '正在查找外部会话…',
   failed: '未能读取完整列表，请刷新后再导入。',
+  incomplete: '有些会话这次没读出来，列表可能不全。',
   none: '没有可导入的外部会话。',
   noMatch: '没有匹配的会话。',
   search: '搜索会话、智能体或文件夹',
