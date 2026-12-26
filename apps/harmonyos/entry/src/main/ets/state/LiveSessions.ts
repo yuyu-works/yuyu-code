@@ -758,6 +758,7 @@ interface PendingRequest {
   readAhead?: boolean;
   panelOnly?: boolean;
   peekEntry?: boolean;
+  clockGeneration?: number;
   onRetryAck?: (failureRevision: number) => void;
 }
 
@@ -2527,6 +2528,10 @@ function wireEvent(event: WireObject): HostWireEvent {
 export class LiveSessions {
   private readonly hostId: string;
   private hostName: string;
+  connectionGeneration: () => number = (): number => 0;
+  private clockGeneration: number = 0;
+  private clockThrough: number = 0;
+  private clockOffset: number = 0;
   private nextId: number = 1;
   private settingsThrough: number = 0;
   private notificationsThrough: number = 0;
@@ -2592,6 +2597,22 @@ export class LiveSessions {
     }
   }
 
+  hostClockNow(): number {
+    return Date.now() - (this.clockGeneration === this.connectionGeneration() ? this.clockOffset : 0);
+  }
+
+  private takeHostClock(pending: PendingRequest, result: unknown): void {
+    if (pending.clockGeneration === undefined || pending.clockGeneration !== this.connectionGeneration() ||
+      pending.request.id <= this.clockThrough || pending.readAhead) return;
+    const hostNow = optionalNumber(object(result).hostNow);
+    if (hostNow === undefined || hostNow <= 0) return;
+    this.clockGeneration = pending.clockGeneration;
+    this.clockThrough = pending.request.id;
+    // Small differences include normal snapshot and transmission time.
+    const offset = Date.now() - hostNow;
+    this.clockOffset = Math.abs(offset) < 2000 ? 0 : offset;
+  }
+
   request(method: string, params: Object | null = {}): LiveSessionRequest {
     const wire = params as WireObject | null;
     const request: LiveSessionRequest = {
@@ -2603,7 +2624,9 @@ export class LiveSessions {
       params: wire !== null && method.startsWith('market.') && Object.keys(wire).length > 0
         ? { ...wire, locale: shownLanguage() } : wire,
     };
-    this.pending.set(request.id, { request, listEvents: [], removed: false, listSyncEpoch: this.sessionsSyncEpoch });
+    const pending: PendingRequest = { request, listEvents: [], removed: false, listSyncEpoch: this.sessionsSyncEpoch };
+    if (method === 'sessions.open' || method === 'sessions.snapshot') pending.clockGeneration = this.connectionGeneration();
+    this.pending.set(request.id, pending);
     return request;
   }
 
@@ -4718,6 +4741,7 @@ export class LiveSessions {
         }
         if (pending.readAhead !== true && readsThread(request)) resyncSessionId = sessionId;
         const update = this.response(pending, raw.result);
+        this.takeHostClock(pending, raw.result);
         // A summary can arrive before the promise continuation runs. Capture the boundary here.
         if (pending.onRetryAck !== undefined && sessionId !== undefined) {
           pending.onRetryAck(this.setupFailureRevision(sessionId));

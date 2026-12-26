@@ -47,7 +47,7 @@ export class NewBotProposal {
       card.id !== this.entryId || card.action !== 'create' || card.hasUnlistedChanges ||
       JSON.stringify(card.bot) !== this.original) return 'block';
     if (card.outcome !== undefined) return card.outcome.kind === 'expired' ? 'createOnly' : 'block';
-    if (card.expiresAt > 0 && card.expiresAt <= Date.now()) return 'createOnly';
+    if (card.expiresAt > 0 && card.expiresAt <= this.store.hostClockNow(this.hostId)) return 'createOnly';
     if (this.expiresAt !== undefined && card.expiresAt !== this.expiresAt) return 'block';
     return 'createAndAnswer';
   }
@@ -59,7 +59,8 @@ export class NewBotProposal {
       if (action !== 'createAndAnswer') return action;
     }
     if (this.unreachable) return 'createOnly';
-    return this.expiresAt !== undefined && this.expiresAt > 0 && this.expiresAt <= Date.now() ? 'createOnly' : 'createAndAnswer';
+    return this.expiresAt !== undefined && this.expiresAt > 0 && this.expiresAt <= this.store.hostClockNow(this.hostId)
+      ? 'createOnly' : 'createAndAnswer';
   }
 
   async check(): Promise<OriginAction> {
@@ -76,7 +77,7 @@ export class NewBotProposal {
       entry = result.hydratedEntry;
     } catch (error) {
       if (error instanceof HostResponseError && error.code === 'invalid_message') return 'block';
-      if (error instanceof HostCallError && !['offline', 'timeout', 'host_restarted', 'transport',
+      if (error instanceof HostCallError && !['offline', 'host_offline', 'timeout', 'host_restarted', 'transport',
         'unknown_method', 'method_not_found'].includes(error.code)) throw error;
       // The proposing computer can be asleep. Never answer this card later on reconnect.
       this.lostContact = true;

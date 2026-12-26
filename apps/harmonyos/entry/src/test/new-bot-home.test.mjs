@@ -60,6 +60,7 @@ function makeStore(hosts, agentsByHost) {
     async refreshAgentOptions() {},
     async refreshBotTargets() {},
     hostConnectionGeneration() { return 1; },
+    hostClockNow() { return Date.now(); },
     hostPairingKey(id) { return id; },
     botWriteGuard(id) {
       const key = this.hostPairingKey(id);
@@ -1110,7 +1111,7 @@ test('handled, missing and replaced proposals cannot create or answer from a sta
 });
 
 test('an unreachable origin allows creation on the chosen home without ever answering the card', async () => {
-  for (const loss of ['asleep', 'timeout', 'during-read', 'after-create', 'handled']) {
+  for (const loss of ['asleep', 'timeout', 'host_offline', 'during-read', 'after-create', 'handled']) {
     const messages = [], opened = [];
     const language = loss === 'asleep' ? 'zh-CN' : 'en';
     const { page, calls, current } = proposalForm({}, {
@@ -1122,6 +1123,7 @@ test('an unreachable origin allows creation on the chosen home without ever answ
     if (loss === 'asleep') page.store.setOnline('a', false);
     page.store.readProposal = async () => {
       if (loss === 'after-create') return current;
+      if (loss === 'host_offline') throw new HostCallError('host_offline', 'Computer asleep');
       if (loss === 'during-read') page.store.setOnline('a', false);
       if (loss === 'handled') page.store.getThread = () => ({ entries: [
         { kind: 'bot_change', id: 'card', botChange: { ...current, outcome: { kind: 'done' } } },
@@ -1159,6 +1161,32 @@ test('expired proposals keep the edited draft but never send a card decision', a
     await page.submitCreate();
     await setImmediate();
     assert.deepEqual(calls, [['read', 'a', 'from-chat', 'card', true], ['create', 'a']]);
+  }
+});
+
+test('a proposal expires on the originating computer clock, including cached and queued checks', async () => {
+  for (const [skew, home] of [[-120000, 'a'], [-120000, 'b'], [120000, 'b']]) {
+    let originNow = Date.now() + skew;
+    const expiresAt = originNow - skew / 2;
+    const { page, calls, current } = proposalForm({ expiresAt });
+    page.prefill.sourceExpiresAt = expiresAt;
+    page.selectHomeHost(page.store.hostById(home));
+    page.handle = 'custom';
+    page.store.hostClockNow = (host) => host === 'a' ? originNow : Date.now();
+    page.store.getThread = () => ({ entries: [{ id: 'card', kind: 'bot_change', botChange: current }] });
+    await page.submitCreate();
+    await setImmediate();
+    assert.equal(page.created, true);
+    if (skew < 0) {
+      assert.deepEqual(calls.map(c => c[0]), ['read', 'create', 'read', 'answer']);
+      const decision = calls.at(-1);
+      assert.equal(decision[1], 'a/from-chat');
+      assert.equal(decision[3], home === 'a' ? 'confirm' : 'decline');
+      assert.equal(decision[5], home === 'a' ? 'created' : undefined);
+      assert.equal(decision.at(-1)(), true);
+      originNow = expiresAt;
+      assert.equal(decision.at(-1)(), false);
+    } else assert.deepEqual(calls.map(c => c[0]), ['read', 'create']);
   }
 });
 

@@ -1514,3 +1514,29 @@ test('personal setup checks the captured owner at the first send and cannot repl
   valid = false;
   assert.equal(sent.current(), false);
 });
+
+test('session snapshots and opens calibrate only this computer and connection', () => {
+  const { store } = openApp();
+  const wire = store.clients.get('h1').wire;
+  wire.connectionGeneration = () => store.hostConnectionGeneration('h1');
+  const session = { id: 's', agentId: 'codex', title: 'Chat', status: 'ready', updatedAt: 10 };
+  const read = (request, skew) => {
+    const result = { session, entries: [], seq: 1, hostNow: Date.now() + skew };
+    wire.receive({ type: 'response', id: request.id, result });
+  };
+  const check = (skew) => {
+    assert.ok(Math.abs(store.hostClockNow('h1') - Date.now() - skew) < 1000);
+    assert.ok(Math.abs(store.hostClockNow('h2') - Date.now()) < 1000);
+  };
+  read(wire.openSession('s')[1], -120000);
+  check(-120000);
+  const old = wire.snapshotSession('s');
+  store.connections.get('h1').connectionGeneration = 2;
+  check(0);
+  read(wire.snapshotSession('s'), 120000);
+  check(120000);
+  read(old, -120000);
+  check(120000);
+  read(wire.snapshotSession('s'), 100);
+  check(0);
+});

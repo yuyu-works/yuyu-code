@@ -12583,6 +12583,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return this.accountConnectionEpoch * 1_048_576 + (this.connections.get(hostId)?.connectionGeneration ?? 0);
   }
 
+  hostClockNow(hostId: string): number {
+    return this.clients.get(hostId)?.wire.hostClockNow() ?? Date.now();
+  }
+
   sessionComputerState(fullSessionId: string): SessionComputerUseState | null {
     const thread = this.threads[fullSessionId];
     if (thread !== undefined && thread.computer !== undefined) {
@@ -14289,6 +14293,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       (): void => this.notifyReadAheadUpdate(),
     );
     client.isAppLocked = (): boolean => this.isAppLocked();
+    client.wire.connectionGeneration = (): number => this.hostConnectionGeneration(id);
     this.clients.set(id, client);
     this.stopReadAhead(id);
     this.ensureReadAhead(id, client);
