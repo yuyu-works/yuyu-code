@@ -683,11 +683,25 @@ public enum HomeProjectGrouping {
       out.append(HomeProjectBucket(project: nil, nodes: scratch.sorted(by: latestFirst)))
     }
 
-    let pinnedRaw = active.filter { $0.pinnedAt != nil }
+    let pinned = orderedPins(active, noProject: noProject)
     let unpinned = active.filter { $0.pinnedAt == nil }
+    for project in pinned + unpinned {
+      let nodes = (byPath[project.path] ?? []).sorted(by: latestFirst)
+      out.append(HomeProjectBucket(project: project, nodes: nodes))
+    }
+    return out
+  }
+
+  public static func newSessionProjects(_ projects: [Project], noProject: NoProject?) -> [Project] {
+    let recent = projects.filter { $0.pinnedAt == nil }.sorted { $0.lastOpenedAt > $1.lastOpenedAt }
+    return orderedPins(projects, noProject: noProject) + recent
+  }
+
+  private static func orderedPins(_ active: [Project], noProject: NoProject?) -> [Project] {
+    let pinnedRaw = active.filter { $0.pinnedAt != nil }
     let pinnedOrder = noProject?.pinnedProjectOrder ?? []
     let pinnedRank = Dictionary(pinnedOrder.enumerated().map { ($1, $0) }) { first, _ in first }
-    let pinned = pinnedRaw.sorted { a, b in
+    return pinnedRaw.sorted { a, b in
       switch (pinnedRank[a.path], pinnedRank[b.path]) {
       case (let x?, let y?): return x != y ? x < y : a.path < b.path
       case (_?, nil): return true
@@ -698,11 +712,6 @@ public enum HomeProjectGrouping {
         return ax != bx ? ax < bx : a.path < b.path
       }
     }
-    for project in pinned + unpinned {
-      let nodes = (byPath[project.path] ?? []).sorted(by: latestFirst)
-      out.append(HomeProjectBucket(project: project, nodes: nodes))
-    }
-    return out
   }
 
   private static func latestFirst(_ a: HomeTreeNode, _ b: HomeTreeNode) -> Bool {

@@ -904,18 +904,15 @@ export struct NewSessionProjectSheet {
   @State private query: string = '';
   @State private showAllRecent: boolean = false;
 
-  private sortedProjects(): LiveProject[] {
+  private matchingProjects(): LiveProject[] {
     const q = this.query.trim().toLowerCase();
-    const list = q.length === 0
-      ? this.projects.slice()
-      : this.projects.filter((p: LiveProject): boolean =>
-          p.name.toLowerCase().includes(q) || p.path.toLowerCase().includes(q));
-    list.sort((a: LiveProject, b: LiveProject): number => (b.lastOpenedAt ?? 0) - (a.lastOpenedAt ?? 0));
-    return list;
+    if (q.length === 0) return this.projects;
+    return this.projects.filter((p: LiveProject): boolean =>
+      p.name.toLowerCase().includes(q) || p.path.toLowerCase().includes(q));
   }
 
   private shownProjects(): LiveProject[] {
-    const all = this.sortedProjects();
+    const all = this.matchingProjects();
     if (this.query.trim().length > 0 || this.showAllRecent || all.length <= 4) {
       return all;
     }
@@ -930,7 +927,7 @@ export struct NewSessionProjectSheet {
 
   private hiddenMoreCount(): number {
     if (this.query.trim().length > 0 || this.showAllRecent) return 0;
-    return Math.max(0, this.sortedProjects().length - this.shownProjects().length);
+    return Math.max(0, this.matchingProjects().length - this.shownProjects().length);
   }
 
   build() {
