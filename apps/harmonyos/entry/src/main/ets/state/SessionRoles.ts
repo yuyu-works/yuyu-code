@@ -7,6 +7,14 @@ export interface SessionRole {
   hints: RoleSuggests;
 }
 
+// Owned by one navigation entry, so rebuilding a pane never writes a role to a shared draft.
+export interface SessionRoleDraft {
+  owner: string;
+  selected?: SessionRole;
+  agentId?: string;
+  picks?: Record<string, string | boolean>;
+}
+
 export function chooseSessionRole(hostId: string, role: YuyuRole): SessionRole {
   return { hostId, role, hints: role.suggests };
 }

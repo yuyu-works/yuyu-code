@@ -1,12 +1,16 @@
 // Host General Settings Page (1:1 port of GeneralSettingsPage.swift):
 // - Prompt suggestions toggle
 // - Default agent & lightweight model info
-// - Shell PATH override (`settings.setShellPath`)
+// - Shell executable (`settings.setShellPath`)
 // - Idle session release toggle & minutes (`sessions.idleRelease`)
-// - Git default branch & worktree directory
+// - Git worktree directory
 // - Usage alerts, Cloud features, Workflows toggles
 
-import type { HostSettings, HostSettingsPatch, IdleReleaseState, LightAgentChoice, RichAgentStatus } from '@yuyu/kit';
+import type {
+  ConfigChoice, HostLightModelConfig, HostSettings, HostSettingsPatch, IdleReleaseState, LightAgentChoice,
+  RichAgentStatus, SessionConfig,
+} from '@yuyu/kit';
+import type { AgentStartOptions } from '../state/BotProtocol';
 import type { AppStore } from '../state/AppStore';
 import type { ThemePalette } from '../theme/Palette';
 import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
@@ -35,14 +39,20 @@ export struct HostGeneralSettingsPage {
   onBack: () => void = () => {};
 
   @State shellPathDraft: string = '';
-  @State defaultBranchDraft: string = '';
   @State worktreeDirDraft: string = '';
+  @State shellEdited: boolean = false;
+  @State worktreeEdited: boolean = false;
   @State idleState: IdleReleaseState | null = null;
   @State lightAgents: LightAgentChoice[] = [];
+  @State lightRead: 'loading' | 'ready' | 'failed' = 'loading';
+  @State pinning: boolean = false;
+  @State lightAgentId: string = '';
+  @State savingLight: boolean = false;
   @State saving: boolean = false;
 
   @State changing: boolean = false;
   @State fresh: boolean = false;
+  @State reading: boolean = false;
   private visit: number = 0;
   private stopWatching: () => void = () => {};
 
@@ -61,8 +71,13 @@ export struct HostGeneralSettingsPage {
 
   private switchHost(): void {
     this.shellPathDraft = '';
-    this.defaultBranchDraft = '';
     this.worktreeDirDraft = '';
+    this.shellEdited = false;
+    this.worktreeEdited = false;
+    this.lightAgents = [];
+    this.pinning = false;
+    this.lightAgentId = '';
+    this.idleState = null;
     void this.load(true);
   }
 
@@ -70,24 +85,73 @@ export struct HostGeneralSettingsPage {
     const visit = ++this.visit;
     const id = this.hostId;
     this.fresh = false;
+    this.reading = this.store.hostOnline(id);
     const before = this.settings();
-    if (initial) await this.store.loadHostAdminCore(id);
-    else await this.store.refreshHostSettings(id);
+    if (before !== undefined) this.syncPaths(before);
+    if (!this.reading) return;
+    if (initial || this.store.hostRichAgentsByHost[id] === undefined) void this.store.refreshHostAgents(id);
+    const read = await this.store.refreshHostSettings(id);
     if (visit !== this.visit || id !== this.hostId) return;
+    this.reading = false;
     const st = this.settings();
-    this.fresh = st !== undefined && st !== before;
-    if (!initial) return;
-    if (st !== undefined) {
-      this.shellPathDraft = st.general.shellPath;
-      this.defaultBranchDraft = st.git.defaultBranch;
-      this.worktreeDirDraft = st.git.worktreeDirectory;
-    }
-    void this.store.fetchIdleRelease(this.hostId).then((idle?: IdleReleaseState): void => {
-      if (idle !== undefined) this.idleState = idle;
+    this.fresh = read && st !== undefined && this.store.hostOnline(id);
+    if (st !== undefined) this.syncPaths(st);
+    if (!this.fresh) return;
+    void this.loadLightChoices();
+    void this.store.fetchIdleRelease(id).then((idle?: IdleReleaseState): void => {
+      if (visit === this.visit && id === this.hostId && idle !== undefined) this.idleState = idle;
     }).catch((): void => {});
-    void this.store.fetchHostLightAgents(this.hostId).then((list: LightAgentChoice[]): void => {
+  }
+
+  private async loadLightChoices(): Promise<void> {
+    const visit = this.visit;
+    const id = this.hostId;
+    this.lightRead = 'loading';
+    try {
+      const list = await this.store.fetchHostLightAgents(id);
+      if (visit !== this.visit || id !== this.hostId) return;
+      const ready = list.length === 0 || await this.store.refreshAgentOptions(id);
+      if (visit !== this.visit || id !== this.hostId) return;
       this.lightAgents = list;
-    }).catch((): void => {});
+      this.lightRead = ready ? 'ready' : 'failed';
+    } catch {
+      if (visit === this.visit && id === this.hostId) this.lightRead = 'failed';
+    }
+  }
+
+  private lightMode(): string {
+    return this.pinning ? 'pinned' : this.settings()?.general.lightModel?.mode ?? 'small';
+  }
+
+  private selectedLightAgent(): string {
+    return this.lightAgentId || this.settings()?.general.lightModel?.agentId || '';
+  }
+
+  private lightModels(): ConfigChoice[] {
+    const id = this.selectedLightAgent();
+    if (!this.lightAgents.some((agent: LightAgentChoice): boolean => agent.agentId === id)) return [];
+    const agent = (this.store.agentOptionsByHost[this.hostId] ?? [])
+      .find((row: AgentStartOptions): boolean => row.agentId === id);
+    const option = agent?.config.find((row: SessionConfig): boolean => row.category === 'model');
+    return option?.choices.filter((item: ConfigChoice): boolean => item.value.trim().length > 0) ?? [];
+  }
+
+  private async saveLight(value: HostLightModelConfig): Promise<void> {
+    if (!this.canChange() || this.savingLight) return;
+    const visit = this.visit;
+    this.savingLight = true;
+    try {
+      await this.store.updateHostSettingsPatch(this.hostId, { general: { lightModel: value } });
+      if (visit !== this.visit) return;
+      this.pinning = false;
+      this.lightAgentId = '';
+    } catch (err) {
+      if (visit === this.visit) {
+        showAppToast(rpcFailureWords(err, this.strings.language, yuyuUiCopy(this.strings.language).saveFailed));
+      }
+    } finally {
+      this.savingLight = false;
+    }
   }
 
   private settings(): HostSettings | undefined {
@@ -158,23 +222,66 @@ export struct HostGeneralSettingsPage {
     toastFailure(request.then((): void => {}), this.strings.language);
   }
 
+  private syncPaths(st: HostSettings): void {
+    if (!this.shellEdited) this.shellPathDraft = st.terminal.shellPath;
+    if (!this.worktreeEdited) this.worktreeDirDraft = st.git.worktreeRoot;
+  }
+
+  private canSavePaths(): boolean {
+    const st = this.settings();
+    return st !== undefined && this.fresh && !this.saving && this.store.hostOnline(this.hostId) &&
+      ((this.shellEdited && this.shellPathDraft.trim() !== st.terminal.shellPath) ||
+        (this.worktreeEdited && this.worktreeDirDraft.trim() !== st.git.worktreeRoot));
+  }
+
   private async saveTextFields(): Promise<void> {
-    if (this.saving) return;
+    const st = this.settings();
+    if (st === undefined || !this.canSavePaths()) return;
+    const id = this.hostId;
+    const visit = this.visit;
+    const shell = this.shellPathDraft.trim();
+    const folder = this.worktreeDirDraft.trim();
+    const changeShell = this.shellEdited && shell !== st.terminal.shellPath;
+    const changeFolder = this.worktreeEdited && folder !== st.git.worktreeRoot;
+    const active = (): boolean => visit === this.visit && id === this.hostId;
+    const zh = this.strings.language === 'zh-CN';
+    let failure: string = yuyuUiCopy(this.strings.language).saveFailed;
     this.saving = true;
     try {
-      const st = this.settings();
-      if (st !== undefined && this.shellPathDraft.trim() !== st.general.shellPath) {
-        await this.store.setHostShellPath(this.hostId, this.shellPathDraft.trim());
+      if (changeShell) {
+        try {
+          if (shell) await this.store.setHostShellPath(id, shell);
+          else await this.store.updateHostSettingsPatch(id, { terminal: { shellPath: null } });
+        } catch (err) {
+          failure = rpcFailureWords(err, this.strings.language, failure);
+        }
       }
-      await this.store.updateHostSettingsPatch(this.hostId, {
-        git: {
-          defaultBranch: this.defaultBranchDraft.trim(),
-          worktreeDirectory: this.worktreeDirDraft.trim(),
-        },
-      });
-      showAppToast(hostAdminStrings(this.strings.language).save, '', undefined, 'check-circle');
-    } catch (err) {
-      showAppToast(rpcFailureWords(err, this.strings.language, yuyuUiCopy(this.strings.language).saveFailed));
+      if (!active()) return;
+      if (changeFolder) {
+        try {
+          await this.store.updateHostSettingsPatch(id, { git: { worktreeRoot: folder || null } });
+        } catch (err) {
+          failure = rpcFailureWords(err, this.strings.language, failure);
+        }
+      }
+      if (!active()) return;
+      if ((changeShell && this.settings()?.terminal.shellPath !== shell) ||
+        (changeFolder && this.settings()?.git.worktreeRoot !== folder)) {
+        await this.store.refreshHostSettings(id);
+      }
+      if (!active()) return;
+      const shellSaved = this.settings()?.terminal.shellPath === shell;
+      const folderSaved = this.settings()?.git.worktreeRoot === folder;
+      if (changeShell && shellSaved && this.shellPathDraft.trim() === shell) this.shellEdited = false;
+      if (changeFolder && folderSaved && this.worktreeDirDraft.trim() === folder) this.worktreeEdited = false;
+      if ((!changeShell || shellSaved) && (!changeFolder || folderSaved)) {
+        showAppToast(zh ? '已保存' : 'Saved', '', undefined, 'check-circle');
+      } else if (changeShell && changeFolder && shellSaved !== folderSaved) {
+        if (shellSaved) showAppToast(zh ? 'Shell 已保存，工作树目录未保存' : 'Shell saved. Worktree folder not saved.');
+        else showAppToast(zh ? '工作树目录已保存，Shell 未保存' : 'Worktree folder saved. Shell not saved.');
+      } else {
+        showAppToast(failure);
+      }
     } finally {
       this.saving = false;
     }
@@ -230,6 +337,90 @@ export struct HostGeneralSettingsPage {
     return zh ? '定期从远程仓库获取更新。' : 'Check remote repositories periodically for changes.';
   }
 
+  @Builder
+  private LightButton(label: string, selected: () => boolean, choose: () => void) {
+    Button(label)
+      .height(32).padding({ left: 12, right: 12 }).borderRadius(16)
+      .fontSize(scaledFont(13, this.store.textSizeIndex))
+      .fontColor(selected() ? '#FFFFFF' : this.palette.ink2)
+      .backgroundColor(selected() ? this.palette.control : this.palette.card)
+      .enabled(this.canChange() && !this.savingLight).onClick(choose);
+  }
+
+  @Builder
+  private LightPicker() {
+    Column({ space: 8 }) {
+      Text(hostAdminStrings(this.strings.language).generalLightModel)
+        .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontWeight(600)
+        .fontColor(this.palette.ink3).padding({ left: 4 });
+      Scroll() {
+        Row({ space: 8 }) {
+          this.LightButton(this.strings.language === 'zh-CN' ? '小模型' : 'Small model',
+            (): boolean => this.lightMode() === 'small', (): void => { void this.saveLight({ mode: 'small' }); });
+          this.LightButton(this.strings.language === 'zh-CN' ? '跟会话一样' : 'Same as session',
+            (): boolean => this.lightMode() === 'session', (): void => { void this.saveLight({ mode: 'session' }); });
+          this.LightButton(this.strings.language === 'zh-CN' ? '固定模型' : 'Pinned model',
+            (): boolean => this.lightMode() === 'pinned', (): void => { this.pinning = true; });
+        }
+      }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%');
+      if (this.lightMode() === 'pinned' && this.fresh) {
+        if (this.lightRead === 'loading') {
+          Text(hostAdminStrings(this.strings.language).loading).fontColor(this.palette.ink3);
+        } else if (this.lightRead === 'failed') {
+          Row({ space: 8 }) {
+            Text(this.strings.language === 'zh-CN' ? '未能读取模型' : 'Could not load models')
+              .fontColor(this.palette.ink2);
+            Button(hostAdminStrings(this.strings.language).retry)
+              .onClick((): void => { if (this.lightRead === 'failed') void this.loadLightChoices(); });
+          }
+        } else if (this.lightAgents.length === 0) {
+          Text(this.strings.language === 'zh-CN' ? '没有可用的智能体' : 'No agents available')
+            .fontColor(this.palette.ink3);
+        } else {
+          Scroll() {
+            Row({ space: 8 }) {
+              ForEach(this.lightAgents, (agent: LightAgentChoice) => {
+                this.LightButton(agent.name, (): boolean => agent.agentId === this.selectedLightAgent(),
+                  (): void => { this.lightAgentId = agent.agentId; });
+              }, (agent: LightAgentChoice): string => agent.agentId + ':' + agent.name);
+            }
+          }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%');
+          if (this.selectedLightAgent() && this.lightModels().length === 0) {
+            Text(this.strings.language === 'zh-CN' ? '没有可用的模型' : 'No models available')
+              .fontColor(this.palette.ink3);
+          } else {
+            Scroll() {
+              Row({ space: 8 }) {
+                ForEach(this.lightModels(), (model: ConfigChoice) => {
+                  this.LightButton(model.name || model.value, (): boolean =>
+                    this.settings()?.general.lightModel?.agentId === this.selectedLightAgent() &&
+                    this.settings()?.general.lightModel?.model === model.value, (): void => {
+                      void this.saveLight({ mode: 'pinned', agentId: this.selectedLightAgent(), model: model.value });
+                    });
+                }, (model: ConfigChoice): string => this.selectedLightAgent() + ':' + model.value + ':' + model.name);
+              }
+            }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%');
+          }
+        }
+      }
+    }.alignItems(HorizontalAlign.Start).width('100%');
+  }
+
+  private readStatus(): string {
+    const zh = this.strings.language === 'zh-CN';
+    const cached = this.settings() !== undefined;
+    if (!this.store.hostOnline(this.hostId)) {
+      if (cached) return zh ? '电脑离线，显示上次读取的设置' : 'Offline. Showing cached settings.';
+      return hostAdminStrings(this.strings.language).offline;
+    }
+    if (this.reading) {
+      if (cached) return zh ? '正在刷新，显示上次读取的设置' : 'Refreshing. Showing cached settings.';
+      return hostAdminStrings(this.strings.language).loading;
+    }
+    if (cached) return zh ? '刷新失败，显示上次读取的设置' : 'Refresh failed. Showing cached settings.';
+    return zh ? '未能读取设置' : 'Could not load settings';
+  }
+
   build() {
     Column() {
       PageTitleBar({
@@ -243,6 +434,16 @@ export struct HostGeneralSettingsPage {
 
       Scroll() {
         Column({ space: 16 }) {
+          if (!this.fresh) {
+            Row({ space: 12 }) {
+              Text(this.readStatus()).fontSize(scaledFont(14, this.store.textSizeIndex))
+                .fontColor(this.palette.ink2).layoutWeight(1);
+              if (this.store.hostOnline(this.hostId) && !this.reading) {
+                Button(hostAdminStrings(this.strings.language).retry)
+                  .onClick((): void => { if (!this.reading) void this.load(false); });
+              }
+            }.width('100%').padding(14).borderRadius(14).backgroundColor(this.palette.card);
+          }
           if (this.settings() !== undefined) {
             if (this.offered('strictPermissions') || this.offered('agentPasswords')) {
               Column() {
@@ -362,7 +563,7 @@ export struct HostGeneralSettingsPage {
                     .backgroundColor((this.settings()?.general.defaultAgent ?? '').length === 0 ? this.palette.control : this.palette.card)
                     .border({ width: 0.5, color: this.palette.line }).borderRadius(16)
                     .onClick((): void => {
-                      this.save(this.store.updateHostSettingsPatch(this.hostId, { general: { defaultAgent: '' } }));
+                      this.save(this.store.updateHostSettingsPatch(this.hostId, { general: { defaultAgent: null } }));
                     });
                   ForEach(this.enabledAgents(), (agent: RichAgentStatus) => {
                     Button(agent.name)
@@ -382,30 +583,8 @@ export struct HostGeneralSettingsPage {
                 .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3).padding({ left: 4 });
             }.alignItems(HorizontalAlign.Start).width('100%');
 
-            // Light model picker if offered
-            if (this.lightAgents.length > 0) {
-              Column({ space: 8 }) {
-                Text(hostAdminStrings(this.strings.language).generalLightModel)
-                  .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontWeight(600)
-                  .fontColor(this.palette.ink3).padding({ left: 4 });
-                Scroll() {
-                  Row({ space: 8 }) {
-                    ForEach(this.lightAgents, (choice: LightAgentChoice) => {
-                      Button(choice.name)
-                        .height(30).padding({ left: 12, right: 12 }).borderRadius(15)
-                        .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                        .fontColor(this.settings()?.general.lightModel?.agent === choice.id ? '#FFFFFF' : this.palette.ink2)
-                        .backgroundColor(this.settings()?.general.lightModel?.agent === choice.id ? this.palette.control : this.palette.card)
-                        .onClick((): void => {
-                          this.save(this.store.updateHostSettingsPatch(this.hostId, {
-                            general: { lightModel: { agent: choice.id, model: choice.models[0] } },
-                          }));
-                        });
-                    }, (choice: LightAgentChoice): string => choice.id);
-                  }
-                }
-                .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%');
-              }.alignItems(HorizontalAlign.Start).width('100%');
+            if (this.settings()?.general.lightModel !== undefined || this.lightAgents.length > 0) {
+              this.LightPicker();
             }
 
             // Idle session release
@@ -481,43 +660,33 @@ export struct HostGeneralSettingsPage {
               }.borderRadius(14).backgroundColor(this.palette.card).width('100%');
             }
 
-            // Shell PATH & Git fields
+            // Shell and Git paths
             Column({ space: 12 }) {
               Column({ space: 4 }) {
-                Text(hostAdminStrings(this.strings.language).generalShellPath)
+                Text(this.strings.language === 'zh-CN' ? 'Shell 程序路径' : 'Shell executable')
                   .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
-                TextInput({ text: this.shellPathDraft, placeholder: '/opt/homebrew/bin:/usr/local/bin' })
+                TextInput({ text: this.shellPathDraft, placeholder: '/bin/zsh' })
                   .height(40).borderRadius(10).backgroundColor(this.palette.subtle)
                   .fontFamily(MONO_FONT_FAMILY).fontSize(scaledFont(12.5, this.store.textSizeIndex))
                   .fontColor(this.palette.ink)
-                  .onChange((v: string): void => { this.shellPathDraft = v; });
-              }.alignItems(HorizontalAlign.Start).width('100%');
-
-              Column({ space: 4 }) {
-                Text(hostAdminStrings(this.strings.language).generalDefaultBranch)
-                  .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
-                TextInput({ text: this.defaultBranchDraft, placeholder: 'main' })
-                  .height(40).borderRadius(10).backgroundColor(this.palette.subtle)
-                  .fontFamily(MONO_FONT_FAMILY).fontSize(scaledFont(13, this.store.textSizeIndex))
-                  .fontColor(this.palette.ink)
-                  .onChange((v: string): void => { this.defaultBranchDraft = v; });
+                  .onChange((v: string): void => { this.shellEdited = true; this.shellPathDraft = v; });
               }.alignItems(HorizontalAlign.Start).width('100%');
 
               Column({ space: 4 }) {
                 Text(hostAdminStrings(this.strings.language).generalWorktreeDir)
                   .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
-                TextInput({ text: this.worktreeDirDraft, placeholder: '~/Projects/worktrees' })
+                TextInput({ text: this.worktreeDirDraft, placeholder: '/Users/me/worktrees' })
                   .height(40).borderRadius(10).backgroundColor(this.palette.subtle)
                   .fontFamily(MONO_FONT_FAMILY).fontSize(scaledFont(13, this.store.textSizeIndex))
                   .fontColor(this.palette.ink)
-                  .onChange((v: string): void => { this.worktreeDirDraft = v; });
+                  .onChange((v: string): void => { this.worktreeEdited = true; this.worktreeDirDraft = v; });
               }.alignItems(HorizontalAlign.Start).width('100%');
 
               Button(this.saving ? hostAdminStrings(this.strings.language).loading : hostAdminStrings(this.strings.language).save)
                 .width('100%').height(42).borderRadius(12)
                 .fontSize(scaledFont(14.5, this.store.textSizeIndex)).fontWeight(600)
                 .fontColor('#FFFFFF').backgroundColor(this.palette.control)
-                .enabled(!this.saving)
+                .enabled(this.canSavePaths())
                 .onClick((): void => { void this.saveTextFields(); });
             }
             .padding(14).borderRadius(14).backgroundColor(this.palette.card)
