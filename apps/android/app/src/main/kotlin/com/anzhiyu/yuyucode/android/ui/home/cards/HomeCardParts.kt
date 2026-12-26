@@ -142,7 +142,7 @@ internal fun HomeMarkTile(
             ) {
                 if (!channel.isNullOrBlank()) {
                     Box(
-                        Modifier.fillMaxSize().background(colors.info).semantics { contentDescription = channel },
+                        Modifier.fillMaxSize().background(colors.control).semantics { contentDescription = channel },
                         contentAlignment = Alignment.Center,
                     ) {
                         if (channelIcon != null && channelIcon.startsWith("data:image/")) {
@@ -237,7 +237,7 @@ internal fun HomeCardStatus(waiting: Int, running: Boolean, unread: Boolean) {
             Text(waiting.toString(), color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
         }
         running -> DotMatrix(Modifier.semantics { contentDescription = YuyuStrings.t("Running") })
-        unread -> Box(Modifier.size(9.dp).background(colors.info, CircleShape).semantics {
+        unread -> Box(Modifier.size(9.dp).background(colors.control, CircleShape).semantics {
             contentDescription = YuyuStrings.t("Unread")
         })
     }
