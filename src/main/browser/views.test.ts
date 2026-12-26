@@ -1506,7 +1506,7 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
     expect(vm.runInContext('prompt()', documentWindow(true, false))).toBeNull()
   })
 
-  it('cancels a prompt on tab switch, in the background and on close', async () => {
+  it('keeps the same prompt across tab switches and sends the answer to its page', async () => {
     const { views, states } = await setup(new FakeBrowserWindow())
     const id = 'switch-prompts'
     views.show(id, null, false)
@@ -1514,54 +1514,68 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
     const tab = views.newTab(id, 'https://example.com/')
     const dbg = createdViews.at(-1)?.webContents.debugger
     if (!tab || !other || !dbg) throw new Error('Missing browser tabs')
-    const open = () => dbg.emit('message', {}, 'Page.javascriptDialogOpening', { type: 'prompt' })
     const answers = () => dbg.commands.filter((c) => c.method === 'Page.handleJavaScriptDialog')
-    open()
-    const stale = states.at(-1)?.dialog
-    if (!stale) throw new Error('Missing prompt')
+    dbg.emit('message', {}, 'Page.javascriptDialogOpening', { type: 'prompt', message: 'Name' })
+    const prompt = states.at(-1)?.dialog
+    if (!prompt) throw new Error('Missing prompt')
     views.selectTab(id, other)
-    expect(answers()).toHaveLength(1)
-    open()
-    expect(answers()).toHaveLength(2)
+    expect(states.at(-1)?.dialog).toBeNull()
+    expect(answers()).toHaveLength(0)
     views.selectTab(id, tab)
-    open()
-    expect(views.answerDialog(id, stale.id, true, 'late')).toBe(false)
-    views.closeTab(id, tab)
-    expect(answers().map((c) => c.params)).toEqual(Array(3).fill({ accept: false }))
+    expect(states.at(-1)?.dialog).toEqual(prompt)
+    expect(views.answerDialog(id, prompt.id, true, 'Ada')).toBe(true)
+    expect(answers().map((c) => c.params)).toEqual([{ accept: true, promptText: 'Ada' }])
   })
 
-  it('expires only the unanswered prompt in a chain', async () => {
+  it('keeps a background prompt pending until its tab closes', async () => {
     const { views, states } = await setup(new FakeBrowserWindow())
-    const id = 'prompt-timeout'
+    const id = 'background-prompt'
+    views.show(id, null, false)
+    const tab = views.newTab(id, 'https://example.com/')
+    const dbg = createdViews.at(-1)?.webContents.debugger
+    if (!tab || !dbg) throw new Error('Missing browser tab')
+    views.newTab(id)
+    const answers = () => dbg.commands.filter((c) => c.method === 'Page.handleJavaScriptDialog')
+    dbg.emit('message', {}, 'Page.javascriptDialogOpening', { type: 'prompt' })
+    expect(answers()).toHaveLength(0)
+    views.selectTab(id, tab)
+    const prompt = states.at(-1)?.dialog
+    if (!prompt) throw new Error('Missing background prompt')
+    views.closeTab(id, tab)
+    expect(answers().map((c) => c.params)).toEqual([{ accept: false }])
+    expect(states.at(-1)?.dialog).toBeNull()
+    expect(views.answerDialog(id, prompt.id, true, 'late')).toBe(false)
+  })
+
+  it('routes each answer to its own prompt in a chain', async () => {
+    const { views, states } = await setup(new FakeBrowserWindow())
+    const id = 'chained-prompts'
     views.show(id, null, false)
     views.newTab(id, 'https://example.com/')
     const dbg = createdViews.at(-1)?.webContents.debugger
     if (!dbg) throw new Error('Missing browser debugger')
-    vi.useFakeTimers()
-    try {
-      const open = () => dbg.emit('message', {}, 'Page.javascriptDialogOpening', { type: 'prompt' })
-      open()
-      const first = states.at(-1)?.dialog
-      if (!first) throw new Error('Missing prompt')
-      vi.advanceTimersByTime(60_000)
-      dbg.sendCommandHandler = async (method) => {
-        if (method === 'Page.handleJavaScriptDialog') {
-          dbg.sendCommandHandler = null
-          open()
-        }
+    const open = (message: string) =>
+      dbg.emit('message', {}, 'Page.javascriptDialogOpening', { type: 'prompt', message })
+    open('First')
+    const first = states.at(-1)?.dialog
+    if (!first) throw new Error('Missing first prompt')
+    dbg.sendCommandHandler = async (method) => {
+      if (method === 'Page.handleJavaScriptDialog') {
+        dbg.sendCommandHandler = null
+        open('Second')
       }
-      views.answerDialog(id, first.id, true, 'first')
-      vi.advanceTimersByTime(60_000)
-      expect(states.at(-1)?.dialog?.type).toBe('prompt')
-      vi.advanceTimersByTime(60_000)
-      expect(states.at(-1)?.dialog).toBeNull()
-      expect(dbg.commands.filter((c) => c.method === 'Page.handleJavaScriptDialog')).toEqual([
-        { method: 'Page.handleJavaScriptDialog', params: { accept: true, promptText: 'first' } },
-        { method: 'Page.handleJavaScriptDialog', params: { accept: false } },
-      ])
-    } finally {
-      vi.useRealTimers()
     }
+    expect(views.answerDialog(id, first.id, true, 'one')).toBe(true)
+    const second = states.at(-1)?.dialog
+    if (!second) throw new Error('Missing second prompt')
+    expect(second.message).toBe('Second')
+    expect(views.answerDialog(id, first.id, true, 'late')).toBe(false)
+    expect(views.answerDialog(id, second.id, true, 'two')).toBe(true)
+    expect(states.at(-1)?.dialog).toBeNull()
+    expect(dbg.commands.filter((c) => c.method === 'Page.handleJavaScriptDialog')).toEqual([
+      { method: 'Page.handleJavaScriptDialog', params: { accept: true, promptText: 'one' } },
+      { method: 'Page.handleJavaScriptDialog', params: { accept: true, promptText: 'two' } },
+    ])
   })
 
   it('presents interactive alert, confirm, prompt, and beforeunload dialogs during manual browsing (#7241)', async () => {
