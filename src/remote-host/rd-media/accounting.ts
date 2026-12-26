@@ -49,6 +49,7 @@ export class Accounting {
           firstSent: s.sent,
           lastSent: s.sent,
           delay: 0,
+          idle: 0,
         },
         delays: [],
       }
@@ -62,7 +63,10 @@ export class Accounting {
     }
     const sample = entry.sample
     if (sample.count < MAX_PACKETS) {
-      if (sample.count) sample.bytes += HEADER + s.payload.length
+      if (sample.count) {
+        sample.bytes += HEADER + s.payload.length
+        sample.idle = Math.max(sample.idle, now - sample.last)
+      }
       sample.count++
       sample.last = now
       sample.lastSent = s.sent

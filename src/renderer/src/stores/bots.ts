@@ -1036,7 +1036,8 @@ export function normalizeBotView(raw: BotView): BotView {
 // `bot.changed` events queued before it, and a list is read a while before it comes. Such a state
 // gives everything but its chats. Its host's clock tells which is newer, unless the order does: a
 // host sends its events in order and that of a change before its answer, so once that event is here
-// later ones are newer whatever their times, as with a clock set back. So is a list asked for since.
+// later ones are newer whatever their times, as with a clock set back. A list requested after the
+// answer can also overtake queued events, so it cannot tell us that they have caught up.
 
 /** Where the shown chats of a Bot come from. */
 interface ChatsSource {
@@ -1098,7 +1099,7 @@ function pushedBot(bot: BotView): BotView {
 
 function listedBot(bot: BotView, askedAt: number): BotView {
   const shown = chatsSources.get(bot.id)
-  if (!shown || shown.seq <= askedAt) return takeChats(bot, false)
+  if (!shown || shown.seq <= askedAt) return takeChats(bot, shown?.ahead ?? false)
   if (hasOlderChats(bot, shown.bot)) return withChatsOf(bot, shown.bot)
   return takeChats(bot, shown.ahead)
 }

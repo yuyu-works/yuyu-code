@@ -276,8 +276,9 @@ export struct FileEditorPage {
 
   private async saveFile(forceOverwrite: boolean): Promise<void> {
     if (this.saving) return;
+    const submittedText = this.text;
     const limit = fileWriteLimitFor(this.relativePath);
-    if (utf8ByteLength(this.text) > limit) {
+    if (utf8ByteLength(submittedText) > limit) {
       this.errorText = this.copy().tooLargeSaveError;
       return;
     }
@@ -290,17 +291,18 @@ export struct FileEditorPage {
       const raw = await this.store.requestHost(
         this.hostId,
         'files.write',
-        buildFilesWriteParams(this.projectPath, this.relativePath, this.text, versionToSend),
+        buildFilesWriteParams(this.projectPath, this.relativePath, submittedText, versionToSend),
       );
       const written = parseFileWrittenResult(raw);
       const nextVersion = written !== null ? written.version : this.currentVersion;
-      const nextSize = written !== null ? written.size : utf8ByteLength(this.text);
+      const nextSize = written !== null ? written.size : utf8ByteLength(submittedText);
       this.currentVersion = nextVersion;
-      this.savedText = this.text;
+      this.savedText = submittedText;
       this.conflictConfirmOpen = false;
       this.unsavedConfirmOpen = false;
-      this.store.showToast(this.copy().fileSaved);
-      this.onSaved(this.text, nextVersion, nextSize);
+      if (this.isDirty()) this.closeAfterSave = false;
+      else this.store.showToast(this.copy().fileSaved);
+      this.onSaved(submittedText, nextVersion, nextSize);
       if (this.closeAfterSave) {
         this.closeAfterSave = false;
         this.onClose();

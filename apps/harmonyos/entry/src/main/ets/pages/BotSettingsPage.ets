@@ -82,6 +82,7 @@ import type { AgentStartOptions, LiveAgent } from '../state/LiveSessions';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage, YuyuStrings } from '../theme/Strings';
 import { botStrings } from '../theme/BotStrings';
+import { routineCopy } from '../theme/RoutineStrings';
 import {
   botChatDisplayTitle,
   botV2Strings,
@@ -2315,7 +2316,7 @@ export struct BotSettingsPage {
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .layoutWeight(1);
-              Text(routine.enabled ? botV2Strings(this.lang()).webhookEnabled : botStrings(this.lang()).paused)
+              Text(routine.enabled ? botV2Strings(this.lang()).webhookEnabled : routineCopy(this.lang()).sectionOff)
                 .fontSize(scaledFont(11, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
                 .fontColor(routine.enabled ? this.palette.success : this.palette.ink3)

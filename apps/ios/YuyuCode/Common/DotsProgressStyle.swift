@@ -13,7 +13,7 @@ extension View {
 
 /// `DotMatrix` for every `ProgressView` without a value; one with a value stays the system's bar.
 /// Set at the root, it reaches the tabs, the pages pushed on a stack and what those present. A sheet
-/// or cover that the window itself presents sets it again, as `yuyuSheet` does.
+/// or cover that the window itself presents sets it again, as `popHost` does.
 struct DotsProgressStyle: ProgressViewStyle {
   func makeBody(configuration: Configuration) -> some View {
     if configuration.fractionCompleted == nil {
