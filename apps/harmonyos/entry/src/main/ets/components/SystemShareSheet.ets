@@ -60,6 +60,7 @@ export struct SystemShareSheet {
   @State submitError: string = '';
   @State outerHeight: number = 0;
   @State chromeHeight: number = 0;
+  @State errorHeight: number = 0;
 
   private shownPayloadId: string = '';
 
@@ -308,8 +309,10 @@ export struct SystemShareSheet {
     if (this.outerHeight <= 0 || this.chromeHeight <= 0) {
       return 380;
     }
-    const avail = this.outerHeight - this.topInset - this.bottomInset - this.chromeHeight - 40;
-    return Math.max(140, Math.min(440, avail));
+    const buttons = 8 + 46 + Math.max(16, this.bottomInset + 12);
+    const warning = this.submitError.length > 0 ? this.errorHeight : 0;
+    const avail = this.outerHeight - this.topInset - this.chromeHeight - buttons - warning - 40;
+    return Math.max(0, Math.min(440, avail));
   }
 
   private previewHeaderLabel(p: IncomingSharePayload): string {
@@ -380,7 +383,8 @@ export struct SystemShareSheet {
     const ids = draft.sharedFileIds;
     const files = draft.attachments ?? [];
     const note = this.noteText;
-    const edited = this.store.sharedDraftUnread(id) || !!note.trim() || !!item.note.trim() || (ids !== undefined &&
+    const edited = this.store.sharedDraftUnread(id) || !!draft.shareSends?.length || !!note.trim() ||
+      !!item.note.trim() || (ids !== undefined &&
       (draft.text !== composeSharedPrompt(item.payload, '') || files.length !== item.payload.fileItems.length ||
         files.some((file: AttachmentRecord, i: number): boolean => file.id !== ids[i])));
     if (edited) {
@@ -726,8 +730,7 @@ export struct SystemShareSheet {
         }
         .onAreaChange((_oldVal: Area, nextVal: Area): void => {
           const h = Number(nextVal.height);
-          // The buttons below take the rest.
-          if (Number.isFinite(h) && h > 0) this.chromeHeight = h + 96;
+          if (Number.isFinite(h) && h > 0) this.chromeHeight = h;
         });
 
         Scroll() {
@@ -985,20 +988,6 @@ export struct SystemShareSheet {
                 .width('100%')
                 .alignItems(VerticalAlign.Center);
               }
-
-              if (this.submitError.length > 0) {
-                Row({ space: 7 }) {
-                  YuyuIcon({ icon: 'alert', iconSize: 14, tint: this.palette.dangerStrong });
-                  Text(this.submitError)
-                    .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                    .fontColor(this.palette.danger)
-                    .layoutWeight(1);
-                }
-                .width('100%')
-                .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-                .backgroundColor(this.palette.dangerTint)
-                .borderRadius(10);
-              }
             }
             if (this.payload !== null && this.saved(this.shownPayloadId) !== undefined) {
               Text(this.copy().shareDiscard)
@@ -1016,6 +1005,23 @@ export struct SystemShareSheet {
         .scrollBar(BarState.Off);
 
         if (!this.loading && this.store.hosts.length > 0 && this.payload !== null && this.payload.items.length > 0) {
+          if (this.submitError.length > 0) {
+            Row({ space: 7 }) {
+              YuyuIcon({ icon: 'alert', iconSize: 14, tint: this.palette.dangerStrong });
+              Text(this.submitError)
+                .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                .fontColor(this.palette.danger)
+                .layoutWeight(1);
+            }
+            .width('100%')
+            .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+            .backgroundColor(this.palette.dangerTint)
+            .borderRadius(10)
+            .onAreaChange((_oldVal: Area, nextVal: Area): void => {
+              const h = Number(nextVal.height);
+              if (Number.isFinite(h) && h > 0) this.errorHeight = h;
+            });
+          }
           Row({ space: 10 }) {
             Button(this.draftLabel(), { type: ButtonType.Normal })
               .layoutWeight(this.hasPersonalAgentMode() ? 2 : 1)

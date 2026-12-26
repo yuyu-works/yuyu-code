@@ -2,6 +2,7 @@
 // Covers servers, SHA256 host-key fingerprint verification & mismatch replacement guard,
 // credentials (key/password/agent), active leases, active SSH port forwards, and searchable audit log.
 
+import { LengthMetrics } from '@kit.ArkUI';
 import { pasteboard } from '@kit.BasicServicesKit';
 import type {
   HostSummary,
@@ -1150,8 +1151,8 @@ export struct SshServersPage {
                 .border({ width: 0.5, color: this.palette.dangerBorder })
               }
 
-              // Tier filter pills
-              Row({ space: 8 }) {
+              // Allow a whole filter to wrap when the labels no longer fit side by side.
+              Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
                 ForEach(SSH_TIER_FILTERS,
                   (f: SshTierFilter) => {
                     Button(f === 'all'
@@ -1159,8 +1160,8 @@ export struct SshServersPage {
                       : f === 'standard'
                         ? providersThemesStrings(this.lang).sshTierStandard
                         : providersThemesStrings(this.lang).sshTierProduction)
-                      .layoutWeight(1)
-                      .height(32)
+                      .constraintSize({ minHeight: 32 })
+                      .padding({ left: 10, right: 10, top: 6, bottom: 6 })
                       .fontSize(scaledFont(13, this.textScaleIndex))
                       .fontColor(this.tierFilter === f ? '#FFFFFF' : this.palette.ink2)
                       .backgroundColor(this.tierFilter === f ? this.palette.control : this.palette.card)

@@ -6,7 +6,7 @@ import { VOLCENGINE_SELECTED } from '../state/VoiceVault';
 import { VoiceSettings } from './VoiceSettings';
 import { voiceText } from '../yuyu/YuyuVoiceText';
 import { common } from '@kit.AbilityKit';
-import { display, PathShape } from '@kit.ArkUI';
+import { display, LengthMetrics, PathShape } from '@kit.ArkUI';
 import { deviceInfo, pasteboard } from '@kit.BasicServicesKit';
 import type {
   HostSummary,
@@ -977,6 +977,7 @@ export struct SettingsPage {
                 } else if (page === 'voice') {
                   if (!this.security.locked) {
                     VoiceSettings({
+                      isDark: this.isDark,
                       palette: this.surfacePalette(), language: this.strings.language, textSizeIndex: this.store.textSizeIndex,
                     });
                   }
@@ -3711,33 +3712,33 @@ struct SettingsCardRow {
         }
       }
       .width(24);
-      Column({ space: 2 }) {
-        Text(this.title)
-          .fontSize(scaledFont(16, this.textSizeIndex))
-          .fontColor(this.palette.ink)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis });
-        if (this.subtitle.length > 0) {
-          Text(this.subtitle)
-            .fontSize(scaledFont(12.5, this.textSizeIndex))
-            .lineHeight(scaledFont(17, this.textSizeIndex))
-            .fontColor(this.palette.ink3)
-            .maxLines(2)
-            .textOverflow({ overflow: TextOverflow.Ellipsis });
+      Flex({
+        wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Center,
+        space: { main: LengthMetrics.vp(12), cross: LengthMetrics.vp(4) },
+      }) {
+        Column({ space: 2 }) {
+          Text(this.title)
+            .fontSize(scaledFont(16, this.textSizeIndex))
+            .fontColor(this.palette.ink);
+          if (this.subtitle.length > 0) {
+            Text(this.subtitle)
+              .fontSize(scaledFont(12.5, this.textSizeIndex))
+              .lineHeight(scaledFont(17, this.textSizeIndex))
+              .fontColor(this.palette.ink3)
+              .maxLines(2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis });
+          }
+        }
+        .alignItems(HorizontalAlign.Start);
+        if (this.value.length > 0) {
+          Text(this.value)
+            .fontSize(scaledFont(14, this.textSizeIndex))
+            .fontColor(this.palette.ink2)
+            .textAlign(TextAlign.End)
+            .flexGrow(this.expandValue ? 1 : 0);
         }
       }
-      .alignItems(HorizontalAlign.Start)
-      .layoutWeight(this.expandValue ? 0 : 1);
-      if (this.value.length > 0) {
-        Text(this.value)
-          .fontSize(scaledFont(14, this.textSizeIndex))
-          .fontColor(this.palette.ink2)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .textAlign(TextAlign.End)
-          .layoutWeight(this.expandValue ? 1 : 0)
-          .constraintSize({ maxWidth: this.expandValue ? '100%' : '40%' });
-      }
+      .layoutWeight(1);
       if (this.tail === 'chevron') {
         YuyuIcon({ icon: 'chevron-right', iconSize: 16, tint: this.palette.faint });
       } else if (this.tail === 'external') {

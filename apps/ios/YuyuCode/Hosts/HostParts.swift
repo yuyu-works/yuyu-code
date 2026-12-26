@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 extension HostRequestError {
   /// True when the connected host predates or disables this RPC method.
@@ -100,7 +100,7 @@ struct HostManagePage: View {
     case .permissions: PermissionsPage(host: host)
     case .developerTools: DeveloperToolsPage(host: host)
     case .storage: StoragePage(host: host)
-    case .importSessions: ImportSessionsPage(host: host)
+    case .importSessions: ImportSessionsPage(host: host).id(ObjectIdentifier(host))
     case .relay: RelaySettingsPage(host: host)
     case .portTunnels: PortTunnelsPage(host: host)
     case .connection: ConnectionPage(host: host)

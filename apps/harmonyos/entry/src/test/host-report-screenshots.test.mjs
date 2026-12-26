@@ -191,8 +191,46 @@ test('covered reports accept late receipts without resending or keeping a submit
       assert.equal(restored.sending, false);
       assert.equal(restored.description, stage === 'computer' ? 'Original' : '');
       assert.equal(restored.computerReceipt, stage === 'computer' ? 'KR-7F3K2Q' : '');
+      if (stage === 'phone') {
+        assert.match(textOn(restored), /Report sent.*KR-123ABC/);
+        assert.equal(restored.phone, null);
+        assert.equal(restored.builtReport, null);
+        assert.equal(restored.shots.length, 0);
+        restored.onBack();
+        cover();
+        shell.openHostManage('host', 'report');
+        assert.equal(visible().submitted, null);
+      }
       assert.ok(!calls.some(call => call[0] === 'phone'));
     }
+  }
+});
+
+test('covered reports keep both receipt numbers without storing the bundle or showing them to another account', async () => {
+  for (const changeAccount of [false, true]) {
+    const { visible, cover, back, env, shell } = reportStack(true);
+    const page = visible();
+    page.description = 'Original';
+    await page.buildBundle();
+    const answer = Promise.withResolvers();
+    const sent = Promise.withResolvers();
+    env.accountSession.submitReport = () => { sent.resolve(); return answer.promise; };
+    const pending = page.submitBundle();
+    await sent.promise;
+    cover();
+    answer.resolve('KR-123ABC');
+    await pending;
+    const route = shell.navStack.find(item => item.kind === 'host_report');
+    assert.equal(route.reportDraft, undefined);
+    if (changeAccount) {
+      env.accountSession.sessionGeneration++;
+      shell.syncHostAccount();
+      assert.equal(route.reportReceipt, undefined);
+    }
+    const restored = back();
+    assert.equal(route.reportReceipt, undefined);
+    if (changeAccount) assert.doesNotMatch(textOn(restored), /KR-/);
+    else assert.match(textOn(restored), /KR-123ABC.*KR-7F3K2Q/);
   }
 });
 

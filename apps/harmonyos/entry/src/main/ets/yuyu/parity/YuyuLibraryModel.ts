@@ -1,5 +1,3 @@
-import type { InstalledYuyuPlugin } from '../../../../../../yuyu_kit/src/main/ets/model/HostAdminModels';
-import type { ParsedSkillUpdateInfo } from '../../../../../../yuyu_kit/src/main/ets/model/MarketplaceRedesign';
 import type { ArtifactSummary, HostSummary, SessionSummary } from '../../../../../../yuyu_kit/src/main/ets/model/DomainModels';
 import type { MarketplaceInstalledItem, MarketplaceInstalledSummary } from '../../../../../../yuyu_kit/src/main/ets/model/MarketplaceModels';
 import { startedTaskSteps, workflowLocaleName, workflowStepName } from '../../../../../../yuyu_kit/src/main/ets/model/WorkflowModels';
@@ -101,19 +99,7 @@ export interface LibraryDisplay {
   updating: boolean;
 }
 
-// SearchMarketplace keeps the batch predicate private. The route test runs both against the same list.
-export function libraryUpdates(installed: MarketplaceInstalledSummary, plugins: InstalledYuyuPlugin[],
-  skills: Record<string, ParsedSkillUpdateInfo>): MarketplaceInstalledItem[] {
-  return installed.items.filter(item => {
-    if (item.builtIn || item.external) return false;
-    if (item.kind === 'plugin') {
-      return item.availableUpdateRevision !== undefined && plugins.some(p => p.id === item.id &&
-        p.held === undefined && p.availableUpdate?.revision === item.availableUpdateRevision);
-    }
-    return item.hasUpdate === true || item.status === 'update_available' ||
-      (item.kind === 'skill' && skills[item.id]?.hasUpdate === true);
-  });
-}
+export { marketBatchUpdates as libraryUpdates } from '../../state/MarketplaceProtocol';
 
 const order: TaskStand[] = ['needsYou', 'running', 'stopped', 'finished'];
 

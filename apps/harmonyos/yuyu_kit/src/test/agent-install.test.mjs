@@ -329,6 +329,22 @@ test('Overview asks to sign in a signed-out agent on a computer that reports nei
   assert.match(signInAlert({}), /Out needs you to sign in again/);
 });
 
+test('a program path refill does not count as an edit until the user changes it', async () => {
+  const status = { ...installed, program: 'tool', binaryOverride: '/cached/tool' };
+  const store = paired(status);
+  const page = show(HostAgentDetailPage, store);
+  const change = all(page, 'TextInput').at(-1).onChange[0];
+  change(page.binaryDraft);
+  assert.equal(page.binaryTouched, false);
+  store.report({ ...status, binaryOverride: '/fresh/tool' });
+  await new Promise(setImmediate);
+  assert.equal(page.binaryDraft, '/fresh/tool');
+  change('/edited/tool');
+  assert.equal(page.binaryTouched, true);
+  page.syncFromAgent(false);
+  assert.equal(page.binaryDraft, '/edited/tool');
+});
+
 test('the agent program path keeps edits across the opening refresh, including an empty draft', async () => {
   for (const edit of [undefined, '/new/tool', '']) {
     const status = { ...installed, program: 'tool', binaryOverride: '/cached/tool' };

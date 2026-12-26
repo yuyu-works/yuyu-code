@@ -937,3 +937,74 @@ test('device input keeps unsent chunks and never clears a newer draft', async t 
   page.onHostChanged();
   assert.equal(page.textDraft, '');
 });
+
+test('text typed while an input is pending is the only text sent next', async t => {
+  const ack = Promise.withResolvers();
+  const { page, calls, tick } = await devicePage(t, { send: () => ack.promise });
+  page.textDraft = 'first';
+  page.sendText();
+  assert.equal(page.textDraft, '');
+  page.textDraft += 'next';
+  page.sendText();
+  ack.resolve();
+  await tick(0);
+  assert.equal(page.textDraft, 'next');
+  page.sendText();
+  await tick(0);
+  assert.deepEqual(calls.filter(c => c[0] === 'input').map(c => c.at(-1).text), ['first', 'next']);
+  assert.equal(page.textDraft, '');
+});
+
+test('failed device text restores only the unconfirmed suffix before later edits', async t => {
+  const ack = Promise.withResolvers();
+  let n = 0;
+  const { page, calls, tick } = await devicePage(t, { send: async () => {
+    if (++n === 2) await ack.promise;
+  } });
+  const rest = 'b'.repeat(4096) + 'last';
+  page.textDraft = 'a'.repeat(4096) + rest;
+  page.sendText();
+  await tick(0);
+  page.textDraft = 'next';
+  ack.reject(new Error('stopped'));
+  await tick(0);
+  assert.equal(page.textDraft, rest + 'next');
+  assert.equal(calls.filter(c => c[0] === 'input').length, 2);
+  await page.startStream();
+  assert.equal(page.textDraft, rest + 'next');
+});
+
+test('stopping a preview keeps pending text locally but changing computers leaves it behind', async t => {
+  const ack = Promise.withResolvers();
+  const { page, tick, online } = await devicePage(t, { send: () => ack.promise });
+  page.textDraft = 'original';
+  page.sendText();
+  page.textDraft = 'later';
+  online(false);
+  assert.equal(page.textDraft, 'originallater');
+  online(true);
+  await tick(0);
+  page.sendText();
+  page.hostId = 'other';
+  page.onHostChanged();
+  page.textDraft = 'another computer';
+  ack.resolve();
+  await tick(0);
+  assert.equal(page.textDraft, 'another computer');
+});
+
+test('losing input while typing returns the queued text once and preserves the end of a touch', async t => {
+  const ack = Promise.withResolvers();
+  const { page, calls, tick } = await devicePage(t, { send: () => ack.promise });
+  const rest = 'b'.repeat(4096) + 'tail';
+  page.textDraft = 'a'.repeat(4096) + rest;
+  page.sendText();
+  page.inputQueue.enqueue({ type: 'touch', phase: 'end', x: 0.5, y: 0.5, finger: 0 });
+  page.textDraft = 'more';
+  page.device.input = false;
+  ack.resolve();
+  await tick(0);
+  assert.equal(page.textDraft, rest + 'more');
+  assert.equal(calls.filter(c => c[0] === 'toast').length, 1);
+  assert.deepEqual(calls.filter(c => c[0] === 'input').map(c => c.at(-1).type), ['text', 'touch']);
+});

@@ -165,6 +165,9 @@ export interface YuyuPersonalAgentCopy {
   shareReuploadFailed: string;
   shareUploadUnconfirmed: string;
   shareSendUnconfirmed: string;
+  shareDraftNotSent: string;
+  shareNotSent: string;
+  shareSendRejected: string;
   shareExtraFiles: string;
   shareOpening: string;
   shareTargetLabel: string;
@@ -394,7 +397,10 @@ const ZH_COPY: YuyuPersonalAgentCopy = {
   shareReuploadFailed: '重新上传失败，原件已保留。请重试或重新选择文件。',
   shareImportFailed: '草稿未打开，原件已保留。请检查电脑上的附件后重试。',
   shareUploadUnconfirmed: '不知道电脑有没有收到附件。原件已保留，请先在电脑上核对，再决定要不要重新上传。',
-  shareSendUnconfirmed: '不知道电脑收到没有，先到会话列表看一眼，再决定要不要重发。',
+  shareSendUnconfirmed: '还不确定电脑有没有收到上次发的内容。请先查看会话列表，再决定是否重发。',
+  shareDraftNotSent: '这次没发出去，因为草稿没能保存。请检查设备存储空间后重试。',
+  shareNotSent: '这次没发出去。{reason}',
+  shareSendRejected: '电脑拒绝了这次请求。',
   shareExtraFiles: '请先在原电脑的草稿中移除后来添加的附件，再换电脑。',
   shareOpening: '正在准备草稿…',
   shareTargetLabel: '交给',
@@ -624,7 +630,10 @@ const EN_COPY: YuyuPersonalAgentCopy = {
   shareReuploadFailed: 'Couldn’t upload the file again. The original is still here. Retry or choose another file.',
   shareImportFailed: 'The draft didn’t open. Your files are still here. Check the attachments on the computer before retrying.',
   shareUploadUnconfirmed: 'The computer may have received the attachment. The original is still here. Check the computer before uploading again.',
-  shareSendUnconfirmed: 'The computer may have received your message. Check the session list before deciding whether to send again.',
+  shareSendUnconfirmed: 'The computer may have received your earlier message. Check the session list before sending it again.',
+  shareDraftNotSent: 'This message wasn’t sent because the draft couldn’t be saved. Check your device storage and try again.',
+  shareNotSent: 'This message wasn’t sent. {reason}',
+  shareSendRejected: 'The computer declined this request.',
   shareExtraFiles: 'Remove any files added in the editor on the original computer before switching.',
   shareOpening: 'Preparing draft…',
   shareTargetLabel: 'Hand to',

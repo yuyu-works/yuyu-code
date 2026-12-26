@@ -36,6 +36,7 @@ import {
   shownEffortName,
   ultracodeOn,
   waitingPermission,
+  waitingPermissionRequest,
   wordedText,
 } from '@yuyu/kit';
 import type {
@@ -258,6 +259,7 @@ export struct ComposerBar {
   /** The text area changed. It also does when the page shown changes, so this is not always typing. */
   onTyped: (text: string) => void = () => {};
   onRefs: (refs: ContentRefItem[]) => void = () => {};
+  onDeny: (requestId: string, text: string, refs: ContentRefItem[], compact: boolean) => Promise<boolean> = async () => false;
   onSend: (text: string, action: 'send' | 'now' | 'deny', refs: ContentRefItem[], fromDraft?: boolean,
     compact?: boolean) => Promise<boolean> = async () => false;
   onSwitchAgentSend: (text: string, refs: ContentRefItem[]) => Promise<boolean> = async () => false;
@@ -732,7 +734,17 @@ export struct ComposerBar {
     );
   }
 
-  private async submit(): Promise<void> {
+  private primaryClick(): () => void {
+    // Bind the button to the request it was drawn for, even if a new one arrives before the tap.
+    const sessionId = this.session.id;
+    const control = this.controls();
+    const requestId = control.action === 'deny' ? waitingPermissionRequest(this.thread.entries)?.requestId : undefined;
+    return (): void => {
+      if (this.currentSession() === sessionId) void this.submit(control, requestId);
+    };
+  }
+
+  private async submit(shown?: ComposerControls, requestId?: string): Promise<void> {
     if (this.isPrimaryBusy()) return;
     if (this.switchWaits()) {
       if (!this.canSubmitSwitch()) return;
@@ -740,6 +752,15 @@ export struct ComposerBar {
       return;
     }
     const control = this.controls();
+    const action = shown?.action ?? control.action;
+    if (action === 'deny' || action === 'steer') {
+      if (!this.hasContent() || !attachmentsReady(this.items)) return;
+      const target = shown === undefined ? waitingPermissionRequest(this.thread.entries)?.requestId : requestId;
+      await this.sendTrackedDraft(action === 'deny' ? 'deny' : 'now',
+        this.shouldShowExpiredCachePop() && this.summarizeBeforeColdSend && this.online, target);
+      return;
+    }
+    if (control.action === 'deny') return;
     if (!control.enabled) return;
     if (control.action === 'stop') {
       await this.pending.run(
@@ -773,18 +794,16 @@ export struct ComposerBar {
       );
       return;
     }
-    const sendMode: 'send' | 'now' | 'deny' =
-      control.action === 'deny' ? 'deny' : control.action === 'steer' ? 'now' : 'send';
-    await this.sendTrackedDraft(sendMode, this.shouldShowExpiredCachePop() && this.summarizeBeforeColdSend && this.online);
+    await this.sendTrackedDraft('send', this.shouldShowExpiredCachePop() && this.summarizeBeforeColdSend && this.online);
   }
 
   private async sendDraft(action: 'send' | 'now'): Promise<void> {
-    if (!this.canSend || this.isPrimaryBusy() || !this.hasContent() || !attachmentsReady(this.items) ||
-      (action === 'now' && !this.online)) return;
+    if (!this.canSend || this.isPrimaryBusy() || !this.hasContent() || !attachmentsReady(this.items)) return;
     await this.sendTrackedDraft(action);
   }
 
-  private async sendTrackedDraft(action: 'send' | 'now' | 'deny' | 'switch', compact: boolean = false): Promise<void> {
+  private async sendTrackedDraft(action: 'send' | 'now' | 'deny' | 'switch', compact: boolean = false,
+    denyRequestId?: string): Promise<void> {
     const text = this.draftText();
     const refsToSend = this.draft.refs.slice();
     await this.pending.run(
@@ -797,6 +816,7 @@ export struct ComposerBar {
         if (compact) this.summarizeBeforeColdSend = false;
         const ok = action === 'switch'
           ? await this.onSwitchAgentSend(text, refsToSend)
+          : action === 'deny' ? await this.onDeny(denyRequestId ?? '', text, refsToSend, compact)
           : await this.onSend(text, action, refsToSend, true, compact);
         if (!ok) {
           throw new Error('action_failed');
@@ -979,7 +999,7 @@ export struct ComposerBar {
       MenuItem({ content: this.supportsSteering
         ? sessionStrings(this.strings.language).queueSteerAction
         : sessionStrings(this.strings.language).sendNow })
-        .enabled(this.online && this.canSend && !this.isPrimaryBusy() && this.hasContent() && attachmentsReady(this.items))
+        .enabled(this.canSend && !this.isPrimaryBusy() && this.hasContent() && attachmentsReady(this.items))
         .onClick((): void => { void this.sendDraft('now'); });
       MenuItem({ content: this.strings.composerQueue })
         .enabled(this.canSend && !this.isPrimaryBusy() && this.hasContent() && attachmentsReady(this.items))
@@ -1561,9 +1581,7 @@ export struct ComposerBar {
                   ? this.palette.primaryBg : this.palette.selected,
               );
             }
-            .onClick((): void => {
-              if (!this.isPrimaryBusy()) void this.submit();
-            })
+            .onClick(this.primaryClick())
             .enabled((this.controls().enabled || this.canSubmitSwitch()) && !this.isPrimaryBusy())
             .accessibilityText(this.actionLabel())
             .bindContextMenu(this.SendActions, ResponseType.LongPress);

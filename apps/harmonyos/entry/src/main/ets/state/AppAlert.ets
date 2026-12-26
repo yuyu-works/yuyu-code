@@ -19,6 +19,8 @@ export function showAppAlert(
     finished = true;
     cancel();
   };
+  // The native alert follows the system theme even when the app uses a different one.
+  options.primaryButton.fontColor = undefined;
   options.primaryButton.action = dismiss;
   options.cancel = dismiss;
   options.secondaryButton.action = (): void => {
