@@ -17,7 +17,11 @@ struct HomeBotChats: View {
         .plainRow()
       }
       if list.home.count < list.chats.count {
-        HomeMoreRow(count: list.chats.count, dim: item.host.isOffline, open: showAll)
+        let count = list.chats.count
+        let hidden = list.hiddenRunningCount
+        HomeMoreRow(count: count, dim: item.host.isOffline, hiddenRunningCount: hidden, open: showAll)
+          .accessibilityLabel(Text("All \(count) chats with \(item.bot.name)"))
+          .accessibilityValue(Text("\(hidden) more running", tableName: "Yuyu"), isEnabled: hidden > 0)
           .padding(.leading, HomeSize.chat - HomeSize.session + 2)
           .plainRow()
       }
