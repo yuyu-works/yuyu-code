@@ -610,8 +610,9 @@ export function botTargetAccessReceipt(
     folder,
     computer,
   ).targetLevel
+  // A folder alone cannot rule out a higher computer grant on an unchecked receipt.
   const uncertain =
-    (!folder && !computer && known !== 'full') ||
+    (!computer && (!folder || !card.grantsChecked) && known !== 'full') ||
     (!outcome.level && RANK[known] < RANK[card.level ?? 'full'])
   return { registered, migrated, level: uncertain ? null : known }
 }
