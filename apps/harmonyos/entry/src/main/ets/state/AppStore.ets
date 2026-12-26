@@ -1833,6 +1833,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   private activeRunState: TurnRunState = 'idle';
   private activeConversationContextKey: string = '';
   private browserTabsUnsupportedHosts: Set<string> = new Set();
+  private browserTabReads: Map<string, LiveSessionRequest> = new Map();
   private daemonDecisionId: number = 0;
   private daemonDecision: ((approved: boolean) => void) | null = null;
   // Disk copy of host lists and recent threads, as Kettu for iOS DeviceCache. Null in tests.
@@ -5181,21 +5182,28 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   async refreshBrowserTabs(sessionId: string): Promise<SessionBrowserTab[]> {
     const target = this.target(sessionId);
-    if (target === undefined) return [];
+    if (target === undefined || !target.id) return [];
     const hostId = sessionId.split('/')[0];
     if (this.browserTabsUnsupportedHosts.has(hostId) || !this.hostOnline(hostId)) {
       return this.browserTabsBySession[sessionId] ?? [];
     }
+    const request = target.client.wire.browserTabs(target.id);
+    this.browserTabReads.set(sessionId, request);
+    const current = (): boolean => this.browserTabReads.get(sessionId) === request &&
+      this.sameSessionConnection(sessionId, target);
     try {
-      const update = await target.client.call(target.client.wire.browserTabs(target.id));
+      const update = await target.client.call(request);
+      if (!current()) return this.browserTabsForSession(sessionId);
       const tabs = update.browserTabs ?? [];
       this.browserTabsBySession = recordSet(this.browserTabsBySession, sessionId, tabs);
       return tabs;
     } catch (error) {
-      if (error instanceof HostCallError && error.code === 'unknown_method') {
+      if (current() && error instanceof HostCallError && error.code === 'unknown_method') {
         this.browserTabsUnsupportedHosts.add(hostId);
       }
-      return this.browserTabsBySession[sessionId] ?? [];
+      return this.browserTabsForSession(sessionId);
+    } finally {
+      if (this.browserTabReads.get(sessionId) === request) this.browserTabReads.delete(sessionId);
     }
   }
 
@@ -10949,6 +10957,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.promptSuggestionsByHost = {};
     this.starStateByHost = {};
     this.browserTabsBySession = {};
+    this.browserTabReads.clear();
     this.pluginRefsByHost = {};
     this.pluginRefRequests.clear();
     this.pluginLinksUnsupported.clear();
@@ -11398,6 +11407,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
     if (update.browserTabsEvent !== undefined) {
       const qualifiedId = hostId + '/' + update.browserTabsEvent.sessionId;
+      this.browserTabReads.delete(qualifiedId);
       this.browserTabsBySession = recordSet(this.browserTabsBySession, qualifiedId, update.browserTabsEvent.tabs);
     }
     if (update.botChanged !== undefined) this.upsertBot(update.botChanged, update.ack === undefined);

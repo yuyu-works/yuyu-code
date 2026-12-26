@@ -3,6 +3,47 @@ import test from 'node:test';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, load, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as browser from '../main/ets/state/MobileDeviceProtocol.ts';
+import { openApp } from './app-store.mjs';
+
+const docs = { id: 'tab:one', title: 'Docs', url: 'https://example.org/docs', by: 'user', active: true, allowed: false };
+
+test('session tools read the desktop tabs response and the demo list for the requested session', async () => {
+  const { store } = openApp();
+  const client = store.clients.get('h1');
+  for (const result of [{ tabs: [docs] }, [docs], { tabs: [] }]) {
+    client.call = async request => {
+      assert.equal(request.method, 'browser.tabs');
+      assert.deepEqual(request.params, { sessionId: 's' });
+      return client.wire.receive({ type: 'response', id: request.id, result });
+    };
+    const expected = result.tabs ?? result;
+    assert.deepEqual(await store.refreshBrowserTabs('h1/s'), expected);
+    assert.deepEqual(store.browserTabsForSession('h1/s'), expected);
+    assert.deepEqual(store.browserTabsForSession('h2/s'), []);
+  }
+});
+
+test('an earlier tab read cannot undo a close event, a new read or a reconnect', async () => {
+  for (const change of ['close', 'refresh', 'reconnect']) {
+    const { store } = openApp();
+    const client = store.clients.get('h1');
+    const gate = Promise.withResolvers();
+    client.call = () => gate.promise;
+    const reading = store.refreshBrowserTabs('h1/s');
+    if (change === 'close') {
+      const event = { type: 'browser.tabs', sessionId: 's', tabs: [] };
+      store.receiveUpdate('h1', client.wire.receive({ type: 'event', event }));
+    } else if (change === 'refresh') {
+      client.call = async () => ({ browserTabs: [] });
+      await store.refreshBrowserTabs('h1/s');
+    } else {
+      store.connections.get('h1').connectionGeneration = 2;
+    }
+    gate.resolve({ browserTabs: [docs] });
+    assert.deepEqual(await reading, [], change);
+    assert.deepEqual(store.browserTabsForSession('h1/s'), [], change);
+  }
+});
 
 function preview() {
   const parts = { ...kit, ...browser, ...load('theme/TerminalDevicesStrings.ets') };
