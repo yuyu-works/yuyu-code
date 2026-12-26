@@ -227,6 +227,7 @@ struct BotTasksView: View {
   @ViewBuilder private func answers(
     _ ask: OpenRequest, _ answerer: RequestAnswerer, allows: Bool = true, review: @escaping () -> Void = {}
   ) -> some View {
+    let removal = if case .botTargetAccess(let entry) = ask { entry.unregisterProjectOnly } else { false }
     let all = ask.answers(answerer).filter { allows || $0.role == .decline }
     let order =
       all.filter { $0.role == .decline } + all.filter { $0.role == .main }
@@ -236,7 +237,7 @@ struct BotTasksView: View {
         Button(action: answer.action) { answer.title }
           .buttonStyle(BotAnswerStyle(role: answer.role))
       }
-      if !allows {
+      if !allows, !removal {
         Button("Review", action: review).buttonStyle(.secondary(.small))
       }
     }
@@ -258,10 +259,12 @@ struct BotTasksView: View {
     let tileIcon: ImageResource = {
       if let request, case .botTargetAccess(let entry) = request {
         if entry.handoff != nil { return .bot }
+        if entry.unregisterProjectOnly { return .trash }
         if entry.registerProjectOnly { return .folderAdd }
         return BotTargetAccessCopy.isEntireComputer(entry) ? .computer : .folder
       }
       if ask.ssh != nil { return .server }
+      if ask.unregisterProjectOnly { return .trash }
       return ask.registerProjectOnly ? .folderAdd : .folder
     }()
     return BotWaitCard {
@@ -303,6 +306,17 @@ struct BotTasksView: View {
         if let failure = asks.failure(host, ask.sessionId, entryId: entry.id) {
           Text(verbatim: failure).foregroundStyle(Palette.danger)
         }
+      } else if ask.unregisterProjectOnly {
+        waitTitle(BotTargetAccessCopy.removalTitle)
+        Text(
+          verbatim: [ask.hostName, ask.projectName].compactMap { $0 }.map { VisibleText.singleLine($0) }.joined(
+            separator: " · "))
+        Text(verbatim: BotTargetAccessCopy.removalNotice)
+        Button("Deny") {
+          asks.answerer(host, ask.sessionId, entryId: ask.entryId).botTargetAccess(ask.entryId, decision: .decline)
+        }
+        .buttonStyle(.secondary(.small))
+        .disabled(!online)
       } else {
         waitTitle(ask.ssh?.alias ?? ask.projectName ?? ask.hostName)
         Group {
@@ -379,7 +393,7 @@ struct BotTasksView: View {
             .compactMap(\.self).filter { !$0.isEmpty }.joined(separator: " · ")
           )
           .lineLimit(1)
-        } else if let doing = summary?.activity?.title, !doing.isEmpty {
+        } else if let doing = summary?.activity?.shownText {
           Text(verbatim: doing).lineLimit(1)
         }
         HStack(spacing: 6) {

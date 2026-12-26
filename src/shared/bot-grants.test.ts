@@ -7,6 +7,7 @@ import {
   botRoutineLevel,
   botRoutinePermissionAllowed,
   botTargetAccessMigrationLevel,
+  botTargetAccessRegisterOutcome,
   botTurnLevel,
   botWorkExecutionLevel,
   botWorktreeForLevel,
@@ -307,6 +308,38 @@ describe('Bot grant levels', () => {
       targetLevel: 'write',
       raisesLevel: false,
     })
+
+    // Register-project outcome preserves same-path grants and reports computer-level inheritance.
+    expect(botTargetAccessRegisterOutcome('read', undefined, undefined)).toEqual({
+      targetLevel: 'read',
+      raisesLevel: false,
+      inheritedByComputer: false,
+    })
+    expect(botTargetAccessRegisterOutcome('read', 'full', undefined)).toEqual({
+      targetLevel: 'full',
+      raisesLevel: false,
+      inheritedByComputer: false,
+    })
+    expect(botTargetAccessRegisterOutcome('read', undefined, 'full')).toEqual({
+      targetLevel: 'full',
+      raisesLevel: false,
+      inheritedByComputer: true,
+    })
+    expect(botTargetAccessRegisterOutcome('full', undefined, 'write')).toEqual({
+      targetLevel: 'full',
+      raisesLevel: false,
+      inheritedByComputer: false,
+    })
+    expect(botTargetAccessRegisterOutcome('read', undefined, 'write')).toEqual({
+      targetLevel: 'write',
+      raisesLevel: false,
+      inheritedByComputer: true,
+    })
+    expect(botTargetAccessRegisterOutcome('read', 'full', 'write')).toEqual({
+      targetLevel: 'full',
+      raisesLevel: false,
+      inheritedByComputer: false,
+    })
   })
 })
 
@@ -430,6 +463,37 @@ describe('wider grant detection for Bot-proposed create_bot cards', () => {
       { kind: 'ssh', serverId: 'srv-stage', level: 'exec' },
     ]
     expect(widerGrantIndices(proposed, proposerGrants, () => 'darwin')).toEqual([1, 2])
+  })
+
+  it('excludes unchanged and downgraded existing grants while keeping added and upgraded ones', () => {
+    const existing: BotGrant[] = [
+      { kind: 'project', hostId: null, path: '/Users/dev/prod', level: 'full' },
+      { kind: 'project', hostId: null, path: '/Users/dev/app', level: 'write' },
+      { kind: 'project', hostId: null, path: '/Users/dev/raise', level: 'read' },
+      { kind: 'folder', hostId: 'win-1', path: 'C:\\Work\\Logs', level: 'write' },
+      { kind: 'computer', hostId: 'host-mac', level: 'commands' },
+      { kind: 'ssh', serverId: 'srv-prod', level: 'exec' },
+      { kind: 'ssh', serverId: 'srv-up', level: 'read' },
+      { kind: 'mcp_tool', server: 'github', tool: 'list_issues' },
+    ]
+    const proposed: BotGrant[] = [
+      { kind: 'project', hostId: null, path: '/Users/dev/prod', level: 'full' },
+      { kind: 'project', hostId: null, path: '/Users/dev/app', level: 'read' },
+      { kind: 'project', hostId: null, path: '/Users/dev/raise', level: 'commands' },
+      { kind: 'folder', hostId: 'win-1', path: 'c:\\work\\logs', level: 'read' },
+      { kind: 'computer', hostId: 'host-mac', level: 'write' },
+      { kind: 'computer', hostId: 'host-mac', level: 'full' },
+      { kind: 'ssh', serverId: 'srv-prod', level: 'read' },
+      { kind: 'ssh', serverId: 'srv-up', level: 'exec' },
+      { kind: 'mcp_tool', server: 'github', tool: 'list_issues' },
+      { kind: 'mcp_tool', server: 'github', tool: 'create_issue' },
+      { kind: 'project', hostId: null, path: '/Users/dev/KettuAI', level: 'write' },
+      { kind: 'project', hostId: null, path: '/Users/dev/website', level: 'write' },
+    ]
+    const platformOf = (hostId: string | null) => (hostId === 'win-1' ? 'win32' : 'darwin')
+    expect(widerGrantIndices(proposed, proposerGrants, platformOf, existing)).toEqual([
+      2, 5, 7, 9, 11,
+    ])
   })
 
   it('resolves subdirectories inside granted extra folders while rejecting sibling prefixes and dangerous subdirs (#4281)', () => {

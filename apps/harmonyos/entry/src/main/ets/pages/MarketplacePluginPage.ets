@@ -6,6 +6,7 @@ import {
   formatMemoryLayerList,
   groupPluginAllowances,
   listPluginPermissions,
+  pluginUpdateNeedsComputer,
   pickMemoryBackendText,
   pickPluginText,
   pluginSettingDescription,
@@ -39,6 +40,7 @@ import {
   yuyuPluginAllowsHeading,
   yuyuPluginAllowsUnknown,
   yuyuPluginHighRisk,
+  yuyuPluginUpdateOnComputer,
   yuyuPluginNativeHeading,
   yuyuPluginNativeNote,
 } from '../yuyu/YuyuMarketText';
@@ -746,18 +748,24 @@ export struct MarketplacePluginPage {
           .alignItems(HorizontalAlign.Start);
         }
         Row({ space: 10 }) {
-          Button(this.ms().pluginApproveUpdate)
-            .type(ButtonType.Capsule)
-            .height(36)
-            .layoutWeight(1)
-            .fontSize(scaledFont(14, this.textSizeIndex))
-            .fontWeight(FontWeight.Medium)
-            .fontColor('#FFFFFF')
-            .backgroundColor(this.palette.control)
-            .enabled(!this.busyAction)
-            .onClick((): void => {
-              void this.runApproveUpdate(p);
-            });
+          if (pluginUpdateNeedsComputer(p)) {
+            Text(yuyuPluginUpdateOnComputer(this.strings.language))
+              .fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink2)
+              .layoutWeight(1);
+          } else {
+            Button(this.ms().pluginApproveUpdate)
+              .type(ButtonType.Capsule)
+              .height(36)
+              .layoutWeight(1)
+              .fontSize(scaledFont(14, this.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor('#FFFFFF')
+              .backgroundColor(this.palette.control)
+              .enabled(!this.busyAction)
+              .onClick((): void => {
+                void this.runApproveUpdate(p);
+              });
+          }
           Button(this.ms().pluginDeclineUpdate)
             .type(ButtonType.Capsule)
             .height(36)

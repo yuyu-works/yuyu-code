@@ -52,6 +52,7 @@ struct ShelfItem: Identifiable {
     switch kind {
     case .plugin:
       guard let plugin else { return Text(verbatim: "") }
+      if plugin.held?.requiresDesktopUpdate == true { return Text(verbatim: yuyuText("Update on your computer.")) }
       if plugin.held != nil { return Text("Its update asks for more").foregroundStyle(Palette.att) }
       switch plugin.state {
       case .needsSetup: return Text("Needs setup").foregroundStyle(Palette.att)

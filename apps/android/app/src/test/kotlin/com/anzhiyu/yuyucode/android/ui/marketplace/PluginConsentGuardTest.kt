@@ -1,11 +1,51 @@
 package com.anzhiyu.yuyucode.android.ui.marketplace
 
 import com.anzhiyu.yuyucode.android.ui.requests.visibleRequestText
+import com.anzhiyu.yuyucode.kit.model.PluginHeldUpdate
+import com.anzhiyu.yuyucode.kit.model.InstalledYuyuPlugin
+import com.anzhiyu.yuyucode.kit.model.PluginContents
+import com.anzhiyu.yuyucode.kit.model.PluginSource
+import org.junit.jupiter.api.Assertions.assertFalse
+import kotlinx.serialization.json.Json
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.io.File
 
 class PluginConsentGuardTest {
+
+    @Test
+    fun ordinaryUpdatesWorkWithOlderAndCurrentPermissionLists() {
+        val plugin = InstalledYuyuPlugin(
+            id = "example", source = PluginSource.Yuyu("example"),
+            contents = PluginContents(name = "Demo", permissions = listOf("git.read")),
+        )
+        val held = Json.decodeFromString<PluginHeldUpdate>("""{"revision":"next","permissions":["system.notify"]}""")
+        assertFalse(plugin.copy(held = held).updateNeedsComputer())
+        assertFalse(plugin.copy(held = held.copy(declared = listOf("git.read", "system.notify"))).updateNeedsComputer())
+        assertTrue(plugin.copy(held = held.copy(permissions = listOf("future.permission"))).updateNeedsComputer())
+        assertTrue(plugin.copy(held = held.copy(declared = listOf("git.write"))).updateNeedsComputer())
+    }
+
+    @Test
+    fun heldUpdateRetainsDesktopReviewRequirement() {
+        val json = Json { ignoreUnknownKeys = true }
+        val held = json.decodeFromString<PluginHeldUpdate>("""{"revision":"next","updateToken":"review"}""")
+        val ordinary = InstalledYuyuPlugin(
+            id = "example",
+            source = PluginSource.Yuyu("example"),
+            contents = PluginContents(name = "Demo", permissions = listOf("sessions.summary")),
+            held = PluginHeldUpdate(revision = "next"),
+        )
+        assertFalse(ordinary.updateNeedsComputer())
+        assertTrue(ordinary.copy(held = held).updateNeedsComputer())
+        assertTrue(ordinary.copy(source = PluginSource.GitHub("example")).updateNeedsComputer())
+        val high = listOf("process.run")
+        assertTrue(ordinary.copy(contents = ordinary.contents.copy(permissions = high)).updateNeedsComputer())
+        assertTrue(ordinary.copy(held = PluginHeldUpdate(revision = "next", permissions = high)).updateNeedsComputer())
+        assertTrue(ordinary.copy(held = PluginHeldUpdate(revision = "next", declared = high)).updateNeedsComputer())
+        assertTrue(ordinary.copy(held = PluginHeldUpdate(revision = "next", native = true)).updateNeedsComputer())
+        assertFalse(ordinary.copy(held = null).updateNeedsComputer())
+    }
 
     @Test
     fun `plugin install sheet displays blocked reason, allows, native programs, and MCP servers`() {

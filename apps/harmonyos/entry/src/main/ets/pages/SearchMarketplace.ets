@@ -29,6 +29,7 @@ import {
   parseMarketplacePublished,
   parseMarketplaceSkillsCatalog,
   parseSkillUpdatesResult,
+  pluginUpdateNeedsComputer,
   resolveDiscoverTrustSignal,
   resolveMarketplaceAvatarDisplayName,
   resolveMarketplaceHostId,
@@ -44,6 +45,7 @@ import type {
   KeptMarketSkill,
   MarketplaceCategory,
   MarketplaceDiscoverItem,
+  InstalledYuyuPlugin,
   MarketplaceInstalledItem,
   MarketplaceInstalledRawSources,
   MarketplaceInstalledSummary,
@@ -1039,9 +1041,14 @@ export struct SearchMarketplace {
 
   private updatableItems(): MarketplaceInstalledItem[] {
     const out: MarketplaceInstalledItem[] = [];
+    const plugins = this.store.hostPlugins(this.effectiveHostId());
     for (let i = 0; i < this.installedSummary.items.length; i++) {
       const it = this.installedSummary.items[i];
       if (it.builtIn || it.external) continue;
+      if (it.kind === 'plugin') {
+        const plugin = plugins.find((p: InstalledYuyuPlugin): boolean => p.id === it.id);
+        if (plugin === undefined || pluginUpdateNeedsComputer(plugin)) continue;
+      }
       if (it.hasUpdate === true || it.status === 'update_available') {
         out.push(it);
       } else if (it.kind === 'skill' && this.skillUpdates[it.id]?.hasUpdate === true) {
