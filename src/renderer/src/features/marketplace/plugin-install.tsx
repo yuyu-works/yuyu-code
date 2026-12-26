@@ -341,16 +341,26 @@ function AddsLines({ contents }: { contents: PluginContents }) {
   return lines.length > 0 ? <Group heading={t('installSheet.plugin.itAdds')}>{lines}</Group> : null
 }
 
-function ServerLine({ server, change }: { server: PluginServer; change?: 'added' | 'changed' }) {
+function ServerLine({
+  server,
+  change,
+  previousUrl,
+}: {
+  server: PluginServer
+  change?: 'added' | 'changed'
+  previousUrl?: string
+}) {
   const { t } = useTranslation('marketplace')
   const url = server.type === 'stdio' ? null : URL.parse(server.runs)
   const variables = server.variables?.join(', ')
   const high = !!(variables || server.usesSecrets || (change && server.type === 'stdio'))
   const host = url?.host
   const notes = [
-    host
-      ? t('plugin.holds.connectsTo', { host })
-      : t('plugin.holds.runs', { command: server.runs }),
+    url && previousUrl && previousUrl !== server.runs
+      ? `${previousUrl} → ${server.runs}`
+      : host
+        ? t('plugin.holds.connectsTo', { host })
+        : t('plugin.holds.runs', { command: server.runs }),
   ]
   if (variables) {
     notes.push(
@@ -967,6 +977,14 @@ function UpdateReview({ plugin, onOpenChange }: UpdateReviewProps) {
                     key={`server:${server.name}`}
                     server={server}
                     change={server.change}
+                    previousUrl={
+                      server.previousUrl ??
+                      (server.change === 'changed'
+                        ? plugin.contents.servers.find(
+                            (item) => item.name === server.name && item.type !== 'stdio',
+                          )?.runs
+                        : undefined)
+                    }
                   />
                 ))}
                 {addedNative && (

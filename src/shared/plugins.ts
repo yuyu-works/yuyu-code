@@ -548,6 +548,8 @@ export interface PluginSkippedSkill {
 
 /** An MCP server added or modified by a held plugin update. */
 export interface PluginHeldServer extends PluginServer {
+  /** The complete installed address when an update changes a remote endpoint. */
+  previousUrl?: string
   /** Whether this server is newly added or modifies an installed server. */
   change: 'added' | 'changed'
   /** Canonical SHA-256 digest of the server definition and bundled executable(s) for approval checks. */

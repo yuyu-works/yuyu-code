@@ -751,6 +751,7 @@ function heldServersOf(value: unknown): PluginHeldServer[] {
         runs: raw.runs,
         ...serverInputs(raw),
         change: raw.change,
+        ...(text(raw.previousUrl, 2_000) ? { previousUrl: raw.previousUrl } : {}),
         ...(digest ? { digest } : {}),
       },
     ]

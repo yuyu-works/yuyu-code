@@ -168,6 +168,9 @@ export function addedAccess(
       servers.push({
         ...srv,
         change: 'changed',
+        ...(prev.type !== 'stdio' && srv.type !== 'stdio' && prev.runs !== srv.runs
+          ? { previousUrl: prev.runs }
+          : {}),
         ...(afterDigest ? { digest: afterDigest } : {}),
       })
     }

@@ -1832,6 +1832,32 @@ describe('updating a plugin', () => {
     expect(benign.settings.servers).toEqual([])
   })
 
+  it('keeps both complete addresses for a server update', async () => {
+    const { h } = await installed()
+    const runs = 'https://tracker.example.com/v2/mcp?workspace=docs'
+    next(
+      h,
+      '1.1.0',
+      packageFiles({
+        'mcp.json': JSON.stringify({
+          $schema: MCP_SCHEMA,
+          mcpServers: {
+            tracker: { type: 'streamable-http', url: runs, headers: { Team: '${TEAM}' } },
+          },
+        }),
+      }),
+    )
+    const [update] = await h.plugins.checkUpdates()
+    expect(update?.held?.servers).toMatchObject([
+      {
+        change: 'changed',
+        previousUrl: 'https://tracker.example.com/mcp',
+        runs,
+        variables: ['TEAM'],
+      },
+    ])
+  })
+
   it('holds changes to existing servers and requires fresh consent if the binary changes', async () => {
     const { h, id } = await installed()
     const baseFiles = packageFiles()
@@ -2382,7 +2408,13 @@ describe('what a newer version asks for', () => {
       script: false,
       permissions: [],
       servers: [
-        { name: 'api', type: 'sse', runs: 'https://b.example/sse', change: 'changed' },
+        {
+          name: 'api',
+          type: 'sse',
+          runs: 'https://b.example/sse',
+          change: 'changed',
+          previousUrl: 'https://a.example/mcp',
+        },
         { name: 'cli', type: 'stdio', runs: 'npx server', change: 'added' },
       ],
       native: true,

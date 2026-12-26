@@ -530,6 +530,41 @@ describe('plugin consent and update dialogs held Enter guard', () => {
       rpc.restore()
     }
   })
+  it('shows both complete server addresses with the saved key notice', () => {
+    const previousUrl = 'https://api.example.com/v1/mcp?workspace=one'
+    const runs = 'https://api.example.com/v2/mcp?workspace=two'
+    const plugin: InstalledYuyuPlugin = {
+      id: 'demo-plugin',
+      source: { kind: 'kettu', id: 'demo-plugin' },
+      development: false,
+      enabled: true,
+      installedAt: 1,
+      updatedAt: 1,
+      revision: '1.0.0',
+      origin: '@demo/demo-plugin',
+      contents: baseContents(),
+      kept: { skills: [], servers: [], workflows: [] },
+      previous: null,
+      updateError: null,
+      held: {
+        version: '2.0.0',
+        revision: '2.0.0',
+        script: false,
+        permissions: [],
+        declared: [],
+        servers: [
+          { name: 'tracker', type: 'sse', change: 'changed', runs, previousUrl, usesSecrets: true },
+        ],
+        foundAt: 2,
+      },
+    }
+    render(<PluginUpdateDialog open plugin={plugin} onOpenChange={() => {}} />)
+    const row = lineFor(protectedRoot(), 'tracker')
+    expect(row.textContent).toContain(`${previousUrl} → ${runs}`)
+    expect(row.dataset.risk).toBe('high')
+    expect(row.textContent).toContain('saved secrets')
+  })
+
   it('marks hidden characters in stdio MCP server commands on install and update dialogs', () => {
     const sneakyCmd = 'npx mcp-server ‮--evil'
     const plan: PluginPlan = {
