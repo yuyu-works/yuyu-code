@@ -432,6 +432,23 @@ test('an initially direct session joins a relay standby and resumes on it after 
   assert.equal(f.received.length, 2);
 });
 
+test('a standby takes over unread queries without repeating connection actions', async t => {
+  const f = await fixture(t, { direct: true, handshakeDelay: { [RELAY_URL]: 100 },
+    skipRequest: round => round.path === 'direct' });
+  await until(() => f.link.standby?.isStandby);
+  const standby = f.standby;
+  const action = f.request(1, 'roles.save').catch(error => error.message);
+  const query = f.request(2, 'roles.list');
+  await until(() => f.current.requests.length === 2);
+  f.current.drop();
+  await until(() => standby.requests.some(r => r.method === 'roles.list'));
+  assert.equal(f.current, standby);
+  assert.deepEqual(standby.requests.map(r => r.method), ['roles.list']);
+  await f.publish({ type: 'response', id: standby.requests[0].id, result: {} });
+  await query;
+  assert.equal(await action, 'Request cancelled');
+});
+
 test('a host without resume keeps its healthy session when the relay preference changes', async t => {
   const f = await fixture(t, { protocol: 1, features: [] });
   const old = f.current;

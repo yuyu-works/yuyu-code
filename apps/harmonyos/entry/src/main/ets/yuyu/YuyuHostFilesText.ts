@@ -2,6 +2,7 @@ export interface HostFilesCopy {
   hostManageFiles: string;
   hostIncomplete: string;
   hostUnconfirmed: string;
+  hostSaveUnconfirmed: string;
   hostNotSaved: string;
   hostRetrySave: string;
   hostVersion: string;
@@ -33,6 +34,7 @@ const EN: HostFilesCopy = {
   hostIncomplete: 'Download incomplete. The partial file was discarded.',
   hostUnconfirmed: 'It’s unclear whether the computer finished. Check the folder after reconnecting before trying again.',
   hostNotSaved: 'Not connected. Your changes haven’t been saved.',
+  hostSaveUnconfirmed: 'It’s unclear whether the file was saved. Check it after reconnecting before saving again.',
   hostRetrySave: 'The connection changed. Tap Save again to check the file version.',
   hostVersion: 'Reload the file before saving again.',
   hostReadOnly: 'Only editable UTF-8 text files can be changed here.',
@@ -63,6 +65,7 @@ const ZH: HostFilesCopy = {
   hostIncomplete: '文件没下完，已丢弃不完整的文件。',
   hostUnconfirmed: '不知道电脑做没做完。重新连上后，请先检查这个文件夹，再决定是否重试。',
   hostNotSaved: '没连上，还没存。',
+  hostSaveUnconfirmed: '不知道存没存成。重新连上后，请先检查文件，再决定是否重试。',
   hostRetrySave: '连接已更改。请再点一次「保存」，重新检查文件版本。',
   hostVersion: '请重新载入文件后再保存。',
   hostReadOnly: '这里只能修改可编辑的 UTF-8 文本文件。',

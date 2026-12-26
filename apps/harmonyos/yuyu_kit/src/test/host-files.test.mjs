@@ -223,6 +223,15 @@ test('uploads send bytes separately, stay under 20 MiB and replace only after a 
   }
 });
 
+test('a file change refused before sending reports offline without a missing receipt', async () => {
+  const f = phone();
+  await f.state.start();
+  f.answer = () => { throw new Error('offline'); };
+  await f.state.name(f.state.entries[0], 'new');
+  assert.equal(f.state.error, 'offline');
+  assert.equal(f.state.uncertain, false);
+});
+
 test('lost mutation receipts stay uncertain and reconnect refreshes only the current directory', async () => {
   for (const action of ['rename', 'delete', 'upload', 'write']) {
     const f = phone();

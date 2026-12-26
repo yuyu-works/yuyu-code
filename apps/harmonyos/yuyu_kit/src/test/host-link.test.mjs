@@ -504,7 +504,7 @@ test('unread role writes never replay on resume, while role reads still recover'
   await f.rounds[1].send({ type: 'response', id: replay.at(-1).id, result: { roles: [] } });
   await read;
   assert.deepEqual(replay.map(r => r.method), ['roles.list']);
-  assert.deepEqual(await Promise.all(writes), ['offline', 'offline']);
+  assert.deepEqual(await Promise.all(writes), ['Request cancelled', 'Request cancelled']);
 });
 
 test('reconnecting never sends a storage cleanup or an import batch again', async t => {
@@ -520,6 +520,93 @@ test('reconnecting never sends a storage cleanup or an import batch again', asyn
   await read;
   assert.deepEqual(f.rounds[1].requests.map(r => r.method), ['storage.scan'], 'writes replayed on resume');
   assert.deepEqual(await Promise.all(writes), ['Request cancelled', 'Request cancelled']);
+});
+
+const connectionActions = [
+  'worktrees.retrySetup', 'worktrees.skipSetup', 'roles.save', 'roles.delete',
+  'sessions.importBatch', 'storage.clean', 'fs.write', 'fs.delete', 'fs.mkdir', 'fs.rename', 'files.upload',
+];
+
+function sendActions(link, firstId) {
+  const outcomes = {};
+  for (const [i, method] of connectionActions.entries()) {
+    const upload = method === 'files.upload';
+    const params = upload ? { source: { bytes: null } } : {};
+    const raw = JSON.stringify({ type: 'request', id: firstId + i, method, params });
+    void link.send(raw, upload ? Uint8Array.of(7) : undefined).then(
+      () => { outcomes[method] = 'answered'; },
+      error => { outcomes[method] = error.message; });
+  }
+  return outcomes;
+}
+
+async function checkActions(outcomes, reason) {
+  // Pending calls must already have failed, without waiting for another welcome.
+  await new Promise(setImmediate);
+  assert.deepEqual({ ...outcomes }, Object.fromEntries(connectionActions.map(method => [method, reason])));
+}
+
+test('connection actions fail on drop, refuse to queue and never cross a resumed or fresh session', async t => {
+  for (const resumed of [true, false]) {
+    const welcome = Promise.withResolvers();
+    const f = await fixture(t, round => round === 1 ? { features: ['bytes'] } : welcome.promise);
+    const send = (id, method) => f.link.send(JSON.stringify({ type: 'request', id, method, params: {} }))
+      .then(() => 'answered', error => error.message);
+    const sent = sendActions(f.link, 1);
+    const controls = ['files.write', 'fs.roots'];
+    const pending = controls.map((method, i) => send(50 + i, method));
+    await until(() => f.rounds[0].requests.length === connectionActions.length + controls.length);
+    assert.deepEqual(f.rounds[0].requests.map(r => r.method), [...connectionActions, ...controls]);
+    f.rounds[0].drop();
+    await until(() => f.rounds[1]?.hello);
+    await checkActions(sent, 'Request cancelled');
+    await checkActions(sendActions(f.link, 101), 'offline');
+    const barrier = send(200, 'sessions.list');
+    welcome.resolve({ features: ['bytes'], ...(resumed ? { resumed: { request: 0 } } : {}) });
+    const next = f.rounds[1];
+    await until(() => next.requests.some(r => r.method === 'sessions.list'));
+    assert.deepEqual(next.requests.map(r => r.method), resumed ? [...controls, 'sessions.list'] : ['sessions.list']);
+    assert.equal(next.wireMessages.some(m => m.kind === 'bytes'), false);
+    for (const { id } of next.requests) await next.send({ type: 'response', id, result: {} });
+    assert.equal(await barrier, 'answered');
+    assert.deepEqual(await Promise.all(pending), controls.map(() => resumed ? 'answered' : 'host_restarted'));
+  }
+});
+
+test('connection actions behind an upload are cancelled when moving and refused during the move', async t => {
+  const welcome = Promise.withResolvers();
+  const f = await fixture(t, round => round === 1 ? { features: ['bytes'] } : welcome.promise);
+  const blocked = Promise.withResolvers();
+  t.after(blocked.resolve);
+  f.rounds[0].onMessage = msg => msg.kind === 'bytes' ? blocked.promise : undefined;
+  const upload = f.link.send(attachment(500), Uint8Array.of(1)).catch(error => error.message);
+  await until(() => f.rounds[0].wireMessages.some(m => m.kind === 'bytes'));
+  const queued = sendActions(f.link, 1);
+  const from = f.link.connection;
+  const target = f.link.makeConnection();
+  await target.prepare(f.host, f.key, from.routes(f.host, false));
+  const moving = f.link.move(from, target, false);
+  await until(() => f.rounds[1]?.hello);
+  await checkActions(queued, 'Request cancelled');
+  await checkActions(sendActions(f.link, 101), 'offline');
+  welcome.resolve({ features: ['bytes'], resumed: { request: 0 } });
+  assert.equal(await moving, true);
+  blocked.resolve();
+  const barrier = f.link.send(JSON.stringify({ type: 'request', id: 501, method: 'sessions.list' }));
+  await until(() => f.rounds[1].requests.some(r => r.method === 'sessions.list'));
+  assert.equal(f.rounds[0].requests.length, 0);
+  assert.deepEqual(f.rounds[1].requests.map(r => r.method), ['attachments.add', 'sessions.list']);
+  for (const { id } of f.rounds[1].requests) await f.rounds[1].send({ type: 'response', id, result: {} });
+  await barrier;
+  assert.equal(await upload, undefined);
+});
+
+test('closing a link cancels connection actions even without a drop callback', async t => {
+  const f = await fixture(t, () => ({ features: ['bytes'] }));
+  const sent = sendActions(f.link, 1);
+  await until(() => f.rounds[0].requests.length === connectionActions.length);
+  f.link.close();
+  await checkActions(sent, 'Request cancelled');
 });
 
 test('fresh host session rejects uncertain sent writes instead of replaying them', async t => {

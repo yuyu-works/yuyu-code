@@ -63,6 +63,7 @@ async function editFile() {
     if (method === 'fs.write') {
       if (f.rejectSend) throw new Error('offline');
       f.writes.push(params);
+      if (f.lostReply) throw new Error('Request cancelled');
       if (f.conflict && params.version !== null) return error('conflict');
       return reply({ version: 'v2', size: params.text.length });
     }
@@ -109,6 +110,17 @@ for (const stage of ['offline', 'link']) {
     assert.equal(f.page.files.uncertain, false);
   });
 }
+
+test('a cancelled save keeps the edits and reports an unknown outcome', async () => {
+  const f = await editFile();
+  f.lostReply = true;
+  await f.active.saveFile(false);
+  assert.equal(f.writes.length, 1);
+  assert.equal(f.active.text, 'mine');
+  assert.equal(f.active.isDirty(), true);
+  assert.match(f.active.errorText, /不知道.*存/);
+  assert.equal(f.page.files.uncertain, true);
+});
 
 test('a stale overwrite returns to a versioned save without telling the user to reload', async () => {
   const f = await editFile();

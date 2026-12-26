@@ -13,6 +13,21 @@ type SendRequest = (
   canSend?: () => boolean,
 ) => Promise<void>;
 
+const REQUEST_TIMEOUT_MS: Map<string, number> = new Map<string, number>([
+  ['sessions.open', 120000],
+  ['sessions.importBatch', 120000],
+  ['sessions.discoverImportable', 120000],
+  ['storage.clean', 120000],
+  ['storage.scan', 120000],
+  ['sessions.watch', 60000],
+  ['sessions.snapshot', 60000],
+  ['sessions.show', 60000],
+  ['worktrees.setupLog', 60000],
+  ['worktrees.retrySetup', 60000],
+  ['worktrees.skipSetup', 60000],
+  ['roles.*', 60000],
+]);
+
 interface PendingCall {
   method: string;
   timer?: ReturnType<typeof setTimeout>;
@@ -195,15 +210,9 @@ export class HostSessions {
   ): Promise<LiveSessionUpdate> {
     return new Promise((resolve, reject) => {
       const call: PendingCall = { method: request.method, resolve, reject, onSettled };
-      const longRequest = request.method === 'sessions.open' || request.method === 'sessions.importBatch' ||
-        request.method === 'sessions.discoverImportable' || request.method === 'storage.clean' ||
-        request.method === 'storage.scan';
-      if (longRequest || request.method === 'sessions.watch' ||
-          request.method === 'sessions.snapshot' || request.method === 'sessions.show' ||
-          request.method === 'worktrees.setupLog' || request.method === 'worktrees.retrySetup' ||
-          request.method === 'worktrees.skipSetup' || request.method.startsWith('roles.')) {
-        call.timer = setTimeout((): void => this.cancelRequest(request.id, 'Request timed out'),
-          longRequest ? 120000 : 60000);
+      const timeout = REQUEST_TIMEOUT_MS.get(request.method.startsWith('roles.') ? 'roles.*' : request.method);
+      if (timeout !== undefined) {
+        call.timer = setTimeout((): void => this.cancelRequest(request.id, 'Request timed out'), timeout);
       }
       this.calls.set(request.id, call);
       void this.send(JSON.stringify(request), upload, undefined, canSend).catch((error: Error) => this.fail(request.id, error));

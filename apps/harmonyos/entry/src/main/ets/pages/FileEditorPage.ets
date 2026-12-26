@@ -301,7 +301,8 @@ export struct FileEditorPage {
 
   private fileError(err: Error): string {
     if (this.access !== undefined && err.message === 'retrySave') return hostFilesCopy(this.language).hostRetrySave;
-    if (err.message === 'unconfirmed') return hostFilesCopy(this.language).hostUnconfirmed;
+    if (err.message === 'unconfirmed') return this.access === undefined ?
+      hostFilesCopy(this.language).hostUnconfirmed : hostFilesCopy(this.language).hostSaveUnconfirmed;
     if (err.message === 'version') return hostFilesCopy(this.language).hostVersion;
     if (err.message === 'readOnly') return hostFilesCopy(this.language).hostReadOnly;
     if (err.message === 'offline') return this.access === undefined ?
