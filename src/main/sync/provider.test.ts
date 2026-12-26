@@ -1543,6 +1543,15 @@ describe('sync provider whitelist & sanitization', () => {
     expect(sanitizedPlain?.hasNativeBinary).toBeUndefined()
   })
 
+  it('uses the download URL as the sync id of a GitHub subfolder', () => {
+    const url = 'https://github.com/example/kits/tree/main/plugins/foo'
+    const plugin = makeSamplePlugin({ source: { kind: 'github', url } })
+    expect(sanitizePluginItem(plugin)).toMatchObject({
+      id: `github:${url}`,
+      source: { kind: 'github', url },
+    })
+  })
+
   it('takes a plugin whose contents list no settings, and still no secret of it', () => {
     const { contents } = makeSamplePlugin()
     const item = sanitizePluginItem(

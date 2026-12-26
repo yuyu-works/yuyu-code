@@ -13,7 +13,7 @@ import {
   type BotSyncMode,
   type PortableBotRoutingProfile,
 } from '@shared/bots'
-import { canonicalPluginId, syncedGithubSource } from '@shared/plugin-sync-id'
+import { syncedGithubSource } from '@shared/plugin-sync-id'
 import { syncedBotTools } from '@shared/bot-tools'
 import {
   disambiguatedPortableProjectKey,
@@ -1658,8 +1658,7 @@ export function sanitizePluginItem(
     plugin.contents?.native === true ||
     (plugin.contents?.servers ?? []).some((server) => server.type === 'stdio')
 
-  const stableId =
-    source.kind === 'kettu' ? `kettu:${source.id}` : canonicalPluginId(`github:${source.url}`)
+  const stableId = source.kind === 'kettu' ? `kettu:${source.id}` : `github:${source.url}`
 
   return {
     id: stableId,
