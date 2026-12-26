@@ -2551,6 +2551,77 @@ describe("a mode the owner picks in a session of their own that a Bot's message 
     },
   )
 
+  const fullBot = (h: Host, id: string, text: string, now = false) =>
+    h.sessions.sendFromBot(
+      CHAT,
+      text,
+      { sessionId: id + '-main', title: id, report: false, bot: { id, name: id, level: 'full' } },
+      { now },
+    )
+
+  it('delivers independent messages during a mode retry and keeps the sender in order', async () => {
+    const h = await setup(FULL, own, EVERY_MODE)
+    h.inside.timings.botModeRetryMs = 30_000
+    h.agent.refuses = [ASK]
+    await fromBot(h, 'First')
+    const live = h.inside.live.get(CHAT)!
+    await vi.waitFor(() => expect(live.interSessionTimer).toBeTruthy())
+    const retry = live.interSessionTimer
+    await fullBot(h, 'bot-1', 'Second')
+    await fullBot(h, 'other', 'Independent')
+    await h.reached('Independent')
+    expect(h.agent.prompts.map((p) => p.mode)).toEqual([FULL])
+    h.finish()
+    await h.idle()
+    await h.report('Child result', { ended: { agent: 'Child', stopReason: 'end_turn' } })
+    await h.reached('Child result')
+    expect(h.modeFor('Child result')).toBe(FULL)
+    expect(h.modeFor('Second')).toBeUndefined()
+    expect(h.sessions.pendingInterSessionOf(CHAT)).toHaveLength(2)
+    expect(live.interSessionTimer).toBe(retry)
+    expect(live.botModeRetry?.failures).toBe(1)
+    h.finish()
+    await h.idle()
+    h.agent.refuses = []
+    await h.sessions.setConfigOption(CHAT, 'mode', FULL)
+    await h.reached('First')
+    expect(h.modeFor('First')).toBe(ASK)
+    expect(h.modeFor('Second')).toBeUndefined()
+    h.finish()
+    await h.reached('Second')
+    expect(h.modeFor('Second')).toBe(FULL)
+  })
+
+  it('keeps an urgent message from overtaking its own mode retry', async () => {
+    const h = await setup(FULL, own, EVERY_MODE)
+    h.inside.timings.botModeRetryMs = 30_000
+    h.agent.refuses = [ASK]
+    await fromBot(h, 'First')
+    await vi.waitFor(() => expect(h.inside.live.get(CHAT)?.botModeRetry).toBeDefined())
+    await fullBot(h, 'bot-1', 'Urgent', true)
+    await settled()
+    expect(h.agent.prompts).toEqual([])
+    expect(h.sessions.pendingInterSessionOf(CHAT).map((p) => p.from?.bot?.level)).toEqual([
+      'read',
+      'full',
+    ])
+  })
+
+  it('drains a report queued during a failed downgrade', async () => {
+    const h = await setup(FULL, own, EVERY_MODE)
+    h.inside.timings.botModeRetryMs = 30_000
+    const arrive = hold(h)
+    h.agent.ignores = [ASK]
+    await fromBot(h, 'First')
+    await vi.waitFor(() => expect(h.agent.modes).toContain(ASK))
+    await h.report('Child result', { ended: { agent: 'Child', stopReason: 'end_turn' } })
+    arrive()
+    await h.reached('Child result')
+    expect(h.modeFor('First')).toBeUndefined()
+    expect(h.sessions.pendingInterSessionOf(CHAT)).toHaveLength(1)
+    expect(h.agent.modes).toEqual([ASK])
+  })
+
   it('leaves the owner free to write and retries when they change mode', async () => {
     const h = await setup(FULL, own, EVERY_MODE)
     h.inside.timings.botModeRetryMs = 30_000

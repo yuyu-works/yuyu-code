@@ -75,7 +75,47 @@ export function droppedNotice(batch: readonly { from?: FromSession }[], agent: s
 /** Another delivery request must not bring the same message forward during its delay. */
 export function waitingForBotMode(live: Live): boolean {
   const retry = live.botModeRetry
-  return !!retry && live.interSessionTimer !== null && live.pendingInterSession[0]?.id === retry.id
+  return (
+    !!retry &&
+    live.interSessionTimer !== null &&
+    live.pendingInterSession.some((item) => item.id === retry.id)
+  )
+}
+
+export function clearBatchTimer(live: Live): void {
+  if (live.interSessionTimer && !waitingForBotMode(live)) {
+    clearTimeout(live.interSessionTimer)
+    live.interSessionTimer = null
+  }
+}
+
+function senderKey({ from }: QueuedPrompt): string {
+  const sender = from?.bot ? 'bot:' + from.bot.id : 'session:' + (from?.sessionId ?? '')
+  return (from?.hostId ?? '') + '\0' + sender
+}
+
+/** Each sender's first unsent message decides whether that sender can go during the delay. */
+export function batchDuringBotRetry(
+  live: Live,
+  pending: readonly QueuedPrompt[],
+  canRun: (item: QueuedPrompt) => boolean,
+): QueuedPrompt[] {
+  const waiting = new Set<string>()
+  for (const item of pending) {
+    const sender = senderKey(item)
+    if (waiting.has(sender)) continue
+    if (item.id !== live.botModeRetry?.id && canRun(item)) return [item]
+    waiting.add(sender)
+  }
+  return []
+}
+
+/** Even an urgent message must wait behind its sender's earlier work. */
+export function mayGoFirst(live: Live, item: QueuedPrompt, canRun: () => boolean): boolean {
+  if (!item.now) return false
+  if (!waitingForBotMode(live)) return true
+  const sender = senderKey(item)
+  return !live.pendingInterSession.some((pending) => senderKey(pending) === sender) && canRun()
 }
 
 /** Keep the message queued and tell the owner once if the agent keeps declining its mode. */

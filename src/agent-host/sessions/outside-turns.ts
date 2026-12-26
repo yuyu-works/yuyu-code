@@ -247,6 +247,11 @@ export class OutsideTurns {
     return level && this.capped(live, level, senderOf(live.record, prompt))
   }
 
+  canRunAsOwn(live: Live, prompt: LevelPrompt): boolean {
+    const level = this.levelFor(live, prompt)
+    return level === null || this.runsAsOwn(live, level)
+  }
+
   /**
    * Whether the session's agent cannot be held to the level of `prompt`: it has no mode narrow
    * enough, and Kettu does not answer its requests either.

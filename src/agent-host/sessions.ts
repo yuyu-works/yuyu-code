@@ -1152,9 +1152,12 @@ import { botSessionAbove, missingToolsNote } from './sessions/session-tool-sets'
 import { SideQuestions } from './sessions/side-questions'
 import { BotLevels } from './sessions/bot-levels'
 import {
+  batchDuringBotRetry,
   cancelInterSessionTimer,
+  clearBatchTimer,
   droppedNotice,
   holdsForInterSession,
+  mayGoFirst,
   planBotTurn,
   prepareBotTurn,
   resetBotModeRetry,
@@ -45146,6 +45149,12 @@ export class SessionManager {
     )
   }
 
+  private needsNoModeChange(live: Live, item: QueuedPrompt): boolean {
+    if (!this.outsideTurns.canRunAsOwn(live, item)) return false
+    const bot = item.from?.bot
+    return !bot || this.botTurnPlan(live, bot.level, item.from?.outside === true)?.mode === null
+  }
+
   /**
    * Takes the next batch from `pendingInterSession`: consecutive child-session completion reports
    * (`from.ended`) are coalesced into one batch so N parallel children wake the caller in a single
@@ -45154,6 +45163,9 @@ export class SessionManager {
   private takeInterSessionBatch(live: Live): QueuedPrompt[] {
     this.leaveToUser(live)
     const pending = this.unsentInterSession(live)
+    if (waitingForBotMode(live)) {
+      return batchDuringBotRetry(live, pending, (item) => this.needsNoModeChange(live, item))
+    }
     if (pending.length === 0) return []
     const first = pending[0]!
     if (!first.from?.ended) return [first]
@@ -45190,7 +45202,6 @@ export class SessionManager {
 
   /** Schedules delivery of pending inter-session items with short micro-batch coalescing. */
   private scheduleInterSessionDelivery(live: Live, immediate = false): void {
-    if (waitingForBotMode(live)) return
     if (
       this.stopped ||
       live.closing ||
@@ -45199,11 +45210,8 @@ export class SessionManager {
     ) {
       return
     }
-    if (immediate) {
-      if (live.interSessionTimer) {
-        clearTimeout(live.interSessionTimer)
-        live.interSessionTimer = null
-      }
+    if (immediate || waitingForBotMode(live)) {
+      clearBatchTimer(live)
       queueMicrotask(() => {
         void this.flushInterSession(live)
       })
@@ -45224,7 +45232,6 @@ export class SessionManager {
    * independent of `queuePaused` or user-queued prompts. Returns true if a turn was started.
    */
   private drainInterSessionSync(live: Live): boolean {
-    if (waitingForBotMode(live)) return false
     if (
       this.stopped ||
       this.runsHeld() ||
@@ -45242,10 +45249,7 @@ export class SessionManager {
     ) {
       return false
     }
-    if (live.interSessionTimer) {
-      clearTimeout(live.interSessionTimer)
-      live.interSessionTimer = null
-    }
+    clearBatchTimer(live)
     if (this.botLevels.isChatAboveCeiling(live)) {
       void this.botLevels.capChatThenDeliver(live)
       return false
@@ -45277,7 +45281,7 @@ export class SessionManager {
     const plan = needsBotClamp
       ? this.botTurnPlan(live, bot.level, batch[0]!.from?.outside === true)
       : null
-    if (!plan?.mode) delete live.botModeRetry
+    if (!plan?.mode && !waitingForBotMode(live)) delete live.botModeRetry
     if (needsBotClamp ? plan === null : this.outsideTurns.refuses(live, batch[0]!)) {
       // The agent or its modes changed since the Bot sent it: nothing can hold it to its level.
       live.pendingInterSession = live.pendingInterSession.filter((item) => !batchIds.has(item.id))
@@ -45589,11 +45593,7 @@ export class SessionManager {
 
   /** Flushes pending inter-session reports/messages via idle turn start or live steering. */
   private async flushInterSession(live: Live): Promise<void> {
-    if (waitingForBotMode(live)) return
-    if (live.interSessionTimer) {
-      clearTimeout(live.interSessionTimer)
-      live.interSessionTimer = null
-    }
+    clearBatchTimer(live)
     if (
       this.stopped ||
       this.restartHoldsTurns(live) ||
@@ -45673,7 +45673,7 @@ export class SessionManager {
    * Prompts a session the caller started via the independent inter-session channel:
    * sends immediately when idle, steers directly into a running turn when the agent supports
    * steering (without touching the user's composer queue or blocking on `queuePaused`), and
-   * otherwise buffers in `pendingInterSession` (interrupting when `now` is set).
+   * otherwise buffers in `pendingInterSession` (interrupting when `urgent` can go first).
    * Unlike a message from the user, this brings an archived session back, unless `check` is given:
    * it throws to refuse the message, called in the same tick as the delivery.
    */
@@ -45681,7 +45681,7 @@ export class SessionManager {
     sessionId: string,
     text: string,
     from: FromSession | undefined,
-    now: boolean,
+    urgent: boolean,
     source: TurnSource = 'session',
     check?: () => void,
   ): Promise<ToolDelivery> {
@@ -45740,9 +45740,10 @@ export class SessionManager {
       at: this.now(),
       ...(effectiveFrom ? { from: effectiveFrom } : {}),
       interSessionKind: 'directive',
-      ...(now ? { now } : {}),
+      ...(urgent ? { now: true } : {}),
       source,
     }
+    const now = mayGoFirst(live, item, () => this.needsNoModeChange(live, item))
     if (
       canSend(status) &&
       !busyTransition &&
@@ -45969,7 +45970,6 @@ export class SessionManager {
         { botGrantTooNarrow: true },
       )
     }
-    const now = options?.now === true
     const item: QueuedPrompt = {
       id: randomUUID(),
       content: [{ type: 'text', text }],
@@ -45977,8 +45977,9 @@ export class SessionManager {
       from,
       interSessionKind: 'directive',
       source: 'session',
-      ...(now ? { now } : {}),
+      ...(options?.now ? { now: true } : {}),
     }
+    const now = mayGoFirst(live, item, () => plan.mode === null)
     if (now && working) {
       // Only steer directly when no mode lowering is needed; otherwise interrupt and run a fresh
       // lowered-mode Bot turn so the Bot never executes inside the user's wider permission mode.
@@ -46047,6 +46048,7 @@ export class SessionManager {
     void this.restoreBotMode(live)
     // The user's own queue is not held up by a Bot's message that could not start.
     if (canSend(live.thread.session.status)) this.drainQueue(live)
+    if (live.pendingInterSession.length > 1) this.maybeResumeInterSessionDelivery(live)
     this.refreshRelease(live)
   }
 
