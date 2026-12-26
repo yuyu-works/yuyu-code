@@ -187,6 +187,8 @@ export interface Turn {
   resumeQueueAfterCancel?: boolean
   /** Whether `connection.prompt(...)` has been dispatched for the current attempt (or an agent turn). */
   promptDispatched?: boolean
+  /** The sender's mode came back between attempts. Wake held messages once the retry goes out. */
+  wakeAfterRestore?: true
   /** What must finish before the agent gets the prompt; the turn fails when it does. */
   ready?: Promise<void>
   /** What it opened with, as it goes back to the queue when it has to wait for the user after all. */

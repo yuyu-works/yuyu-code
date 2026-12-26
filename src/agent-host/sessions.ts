@@ -2110,15 +2110,7 @@ export class SessionManager {
       helpersOf: (live) => this.workingSubagents(live).map(({ child }) => child.id),
       showNextMode: (live, optionId, mode) => this.showNextMode(live, optionId, mode),
       tellUnheld: (live) => this.tellUnheld(live),
-      drain: (live) =>
-        queueMicrotask(() => {
-          if (!this.isLiveCurrent(live.id, live)) return
-          if (canSend(live.thread.session.status)) return this.drainNextAfterTurn(live)
-          if (live.stopped || live.turn?.cancelRequested) return
-          if (this.shouldPrioritizeUserQueueOverInterSession(live))
-            void this.drainWaitingQueue(live)
-          else this.resumeHeld(live)
-        }),
+      drain: (live) => queueMicrotask(() => this.drainAfterRestore(live)),
       persist: (live) => this.persist(live),
       log: (message) => this.deps.diagnostics.log('warn', message),
     })
@@ -33282,7 +33274,10 @@ export class SessionManager {
           .finally(() => {
             if (live.unansweredCancel === turn) live.unansweredCancel = null
           })
-        if (
+        if (turn.wakeAfterRestore && live.turn === turn) {
+          delete turn.wakeAfterRestore
+          this.drainAfterRestore(live)
+        } else if (
           live.turn === turn &&
           !turn.ended &&
           live.pendingInterSession.length > 0 &&
@@ -45764,6 +45759,24 @@ export class SessionManager {
       this.touch(live.id)
       throw error
     }
+  }
+
+  /** Recheck both queues against the wait the turn is in when its sender's mode comes back. */
+  private drainAfterRestore(live: Live): void {
+    if (!this.isLiveCurrent(live.id, live)) return
+    if (canSend(live.thread.session.status)) return this.drainNextAfterTurn(live)
+    const { turn } = live
+    if (live.stopped || !turn || turn.ended || turn.cancelRequested) return
+    if (!turn.promptDispatched) {
+      turn.wakeAfterRestore = true
+      return
+    }
+    // The flush gives user messages priority over automatic reports and takes the delivery lock
+    // only if the relay may join. Otherwise the queue head can still wake this turn.
+    if (live.pendingInterSession.length > 0) void this.flushInterSession(live)
+    if (live.thread.session.queue.length === 0) return
+    if (live.thread.session.waitingBackground) void this.drainWaitingQueue(live)
+    else if (this.hasQueuedWake(live)) void this.drainInterruptibleWait(live)
   }
 
   /** Sends what waited for a call the user allowed, now that one ended. */

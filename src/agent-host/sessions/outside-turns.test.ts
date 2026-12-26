@@ -287,7 +287,7 @@ async function setup(
         record: SessionRecord
         routineScope: unknown
         outsideTurn: unknown
-        turn: { markReadOnEnd?: boolean } | null
+        turn: { markReadOnEnd?: boolean; promptDispatched?: boolean } | null
         thread: { session: { waitingBackground?: boolean } }
       }
     >
@@ -880,6 +880,65 @@ describe('a message the owner withdraws while the mode changes', () => {
     h.finish()
     await h.idle()
     expect(h.agent.prompts).toHaveLength(1)
+  })
+
+  it('takes the member follow-up while a relay waits for the helpers', async () => {
+    const { h, restore } = await withdrawing()
+    const done = h.helper('helper-1')
+    await h.hear(followUp, 'ask', member)
+    const relay = 'Publish the release'
+    await h.report(relay, { access: 'act', role: 'maintainer' })
+    expect(h.agent.steered).toEqual([])
+    restore()
+    await vi.waitFor(() => expect(h.agent.steered).toEqual([expect.stringContaining(followUp)]))
+    expect(h.agent.steerModes).toEqual([ASK])
+    const { session } = await h.sessions.snapshot(CHAT)
+    expect(session.queue).toEqual([])
+    expect(session.pendingInterSession).toHaveLength(1)
+    done()
+    h.finish()
+    await h.reached(relay)
+    expect(h.modeFor(relay)).toBe('accept-edits')
+  })
+
+  it('wakes a workflow sleep that replaced the background wait', async () => {
+    const { h, restore } = await withdrawing()
+    waits(h, false)
+    h.agent.target!.apply({
+      patches: [],
+      effects: [{ kind: 'interruptibleWait', id: 'sleep-1', active: true }],
+    })
+    const delivered = vi.fn()
+    const result = await h.sessions.sendFromKettu(CHAT, 'Next step', undefined, {
+      wakeInterruptible: true,
+      onDelivered: delivered,
+    })
+    expect(result).toBe('queued')
+    expect(h.agent.steered).toEqual([])
+    restore()
+    await vi.waitFor(() => expect(delivered).toHaveBeenCalledTimes(1))
+    expect(h.agent.steered).toEqual([expect.stringContaining('Next step')])
+    expect(h.agent.steerModes).toEqual([ASK])
+    h.finish()
+    await h.idle()
+    expect(h.agent.prompts).toHaveLength(1)
+  })
+
+  it('takes the member follow-up after the rate-limited prompt is resent', async () => {
+    const { h, restore } = await withdrawing()
+    await h.hear(followUp, 'ask', member)
+    const turn = h.inside.live.get(CHAT)!.turn!
+    h.agent.busy!()
+    await vi.waitFor(() => expect(turn.promptDispatched).toBe(false))
+    expect(h.agent.steered).toEqual([])
+    restore()
+    await vi.waitFor(() => expect(h.agent.prompts).toHaveLength(2))
+    expect(h.agent.prompts[1]).toEqual(h.agent.prompts[0])
+    await vi.waitFor(() => expect(h.agent.steered).toEqual([expect.stringContaining(followUp)]))
+    expect(h.agent.steerModes).toEqual([ASK])
+    h.finish()
+    await h.idle()
+    expect(h.agent.prompts).toHaveLength(2)
   })
 
   it('uses the latest member level and owner mode while going back', async () => {
