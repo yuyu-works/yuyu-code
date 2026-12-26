@@ -97,10 +97,10 @@ struct HostFileExport: Transferable {
 
   static var transferRepresentation: some TransferRepresentation {
     FileRepresentation(exportedContentType: .data) { file in
-      if let downloaded = try? await file.client.downloadFileToTemp(
+      if let url = try await file.client.downloadFileIfAvailable(
         path: file.path, projectPath: file.projectPath)
       {
-        return SentTransferredFile(downloaded.url)
+        return SentTransferredFile(url)
       }
       let data = try await file.readLegacy()
       let folder = FileManager.default.temporaryDirectory.appending(
@@ -122,16 +122,7 @@ struct HostFileExport: Transferable {
       return Data(text.utf8)
     case .media(_, let media) where media.size <= Self.legacyMediaLimit:
       let reader = MediaRangeReader(client: client, projectPath: projectPath, path: path)
-      var data = Data()
-      while data.count < media.size {
-        guard
-          case .granted(_, _, let length, let bytes) = try await reader.read(
-            offset: data.count, length: 4 * 1024 * 1024),
-          length > 0
-        else { break }
-        data.append(bytes)
-      }
-      return data
+      return try await reader.readContents(size: media.size, chunkSize: 4 * 1024 * 1024)
     default:
       throw HostRequestError(
         code: "unsupported", message: String(localized: "This file can't be shared from the phone."))

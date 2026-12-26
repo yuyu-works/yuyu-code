@@ -5657,6 +5657,24 @@ describe('sessions', () => {
     expect(stopped.entries().length).toBeLessThan(3_000)
   })
 
+  it('reads stored messages without starting a query', async () => {
+    const { sdk, connection } = await setup()
+    sdk.history.set('h1', [
+      {
+        type: 'user',
+        uuid: 'u1',
+        session_id: 'h1',
+        parent_tool_use_id: null,
+        message: { role: 'user', content: 'First' },
+      },
+    ])
+    const target = new Target()
+    target.replaying = true
+    await connection.replayHistory!('h1', '/repo', target, {})
+    expect(target.entries()).toMatchObject([{ kind: 'user', id: 'm:u1' }])
+    expect(sdk.queries).toHaveLength(0)
+  })
+
   it('replays a history into the thread, images and file links included', async () => {
     const s = await setup()
     const history: StoredMessage[] = [

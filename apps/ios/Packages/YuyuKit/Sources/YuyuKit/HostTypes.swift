@@ -262,12 +262,38 @@ public struct SessionActivity: Codable, Hashable, Sendable {
   }
 
   /// 面向灵动岛与小组件的紧凑单行描述（优先具体参数 detail，空则回退工具标题）。
-  public var displayText: String? {
+  public var displayText: String? { displayText { _ in nil } }
+
+  /// The app supplies its localized session tool names. Extensions can use the same fallback without the app.
+  public func displayText(builtinName: (String) -> String?) -> String? {
     if let detail = detail?.trimmingCharacters(in: .whitespacesAndNewlines), !detail.isEmpty {
       return detail
     }
     let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-    return trimmed.isEmpty ? nil : trimmed
+    return trimmed.isEmpty ? nil : Self.displayTitle(trimmed, builtinName: builtinName)
+  }
+
+  public static func displayTitle(_ title: String, builtinName: (String) -> String? = { _ in nil }) -> String {
+    let parts = title.components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+    if parts.contains(where: { $0.hasPrefix("kettu.") }),
+      parts.allSatisfy({ $0.wholeMatch(of: #/[A-Za-z_$][A-Za-z0-9_$]*\.[A-Za-z_$][A-Za-z0-9_$]*/#) != nil })
+    {
+      return parts.map { part in
+        guard part.hasPrefix("kettu.") else { return part.replacingOccurrences(of: ".", with: ": ") }
+        let tool = String(part.dropFirst("kettu.".count))
+        return builtinName(tool) ?? YuyuBrand.toolTitle("mcp__kettu__\(tool)")
+      }.joined(separator: ", ")
+    }
+    var names: [String] = []
+    for part in parts {
+      guard let call = SafeTextParsers.parseMcpToolTitle(part) else { return YuyuBrand.toolTitle(title) }
+      if call.server == "kettu" {
+        names.append(builtinName(call.tool) ?? YuyuBrand.toolTitle(part))
+      } else {
+        names.append("\(call.server): \(call.tool)")
+      }
+    }
+    return names.joined(separator: ", ")
   }
 }
 
