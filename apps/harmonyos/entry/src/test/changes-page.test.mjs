@@ -98,3 +98,16 @@ test('the PR blocker follows conflicts, review, checks and branch rules and stay
     assert.doesNotMatch(textOn(page), /分支规则/);
   }
 });
+
+test('retry after a successful write only refreshes the unreadable file list', async () => {
+  const { page, env } = changes();
+  await tick();
+  env.issue = 'list';
+  await page.runGitAction(async () => { env.writes++; return repo; }, 'Done');
+  assert.match(textOn(page), /Could not load changes/);
+  env.issue = '';
+  controls(page).find(c => c.label === 'Retry').press();
+  await tick();
+  assert.equal(env.writes, 1);
+  assert.match(textOn(page), /No uncommitted changes/);
+});
