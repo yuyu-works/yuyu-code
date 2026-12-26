@@ -1171,7 +1171,12 @@ extension RDRegionTests {
     try await waitFor { bench.phone.asked.withLock { $0.last == target } }
     switch change {
     case "resume":
-      try await bench.dropSession()
+      let returning = try #require(RDNodeSwitch(via: bench.control, from: nil))
+      try await bench.dropSession {
+        #expect(!request.isCurrent)
+        #expect(RDNodeSwitch(via: bench.control, from: nil) == nil)
+      }
+      #expect(!returning.isCurrent)
       #expect(viewer.ending == nil)
     case "asking":
       await bench.host.silence()

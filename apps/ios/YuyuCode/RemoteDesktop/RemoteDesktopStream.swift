@@ -69,6 +69,7 @@ final class RemoteDesktopStream {
     let message: String
     /// Said by this app, in `message`, rather than by the computer.
     var isOwn = false
+    var isReturnFailure = false
   }
 
   private static let monotonicOrigin = ContinuousClock.now
@@ -100,10 +101,16 @@ final class RemoteDesktopStream {
     let original: RelayPreference
   }
 
-  @ObservationIgnored private var askingToSwitch = false
+  @ObservationIgnored private var nodeSwitchTask: Task<Void, Never>?
   @ObservationIgnored private var nodeChange: NodeChange?
   private(set) var previousNode: RDNode?
-  private(set) var pendingNodeName: String?
+
+  struct NodePrompt {
+    let id: UUID
+    let name: String
+  }
+
+  private(set) var nodePrompt: NodePrompt?
   @ObservationIgnored private var nodeApproval: CheckedContinuation<Bool, Never>?
   /// The user would rather not go through a node, which holds until they have the desktop opened anew.
   @ObservationIgnored private var isNodeDeclined = false
@@ -481,7 +488,7 @@ final class RemoteDesktopStream {
     guard started else { return }
 
     if !active {
-      if askingToSwitch { resolveNodeApproval(false) }
+      cancelNodeSwitch()
       stopScrollGlide()
       releaseInput()
       gate.lost()
@@ -1087,28 +1094,22 @@ final class RemoteDesktopStream {
 
   /// Keep watching the old route until the user agrees. Only a picture commits the new preference.
   private func switchNode(to target: RDNode, preference: RelayPreference?) {
-    guard !askingToSwitch, nodeChange == nil, started, sceneActive, terms == currentTerms,
-      let app = host.app, host.remote != nil, availableNodes.contains(where: { $0.sameRoute(as: target) })
-    else { return }
+    guard nodeSwitchTask == nil, nodeChange == nil, started, sceneActive, !isAskingHost else { return }
+    if notice?.isReturnFailure == true { notice = nil }
+    guard terms == currentTerms, let app = host.app, let remote = host.remote,
+      availableNodes.contains(where: { $0.sameRoute(as: target) }),
+      phase.isEnded || binarySession != nil,
+      let request = RDNodeSwitch(via: remote, from: binarySession)
+    else { return switchFailed() }
     let gen = generation
     let change = NodeChange(
       target: target, previous: currentNode, preference: preference, original: app.account.preferredRelay)
-    askingToSwitch = true
-    Task {
-      defer { askingToSwitch = false }
-      let approve: @concurrent @Sendable (RDNode) async -> Bool = { [weak self] node in
-        await self?.approveNode(node, generation: gen, switching: true) ?? false
-      }
-      guard let consent = try? await ClientDataLane.awaitApproval(target, approve: approve),
-        generation == gen, started, sceneActive, terms == currentTerms, host.remote != nil
+    nodeSwitchTask = Task {
+      defer { nodeSwitchTask = nil }
+      guard await approveNode(target, generation: gen, switching: request),
+        !Task.isCancelled, request.isCurrent, generation == gen, started, sceneActive, terms == currentTerms
       else { return }
-      if case .timedOut = consent {
-        notice = Notice(
-          code: .unknown, rawCode: "approval_timeout",
-          message: RemoteDesktopText.string("Relay node approval timed out"), isOwn: true)
-        return
-      }
-      guard case .answered(true) = consent, canSwitch(to: target) else { return }
+      guard availableNodes.contains(where: { $0.sameRoute(as: target) }) else { return switchFailed() }
       nodeChange = change
       previousNode = nil
       requiresManualRetry = false
@@ -1118,41 +1119,66 @@ final class RemoteDesktopStream {
     }
   }
 
+  private func cancelNodeSwitch() {
+    guard let nodeSwitchTask else { return }
+    nodeSwitchTask.cancel()
+    resolveNodeApproval(false)
+  }
+
+  private func switchFailed(timedOut: Bool = false) {
+    notice = Notice(
+      code: .unknown, rawCode: timedOut ? "approval_timeout" : "node_unavailable",
+      message: timedOut
+        ? RemoteDesktopText.string("Relay node approval timed out")
+        : RemoteDesktopText.string("Couldn’t switch nodes."),
+      isOwn: true, isReturnFailure: phase.isEnded)
+  }
+
   /// Store just the last consent, bound to this sign-in, signed node and policy generation.
-  private func approveNode(_ node: RDNode, generation gen: Int, switching: Bool = false) async -> Bool {
+  private func approveNode(_ node: RDNode, generation gen: Int, switching: RDNodeSwitch? = nil) async -> Bool {
     guard generation == gen, started, sceneActive, !Task.isCancelled,
       let account = host.app?.account, let id = account.signedInId.value,
       account.relayOn, !account.officialNodesOnly
     else { return false }
-    return await approveSponsoredNode(node, account: account, id: id, askAgain: switching) {
-      let accepted = await withTaskCancellationHandler {
-        await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
-          guard !Task.isCancelled, generation == gen, started, nodeApproval == nil else {
-            continuation.resume(returning: false)
-            return
-          }
-          nodeApproval = continuation
-          pendingNodeName = node.name
-        }
-      } onCancel: {
-        Task { @MainActor [weak self] in
-          guard let self, self.generation == gen else { return }
-          self.resolveNodeApproval(false)
-        }
+    return await approveSponsoredNode(node, account: account, id: id, switching: switching) {
+      guard let switching else { return await askAboutNode(node, generation: gen) }
+      let ask: @concurrent @Sendable (RDNode) async -> Bool = { [weak self] node in
+        await self?.askAboutNode(node, generation: gen) ?? false
       }
-      guard accepted, generation == gen, started, sceneActive else { return false }
-      return !switching || canSwitch(to: node)
+      guard let consent = try? await switching.awaitApproval(node, approve: ask),
+        !Task.isCancelled, switching.isCurrent, generation == gen, started, sceneActive, !isAskingHost
+      else { return false }
+      if case .timedOut = consent {
+        switchFailed(timedOut: true)
+        return false
+      }
+      guard case .answered(true) = consent else { return false }
+      guard terms == currentTerms, availableNodes.contains(where: { $0.sameRoute(as: node) }) else {
+        switchFailed()
+        return false
+      }
+      return true
     }
   }
 
-  private func canSwitch(to node: RDNode) -> Bool {
-    guard availableNodes.contains(where: { $0.sameRoute(as: node) }) else {
-      notice = Notice(
-        code: .unknown, rawCode: "node_unavailable", message: RemoteDesktopText.string("Couldn’t switch nodes."),
-        isOwn: true)
-      return false
+  private func askAboutNode(_ node: RDNode, generation gen: Int) async -> Bool {
+    let id = UUID()
+    let accepted = await withTaskCancellationHandler {
+      await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+        guard !Task.isCancelled, generation == gen, started, sceneActive, nodeApproval == nil else {
+          continuation.resume(returning: false)
+          return
+        }
+        nodeApproval = continuation
+        nodePrompt = NodePrompt(id: id, name: node.name)
+      }
+    } onCancel: {
+      Task { @MainActor [weak self] in
+        guard let self, self.nodePrompt?.id == id else { return }
+        self.resolveNodeApproval(false)
+      }
     }
-    return true
+    return accepted && generation == gen && started && sceneActive
   }
 
   /// Whether the user agreed to `node` before.
@@ -1161,16 +1187,17 @@ final class RemoteDesktopStream {
     return isSponsoredNodeApproved(node, account: account, id: id)
   }
 
-  /// The other ways go on without the node.
-  func declineNode() {
-    if !askingToSwitch { isNodeDeclined = true }
-    resolveNodeApproval(false)
+  /// A dismissal or tap belongs to just the prompt that presented the buttons.
+  func answerNodePrompt(_ prompt: NodePrompt, accepted: Bool) {
+    guard nodePrompt?.id == prompt.id else { return }
+    if !accepted, nodeSwitchTask == nil { isNodeDeclined = true }
+    resolveNodeApproval(accepted)
   }
 
-  func resolveNodeApproval(_ accepted: Bool) {
+  private func resolveNodeApproval(_ accepted: Bool) {
     let continuation = nodeApproval
     nodeApproval = nil
-    pendingNodeName = nil
+    nodePrompt = nil
     continuation?.resume(returning: accepted)
   }
 
@@ -1278,6 +1305,7 @@ final class RemoteDesktopStream {
 
     case .asking:
       isAskingHost = true
+      cancelNodeSwitch()
 
     case .error(let error):
       failStream(with: error)
@@ -1552,6 +1580,7 @@ final class RemoteDesktopStream {
     case .state(let state):
       connectionState = state
       guard state == .connected else {
+        cancelNodeSwitch()
         if usingLegacyRpc {
           releaseHeldButtons()
           inputs.clear()
@@ -1573,6 +1602,7 @@ final class RemoteDesktopStream {
       }
 
     case .resumed:
+      cancelNodeSwitch()
       resumingConnection = true
 
     case .reach(let reach):
@@ -2250,15 +2280,15 @@ final class RemoteDesktopStream {
 
 /// Both desktop and window viewing require consent for this account and signed node generation.
 func approveSponsoredNode(
-  _ node: RDNode, account: AccountModel, id: String, askAgain: Bool = false, ask: () async -> Bool
+  _ node: RDNode, account: AccountModel, id: String, switching: RDNodeSwitch? = nil, ask: () async -> Bool
 ) async -> Bool {
   guard !Task.isCancelled, account.signedInId.value == id, account.relayOn, !account.officialNodesOnly else {
     return false
   }
-  if !askAgain, isSponsoredNodeApproved(node, account: account, id: id) { return true }
+  if switching == nil, isSponsoredNodeApproved(node, account: account, id: id) { return true }
   let owner = account.pairingAccount
   guard await ask(), !Task.isCancelled, owner.isCurrent, account.signedInId.value == id,
-    account.relayOn, !account.officialNodesOnly
+    account.relayOn, !account.officialNodesOnly, switching?.isCurrent != false
   else { return false }
   UserDefaults.standard.set(sponsorApproval(node, account: account, id: id), forKey: sponsorApprovalKey)
   return true

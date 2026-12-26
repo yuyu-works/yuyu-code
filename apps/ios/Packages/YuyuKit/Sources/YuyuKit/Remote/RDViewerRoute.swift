@@ -236,18 +236,39 @@ extension HostRequestError {
   }
 }
 
+/// One choice on a particular control connection. A return after failure has no live viewer.
+public struct RDNodeSwitch: Sendable {
+  private let remote: RemoteChannel
+  private let connection: Int
+  private let viewer: RemoteDesktopBinarySession?
+
+  public init?(via remote: RemoteChannel, from viewer: RemoteDesktopBinarySession?) {
+    guard let connection = remote.desktopConnection, viewer?.canSwitchNode != false else { return nil }
+    self.remote = remote
+    self.connection = connection
+    self.viewer = viewer
+  }
+
+  public var isCurrent: Bool {
+    remote.desktopConnection == connection && viewer?.canSwitchNode != false
+  }
+
+  /// Ask without saving anything until the answer and the original route have both been checked.
+  public func awaitApproval(
+    _ node: RDNode, approve: @escaping @Sendable (RDNode) async -> Bool
+  ) async throws -> ClientDataLane.ApprovalOutcome {
+    guard isCurrent else { return .answered(false) }
+    let answer = try await ClientDataLane.awaitApproval(
+      node, timeout: RDViewerBinding.approvalTimeout, approve: approve)
+    return isCurrent ? answer : .answered(false)
+  }
+}
+
 extension ClientDataLane {
   /// How somebody asked about a node answered.
   public enum ApprovalOutcome: Sendable {
     case answered(Bool)
     case timedOut
-  }
-
-  /// A switch asks while the old viewer is still open, with the same deadline as a new viewer.
-  public static func awaitApproval(
-    _ node: RDNode, approve: @escaping @Sendable (RDNode) async -> Bool
-  ) async throws -> ApprovalOutcome {
-    try await awaitApproval(node, timeout: RDViewerBinding.approvalTimeout, approve: approve)
   }
 
   static func awaitApproval(

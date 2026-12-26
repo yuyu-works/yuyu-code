@@ -81,7 +81,7 @@ struct RemoteDesktopView: View {
       stream.networkChanged()
     }
     .onChange(of: host.app?.account.account?.profile.id) { _, _ in
-      if stream.pendingNodeName != nil { disconnectAndClose() }
+      if stream.nodePrompt != nil { disconnectAndClose() }
     }
     .onChange(of: stream.activeDisplayIndex) { _, _ in
       stream.stopScrollGlide()
@@ -332,7 +332,7 @@ struct RemoteDesktopView: View {
         .transition(.move(edge: .top).combined(with: .opacity))
       }
 
-      if let sent = stream.notice, !stream.phase.isEnded || sent.code.staysAfterEnd {
+      if let sent = stream.notice, !stream.phase.isEnded || sent.code.staysAfterEnd || sent.isReturnFailure {
         notice(Text(verbatim: noticeText(sent)), icon: .alert, tint: Self.warning) { stream.dismissNotice() }
           .transition(.move(edge: .top).combined(with: .opacity))
       }
@@ -400,7 +400,7 @@ struct RemoteDesktopView: View {
 
   private var showsRouteCard: Bool {
     if case .restricted = stream.phase { return true }
-    return stream.pendingNodeName != nil
+    return stream.nodePrompt != nil
   }
 
   private func stateOverlay(_ layout: RemoteDesktopLayout) -> some View {
@@ -423,8 +423,8 @@ struct RemoteDesktopView: View {
   }
 
   @ViewBuilder private var stateContent: some View {
-    if let name = stream.pendingNodeName {
-      nodeConsent(name: name)
+    if let prompt = stream.nodePrompt {
+      nodeConsent(prompt)
     } else if stream.isWaitingForHost && !showsRouteCard {
       progress(Text(verbatim: host.statusLabel))
     } else {
@@ -472,12 +472,12 @@ struct RemoteDesktopView: View {
       .multilineTextAlignment(.center)
   }
 
-  private func nodeConsent(name: String) -> some View {
+  private func nodeConsent(_ prompt: RemoteDesktopStream.NodePrompt) -> some View {
     VStack(spacing: 12) {
       Image(icon: .shieldCheck)
         .font(Typography.icon(26, .semibold))
         .foregroundStyle(Palette.switchOn)
-      Text("Use \(name) for Remote Desktop?", tableName: "Yuyu")
+      Text("Use \(prompt.name) for Remote Desktop?", tableName: "Yuyu")
         .font(Typography.scaled(16, .semibold, relativeTo: .subheadline))
         .foregroundStyle(.white)
         .multilineTextAlignment(.center)
@@ -492,8 +492,10 @@ struct RemoteDesktopView: View {
       .foregroundStyle(.white.opacity(0.85))
       .fixedSize(horizontal: false, vertical: true)
       HStack(spacing: 12) {
-        cardButton(Text("Don’t use")) { stream.declineNode() }
-        cardButton(Text("Use node", tableName: "Yuyu"), prominent: true) { stream.resolveNodeApproval(true) }
+        cardButton(Text("Don’t use")) { stream.answerNodePrompt(prompt, accepted: false) }
+        cardButton(Text("Use node", tableName: "Yuyu"), prominent: true) {
+          stream.answerNodePrompt(prompt, accepted: true)
+        }
       }
     }
   }

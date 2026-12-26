@@ -871,6 +871,13 @@ public final class RemoteDesktopBinarySession: Sendable {
     state.withLock { $0.closed }
   }
 
+  /// Closing starts before the host can answer whether it ended the picture.
+  var canSwitchNode: Bool {
+    state.withLock {
+      !$0.closed && !$0.receivedServerClose && $0.viewer?.isLive == true && $0.viewer?.closing == nil
+    }
+  }
+
   /// Opens a new binary Remote Desktop session against `remote`, strictly enforcing `.noCommunity`.
   /// `last` is the way of the picture it takes the place of, which is tried before the others.
   /// A sponsor's node is used where `isNodeApproved` says that the user agreed to it before, or
