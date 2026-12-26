@@ -201,6 +201,72 @@ public struct BotHandoffSections: Equatable, Sendable {
   }
 }
 
+/// A snapshot of the jobs and actionable sessions on one Bot's Tasks page.
+public struct BotTaskBoard: Sendable {
+  public let current: BotTaskSections
+  public let handed: BotHandoffSections
+  public let grantAsks: [BotGrantAsk]
+  public let replies: [BotChannelReplyWait]
+  public let waitingChats: [BotChat]
+  public let waitingWork: [BotRequest]
+
+  public var runningCount: Int { current.running.count + handed.running.count }
+  public var waitingCount: Int {
+    grantAsks.count + replies.count + current.needsYou.count + handed.needsYou.count
+      + waitingChats.count + waitingWork.count
+  }
+
+  public init(
+    bot: BotView, requests: [BotRequest], handed: BotHandoffSections, bots: [BotView],
+    summary: (_ targetHostId: String?, _ sessionId: String) -> SessionSummary?
+  ) {
+    // A reconnect can deliver the superseded attempt before its replacement.
+    let current = BotTaskSections.build(from: requests.filter { $0.supersededBy == nil })
+    self.current = current
+    self.handed = handed
+    grantAsks = Self.looseAsks(bot, waiting: current.needsYou, bots: bots)
+    replies = bot.channelReplies ?? []
+
+    // A chat can carry both a listed work card and a separate question.
+    var covered: [String: Int] = [:]
+    for ask in grantAsks { covered[ask.sessionId, default: 0] += 1 }
+    for reply in replies { covered[reply.sessionId, default: 0] += 1 }
+    for request in current.needsYou + handed.needsYou.compactMap(\.state.request)
+    where request.isAwaitingApproval && !request.isCutOff {
+      if let id = BotWorkApprovalTarget.resolve(bot: bot, request: request, bots: bots).chatSessionId {
+        covered[id, default: 0] += 1
+      }
+    }
+    waitingChats = bot.allChats.filter { chat in
+      guard !chat.archived, let id = chat.sessionId, !id.isEmpty, let item = summary(nil, id),
+        item.isBotMain, item.archivedAt == nil, item.waits, item.bot == nil || item.bot?.botId == bot.id
+      else { return false }
+      return max(1, item.permissionCount) > covered[id, default: 0]
+    }
+    waitingWork = current.running.filter { request in
+      guard let id = request.sessionId, !id.isEmpty, let item = summary(request.targetHostId, id),
+        item.isBotWork, item.archivedAt == nil, item.waits, item.bot == nil || item.bot?.botId == bot.id
+      else { return false }
+      return item.bot?.requestId == nil || item.bot?.requestId == request.id
+    }
+  }
+
+  /// Access a Bot asks for that no waiting job shows already.
+  public static func looseAsks(_ bot: BotView, waiting: [BotRequest], bots: [BotView]) -> [BotGrantAsk] {
+    var asks = bot.grantAsks ?? []
+    for request in waiting where request.status == .waitingUser {
+      let target = BotWorkApprovalTarget.resolve(bot: bot, request: request, bots: bots)
+      // A job that does not name its request shows the first one of its chat.
+      if let shown = asks.firstIndex(where: {
+        target.entryId == nil ? $0.sessionId == target.chatSessionId : $0.entryId == target.entryId
+      }) {
+        asks.remove(at: shown)
+      }
+    }
+    return asks
+  }
+}
+
 /// One grouped day section for the Last 7 days screen.
 public struct BotDoneDaySection: Equatable, Sendable, Identifiable {
   public var id: Double { dayStartMs }

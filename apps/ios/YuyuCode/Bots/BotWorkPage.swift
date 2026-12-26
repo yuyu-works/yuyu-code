@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// What a Bot works on, remembers and keeps: Tasks, Memory and Files, one segment each.
 struct BotWorkPage: View {
@@ -22,11 +22,16 @@ struct BotWorkPage: View {
 
   var body: some View {
     if let bot = host.bot(botId) {
-      let waiting = BotDisplay.waitingCount(bot, on: host)
+      let board = BotTaskBoard(
+        bot: bot, requests: host.requests(forBot: bot.id), handed: host.handedOut(by: bot), bots: host.bots
+      ) { target, id in
+        if let target { return app.host(target)?.summary(id) }
+        return host.summary(id)
+      }
       let proposals = host.botMemoryProposals[botId]?.count ?? 0
       Group {
         switch tab {
-        case .tasks: BotTasksView(host: host, bot: bot) { opened = $0 }
+        case .tasks: BotTasksView(host: host, bot: bot, board: board) { opened = $0 }
         case .memory: BotMemoryView(host: host, bot: bot, addingMemory: $addingMemory)
         case .space:
           BotSpaceView(host: host, bot: bot, importingFile: $importingFile) { opened = .spaceFile($0) }
@@ -34,11 +39,14 @@ struct BotWorkPage: View {
       }
       .safeAreaInset(edge: .top, spacing: 0) {
         Segmented(selection: $tab, options: [.tasks, .memory, .space], large: true) { item in
-          HStack(spacing: 6) {
-            Image(icon: item.icon).font(Typography.icon(16))
-            Text(item.title)
-            let count = item == .tasks ? waiting : item == .memory ? proposals : 0
-            if count > 0 { BotWaitTag(count: count) }
+          if item == .tasks, board.runningCount > 0 {
+            runningLabel(board.runningCount)
+          } else {
+            HStack(spacing: 6) {
+              Image(icon: item.icon).font(Typography.icon(16))
+              Text(item.title)
+              if item == .memory, proposals > 0 { BotWaitTag(count: proposals) }
+            }
           }
         }
         .padding(.horizontal, 12)
@@ -49,7 +57,7 @@ struct BotWorkPage: View {
       .background(Palette.app.ignoresSafeArea())
       .navigationTitle(Text(verbatim: bot.name))
       .navigationBarTitleDisplayMode(.inline)
-      .toolbar { bar(bot) }
+      .toolbar { bar(bot, board: board) }
       .navigationDestination(item: $opened) { route in
         switch route {
         case .task(let id): BotTaskDetailView(host: host, bot: bot, requestId: id)
@@ -64,9 +72,32 @@ struct BotWorkPage: View {
     }
   }
 
-  @ToolbarContentBuilder private func bar(_ bot: BotView) -> some ToolbarContent {
+  private func runningLabel(_ count: Int) -> some View {
+    let title = Text(BotPanelRoute.Tab.tasks.title)
+    let number = Text(count, format: .number)
+      .monospacedDigit()
+      .fixedSize()
+      .accessibilityLabel(Text("\(count) running"))
+    return ViewThatFits(in: .horizontal) {
+      HStack(spacing: 6) {
+        Image(icon: BotPanelRoute.Tab.tasks.icon).font(Typography.icon(16)).accessibilityHidden(true)
+        title
+        number
+      }
+      HStack(spacing: 4) {
+        title
+        number
+      }
+      VStack(spacing: 0) {
+        title
+        number
+      }
+    }
+  }
+
+  @ToolbarContentBuilder private func bar(_ bot: BotView, board: BotTaskBoard) -> some ToolbarContent {
     ToolbarItem(placement: .principal) {
-      let line = BotDisplay.stateLine(for: bot, on: host, computers: app.hosts.count)
+      let line = BotDisplay.stateLine(for: bot, on: host, computers: app.hosts.count, board: board)
       VStack(spacing: 1) {
         HStack(spacing: 6) {
           BotAvatarView(

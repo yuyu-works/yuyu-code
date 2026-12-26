@@ -902,6 +902,85 @@ struct BotTypesV2Tests {
     )
   }
 
+  @Test func taskBoardCountsOnlyRunningRowsAcrossUpdates() {
+    let bot = BotView(
+      id: "b1", name: "Dev", handle: "dev", activeCount: 30, needsYouCount: 1,
+      handoffs: ["b1", "b2", "b3"].map { BotHandoffView(id: $0, fromBotId: "b1", toBotId: $0, status: .running) })
+    func board(_ rows: [BotRequest], handed: Bool = true) -> BotTaskBoard {
+      BotTaskBoard(
+        bot: bot, requests: rows, handed: handed ? .build(for: bot, requests: rows) : .init(), bots: [bot]
+      ) { _, _ in nil }
+    }
+    let running = (0..<18).map { BotRequest(id: String($0), botId: bot.id, title: "Run", status: .running) }
+    let ask = BotRequest(id: "ask", botId: bot.id, title: "Review", status: .waitingUser)
+    let other = [
+      BotRequest(id: "received", botId: bot.id, title: "", status: .received),
+      BotRequest(id: "queued", botId: bot.id, title: "", status: .queued),
+      BotRequest(id: "away", botId: bot.id, title: "", status: .waitingHost),
+      BotRequest(id: "late", botId: bot.id, title: "", status: .approvalTimeout),
+      BotRequest(id: "old", botId: bot.id, title: "", status: .running, taskId: "1", supersededBy: "1"),
+      BotRequest(id: "stale", botId: bot.id, title: "", status: .running, supersededBy: "missing"),
+      BotRequest(id: "archived", botId: bot.id, title: "", status: .running, archivedAt: 1),
+      BotRequest(id: "done", botId: bot.id, title: "", status: .delivered),
+    ]
+    #expect(board(running).runningCount == 20)
+    #expect(board(running).waitingCount == 0)
+    let mixed = board(running + other + [ask])
+    #expect(mixed.runningCount == 20)
+    #expect(mixed.current.queued.count == 2)
+    #expect(mixed.waitingCount == 1)
+    #expect(mixed.current.needsYou.map(\.id) == ["ask"])
+    #expect(board([ask], handed: false).runningCount == 0)
+    #expect(board([ask], handed: false).waitingCount == 1)
+    #expect(board([], handed: false).runningCount == 0)
+    #expect(board([], handed: false).waitingCount == 0)
+  }
+
+  @Test func taskBoardOnlyLinksWaitingSessionsThatBelongToTheBot() throws {
+    let bot = BotView(
+      id: "b1", name: "Dev", handle: "dev",
+      chats: [
+        BotChat(id: "main", kind: .main, sessionId: "s1"),
+        BotChat(id: "side", kind: .user, sessionId: "s2"),
+        BotChat(id: "hidden", kind: .user, sessionId: "s3", archived: true),
+      ])
+    let ask = BotRequest(
+      id: "ask", botId: bot.id, title: "Review", status: .waitingUser,
+      escalatedEntryId: "entry", escalatedSessionId: "s1")
+    let run = BotRequest(
+      id: "run", botId: bot.id, title: "Run", targetHostId: "other", sessionId: "w", status: .running)
+    let json: JSONValue = [
+      "id": "s1", "agentId": "codex", "projectPath": "/repo", "scratch": false, "status": "ready",
+      "attention": "permission", "permissionCount": 1, "createdAt": 1, "updatedAt": 2, "origin": "bot_main",
+      "missing": false,
+    ]
+    var summary: SessionSummary = try json.decode()
+    func board() -> BotTaskBoard {
+      BotTaskBoard(bot: bot, requests: [ask, run], handed: .init(), bots: [bot]) { host, id in
+        var item = summary
+        item.id = id
+        if id == "w" {
+          guard host == "other" else { return nil }
+          item.origin = .botWork
+          item.bot = BotSessionRef(botId: bot.id, role: .work, requestId: run.id)
+        }
+        return item
+      }
+    }
+    #expect(board().waitingChats.map(\.id) == ["side"])
+    #expect(board().waitingWork.map(\.id) == ["run"])
+    #expect(board().waitingCount == 3)
+    #expect(board().runningCount == 1)
+    summary.permissionCount = 2
+    #expect(board().waitingChats.map(\.id) == ["main", "side"])
+    summary.archivedAt = 3
+    #expect(board().waitingCount == 1)
+    summary.archivedAt = nil
+    summary.permissionCount = 0
+    summary.attention = .none
+    #expect(board().waitingCount == 1)
+  }
+
   @Test func botTodayCountLeavesCancelledAndRepeatedWorkOut() {
     var calendar = Calendar(identifier: .gregorian)
     calendar.timeZone = TimeZone(secondsFromGMT: 0)!
