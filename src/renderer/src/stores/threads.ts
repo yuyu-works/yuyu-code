@@ -26,6 +26,7 @@ import {
   type UserContent,
 } from '@shared/thread'
 import {
+  bufferInFlightBatch,
   bufferPendingBatch,
   canApplyGapLoad,
   classifyJumpWindowApply,
@@ -549,11 +550,12 @@ function clockOffsetOf(snapshot: SessionSnapshot): number {
 
 function receiveSnapshot(sessionId: string, snapshot: SessionSnapshot, gen: number): void {
   const held = useThreadsStore.getState().replicas[sessionId]
+  const replace = replaceOnSnapshot.delete(sessionId)
   // What was kept may miss what the host took back since, so the page takes its place whole.
-  const previous = held?.kept || replaceOnSnapshot.delete(sessionId) ? undefined : held
+  const previous = held?.kept ? undefined : held
   noteEpoch(sessionId, previous?.epoch, snapshot.epoch)
   bumpWindowEpoch(sessionId)
-  const joined = joinLatestPage(previous, snapshot, rereads.get(sessionId))
+  const joined = joinLatestPage(replace ? undefined : previous, snapshot, rereads.get(sessionId))
   let { state, older, gap } = joined
   const { unsure, page } = joined
   // Kept until each is read, so that a snapshot that comes before then does not vouch for them.
@@ -663,6 +665,7 @@ async function rereadKept(
       if (!current()) return
       // The host sends a session's patches before the entry, which has what they changed.
       flushFrame()
+      if (!current()) return
       const replica = useThreadsStore.getState().replicas[sessionId]
       const action = classifyRereadEntry(before, replica?.state?.byId[entryId], entry)
       if (action === 'reread' && retries < MAX_REREAD_RETRIES) {
@@ -679,6 +682,7 @@ async function rereadKept(
       const code = errorCode(error)
       if (code !== 'not_found' && code !== 'unknown_method') return refreshFailed(sessionId, error)
       flushFrame()
+      if (!current()) return
       const action = classifyMissingKeptEntry(
         useThreadsStore.getState().replicas[sessionId]?.state?.byId,
         entryId,
@@ -1085,17 +1089,8 @@ export function receiveBatch(batch: PatchBatch): void {
   // Keep batches separate while a snapshot is in flight so they do not merge across its seq.
   if (currentSnapshotInFlight(sessionId)) {
     const prior = queuedLast.get(sessionId)
-    if (prior) {
-      dropQueuedFor(sessionId)
-      bufferPendingBatch(pending, pendingOverflow, sessionId, prior, MAX_PENDING_BATCHES)
-    }
-    bufferPendingBatch(
-      pending,
-      pendingOverflow,
-      sessionId,
-      clonePatchBatch(batch),
-      MAX_PENDING_BATCHES,
-    )
+    if (prior) dropQueuedFor(sessionId)
+    bufferInFlightBatch(pending, pendingOverflow, batch, prior, MAX_PENDING_BATCHES)
     return
   }
   const last = queuedLast.get(sessionId)

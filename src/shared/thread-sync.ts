@@ -38,6 +38,21 @@ export function bufferPendingBatch(
   pending.set(sessionId, list)
 }
 
+/**
+ * Buffers an already-queued batch (if any) followed by a newly arrived batch individually while
+ * a snapshot is in flight so they do not merge across the returning snapshot's `seq`.
+ */
+export function bufferInFlightBatch(
+  pending: Map<string, PatchBatch[]>,
+  overflow: Set<string>,
+  batch: PatchBatch,
+  prior: PatchBatch | undefined,
+  limit: number,
+): void {
+  if (prior) bufferPendingBatch(pending, overflow, batch.sessionId, prior, limit)
+  bufferPendingBatch(pending, overflow, batch.sessionId, clonePatchBatch(batch), limit)
+}
+
 export type PendingBatchAction = 'skip' | 'apply' | 'refetch'
 
 /**

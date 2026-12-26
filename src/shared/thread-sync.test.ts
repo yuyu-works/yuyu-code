@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ThreadEntry } from './thread'
 import {
+  bufferInFlightBatch,
   bufferPendingBatch,
   canApplyGapLoad,
   classifyJumpWindowApply,
@@ -83,6 +84,18 @@ describe('thread-sync pending batch planning (#1213)', () => {
     bufferPendingBatch(pending, overflow, 'S', b3, 2)
     expect(pending.has('S')).toBe(false)
     expect(overflow.has('S')).toBe(true)
+  })
+
+  it('buffers a prior queued batch and an incoming batch separately while a snapshot is in flight', () => {
+    const pending = new Map()
+    const overflow = new Set<string>()
+    const prior = clonePatchBatch({ sessionId: 'S', seq: 10, patches: [] })
+    bufferInFlightBatch(pending, overflow, { sessionId: 'S', seq: 11, patches: [] }, prior, 4)
+    expect(pending.get('S')).toEqual([
+      prior,
+      { sessionId: 'S', seq: 11, from: 11, epoch: undefined, patches: [] },
+    ])
+    expect(overflow.has('S')).toBe(false)
   })
 })
 

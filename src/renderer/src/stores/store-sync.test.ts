@@ -9310,6 +9310,88 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         await view.readAll('after')
         expect(view.held()).toEqual(host.entries('S'))
       })
+
+      it('records the ended epoch when a whole-page reload replaces the replica after a host restart', async () => {
+        const host = farHost()
+        let epoch = 'epoch-1'
+        const baseImpl = hostMock.getMockImplementation()!
+        hostMock.mockImplementation((method: string, params?: Record<string, unknown>) => {
+          const res = baseImpl(method, params) as Promise<unknown>
+          if (method === 'sessions.open' || method === 'sessions.snapshot') {
+            const snapEpoch = epoch
+            return res.then((snap) => ({ ...(snap as SessionSnapshot), epoch: snapEpoch }))
+          }
+          return res
+        })
+
+        host.add('S', texts('e', 0, 150))
+        const view = await shown('S', 3)
+        expect(view.replica().epoch).toBe('epoch-1')
+
+        // Offline rewind + exact 1-page addition so snapshot.older === from (gap is null).
+        host.rewind('S', 'e100')
+        host.add('S', texts('new', 0, PAGE))
+        host.line.bytesPerSecond = 2 * KB
+        view.threads.rewatchAll()
+        while (!view.order().includes('new0')) await vi.advanceTimersByTimeAsync(1)
+
+        // While rereadKept's sessions.entry('e149') is in flight, truncate 'new0' on epoch-1.
+        const known = host.seq('S')
+        host.rewind('S', 'new0')
+        const after = texts('after', 0, 1)
+        host.add('S', after)
+        const { flushFrame } = await import('./frame-batch')
+        view.threads.receiveBatch({
+          sessionId: 'S',
+          from: known + 1,
+          seq: host.seq('S'),
+          epoch: 'epoch-1',
+          patches: [
+            { op: 'thread.truncate', id: 'new0' },
+            { op: 'entry.add', entry: after[0]! },
+          ],
+        })
+        flushFrame()
+        const oldSeq = host.seq('S')
+
+        // Host restarts with a new epoch before the whole-page replacement snapshot arrives.
+        epoch = 'epoch-2'
+        await vi.advanceTimersByTimeAsync(20_000)
+        expect(view.replica()).toMatchObject({ status: 'ready', error: null, epoch: 'epoch-2' })
+        expect(view.order().filter((id) => !host.ids('S').includes(id))).toEqual([])
+        const snap2Seq = view.replica().seq
+
+        // In one frame after the replacement snapshot lands, a late patch from epoch-1 arrives
+        // right before a live patch from epoch-2: the old patch must be ignored without crowding
+        // out the new one or triggering another snapshot.
+        host.asked.length = 0
+        const frames: FrameRequestCallback[] = []
+        vi.stubGlobal('requestAnimationFrame', (frame: FrameRequestCallback) => frames.push(frame))
+        vi.stubGlobal('cancelAnimationFrame', () => {})
+
+        const [stale] = texts('stale', 0, 1)
+        const [fresh] = texts('fresh', 0, 1)
+        host.add('S', [fresh!])
+        view.threads.receiveBatch({
+          sessionId: 'S',
+          seq: oldSeq + 1,
+          epoch: 'epoch-1',
+          patches: [{ op: 'entry.add', entry: stale! }],
+        })
+        view.threads.receiveBatch({
+          sessionId: 'S',
+          seq: snap2Seq + 1,
+          epoch: 'epoch-2',
+          patches: [{ op: 'entry.add', entry: fresh! }],
+        })
+        for (const frame of frames.splice(0)) frame(16)
+
+        expect(view.order()).toContain('fresh0')
+        expect(view.order()).not.toContain('stale0')
+        expect(host.asked.filter(({ method }) => method === 'sessions.snapshot')).toHaveLength(0)
+        await view.readAll('after')
+        expect(view.held()).toEqual(host.entries('S'))
+      })
     })
   })
 
