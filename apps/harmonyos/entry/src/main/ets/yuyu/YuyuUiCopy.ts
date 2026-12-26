@@ -117,6 +117,9 @@ export interface YuyuUiCopy {
   diffTooLargeDiffNotice: string;
   diffTooLargeLongLinesNotice: string;
   diffShowMoreLines: string;
+  diffRevealOne: string;
+  diffReveal: string;
+  diffRevealBatch: string;
 }
 
 const EN: YuyuUiCopy = {
@@ -225,6 +228,9 @@ const EN: YuyuUiCopy = {
   diffTooLargeDiffNotice: 'The diff exceeds the 256 KB preview limit.',
   diffTooLargeLongLinesNotice: 'This change includes lines over 4,000 characters, such as a minified file.',
   diffShowMoreLines: 'Show more ({n} lines left)',
+  diffRevealOne: 'Show 1 unchanged line',
+  diffReveal: 'Show {n} unchanged lines',
+  diffRevealBatch: 'Show {n} unchanged lines ({left} left)',
 };
 
 const ZH: YuyuUiCopy = {
@@ -333,6 +339,9 @@ const ZH: YuyuUiCopy = {
   diffTooLargeDiffNotice: '本次改动超过 256 KB 预览上限。',
   diffTooLargeLongLinesNotice: '此更改包含超过 4,000 字符的超长单行（如压缩文件）。',
   diffShowMoreLines: '显示更多（剩余 {n} 行）',
+  diffRevealOne: '显示 1 行未更改的内容',
+  diffReveal: '显示 {n} 行未更改的内容',
+  diffRevealBatch: '显示 {n} 行未更改的内容（剩余 {left} 行）',
 };
 
 /** Returns Yuyu Code's own HarmonyOS UI copy for the given language code. */

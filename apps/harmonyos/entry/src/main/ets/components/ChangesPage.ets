@@ -34,7 +34,7 @@ import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { gitFilesCopy } from '../theme/GitFilesStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
-import { DiffBlock } from './DiffBlock';
+import { DiffBlock, GitDiffRows } from './DiffBlock';
 import {
   BranchSheet,
   CommitSheet,
@@ -77,6 +77,8 @@ export struct ChangesPage {
   @State private unticked: string[] = [];
   @State private selectedDiff: GitFileDiffResult | null = null;
   @State private selectedDiffView: GitFileDiffView | null = null;
+  private diffRows?: GitDiffRows;
+  private revealedLines: Map<string, number> = new Map();
   @State private selectedDiffIndex: number = -1;
   @State private selectedDiffList: GitChangedFileItem[] = [];
   @State private selectedDiffRef: string | null = null;
@@ -204,7 +206,7 @@ export struct ChangesPage {
     const f = list[index];
     this.busy = true;
     try {
-      this.setSelectedDiff(await this.store.gitFileDiff(this.hostId, this.projectPath, f.path, f.oldPath ?? null, ref));
+      this.setSelectedDiff(await this.store.gitFileDiff(this.hostId, this.projectPath, f.path, f.oldPath ?? null, ref), ref);
       this.selectedDiffIndex = index;
       this.selectedDiffList = list;
       this.selectedDiffRef = ref;
@@ -758,19 +760,28 @@ export struct ChangesPage {
     }.width('100%').alignItems(HorizontalAlign.Start);
   }
 
-  private setSelectedDiff(diff: GitFileDiffResult | null): void {
+  private setSelectedDiff(diff: GitFileDiffResult | null, ref: string | null = null): void {
+    const view = diff !== null ? resolveGitFileDiffView(diff, true) : null;
+    if (view?.kind === 'patch' || view?.kind === 'full') {
+      if (!this.diffRows) this.diffRows = new GitDiffRows(this.revealedLines);
+      const file = JSON.stringify([this.hostId, this.projectPath, ref, view.diff.path]);
+      this.diffRows.replace(file, view.diff.lines);
+    } else {
+      this.diffRows = undefined;
+    }
+    this.selectedDiffView = view;
     this.selectedDiff = diff;
-    this.selectedDiffView = diff !== null ? resolveGitFileDiffView(diff) : null;
   }
 
   private selectedDiffKind(): string {
     return this.selectedDiffView !== null ? this.selectedDiffView.kind : '';
   }
 
-  private selectedDiffFile(): DiffFile {
+  // Only the header crosses the @Prop boundary. The list reads the original lines on demand.
+  private selectedDiffHeader(): DiffFile {
     const view = this.selectedDiffView;
     if (view !== null && (view.kind === 'patch' || view.kind === 'full')) {
-      return view.diff;
+      return { path: view.diff.path, added: view.diff.added, removed: view.diff.removed, lines: [] };
     }
     return { path: this.selectedDiff?.path ?? '', added: 0, removed: 0, lines: [] };
   }
@@ -809,32 +820,28 @@ export struct ChangesPage {
             }
           }
           .width('100%').padding({ left: 14, right: 14, top: 8, bottom: 8 });
-          Scroll() {
-            Column({ space: 10 }) {
-              if (this.selectedDiffKind() === 'patch' || this.selectedDiffKind() === 'full') {
-                if (this.selectedDiffKind() === 'patch') {
-                  Text(yuyuUiCopy(this.language).diffPartialPatchNotice)
-                    .fontSize(scaledFont(12, this.store.textSizeIndex))
-                    .fontColor(this.palette.ink3)
-                    .width('100%')
-                    .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-                    .borderRadius(8)
-                    .backgroundColor(this.palette.subtle);
-                }
-                DiffBlock({
-                  diff: this.selectedDiffFile(),
-                  palette: this.palette,
-                  textSizeIndex: this.store.textSizeIndex,
-                  language: this.language,
-                });
-              } else {
-                Text(this.selectedDiffNotice())
-                  .fontSize(scaledFont(14, this.store.textSizeIndex))
-                  .fontColor(this.palette.ink3)
-                  .width('100%');
-              }
-            }.padding(12);
-          }.align(Alignment.Top).layoutWeight(1).width('100%');
+          if (this.selectedDiffKind() === 'patch' || this.selectedDiffKind() === 'full') {
+            if (this.selectedDiffKind() === 'patch') {
+              Text(yuyuUiCopy(this.language).diffPartialPatchNotice)
+                .fontSize(scaledFont(12, this.store.textSizeIndex))
+                .fontColor(this.palette.ink3)
+                .width('100%')
+                .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+                .backgroundColor(this.palette.subtle);
+            }
+            DiffBlock({
+              diff: this.selectedDiffHeader(),
+              gitRows: this.diffRows,
+              palette: this.palette,
+              textSizeIndex: this.store.textSizeIndex,
+              language: this.language,
+            }).layoutWeight(1).width('100%').padding(12);
+          } else {
+            Text(this.selectedDiffNotice())
+              .fontSize(scaledFont(14, this.store.textSizeIndex))
+              .fontColor(this.palette.ink3)
+              .width('100%').padding(12);
+          }
         }.layoutWeight(1).width('100%');
       } else if (this.selectedCommit !== null) {
         Column({ space: 0 }) {
