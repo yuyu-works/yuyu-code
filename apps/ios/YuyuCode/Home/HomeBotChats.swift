@@ -3,28 +3,30 @@ import YuyuKit
 
 struct HomeBotChats: View {
   let item: HostBot
-  let list: BotChatList?
+  let list: HomePreview<BotChat>
+  let shortened: Bool
+  let toggle: () -> Void
   let actions: BotChatActions
   let showAll: () -> Void
   let selected: (BotChat) -> Bool
 
   var body: some View {
-    if let list, !list.chats.isEmpty {
-      ForEach(list.home) { chat in
-        HomeBotChatRow(
-          item: item, chat: chat, main: chat.id == list.mainId, selected: selected(chat), actions: actions
-        )
+    let shown = list.shown(shortened: shortened)
+    ForEach(shown) { chat in
+      HomeBotChatRow(
+        item: item, chat: chat, main: chat.id == item.bot.defaultChat?.id, selected: selected(chat), actions: actions
+      )
+      .plainRow()
+    }
+    if let stack = list.stack(shortened: shortened) {
+      HomeMoreRow(count: list.rows.count, dim: item.host.isOffline, hiddenRunningCount: stack.running, open: showAll)
         .plainRow()
-      }
-      if list.home.count < list.chats.count {
-        let count = list.chats.count
-        let hidden = list.hiddenRunningCount
-        HomeMoreRow(count: count, dim: item.host.isOffline, hiddenRunningCount: hidden, open: showAll)
-          .accessibilityLabel(Text("All \(count) chats with \(item.bot.name)"))
-          .accessibilityValue(Text("\(hidden) more running", tableName: "Yuyu"), isEnabled: hidden > 0)
-          .padding(.leading, HomeSize.chat - HomeSize.session + 2)
-          .plainRow()
-      }
+    }
+    if list.plan.canShorten {
+      Button(action: toggle) {
+        Text(shortened ? "Show more" : "Show fewer", tableName: "Yuyu")
+          .frame(maxWidth: .infinity, minHeight: 44, alignment: .trailing)
+      }.buttonStyle(.plain).homeCardInsets().plainRow()
     }
   }
 }

@@ -20,6 +20,8 @@ final class HomeFolds {
   private struct Choice: Codable {
     var key: String
     var open: Bool
+    // Missing on devices that only remembered folded and unfolded.
+    var shortened: Bool?
   }
 
   init() {
@@ -54,10 +56,14 @@ final class HomeFolds {
     return index
   }
 
+  func isShortened(key: String) -> Bool {
+    choices.last { $0.key == key }?.shortened == true
+  }
+
   /// Persists the user's fold choice for a parent identified by `key`.
-  func set(key: String, open: Bool) {
+  func set(key: String, open: Bool, shortened: Bool = false) {
     choices.removeAll { $0.key == key }
-    choices.append(Choice(key: key, open: open))
+    choices.append(Choice(key: key, open: open, shortened: open && shortened))
     if choices.count > Self.kept { choices.removeFirst(choices.count - Self.kept) }
     if let data = try? JSONEncoder().encode(choices) { UserDefaults.standard.set(data, forKey: Self.key) }
   }

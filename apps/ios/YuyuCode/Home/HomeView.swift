@@ -8,6 +8,8 @@ struct HomeView: View {
   @Environment(AppModel.self) private var app
   @Environment(\.inSplitLayout) private var inSplitLayout
   @AppStorage(HomeBotOrder.key) private var botOrder = ""
+  @AppStorage(HomeDisplayStorageKeys.listMax) private var maximum = HomeListPlan.defaultMax
+  @AppStorage(HomeDisplayStorageKeys.listShort) private var short = HomeListPlan.defaultShort
   @State private var runs = RunLines()
   @State private var chatActions = BotChatActions()
   @State private var showingChats: HostBot?
@@ -29,8 +31,9 @@ struct HomeView: View {
   var body: some View {
     let (app, hosts, botOrder) = (app, hosts, botOrder)
     let companyHome = app.showsCompanyHome
-    let content = board.content(HomeBoard.Key(app, hosts: hosts, botOrder: botOrder)) {
-      HomeContent.build(app, hosts: hosts, botOrder: botOrder)
+    let limits = HomeLimits(maximum: maximum, short: short)
+    let content = board.content(HomeBoard.Key(app, hosts: hosts, botOrder: botOrder, limits: limits)) { previous in
+      HomeContent.build(app, hosts: hosts, botOrder: botOrder, limits: limits, previous: previous)
     }
     let open = HomeTreeExpansion.resolve(
       projects: content.allProjects.map(\.treeMeta), savedFolds: app.folds.savedStates)
@@ -133,7 +136,7 @@ struct HomeView: View {
         } else {
           ForEach(content.groups) { group in
             computer(
-              group, chats: content.expandedChats,
+              group,
               first: group.id == content.groups.first?.id && content.pinned.isEmpty, open: open)
           }
         }
@@ -243,7 +246,7 @@ struct HomeView: View {
   }
 
   @ViewBuilder private func computer(
-    _ group: HomeContent.Group, chats: [String: BotChatList], first: Bool, open: [String: Bool]
+    _ group: HomeContent.Group, first: Bool, open: [String: Bool]
   ) -> some View {
     let key = homeHostFoldKey(group.host.id)
     // While a computer is moved only the headings stand, close enough to reach.
@@ -257,7 +260,7 @@ struct HomeView: View {
         ).homeCardSurface().homeCardInsets().plainRow()
       }
       if unfolded {
-        bots(group.bots, chats: chats)
+        bots(group.bots)
         projects(group.projects, open: open, across: false)
         if group.bots.isEmpty && group.projects.isEmpty && group.host.state.isConnected {
           start(on: group.host)
@@ -290,7 +293,7 @@ struct HomeView: View {
     if !shownBots.isEmpty || (app.homeOnly == .all && botless != nil) {
       Section {
         if shownBots.isEmpty, let botless { HomeFirstBotRow(host: botless).plainRow() }
-        bots(shownBots, chats: content.expandedChats)
+        bots(shownBots)
       } header: {
         header {
           HomePartHeader(title: Text("Bots"), hosts: online) { host in
@@ -322,11 +325,15 @@ struct HomeView: View {
       .listRowInsets(EdgeInsets())
   }
 
-  @ViewBuilder private func bots(_ shown: [HomeBotLine], chats: [String: BotChatList]) -> some View {
+  @ViewBuilder private func bots(_ shown: [HomeBotLine]) -> some View {
     ForEach(shown) { line in
       let item = line.item
+      let key = item.bot.chatsFoldKey(on: item.host.id)
+      let open = !line.preview.rows.isEmpty && app.folds.isOpen(key: key, defaultOpen: line.preview.plan.opensByItself)
+      let shortened = app.folds.isShortened(key: key)
       HomeBotRow(
-        line: line, place: hosts.count > 1 && app.homeProjectLayout == .flat ? item.host.displayName : nil,
+        line: line, open: open, toggle: { fold(key, open: !open) },
+        place: hosts.count > 1 && app.homeProjectLayout == .flat ? item.host.displayName : nil,
         selected: isOpen(item)
       )
       .opacity(dragging == item.id ? 0.6 : 1)
@@ -339,10 +346,20 @@ struct HomeView: View {
         HomeBotOrder.send(next, shown: bots)
       }
       .plainRow()
-      HomeBotChats(item: item, list: chats[item.id], actions: chatActions, showAll: { showingChats = item }) {
-        isOpen($0, of: item) || ($0.id == item.bot.defaultChat?.id && isOpen(item))
+      if open {
+        HomeBotChats(
+          item: item, list: line.preview, shortened: shortened,
+          toggle: { fold(key, open: true, shortened: !shortened) }, actions: chatActions,
+          showAll: { showingChats = item }
+        ) {
+          isOpen($0, of: item) || ($0.id == item.bot.defaultChat?.id && isOpen(item))
+        }
       }
     }
+  }
+
+  private func fold(_ key: String, open: Bool, shortened: Bool = false) {
+    withAnimation(.snappy) { app.folds.set(key: key, open: open, shortened: shortened) }
   }
 
   @ViewBuilder private func projects(_ items: [HomeProject], open: [String: Bool], across: Bool) -> some View {
@@ -353,14 +370,15 @@ struct HomeView: View {
         joinedAbove: !unfolded && index > 0 && open[items[index - 1].foldKey] != true,
         joinedBelow: !unfolded && index + 1 < items.count && open[items[index + 1].foldKey] != true
       ) {
-        withAnimation(.snappy(duration: 0.22)) { app.folds.set(key: item.foldKey, open: !unfolded) }
+        fold(item.foldKey, open: !unfolded)
       }
       .homeDrag(id: item.id, dragging: $dragging, enabled: movable(item, across: across)) { source in
         reorder(source, to: item, among: items, across: across)
       }
       .plainRow()
       if unfolded {
-        let shown = item.visibleRows
+        let shortened = app.folds.isShortened(key: item.foldKey)
+        let shown = item.visibleRows(app.folds)
         ForEach(shown) { row in
           if row.botId == nil {
             ForEach(row.nodes) { node in
@@ -370,8 +388,16 @@ struct HomeView: View {
             botWork(row)
           }
         }
-        if item.nodes.count > shown.reduce(0, { $0 + $1.nodes.count }) {
+        if item.preview?.stack(shortened: shortened) != nil {
           HomeMoreRow(count: item.nodes.count, dim: item.host.isOffline) { item.openProjectPage(in: app) }.plainRow()
+        }
+        if item.preview?.plan.canShorten == true {
+          Button {
+            fold(item.foldKey, open: true, shortened: !shortened)
+          } label: {
+            Text(shortened ? "Show more" : "Show fewer", tableName: "Yuyu")
+              .frame(maxWidth: .infinity, minHeight: 44, alignment: .trailing)
+          }.buttonStyle(.plain).homeCardInsets().plainRow()
         }
       }
     }
@@ -505,7 +531,7 @@ struct HomeView: View {
 
   /// The running sessions in view, whose plans their rows show.
   private func followed(_ content: HomeContent, open: [String: Bool]) -> [HomeSession] {
-    let rows = content.allProjects.filter { open[$0.foldKey] == true }.flatMap(\.visibleRows)
+    let rows = content.allProjects.filter { open[$0.foldKey] == true }.flatMap { $0.visibleRows(app.folds) }
       .filter { $0.botId == nil || app.folds.isOpen(key: $0.id, defaultOpen: false) }
     let nodes = content.pinned + rows.flatMap(\.nodes)
     return nodes.compactMap { node in

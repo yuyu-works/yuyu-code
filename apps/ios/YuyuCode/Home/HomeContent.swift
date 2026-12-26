@@ -58,7 +58,6 @@ struct HomeContent: Equatable {
 
   var runningCount = 0
   var pinned: [HomeNode] = []
-  var expandedChats: [String: BotChatList] = [:]
   var groups: [Group] = []
   /// Drawn as one list of Bots and one of projects: a single computer, or the flat list of all.
   var parts = true
@@ -70,7 +69,12 @@ struct HomeContent: Equatable {
     pinned.isEmpty && projects.isEmpty && groups.allSatisfy { $0.bots.isEmpty && $0.projects.isEmpty }
   }
 
-  @MainActor static func build(_ app: AppModel, hosts: [HostModel], botOrder: String) -> HomeContent {
+  @MainActor static func build(
+    _ app: AppModel, hosts: [HostModel], botOrder: String, limits: HomeLimits, previous: HomeContent
+  ) -> HomeContent {
+    let oldBots = Dictionary(previous.bots.map { ($0.id, $0.preview.order) }, uniquingKeysWith: { a, _ in a })
+    let oldProjects = Dictionary(
+      previous.allProjects.map { ($0.id, $0.preview?.order ?? []) }, uniquingKeysWith: { a, _ in a })
     let several = app.hosts.count > 1 && hosts.count > 1
     let snapshot = HomeProjectsSnapshot.build(
       hosts: hosts, several: several, layout: app.homeProjectLayout, sort: app.homeProjectSort,
@@ -81,7 +85,13 @@ struct HomeContent: Equatable {
     let bots = HomeBotOrder.ordered(
       hosts.flatMap { host in host.bots.map { HostBot(host: host, bot: $0) } }, saved: botOrder
     )
-    .map { HomeBotLine($0, running: running.bots[$0.id] ?? HomeRunning.Bot()) }
+    .map { item in
+      let list = BotChatList(item.bot, on: item.host)
+      let preview = HomePreview(list.chats, kind: .bot, limits: limits, previous: oldBots[item.id] ?? []) {
+        $0.homeItem(on: item.host)
+      }
+      return HomeBotLine(item, running: running.bots[item.id] ?? HomeRunning.Bot(), preview: preview)
+    }
     .filter(only.holds)
 
     func shownNode(_ node: HomeNode) -> HomeNode? {
@@ -95,7 +105,12 @@ struct HomeContent: Equatable {
       let shown = items.compactMap { item -> HomeProject? in
         let nodes = item.nodes.compactMap { $0.pinnedAt == nil ? shownNode($0) : nil }
         if nodes.isEmpty && (item.project == nil || only != .all) { return nil }
-        return HomeProject(host: item.host, project: item.project, nodes: nodes)
+        var project = HomeProject(host: item.host, project: item.project, nodes: nodes)
+        project.preview = HomePreview(
+          project.rows, kind: .project, limits: limits,
+          previous: project.currentSessionSort == .activity ? oldProjects[item.id] ?? [] : []
+        ) { $0.homeItem }
+        return project
       }
       return shown.filter { $0.project != nil } + shown.filter { $0.project == nil }
     }
@@ -118,14 +133,6 @@ struct HomeContent: Equatable {
           hiddenEmpty: group.hiddenEmptyCount)
         return only != .all && made.bots.isEmpty && made.projects.isEmpty ? nil : made
       }
-    }
-    // Keep summary reads inside HomeBoard so scrolling and covering Home also defer chat moves.
-    for line in content.bots {
-      let item = line.item
-      guard content.parts || app.folds.isOpen(key: homeHostFoldKey(item.host.id), defaultOpen: true),
-        app.folds.isOpen(key: item.bot.chatsFoldKey(on: item.host.id), defaultOpen: false)
-      else { continue }
-      content.expandedChats[item.id] = BotChatList(item.bot, on: item.host)
     }
     return content
   }
