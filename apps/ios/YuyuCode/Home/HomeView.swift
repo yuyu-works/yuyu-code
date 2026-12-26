@@ -263,7 +263,7 @@ struct HomeView: View {
       Section {
         ForEach(nodes) { node in
           HomeNodeRow(
-            node: node, run: node.session.flatMap { runs.line(node.host, $0) }, place: .top,
+            node: node, run: node.session.flatMap { runs.line(node.host, $0) }, pinned: true,
             computer: app.hosts.count > 1 && filtered == nil ? node.host.displayName : nil, selected: isOpen(node))
         }
       } header: {

@@ -81,11 +81,10 @@ struct HomeProjectRow: View {
 struct HomeNodeRow: View {
   let node: HomeNode
   let run: RunLine?
-  var place = HomeNodePlace.project
+  var pinned = false
   /// In a list of several computers' rows, the one it is on.
   var computer: String?
   var selected = false
-  @Environment(AppModel.self) private var app
 
   private var host: HostModel { node.host }
 
@@ -105,47 +104,23 @@ struct HomeNodeRow: View {
   }
 
   private var label: some View {
-    HomeFamilyCard(node: node, run: run, pinned: place == .top, computer: computer, selected: selected)
+    HomeFamilyCard(node: node, run: run, pinned: pinned, computer: computer, selected: selected)
   }
 }
 
-/// What a session's or a task's row stands under.
-enum HomeNodePlace {
-  /// Nothing, such as in Pinned, so it starts where a project does.
-  case top
-  case project
-  /// The row of the Bot whose work session it is.
-  case underBot
-
-  var leading: CGFloat {
-    switch self {
-    case .top: HomeSize.edge
-    case .project: HomeSize.session
-    case .underBot: HomeSize.work
-    }
-  }
-}
-
-/// What a session's or a task's row says.
+/// The compact label used by the session picker.
 struct HomeNodeLabel: View {
   let node: HomeNode
   let run: RunLine?
-  var place = HomeNodePlace.project
-  var computer: String?
 
   private var host: HostModel { node.host }
-  private var top: Bool { place == .top }
 
   var body: some View {
-    HStack(spacing: top ? 10 : 9) {
-      mark.frame(width: top ? HomeSize.mark : 18)
+    HStack(spacing: 9) {
+      mark.frame(width: 18)
       HStack(spacing: 6) {
         Text(verbatim: node.title).font(Typography.scaled(16, relativeTo: .callout)).foregroundStyle(Palette.ink)
           .lineLimit(1)
-        if let computer {
-          Text(verbatim: computer).font(Typography.scaled(15, relativeTo: .subheadline)).foregroundStyle(Palette.faint)
-            .lineLimit(1)
-        }
         if muted {
           Image(icon: .bellOff).font(Typography.icon(13)).foregroundStyle(Palette.faint)
             .accessibilityLabel("Notifications muted")
@@ -159,13 +134,12 @@ struct HomeNodeLabel: View {
   @ViewBuilder private var mark: some View {
     switch node.kind {
     case .session(let summary):
-      // A Bot's work session that stands alone says whose it is; under the Bot's row, its agent.
-      if summary.isBotWork, let ref = summary.bot, place != .underBot {
+      if summary.isBotWork, let ref = summary.bot {
         BotWorkMark(ref: ref, host: host)
           .accessibilityElement(children: .ignore)
           .accessibilityLabel(Text("From \(ref.botName ?? String(localized: "a Bot"))"))
       } else {
-        AgentMark(summary.agentId, size: top ? 18 : 17)
+        AgentMark(summary.agentId, size: 17)
       }
     case .task(let task): TaskRing(task: task, size: 17, line: 2.2)
     }
