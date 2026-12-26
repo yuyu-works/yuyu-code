@@ -29,7 +29,9 @@ import { useThreadsStore } from '@renderer/stores/threads'
 import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { Clamp } from '../clamp'
 import { Markdown } from '../markdown'
+import { hasMarkedHiddenLines, markHiddenLines } from './approval-text'
 import { respondToPermission } from './helpers'
+import { HiddenTextNotice } from './tool-parts'
 import { planDiff } from './plan-diff'
 import { useAnswering } from './use-answering'
 
@@ -62,16 +64,19 @@ function PlanBody({
   markdown,
   clamp = true,
   forceOpenNonce = 0,
+  markHiddenText = false,
 }: {
   markdown: string
   clamp?: boolean
   forceOpenNonce?: number
+  markHiddenText?: boolean
 }) {
   const { t } = useTranslation('session')
   const copy = () => {
     void copyOrTell(markdown, () => toast(t('planCard.copied')))
   }
-  const body = <Markdown markdown={markdown} className="markdown-compact" />
+  const rendered = markHiddenText ? markHiddenLines(markdown) : markdown
+  const body = <Markdown markdown={rendered} className="markdown-compact" />
   return (
     <div className="ks-plan__body">
       <button
@@ -85,7 +90,12 @@ function PlanBody({
       </button>
       <div data-selectable="" data-search-body="" className="min-w-0">
         {clamp ? (
-          <Clamp maxHeight={320} more={t('planCard.showWhole')} forceOpenNonce={forceOpenNonce}>
+          <Clamp
+            maxHeight={320}
+            more={t('planCard.showWhole')}
+            forceOpenNonce={forceOpenNonce}
+            countInFolds={false}
+          >
             {body}
           </Clamp>
         ) : (
@@ -97,7 +107,15 @@ function PlanBody({
 }
 
 /** What changed since the plan the user sent back: removed and added lines, the rest folded. */
-function PlanChanges({ previous, markdown }: { previous: string; markdown: string }) {
+function PlanChanges({
+  previous,
+  markdown,
+  markHiddenText = false,
+}: {
+  previous: string
+  markdown: string
+  markHiddenText?: boolean
+}) {
   const { t } = useTranslation('session')
   const lines = planDiff(previous, markdown)
   return (
@@ -115,7 +133,7 @@ function PlanChanges({ previous, markdown }: { previous: string; markdown: strin
               <span className="sr-only">
                 {line.kind === 'added' ? t('planCard.added') : t('planCard.removed')}
               </span>
-              <span>{line.text}</span>
+              <span>{markHiddenText ? markHiddenLines(line.text) : line.text}</span>
             </li>
           ),
         )}
@@ -245,6 +263,7 @@ export function PlanCard({
             onEdit={allowStop ? stopPlan : undefined}
             preview={
               <div className="ks-plan__preview">
+                {hasMarkedHiddenLines(plan.markdown, plan.previous) && <HiddenTextNotice />}
                 {plan.previous && (
                   <SegmentedControl
                     aria-label={t('planCard.show')}
@@ -259,9 +278,9 @@ export function PlanCard({
                   />
                 )}
                 {view === 'changes' && plan.previous ? (
-                  <PlanChanges previous={plan.previous} markdown={plan.markdown} />
+                  <PlanChanges previous={plan.previous} markdown={plan.markdown} markHiddenText />
                 ) : (
-                  <PlanBody markdown={plan.markdown} forceOpenNonce={revealNonce} />
+                  <PlanBody markdown={plan.markdown} forceOpenNonce={revealNonce} markHiddenText />
                 )}
                 {(modes.length > 0 || choices.length > 1) && (
                   <>

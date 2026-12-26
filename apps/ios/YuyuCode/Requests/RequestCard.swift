@@ -87,7 +87,7 @@ struct RequestCard: View {
         RequestAnswers(
           answers: request.answers(answerer, drafts: drafts),
           given: { answered += 1 },
-          open: { openWorkSession(entry) },
+          open: openWorkSession(entry),
           openTitle: Text("Open work session", tableName: "Yuyu"))
       }
     case .mcpAsk, .publish, .report, .suggestion, .genui:
@@ -107,13 +107,12 @@ struct RequestCard: View {
     }
   }
 
-  private func openWorkSession(_ entry: BotWorkRequestEntry) {
-    guard let app, !entry.workSessionId.isEmpty else {
-      open()
-      return
+  private func openWorkSession(_ entry: BotWorkRequestEntry) -> (() -> Void)? {
+    guard let app, entry.workSessionHost(local: answerer.host, paired: app.pairedBotHomeHost) != nil else { return nil }
+    return {
+      guard let host = entry.workSessionHost(local: answerer.host, paired: app.pairedBotHomeHost) else { return }
+      app.open(SessionRef(hostId: host.id, sessionId: entry.workSessionId), regular: splitCanDockColumns)
     }
-    let targetHostId = entry.workHostId.flatMap { app.host($0)?.id } ?? answerer.host.id
-    app.open(SessionRef(hostId: targetHostId, sessionId: entry.workSessionId), regular: splitCanDockColumns)
   }
 
   /// Opens the full subject drawer first if this card's command, text, or diff is clipped/folded.
@@ -263,6 +262,7 @@ struct RequestAsk: View {
     switch request {
     case .permission(let tool): PermissionWords.of(tool, folder: folder).icon
     case .botWorkUnshownEdit: .fileEdit
+    case .botTargetAccess(let e) where e.unregisterProjectOnly: .trash
     case .botTargetAccess(let e):
       e.handoff != nil ? .bot : e.registerProjectOnly ? .folderAdd : drafts.botTargetLevel(for: e) == .read ? .eye : .edit
     default: request.icon
@@ -293,10 +293,14 @@ struct RequestAsk: View {
       let tool = entry.syntheticToolEntry
       let subject = AskedSubject(tool, folder: folder)
       AskSubject(subject: subject)
-      AskFact(
-        icon: .alertCircle,
-        text: Text("The computer didn’t send what would change. Open the session to review.", tableName: "Yuyu")
-      )
+      if entry.workSessionHost(local: host, paired: { host.app?.pairedBotHomeHost($0) }) != nil {
+        AskFact(
+          icon: .alertCircle,
+          text: Text("The computer didn’t send what would change. Open the session to review.", tableName: "Yuyu")
+        )
+      } else {
+        AskFact(icon: .alertCircle, text: Text("This phone is not paired with that computer.", tableName: "Yuyu"))
+      }
       if !tool.askedAccess.isEmpty || tool.asksForAccess {
         AskedAccessRows(tool: tool)
           .padding(.top, 8)
@@ -535,7 +539,10 @@ struct RequestAsk: View {
   }
 
   @ViewBuilder private func botTarget(_ e: BotTargetAccessEntry) -> some View {
-    if let handoff = e.handoff {
+    if e.unregisterProjectOnly {
+      AskFact(icon: .folder, text: Text(verbatim: BotTargetAccessCopy.placeLine(for: e)))
+      reason(e.reason)
+    } else if let handoff = e.handoff {
       AskFact(icon: .bot, text: Text(verbatim: BotTargetAccessCopy.placeLine(for: e)))
       if !handoff.text.isEmpty {
         AskCode(text: handoff.text, lines: 4, indent: 26, foldId: "bot-handoff-text:\(e.id)")

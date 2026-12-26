@@ -30,6 +30,8 @@ export interface RegisteredProtectedSurface {
   placeholder: HTMLElement | null
   kind: ProtectedSurfaceKind
   mode: ProtectedHostMode
+  /** True while an elevated surface has hidden its top-layer popover (e.g. scrolled offscreen). */
+  isHidden?: () => boolean
 }
 
 interface MirrorEntry {
@@ -43,6 +45,7 @@ const mirrors = new Set<MirrorEntry>()
 const registeredSurfaces = new Set<RegisteredProtectedSurface>()
 const overlayShadowRoots = new Set<ShadowRoot>()
 const overlayListeners = new Set<() => void>()
+const revealListeners = new Set<() => void>()
 
 let headObserver: MutationObserver | null = null
 let attrObserver: MutationObserver | null = null
@@ -423,6 +426,43 @@ export function onProtectedOverlayChange(listener: () => void): () => void {
   return () => overlayListeners.delete(listener)
 }
 
+/** Subscribes to elevated protected surfaces becoming visible again after being hidden offscreen. */
+export function onProtectedSurfaceReveal(listener: () => void): () => void {
+  revealListeners.add(listener)
+  return () => revealListeners.delete(listener)
+}
+
+/** Notifies fold/overflow observers that a previously hidden protected surface is visible again. */
+export function notifyProtectedSurfaceReveal(): void {
+  for (const listener of [...revealListeners]) listener()
+}
+
+/**
+ * Returns the scroll anchor for `entryId` when its elevated protected surface is currently hidden
+ * (e.g. `hideTopLayer` after scrolling out of view), or null when visible or not tracked.
+ */
+export function findHiddenProtectedEntry(entryId: string): HTMLElement | null {
+  const escaped = CSS.escape(entryId)
+  const entrySelector = `[data-entry-id="${escaped}"]`
+  for (const surface of registeredSurfaces) {
+    if (!surface.isHidden?.()) continue
+    const anchor = surface.placeholder
+    if (anchor) {
+      if (anchor.closest(`[inert], [data-base-ui-inert], [${PROTECTED_SUPPRESSED_ATTR}]`)) continue
+      const matchesEntry =
+        anchor.matches(entrySelector) ||
+        anchor.closest(entrySelector) !== null ||
+        surface.shadowRoot.querySelector(entrySelector) !== null
+      if (!matchesEntry) continue
+      return anchor
+    }
+    if (surface.shadowRoot.querySelector(entrySelector) !== null) {
+      return surface.rootElement
+    }
+  }
+  return null
+}
+
 // Finds a matching entry control across protected shadow roots, skipping inert subtrees.
 export function queryProtectedEntryControl(
   entryId: string,
@@ -444,6 +484,23 @@ export function queryProtectedEntryControl(
     }
     const found = surface.shadowRoot.querySelector<HTMLElement>(controlSelector)
     if (found && !found.closest('[inert]')) return found
+  }
+  return null
+}
+
+// Finds a matching control inside protected surfaces anchored in `container`, skipping inert or suppressed subtrees.
+export function queryProtectedControlInContainer(
+  container: HTMLElement | null,
+  controlSelector: string,
+): HTMLElement | null {
+  if (!container) return null
+  for (const surface of registeredSurfaces) {
+    const anchor = surface.placeholder
+    if (!anchor || !container.contains(anchor)) continue
+    if (anchor.closest(`[inert], [data-base-ui-inert], [${PROTECTED_SUPPRESSED_ATTR}]`)) continue
+    for (const found of surface.shadowRoot.querySelectorAll<HTMLElement>(controlSelector)) {
+      if (!found.closest('[inert]')) return found
+    }
   }
   return null
 }

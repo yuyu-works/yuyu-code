@@ -12,7 +12,7 @@ const DRAWS_NOTHING =
 
 // The one selector or joiner inside an emoji changes how it looks and hides nothing; a keycap is a
 // digit, the selector and U+20E3.
-const PICTOGRAPH = '[\\p{So}\\u{1f3fb}-\\u{1f3ff}]'
+const PICTOGRAPH = '[\\p{So}\\p{Extended_Pictographic}\\u{1f3fb}-\\u{1f3ff}]'
 const IN_EMOJI = new RegExp(
   `(?<=${PICTOGRAPH})\\ufe0f|(?<=[0-9#*])\\ufe0f(?=\\u20e3)|(?<=${PICTOGRAPH}\\ufe0f?)\\u200d(?=${PICTOGRAPH})`,
   'gu',

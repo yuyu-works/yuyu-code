@@ -462,44 +462,22 @@ struct MediaViewer: View {
       let fileURL: URL
       switch media.source {
       case .file(let projectPath, let path, let sessionId):
-        if let downloaded = try? await host.client.downloadFileToTemp(
-          path: path,
-          projectPath: projectPath,
-          onProgress: { received, total in
-            guard total > 0 else { return }
-            let ratio = min(1, Double(received) / Double(total))
-            Task { @MainActor in self.videoDownloadProgress = ratio }
-          }
-        ) {
-          fileURL = downloaded.url
+        let progress: @Sendable (Int, Int) -> Void = { received, total in
+          guard total > 0 else { return }
+          let ratio = min(1, Double(received) / Double(total))
+          Task { @MainActor in self.videoDownloadProgress = ratio }
+        }
+        if let url = try await host.client.downloadFileIfAvailable(
+          path: path, projectPath: projectPath, onProgress: progress)
+        {
+          fileURL = url
         } else {
-          // Fallback to `media.read` for hosts prior to `file.read`.
-          let first = try await host.client.readMediaResolvingFallback(
-            projectPath: projectPath, path: path, sessionId: sessionId, offset: 0, length: 2 * 1024 * 1024)
-          guard case .granted(let info, _, _, let firstBytes) = first.read else {
+          do {
+            fileURL = try await host.client.downloadMediaToTemp(
+              name: media.name, projectPath: projectPath, path: path, sessionId: sessionId, onProgress: progress)
+          } catch let error as HostRequestError where error.code == "incomplete_download" {
             throw HostRequestError(code: "unavailable", message: String(localized: "Couldn't download this video."))
           }
-          let resolvedPath = first.resolvedPath ?? path
-          let folder = FileManager.default.temporaryDirectory.appending(
-            path: "kettu-vid-\(UUID().uuidString)", directoryHint: .isDirectory)
-          try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-          let url = folder.appending(path: media.name)
-          FileManager.default.createFile(atPath: url.path, contents: nil)
-          let handle = try FileHandle(forWritingTo: url)
-          defer { try? handle.close() }
-          if !firstBytes.isEmpty { try handle.write(contentsOf: firstBytes) }
-          var received = firstBytes.count
-          while received < info.size {
-            try Task.checkCancellation()
-            let next = try await host.client.readMedia(
-              projectPath: projectPath, path: resolvedPath, sessionId: sessionId,
-              offset: received, length: 2 * 1024 * 1024)
-            guard case .granted(_, _, let got, let bytes) = next, got > 0 else { break }
-            try handle.write(contentsOf: bytes)
-            received += got
-            if info.size > 0 { videoDownloadProgress = min(1, Double(received) / Double(info.size)) }
-          }
-          fileURL = url
         }
       case .blob(let sessionId, let hash):
         let blob = try await host.client.blob(sessionId, hash: hash)

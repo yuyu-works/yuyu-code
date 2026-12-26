@@ -548,6 +548,28 @@ struct BotWorkEditChangesTests {
     }
   }
 
+  @Test func offlineWorkHostCanOpenButMissingPairingCannot() {
+    var entry = botWorkEdit()
+    let paired = ["saved": "offline"]
+    #expect(entry.workSessionHost(local: "home", paired: { paired[$0] }) == "home")
+    entry.workHostId = "other"
+    #expect(entry.workSessionHost(local: "home", paired: { paired[$0] }) == nil)
+    entry.workHostId = "saved"
+    #expect(entry.workSessionHost(local: "home", paired: { paired[$0] }) == "offline")
+    entry.workSessionId = ""
+    #expect(entry.workSessionHost(local: "home", paired: { paired[$0] }) == nil)
+  }
+
+  @Test func workLinksRequireTheNamedComputer() throws {
+    for path in [
+      "Bots/BotThreadCardsV2", "Bots/BotPersonalAgentCards", "Requests/RequestCard", "Requests/RequestDock",
+    ] {
+      let source = try Self.repoFile("YuyuCode/\(path).swift")
+      #expect(!source.contains("entry.workHostId.flatMap"))
+      #expect(source.contains("workSessionHost("))
+    }
+  }
+
   @Test func uiSurfacesBlockUnshownBotWorkEditsAndShowOpenWorkSession() throws {
     let cardsV2 = try Self.repoFile("YuyuCode/Bots/BotThreadCardsV2.swift")
     #expect(cardsV2.contains("entry.lacksEditChanges"))
