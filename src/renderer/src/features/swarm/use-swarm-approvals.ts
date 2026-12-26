@@ -3,6 +3,9 @@ import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionSummary } from '@shared/agent-host'
 import { swarmApprovalWords, type SwarmPendingApproval, type SwarmSnapshot } from '@shared/swarm'
+import { commandOf, filesOf } from '@shared/asked-text'
+import { parseJsonToolInput } from '@shared/mcp-call'
+import { textWidth } from '@shared/text-width'
 import {
   askedAccessOf,
   type BotWorkRequestEntry,
@@ -10,9 +13,21 @@ import {
   type ThreadEntry,
   type ThreadState,
   type ToolEntry,
+  type ToolKind,
 } from '@shared/thread'
 import { toast } from '@renderer/components/ui/toast'
-import { entryToInboxItem, isEntryWaiting } from '@renderer/features/overview/inbox-model'
+import {
+  entryToInboxItem,
+  isEntryWaiting,
+  isTruncatedRawInput,
+  permissionRiskOf,
+} from '@renderer/features/overview/inbox-model'
+import {
+  hasMarkedHidden,
+  hasMarkedHiddenLines,
+} from '@renderer/features/session/entries/approval-text'
+import { isRealCommandInput, unshownRawParams } from '@renderer/features/session/entries/raw-params'
+import { isCommandEcho } from '@renderer/features/session/entries/shell'
 import {
   refreshSessionRequests,
   useInboxRequestsStore,
@@ -41,15 +56,71 @@ interface MemberSessionBinding {
 
 const inFlightRequests = new Map<string, string>()
 
-/** None for a request that asks for access, which only its card shows. */
-function pickAllowOption(entry: ToolEntry | BotWorkRequestEntry): PermissionOption | null {
+const SWARM_POPOVER_MAX_WIDTH = 200
+const MUTATING_TOOL_KINDS = new Set<ToolKind>(['edit', 'delete', 'move'])
+
+/**
+ * Picks a one-time allow option for the compact Swarm popover. Returns null for access asks,
+ * destructive requests, mutations/diffs, multi-file requests, multiline or truncated inputs, or
+ * requests that lack `allow_once` (never falls back to `allow_always`).
+ */
+export function pickAllowOption(
+  entry: ToolEntry | BotWorkRequestEntry,
+  projectPath?: string,
+): PermissionOption | null {
   if (!entry.permission || askedAccessOf(entry) !== null) return null
-  const { options } = entry.permission
-  return (
-    options.find((o) => o.kind === 'allow_once') ??
-    options.find((o) => o.kind === 'allow_always') ??
-    null
-  )
+  if (permissionRiskOf(entry.toolKind, entry.permission) === 'destructive') return null
+  if (entry.commandInput) return null
+  if (MUTATING_TOOL_KINDS.has(entry.toolKind)) return null
+  if (entry.content?.some((item) => item.type === 'diff')) return null
+
+  const title = entry.kind === 'tool' ? entry.title : entry.toolTitle
+  const files = filesOf(entry)
+  if (files.length > 1) return null
+
+  const raw = entry.rawInput
+  if (hasMarkedHidden(title) || files.some((file) => hasMarkedHidden(file))) return null
+  if (hasMarkedHiddenLines(raw)) return null
+  if (isTruncatedRawInput(raw)) return null
+  const parsedJson = typeof raw === 'string' ? parseJsonToolInput(raw) : null
+  if (typeof raw === 'string' && (entry.toolKind === 'execute' || parsedJson === null)) {
+    const trimmed = raw.trim()
+    if (trimmed.includes('\n') || trimmed.includes('\r')) return null
+    if (textWidth(trimmed) > SWARM_POPOVER_MAX_WIDTH) return null
+  }
+
+  if (entry.toolKind === 'execute') {
+    if (
+      !isRealCommandInput({
+        toolKind: entry.toolKind,
+        title,
+        rawInput: raw,
+        content: entry.content,
+      })
+    ) {
+      return null
+    }
+    const command = commandOf(raw)
+    if (command === null) return null
+    if (entry.content?.some((item) => !isCommandEcho(item, command))) return null
+  } else {
+    if (entry.content && entry.content.length > 0) return null
+    if (entry.toolKind === 'read' && files.length !== 1) return null
+    if (
+      unshownRawParams({
+        toolKind: entry.toolKind,
+        title,
+        rawInput: raw,
+        locations: entry.locations,
+        content: entry.content,
+        projectPath,
+      }) !== null
+    ) {
+      return null
+    }
+  }
+
+  return entry.permission.options.find((o) => o.kind === 'allow_once') ?? null
 }
 
 function pickRejectOption(options: readonly PermissionOption[]): PermissionOption | null {
@@ -81,7 +152,7 @@ function extractEntryApproval(
     const label = toolLabel(entry, binding.summary.projectPath)
     const title =
       labelText(label).trim() || inbox?.title.trim() || entry.title.trim() || fallbackTitle
-    const allow = pickAllowOption(entry)
+    const allow = pickAllowOption(entry, binding.summary.projectPath)
     const reject = pickRejectOption(entry.permission.options)
     return {
       memberName: binding.memberName,
@@ -105,7 +176,7 @@ function extractEntryApproval(
     !entry.permission.questions
   ) {
     const title = inbox?.title.trim() || entry.toolTitle.trim() || fallbackTitle
-    const allow = pickAllowOption(entry)
+    const allow = pickAllowOption(entry, binding.summary.projectPath)
     const reject = pickRejectOption(entry.permission.options)
     return {
       memberName: binding.memberName,

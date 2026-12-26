@@ -18,7 +18,6 @@ import { reminderTime, reminderTimeShort } from '@renderer/features/reminders/ti
 import { planResetShort } from '@renderer/features/sidebar/plan-usage'
 import { shortAgo } from '@renderer/lib/format'
 import { host } from '@renderer/lib/host'
-import { formatShortcut } from '@renderer/lib/platform'
 import { pageGlide } from '@renderer/lib/row-glide'
 import { openSession } from '@renderer/stores/view'
 import { useHostName, useNamesHosts } from '@renderer/stores/window-host'
@@ -33,12 +32,14 @@ const glideReminders = pageGlide('.k-ov-routine-row')
 export const QueueReminderRow = memo(function QueueReminderRow({
   item: { key, summary, title, hostId, askedAt },
   selected,
+  picking = false,
   remoteHost,
   now,
   onSelect,
 }: {
   item: RemindedSession
   selected: boolean
+  picking?: boolean
   remoteHost: string | null
   now: number
   onSelect: (key: string) => void
@@ -61,6 +62,7 @@ export const QueueReminderRow = memo(function QueueReminderRow({
       time={shortAgo(askedAt, now)}
       selected={selected}
       onOpen={() => onSelect(key)}
+      ignoreEnter={picking}
       mark={mark}
       root={root}
     >
@@ -72,7 +74,7 @@ export const QueueReminderRow = memo(function QueueReminderRow({
         title={title}
         onClick={() => onSelect(key)}
         onKeyDown={(event) => {
-          if (event.key === 'Enter' || event.key === ' ') {
+          if (event.key === ' ' || (event.key === 'Enter' && !picking)) {
             event.preventDefault()
             onSelect(key)
           }
@@ -201,7 +203,7 @@ export function ReminderDetail({
           onClick={() => openReminded(summary.id, reminder.id)}
         >
           <span>{t('reminder.open')}</span>
-          <kbd className="k-ov-kbd">{formatShortcut('Mod+Enter')}</kbd>
+          <kbd className="k-ov-kbd">↵</kbd>
         </Button>
       </StageActionDock>
     </>

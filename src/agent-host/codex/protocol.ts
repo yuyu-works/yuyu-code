@@ -725,6 +725,9 @@ export interface CommandExecutionRequestApprovalParams {
   threadId: string
   turnId: string
   itemId: string
+  kind?: string | null
+  startedAtMs?: number | null
+  environmentId?: string | null
   reason?: string | null
   networkApprovalContext?: { host: string; protocol: string } | null
   command?: string | null
