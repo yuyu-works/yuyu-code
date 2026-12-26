@@ -1991,7 +1991,7 @@ function pairedFixture(...records) {
   const deps = { ...kit, asset, registerHarmonyCrypto() {}, HarmonyTransportDialer: class {}, relayRegions: f.regions };
   const code = source('state/LiveHost.ets').replace(/^\{ LiveHostCallbacks[^\n]*\n/m, '');
   const Real = new Function(...Object.keys(deps), code + '\nreturn LiveHost;')(...Object.values(deps));
-  for (const name of ['loadPairedHosts', 'savePairedHost', 'updatePairedHost', 'forgetHost', 'beginPairingReview', 'clearPairingReview']) f.LiveHost[name] = Real[name];
+  for (const name of ['loadPairedHosts', 'savePairedHost', 'updatePairedHost', 'forgetHost', 'pairingKey', 'beginPairingReview', 'clearPairingReview']) f.LiveHost[name] = Real[name];
   f.connected = [];
   f.store.reconnect = async id => { f.connected.push(f.store.savedHosts.get(id).name); };
   f.put = (id, text) => rows.set(`kettu.host.${id}`, new Map([
@@ -2627,4 +2627,21 @@ test('rest retry skips the initial bearer sync when the app starts', () => {
   f.store.networkChanged(false);
   f.store.networkChanged(false);
   assert.deepEqual(changes, [[null, false], [false, false], [false, true]]);
+});
+
+test('a removal queued behind a replacement leaves the new record and local data intact', async () => {
+  const f = pairedFixture(desk);
+  await f.store.restoreHosts();
+  const started = gate(), resume = gate();
+  const review = await f.LiveHost.beginPairingReview();
+  f.added = async () => { started.resolve(); await resume.promise; };
+  const saved = f.LiveHost.savePairedHost({ ...desk, name: 'replacement' }, new Uint8Array(32).fill(4),
+    { review, current: () => true });
+  await started.promise;
+  const removal = f.store.removeHost(desk.id, () => true);
+  resume.resolve();
+  await Promise.all([saved, removal]);
+  assert.equal(f.stored(desk.id), JSON.stringify({ ...desk, name: 'replacement' }));
+  assert.deepEqual(f.deletedPrefs ?? [], []);
+  assert.deepEqual(f.names(), [desk.name]);
 });

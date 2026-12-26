@@ -37,7 +37,8 @@ export struct YuyuYouRoute {
   @State private storageFailed: boolean = false;
   @State private access: 'unknown' | 'on' | 'off' | 'failed' | 'unsupported' = 'unknown';
   private stopConnections?: () => void;
-  @State private targetKey: string = '';
+  @State private ownerKey: string = '';
+  private targetKey: string = '';
   private attempt: number = 0;
   private permissionRevision: number = 0;
 
@@ -52,10 +53,15 @@ export struct YuyuYouRoute {
     this.editingName = false;
     this.attempt++;
     this.targetKey = '';
+    this.ownerKey = '';
+  }
+
+  private owner(): string {
+    return JSON.stringify([accountSession.sessionGeneration, this.instance.activeId]);
   }
 
   private target(): string {
-    return JSON.stringify([accountSession.sessionGeneration, this.instance.activeId, this.instance.policy.allowVendorPush,
+    return JSON.stringify([this.owner(), this.instance.policy.allowVendorPush,
       this.selected, this.store.selectedHostId, this.store.hosts.map(host =>
         [host.id, this.store.hostConnectionGeneration(host.id)])]);
   }
@@ -66,11 +72,13 @@ export struct YuyuYouRoute {
 
   private refresh(): void {
     if (!this.stopConnections) return;
-    if (this.targetKey !== this.target()) {
+    const owner = this.owner();
+    if (this.ownerKey !== owner) {
       this.editingName = false;
       this.actions = new YouActions();
-      this.targetKey = this.target();
+      this.ownerKey = owner;
     }
+    this.targetKey = this.target();
     const attempt = ++this.attempt;
     this.storageBytes = -1;
     this.storageFailed = false;
@@ -119,7 +127,7 @@ export struct YuyuYouRoute {
   }
 
   private active(): boolean {
-    return this.stopConnections !== undefined && this.targetKey === this.target();
+    return this.stopConnections !== undefined && this.ownerKey === this.owner();
   }
 
   private guard(): () => boolean {
@@ -144,6 +152,15 @@ export struct YuyuYouRoute {
       active() && canManageDevices(this.account, this.instance.activeId, this.instance.policy));
   }
 
+  private starKey(id: string): string {
+    return id ? JSON.stringify([this.ownerKey, this.store.hostPairingKey(id), this.store.hostConnectionGeneration(id)]) :
+      this.ownerKey;
+  }
+
+  private actionKey(): string {
+    return this.starKey(youConnections(this.store.hosts, this.store.starStateByHost, this.store.selectedHostId).via);
+  }
+
   private star(hostId?: string): void {
     const policy = this.instance.policy;
     if (!youStarAllowed(policy, this.store.shouldShowStarPrompt()) ||
@@ -156,8 +173,14 @@ export struct YuyuYouRoute {
     }
     const via = youConnections(this.store.hosts, this.store.starStateByHost, this.store.selectedHostId);
     if (via.via !== hostId) return;
-    const current = (): boolean => active() && youStarAllowed(this.instance.policy, true) &&
-      (!hostId || (this.store.hostOnline(hostId) && this.store.starStateByHost[hostId]?.ghAccount === via.account));
+    const key = this.starKey(hostId);
+    const current = (): boolean => {
+      if (!active() || !youStarAllowed(this.instance.policy, true)) return false;
+      if (!hostId) return true;
+      if (!this.store.hostOnline(hostId) || this.starKey(hostId) !== key) return false;
+      const live = youConnections(this.store.hosts, this.store.starStateByHost, hostId);
+      return live.via === hostId && live.account === via.account;
+    };
     this.actions.star(this.store, this.getUIContext().getHostContext(), this.strings, hostId, current);
   }
 
@@ -166,7 +189,7 @@ export struct YuyuYouRoute {
       YuyuYouPage({
         store: this.store, palette: this.palette, strings: this.strings, isDark: this.isDark, selected: this.selected,
         topInset: this.topInset, bottomInset: this.bottomInset, storageBytes: this.storageBytes,
-        storageFailed: this.storageFailed, notificationAccess: this.access, actionKey: this.targetKey,
+        storageFailed: this.storageFailed, notificationAccess: this.access, actionKey: this.actionKey(),
         onRefresh: (): void => this.refresh(), onBack: this.onBack, onOpen: (target: YouTarget): void => this.open(target),
         onAccount: (): void => this.open('account'), onManageDevices: (): void => this.manage(),
         onStar: (id: string): void => this.star(id), onDismissStar: (): void => this.star(),

@@ -115,6 +115,7 @@ export struct HostViewPage {
   @State rolesAvailable: boolean = false;
   private roleProbe: number = 0;
   @State showRenameSheet: boolean = false;
+  private renameEdit: number = 0;
   @State showFolderBrowser: boolean = false;
   @State showIconPicker: boolean = false;
   @State iconPickerProject: Project | null = null;
@@ -153,6 +154,7 @@ export struct HostViewPage {
   }
 
   aboutToDisappear(): void {
+    this.showRenameSheet = false;
     this.roleProbe++;
     this.filesProbe++;
     if (this.store.isHostLoadSupported(this.hostId)) {
@@ -435,10 +437,23 @@ export struct HostViewPage {
       .onClick((): void => this.store.setHostRelayPreference(this.hostId, pref));
   }
 
+  private openRename(): void {
+    this.renameEdit++;
+    this.showRenameSheet = true;
+  }
+
+  private renameGuard(): () => boolean {
+    const edit = this.renameEdit;
+    const pairing = this.store.hostPairingKey(this.hostId);
+    return (): boolean => this.showRenameSheet && edit === this.renameEdit &&
+      pairing === this.store.hostPairingKey(this.hostId);
+  }
+
   @Builder
   private RenameSheet() {
     HostRenameSheet({ store: this.store, palette: this.palette, strings: this.strings,
-      hostId: this.hostId, initialName: this.host()?.name ?? '', onClose: (): void => { this.showRenameSheet = false; } });
+      hostId: this.hostId, initialName: this.host()?.name ?? '', current: this.renameGuard(),
+      onClose: (): void => { this.showRenameSheet = false; } });
   }
 
   @Builder
@@ -532,7 +547,7 @@ export struct HostViewPage {
                 icon: $r('sys.symbol.pencil_line'),
                 label: hostAdminStrings(this.strings.language).renameHost,
                 action: () => {
-                  this.showRenameSheet = true;
+                  this.openRename();
                 },
               },
             },
@@ -620,7 +635,7 @@ export struct HostViewPage {
                   .backgroundColor(this.palette.controlTint)
                   .borderRadius(15)
                   .onClick((): void => {
-                    this.showRenameSheet = true;
+                    this.openRename();
                   });
               }
             }

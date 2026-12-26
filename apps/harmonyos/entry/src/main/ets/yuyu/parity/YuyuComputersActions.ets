@@ -13,8 +13,8 @@ export function signedInComputerOwner(account: AccountViewState, instance: Insta
 export function computerIdentity(store: AppStore, id: string): string {
   const host = store.hosts.find(item => item.id === id && item.connectionReason !== 'other_account');
   if (!host) return '';
-  return JSON.stringify([accountSession.sessionGeneration, id, host.pairedAt, store.hostConnectionGeneration(id),
-    store.hostOnline(id), host.connectionReason]);
+  return JSON.stringify([accountSession.sessionGeneration, store.hostPairingKey(id), host.pairedAt,
+    store.hostConnectionGeneration(id), store.hostOnline(id), host.connectionReason]);
 }
 
 function sameChoice(a: AccountComputer, b: AccountComputer): boolean {

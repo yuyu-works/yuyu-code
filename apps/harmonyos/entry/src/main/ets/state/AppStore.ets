@@ -1695,6 +1695,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   private readonly pairingQueue: PairingRequestQueue = new PairingRequestQueue();
   private pairingExpiryTimer: number = -1;
   private hostDeviceIds: Map<string, string> = new Map();
+  pendingHostRenames: string[] = [];
   private savedHosts: Map<string, PairedHost> = new Map();
   private connections: Map<string, LiveHost> = new Map();
   private clients: Map<string, HostSessions> = new Map();
@@ -12394,6 +12395,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return this.connections.get(hostId)?.welcomeFeatures ?? [];
   }
 
+  hostPairingKey(hostId: string): string {
+    return LiveHost.pairingKey(hostId);
+  }
+
   hostConnectionGeneration(hostId: string): number {
     return this.accountConnectionEpoch * 1_048_576 + (this.connections.get(hostId)?.connectionGeneration ?? 0);
   }
@@ -12691,6 +12696,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   async pairWithComputer(computer: AccountComputer): Promise<void> {
     if (computer.state.kind !== 'connect') return;
+    if (this.savedHosts.has(computer.state.host.publicKey)) {
+      await this.refreshDevices();
+      return;
+    }
     await this.startAccountRound([computer.state.host]);
   }
 
@@ -14039,7 +14048,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (this.savedHosts.has(id)) { continue; }
       try {
         const choicesKey = this.notificationChoicesKey(id);
-        await LiveHost.forgetHost(id);
+        if (await LiveHost.forgetHost(id) === false) continue;
         this.clearMcpInstalls(id);
         deleteAppearancePref(choicesKey);
       } catch (error) {
@@ -14310,21 +14319,27 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   async removeHost(hostId: string, samePairing?: () => boolean): Promise<void> {
     if (this.isAppLocked() || (samePairing && !samePairing())) return;
+    const scope = currentHostStorageScope();
     const choicesKey = this.notificationChoicesKey(hostId);
-    try { await LiveHost.forgetHost(hostId); } catch {
-      if (samePairing && !samePairing()) return;
+    const cache = this.deviceCache;
+    const drafts = this.fileDrafts;
+    try {
+      if (await LiveHost.forgetHost(hostId, samePairing) === false) return;
+    } catch {
+      if (scope !== currentHostStorageScope() || (samePairing && !samePairing())) return;
       this.hostStorageError = true;
       return;
     }
-    if (samePairing && !samePairing()) return;
-    this.clearMcpInstalls(hostId);
+    // The completed write belongs to the original server even if the visible list has changed.
     deleteAppearancePref(choicesKey);
+    drafts?.forgetHost(hostId, scope);
+    cache?.remove(hostId);
+    if (scope !== currentHostStorageScope() || (samePairing && !samePairing())) return;
+    this.clearMcpInstalls(hostId);
     if (this.hostFilesView?.hostId === hostId) this.hostFilesView = undefined;
-    this.fileDrafts?.forgetHost(hostId);
     this.stopReadAhead(hostId);
     this.hostSummariesByHost.delete(hostId);
     this.deletedSessionsByHost.delete(hostId);
-    this.deviceCache?.remove(hostId);
     this.usageFeed?.forget(hostId);
     this.usageLimitsFeed?.forget(hostId);
     this.publishedArtifacts.delete(hostId);

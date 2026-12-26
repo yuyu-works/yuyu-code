@@ -20,18 +20,23 @@ export struct HostRenameSheet {
   onClose: () => void = () => {};
 
   @State private renameDraft: string = '';
-  @State private renameSaving: boolean = false;
   @State private renameError: string = '';
 
   aboutToAppear(): void {
     this.renameDraft = this.initialName;
   }
 
+  private saving(): boolean {
+    return this.store.pendingHostRenames.includes(this.store.hostPairingKey(this.hostId));
+  }
+
   private async submitRename(): Promise<void> {
     const current = this.current;
     const clean = normalizedDeviceName(this.renameDraft);
-    if (clean === null || this.renameSaving || (current && !current())) return;
-    this.renameSaving = true;
+    if (clean === null || this.saving() || (current && !current())) return;
+    const store = this.store;
+    const key = store.hostPairingKey(this.hostId);
+    store.pendingHostRenames = store.pendingHostRenames.concat([key]);
     this.renameError = '';
     try {
       const tookIt = await this.store.renameHost(this.hostId, clean, current);
@@ -42,7 +47,7 @@ export struct HostRenameSheet {
       if (current && !current()) return;
       this.renameError = rpcFailureWords(err, this.strings.language, yuyuUiCopy(this.strings.language).saveFailed);
     } finally {
-      this.renameSaving = false;
+      store.pendingHostRenames = store.pendingHostRenames.filter(id => id !== key);
     }
   }
 
@@ -83,7 +88,7 @@ export struct HostRenameSheet {
         .fontColor(this.palette.ink3)
         .width('100%');
 
-      Button(this.renameSaving ? hostAdminStrings(this.strings.language).loading : hostAdminStrings(this.strings.language).save)
+      Button(this.saving() ? hostAdminStrings(this.strings.language).loading : hostAdminStrings(this.strings.language).save)
         .width('100%')
         .height(44)
         .borderRadius(14)
@@ -91,7 +96,7 @@ export struct HostRenameSheet {
         .fontWeight(600)
         .fontColor('#FFFFFF')
         .backgroundColor(normalizedDeviceName(this.renameDraft) !== null ? this.palette.control : this.palette.disabled)
-        .enabled(normalizedDeviceName(this.renameDraft) !== null && !this.renameSaving)
+        .enabled(normalizedDeviceName(this.renameDraft) !== null && !this.saving())
         .onClick((): void => { void this.submitRename(); });
     }
     .padding(16)

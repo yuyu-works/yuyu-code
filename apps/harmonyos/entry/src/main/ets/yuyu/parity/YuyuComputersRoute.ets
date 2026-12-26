@@ -55,7 +55,8 @@ export struct YuyuComputersRoute {
   @State private renaming: boolean = false;
   @State private renameId: string = '';
   private renameIdentity: string = '';
-  private removing: string = '';
+  private renameEdit: number = 0;
+  private removing?: () => boolean;
   private actions: ComputerActions = new ComputerActions();
   private stopConnections?: () => void;
 
@@ -68,7 +69,7 @@ export struct YuyuComputersRoute {
   aboutToDisappear(): void {
     this.stopConnections?.();
     this.stopConnections = undefined;
-    this.removing = '';
+    this.removing = undefined;
     this.renaming = false;
     this.confirmedLists.clear();
     this.clear();
@@ -108,12 +109,13 @@ export struct YuyuComputersRoute {
     if (this.owner !== accountSession.sessionGeneration) {
       this.owner = accountSession.sessionGeneration;
       this.actions = new ComputerActions();
-      this.removing = '';
+      this.removing = undefined;
       this.choice = this.hostId;
       this.confirmedLists.clear();
       this.clear();
       changed = true;
     }
+    if (this.removing && !this.removing()) this.removing = undefined;
     if (this.renaming && this.renameIdentity !== computerIdentity(this.store, this.renameId)) this.renaming = false;
     const hosts = tabComputers(this.store.hosts);
     const selected = chosenComputer(hosts, this.choice);
@@ -308,6 +310,7 @@ export struct YuyuComputersRoute {
       if (action === 'retry') {
         if (!read.online && !this.store.hostOnline(id)) this.run('retry/' + id, () => this.store.reconnect(id));
       } else if (!this.renaming && this.current(read)) {
+        this.renameEdit++;
         this.renameId = id;
         this.renameIdentity = computerIdentity(this.store, id);
         this.renaming = true;
@@ -321,14 +324,15 @@ export struct YuyuComputersRoute {
     if (!host) return;
     const identity = computerIdentity(this.store, id);
     const owner = this.owner;
+    const pairing = this.store.hostPairingKey(id);
     const pairedAt = host.pairedAt;
     const name = host.name;
-    const samePairing = (): boolean =>
+    const samePairing = (): boolean => this.store.hostPairingKey(id) === pairing &&
       this.store.hosts.some(item => item.id === id && item.pairedAt === pairedAt);
-    const current = (): boolean => this.active() && this.owner === owner && this.removing === identity && samePairing() &&
+    const current = (): boolean => this.active() && this.owner === owner && this.removing === current && samePairing() &&
       computerIdentity(this.store, id) === identity && this.store.hosts.some(item => item.id === id && item.name === name);
-    const cancel = (): void => { if (this.removing === identity) this.removing = ''; };
-    this.removing = identity;
+    const cancel = (): void => { if (this.removing === current) this.removing = undefined; };
+    this.removing = current;
     showAppAlert(this.getUIContext(), {
       title: this.strings.hostsRemoveConfirmTitle.replace('%s', () => name),
       message: this.strings.hostsRemoveConfirmBody,
@@ -348,10 +352,11 @@ export struct YuyuComputersRoute {
   }
 
   private renameGuard(): () => boolean {
+    const edit = this.renameEdit;
     const identity = this.renameIdentity;
     const id = this.renameId;
-    return (): boolean => this.active() && this.renaming && this.renameId === id && this.store.hostOnline(id) &&
-      this.store.hasPairedHost(id) && identity === computerIdentity(this.store, id);
+    return (): boolean => this.active() && this.renaming && edit === this.renameEdit && this.renameId === id &&
+      this.store.hostOnline(id) && this.store.hasPairedHost(id) && identity === computerIdentity(this.store, id);
   }
 
   @Builder

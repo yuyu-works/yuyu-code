@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate as settle } from 'node:timers/promises';
 import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { FileDrafts } from '../main/ets/state/FileDrafts.ts';
 import { openApp } from './app-store.mjs';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import * as model from '../main/ets/yuyu/parity/YuyuComputersModel.ts';
@@ -27,6 +28,7 @@ function mount(t, hostId = '') {
   const generation = { a: 1, b: 1, c: 1, old: 1 };
   const listen = group => fn => { group.add(fn); return () => group.delete(fn); };
   const store = {
+    pendingHostRenames: [], hostPairingKey: id => JSON.stringify([instance.activeId, id, 0]),
     pairing: { active: false }, textSizeIndex: 2, showToast: msg => messages.push(msg),
     async reconnect(id) { writes.push(['retry', id]); },
     async removeHost(id) { writes.push(['remove', id]); store.hosts = store.hosts.filter(h => h.id !== id); },
@@ -69,8 +71,9 @@ function mount(t, hostId = '') {
     emptyAccountComputers: () => ({ status: 'ready', computers: [] }),
     emptyOwnRelayComputers: () => ({ status: 'ready', computers: [] }),
   };
+  const rename = load('components/HostRenameSheet.ets', parts);
   const { YuyuComputersRoute } = load('yuyu/parity/YuyuComputersRoute.ets', {
-    ...parts, ...load('yuyu/parity/YuyuComputersActions.ets', parts), ...load('components/HostRenameSheet.ets', parts),
+    ...parts, ...load('yuyu/parity/YuyuComputersActions.ets', parts), ...rename,
     YuyuComputersPage: props => { child = props; },
   });
   const page = open(YuyuComputersRoute, { store, hostId, account, instance, devices, strings: stringsFor('en'), palette: { ink2: '#606064' },
@@ -81,7 +84,7 @@ function mount(t, hostId = '') {
   const view = () => model.computersModel(store, props().pairingsRead, child.choice, child.facts, {});
   props();
   return { accountSession, calls, connections, devices, dialogs, events, failed, generation, messages, opened,
-    page, props, responses, store, view, watching, writes };
+    page, props, parts: { ...parts, ...rename }, responses, store, view, watching, writes };
 }
 
 test('computers distinguish loaded, failed, offline and unsupported session lists', async t => {
@@ -365,4 +368,140 @@ test('shared list versions advance only for accepted lists on the same connectio
   client.call = async req => reply(req);
   await loadList();
   assert.equal(store.sessionListReads.h1, 2);
+});
+
+for (const change of ['replacement', 'server', 'disconnect']) {
+  test('a removal dialog expires after ' + change + ' even with the same name, time and generation', async t => {
+    const f = mount(t, 'a');
+    f.props().onRequestRemove('a');
+    if (change === 'replacement') f.store.hostPairingKey = id => JSON.stringify(['one', id, 1]);
+    if (change === 'server') f.page.instance.activeId = 'two';
+    if (change === 'disconnect') {
+      const online = f.store.hostOnline;
+      f.store.hostOnline = id => id !== 'a' && online(id);
+      for (const fn of f.connections) fn('a');
+      f.store.hostOnline = online;
+      for (const fn of f.connections) fn('a');
+    }
+    f.dialogs[0].secondaryButton.action();
+    await settle();
+    assert.deepEqual(f.writes, []);
+  });
+}
+
+test('a completed removal clears only the original server after switching servers', async () => {
+  let scope = 'official';
+  const pending = Promise.withResolvers();
+  const { store, disk } = openApp(new Map(), {
+    currentHostStorageScope: () => scope, LiveHost: { forgetHost: () => pending.promise },
+  });
+  const removed = [];
+  store.deviceCache = { remove: id => removed.push(['official', id]) };
+  store.fileDrafts = new FileDrafts();
+  store.refreshFileDraftOwner();
+  store.fileDrafts.scope('h1').open('/a').remember('first', '', '1', false);
+  disk.set('nf.official.h1', 'first');
+  const removal = store.removeHost('h1', () => scope === 'official');
+  scope = 'second';
+  store.refreshFileDraftOwner();
+  store.deviceCache = { remove: id => removed.push(['second', id]) };
+  store.fileDrafts.scope('h1').open('/a').remember('second', '', '2', false);
+  disk.set('nf.second.h1', 'second');
+  store.hosts = [{ id: 'h1', name: 'second' }];
+  store.hostFilesView = { hostId: 'h1' };
+  const link = { connectionGeneration: 1 };
+  store.connections.set('h1', link);
+  pending.resolve(true);
+  await removal;
+  assert.deepEqual([...disk], [['nf.second.h1', 'second']]);
+  assert.deepEqual(removed, [['official', 'h1']]);
+  assert.equal(store.hosts[0].name, 'second');
+  assert.equal(store.connections.get('h1'), link);
+  assert.equal(store.hostFilesView.hostId, 'h1');
+  assert.equal(store.fileDrafts.scope('h1').open('/a').snapshot().text, 'second');
+  scope = 'official';
+  store.refreshFileDraftOwner();
+  assert.equal(store.fileDrafts.scope('h1').open('/a').snapshot(), undefined);
+});
+
+test('a stale single discovery row refreshes instead of starting another round', async () => {
+  const { store } = openApp();
+  const calls = [];
+  store.startAccountRound = async targets => calls.push(targets.map(target => target.publicKey));
+  store.refreshDevices = async () => calls.push('refresh');
+  store.savedHosts.set('key-m', {});
+  await store.pairWithComputer(device('m'));
+  await store.pairWithComputer(device('n'));
+  assert.deepEqual(calls, ['refresh', ['key-n']]);
+});
+
+function detailRename(f, hostId) {
+  let menu;
+  const { HostViewPage } = load('pages/HostViewPage.ets', {
+    ...f.parts, emptyRelaySnapshot: () => ({ rows: [] }), $r: id => id,
+    PageTitleBar: props => { menu = props.menu; },
+  });
+  const page = Object.assign(new HostViewPage.struct(), {
+    store: f.store, hostId, host: () => undefined, palette: {}, strings: f.page.strings,
+  });
+  textOn(page);
+  return { page, open: () => menu.value[0].content.action() };
+}
+
+function saveName(page, name) {
+  all(page, 'TextInput')[0].onChange[0](name);
+  // Exercise the handler even if the button has just become disabled.
+  all(page, 'Button').at(-1).onClick[0]();
+}
+
+for (const entry of ['computers', 'offline detail']) {
+  test('a reopened rename sheet owns its own reply on ' + entry, async t => {
+    const f = mount(t, 'a');
+    const gate = Promise.withResolvers();
+    f.store.renameHost = (id, name, current) => { f.writes.push([id, name, current]); return gate.promise; };
+    const { page, open } = entry === 'computers'
+      ? { page: f.page, open: () => f.props().onHost('a', 'rename') }
+      : detailRename(f, 'c');
+    open();
+    saveName(page, 'First');
+    assert.equal(f.writes.length, 1);
+    const current = f.writes[0][2] ?? (() => true);
+    assert.equal(current(), true);
+    controls(page).find(c => c.label === 'Cancel').press();
+    assert.equal(all(page, 'TextInput').length, 0);
+    open();
+    saveName(page, 'Second');
+    assert.equal(current(), false);
+    assert.equal(f.writes.length, 1);
+    assert.ok(!controls(page).some(c => c.label === 'Save'));
+    gate.resolve(entry === 'computers' ? 'computer' : 'this_device');
+    await settle();
+    assert.equal(f.messages.length, 0);
+    assert.equal(all(page, 'TextInput').length, 1);
+    controls(page).find(c => c.label === 'Save').press();
+    await settle();
+    assert.equal(f.writes[1][1], 'Second');
+    assert.equal(all(page, 'TextInput').length, 0);
+    assert.deepEqual(f.messages, [entry === 'computers' ? 'Renamed' : 'Changed the name on this phone only']);
+  });
+}
+
+test('a pending rename is shared by both pages only for that computer', async t => {
+  const f = mount(t, 'a');
+  const gate = Promise.withResolvers();
+  f.store.renameHost = (id, name, current) => { f.writes.push([id, name, current]); return gate.promise; };
+  const details = detailRename(f, 'a');
+  details.open();
+  saveName(details.page, 'First');
+  details.page.aboutToDisappear();
+  f.props().onHost('a', 'rename');
+  saveName(f.page, 'Second');
+  const other = detailRename(f, 'c');
+  other.open();
+  saveName(other.page, 'Other');
+  assert.deepEqual(f.writes.map(([id]) => id), ['a', 'c']);
+  gate.resolve('computer');
+  await settle();
+  assert.equal(f.messages.length, 1);
+  assert.equal(all(f.page, 'TextInput').length, 1);
 });

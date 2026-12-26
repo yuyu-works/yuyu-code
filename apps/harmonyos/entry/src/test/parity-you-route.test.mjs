@@ -22,6 +22,7 @@ function mount(t, options = {}) {
     async starViaHost(id) { actions.push(id); return true; },
     markStarOpened: () => actions.push('read'), dismissStarPrompt: () => actions.push('dismiss'),
     hosts: ['a', 'b', 'c'].map(id => ({ id, signal: id === 'c' ? 'offline' : 'connected' })),
+    hostPairingKey: id => JSON.stringify(['official', id, 0]),
     selectedHostId: 'b', hostConnectionGeneration: id => generation[id],
     starStateByHost: { a: { ghInstalled: true, ghAccount: 'A' }, b: { gh: false },
       c: { ghInstalled: true, ghAccount: 'C' } },
@@ -201,3 +202,39 @@ test('the shared name dialog saves once, leaves failures editable and discards s
     assert.equal(f.messages.length, ['ok', 'failed'].includes(outcome) ? 1 : 0);
   }
 });
+
+test('a device name edit survives another computer reconnecting', async t => {
+  const f = mount(t);
+  const key = f.props().actionKey;
+  f.props().onOpen('name');
+  all(f.page, 'TextInput')[0].onChange[0]('Handset');
+  f.generation.b++;
+  for (const fn of f.connections) fn('b');
+  assert.equal(all(f.page, 'TextInput').length, 1);
+  assert.equal(f.props().actionKey, key);
+  controls(f.page).find(c => c.label === f.page.strings.actionSave).press();
+  await settle();
+  assert.deepEqual(f.actions, [['name', 'Handset']]);
+});
+
+for (const change of ['other computer', 'replacement', 'GitHub account', 'policy']) {
+  test('a pending star follows its own target on a change of ' + change, async t => {
+    const f = mount(t);
+    const gate = Promise.withResolvers();
+    f.store.starViaHost = (id, current) => { f.actions.push(id); f.guard = current; return gate.promise; };
+    f.props().onStar('a');
+    assert.equal(f.guard(), true);
+    if (change === 'other computer') {
+      f.generation.b++;
+      f.store.starStateByHost.b = { ghInstalled: true, ghAccount: 'B' };
+      for (const fn of f.connections) fn('b');
+    }
+    if (change === 'replacement') f.store.hostPairingKey = id => JSON.stringify(['official', id, 1]);
+    if (change === 'GitHub account') f.store.starStateByHost.a.ghAccount = 'new';
+    if (change === 'policy') f.page.instance.policy.isPrivateInstance = true;
+    assert.equal(f.guard(), change === 'other computer');
+    gate.resolve(false);
+    await settle();
+    assert.deepEqual(f.actions, change === 'other computer' ? ['a', 'read', kit.YUYU_REPOSITORY_URL] : ['a']);
+  });
+}
