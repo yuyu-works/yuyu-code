@@ -24,7 +24,7 @@ struct BotChatTarget {
 
   var current: BotChatTarget? {
     guard host.state.isConnected, let bot = host.bot(self.bot.id), let live = bot.chat(id: chat.id),
-      live.archived == chat.archived
+      live.archived == chat.archived, live.sessionId == chat.sessionId
     else { return nil }
     return BotChatTarget(item: HostBot(host: host, bot: bot), chat: live)
   }
@@ -157,6 +157,10 @@ struct BotChatTarget {
   }
 
   static func archived(_ ids: [String], of item: HostBot, message: String, in app: AppModel) {
+    guard !ids.isEmpty else {
+      app.toast = Toast(message: message, action: String(localized: "OK")) {}
+      return
+    }
     app.toast = Toast(message: message) {
       Task {
         for id in ids {
@@ -220,5 +224,74 @@ struct BotChatAlerts: ViewModifier {
         )
       }
       .failureAlert($actions.failure)
+  }
+}
+
+extension BotChatActions {
+  enum Batch {
+    case read, archive, restore, delete
+  }
+
+  /// Work through the original selection in order. A successful archive or delete can change
+  /// which chat is main before the next request, and a failed archive can put its row back.
+  func perform(
+    _ operation: Batch, on chats: [BotChat], of item: HostBot, in app: AppModel,
+    finished: @escaping (Set<String>) -> Void
+  ) {
+    guard !busy, !chats.isEmpty else { return }
+    busy = true
+    Task {
+      defer { busy = false }
+      var failed = Set<String>()
+      var undo: [String] = []
+      var movedMain = false
+      for chat in chats {
+        guard let target = BotChatTarget(item: item, chat: chat).current else {
+          failed.insert(chat.id)
+          continue
+        }
+        do {
+          switch operation {
+          case .read:
+            // Wait for the reply here. The single-row shortcut starts a separate task.
+            if let id = chat.sessionId, !id.isEmpty {
+              try await item.host.client.markUnread(id, unread: false)
+            }
+          case .restore:
+            _ = try await item.host.restoreBotChat(botId: item.bot.id, chatId: chat.id)
+          case .archive, .delete:
+            guard let updated = try await target.remove(permanently: operation == .delete, in: app) else {
+              failed.insert(chat.id)
+              continue
+            }
+            if target.bot.isDefaultChat(chat) { movedMain = true }
+            if operation == .archive, updated.chat(id: chat.id)?.archived == true { undo.append(chat.id) }
+          }
+        } catch {
+          failed.insert(chat.id)
+        }
+      }
+      finished(failed)
+      let count = chats.count - failed.count
+      let failures = String(localized: "\(failed.count) failed")
+      guard count > 0, operation == .archive || operation == .delete else {
+        if !failed.isEmpty { failure = failures }
+        return
+      }
+      var message =
+        operation == .archive
+        ? String(localized: "Archived \(count) chats", table: "Yuyu")
+        : String(localized: "Deleted \(count) chats", table: "Yuyu")
+      if movedMain, let bot = item.host.bot(item.bot.id), let next = bot.defaultChat, next.sessionId != nil {
+        let name = BotDisplay.chatTitle(next, bot: bot, on: item.host)
+        message += " · " + String(localized: "“\(name)” is now the main chat")
+      }
+      if !failed.isEmpty { message += " · " + failures }
+      if operation == .archive {
+        Self.archived(undo, of: item, message: message, in: app)
+      } else {
+        app.toast = Toast(message: message, action: String(localized: "OK")) {}
+      }
+    }
   }
 }

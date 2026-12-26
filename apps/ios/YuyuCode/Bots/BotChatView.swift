@@ -63,7 +63,7 @@ struct BotChatView: View {
   @State private var firstKeyboard = KeyboardInsetObserver()
   @State private var pendingModel: PendingBotModel?
   @State private var showPausedCalls = false
-  @State private var showArchived = false
+  @State private var chatsPage: BotChatsPage?
   @State private var header = BotHeaderState()
   /// The room an empty chat has between its header and the composer.
   @State private var emptyHeight: CGFloat = 0
@@ -295,14 +295,16 @@ struct BotChatView: View {
       }
     }
     .coversVoiceInput(
-      showPausedCalls || showArchived || showQuickDispatch || choosingFirstModel || chatActions.prompting
+      showPausedCalls || chatsPage != nil || showQuickDispatch || choosingFirstModel || chatActions.prompting
         || firstChoosingPhotos || firstTakingPhoto || firstChoosingFiles
     )
     .drawer(isPresented: $showPausedCalls) {
       if let bot { BotPausedCallsDrawer(bot: bot) }
     }
-    .drawer(isPresented: $showArchived) {
-      BotArchivedChatsDrawer(host: host, botId: botId) { switchToChat($0) }
+    .drawer(item: $chatsPage) { page in
+      BotChatsDrawer(host: host, botId: botId, page: page, start: { if let bot { startNewChat(bot) } }) {
+        switchToChat($0)
+      }
     }
     .drawer(isPresented: $showQuickDispatch) {
       if let bot { BotJobDrawer(host: host, bot: bot) }
@@ -559,7 +561,7 @@ struct BotChatView: View {
   private func chatItems(_ bot: BotView, list: BotChatList) -> [PopItem] {
     BotChatsMenu.items(
       bot, list: list, on: host, current: chatResolution?.effectiveChatId ?? currentChatId, pick: { switchToChat($0) },
-      new: { startNewChat(bot) }, archived: { showArchived = true }, this: thisChatItems(bot))
+      new: { startNewChat(bot) }, archived: { chatsPage = .archived }, this: thisChatItems(bot))
   }
 
   private func findInChatSessionId(_ bot: BotView) -> String? {
