@@ -15560,7 +15560,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       this.savedHosts.get(hostId)?.account === pairedOwner &&
       (!sharing || shareAccountOf(accountSession.state).known) &&
       (pairedOwner === undefined || (status === 'signedIn' && owner === pairedOwner) ||
-        (sharing && status === 'signedOut' && this.hosts.some(host => host.id === hostId && host.connection === 'direct')));
+        (status === 'signedOut' && this.hosts.some(host => host.id === hostId && host.connection === 'direct')));
   }
 
   async updateHostSettingsPatch(

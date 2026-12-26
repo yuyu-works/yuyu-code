@@ -560,8 +560,8 @@ test('reconnecting never sends a storage cleanup or an import batch again', asyn
   assert.deepEqual(await Promise.all(writes), ['Request cancelled', 'Request cancelled']);
 });
 
-async function linkedApp(t, overrides = {}) {
-  const { link, rounds } = await fixture(t, () => ({ features: ['bytes'] }));
+async function linkedApp(t, overrides = {}, account) {
+  const { link, rounds, connections } = await fixture(t, () => ({ features: ['bytes'], account }));
   const securityLock = { isLocked: false, lockCount: 0 };
   const { store } = openApp(new Map(), { securityLock, ...overrides });
   const connection = {
@@ -569,7 +569,7 @@ async function linkedApp(t, overrides = {}) {
     cancelRequest: id => link.cancelRequest(id),
   };
   store.newLink = () => connection;
-  store.savedHosts.set('h1', { id: 'h1', name: 'Mac' });
+  store.savedHosts.set('h1', { id: 'h1', name: 'Mac', account: connections[0].host.account });
   store.connections.delete('h1');
   store.hostOnline = () => true;
   store.receiveUpdate = () => {};
@@ -3065,3 +3065,33 @@ for (const change of ['lock', 'background']) {
     assert.equal(draft.records()[0].id, 'taken');
   });
 }
+
+test('a paired direct computer accepts session changes from a signed-out phone', async t => {
+  const accountSession = { state: { status: 'signedOut' }, sessionGeneration: 1 };
+  const { store, peer, client, link, securityLock } = await linkedApp(t, { accountSession }, 'computer-account');
+  assert.equal(peer.hello.account, undefined);
+  assert.equal(store.savedHosts.get('h1').account, 'computer-account');
+  peer.onMessage = ({ value }) => {
+    if (value?.type === 'request') return peer.send({ type: 'response', id: value.id,
+      result: value.method === 'sessions.list' ? [] : null });
+  };
+  await client.call(client.wire.listSessions());
+  assert.equal(await store.pinSession('h1/work', true), true);
+  assert.equal(await store.renameSession('h1/work', 'Build'), true);
+  assert.deepEqual(peer.requests.map(r => r.method), ['sessions.list', 'sessions.pin', 'sessions.rename']);
+  const held = Promise.withResolvers();
+  t.after(held.resolve);
+  peer.blockWrites = held.promise;
+  link.connection.sendPing();
+  const queued = store.renameSession('h1/work', 'Draft');
+  await until(() => link.connection.channel.normalQueue.length === 1);
+  accountSession.sessionGeneration++;
+  held.resolve();
+  assert.equal(await queued, false);
+  securityLock.isLocked = true;
+  assert.equal(await store.pinSession('h1/work', false), false);
+  securityLock.isLocked = false;
+  accountSession.state = { status: 'signedIn', reading: { account: { id: 'other' } } };
+  assert.equal(await store.pinSession('h1/work', false), false);
+  assert.equal(peer.requests.length, 3);
+});
