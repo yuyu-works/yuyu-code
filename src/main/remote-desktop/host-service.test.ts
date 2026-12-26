@@ -2031,6 +2031,50 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
   })
 
   it.each([
+    { capabilities: [], allowed: [] },
+    { capabilities: ['input.sideButtons'], allowed: ['mouseButton'] },
+    { capabilities: ['input.zoom'], allowed: ['zoom'] },
+    { capabilities: ['input.sideButtons', 'input.zoom'], allowed: ['mouseButton', 'zoom'] },
+  ])('only forwards and announces input supported by $capabilities', async ({ capabilities, allowed }) => {
+    const bridge = new MockPluginBridge()
+    bridge.state.capabilities = capabilities
+    const announced: RemoteDesktopInputEvent[] = []
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }),
+      program: '/mock/bin',
+      bridge,
+      onPointerInput: (event) => announced.push(event),
+    })
+    const port = createMemoryPortPair()
+    service.connectLocalPort(port.host)
+    try {
+      const control = (await port.rpc('remoteDesktop.open', { mode: 'control' })) as {
+        viewerId: string
+        capabilities: string[]
+      }
+      expect(control.capabilities).toEqual(capabilities)
+      const { viewerId } = control
+      const events = [
+        { kind: 'mouseButton', button: 'back', action: 'down' },
+        { kind: 'mouseButton', button: 'back', action: 'up' },
+        { kind: 'mouseButton', button: 'forward', action: 'click' },
+        { kind: 'zoom', phase: 'begin', amount: 0 },
+        { kind: 'zoom', phase: 'change', amount: 0.05, x: 0, y: 1 },
+        { kind: 'zoom', phase: 'end', amount: 0 },
+      ]
+      for (const event of events) await port.rpc('remoteDesktop.input', { viewerId, event })
+      const expected = events.filter((event) => allowed.some((kind) => kind === event.kind))
+      const sent = bridge.viewerHandles.get(viewerId)!.sentControls
+      expect(sent.flatMap((c) => (c.type === 'input' ? [c.event] : []))).toEqual(expected)
+      expect(announced).toEqual(expected)
+    } finally {
+      await service.dispose()
+    }
+  })
+
+  it.each([
     { plugin: 'names', capabilities: ['input.clicks'], sent: { clicks: 2 } },
     { plugin: 'does not name', capabilities: [], sent: {} },
   ])(
