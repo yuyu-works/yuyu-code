@@ -32,6 +32,9 @@ import type { CancelSignal, FrameTransport, SponsorTarget, TransportDialer } fro
 
 export { HostClosedError } from './RelayDial';
 
+/** Local lookup failure, not a refusal by the computer or a relay. */
+export class AccountUnreachableError extends Error {}
+
 /** Idle keepalive quiet interval before sending a ping (10s). */
 export const IDLE_KEEPALIVE_QUIET_MS = 10000;
 /** Idle keepalive answer timeout after a ping before disconnecting (5s). */
@@ -1364,6 +1367,13 @@ export class HostConnection {
       };
 
       const official = async (request: Promise<string | null>, split: boolean): Promise<RelayDialResult> => {
+        const missingCredential = (): RelayDialResult => {
+          const account = this.options.getAccount === undefined ? this.options.account : this.options.getAccount();
+          if (account && allowed() && !split && !race.signal.aborted && !this.pairing && !ranked(false).length) {
+            throw new AccountUnreachableError('Account service unreachable');
+          }
+          return { kind: 'unreachable' };
+        };
         const targets = (): RelayEndpoint[] => {
           const list = ranked(allowed());
           return split ? list.filter(ep => ep.sendsToken) : list;
@@ -1376,12 +1386,12 @@ export class HostConnection {
           if (this.options.getAccount && !this.options.getAccount()) {
             throw new Error('Signed out of Yuyu Code account');
           }
-          return { kind: 'unreachable' };
+          return missingCredential();
         }
         let result = await runDial(targets(), token);
         if ((result.kind === 'forbidden' || result.kind === 'unauthorized') && token && fetchToken && allowed()) {
           const fresh = await prepare(fetchToken(token));
-          if (fresh === null) return { kind: 'unreachable' };
+          if (fresh === null) return missingCredential();
           if (fresh !== token) {
             token = fresh;
             result = await runDial(targets(), token);
@@ -1783,7 +1793,7 @@ export class HostConnection {
           })
           .then((result: AuthenticatedRoute): void => finishResolve(result))
           .catch((error: Error): void => {
-            if (error instanceof HostClosedError) {
+            if (error instanceof HostClosedError || error instanceof AccountUnreachableError) {
               relayFailure = error;
             } else if (error !== noRoute || directRoutes.length === 0) {
               lastFailure = error;

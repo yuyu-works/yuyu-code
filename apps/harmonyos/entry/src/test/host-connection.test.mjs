@@ -1,3 +1,4 @@
+import * as remoteText from '../main/ets/yuyu/YuyuRemoteText.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -1119,13 +1120,17 @@ test('relay drain records its origin and notifies only the live host instance', 
 
 test('computer UI uses connection states, reasons and account recovery controls', () => {
   const method = read('pages/HostsView.ets').split('  private connectionLabel')[1].split('\n  build()')[0];
-  const Factory = new Function('sessionStrings', stripTypeScriptTypes(`class View { connectionLabel${method} }`) + '\nreturn View;');
-  const View = Factory(() => ({ connecting: 'connecting', reconnecting: 'reconnecting', otherAccount: 'other-account' }));
+  const Factory = new Function('sessionStrings', 'accountUnreachableText', stripTypeScriptTypes(`class View { connectionLabel${method} }`) + '\nreturn View;');
+  const View = Factory(() => ({ connecting: 'connecting', reconnecting: 'reconnecting', otherAccount: 'other-account' }), remoteText.accountUnreachableText);
   const view = new View();
   view.strings = { language: 'en', connStatusUnreachable: 'unreachable', connectionOffline: 'offline' };
   assert.equal(view.connectionLabel({ connection: 'offline', signal: 'reconnecting' }), 'reconnecting');
   assert.equal(view.connectionLabel({ connection: 'offline', signal: 'unreachable' }), 'unreachable');
   assert.equal(view.connectionLabel({ connection: 'offline', connectionReason: 'other_account' }), 'other-account');
+  const failed = { connection: 'offline', signal: 'unreachable', connectionReason: 'account_unreachable' };
+  assert.equal(view.connectionLabel(failed), "Can't reach the account service");
+  view.strings.language = 'zh-CN';
+  assert.equal(view.connectionLabel(failed), '连不上账号服务');
   assert.match(read('pages/Index.ets'), /@Watch\('syncHostAccount'\)/);
   assert.match(read('pages/PairingSheet.ets'), /pairing\.matched === true/);
   assert.match(read('components/AccountComputersSection.ets'), /devices\.status === 'unavailable'/);

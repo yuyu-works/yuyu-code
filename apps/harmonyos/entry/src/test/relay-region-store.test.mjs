@@ -1,4 +1,5 @@
 import test from 'node:test';
+import * as remoteText from '../main/ets/yuyu/YuyuRemoteText.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
@@ -602,6 +603,7 @@ const pageFactory = new Function(
   'relayRegions',
   'connectionSponsorStrings',
   'formatSponsorRouteLabel',
+  'accountUnreachableText',
   stripTypeScriptTypes(`class PageLogic {\n${methods.join('\n')}\n}`) + '\nreturn PageLogic;',
 );
 const PageLogic = pageFactory(
@@ -616,6 +618,7 @@ const PageLogic = pageFactory(
   setup().store,
   connectionSponsorStrings,
   kit.formatSponsorRouteLabel,
+  remoteText.accountUnreachableText,
 );
 const strings = {
   language: 'en',
@@ -650,6 +653,7 @@ function pageLogic(regionStore = setup().store) {
     regionStore,
     connectionSponsorStrings,
     kit.formatSponsorRouteLabel,
+    remoteText.accountUnreachableText,
   );
   const view = new Logic();
   view.strings = { ...strings };
@@ -3269,4 +3273,21 @@ test('after restart the first dial uses the saved region credential with the acc
   silent.resolve({ status: 503, responseCode: 503, body: '{}' });
   assert.ok(calls[0]?.[0] === near && calls[0][1], 'restart missed the nearby relay on the first dial');
   assert.equal((await attempt).reason, 'offline');
+});
+
+test('the account service failure reaches the connection summary in both languages', async () => {
+  const f = setup();
+  const { host, relay } = await relayHost(13);
+  await f.store.registerOwnRelays([relay]);
+  await f.identify([host]);
+  const view = pageLogic(f.store);
+  const failed = { ...host, signal: 'unreachable', connectionReason: 'account_unreachable' };
+  for (const [language, label] of [['en', "Can't reach the account service"], ['zh-CN', '连不上账号服务']]) {
+    view.strings = { ...strings, language };
+    const summary = hosts => view.constructor.summaryOf({ status: 'signedIn' }, view.regions, hosts, view.strings);
+    assert.equal(summary([failed]), label);
+    assert.equal(view.reachLabel(failed), label);
+    assert.equal(summary([{ ...failed, connectionReason: undefined }]), "Can't reach");
+    assert.equal(summary([failed, { connection: 'relay' }]), 'Connected');
+  }
 });
