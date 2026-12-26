@@ -228,6 +228,8 @@ export class HostFilesState {
       return await client.call(request, bytes);
     } catch (error) {
       const reason = (error as CallFailure).code ?? (error as Error).message;
+      // HostLink rejects a write with offline before it reaches the wire.
+      if (request.method === 'fs.write' && reason === 'offline') throw new Error('offline');
       if (this.current(visit) && ['offline', 'host_offline', 'host_restarted', 'timeout', 'Request cancelled',
         'Request timed out', 'transport', 'invalid_message'].includes(reason)) {
         this.uncertain = true;
@@ -321,10 +323,11 @@ export class HostFilesState {
 
   editor(entry: HostFsEntry): FileEditorIO {
     const folder = this.path;
+    const path = entry.path;
     let conflict = -1;
     const check = (): HostSessions => {
-      if (!this.current(this.visit) || this.path !== folder || !entry.writable || !entry.readable ||
-          !this.listed || !this.entries.some((row: HostFsEntry): boolean => row.path === entry.path)) {
+      // A refreshed listing can fail or omit this file. The host checks the saved version.
+      if (!this.current(this.visit) || this.path !== folder || hostFolderJoin(folder, entry.name) !== path) {
         throw new Error('offline');
       }
       return this.store.requireHostClient(this.host);
@@ -334,22 +337,24 @@ export class HostFilesState {
         conflict = -1;
         const visit = this.visit;
         const client = check();
-        const content = (await client.call(client.wire.fsRead(entry.path, true))).fileContent;
-        if (!this.current(visit) || content?.path !== entry.path || content.kind !== 'text' ||
+        const content = (await client.call(client.wire.fsRead(path, true))).fileContent;
+        if (!this.current(visit) || content?.path !== path || content.kind !== 'text' ||
             content.editable !== true || content.text === undefined || !content.version) throw new Error('readOnly');
         return content;
       },
       write: async (text: string, version: string | null): Promise<FileWritten> => {
         const visit = this.visit;
-        if (version === null ? conflict !== visit : !version) throw new Error('version');
-        conflict = -1;
         const client = check();
+        if (version === null && conflict !== visit) throw new Error('retrySave');
+        if (version !== null && !version) throw new Error('version');
+        conflict = -1;
         try {
-          const update = await this.mutate(visit, client, client.wire.fsWrite(entry.path, text, version));
+          const update = await this.mutate(visit, client, client.wire.fsWrite(path, text, version));
           const receipt = parseHostFsWrite(update.result);
           if (!this.current(visit) || !receipt) throw new Error('unconfirmed');
           return receipt;
         } catch (error) {
+          if ((error as Error).message === 'offline') throw error;
           if (version !== null && this.current(visit) && isFileConflictError(error)) conflict = visit;
           if (!this.current(visit) || this.uncertain) throw new Error('unconfirmed');
           throw error;
