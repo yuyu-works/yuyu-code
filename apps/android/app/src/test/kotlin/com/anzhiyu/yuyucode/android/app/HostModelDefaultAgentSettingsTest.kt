@@ -68,6 +68,13 @@ class HostModelDefaultAgentSettingsTest {
             "sessions.prepare", "sessions.create" -> {
                 writes += method to params
                 val id = params.getValue("agentId").jsonPrimitive.content
+                if (method == "sessions.prepare") {
+                    val starting = agents.single { it.id == id }.copy(state = "starting")
+                    val payload = YuyuJson.parseToJsonElement(
+                        """{"type":"agent.status","status":${YuyuJson.encodeToJsonElement(starting)}}""",
+                    ) as JsonObject
+                    _events.emit(HostEvent(name = "agent.status", payload = payload))
+                }
                 YuyuJson.parseToJsonElement("""{"id":"held-$id","agentId":"$id","projectPath":"/test","status":"ready"}""")
             }
             "sessions.list" -> YuyuJson.encodeToJsonElement(emptyList<SessionSummary>())
@@ -285,7 +292,10 @@ class HostModelDefaultAgentSettingsTest {
             assertEquals("""{"patch":{"general":{"defaultAgent":"codex~b"}}}""", channel.writes.single().second.toString())
             val selected = requireNotNull(sessionStartAgent(host.state.value, null))
             val prepared = host.client.prepareSession(selected, null)
-            host.client.createSession(selected, null, prompt = emptyList(), preparedId = prepared.id)
+            assertEquals("starting", host.state.value.agents.single { it.id == b.id }.state)
+            val sending = requireNotNull(sessionStartAgent(host.state.value, null))
+            assertEquals(b.id, sending)
+            host.client.createSession(sending, null, prompt = emptyList(), preparedId = prepared.id)
             assertEquals(listOf("settings.update", "sessions.prepare", "sessions.create"), channel.writes.map { it.first })
             assertTrue(channel.writes.takeLast(2).all { it.second.getValue("agentId").jsonPrimitive.content == b.id })
             assertEquals("held-codex~b", channel.writes.last().second.getValue("preparedId").jsonPrimitive.content)

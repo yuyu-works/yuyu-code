@@ -1572,7 +1572,8 @@ data class AgentStatus(
 
     fun eligibleForDefault(disabledIds: Set<String>): Boolean =
         isListed && canStart && hidden != true && uninstalled != true && id !in disabledIds &&
-            (state == "available" || state == "ready") && cli?.installed?.problem?.kind != "too-old" &&
+            (state == "available" || state == "ready" || state == "starting") &&
+            cli?.installed?.problem?.kind != "too-old" &&
             credentialExpired != true && signIn != "expired" && signIn != "required" &&
             subscription?.stopped == null && (officialDisabled != true || hasUsableProvider == true)
 
