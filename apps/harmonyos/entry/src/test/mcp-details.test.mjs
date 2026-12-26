@@ -457,3 +457,15 @@ test('the sixth tool opens the searchable MCP tools list', () => {
   all(page, 'TextInput')[0].onChange[0]('Tool5');
   assert.doesNotMatch(textOn(page), /Tool4/);
 });
+
+test('MCP agent costs distinguish full tools, names and the gateway', () => {
+  const { page } = detail();
+  page.insight = { tools: [], agents: [
+    { agentId: 'one', tokens: 320, carry: 'full' },
+    { agentId: 'two', tokens: 26, carry: 'names' },
+    { agentId: 'three', tokens: 999, carry: 'gateway' },
+  ] };
+  const words = textOn(page);
+  assert.match(words, /First agent.*320 tok.*two.*Names only.*26 tok.*three.*Gateway/);
+  assert.doesNotMatch(words, /999/);
+});

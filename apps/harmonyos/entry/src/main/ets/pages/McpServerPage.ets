@@ -21,6 +21,7 @@ import {
 import type {
   CommunityListingDetail,
   MarketplaceDiscoverItem,
+  McpAgentCost,
   McpCallRecord,
   McpCheck,
   McpConfigSource,
@@ -289,6 +290,17 @@ export struct McpServerPage {
 
   private hostAgents(): LiveAgent[] {
     return this.store.hostAgentsByHost[this.hostId] ?? [];
+  }
+
+  private agentName(id: string): string {
+    return this.hostAgents().find((agent: LiveAgent): boolean => agent.id === id)?.name || id;
+  }
+
+  private agentCost(cost: McpAgentCost): string {
+    const words = marketControls(this.strings.language);
+    if (cost.carry === 'gateway') return words.mcpGateway;
+    const tokens = this.ms().tokensPerTurn.replace('{n}', String(cost.tokens));
+    return cost.carry === 'names' ? `${words.mcpNamesOnly} · ${tokens}` : tokens;
   }
 
   private hostAgentIds(): string[] {
@@ -1455,6 +1467,27 @@ export struct McpServerPage {
       .width('100%')
       .alignItems(HorizontalAlign.Start);
 
+      if (this.insight?.agents?.length) {
+        Column({ space: 8 }) {
+          ForEach(this.insight.agents, (cost: McpAgentCost) => {
+            Row({ space: 8 }) {
+              Text(this.agentName(cost.agentId))
+                .fontSize(scaledFont(13, this.store.textSizeIndex))
+                .fontColor(this.palette.ink2)
+                .layoutWeight(1);
+              Text(this.agentCost(cost))
+                .fontSize(scaledFont(12, this.store.textSizeIndex))
+                .fontColor(this.palette.ink3);
+            }
+            .width('100%');
+          }, (cost: McpAgentCost): string => JSON.stringify([cost, this.agentName(cost.agentId), this.strings.language]));
+        }
+        .width('100%')
+        .padding(14)
+        .borderRadius(16)
+        .backgroundColor(this.palette.card);
+      }
+
       // 3. Tools card
       Column({ space: 6 }) {
         Text(`${this.mks().mcpToolsSection}${this.totalToolCount() > 0 ? ` (${this.totalToolCount()})` : ''}`)
@@ -1841,8 +1874,7 @@ export struct McpServerPage {
   }
 
   private callSource(call: McpCallRecord): string {
-    const agent = this.hostAgents().find((item: LiveAgent): boolean => item.id === call.agentId);
-    const source = call.app || agent?.name || call.agentId || call.folder;
+    const source = call.app || (call.agentId ? this.agentName(call.agentId) : call.folder);
     const time = new Date(call.at).toLocaleTimeString();
     return source ? `${time} · ${source}` : time;
   }

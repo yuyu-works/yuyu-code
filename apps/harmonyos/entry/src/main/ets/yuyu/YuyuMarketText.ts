@@ -66,6 +66,8 @@ export interface MarketControls {
   replacePlugin: string;
   replace: string;
   callsReadFailed: string;
+  mcpNamesOnly: string;
+  mcpGateway: string;
   range30d: string;
   noComparableVersion: string;
   serverChanged: string;
@@ -101,6 +103,8 @@ const CONTROLS_EN: MarketControls = {
   replace: "Replace",
   replacePlugin: "Replaces the installed plugin",
   callsReadFailed: "Could not load tool calls.",
+  mcpNamesOnly: "Names only",
+  mcpGateway: "Gateway",
   range30d: "30d",
   noComparableVersion: "No comparable version is available for this server.",
   serverChanged: "Couldn’t verify the MCP configuration. Check the computer and try again.",
@@ -136,6 +140,8 @@ const CONTROLS_ZH: MarketControls = {
   replace: "替换",
   replacePlugin: "将替换已安装的插件",
   callsReadFailed: "读取工具调用记录失败。",
+  mcpNamesOnly: "仅工具名称",
+  mcpGateway: "经网关",
   range30d: "30 天",
   noComparableVersion: "这个服务没有可供比较的版本。",
   serverChanged: "无法核对 MCP 配置，请检查电脑后重试。",
