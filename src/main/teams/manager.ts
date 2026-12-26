@@ -5097,6 +5097,7 @@ export class TeamManager {
     if (!account) return { ok: false, code: 'unauthorized' }
     const local = await this.readLocal(account, teamId)
     if (local.keysUnread) return { ok: false, code: 'keyring_unavailable' }
+    if (isLocked(local.localState)) return { ok: false, code: 'scope_locked' }
     const { secrets } = local
     const pending = secrets?.pendingEnrollment
     if (!secrets || pending?.requestId !== requestId || !pending.revealed) {

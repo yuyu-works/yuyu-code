@@ -4290,6 +4290,22 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     })
   })
 
+  it('refuses answers to the safety code while the team is paused', async () => {
+    const { computer, teamId, requestId, secrets } = await newComputer('my other one')
+    server.tamperSasChallengeNonce = toBase64(randomBytes(16))
+    await computer.syncTeam(server.instanceId, teamId)
+    expect(summaryOf(computer, teamId)?.lockState.level).toBe('alarm')
+    for (const matches of [true, false]) {
+      expect(await computer.answerSafetyCode(teamId, requestId, matches)).toEqual({
+        ok: false,
+        code: 'scope_locked',
+      })
+    }
+    const pending = (await secrets())!.pendingEnrollment!
+    expect(pending.requestId).toBe(requestId)
+    expect(pending.codeConfirmed).toBeFalsy()
+  })
+
   it('says what keeps out a member who said no after the approval', async () => {
     const { owner, computer, teamId, requestId, approve } = await newComputer('from an open invite')
     await approve()
