@@ -652,6 +652,10 @@ export struct ChangesPage {
               if (this.selectedCommit.body.trim().length > 0) {
                 Text(this.selectedCommit.body).fontSize(13).fontColor(this.palette.ink2).width('100%').padding({ bottom: 6 });
               }
+              if (this.selectedCommit.files.length === 0) {
+                Text(yuyuUiCopy(this.language).gitEmptyCommit).fontSize(14).fontColor(this.palette.ink2)
+                  .width('100%').padding({ top: 12, bottom: 12 });
+              }
               ForEach(this.selectedCommit.files, (file: GitChangedFileItem, idx: number) => {
                 Row({ space: 8 }) {
                   Text(this.statusLetter(file.status))

@@ -64,3 +64,12 @@ test('retry reads changes without fetching a remote, replaying a write or showin
   await page.reloadAll();
   assert.match(textOn(page), /Not a Git repository/);
 });
+
+test('an empty commit still shows its subject and explicitly reports no changed files', async () => {
+  const { page } = changes();
+  await tick();
+  page.selectedCommit = { oid: 'abc1234', subject: 'Empty commit', authorName: 'Person', body: '', files: [] };
+  assert.match(textOn(page), /Empty commit.*This commit changes no files/);
+  page.language = 'zh-CN';
+  assert.match(textOn(page), /这次提交没有改动文件/);
+});

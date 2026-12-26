@@ -27,6 +27,7 @@ export interface YuyuUiCopy {
   githubClosedBy: string;
   githubNotPlanned: string;
   gitLoadFailed: string;
+  gitEmptyCommit: string;
   gitRefresh: string;
   prChecksCompact: string;
   prChecksSummary: string;
@@ -113,6 +114,7 @@ const EN: YuyuUiCopy = {
   keepsHistoricalSessions: 'Keeps {n} historical sessions',
   deletesHistoricalSessions: 'Deletes {n} historical sessions',
   gitLoadFailed: 'Could not load changes.',
+  gitEmptyCommit: 'This commit changes no files.',
   gitRefresh: 'Refresh',
   prChecksCompact: '{passed} passed / {failed} failed',
   prApproved: 'Approved',
@@ -206,6 +208,7 @@ const ZH: YuyuUiCopy = {
   keepsHistoricalSessions: '保留 {n} 个历史会话',
   deletesHistoricalSessions: '删除 {n} 个历史会话',
   gitLoadFailed: '未能载入改动。',
+  gitEmptyCommit: '这次提交没有改动文件。',
   gitRefresh: '刷新',
   prChecksCompact: '{passed} 项通过 / {failed} 项失败',
   prApproved: '已批准',
