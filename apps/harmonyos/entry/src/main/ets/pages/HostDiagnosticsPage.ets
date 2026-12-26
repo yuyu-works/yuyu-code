@@ -148,6 +148,7 @@ export struct HostDiagnosticsPage {
                       text: this.proxyUrlDraft,
                       placeholder: hostAdminStrings(this.strings.language).proxyUrlPlaceholder,
                     })
+                      .placeholderColor(this.palette.faint)
                       .height(40).borderRadius(10).backgroundColor(this.palette.subtle)
                       .fontFamily(MONO_FONT_FAMILY).fontSize(scaledFont(13, this.store.textSizeIndex))
                       .fontColor(this.palette.ink).layoutWeight(1)

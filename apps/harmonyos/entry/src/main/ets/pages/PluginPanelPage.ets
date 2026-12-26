@@ -632,6 +632,7 @@ export struct PluginPanelPage {
                 text: this.formStrings[field.key] ?? '',
                 placeholder: field.placeholder ?? '',
               })
+                .placeholderColor(this.palette.faint)
                 .fontSize(14)
                 .fontColor(this.palette.ink)
                 .backgroundColor(this.palette.card)

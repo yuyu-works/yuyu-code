@@ -1266,6 +1266,7 @@ export struct GenUiCard {
             text: this.readString(node.bind, node.value ?? ''),
             placeholder: node.placeholder ?? '',
           })
+            .placeholderColor(this.palette.faint)
             .fontSize(scaledFont(13.5, this.textSizeIndex))
             .fontColor(this.palette.ink)
             .backgroundColor(this.palette.subtle)
@@ -1280,6 +1281,7 @@ export struct GenUiCard {
             text: this.readString(node.bind, node.value ?? ''),
             placeholder: node.placeholder ?? '',
           })
+            .placeholderColor(this.palette.faint)
             .type(node.type === 'number_input' ? InputType.NUMBER_DECIMAL : InputType.Normal)
             .fontSize(scaledFont(13.5, this.textSizeIndex))
             .fontColor(this.palette.ink)
@@ -1312,6 +1314,7 @@ export struct GenUiCard {
           text: this.readString(node.bind, node.value ?? ''),
           placeholder: node.placeholder ?? '',
         })
+          .placeholderColor(this.palette.faint)
           .fontSize(scaledFont(13.5, this.textSizeIndex))
           .fontColor(this.palette.ink)
           .backgroundColor(this.palette.subtle)

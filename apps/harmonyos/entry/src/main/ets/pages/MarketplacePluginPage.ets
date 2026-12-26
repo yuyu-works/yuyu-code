@@ -531,6 +531,7 @@ export struct MarketplacePluginPage {
             text: this.secretDrafts[setting.key] ?? '',
             placeholder: hostAdminStrings(this.strings.language).pluginsSecretPlaceholder,
           })
+            .placeholderColor(this.palette.faint)
             .type(InputType.Password)
             .height(38)
             .borderRadius(12)
@@ -574,6 +575,7 @@ export struct MarketplacePluginPage {
             text: this.textDrafts[setting.key] ?? p.values[setting.key]?.textValue ?? setting.defaultText ?? '',
             placeholder: setting.defaultText ?? '',
           })
+            .placeholderColor(this.palette.faint)
             .height(38)
             .borderRadius(12)
             .backgroundColor(this.palette.subtle)

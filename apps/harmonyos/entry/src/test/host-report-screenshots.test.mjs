@@ -134,6 +134,38 @@ test('covered reports keep the chosen logs, reviewed shots and both bundles thro
   }
 });
 
+test('refilling a covered report keeps its preview until the form actually changes', async () => {
+  for (const settings of [false, true]) {
+    const { visible, cover, back } = reportStack(false, settings);
+    const page = visible();
+    page.description = 'Screen went blank';
+    page.rangeKind = 'today';
+    page.includeLog = false;
+    page.draftError = 'Example';
+    page.candidate = 'Suggestion';
+    await page.buildBundle();
+    const { phone, builtReport } = page;
+    assert.ok(phone);
+    cover();
+    const restored = back();
+    const [description, error] = all(restored, 'TextArea');
+    description.onChange[0](restored.description);
+    assert.equal(restored.phone, phone);
+    error.onChange[0](restored.draftError);
+    assert.equal(restored.candidate, 'Suggestion');
+    const toggles = all(restored, 'Toggle');
+    toggles[0].onChange[0](restored.includeComputer);
+    toggles[1].onChange[0](restored.includeLog);
+    controls(restored).find(button => button.label === 'Today').press();
+    assert.equal(restored.phone, phone);
+    assert.equal(restored.builtReport, builtReport);
+    if (settings) toggles[1].onChange[0](true);
+    else description.onChange[0]('Changed');
+    assert.equal(restored.phone, null);
+    assert.equal(restored.builtReport, null);
+  }
+});
+
 test('covered reports stay with their route and computer and expire on back or account replacement', async () => {
   const { visible, shell, cover, back, env } = reportStack();
   shell.store.hosts.push({ id: 'second', name: 'Office' });
@@ -196,7 +228,10 @@ test('covered reports accept late receipts without resending or keeping a submit
         assert.equal(restored.phone, null);
         assert.equal(restored.builtReport, null);
         assert.equal(restored.shots.length, 0);
-        restored.onBack();
+        cover();
+        const returned = back();
+        assert.match(textOn(returned), /Report sent.*KR-123ABC/);
+        controls(returned).find(button => button.label === 'Done').press();
         cover();
         shell.openHostManage('host', 'report');
         assert.equal(visible().submitted, null);
@@ -231,6 +266,49 @@ test('covered reports keep both receipt numbers without storing the bundle or sh
     assert.equal(route.reportReceipt, undefined);
     if (changeAccount) assert.doesNotMatch(textOn(restored), /KR-/);
     else assert.match(textOn(restored), /KR-123ABC.*KR-7F3K2Q/);
+  }
+});
+
+test('themed report placeholders stay readable and Done leaves no confirmation on the route', async () => {
+  const { page } = report('host');
+  page.palette = { ink2: '#aaaaaa' };
+  assert.deepEqual(all(page, 'TextArea').map(area => area.placeholderColor?.[0]), [page.palette.ink2, page.palette.ink2]);
+  const route = {};
+  page.reportRoute = () => route;
+  await page.buildBundle();
+  await page.submitBundle();
+  controls(page).find(button => button.label === 'Done').press();
+  page.aboutToDisappear();
+  assert.equal(route.reportDraft, undefined);
+  assert.equal(route.reportReceipt, undefined);
+});
+
+test('both report entry points retain only the confirmation on repeated covers until the account changes', async () => {
+  for (const settings of [false, true]) {
+    const { visible, cover, back, env, shell, calls } = reportStack(true, settings);
+    const page = visible();
+    const route = page.reportRoute();
+    page.description = 'Original';
+    page.includeComputer = true;
+    await page.buildBundle();
+    await page.submitBundle();
+    for (let i = 0; i < 2; i++) {
+      cover();
+      assert.equal(route.reportDraft, undefined);
+      assert.ok(route.reportReceipt);
+      assert.deepEqual(Object.keys(route.reportReceipt).sort(), ['computerReceipt', 'hostId', 'id', 'owner']);
+      const restored = back();
+      assert.match(textOn(restored), /KR-123ABC.*KR-7F3K2Q/);
+      assert.equal(restored.description, '');
+      assert.equal(restored.phone, null);
+      assert.equal(restored.builtReport, null);
+    }
+    assert.deepEqual(calls.map(call => call[0]), ['build', 'host', 'phone']);
+    cover();
+    env.accountSession.sessionGeneration++;
+    shell.syncHostAccount();
+    assert.equal(route.reportReceipt, undefined);
+    assert.equal(back().submitted, null);
   }
 });
 
