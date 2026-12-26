@@ -1,5 +1,6 @@
 import test from 'node:test';
 import { HostCallError, HostRequestNotStarted } from '../main/ets/state/HostSessions.ts';
+import { parseBotHostTargets } from '../main/ets/state/BotProtocol.ts';
 import { setImmediate } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import * as kit from '@yuyu/kit';
@@ -1153,6 +1154,35 @@ test('a current project must match the selected computer as well as the exact pa
     assert.deepEqual(calls[0], ['projects', 'a', true]);
     assert.equal(page.created, path === '/repo');
     if (path !== '/repo') assert.match(page.createError, /repo/);
+  }
+});
+
+test('only a readable list on the online project computer can rule out a grant', async () => {
+  for (const state of ['asleep', 'missing', 'unreadable', 'incomplete', 'unsupported', 'timeout', 'empty']) {
+    const { page, calls } = proposalForm();
+    const grant = { kind: 'project', hostId: 'b', path: '/repo', level: 'read' };
+    page.grants = [grant];
+    const target = { hostId: 'b', online: state !== 'asleep', projects: [] };
+    if (state === 'unreadable') delete target.projects;
+    if (state === 'incomplete') target.projects.push({ name: 'Repo' });
+    page.store.targets = parseBotHostTargets(state === 'missing' ? [] : [target]);
+    if (state === 'unsupported' || state === 'timeout') {
+      page.prefill = null;
+      page.store.requireHostClient = () => ({
+        wire: { request: method => method },
+        async call() {
+          if (state === 'unsupported') throw new HostCallError('unknown_method', 'old');
+          throw new Error('timeout');
+        },
+      });
+    }
+    await page.submitCreate();
+    await setImmediate();
+    assert.equal(page.created, state !== 'empty', state);
+    assert.equal(calls.filter(([kind]) => kind === 'create').length, state === 'empty' ? 0 : 1, state);
+    assert.deepEqual(page.grants, [grant]);
+    if (state === 'empty') assert.match(page.createError, /repo/);
+    else assert.equal(page.createError, '', state);
   }
 });
 
