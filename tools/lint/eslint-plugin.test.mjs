@@ -8,8 +8,11 @@
 // window drawn on frames of its own.
 import { RuleTester } from 'eslint'
 import tseslint from 'typescript-eslint'
-import { describe, it } from 'vitest'
 import { rules } from './eslint-plugin.mjs'
+
+const { describe, it } = process.env.NODE_TEST_CONTEXT
+  ? await import('node:test')
+  : await import('vitest')
 
 RuleTester.describe = describe
 RuleTester.it = it
@@ -482,5 +485,52 @@ tester.run('one-beat', rules['one-beat'], {
     loose('function step() { draw(); frame = window.requestAnimationFrame(step) }', 'frames'),
     loose('element.animate(frames, { duration: 900, iterations: Infinity })', 'endless'),
     loose("const spin = { repeat: Infinity, ease: 'linear' }", 'endless'),
+  ],
+})
+
+const fixed = 'await new Promise((resolve) => setTimeout(resolve, 50))'
+const budget = { filename: 'sample.test.ts', options: [{ 'sample.test.ts': 1 }] }
+/** @param {string} code */
+const waits = (code) => ({ code, errors: [{ messageId: 'fixed' }] })
+
+tester.run('no-fixed-waits', rules['no-fixed-waits'], {
+  valid: [
+    'await new Promise((r) => setTimeout(r, 0))',
+    'await new Promise((r) => setImmediate(r))',
+    'await new Promise((r) => setTimeout(r, ms))',
+    'await new Promise((r) => { socket.once("ready", r); setTimeout(r, 50) })',
+    'await new Promise((resolve, reject) => setTimeout(reject, 500))',
+    'setTimeout(refresh, 100)',
+    'await sleep(0); await delay(ms)',
+    'const wait = (ms) => (now += ms); wait(100)',
+    'const wait = (n) => Array.from({ length: n }); wait(10)',
+    'await vi.advanceTimersByTimeAsync(50); vi.advanceTimersByTime(25)',
+    'await Promise.race([ready, new Promise((r) => setTimeout(r, 500))])',
+    'await Promise.race([ready, sleep(500).then(() => false)])',
+    'const timeout = sleep(500); await Promise.race([ready, timeout])',
+    `// real-time: exercise the system clock\n${fixed}`,
+    { ...budget, code: fixed },
+  ],
+  invalid: [
+    waits(fixed),
+    waits(`${fixed}; vi.useFakeTimers()`),
+    waits('vi.useFakeTimers(); await sleep(20)'),
+    waits('while (!ready()) await sleep(20)'),
+    waits('await new Promise<void>((r) => { setTimeout(() => r(), 10) })'),
+    waits('await act(() => new Promise((done) => setTimeout(done, 20)))'),
+    waits('const rest = (ms) => new Promise((r) => setTimeout(r, ms)); await rest(100)'),
+    waits('function wait(ms) { return new Promise((r) => setTimeout(r, ms)) } await wait(50)'),
+    waits('const ms = 100; await sleep(ms)'),
+    waits('await pause(10)'),
+    waits('await delay(20)'),
+    waits('await page.waitForTimeout(30)'),
+    waits("import { setTimeout as nap } from 'node:timers/promises'; await nap(40)"),
+    waits('// real-time:   \nawait sleep(20)'),
+    waits('// real-time: one line only\n\nawait sleep(20)'),
+    waits('// vi.useFakeTimers()\nawait sleep(20)'),
+    waits('await Promise.race([ready, work.then(async () => { await sleep(20) })])'),
+    waits('const delay = sleep(500); await Promise.race([ready, delay]); await delay'),
+    { ...budget, code: `${fixed}\nawait sleep(20)`, errors: [{ messageId: 'fixed', line: 2 }] },
+    { ...budget, filename: 'other.test.ts', ...waits(fixed) },
   ],
 })

@@ -631,3 +631,23 @@ test('a target removed by the route resolver during a trial gets no more pads or
   assert.equal(f.current.path, RELAY_URL);
   assert.equal(f.pads[0].round.closed, true);
 });
+
+test('a drain or late heartbeat skips the trial without restarting a handshake', async t => {
+  for (const reason of ['drain', 'heartbeat']) await t.test(reason, async () => {
+    const f = await session(t, { [RELAY_URL]: 300, [HK]: 800 }, { trials: true });
+    await f.until(() => f.dials[HK] === 1);
+    await f.pass(500);
+    if (reason === 'drain') f.current.drain();
+    else {
+      f.current.hangs = true;
+      f.link.connection.probe();
+      await f.pass(10);
+      assert.ok(f.link.connection.isPingPending);
+      f.link.compareEarly(f.link.connection);
+    }
+    await f.pass(350);
+    assert.equal(f.dials[HK], 1);
+    assert.equal(f.current.path, HK);
+    assert.equal(f.pads.length, 0);
+  });
+});
