@@ -354,3 +354,16 @@ test('never challenge unavailable permissions, or apply a late grant after a dif
   await change;
   assert.deepEqual(sent, []);
 });
+
+test('permission switches disclose the same access and password handling as the computer in both languages', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { page } = await computerSettings();
+  for (const language of ['en', 'zh-CN']) {
+    const file = new URL(`../../../../../src/shared/locales/${language}/settings.json`, import.meta.url);
+    const { general } = JSON.parse(readFileSync(file, 'utf8'));
+    page.strings = { language };
+    for (const field of ['agentPasswords', 'strictPermissions']) {
+      assert.equal(page.switchNote(field), general[field].description);
+    }
+  }
+});

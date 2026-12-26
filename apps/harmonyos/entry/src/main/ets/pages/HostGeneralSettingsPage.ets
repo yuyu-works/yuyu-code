@@ -201,8 +201,12 @@ export struct HostGeneralSettingsPage {
 
   private switchNote(field: GeneralSwitch): string {
     const zh = this.strings.language === 'zh-CN';
-    if (field === 'strictPermissions') return zh ? '执行只读以外的操作前先询问。' : 'Ask before any action beyond reading.';
-    if (field === 'agentPasswords') return zh ? '每次输入前仍会询问你。' : 'Agents still ask each time.';
+    if (field === 'strictPermissions') return zh ?
+      '开启后，智能体或 Bot 创建或修改 Bot、访问未授权项目、打开新网址、修改设置，或使用标签页、终端与定时任务前，都会先弹出确认卡片。关闭时仅拦截特别危险或不可逆的操作。' :
+      'Ask for confirmation before agents or Bots create or edit Bots, access unassigned projects, open new websites, change settings, or use tabs, terminals, or Routines. When off, only high-risk or irreversible actions ask.';
+    if (field === 'agentPasswords') return zh ?
+      '智能体可以输入你给它的或项目里写着的密码和验证码，比如测试账号的。它输入的内容会经过它的模型服务商。' :
+      'Agents type passwords and codes you gave them or the project holds, such as a test account’s. What they type goes through their model provider.';
     return zh ? '定期从远程仓库获取更新。' : 'Check remote repositories periodically for changes.';
   }
 
