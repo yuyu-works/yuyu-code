@@ -928,7 +928,7 @@ describe('BotChangeEntry grant display security and fidelity', () => {
     expect(rows[0]!.textContent).not.toContain('This Mac')
   })
 
-  it('retries a failed remote SSH vault load when hostScopeOpened fires, updating the card to the real name, and skips refetching when already loaded or never loaded', async () => {
+  it('refreshes both failed and loaded SSH vaults on reconnect but leaves unused hosts alone', async () => {
     const api = window.kettu as unknown as Record<string, unknown>
     const hadHosts = Object.prototype.hasOwnProperty.call(api, 'hosts')
     const prevHosts = api.hosts
@@ -936,6 +936,7 @@ describe('BotChangeEntry grant display security and fidelity', () => {
     const idleHostId = '33333333333333333333333333333333'
     try {
       let vaultFails = true
+      let serverName = 'Reconnected Prod'
       const vaultCalls: string[] = []
       const remoteRequest = vi.fn(async (targetHostId: string, method: string) => {
         if (method === 'sshVault.get') {
@@ -948,7 +949,7 @@ describe('BotChangeEntry grant display security and fidelity', () => {
                 {
                   id: 'ssh-reconn-1',
                   alias: 'reconn-box',
-                  name: 'Reconnected Prod',
+                  name: serverName,
                   host: '10.3.0.1',
                   port: 22,
                   username: 'ops',
@@ -1001,16 +1002,18 @@ describe('BotChangeEntry grant display security and fidelity', () => {
       expect(afterRow.textContent).not.toContain('Spoofed Name')
       expect(useSshVaultStore.getState().byHost[reconnectHostId]?.error).toBeNull()
 
-      // Subsequent reconnect after a successful load does not refetch SSH vault.
+      // A successful read before the disconnect does not include a later rename.
+      serverName = 'Renamed Prod'
       hostScopeOpened(reconnectHostId)
       await settle()
-      expect(vaultCalls).toEqual([reconnectHostId, reconnectHostId])
+      expect(vaultCalls).toEqual([reconnectHostId, reconnectHostId, reconnectHostId])
+      expect(factsList()!.querySelector('.kbh-grant__name')?.textContent).toBe(serverName)
 
       // A host whose SSH vault was never fetched is left alone on hostScopeOpened.
       scopeOfHost(idleHostId)
       hostScopeOpened(idleHostId)
       await settle()
-      expect(vaultCalls).toEqual([reconnectHostId, reconnectHostId])
+      expect(vaultCalls).toHaveLength(3)
     } finally {
       if (hadHosts) api.hosts = prevHosts
       else delete api.hosts
