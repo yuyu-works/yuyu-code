@@ -202,6 +202,8 @@ export const ISOLATED_UNIT_TESTS = [
   'src/remote-host/client-resume-expiry.test.ts',
   'src/remote-host/index.test.ts',
   'src/remote-host/main-relay-video.test.ts',
+  // Rapid allocations repeatedly collect the whole heap, including prior files' modules on shared threads.
+  'src/remote-host/rd-media/line.test.ts',
   'src/remote-host/rd-relay-regions.test.ts',
   'src/remote-host/relay-regions-rules.test.ts',
   'src/remote-host/start.test.ts',
