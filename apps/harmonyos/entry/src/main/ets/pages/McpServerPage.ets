@@ -46,7 +46,7 @@ import { McpToolReviewSheet } from '../components/McpToolReviewSheet';
 import { TurnDots } from '../components/TurnDots';
 import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
 import type { HostWireEvent, LiveAgent } from '../state/LiveSessions';
-import { buildDetectSignInParams, parseDetectedSignIn, buildMcpStopInstanceParams, parseMarketWireEvent } from '../state/McpProtocol';
+import { mcpInstallServers, buildDetectSignInParams, parseDetectedSignIn, buildMcpStopInstanceParams, parseMarketWireEvent } from '../state/McpProtocol';
 import { MarketplaceStrings, marketplaceStrings } from '../theme/MarketplaceStrings';
 import { mcpStrings, McpStrings } from '../theme/McpStrings';
 import { DARK_PALETTE, ThemePalette } from '../theme/Palette';
@@ -118,6 +118,7 @@ export struct McpServerPage {
 
   @State private tab: InspectorTab = 'overview';
   @State private loading: boolean = true;
+  @State private loadFailed: boolean = false;
   @State private server: McpLibraryServer | null = null;
   @State private check: McpCheck | undefined = undefined;
   @State private connection: McpMarketConnection | undefined = undefined;
@@ -268,17 +269,24 @@ export struct McpServerPage {
     this.connectSheetOpen = false;
   }
 
+  private async readLibrary(host: string): Promise<McpLibraryServer[] | null> {
+    return mcpInstallServers(await this.store.requestHost(host, 'settings.get', null));
+  }
+
   private async loadAll(): Promise<void> {
     const generation = ++this.loadGeneration;
-    if (this.hostId.length === 0 || this.serverId.length === 0) {
+    this.loadFailed = false;
+    this.errorText = '';
+    if (!this.hostId || !this.serverId || !this.store.hostOnline(this.hostId)) {
+      this.loadFailed = true;
       this.loading = false;
       return;
     }
     this.loading = true;
-    this.errorText = '';
+    const previous = this.server;
     try {
       const results = await Promise.all([
-        this.store.fetchMcpLibraryServers(this.hostId).catch((): McpLibraryServer[] => []),
+        this.readLibrary(this.hostId),
         this.store.fetchMcpChecks(this.hostId).catch((): Record<string, McpCheck> => ({})),
         this.store.fetchMcpConnections(this.hostId).catch((): Record<string, McpMarketConnection> => ({})),
         this.store.fetchMcpInsights(this.hostId, this.serverId).catch((): McpServerInsight[] => []),
@@ -291,7 +299,12 @@ export struct McpServerPage {
         this.store.fetchMcpHeldKeys(this.hostId).catch((): Record<string, string[]> | null => null),
       ]);
       if (!this.alive || generation !== this.loadGeneration) return;
+      if (previous !== this.server || this.saving) return;
       const servers = results[0];
+      if (!servers) {
+        this.loadFailed = true;
+        return;
+      }
       const found = servers.find((s: McpLibraryServer): boolean => s.id === this.serverId) ?? null;
       if (found?.spec.url !== this.server?.spec.url || found?.spec.type !== this.server?.spec.type) {
         this.resetSignIn();
@@ -314,8 +327,8 @@ export struct McpServerPage {
       this.lastCallAt = latest;
       const held = results[9];
       if (held !== null) this.heldKeys = held[this.serverId] ?? [];
-    } catch (err) {
-      if (this.alive) this.errorText = err instanceof Error ? err.message : String(err);
+    } catch {
+      if (this.alive && generation === this.loadGeneration && previous === this.server) this.loadFailed = true;
     } finally {
       if (this.alive && generation === this.loadGeneration) this.loading = false;
     }
@@ -2137,6 +2150,7 @@ export struct McpServerPage {
         .width(40)
         .height(40)
         .backgroundColor(this.palette.card)
+        .enabled(this.server !== null)
         .bindMenu(this.OverflowMenu);
       }
       .width('100%')
@@ -2150,6 +2164,16 @@ export struct McpServerPage {
           .fontColor(this.palette.danger)
           .padding({ left: 16, right: 16, bottom: 8 })
           .width('100%');
+      }
+
+      if (this.loadFailed) {
+        Column({ space: 12 }) {
+          Text(this.store.hostOnline(this.hostId) ? marketControls(this.strings.language).serverChanged
+            : marketControls(this.strings.language).installOffline)
+            .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink2)
+            .textAlign(TextAlign.Center);
+          Button(this.ms().retry).onClick((): void => { void this.loadAll(); });
+        }.width('100%').padding(20);
       }
 
       if (this.loading && this.server === null) {
@@ -2181,6 +2205,9 @@ export struct McpServerPage {
         .width('100%')
         .layoutWeight(1)
         .scrollBar(BarState.Off);
+      } else if (!this.loadFailed) {
+        Text(this.ms().serverRemoved).fontColor(this.palette.ink2)
+          .textAlign(TextAlign.Center).width('100%').layoutWeight(1);
       }
 
       // Separate zero-size sheet anchors

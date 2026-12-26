@@ -63,3 +63,55 @@ test('MCP switches stay disabled during a write and show the saved value on fail
   assert.equal(page.server.on, true);
   assert.match(textOn(page), /not saved/);
 });
+
+function library(store, read) {
+  Object.assign(store, {
+    fetchMcpLibraryServers: async () => protocol.parseMcpLibraryServersFromSettings(await read()),
+    requestHost: async (_host, method) => {
+      assert.equal(method, 'settings.get');
+      return read();
+    },
+    fetchMcpChecks: async () => ({}), fetchMcpConnections: async () => ({}),
+    fetchMcpInsights: async () => [], fetchMcpInstances: async () => [],
+    fetchMcpToolChanges: async () => [], fetchMcpKeys: async () => ({}),
+    fetchMcpTerminalRows: async () => [], fetchMcpCalls: async () => [], fetchMcpHeldKeys: async () => ({}),
+  });
+}
+
+test('MCP details retry failed reads and report removal only for a complete list', async () => {
+  const { page, store, server } = detail();
+  page.server = null;
+  library(store, async () => { throw new Error('timeout'); });
+  await page.loadAll();
+  assert.match(textOn(page), /Retry/);
+  store.hostOnline = () => false;
+  assert.match(textOn(page), /Computer disconnected/);
+  store.hostOnline = () => true;
+  library(store, () => ({ marketplace: { mcp: [server.raw] } }));
+  controls(page).find(c => c.label === 'Retry').press();
+  await settle();
+  assert.equal(page.server?.id, 'test');
+  library(store, () => ({}));
+  await page.loadAll();
+  assert.equal(page.server?.id, 'test');
+  assert.match(textOn(page), /Retry/);
+  library(store, () => ({ marketplace: { mcp: [] } }));
+  await page.loadAll();
+  assert.match(textOn(page), /Server removed/);
+  assert.doesNotMatch(textOn(page), /Retry/);
+});
+
+test('late MCP detail errors do not replace another computer', async () => {
+  const { page, store, server } = detail();
+  const late = Promise.withResolvers();
+  library(store, () => late.promise);
+  const pending = page.loadAll();
+  library(store, () => ({ marketplace: { mcp: [server.raw] } }));
+  page.hostId = 'B';
+  page.targetChanged();
+  await settle();
+  late.reject(new Error('timeout'));
+  await pending;
+  assert.equal(page.server?.id, 'test');
+  assert.doesNotMatch(textOn(page), /Retry|timeout/);
+});
