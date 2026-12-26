@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
 import { normalizeLoadedDraft } from '../main/ets/state/DraftTypes.ts';
+import { effectiveAppLanguageTag } from '../main/ets/state/LanguagePreferenceSync.ts';
 import { SessionSendCoordinator } from '../main/ets/state/SessionSendCoordinator.ts';
 import * as drafts from '../main/ets/state/ComposerDrafts.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
@@ -24,6 +25,7 @@ import {
   pairFailConfirmationTitleText,
   pairFailGenericTagText,
 } from '../main/ets/yuyu/YuyuPairingText.ts';
+import { rpcFailureWords } from '../main/ets/yuyu/YuyuServerCopy.ts';
 
 const testDir = dirname(fileURLToPath(import.meta.url));
 const pairVectors = JSON.parse(
@@ -134,6 +136,8 @@ test('AppStore wires pendingDiscovery on connect, live events, PairGroup batchin
     'HostCallError',
     'HostSessions',
     'normalizeLoadedDraft',
+    'effectiveAppLanguageTag',
+    'rpcFailureWords',
     'SessionSendCoordinator',
     'accountSession',
     'relayRegions',
@@ -151,6 +155,8 @@ test('AppStore wires pendingDiscovery on connect, live events, PairGroup batchin
     HostCallError,
     HostSessions,
     normalizeLoadedDraft,
+    effectiveAppLanguageTag,
+    rpcFailureWords,
     SessionSendCoordinator,
     { state: { status: 'signedIn', reading: { account: { id: 'acct-1' } } }, relayToken: async () => null },
     {
