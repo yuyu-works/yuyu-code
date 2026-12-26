@@ -1221,6 +1221,11 @@ export class AppStore implements BotGrantLabelStore {
   private takenBotAnswers: WeakSet<BotView> = new WeakSet();
   /** Computers whose own Bot list was read, so that a Bot missing from it is really gone. */
   private botListsRead: Set<string> = new Set();
+  // A retained connection can have overlapping list reads. Only a newer successful
+  // response supersedes one in flight, independently of the launcher account.
+  private listReadSequence: number = 0;
+  private lastBotList: WeakMap<HostSessions, number> = new WeakMap();
+  private lastProjectList: WeakMap<HostSessions, number> = new WeakMap();
   private notifiedBotRequestIds: Set<string> = new Set();
   private notifiedDeliverableRequestIds: Set<string> = new Set();
   sshServersByHost: Record<string, ManagedSshServer[]> = {};
@@ -3058,12 +3063,15 @@ export class AppStore implements BotGrantLabelStore {
     await Promise.all([
       (async (): Promise<void> => {
         try {
+          const request = ++this.listReadSequence;
           const res = await client.call(client.wire.listProjects());
-          if (this.clients.get(hostId) === client && owner === this.cardOwner?.() && res.projects !== undefined) {
-            this.hostProjectsByHost = recordSet(this.hostProjectsByHost, hostId, res.projects);
+          if (this.clients.get(hostId) === client && res.projects !== undefined) {
             this.projectsLoadedHosts = recordSet(this.projectsLoadedHosts, hostId, true);
+            if (request < (this.lastProjectList.get(client) ?? 0)) return;
+            this.lastProjectList.set(client, request);
+            this.hostProjectsByHost = recordSet(this.hostProjectsByHost, hostId, res.projects);
             this.saveListsToCache(hostId);
-            this.onCardProjects?.(hostId);
+            if (owner === this.cardOwner?.()) this.onCardProjects?.(hostId);
           }
         } catch (err) {
           if (this.isMethodUnavailable(err as Error)) {
@@ -5823,8 +5831,11 @@ export class AppStore implements BotGrantLabelStore {
           try {
             const owner = this.cardOwner?.();
             const askedAt = this.botChatsOrder.taken;
+            const request = ++this.listReadSequence;
             const update = await client.call(client.wire.listBots());
-            if (this.clients.get(id) !== client || owner !== this.cardOwner?.() || update.botList === undefined) return;
+            if (this.clients.get(id) !== client || update.botList === undefined ||
+              request < (this.lastBotList.get(client) ?? 0)) return;
+            this.lastBotList.set(client, request);
             const list = update.botList;
             if (hostBotsShowOrigamiSupport(list.bots)) {
               this.clearLegacyBotAvatarHost(id);
@@ -5833,7 +5844,7 @@ export class AppStore implements BotGrantLabelStore {
             const normalizedBots = list.bots.map((b: BotView): BotView =>
               this.normalizeVisibleBot(this.botChatsOrder.listed(b, askedAt)));
             this.bots = sortBotsHomeOrder(this.bots.filter((b: BotView): boolean => b.hostId !== id).concat(normalizedBots));
-            this.onCardBots?.(id);
+            if (owner === this.cardOwner?.()) this.onCardBots?.(id);
             this.botChatsOrder.keepOnly(this.bots);
             this.botRequests = this.botRequests.filter((r: BotRequest): boolean => r.hostId !== id)
               .concat(list.requests)
@@ -5905,13 +5916,16 @@ export class AppStore implements BotGrantLabelStore {
       })(),
       (async (): Promise<void> => {
         try {
+          const request = ++this.listReadSequence;
           const res = await client.call(client.wire.listProjects());
-          if (this.clients.get(hostId) === client && owner === this.cardOwner?.() && res.projects !== undefined) {
+          if (this.clients.get(hostId) === client && res.projects !== undefined) {
+            if (request < (this.lastProjectList.get(client) ?? 0)) return;
+            this.lastProjectList.set(client, request);
             const next: Record<string, LiveProject[]> = {};
             for (const k of Object.keys(this.hostProjectsByHost)) next[k] = this.hostProjectsByHost[k];
             next[hostId] = res.projects;
             this.hostProjectsByHost = next;
-            this.onCardProjects?.(hostId);
+            if (owner === this.cardOwner?.()) this.onCardProjects?.(hostId);
           }
         } catch { /* ignore */ }
       })(),

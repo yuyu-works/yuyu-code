@@ -5,14 +5,18 @@ import type { AccountViewState, Project } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import { notificationController } from '../state/NotificationController';
 import { securityLock } from '../state/SecurityLockStore';
-import type { CardChoice } from './HomeSnapshot';
+import type { CardChoice, HomeSnapshot } from './HomeSnapshot';
 import { cardKey } from './HomeItems';
 import { SessionCardFeed, SessionCardSink } from './SessionCardFeed';
-import { formData, cardUsesChinese, snapshotPath, selection, removeSelection, writeSelection } from './SessionCardData';
+import { formData, cardUsesChinese, snapshotPath, storedHome, selection, removeSelection, writeSelection } from './SessionCardData';
 
 class Launcher implements SessionCardSink {
   filesDir: string = '';
   scale: number = 1;
+
+  restore(name: string): HomeSnapshot | null {
+    return storedHome(this.filesDir, name);
+  }
 
   save(snapshot: Object | null, name: string): boolean {
     const path = snapshotPath(this.filesDir, name);
@@ -76,13 +80,16 @@ export function observeCardAccount(filesDir: string, scope: string, state: Accou
   scale: number = 1): void {
   launcher.scale = scale;
   launcher.filesDir = filesDir;
-  sessionCardFeed.observe(scope, state);
+  sessionCardFeed.observe(scope, state, showCardDetails());
+}
+
+function showCardDetails(): boolean {
+  const lock = securityLock.snapshot();
+  return !lock.enabled && !lock.locked && notificationController.snapshot().prefs.showDetails;
 }
 
 export function updateSessionCard(store: AppStore, freshHost?: string): void {
-  const lock = securityLock.snapshot();
-  const details = !lock.enabled && !lock.locked && notificationController.snapshot().prefs.showDetails;
-  sessionCardFeed.update(store.sessionCardHosts(), store.sessions, details, freshHost, cardUsesChinese(), store.bots,
+  sessionCardFeed.update(store.sessionCardHosts(), store.sessions, showCardDetails(), freshHost, cardUsesChinese(), store.bots,
     (id: string): Project[] => store.projectsForHost(id));
 }
 

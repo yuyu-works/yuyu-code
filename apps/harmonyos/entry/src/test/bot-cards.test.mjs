@@ -99,6 +99,11 @@ test('offline, deleted and changed-owner selections never silently fall back', (
   update([{ ...host, connection: 'offline' }, other]);
   assert.equal(view('Bot', chosenBot).hint, '电脑没连上');
   assert.equal(view('Project', chosenProject).hint, '电脑没连上');
+  update([host, other], [], []);
+  assert.equal(view('Bot', chosenBot).hint, '正在连接…');
+  assert.equal(view('Project', chosenProject).hint, '正在连接…');
+  feed.receivedBots('h');
+  feed.receivedProjects('h');
   update([host, other], bots.slice(0, 2), projects.slice(0, 2));
   assert.equal(view('Bot', chosenBot).hint, '这个 Bot 不在了，长按重选');
   assert.equal(view('Project', chosenProject).hint, '这个项目不在了，长按重选');
@@ -194,8 +199,7 @@ test('long press after unlock only opens the editor and a cancelled lookup stays
   assert.equal(feed.link({ formId: '../private' }), null);
 });
 
-test('choices are per published form, contain only IDs, survive redraws and are removed with the form', async () => {
-  const files = new Map();
+function launcher(files = new Map(), hide = false) {
   const fileIo = {
     accessSync: path => files.has(path), readTextSync: path => files.get(path), OpenMode: {},
     openSync: path => ({ fd: path }), closeSync() {}, unlinkSync: path => files.delete(path),
@@ -215,10 +219,15 @@ test('choices are per published form, contain only IDs, survive redraws and are 
   };
   const api = load('form/SessionWidget.ets', {
     ...data, fileIo, formProvider, utf8Encode, SessionCardFeed,
-    securityLock: { snapshot: () => ({ locked: false }) },
+    securityLock: { snapshot: () => ({ locked: false, enabled: hide }) },
     notificationController: { snapshot: () => ({ prefs: { showDetails: true } }) },
   });
   const store = { sessionCardHosts: () => [host, other], sessions, bots, projectsForHost: () => projects };
+  return { api, data, files, installed, shown, store };
+}
+
+test('choices are per published form, contain only IDs, survive redraws and are removed with the form', async () => {
+  const { api, data, files, installed, shown, store } = launcher();
   api.observeCardAccount('app', 'a', { status: 'signedOut' });
   const feed = api.sessionCardFeed;
   feed.receivedBots('h');
@@ -407,4 +416,182 @@ test('selections outside the default rows survive a cold redraw without caching 
   feed.setChoices(new Map());
   assert.doesNotMatch(files.get('Bot'), /many24/);
   assert.doesNotMatch(files.get('Project'), /Folder 24/);
+});
+
+for (const field of ['formId', 'cardId', 'ohos.extra.param.key.form_identity']) {
+  test('the edit Want accepts a string or numeric ' + field + ' and never overrides a row tap', async () => {
+    const { feed } = widget();
+    const seen = [];
+    const { ability, page, restored } = launch({
+      sessionCardFeed: feed, cardOptions: () => [],
+      async cardEditor(id, owner) {
+        seen.push(id);
+        return { formId: id, name: 'Project', owner };
+      },
+    }, { sessionCardFeed: feed });
+    Object.assign(page.store, { sessionCardHosts: () => [host], sessions });
+    page.account.status = 'signedOut';
+    page.aboutToAppear();
+    restored.resolve();
+    await settle();
+    for (const id of ['12345678901234567890', 12]) {
+      ability.onNewWant({ parameters: { [field]: id } });
+      page.consumeDeepLink();
+      await settle();
+      assert.equal(page.editCard?.formId, String(id));
+      page.closeCardEditor();
+    }
+    assert.deepEqual(seen, ['12345678901234567890', '12']);
+    for (const invalid of [-1, 2.5, true, '12/34', '12 '.repeat(9)]) {
+      ability.onNewWant({ parameters: { [field]: invalid } });
+      page.consumeDeepLink();
+      await settle();
+      assert.equal(page.editCard, null);
+    }
+    assert.equal(feed.link({ params: JSON.stringify({ [field]: 12 }) }).editFormId, '12');
+    assert.equal(feed.link({ [field]: '12', homeCard: 'bot/h/work' }).botId, 'work');
+  });
+}
+
+async function listApp() {
+  const { openApp } = await import('./app-store.mjs');
+  const { store } = openApp(new Map(), { hostBotsShowOrigamiSupport: () => false, sortBotsHomeOrder: list => list });
+  const client = store.clients.get('h1');
+  client.wire = { listProjects: () => 'projects', noProject: () => 'scratch', listBots: () => 'bots', listAgents: () => 'agents' };
+  let generation = 1;
+  const notifications = [];
+  Object.assign(store, {
+    cardOwner: () => generation, hostOnline: () => true, saveListsToCache() {},
+    refreshAgentOptions: async () => {}, refreshBotTargets: async () => {},
+    botChatsOrder: { taken: 0, listed: value => value, keepOnly() {} }, normalizeVisibleBot: value => value,
+    onCardProjects: id => notifications.push('projects/' + id), onCardBots: id => notifications.push('bots/' + id),
+  });
+  client.call = async method => {
+    if (method === 'projects') return { projects };
+    if (method === 'bots') return { botList: { bots: [bot('a', 'idle', 'h1')], requests: [], channels: [] } };
+    return {};
+  };
+  return { client, store, notifications, changeOwner() { generation++; } };
+}
+
+for (const method of ['refreshHostProjects', 'refreshHostBotMeta', 'refreshBots']) {
+  test(method + ' completes the app list but skips widget callbacks when the widget owner changes', async () => {
+    const { store, notifications, changeOwner } = await listApp();
+    const pending = store[method]('h1');
+    changeOwner();
+    await pending;
+    if (method === 'refreshBots') assert.equal(store.bots[0]?.id, 'a');
+    else assert.deepEqual(store.projectsForHost('h1'), projects);
+    if (method === 'refreshHostProjects') assert.equal(store.projectsLoadedHosts.h1, true);
+    assert.deepEqual(notifications, []);
+    await store[method]('h1');
+    assert.deepEqual(notifications.sort(), method === 'refreshBots' ? ['bots/h1', 'projects/h1'] : ['projects/h1']);
+  });
+}
+
+test('failed list reads never announce an empty list, and the next successful read still notifies', async () => {
+  const { client, store, notifications } = await listApp();
+  const request = client.call;
+  client.call = async () => { throw new Error('offline'); };
+  await Promise.all([store.refreshHostProjects('h1'), store.refreshBots('h1')]);
+  assert.deepEqual(notifications, []);
+  client.call = async () => ({});
+  await Promise.all([store.refreshHostProjects('h1'), store.refreshBots('h1')]);
+  assert.deepEqual(notifications, []);
+  client.call = request;
+  await store.refreshBots('h1');
+  assert.deepEqual(notifications.sort(), ['bots/h1', 'projects/h1']);
+});
+
+const listForms = ['Bot', 'Bots', 'Project', 'Projects'];
+
+function startLists() {
+  const { api, data, files, store } = launcher();
+  const account = { status: 'signedIn', reading: { account: { id: 'one' } } };
+  api.observeCardAccount('app', 'a', account);
+  api.sessionCardFeed.receivedBots('h');
+  api.sessionCardFeed.receivedProjects('h');
+  api.updateSessionCard(store, 'h');
+  const saved = () => listForms.map(name => files.get(data.snapshotPath('app', name)));
+  assert.ok(saved().every(value => value.includes('Private')));
+  return { api, files, account, saved };
+}
+
+test('a same-owner cold launch waits for the lists without replacing the last visible rows', async () => {
+  const { files, account, saved } = startLists();
+  const previous = saved();
+  const { api, store, shown, installed } = launcher(files);
+  installed.set('16', 'Bots');
+  installed.set('17', 'Projects');
+  api.observeCardAccount('app', 'a', { status: 'loading' });
+  api.updateSessionCard(store);
+  assert.deepEqual(saved(), previous);
+  api.observeCardAccount('app', 'a', account);
+  const offline = { ...host, connection: 'offline' };
+  const blank = { sessionCardHosts: () => [offline], sessions: [], bots: [], projectsForHost: () => [] };
+  api.updateSessionCard(blank);
+  await settle();
+  assert.deepEqual(saved(), previous);
+  for (const id of ['11', '13', '16', '17']) assert.ok(shown.get(id).rows.length);
+  const feed = api.sessionCardFeed;
+  assert.equal(feed.destination(feed.link({ homeCard: 'bot/h/ask' }), [host], [], 'en'), null);
+  api.updateSessionCard(store, 'h');
+  assert.deepEqual(saved(), previous);
+  feed.receivedBots('h');
+  api.updateSessionCard({ ...store, bots: [] });
+  assert.equal(readHome(saved()[0]).bots.length, 0);
+  assert.deepEqual(saved().slice(2), previous.slice(2));
+  feed.receivedProjects('h');
+  api.updateSessionCard({ ...store, bots: [], projectsForHost: () => [] });
+  assert.ok(saved().every(raw => !raw.includes('Private')));
+});
+
+test('cold list snapshots never restore other accounts, hidden names or corrupt data', async () => {
+  for (const mode of ['switch', 'lock', 'corrupt']) {
+    const { files, account } = startLists();
+    const { api, data, shown, store } = launcher(files, mode === 'lock');
+    if (mode === 'corrupt') {
+      for (const name of listForms) files.set(data.snapshotPath('app', name), '{"title":"Private"}');
+    }
+    const next = mode === 'switch' ? { status: 'signedIn', reading: { account: { id: 'two' } } } : account;
+    api.observeCardAccount('app', 'a', next);
+    await settle();
+    assert.doesNotMatch(JSON.stringify([...files.values(), ...shown.values()]), /Private/);
+    api.updateSessionCard(store);
+    await settle();
+    assert.doesNotMatch(JSON.stringify([...files.values(), ...shown.values()]), /Private/);
+  }
+});
+
+test('disconnection and reconnect without fresh replies preserve the rows and do not assert empty lists', () => {
+  const { files, update, feed, view } = widget();
+  const previous = listForms.map(name => files.get(name));
+  update([{ ...host, connection: 'offline' }], [], []);
+  assert.deepEqual(listForms.map(name => files.get(name)), previous);
+  update([host], [], []);
+  assert.deepEqual(listForms.map(name => files.get(name)), previous);
+  update([host], [], [], false);
+  for (const name of listForms) assert.doesNotMatch(files.get(name), /Private/);
+  feed.receivedBots('h');
+  feed.receivedProjects('h');
+  update([host], [], []);
+  for (const name of listForms) assert.match(view(name).hint, /还没有/);
+  update([{ ...host, connection: 'offline' }], [], []);
+  for (const name of listForms) assert.equal(view(name).hint, '打开鱼鱼 Code 更新');
+});
+
+test('a newer Bot metadata read cannot leave a concurrent project refresh loading', async () => {
+  const { client, store, changeOwner, notifications } = await listApp();
+  const gate = Promise.withResolvers();
+  const request = client.call;
+  client.call = method => method === 'projects' ? gate.promise : request(method);
+  const pending = store.refreshHostProjects('h1');
+  changeOwner();
+  client.call = request;
+  await store.refreshHostBotMeta('h1');
+  gate.resolve({ projects: [] });
+  await pending;
+  assert.equal(store.projectsLoadedHosts.h1, true);
+  assert.deepEqual(store.projectsForHost('h1'), projects);
+  assert.deepEqual(notifications, ['projects/h1']);
 });
