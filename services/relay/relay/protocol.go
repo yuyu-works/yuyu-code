@@ -65,6 +65,8 @@ const (
 	FeatureRegions = "regions"
 	// FeatureRDRelay is advertised only on a dedicated Remote Desktop listener.
 	FeatureRDRelay = "rd-relay-v1"
+	// FeatureRDUDP requires a live UDP socket on the same node.
+	FeatureRDUDP = "rd-udp-v1"
 )
 
 // Close codes, each with the reason clients show.
