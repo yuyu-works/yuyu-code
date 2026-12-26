@@ -46,6 +46,12 @@
       "emptyPrompt": "请先填写要委派的任务内容"
     },
     "cannotLoad": "{{agent}} 不支持加载或恢复会话",
+    "reloadBusy": "请等会话空闲后再重新读取历史。",
+    "reloadQueued": "请先发送或移除排队的消息，再重新读取历史。",
+    "reloadHeld": "其他程序正在使用这个会话。请先在那边关闭会话，再重试。",
+    "reloadUnsupported": "这个会话不支持重新读取历史。",
+    "reloadFailed": "智能体的历史记录不存在、为空或无法读取。已保存的对话没有改动。",
+    "reloadSaveFailed": "已重新读取历史，但未能保存。请检查磁盘空间后重试。",
     "cannotSteer": "{{agent}} 不支持在对话进行中接收消息",
     "cannotFork": "{{agent}} 不支持复制会话",
     "cannotForkAgyVersion": "{{agent}} {{version}} 不支持原生会话分叉，请将 Antigravity CLI 升级至 {{minVersion}} 或更高版本。",
@@ -76,6 +82,7 @@
     "projectArchived": "这个会话所属的项目已归档",
     "worktreeGone": "这个会话的工作树和分支都已删除，不能再继续对话。",
     "levelNotHeld": "这个智能体没能切到「先问你」，所以这条消息没有运行。可以给 Bot 换一个智能体，或让这类人的消息直接做。",
+    "ownModeNotBack": "这个智能体没能换回你选的模式，所以你的消息没有发出。可以再发一次，或重新选一次模式。",
     "readNotHeld": "{{agent}} 没法保证只读，所以这项工作没有开始。给 Bot 换成其中一个就可以：{{agents}}。",
     "runNotHeld": "{{agent}} 没法保证只读，所以这次运行没有开始。给定时任务换成其中一个就可以：{{agents}}。",
     "messageDropped": {
@@ -279,6 +286,10 @@
     "historyUnavailable": {
       "title": "更早的历史记录不可用",
       "description": "{{agent}} 无法回放会话，这个会话将在没有历史记录的情况下继续。"
+    },
+    "levelAfterTurn": {
+      "title": "更严的级别在这一轮结束后才生效",
+      "description": "{{agent}} 在这一轮里没能换到更严的模式。不想让它照原来的继续，就停下这一轮。"
     },
     "signInNeeded": "{{agent}} 需要你登录",
     "signedIn": {
@@ -637,6 +648,7 @@
     "closeSessionsFirst": "请先关闭使用 {{agent}} 的会话",
     "stillRunning": "{{agent}} 未能停止，仍在运行，请等它退出后再试",
     "noLogout": "{{agent}} 不支持退出登录",
+    "noSubscription": "{{agent}} 现在登录的不是订阅账号",
     "agyLocalLogoutFailed": "无法删除 {{agent}} 的本地登录凭据文件（{{detail}}）。本地凭据可能仍留在磁盘上，请解决文件权限或占用问题后重试退出登录。",
     "agyLocalLogoutFailedAfterRemote": "{{agent}} 已完成远端退出，但 Kettu 无法删除本地登录凭据文件（{{detail}}）。本地凭据可能仍留在磁盘上，请解决文件权限或占用问题后重试退出登录。",
     "agyLocalLogoutFailedWithRemote": "{{agent}} 退出登录失败（{{remoteError}}），且 Kettu 无法删除本地登录凭据文件（{{detail}}）。本地凭据可能仍留在磁盘上，请解决文件权限或占用问题后重试退出登录。",

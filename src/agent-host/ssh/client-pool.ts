@@ -807,6 +807,28 @@ export async function probeManagedSshServer(
     if (error instanceof SshSignInError) {
       return { ...base, ...signInFailedResult(error), latencyMs }
     }
+    if (
+      (error instanceof SshHostKeyMismatchError ||
+        error instanceof SshUnverifiedHostError ||
+        error instanceof SshNewHostKeyError) &&
+      error.server.id !== server.id
+    ) {
+      const alias = error.server.alias
+      const changed = error instanceof SshHostKeyMismatchError
+      return {
+        ...base,
+        jumpAlias: alias,
+        status: 'unreachable',
+        errorCode: 'jump_host_failed',
+        jumpKey: { alias, reason: changed ? 'changed' : 'unverified' },
+        error: sanitizeSshRawError(
+          changed
+            ? `The host key for jump host "${alias}" changed. Verify that host first.`
+            : `Jump host "${alias}" has no trusted host fingerprint. Verify that host first.`,
+        ),
+        latencyMs,
+      }
+    }
     if (error instanceof SshHostKeyMismatchError) {
       return {
         ...base,

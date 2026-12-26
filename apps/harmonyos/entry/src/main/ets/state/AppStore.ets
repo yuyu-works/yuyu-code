@@ -1,5 +1,6 @@
 // Reactive root application store coordinating hosts, sessions, threads, pairing, and preferences.
 
+import { yuyuPluginUpdateOnComputer } from '../yuyu/YuyuMarketText';
 import {
   activeSshServers,
   AGENT_INBOX_DEFAULT_LATER_MS,
@@ -249,6 +250,7 @@ import {
   IdleReleaseState,
   ImportableSessions,
   InstalledYuyuPlugin,
+  pluginUpdateNeedsComputer,
   isOwnRelayDiscoveredHost,
   keepDeviceLocalState,
   KnownHostRef,
@@ -537,7 +539,7 @@ import {
 import type { AttachmentSource } from './AttachmentPicker';
 import type {
   AgentStartOptions, ArtifactContent, ArtifactFile, PublishedArtifactMark, AttachmentRecord,
-  ConversationSearch, FileSearchResult, GitChangedFile, GitFileDiffResult, GitPullRequestDetail, HostFileContent,
+  ConversationSearch, FileSearchResult, GitChangedFile, GitFileDiffResult, HostFileContent,
   HostFileList, HostFolderListing, HostMobileDevice, HostTerminalInfo, HostWireEvent, LiveAgent, LiveAgentStatus, LiveProject, LiveSessionRequest, TaskWorktreeRemoved,
   LiveSessions, LiveSessionUpdate, ModelRequestsOverviewData, ModelRequestsPageData, PluginMentionSearchResult, PluginRefSource,
   ProjectUpdatePatch, RewoundContentResult, SearchRoutine, SessionFindResult, TaskOutputResult, TaskUpdatePatch,
@@ -587,6 +589,7 @@ import {
   parseGitRepoStatus,
   parseGitToolsInfo,
 } from './GitFilesProtocol';
+import { GitHubReferenceWatch } from './GitHubReferences';
 import {
   buildArtifactCloseFrameParams,
   buildArtifactCommentParams,
@@ -785,7 +788,6 @@ import { UsageCalendar } from './UsageCalendar';
 import type { UsageHost, UsageRange, UsageScope, UsageState } from './UsageTypes';
 import { createDemoPairedHosts, DemoHostResponder } from './DemoHostResponder';
 import {
-  buildSessionsSnapshotParams,
   deriveSwarmSidebarMembers,
   extractSwarmFromHostEvent,
   extractSwarmPendingApprovals,
@@ -794,6 +796,7 @@ import {
   registerSwarmMemberInfo,
   resolveSwarmMemberSessionId,
   swarmBadgeSummaryOf,
+  swarmEventSessionId,
   swarmFullSnapshotOf,
   swarmMemberInfoOf,
 } from './SwarmProtocol';
@@ -916,6 +919,22 @@ interface PendingSessionShow {
   request?: LiveSessionRequest;
   timer: number;
   delay: number;
+}
+
+interface GitWatchConnection {
+  link: LiveHost;
+  generation: number;
+}
+
+interface GitPanelWatch {
+  // Zero keeps an unconfirmed unwatch until the link resumes or is replaced.
+  count: number;
+  pendingId?: number;
+}
+
+interface SwarmFollower {
+  sessionId: string;
+  coordinator: string | null;
 }
 
 interface SessionRead {
@@ -1155,6 +1174,7 @@ export class AppStore implements BotGrantLabelStore {
   private legacyBotAvatarHosts: Map<string, string> = new Map();
   private botScreensByHost: Map<string, BotScreens> = new Map();
   private deviceListWatchersByHost: Map<string, MobileDeviceListWatcher> = new Map();
+  private gitHubWatches: Map<string, GitHubReferenceWatch> = new Map();
   artifacts: ArtifactSummary[] = [];
   deletedArtifacts: ArtifactSummary[] = [];
   artifactLoading: string[] = [];
@@ -1173,11 +1193,14 @@ export class AppStore implements BotGrantLabelStore {
   swarmRevision: number = 0;
   pendingSwarmApprovalOpen: SwarmApprovalOpenTarget | null = null;
   swarmFocusById: Record<string, string> = {};
+  private panelReads: Map<string, LiveSessionRequest> = new Map();
+  private swarmFollowers: Map<string, SwarmFollower> = new Map();
   private swarmFetchInFlight: Set<string> = new Set();
   sessionTerminalsByHost: Record<string, HostTerminalInfo[]> = {};
   sessionDevicesByHost: Record<string, HostMobileDevice[]> = {};
   workflowSuggestionsBySession: Record<string, WorkflowSuggestionItem[]> = {};
-  private gitPanelWatches: Map<string, number> = new Map();
+  private gitPanelWatches: Map<string, GitPanelWatch> = new Map();
+  private gitWatchConnections: Map<string, GitWatchConnection> = new Map();
   private hostEventListeners: Set<HostEventListener> = new Set();
   private agentSignInLinkListeners: Set<AgentSignInLinkListener> = new Set();
   private mediaAvailability: MediaAvailabilityCache | null = null;
@@ -1843,10 +1866,13 @@ export class AppStore implements BotGrantLabelStore {
     }
   }
 
-  async requestHost(hostId: string, method: string, params: Object | null = null): Promise<Object | null> {
+  async requestHost(hostId: string, method: string, params: Object | null = null,
+    onStart?: (cancel: () => void) => void): Promise<Object | null> {
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) throw new Error('offline');
-    const update = await client.call(client.wire.request(method, params));
+    const request = client.wire.request(method, params);
+    onStart?.((): void => client.cancelRequest(request.id));
+    const update = await client.call(request);
     return update.result as Object | null;
   }
 
@@ -4795,6 +4821,17 @@ export class AppStore implements BotGrantLabelStore {
     }
   }
 
+  gitHubReferenceWatch(hostId: string): GitHubReferenceWatch {
+    const existing = this.gitHubWatches.get(hostId);
+    if (existing) return existing;
+    const watch = new GitHubReferenceWatch((method: string, params: Object,
+      onStart?: (cancel: () => void) => void): Promise<Object | null> =>
+      this.requestHost(hostId, method, params, onStart));
+    if (!this.hostOnline(hostId)) watch.disconnected();
+    this.gitHubWatches.set(hostId, watch);
+    return watch;
+  }
+
   private deviceListWatcherFor(hostId: string): MobileDeviceListWatcher {
     const existing = this.deviceListWatchersByHost.get(hostId);
     if (existing !== undefined) return existing;
@@ -7397,6 +7434,95 @@ export class AppStore implements BotGrantLabelStore {
     return deriveSwarmSidebarMembers(true, snapshot, subagents);
   }
 
+  /** Read panel metadata separately from an open thread and its read-ahead cache. */
+  async readPanelSnapshot(hostId: string, rawId: string): Promise<Object | null> {
+    const client = this.clients.get(hostId);
+    if (client === undefined || !this.hostOnline(hostId)) return null;
+    const fullId = hostId + '/' + rawId;
+    const before = swarmFullSnapshotOf(fullId);
+    const request = client.wire.panelSnapshot(rawId);
+    this.panelReads.set(fullId, request);
+    let update: LiveSessionUpdate;
+    let latest = false;
+    try {
+      update = await client.call(request);
+    } finally {
+      latest = this.panelReads.get(fullId) === request;
+      if (latest) this.panelReads.delete(fullId);
+    }
+    if (this.clients.get(hostId) !== client) return null;
+    const raw = update.result as Object | null;
+    const state = parseSwarmFromSessionSnapshot(raw, rawId);
+    if (state.memberInfo !== null && (latest || swarmMemberInfoOf(fullId) === undefined)) {
+      registerSwarmMemberInfo(rawId, state.memberInfo);
+      registerSwarmMemberInfo(fullId, state.memberInfo);
+    }
+    // A live update may already have overtaken this snapshot.
+    if (latest && state.snapshot !== null && swarmFullSnapshotOf(fullId) === before) {
+      registerSwarmFullSnapshot(rawId, state.snapshot);
+      registerSwarmFullSnapshot(fullId, state.snapshot);
+      this.swarmRevision++;
+    }
+    return raw;
+  }
+
+  async followSwarm(token: string, sessionId: string): Promise<void> {
+    const hostId = sessionId.split('/')[0];
+    this.unfollowSwarm(token);
+    const follower: SwarmFollower = { sessionId, coordinator: null };
+    this.swarmFollowers.set(token, follower);
+    if (this.swarmCoordinatorIdFor(sessionId) === null) {
+      await this.readPanelSnapshot(hostId, rawSessionIdOf(sessionId)).catch(() => null);
+    }
+    if (this.swarmFollowers.get(token) !== follower) return;
+    const coordinator = this.swarmCoordinatorIdFor(sessionId);
+    if (coordinator === null || !coordinator.startsWith(hostId + '/')) return;
+    const watching = this.followsSwarm(coordinator);
+    follower.coordinator = coordinator;
+    if (!watching) await this.watchSwarm(coordinator);
+  }
+
+  private followsSwarm(id: string): boolean {
+    return Array.from(this.swarmFollowers.values()).some((f: SwarmFollower): boolean => f.coordinator === id);
+  }
+
+  unfollowSwarm(token: string): void {
+    const coordinator = this.swarmFollowers.get(token)?.coordinator;
+    this.swarmFollowers.delete(token);
+    if (!coordinator || coordinator === this.activeSessionId || this.followsSwarm(coordinator)) return;
+    const client = this.clients.get(coordinator.split('/')[0]);
+    if (client === undefined) return;
+    void client.call(client.wire.unwatchSession(rawSessionIdOf(coordinator))).catch((): void => {});
+  }
+
+  private async watchSwarm(coordinator: string): Promise<void> {
+    const hostId = coordinator.split('/')[0];
+    const client = this.clients.get(hostId);
+    if (client === undefined) return;
+    const rawId = rawSessionIdOf(coordinator);
+    if (coordinator !== this.activeSessionId) {
+      await client.call(client.wire.watchSwarm(rawId)).catch((): void => {});
+    }
+    // Read after subscribing, including on hosts that only support snapshots.
+    if (this.followsSwarm(coordinator) && this.clients.get(hostId) === client) {
+      await this.readPanelSnapshot(hostId, rawId).catch(() => null);
+    }
+  }
+
+  private async restoreSwarmWatches(hostId: string): Promise<void> {
+    const coordinators = new Set<string>();
+    const reads: Promise<void>[] = [];
+    Array.from(this.swarmFollowers.keys()).forEach((token: string): void => {
+      const follower = this.swarmFollowers.get(token);
+      if (follower === undefined) return;
+      if (!follower.sessionId.startsWith(hostId + '/')) return;
+      if (follower.coordinator === null) reads.push(this.followSwarm(token, follower.sessionId));
+      else coordinators.add(follower.coordinator);
+    });
+    coordinators.forEach((id: string): void => { reads.push(this.watchSwarm(id)); });
+    await Promise.all(reads);
+  }
+
   async ensureSwarmSnapshot(fullSessionId: string, force: boolean = false): Promise<SwarmSnapshot | null> {
     if (fullSessionId.length === 0) return null;
     const slash = fullSessionId.indexOf('/');
@@ -7416,33 +7542,14 @@ export class AppStore implements BotGrantLabelStore {
     }
     this.swarmFetchInFlight.add(fetchKey);
     try {
-      const raw = await this.requestHost(hostId, 'sessions.snapshot', buildSessionsSnapshotParams(rawId));
-      const state = parseSwarmFromSessionSnapshot(raw, rawId);
-      if (state.memberInfo !== null) {
-        registerSwarmMemberInfo(rawId, state.memberInfo);
-        registerSwarmMemberInfo(fullSessionId, state.memberInfo);
+      await this.readPanelSnapshot(hostId, rawId);
+      const coordinator = this.swarmCoordinatorIdFor(fullSessionId);
+      if (coordinator !== null && coordinator !== fullSessionId && coordinator.startsWith(hostId + '/')) {
+        await this.readPanelSnapshot(hostId, rawSessionIdOf(coordinator));
       }
-      if (state.snapshot !== null) {
-        registerSwarmFullSnapshot(rawId, state.snapshot);
-        registerSwarmFullSnapshot(fullSessionId, state.snapshot);
-        this.swarmRevision++;
-        this.refreshSwarmMemberAsks(fullSessionId);
-        return state.snapshot;
-      }
-      if (state.coordinatorSessionId !== null && state.coordinatorSessionId !== rawId) {
-        const coordRaw = state.coordinatorSessionId;
-        const coordFull = `${hostId}/${coordRaw}`;
-        const rawCoord = await this.requestHost(hostId, 'sessions.snapshot', buildSessionsSnapshotParams(coordRaw));
-        const coordState = parseSwarmFromSessionSnapshot(rawCoord, coordRaw);
-        if (coordState.snapshot !== null) {
-          registerSwarmFullSnapshot(coordRaw, coordState.snapshot);
-          registerSwarmFullSnapshot(coordFull, coordState.snapshot);
-          this.swarmRevision++;
-          this.refreshSwarmMemberAsks(coordFull);
-          return coordState.snapshot;
-        }
-      }
-      return null;
+      const snapshot = this.swarmSnapshotFor(fullSessionId);
+      if (snapshot !== null) this.refreshSwarmMemberAsks(coordinator ?? fullSessionId);
+      return snapshot;
     } catch {
       return this.swarmSnapshotFor(fullSessionId);
     } finally {
@@ -9307,6 +9414,10 @@ export class AppStore implements BotGrantLabelStore {
     if (!locked) this.notifyHostAvailabilityChanged('');
   }
 
+  get inForeground(): boolean {
+    return this.foreground;
+  }
+
   setForeground(foreground: boolean): void {
     const returning = foreground && !this.foreground;
     this.foreground = foreground;
@@ -9439,6 +9550,10 @@ export class AppStore implements BotGrantLabelStore {
     this.remoteAccessRevision++;
     this.hostDeviceIds.clear();
     this.gitPanelWatches.clear();
+    this.gitWatchConnections.clear();
+    this.gitHubWatches.clear();
+    this.swarmFollowers.clear();
+    this.panelReads.clear();
     for (const link of this.connections.values()) { link.disconnect(); }
     this.connections.clear();
     this.deviceListWatchersByHost.forEach((watcher: MobileDeviceListWatcher): void => {
@@ -9946,6 +10061,15 @@ export class AppStore implements BotGrantLabelStore {
     }
     if (update.allAgents !== undefined) {
       this.allAgentsByHost = recordSet(this.allAgentsByHost, hostId, update.allAgents);
+    } else if (update.agentChanged !== undefined) {
+      const changed = update.agentChanged;
+      const current = this.allAgentsByHost[hostId] ?? [];
+      const index = current.findIndex((agent: LiveAgentStatus) => agent.id === changed.id);
+      if (index >= 0) {
+        const next = current.slice();
+        next[index] = changed;
+        this.allAgentsByHost = recordSet(this.allAgentsByHost, hostId, next);
+      }
     }
     if (update.richAgents !== undefined) {
       this.hostRichAgentsByHost = recordSet(this.hostRichAgentsByHost, hostId, update.richAgents);
@@ -10081,11 +10205,9 @@ export class AppStore implements BotGrantLabelStore {
           });
         }
       }
-      if (ev.type === 'session.patch' || ev.type === 'swarm.changed' || ev.type === 'swarm.snapshot') {
-        const rawObj = ev.raw as Record<string, Object | null | undefined> | null | undefined;
-        const rawSid = rawObj !== null && rawObj !== undefined && typeof rawObj['sessionId'] === 'string'
-          ? (rawObj['sessionId'] as string)
-          : '';
+      if (ev.type === 'session.patches' || ev.type === 'session.patch' ||
+        ev.type === 'swarm.changed' || ev.type === 'swarm.snapshot') {
+        const rawSid = swarmEventSessionId(ev.type, ev.raw);
         if (rawSid.length > 0) {
           const swSnap = extractSwarmFromHostEvent(ev.type, ev.raw, rawSid);
           if (swSnap !== null) {
@@ -10303,6 +10425,7 @@ export class AppStore implements BotGrantLabelStore {
   }
 
   private closeClient(hostId: string): void {
+    this.disconnectGitWatches(hostId, true);
     this.stopReadAhead(hostId);
     this.hostSummariesByHost.delete(hostId);
     this.deletedSessionsByHost.delete(hostId);
@@ -10405,7 +10528,9 @@ export class AppStore implements BotGrantLabelStore {
     const hostId = id.split('/')[0];
     const client = this.clients.get(hostId);
     if (client) {
-      void client.call(client.wire.unwatchSession(id.substring(hostId.length + 1))).catch(() => {});
+      const rawId = id.substring(hostId.length + 1);
+      const request = this.followsSwarm(id) ? client.wire.watchSwarm(rawId) : client.wire.unwatchSession(rawId);
+      void client.call(request).catch(() => {});
       this.reportSession(hostId, null);
     }
     this.readAheads.get(hostId)?.update();
@@ -10802,6 +10927,76 @@ export class AppStore implements BotGrantLabelStore {
     }
   }
 
+  private setupTarget(id: string): LiveSessionTarget {
+    const target = this.target(id);
+    const summary = this.activeSummary;
+    if (target === undefined || this.activeSessionId !== id || summary?.id !== id ||
+        !this.isLive(id) || !this.desktopReachable(summary.hostId)) throw new Error('offline');
+    return target;
+  }
+
+  // There is no setup flag in welcome. Probe with the read-only call before offering either write.
+  async worktreeSetupLog(id: string): Promise<string | null> {
+    const target = this.setupTarget(id);
+    try {
+      const update = await target.client.call(target.client.wire.worktreeSetupLog(target.id));
+      if (!this.sameSessionConnection(id, target) || update.worktreeSetupLog === undefined) throw new Error('offline');
+      return update.worktreeSetupLog;
+    } catch (error) {
+      const cause = error instanceof Error ? error : new Error(String(error));
+      if (this.isMethodUnavailable(cause)) return null;
+      throw cause;
+    }
+  }
+
+  worktreeFailureRevision(id: string): number {
+    const target = this.target(id);
+    return target === undefined ? 0 : target.client.wire.setupFailureRevision(target.id);
+  }
+
+  async recheckWorktreeSetup(id: string, current: () => boolean): Promise<void> {
+    const target = this.setupTarget(id);
+    const opened = this.openGeneration;
+    const request = target.client.wire.sessionSummary(target.id);
+    const timer = setTimeout((): void => target.client.cancelRequest(request.id, 'Request timed out'), 15000);
+    try {
+      const update = await target.client.call(request);
+      if (opened !== this.openGeneration || this.activeSessionId !== id || !this.sameSessionConnection(id, target) ||
+          !this.isLive(id) || !current()) return;
+      target.client.receive(target.client.wire.worktreeSetupEvent(target.id, update));
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  canRunWorktreeSetup(id: string): boolean {
+    const summary = this.activeSummary;
+    return summary?.id === id && summary.worktree?.state === 'setup-failed' && !summary.worktree.externalWorktree &&
+      summary.archivedAt === undefined && summary.origin !== 'bot_work' && summary.origin !== 'subagent' &&
+      !this.activeThread.heldOutside && this.activeThread.status !== 'auth_required';
+  }
+
+  async runWorktreeSetup(id: string, action: 'retry' | 'skip', current: () => boolean,
+    onRetryAck: (failureRevision: number) => void): Promise<boolean> {
+    const target = this.setupTarget(id);
+    if (!this.canRunWorktreeSetup(id)) throw new Error('Worktree setup changed');
+    const wire = target.client.wire;
+    const opened = this.openGeneration;
+    const canSend = (): boolean => opened === this.openGeneration && this.activeSessionId === id &&
+      this.sameSessionConnection(id, target) && this.isLive(id) && this.activeSummary !== undefined &&
+      this.desktopReachable(this.activeSummary.hostId) && this.canRunWorktreeSetup(id) && current();
+    try {
+      const request = action === 'retry' ? wire.retryWorktreeSetup(target.id, onRetryAck) : wire.skipWorktreeSetup(target.id);
+      await target.client.call(request, undefined, canSend);
+      if (!this.sameSessionConnection(id, target)) throw new Error('offline');
+      return true;
+    } catch (error) {
+      const cause = error instanceof Error ? error : new Error(String(error));
+      if (this.isMethodUnavailable(cause)) return false;
+      throw cause;
+    }
+  }
+
   async inspectWorktree(fullSessionId: string): Promise<WorktreeInspection> {
     const target = this.target(fullSessionId);
     if (target === undefined) throw new Error('Host is offline');
@@ -10856,18 +11051,56 @@ export class AppStore implements BotGrantLabelStore {
     }
   }
 
+  // HostLink replays unread requests on resume. These watches are rebuilt from the current pages.
+  private disconnectGitWatches(hostId: string, closed: boolean = false): void {
+    this.gitWatchConnections.delete(hostId);
+    this.gitHubWatches.get(hostId)?.disconnected();
+    const prefix = hostId + '\n';
+    this.gitPanelWatches.forEach((watch: GitPanelWatch, key: string): void => {
+      if (!key.startsWith(prefix)) return;
+      this.cancelPanelRequest(hostId, watch);
+      if (closed && watch.count === 0) this.gitPanelWatches.delete(key);
+    });
+  }
+
+  private cancelPanelRequest(hostId: string, watch: GitPanelWatch): void {
+    if (watch.pendingId === undefined) return;
+    this.clients.get(hostId)?.cancelRequest(watch.pendingId);
+    watch.pendingId = undefined;
+  }
+
   async watchPanelGit(hostId: string, folder: string): Promise<GitPanelStatus | undefined> {
     if (hostId.length === 0 || folder.length === 0) return undefined;
     const key = hostId + '\n' + folder;
-    this.gitPanelWatches.set(key, (this.gitPanelWatches.get(key) ?? 0) + 1);
+    const existing = this.gitPanelWatches.get(key);
+    if (existing && existing.count > 0) {
+      existing.count++;
+      return this.gitStatusByKey[key];
+    }
+    if (existing) this.cancelPanelRequest(hostId, existing);
+    const watch: GitPanelWatch = { count: 1 };
+    this.gitPanelWatches.set(key, watch);
+    return this.refreshPanelGit(hostId, folder, watch);
+  }
+
+  private async refreshPanelGit(hostId: string, folder: string, watch: GitPanelWatch): Promise<GitPanelStatus | undefined> {
+    this.cancelPanelRequest(hostId, watch);
+    const key = hostId + '\n' + folder;
+    const previous = this.gitStatusByKey[key];
+    if (previous?.github !== undefined) {
+      // Keep the header stable while the new read verifies the remote for bare issue numbers.
+      const status: GitPanelStatus = {
+        projectPath: previous.projectPath, hasRepo: previous.hasRepo, branch: previous.branch,
+        headOid: previous.headOid, changeCount: previous.changeCount, changes: previous.changes,
+      };
+      this.gitStatusByKey = recordSet(this.gitStatusByKey, key, status);
+    }
     const client = this.clients.get(hostId);
-    if (!client || !this.hostOnline(hostId)) return this.gitStatusByKey[key];
+    if (!client || !this.hostOnline(hostId)) return undefined;
+    const request = client.wire.gitStatus(folder, 'panel');
+    watch.pendingId = request.id;
     try {
-      const update = await client.call(client.wire.gitStatus(folder, 'panel'));
-      if (update.gitStatus !== undefined) {
-        this.gitStatusByKey = recordSet(this.gitStatusByKey, key, update.gitStatus);
-        return update.gitStatus;
-      }
+      await client.call(request);
     } catch { /* Folder may not be a git repository or host is older. */ }
     return this.gitStatusByKey[key];
   }
@@ -10875,16 +11108,23 @@ export class AppStore implements BotGrantLabelStore {
   unwatchPanelGit(hostId: string, folder: string): void {
     if (hostId.length === 0 || folder.length === 0) return;
     const key = hostId + '\n' + folder;
-    const count = (this.gitPanelWatches.get(key) ?? 0) - 1;
-    if (count > 0) {
-      this.gitPanelWatches.set(key, count);
-      return;
-    }
-    this.gitPanelWatches.delete(key);
+    const watch = this.gitPanelWatches.get(key);
+    if (!watch || watch.count === 0 || --watch.count > 0) return;
+    this.cancelPanelRequest(hostId, watch);
+    if (!this.clients.has(hostId)) this.gitPanelWatches.delete(key);
+    else void this.sendPanelUnwatch(hostId, folder, watch);
+  }
+
+  private async sendPanelUnwatch(hostId: string, folder: string, watch: GitPanelWatch): Promise<void> {
     const client = this.clients.get(hostId);
-    if (client && this.hostOnline(hostId)) {
-      void client.call(client.wire.gitUnwatch(folder, 'panel')).catch((): void => {});
-    }
+    if (!client || !this.hostOnline(hostId)) return;
+    const key = hostId + '\n' + folder;
+    const request = client.wire.gitUnwatch(folder, 'panel');
+    watch.pendingId = request.id;
+    try {
+      await client.call(request);
+      if (this.gitPanelWatches.get(key) === watch) this.gitPanelWatches.delete(key);
+    } catch { /* A resumed link may still be watching this folder. */ }
   }
 
   async gitChanges(hostId: string, folder: string): Promise<GitChangedFile[]> {
@@ -10905,14 +11145,6 @@ export class AppStore implements BotGrantLabelStore {
     const diff = (await client.call(client.wire.fileDiff(folder, path, oldPath, ref))).gitFileDiff;
     if (!diff) throw new Error('Missing diff');
     return diff;
-  }
-
-  async fetchPullRequest(hostId: string, url: string): Promise<GitPullRequestDetail> {
-    const client = this.clients.get(hostId);
-    if (!client || !this.hostOnline(hostId)) throw new Error('Host is offline');
-    const pr = (await client.call(client.wire.pullRequest(url))).pullRequestDetail;
-    if (!pr) throw new Error('Missing pull request');
-    return pr;
   }
 
   async listProjectFiles(hostId: string, folder: string): Promise<HostFileList> {
@@ -12160,6 +12392,7 @@ export class AppStore implements BotGrantLabelStore {
       onState: (signal: HostSignal, reason?: string): void => {
         if (this.connections.get(id) !== link || signal === 'connected') return;
         this.clients.get(id)?.setConnected(false);
+        this.disconnectGitWatches(id);
         if (reason === 'removed' || reason === 'rejected') {
           this.stopReadAhead(id);
           this.hostSummariesByHost.delete(id);
@@ -12252,6 +12485,16 @@ export class AppStore implements BotGrantLabelStore {
   private connected(host: PairedHost, resumed: boolean, deviceId: string): void {
     const client = this.clients.get(host.id);
     if (client === undefined) return;
+    // Metadata updates repeat this callback. A route change can skip the disconnect callback,
+    // so cancel old watches before anything on the new connection can flush the queue.
+    const liveLink = this.connections.get(host.id);
+    const nextConnGen = liveLink?.connectionGeneration ?? 0;
+    const previous = this.gitWatchConnections.get(host.id);
+    const restoreGit = !previous || previous.link !== liveLink || previous.generation !== nextConnGen;
+    if (restoreGit) {
+      this.disconnectGitWatches(host.id);
+      if (liveLink) this.gitWatchConnections.set(host.id, { link: liveLink, generation: nextConnGen });
+    }
     const wasOnline = this.hostOnline(host.id);
     const cachedLegacyVersion = this.legacyBotAvatarHosts.get(host.id);
     if (!resumed || (cachedLegacyVersion !== undefined && cachedLegacyVersion !== (host.version ?? '').trim())) {
@@ -12260,7 +12503,6 @@ export class AppStore implements BotGrantLabelStore {
     // The link still has the name from when it was dialed; it stores this same object next.
     host.localName = this.savedHosts.get(host.id)?.localName;
     this.savedHosts.set(host.id, host);
-    const liveLink = this.connections.get(host.id);
     if (liveLink !== undefined) {
       this.personalAgentSupportedByHost = recordSet(
         this.personalAgentSupportedByHost,
@@ -12284,7 +12526,19 @@ export class AppStore implements BotGrantLabelStore {
       ahead?.connected();
     }
     this.showHost(host, 'connected');
-    const nextConnGen = this.connections.get(host.id)?.connectionGeneration ?? 0;
+    if (restoreGit) {
+      const prefix = host.id + '\n';
+      this.gitPanelWatches.forEach((watch: GitPanelWatch, key: string): void => {
+        if (!key.startsWith(prefix)) return;
+        const folder = key.substring(prefix.length);
+        if (watch.count > 0) void this.refreshPanelGit(host.id, folder, watch);
+        else if (resumed) void this.sendPanelUnwatch(host.id, folder, watch);
+        else this.gitPanelWatches.delete(key);
+      });
+      const references = this.gitHubWatches.get(host.id);
+      if (resumed) references?.resumed();
+      else references?.reconnected();
+    }
     if (this.hostConnectionGenByHost.get(host.id) !== nextConnGen) {
       this.hostConnectionGenByHost.set(host.id, nextConnGen);
       this.notifyHostConnectionChanged(host.id);
@@ -12349,6 +12603,7 @@ export class AppStore implements BotGrantLabelStore {
       if (resumed) deviceListWatcher.resumed();
       else deviceListWatcher.reconnected();
     }
+    void this.restoreSwarmWatches(host.id);
     void this.refreshPendingDiscovery(host.id);
     void this.refreshHostSettings(host.id);
     void this.refreshHostRemoteStatus(host.id);
@@ -12561,8 +12816,8 @@ export class AppStore implements BotGrantLabelStore {
     const client = new HostSessions(
       id,
       shownHostName(host),
-      (raw: string, upload?: Uint8Array, onRawResponse?: (bytes: Uint8Array) => void): Promise<void> =>
-        link.send(raw, upload, onRawResponse),
+      (raw: string, upload?: Uint8Array, onRawResponse?: (bytes: Uint8Array) => void, canSend?: () => boolean): Promise<void> =>
+        link.send(raw, upload, onRawResponse, canSend),
       (update: LiveSessionUpdate): void => this.receiveUpdate(id, update),
       (requestId: number): void => link.cancelRequest(requestId),
       (slow: boolean): void => this.setHostSlow(id, slow),
@@ -12898,6 +13153,7 @@ export class AppStore implements BotGrantLabelStore {
     this.botMemoryProposalsByKey = recordDropPrefix(this.botMemoryProposalsByKey, hostId + '/');
     this.botScreensByHost.delete(hostId);
     this.deviceListWatchersByHost.delete(hostId);
+    this.gitHubWatches.delete(hostId);
     this.hostDetailsByHost = recordDropKey(this.hostDetailsByHost, hostId);
     this.hostSettingsByHost = recordDropKey(this.hostSettingsByHost, hostId);
     this.hostForwardsByHost = recordDropKey(this.hostForwardsByHost, hostId);
@@ -13079,6 +13335,7 @@ export class AppStore implements BotGrantLabelStore {
       this.savedHosts.delete(id);
       this.demoResponders.delete(id);
       this.deviceListWatchersByHost.delete(id);
+      this.gitHubWatches.delete(id);
     }
     this.demoHosts.clear();
     this.hosts = [];
@@ -13705,6 +13962,10 @@ export class AppStore implements BotGrantLabelStore {
 
   async applyHostPluginUpdate(hostId: string, pluginId: string): Promise<void> {
     const client = this.requireHostClient(hostId);
+    const plugin = this.hostPlugins(hostId).find((item: InstalledYuyuPlugin): boolean => item.id === pluginId);
+    if (plugin !== undefined && pluginUpdateNeedsComputer(plugin)) {
+      throw new Error(yuyuPluginUpdateOnComputer(this.effectiveAppLanguage()));
+    }
     await client.call(client.wire.applyPluginUpdate(pluginId));
     await this.refreshHostPlugins(hostId).catch((): void => {});
   }

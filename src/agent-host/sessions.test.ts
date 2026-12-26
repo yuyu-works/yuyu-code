@@ -1530,6 +1530,51 @@ describe('answering a problem report', () => {
     setAside: [],
   }
 
+  it.each(['session', 'config', 'commands', 'usage', 'lastRequest'])(
+    'opens and saves an older thread without %s',
+    async (missing) => {
+      const thread = structuredClone(stored)
+      const config: ConfigOption[] = [
+        { id: 'fast', name: 'Fast', category: 'other', type: 'boolean', value: true },
+      ]
+      const commands = [{ name: 'review', description: 'Review the changes' }]
+      const usage = { used: 23, size: 100, cost: null, tokens: null }
+      const lastRequest = { at: 1, input: 20, output: 3, cacheWrite: 0, cacheRead: 0, ms: 50 }
+      thread.session = { ...thread.session, config, commands, usage, lastRequest }
+      Reflect.deleteProperty(missing === 'session' ? thread : thread.session, missing)
+      const writes: ThreadWrite[] = []
+      const { sessions, file } = manager(
+        {},
+        {
+          threads: {
+            load: async () => thread,
+            write: async (_id, change) => {
+              writes.push(change)
+            },
+          },
+        },
+      )
+      file.save({ version: 1, sessions: [record] })
+      await file.flush()
+      await sessions.load()
+      // Revive the cached thread and request a session write without starting the agent.
+      await sessions.sideClear(record.id, false)
+      const opened = await sessions.open(record.id)
+      const expected = {
+        config: missing === 'session' || missing === 'config' ? [] : config,
+        commands: missing === 'session' || missing === 'commands' ? [] : commands,
+        usage: missing === 'session' || missing === 'usage' ? null : usage,
+      }
+      expect(opened.session).toMatchObject(expected)
+      expect(opened.entries).toContainEqual(stored.entries[0]!.entry)
+      sessions.shutdown()
+      expect(writes.at(-1)?.session).toMatchObject({
+        ...expected,
+        lastRequest: missing === 'session' || missing === 'lastRequest' ? null : lastRequest,
+      })
+    },
+  )
+
   it('revives a session that was released, so its card still takes the answer', async () => {
     const store = sessionsFile(dir, log)
     store.save({ version: 1, sessions: [record] })
@@ -18757,6 +18802,7 @@ describe('compaction and context synchronization', () => {
     const afterSwitch = await reloaded.open(created.id)
     expect(afterSwitch.session.usage?.pending).toBeUndefined()
     expect(afterSwitch.session.usage?.used).toBe(0)
+    await vi.waitFor(() => expect(reloaded.summary(created.id).status).toBe('ready'))
   })
 
   it('preserves usage.autoCompactWindow across turn totals, context breakdown reads, and compaction pending (#7257)', async () => {
@@ -20917,6 +20963,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
         options: { mode: AGY_FULL },
       })
       await checkAgyApproval(fx, id, 'ask')
+      await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
     } finally {
       await fx.cleanup()
     }

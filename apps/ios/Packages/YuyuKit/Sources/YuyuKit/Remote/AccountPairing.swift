@@ -326,15 +326,16 @@ extension Discovery {
   /// computers this device has not paired with, each once with every relay that listed it.
   /// - Parameters:
   ///   - relays: the relays to ask, the main relay first.
+  ///   - signedIn: whether the device is still signed in after asking for the token.
   ///   - paired: the public keys of the computers this device has paired with.
   ///   - fetch: answers a GET with the token as a bearer token, its status and body.
   public static func accountHosts(
-    relays: [String], token: String?, paired: Set<Data>,
+    relays: [String], token: String?, signedIn: Bool = false, paired: Set<Data>,
     fetch: @escaping @Sendable (URL, String) async throws -> (Int, Data) = Discovery.fetch
   ) async -> AccountHosts {
     await accountHosts(
       endpoints: relays.map { RelayEndpoint(origin: $0) },
-      token: token,
+      token: token, signedIn: signedIn,
       paired: paired,
       fetch: { _, url, token in try await fetch(url, token) })
   }
@@ -343,12 +344,12 @@ extension Discovery {
   /// verified regional IP nodes), merging and deduplicating by relay id while preserving each
   /// endpoint's origin and optional SPKI pin.
   public static func accountHosts(
-    endpoints: [RelayEndpoint], token: String?, paired: Set<Data>,
+    endpoints: [RelayEndpoint], token: String?, signedIn: Bool = false, paired: Set<Data>,
     fetch: @escaping EndpointFetch = Discovery.fetchEndpoint
   ) async -> AccountHosts {
-    guard let token else { return .signedOut }
+    guard let token else { return signedIn ? .unavailable : .signedOut }
     var uniqueEndpoints: [RelayEndpoint] = []
-    for endpoint in endpoints {
+    for endpoint in endpoints where endpoint.sendsToken {
       let origin = Relay.origin(of: endpoint.origin) ?? endpoint.origin
       if let existing = uniqueEndpoints.firstIndex(where: { $0.origin == origin }) {
         if uniqueEndpoints[existing].pin == nil, let pin = endpoint.pin {
@@ -550,6 +551,7 @@ public enum AccountPairingFailure: String, Hashable, Sendable {
   case otherAccount = "other_account"
   /// The request expired, was closed on the computer, or the codes did not match.
   case void
+  case storage
 }
 
 /// One pairing with a computer of the account: the relay joins this device to it, the discovery
@@ -612,7 +614,7 @@ public actor AccountPairing {
   }
 
   /// Joins through the relays that listed the computer, with this device's relay token; a token
-  /// a relay refused gets one more try with a fresh one.
+  /// a relay refused gets one more try with a fresh one. Neither lookup counts toward the timeout.
   public init(
     host: AccountHost, group: PairGroup? = nil, device: PairingDevice, client: ClientInfo,
     deviceKey: @escaping @Sendable () throws -> NoiseKeyPair, store: KnownHostStore?,
@@ -620,38 +622,23 @@ public actor AccountPairing {
     timeout: Duration = .seconds(15)
   ) {
     let endpoints = host.relayEndpoints.isEmpty ? host.relays.map { RelayEndpoint(origin: $0) } : host.relayEndpoints
-    let ownOnly = !endpoints.isEmpty && endpoints.allSatisfy { !$0.sendsToken }
-    let (relays, id) = (endpoints, host.relayId)
+    let id = host.relayId
     self.init(
       host: host, group: group, device: device, client: client, deviceKey: deviceKey, store: store,
       mainRelay: access.main
     ) {
-      if ownOnly {
-        // 纯自建中继免账号拨号：不受官方中继开关限制，绝不读取或发送官方令牌，且拒绝码不映射为账号错误。
-        let result = try await Relay.dial(
-          relays: relays, id: id, token: nil, timeout: timeout, stagger: access.stagger, open: access.open)
-        switch result {
-        case .joined(let socket, let origin): return (RelayTransport(socket), origin)
-        case .offline: throw Unreached(.hostOffline)
-        case .forbidden, .unauthorized, .refused, .unreachable: throw Unreached(.unreachable)
-        }
-      }
-      guard access.allowed() else { throw Unreached(.unreachable) }
-      guard let token = await access.token(nil) else { throw Unreached(.signedOut) }
-      let dial = { (token: String) in
-        try await Relay.dial(
-          relays: relays, id: id, token: token, timeout: timeout, stagger: access.stagger, open: access.open)
-      }
-      var result = try await dial(token)
-      if result.isOfficialAuthRefusal, let fresh = await access.token(token), fresh != token {
-        result = try await dial(fresh)
-      }
+      let (result, _, hadToken) = try await access.dial(
+        id: id, timeout: timeout, stagger: access.stagger, plan: { (endpoints, .auto) })
       switch result {
       case .joined(let socket, let origin): return (RelayTransport(socket), origin)
       case .offline: throw Unreached(.hostOffline)
       case .forbidden: throw Unreached(.wrongAccount)
       case .unauthorized: throw Unreached(.signedOut)
-      case .refused, .unreachable: throw Unreached(.unreachable)
+      case .refused: throw Unreached(.unreachable)
+      case .unreachable:
+        let signedIn = access.account.map { $0() != nil } ?? (client.account != nil)
+        let needsSignIn = !signedIn && !hadToken && access.allowed() && endpoints.contains(where: \.sendsToken)
+        throw Unreached(needsSignIn ? .signedOut : .unreachable)
       }
     }
   }
@@ -670,6 +657,7 @@ public actor AccountPairing {
 
   private func start(_ review: PairingLinks.ComputerReview?) {
     guard task == nil, !done else { return }
+    guard store?.open() != false else { return fail(.storage) }
     self.review = review
     continuation.yield(.connecting)
     task = Task { await run() }
@@ -819,9 +807,10 @@ public actor AccountPairing {
     known.lastRelay = origin
     known.account = welcome.account
     do {
-      try store?.save(known)
+      // A reviewed pairing is committed only by ComputerReview.accept.
+      if review == nil { try store?.save(known) }
     } catch {
-      return fail(.void)
+      return fail(.storage)
     }
     done = true
     transport?.close()

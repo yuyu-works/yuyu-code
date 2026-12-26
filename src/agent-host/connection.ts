@@ -1040,6 +1040,11 @@ export interface AgentConnection {
   /** Whether this live connection currently supports Full access mode. */
   offersFullAccess?(): boolean
   /**
+   * The mode a session goes to by itself, for an agent that takes some only between its turns, as
+   * Antigravity restarts for full access; null when it stays in the one it is in.
+   */
+  nextModeOf?(sessionId: string): string | null
+  /**
    * How an open session titles itself, when a specific session differs from the connection-wide
    * `capabilities.ownTitles` (for example, a Claude Code session on a custom gateway whose model
    * cannot run `generate_session_title`). Returns `undefined` when the session is not open.
@@ -1054,6 +1059,13 @@ export interface AgentConnection {
   newSession(cwd: string, options?: SessionOptions): Promise<OpenedSession>
   /** Opens a session again, replaying its history to its target. */
   loadSession(sessionId: string, cwd: string, options?: SessionOptions): Promise<SessionSetup>
+  /** Reads only the native history into a separate target, without opening or resuming a session. */
+  replayHistory?(
+    sessionId: string,
+    cwd: string,
+    target: Pick<SessionTarget, 'context' | 'apply'>,
+    options: Pick<SessionOptions, 'searchAllProjects' | 'branchLeafId'>,
+  ): Promise<void>
   /**
    * 在独立临时子进程中按需单条回放已结束的历史子代理（不挂入父会话进程、不级联加载其下级子代理）；
    * 调用方完成回放并落盘后应立即调用 `closeSession(sessionId)` 回收临时进程。

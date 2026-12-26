@@ -6,6 +6,13 @@ import type { LiveSessionRequest, LiveSessionUpdate } from './LiveSessions';
 import type { PictureCache } from './PictureCache';
 import { SlowLineMonitor, isReadAheadYieldMethod, isSlowWatchedMethod } from '../yuyu/YuyuPendingActions';
 
+type SendRequest = (
+  message: string,
+  upload?: Uint8Array,
+  onRawResponse?: (bytes: Uint8Array) => void,
+  canSend?: () => boolean,
+) => Promise<void>;
+
 interface PendingCall {
   method: string;
   timer?: ReturnType<typeof setTimeout>;
@@ -63,11 +70,7 @@ export class HostSessions {
   private readAheadWaits: number = 0;
   private probeId: number | undefined;
 
-  private readonly send: (
-    message: string,
-    upload?: Uint8Array,
-    onRawResponse?: (bytes: Uint8Array) => void,
-  ) => Promise<void>;
+  private readonly send: SendRequest;
   private readonly publish: (update: LiveSessionUpdate) => void;
   private readonly cancel?: (id: number) => void;
   private readonly pictures?: PictureCache;
@@ -75,7 +78,7 @@ export class HostSessions {
   constructor(
     hostId: string,
     hostName: string,
-    send: (message: string, upload?: Uint8Array, onRawResponse?: (bytes: Uint8Array) => void) => Promise<void>,
+    send: SendRequest,
     publish: (update: LiveSessionUpdate) => void, cancel?: (id: number) => void,
     onSlowChange?: (slow: boolean) => void, pictures?: PictureCache,
     onWaitChange?: () => void) {
@@ -117,10 +120,10 @@ export class HostSessions {
     if (this.probeId !== undefined) this.cancelRequest(this.probeId);
   }
 
-  call(request: LiveSessionRequest, upload?: Uint8Array): Promise<LiveSessionUpdate> {
-    if (this.pictures === undefined) return this.watchedCall(request, upload);
+  call(request: LiveSessionRequest, upload?: Uint8Array, canSend?: () => boolean): Promise<LiveSessionUpdate> {
+    if (this.pictures === undefined) return this.watchedCall(request, upload, canSend);
     return this.pictures.following(request, upload,
-      (): Promise<LiveSessionUpdate> => this.watchedCall(request, upload));
+      (): Promise<LiveSessionUpdate> => this.watchedCall(request, upload, canSend));
   }
 
   /** Reads a session snapshot beside user-awaited requests: no slow-line wait, no 60s timer, no UI publish. */
@@ -168,35 +171,40 @@ export class HostSessions {
     };
   }
 
-  private watchedCall(request: LiveSessionRequest, upload?: Uint8Array): Promise<LiveSessionUpdate> {
+  private watchedCall(request: LiveSessionRequest, upload?: Uint8Array, canSend?: () => boolean): Promise<LiveSessionUpdate> {
+    // A panel refresh after reconnect must not interrupt an in-flight read-ahead.
+    if (this.wire.isPanelSnapshot(request.id)) return this.rawCall(request, upload, undefined, canSend);
     if (isSlowWatchedMethod(request.method)) {
       const finishSlow = this.slowMonitor.begin();
       return this.rawCall(request, upload, (): void => {
         finishSlow();
         if (this.slowMonitor.waitingCount === 0) this.cancelProbe();
-      });
+      }, canSend);
     }
     if (isReadAheadYieldMethod(request.method)) {
-      return this.rawCall(request, upload, this.beginReadAheadWait());
+      return this.rawCall(request, upload, this.beginReadAheadWait(), canSend);
     }
-    return this.rawCall(request, upload);
+    return this.rawCall(request, upload, undefined, canSend);
   }
 
   private rawCall(
     request: LiveSessionRequest,
     upload?: Uint8Array,
     onSettled?: () => void,
+    canSend?: () => boolean,
   ): Promise<LiveSessionUpdate> {
     return new Promise((resolve, reject) => {
       const call: PendingCall = { method: request.method, resolve, reject, onSettled };
       // Opening may wake the agent. The other reads need only the host and the return trip.
       if (request.method === 'sessions.open' || request.method === 'sessions.watch' ||
-          request.method === 'sessions.snapshot' || request.method === 'sessions.show') {
+          request.method === 'sessions.snapshot' || request.method === 'sessions.show' ||
+          request.method === 'worktrees.setupLog' || request.method === 'worktrees.retrySetup' ||
+          request.method === 'worktrees.skipSetup') {
         call.timer = setTimeout((): void => this.cancelRequest(request.id, 'Request timed out'),
           request.method === 'sessions.open' ? 120000 : 60000);
       }
       this.calls.set(request.id, call);
-      void this.send(JSON.stringify(request), upload).catch((error: Error) => this.fail(request.id, error));
+      void this.send(JSON.stringify(request), upload, undefined, canSend).catch((error: Error) => this.fail(request.id, error));
     });
   }
 
