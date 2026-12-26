@@ -1083,6 +1083,47 @@ describe('a message the agent does not take into a turn that waits for a command
     },
   )
 
+  it.each(['group', 'personal'])(
+    'keeps the last sender after an unsent prompt in a %s session',
+    async (kind) => {
+      const personal = kind === 'personal'
+      const h = await setup(
+        FULL,
+        personal ? { origin: 'user', bot: undefined, botModeChosen: undefined } : {},
+      )
+      if (personal) await h.type('What is new?')
+      else await h.hear('What is new?', 'ask', { role: 'member' })
+      await h.reached('What is new?')
+      await effect(h, { kind: 'backgroundRunning', running: true, listed: false })
+      h.finish()
+      await h.idle()
+      vi.spyOn(h.inside, 'resolveAttachments').mockRejectedValueOnce(
+        new Error('Missing attachment'),
+      )
+      await h.type('Ship it')
+      await failed(h)
+      await effect(h, { kind: 'agentTurn', phase: 'started' })
+      expect(h.modeFor('Ship it')).toBeUndefined()
+      expect(whose(h)).toEqual(personal ? [null, undefined, FULL] : theirs)
+      if (personal) expect(h.agent.modes).toEqual([])
+    },
+  )
+
+  it('retries a prompt for its sender while another steer is on its way', async () => {
+    const h = await waiting()
+    const told = answers(h)
+    const sent = h.type('Ship it')
+    await vi.waitFor(() => expect(told).toHaveLength(1))
+    h.agent.busy!()
+    const modes = () =>
+      h.agent.prompts.filter((p) => p.text.includes('What is new?')).map((p) => p.mode)
+    await vi.waitFor(() => expect(modes()).toHaveLength(2))
+    told[0]!('promptRequired')
+    await sent
+    expect(modes()).toEqual([ASK, ASK])
+    expect(whose(h)).toEqual(theirs)
+  })
+
   it('drains the queue after a steer succeeds just after its turn ends', async () => {
     const h = await setup(FULL)
     await h.type('Build it')

@@ -219,6 +219,9 @@ export class OutsideTurns {
   /** Kept once the turn is over as well, until one opens for a message of its own. */
   private readonly onTheirWay = new WeakMap<Live, OnTheirWay>()
 
+  /** A prompt can still fail before dispatch. Background work then belongs to the prior sender. */
+  private readonly beforeDispatch = new WeakMap<Turn, Answering>()
+
   /** A wake during a steer is published with the new message, or on its own if the steer misses. */
   private readonly resumed = new WeakSet<Turn>()
 
@@ -393,7 +396,7 @@ export class OutsideTurns {
   }
 
   /** No message got into the open turn: it goes on for whom it answered `before`. */
-  private async giveBack(live: Live, before: Answering): Promise<boolean> {
+  private restoreSender(live: Live, before: Answering): void {
     const { outsideTurn: taken } = live
     const { outsideTurn: turn, joined } = before
     // The owner may have set another level for their own turns meanwhile.
@@ -408,6 +411,11 @@ export class OutsideTurns {
     this.settle(live)
     // Its sender may do less by now as well.
     if (turn && live.outsideTurn === turn) this.lowerLevel(live, turn)
+  }
+
+  private async giveBack(live: Live, before: Answering): Promise<boolean> {
+    this.restoreSender(live, before)
+    const turn = live.outsideTurn
     const unheld = await this.apply(live)
     if (unheld && turn) this.goesOnWider(live, turn)
     return !unheld
@@ -464,16 +472,27 @@ export class OutsideTurns {
   }
 
   /** A turn opened: Kettu's gate is at its level from here on, before anything can ask. */
-  opened(live: Live, turn: Pick<Turn, 'entryId' | 'byAgent'>): void {
+  opened(live: Live, turn: Turn): void {
     const entry = turn.entryId ? live.thread.byId[turn.entryId] : undefined
-    // Any other goes on for whom the last one answers once those on their way are in, or are not.
-    if (live.botTurn || entry?.kind === 'user') this.onTheirWay.delete(live)
     if (live.botTurn) {
+      this.onTheirWay.delete(live)
       live.outsideTurn = null
       return
     }
     if (entry?.kind === 'user') {
-      this.begin(live, this.levelFor(live, entry), entry)
+      const level = this.levelFor(live, entry)
+      const prior = this.onTheirWay.get(live)?.before
+      if (
+        prior ||
+        level ||
+        live.outsideTurn ||
+        live.record.turnLevel ||
+        isOutsideChat(live.record)
+      ) {
+        this.beforeDispatch.set(turn, prior ?? this.answering(live))
+      }
+      this.onTheirWay.delete(live)
+      this.begin(live, level, entry)
     } else if (turn.byAgent) {
       const level = lastLevel(live.record)
       const unheld = live.outsideTurn?.unheld
@@ -576,9 +595,27 @@ export class OutsideTurns {
     this.host.persist(live)
   }
 
+  /** A pending steer did not send the prompt being retried. The usual preflight reapplies its mode. */
+  retrying(live: Live): void {
+    const sent = this.onTheirWay.get(live)
+    if (!sent || sent.restoring) return
+    this.onTheirWay.delete(live)
+    if (sent.before) this.restoreSender(live, sent.before)
+  }
+
+  dispatched(turn: Turn): void {
+    this.beforeDispatch.delete(turn)
+  }
+
   /** The turn ended; its level stays while background work it left can still wake the agent. */
-  ended(live: Live): void {
+  ended(live: Live, turn: Turn): void {
     if (this.onTheirWay.get(live)?.restoring) this.onTheirWay.delete(live)
+    const prior = this.beforeDispatch.get(turn)
+    if (prior) {
+      this.beforeDispatch.delete(turn)
+      void this.giveBack(live, prior)
+      return
+    }
     if (!live.outsideTurn) return
     live.outsideTurn.running = false
     if (!this.host.hasBackgroundWork(live)) this.release(live)

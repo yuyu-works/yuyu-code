@@ -32924,6 +32924,7 @@ export class SessionManager {
       : undefined
     for (;;) {
       turn.promptDispatched = false
+      if (attempt > 0) this.outsideTurns.retrying(live)
       let connection: AgentConnection
       try {
         if (
@@ -33211,6 +33212,7 @@ export class SessionManager {
           return
         }
         turn.promptDispatched = true
+        this.outsideTurns.dispatched(turn)
         if (live.stopUnexplained && !slash) {
           live.stopUnexplained = false
           turn.explainsStop = true
@@ -34929,7 +34931,7 @@ export class SessionManager {
     live.activity.clear()
     this.clearPermissions(live, 'cancelled', true, endOfTurn(live, stopReason, this.stopped))
     if (first) {
-      this.outsideTurns.ended(live)
+      this.outsideTurns.ended(live, turn)
       this.endBotTurn(live)
     }
     this.deps.agents.sessionActivityChanged?.(live.record.agentId)
