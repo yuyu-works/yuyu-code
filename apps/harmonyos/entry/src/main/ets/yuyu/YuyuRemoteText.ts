@@ -1,6 +1,10 @@
 // Yuyu Code's own Remote Access forwards & file inbox copy on HarmonyOS. A sync takes upstream's
 // ProvidersThemesStrings.ets whole, so text that is ours alone lives here, picked by the same rule.
 
+export function accountUnreachableText(language: string): string {
+  return language.toLowerCase().startsWith('zh') ? '连不上账号服务' : "Can't reach the account service";
+}
+
 export function remoteActiveTunnelsLabel(language: string): string {
   return language.toLowerCase().startsWith('zh') ? '活跃隧道' : 'Active tunnels';
 }

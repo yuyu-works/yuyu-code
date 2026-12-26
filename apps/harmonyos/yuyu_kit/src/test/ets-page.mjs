@@ -161,6 +161,10 @@ export function load(path, parts = {}, stored = {}) {
   const missing = [...new Set(code.match(/(?<![.\w])[A-Z]\w*/g))]
     .filter((name) => !declared.includes(name) && !(name in parts) && !(name in globalThis));
   const scope = { ...parts, component: component(stored), builder, forEach, ...Object.fromEntries(missing.map((name) => [name, builtIn(name)])) };
+  if (code.includes('showAppAlert(') && !declared.includes('showAppAlert') && !scope.showAppAlert) {
+    const securityLock = parts.securityLock?.snapshot ? parts.securityLock : { snapshot: () => ({ locked: false }) };
+    scope.showAppAlert = load('state/AppAlert.ets', { securityLock }).showAppAlert;
+  }
   for (const name of declared) delete scope[name];
   return new Function(...Object.keys(scope), `${code}\nreturn { ${declared.join(', ')} };`)(...Object.values(scope));
 }
@@ -278,3 +282,9 @@ export const sheetsIn = () => readdirSync(ets, { recursive: true }).filter((file
     return { file, content: /,\s*this\.(\w+)/.exec(sheet)[1], options: sheet };
   });
 });
+
+/** The live child, including state initialized by its actual parent and aboutToAppear. */
+export function mountedComponent(page, component) {
+  draw(page);
+  return [...mounted.get(page).values()].find(child => child instanceof component.struct);
+}

@@ -112,11 +112,13 @@ class RemoteChannelReconnectTest {
     internal suspend fun acceptHostHandshake(
         serverTransport: Transport,
         hostKey: NoiseKeyPair,
+        psk: ByteArray? = null,
     ): NoiseChannel {
         val hs = NoiseHandshake(
-            pattern = NoisePattern.IK,
+            pattern = if (psk == null) NoisePattern.IK else NoisePattern.IKpsk1,
             role = NoiseHandshake.Role.Responder { true },
             staticKey = hostKey,
+            psk = psk,
         )
         hs.readMessage(serverTransport.receive())
         serverTransport.send(hs.writeMessage())
@@ -127,6 +129,24 @@ class RemoteChannelReconnectTest {
         for (frame in channel.seal(NoiseChannel.Message.Json(payload))) {
             transport.send(frame)
         }
+    }
+
+    @Test
+    fun `padded answers belong to the oldest trial even after it was given up`() {
+        val pings = PaddedPings { true }
+        val old = CompletableDeferred<Unit>()
+        val next = CompletableDeferred<Unit>()
+        pings.ask(1) { old.complete(Unit) }
+        old.cancel()
+        pings.ask(1) { next.complete(Unit) }
+        assertFalse(pings.receive(jsonObj("type" to "pong", "pad" to 1)))
+        assertTrue(pings.receive(jsonObj("type" to "pong", "pad" to "x")))
+        assertFalse(next.isCompleted)
+        assertTrue(pings.receive(jsonObj("type" to "pong", "pad" to "y")))
+        assertTrue(next.isCompleted)
+        assertNull(behindOf(jsonObj("behind" to "20000")))
+        assertNull(behindOf(jsonObj("behind" to -1)))
+        assertEquals(20_000L, behindOf(jsonObj("behind" to 20_000)))
     }
 
     @Test
@@ -143,6 +163,96 @@ class RemoteChannelReconnectTest {
             assertFalse(JsonPrimitive(RD_RELAY_FEATURE) in ordinary["features"] as JsonArray)
             val enabled = helloMessage(testClient, role = role, rdRelay = true)
             assertEquals(role == HelloRole.CONTROL, JsonPrimitive(RD_RELAY_FEATURE) in enabled["features"] as JsonArray)
+        }
+    }
+
+    @Test
+    fun `a desktop node choice belongs to one control connection`(): Unit = runBlocking {
+        var saved: String? = null
+        val consent = RdNodeConsent("account-service", { saved }, { saved = it })
+        val fixture = RdTestCatalog("acct_1", consent = consent).apply { secondLoad = 1 }
+        val service = fixture.service
+        val hostKey = NoiseKeyPair.generate()
+        val device = NoiseKeyPair.generate()
+        val addresses = listOf(DirectAddress("192.0.2.8", 4545))
+        val (first, before) = MemoryTransport.pair()
+        val (second, after) = MemoryTransport.pair()
+        val attempts = AtomicInteger()
+        val channel = RemoteChannel(
+            host = testHost(hostKey, addresses),
+            client = testClient,
+            deviceKey = { device },
+            timing = RemoteChannel.Timing(backoffMs = 30L, maxBackoffMs = 60L),
+            connect = { if (attempts.incrementAndGet() == 1) first else second },
+        )
+        try {
+            withTimeout(10_000L) {
+                service.setActive(true)
+                checkNotNull(service.rdGrant())
+                val original = checkNotNull(service.desktopNode(fixture.id))
+                val target = checkNotNull(service.desktopNode(fixture.secondId))
+                val grant = checkNotNull(service.rdGrant(last = target))
+                val features = listOf(DATA_LANE_FEATURE, RD_RELAY_FEATURE)
+                channel.start()
+                val initial = acceptHostHandshake(before, hostKey)
+                initial.open(before.receive())
+                sendJson(before, initial, welcomeJson(features = features, addresses = addresses))
+                val sessions = channel.computerLiveConnection
+                val connected = sessions.first { it != null }
+                assertTrue(service.confirmDesktopSwitch(original, "en", { true }) { true })
+                val previous = checkNotNull(saved)
+                val choice = RdNodeSwitch(sessions)
+                val pending = async(start = CoroutineStart.UNDISPATCHED) {
+                    service.confirmDesktopSwitch(target, "en", choice::isCurrent) {
+                        before.close()
+                        sessions.first { it != null && it != connected }
+                        true
+                    }
+                }
+                val resumed = acceptHostHandshake(after, hostKey)
+                val hello = resumed.open(after.receive()) as NoiseChannel.Message.Json
+                assertNotNull(hello.value.obj("resume"))
+                sendJson(after, resumed, welcomeJson(
+                    resumeToken = "next", resumedRequest = 0, features = features, addresses = addresses,
+                ))
+                val prepared = AtomicInteger()
+                val binding = RdRelayBinding(grant.id, grant.generation, "rd_choice")
+                val host = launch {
+                    while (true) {
+                        val message = (resumed.open(after.receive()) as? NoiseChannel.Message.Json)?.value
+                        when (message.str("type")) {
+                            "ping" -> sendJson(after, resumed, pongMessage())
+                            "rd.prepare" -> {
+                                prepared.incrementAndGet()
+                                sendJson(after, resumed, binding.message("rd.prepared"))
+                            }
+                        }
+                    }
+                }
+                try {
+                    suspend fun prepare() {
+                        val current = checkNotNull(channel.dataLaneContext().rdSession)
+                        assertNull(channel.prepareRdRelay(binding, current) {})
+                    }
+                    val approved = pending.await()
+                    if (approved) prepare()
+                    assertFalse(approved)
+                    assertEquals(previous, saved)
+                    assertEquals(0, prepared.get())
+                    val fresh = RdNodeSwitch(sessions)
+                    assertTrue(service.confirmDesktopSwitch(target, "en", fresh::isCurrent) { true })
+                    assertTrue(consent.approved(fixture.account, grant))
+                    prepare()
+                    assertEquals(1, prepared.get())
+                } finally {
+                    host.cancel()
+                }
+            }
+        } finally {
+            channel.stop()
+            before.close()
+            after.close()
+            service.close()
         }
     }
 
@@ -226,7 +336,7 @@ class RemoteChannelReconnectTest {
 
     @Test
     fun `sign out and marker withdrawal end a live viewer without ending control`() = runBlocking {
-        exerciseViewer(3, 3, consent = false)
+        exerciseViewer(3, 3, consent = false, multiple = true)
         exerciseViewer(3, 3) { it.service.setActive(false) }
         exerciseViewer(3, 3) {
             it.marked = false
@@ -331,6 +441,10 @@ class RemoteChannelReconnectTest {
         val fixture = RdTestCatalog("acct_1")
         if (multiple) fixture.secondLoad = 50
         val service = fixture.service
+        if (!consent) {
+            fixture.load = 100
+            service.setPreference(RelayPreference.Official(fixture.id))
+        }
         fixture.marked = viewer and 1 != 0
         val hostKey = NoiseKeyPair.generate()
         val device = NoiseKeyPair.generate()
@@ -409,7 +523,8 @@ class RemoteChannelReconnectTest {
                 sendJson(server, ch, welcomeJson(features = features))
             }
             val lost = CompletableDeferred<HostRpcException>()
-            val request = RdRelayRequest(binding.viewerId, {
+            val request = RdRelayRequest(binding.viewerId, { name ->
+                if (!consent) assertEquals(fixture.name, name)
                 assertEquals(0, probes.get())
                 assertEquals(0, prepared.get())
                 assertEquals(0, opened.get())
@@ -1040,7 +1155,7 @@ class RemoteChannelReconnectTest {
             RelayDial.dial(
                 relays = listOf(RelayEndpoint(Relay.MAIN)),
                 id = Relay.hostId(ByteArray(32) { 7 }),
-                token = "tok",
+                token = { "tok" },
                 timeoutMs = 2_000L,
                 open = { _, _ -> relaySocket2 },
             )
@@ -1053,7 +1168,7 @@ class RemoteChannelReconnectTest {
         val pinMismatch = RelayDial.dial(
             relays = listOf(RelayEndpoint("https://relay.example.com", pin = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")),
             id = Relay.hostId(ByteArray(32) { 8 }),
-            token = null,
+            token = { "tok" },
             timeoutMs = 2_000L,
             open = { _, _ ->
                 MemoryRelaySocket(

@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import type { ConfigSyncDomain } from '@shared/config-sync'
 import type { HostSyncBotPersonaSnapshot, HostSyncRoutineItem } from '@shared/config-sync-bridge'
 import type { MemoryScope } from '@shared/memory'
+import { DamagedRecords } from '../../agent-host/damaged-records'
 import { MemoryService } from '../../agent-host/memory/service'
 import { ProviderLibrary } from '../../agent-host/providers/library'
 import { RoutinesManager, type RoutinesDeps } from '../../agent-host/routines/manager'
@@ -76,9 +77,12 @@ export async function host(
   }
   let memory = await loadMemory()
 
+  let damaged: DamagedRecords
   const loadRoutines = async (): Promise<RoutinesManager> => {
+    damaged = new DamagedRecords(root, log)
+    await damaged.load()
     const routines = new RoutinesManager({
-      file: routinesFile(root, log),
+      file: routinesFile(root, log, (issue) => damaged.note('routines', issue)),
       userDataPath: root,
       threads,
       sessions,
@@ -122,6 +126,7 @@ export async function host(
       restoreSyncedBots: async () => {},
       hasSyncableBot: async (id: string) => bots.some(({ bot }) => bot.id === id),
     },
+    damagedRoutines: () => damaged.ids('routines'),
     routines: {
       listRawForSync: () => routines.listRawForSync(),
       syncUpsertTemplate: (item: HostSyncRoutineItem) => routines.syncUpsertTemplate(item),

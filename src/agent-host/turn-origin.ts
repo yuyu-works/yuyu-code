@@ -205,7 +205,13 @@ export function promptHasBotFullAccess(
   if (carriesOn(prompt)) return record.botFullAccessTurn === true
   const { from } = prompt
   if (from === undefined) return prompt.own
-  return !bringsOutsideText(from) && from.bot?.level === 'full'
+  if (bringsOutsideText(from)) return false
+  // Only the app's completion report carries on the previous turn. A message the child
+  // writes itself may come from a lower level.
+  if (prompt.source === 'report' && from.ended && !from.bot) {
+    return record.botFullAccessTurn === true
+  }
+  return from.bot?.level === 'full'
 }
 
 /** The origin of a running turn once a message of `added` joins it: it never becomes more trusted. */

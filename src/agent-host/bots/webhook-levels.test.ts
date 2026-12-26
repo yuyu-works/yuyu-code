@@ -2366,6 +2366,33 @@ describe('a message of someone who may do more in the same thread', { timeout: 3
 })
 
 describe('lowering a role while its work runs', { timeout: 30_000 }, () => {
+  it('lowers project work while the folder session is still switching', async () => {
+    const h = await startHost()
+    const botId = await botOnChannel(h, 'full', { maxConcurrent: 2 })
+    const source = { ...FROM_MEMBER, chatId: 'room-1', threadId: 'topic-1' }
+    const folder = await startIn(h, botId, 'plan', { source, workspace: true, projectPath: '' })
+    await h.reached('plan')
+    const project = await startIn(h, botId, 'job', { parentSessionId: folder.sessionId })
+    await h.reached('job')
+    expect(await modeNow(h, project.sessionId)).toBe(CODEX_FULL)
+    let release!: () => void
+    const wait = new Promise<void>((resolve) => (release = resolve))
+    const lower = h.sessions.lowerBotWork.bind(h.sessions)
+    const calls = vi.spyOn(h.sessions, 'lowerBotWork').mockImplementation(async (id, level) => {
+      if (id === folder.sessionId) await wait
+      return lower(id, level)
+    })
+    const change = h.bots.bindChannel(botId, CHANNEL, { access: { member: 'ask' } })
+    try {
+      await vi.waitFor(() => expect(calls).toHaveBeenCalledWith(folder.sessionId, 'read'))
+      await vi.waitFor(async () => expect(await modeNow(h, project.sessionId)).toBe('read-only'))
+    } finally {
+      release()
+      await change
+    }
+    expect(await modeNow(h, folder.sessionId)).toBe('read-only')
+  })
+
   it('holds the running work to it at once', async () => {
     const h = await startHost()
     const botId = await botOnChannel(h, 'full')

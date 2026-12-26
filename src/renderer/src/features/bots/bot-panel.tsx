@@ -2477,6 +2477,13 @@ function isRedoneBeforeStart(request: BotRequest): boolean {
   )
 }
 
+const DETAIL_BADGE = {
+  bad: 'error',
+  warn: 'warning',
+  ok: 'success',
+  attn: 'attention',
+  muted: 'neutral',
+} as const
 type DetailTone = 'bad' | 'warn' | 'ok' | 'attn' | 'muted' | 'run'
 
 function TaskAlertCard({ request }: { request: BotRequest }) {
@@ -2550,10 +2557,7 @@ function TaskAlertCard({ request }: { request: BotRequest }) {
   return (
     <div className="kbp-err" data-tone={tone}>
       <div className="kbp-err__head">
-        <span className="kbp-err__label">
-          <span className="kbp-td-dot" aria-hidden="true" />
-          {label}
-        </span>
+        <Badge variant={DETAIL_BADGE[tone]}>{label}</Badge>
         {code && (
           <button type="button" className="kbp-err__copy" onClick={handleCopy}>
             <Glyph icon={copied ? Tick02Icon : Copy01Icon} size={12} />
@@ -3058,14 +3062,14 @@ function TaskDetail({
             {request.title}
           </h3>
           <div className="kbp-td__state">
-            <span className="kbp-td-state" data-tone={stateTone}>
-              {stateTone === 'run' ? (
+            {stateTone === 'run' ? (
+              <span className="kbp-td-state" data-tone={stateTone}>
                 <TurnDots phase="working" className="text-(--thread-fox)" />
-              ) : (
-                <span className="kbp-td-dot" aria-hidden="true" />
-              )}
-              {stateText}
-            </span>
+                {stateText}
+              </span>
+            ) : (
+              <Badge variant={DETAIL_BADGE[stateTone]}>{stateText}</Badge>
+            )}
             <Sep />
             <span>{stateTime}</span>
             {minutesLeft !== null && (

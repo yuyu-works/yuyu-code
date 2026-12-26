@@ -1,3 +1,4 @@
+import { Badge } from '@renderer/components/ui/badge'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowDown01Icon,
@@ -20,6 +21,7 @@ import {
   type DecisionOption,
   type DecisionSnapshot,
 } from '@shared/decision'
+import { markHidden } from '@shared/hidden-text'
 import type { DecisionEntry } from '@shared/thread'
 import { host } from '@renderer/lib/host'
 import { isMac } from '@renderer/lib/platform'
@@ -302,10 +304,7 @@ export function DecisionFullCard({
         <div className="ks-dec__head">
           <div className="ks-dec__head-main">
             {interactive && !hideHeaderStatus && (
-              <div className="ks-dec__verdict">
-                <span className="ks-dec__verdict-dot" aria-hidden />
-                <span>{t('decision.waitingLabel')}</span>
-              </div>
+              <Badge variant="attention">{t('decision.waitingLabel')}</Badge>
             )}
             <div className="ks-dec__title-row">
               <h3 className="ks-dec__title" data-search-body="">
@@ -377,7 +376,9 @@ export function DecisionFullCard({
                   {shown.answer.pendingDispatch
                     ? t('decision.undoGraceHint')
                     : shown.answer.device
-                      ? t('decision.answeredOnDevice', { device: shown.answer.device.name })
+                      ? t('decision.answeredOnDevice', {
+                          device: markHidden(shown.answer.device.name),
+                        })
                       : t('decision.sentBackToSession')}
                 </small>
               </div>
@@ -683,7 +684,9 @@ export const DecisionThreadCard = memo(function DecisionThreadCard({
             </span>
             {entry.version > 1 && <span className="ks-dec__version">v{entry.version}</span>}
             {entry.answer?.device && (
-              <span className="ks-dec-settled__device">· {entry.answer.device.name}</span>
+              <span className="ks-dec-settled__device">
+                · {markHidden(entry.answer.device.name)}
+              </span>
             )}
           </button>
           {entry.status === 'answered' && (

@@ -834,7 +834,9 @@ export interface SessionOptions {
   workspace?: string
   /** Bot main conversation context block (role, memory, authorized targets, active work). */
   botContext?: string
-  /** Extra authorized directories outside `cwd` granted to this session. */
+  /** Canonical session directory when `cwd` uses a Windows mapped drive letter, for permission checks. */
+  canonicalCwd?: string
+  /** Canonical roots granted to the session, never their mapped launch aliases. */
   additionalDirectories?: readonly string[]
   /** Remote session ID carried by a Tier B imported session (for example ZCode `zcodeSid`). */
   importedRemoteSessionId?: string
@@ -861,6 +863,10 @@ export interface SessionOptions {
    * Codex thread onto a newly selected model so `thread/start` opens directly on that model).
    */
   initialModel?: string
+  /** A managed Codex thread must respect an explicit speed choice from thread/start onward. */
+  initialServiceTier?: string | boolean
+  /** Recheck the current relay before restoring an automatically selected speed. */
+  followRelayTier?: boolean
   /** Ask the agent for a guess at the user's next message after each turn, where it offers one. */
   suggestions?: boolean
   /** Antigravity next-message suggestion route chosen for this attach, persisted on `session/new`. */
@@ -1018,6 +1024,11 @@ export interface AgentConnection {
    */
   mayRunUntoldSubagents?(sessionId: string): boolean
   /**
+   * Whether commands of the session's earlier turns still run, which end with the session. Only on
+   * an agent that has to be asked; the host hears from the others as such work starts and ends.
+   */
+  runsUntoldCommands?(sessionId: string, signal?: AbortSignal): Promise<boolean>
+  /**
    * Explicitly reports whether this live connection supports native `/compact` (false overrides
    * version-based assumptions when a runtime rejects the underlying RPC method).
    */
@@ -1044,6 +1055,8 @@ export interface AgentConnection {
    * Antigravity restarts for full access; null when it stays in the one it is in.
    */
   nextModeOf?(sessionId: string): string | null
+  /** Applies the new mode to an already dispatched turn. False if any part stays wider. */
+  holdTurn?(sessionId: string, signal: AbortSignal): Promise<boolean>
   /**
    * How an open session titles itself, when a specific session differs from the connection-wide
    * `capabilities.ownTitles` (for example, a Claude Code session on a custom gateway whose model
@@ -1059,13 +1072,6 @@ export interface AgentConnection {
   newSession(cwd: string, options?: SessionOptions): Promise<OpenedSession>
   /** Opens a session again, replaying its history to its target. */
   loadSession(sessionId: string, cwd: string, options?: SessionOptions): Promise<SessionSetup>
-  /** Reads only the native history into a separate target, without opening or resuming a session. */
-  replayHistory?(
-    sessionId: string,
-    cwd: string,
-    target: Pick<SessionTarget, 'context' | 'apply'>,
-    options: Pick<SessionOptions, 'searchAllProjects' | 'branchLeafId'>,
-  ): Promise<void>
   /**
    * 在独立临时子进程中按需单条回放已结束的历史子代理（不挂入父会话进程、不级联加载其下级子代理）；
    * 调用方完成回放并落盘后应立即调用 `closeSession(sessionId)` 回收临时进程。

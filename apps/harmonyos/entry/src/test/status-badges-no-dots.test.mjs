@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { devicePreviewText } from '../main/ets/yuyu/YuyuDeviceText.ts';
+import { terminalPageText } from '../main/ets/yuyu/YuyuProjectToolsText.ts';
+import { hostFilesCopy } from '../main/ets/yuyu/YuyuHostFilesText.ts';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import * as sessionInfo from '../main/ets/state/SessionInfoModel.ts';
 import * as promptCache from '../main/ets/state/PromptCacheModel.ts';
@@ -69,7 +72,7 @@ function makeParts(extra = {}) {
     usageLimitsWindows: () => [],
     ...botHelpers,
     botWorkAskedInChats,
-    yuyuUiCopy,
+    devicePreviewText, hostFilesCopy, terminalPageText, yuyuUiCopy,
     ...teamText,
     usageLimitsText,
     $r: (name) => name,
@@ -312,6 +315,7 @@ test('OverviewPage tier headers, HostViewPage/HostsView route status, and FileEd
     hostSettingsLoadFailedTitle: () => '',
   }));
   const hvStore = {
+    probeHostFiles: async () => true,
     textSizeIndex: 2,
     reduceMotion: true,
     hosts: [{ id: 'mac', name: 'MacBook', platform: 'darwin', version: '0.2.0', connection: 'direct', signal: 'connected', latencyMs: 12, relayUrl: '', ownRelays: [] }],
@@ -342,7 +346,7 @@ test('OverviewPage tier headers, HostViewPage/HostsView route status, and FileEd
     sessions: [],
   };
   const hv = open(HostViewPage, { store: hvStore, hostId: 'mac', palette, strings: { language: 'zh-CN' } });
-  textOn(hv);
+  assert.ok(textOn(hv).includes('终端'));
   assert.deepEqual(findStatusDots(hv), [], 'HostViewPage must not draw status dots beside online/route labels');
 
   // 3. FileEditorPage dirty indicator
@@ -970,3 +974,21 @@ for (const multiRelay of [true, false]) {
     page.aboutToDisappear?.();
   });
 }
+
+test('RemoteAccessPage distinguishes account failure from a failed owner relay and clears it on recovery', () => {
+  for (const [language, account, relay] of [['en', "Can't reach the account service", "Can't reach the relay"],
+    ['zh-CN', '连不上账号服务', '无法连接中继']]) {
+    const page = openRemoteAccessPage({ multiRelay: false, officialState: 'failed', ownState: 'failed', language });
+    const host = page.store.hosts[0];
+    Object.assign(host, { connection: 'offline', signal: 'unreachable', connectionReason: 'account_unreachable' });
+    const region = { state: 'failed', active: false, rtt: null };
+    assert.equal(page.officialStatusLabel(), account);
+    assert.equal(page.ownStatusLabel(), relay);
+    assert.equal(page.regionStatusLabel(region), account);
+    assert.equal(page.entryStateLabel({ kind: 'community', failed: true }), account);
+    host.connectionReason = undefined;
+    assert.equal(page.officialStatusLabel(), relay);
+    assert.equal(page.regionStatusLabel(region), relay);
+    page.aboutToDisappear?.();
+  }
+});

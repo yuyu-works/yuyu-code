@@ -27,7 +27,12 @@ import type { AgentId, FromSession } from '@shared/thread'
 import { BotManager } from './manager'
 import { BotStorage } from './storage'
 import type { BotSessionBridge } from './manager-deps'
-import { signWebhookBody, type WebhookCall } from './webhooks'
+import {
+  checkWebhookSignature,
+  parseConnectorFrame,
+  signWebhookBody,
+  type WebhookCall,
+} from './webhooks'
 
 const BASE = 'https://connectors.example.test/hooks/'
 
@@ -172,6 +177,28 @@ function sessionBridge() {
 }
 
 let callSeq = 0
+function forwarded(
+  entryId: string,
+  headers: Record<string, string>,
+  query?: string,
+  body: Buffer = Buffer.from('{}'),
+): WebhookCall {
+  const frame = parseConnectorFrame(
+    JSON.stringify({
+      type: 'webhook',
+      deliveryId: `wh_${++callSeq}`,
+      entryId,
+      method: 'POST',
+      headers,
+      query,
+      bodyBase64: body.toString('base64'),
+      receivedAt: Date.now(),
+    }),
+  )
+  if (frame?.type !== 'webhook') throw new Error('Expected a forwarded webhook')
+  return frame.call
+}
+
 function signedCall(
   entryId: string,
   secret: string,
@@ -526,14 +553,139 @@ describe('Bot webhook entries', () => {
     expect(sessions.bridge.createMainSession).not.toHaveBeenCalled()
   })
 
-  it('takes the same signed call once', async () => {
-    const { webhookId, secret } = await botWithEntry()
+  it('takes the same signed call once across both header names', async () => {
+    const { bot, webhookId, secret } = await botWithEntry()
     const call = signedCall(webhookId, secret, { run: 1 })
-    expect(await manager.handleWebhookCall(call)).toEqual({ status: 'accepted' })
-    expect(await manager.handleWebhookCall({ ...call, deliveryId: 'wh_again' })).toEqual({
-      status: 'accepted',
-    })
+    for (const brand of ['yuyu', 'kettu']) {
+      const headers = {
+        [`x-${brand}-timestamp`]: call.headers['x-kettu-timestamp'],
+        [`x-${brand}-signature`]: call.headers['x-kettu-signature'],
+      }
+      const incoming = forwarded(webhookId, headers, undefined, call.body)
+      expect(await manager.handleWebhookCall(incoming)).toEqual({ status: 'accepted' })
+    }
     expect(sessions.created).toHaveLength(1)
+    expect(await outcomes(bot.id)).toEqual(['repeat', 'opened'])
+  })
+
+  it('counts a delivery once across both names without relying on the signature cache', async () => {
+    const { bot, webhookId } = await botWithEntry({ authMode: 'none' })
+    for (const brand of ['yuyu', 'kettu']) {
+      const call = forwarded(webhookId, { [`x-${brand}-delivery`]: 'delivery-1' })
+      expect(await manager.handleWebhookCall(call)).toEqual({ status: 'accepted' })
+    }
+    expect(await outcomes(bot.id)).toEqual(['repeat', 'opened'])
+    expect(sessions.created).toHaveLength(1)
+  })
+
+  it.each(['yuyu', 'kettu'])(
+    'joins %s header and query keys without exposing tokens',
+    async (brand) => {
+      const { bot, webhookId, secret } = await botWithEntry({ authMode: 'token' })
+      const first = forwarded(webhookId, {
+        [`X-${brand}-Key`]: 'order-42',
+        [`X-${brand}-Token`]: secret,
+      })
+      const next = forwarded(webhookId, {}, `${brand}_key=order-42&${brand}_token=${secret}`)
+      expect(await manager.handleWebhookCall(first)).toEqual({ status: 'accepted' })
+      expect(await manager.handleWebhookCall(next)).toEqual({ status: 'accepted' })
+      await finish(sessions.created[0].sessionId)
+      expect(await outcomes(bot.id)).toEqual(['joined', 'opened'])
+      expect(sessions.created).toHaveLength(1)
+      expect(sessions.sent).toHaveLength(1)
+      for (const text of [sessions.created[0].prompt, sessions.sent[0].text]) {
+        expect(text).toContain('key="order-42"')
+        expect(text).not.toContain(secret)
+      }
+    },
+  )
+
+  it.each(['X-Yuyu-Key', 'X-Kettu-Key', 'yuyu_key', 'kettu_key'])(
+    'ignores a copy of the bearer secret in %s while still running the call',
+    async (source) => {
+      const { bot, webhookId, secret } = await botWithEntry({ authMode: 'token' })
+      const headers: Record<string, string> = { Authorization: `Bearer ${secret}` }
+      let query: string | undefined
+      if (source.startsWith('X-')) {
+        headers[source] = source === 'X-Yuyu-Key' ? secret : `Bearer ${secret}`
+      } else {
+        query = `${source}=${secret}`
+      }
+      const call = forwarded(webhookId, headers, query, Buffer.from('{"event":"build"}'))
+      expect(await manager.handleWebhookCall(call)).toEqual({ status: 'accepted' })
+      expect(sessions.created).toHaveLength(1)
+      expect(sessions.created[0].prompt).toContain('build')
+      expect(sessions.created[0].prompt).not.toContain(secret)
+      expect((await manager.workOf(bot.id))[0].source.webhookKey).toBeFalsy()
+    },
+  )
+
+  it.each(['application/json', 'application/x-www-form-urlencoded'])(
+    'preserves the raw %s body without using the entry secret as a session key',
+    async (contentType) => {
+      const { bot, webhookId, secret } = await botWithEntry({ authMode: 'token' })
+      const headers = { Authorization: `Bearer ${secret}`, 'Content-Type': contentType }
+      const payload = `{"order":9007199254740993, "amount":1e400, "sessionKey":"${secret}"}`
+      const body =
+        contentType === 'application/json'
+          ? payload
+          : `payload=${encodeURIComponent(payload)}&payload=second`
+      const call = forwarded(webhookId, headers, undefined, Buffer.from(body))
+      expect(await manager.handleWebhookCall(call)).toEqual({ status: 'accepted' })
+      expect(sessions.created).toHaveLength(1)
+      expect((await manager.workOf(bot.id))[0].source.webhookKey).toBeFalsy()
+      expect(sessions.created[0].prompt).not.toContain('key="')
+      expect(sessions.created[0].prompt).toContain(`\n${body}\n`)
+    },
+  )
+
+  it.each(['X-Yuyu-Delivery', 'X-Kettu-Delivery', 'X-GitHub-Delivery'])(
+    'never deduplicates on a copy of the bearer secret in %s',
+    async (name) => {
+      const { bot, webhookId, secret } = await botWithEntry({ authMode: 'token' })
+      for (let i = 0; i < 2; i++) {
+        const call = forwarded(webhookId, {
+          Authorization: `Bearer ${secret}`,
+          [name]: name === 'X-Kettu-Delivery' ? `Bearer ${secret}` : secret,
+        })
+        expect(await manager.handleWebhookCall(call)).toEqual({ status: 'accepted' })
+      }
+      expect(await outcomes(bot.id)).toEqual(['opened', 'opened'])
+      expect(sessions.created).toHaveLength(2)
+      expect(JSON.stringify(await manager.workOf(bot.id))).not.toContain(secret)
+    },
+  )
+
+  it.each(['X-Yuyu-Key', 'X-Kettu-Key'])(
+    'never uses the configured %s secret as a session key',
+    async (authHeader) => {
+      const { bot, webhookId, secret } = await botWithEntry({ authMode: 'token', authHeader })
+      for (const name of [authHeader, authHeader === 'X-Yuyu-Key' ? 'X-Kettu-Key' : 'X-Yuyu-Key']) {
+        const call = forwarded(webhookId, { [name]: secret }, `yuyu_key=${secret}`)
+        expect(await manager.handleWebhookCall(call)).toEqual({ status: 'accepted' })
+        const prompt = sessions.created.at(-1)?.prompt
+        expect(prompt).toContain('<kettu-webhook-request')
+        expect(prompt).not.toContain(secret)
+        expect(prompt).not.toContain('key="')
+      }
+      expect(sessions.created).toHaveLength(2)
+      for (const request of await manager.workOf(bot.id)) {
+        expect(request.source.webhookKey).toBeFalsy()
+      }
+    },
+  )
+
+  it('keeps a custom delivery credential out of both the prompt and delivery deduplication', async () => {
+    const { bot, webhookId, secret } = await botWithEntry({
+      authMode: 'token',
+      authHeader: 'X-Yuyu-Delivery',
+    })
+    for (const name of ['X-Yuyu-Delivery', 'X-Kettu-Delivery']) {
+      const call = forwarded(webhookId, { [name]: secret })
+      expect(await manager.handleWebhookCall(call)).toEqual({ status: 'accepted' })
+    }
+    expect(sessions.created).toHaveLength(2)
+    expect(JSON.stringify(await manager.workOf(bot.id))).not.toContain(secret)
   })
 
   /** What the entry's page says came of each call, the newest first. */
@@ -839,9 +991,16 @@ describe('Bot webhook entries', () => {
     expect(url).toBe('https://ci.example.test/kettu')
     const body = Buffer.from(init.body as Uint8Array)
     const headers = init.headers as Record<string, string>
-    expect(headers['x-kettu-signature']).toBe(
-      signWebhookBody(secret, Number(headers['x-kettu-timestamp']), body),
-    )
+    expect(headers['x-yuyu-timestamp']).toBe(headers['x-kettu-timestamp'])
+    expect(headers['x-yuyu-signature']).toBe(headers['x-kettu-signature'])
+    for (const brand of ['yuyu', 'kettu']) {
+      const pair = {
+        [`x-${brand}-timestamp`]: headers[`x-${brand}-timestamp`],
+        [`x-${brand}-signature`]: headers[`x-${brand}-signature`],
+      }
+      const call = forwarded(webhookId, pair, undefined, body)
+      expect(checkWebhookSignature(call.headers, body, secret, Date.now())).toBe('kettu')
+    }
     expect(JSON.parse(body.toString('utf8'))).toMatchObject({
       deliveryId: call.deliveryId,
       entryId: webhookId,

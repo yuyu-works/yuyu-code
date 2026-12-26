@@ -111,6 +111,7 @@ import { parseKeptSubscription, type KeptSubscription } from './agent-manager/ke
 import type { LimitsOwner } from './agent-manager/limits-owner'
 import type { AgentInit, ForkPoint, RewindPoint } from './connection'
 import { corruptName, DamagedOriginal, renameWithRetry, type DamagedFile } from './damaged-original'
+import * as lists from './damaged-lists'
 import type { StorageWriteOutcome } from './disk-full'
 import { LAST_TURN_REASONS } from './sessions/last-turn-reasons'
 import { movedChatFields, type MovedBotChat } from './sessions/moved-chat-record'
@@ -119,6 +120,7 @@ import { isTurnOrigin, isTurnSource, queuedSource, type TurnOrigin } from './tur
 import { UnreadableEntries, type UnreadableEntry } from './unreadable'
 import { isVersion } from './versions'
 import { isPathBases, type PathBase } from './workflow/model'
+import { launchCwdField, mappedPathField } from './mapped-paths'
 import { agentCopiesOf, type AgentDirCopy } from './worktrees/agent-copies'
 
 export type LogFn = (
@@ -281,7 +283,7 @@ export interface JsonFileOptions<T> {
    * Returns the parsed data, or an error message when the data is not valid. A list may hand the
    * records that do not read to `damaged` and go on with the others.
    */
-  parse(data: Record<string, unknown>, damaged: (record: unknown) => void): T | string
+  parse: lists.ListParser<T>
   /** Keeps the original and what did not read of it before the file is written again. */
   unreadable?: UnreadableEntries
   /** The list name `unreadable` keeps entries under when `parse` reports damaged records. */
@@ -292,7 +294,7 @@ export interface JsonFileOptions<T> {
    * Told what did not read. The file is not moved aside or written again before this resolves to
    * true, once that is on the disk; until then every write tells it again.
    */
-  onDamaged?: (damaged: DamagedFile) => Promise<boolean>
+  onDamaged?: lists.ReportDamage
   debounceMs?: number
   /** Written without indentation, for a large file that is rewritten often. */
   compact?: boolean
@@ -443,9 +445,8 @@ export class JsonFile<T> {
     }
     if (migrated.kind === 'invalid') return this.recover(migrated.reason)
     const damaged: unknown[] = []
-    const parsed = this.options.parse(unreadable?.join(migrated.data) ?? migrated.data, (record) =>
-      damaged.push(record),
-    )
+    const data = unreadable?.join(migrated.data) ?? migrated.data
+    const parsed = await this.options.parse(data, (record) => damaged.push(record))
     if (typeof parsed === 'string') return this.recover(parsed)
     this.status = migrated.from === this.options.version ? 'ok' : 'migrated'
     if (this.status === 'migrated') {
@@ -658,6 +659,8 @@ export class JsonFile<T> {
 
 export interface ProjectRecord {
   path: string
+  /** Windows mapped drive path last used to open this project when `path` is its UNC target. */
+  mappedPath?: string
   name: string
   /** Set when `name` was chosen by the user rather than derived from the folder basename. */
   customName?: true
@@ -748,6 +751,8 @@ export interface SessionRecord {
   agentId: AgentId
   acpSessionId: string
   projectPath: string
+  /** Windows mapped drive directory used when this session was started; absent for legacy or UNC starts. */
+  launchCwd?: string
   /** 标记该会话属于无项目（Scratch）会话，便于自定义根目录变更或重启后持续兼容识别。 */
   scratch?: true
   /** Primary path of the owning project when `projectPath` is an additional source folder. */
@@ -873,6 +878,8 @@ export interface SessionRecord {
   codexStuckCompactionModel?: string
   /** Last known config option values (mode, model, effort, etc.), kept across wakes without a stored thread. */
   config?: Record<string, string | boolean>
+  /** The new agent has yet to accept the first prompt's choices in config. */
+  pendingFirstStart?: true
   pinnedAt?: number // when the user pinned it, which orders pinned sessions
   pinScope?: SessionPinScope // 'project' keeps it at top of its project; omitted means global Pinned group
   archivedAt?: number // when the user archived it; off the sidebar while set
@@ -1356,14 +1363,14 @@ function holdOf(value: unknown): Pick<Routine, 'hold'> {
   return { hold: isRoutineHold(value) ? value : { outside: true, level: 'read' } }
 }
 
-/** A routine that does not parse fails the file, which is then moved aside. */
-export function parseRoutinesFile(data: Record<string, unknown>): RoutinesFile | string {
+export const parseRoutinesFile: lists.SyncParser<RoutinesFile> = (data, damaged) => {
   if (!Array.isArray(data.routines)) return 'routines is not a list'
   const routines: Routine[] = []
   for (const [index, item] of data.routines.entries()) {
     const routine = routineOf(item)
-    if (!routine) return `routine ${index} is malformed`
-    routines.push(routine)
+    if (routine) routines.push(routine)
+    else if (damaged) damaged(item)
+    else return `routine ${index} is malformed`
   }
   return { version: 1, routines }
 }
@@ -1494,7 +1501,7 @@ const isNullable =
   (value: unknown): value is V | null =>
     value === null || guard(value)
 
-export function parseProjectsFile(data: Record<string, unknown>): ProjectsFile | string {
+export const parseProjectsFile: lists.SyncParser<ProjectsFile> = (data, damaged) => {
   if (!Array.isArray(data.projects)) return 'projects is not a list'
   const projectGroups = parseProjectGroups(data.projectGroups)
   const validGroupIds = new Set(projectGroups.map((group) => group.id))
@@ -1507,42 +1514,24 @@ export function parseProjectsFile(data: Record<string, unknown>): ProjectsFile |
       !isTime(item.addedAt) ||
       !isTime(item.lastOpenedAt)
     ) {
-      return `project ${index} is malformed`
+      if (!damaged) return `project ${index} is malformed`
+      damaged(item)
+      continue
     }
-    const folders = Array.isArray(item.folders)
-      ? [
-          ...new Set(
-            item.folders.filter(
-              (folder): folder is string =>
-                isString(folder) && folder !== '' && folder !== item.path,
-            ),
-          ),
-        ]
-      : []
-    const ignoreRepositories = Array.isArray(item.ignoreRepositories)
-      ? [
-          ...new Set(
-            item.ignoreRepositories.filter(
-              (entry): entry is string => isString(entry) && entry !== '',
-            ),
-          ),
-        ]
-      : []
-    const rememberedRepositories = Array.isArray(item.rememberedRepositories)
-      ? [
-          ...new Set(
-            item.rememberedRepositories.filter(
-              (entry): entry is string => isString(entry) && entry !== '',
-            ),
-          ),
-        ]
-      : []
+    const uniqueStrings = (raw: unknown, exclude?: string): string[] =>
+      Array.isArray(raw)
+        ? [...new Set(raw.filter((v): v is string => isString(v) && v !== '' && v !== exclude))]
+        : []
+    const folders = uniqueStrings(item.folders, item.path)
+    const ignoreRepositories = uniqueStrings(item.ignoreRepositories)
+    const rememberedRepositories = uniqueStrings(item.rememberedRepositories)
     const icon = parseProjectIcon(item.icon)
     const scripts = parseProjectScripts(item.scripts)
     const sessionOrder = parseSessionOrder(item.sessionOrder)
     const groupId = sanitizeProjectGroupId(item.groupId, validGroupIds)
     projects.push({
       path: item.path,
+      ...mappedPathField(item.mappedPath, item.path),
       name: item.name,
       ...(item.customName === true ? { customName: true as const } : {}),
       ...(icon ? { icon } : {}),
@@ -2470,6 +2459,7 @@ export function parseSessionsFile(
       agentId: item.agentId as AgentId,
       acpSessionId: item.acpSessionId,
       projectPath: item.projectPath,
+      ...launchCwdField(item.launchCwd),
       ...(item.scratch === true ? { scratch: true as const } : {}),
       ...(isString(item.projectOwner) && item.projectOwner !== ''
         ? { projectOwner: item.projectOwner }
@@ -2550,6 +2540,7 @@ export function parseSessionsFile(
         ? { codexStuckCompactionModel: item.codexStuckCompactionModel.trim() }
         : {}),
       ...configValuesOf(item.config),
+      ...(item.pendingFirstStart === true ? { pendingFirstStart: true as const } : {}),
       ...(isTime(item.pinnedAt) ? { pinnedAt: item.pinnedAt } : {}),
       ...(isTime(item.pinnedAt) &&
       item.pinScope === 'project' &&
@@ -2679,16 +2670,17 @@ export function parseProjectHooksFile(data: Record<string, unknown>): ProjectHoo
   return { version: 2, folders }
 }
 
-export function parseReturnedFile(data: Record<string, unknown>): ReturnedFile | string {
+export const parseReturnedFile: lists.SyncParser<ReturnedFile> = (data, damaged) => {
   if (!Array.isArray(data.messages)) return 'messages is not a list'
   const nullableString = isNullable(isString)
-  const messages = data.messages.filter(
+  const messages = lists.readable(
+    data.messages,
     (item): item is ReturnedFile['messages'][number] =>
       isRecord(item) &&
       nullableString(item.sessionId) &&
       isTime(item.at) &&
-      Array.isArray(item.content) &&
-      item.content.every(isUserContent),
+      isContentList(item.content),
+    damaged,
   )
   return { version: 1, messages }
 }
@@ -3011,12 +3003,13 @@ export function parseAgentProcessesFile(
   return { version: 1, processes }
 }
 
-export function projectsFile(userDataPath: string, log: LogFn): JsonFile<ProjectsFile> {
+export const projectsFile: lists.OpenList<ProjectsFile> = (userDataPath, log, onDamaged) => {
   return new JsonFile<ProjectsFile>({
     file: path.join(userDataPath, 'state', 'projects.json'),
     version: PROJECTS_VERSION,
     migrations: PROJECTS_MIGRATIONS,
     parse: parseProjectsFile,
+    onDamaged,
     empty: () => ({ version: 1, projects: [] }),
     log,
     stamp: true,
@@ -3115,12 +3108,13 @@ export function sessionsFile(
   })
 }
 
-export function returnedFile(userDataPath: string, log: LogFn): JsonFile<ReturnedFile> {
+export const returnedFile: lists.OpenList<ReturnedFile> = (userDataPath, log, onDamaged) => {
   return new JsonFile<ReturnedFile>({
     file: path.join(userDataPath, 'state', 'returned.json'),
     version: RETURNED_VERSION,
     migrations: RETURNED_MIGRATIONS,
     parse: parseReturnedFile,
+    onDamaged,
     empty: () => ({ version: 1, messages: [] }),
     log,
     // Written at once: a quit right after the message was kept must not lose it.
@@ -3178,12 +3172,13 @@ export function agentProcessesFile(userDataPath: string, log: LogFn): JsonFile<A
   })
 }
 
-export function routinesFile(userDataPath: string, log: LogFn): JsonFile<RoutinesFile> {
+export const routinesFile: lists.OpenList<RoutinesFile> = (userDataPath, log, onDamaged) => {
   return new JsonFile<RoutinesFile>({
     file: path.join(userDataPath, 'state', 'routines.json'),
     version: ROUTINES_VERSION,
     migrations: ROUTINES_MIGRATIONS,
     parse: parseRoutinesFile,
+    onDamaged,
     empty: () => ({ version: 1, routines: [] }),
     log,
     stamp: true,

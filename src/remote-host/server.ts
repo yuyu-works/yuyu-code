@@ -223,7 +223,7 @@ import { HostForwards } from './forwards'
 import { ArtifactFrames, FRAME_PATH } from './frames'
 import { mediaRange, openMedia } from './media-read'
 import type { DeviceNotifications } from './notifications'
-import { PERSONAL_AGENT_V1 } from '@shared/yuyu/features'
+import { PERSONAL_AGENT_V1, YUYU_WEBHOOK_NAMES_FEATURE } from '@shared/yuyu/features'
 import { isReadMethod, logDeviceDelivery, logDeviceLiveUpdate } from '@shared/log/requests'
 import { wholeJson } from '@shared/whole-text'
 import {
@@ -1807,7 +1807,14 @@ class DeviceConnection {
     const { kind, platform } = hello.client
     const outcome = await requests.ask(
       slot,
-      { name, model, kind, platform, known: options.devices.withKey(publicKey) !== null },
+      {
+        name,
+        model,
+        kind,
+        platform,
+        known: options.devices.withKey(publicKey) !== null,
+        ...(options.devices.requiresConfirmation ? { requiresConfirmation: true } : {}),
+      },
       code,
       transcript,
       group,
@@ -2734,6 +2741,7 @@ class DeviceSession {
         ROUTINE_KEEP_ALL_RUNS_FEATURE,
         BOT_MOVE_KEEPS_CHATS_FEATURE,
         ...(this.personalAgentV1Enabled() ? [PERSONAL_AGENT_V1_FEATURE] : []),
+        YUYU_WEBHOOK_NAMES_FEATURE,
         RESPONSE_STREAM_FEATURE,
         DATA_LANE_FEATURE,
         ...(this.livePortId && connection.supportsComputerLive ? [COMPUTER_LIVE_FEATURE] : []),

@@ -113,6 +113,7 @@ import { backToMyComputers, openTeam, showComputers, takeTeamInvite, teamDesk, T
 import { noticedRequest, noticeQuestionChoiceAnswer, resolvePendingPressEnvelope } from '../state/NotificationAnswers';
 import type { NoticePress } from '../state/NotificationAnswers';
 import { THEME_PINNED_MODE_KEY, THEME_REVISION_KEY, themeStore } from '../state/ThemeStore';
+import { pairingText } from '../yuyu/YuyuPairingText';
 import { MONO_FONT_FAMILY, scaledFont, SERIF_FONT_FAMILY } from '../theme/Typography';
 import { resolvePalette, resolveProtectedPalette, ThemePalette } from '../theme/Palette';
 import { YuyuStrings, stringsFor } from '../theme/Strings';
@@ -193,15 +194,22 @@ import { HostAgentsPage } from './HostAgentsPage';
 import { HostDiagnosticsPage } from './HostDiagnosticsPage';
 import { HostGeneralSettingsPage } from './HostGeneralSettingsPage';
 import { HostHarnessesPage } from './HostHarnessesPage';
+import { HostStoragePage } from './HostStoragePage';
+import { HostImportSessionsPage } from './HostImportSessionsPage';
+import { HostFilesPage } from './HostFilesPage';
 import { HostLoadPage } from './HostLoadPage';
 import { HostMemoryPage } from './HostMemoryPage';
+import { HostRolesPage } from './HostRolesPage';
 import { HostNotificationsSettingsPage } from './HostNotificationsSettingsPage';
 import { HostPluginsSettingsPage } from './HostPluginsSettingsPage';
 import { HostReportPage } from './HostReportPage';
 import { HostSharingSettingsPage } from './HostSharingSettingsPage';
 import { HostUpdatesPage } from './HostUpdatesPage';
 import { HostArtifactsPermissionsPage } from './HostArtifactsPermissionsPage';
+import { HostDevicesPage } from './HostDevicesPage';
+import { SurfacesPage } from './SurfacesPage';
 import { HostDevicesSettingsPage } from './HostDevicesSettingsPage';
+import { SurfacesPage } from './SurfacesPage';
 import { HostManageDestination, HostViewPage } from './HostViewPage';
 import { RemoteDesktopPage } from './RemoteDesktopPage';
 import { MarketplacePluginPage } from './MarketplacePluginPage';
@@ -253,6 +261,7 @@ type NavRouteKind =
   | 'project'
   | 'noProject'
   | 'project_panel'
+  | 'terminal'
   | 'artifact_viewer'
   | 'session'
   | 'subSessions'
@@ -278,6 +287,9 @@ type NavRouteKind =
   | 'worktreeSettings'
   | 'hosts'
   | 'host_view'
+  | 'host_storage'
+  | 'host_import_sessions'
+  | 'host_files'
   | 'host_load'
   | 'host_desktop'
   | 'host_diagnostics'
@@ -285,6 +297,7 @@ type NavRouteKind =
   | 'host_computer_use'
   | 'host_updates'
   | 'host_memory'
+  | 'host_roles'
   | 'host_agents'
   | 'host_agent_detail'
   | 'host_harnesses'
@@ -293,6 +306,8 @@ type NavRouteKind =
   | 'host_plugins'
   | 'host_notifications'
   | 'host_artifacts_permissions'
+  | 'host_device_list'
+  | 'host_device_session'
   | 'host_devices'
   | 'host_providers'
   | 'host_ssh'
@@ -320,6 +335,7 @@ interface NavRoute {
   artifactBotId?: string;
   artifactInitialPlace?: string;
   artifactOpenLatest?: boolean;
+  deviceId?: string;
   sessionId?: string;
   entryId?: string;
   botId?: string;
@@ -435,6 +451,7 @@ struct Index {
   @StorageLink(TEAM_INVITE_ARRIVAL_KEY) @Watch('consumeTeamInvite') teamInviteArrival: number = 0;
   @State teamStep: TeamStepView | null = null;
   private teamFlows: TeamFlows | null = null;
+  private teamInviteDraft: string = '';
   private teamFlowServerId: string = '';
   private teamFlowAccountId: string = '';
   private lastPairingRequest: PendingPairingCard | null = null;
@@ -805,7 +822,10 @@ struct Index {
   }
 
   onBackPress(): boolean {
-    if (this.security.locked) return false;
+    if (this.security.locked) {
+      securityLock.cancelAuthentication();
+      return true;
+    }
     if (TEAM_INSTANCES && this.certOverlayOpen) {
       if (handleActiveCertVerifyBackPress()) {
         return true;
@@ -1113,6 +1133,7 @@ struct Index {
         after: (delayMs: number, run: () => void): void => { setTimeout(run, delayMs); },
         show: (view: TeamStepView | null): void => {
           this.teamStep = view;
+          if (view === null ? !this.teamFlows?.isOpen : view.id !== 'invite-entry') this.teamInviteDraft = '';
           if (view === null && this.teamFlows?.isOpen === false) {
             this.teamFlowServerId = '';
             this.teamFlowAccountId = '';
@@ -1285,6 +1306,10 @@ struct Index {
     });
   }
 
+  private roleConnection(hostId: string): number {
+    return this.store.hostOnline(hostId) ? this.store.hostConnectionGeneration(hostId) : -1;
+  }
+
   private openHostManage(hostId: string, dest: HostManageDestination, span?: RecordedSpan): void {
     if (dest === 'archived') {
       this.openArchived(hostId, null);
@@ -1301,18 +1326,24 @@ struct Index {
       return;
     }
     let kind: NavRouteKind = 'host_general';
-    if (dest === 'load') kind = 'host_load';
+    if (dest === 'files') kind = 'host_files';
+    else if (dest === 'terminal') kind = 'terminal';
+    else if (dest === 'load') kind = 'host_load';
     else if (dest === 'remoteDesktop') kind = 'host_desktop';
     else if (dest === 'diagnostics') kind = 'host_diagnostics';
     else if (dest === 'computerUse') kind = 'host_computer_use';
+    else if (dest === 'storage') kind = 'host_storage';
+    else if (dest === 'importSessions') kind = 'host_import_sessions';
     else if (dest === 'updates') kind = 'host_updates';
     else if (dest === 'memory') kind = 'host_memory';
     else if (dest === 'agents') kind = 'host_agents';
     else if (dest === 'harnesses') kind = 'host_harnesses';
+    else if (dest === 'roles') kind = 'host_roles';
     else if (dest === 'sharing') kind = 'host_sharing';
     else if (dest === 'plugins') kind = 'host_plugins';
     else if (dest === 'notifications') kind = 'host_notifications';
     else if (dest === 'artifactsPermissions') kind = 'host_artifacts_permissions';
+    else if (dest === 'devices') kind = 'host_device_list';
     else if (dest === 'mobileDevices') kind = 'host_devices';
     else if (dest === 'providers') kind = 'host_providers';
     else if (dest === 'ssh') kind = 'host_ssh';
@@ -1644,7 +1675,11 @@ struct Index {
     }
   }
 
-  private openProjectPanel(hostId: string, projectPath: string, panel: 'files' | 'changes' | 'artifacts'): void {
+  private openProjectPanel(hostId: string, projectPath: string, panel: 'files' | 'terminal' | 'changes' | 'artifacts'): void {
+    if (panel === 'terminal') {
+      this.pushRoute({ id: this.nextRouteId(), kind: 'terminal', hostId, projectPath });
+      return;
+    }
     const project = this.store.projectFor(hostId, projectPath);
     const projectName = project?.name ?? (projectPath.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? projectPath);
     this.pushRoute({
@@ -1881,7 +1916,8 @@ struct Index {
 
   syncHostNetwork(): void {
     this.store.setNetworkCost(this.hostNetworkCost);
-    this.store.networkChanged(this.hostNetwork.endsWith(':cellular'));
+    const known = this.hostNetwork.length > 0 && !this.hostNetwork.endsWith(':');
+    this.store.networkChanged(known ? this.hostNetwork.endsWith(':cellular') : null);
   }
 
   syncHostNetworkCost(): void {
@@ -2465,7 +2501,7 @@ struct Index {
         onBack: (): void => { this.popRoute(); },
         onSelectSession: (sid: string): void => this.openSessionInStack(sid),
         onNewSession: (hId: string, pPath: string | null): void => this.openNewSession(hId, pPath),
-        onOpenPanel: (hId: string, pPath: string, panel: 'files' | 'changes' | 'artifacts'): void =>
+        onOpenPanel: (hId: string, pPath: string, panel: 'files' | 'terminal' | 'changes' | 'artifacts'): void =>
           this.openProjectPanel(hId, pPath, panel),
         onOpenWorktreeSettings: (hId: string, pPath: string, pName: string): void => {
           this.pushRoute({
@@ -2480,6 +2516,19 @@ struct Index {
         onOpenBot: (hId: string, bId: string): void => this.openBot(hId, bId),
         onOpenTask: (hId: string, tId: string): void => this.openTask(hId, tId),
         onOpenNewSubSession: (parentId: string): void => this.openSubSessionPage(parentId, 'newSubSession'),
+      });
+    } else if (route.kind === 'terminal') {
+      SurfacesPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        projectPath: route.projectPath ?? '',
+        terminalOnly: true,
+        initialFocus: 'terminal',
+        palette: this.palette(),
+        language: this.strings().language,
+        isDark: this.isDark(),
+        onClose: (): void => { this.popRoute(); },
+        onRemoteAccess: (): void => this.openHostManage(route.hostId ?? '', 'remoteAccess'),
       });
     } else if (route.kind === 'project_panel') {
       Column() {
@@ -2700,6 +2749,7 @@ struct Index {
     } else if (route.kind === 'host_view') {
       HostViewPage({
         store: this.store,
+        roleConnection: this.roleConnection(route.hostId ?? ''),
         hostId: route.hostId ?? '',
         palette: this.palette(),
         isDark: this.isDark(),
@@ -2708,6 +2758,34 @@ struct Index {
         onNavigate: (dest: HostManageDestination, span?: RecordedSpan): void =>
           this.openHostManage(route.hostId ?? '', dest, span),
         onOpenAgent: (agentId: string): void => this.openHostAgentDetail(route.hostId ?? '', agentId),
+      });
+    } else if (route.kind === 'host_storage') {
+      HostStoragePage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        palette: this.palette(),
+        isDark: this.isDark(),
+        strings: this.strings(),
+        onBack: (): void => { this.popRoute(); },
+        onImport: (): void => this.openHostManage(route.hostId ?? '', 'importSessions'),
+      });
+    } else if (route.kind === 'host_import_sessions') {
+      HostImportSessionsPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        palette: this.palette(),
+        isDark: this.isDark(),
+        strings: this.strings(),
+        onBack: (): void => { this.popRoute(); },
+      });
+    } else if (route.kind === 'host_files') {
+      HostFilesPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        palette: this.palette(),
+        isDark: this.isDark(),
+        strings: this.strings(),
+        onBack: (): void => { this.popRoute(); },
       });
     } else if (route.kind === 'host_load') {
       HostLoadPage({
@@ -2757,6 +2835,16 @@ struct Index {
         palette: this.palette(),
         isDark: this.isDark(),
         strings: this.strings(),
+        onBack: (): void => { this.popRoute(); },
+      });
+    } else if (route.kind === 'host_roles') {
+      HostRolesPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        roleConnection: this.roleConnection(route.hostId ?? ''),
+        palette: this.palette(),
+        strings: this.strings(),
+        isDark: this.isDark(),
         onBack: (): void => { this.popRoute(); },
       });
     } else if (route.kind === 'host_memory') {
@@ -2844,6 +2932,34 @@ struct Index {
         palette: this.palette(),
         language: this.strings().language,
         onBack: (): void => { this.popRoute(); },
+      });
+    } else if (route.kind === 'host_device_list') {
+      HostDevicesPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        palette: this.palette(),
+        language: this.strings().language,
+        onBack: (): void => { this.popRoute(); },
+        onOpen: (sessionId: string, deviceId: string): void => {
+          const session = this.store.findSession(sessionId);
+          if (session && session.hostId === route.hostId) {
+            this.pushRoute({ id: this.nextRouteId(), kind: 'host_device_session',
+              hostId: session.hostId, sessionId, deviceId, projectPath: session.projectPath });
+          }
+        },
+      });
+    } else if (route.kind === 'host_device_session') {
+      SurfacesPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        sessionId: route.sessionId ?? '',
+        projectPath: route.projectPath ?? '',
+        initialFocus: 'device',
+        initialDeviceId: route.deviceId ?? '',
+        palette: this.palette(),
+        language: this.strings().language,
+        isDark: this.isDark(),
+        onClose: (): void => { this.popRoute(); },
       });
     } else if (route.kind === 'host_devices') {
       HostDevicesSettingsPage({
@@ -3617,7 +3733,7 @@ struct Index {
 
       InlineMathHost();
 
-      if (this.store.frontPairingRequest !== null && !this.store.pairingRequestDismissed && !this.security.locked) {
+      if (this.store.frontPairingRequest !== null && !this.store.pairingRequestDismissed) {
         this.PairingRequestOverlay();
       }
 
@@ -3645,6 +3761,8 @@ struct Index {
           textSizeIndex: this.store.textSizeIndex,
           topInset: this.topInset,
           bottomInset: this.bottomInset,
+          inviteText: this.teamInviteDraft,
+          onInviteText: (text: string): void => { this.teamInviteDraft = text; },
           code: (): string => this.teamFlows?.code() ?? '',
           onPress: (act: string, id: string): void => { this.teamFlows?.press(act, id); },
           onType: (text: string): void => { this.teamFlows?.type(text); },
@@ -3702,8 +3820,26 @@ struct Index {
         );
       }
 
+      if (!this.security.locked && !this.store.pairing.active && this.store.pairingReviews.length > 0) {
+        Column({ space: 12 }) {
+          Text(pairingText(this.strings().language).review.replace('%d', String(this.store.pairingReviews.length)))
+            .fontSize(scaledFont(15, this.store.textSizeIndex))
+            .fontColor(this.protectedPalette().ink);
+          Button(pairingText(this.strings().language).reviewed)
+            .fontColor(this.protectedPalette().primaryInk)
+            .backgroundColor(this.protectedPalette().primaryBg)
+            .onClick((): void => { void this.store.reviewedPairings(); });
+        }
+        .padding(18)
+        .width('90%')
+        .constraintSize({ maxWidth: 440 })
+        .backgroundColor(this.protectedPalette().subtle)
+        .borderRadius(18);
+      }
+
       if (this.security.locked) {
         AppLockOverlay({
+          primary: true,
           palette: this.protectedPalette(),
           isDark: this.isDark(),
           strings: this.strings(),
@@ -4470,7 +4606,9 @@ struct Index {
       });
     }
     .width('100%')
-    .height('100%');
+    .height('100%')
+    .enabled(!this.security.locked)
+    .visibility(this.security.locked ? Visibility.Hidden : Visibility.Visible);
   }
 
   @Builder
@@ -4582,7 +4720,7 @@ struct Index {
             gradientMask: { maskColor: this.palette().app },
             systemMaterialEffect: GLASS_MATERIAL,
             miniBar: {
-              miniBarBuilder: () => this.ComposeButton(),
+              miniBarBuilder: (): void => this.ComposeButton(),
               miniBarWidth: { smallWidth: `${DOCK_HEIGHT}vp`, mediumWidth: `${DOCK_HEIGHT}vp`, largeWidth: `${DOCK_HEIGHT}vp` },
               onBarStyleChange: (_miniStyle: HdsBarStyle, tabStyle: HdsBarStyle) => {
                 this.dockExpanded = tabStyle === HdsBarStyle.EXPAND;

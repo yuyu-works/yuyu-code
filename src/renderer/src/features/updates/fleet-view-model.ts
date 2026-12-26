@@ -73,6 +73,8 @@ export type FleetTaskSkipAction =
   | { kind: 'skip-harness'; hostId: string | null; agentId: AgentId }
   | { kind: 'skip-confirm-commands'; items: FleetHarnessItem[] }
 
+export const FLEET_TASK_BADGE = { bad: 'error', warn: 'warning', new: 'info' } as const
+
 export interface FleetTaskItem {
   id: string
   tone: 'bad' | 'warn' | 'new'
@@ -111,8 +113,8 @@ export interface FleetViewModel {
   sidebarTitle: string
   /** Redesigned sidebar card subtitle (concrete reason or computer names). */
   sidebarSub: string
-  /** Single 7px status dot tone for the sidebar card title, or null when no dot is needed. */
-  sidebarDotTone: 'bad' | 'warn' | 'new' | null
+  /** Optional tint for the sidebar status. */
+  sidebarTone: 'bad' | 'warn' | 'new' | null
   /** Quiet progress indicator shown at the right edge while updating (e.g. "1/3" or "42%"). */
   updatingAside: string | null
   progressPercent: number
@@ -883,7 +885,7 @@ export function deriveFleetViewModel(
   if (tasks.length > 0) {
     const { programs } = collectPrograms(fleet, true, t)
     const single = tasks.length === 1 ? tasks[0]! : null
-    const dotTone: 'bad' | 'warn' | 'new' = tasks.some((item) => item.tone === 'bad')
+    const titleTone: 'bad' | 'warn' | 'new' = tasks.some((item) => item.tone === 'bad')
       ? 'bad'
       : tasks.some((item) => item.tone === 'warn')
         ? 'warn'
@@ -903,7 +905,7 @@ export function deriveFleetViewModel(
         ? single.cardTitle
         : t('fleet.cardAttentionMany', { count: tasks.length }),
       sidebarSub: single ? single.cardSub : summarizeTaskHosts(tasks, t),
-      sidebarDotTone: dotTone,
+      sidebarTone: titleTone,
       updatingAside: null,
       progressPercent: combined.progressPercent,
       programs,
@@ -944,7 +946,7 @@ export function deriveFleetViewModel(
         : active
           ? active.name
           : t('fleet.subUpdatingGeneric'),
-      sidebarDotTone: null,
+      sidebarTone: null,
       updatingAside,
       progressPercent: combined.progressPercent,
       programs,
@@ -977,7 +979,7 @@ export function deriveFleetViewModel(
       sub,
       sidebarTitle: title,
       sidebarSub: sub,
-      sidebarDotTone: null,
+      sidebarTone: null,
       updatingAside: null,
       progressPercent: 0,
       programs,
@@ -1005,7 +1007,7 @@ export function deriveFleetViewModel(
     sub,
     sidebarTitle: t('fleet.titleDone'),
     sidebarSub: sub,
-    sidebarDotTone: null,
+    sidebarTone: null,
     updatingAside: null,
     progressPercent: 0,
     programs: [],

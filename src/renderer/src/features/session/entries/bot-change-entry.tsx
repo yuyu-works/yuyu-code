@@ -509,6 +509,9 @@ function BotChangeCard({
             </span>
           ))}
           {gone.map((item) => {
+            const retained = after.ownTools?.some(
+              (other) => other.kind === item.kind && other.id === item.id,
+            )
             const kept =
               item.kind === 'skill'
                 ? findBotTool(item, library.skills)
@@ -516,7 +519,7 @@ function BotChangeCard({
             return (
               <span key={`-${botToolKey(item)}`}>
                 <del>{toolLine(item, added)}</del>
-                {mayUninstallBotTool(item, { kept }) && (
+                {!retained && mayUninstallBotTool(item, { kept }) && (
                   <span className="text-tertiary">{t('bots:tools.card.uninstallNote')}</span>
                 )}
               </span>
@@ -915,8 +918,10 @@ function BotChangeLine({
   const botName = done ? (outcome.botName ?? entry.bot.name) : entry.bot.name
   const opens = done && entry.action !== 'delete' ? outcome.botId : null
   const notes = [
-    sessionHostName,
-    entry.device ? t('session:settingsChange.answeredOn', { device: entry.device.name }) : null,
+    sessionHostName && markHidden(sessionHostName),
+    entry.device
+      ? t('session:settingsChange.answeredOn', { device: markHidden(entry.device.name) })
+      : null,
   ].filter((note): note is string => !!note)
 
   const body = failed ? (

@@ -513,6 +513,20 @@ export function takeCloudGroup(
     history: previous?.history,
     hasSynced,
   })
+  // An empty cloud map means following each agent's own settings. Their permissions are
+  // unknown, so keep each joining mode here and the cloud empty until the user chooses.
+  const modes = remote[START_MODES]
+  if (modes && !modes.deleted && isRecord(modes.value)) {
+    const joiningEmpty = !hasSynced && Object.keys(modes.value).length === 0
+    for (const id of modesIn(result.merged)) {
+      if (Object.hasOwn(modes.value, id)) continue
+      const entry = [id]
+      const asked = askedAbout(open, entry)
+      if (joiningEmpty || (asked?.joined && asked.remoteValue === null)) {
+        result.conflicts.push({ key: START_MODES, entry })
+      }
+    }
+  }
   for (const key of PORTABLE_SETTINGS_SECTIONS) {
     keepOtherFields(result, key, [previous?.fields[key], remote[key]], input)
   }

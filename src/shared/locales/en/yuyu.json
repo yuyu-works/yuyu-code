@@ -399,6 +399,27 @@
     "jobs_one": "{{count}} Bot job record could not be read",
     "jobs_other": "{{count}} Bot job records could not be read",
     "jobList": "The Bot job records could not be read",
+    "projects_one": "{{count}} project could not be read",
+    "projects_other": "{{count}} projects could not be read",
+    "projectsList": "The project list could not be read",
+    "routines_one": "{{count}} routine could not be read",
+    "routines_other": "{{count}} routines could not be read",
+    "routinesList": "The routine list could not be read",
+    "returned_one": "{{count}} returned message could not be read",
+    "returned_other": "{{count}} returned messages could not be read",
+    "returnedList": "The list of returned messages could not be read",
+    "agent-inbox_one": "{{count}} inbox item could not be read",
+    "agent-inbox_other": "{{count}} inbox items could not be read",
+    "agent-inboxList": "The inbox could not be read",
+    "workflow-suggestions_one": "{{count}} workflow suggestion or draft could not be read",
+    "workflow-suggestions_other": "{{count}} workflow suggestions or drafts could not be read",
+    "workflow-suggestionsList": "The list of workflow suggestions and drafts could not be read",
+    "devices_one": "{{count}} device record could not be read",
+    "devices_other": "{{count}} device records could not be read",
+    "devicesList": "The paired device list could not be read",
+    "hosts_one": "{{count}} saved computer could not be read",
+    "hosts_other": "{{count}} saved computers could not be read",
+    "hostsList": "The list of saved computers could not be read",
     "kept": "Nothing was deleted, and the original file is kept.",
     "keptOn": "Nothing was deleted, and the original file is kept on “{{host}}”.",
     "show": "Show file"
@@ -631,6 +652,10 @@
     "fullAccessNotCarried": {
       "title": "Full access was not carried over",
       "description": "This session ran in full access outside Yuyu Code. Yuyu Code does not attach a session in it, so it is in {{mode}} here."
+    },
+    "claudeUncInstructionsSkipped": {
+      "title": "CLAUDE.md was not loaded on this network path",
+      "description": "Claude Code does not load CLAUDE.md when started from a UNC network path. Map the network share to a drive letter and reopen the project from that drive."
     },
     "updateResumed": {
       "title": "Resumed after update restart",

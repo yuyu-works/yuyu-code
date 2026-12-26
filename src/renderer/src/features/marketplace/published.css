@@ -54,14 +54,6 @@
   background: var(--warning-tint);
   color: var(--warning);
 }
-.k-pub-state[data-tone='success']::before,
-.k-pub-state[data-tone='attention']::before {
-  content: '';
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: currentColor;
-}
 .k-pub-dot {
   display: inline-block;
   flex: none;

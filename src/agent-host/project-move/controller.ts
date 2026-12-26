@@ -7,6 +7,7 @@ import type {
   ProjectMoveWait,
 } from '@shared/project-move'
 import { HostError } from '../errors'
+import type { MoveRequest } from './move'
 
 const POLL_MS = 1000
 /** Long enough for the answer to leave before the host that gives it does. */
@@ -18,15 +19,12 @@ export interface FolderChangeDeps {
   /** Whether runs may start; called with true before the wait and with false when it is over. */
   hold(held: boolean): void
   /** Leaves the change to the next start and ends this one; it must not return to normal work. */
-  restart(request: { id: string; from: string; to: string }): Promise<void>
+  restart(request: Omit<MoveRequest, 'at'>): Promise<void>
   changed(state: ProjectFolderChange): void
   log(level: 'info' | 'warn', message: string): void
 }
 
-interface Pending {
-  id: string
-  from: string
-  to: string
+interface Pending extends Omit<MoveRequest, 'at'> {
   phase: 'waiting' | 'moving'
   waitingFor: ProjectMoveWait[]
 }
@@ -67,9 +65,14 @@ export class FolderChange {
    * Starts the wait and answers before the host starts again, also when there is nothing to wait
    * for. One change at a time, since the host starts again for each.
    */
-  async start(id: string, from: string, to: string): Promise<ProjectFolderChange> {
+  async start(
+    id: string,
+    from: string,
+    to: string,
+    mappedPath?: string,
+  ): Promise<ProjectFolderChange> {
     if (this.pending || this.disposed) throw new HostError('busy', 'A folder is being changed.')
-    this.pending = { id, from, to, phase: 'waiting', waitingFor: [] }
+    this.pending = { id, from, to, mappedPath, phase: 'waiting', waitingFor: [] }
     this.deps.hold(true)
     await this.check(this.pending)
     return this.state()
@@ -124,7 +127,8 @@ export class FolderChange {
     this.timer = null
     if (this.pending !== pending || this.disposed) return
     try {
-      await this.deps.restart({ id: pending.id, from: pending.from, to: pending.to })
+      const { id, from, to, mappedPath } = pending
+      await this.deps.restart({ id, from, to, ...(mappedPath ? { mappedPath } : {}) })
     } catch (error) {
       const message = (error as Error).message
       this.deps.log('warn', `Could not change the project's folder: ${message}`)

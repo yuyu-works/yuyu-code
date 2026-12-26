@@ -356,7 +356,6 @@ import {
   BOT_HANDOFF_RESULT_CHARS,
   BOT_ID_RE,
   BotRoleConflictError,
-  BotStorage,
   MAX_HANDOFF_HISTORY,
   hashRoleMarkdown,
   inferDeliverableMimeType,
@@ -368,6 +367,7 @@ import {
   type BotSiblingBrief,
   type BotTemporarySshGrant,
 } from './storage'
+import { ManagedBotStorage } from './managed-bot-storage'
 import { resolveBotAgentSwitchSelection } from './agent-switch'
 import { requireBotPatch, saveBotPatch } from './bot-write'
 import type { ArtifactWrite } from '../artifacts/entries'
@@ -378,8 +378,8 @@ import {
   checkWebhookAuth,
   newWebhookId,
   newWebhookSecret,
-  signWebhookBody,
   relevelWebhookPrompt,
+  webhookCallbackHeaders,
   webhookData,
   webhookFollowUp,
   webhookPrompt,
@@ -390,6 +390,7 @@ import {
 import {
   neverStarted,
   WebhookSessions,
+  webhookDeliveryOf,
   webhookKeyOf,
   type WebhookWaitingCall,
 } from './webhook-sessions'
@@ -524,7 +525,6 @@ import {
   isHostOutdated,
   inTurn,
   webhookRefusal,
-  headerToken,
 } from './webhook-fields'
 import { BotTargets, stillAway } from './bot-targets'
 import { handoffCard } from './handoff-card'
@@ -609,7 +609,7 @@ type HandoffWorkIds = Pick<BotHandoffRecord, 'id' | 'requestId' | 'requestIds'>
 type Asker = Pick<BotRequestSource, 'access' | 'role' | 'askedIn'>
 
 export class BotManager {
-  private readonly storage: BotStorage
+  private readonly storage: ManagedBotStorage
   readonly channels: BotChannelManager
   private readonly channelInbound: ChannelInbound
   /** Sends the results of Routines to the chats their owner picked. */
@@ -1011,7 +1011,8 @@ export class BotManager {
       hasOpenChildWork: (request) => this.hasOpenChildWork(request),
       saveRuntimeSoon: () => this.saveRuntimeSoon(),
     })
-    this.storage = new BotStorage(deps.userDataPath, deps.log, {
+    this.storage = new ManagedBotStorage(deps.userDataPath, deps.log, {
+      targets: () => this.targets.remoteTargetsCache,
       ...(deps.records ? { records: deps.records } : {}),
       now: () => this.now(),
     })
@@ -4687,7 +4688,7 @@ export class BotManager {
     const channelReplies = this.channelReplies.waitingOf(currentBot.id)
     needsYouCount += channelReplies.length + this.channels.askingGroups(currentBot.id)
     const memoryCount = await this.readMemoryCount(currentBot.id)
-    const latestBot = this.bots.get(currentBot.id) ?? currentBot
+    const latestBot = this.storage.withGrantNames(this.bots.get(currentBot.id) ?? currentBot)
     const workFailed = this.failures.has(latestBot.id)
     const grantAsks = this.deps.sessions.pendingTargetAsks?.(latestBot.id) ?? []
     needsYouCount += grantAsks.filter((ask) => !openSessions.has(ask.sessionId)).length
@@ -5072,7 +5073,7 @@ export class BotManager {
   }
 
   /** What did not read of the Bots' files. */
-  get unreadable(): BotStorage['unreadable'] {
+  get unreadable(): ManagedBotStorage['unreadable'] {
     return this.storage.unreadable
   }
 
@@ -5268,11 +5269,9 @@ export class BotManager {
    * case-insensitive Windows paths) while keeping the project grant at the higher level.
    */
   private deduplicatePlatformProjectFolders(grants: readonly BotGrant[]): BotGrant[] {
-    const cachedById = new Map(
-      this.targets.remoteTargetsCache.map((target) => [target.hostId, target]),
-    )
+    const byId = new Map(this.targets.remoteTargetsCache.map((h) => [h.hostId, h.platform]))
     const platformOf = (hostId: string | null): Platform =>
-      hostId === null ? this.deps.platform : (cachedById.get(hostId)?.platform ?? 'linux')
+      hostId === null ? this.deps.platform : (byId.get(hostId) ?? 'linux')
     return deduplicateBotGrants(grants, platformOf)
   }
 
@@ -8706,25 +8705,8 @@ export class BotManager {
     return this.emitBotChanged(next)
   }
 
-  /**
-   * Holds the open chats of a channel to what the owner lets people do in them now. The chat's own
-   * mode, which only the owner's own messages run in, follows a change of the owner's level alone.
-   */
-  private async recapChannelChats(bot: Bot, channelKey: string, ownLevel = true): Promise<void> {
-    const { sessions } = this.deps
-    for (const chat of botChats(bot)) {
-      if (chat.archived || !chat.sessionId || !isBotOutsideChat(chat)) continue
-      if (chat.channel?.channelKey !== channelKey) continue
-      try {
-        if (ownLevel) await sessions.setBotChatLevel?.(chat.sessionId, botChatLevel(bot, chat))
-        else await sessions.capBotChat?.(chat.sessionId)
-      } catch (error) {
-        // 渠道配置已落盘；若对话正处于运行或等待审批中导致无法立刻切换模式（例如 Antigravity 进出完全访问），跳过阻塞。
-        if (!(error instanceof HostError && error.code === 'busy')) throw error
-      }
-      sessions.markBotContextDirty?.(chat.sessionId)
-    }
-    await this.workLevels.lowerRunning()
+  private recapChannelChats(bot: Bot, channelKey: string, ownLevel = true): Promise<void> {
+    return this.workLevels.recapChannelChats(bot, channelKey, ownLevel)
   }
 
   /** The same for every channel whose roles or level a change of the Bot's settings touched. */
@@ -9321,16 +9303,7 @@ export class BotManager {
    * existing session history, and optionally removes matching standalone local `project` grants
    * on the requesting Bot (never altering `computer`, `folder`, remote, or peer Bots' grants).
    */
-  applyUnregisterProjects(params: {
-    botId: string
-    projectPaths: readonly string[]
-    cleanupGrants?: boolean
-  }): Promise<{
-    hostName: string
-    removedProjects: { path: string; name: string }[]
-    alreadyGone: string[]
-    removedGrantCount: number
-  }> {
+  applyUnregisterProjects(params: Parameters<BotTargets['applyUnregisterProjects']>[0]) {
     return this.targets.applyUnregisterProjects(params)
   }
 
@@ -16732,7 +16705,7 @@ export class BotManager {
       })
       if (routed?.cause) this.noteCallLost(bot, hook, routed.cause, routed.detail ?? routed.reason)
       if (late && !routed.requestId) {
-        const ask = webhookKeyOf(call)
+        const ask = webhookKeyOf(call, secret)
         const key = ask.kind === 'key' ? ask.key : null
         this.sendCallNotRun(bot, hook.id, call.deliveryId, routed.reason ?? '', key)
       }
@@ -17361,15 +17334,12 @@ export class BotManager {
     call: WebhookCall,
     redactSecret: string | null,
   ): Promise<RoutedWebhookCall> {
-    const ask = webhookKeyOf(call)
+    const ask = webhookKeyOf(call, redactSecret)
     if (ask.kind === 'bad') {
       const reason = `sessionKey must be 1 to ${BOT_WEBHOOK_SESSION_KEY_CHARS} printable ASCII characters without spaces.`
       return { answer: { status: 'rejected', reason }, cause: 'bad_key' }
     }
-    // GitHub (and callers passing X-Kettu-Delivery) reuse the delivery id across retries.
-    const repeatId =
-      headerToken(call.headers['x-github-delivery']) ??
-      headerToken(call.headers['x-kettu-delivery'])
+    const repeatId = webhookDeliveryOf(call, redactSecret)
     const key = ask.kind === 'key' ? ask.key : null
     const taken = {
       deliveryId: call.deliveryId,
@@ -17444,11 +17414,7 @@ export class BotManager {
       try {
         const res = await store.fetch(hook.callbackUrl, {
           method: 'POST',
-          headers: {
-            'content-type': 'application/json',
-            'x-kettu-timestamp': String(timestamp),
-            'x-kettu-signature': signWebhookBody(secret, timestamp, body),
-          },
+          headers: webhookCallbackHeaders(secret, timestamp, body),
           body: new Uint8Array(body),
           signal: AbortSignal.timeout(10_000),
         })

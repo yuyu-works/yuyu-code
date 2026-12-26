@@ -4133,3 +4133,96 @@ describe('the host files', () => {
     }
   })
 })
+
+describe('Windows mapped drive persistence fields (#1457)', () => {
+  it('parses and normalizes ProjectRecord.mappedPath and SessionRecord.launchCwd while keeping legacy records intact', () => {
+    const projects = parseProjectsFile({
+      version: 1,
+      projects: [
+        {
+          path: '\\\\server\\share\\repo',
+          name: 'repo',
+          addedAt: 1,
+          lastOpenedAt: 2,
+          mappedPath: 'z:/repo/',
+        },
+        {
+          path: '\\\\server\\share\\legacy',
+          name: 'legacy',
+          addedAt: 1,
+          lastOpenedAt: 2,
+        },
+        {
+          path: 'C:\\local\\repo',
+          name: 'local',
+          addedAt: 1,
+          lastOpenedAt: 2,
+          mappedPath: 'S:\\repo',
+        },
+      ],
+    })
+    expect(typeof projects).not.toBe('string')
+    if (typeof projects !== 'string') {
+      expect(projects.projects[0]?.mappedPath).toBe('Z:\\repo')
+      expect(projects.projects[1]?.mappedPath).toBeUndefined()
+      // Non-UNC project must drop any invalid mappedPath.
+      expect(projects.projects[2]?.mappedPath).toBeUndefined()
+    }
+
+    const sessions = parseSessionsFile({
+      version: 1,
+      sessions: [
+        {
+          id: 'new-mapped',
+          agentId: 'claude-code',
+          acpSessionId: 'acp-1',
+          projectPath: '\\\\server\\share\\repo',
+          launchCwd: 'z:/repo/',
+          title: null,
+          createdAt: 1,
+          updatedAt: 2,
+          lastViewedAt: 2,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+        },
+        {
+          id: 'legacy-unc',
+          agentId: 'claude-code',
+          acpSessionId: 'acp-2',
+          projectPath: '\\\\server\\share\\repo',
+          title: null,
+          createdAt: 1,
+          updatedAt: 2,
+          lastViewedAt: 2,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+        },
+        {
+          id: 'invalid-launch-cwd',
+          agentId: 'claude-code',
+          acpSessionId: 'acp-3',
+          projectPath: '\\\\server\\share\\repo',
+          launchCwd: '\\\\server\\share\\repo',
+          title: null,
+          createdAt: 1,
+          updatedAt: 2,
+          lastViewedAt: 2,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+        },
+      ],
+    })
+    expect(typeof sessions).not.toBe('string')
+    if (typeof sessions !== 'string') {
+      expect(sessions.sessions[0]?.launchCwd).toBe('Z:\\repo')
+      expect(sessions.sessions[1]?.launchCwd).toBeUndefined()
+      expect(sessions.sessions[2]?.launchCwd).toBeUndefined()
+    }
+  })
+})
