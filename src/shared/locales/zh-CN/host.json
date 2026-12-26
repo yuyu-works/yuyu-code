@@ -286,6 +286,9 @@
       "title": "一条 Bot 消息还在排队",
       "description": "智能体没能切换到这条消息需要的更严模式。稍后会自动重试，你可以继续在这里发消息。"
     },
+    "queuedNextTurn": {
+      "title": "权限检查完成前本轮已结束，排队的消息已转到下一轮。"
+    },
     "levelAfterTurn": {
       "title": "更严的级别在这一轮结束后才生效",
       "description": "{{agent}} 在这一轮里没能换到更严的模式。不想让它照原来的继续，就停下这一轮。"
@@ -328,10 +331,6 @@
     "protocolConversionDetailWithStatus": "HTTP {{status}} · {{detail}}",
     "protocolConversionFallback": "无法为此 API 转换当前请求或响应。",
     "protocolBridgeUpstreamFallback": "模型服务商拒绝了该请求。",
-    "accountAutoSwitchFailed": {
-      "title": "未能自动切换至备用账号 {{to}}",
-      "description": "从 {{from}} 切换至 {{to}} 失败：{{detail}}"
-    },
     "contentRestricted": {
       "title": "请求触发内容限制",
       "description": "当前请求命中上游内容、安全或版权限制规则，已保留在原账号 {{agent}}，未自动切换账号。请调整消息内容后重试。\n{{detail}}",
@@ -2600,6 +2599,7 @@
     "fileAccessHere": "macOS 文件访问权限只能在那台 Mac 上授予。",
     "confirmKeyHere": "已保存的 key 只能在那台电脑上确认用于新地址。在这里请重新填写 key。",
     "mcpKeysHeld": "密钥待确认：还没确认能用于它现在的地址、请求头或命令",
+    "mcpLoginHeld": "请先到「市场」打开这台 MCP 服务器，核对地址和请求头，确认已保存的密钥后再登录。",
     "sessionReadTimeout": "读取会话超时，请重试。",
     "tooManyRequests": "这台设备等待处理的请求太多了",
     "agentStopping": "智能体正在停止",

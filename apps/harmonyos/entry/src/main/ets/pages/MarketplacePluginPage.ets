@@ -307,7 +307,7 @@ export struct MarketplacePluginPage {
     if (this.busyAction) return;
     this.busyAction = true;
     try {
-      await this.store.applyHostPluginUpdate(this.hostId, p.id);
+      await this.store.applyHostPluginUpdate(this.hostId, p);
       this.onChanged();
       this.store.showToast(this.ms().installedUpdatedToast);
     } catch (err) {
@@ -690,6 +690,7 @@ export struct MarketplacePluginPage {
               this.PluginDetailBody(plugin);
             }, (plugin: InstalledYuyuPlugin): string => JSON.stringify([
               this.hostId, plugin.id, plugin.updatedAt, plugin.enabled, plugin.held, plugin.contents.permissions,
+              pluginUpdateNeedsComputer(plugin),
             ]));
           }
           .width('100%')

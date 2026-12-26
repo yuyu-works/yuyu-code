@@ -195,6 +195,7 @@ export interface MarketplaceInstalledItem {
   agents?: 'all' | string[];
   isProblem?: boolean;
   hasUpdate?: boolean;
+  availableUpdateRevision?: string;
   changedToolsCount?: number;
 }
 
@@ -1768,14 +1769,19 @@ export function buildInstalledSummary(sources: MarketplaceInstalledRawSources): 
     const p = asRecord(rawPluginsList[i]);
     if (p === null) continue;
     const id = asTrimmedString(p['id']);
-    const name = asTrimmedString(p['title']) || asTrimmedString(p['name']);
+    const contents = asRecord(p['contents']);
+    const slug = asTrimmedString(p['name']) || asTrimmedString(contents?.['name']);
+    const name = asTrimmedString(p['title']) || asTrimmedString(p['name']) ||
+      asTrimmedString(contents?.['title']) || slug;
     if (id.length === 0 || name.length === 0) continue;
 
     const enabled = p['enabled'] !== false;
-    const version = asOptionalString(p['version']);
+    const version = asOptionalString(p['version']) ?? asOptionalString(contents?.['version']);
     const origin = asOptionalString(p['origin']);
     const scriptState = asTrimmedString(p['scriptState']);
     const held = asRecord(p['held']);
+    const available = held === null ? asRecord(p['availableUpdate']) : null;
+    const revision = available?.['revision'];
     const missingCount = countPluginMissingSettings(p);
     const statusLine = asOptionalString(p['status']);
     const updateError = asOptionalString(p['updateError']);
@@ -1785,7 +1791,7 @@ export function buildInstalledSummary(sources: MarketplaceInstalledRawSources): 
     let needsAttention = false;
     let attentionReason: string | null = null;
     let attentionKind: MarketplaceAttentionKind | undefined = undefined;
-    let updateVersion: string | null = held !== null ? asOptionalString(held['version']) : null;
+    const updateVersion = asOptionalString((held ?? available)?.['version']);
 
     if (enabled) {
       if (scriptState === 'disabled') {
@@ -1811,6 +1817,8 @@ export function buildInstalledSummary(sources: MarketplaceInstalledRawSources): 
         needsAttention = true;
         attentionReason = updateError;
         attention.pluginError++;
+      } else if (available !== null) {
+        status = 'update_available';
       } else if (scriptState === 'active') {
         status = 'running';
       }
@@ -1846,13 +1854,13 @@ export function buildInstalledSummary(sources: MarketplaceInstalledRawSources): 
       origin,
       agents: 'all',
       isProblem: pluginIsProblem,
-      hasUpdate: held !== null,
+      hasUpdate: held !== null || available !== null,
+      availableUpdateRevision: available === null ? undefined : (typeof revision === 'string' ? revision : ''),
     });
 
     fingerprints.push(id);
     fingerprints.push(name);
-    const rawSlug = asTrimmedString(p['name']);
-    if (rawSlug.length > 0) fingerprints.push(rawSlug);
+    if (slug.length > 0) fingerprints.push(slug);
     if (listingId !== null) fingerprints.push(listingId);
   }
 

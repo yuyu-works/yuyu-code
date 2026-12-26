@@ -114,6 +114,7 @@ import {
 } from '../state/ThemeStore';
 import { formatThemeInstallError, parseHostThemes } from '../state/ThemesProtocol';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
+import { yuyuPluginUpdateOnComputer } from '../yuyu/YuyuMarketText';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import {
   MarketplaceStrings,
@@ -1203,6 +1204,19 @@ export struct SearchMarketplace {
     return ms.installedActionFix;
   }
 
+  private updateOnComputer(item: MarketplaceInstalledItem): boolean {
+    if (item.kind !== 'plugin') return false;
+    const plugin = this.store.hostPlugins(this.effectiveHostId())
+      .find((p: InstalledYuyuPlugin): boolean => p.id === item.id);
+    return plugin !== undefined && pluginUpdateNeedsComputer(plugin);
+  }
+
+  private batchPlugin(item: MarketplaceInstalledItem, plugins: InstalledYuyuPlugin[]): InstalledYuyuPlugin | undefined {
+    if (item.availableUpdateRevision === undefined) return undefined;
+    return plugins.find((p: InstalledYuyuPlugin): boolean => p.id === item.id &&
+      p.held === undefined && p.availableUpdate?.revision === item.availableUpdateRevision);
+  }
+
   private updatableItems(): MarketplaceInstalledItem[] {
     const out: MarketplaceInstalledItem[] = [];
     const plugins = this.store.hostPlugins(this.effectiveHostId());
@@ -1210,10 +1224,8 @@ export struct SearchMarketplace {
       const it = this.installedSummary.items[i];
       if (it.builtIn || it.external) continue;
       if (it.kind === 'plugin') {
-        const plugin = plugins.find((p: InstalledYuyuPlugin): boolean => p.id === it.id);
-        if (plugin === undefined || pluginUpdateNeedsComputer(plugin)) continue;
-      }
-      if (it.hasUpdate === true || it.status === 'update_available') {
+        if (this.batchPlugin(it, plugins) !== undefined) out.push(it);
+      } else if (it.hasUpdate === true || it.status === 'update_available') {
         out.push(it);
       } else if (it.kind === 'skill' && this.skillUpdates[it.id]?.hasUpdate === true) {
         out.push(it);
@@ -1231,7 +1243,9 @@ export struct SearchMarketplace {
       for (let i = 0; i < list.length; i++) {
         const it = list[i];
         if (it.kind === 'plugin') {
-          await this.store.applyHostPluginUpdate(hId, it.id);
+          // An earlier update can refresh the list while this batch is in progress.
+          const plugin = this.batchPlugin(it, this.store.hostPlugins(hId));
+          if (plugin !== undefined) await this.store.applyHostPluginUpdate(hId, plugin);
         } else if (it.kind === 'skill') {
           await this.store.reloadKeptSkill(hId, it.id);
         }
@@ -1420,7 +1434,9 @@ export struct SearchMarketplace {
     if (item.status === 'needs_setup') return ms.installedStatusNeedsSetup;
     if (item.status === 'needs_sign_in') return ms.installedStatusNeedsSignIn;
     if (item.status === 'needs_review') return ms.installedStatusNeedsReview;
-    if (item.status === 'update_available') return ms.installedStatusUpdateAvailable;
+    if (item.status === 'update_available') {
+      return this.updateOnComputer(item) ? yuyuPluginUpdateOnComputer(this.strings.language) : ms.installedStatusUpdateAvailable;
+    }
     if (item.status === 'error') return ms.installedStatusError;
     if (item.status === 'off') return ms.installedStatusOff;
     return ms.installedStatusExternal;
@@ -2133,7 +2149,8 @@ export struct SearchMarketplace {
       case 'script_disabled': return yc.attentionScriptDisabled;
       case 'needs_setup': return yc.attentionNeedsSetup;
       case 'keys_held': return yc.mcpKeysHeld;
-      case 'update_needs_approval': return yc.attentionUpdateNeedsApproval;
+      case 'update_needs_approval':
+        return this.updateOnComputer(item) ? yuyuPluginUpdateOnComputer(this.strings.language) : yc.attentionUpdateNeedsApproval;
       case 'needs_approval': return yc.attentionNeedsApproval;
       default: break;
     }
@@ -2373,7 +2390,7 @@ export struct SearchMarketplace {
                       }
                       this.NeedsAttentionRow(item);
                     },
-                    (item: MarketplaceInstalledItem): string => `prob-${item.kind}-${item.id}`,
+                    (item: MarketplaceInstalledItem): string => `prob-${item.kind}-${item.id}-${item.status}-${this.updateOnComputer(item)}`,
                   );
                 }
                 .width('100%')
@@ -2551,7 +2568,7 @@ export struct SearchMarketplace {
                           }
                           this.InstalledItemRow(item);
                         },
-                        (item: MarketplaceInstalledItem): string => `grp-${kind}-${item.id}`,
+                        (item: MarketplaceInstalledItem): string => `grp-${kind}-${item.id}-${item.status}-${this.updateOnComputer(item)}`,
                       );
                     }
                     .width('100%')

@@ -336,7 +336,7 @@ struct DesktopStage {
       if (!this.choices.allowed) this.choices.allowed = binding.allowed;
       this.unwatch?.();
       this.unwatch = binding.observe(network => {
-        if (this.paused) this.checkVisibility();
+        if (this.paused || this.info.previousNode) this.checkVisibility();
         else if (network) this.reconnect?.networkChanged();
         else this.reconnect?.sessionConnected();
       });
@@ -371,12 +371,18 @@ struct DesktopStage {
       // The recording bar distinguishes a microphone permission dialog from an interruption.
       if (this.preview !== null) this.closeVoice();
       this.release();
-    } else if (this.visible && this.paused && this.resumeTimer === -1) {
+    } else if (this.visible && (this.paused || this.info.previousNode) && this.resumeTimer === -1) {
       // EntryAbility publishes foreground before the relay store and security state are ready.
       this.resumeTimer = setTimeout((): void => {
         this.resumeTimer = -1;
-        if (!this.visible || !this.paused || !this.foreground || this.inactive || this.security.locked ||
+        if (!this.visible || !this.foreground || this.inactive || this.security.locked ||
           this.choices.allowed?.() === false) return;
+        if (this.info.previousNode) {
+          // The interrupted switch waits for a new decision, even after grants return.
+          void relayRegions.refreshDesktopNodes(this.info.previousNode).catch((): void => {});
+          return;
+        }
+        if (!this.paused) return;
         this.paused = false;
         this.video = new RemoteDesktopVideoController();
         if (this.streamed || this.choices.lastRoute !== undefined) this.reconnect?.resume();
@@ -547,6 +553,15 @@ struct DesktopStage {
       this.trackpad ? APPEARANCE_KEY_DESKTOP_MOUSE_BUTTONS : APPEARANCE_KEY_DESKTOP_TOUCH_BUTTONS, shown);
   }
 
+  private openPanel(): void {
+    this.closeVoice();
+    this.panel = true;
+    // A fast direct connection may have won before any node was considered.
+    if (this.info.phase === 'live' && this.viewer?.allowsNodes()) {
+      void relayRegions.refreshDesktopNodes().catch((): void => {});
+    }
+  }
+
   private availableNodes(): RdNode[] {
     if (this.reconnecting || !this.regions.relayOn || this.regions.officialOnly ||
       this.regions.rdNodes.length === 0 || this.choices.allowed?.() === false) return [];
@@ -594,7 +609,11 @@ struct DesktopStage {
       if (this.info.route === 'direct' || this.info.route === 'p2p') showAppToast(this.copy().directNoNode);
       return;
     }
-    const allowed = (): boolean => this.visible && this.viewer === viewer && this.foreground &&
+    const store = this.store;
+    const hostId = this.hostId;
+    const generation = store.hostConnectionGeneration(hostId);
+    const sameSession = (): boolean => store.hostConnectionGeneration(hostId) === generation;
+    const allowed = (): boolean => sameSession() && this.visible && this.viewer === viewer && this.foreground &&
       returning === !!this.info.previousNode &&
       !this.security.locked && !this.inactive && this.store.desktopReachable(this.hostId) &&
       this.availableNodes().some((item: RdNode): boolean => sameRdNode(target, item));
@@ -615,7 +634,7 @@ struct DesktopStage {
           this.switchPrompt = localizedRegionName(target.name, target.names, this.language);
         })).catch((): undefined => undefined);
       if (!this.visible || this.viewer !== viewer || declined) return;
-      if (!approved || !allowed() || !viewer.switchNode(approved, save)) {
+      if (!approved || !allowed() || !viewer.switchNode(approved, save, sameSession)) {
         showAppToast(this.copy().switchFailed);
         return;
       }
@@ -681,6 +700,10 @@ struct DesktopStage {
     return '';
   }
 
+  private nodeOnlyFailure(): boolean {
+    return !!this.info.previousNode || (!this.info.failure?.direct && !this.info.failure?.peer);
+  }
+
   private statusText(): string {
     const copy = this.copy();
     const issue = this.info.issue;
@@ -695,6 +718,7 @@ struct DesktopStage {
     if (issue === 'resolution') return copy.resolution;
     if (issue === 'paused') return copy.paused;
     if (issue === 'restricted') {
+      if (this.nodeOnlyFailure()) return this.relayReason();
       return this.info.failure?.relay === 'approval-timeout'
         ? rdApprovalRetryText(this.language)
         : copy.help;
@@ -820,7 +844,7 @@ struct DesktopStage {
           Text(this.statusTitle()).fontSize(23).fontWeight(FontWeight.Bold).fontColor(this.palette.ink)
             .textAlign(TextAlign.Center);
         }.width('100%');
-        if (this.info.issue === 'restricted') {
+        if (this.info.issue === 'restricted' && !this.nodeOnlyFailure()) {
           Column() {
             this.StageReason(this.copy().direct, this.directReason());
             Divider().color(this.palette.line);
@@ -880,10 +904,9 @@ struct DesktopStage {
         y: this.plan.latency.y + (this.plan.sideways ? this.plan.latency.height - 24 : 24),
       }).markAnchor({ y: '50%' })
       .onClick((): void => {
-        this.closeVoice();
         this.ime = false;
         this.chrome = true;
-        this.panel = true;
+        this.openPanel();
       });
   }
 
@@ -1058,7 +1081,10 @@ struct DesktopStage {
           this.panel = false;
           this.ime = true;
         },
-        onPanel: (): void => { this.closeVoice(); this.panel = !this.panel; },
+        onPanel: (): void => {
+          if (this.panel) this.panel = false;
+          else this.openPanel();
+        },
         onPress: (button: RemoteDesktopMouseButton, down: boolean): void => this.gestures?.press(button, down),
         onScroll: (deltaY: number): void => this.gestures?.scroll(deltaY),
       });

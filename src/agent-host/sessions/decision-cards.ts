@@ -48,7 +48,7 @@ import type { RequestFacts } from '../plugin-runtime/hooks'
 import type { JsonFileSaveOptions, SessionRecord } from '../storage'
 import type { TurnSource } from '../turn-origin'
 import type { StoredBlob, StoredThread } from '../threads/model'
-import type { Live, Turn } from './live'
+import { localCardTime, type Live, type Turn } from './live'
 import type { SessionEntryMap } from './entry-map'
 import type { SessionTimings, SessionManagerDeps } from './deps'
 
@@ -103,10 +103,17 @@ export interface DecisionCardsHost {
       channel?: FromChannel
       requestId?: string
       source?: TurnSource
+      madeAt?: number
     },
   ): Promise<{ itemId: string | null }>
   cancelPreparingSteer(live: Live, itemId?: string, includeSending?: boolean): void
   stopWaiting(live: Live): void
+}
+
+function decisionMadeAt({ at, version, history = [] }: DecisionEntry): number | undefined {
+  // A revision has its own timestamp. Once the first version falls out of history, ask.
+  if (version !== history.length + 1) return undefined
+  return history.reduce((first, card) => Math.min(first, card.at), at)
 }
 
 /** Cards that ask the user to pick one of a few options, from asking to the agent hearing the answer. */
@@ -296,6 +303,7 @@ export class DecisionCards {
     event: FromYuyuEvent,
     portId?: string,
     device?: FromDevice,
+    madeAt?: number,
   ): Promise<boolean> {
     const record = this.host.records.get(sessionId)
     if (!record || record.archivedAt !== undefined || record.origin === 'subagent') return false
@@ -310,6 +318,7 @@ export class DecisionCards {
           kettu: true,
           from: { sessionId: '', title: '', report: false, event },
           source: 'answer',
+          madeAt,
         },
       )
       return true
@@ -621,6 +630,7 @@ export class DecisionCards {
       {
         kettu: true,
         source: 'answer',
+        madeAt: localCardTime(live, entry.id, decisionMadeAt(entry)),
         from: {
           sessionId: '',
           title: '',
@@ -812,6 +822,7 @@ export class DecisionCards {
           kettu: true,
           from: { sessionId: '', title: '', report: false, event },
           source: 'answer',
+          madeAt: localCardTime(live, entry.id, decisionMadeAt(entry)),
         },
       )
     } catch (error) {

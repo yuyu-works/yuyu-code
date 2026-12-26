@@ -3502,7 +3502,8 @@ struct Index {
     const layout = this.layoutMetrics();
     return this.computerPickerOpen || this.showingShortcuts || this.shareView.open || this.certOverlayOpen ||
       this.teamUnsupportedTarget !== null || (this.teamStep !== null && !this.teamBlocked()) ||
-      this.store.requestSheetOpen || this.store.pairing.active || this.store.newlyPairedHostId.length > 0 ||
+      this.store.requestSheetOpen || this.store.pairing.active || this.store.pairingReviews.length > 0 ||
+      this.store.newlyPairedHostId.length > 0 ||
       (this.store.frontPairingRequest !== null && !this.store.pairingRequestDismissed) ||
       (!layout.isSplit && this.phoneWorkbenchOpen && this.store.activeSessionId !== null) ||
       (layout.isSplit && !layout.canDockSidebar && (this.sidebarOpenCompact ||

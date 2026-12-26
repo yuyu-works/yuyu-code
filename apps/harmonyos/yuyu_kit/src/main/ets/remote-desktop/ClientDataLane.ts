@@ -32,15 +32,15 @@ export type PeerFailure = { kind: 'offline' | 'unsupported' | 'handshake' }
 export type DataLaneRoute = 'direct' | 'p2p' | 'ownRelay' | 'rdRelay';
 
 export class DataLaneFailure extends Error {
-  readonly direct: DirectFailure;
-  readonly peer: PeerFailure;
+  readonly direct?: DirectFailure;
+  readonly peer?: PeerFailure;
   readonly relay: 'unavailable' | 'failed' | RdFailure;
   readonly nodeName: string;
   readonly maxStreams: number;
   readonly nodeEnd?: NodeEnd;
   readonly nodeSkipped: boolean;
 
-  constructor(direct: DirectFailure, peer: PeerFailure, relay: 'unavailable' | 'failed' | RdFailure,
+  constructor(direct: DirectFailure | undefined, peer: PeerFailure | undefined, relay: 'unavailable' | 'failed' | RdFailure,
     nodeName: string = '', maxStreams: number = 0, nodeEnd?: NodeEnd, nodeSkipped: boolean = false) {
     super('No permitted desktop data route connected');
     this.direct = direct;
@@ -301,14 +301,18 @@ export class ClientDataLane {
       .map(a => (signal: CancelSignal): Promise<FrameTransport> => options.dialer.dialDirect(
         a.host, a.port, { signal, timeoutMs: options.dialTimeoutMs ?? 6000 },
       ));
-    let direct: DirectFailure = addresses.length === 0 ? 'noAddresses' : 'cellular';
-    let peer: PeerFailure = { kind: options.controlFeatures === null ? 'offline' : 'unsupported' };
+    let direct: DirectFailure | undefined;
+    let peer: PeerFailure | undefined;
     const openPeer = options.openPeer;
     const relays = ownerDials(options);
     const ways: DataLaneRoute[] = [];
     if (!viewer?.switchTo) {
+      direct = addresses.length === 0 ? 'noAddresses' : 'cellular';
+      peer = { kind: options.controlFeatures === null ? 'offline' : 'unsupported' };
       if (dials.length) ways.push('direct');
+      else options.trace?.failed('direct', direct);
       if (openPeer && options.controlFeatures?.includes(P2P_DATA_FEATURE)) ways.push('p2p');
+      else options.trace?.failed('p2p', peer.kind);
       if (relays.length) ways.push('ownRelay');
     }
     // A missing backup explains the first failure, but cannot veto a reconnect on another route.
@@ -322,11 +326,9 @@ export class ClientDataLane {
       if (skipped) options.trace?.failed('rdRelay', skipped);
       else ways.push('rdRelay');
     }
-    if (!dials.length) options.trace?.failed('direct', direct);
-    if (!ways.includes('p2p')) options.trace?.failed('p2p', peer.kind);
     let nodeError: DataLaneFailure | undefined;
     const failure = (): DataLaneFailure => new DataLaneFailure(direct, peer,
-      skipped ?? nodeError?.relay ?? (relays.length ? 'failed' : 'unavailable'), nodeError?.nodeName,
+      skipped ?? nodeError?.relay ?? (viewer?.switchTo ? 'no-node' : relays.length ? 'failed' : 'unavailable'), nodeError?.nodeName,
       nodeError?.maxStreams, nodeError?.nodeEnd, skipped !== undefined);
     const connect = async (way: DataLaneRoute, options: DataLaneOptions,
       path?: ViewerAttempt): Promise<ClientDataLane> => {

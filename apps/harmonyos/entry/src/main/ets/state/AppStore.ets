@@ -1,6 +1,6 @@
 // Reactive root application store coordinating hosts, sessions, threads, pairing, and preferences.
 
-import { yuyuPluginUpdateOnComputer } from '../yuyu/YuyuMarketText';
+import { yuyuPluginUpdateChanged, yuyuPluginUpdateOnComputer } from '../yuyu/YuyuMarketText';
 import {
   activeSshServers,
   PhoneReportLog,
@@ -166,6 +166,7 @@ import {
   buildBotHomeHostSnapshots,
   isPairedBotHomeHost,
   resolveBotHomeHost,
+  botWorkApprovalRecipients,
   resolveBotWorkApprovalRoute,
   selectTurnCompletionRequest,
   ShareAccount,
@@ -7435,12 +7436,12 @@ export class AppStore implements BotGrantLabelStore {
     check?: AnswerCheck,
     /** Told why the answer was not taken, also when the request waits no longer. */
     refused?: (error: Error) => void,
+    verified?: (fallback: boolean) => boolean,
   ): Promise<PermissionResolveResult> {
     const route = this.botWorkApprovalRouteFor(sessionId, requestKind);
-    const primaryFullId = route !== undefined && route.kind === 'direct'
-      ? `${route.targetHostId}/${route.targetSessionId}`
-      : sessionId;
-    const primaryTarget = this.target(primaryFullId) ?? this.target(sessionId);
+    const recipients = botWorkApprovalRecipients(sessionId, route);
+    const primaryFullId = recipients.primary;
+    const primaryTarget = this.target(primaryFullId);
     const slash = primaryFullId.indexOf('/');
     const primaryHostId = slash > 0 ? primaryFullId.substring(0, slash) : '';
     if (primaryTarget === undefined || (primaryHostId.length > 0 && !this.hostOnline(primaryHostId))) {
@@ -7449,7 +7450,8 @@ export class AppStore implements BotGrantLabelStore {
     this.clearIssue(sessionId);
     try {
       await sendAnswer(requestId, check, (): Promise<LiveSessionUpdate> =>
-        primaryTarget.client.call(buildRequest(primaryTarget.client.wire, primaryTarget.id)));
+        primaryTarget.client.call(buildRequest(primaryTarget.client.wire, primaryTarget.id), undefined,
+          verified === undefined ? undefined : (): boolean => verified(false)));
       this.clearBotWorkDirectRestricted(sessionId);
       return { status: 'answered' };
     } catch (error) {
@@ -7460,16 +7462,18 @@ export class AppStore implements BotGrantLabelStore {
         return { status: 'already_answered' };
       }
       if (shouldFallbackFromBotWorkDirectError(code)) {
-        if (route !== undefined &&
-          route.fallbackHostId !== undefined &&
-          route.fallbackSessionId !== undefined &&
-          route.fallbackSessionId.length > 0) {
-          const fallbackFullId = `${route.fallbackHostId}/${route.fallbackSessionId}`;
+        const fallbackFullId = recipients.fallback;
+        if (fallbackFullId !== undefined && route?.fallbackHostId !== undefined) {
+          if (verified !== undefined && !verified(true)) {
+            return { status: 'failed', verificationFailed: true,
+              error: yuyuSecurityText(this.effectiveAppLanguage()).verificationRequired };
+          }
           const fallbackTarget = this.target(fallbackFullId);
           if (fallbackTarget !== undefined && this.hostOnline(route.fallbackHostId)) {
             try {
               await sendAnswer(requestId, check, (): Promise<LiveSessionUpdate> =>
-                fallbackTarget.client.call(buildRequest(fallbackTarget.client.wire, fallbackTarget.id)));
+                fallbackTarget.client.call(buildRequest(fallbackTarget.client.wire, fallbackTarget.id), undefined,
+                  verified === undefined ? undefined : (): boolean => verified(true)));
               return { status: 'answered' };
             } catch (fallbackErr) {
               if (fallbackErr instanceof AnswerNotShown) throw fallbackErr as Error;
@@ -7528,6 +7532,7 @@ export class AppStore implements BotGrantLabelStore {
     if (this.isAppLocked()) {
       return { status: 'failed', error: yuyuSecurityText(this.effectiveAppLanguage()).unlockFirst, verificationFailed: true };
     }
+    let verified: ((fallback: boolean) => boolean) | undefined = undefined;
     const sessionAllow = optionId === KETTU_ALLOW_SESSION_OPTION_ID;
     const verifyFull = sessionAllow && securityLock.snapshot().confirmFullAccess;
     if (verifyFull || notificationController.snapshot().prefs.requireAuthBeforeAllow) {
@@ -7541,10 +7546,20 @@ export class AppStore implements BotGrantLabelStore {
         const prompt = verifyFull ? fullAccessVerifyPrompt(language) : copy.promptAllow;
         const target = this.target(sessionId);
         const before = permissionToVerify(permission, optionId);
-        if (target === undefined || before === undefined ||
-          await securityLock.verifySensitiveAction(prompt) !== 'success' ||
-          !this.sameSessionConnection(sessionId, target) ||
-          permissionToVerify(this.permissionForAnswer(sessionId, requestId), optionId) !== before) {
+        const shown = botWorkApprovalRecipients(sessionId, this.botWorkApprovalRouteFor(sessionId, 'permission'));
+        const primary = this.target(shown.primary);
+        const alternate = shown.fallback === undefined ? undefined : this.target(shown.fallback);
+        // Recheck after authentication, before an older host's fallback and as the send queue drains.
+        verified = (fallback: boolean): boolean => {
+          const current = botWorkApprovalRecipients(sessionId, this.botWorkApprovalRouteFor(sessionId, 'permission'));
+          return target !== undefined && this.sameSessionConnection(sessionId, target) &&
+            shown.primary === current.primary && primary !== undefined && this.sameSessionConnection(shown.primary, primary) &&
+            (!fallback || (shown.fallback !== undefined && shown.fallback === current.fallback &&
+              alternate !== undefined && this.sameSessionConnection(shown.fallback, alternate))) &&
+            before !== undefined && permissionToVerify(this.permissionForAnswer(sessionId, requestId), optionId) === before;
+        };
+        if (target === undefined || primary === undefined || before === undefined ||
+          await securityLock.verifySensitiveAction(prompt) !== 'success' || !verified(false)) {
           return { status: 'failed', error: copy.verificationRequired, verificationFailed: true };
         }
       }
@@ -7555,6 +7570,8 @@ export class AppStore implements BotGrantLabelStore {
       (wire: LiveSessions, rawSid: string): LiveSessionRequest => wire.respond(rawSid, requestId, optionId, note),
       requestId,
       check,
+      undefined,
+      verified,
     );
   }
 
@@ -14913,13 +14930,39 @@ export class AppStore implements BotGrantLabelStore {
     await this.refreshHostPlugins(hostId).catch((): void => {});
   }
 
-  async applyHostPluginUpdate(hostId: string, pluginId: string): Promise<void> {
+  async applyHostPluginUpdate(hostId: string, shown: InstalledYuyuPlugin): Promise<void> {
     const client = this.requireHostClient(hostId);
-    const plugin = this.hostPlugins(hostId).find((item: InstalledYuyuPlugin): boolean => item.id === pluginId);
-    if (plugin !== undefined && pluginUpdateNeedsComputer(plugin)) {
+    const held = shown.held;
+    const availableRevision = shown.availableUpdate?.revision;
+    const currentOffer = (): InstalledYuyuPlugin | undefined => {
+      const plugin = this.hostPlugins(hostId).find((item: InstalledYuyuPlugin): boolean => item.id === shown.id);
+      if (plugin === undefined) return undefined;
+      if (held === undefined) {
+        if (plugin.held !== undefined || availableRevision === undefined ||
+          plugin.availableUpdate?.revision !== availableRevision) return undefined;
+      } else if (plugin.held?.revision !== held.revision || plugin.held?.updateToken !== held.updateToken) {
+        return undefined;
+      }
+      return plugin;
+    };
+    const plugin = currentOffer();
+    if (plugin === undefined) {
+      throw new Error(yuyuPluginUpdateChanged(this.effectiveAppLanguage()));
+    }
+    if (pluginUpdateNeedsComputer(shown) || pluginUpdateNeedsComputer(plugin)) {
       throw new Error(yuyuPluginUpdateOnComputer(this.effectiveAppLanguage()));
     }
-    await client.call(client.wire.applyPluginUpdate(pluginId));
+    try {
+      await client.call(client.wire.applyPluginUpdate(shown.id, held?.updateToken), undefined, (): boolean => {
+        const latest = currentOffer();
+        return latest !== undefined && !pluginUpdateNeedsComputer(latest);
+      });
+    } catch (error) {
+      if (error instanceof HostCallError && (error.code === 'conflict' || error.code === 'restricted')) {
+        await this.refreshHostPlugins(hostId).catch((): void => {});
+      }
+      throw error as Error;
+    }
     await this.refreshHostPlugins(hostId).catch((): void => {});
   }
 

@@ -1187,8 +1187,14 @@ export function groupPluginAllowances(
   return rows;
 }
 
+export interface PluginAvailableUpdate {
+  revision: string;
+  version?: string;
+}
+
 export interface PluginHeldUpdate {
   updateToken?: string;
+  hasContents?: boolean;
   hasServerChanges?: boolean;
   version?: string;
   revision: string;
@@ -1214,6 +1220,7 @@ export interface InstalledYuyuPlugin {
   previousVersion?: string;
   previousRevision?: string;
   held?: PluginHeldUpdate;
+  availableUpdate?: PluginAvailableUpdate;
   updateError?: string;
   values: Record<string, PluginSettingValue>;
   secretsSet: string[];
@@ -1225,7 +1232,7 @@ export interface InstalledYuyuPlugin {
 export function pluginUpdateNeedsComputer(plugin: InstalledYuyuPlugin): boolean {
   const held = plugin.held;
   if (held === undefined) return false;
-  if (plugin.source.kind === 'github' || held.updateToken !== undefined ||
+  if (plugin.source.kind === 'github' || held.hasContents === true || held.script === true ||
     held.native === true || held.hasServerChanges === true || (held.allows?.length ?? 0) > 0) return true;
   const permissions = plugin.contents.permissions.concat(held.permissions, held.declared ?? []);
   // The display tier does not authorize platform updates from a phone.

@@ -14976,6 +14976,13 @@ describe('Bot worktree workContext ROLE.md isolation (#6363)', () => {
       expect(mainPreamble).toContain('rules/triage.md')
       expect(mainPreamble).toContain('统筹调度')
       expect(mainPreamble).toContain('do not inherit your ROLE.md orchestration instructions')
+      expect(mainPreamble).toMatch(/omit mode.*inherit.*effective permissions/i)
+      expect(mainPreamble).toMatch(/mode only when the user explicitly/i)
+      expect(mainPreamble).toMatch(/owner.*higher of.*chat level.*target grant/i)
+      expect(mainPreamble).toMatch(/explicit.*read-only/i)
+      expect(mainPreamble).not.toContain('within the target grant')
+      expect(mainPreamble).toMatch(/prompt.*review.*do not edit/i)
+      expect(mainPreamble).not.toContain('pass mode: "read-only" for read-only inspection tasks')
 
       // 2. Local writable worktree session dispatched for a prompt-level read-only inspection task
       //    must NOT inherit coordinator ROLE.md, and must tell the worker not to edit/dispatch.
