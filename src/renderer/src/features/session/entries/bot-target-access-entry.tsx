@@ -673,7 +673,7 @@ function BotTargetAccessCard({
 }
 
 function BotTargetAccessLine({ entry, className }: { entry: Entry; className?: string }) {
-  const { t } = useTranslation('bots')
+  const { t } = useTranslation(['bots', 'yuyu'])
   const botHome = useBotsStore((s) => s.homes[entry.botId] ?? null) ?? botHost(entry.botId)
   const hostName = useResolvedHostLabel(entry.hostId, entry.hostName, botHome)
   const outcome = entry.outcome!

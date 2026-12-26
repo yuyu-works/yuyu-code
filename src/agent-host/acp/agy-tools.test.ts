@@ -397,7 +397,7 @@ describe('agy MCP tool normalization', () => {
     unwrapAgyMcpTool({ toolCallId, _meta: { mcp: { server: 'docs', tool: 'search' } } }, scope)
     const current = unwrapAgyMcpTool({ toolCallId, ...frame }, scope)
     const last = unwrapAgyMcpTool({ toolCallId, status: 'completed' }, scope)
-    for (const call of [current, last]) {
+    for (const call of [current, last] as AgyUpdate[]) {
       expect(resolveAgyMcpIdentity(call, ['docs'])).toEqual({
         server: 'docs',
         tool: 'list',
