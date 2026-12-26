@@ -175,3 +175,13 @@ test('#1484: an agent says when its subscription ends and that it stopped, and a
   const later = read({ date: { day: '2027-01-24', source: 'invoice' }, renews: true, price: { amount: 20 } });
   assert.equal(later.date.source, 'invoice');
 });
+
+test('enabling or taking back a default harness updates agents.<id> on the host', async (t) => {
+  const { settings, send } = await computer(t);
+  await send(wire.updateHostSettings({ agents: { codex: { uninstalled: true } } }));
+  assert.equal(settings.get().agents.codex?.uninstalled, true);
+  await send(wire.updateHostSettings({ agents: { codex: { uninstalled: false } } }));
+  assert.equal(settings.get().agents.codex?.uninstalled, undefined);
+  await send(wire.updateHostSettings({ agents: { codex: { enabled: true } } }));
+  assert.equal(settings.get().agents.codex?.enabled, true);
+});

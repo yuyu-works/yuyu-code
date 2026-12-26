@@ -595,6 +595,31 @@ describe('settingsForReport', () => {
     expect(JSON.parse(files.get('host-log.json') as string)[0]).toMatchObject({ at, level: 'info' })
   })
 
+  it('leaves out what a record keeps for this computer alone', async () => {
+    const base = await parts([])
+    const record = (data: unknown): string =>
+      JSON.stringify({ time: new Date(NOW - 60_000).toISOString(), level: 'info', data })
+    const log = path.join(base.logDir!, 'remote-host.log')
+    const node = { node: 'Osaka', ms: 412 }
+    await writeFile(
+      log,
+      [
+        record({ local: node, kept: 1 }),
+        // One cut short, as when the computer lost power, cannot be told apart from it.
+        record({ local: node, kept: 2 }).slice(0, -8),
+        record({ patch: { local: 'kept 3' } }),
+      ].join('\n'),
+    )
+    await utimes(log, new Date(NOW), new Date(NOW))
+    const files = await buildReportFiles(base)
+    const kept = (files.get('logs/remote-host.log') as string).trimEnd().split('\n')
+    expect(kept.map((entry) => JSON.parse(entry).data)).toEqual([
+      { kept: 1 },
+      { patch: { local: 'kept 3' } },
+    ])
+    expect(text(files)).not.toContain('Osaka')
+  })
+
   it('writes a settings change to the log without the own relays it refers to', () => {
     const remote = {
       relayPreference: 'own:https://relay.ann-lee.dev',

@@ -3257,6 +3257,8 @@ data class OutputSpeed(
     val recent: List<Reading> = emptyList(),
     val turn: Totals,
     val session: Totals,
+    /** The session's waits for a first token; null until a request that streamed gives one. */
+    val firstToken: FirstTokenTotals? = null,
 ) {
     @Serializable
     data class Sample(
@@ -3265,7 +3267,15 @@ data class OutputSpeed(
         val ms: Double,
         val approx: Boolean = false,
         val firstTokenMs: Double? = null,
-    )
+        @Serializable(with = FlexibleLongSerializer::class)
+        val streamedTokens: Long? = null,
+    ) {
+        /**
+         * Output speed from the first token on, in tokens a second; null when streamed tokens or
+         * time are missing, below the threshold, or slower than the overall rate.
+         */
+        fun generationSpeed(): Double? = OutputSpeed.generationSpeed(this)
+    }
 
     @Serializable
     data class Reading(
@@ -3286,6 +3296,38 @@ data class OutputSpeed(
         val since: Double? = null,
     ) {
         val rate: Double get() = if (ms > 0.0) tokens.toDouble() * 1000.0 / ms else 0.0
+    }
+
+    /** The session's waits for a first token across requests that streamed. */
+    @Serializable
+    data class FirstTokenTotals(
+        val ms: Double,
+        @Serializable(with = FlexibleLongSerializer::class)
+        val requests: Long,
+    ) {
+        /** Average wait for the first token in milliseconds; null when no requests were timed. */
+        val averageMs: Double? get() = if (requests > 0L) ms / requests.toDouble() else null
+    }
+
+    companion object {
+        const val MIN_TOKENS: Long = 50L
+        const val MIN_MS: Double = 500.0
+
+        /**
+         * A request's speed from its first token on, matching `src/shared/output-speed.ts`'s
+         * `generationSpeed`: returns null when fewer than 50 tokens streamed, streaming lasted
+         * less than 500 ms, or the rate is slower than with the first-token wait included.
+         */
+        fun generationSpeed(sample: Sample): Double? {
+            val firstTokenMs = sample.firstTokenMs ?: return null
+            val streamedMs = sample.ms - firstTokenMs
+            if (streamedMs < MIN_MS) return null
+            val streamedTokens = sample.streamedTokens ?: return null
+            if (streamedTokens < MIN_TOKENS) return null
+            val rate = streamedTokens.toDouble() * 1000.0 / streamedMs
+            val overall = if (sample.ms > 0.0) sample.tokens.toDouble() * 1000.0 / sample.ms else 0.0
+            return if (rate < overall) null else rate
+        }
     }
 }
 

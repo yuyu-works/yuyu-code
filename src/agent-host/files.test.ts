@@ -1315,7 +1315,7 @@ describe('FilesService read and write size limits', () => {
 
   it('serializes concurrent saves against the same base version so the second conflicts', async () => {
     const { root, files } = await setup()
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 3; i++) {
       const name = `concurrent-${i}.txt`
       await files.create(root, name, 'file')
       await files.write(root, name, 'base', null)

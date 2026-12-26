@@ -3,22 +3,34 @@ package com.anzhiyu.yuyucode.android.ui.bots
 import androidx.compose.runtime.AbstractApplier
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Composition
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
+import androidx.compose.runtime.saveable.SaveableStateRegistry
 import androidx.compose.runtime.MonotonicFrameClock
 import androidx.compose.runtime.Recomposer
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
+import com.anzhiyu.yuyucode.android.system.authorizeApprovalGate
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.ui.requests.BotGrantLookup
 import com.anzhiyu.yuyucode.android.ui.requests.formatBotGrantDialogTarget
 import com.anzhiyu.yuyucode.android.ui.requests.resolveBotGrantDisplay
+import com.anzhiyu.yuyucode.kit.client.FixtureChannel
+import com.anzhiyu.yuyucode.kit.client.HostClient
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonPrimitive
 import com.anzhiyu.yuyucode.kit.model.BotChangeEntry
+import com.anzhiyu.yuyucode.kit.model.BotDraft
+import com.anzhiyu.yuyucode.kit.model.BotSshGrantLevel
 import com.anzhiyu.yuyucode.kit.model.BotGrant
 import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
 import com.anzhiyu.yuyucode.kit.model.BotHostTarget
 import com.anzhiyu.yuyucode.kit.model.Project
+import com.anzhiyu.yuyucode.kit.model.ThreadEntry
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -220,6 +232,253 @@ class NewBotScreenRecompositionTest {
         }
 
     @Test
+    fun cancelledFullPromptPreservesChatLevel() = runCompositionTest { setContent, recompose ->
+        val levels = listOf(BotGrantLevel.READ, BotGrantLevel.WRITE)
+        val restored = levels.map { level ->
+            var registry = SaveableStateRegistry(null) { true }
+            lateinit var access: NewBotFullAccessState
+            val form: @Composable () -> Unit = {
+                CompositionLocalProvider(LocalSaveableStateRegistry provides registry) {
+                    access = rememberNewBotFullAccessState("form", "a", emptyList(), BotGrantLevel.COMMANDS)
+                }
+            }
+            setContent(form)
+            access.setChatLevel(level)
+            access.confirmFullChatLevelPrompt()
+            recompose()
+            val saved = registry.performSave()
+            setContent {}
+            registry = SaveableStateRegistry(saved) { true }
+            setContent(form)
+            assertTrue(access.confirmFullChatLevel)
+            access.dismissFullChatLevel()
+            recompose()
+            val draft = BotDraft(name = "Bot", chatLevel = access.defaultChatLevel)
+            setContent {}
+            draft.chatLevel
+        }
+        assertEquals(levels, restored)
+    }
+
+    @Test
+    fun sshExecRequiresFreshConfirmationPerServerAndHome() = runCompositionTest { setContent, recompose ->
+        val first = BotGrant.Ssh("one", level = BotSshGrantLevel.EXEC)
+        val second = BotGrant.Ssh("two", level = BotSshGrantLevel.EXEC)
+        val read = BotGrant.Ssh("three")
+        val remote = BotGrant.Computer(hostId = "remote", level = BotGrantLevel.WRITE)
+        for (verify in listOf(false, true)) {
+            var registry = SaveableStateRegistry(null) { true }
+            var host by mutableStateOf("a")
+            lateinit var access: NewBotFullAccessState
+            val form: @Composable () -> Unit = {
+                CompositionLocalProvider(LocalSaveableStateRegistry provides registry) {
+                    access = rememberNewBotFullAccessState(
+                        "form", host, listOf(first, second, read, remote), BotGrantLevel.READ,
+                        verificationEnabled = verify,
+                    )
+                }
+            }
+            fun restore() {
+                val saved = registry.performSave()
+                setContent {}
+                registry = SaveableStateRegistry(saved) { true }
+                setContent(form)
+            }
+            setContent(form)
+            restore()
+            assertEquals(listOf(read, remote), access.grants)
+            assertEquals(PendingFullGrant(first, "a"), access.pendingFullGrantPrompt)
+            var checks = 0
+            suspend fun confirm(accepted: Boolean) {
+                val prompt = requireNotNull(access.pendingFullGrantPrompt)
+                if (authorizeApprovalGate(false, true, false, verify, verify = { checks++; accepted })) {
+                    access.confirmCurrentPendingGrant(prompt.hostId, prompt.grant.id)
+                }
+                recompose()
+            }
+            if (verify) {
+                confirm(false)
+                assertFalse(first in access.grants)
+            }
+            confirm(true)
+            assertTrue(first in access.grants)
+            assertEquals(PendingFullGrant(second, "a"), access.pendingFullGrantPrompt)
+            access.dismissCurrentPendingGrant()
+            recompose()
+            access.onHomeComputerSwitched("b")
+            host = "b"
+            recompose()
+            assertEquals(listOf(read, remote), access.grants)
+            assertEquals(PendingFullGrant(first, "b"), access.pendingFullGrantPrompt)
+            restore()
+            access.confirmCurrentPendingGrant("a", first.id)
+            recompose()
+            assertEquals(PendingFullGrant(first, "b"), access.pendingFullGrantPrompt)
+            assertEquals(listOf(read, remote), access.grants)
+            confirm(true)
+            assertEquals(if (verify) 3 else 0, checks)
+            access.requestSshExecution(second, "b") { false }
+            access.requestSshExecution(second, "a") { true }
+            recompose()
+            assertFalse(second in access.grants)
+            assertFalse(access.hasUnverifiedFullAccess)
+            assertTrue(first in access.grants)
+            restore()
+            access.dismissCurrentPendingGrant()
+            recompose()
+            restore()
+            assertNull(access.pendingFullGrantPrompt)
+            assertEquals(listOf(read, remote), access.grants)
+            setContent {}
+        }
+    }
+
+    @Test
+    fun creationLocksAccessUntilFailure() = runCompositionTest { setContent, recompose ->
+        val full = BotGrant.Computer(level = BotGrantLevel.FULL)
+        lateinit var access: NewBotFullAccessState
+        var creating by mutableStateOf(false)
+        setContent {
+            access = rememberNewBotFullAccessState(
+                "form", "home", listOf(full), BotGrantLevel.WRITE, creating = { creating },
+            )
+        }
+        val before = access
+        val reply = CompletableDeferred<Unit>()
+        val attempt = launch {
+            creating = true
+            val result = createAndOpenBot(
+                prefill = NewBotPrefill(changeSessionId = "session", changeRequestId = "card"),
+                initialHostId = "home",
+                homeId = "home",
+                checkOrigin = { _, _, _ -> reply.await(); BotOriginStatus.OPEN },
+                create = { Result.failure(IllegalStateException("failed")) },
+                launchAction = { block -> launch { block() } },
+                answer = {},
+                onCreated = { _, _ -> error("unexpected creation") },
+            )
+            if (result.isFailure) creating = false
+        }
+        recompose()
+        assertTrue(creating)
+        before.removeGrant(full.id)
+        access.setChatLevel(BotGrantLevel.READ)
+        access.requestAddGrant(BotGrant.Ssh("one"))
+        access.confirmFullChatLevelPrompt()
+        recompose()
+        assertEquals(listOf(full), access.grants)
+        assertEquals(BotGrantLevel.WRITE, access.defaultChatLevel)
+        assertFalse(access.confirmFullChatLevel)
+        reply.complete(Unit)
+        attempt.join()
+        recompose()
+        assertFalse(creating)
+        access.removeGrant(full.id)
+        access.setChatLevel(BotGrantLevel.READ)
+        recompose()
+        assertTrue(access.grants.isEmpty())
+        assertEquals(BotGrantLevel.READ, access.defaultChatLevel)
+    }
+
+    @Test
+    fun expiredCardCreatesWithoutReplyAndMissingCardRetries() = runTest {
+        val channel = FixtureChannel()
+        val client = HostClient(channel)
+        val events = mutableListOf<String>()
+        suspend fun checkCard(outcome: String?): Result<String> = createAndOpenBot(
+            prefill = NewBotPrefill(changeSessionId = "session", changeRequestId = "card"),
+            initialHostId = "home",
+            homeId = "home",
+            checkOrigin = { _, session, id ->
+                channel.handle("sessions.entry") { params ->
+                    assertEquals("session", params["sessionId"]!!.jsonPrimitive.content)
+                    assertEquals("card", params["entryId"]!!.jsonPrimitive.content)
+                    kotlinx.coroutines.delay(6_000)
+                    if (outcome == null) error("missing")
+                    Json.parseToJsonElement("""{"kind":"bot_change","id":"card","action":"create","bot":{},"outcome":$outcome}""")
+                }
+                client.botOriginStatus(session, id)
+            },
+            create = { events += "create"; Result.success("bot") },
+            launchAction = { block -> launch { block() } },
+            answer = { events += "answer" },
+            onCreated = { _, _ -> events += "open" },
+        )
+        assertTrue(checkCard("""{"kind":"expired"}""").isSuccess)
+        advanceUntilIdle()
+        assertEquals(listOf("create", "open"), events)
+        events.clear()
+        assertEquals(YuyuNewBotText.cannotCheckCard(), checkCard(null).exceptionOrNull()?.message)
+        assertTrue(events.isEmpty())
+        assertTrue(checkCard("null").isSuccess)
+        advanceUntilIdle()
+        assertEquals(listOf("create", "open", "answer"), events)
+    }
+
+    @Test
+    fun restoredHomeRequiresFreshFullAccess() = runCompositionTest { setContent, recompose ->
+        val hosts = listOf(NewBotHostChoice("a", "A", true), NewBotHostChoice("b", "B", true))
+        val full = BotGrant.Computer(level = BotGrantLevel.FULL)
+        var registry = SaveableStateRegistry(null) { true }
+        lateinit var home: NewBotHomeSelection
+        lateinit var access: NewBotFullAccessState
+        val form: @Composable () -> Unit = {
+            CompositionLocalProvider(LocalSaveableStateRegistry provides registry) {
+                home = rememberNewBotHomeSelection("a", hosts) { _, id, _, _ ->
+                    access.onHomeComputerSwitched(id)
+                }
+                access = rememberNewBotFullAccessState("form", home.selectedHostId, listOf(full), BotGrantLevel.FULL)
+            }
+        }
+        fun restore() {
+            val saved = registry.performSave()
+            setContent {}
+            registry = SaveableStateRegistry(saved) { true }
+            setContent(form)
+        }
+        setContent(form)
+        home.selectHost("b", "B")
+        recompose()
+        access.confirmFullChatLevelAccess("b")
+        recompose()
+        access.confirmCurrentPendingGrant("b", full.id)
+        recompose()
+        assertFalse(access.hasUnverifiedFullAccess)
+        assertEquals(listOf(full), access.grants)
+
+        restore()
+        assertEquals("b", home.selectedHostId)
+        assertEquals(BotGrantLevel.COMMANDS, access.defaultChatLevel)
+        assertEquals("b", access.confirmFullChatLevelHostId)
+        assertTrue(access.grants.isEmpty())
+        access.confirmFullChatLevelAccess("a")
+        recompose()
+        assertTrue(access.confirmFullChatLevel)
+        access.dismissFullChatLevel()
+        recompose()
+        assertEquals(PendingFullGrant(full, "b"), access.pendingFullGrantPrompt)
+        access.confirmCurrentPendingGrant("a", full.id)
+        recompose()
+        assertTrue(access.grants.isEmpty())
+        access.dismissCurrentPendingGrant()
+        recompose()
+
+        // A second restore cannot reinstate the card's original Full grant after dismissal.
+        restore()
+        assertEquals("b", home.selectedHostId)
+        assertTrue(access.grants.isEmpty())
+        assertNull(access.pendingFullGrantPrompt)
+        assertFalse(access.confirmFullChatLevel)
+
+        val folder = BotGrant.Folder(path = "docs", level = BotGrantLevel.FULL)
+        access.requestAddGrant(folder, "b")
+        recompose()
+        restore()
+        assertEquals(PendingFullGrant(folder, "b"), access.pendingFullGrantPrompt)
+        assertTrue(access.grants.isEmpty())
+    }
+
+    @Test
     fun `switching home computer re-confirms local Full access for new computer, clears verification, and keeps other levels`() =
         runCompositionTest { setContent, recompose ->
             YuyuStrings.currentLocale = "zh-CN"
@@ -361,6 +620,79 @@ class NewBotScreenRecompositionTest {
             assertNotNull(accessSel!!.pendingFullGrant)
             assertEquals("整台电脑 · 办公室 Mac", formatBotGrantDialogTarget(accessSel!!.pendingFullGrant!!, latestLookup))
         }
+
+    @Test
+    fun handledOriginCardCannotCreateAnotherBot() = runTest {
+        val card = BotChangeEntry(
+            id = "card",
+            action = BotChangeEntry.Action.CREATE,
+            bot = BotChangeEntry.CardFields(),
+        )
+        suspend fun attempt(entries: List<ThreadEntry>): Int {
+            var creations = 0
+            val result = createAndOpenBot(
+                prefill = NewBotPrefill(changeSessionId = "session", changeRequestId = card.id, changeHostId = "origin"),
+                initialHostId = "initial",
+                homeId = "home",
+                checkOrigin = { host, session, id ->
+                    assertEquals("origin", host)
+                    assertEquals("session", session)
+                    assertEquals(card.id, id)
+                    botOriginStatus(id, entries.singleOrNull())
+                },
+                create = {
+                    creations++
+                    Result.success("bot")
+                },
+                launchAction = { block -> launch { block() } },
+                answer = {},
+                onCreated = { _, _ -> },
+            )
+            if (creations == 0) {
+                val error = if (entries.singleOrNull()?.id == card.id) YuyuNewBotText.cardAlreadyHandled()
+                    else YuyuNewBotText.cannotCheckCard()
+                assertEquals(error, result.exceptionOrNull()?.message)
+            }
+            return creations
+        }
+
+        assertEquals(0, attempt(listOf(ThreadEntry.BotChange(card.copy(outcome = BotChangeEntry.Outcome.Done("other"))))))
+        assertEquals(0, attempt(listOf(ThreadEntry.BotChange(card.copy(outcome = BotChangeEntry.Outcome.Declined)))))
+        assertEquals(0, attempt(listOf(ThreadEntry.BotChange(card.copy(id = "different")))))
+        assertEquals(0, attempt(emptyList()))
+        assertEquals(1, attempt(listOf(ThreadEntry.BotChange(card))))
+    }
+
+    @Test
+    fun openCreatedBotWhileCardReplyIsPending() = runTest {
+        val reply = CompletableDeferred<Unit>()
+        val events = mutableListOf<String>()
+        val screen = launch {
+            createAndOpenBot(
+                prefill = NewBotPrefill(changeSessionId = "session", changeRequestId = "card"),
+                initialHostId = "origin",
+                homeId = "home",
+                checkOrigin = { _, _, _ -> BotOriginStatus.OPEN },
+                create = {
+                    events += "create"
+                    Result.success("bot")
+                },
+                launchAction = { block -> this@runTest.launch { block() } },
+                answer = {
+                    events += "answer"
+                    reply.await()
+                    events += "sent"
+                },
+                onCreated = { host, id -> events += "$host/$id" },
+            )
+        }
+        advanceUntilIdle()
+        assertEquals(listOf("create", "home/bot", "answer"), events)
+        screen.cancel()
+        reply.complete(Unit)
+        advanceUntilIdle()
+        assertEquals("sent", events.last())
+    }
 
     @Test
     fun `creating a Bot from a card prefill after switching home computer sends confirmation back to the origin computer`() =

@@ -324,9 +324,25 @@ export struct NewSessionPage {
     return this.store.defaultStartAgentForHost(hostId)?.id ?? '';
   }
 
+  private syncAgentsFromStore(): void {
+    const byHost = this.store.hostAgentsByHost;
+    const latest = byHost !== undefined ? byHost[this.hostId] : undefined;
+    if (latest === undefined) return;
+    this.agents = latest;
+    if ((this.agentId.length === 0 || !latest.some((a: LiveAgent): boolean => a.id === this.agentId)) && latest.length > 0) {
+      const defaultAgentId = this.defaultAgentIdFor(this.hostId);
+      this.agentId = defaultAgentId.length > 0 && latest.some((a: LiveAgent): boolean => a.id === defaultAgentId)
+        ? defaultAgentId
+        : latest[0].id;
+      void this.prepare();
+    }
+  }
+
   private agentDisplayRows(): AgentDisplayRow[] {
     const _rev = this.store.providersRevision;
+    const _adminRev = this.store.hostAdminRevision;
     void _rev;
+    void _adminRev;
     return buildAgentDisplayRows(
       this.agents,
       this.store.hostRichAgentsByHost[this.hostId] ?? [],
@@ -1220,6 +1236,7 @@ export struct NewSessionPage {
                   hostId: this.hostId,
                   palette: this.palette,
                   lang: this.strings.language,
+                  onChanged: (): void => this.syncAgentsFromStore(),
                 });
               } else {
                 NewSessionAgentBlock({
@@ -1466,7 +1483,7 @@ export struct NewSessionPage {
           onSelectAgent: (id: string): void => { void this.chooseAgent(id); },
           onSignInAgent: (id: string): void => this.openManageAgents(id),
           onInstallAgent: (id: string): void => toastFailure(
-            this.store.installHostAgent(this.hostId, id).then((): Promise<void> => this.store.refreshHostAgents(this.hostId)),
+            this.store.installHostAgent(this.hostId, id).then((): void => this.syncAgentsFromStore()),
             this.lang()),
           onUpdateAgent: (id: string): void => toastFailure(
             this.store.updateHostAgentCli(this.hostId, id).then((): Promise<void> => this.store.refreshHostAgents(this.hostId)),

@@ -2811,6 +2811,11 @@ export class ThreadDb {
     return this.must((_sql, db) => sentRefsPage(db, after))
   }
 
+  /** The sent copies of attachments these sessions refer to. */
+  sentRefsOf(sessionIds: readonly string[]): string[] {
+    return this.must((_sql, db) => sentRefsOf(db, sessionIds))
+  }
+
   /**
    * Drops the threads of these sessions, with their images, and returns the space. Answers the
    * sent copies of attachments they referred to.

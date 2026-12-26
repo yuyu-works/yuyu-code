@@ -5,9 +5,11 @@
 
 import { randomBytes } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
-import os from 'node:os'
+import os, { type NetworkInterfaceInfo } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { logLevel, setLogLevel } from '@shared/log/process-log'
+import type { PortChannel } from '@shared/port-channel'
 import { setCompression } from '@shared/remote/channel'
 import { FakeRelays } from '@shared/remote/fake-relay'
 import type { HostAdminEvent } from '@shared/remote/host-admin'
@@ -31,10 +33,12 @@ import {
 } from '@shared/remote/link'
 import { importRelayKey, newRelaySeed, relayHostId } from '@shared/remote/relay'
 import { RelayHost } from '@shared/remote/relay-host'
+import { rankRegions } from '@shared/remote/relay-regions'
 import type { Transport } from '@shared/remote/transport'
+import { TIMED_MS } from '@shared/remote/trial'
 import { webSocketTransport } from '@shared/remote/websocket-transport'
 import { ActivityLog } from './activity'
-import { HostClient, type ClientRegions } from './client'
+import { HostClient, type ClientRegions, type HostClientOptions } from './client'
 import { DeviceStore } from './devices'
 import { DiscoveryRequests } from './discovery'
 import { HostStore } from './hosts'
@@ -42,19 +46,25 @@ import { nodeCompression } from './node-channel'
 import { PairingCodes } from './pairing'
 import { RemoteServer } from './server'
 import { hangingTransports, memoryPorts, memoryTransports } from './testing/memory'
+import { shaped, ShapedLinkState } from './testing/shaped'
 
 const MAIN = 'https://relay.test'
 const HK = 'https://hk-1.relay.test'
 const SH = 'https://sh-1.relay.test'
 const TK = 'https://tk-1.relay.test'
 const LAN: DirectAddress = { host: '192.168.1.8', port: 47821 }
-const log = (): void => {}
+/** What either end logged, with what goes along. */
+let logged: { message: string; data: unknown }[] = []
+const log = (_: string, message: string, data?: unknown): void =>
+  void logged.push({ message, data })
 const cleanups: (() => Promise<void> | void)[] = []
+const LONG = { timeout: 60_000 }
 
 afterEach(async () => {
   // First, as what is cleaned up may wait for timers.
   vi.useRealTimers()
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
+  logged = []
 })
 
 function tempDir(): string {
@@ -222,6 +232,30 @@ function heldUpLine() {
   return line
 }
 
+/**
+ * A connection far away by a running clock, which carries `bytesPerSec` of what the host sends. The
+ * share `loss` of the messages is lost either way and sent again, the ones after it waiting.
+ */
+function farLine(line: { ms: number; bytesPerSec: number; loss?: number }) {
+  const { ms, bytesPerSec, loss = 0 } = line
+  const link = new ShapedLinkState()
+  const resendMs = ms + 200
+  return (transport: Transport): Transport => {
+    let free = 0
+    return {
+      ...shaped(transport, { delayMs: ms / 2, bytesPerSec, loss, resendMs }, link),
+      // The system takes at once what goes, however long it is on its way.
+      buffered: () => transport.buffered(),
+      drained: () => transport.drained(),
+      onMessage: (listener) =>
+        transport.onMessage((message) => {
+          free = Math.max(free, Date.now()) + (link.random() < loss ? resendMs : 0)
+          setTimeout(() => listener(message), free + ms / 2 - Date.now())
+        }),
+    }
+  }
+}
+
 /** A ping every 300 ms, which is longer than a slow one takes. */
 const PINGS: KeepaliveTimings = { quietMs: 0, answerMs: 300 }
 
@@ -249,6 +283,60 @@ function sendLong(server: RemoteServer): void {
   server.adminEvent({ type: 'test', text } as unknown as HostAdminEvent, null)
 }
 
+/** Has the host's agents say `bytesPerSec` from now on, `bytes` at a time that compress no further. */
+function keepSaying(agents: readonly PortChannel[], bytesPerSec: number, bytes = 6_000) {
+  const text = randomBytes((bytes * 3) / 4).toString('base64')
+  const talk = { said: 0, stop: () => clearInterval(saying) }
+  const saying = setInterval(
+    () => {
+      const event = { type: 'test.said', n: ++talk.said, text }
+      for (const agent of agents) agent.send({ type: 'event', event })
+    },
+    (text.length * 1000) / bytesPerSec,
+  )
+  cleanups.push(talk.stop)
+  return talk
+}
+
+/** The relay a connection goes through, and nothing for one that goes through none. */
+const relayOf = (connection: HostConnection): string =>
+  ('relay' in connection && connection.relay) || ''
+
+/** Each path `now` names from now on, as the session gets there. */
+function trailOf(now: () => string): string[] {
+  const trail = [now()]
+  const watching = setInterval(() => {
+    if (now() !== trail.at(-1)) trail.push(now())
+  }, 1_000)
+  cleanups.push(() => clearInterval(watching))
+  return trail
+}
+
+/** A web client's route `key` to `server`, over the line `through` makes of a connection. */
+function serverRoute(
+  server: RemoteServer,
+  key: string,
+  through: (transport: Transport) => Transport,
+): LinkRoute {
+  return {
+    key,
+    relay: true,
+    dial: async () => {
+      const [deviceEnd, hostEnd] = memoryTransports()
+      server.accept(through(hostEnd), 'official-relay')
+      return deviceEnd
+    },
+  }
+}
+
+/** Has the clock go by the test, and the host keep to itself how long each message waited. */
+function begin(): void {
+  runClock()
+  const level = logLevel()
+  setLogLevel('error')
+  cleanups.push(() => setLogLevel(level))
+}
+
 /** Long enough for several more looks, were any to come `SECOND_LOOK` after another. */
 const SECOND_LOOK = 30
 const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 10 * SECOND_LOOK))
@@ -258,6 +346,8 @@ const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve
  * late unless `main` says how, and with `regions` also on HK, which it hears at once unless
  * `hkTakes` gives the n-th handshake there a time; the device then ranks both, MAIN first. It is
  * on those of `more` as well, which it hears through that many ms late and the device ranks last.
+ * What `lines` has for a relay goes before all that; with one for `lan`, the device begins there.
+ * With `legs` it ranks the relays by what the two ends timed to each.
  */
 async function setup({
   regions = false,
@@ -265,14 +355,22 @@ async function setup({
   main: mainThrough = (transport) => late(transport, 250, sendsLate),
   hkTakes = () => 0,
   more = {},
+  lines = {},
+  legs,
   keepalive,
+  networkInterfaces,
+  welcomeTimeoutMs,
 }: {
   regions?: boolean
   sendsLate?: number
   main?: (transport: Transport) => Transport
   hkTakes?: (n: number) => number
   more?: Record<string, number>
+  lines?: Record<string, (transport: Transport) => Transport>
+  legs?: Record<string, number>
   keepalive?: KeepaliveTimings
+  networkInterfaces?: HostClientOptions['networkInterfaces']
+  welcomeTimeoutMs?: number
 } = {}) {
   if (!vi.isFakeTimers()) stopClock()
   const relays = new FakeRelays()
@@ -292,6 +390,7 @@ async function setup({
     platform: 'darwin',
     model: '',
   })
+  const agents: PortChannel[] = []
   const server: RemoteServer = new RemoteServer({
     staticKey: hostKey,
     devices,
@@ -300,7 +399,11 @@ async function setup({
     discovery: new DiscoveryRequests({ send: () => {} }),
     host: { name: 'Studio', platform: 'darwin', version: '0.0.0-test' },
     uploads: path.join(hostDir, 'uploads'),
-    openAgentPort: async () => memoryPorts()[0],
+    openAgentPort: async () => {
+      const [port, agent] = memoryPorts()
+      agents.push(agent)
+      return port
+    },
     relay: () => ({ id: relayId, urls: [MAIN] }),
     changed: () => {},
     log,
@@ -316,6 +419,8 @@ async function setup({
     fetchInfo: relays.fetchInfo,
     accepted: (socket) =>
       void webSocketTransport(socket, true).then((transport) => {
+        const line = lines[new URL(socket.url).origin.replace('wss', 'https')]
+        if (line) return server.accept(line(transport), 'official-relay')
         for (const [url, ms] of Object.entries(more)) {
           if (!socket.url.startsWith(url.replace('https', 'wss'))) continue
           return server.accept(takes(transport, ms), 'official-relay')
@@ -349,7 +454,7 @@ async function setup({
   // With `cut`, the direct path goes as soon as the session is on it, before the standby notice.
   // With `stops`, the host stops there once the handshake is done and answers no hello, until `wake`.
   const lan = {
-    up: false,
+    up: 'lan' in lines,
     cut: false,
     cuts: 0,
     ends: [] as Transport[],
@@ -362,12 +467,13 @@ async function setup({
     name: 'Studio',
     platform: 'darwin',
     version: '0.0.0-test',
-    addresses: [],
+    addresses: lan.up ? [LAN] : [],
     deviceName: 'Laptop',
     relay: { id: relayId, urls: [MAIN] },
   }))!
-  // What reached main, and every connection state the host had.
+  // What reached main, how it asks what nobody answers, and every connection state the host had.
   const main: unknown[] = []
+  let ask = (): void => {}
   const states: HostConnection['state'][] = []
   const client: HostClient = new HostClient({
     key: laptopKey,
@@ -377,6 +483,7 @@ async function setup({
     openMainPort: async () => {
       const [ours, theirs] = memoryPorts()
       theirs.onMessage((message) => main.push(message))
+      ask = () => theirs.send({ type: 'request', id: 1, method: 'test.never', params: {} })
       return ours
     },
     changed: () => {
@@ -411,7 +518,7 @@ async function setup({
       }
       const [deviceEnd, hostEnd] = memoryTransports()
       lan.ends.push(hostEnd)
-      server.accept(hostEnd)
+      server.accept(lines.lan ? lines.lan(hostEnd) : hostEnd)
       return deviceEnd
     },
     relay: {
@@ -419,14 +526,14 @@ async function setup({
       token: () => 'laptop-token',
       openSocket: relays.openSocket,
       fetchJson: relays.fetchJson,
-      ...(regions ? { regions: deviceRegions(plan) } : {}),
+      ...(regions ? { regions: deviceRegions(plan, legs) } : {}),
     },
     ...(keepalive ? { keepalive } : {}),
     timeoutMs: 5000,
-    networkCheckMs: null,
+    ...(networkInterfaces ? { networkInterfaces } : { networkCheckMs: null }),
     compareAfterMs: 50,
     compareAgainMs: SECOND_LOOK,
-    welcomeTimeoutMs: 1000,
+    ...(welcomeTimeoutMs ? { welcomeTimeoutMs } : {}),
   })
   cleanups.push(() => client.stop())
   await expect.poll(() => relays.relay(MAIN).hosts.has(relayId), { timeout: 15_000 }).toBe(true)
@@ -447,15 +554,30 @@ async function setup({
       .filter((message) => (message as { type?: unknown }).type === 'event')
       .map((message) => (message as { event: { n: number } }).event.n)
   const keys = { hostKey: hostKey.publicKey, key: laptopKey }
-  return { relays, server, client, keys, opened, over, lan, via, connection, events, states }
+  return {
+    relays,
+    server,
+    agents,
+    client,
+    keys,
+    opened,
+    over,
+    lan,
+    via,
+    connection,
+    events,
+    states,
+    ask: () => ask(),
+  }
 }
 
-/** The device's regions: the host's in the plan's order, by their round trips unknown. */
-function deviceRegions(plan: RelayRegion[]): ClientRegions {
+/** The device's regions: the host's by `legs`, or in the plan's order while those are unknown. */
+function deviceRegions(plan: RelayRegion[], legs: Record<string, number> = {}): ClientRegions {
   const names: Record<string, string> = { [MAIN]: 'Main', [HK]: 'Hong Kong' }
+  const timed = plan.map((region) => ({ ...region, hostRtt: legs[region.url] ?? null }))
   return {
     hostRegions: async () => {},
-    ranked: () => plan.map((region) => ({ ...region, rtt: null })),
+    ranked: () => rankRegions(timed, () => 0),
     preferMessage: () => null,
     dialed: () => {},
     drained: () => {},
@@ -605,7 +727,7 @@ describe('a device moving its session between paths', () => {
     'takes the session back on the relay when the host stops before its welcome on the direct path',
     { timeout: 60_000 },
     async () => {
-      const t = await setup()
+      const t = await setup({ welcomeTimeoutMs: 1000 })
       t.client.start()
       await expect.poll(t.via, { timeout: 15_000 }).toBe('relay')
 
@@ -676,6 +798,33 @@ describe('a device moving its session between paths', () => {
       expect(t.states).toEqual(['online'])
     },
   )
+
+  it('logs which relay it is on and how quick, by name and for this computer alone', async () => {
+    runClock()
+    const t = await setup({ regions: true, hkTakes: () => 40 })
+    t.client.start()
+    await until(() => expect(t.connection()).toMatchObject({ relay: MAIN }))
+    t.client.regionsChanged(false)
+    await until(() => expect(t.connection()).toMatchObject({ relay: HK }))
+    const path = (node: string, extraMs: number | null = null) => ({
+      node,
+      ms: expect.any(Number),
+      extraMs,
+      bytesPerSec: null,
+    })
+    // The host's own lines begin with the device.
+    const own = () =>
+      logged.flatMap(({ message, data }) => (/^Device/.test(message) ? [] : (data ?? [])))
+    await until(() => expect(own()).toHaveLength(3))
+    expect(own()).toEqual([
+      { local: path('Main') },
+      // It was timed before the session moved there.
+      { local: { ...path('Hong Kong', 0), from: path('Main'), behindMs: 0 } },
+      { local: path('Hong Kong', 0) },
+    ])
+    expect(JSON.stringify(logged)).not.toContain('relay.test')
+    expect(logged.map(({ message }) => message).join()).not.toMatch(/Main|Hong Kong/)
+  })
 
   it.each([
     { to: HK, how: 'a far faster ordinary sponsor', ms: 250, hkMs: 20, shMs: 230 },
@@ -828,7 +977,8 @@ describe('a device moving its session between paths', () => {
 
     // Sooner than the region's median could rise.
     line.slow = () => true
-    await until(() => expect(t.connection()).toMatchObject({ relay: HK }), 1_000)
+    await until(() => expect(t.opened).toEqual(['hk']), 1_000)
+    await until(() => expect(t.connection()).toMatchObject({ relay: HK }))
     expect(t.states).toEqual(['online'])
   })
 
@@ -859,10 +1009,10 @@ describe('a device moving its session between paths', () => {
     await until(() => expect(line.heard).toBeGreaterThanOrEqual(3))
 
     line.slow = () => true
-    await until(() => expect(t.over).toEqual(['hk', 'hk']), 35_000)
+    await until(() => expect(t.over).toEqual(['hk']), 35_000)
     // Slow pings may ask for the next comparison long before this is over.
     await vi.advanceTimersByTimeAsync(3 * SLOW_COMPARE_GAP_MS)
-    expect(t.opened).toEqual(['hk', 'hk'])
+    expect(t.opened).toEqual(['hk'])
     expect(t.connection()).toMatchObject({ relay: MAIN })
   })
 
@@ -1212,6 +1362,508 @@ describe('a device moving its session between paths', () => {
   )
 })
 
+describe('a session whose host has more to say than its path carries', () => {
+  const KB = 1024
+  const direct = { ms: 230, bytesPerSec: 18 * KB, loss: 0.15 }
+  const main = { ms: 250, bytesPerSec: 30 * KB, loss: 0.17 }
+  const far = { ms: 520, bytesPerSec: 286 * KB, loss: 0.03 }
+  const poor = { ms: 700, bytesPerSec: 10 * KB, loss: 0.17 }
+  const MINUTE = 60_000
+
+  /** A session on the direct path to a host on `relays`, the main one of which is its standby. */
+  async function onDirect(
+    relays: Record<string, (transport: Transport) => Transport>,
+    networkInterfaces?: HostClientOptions['networkInterfaces'],
+  ) {
+    begin()
+    const lines = { lan: farLine(direct), ...relays }
+    const t = await setup({ regions: HK in relays, lines, networkInterfaces })
+    t.client.start()
+    await until(() => expect(t.via()).toBe('direct'))
+    const trail = trailOf(() => relayOf(t.connection()) || t.via())
+    return { ...t, trail }
+  }
+
+  it('moves no more than thrice an hour between two bad lines', { timeout: 60_000 }, async () => {
+    const t = await onDirect({ [MAIN]: farLine(main) })
+    keepSaying(t.agents, 20 * KB)
+    await vi.advanceTimersByTimeAsync(60 * MINUTE)
+    expect(t.trail.length - 1).toBeLessThanOrEqual(3)
+  })
+
+  it('moves to the path that gets it through, and stays', { timeout: 60_000 }, async () => {
+    const t = await onDirect({ [MAIN]: farLine(main), [HK]: farLine(far) })
+    const talk = keepSaying(t.agents, 24 * KB)
+    await vi.advanceTimersByTimeAsync(2 * MINUTE)
+    expect(t.trail).toEqual(['direct', HK])
+    // What had waited is through, and what comes now waits for nothing.
+    expect(t.events().length).toBeGreaterThan(talk.said - 10)
+    // Half an hour later it looks again, and the direct path would still be too slow for it.
+    await vi.advanceTimersByTimeAsync(35 * MINUTE)
+    expect(t.trail).toEqual(['direct', HK])
+    expect(t.events().length).toBeGreaterThan(talk.said - 10)
+  })
+
+  it('goes back to the path that answers soonest later on', { timeout: 60_000 }, async () => {
+    const t = await onDirect({ [MAIN]: farLine(poor), [HK]: farLine(far) })
+    const talk = keepSaying(t.agents, 24 * KB)
+    await vi.advanceTimersByTimeAsync(2 * MINUTE)
+    talk.stop()
+    await vi.advanceTimersByTimeAsync(20 * MINUTE)
+    expect(t.trail).toEqual(['direct', HK])
+    // Soon after half an hour, unless what it lost just then made it seem no better.
+    for (let i = 0; i < 100 && t.trail.length < 3; i++) await vi.advanceTimersByTimeAsync(MINUTE)
+    expect(t.trail).toEqual(['direct', HK, 'direct'])
+  })
+
+  it('tries again later a path that did badly once', { timeout: 60_000 }, async () => {
+    let hk = farLine(poor)
+    const t = await onDirect({ [MAIN]: farLine(poor), [HK]: (transport) => hk(transport) })
+    keepSaying(t.agents, 24 * KB)
+    await vi.advanceTimersByTimeAsync(3 * MINUTE)
+    hk = farLine(far)
+    await vi.advanceTimersByTimeAsync(5 * MINUTE)
+    expect(t.trail).toEqual(['direct'])
+    await vi.advanceTimersByTimeAsync(5 * MINUTE)
+    expect(t.trail).toEqual(['direct', HK])
+  })
+
+  it('goes back at once on another network', { timeout: 60_000 }, async () => {
+    let address = '192.0.2.5'
+    let lan = farLine(direct)
+    const lines = { [MAIN]: farLine(poor), [HK]: farLine(far) }
+    const t = await onDirect({ ...lines, lan: (transport) => lan(transport) }, () => ({
+      en0: [{ address, internal: false } as NetworkInterfaceInfo],
+    }))
+    const talk = keepSaying(t.agents, 24 * KB)
+    await vi.advanceTimersByTimeAsync(2 * MINUTE)
+    talk.stop()
+    t.client.resume()
+    await vi.advanceTimersByTimeAsync(MINUTE)
+    expect(t.trail).toEqual(['direct', HK])
+    // The computer was asleep meanwhile.
+    address = '198.51.100.5'
+    lan = farLine({ ...direct, loss: 0 })
+    t.client.resume()
+    await until(() => expect(t.trail).toEqual(['direct', HK, 'direct']))
+  })
+
+  it('has the web client move there too', { timeout: 60_000 }, async () => {
+    begin()
+    const t = await setup()
+    let near = farLine(direct)
+    const routes = [
+      serverRoute(t.server, 'relay near', (transport) => near(transport)),
+      serverRoute(t.server, 'relay far', farLine(far)),
+    ]
+    const trail: string[] = []
+    const link: HostLink = new HostLink({
+      dial: routes[0]!.dial,
+      routes: () => (link.state.kind === 'connected' ? routes : routes.slice(0, 1)),
+      onRoute: (route) => {
+        if (route) trail.push(route.key)
+      },
+      ...t.keys,
+      hello: hello({ kind: 'web', version: '1.0.0', platform: 'Chrome' }),
+    })
+    cleanups.push(() => link.stop())
+    link.start()
+    await until(() => expect(link.state.kind).toBe('connected'))
+    const talk = keepSaying(t.agents, 24 * KB)
+    await vi.advanceTimersByTimeAsync(3 * MINUTE)
+    expect(trail).toEqual(['relay near', 'relay far'])
+    talk.stop()
+    near = farLine({ ...direct, loss: 0.03 })
+    // It looks every ten minutes, and most of the last handshakes may have been held up.
+    for (let i = 0; i < 120 && trail.length < 3; i++) await vi.advanceTimersByTimeAsync(MINUTE)
+    expect(trail).toEqual(['relay near', 'relay far', 'relay near'])
+
+    // On another network, what was learnt on the last one keeps it from nothing.
+    const more = keepSaying(t.agents, 24 * KB)
+    await vi.advanceTimersByTimeAsync(3 * MINUTE)
+    more.stop()
+    await vi.advanceTimersByTimeAsync(MINUTE)
+    expect(trail.at(-1)).toBe('relay far')
+    near = farLine({ ...direct, loss: 0 })
+    link.wake(true)
+    await until(() => expect(trail.at(-1)).toBe('relay near'))
+  })
+
+  it('moves at most twice an hour when nothing waits', { timeout: 60_000 }, async () => {
+    const t = await onDirect({ [MAIN]: farLine(main), [HK]: farLine(far) })
+    keepSaying(t.agents, 1 * KB)
+    await vi.advanceTimersByTimeAsync(4 * 60 * MINUTE)
+    expect(t.trail.length - 1).toBeLessThanOrEqual(8)
+  })
+
+  // One that carries so little takes a trial all its time.
+  const slow = { ms: 600, bytesPerSec: 8 * KB }
+  type Setup = Awaited<ReturnType<typeof setup>>
+
+  it('moves there though the trial ran out of time', { timeout: 60_000 }, async () => {
+    const lan = farLine({ ms: 230, bytesPerSec: 4 * KB })
+    const relay = farLine({ ms: 700, bytesPerSec: 4 * KB })
+    const t = await onDirect({ lan, [MAIN]: relay, [HK]: farLine(slow) })
+    keepSaying(t.agents, 24 * KB)
+    await vi.advanceTimersByTimeAsync(2 * MINUTE)
+    expect(t.trail).toEqual(['direct', HK])
+  })
+
+  const drains = (t: Setup): void => t.relays.relay(MAIN).drain()
+  const picks = (t: Setup): void => void t.client.setRelayPreference('official:hk-1')
+  const steady = { ms: 700, bytesPerSec: 286 * KB }
+  const quicker = { ...steady, ms: 400 }
+
+  const leaving = [
+    { when: 'its relay drains', act: drains, tries: 'tries a path', here: main, there: slow },
+    { when: 'another is picked', act: picks, tries: 'tries a path', here: main, there: slow },
+    { when: 'its relay drains', act: drains, tries: 'times one', here: steady, there: quicker },
+    { when: 'another is picked', act: picks, tries: 'times one', here: steady, there: quicker },
+  ].flatMap((one) => [
+    { ...one, tries: `opens and ${one.tries}`, afterMs: 0 },
+    { ...one, afterMs: 1_000 },
+  ])
+
+  it.each(leaving)('leaves at once when $when, though it $tries', LONG, async (one) => {
+    const { act, here, there, afterMs } = one
+    begin()
+    const dialed: number[] = []
+    const t = await setup({
+      regions: true,
+      lines: {
+        [MAIN]: farLine(here),
+        [HK]: (transport) => {
+          dialed.push(Date.now())
+          return farLine(there)(transport)
+        },
+      },
+    })
+    t.client.start()
+    await until(() => expect(t.connection()).toMatchObject({ relay: MAIN }))
+    if (here === main) keepSaying(t.agents, 40 * KB)
+    else t.client.regionsChanged(false)
+    await until(() => expect(dialed).toHaveLength(1), MINUTE)
+    await vi.advanceTimersByTimeAsync(afterMs)
+    act(t)
+    await vi.advanceTimersByTimeAsync(here === main ? 3_000 : 2_000)
+    expect(t.connection()).toMatchObject({ relay: HK })
+    expect(t.states).toEqual(['online'])
+  })
+
+  /** Hears nothing of what the device says, so a handshake there takes all the time it has. */
+  const deaf = (end: Transport): Transport => ({ ...end, onMessage: () => {} })
+  const near = { ms: 200, bytesPerSec: 286 * KB }
+
+  it.each([
+    { when: 'before an address answers', changes: false },
+    { when: 'right before the network changes', changes: true },
+  ])('leaves for one that is picked $when', LONG, async ({ changes }) => {
+    begin()
+    let address = '192.0.2.5'
+    const t = await setup({
+      regions: true,
+      lines: { [MAIN]: farLine(steady), [HK]: farLine(quicker), lan: deaf },
+      networkInterfaces: () => ({ en0: [{ address, internal: false } as NetworkInterfaceInfo] }),
+    })
+    t.client.start()
+    await until(() => expect(t.opened).toEqual(['lan', 'lan']))
+    await vi.advanceTimersByTimeAsync(1_000)
+    picks(t)
+    await vi.advanceTimersByTimeAsync(100)
+    if (changes) {
+      address = '198.51.100.5'
+      t.client.resume()
+    }
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(t.connection()).toMatchObject({ relay: HK })
+    expect(t.states).toEqual(['online'])
+  })
+
+  it('leaves one that goes silent while another opens', LONG, async () => {
+    begin()
+    const line = new ShapedLinkState()
+    const here = (end: Transport): Transport => shaped(end, { bytesPerSec: 286 * KB }, line)
+    const there = farLine({ ...steady, ms: 1_500 })
+    const t = await setup({ regions: true, lines: { [MAIN]: here, [HK]: there } })
+    t.client.start()
+    await until(() => expect(t.connection()).toMatchObject({ relay: MAIN }))
+    await vi.advanceTimersByTimeAsync(5_000)
+    line.stall()
+    t.ask()
+    // It asks for another way 5 s later, when the one that opens has not answered yet.
+    await vi.advanceTimersByTimeAsync(4_000)
+    t.client.regionsChanged(false)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(t.connection()).toMatchObject({ relay: HK })
+    expect(t.states).toEqual(['online'])
+  })
+
+  it('compares anew on another network before an address answers', LONG, async () => {
+    begin()
+    let address = '192.0.2.5'
+    let lan = deaf
+    const t = await setup({
+      lines: { [MAIN]: farLine(near), lan: (end) => lan(end) },
+      networkInterfaces: () => ({ en0: [{ address, internal: false } as NetworkInterfaceInfo] }),
+    })
+    t.client.start()
+    await until(() => expect(t.opened).toEqual(['lan', 'lan']))
+    address = '198.51.100.5'
+    lan = (end) => end
+    t.client.resume()
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(t.via()).toBe('direct')
+  })
+
+  it.each([
+    { when: 'its connection went', leave: (_: Setup, end: Transport) => end.close() },
+    {
+      when: 'the user left and came back',
+      leave: ({ client }: Setup) => {
+        const { id } = client.list()[0]!
+        client.disconnect(id)
+        void client.reconnect(id)
+      },
+    },
+  ])('compares again once $when before an address answered', LONG, async ({ leave }) => {
+    begin()
+    let lan = deaf
+    const ends: Transport[] = []
+    const here = (end: Transport): Transport => {
+      ends.push(end)
+      return farLine(near)(end)
+    }
+    const t = await setup({ lines: { [MAIN]: here, lan: (end) => lan(end) } })
+    t.client.start()
+    await until(() => expect(t.opened).toEqual(['lan', 'lan']))
+    leave(t, ends.at(-1)!)
+    await until(() => expect(t.opened).toHaveLength(3))
+    lan = (end) => end
+    await vi.advanceTimersByTimeAsync(4_000)
+    expect(t.via()).toBe('direct')
+  })
+
+  /** A browser's link on the first of `lines`, with the others once it is connected. */
+  async function browserOn(lines: Record<string, (end: Transport) => Transport>) {
+    begin()
+    const t = await setup()
+    const web = { picked: null as string | null, trail: [] as string[], opened: [] as string[] }
+    const routes = Object.entries(lines).map(([key, through]) =>
+      serverRoute(t.server, key, (end) => {
+        web.opened.push(key)
+        return through(end)
+      }),
+    )
+    const link: HostLink = new HostLink({
+      dial: routes[0]!.dial,
+      routes: () => (link.state.kind === 'connected' ? routes : routes.slice(0, 1)),
+      onRoute: (route) => {
+        if (route) web.trail.push(route.key)
+      },
+      preferredRelay: () => web.picked,
+      retryDelay: () => 100,
+      ...t.keys,
+      hello: hello({ kind: 'web', version: '1.0.0', platform: 'Chrome' }),
+    })
+    cleanups.push(() => link.stop())
+    link.start()
+    await until(() => expect(link.state.kind).toBe('connected'))
+    return { ...web, web, link }
+  }
+
+  it('has the web client leave one that drains while another opens', LONG, async () => {
+    const t = await browserOn({ here: farLine(steady), there: farLine(quicker) })
+    t.link.wake()
+    await until(() => expect(t.opened).toEqual(['here', 'there']))
+    const left = vi.fn()
+    t.link.drained('here', left)
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(t.trail).toEqual(['here', 'there'])
+    expect(left).not.toHaveBeenCalled()
+  })
+
+  it('has it leave for one that is picked before another answers', LONG, async () => {
+    const lines = { here: farLine(steady), there: farLine(quicker), deaf }
+    const t = await browserOn(lines)
+    t.link.wake()
+    await until(() => expect(t.opened).toEqual(['here', 'there', 'deaf']))
+    await vi.advanceTimersByTimeAsync(1_000)
+    t.web.picked = 'there'
+    t.link.recheckRoutes()
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(t.trail).toEqual(['here', 'there'])
+  })
+
+  it.each([
+    { when: 'on another network', leave: null },
+    { when: 'once its connection went', leave: (end: Transport) => end.close() },
+  ])('has it compare anew $when before the other answers', LONG, async ({ leave }) => {
+    let line = deaf
+    const ends: Transport[] = []
+    const here = (end: Transport): Transport => {
+      ends.push(end)
+      return farLine(steady)(end)
+    }
+    const t = await browserOn({ here, there: (end) => line(end) })
+    t.link.wake()
+    await until(() => expect(t.opened).toEqual(['here', 'there']))
+    line = farLine(quicker)
+    leave?.(ends[0]!)
+    if (leave) {
+      await until(() => expect(t.link.state.kind).not.toBe('connected'))
+      await until(() => expect(t.link.state.kind).toBe('connected'))
+    }
+    t.link.wake(leave === null)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(t.trail.at(-1)).toBe('there')
+  })
+
+  it('has the web client leave one that goes silent then', { timeout: 60_000 }, async () => {
+    begin()
+    const t = await setup()
+    const line = new ShapedLinkState()
+    const states: LinkState['kind'][] = []
+    const trail: string[] = []
+    let dialed = 0
+    const slowly = (end: Transport) => shaped(end, { bytesPerSec: 30 * KB }, line)
+    const here = serverRoute(t.server, 'here', slowly)
+    const there = serverRoute(t.server, 'there', (end) => {
+      dialed++
+      line.stall()
+      return farLine(slow)(end)
+    })
+    const link: HostLink = new HostLink({
+      dial: here.dial,
+      routes: () => (link.state.kind === 'connected' ? [here, there] : [here]),
+      onRoute: (route) => {
+        if (route) trail.push(route.key)
+      },
+      ...t.keys,
+      hello: hello({ kind: 'web', version: '1.0.0', platform: 'Chrome' }),
+    })
+    cleanups.push(() => link.stop())
+    link.onState((state) => states.push(state.kind))
+    link.start()
+    await until(() => expect(link.state.kind).toBe('connected'))
+    link.request('test.never', {}).catch(() => {})
+    keepSaying(t.agents, 40 * KB)
+    await until(() => expect(dialed).toBe(1), MINUTE)
+    await vi.advanceTimersByTimeAsync(8_000)
+    expect(trail).toEqual(['here', 'there'])
+    expect(states.at(-1)).toBe('connected')
+  })
+})
+
+describe('a session between a line that loses packets and a longer steady one', () => {
+  const MINUTE = 60_000
+  // The nearer one holds up one round trip in seven.
+  const lines = {
+    [MAIN]: farLine({ ms: 230, bytesPerSec: 200 * 1024, loss: 0.08 }),
+    [HK]: farLine({ ms: 300, bytesPerSec: 200 * 1024 }),
+  }
+  // The ends timed the nearer one while it lost packets, or before.
+  const known = { [MAIN]: 428, [HK]: 300 }
+  const before = { [MAIN]: 230, [HK]: 300 }
+
+  /** The paths a session is on for three hours in which its host says little. */
+  async function threeHours(agents: readonly PortChannel[], now: () => string) {
+    const trail = trailOf(now)
+    const minutes: string[] = []
+    keepSaying(agents, 1024)
+    for (let i = 0; i < 180; i++) {
+      await vi.advanceTimersByTimeAsync(MINUTE)
+      minutes.push(now())
+    }
+    return { trail, minutes }
+  }
+
+  it('begins on the steady one by what both ends timed, and stays', async () => {
+    runClock()
+    const t = await setup({ regions: true, lines, legs: known })
+    t.client.start()
+    await until(() => expect(t.via()).toBe('relay'))
+    const { trail } = await threeHours(t.agents, () => relayOf(t.connection()))
+    expect(trail).toEqual([HK])
+  })
+
+  it('moves there when the other lost nothing as they timed it', { timeout: 60_000 }, async () => {
+    runClock()
+    const t = await setup({ regions: true, lines, legs: before })
+    t.client.start()
+    await until(() => expect(t.via()).toBe('relay'))
+    const { trail, minutes } = await threeHours(t.agents, () => relayOf(t.connection()))
+    expect(trail.slice(0, 2)).toEqual([MAIN, HK])
+    // Every hour it forgets how the other one was, and soon finds that out again.
+    expect(trail.length - 1).toBeLessThanOrEqual(6)
+    expect(minutes.filter((on) => on === HK).length).toBeGreaterThan(160)
+  })
+
+  it('has the web client move there too', { timeout: 60_000 }, async () => {
+    runClock()
+    const t = await setup()
+    const routes = [
+      serverRoute(t.server, 'near', lines[MAIN]),
+      serverRoute(t.server, 'far', lines[HK]),
+    ]
+    const link: HostLink = new HostLink({
+      dial: routes[0]!.dial,
+      routes: () => (link.state.kind === 'connected' ? routes : routes.slice(0, 1)),
+      ...t.keys,
+      hello: hello({ kind: 'web', version: '1.0.0', platform: 'Chrome' }),
+    })
+    cleanups.push(() => link.stop())
+    link.start()
+    await until(() => expect(link.state.kind).toBe('connected'))
+    const { trail, minutes } = await threeHours(t.agents, () => link.currentRoute?.key ?? '')
+    expect(trail.slice(0, 2)).toEqual(['near', 'far'])
+    expect(trail.length - 1).toBeLessThanOrEqual(6)
+    expect(minutes.filter((on) => on === 'far').length).toBeGreaterThan(160)
+  })
+})
+
+describe('a session whose messages a relay brings in several frames each', () => {
+  const KB = 1024
+  const MINUTE = 60_000
+  const steady = farLine({ ms: 300, bytesPerSec: 286 * KB })
+  const cases = [
+    { which: 'carries too little', here: { ms: 250, bytesPerSec: 30 * KB }, says: 40 * KB },
+    { which: 'loses packets', here: { ms: 230, bytesPerSec: 200 * KB, loss: 0.15 }, says: 10 * KB },
+  ]
+
+  it.each(cases)('leaves one that $which', { timeout: 60_000 }, async ({ here, says }) => {
+    begin()
+    const t = await setup({ regions: true, lines: { [MAIN]: farLine(here), [HK]: steady } })
+    t.client.start()
+    await until(() => expect(t.connection()).toMatchObject({ relay: MAIN }))
+    const trail = trailOf(() => relayOf(t.connection()))
+    keepSaying(t.agents, says, 16_000)
+    await vi.advanceTimersByTimeAsync(5 * MINUTE)
+    expect(trail).toEqual([MAIN, HK])
+  })
+
+  it.each(cases)('has the web client leave one that $which', { timeout: 60_000 }, async (one) => {
+    begin()
+    const t = await setup()
+    const routes = [
+      serverRoute(t.server, 'near', farLine(one.here)),
+      serverRoute(t.server, 'far', steady),
+    ]
+    const link: HostLink = new HostLink({
+      dial: routes[0]!.dial,
+      routes: () => (link.state.kind === 'connected' ? routes : routes.slice(0, 1)),
+      ...t.keys,
+      hello: hello({ kind: 'web', version: '1.0.0', platform: 'Chrome' }),
+    })
+    cleanups.push(() => link.stop())
+    link.start()
+    await until(() => expect(link.state.kind).toBe('connected'))
+    const trail = trailOf(() => link.currentRoute?.key ?? '')
+    keepSaying(t.agents, one.says, 16_000)
+    await vi.advanceTimersByTimeAsync(5 * MINUTE)
+    expect(trail).toEqual(['near', 'far'])
+  })
+})
+
 describe("the web client's link moving between relay regions", () => {
   it(
     'moves to a faster route, and off one that drains, losing and repeating nothing',
@@ -1409,6 +2061,9 @@ describe("the web client's link moving between relay regions", () => {
       link.wake()
       await until(() => expect(compared()).toBe(2))
       expect(link.state.kind).toBe('connected')
+      // That one times the route in use too, which the slow pings had put in question.
+      await vi.advanceTimersByTimeAsync(TIMED_MS)
+      expect(compared()).toBe(2)
 
       // So does the route failing: it drains, and with nowhere to move the link leaves it.
       let left = false
@@ -1506,9 +2161,9 @@ describe("the web client's link moving between relay regions", () => {
     await until(() => expect(line.heard).toBeGreaterThanOrEqual(3))
 
     line.slow = () => true
-    await until(() => expect(over).toEqual(['there', 'there']), 35_000)
+    await until(() => expect(over).toEqual(['there']), 35_000)
     await vi.advanceTimersByTimeAsync(3 * SLOW_COMPARE_GAP_MS)
-    expect(opened).toEqual(['down', 'there', 'there'])
+    expect(opened).toEqual(['down', 'there'])
     expect(link.currentRoute?.key).toBe('relay here')
   })
 

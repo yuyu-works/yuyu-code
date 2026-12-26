@@ -18,6 +18,7 @@ import { LIST_SKILLS } from '../marketplace/skill-tools'
 import { GATEWAY_TOOL, type ToolListing } from '../tool-gateway'
 import {
   GUIDE_TOPICS,
+  hasStartSession,
   parts,
   SKILL_SPECS,
   type GuideFlags,
@@ -204,6 +205,12 @@ function joinOr(items: readonly string[]): string {
   return `${items.slice(0, -1).join(', ')} or ${items.at(-1)}`
 }
 
+/** General tool-preference rule included whenever built-in tools are enabled. */
+const TOOL_PREFERENCE =
+  "Use Kettu's tools over shell commands or scripts when they fit, and check for one if your " +
+  "approach keeps failing. Past habits in memory are not this turn's request; explicit user " +
+  'requests and project instructions (e.g. AGENTS.md) still win.'
+
 /**
  * All an agent is told while every built-in tool is off. It names neither Kettu nor a tool, since
  * small models went looking for whatever it named.
@@ -259,7 +266,12 @@ export function guidePrompt(
     uses.push(['render an interactive UI card inline in the conversation', ['genui']])
   }
   if (topicVisible('sessions')) {
-    uses.push(['hand work to another session or agent', ['sessions']])
+    uses.push([
+      hasStartSession(flags)
+        ? 'hand work to another session or agent—also when asked for another agent like Codex, Claude Code or Doubao instead of running its CLI in shell'
+        : 'hand work to another session or agent',
+      ['sessions'],
+    ])
   }
   if (flags.suggest && !disabledTools?.has('suggest_workflow') && topicVisible('workflows')) {
     uses.push([
@@ -351,7 +363,7 @@ export function guidePrompt(
       : `${intro}.${skillsHint}`
   const updates =
     'Tell the user what you are doing in plain language without naming skills, tools or the MCP server.'
-  return [head, updates, reach, check, diagrams].filter(Boolean).join(' ')
+  return [head, TOOL_PREFERENCE, updates, reach, check, diagrams].filter(Boolean).join(' ')
 }
 
 /** 分级列表折叠在网关后面的能力组清单（仅包含当前有效启用的分组）。 */
@@ -475,11 +487,11 @@ export function serviceInstructions(
   const sessionsLine = (): string => {
     if (sessionScopeNote) return sessionScopeNote
     const parts: string[] = []
-    if (hasTool('start_session')) {
+    if (hasStartSession(flags)) {
       parts.push(
-        `start_session delegates to another session; Kettu reports when a turn ends, never poll${
-          hasTool('stop_session') ? '; stop_session halts one' : ''
-        }.`,
+        'start_session delegates to another session or agent (use it when asked for another agent ' +
+          'like Codex, Claude Code or Doubao instead of running its CLI in shell); Kettu reports ' +
+          `on turn end, never poll${hasTool('stop_session') ? '; stop_session halts one' : ''}.`,
       )
     }
     const extras: string[] = []
@@ -524,15 +536,14 @@ export function serviceInstructions(
   const workflowLine = (): string => {
     const suggestPart =
       flags.suggest && hasTool('suggest_workflow')
-        ? 'for work that needs stages or spans platforms or modules, use list_workflows to find ' +
-          'a workflow in the library or the Kettu Marketplace and use suggest_workflow. '
+        ? 'for staged or cross-platform/module work, find one with list_workflows and call suggest_workflow. '
         : ''
     const createPart = hasTool('create_workflow')
-      ? 'Use create_workflow when the user asks for a workflow to keep. '
+      ? 'Use create_workflow when asked to save one. '
       : ''
     return (
-      `Workflows: ${suggestPart}${createPart}A step's session follows its ` +
-      `first message and reports with report_step.${topicSuffix('workflows')}`
+      `Workflows: ${suggestPart}${createPart}Steps follow their first message and report with ` +
+      `report_step.${topicSuffix('workflows')}`
     )
   }
   const lines = [
@@ -549,8 +560,8 @@ export function serviceInstructions(
       : []),
     ...(isGuideGroupEnabled('genui', flags)
       ? [
-          'In-session GenUI: render_ui renders interactive configurators, calculators, tables, charts or ' +
-            `forms inline in the thread (passive or blocking until submit).${topicSuffix('genui')}`,
+          'In-session GenUI: render_ui draws interactive widgets, tables, charts or forms inline ' +
+            `(passive or blocking).${topicSuffix('genui')}`,
         ]
       : []),
     ...(sessionsOn ? [sessionsLine()] : []),
