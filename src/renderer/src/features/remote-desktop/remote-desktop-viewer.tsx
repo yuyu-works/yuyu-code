@@ -38,7 +38,6 @@ import { useTranslation } from 'react-i18next'
 import {
   fitRemoteDesktopViewport,
   normalizeRemoteDesktopCoords,
-  type RemoteDesktopCursorShape,
   type RemoteDesktopModifier,
   type RemoteDesktopMouseButton,
   type RemoteDesktopNoticeCode,
@@ -96,6 +95,7 @@ import {
   type RemoteDesktopAttachOptions,
 } from '@renderer/stores/remote-desktop-sessions'
 import { ClipboardBanner } from './clipboard-banner'
+import { ViewerCursor } from './watched-cursor'
 import { RemoteDesktopMousePresses, type RemoteDesktopPress } from './mouse-presses'
 import { formatRemoteDesktopViewerError, p2pReasonCopyKey } from './viewer-error'
 import { useViewerBarFold } from './viewer-bar-fold'
@@ -190,65 +190,6 @@ function captureCanvasThumbnail(canvas: HTMLCanvasElement | null): string | null
   } catch {
     return null
   }
-}
-
-function CursorGlyph({ shape }: { shape: RemoteDesktopCursorShape }) {
-  if (shape === 'ibeam') {
-    return (
-      <svg width="14" height="20" viewBox="0 0 14 20" fill="none" aria-hidden>
-        <path
-          d="M4 2H10M4 18H10M7 2V18"
-          stroke="currentColor"
-          strokeWidth="1.6"
-          strokeLinecap="round"
-        />
-      </svg>
-    )
-  }
-  if (shape === 'crosshair') {
-    return (
-      <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden>
-        <path d="M9 2V16M2 9H16" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-      </svg>
-    )
-  }
-  if (shape === 'resizeHorizontal') {
-    return (
-      <svg width="20" height="14" viewBox="0 0 20 14" fill="none" aria-hidden>
-        <path
-          d="M2 7H18M5 4L2 7L5 10M15 4L18 7L15 10"
-          stroke="currentColor"
-          strokeWidth="1.5"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-      </svg>
-    )
-  }
-  if (shape === 'resizeVertical') {
-    return (
-      <svg width="14" height="20" viewBox="0 0 14 20" fill="none" aria-hidden>
-        <path
-          d="M7 2V18M4 5L7 2L10 5M4 15L7 18L10 15"
-          stroke="currentColor"
-          strokeWidth="1.5"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-      </svg>
-    )
-  }
-  return (
-    <svg width="18" height="22" viewBox="0 0 18 22" fill="none" aria-hidden>
-      <path
-        d="M2 2L15.5 11.4L9.2 12.6L6.4 18.6L2 2Z"
-        fill="var(--bg-surface)"
-        stroke="currentColor"
-        strokeWidth="1.5"
-        strokeLinejoin="round"
-      />
-    </svg>
-  )
 }
 
 function RelayFailure({ error }: { error: RemoteDesktopViewerError }) {
@@ -930,7 +871,7 @@ export function RemoteDesktopViewer({
     void fullscreen.toggle()
     focusInputSink()
   }
-  const showLocalCursor =
+  const showWatchedCursor =
     phase === 'live' && hasFirstFrame && !cursorIncluded && mode === 'view' && cursor.visible
   const isRestrictedError =
     phase === 'error' &&
@@ -1312,17 +1253,7 @@ export function RemoteDesktopViewer({
               if (!composingRef.current) e.target.value = ''
             }}
           />
-          {showLocalCursor && (
-            <span
-              className="k-rd-cursor"
-              style={{
-                left: `${cursor.x * 100}%`,
-                top: `${cursor.y * 100}%`,
-              }}
-            >
-              <CursorGlyph shape={cursor.shape} />
-            </span>
-          )}
+          {showWatchedCursor && <ViewerCursor cursor={cursor} />}
         </div>
 
         {consent && (

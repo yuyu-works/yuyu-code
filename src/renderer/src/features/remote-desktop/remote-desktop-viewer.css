@@ -384,16 +384,18 @@
   cursor: default;
 }
 
-/* Zero-lag local cursor overlay when host frames exclude the hardware cursor */
+/* Percentages in the transform refer to the whole viewport, independent of the glyph size. */
 .k-rd-cursor {
   position: absolute;
-  top: 0;
-  left: 0;
+  inset: 0;
   pointer-events: none;
-  transform: translate(-2px, -2px);
   color: var(--text-primary);
+  will-change: transform;
+}
+
+.k-rd-cursor > * {
+  display: block;
   filter: drop-shadow(0 1px 2px var(--shadow-soft, var(--border-default)));
-  will-change: left, top;
 }
 
 /*

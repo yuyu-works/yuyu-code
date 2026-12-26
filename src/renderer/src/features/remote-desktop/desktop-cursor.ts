@@ -33,6 +33,20 @@ function nativeCursor(shape: RemoteDesktopCursorShape, picture?: Picture): strin
   return CSS.supports('cursor', plain) ? plain : keyword
 }
 
+export interface WatchedCursor extends CursorState {
+  picture?: CursorImage
+  transform?: string
+}
+
+const hotspots: Record<RemoteDesktopCursorShape, [number, number]> = {
+  arrow: [2, 2],
+  pointingHand: [8, 2],
+  ibeam: [7, 10],
+  crosshair: [9, 9],
+  resizeHorizontal: [10, 7],
+  resizeVertical: [7, 10],
+}
+
 export class DesktopCursor {
   private readonly pictures = new Map<string, Picture>()
   private state: CursorState | undefined
@@ -56,12 +70,23 @@ export class DesktopCursor {
     this.paint()
   }
 
-  receive(value: CursorState, images: boolean): CursorState | undefined {
+  receive(value: CursorState, images: boolean): void {
     const next = cursorState(value, images)
     if (!next) return
     this.state = next
     this.paint()
-    return this.state
+  }
+
+  watched(): WatchedCursor | undefined {
+    const state = this.state
+    if (!state) return
+    const picture = state.image ? this.pictures.get(state.image)?.image : undefined
+    const [x, y] = hotspots[state.shape]
+    return {
+      ...state,
+      picture,
+      transform: `translate(${state.x * 100}%, ${state.y * 100}%) translate(${-(picture?.hotX ?? x)}px, ${-(picture?.hotY ?? y)}px)`,
+    }
   }
 
   private paint(): void {

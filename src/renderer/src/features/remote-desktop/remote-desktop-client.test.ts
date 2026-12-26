@@ -1823,6 +1823,27 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     expect(t.style.cursor).toBe('pointer')
   })
 
+  it('positions the hand and a custom cursor by their hotspots while watching', async () => {
+    const t = cursorSession('view')
+    t.frame(1)
+    await Promise.resolve()
+    t.control(t.state)
+    expect(t.style.cursor).toBe('')
+    expect(t.snapshot().cursor).toMatchObject({
+      shape: 'pointingHand',
+      visible: true,
+      transform: 'translate(25%, 75%) translate(-8px, -2px)',
+    })
+    t.control({ ...t.state, image: cursorImage.id })
+    t.control(cursorImage)
+    expect(t.snapshot().cursor).toMatchObject({
+      picture: cursorImage,
+      transform: 'translate(25%, 75%) translate(-1px, -2px)',
+    })
+    t.control({ ...t.state, x: 0.5, visible: false })
+    expect(t.snapshot().cursor.visible).toBe(false)
+  })
+
   it('sends a real double click as the presses 1 and 2 only to a host that takes clicks', () => {
     const fake = createFakeBinaryHandle()
     resetRemoteDesktopSessionsForTest({

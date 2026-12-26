@@ -21,7 +21,6 @@ import {
   type RemoteDesktopCloseReason,
   type RemoteDesktopCodec,
   type RemoteDesktopControllerInfo,
-  type RemoteDesktopCursorShape,
   type RemoteDesktopDisplay,
   type RemoteDesktopEvent,
   type RemoteDesktopHostToViewerControl,
@@ -39,7 +38,7 @@ import {
 import { RemoteDesktopComeback, remoteDesktopReturnsAfter } from '@shared/remote-desktop-comeback'
 import { writesElsewhere, type RemoteDesktopOwnClipboard } from '@shared/remote-desktop-clipboard'
 import { ViewerClipboard, type ClipboardNotice } from '@shared/remote-desktop-viewer-clipboard'
-import { DesktopCursor } from '@renderer/features/remote-desktop/desktop-cursor'
+import { DesktopCursor, type WatchedCursor } from '@renderer/features/remote-desktop/desktop-cursor'
 import { errorMessage } from '@renderer/lib/host'
 import {
   openRemoteDesktopBinaryViewer,
@@ -49,13 +48,6 @@ import {
 
 export type RemoteDesktopSessionPhase =
   'connecting' | 'p2p' | 'reconnecting' | 'live' | 'paused' | 'closed' | 'error'
-
-export interface RemoteDesktopCursorState {
-  x: number
-  y: number
-  visible: boolean
-  shape: RemoteDesktopCursorShape
-}
 
 export interface RemoteDesktopSessionSnapshot {
   key: string
@@ -80,7 +72,7 @@ export interface RemoteDesktopSessionSnapshot {
   /** The canvas still shows the last picture of a connection that broke. */
   heldFrame: boolean
   cursorIncluded: boolean
-  cursor: RemoteDesktopCursorState
+  cursor: WatchedCursor
   notice: { code: RemoteDesktopNoticeCode; message: string } | null
   /** Whether the computer shares its clipboard with the device that controls it. */
   sharesClipboard: boolean
@@ -305,11 +297,21 @@ function createEmptySnapshot(
   }
 }
 
+function showWatchedCursor(entry: ManagedSession): void {
+  if (entry.snapshot.mode !== 'view') return
+  const cursor = entry.pointer.watched()
+  if (cursor) commitSnapshot(entry, { cursor })
+}
+
 function commitSnapshot(
   entry: ManagedSession,
   patch: Partial<RemoteDesktopSessionSnapshot>,
   options?: { setLastActive?: boolean },
 ): void {
+  if (patch.mode && patch.mode !== entry.snapshot.mode && !patch.cursor) {
+    const cursor = patch.mode === 'view' ? entry.pointer.watched() : undefined
+    patch.cursor = cursor ?? { x: 0.5, y: 0.5, visible: false, shape: 'arrow' }
+  }
   entry.snapshot = { ...entry.snapshot, ...patch }
   const { phase, mode, cursorIncluded, hasFirstFrame } = entry.snapshot
   entry.pointer.attach(
@@ -1102,16 +1104,12 @@ function startConnection(
           })
           break
         case 'remoteDesktop.cursorImage':
-          if (event.viewerId === entry.snapshot.viewerId)
-            entry.pointer.add(event.image, entry.snapshot.capabilities.includes('cursor.image'))
-          break
         case 'remoteDesktop.cursor': {
           if (event.viewerId !== entry.snapshot.viewerId) return
-          const cursor = entry.pointer.receive(
-            event,
-            entry.snapshot.capabilities.includes('cursor.image'),
-          )
-          if (cursor && entry.snapshot.mode === 'view') commitSnapshot(entry, { cursor })
+          const images = entry.snapshot.capabilities.includes('cursor.image')
+          if (event.type === 'remoteDesktop.cursorImage') entry.pointer.add(event.image, images)
+          else entry.pointer.receive(event, images)
+          showWatchedCursor(entry)
           break
         }
         case 'remoteDesktop.displays':
@@ -1233,14 +1231,11 @@ function startConnection(
         })
         break
       case 'cursor.image':
-        entry.pointer.add(msg, entry.snapshot.capabilities.includes('cursor.image'))
-        break
       case 'cursor.state': {
-        const cursor = entry.pointer.receive(
-          msg,
-          entry.snapshot.capabilities.includes('cursor.image'),
-        )
-        if (cursor && entry.snapshot.mode === 'view') commitSnapshot(entry, { cursor })
+        const images = entry.snapshot.capabilities.includes('cursor.image')
+        if (msg.type === 'cursor.image') entry.pointer.add(msg, images)
+        else entry.pointer.receive(msg, images)
+        showWatchedCursor(entry)
         break
       }
       case 'mode.changed':
