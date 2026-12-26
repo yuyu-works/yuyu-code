@@ -85,7 +85,7 @@ internal fun ProjectListRoute(
     }
 }
 
-private enum class ProjectMenu { More, Sort, Filter, Switch, Import, Edit, Archive, Remove, BatchArchive }
+private enum class ProjectMenu { More, Sort, Filter, Bots, Switch, Import, Edit, Archive, Remove, BatchArchive }
 private enum class RowFilter(val label: String) {
     All("All"), Waiting("Needs you"), Running("Running"), Unread("Unread"), Worktrees("Worktrees"),
 }
@@ -147,6 +147,10 @@ private fun CardProjectPage(
     var expanded by rememberSaveable { mutableStateOf(listOf<String>()) }
     val swipe = remember { mutableStateOf<String?>(null) }
     val work = dispatch.byProject[item.id].orEmpty()
+    val activeBots = remember(work) {
+        work.filter { it.bot != null && (it.waiting > 0 || it.node.running) }
+            .sortedByDescending { it.node.updatedAt }.groupBy { it.bot?.key }
+    }
     val grouped = !selecting && query.isBlank() && filter == RowFilter.All
     val workRows = remember(dispatch, item.id, grouped) {
         (if (grouped) dispatch.projectRows(item) else work).associateBy { it.node.stableListKey }
@@ -222,10 +226,20 @@ private fun CardProjectPage(
             else {
                 CardListButton(YuyuStrings.t("More"), icon = YuyuIcon.More) { menu = ProjectMenu.More }
                 DropdownMenu(
-                    menu == ProjectMenu.More || menu == ProjectMenu.Sort || menu == ProjectMenu.Filter,
+                    menu == ProjectMenu.More || menu == ProjectMenu.Sort || menu == ProjectMenu.Filter || menu == ProjectMenu.Bots,
                     { menu = null },
                 ) {
                     when (menu) {
+                        ProjectMenu.Bots -> activeBots.values.forEach { sessions ->
+                            val owner = sessions.first().bot ?: return@forEach
+                            ListMenuItem(owner.bot.name) {
+                                menu = null
+                                onNavigate(AppRoute.BotPage(owner.host.id, owner.bot.id))
+                            }
+                            sessions.forEach { row ->
+                                ListMenuItem(row.title) { menu = null; onNavigate(row.route) }
+                            }
+                        }
                         ProjectMenu.Sort -> {
                             for (sort in listOf(SessionSort.ACTIVITY, SessionSort.CREATED, SessionSort.NAME, SessionSort.CUSTOM)) {
                                 ListMenuItem(sessionSortLabel(sort), online, item.currentSessionSort == sort) {
@@ -247,6 +261,9 @@ private fun CardProjectPage(
                             ListMenuItem(YuyuStrings.t("Select"), online && sections.isNotEmpty()) { select(true) }
                             ListMenuItem(YuyuStrings.t("Sort by"), online) { menu = ProjectMenu.Sort }
                             ListMenuItem(YuyuStrings.t("Filter")) { menu = ProjectMenu.Filter }
+                            if (activeBots.isNotEmpty()) {
+                                ListMenuItem(YuyuStrings.t("Active Bots")) { menu = ProjectMenu.Bots }
+                            }
                             if (item.panelSession != null) {
                                 ListMenuItem(YuyuStrings.t("Artifacts"), online) { menu = null; panel(SessionPanelKind.Artifacts) }
                             }
@@ -324,7 +341,7 @@ private fun CardProjectPage(
                 )
             }
             if (item.archivedCount > 0 && query.isBlank() && !selecting) item(key = "archived") {
-                SectionLabel(YuyuStrings.t("Archived"), item.archivedCount, expanded = false) {
+                SectionLabel(YuyuStrings.t("Archived sessions"), item.archivedCount, expanded = false) {
                     onNavigate(AppRoute.ArchivedSessions(host.id, path, noProject = path == null))
                 }
             }

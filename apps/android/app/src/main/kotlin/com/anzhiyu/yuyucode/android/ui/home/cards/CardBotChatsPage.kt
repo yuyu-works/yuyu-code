@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -142,6 +143,16 @@ private fun BotLists(
         else index.byBot[owner.key].orEmpty() + index.byProject.values.flatten().filter { it.bot?.key == owner.key }
         rows.distinctBy { it.key }.sortedByDescending { it.node.updatedAt }
     }
+    val archivedWork = remember(index, batch, owner.key) {
+        if (batch == null) emptyList() else {
+            val snapshots = buildBotHomeHostSnapshots(index.hostStates)
+            batch.hostState.archivedSessions.filter { session ->
+                session.isBotWork && !session.scratch && session.projectPath == batch.project?.path &&
+                    session.bot?.botId == bot.id && resolveBotHomeHost(batch.host.id, session.bot, snapshots) == host.id
+            }
+        }
+    }
+    var showArchivedWork by rememberSaveable { mutableStateOf(false) }
     val byId = remember(state.sessions) { state.sessions.associateBy { it.id } }
     val chats = remember(bot) { bot.allChats.distinctBy { it.id } }
     val nodes = remember(owner, chats) {
@@ -247,9 +258,19 @@ private fun BotLists(
                 }
             },
         ) {
-            CardListButton(
-                YuyuStrings.t(if (selecting) "Done" else "Select"), enabled = selecting || (online && !busy),
-            ) { select(!selecting) }
+            if (batch == null || selecting) {
+                CardListButton(
+                    YuyuStrings.t(if (selecting) "Done" else "Select"), enabled = selecting || (online && !busy),
+                ) { select(!selecting) }
+            } else {
+                var more by remember { mutableStateOf(false) }
+                CardListButton(YuyuStrings.t("More"), icon = YuyuIcon.More) { more = true }
+                DropdownMenu(more, { more = false }) {
+                    ListMenuItem(YuyuStrings.t("Select"), online && !busy) { more = false; select(true) }
+                    ListMenuItem(YuyuStrings.t("Open Bot")) { more = false; onDetails(BotDetail.Bot) }
+                    ListMenuItem(YuyuStrings.t("Work record")) { more = false; onDetails(BotDetail.Record) }
+                }
+            }
         }
         if (batch == null) {
             ChatTabs(tab, active.size, work.size, archived.size) { next ->
@@ -296,6 +317,21 @@ private fun BotLists(
                         chosen = if (selecting) row.key in selected else null,
                         onSelect = { toggle(row.key) },
                     )
+                }
+                if (batch != null && archivedWork.isNotEmpty() && query.isBlank() && !selecting) {
+                    item("archived") {
+                        SectionLabel(YuyuStrings.t("Archived sessions"), archivedWork.size, expanded = showArchivedWork) {
+                            showArchivedWork = !showArchivedWork
+                        }
+                    }
+                    if (showArchivedWork) items(archivedWork, key = { "archived/${it.id}" }) { session ->
+                        HomeSessionCard(
+                            title = session.displayTitle,
+                            subtitle = formatShortAgo(session.archivedAt ?: session.updatedAt, now),
+                            agentId = session.agentId.ifBlank { bot.agentId },
+                            onClick = { onNavigate(AppRoute.Session(SessionRef(batch.host.id, session.id))) },
+                        )
+                    }
                 }
             } else {
                 if (chatSections.isEmpty()) item("empty") {

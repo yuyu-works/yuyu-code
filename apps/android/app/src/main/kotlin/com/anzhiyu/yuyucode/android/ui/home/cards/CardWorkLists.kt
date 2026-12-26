@@ -29,7 +29,11 @@ internal fun HomeNode.withBotChildren(index: BotSessionChildren): HomeNode {
     )
 }
 
-internal class CardWorkIndex(private val source: CardHomeDispatch, val questions: Questions) {
+internal class CardWorkIndex(
+    private val source: CardHomeDispatch,
+    val questions: Questions,
+    val hostStates: Map<String, HostUiState>,
+) {
     private val children = mutableMapOf<String, BotSessionChildren>()
     private fun enrich(row: CardHomeRow): CardHomeRow {
         val tree = children.getOrPut(row.node.host.id) { row.node.hostState.botChildren() }
@@ -64,7 +68,7 @@ internal fun rememberDispatchedRows(app: AppModel): CardWorkIndex {
             if (!host.isPairedBotHomeHost || !state.isPairedBotHomeHost) emptyList()
             else state.bots.map { HomeBotItem(host, state, it) }
         }
-        CardWorkIndex(CardHomeDispatch(snapshot, bots, questions), questions)
+        CardWorkIndex(CardHomeDispatch(snapshot, bots, questions), questions, states)
     }
 }
 
