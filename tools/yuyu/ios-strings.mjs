@@ -166,6 +166,8 @@ export const OLD_DEVICE_LIMIT_KEYS = [
 // Remove superseded keys from the main app catalog on sync.
 const STALE_APP_KEYS = [
   ...OLD_DEVICE_LIMIT_KEYS,
+  "Ask before anything that isn't only reading",
+  'Each time still asks you',
   'Kettu checks a folder containing SKILL.md, plugin.json, workflow.yaml, or server.json before uploading anything.',
   // The desktop says model provider now, so the model menu has its own text in the Yuyu table.
   'Official models are turned off and no Model API is enabled. Enable one in Agent Settings on your computer.',

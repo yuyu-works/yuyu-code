@@ -49,7 +49,10 @@ struct PermissionsPage: View {
     Section {
       if let strict = settings.general.strictPermissions {
         SetSwitch(
-          Text("Strict permissions"), note: Text("Ask before anything that isn't only reading"),
+          Text("Strict permissions"),
+          note: Text(
+            "Ask before agents or Bots create or edit Bots, access unassigned projects, open new websites, change settings, or use tabs, terminals, or Routines."
+          ),
           on: bind(strict, permissiveValue: false) { .init().strictPermissions($0) }
         )
         .disabled(verifying)
@@ -61,7 +64,10 @@ struct PermissionsPage: View {
       .disabled(admin.computerUseSupport != .supported || verifying)
       if let passwords = settings.general.agentPasswords {
         SetSwitch(
-          Text("Let agents type passwords"), note: Text("Each time still asks you"),
+          Text("Let agents type passwords"),
+          note: Text(
+            "Agents can type passwords and codes from you or the project without asking again, and what they type goes through their model provider."
+          ),
           on: bind(passwords, permissiveValue: true) { .init().agentPasswords($0) }
         )
         .disabled(verifying)

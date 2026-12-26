@@ -91307,16 +91307,6 @@
         }
       }
     },
-    "Ask before anything that isn't only reading": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "除了只读操作，都先询问"
-          }
-        }
-      }
-    },
     "At most %lld characters.": {
       "localizations": {
         "zh-Hans": {
@@ -91639,16 +91629,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "每个 Bot 跨对话保留自己的记忆"
-          }
-        }
-      }
-    },
-    "Each time still asks you": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "每次仍会先问你"
           }
         }
       }
@@ -111815,6 +111795,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "这将永久删除 %lld 个 Bot，连同它们的聊天记录、记忆和工作区文件一并清除。历史工作会话会保留。"
+          }
+        }
+      }
+    },
+    "Ask before agents or Bots create or edit Bots, access unassigned projects, open new websites, change settings, or use tabs, terminals, or Routines.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "智能体或 Bot 创建或修改 Bot、访问未授权的项目、打开新网址、修改设置或使用标签页、终端和定时任务前，都会先问你。"
+          }
+        }
+      }
+    },
+    "Agents can type passwords and codes from you or the project without asking again, and what they type goes through their model provider.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "智能体会直接输入你给它的或项目里写着的密码和验证码，输入的内容会经过它的模型服务商。"
           }
         }
       }

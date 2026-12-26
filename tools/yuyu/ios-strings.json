@@ -1,5 +1,7 @@
 {
   "YuyuCode/Resources/Localizable.xcstrings": {
+    "Ask before agents or Bots create or edit Bots, access unassigned projects, open new websites, change settings, or use tabs, terminals, or Routines.": "智能体或 Bot 创建或修改 Bot、访问未授权的项目、打开新网址、修改设置或使用标签页、终端和定时任务前，都会先问你。",
+    "Agents can type passwords and codes from you or the project without asking again, and what they type goes through their model provider.": "智能体会直接输入你给它的或项目里写着的密码和验证码，输入的内容会经过它的模型服务商。",
     "Subscription plan": "账号额度",
     "%@\nAccess code: %@": "%1$@\n访问密码：%2$@",
     "Access code": "访问密码",
