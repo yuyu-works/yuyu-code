@@ -141,3 +141,30 @@ test('a late root listing cannot replace the tree on another computer', async ()
   await tick();
   assert.deepEqual(view.paths(), ['current']);
 });
+
+test('tablet session changes send one file list and one changes request for the final pair only', async () => {
+  for (const order of [['hostId', 'projectPath'], ['projectPath', 'hostId']]) {
+    const view = browser(() => ({ paths: ['before'] }));
+    await tick();
+    textOn(view.page);
+    const sent = [];
+    view.page.store.listProjectFiles = async (...args) => {
+      sent.push(['files.list', ...args]);
+      return { paths: ['after'] };
+    };
+    view.page.store.gitChangesDetailed = async (...args) => { sent.push(['git.changes', ...args]); return []; };
+    const next = { hostId: 'B', projectPath: '/B' };
+    for (const key of order) {
+      view.page[key] = next[key];
+      textOn(view.page);
+    }
+    await tick();
+    assert.deepEqual(sent, [['files.list', 'B', '/B'], ['git.changes', 'B', '/B']]);
+    assert.deepEqual(view.paths(), ['after']);
+    view.page.hostId = 'C';
+    textOn(view.page);
+    view.page.aboutToDisappear();
+    await tick();
+    assert.equal(sent.length, 2);
+  }
+});

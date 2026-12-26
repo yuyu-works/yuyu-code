@@ -88,6 +88,8 @@ export struct FilesPage {
   }
 
   onProjectChanged(): void {
+    const version = ++this.loadVersion;
+    this.resetReads();
     this.list = { paths: [], truncated: false };
     this.ignoredRoots.clear();
     this.expandedList = [];
@@ -99,7 +101,10 @@ export struct FilesPage {
     this.clipPaths = [];
     this.promptOpen = false;
     this.deleteConfirmOpen = false;
-    void this.reload();
+    // ArkUI assigns the host and project separately during a single workbench update.
+    void Promise.resolve().then((): void => {
+      if (version === this.loadVersion) void this.reload();
+    });
   }
 
   private copy() {
