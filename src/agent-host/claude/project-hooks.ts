@@ -1,9 +1,8 @@
 import { createHash } from 'node:crypto'
 import type { DeclaredHook } from '@shared/thread'
 import type { FolderHooks } from '../connection'
+import { createTargetClipper } from '../project-settings'
 import type { ResolvedSettings } from './sdk'
-
-const TARGET_CHARS = 300
 /** The setting sources that are the folder's own, which a cloned repository may bring. */
 const FOLDER_SOURCES = new Set(['project', 'local'])
 /**
@@ -59,6 +58,7 @@ export function folderHooks(sources: ResolvedSettings['sources']): FolderHooks |
     ]
   })
   if (own.length === 0) return null
+  const clip = createTargetClipper()
   const hooks: DeclaredHook[] = []
   for (const source of own) {
     for (const [event, groups] of Object.entries(source.hooks ?? {})) {
@@ -70,7 +70,10 @@ export function folderHooks(sources: ResolvedSettings['sources']): FolderHooks |
             ? group.matcher
             : null
         for (const hook of group.hooks) {
-          hooks.push({ event: matcher ? `${event} (${matcher})` : event, target: target(hook) })
+          hooks.push({
+            event: matcher ? `${event} (${matcher})` : event,
+            target: target(hook, clip),
+          })
         }
       }
       // A shape this reads no hook from still counts, as Claude Code may read one from it.
@@ -145,14 +148,10 @@ export function heldHelpers(sources: ResolvedSettings['sources'] | null): Record
 }
 
 /** The command a hook runs or the URL it calls, as the user reads it before allowing it. */
-function target(hook: unknown): string {
+function target(hook: unknown, clip: (text: string) => string): string {
   if (!isRecord(hook)) return ''
   return clip(
     [hook.command, hook.url, hook.prompt].find((value) => typeof value === 'string') ??
       (typeof hook.type === 'string' ? hook.type : ''),
   )
-}
-
-function clip(text: string): string {
-  return text.length > TARGET_CHARS ? `${text.slice(0, TARGET_CHARS - 1)}…` : text
 }

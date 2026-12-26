@@ -93,13 +93,202 @@ final class MemorySecrets: SecretStore {
     #expect(hosts.map(\.name) == ["Studio"])
     #expect(hosts.first?.platform == "darwin")
     #expect(hosts.first?.wasRemoved == false)
+    #expect(KnownHostStore(file: file).readout == .opened(damaged: 0))
   }
 
-  @Test func startsEmptyFromAFileItCannotRead() throws {
-    let file = file()
+  private let desk = KnownHost(name: "Desk", publicKey: Data(repeating: 1, count: 32), addresses: [])
+  private let laptop = KnownHost(name: "Laptop", publicKey: Data(repeating: 2, count: 32), addresses: [])
+
+  private var damaged: String {
+    let key = laptop.publicKey.base64EncodedString()
+    return #"{"name":"Laptop", "publicKey":"\#(key)","addresses":17,"extra":[1.20,"],\"{"]}"#
+  }
+
+  private func write(_ file: URL, entries: String) throws {
     try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-    try Data("{nope".utf8).write(to: file)
-    #expect(KnownHostStore(file: file).hosts.isEmpty)
+    try Data(#"{"version":1,"hosts":[\#(entries)]}"#.utf8).write(to: file)
+  }
+
+  private var legacy: String {
+    #"{"name":"Desk","publicKey":"\#(desk.publicKey.base64EncodedString())","addresses":[]}"#
+  }
+
+  @Test func preservesDamagedEntriesAcrossOtherEdits() throws {
+    let file = file()
+    defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+    try write(file, entries: "\(damaged),\(legacy),null")
+    let store = KnownHostStore(file: file)
+    #expect(store.hosts == [desk])
+    #expect(store.readout == .opened(damaged: 2))
+    var renamed = desk
+    renamed.name = "Office"
+    let pairing = try #require(store.pairingID(for: desk.publicKey))
+    try store.update(renamed, pairing: pairing)
+    #expect(KnownHostStore(file: file).hosts == [renamed])
+    #expect(try String(contentsOf: file, encoding: .utf8).contains(damaged))
+    let other = KnownHost(name: "Other", publicKey: NoiseKeyPair().publicKey, addresses: [])
+    try store.save(other)
+    try store.remove(desk.id)
+    #expect(try String(contentsOf: file, encoding: .utf8).contains(damaged))
+    #expect(KnownHostStore(file: file).hosts == [other])
+    try store.discardDamaged()
+    #expect(store.readout == .opened(damaged: 0))
+    #expect(KnownHostStore(file: file).hosts == [other])
+    #expect(try !String(contentsOf: file, encoding: .utf8).contains(damaged))
+  }
+
+  @Test func pairingAgainReplacesOnlyTheMatchingEntry() throws {
+    let file = file()
+    defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+    try write(file, entries: "\(damaged),\(legacy),\(damaged),17")
+    try KnownHostStore(file: file).save(laptop)
+    #expect(KnownHostStore(file: file).hosts == [laptop, desk])
+    let stored = try String(contentsOf: file, encoding: .utf8)
+    #expect(!stored.contains("extra"))
+    #expect(stored.contains(",17"))
+    #expect(KnownHostStore(file: file).readout == .opened(damaged: 1))
+  }
+
+  @Test func copiesTruncatedFileOnceAndRefusesWrites() throws {
+    let file = file()
+    let folder = file.deletingLastPathComponent()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    try write(file, entries: legacy)
+    let broken = Data(#"{"version":1,"hosts":["#.utf8)
+    try broken.write(to: file)
+    let store = KnownHostStore(file: file)
+    #expect(throws: (any Error).self) { try store.save(laptop) }
+    #expect(throws: (any Error).self) { try store.remove(desk.id) }
+    _ = KnownHostStore(file: file)
+    #expect(try Data(contentsOf: file) == broken)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).count == 2)
+    let copy = folder.appending(path: "known-hosts.damaged-1.json")
+    #expect(try Data(contentsOf: copy) == broken)
+    #expect(throws: (any Error).self) { try store.discardDamaged() }
+    try store.startOver()
+    #expect(store.readout == .opened(damaged: 0))
+    #expect(try Data(contentsOf: copy) == broken)
+    try store.save(laptop)
+    #expect(KnownHostStore(file: file).hosts == [laptop])
+  }
+
+  @Test func preservesOriginalWhenCopyCannotBeSaved() throws {
+    let file = file()
+    let folder = file.deletingLastPathComponent()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    try FileManager.default.createDirectory(
+      at: folder.appending(path: "known-hosts.damaged-1.json"),
+      withIntermediateDirectories: true)
+    let broken = Data("[]".utf8)
+    try broken.write(to: file)
+    let store = KnownHostStore(file: file)
+    #expect(throws: (any Error).self) { try store.save(laptop) }
+    #expect(store.readout == .damagedFile(copy: nil))
+    #expect(throws: (any Error).self) { try store.startOver() }
+    #expect(try Data(contentsOf: file) == broken)
+    try FileManager.default.removeItem(at: folder.appending(path: "known-hosts.damaged-1.json"))
+    #expect(!store.open())
+    try store.startOver()
+    #expect(store.readout == .opened(damaged: 0))
+  }
+
+  @Test func resetRechecksTheFileAndKeepsEarlierCopies() throws {
+    let file = file()
+    let folder = file.deletingLastPathComponent()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    try write(file, entries: legacy)
+    let original = Data("first".utf8)
+    try original.write(to: file)
+    let store = KnownHostStore(file: file)
+    let replacement = Data("second".utf8)
+    try replacement.write(to: file)
+    #expect(throws: (any Error).self) { try store.startOver() }
+    #expect(try Data(contentsOf: folder.appending(path: "known-hosts.damaged-1.json")) == original)
+    #expect(try Data(contentsOf: folder.appending(path: "known-hosts.damaged-2.json")) == replacement)
+    try write(file, entries: legacy)
+    try store.startOver()
+    #expect(store.hosts == [desk])
+    #expect(KnownHostStore(file: file).hosts == [desk])
+  }
+
+  @Test func retriesTemporarilyUnreadableFileBeforeSaving() throws {
+    let file = file()
+    let folder = file.deletingLastPathComponent()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    try write(file, entries: legacy)
+    let manager = FileManager.default
+    try manager.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
+    let store = KnownHostStore(file: file)
+    #expect(throws: (any Error).self) { try store.save(laptop) }
+    #expect(store.readout == .unavailable)
+    #expect(throws: (any Error).self) { try store.startOver() }
+    #expect(try manager.contentsOfDirectory(atPath: folder.path).count == 1)
+    try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+    try store.save(laptop)
+    #expect(KnownHostStore(file: file).hosts == [desk, laptop])
+  }
+
+  @Test func unreadablePairingsStopBeforeAskingTheComputer() async throws {
+    let file = file()
+    defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+    try write(file, entries: legacy)
+    try Data("broken".utf8).write(to: file)
+    let store = KnownHostStore(file: file)
+    let device = PairingDevice(name: "Phone", model: "Phone")
+    let client = ClientInfo(version: "1", platform: "ios")
+    let asked = Mutex(false)
+    let pairing = AccountPairing(
+      host: AccountHost(relayId: "desk", publicKey: desk.publicKey, name: "Desk", platform: "darwin", relays: []),
+      device: device, client: client, deviceKey: { NoiseKeyPair() }, store: store
+    ) {
+      asked.withLock { $0 = true }
+      throw TransportError.closed
+    }
+    var last: AccountPairing.Step?
+    for await step in pairing.steps() { last = step }
+    #expect(last == .failed(.storage))
+    #expect(!asked.withLock { $0 })
+    let code = PairingCode(
+      hostKey: desk.publicKey, secret: Data(repeating: 3, count: 32),
+      addresses: [DirectAddress(host: "127.0.0.1", port: 1)])
+    let channel = RemoteChannel(
+      pairing: code, device: device, client: client, deviceKey: { NoiseKeyPair() }, store: store,
+      connect: { _ in
+        asked.withLock { $0 = true }
+        throw TransportError.closed
+      })
+    await #expect(throws: PairingError.storage) { try await channel.pair() }
+    #expect(!asked.withLock { $0 })
+    await channel.stop()
+  }
+
+  @Test func channelUpdatesKeepAnotherStoresChangesAndCannotReviveRemovedPairings() throws {
+    let file = file()
+    defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+    try write(file, entries: "\(legacy),\(damaged)")
+    let store = KnownHostStore(file: file)
+    let pairing = try #require(store.pairingID(for: desk.publicKey))
+    let other = KnownHostStore(file: file)
+    try other.save(laptop)
+    var renamed = desk
+    renamed.name = "Office"
+    try store.update(renamed, pairing: pairing)
+    #expect(KnownHostStore(file: file).hosts == [renamed, laptop])
+    try other.remove(desk.id)
+    try store.update(desk, pairing: pairing)
+    #expect(KnownHostStore(file: file).hosts == [laptop])
+  }
+
+  @Test func checksTheCurrentFileBeforeChangingIt() throws {
+    let file = file()
+    defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+    try write(file, entries: legacy)
+    let store = KnownHostStore(file: file)
+    #expect(store.hosts == [desk])
+    let broken = Data("broken".utf8)
+    try broken.write(to: file)
+    #expect(throws: (any Error).self) { try store.save(laptop) }
+    #expect(try Data(contentsOf: file) == broken)
   }
 
   @Test func persistsRelayRoutePreferenceAndDefaultsLegacyEntriesToFollow() throws {

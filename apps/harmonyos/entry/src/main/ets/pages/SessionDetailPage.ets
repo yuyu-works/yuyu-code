@@ -1,3 +1,4 @@
+import { showAppAlert } from '../state/AppAlert';
 import type {
   ArtifactSummary,
   BotGrantLevel,
@@ -54,6 +55,7 @@ import {
   filterSessionDockRequests,
   findInLoadedEntries,
   goneWorktreeHidesComposer,
+  parseGitHubReference,
   hasRetryableFailureForSwitch,
   isBooleanOption,
   isBotWorkHostRestrictedRequest,
@@ -127,6 +129,7 @@ import { agentAccountLabel } from '../components/LimitReachedNotice';
 import { NoticeCard } from '../components/NoticeCard';
 import { SwitchAgentRetrySheet } from '../components/SwitchAgentRetrySheet';
 import { WorktreeGoneBar, WorktreeGoneNote } from '../components/WorktreeGoneBar';
+import { WorktreeSetupCard } from '../components/WorktreeSetupCard';
 import { flattenPluginSources } from '../components/MentionList';
 import type { PluginMentionGroupResult } from '../components/MentionList';
 import { OutlineScrubber } from '../components/OutlineScrubber';
@@ -144,7 +147,8 @@ import { SessionBarMenuLayer } from '../components/SessionBarMenus';
 import type { SessionBarMenuKind, SessionPanelKind, SessionSheetPanelKind } from '../components/SessionBarMenus';
 import { SessionFindBar, SessionHeader } from '../components/SessionHeader';
 import { ThemeBackgroundLayer } from '../components/ThemeBackgroundLayer';
-import { PullRequestPreviewSheet, SessionPanelSheet } from '../components/SessionPanelSheets';
+import { GitHubReferenceSheet } from '../components/GitSheets';
+import { SessionPanelSheet } from '../components/SessionPanelSheets';
 import {
   ForkChoiceSheet,
   RateLimitCard,
@@ -197,6 +201,7 @@ type ActiveSheetKind =
 
 @Component
 export struct SessionDetailPage {
+  private closed: boolean = false;
   private editor: TextAreaController = new TextAreaController();
   @ObjectLink @Watch('syncThreadRefs') store: AppStore;
   @Prop @Watch('resetScroll') sessionId: string;
@@ -356,6 +361,7 @@ export struct SessionDetailPage {
   }
 
   aboutToAppear(): void {
+    this.threadRefs.onGitHub = (url: string): void => this.openGitHub(url);
     this.threadRefs.onOpen = (target: ThreadRefTarget): void => this.openThreadRef(target);
     this.threadRefs.onDetails = (target: ThreadRefTarget): void => {
       if (this.threadRefs.find(target) === null) return;
@@ -368,8 +374,16 @@ export struct SessionDetailPage {
     this.store.refreshSwarmMemberAsks(this.sessionId);
   }
 
+  private openGitHub(url: string): void {
+    const ref = parseGitHubReference(url);
+    if (!ref) return;
+    this.activePrUrl = ref.href;
+    this.openSheet('pr');
+  }
+
   private syncThreadRefs(): void {
-    this.threadRefs.sync(this.store, this.sessionId.split('/')[0], this.strings.language);
+    this.syncGitWatch();
+    this.threadRefs.sync(this.store, this.sessionId.split('/')[0], this.strings.language, this.sessionId, this.resolvedFolder());
     // The message that switched it arrived though its answer did not.
     const pendingSwitch = this.store.activeDraft.switchAgentId;
     if (pendingSwitch.length > 0 &&
@@ -456,6 +470,7 @@ export struct SessionDetailPage {
   }
 
   aboutToDisappear(): void {
+    this.closed = true;
     setTargetSightViewportHeight(0, this.sightViewportOwner);
     this.threadRefs.dispose();
     this.cancelSearch();
@@ -552,7 +567,7 @@ export struct SessionDetailPage {
     );
   }
 
-  private syncPanelWatch(): void {
+  private syncGitWatch(): void {
     const nextHost = this.resolvedHostId();
     const nextFolder = this.resolvedFolder();
     if (this.watchedGitHost !== nextHost || this.watchedGitFolder !== nextFolder) {
@@ -570,6 +585,11 @@ export struct SessionDetailPage {
         }
       }
     }
+  }
+
+  private syncPanelWatch(): void {
+    this.syncGitWatch();
+    const nextHost = this.resolvedHostId();
     if (nextHost.length > 0) {
       if (this.store.hostRichAgents(nextHost).length === 0 && this.store.isHostConnected(nextHost)) {
         void this.store.refreshHostAgents(nextHost);
@@ -1711,10 +1731,14 @@ export struct SessionDetailPage {
   }
 
   private confirmDeleteSession(): void {
+    const sessionId = this.sessionId;
+    const summary = this.store.findSession(sessionId);
+    if (this.closed || summary === undefined) return;
+    const hostId = summary.hostId;
     const copy = sessionStrings(this.strings.language);
-    const title = this.store.activeSummary?.title ?? copy.session;
-    const hostName = this.store.activeHost?.name ?? this.store.activeSummary?.hostName ?? '';
-    this.getUIContext().showAlertDialog({
+    const title = summary.title ?? copy.session;
+    const hostName = this.store.hostById(hostId)?.name ?? summary.hostName ?? '';
+    showAppAlert(this.getUIContext(), {
       title: copy.deleteConfirmTitle,
       message: copy.deleteConfirmBody.replace('{title}', title).replace('{host}', hostName),
       autoCancel: true,
@@ -1728,12 +1752,13 @@ export struct SessionDetailPage {
         value: copy.deleteButton,
         fontColor: this.palette.dangerStrong,
         action: (): void => {
-          void this.store.deleteSession(this.sessionId).then((ok: boolean): void => {
-            if (ok) this.onBack();
+          if (this.sessionId !== sessionId || this.store.findSession(sessionId)?.hostId !== hostId) return;
+          void this.store.deleteSession(sessionId).then((ok: boolean): void => {
+            if (ok && !this.closed && this.sessionId === sessionId) this.onBack();
           });
         },
       },
-    });
+    }, (): boolean => !this.closed, (): void => this.confirmDeleteSession());
   }
 
   private async handleFork(): Promise<void> {
@@ -2522,10 +2547,6 @@ export struct SessionDetailPage {
                     onOpenArtifactLink: (rawUrl: string): void => { void this.openArtifactLink(rawUrl); },
                     threadRefs: this.threadRefs,
                     onOpenMedia: (item: MediaItem): void => this.openMediaItem(item),
-                    onOpenPullRequestUrl: (url: string): void => {
-                      this.activePrUrl = url;
-                      this.openSheet('pr');
-                    },
                     anchorId: `transcript:${encodeURIComponent(this.sessionId)}:${encodeURIComponent(row.id)}`,
                     searchTarget: this.searchRowId === row.id,
                   });
@@ -2550,13 +2571,22 @@ export struct SessionDetailPage {
                     .alignItems(row.entries[0].kind === 'user' ? HorizontalAlign.End : HorizontalAlign.Start);
                   }
                 }
-              }, (row: ConversationRow): string => `${row.id}:${row.revision}`);
+              }, (row: ConversationRow): string => `${this.sessionId}:${row.id}:${row.revision}`);
               if (this.store.activeThread.status === 'running' || this.store.activeThread.status === 'awaiting_permission') {
                 RunStatusLine({
                   status: this.store.activeThread.status, entries: this.store.activeThread.entries,
                   startedAt: this.store.activeThread.startedAt ?? 0, tokens: this.store.activeThread.tokensUsed ?? 0,
                   palette: this.palette, language: this.strings.language, textSizeIndex: this.store.textSizeIndex,
                   reduceMotion: this.store.reduceMotion,
+                });
+              }
+              if (!this.hideComposer && !this.isBotWorkSession() && !this.isSubAgentSession() &&
+                this.store.activeSummary?.id === this.sessionId && this.store.activeSummary.archivedAt === undefined &&
+                (this.store.activeSummary.worktree?.state === 'creating' || this.store.activeSummary.worktree?.state === 'setup' ||
+                  this.store.activeSummary.worktree?.state === 'setup-failed')) {
+                WorktreeSetupCard({
+                  store: this.store, sessionId: this.sessionId, palette: this.palette,
+                  lang: this.strings.language, textSizeIndex: this.store.textSizeIndex,
                 });
               }
               if (this.swarmThreadMemberApprovals().length > 0) {
@@ -2949,6 +2979,7 @@ export struct SessionDetailPage {
             .border({ width: { top: 0.5 }, color: this.palette.attRing });
           }
           ComposerBar({
+            threadRefs: this.threadRefs,
             cardInset: this.splitDetail ? THREAD_HORIZONTAL_INSET_VP : 0,
             editor: this.editor,
             session: this.store.activeSummary, thread: this.store.activeThread, host: this.store.activeHost,
@@ -2997,9 +3028,10 @@ export struct SessionDetailPage {
             onDraft: (text: string): void => this.store.setDraft(this.sessionId, text),
             onTyped: (text: string): void => this.store.typeDraft(this.sessionId, text),
             onRefs: (refs: ContentRefItem[]): void => this.store.setDraftRefs(this.sessionId, refs),
-            onSend: (text: string, action: 'send' | 'now' | 'deny', refs: ContentRefItem[], fromDraft: boolean = true): Promise<boolean> => {
+            onSend: (text: string, action: 'send' | 'now' | 'deny', refs: ContentRefItem[], fromDraft: boolean = true,
+              compact: boolean = false): Promise<boolean> => {
               this.followToEnd();
-              return this.store.sendMessage(this.sessionId, text, action, refs, fromDraft);
+              return this.store.sendMessage(this.sessionId, text, action, refs, fromDraft, compact);
             },
             onSwitchAgentSend: (text: string, refs: ContentRefItem[]): Promise<boolean> =>
               this.handleSwitchAgentSend(text, refs),
@@ -3030,10 +3062,6 @@ export struct SessionDetailPage {
             onCardToggle: (kind: ComposerCardKind): void => this.toggleCard(kind),
             onOpenInfo: (): void => this.openSheet('info'),
             suppressLimitTab: this.reachedPlanLimit() !== null,
-            onCompactBeforeSend: async (): Promise<void> => {
-              this.followToEnd();
-              await this.store.sendMessage(this.sessionId, '/compact', 'send');
-            },
             onGeometry: (geometry: ComposerGeometry): void => {
               this.geometry = geometry;
             },
@@ -3102,10 +3130,7 @@ export struct SessionDetailPage {
             const nextMuted = !this.store.isSessionMuted(this.sessionId);
             void this.store.setSessionMuted(this.sessionId, nextMuted);
           },
-          onOpenPullRequest: (url: string): void => {
-            this.activePrUrl = url;
-            this.openSheet('pr');
-          },
+          onOpenPullRequest: (url: string): void => this.openGitHub(url),
           onStop: (): void => this.runSessionAction('cancel'),
           onRetry: (): void => { void this.handleRetryNotice(); },
           onCopyResumeCommand: (cmd: string): void => {
@@ -3354,15 +3379,12 @@ export struct SessionDetailPage {
         },
       });
     } else if (this.activeSheetKind === 'pr') {
-      PullRequestPreviewSheet({
-        store: this.store,
-        hostId: this.resolvedHostId(),
-        prUrl: this.activePrUrl,
+      GitHubReferenceSheet({
+        references: this.threadRefs.github,
+        url: this.activePrUrl,
         palette: this.palette,
-        strings: this.strings,
-        isDark: this.isDark,
+        language: this.strings.language,
         onClose: (): void => { this.sheetOpen = false; },
-        onCopied: (): void => this.showToast(sessionStrings(this.strings.language).sideChatCopied),
       });
     } else if (this.activeSheetKind === 'media') {
       MediaViewerSheet({

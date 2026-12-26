@@ -20,7 +20,7 @@ type Items = Pick<PluginContents, 'skills' | 'commands'>
 type Allowed = Pick<PluginAllowance, 'kind' | 'what' | 'high' | 'digest'>
 
 /** A tool as `allowed-tools` names one: its name, and in parentheses what it may be used for. */
-const TOOL = /^([\w.-]+|\*)(?:\((.*)\))?$/s
+const TOOL = /^([\w.-]+|\*)(?:\(([^()]*)\))?$/s
 /** Tools that only read, by `plainKey`; what any other may do is not known, or more than that. */
 const READS: ReadonlySet<string> = new Set([
   'read',
@@ -48,7 +48,6 @@ const OWN_MCP_SERVERS: ReadonlySet<string> = new Set(
 const OWN_READ_ONLY_TOOLS: ReadonlySet<string> = new Set(OWN_READ_TOOLS.map(plainKey))
 /** A shell command as a rule names it, of plain words, and whether more may follow. */
 const COMMAND = /^([\w.:/=@+-]+(?: [\w.:/=@+-]+)*?)(:\*| \*)?$/
-const WHAT_CHARS = 200
 
 /** The path an agent finds a file of the package at, below its own folder; null when it does not. */
 function placeOf(
@@ -119,7 +118,7 @@ function allowedBy(grant: TextGrant): Allowed[] {
   return [
     {
       kind: grant.kind,
-      what: short(what),
+      what: normalize(what),
       high: true,
       // One text may allow two things, such as a command and a line in it, so what is allowed is in
       // the digest too: as JSON, which tells where it ends whatever characters it has.
@@ -137,7 +136,7 @@ function toolsOf({ value, below }: NonNullable<TextGrant['says']>): string[] | n
   if (/^[&*!{]/.test(value) || (items > 0 && (items < below.length || value !== ''))) return null
   const tools = toolsNamed(['---', `allowed-tools: ${value}`, ...below, '---'].join('\n'))
   if (tools.length === 0) return below.length === 0 && /^(?:\[\s*\])?$/.test(value) ? [] : null
-  return tools.every((tool) => tool.length <= WHAT_CHARS && TOOL.test(tool)) ? tools : null
+  return tools.every((tool) => TOOL.test(tool)) ? tools : null
 }
 
 function onlyReads(tool: string): boolean {
@@ -199,7 +198,6 @@ function covers(was: string, now: string): boolean {
   return narrow[1] === wide[1] || narrow[1]!.startsWith(`${wide[1]!} `)
 }
 
-function short(text: string): string {
-  const line = text.replace(/\s+/g, ' ').trim()
-  return line.length > WHAT_CHARS ? `${line.slice(0, WHAT_CHARS)}…` : line
+function normalize(text: string): string {
+  return text.replace(/\s+/g, ' ').trim()
 }

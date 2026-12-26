@@ -423,6 +423,22 @@ class BotChangePresentationTest {
     }
 
     @Test
+    fun unknownGrantFieldBlocksAnOtherwiseVisibleEdit() {
+        for (value in listOf("true", "null")) {
+            val changed = decodeBotChange(
+                """
+                {
+                  "kind":"bot_change", "id":"grant-edit", "action":"update", "botId":"bot",
+                  "before":{"name":"Demo","handle":"demo","grants":[{"kind":"computer","level":"read"}]},
+                  "bot":{"name":"Edited","handle":"demo","grants":[{"kind":"computer","level":"read","extra":$value}]}
+                }
+                """.trimIndent(),
+            )
+            assertTrue(buildBotChangePresentation(changed).incompleteOnPhone, value)
+        }
+    }
+
+    @Test
     fun `unknown field diff with grants still blocks, inactivityLimitMinutes and clearing role are shown, and empty update blocks`() {
         YuyuStrings.currentLocale = "zh-CN"
 
@@ -514,6 +530,30 @@ class BotChangePresentationTest {
             bot = BotChangeEntry.CardFields(name = "Dev", handle = "dev", grants = emptyList()),
         )
         assertTrue(buildBotChangePresentation(noVisibleChange).incompleteOnPhone)
+    }
+
+    @Test
+    fun sshGrantIncreasesNeedATrustedNameAndEndpoint() {
+        val read = BotGrant.Ssh("one", "proposed")
+        val exec = read.copy(level = BotSshGrantLevel.EXEC)
+        val before = BotChangeEntry.CardFields(name = "Dev", grants = listOf(read))
+        val entry = BotChangeEntry(
+            id = "change", action = BotChangeEntry.Action.UPDATE, before = before,
+            bot = before.copy(grants = listOf(exec)),
+        )
+        val server = ManagedSshServer("one", alias = "Gateway", username = "ops", host = "first.example")
+        fun lookup(vararg servers: ManagedSshServer) = BotGrantLookup.from(
+            HostUiState(id = "home", name = "Home", sshServers = servers.toList()),
+        )
+        for (change in listOf(entry, entry.copy(action = BotChangeEntry.Action.CREATE, before = null))) {
+            assertTrue(buildBotChangePresentation(change).incompleteOnPhone)
+            assertTrue(buildBotChangePresentation(change, lookup(server.copy(host = ""))).incompleteOnPhone)
+            assertTrue(buildBotChangePresentation(change, lookup(server.copy(alias = ""))).incompleteOnPhone)
+            assertTrue(buildBotChangePresentation(change, lookup(server.copy(deletedAt = 1.0))).incompleteOnPhone)
+            assertFalse(buildBotChangePresentation(change, lookup(server)).incompleteOnPhone)
+        }
+        assertFalse(buildBotChangePresentation(entry.copy(before = entry.bot, bot = before)).incompleteOnPhone)
+        assertFalse(buildBotChangePresentation(entry.copy(bot = before.copy(grants = emptyList()))).incompleteOnPhone)
     }
 
     @Test

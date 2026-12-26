@@ -2334,10 +2334,11 @@ export class AgentHost {
       sendBotChannelMessage: (params) => this.bots.sendProactiveChannelMessage(params),
       answersChannel: (sessionId) => this.bots.answersChannel(sessionId),
       attachReplyFiles: (sessionId, paths) => this.bots.attachReplyFiles(sessionId, paths),
-      createProposer: (sessionId, grants) =>
+      createProposer: (sessionId, grants, existingGrants) =>
         this.bots.enrichCreateProposal({
           sessionId,
           grants,
+          existingGrants,
           sessionTitle: this.sessions.sessionTitle(sessionId),
           requestSnippet: this.sessions.currentTurnPromptSnippet(sessionId),
           sshServerName: (serverId) => {
@@ -4473,6 +4474,8 @@ export class AgentHost {
         this.bots?.workHasFullAccess(botId, null, sessionId, requestId) ?? false,
       botWorkReceived: (sessionId, bot, received) =>
         this.bots?.noteWorkReceived(sessionId, bot, received) ?? Promise.resolve(),
+      applyBotTargetGrant: (params) => this.bots.applyTargetAccessGrant(params),
+      botTargetCardChanged: (id) => void this.bots.viewChanged(id).catch(() => {}),
       botHasMcpToolGrant: (botId, server, tool) =>
         this.bots?.hasMcpToolGrant(botId, server, tool) ?? false,
       grantBotMcpTool: (botId, server, tool) =>
@@ -12773,6 +12776,10 @@ export class AgentHost {
       'sessions.fork': ({ sessionId, entryId, worktree }) => {
         sessions.assertUserWritable(sessionId)
         return sessions.fork(sessionId, entryId, worktree)
+      },
+      'sessions.rereadHistory': ({ sessionId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.rereadHistory(sessionId)
       },
       'sessions.branches': ({ sessionId }) => sessions.branches(sessionId),
       'sessions.switchBranch': ({ sessionId, branchId }) => {

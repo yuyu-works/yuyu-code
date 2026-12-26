@@ -36,10 +36,18 @@ private struct PairingDeviceReview: ViewModifier {
   func body(content: Content) -> some View {
     let review = Binding(
       get: { active && !app.lock.locked && app.pairingLinks.needsDeviceReview },
-      set: { if !$0 && active && !app.lock.locked { app.pairingLinks.needsDeviceReview = false } })
+      set: {
+        if !$0 && active && !app.lock.locked {
+          app.pairingLinks.needsDeviceReview = false
+          app.pairingSaveFailed = false
+        }
+      })
     content.alert(Text("Check devices on your computer", tableName: "Yuyu"), isPresented: review) {
       Button("OK", role: .cancel) {}
     } message: {
+      if app.pairingSaveFailed {
+        Text("The pairing could not be stored on this device.", tableName: "Yuyu")
+      }
       Text(
         "Pairing didn’t finish. In your computer’s device list, remove this device only if you just added it.",
         tableName: "Yuyu")
