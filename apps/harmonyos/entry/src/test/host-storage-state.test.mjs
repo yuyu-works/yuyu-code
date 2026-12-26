@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { posix } from 'node:path';
+import { HostCallError } from '../main/ets/state/HostSessions.ts';
 import { HostStorageState } from '../main/ets/state/HostStorageState.ts';
 import { HostImportState } from '../main/ets/state/HostImportState.ts';
 
@@ -13,7 +15,7 @@ const session = n => ({
 });
 const sessions = count => Array.from({ length: count }, (_, i) => session(i));
 const ok = items => ({ results: items.map(({ clientKey }) => ({ clientKey, ok: true })) });
-const keys = items => items.map(item => item.clientKey);
+const ids = items => items.map(item => item.acpSessionId);
 const silent = () => {};
 
 test('only confirmed, known, positive, unprotected categories from the latest scan are sent', async () => {
@@ -152,7 +154,7 @@ test('a dropped second batch is reconciled before retry, including forks that ar
   state.selectAll('');
   assert.equal(state.selected.has('k26'), false, 'select all included an uncertain fork');
   await state.run();
-  assert.deepEqual(keys(sends[2]), all.slice(25).filter(r => r !== all[26]).map(r => r.dedupeKey),
+  assert.deepEqual(ids(sends[2]), all.slice(25).filter(r => r !== all[26]).map(r => r.acpSessionId),
     'retry repeated an import or lost an unsent session');
   state.toggle('k26');
   assert.equal(state.selected.has('k26'), true);
@@ -163,7 +165,7 @@ test('lost reply blocks writes until all discovery pages are available again', a
   const sends = [];
   const state = new HostImportState({ async requestHost(id, method, params) {
     if (params.items) {
-      sends.push(keys(params.items));
+      sends.push(ids(params.items));
       if (sends.length === 1) throw new Error('timeout');
       return ok(params.items);
     }
@@ -181,7 +183,7 @@ test('lost reply blocks writes until all discovery pages are available again', a
   assert.equal(state.loadFailed, true);
   await state.refresh();
   await state.run();
-  assert.deepEqual(sends[1], ['k2']);
+  assert.deepEqual(sends[1], ['2']);
 });
 
 test('every failure retains its code by key and retry only sends failures', async () => {
@@ -190,7 +192,7 @@ test('every failure retains its code by key and retry only sends failures', asyn
   const sends = [];
   const state = new HostImportState({ async requestHost(id, method, params) {
     if (!params.items) return { sessions: sessions(10) };
-    sends.push(keys(params.items));
+    sends.push(ids(params.items));
     if (sends.length > 1) return ok(params.items);
     return { results: params.items.map(({ clientKey }, i) => i < codes.length
       ? { clientKey, ok: false, error: { code: codes[i] } } : { clientKey, ok: true }).reverse() };
@@ -202,7 +204,7 @@ test('every failure retains its code by key and retry only sends failures', asyn
   state.toggle('k9');
   assert.deepEqual(codes.map((_, i) => state.errors.get('k' + i)), codes, 'per-item reason lost');
   await state.run(true);
-  assert.deepEqual(sends[1], codes.map((_, i) => 'k' + i), 'retry included non-failures');
+  assert.deepEqual(sends[1], codes.map((_, i) => String(i)), 'retry included non-failures');
   assert.equal(state.errors.size, 0);
   assert.deepEqual([...state.selected], ['k9']);
 });
@@ -265,4 +267,124 @@ test('a stale read after returning to the same host cannot replace its fresh lis
   reply.resolve({ sessions: [session(1)] });
   await pending;
   assert.equal(state.rows[0].dedupeKey, 'k3', 'late discovery replaced fresh list');
+});
+
+// The host validates every item before importing (src/agent-host/validate/methods/sessions.ts:518-540).
+// See validate/fields.ts:19,34,58-67,113-117 and paths.ts:79-81 for the Linux checks.
+function validateBatch(items) {
+  for (const { clientKey, projectPath } of items) {
+    if (clientKey !== undefined && (typeof clientKey !== 'string' || !clientKey.length || clientKey.length > 1024)) {
+      throw new HostCallError('invalid_params', 'clientKey');
+    }
+    if (projectPath != null && (typeof projectPath !== 'string' || projectPath.length > 32767 ||
+      projectPath.includes('\0') || !posix.isAbsolute(projectPath))) {
+      throw new HostCallError('invalid_params', 'projectPath');
+    }
+  }
+}
+
+test('one invalid project path does not block the other 22 sessions or change the project', async () => {
+  const all = sessions(23);
+  all[4].attributedProjectPath = 'C:\\work';
+  all[4].held = true;
+  const calls = [];
+  const imported = [];
+  const state = new HostImportState({ async requestHost(id, method, params) {
+    if (!params.items) return { sessions: all };
+    calls.push(params.items);
+    validateBatch(params.items);
+    imported.push(...ids(params.items));
+    return ok(params.items);
+  } }, silent);
+  await state.sync('a', true);
+  state.selectAll('');
+  await state.run();
+  assert.equal(state.imported, 22, 'one rejected path blocked valid imports');
+  assert.deepEqual(imported, all.filter(row => row !== all[4]).map(row => row.acpSessionId));
+  assert.deepEqual([...state.errors], [['k4', 'invalid_params']]);
+  assert.deepEqual(state.rows, [all[4]]);
+  assert.equal(state.uncertain.size, 0);
+  assert.equal(state.interrupted, false);
+  assert.deepEqual(calls.map(batch => batch.length), [20, ...Array(20).fill(1), 3]);
+  await state.run(true);
+  assert.deepEqual(calls.at(-1), [{ ...calls[0][4], clientKey: '0' }]);
+  assert.deepEqual(calls.flat().filter(item => item.acpSessionId === '4').map(item => item.projectPath),
+    Array(3).fill('C:\\work'), 'retry changed or removed the original project path');
+  assert.deepEqual([...state.errors], [['k4', 'invalid_params']]);
+});
+
+test('stop also works between individual imports after validation failed', async () => {
+  const all = sessions(3);
+  all[2].cwd = 'relative';
+  const sends = [];
+  const state = new HostImportState({ async requestHost(id, method, params) {
+    if (!params.items) return { sessions: all };
+    sends.push(ids(params.items));
+    validateBatch(params.items);
+    state.stop();
+    return ok(params.items);
+  } }, silent);
+  await state.sync('a', true);
+  state.selectAll('');
+  await state.run();
+  assert.deepEqual(sends, [['0', '1', '2'], ['0']], 'stop did not finish just the first split item');
+  assert.deepEqual([...state.selected], ['k1', 'k2']);
+  assert.equal(state.imported, 1);
+});
+
+test('lost replies and other host errors never split or resend a batch', async () => {
+  for (const error of [new Error('offline'), new Error('invalid_params'), new HostCallError('busy', 'invalid_params')]) {
+    const all = sessions(3);
+    all[1].held = true;
+    const sends = [];
+    const state = new HostImportState({ async requestHost(id, method, params) {
+      if (!params.items) return { sessions: all };
+      sends.push(ids(params.items));
+      if (sends.length === 1) throw error;
+      return ok(params.items);
+    } }, silent);
+    await state.sync('a', true);
+    state.selectAll('');
+    await state.run();
+    assert.deepEqual(sends, [['0', '1', '2']], 'an ambiguous failure was replayed');
+    assert.equal(state.uncertain.has('k1'), true);
+    assert.equal(state.interrupted, true);
+  }
+});
+
+test('a long dedupe key stays local and the short receipt identifies the original row', async () => {
+  const row = { ...session(0), dedupeKey: 'x'.repeat(1025) };
+  const sent = [];
+  const state = new HostImportState({ async requestHost(id, method, params) {
+    if (!params.items) return { sessions: [row] };
+    sent.push(params.items[0].clientKey);
+    validateBatch(params.items);
+    return ok(params.items);
+  } }, silent);
+  await state.sync('a', true);
+  state.selectAll('');
+  await state.run();
+  assert.equal(state.imported, 1, 'a long dedupe key failed host validation');
+  assert.deepEqual(sent, ['0']);
+  assert.deepEqual(state.rows, []);
+});
+
+test('a disconnect while splitting leaves only the in-flight copy uncertain', async () => {
+  const all = sessions(3).map(row => ({ ...row, held: true }));
+  all[2].cwd = 'relative';
+  const sends = [];
+  const state = new HostImportState({ async requestHost(id, method, params) {
+    if (!params.items) return { sessions: all };
+    sends.push(ids(params.items));
+    validateBatch(params.items);
+    if (sends.length === 3) throw new Error('offline');
+    return ok(params.items);
+  } }, silent);
+  await state.sync('a', true);
+  state.selectAll('');
+  await state.run();
+  assert.deepEqual(sends, [['0', '1', '2'], ['0'], ['1']], 'split did not stop at the lost reply');
+  assert.deepEqual([...state.uncertain.keys()], ['k1']);
+  assert.deepEqual([...state.selected], ['k2']);
+  assert.equal(state.imported, 1);
 });

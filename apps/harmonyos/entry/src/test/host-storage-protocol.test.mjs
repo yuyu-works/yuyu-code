@@ -26,7 +26,7 @@ test('storage and import use host wire fields and match individual receipts by k
     configDir: '/config', cwd: '/tree', attributedProjectPath: '/root', tier: 'native',
     remoteSessionId: 'resume', held: true, imported: false };
   const plain = { dedupeKey: 'two', harnessId: 'codex', acpSessionId: 'b', cwd: '/repo', agentId: null };
-  const results = [{ clientKey: 'two', ok: false, error: { code: 'busy' } }, { clientKey: 'key', ok: true }];
+  const results = [{ clientKey: '1', ok: false, error: { code: 'busy' } }, { clientKey: '0', ok: true }];
   const cleaned = { freedBytes: 1, scan, items: [{ id: 'caches', ok: true }] };
   const replies = [scan, cleaned, { sessions: [held, plain], nextCursor: null }, { results }, {}, { results: [] }];
   const calls = [];
@@ -42,15 +42,18 @@ test('storage and import use host wire fields and match individual receipts by k
   assert.deepEqual(await client.scan('a'), scan);
   assert.deepEqual(await client.clean('a', ['caches']), cleaned);
   const page = await client.discover('a', 'next');
-  assert.deepEqual(await client.importBatch('a', page.sessions), results);
+  assert.deepEqual(await client.importBatch('a', page.sessions), [
+    { dedupeKey: 'two', ok: false, errorCode: 'busy' },
+    { dedupeKey: 'key', ok: true, errorCode: undefined },
+  ]);
   assert.deepEqual(calls, [
     ['storage.scan', null],
     ['storage.clean', { categories: ['caches'] }],
     ['sessions.discoverImportable', { hideEmpty: true, hideImported: true, limit: 200, cursor: 'next' }],
     ['sessions.importBatch', { autoAddProject: true, items: [
-      { clientKey: 'key', harnessId: 'codex', acpSessionId: 'id', agentId: 'work', configDir: '/config',
+      { clientKey: '0', harnessId: 'codex', acpSessionId: 'id', agentId: 'work', configDir: '/config',
         projectPath: '/root', tier: 'native', remoteSessionId: 'resume', fork: true },
-      { clientKey: 'two', harnessId: 'codex', acpSessionId: 'b', projectPath: '/repo' },
+      { clientKey: '1', harnessId: 'codex', acpSessionId: 'b', projectPath: '/repo' },
     ] }],
   ]);
   await assert.rejects(client.discover('a'), /Invalid/, 'missing page is not empty');

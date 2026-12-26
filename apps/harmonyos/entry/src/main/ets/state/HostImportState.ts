@@ -1,5 +1,6 @@
+import { HostCallError } from './HostSessions';
 import { HostStorageClient } from './HostStorageProtocol';
-import type { FoundSession, StorageHost } from './HostStorageProtocol';
+import type { FoundSession, ImportReceipt, StorageHost } from './HostStorageProtocol';
 
 const BATCH_SIZE = 20;
 
@@ -194,41 +195,55 @@ export class HostImportState {
     this.interrupted = false;
     this.imported = 0;
     this.total = chosen.length;
-    for (let start = 0; start < chosen.length && !this.stopping; start += BATCH_SIZE) {
-      const batch = chosen.slice(start, start + BATCH_SIZE);
+    let splitUntil = 0;
+    for (let start = 0; start < chosen.length && !this.stopping;) {
+      const end = Math.min(start + (start < splitUntil ? 1 : BATCH_SIZE), chosen.length);
+      const batch = chosen.slice(start, end);
       const copies = this.copies;
       const attempt = ++copies.lastAttempt;
       this.attempt = attempt;
       this.inFlight = batch;
       this.changed();
+      let results: ImportReceipt[] | undefined = undefined;
       try {
-        const results = await this.client.importBatch(this.hostId, batch);
-        if (epoch !== this.epoch) {
-          copies.confirm(batch, attempt);
+        results = await this.client.importBatch(this.hostId, batch);
+      } catch (error) {
+        // Only a validation refusal guarantees the entire batch was rejected before writing.
+        if (!(error instanceof HostCallError && error.code === 'invalid_params')) {
+          if (epoch !== this.epoch) return;
+          this.lostReply();
+          this.sending = false;
+          this.stopping = false;
+          await this.refresh();
           return;
         }
-        this.inFlight = [];
-        for (const result of results) {
-          const key = result.clientKey;
-          this.selected.delete(key);
-          this.uncertain.delete(key);
-          if (result.ok) {
-            this.completed.add(key);
-            this.errors.delete(key);
-            this.imported++;
-          } else {
-            this.errors.set(key, result.error?.code ?? 'internal');
-          }
-        }
-        this.rows = this.rows.filter((row: FoundSession): boolean => !this.completed.has(row.dedupeKey));
-      } catch {
-        if (epoch !== this.epoch) return;
-        this.lostReply();
-        this.sending = false;
-        this.stopping = false;
-        await this.refresh();
+      }
+      if (epoch !== this.epoch) {
+        copies.confirm(batch, attempt);
         return;
       }
+      this.inFlight = [];
+      if (!results) {
+        if (batch.length > 1) {
+          splitUntil = end;
+          continue;
+        }
+        results = [{ dedupeKey: batch[0].dedupeKey, ok: false, errorCode: 'invalid_params' }];
+      }
+      for (const result of results) {
+        const key = result.dedupeKey;
+        this.selected.delete(key);
+        this.uncertain.delete(key);
+        if (result.ok) {
+          this.completed.add(key);
+          this.errors.delete(key);
+          this.imported++;
+        } else {
+          this.errors.set(key, result.errorCode ?? 'internal');
+        }
+      }
+      this.rows = this.rows.filter((row: FoundSession): boolean => !this.completed.has(row.dedupeKey));
+      start = end;
     }
     this.sending = false;
     this.stopping = false;

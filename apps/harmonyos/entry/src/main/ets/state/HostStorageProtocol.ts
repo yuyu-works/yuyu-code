@@ -79,14 +79,20 @@ interface ImportItem {
 
 interface ImportError { code: string; }
 
-export interface ImportReceipt {
+interface ImportItemResult {
   clientKey: string;
   ok: boolean;
   error?: ImportError;
 }
 
+export interface ImportReceipt {
+  dedupeKey: string;
+  ok: boolean;
+  errorCode?: string;
+}
+
 interface ImportBatch { items: ImportItem[]; autoAddProject: boolean; }
-interface ImportResult { results: ImportReceipt[]; }
+interface ImportResult { results: ImportItemResult[]; }
 interface CleanParams { categories: string[]; }
 
 export interface StorageHost {
@@ -114,9 +120,9 @@ function checkScan(scan: StorageScan | null): StorageScan {
   return scan;
 }
 
-function importItem(row: FoundSession): ImportItem {
+function importItem(row: FoundSession, clientKey: string): ImportItem {
   return {
-    clientKey: row.dedupeKey,
+    clientKey,
     harnessId: row.harnessId,
     acpSessionId: row.acpSessionId,
     agentId: row.agentId ?? undefined,
@@ -171,16 +177,25 @@ export class HostStorageClient {
   }
 
   async importBatch(hostId: string, rows: FoundSession[]): Promise<ImportReceipt[]> {
-    const params: ImportBatch = { items: rows.map(importItem), autoAddProject: true };
+    const pending = new Map<string, string>();
+    const items: ImportItem[] = [];
+    for (const row of rows) {
+      const clientKey = String(items.length);
+      pending.set(clientKey, row.dedupeKey);
+      items.push(importItem(row, clientKey));
+    }
+    const params: ImportBatch = { items, autoAddProject: true };
     const batch = await this.host.requestHost(hostId, 'sessions.importBatch', params) as ImportResult | null;
     if (!batch || !Array.isArray(batch.results)) throw new Error('Invalid import result');
-    const pending = new Set<string>(rows.map((row: FoundSession): string => row.dedupeKey));
+    const receipts: ImportReceipt[] = [];
     for (const item of batch.results) {
-      if (!item || !pending.delete(item.clientKey) || typeof item.ok !== 'boolean') {
-        throw new Error('Invalid import receipt');
-      }
+      if (!item || typeof item.ok !== 'boolean') throw new Error('Invalid import receipt');
+      const dedupeKey = pending.get(item.clientKey);
+      if (dedupeKey === undefined) throw new Error('Invalid import receipt');
+      pending.delete(item.clientKey);
+      receipts.push({ dedupeKey, ok: item.ok, errorCode: item.error?.code });
     }
     if (pending.size > 0) throw new Error('Invalid incomplete import result');
-    return batch.results;
+    return receipts;
   }
 }
