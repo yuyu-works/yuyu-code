@@ -3270,6 +3270,7 @@ export class SessionTools {
           ...(detach ? { detach: true } : {}),
           ...(caller.external ? { externalTitle: caller.external.label } : {}),
           ...(workCeiling ? { ceiling: workCeiling } : {}),
+          ...(turnOrigin ? { turnOrigin } : {}),
           options,
           report: reported,
         })
