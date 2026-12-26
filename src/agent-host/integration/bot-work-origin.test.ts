@@ -1417,6 +1417,64 @@ describe('Full access for local work under Strict permissions', () => {
     })
   })
 
+  it('pauses automatic access during a Bot report', async () => {
+    const h = await strictHost()
+    const { sessions } = h.home.host
+    const id = await h.say('Check')
+    await turnsEnded(h.home, id, 1)
+    await sessions.setConfigOption(id, 'mode', FULL_ACCESS)
+    await sessions.queue(id, [{ type: 'text', text: '/cancel' }], undefined, undefined, undefined, {
+      kettu: true,
+      source: 'own_report',
+    })
+    await expect.poll(() => sessions.workOrigin(id), PATIENT).toBe('report')
+    expect(sessions.accessTier(id)).toBe('full')
+    await h.window.request('bots.setPaused', { botId: h.botId, paused: true })
+    expect(sessions.accessTier(id)).toBe('ask')
+  })
+
+  it('checks a new project grant at registration even when the work keeps Full access', async () => {
+    const h = await setUp()
+    const { bots, sessions } = h.home.host
+    const id = await startWork(h, await h.say('Check'), 'local', { prompt: '/cancel' })
+    const folder = await tempFolder('kettu-register-')
+    const apply = bots.applyTargetAccessGrant.bind(bots)
+    vi.spyOn(bots, 'applyTargetAccessGrant').mockImplementationOnce(async (params) => {
+      const local = path.join(h.home.dir, 'local')
+      const grant = { kind: 'project', hostId: null, path: local, level: 'full' } as const
+      await h.window.request('bots.update', { botId: h.botId, changes: { grants: [grant] } })
+      expect(sessions.gatePasses(id, 'project.register')).toBe(true)
+      expect(sessions.gatePasses(id, 'bot.change')).toBe(false)
+      return apply(params)
+    })
+    const project = { path: folder, level: 'full', reason: 'Check the project' }
+    expect(await change(h, id, 'register_project', project)).toBe('asked')
+    expect(await bots.inspectRegisterProject({ ...project, botId: h.botId, level: 'full' })).toMatchObject({
+      kind: 'ask',
+      grants: true,
+    })
+  })
+
+  it('asks before removing a project grant but allows a sidebar change alone', async () => {
+    const h = await setUp()
+    const { sessions } = h.home.host
+    const id = await startWork(h, await h.say('Check'), 'local', { prompt: '/cancel' })
+    const other = await addProject(h.home, h.window, 'other')
+    const grants = [path.join(h.home.dir, 'local'), other].map((folder) => ({
+      kind: 'project' as const,
+      hostId: null,
+      path: folder,
+      level: 'full' as const,
+    }))
+    await h.window.request('bots.update', { botId: h.botId, changes: { grants } })
+    expect(sessions.gatePasses(id, 'project.register')).toBe(true)
+    expect(sessions.gatePasses(id, 'bot.change')).toBe(false)
+    const project = { path: other, reason: 'Remove from sidebar' }
+    expect(await change(h, id, 'unregister_project', project)).toBe('asked')
+    const keep = { ...project, cleanupGrants: false }
+    expect(await change(h, id, 'unregister_project', keep)).toBe('done')
+  })
+
   it('leaves the project untouched when access is revoked during inspection', async () => {
     const h = await setUp()
     const { bots, sessions } = h.home.host
