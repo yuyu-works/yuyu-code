@@ -4,6 +4,9 @@
 //   Duplicate & Cut/Copy/Paste (`files.copy` / `files.rename`), and Two-Stage Trash -> Permanent Delete (`files.delete`)
 // - Mention in conversation, Copy path / Copy relative path, Open in terminal, and rich LocalFilePreviewSheet.
 
+import type { common } from '@kit.AbilityKit';
+import { HostFileExport } from '../state/HostFileTransfer';
+import { fileExportError, hostFilesCopy } from '../yuyu/YuyuHostFilesText';
 import { backSteps } from '../state/BackSteps';
 import { pasteboard } from '@kit.BasicServicesKit';
 import {
@@ -11,6 +14,7 @@ import {
   fileMatchSpans,
   findEditorMatches,
   foldersAbove,
+  formatDiskBytes,
   isLazyIgnoredFolder,
   isValidProjectRelativePath,
   mediaKindOfPath,
@@ -123,6 +127,9 @@ export struct FilesPage {
   onOpenInTerminal?: (folderRel: string) => void;
   onOpenMediaPath?: (relPath: string) => void;
 
+  private archive?: HostFileExport;
+  @State private archiveBytes: number = -1;
+  @State private archiveError: string = '';
   private editorExit: FileEditorExit = {};
   private projectRevision: number = 0;
   private reviewItems: FileDraftItem[] = [];
@@ -134,7 +141,15 @@ export struct FilesPage {
     this.openProject();
   }
 
+  private closeArchive(): void {
+    this.archive?.close();
+    this.archive = undefined;
+    this.archiveBytes = -1;
+    this.archiveError = '';
+  }
+
   aboutToDisappear(): void {
+    this.closeArchive();
     this.projectReady = false;
     this.projectRevision++;
     this.loadVersion++;
@@ -164,6 +179,7 @@ export struct FilesPage {
   }
 
   private projectChanged(): void {
+    this.closeArchive();
     this.projectReady = false;
     const revision = ++this.projectRevision;
     this.loadVersion++;
@@ -606,6 +622,29 @@ export struct FilesPage {
     return this.store.hostById(this.hostId)?.name ?? (this.zh() ? '这台电脑' : 'this computer');
   }
 
+  private async saveFolder(path: string, revision: number): Promise<void> {
+    if (!this.projectReady || this.projectRevision !== revision || this.archive || this.busy ||
+      !this.store.hostOnline(this.hostId)) return;
+    const host = this.hostId;
+    const project = this.projectPath;
+    const archive = new HostFileExport();
+    this.archive = archive;
+    this.archiveError = '';
+    const current = (): boolean => this.archive === archive && this.projectRevision === revision &&
+      this.hostId === host && this.projectPath === project && this.draftRevision === this.store.fileDraftRevision;
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const error = await archive.saveFolder(context, this.store, host, path, project, current,
+        (bytes: number): void => { if (current()) this.archiveBytes = bytes; });
+      if (current()) this.archiveError = error;
+    } finally {
+      if (this.archive === archive) {
+        this.archive = undefined;
+        this.archiveBytes = -1;
+      }
+    }
+  }
+
   private rowMenu(row: FileTreeRow): MenuElement[] {
     const items: MenuElement[] = [];
     const folder = row.folder ? row.path : parentFolderOf(row.path);
@@ -623,6 +662,11 @@ export struct FilesPage {
       items.push({ value: this.copy().mentionInChat, action: (): void => { this.onMentionPath?.(row.path); } });
     }
     if (!online) return items;
+    if (row.folder && isValidProjectRelativePath(row.path)) {
+      const revision = this.projectRevision;
+      items.push({ value: projectFilesText(this.language).downloadZip,
+        action: (): void => { void this.saveFolder(row.path, revision); } });
+    }
     if (this.onOpenInTerminal !== undefined) {
       items.push({
         value: this.copy().openInTerminal,
@@ -919,6 +963,17 @@ export struct FilesPage {
 
   build() {
     Column({ space: 0 }) {
+      if (this.archiveBytes >= 0) {
+        Row({ space: 12 }) {
+          Text(hostFilesCopy(this.language).hostPacking + ' ' + formatDiskBytes(this.archiveBytes))
+            .fontSize(14).fontColor(this.palette.ink).layoutWeight(1);
+          Button(this.copy().cancel).height(34).fontSize(14).fontColor(this.palette.control)
+            .backgroundColor(this.palette.controlTint).onClick((): void => this.archive?.cancel());
+        }.width('100%').padding({ left: 14, right: 14, top: 8 });
+      } else if (this.archiveError) {
+        Text(fileExportError(this.language, this.archiveError)).fontSize(14)
+          .fontColor(this.palette.dangerStrong).width('100%').padding(10);
+      }
       // Search & actions bar
       Column({ space: 8 }) {
         Row({ space: 8 }) {

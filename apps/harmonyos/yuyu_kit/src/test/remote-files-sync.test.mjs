@@ -31,7 +31,7 @@ test('HostDownloads reassembles unknown-length $stream responses for live file.a
     (stream) => cancelled.push(stream),
   );
 
-  const result = { filename: 'docs.zip', bytes: { $stream: 4 } };
+  const result = { kind: 'granted', archiveName: 'docs.zip', bytes: { $stream: 4 } };
   const placeholders = findStreamPlaceholders(result);
   assert.equal(placeholders.length, 1);
   assert.equal(placeholders[0].stream, 4);
@@ -49,7 +49,33 @@ test('HostDownloads reassembles unknown-length $stream responses for live file.a
   const parsed = parseFileArchiveResult(delivered[0].result);
   assert.ok(parsed);
   assert.equal(parsed.filename, 'docs.zip');
+  assert.equal(parseFileArchiveResult({ filename: 'old.zip', bytes: 'UEs' }).filename, 'old.zip');
   assert.deepEqual(Array.from(decodeBase64Url(parsed.bytesBase64)), [0x50, 0x4b, 0x03, 0x04, 0x00]);
+});
+
+test('a bad archive field, short stream or failed write never delivers a successful ZIP', async () => {
+  const failures = [];
+  const cancelled = [];
+  const written = [];
+  const downloads = new HostDownloads(
+    () => assert.fail('incomplete ZIP'), stream => cancelled.push(stream), undefined,
+    (request, reason) => failures.push([request, reason]),
+  );
+  for (const request of [1, 2, 3]) {
+    downloads.expectArchive(request, async bytes => {
+      written.push([...bytes]);
+      if (request === 3) throw new Error('disk full');
+    });
+    const stream = request * 2;
+    const field = { $stream: stream, size: 2 };
+    const result = request === 1 ? { kind: 'granted', cover: field } : { kind: 'granted', bytes: field };
+    downloads.beginPlaceholders(request, result, findStreamPlaceholders(result));
+    await downloads.append(stream, Uint8Array.of(request));
+    await downloads.end(stream, true);
+  }
+  assert.deepEqual(failures, [[1, 'invalid_message'], [2, 'invalid_message'], [3, 'invalid_message']]);
+  assert.deepEqual(cancelled, [2, 6]);
+  assert.deepEqual(written, [[2], [3]]);
 });
 
 test('MediaProtocol recognizes document kind and isDocumentFilePath matches PDF/Office', () => {
@@ -131,7 +157,9 @@ test('HostAdminProtocol & RemoteFilesSyncProtocol parse and encode unlocked remo
 test('LiveSessions builds exact wire requests for file.read, file.archive, fs.*, forwards.*, and inbox.status', () => {
   const live = new LiveSessions();
   assert.equal(live.readRawFile('a.pdf', '/proj').method, 'file.read');
-  assert.equal(live.archiveFiles(['docs'], '/proj', 'docs.zip').method, 'file.archive');
+  const archive = live.archiveFiles(['docs'], '/proj', 'docs.zip');
+  assert.equal(archive.method, 'file.archive');
+  assert.deepEqual(archive.params, { paths: ['docs'], projectPath: '/proj', archiveName: 'docs.zip' });
   assert.equal(live.fsRoots().method, 'fs.roots');
   assert.equal(live.fsListDir('/Users/a', true).method, 'fs.listDir');
   assert.equal(live.forwardsStatus().method, 'forwards.status');

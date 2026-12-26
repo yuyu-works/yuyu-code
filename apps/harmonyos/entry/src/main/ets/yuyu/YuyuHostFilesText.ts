@@ -1,6 +1,10 @@
 export interface HostFilesCopy {
   hostManageFiles: string;
   hostDownloading: string;
+  hostFolderZip: string;
+  hostSaveZip: string;
+  hostPacking: string;
+  hostArchiveFailed: string;
   hostMissing: string;
   hostFileChanged: string;
   hostReadBusy: string;
@@ -53,6 +57,10 @@ export interface HostFilesCopy {
 const EN: HostFilesCopy = {
   hostManageFiles: 'Files',
   hostDownloading: 'Downloading',
+  hostFolderZip: 'Save folder as ZIP',
+  hostSaveZip: 'Save as ZIP…',
+  hostPacking: 'Packing ZIP…',
+  hostArchiveFailed: 'Couldn’t archive this folder on the host.',
   hostMissing: 'The file no longer exists. Refresh the folder.',
   hostFileChanged: 'The file changed during download. Refresh and try again.',
   hostReadBusy: 'The computer is busy transferring files. Try again later.',
@@ -105,6 +113,10 @@ const EN: HostFilesCopy = {
 const ZH: HostFilesCopy = {
   hostManageFiles: '文件',
   hostDownloading: '正在下载',
+  hostFolderZip: '把文件夹存为 ZIP',
+  hostSaveZip: '存为 ZIP…',
+  hostPacking: '正在打包 ZIP…',
+  hostArchiveFailed: '没能在电脑上打包这个文件夹。',
   hostMissing: '文件已不存在，请刷新文件夹。',
   hostFileChanged: '下载期间文件有变动，请刷新后重试。',
   hostReadBusy: '电脑正在传输其他文件，请稍后重试。',
@@ -161,6 +173,7 @@ export function hostFilesCopy(language: string): HostFilesCopy {
 export function fileExportError(language: string, error: string): string {
   const words = hostFilesCopy(language);
   switch (error) {
+    case 'archiveFailed': return words.hostArchiveFailed;
     case 'hostChanged': return words.hostChanged;
     case 'forbidden': return words.hostForbidden;
     case 'offline': return words.hostReadOffline;

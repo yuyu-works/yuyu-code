@@ -55,6 +55,11 @@ interface CallFailure {
   code?: string;
 }
 
+interface ArchiveReceipt {
+  kind: string;
+  bytes?: string;
+}
+
 interface HostChunk {
   kind: string;
   size: number;
@@ -69,18 +74,18 @@ export function downloadFailure(error: Error): string {
   if (['offline', 'host_offline', 'host_restarted', 'transport'].includes(reason)) return 'offline';
   if (reason === 'Request timed out' || reason === 'timeout') return 'timeout';
   if (['not_found', 'forbidden', 'busy', 'fileChanged', 'localWrite', 'hostChanged',
-    'invalidName', 'unknown_method', 'method_not_found'].includes(reason)) return reason;
+    'archiveFailed', 'invalidName', 'unknown_method', 'method_not_found'].includes(reason)) return reason;
   return 'incomplete';
 }
 
-// One range at a time, so cancellation never needs to buffer or finish the rest of the file.
+// File reads report percentages. A live ZIP has no known length, so it reports bytes written.
 export class HostFileDownload {
   cancelled: boolean = false;
   private stop?: () => void;
   private readonly allowed: () => boolean;
-  private readonly progress: (percent: number) => void;
+  private readonly progress: (value: number) => void;
 
-  constructor(allowed: () => boolean = (): boolean => true, progress: (percent: number) => void = () => {}) {
+  constructor(allowed: () => boolean = (): boolean => true, progress: (value: number) => void = () => {}) {
     this.allowed = allowed;
     this.progress = progress;
   }
@@ -106,6 +111,55 @@ export class HostFileDownload {
     await this.write(sink, bytes);
     if (this.cancelled || !this.allowed()) throw new Error('hostChanged');
     await this.finish(sink, bytes.length);
+  }
+
+  async archive(client: HostSessions, path: string, projectPath: string | undefined, name: string,
+    sink: HostFileSink): Promise<void> {
+    const valid = (): boolean => !this.cancelled && this.allowed();
+    if (!valid()) throw new Error('hostChanged');
+    const request = client.wire.archiveFiles([path], projectPath, name);
+    this.stop = (): void => client.cancelRequest(request.id);
+    let received = 0;
+    let writing: Promise<void> | undefined;
+    let failure = '';
+    const timeout = (): void => client.cancelRequest(request.id, 'Request timed out');
+    let timer = setTimeout(timeout, 120000);
+    const append = async (bytes: Uint8Array): Promise<void> => {
+      if (!valid()) throw new Error('hostChanged');
+      clearTimeout(timer);
+      timer = setTimeout(timeout, 120000);
+      await this.write(sink, bytes);
+      if (!valid()) throw new Error('hostChanged');
+      received += bytes.length;
+      this.progress(received);
+    };
+    try {
+      const response = await client.archive(request, valid, (bytes: Uint8Array): Promise<void> => {
+        writing = append(bytes).catch((error: Error): void => {
+          failure = error.message;
+          throw error;
+        });
+        return writing;
+      });
+      const result = response.result as ArchiveReceipt;
+      if (!valid()) throw new Error('hostChanged');
+      if (result?.kind !== 'granted') throw new Error(result?.kind ?? 'archiveFailed');
+      if (received === 0 && typeof result.bytes === 'string') {
+        const bytes = decodeFlexibleBase64(result.bytes);
+        if (bytes) await append(bytes);
+      }
+      if (received === 0) throw new Error('archiveFailed');
+      await this.finish(sink, received);
+    } catch (error) {
+      if (failure) throw new Error(failure);
+      if ((error as CallFailure).code === 'invalid_params') throw new Error('archiveFailed');
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      this.stop = undefined;
+      // A cancellation can reject the request while a disk write is still using the file.
+      await writing?.catch((): void => {});
+    }
   }
 
   async receive(client: HostSessions, path: string, projectPath: string | undefined, size: number | undefined,
