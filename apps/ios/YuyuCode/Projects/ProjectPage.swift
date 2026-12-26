@@ -21,7 +21,7 @@ struct ProjectPage: View {
   @State private var onScreen = false
   /// What showed when another page covered it, drawn until it is back, so a session streaming in
   /// front does not draw this page again behind it.
-  @State private var covered: [HomeNode]?
+  @State private var covered: HomeProject?
   @State private var status: GitStatus?
   @State private var importing = false
   @State private var editingProject = false
@@ -76,7 +76,7 @@ struct ProjectPage: View {
       if activePath != nil && project == nil {
         ContentUnavailableView("This project is gone", image: .folderSearch)
       } else {
-        page(covered ?? projectNodes)
+        page(covered ?? projectList)
       }
     }
     .onChange(of: activePath) { expandedDates = [] }
@@ -86,7 +86,8 @@ struct ProjectPage: View {
     .failureAlert($failure, title: "Couldn't remove the project")
   }
 
-  private func page(_ nodes: [HomeNode]) -> some View {
+  private func page(_ list: HomeProject) -> some View {
+    let nodes = list.nodes
     let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
     let shown = trimmed.isEmpty ? nodes : nodes.filter { $0.matches(trimmed) }
     // Group a Bot's work before assigning its section, so one batch never splits across dates.
@@ -96,7 +97,7 @@ struct ProjectPage: View {
       if !online { SessionListOffline(host: host) }
       if trimmed.isEmpty { tiles.plainRow() }
       if !nodes.isEmpty {
-        SessionListSearch(query: $query, prompt: Text("Search ^[\(nodes.count) session](inflect: true)"))
+        SessionListSearch(query: $query, prompt: Text("Search ^[\(list.sessionCount) session](inflect: true)"))
       }
       listed(sections, searching: !trimmed.isEmpty)
       if archived > 0 && trimmed.isEmpty { SessionListArchive(count: archived) { pushed = .archived }.plainRow() }
@@ -136,7 +137,7 @@ struct ProjectPage: View {
     }
     .onDisappear {
       onScreen = false
-      covered = nodes
+      covered = list
     }
     .task(id: onScreen ? runs.key(followed(nodes)) : nil) {
       if onScreen { await runs.follow(followed(nodes)) }
@@ -297,7 +298,8 @@ struct ProjectPage: View {
           art: ProjectIconMark(
             icon: choice.project?.icon, size: 18, fallback: .folder(repo: choice.project?.isRepository == true),
             dynamicType: false),
-          value: choice.nodes.isEmpty ? nil : choice.nodes.count.formatted(), on: choice.project?.path == activePath
+          value: choice.sessionCount == 0 ? nil : choice.sessionCount.formatted(),
+          on: choice.project?.path == activePath
         ) { switchProject(to: choice.project?.path) }
       }
   }
@@ -374,7 +376,8 @@ struct ProjectPage: View {
     case .worktrees:
       ProjectWorktreesPage(host: host, worktrees: worktrees)
     case .work(let id):
-      if let row = groups(projectNodes, foldingIn: project?.path).lazy.flatMap(\.rows).first(where: { $0.id == id }) {
+      if let row = groups(projectList.nodes, foldingIn: project?.path).lazy.flatMap(\.rows).first(where: { $0.id == id }
+      ) {
         BotWorkSessionsPage(row: row)
       } else {
         ContentUnavailableView("No sessions yet", image: .chat)
@@ -385,19 +388,20 @@ struct ProjectPage: View {
   }
 
   /// Keep the project's live Bot work visible even when a Bot hides completed work from Home.
-  private var projectNodes: [HomeNode] {
-    let nodes = item.nodes
-    guard let activePath else { return nodes }
-    let listed = Set(nodes.compactMap(\.session?.id))
+  private var projectList: HomeProject {
+    let current = item
+    guard let activePath else { return current }
+    let listed = Set(current.nodes.compactMap(\.session?.id))
     let work = host.summaries.values.filter {
       $0.origin == .botWork && $0.archivedAt == nil && ($0.working || $0.waits) && !$0.scratch
         && $0.projectPath == activePath && !listed.contains($0.id)
     }
-    return nodes
-      + work.map { summary in
-        HomeNode(
-          host: host, core: HomeTreeBuilder.sessionNode(summary, summaries: host.summaries, index: host.homeIndex))
-      }
+    guard !work.isEmpty else { return current }
+    let extra = work.map { summary in
+      HomeNode(host: host, core: HomeTreeBuilder.sessionNode(summary, summaries: host.summaries, index: host.homeIndex))
+    }
+    return HomeProject(
+      host: host, project: current.project, nodes: current.nodes + extra, sessionCount: current.sessionCount)
   }
 
   private var newSessionBar: some View {
