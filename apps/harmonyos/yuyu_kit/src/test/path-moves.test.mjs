@@ -94,7 +94,7 @@ function testClock(t) {
  * this network, and how long it takes to answer a handshake or a ping there. Whatever else it sends
  * comes at once, behind what it sent before; with `everyMs` it sends something that often.
  */
-async function session(t, lines, { everyMs = 0, relay, linkOptions } = {}) {
+async function session(t, lines, { everyMs = 0, relay, linkOptions, trials = false } = {}) {
   const clock = testClock(t);
   const hostKey = await currentCryptoPrimitives().generateX25519KeyPair();
   const key = await currentCryptoPrimitives().generateX25519KeyPair();
@@ -103,7 +103,7 @@ async function session(t, lines, { everyMs = 0, relay, linkOptions } = {}) {
   const addresses = DIRECT in lines ? [{ host: '192.168.1.2', port: 1234 }] : [];
   const named = relay ?? { id: 'a'.repeat(26), urls: origins };
   const f = {
-    lines, id, current: null, standby: null, states: [], answers: false, dials: {}, pinged: [],
+    lines, id, pads: [], trail: [], behind: new Map(), stalls: new Map(), rate: new Map(), current: null, standby: null, states: [], answers: false, dials: {}, pinged: [],
     // What the next pings take longer than that.
     late: [], pass: clock.pass, until: clock.until,
   };
@@ -113,6 +113,8 @@ async function session(t, lines, { everyMs = 0, relay, linkOptions } = {}) {
     const handshake = await NoiseHandshake.create({ role: 'responder', pattern: 'IK', staticKey: hostKey });
     // Nothing of the host comes any more once it `hangs`.
     const round = { path, closed: false, hangs: false, drain: () => onDrain(path) };
+    let paddedAt = 0;
+    let number = 0;
     let frameHandler;
     let closeHandler;
     let channel;
@@ -126,19 +128,29 @@ async function session(t, lines, { everyMs = 0, relay, linkOptions } = {}) {
       if (message.type === 'hello' && message.standby === 'join') {
         f.standby = round;
         round.send({ type: 'standby' });
-      } else if (message.type === 'hello') {
+      } else if (message.type === 'hello' || message.type === 'standby.promote') {
+        f.trail.push(path);
         const previous = f.current;
         f.current = round;
         if (previous !== null && !previous.closed) previous.drop();
         round.send({
-          type: 'welcome', protocol: 4, features: ['bytes', 'standby'],
+          type: 'welcome', protocol: 4, features: ['bytes', 'standby', ...(trials ? ['path-trial'] : [])],
           host: { name: 'Desktop', platform: 'linux', version: '1' },
           device: { id: 'phone' }, addresses, relay: named, resume: 'session',
-          ...(message.resume ? { resumed: { request: 0 } } : {}),
+          ...(message.resume || message.type === 'standby.promote' ? { resumed: { request: 0 } } : {}),
         });
+      } else if (message.type === 'ping' && message.pad) {
+        f.pads.push({ path, pad: message.pad, round, at: Date.now() });
+        const stall = f.stalls.get(path)?.(number++) ?? 0;
+        const delay = message.pad > 1 ? Math.ceil(1000 * message.pad / (f.rate.get(path) ?? Infinity)) : 0;
+        paddedAt = Math.max(paddedAt, Date.now() + f.lines[path] + stall) + delay;
+        after(paddedAt - Date.now(), () => round.send({ type: 'pong', pad: 'x'.repeat(message.pad) }));
       } else if (message.type === 'ping') {
         f.pinged.push(Date.now());
-        after(f.lines[path] + (f.late.shift() ?? 0), () => round.send({ type: 'pong' }));
+        const stall = f.stalls.get(path)?.(number++) ?? 0;
+        after(f.lines[path] + stall + (f.late.shift() ?? 0), () => {
+          round.send({ type: 'pong', behind: f.behind.get(path) });
+        });
       } else if (message.type === 'request' && f.answers) {
         after(f.lines[path], () => round.send({ type: 'response', id: message.id, result: null }));
       }
@@ -244,11 +256,24 @@ test('a session stays on a relay for a slow ping now and then, whatever the host
   for (const everyMs of [0, 2000]) await t.test(`${everyMs} ms`, async t => {
     const f = await session(t, { [RELAY_URL]: 60, [HK]: 20 }, { everyMs });
     await f.pass(60000);
-    for (let i = 0; i < 60; i++) {
+    for (let i = 0; i < 2; i++) {
       f.late.push(500);
       await f.pass(30000);
     }
     assert.deepEqual([f.late.length, f.dials[HK], f.current.path], [0, 1, RELAY_URL]);
+  });
+});
+
+test('recurring stalls merit another comparison but no move to an unproven relay', async t => {
+  for (const everyMs of [0, 2000]) await t.test(`${everyMs} ms`, async t => {
+    const f = await session(t, { [RELAY_URL]: 60, [HK]: 20 }, { everyMs });
+    await f.pass(60000);
+    for (let i = 0; i < 60; i++) {
+      f.late.push(500);
+      await f.pass(30000);
+    }
+    assert.deepEqual([f.late.length, f.current.path], [0, RELAY_URL]);
+    assert.ok(f.dials[HK] > 1 && f.dials[HK] <= 3);
   });
 });
 
@@ -458,4 +483,171 @@ test('a session waits for a desktop that opens while it tries the other relay', 
   desktop.close();
   await f.pass(2000);
   assert.equal(f.current.path, HK);
+});
+
+test('a 300 ms steady relay wins over 230 ms with 15 percent delayed answers', async t => {
+  const f = await session(t, { [RELAY_URL]: 230, [HK]: 300 }, { trials: true });
+  f.stalls.set(RELAY_URL, n => [0, 6, 13].includes(n % 20) ? 500 : 0);
+  await f.pass(300000);
+  assert.equal(f.current.path, HK);
+  assert.ok(f.pads.some(ping => ping.path === RELAY_URL && ping.round !== f.current));
+  assert.ok(f.pads.every(ping => ping.pad === 1));
+  assert.equal(f.trail.length, 2);
+});
+
+test('a backlog moves to a higher observed rate, stays and returns once the demand expires', async t => {
+  const f = await session(t, { [RELAY_URL]: 140, [HK]: 320 }, { trials: true });
+  f.behind.set(RELAY_URL, 25000);
+  f.rate.set(HK, 200000);
+  let busy = true;
+  f.every(4000, () => {
+    if (busy) f.current.send({ type: 'event', event: { type: 'text', text: 'a'.repeat(8000) } });
+  });
+  await f.pass(90000);
+  assert.deepEqual(f.trail, [RELAY_URL, HK]);
+  assert.deepEqual(f.pads.filter(ping => ping.path === HK).map(ping => ping.pad), [1, 16384, 16384, 16384, 16384]);
+  f.behind.clear();
+  await f.pass(15 * 60000);
+  assert.deepEqual(f.trail, [RELAY_URL, HK]);
+  busy = false;
+  await f.pass(55 * 60000);
+  assert.deepEqual(f.trail, [RELAY_URL, HK, RELAY_URL]);
+});
+
+test('two poor paths carrying similar rates do not trade a backlog back and forth for an hour', async t => {
+  const f = await session(t, { [RELAY_URL]: 230, [HK]: 250 }, { trials: true });
+  f.behind.set(RELAY_URL, 25000);
+  f.rate.set(HK, 5800);
+  f.stalls.set(RELAY_URL, n => n % 7 === 0 ? 450 : 0);
+  f.stalls.set(HK, n => n % 6 === 0 ? 450 : 0);
+  f.every(4000, () => f.current.send({ type: 'event', event: { type: 'text', text: 'a'.repeat(20000) } }));
+  await f.pass(60000);
+  assert.equal(f.pads.filter(ping => ping.pad === 16384).length, 4);
+  assert.equal(f.trail.length, 1);
+  await f.pass(59 * 60000);
+  assert.ok(f.trail.length - 1 <= 3);
+});
+
+test('a host without path trials gets no pads and an untried path waits a full minute', async t => {
+  const f = await session(t, { [RELAY_URL]: 300, [HK]: 350 });
+  f.stalls.set(RELAY_URL, () => 500);
+  f.every(500, () => f.current.send({ type: 'event', event: { type: 'text', text: 'a'.repeat(5000) } }));
+  await f.pass(60000);
+  assert.equal(f.current.path, RELAY_URL);
+  assert.ok(f.link.connection.backlogMs >= 20000);
+  await f.pass(20000);
+  f.link.compareSoon(0);
+  await f.pass(1000);
+  assert.equal(f.current.path, HK);
+  assert.equal(f.pads.length, 0);
+});
+
+test('a short trial cannot delay a draining relay or keep sending after the move', async t => {
+  const f = await session(t, { [RELAY_URL]: 300, [HK]: 80 }, { trials: true });
+  await f.pass(3400);
+  assert.ok(f.pads.length > 0);
+  const sent = f.pads.length;
+  f.current.drain();
+  await f.pass(300);
+  assert.equal(f.current.path, HK);
+  await f.pass(6000);
+  assert.equal(f.pads.length, sent);
+});
+
+test('the active trial stops on background, network, account or preference changes', async t => {
+  for (const reason of ['background', 'network', 'pick', 'account']) await t.test(reason, async t => {
+    let choice = null;
+    const f = await session(t, { [RELAY_URL]: 300, [HK]: 80 }, { trials: true, linkOptions: {
+      hasRelayPreference: () => choice !== null,
+      matchesRelayPreference: origin => origin === choice,
+    } });
+    await f.pass(3400);
+    assert.ok(f.pads.length > 0);
+    const round = f.pads[0].round;
+    if (reason === 'background') f.link.setForeground(false);
+    if (reason === 'network') f.link.networkChanged(true);
+    if (reason === 'account') f.link.accountChanged();
+    if (reason === 'pick') {
+      choice = RELAY_URL;
+      f.link.relayChanged(true);
+    }
+    const sent = f.pads.length;
+    await f.pass(50);
+    assert.equal(round.closed, true);
+    assert.equal(f.pads.length, sent);
+    if (reason !== 'network' && reason !== 'account') {
+      await f.pass(10000);
+      assert.equal(f.current.path, RELAY_URL);
+      assert.equal(f.pads.length, sent);
+    }
+  });
+});
+
+test('a revoked relay gets no more pings while the current session continues', async t => {
+  let denied = false;
+  const f = await session(t, { [RELAY_URL]: 300, [HK]: 80 }, {
+    trials: true, linkOptions: { isRelayBarred: origin => denied && origin === HK },
+  });
+  await f.pass(3400);
+  const sent = f.pads.length;
+  assert.ok(sent > 0);
+  denied = true;
+  f.link.relayChanged();
+  await f.pass(6000);
+  assert.equal(f.pads.length, sent);
+  assert.equal(f.current.path, RELAY_URL);
+  assert.equal(f.pads[0].round.closed, true);
+});
+
+test('losing the active connection ends a trial at the next turn and keeps the normal reconnect', async t => {
+  const f = await session(t, { [RELAY_URL]: 300, [HK]: 80 }, { trials: true });
+  await f.pass(3400);
+  assert.ok(f.pads.length > 0);
+  const probing = f.pads[0].round;
+  f.current.drop();
+  await f.pass(1);
+  assert.equal(probing.closed, true);
+  assert.equal(f.link.comparing, false);
+  await f.pass(4500);
+  assert.ok(!f.current.closed);
+});
+
+test('a target removed by the route resolver during a trial gets no more pads or hello', async t => {
+  let allowed = true;
+  const relay = { id: 'a'.repeat(26), urls: [RELAY_URL], own: { url: OWN } };
+  const main = { origin: RELAY_URL, sendsToken: true, pin: null, penaltyMs: 0 };
+  const own = { origin: OWN, sendsToken: false, pin: null, penaltyMs: 0 };
+  const f = await session(t, { [RELAY_URL]: 300, [OWN]: 80 }, {
+    trials: true, relay, linkOptions: {
+      getRelayToken: async () => 'token',
+      resolveRelayTargets: (_relay, { excluding }) => excluding === RELAY_URL ? allowed ? [own] : [] : [main],
+    },
+  });
+  await f.until(() => f.pads.some(ping => ping.path === OWN));
+  const sent = f.pads.length;
+  allowed = false;
+  await f.pass(6000);
+  assert.equal(f.pads.length, sent);
+  assert.equal(f.current.path, RELAY_URL);
+  assert.equal(f.pads[0].round.closed, true);
+});
+
+test('a drain or late heartbeat skips the trial without restarting a handshake', async t => {
+  for (const reason of ['drain', 'heartbeat']) await t.test(reason, async () => {
+    const f = await session(t, { [RELAY_URL]: 300, [HK]: 800 }, { trials: true });
+    await f.until(() => f.dials[HK] === 1);
+    await f.pass(500);
+    if (reason === 'drain') f.current.drain();
+    else {
+      f.current.hangs = true;
+      f.link.connection.probe();
+      await f.pass(10);
+      assert.ok(f.link.connection.isPingPending);
+      f.link.compareEarly(f.link.connection);
+    }
+    await f.pass(350);
+    assert.equal(f.dials[HK], 1);
+    assert.equal(f.current.path, HK);
+    assert.equal(f.pads.length, 0);
+  });
 });
