@@ -1,6 +1,39 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Your last activity may have been interrupted": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上次操作可能中断"
+          }
+        }
+      }
+    },
+    "iOS recorded an app crash": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iOS 记录到应用崩溃"
+          }
+        }
+      }
+    },
+    "A draft is ready on this device. Review it before sending or exporting.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本机已准备好草稿，查看后可发送或导出。"
+          }
+        }
+      }
+    },
     "Update on your computer.": {
       "extractionState": "manual",
       "localizations": {

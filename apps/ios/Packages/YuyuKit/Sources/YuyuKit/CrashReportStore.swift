@@ -1,70 +1,281 @@
 import Foundation
 import Observation
 
-/// The crash reports kept for review, shared by all windows.
+/// Shared by all windows. Only coarse activity, dates and versions survive a relaunch.
 @MainActor @Observable
 public final class CrashReportStore {
+  public enum Activity: String, Codable, Sendable {
+    case foreground, artifact, webStopped
+  }
+
+  private struct Mark: Codable {
+    let activity: Activity
+    let date: Date
+    let version: String
+    let system: String
+  }
+
+  private struct Interruption: Codable {
+    let id: String
+    let mark: Mark
+    let reopened: Date
+    var sent = false
+
+    // MetricKit gives the end of a reporting interval, not necessarily the time of exit.
+    func overlaps(_ end: Date) -> Bool {
+      end >= mark.date.addingTimeInterval(-1) && end <= reopened
+    }
+  }
+
+  private struct Journal: Codable {
+    var active: Mark?
+    var interruptions: [Interruption] = []
+    var seen: Set<String> = []
+    var reported: Set<String> = []
+  }
+
+  public struct Draft: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let activity: Activity?
+    public let date: Date
+    public let diagnostics: [URL]
+    let version: String
+    let system: String
+    let device: String
+
+    public func description(includingFiles: Bool, note: String = "") -> String {
+      var lines: [String] = []
+      let stamp = date.ISO8601Format()
+      if let activity {
+        lines.append(ty("The previous activity may have been interrupted."))
+        switch activity {
+        case .foreground: lines.append(ty("The app was in the foreground at \(stamp)."))
+        case .artifact: lines.append(ty("An artifact was open at \(stamp)."))
+        case .webStopped: lines.append(ty("Web content stopped while viewing an artifact at \(stamp)."))
+        }
+      } else {
+        lines.append(ty("iOS recorded a crash in the reporting period ending \(stamp)."))
+      }
+      lines.append(ty("Reporting device: \(device), \(system), app \(version)."))
+      if diagnostics.isEmpty {
+        lines.append(ty("No matching iOS crash report or stack trace is available."))
+      } else if includingFiles {
+        lines.append(ty("The iOS crash report for this period is attached."))
+      } else {
+        lines.append(ty("An iOS crash report is available. No stack trace is attached."))
+      }
+      let extra = note.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !extra.isEmpty { lines.append(extra) }
+      return lines.joined(separator: "\n")
+    }
+  }
+
   public struct Review: Sendable {
     public let files: [URL]
+    public let description: String
     public let sent: @MainActor @Sendable () -> Void
+
+    public func writeDescription(to folder: URL) throws {
+      try Data(description.utf8).write(to: folder.appending(path: "description.txt"))
+    }
   }
 
   private let folder: URL
   private let defaults: UserDefaults
+  private let now: () -> Date
+  private var journal = Journal()
+  private var version = ""
+  private var system = ""
+  private var device = ""
+  private var started = false
+  private var showing: String?
+  private static let kept: TimeInterval = 7 * 24 * 3600
+  private var journalURL: URL { folder.appending(path: "activity.plist") }
+  public private(set) var files: [URL] = []
 
-  public init(folder: URL, defaults: UserDefaults) {
+  public init(folder: URL, defaults: UserDefaults, now: @escaping () -> Date = { .now }) {
     self.folder = folder
     self.defaults = defaults
+    self.now = now
   }
 
-  public func review(includingFiles: Bool) -> Review {
-    Review(files: includingFiles ? files : []) { [self] in
-      if includingFiles { sent() }
+  /// Consume the previous process's mark only once, even when another scene connects.
+  public func start(version: String, system: String, device: String) {
+    guard !started else { return }
+    self.version = version
+    self.system = system
+    self.device = device
+    do {
+      journal = try PropertyListDecoder().decode(Journal.self, from: Data(contentsOf: journalURL))
+    } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+      journal = Journal()
+    } catch {
+      // Protected data may not be available yet. Do not overwrite it.
+      load()
+      return
+    }
+    started = true
+    let date = now()
+    if let mark = journal.active, mark.version == version, mark.system == system,
+      date >= mark.date, date.timeIntervalSince(mark.date) < Self.kept
+    {
+      journal.interruptions.insert(Interruption(id: UUID().uuidString, mark: mark, reopened: date), at: 0)
+      journal.interruptions = Array(journal.interruptions.prefix(8))
+    }
+    journal.active = nil
+    load()
+    save()
+  }
+
+  /// Called for the aggregate app phase, never for the departure of an individual window.
+  public func record(_ activity: Activity?) {
+    guard started, journal.active?.activity != activity else { return }
+    if activity == .webStopped && journal.active?.activity != .artifact { return }
+    journal.active = activity.map { Mark(activity: $0, date: now(), version: version, system: system) }
+    save()
+  }
+
+  private func save() {
+    guard started else { return }
+    do {
+      try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+      try PropertyListEncoder().encode(journal).write(
+        to: journalURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    } catch {
+      // Keep the last complete journal and retry on the next transition.
+      return
     }
   }
 
-  /// The kept reports, newest first.
-  public private(set) var files: [URL] = []
-  /// A report came that the notice has not been closed for.
-  public private(set) var notice = false
+  /// The optional report for this period can arrive after the draft has been opened or even sent.
+  private var drafts: [Draft] {
+    var pending = journal.interruptions.filter { !$0.sent }.map { event in
+      Draft(
+        id: event.id, activity: event.mark.activity, date: event.mark.date,
+        diagnostics: files.filter { event.overlaps(Self.end($0)) },
+        version: event.mark.version, system: event.mark.system, device: device)
+    }
+    for file in files
+    where !journal.reported.contains(file.lastPathComponent)
+      && !pending.contains(where: { $0.diagnostics.contains(file) })
+    {
+      pending.append(
+        Draft(
+          id: file.lastPathComponent, activity: nil, date: Self.end(file), diagnostics: [file],
+          version: version, system: system, device: device))
+    }
+    return pending.sorted { $0.date > $1.date }
+  }
 
-  private static let seenKey = "crashNoticeSeen"
-  private static let kept: TimeInterval = 7 * 24 * 3600
+  public var draft: Draft? {
+    if let showing, let current = draft(id: showing) { return current }
+    return drafts.first
+  }
+
+  public func draft(id: String) -> Draft? { drafts.first { $0.id == id } }
+  public var notice: Bool { showing != nil }
+
+  /// Mark the notice seen when visible, not while covered by the lock or waiting behind a toast.
+  public func presented() {
+    guard let showing, !journal.seen.contains(showing) else { return }
+    journal.seen.insert(showing)
+    save()
+  }
+
+  public func closeNotice() {
+    presented()
+    showing = nil
+  }
+
+  public func review(includingFiles: Bool, draft: Draft? = nil, note: String = "") -> Review {
+    let selected = includingFiles ? (draft?.diagnostics ?? files) : []
+    let description =
+      draft?.description(includingFiles: includingFiles, note: note)
+      ?? note.trimmingCharacters(in: .whitespacesAndNewlines)
+    let id = draft?.id
+    return Review(files: selected, description: description) { [self] in
+      sent(id: id, files: selected)
+    }
+  }
+
+  public var sentStamps: Set<String> { Set(defaults.stringArray(forKey: "crashReportsSent") ?? []) }
+
+  private func sent(id: String?, files selected: [URL]) {
+    if let id, let index = journal.interruptions.firstIndex(where: { $0.id == id }) {
+      journal.interruptions[index].sent = true
+    }
+    if let id, selected.isEmpty, files.contains(where: { $0.lastPathComponent == id }) {
+      journal.reported.insert(id)
+    }
+    let names = selected.map(\.lastPathComponent)
+    let sent = (defaults.stringArray(forKey: "crashReportsSent") ?? []).filter { !names.contains($0) }
+    defaults.set(Array((sent + names).suffix(50)), forKey: "crashReportsSent")
+    for file in selected where files.contains(file) { try? FileManager.default.removeItem(at: file) }
+    files.removeAll { selected.contains($0) }
+    if showing == id || names.contains(showing ?? "") { showing = nil }
+    save()
+  }
+
+  /// Keep the original second-resolution names as aliases across upgrades.
+  public func keep(ended: Date, json: Data) throws {
+    let age = now().timeIntervalSince(ended)
+    guard age >= 0, age < Self.kept else { return }
+    let seconds = ended.timeIntervalSince1970
+    let legacy = "crash-\(Int(seconds)).json"
+    let name = "crash-\(seconds).json"
+    let manager = FileManager.default
+    guard
+      ![legacy, name].contains(where: {
+        sentStamps.contains($0) || manager.fileExists(atPath: folder.appending(path: $0).path)
+      })
+    else { return }
+    try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+    try json.write(to: folder.appending(path: name), options: .atomic)
+    load()
+  }
+
+  private static func end(_ url: URL) -> Date {
+    let name = url.deletingPathExtension().lastPathComponent
+    return Date(timeIntervalSince1970: TimeInterval(name.dropFirst("crash-".count)) ?? 0)
+  }
 
   public func load() {
     let manager = FileManager.default
-    let found =
-      (try? manager.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey]))
-      ?? []
-    let now = Date.now
-    var kept: [(URL, Date)] = []
-    for url in found where url.pathExtension == "json" {
-      let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? now
-      if now.timeIntervalSince(date) > Self.kept { try? manager.removeItem(at: url) } else { kept.append((url, date)) }
+    let date = now()
+    let before = journal.interruptions.count
+    journal.interruptions.removeAll { date.timeIntervalSince($0.mark.date) >= Self.kept }
+    if let found = try? manager.contentsOfDirectory(
+      at: folder, includingPropertiesForKeys: [.contentModificationDateKey])
+    {
+      let sent = sentStamps
+      let previous = defaults.double(forKey: "crashNoticeSeen")
+      var kept: [URL] = []
+      for file in found where file.pathExtension == "json" && file.lastPathComponent.hasPrefix("crash-") {
+        let end = Self.end(file)
+        guard end.timeIntervalSince1970 > 0, end <= date else { continue }
+        if date.timeIntervalSince(end) >= Self.kept || sent.contains(file.lastPathComponent) {
+          try? manager.removeItem(at: file)
+          continue
+        }
+        if previous > 0,
+          let modified = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+          modified.timeIntervalSince1970 <= previous
+        {
+          journal.reported.insert(file.lastPathComponent)
+        }
+        kept.append(file)
+      }
+      files = kept.sorted { Self.end($0) > Self.end($1) }
+      journal.reported.formIntersection(files.map(\.lastPathComponent))
     }
-    files = kept.sorted { $0.1 > $1.1 }.map(\.0)
-    let newest = kept.map(\.1).max()
-    let seen = defaults.double(forKey: Self.seenKey)
-    notice = newest.map { $0.timeIntervalSince1970 > seen } ?? false
-  }
-
-  /// The notice was closed or followed: it shows again only for a later crash.
-  public func closeNotice() {
-    defaults.set(Date.now.timeIntervalSince1970, forKey: Self.seenKey)
-    notice = false
-  }
-
-  /// The reports sent already, by file name, so iOS handing them again keeps none.
-  public private(set) var sentStamps: Set<String> {
-    get { Set(defaults.stringArray(forKey: "crashReportsSent") ?? []) }
-    set { defaults.set(Array(newValue.suffix(50)), forKey: "crashReportsSent") }
-  }
-
-  /// Forgets the reports once they were sent.
-  private func sent() {
-    sentStamps.formUnion(files.map(\.lastPathComponent))
-    files.forEach { try? FileManager.default.removeItem(at: $0) }
-    files = []
-    closeNotice()
+    let pending = drafts
+    journal.seen.formIntersection(pending.map(\.id) + journal.interruptions.map(\.id))
+    if before != journal.interruptions.count { save() }
+    if let showing, pending.contains(where: { $0.id == showing }) { return }
+    showing =
+      pending.first { item in
+        !journal.seen.contains(item.id)
+          && (item.activity != nil || !journal.interruptions.contains { $0.overlaps(item.date) })
+      }?.id
   }
 }

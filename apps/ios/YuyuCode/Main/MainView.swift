@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// The four tabs, on iPhone and at the foot of the list on iPad: Home, Library, Routines and
 /// Computers. You is pushed from the account's picture and Usage from the ring on Home's bar.
@@ -171,6 +171,15 @@ struct MainView: View {
   @Environment(\.horizontalSizeClass) private var sizeClass
   @State private var hasSyncedSizeClass = false
   @State private var bars = BottomBars()
+  @Environment(\.scenePhase) private var scenePhase
+
+  private var showCrashNotice: Bool {
+    guard !app.isSample, !app.lock.locked, scenePhase == .active, app.toast == nil,
+      !app.requests.sheet, app.pairing == nil, app.remoteDesktop == nil, app.teams.flow == nil
+    else { return false }
+    if case .phoneReport = app.paths[.home]?.last { return false }
+    return CrashReports.shared.store.notice
+  }
 
   private static let workbenchGridBuilder = TabletWorkbenchGridBuilder { session, onSelect in
     AnyView(TabletSessionWorkbenchGrid(session: session, onSelectPanel: onSelect))
@@ -193,16 +202,15 @@ struct MainView: View {
     }
     .measuresWindowBottom(bars)
     .overlay(alignment: .bottom) {
-      if CrashReports.shared.store.notice && app.toast == nil
-        && (app.paths[.home]?.isEmpty ?? true)
-      {
+      if showCrashNotice {
         CrashNotice()
+          .onAppear { CrashReports.shared.store.presented() }
           .padding(.horizontal, 16)
           .aboveTabBar(otherwise: 24)
           .transition(.move(edge: .bottom).combined(with: .opacity))
       }
     }
-    .animation(.snappy, value: CrashReports.shared.store.notice)
+    .animation(.snappy, value: showCrashNotice)
     .overlay(alignment: .bottom) {
       if let toast = app.toast {
         ToastView(toast: toast) { app.toast = nil }
@@ -306,7 +314,7 @@ extension MainView {
   }
 }
 
-/// The note after Kettu quit unexpectedly, once: Report a problem, or close it.
+/// A local draft is available even when iOS has not supplied a diagnostic.
 private struct CrashNotice: View {
   @Environment(AppModel.self) private var app
 
@@ -314,19 +322,28 @@ private struct CrashNotice: View {
     HStack(alignment: .top, spacing: 11) {
       Tile(icon: .alert, tone: .warn, size: .small)
       VStack(alignment: .leading, spacing: 2) {
-        Text("Kettu quit unexpectedly last time")
-          .font(.system(size: 15, weight: .semibold))
-          .foregroundStyle(Palette.ink)
-          .lineLimit(1)
-        Text("Send the diagnostic log to help fix it.")
+        Group {
+          if CrashReports.shared.store.draft?.activity == nil {
+            Text("iOS recorded an app crash", tableName: "Yuyu")
+          } else {
+            Text("Your last activity may have been interrupted", tableName: "Yuyu")
+          }
+        }
+        .font(.subheadline.weight(.semibold))
+        .foregroundStyle(Palette.ink)
+        .fixedSize(horizontal: false, vertical: true)
+        Text("A draft is ready on this device. Review it before sending or exporting.", tableName: "Yuyu")
           .font(Typography.facts)
           .foregroundStyle(Palette.ink3)
           .fixedSize(horizontal: false, vertical: true)
-        Button("Report a problem") { app.open(.phoneReport(crash: true)) }
-          .font(.system(size: 14.5, weight: .medium))
-          .foregroundStyle(Palette.primaryInk)
-          .buttonStyle(.plain)
-          .padding(.top, 2)
+        Button("Report a problem") {
+          CrashReports.shared.store.closeNotice()
+          app.open(.phoneReport(crash: true))
+        }
+        .font(.system(size: 14.5, weight: .medium))
+        .foregroundStyle(Palette.primaryInk)
+        .buttonStyle(.plain)
+        .padding(.top, 2)
       }
       .frame(maxWidth: .infinity, alignment: .leading)
       Button {
@@ -335,7 +352,7 @@ private struct CrashNotice: View {
         Image(icon: .close)
           .font(.system(size: 16))
           .foregroundStyle(Palette.ink3)
-          .frame(width: 28, height: 28)
+          .frame(width: 44, height: 44)
           .contentShape(Circle())
       }
       .buttonStyle(.plain)

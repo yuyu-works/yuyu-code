@@ -24,6 +24,9 @@
     private static var signedIn: Bool { name == "you" }
     private static var page: String? { UserDefaults.standard.string(forKey: "KettuGalleryPage") }
 
+    /// A fresh, signed-out simulator can exercise review and export without any computers.
+    static var interrupted: Bool { name == "you-signedout" && page == "interrupted" }
+
     private static let jp = "https://jp.relay.example"
     private static let hk = "https://hk.relay.example"
     private static let shared = "https://203.0.113.7:24443"
@@ -33,6 +36,7 @@
     private static let ids = keys.map { Relay.hostId(publicKey: $0) }
 
     static func hosts() -> [HostModel] {
+      if interrupted { return [] }
       let base = ComputersGallery.answers()
       return [
         HostModel(

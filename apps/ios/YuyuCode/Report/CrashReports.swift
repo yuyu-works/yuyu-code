@@ -1,7 +1,7 @@
 import Foundation
-import YuyuKit
 import MetricKit
-import Observation
+import UIKit
+import YuyuKit
 import os
 
 /// Transfers immutable MetricKit diagnostic payload snapshots across threads to the dedicated
@@ -10,24 +10,58 @@ private nonisolated struct UncheckedDiagnosticPayloads: @unchecked Sendable {
   let payloads: [MXDiagnosticPayload]
 }
 
-/// The crash reports iOS hands this app at its next launch, kept until they are sent or a week has
-/// passed: where Kettu stopped, with no messages, code or keys. Home says once that it quit.
-@Observable
+/// The app's foreground mark and the independent crash diagnostics delivered by iOS.
 final class CrashReports: NSObject, MXMetricManagerSubscriber {
   static let shared = CrashReports()
 
-  let store = CrashReportStore(folder: CrashReports.folder, defaults: .standard)
-  private static let kept: TimeInterval = 7 * 24 * 3600
-
-  nonisolated static var folder: URL {
-    URL.applicationSupportDirectory.appending(path: "crash-reports", directoryHint: .isDirectory)
-  }
+  let store: CrashReportStore = {
+    #if DEBUG
+      if YouGallery.interrupted {
+        let name = UUID().uuidString
+        let directory = FileManager.default.temporaryDirectory.appending(path: name, directoryHint: .isDirectory)
+        let defaults = UserDefaults(suiteName: name)!
+        let previous = CrashReportStore(folder: directory, defaults: defaults)
+        previous.start(
+          version: AboutView.versionAndBuild, system: UIDevice.current.canonicalPlatform, device: UIDevice.current.model
+        )
+        previous.record(.artifact)
+        previous.record(.webStopped)
+        return CrashReportStore(folder: directory, defaults: defaults)
+      }
+    #endif
+    return CrashReportStore(
+      folder: URL.applicationSupportDirectory.appending(path: "crash-reports", directoryHint: .isDirectory),
+      defaults: .standard)
+  }()
+  private var started = false
 
   func start() {
+    guard !started else { return }
+    started = true
+    restore(nil)
+    #if DEBUG
+      if YouGallery.interrupted { return }
+    #endif
+    let center = NotificationCenter.default
+    center.addObserver(
+      forName: Notification.Name("YuyuVisibleArtifactWebStopped"), object: nil, queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated { self?.store.record(.webStopped) }
+    }
+    center.addObserver(
+      self, selector: #selector(restore), name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
+    center.addObserver(
+      self, selector: #selector(leaving), name: UIApplication.willTerminateNotification, object: nil)
     MXMetricManager.shared.add(self)
-    store.load()
     serializeAndKeep(MXMetricManager.shared.pastDiagnosticPayloads)
   }
+
+  @objc private func restore(_ notification: Notification?) {
+    store.start(
+      version: AboutView.versionAndBuild, system: UIDevice.current.canonicalPlatform, device: UIDevice.current.model)
+  }
+
+  @objc private func leaving(_ notification: Notification) { store.record(nil) }
 
   nonisolated func didReceive(_ payloads: [MXDiagnosticPayload]) {
     serializeAndKeep(payloads)
@@ -54,21 +88,12 @@ final class CrashReports: NSObject, MXMetricManagerSubscriber {
   }
 
   private func keep(_ crashes: [(ended: Date, json: Data)]) {
-    guard !crashes.isEmpty else { return }
-    do {
-      try FileManager.default.createDirectory(at: Self.folder, withIntermediateDirectories: true)
-      for crash in crashes {
-        let file = Self.folder.appending(path: "crash-\(Int(crash.ended.timeIntervalSince1970)).json")
-        // iOS hands the past ones again on each launch; one kept or sent already stays as it is.
-        guard Date.now.timeIntervalSince(crash.ended) < Self.kept,
-          !FileManager.default.fileExists(atPath: file.path()), !store.sentStamps.contains(file.lastPathComponent)
-        else { continue }
-        try crash.json.write(to: file, options: .atomic)
+    for crash in crashes {
+      do {
+        try store.keep(ended: crash.ended, json: crash.json)
+      } catch {
+        Logger(subsystem: "com.anzhiyu.yuyucode.ios", category: "crash").error("Could not keep a crash report")
       }
-    } catch {
-      Logger(subsystem: "com.anzhiyu.yuyucode.ios", category: "crash").error(
-        "Could not keep a crash report: \(error.localizedDescription)")
     }
-    store.load()
   }
 }
