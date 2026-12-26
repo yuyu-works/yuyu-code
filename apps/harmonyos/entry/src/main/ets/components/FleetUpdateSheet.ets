@@ -135,6 +135,7 @@ export struct FleetUpdateSheet {
 
   private phaseLabel(host: FleetHostSnapshot): string {
     const s = hostAdminStrings(this.language);
+    if (host.phase === 'downloading' && this.store.hostUpdateAccepted(host.id)) return s.updateProcessing;
     switch (host.phase) {
       case 'checking': return s.updateChecking;
       case 'available': return host.targetVersion ? `v${host.targetVersion}` : s.updateAvailableLabel;
@@ -217,7 +218,7 @@ export struct FleetUpdateSheet {
       }
       .width('100%');
 
-      if (item.phase === 'downloading') {
+      if (item.phase === 'downloading' && !this.store.hostUpdateAccepted(item.id)) {
         Stack({ alignContent: Alignment.Start }) {
           Row().width('100%').height(4).borderRadius(2).backgroundColor(this.palette.subtle);
           Row().width(`${item.downloadPercent}%`).height(4).borderRadius(2).backgroundColor(this.palette.control);
@@ -268,7 +269,7 @@ export struct FleetUpdateSheet {
           .fontColor(this.palette.warning);
       }
 
-      if (item.phase === 'waitingForIdle' || item.phase === 'downloading') {
+      if (item.phase === 'waitingForIdle' || (item.phase === 'downloading' && !this.store.hostUpdateAccepted(item.id))) {
         Row() {
           Text(hostAdminStrings(this.language).updateCancel)
             .fontSize(scaledFont(12, this.textSizeIndex))

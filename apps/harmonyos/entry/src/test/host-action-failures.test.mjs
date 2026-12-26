@@ -597,6 +597,33 @@ test('update cancellation tracks a download or idle wait, allowing progress on t
   }
 });
 
+test('accepted updates show progress on the single page until the next phase', async () => {
+  const accepted = { ...READY, requestId: 'r1', initiator: started.initiator, phase: 'accepted' };
+  for (const [type, status, label] of [
+    [HostUpdatesPage, READY, copy.updateRestartToInstall],
+    [FleetUpdateSheet, READY, copy.fleetUpdateAll],
+    [HostUpdatesPage, prompt, copy.updateRestartNow],
+  ]) {
+    const mac = await paired(status);
+    const page = await show(HostUpdatesPage, mac);
+    const first = type === HostUpdatesPage ? page : await show(type, mac);
+    mac.updateReply = accepted;
+    await press(first, label);
+    assert.equal(mac.store.hostUpdateBusy('h1'), false);
+    const again = controls(page).find(c => c.label === copy.updateRestartToInstall);
+    if (again) await press(page, copy.updateRestartToInstall);
+    assert.deepEqual(mac.asked, [status === prompt ? 'updates.confirm' : 'updates.restart']);
+    assert.equal(again, undefined);
+    assert.ok(textOn(page).includes(copy.updateProcessing));
+    if (type === FleetUpdateSheet) {
+      assert.ok(textOn(first).includes(copy.updateProcessing));
+      assert.ok(!controls(first).some(c => c.label === copy.fleetUpdateAll || c.label === copy.updateCancel));
+    }
+    statusEvent(mac, READY);
+    assert.ok(controls(page).some(c => c.label === copy.updateRestartToInstall));
+  }
+});
+
 test('update actions share one pending call per computer across both pages', async () => {
   for (const [status, label, method] of [
     [READY, copy.updateRestartToInstall, 'restart'], [AVAILABLE, copy.updateDownloadNow, 'download'],

@@ -179,7 +179,8 @@ export struct HostUpdatesPage {
                 .alignItems(HorizontalAlign.Start)
                 .layoutWeight(1);
 
-                if (!this.restartTimedOut && (trackerIsRestarting(this.tracker()) || this.checking ||
+                if (!this.restartTimedOut && (this.store.hostUpdateAccepted(this.hostId) ||
+                  trackerIsRestarting(this.tracker()) || this.checking ||
                   this.status()?.stateKind === 'checking' || this.status()?.stateKind === 'downloading')) {
                   TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 18 });
                 }
@@ -209,6 +210,9 @@ export struct HostUpdatesPage {
                       .fontColor(this.palette.primaryInk).backgroundColor(this.palette.control)
                       .onClick(this.retryRestartConnection());
                   }
+                } else if (this.store.hostUpdateAccepted(this.hostId)) {
+                  Text(hostAdminStrings(this.strings.language).updateProcessing)
+                    .fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontColor(this.palette.control);
                 } else if (effectiveUpdatePhase(this.status()!) === 'restarting' || trackerIsRestarting(this.tracker())) {
                   Text(hostAdminStrings(this.strings.language).updateRestarting)
                     .fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontColor(this.palette.control);
@@ -299,7 +303,8 @@ export struct HostUpdatesPage {
                     .fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontColor(this.palette.ink2);
                 }
 
-                if (updateCanCancel(this.status()!, this.store.deviceIdForHost(this.hostId)) &&
+                if (!this.store.hostUpdateAccepted(this.hostId) &&
+                  updateCanCancel(this.status()!, this.store.deviceIdForHost(this.hostId)) &&
                   (this.status()!.confirmation === undefined || this.status()!.confirmation!.choices.includes('cancel'))) {
                   Button(hostAdminStrings(this.strings.language).updateCancel)
                     .width('100%').height(38).borderRadius(12).fontSize(scaledFont(13.5, this.store.textSizeIndex))

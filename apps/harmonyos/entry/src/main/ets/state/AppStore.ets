@@ -15418,6 +15418,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return this.hostUpdateCalls.has(hostId);
   }
 
+  hostUpdateAccepted(hostId: string): boolean {
+    return this.hostUpdateTrackersByHost[hostId]?.status?.phase === 'accepted';
+  }
+
   private beginHostUpdate(hostId: string): (() => boolean) | undefined {
     if (this.hostUpdateBusy(hostId)) return undefined;
     const token = this.hostUpdatesRevision + 1;
