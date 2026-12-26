@@ -15,7 +15,7 @@ const SMOOTH_STEP_GAP_MS = 250
 /** The thread itself, less what is typed in or has a zoom of its own. */
 const CONVERSATION = '[data-kettu-region="thread"]'
 const OWN_WHEEL =
-  'input, textarea, select, [contenteditable="true"], [role="textbox"], .xterm, .react-flow, [data-sheet-zoom]'
+  'input, textarea, select, [contenteditable="true"], [role="textbox"], .xterm, .react-flow, [data-sheet-zoom], canvas[data-remote-control]'
 
 export interface WheelMove {
   deltaY: number
@@ -71,9 +71,14 @@ function isNotch(move: WheelMove, mac: boolean): boolean {
     const pixels = Math.abs(move.deltaY) * move.pixelRatio
     return Math.abs(pixels - Math.round(pixels)) > 6e-5
   }
-  const count = Math.abs(move.wheelDeltaY) * move.zoom
+  return wheelNotches(move.wheelDeltaY, move.zoom) > 0
+}
+
+/** Number of notches in a Windows wheel event, or zero for smooth scrolling. */
+export function wheelNotches(wheelDeltaY: number, zoom: number): number {
+  const count = Math.abs(wheelDeltaY) * zoom
   const notches = Math.round(count / NOTCH)
-  return notches > 0 && Math.abs(count - notches * NOTCH) <= move.zoom
+  return notches > 0 && Math.abs(count - notches * NOTCH) <= zoom ? notches : 0
 }
 
 /** Adds one wheel event to the turn under way, and says which way it steps the zoom, if it does. */

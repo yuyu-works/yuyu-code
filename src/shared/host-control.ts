@@ -878,6 +878,7 @@ export type HostToMain =
       projectPath: string
       /** A tab of the user's they just allowed the agent. */
       allowTab?: string
+      allowTabOnce?: string
       /** 用户刚刚批准切换的外部浏览器目标 ID。 */
       allowTarget?: string
       /** 用户刚刚批准的单次本地文件上传审批令牌。 */

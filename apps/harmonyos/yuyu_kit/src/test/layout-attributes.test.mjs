@@ -5,7 +5,7 @@ import { devicePreviewText } from '../../../entry/src/main/ets/yuyu/YuyuDeviceTe
 import { hostFilesCopy } from '../../../entry/src/main/ets/yuyu/YuyuHostFilesText.ts';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
-import { blankComments, closing } from './host-contract.mjs';
+import { blankComments, closing, split } from './host-contract.mjs';
 import { all, controls, load, open, sheetsIn, textOn } from './ets-page.mjs';
 import * as kit from '../main/ets/index.ts';
 import { yuyuUiCopy } from '../../../entry/src/main/ets/yuyu/YuyuUiCopy.ts';
@@ -208,4 +208,49 @@ test('HostViewPage icon picker sheet uses two-way binding and clears iconPickerP
   assert.ok(textOn(page).includes('Files'));
   page.strings = { language: 'zh-CN' };
   assert.ok(textOn(page).includes('文件'));
+});
+
+// Ignore method bodies and callback parameters. In a function type the arrow is not an initializer.
+function uninitializedFields(source) {
+  const code = blankComments(source);
+  const found = [];
+  for (const match of code.matchAll(/^[ \t]*(?:export\s+)?struct\s+(\w+)\s*\{/gm)) {
+    const start = match.index + match[0].length;
+    const body = code.slice(start, closing(code, start - 1));
+    const fields = body.replace(/(@\w+(?:\([^)]*\))?)\s*\n\s*/g, '$1 ');
+    for (const field of split(fields, ';\n')) {
+      const name = /^(?:(?:private|public|protected|readonly|static)\s+)*([\w$]+)\s*:/.exec(field);
+      if (name && !/=(?!>)/.test(field)) found.push(match[1] + '.' + name[1]);
+    }
+  }
+  return found;
+}
+
+test('plain ArkUI struct fields have initializers or explicit optional or definite assignment markers', () => {
+  assert.deepEqual(uninitializedFields(`
+    struct Example {
+      @Require
+      rpc: Caller;
+      private count: number;
+      onClose: () => void;
+      title?: string;
+      value!: number;
+      private save: (
+        done: boolean
+      ) => void = () => {};
+      private text(): string { return 'value'; }
+      build() { Widget({ title: 'example' }) }
+    }
+  `), ['Example.count', 'Example.onClose']);
+
+  const found = [];
+  for (const root of [ets, new URL('../main/ets/', import.meta.url)]) {
+    for (const name of readdirSync(root, { recursive: true })) {
+      if (!name.endsWith('.ets')) continue;
+      for (const field of uninitializedFields(readFileSync(new URL(name, root), 'utf8'))) {
+        found.push(name + ' ' + field);
+      }
+    }
+  }
+  assert.deepEqual(found, []);
 });
