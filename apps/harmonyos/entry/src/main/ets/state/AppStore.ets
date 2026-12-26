@@ -14873,10 +14873,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (!this.hostOnline(hostId)) {
       const saved = this.savedHosts.get(hostId);
       if (saved === undefined) throw new Error('offline');
+      const pairing = this.hostPairingKey(hostId);
       const updated = this.copyOfHost(saved, saved.name, name === saved.name ? undefined : name);
-      // Said to be saved only once it is.
       await LiveHost.updatePairedHost(updated);
-      this.showRenamedHost(updated);
+      if (this.savedHosts.has(hostId) && this.hostPairingKey(hostId) === pairing) this.showRenamedHost(updated);
       return 'this_device';
     }
     const client = this.requireHostClient(hostId);

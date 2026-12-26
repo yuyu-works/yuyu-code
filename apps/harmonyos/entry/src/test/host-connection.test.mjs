@@ -324,7 +324,7 @@ function storeFixture() {
   f.LiveHost = LiveHost;
   const deps = { ...kit, ...languageSync, ...drafts,
     PreferencesDraftStorage: class { read() { return ''; } async write() {} },
-    currentHostStorageScope: () => 'official',
+    currentHostStorageScope: () => f.currentHostStorageScope?.() ?? 'official',
     HostCallError, normalizeLoadedDraft, SessionSendCoordinator, withSessionChanges, withThread,
     AccountPairing: Pairing, LiveHost, accountSession: account, relayRegions: regions,
     APPEARANCE_KEY_LANGUAGE: 'appearance.language',
@@ -1990,8 +1990,11 @@ function pairedFixture(...records) {
   };
   const deps = { ...kit, asset, registerHarmonyCrypto() {}, HarmonyTransportDialer: class {}, relayRegions: f.regions };
   const code = source('state/LiveHost.ets').replace(/^\{ LiveHostCallbacks[^\n]*\n/m, '');
-  const Real = new Function(...Object.keys(deps), code + '\nreturn LiveHost;')(...Object.values(deps));
-  for (const name of ['loadPairedHosts', 'savePairedHost', 'updatePairedHost', 'forgetHost', 'pairingKey', 'beginPairingReview', 'clearPairingReview']) f.LiveHost[name] = Real[name];
+  const storage = new Function(...Object.keys(deps),
+    code + '\nreturn { LiveHost, currentHostStorageScope, setHostStorageScope };')(...Object.values(deps));
+  f.currentHostStorageScope = storage.currentHostStorageScope;
+  f.setHostStorageScope = storage.setHostStorageScope;
+  for (const name of ['loadPairedHosts', 'savePairedHost', 'updatePairedHost', 'forgetHost', 'pairingKey', 'beginPairingReview', 'clearPairingReview']) f.LiveHost[name] = storage.LiveHost[name];
   f.connected = [];
   f.store.reconnect = async id => { f.connected.push(f.store.savedHosts.get(id).name); };
   f.put = (id, text) => rows.set(`kettu.host.${id}`, new Map([
@@ -2645,3 +2648,36 @@ test('a removal queued behind a replacement leaves the new record and local data
   assert.deepEqual(f.deletedPrefs ?? [], []);
   assert.deepEqual(f.names(), [desk.name]);
 });
+
+for (const change of ['server switch', 'replacement', 'removal']) {
+  test('an offline rename stays with its original computer after a ' + change, async () => {
+    const f = pairedFixture(desk);
+    await f.store.restoreHosts();
+    const saved = gate(), reply = gate();
+    const update = f.LiveHost.updatePairedHost;
+    f.LiveHost.updatePairedHost = async host => {
+      await update(host);
+      saved.resolve();
+      await reply.promise;
+    };
+    const pending = f.store.renameHost(desk.id, 'Local name');
+    const next = { ...desk, name: 'Other computer' };
+    if (change === 'server switch') f.setHostStorageScope('other');
+    await saved.promise;
+    assert.equal(JSON.parse(f.stored(desk.id)).localName, 'Local name');
+    if (change === 'replacement') {
+      const review = await f.LiveHost.beginPairingReview();
+      await f.LiveHost.savePairedHost(next, new Uint8Array(32).fill(4), { review, current: () => true });
+    }
+    if (change === 'removal') {
+      await f.store.removeHost(desk.id);
+    } else {
+      f.store.savedHosts.set(desk.id, next);
+      f.store.showHost(next, 'offline');
+    }
+    reply.resolve();
+    await pending;
+    assert.equal(f.store.savedHosts.get(desk.id), change === 'removal' ? undefined : next);
+    assert.deepEqual(f.names(), change === 'removal' ? [] : [next.name]);
+  });
+}
