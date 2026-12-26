@@ -4611,6 +4611,7 @@
       "plugins": "Tools added by your installed Kettu plugins"
     }
   },
+  "itemsPicked": "{{count}} picked",
   "computers": {
     "picker": {
       "heading": "Install {{name}} on",
@@ -4678,7 +4679,6 @@
       "allSame_other": "All {{count}} items are identical on these computers.",
       "footerNote": "“—” means an item can’t run on that computer or must be installed there directly. Up to 4 computers at a time; switch computers at the bottom left to view another."
     },
-    "picked": "{{count}} picked",
     "pickAllOnline": "Pick all online",
     "onAll": "On all",
     "ofTotal": "{{installed}} of {{total}}",
@@ -5104,7 +5104,6 @@
     "upToDateSubtitle": "All your installed plugins, Skills, MCP servers, workflows and themes are current.",
     "upToDateChecked": "Everything is up to date · checked {{time}}",
     "asksForMore": "Asks for more",
-    "autoUpdateNote": "Updates that change nothing you approved install on their own. Change this in",
     "settingsUpdatesLink": "Settings › Updates",
     "recentHeading": "Updated in the last 7 days",
     "rollBack": "Roll back",

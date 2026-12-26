@@ -997,6 +997,7 @@ export interface OutputSpeedSample {
   ms: number;
   approx: boolean;
   firstTokenMs?: number;
+  streamedTokens?: number;
 }
 
 export interface OutputSpeedReading {
@@ -1012,11 +1013,44 @@ export interface OutputSpeedTotals {
   since?: number;
 }
 
+export interface OutputSpeedFirstToken {
+  ms: number;
+  requests: number;
+}
+
 export interface OutputSpeed {
   last: OutputSpeedSample;
   recent: OutputSpeedReading[];
   turn: OutputSpeedTotals;
   session: OutputSpeedTotals;
+  firstToken?: OutputSpeedFirstToken;
+}
+
+export const OUTPUT_SPEED_MIN_TOKENS = 50;
+export const OUTPUT_SPEED_MIN_MS = 500;
+
+/**
+ * Output speed from the first token on, matching `src/shared/output-speed.ts`'s `generationSpeed`.
+ * Returns undefined when fewer than 50 tokens streamed, streaming lasted less than 500 ms, or the
+ * rate is slower than with the wait included.
+ */
+export function generationSpeed(sample: OutputSpeedSample): number | undefined {
+  if (sample.firstTokenMs === undefined) return undefined;
+  const streamedMs = sample.ms - sample.firstTokenMs;
+  if (streamedMs < OUTPUT_SPEED_MIN_MS) return undefined;
+  const streamedTokens = sample.streamedTokens;
+  if (streamedTokens === undefined || streamedTokens < OUTPUT_SPEED_MIN_TOKENS) return undefined;
+  const rate = (streamedTokens * 1000) / streamedMs;
+  const overall = sample.ms > 0 ? (sample.tokens * 1000) / sample.ms : 0;
+  return rate < overall ? undefined : rate;
+}
+
+/** Average wait for the first token in milliseconds; undefined when no requests were timed. */
+export function firstTokenAverageMs(
+  firstToken: OutputSpeedFirstToken | undefined,
+): number | undefined {
+  if (firstToken === undefined || firstToken.requests <= 0) return undefined;
+  return firstToken.ms / firstToken.requests;
 }
 
 export interface LastRequest {

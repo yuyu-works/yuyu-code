@@ -1,6 +1,8 @@
 package com.anzhiyu.yuyucode.android.ui.requests
 
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.kit.core.YuyuJson
+import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
 import com.anzhiyu.yuyucode.kit.model.BotSshAccessEntry
 import com.anzhiyu.yuyucode.kit.model.BotSshGrantLevel
@@ -68,6 +70,22 @@ class BotAccessCardPresentationTest {
         assertEquals("Run[U+202E]tests", summary.reason)
         assertTrue(fullPath in summary.displayLines)
         assertTrue("Commands" in summary.displayLines)
+    }
+
+    @Test
+    fun sshAccessNamesTheServerWithoutHidingItsAddress() {
+        val entry = YuyuJson.decodeFromString<BotSshAccessEntry>(
+            """{"id":"ssh","alias":"db","name":"生产\n库\u202E","endpoint":"ops@10.0.1.10","production":true}""",
+        )
+        val request = ThreadRequest.BotSshAccess(entry)
+        YuyuStrings.currentLocale = "zh-CN"
+        assertEquals("生产 ↵ 库[U+202E]（ops@10.0.1.10）", requestHeadline(request))
+        val summary = buildBotSshAccessCardSummary(entry)
+        assertEquals("生产 ↵ 库[U+202E]", summary.title)
+        assertEquals("ops@10.0.1.10", summary.endpoint)
+        assertEquals("生产环境", summary.productionLabel)
+        val old = BotSshAccessEntry("old", alias = "db", endpoint = "ops@10.0.1.10")
+        assertEquals("db", requestHeadline(ThreadRequest.BotSshAccess(old)))
     }
 
     @Test

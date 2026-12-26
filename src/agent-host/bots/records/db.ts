@@ -16,6 +16,7 @@ import type {
   BotRecordCalls,
   BotRequestRow,
   BotRequestStart,
+  StoredRequest,
   BotWebhookCallRow,
 } from './calls'
 
@@ -111,22 +112,22 @@ function prepareAll(db: DatabaseSync) {
         source_session = excluded.source_session, thread_id = excluded.thread_id,
         outside = excluded.outside, json = excluded.json`),
     removeRequest: sql('DELETE FROM requests WHERE id = ?'),
-    request: sql('SELECT json FROM requests WHERE id = ?'),
+    request: sql('SELECT id, json FROM requests WHERE id = ?'),
     unnamedRequests: sql(`
-      SELECT json FROM requests
+      SELECT id, json FROM requests
       WHERE CASE WHEN json_valid(json) THEN json_extract(json, '$.id') IS NOT id ELSE 1 END`),
     requestsOfSession: sql(
-      'SELECT json FROM requests WHERE session_id = ? ORDER BY created_at, id',
+      'SELECT id, json FROM requests WHERE session_id = ? ORDER BY created_at, id',
     ),
     relatedRequests: sql(`
-      SELECT json FROM requests
+      SELECT id, json FROM requests
         WHERE task_id = (SELECT task_id FROM requests WHERE id = ?1)
       UNION
-      SELECT json FROM requests
+      SELECT id, json FROM requests
         WHERE session_id = (SELECT session_id FROM requests WHERE id = ?1)`),
-    unarchivedRequests: sql('SELECT json FROM requests WHERE bot_id = ? AND archived = 0'),
+    unarchivedRequests: sql('SELECT id, json FROM requests WHERE bot_id = ? AND archived = 0'),
     requestsOfThread: sql(
-      'SELECT json FROM requests WHERE bot_id = ? AND thread_id = ? AND archived = 0',
+      'SELECT id, json FROM requests WHERE bot_id = ? AND thread_id = ? AND archived = 0',
     ),
     requestStarts: sql(`
       SELECT id, bot_id, host_id, session_id, parent_id, source_session, outside FROM requests
@@ -134,14 +135,14 @@ function prepareAll(db: DatabaseSync) {
     requestBots: sql('SELECT DISTINCT bot_id FROM requests'),
     openRequests: sql('SELECT id, json FROM requests WHERE open = 1'),
     requestsSince: sql('SELECT id, json FROM requests WHERE created_at >= ?'),
-    recentRequests: sql('SELECT json FROM requests ORDER BY created_at DESC LIMIT ?'),
+    recentRequests: sql('SELECT id, json FROM requests ORDER BY created_at DESC LIMIT ?'),
     requestPage: sql(`
       SELECT id, created_at AS at, json FROM requests
       WHERE bot_id = ? AND (created_at, id) < (?, ?)
       ORDER BY created_at DESC, id DESC LIMIT ?`),
     requestSessions: sql(`
-      SELECT id, host_id, session_id, json_extract(json, '$.workspace') AS workspace,
-        json_extract(json, '$.projectName') AS project
+      SELECT id, host_id, session_id, CASE WHEN json_valid(json) THEN json_extract(json, '$.workspace') END AS workspace,
+        CASE WHEN json_valid(json) THEN json_extract(json, '$.projectName') END AS project
       FROM requests WHERE bot_id = ?`),
     putCall: sql(`
       INSERT INTO webhook_calls (webhook_id, id, bot_id, at, json) VALUES (?, ?, ?, ?, ?)
@@ -309,31 +310,36 @@ export class BotRecordsDb {
         return null
       }
       case 'requests':
-        return call.params.ids.flatMap((id) => text(sql.request.get(id)?.json) ?? [])
+        return call.params.ids.flatMap((id) => {
+          const row = sql.request.get(id)
+          return row ? [storedRequest(row)] : []
+        })
       case 'unnamedRequests':
-        return sql.unnamedRequests.all().map((row) => String(row.json))
+        return sql.unnamedRequests.all().map(storedRequest)
       case 'requestsOfSession':
-        return sql.requestsOfSession.all(call.params.sessionId).map((row) => String(row.json))
+        return sql.requestsOfSession.all(call.params.sessionId).map(storedRequest)
       case 'relatedRequests':
         return [
-          ...new Set(
+          ...new Map(
             call.params.ids.flatMap((id) =>
-              sql.relatedRequests.all(id).map((row) => String(row.json)),
+              sql.relatedRequests
+                .all(id)
+                .map((row) => [String(row.id), storedRequest(row)] as const),
             ),
-          ),
+          ).values(),
         ]
       case 'unarchivedRequests':
-        return sql.unarchivedRequests.all(call.params.botId).map((row) => String(row.json))
+        return sql.unarchivedRequests.all(call.params.botId).map(storedRequest)
       case 'requestsOfThread': {
         const { botId, threadId } = call.params
-        return sql.requestsOfThread.all(botId, threadId).map((row) => String(row.json))
+        return sql.requestsOfThread.all(botId, threadId).map(storedRequest)
       }
       case 'recentRequests':
-        return sql.recentRequests.all(call.params.limit).map((row) => String(row.json))
+        return sql.recentRequests.all(call.params.limit).map(storedRequest)
       case 'requestPage': {
         const { botId, before, limit } = call.params
         const from = before ?? START
-        return pageOf(sql.requestPage.all(botId, from.at, from.id, limit + 1), limit)
+        return pageOf(sql.requestPage.all(botId, from.at, from.id, limit + 1), limit, storedRequest)
       }
       case 'requestSessions':
         return sql.requestSessions.all(call.params.botId).map((row) => ({
@@ -359,7 +365,9 @@ export class BotRecordsDb {
       case 'webhookCallPage': {
         const { webhookId, before, limit } = call.params
         const from = before ?? START
-        return pageOf(sql.callPage.all(webhookId, from.at, from.id, limit + 1), limit)
+        return pageOf(sql.callPage.all(webhookId, from.at, from.id, limit + 1), limit, (row) =>
+          String(row.json),
+        )
       }
       case 'webhookCall':
         return text(sql.call.get(call.params.webhookId, call.params.id)?.json)
@@ -409,7 +417,7 @@ export class BotRecordsDb {
         outside: Number(row.outside) === 1,
       })
     }
-    return { rows: [...rows.values()], tails, starts }
+    return { rows: Array.from(rows, ([id, json]) => ({ id, json })), tails, starts }
   }
 }
 
@@ -434,14 +442,19 @@ const requestValues = (row: BotRequestRow) =>
 const callValues = (row: BotWebhookCallRow) =>
   [row.webhookId, row.id, row.botId, row.at, row.json] as const
 
-function pageOf(
+function storedRequest(row: Record<string, unknown>): StoredRequest {
+  return { id: String(row.id), json: String(row.json) }
+}
+
+function pageOf<T>(
   found: readonly Record<string, unknown>[],
   limit: number,
-): { rows: string[]; before: BotPageCursor | null } {
+  read: (row: Record<string, unknown>) => T,
+): { rows: T[]; before: BotPageCursor | null } {
   const page = found.slice(0, limit)
   const last = page.at(-1)
   return {
-    rows: page.map((row) => String(row.json)),
+    rows: page.map(read),
     before: found.length > limit && last ? { at: Number(last.at), id: String(last.id) } : null,
   }
 }

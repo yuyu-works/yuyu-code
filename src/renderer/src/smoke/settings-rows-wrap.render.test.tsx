@@ -70,6 +70,29 @@ afterEach(() => {
 describe.each(['en', 'zh-CN'] as const)(
   'Settings rows avoid truncating names and notes (%s)',
   (locale) => {
+    it.each([
+      ['advanced', '[data-setting-row="proxy"] .k-line'],
+      ['advanced', '[data-setting-row="browser-proxy"] .k-line'],
+      ['about', '.k-about'],
+    ] as const)('lets %s controls wrap below the description in %s', async (section, selector) => {
+      applyLanguage(locale)
+      seedStores()
+      openSettings(section)
+      const { container } = render(
+        <div data-client="desktop">
+          <div className="ui-as kettu-settings">
+            <SettingsContent />
+          </div>
+        </div>,
+      )
+      await settle()
+
+      const row = must(container.querySelector<HTMLElement>(selector), selector)
+      expect(getComputedStyle(row).flexWrap).toBe('wrap')
+      const label = must(row.querySelector<HTMLElement>(':scope > .ui-sg-label'), 'description')
+      expect(parseFloat(getComputedStyle(label).flexBasis)).toBeGreaterThan(0)
+    })
+
     it('keeps harness names untruncated and wraps version notes and trailing badges when narrow', async () => {
       applyLanguage(locale)
       seedStores()

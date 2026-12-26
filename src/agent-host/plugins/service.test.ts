@@ -1060,6 +1060,21 @@ describe('updating a plugin', () => {
     })
   })
 
+  it('restores the agreed published version against the current signed index', async () => {
+    const h = await host(undefined, { published: { '1.0.0': packageFiles() } })
+    next(h, '1.1.0', packageFiles(main, { ...script, permissions: ['files.read'] }))
+    expect(await h.plugins.syncUpsert(syncItem)).toMatchObject({ status: 'installed' })
+    expect((await h.plugins.list())[0]).toMatchObject({ revision: '1.0.0' })
+  })
+
+  it('requires a signed older version for sync too', async () => {
+    const h = await host(undefined, { published: { '1.0.0': packageFiles() } })
+    next(h, '1.1.0', packageFiles())
+    h.market.attack = 'unsigned fallback'
+    expect((await h.plugins.syncUpsert(syncItem)).status).toBe('skipped')
+    expect(await h.plugins.list()).toEqual([])
+  })
+
   it('restores a reviewed API 1 version with a built-in key', async () => {
     const h = await host()
     expect((await h.plugins.syncUpsert(syncItem)).status).toBe('installed')
@@ -1141,7 +1156,9 @@ describe('updating a plugin', () => {
     const h = await host()
     h.market.attack = 'unsigned'
     const result = await h.plugins.syncUpsert(syncItem)
-    expect(result.status).toBe('skipped')
+    expect(result).toMatchObject({ status: 'skipped', byHand: true })
+    expect(result.downloadFailed).toBeUndefined()
+    expect(result.warning).not.toMatch(/download/i)
     expect(result.warning).toMatch(/marketplace/i)
     expect(await h.plugins.list()).toEqual([])
   })
@@ -1184,7 +1201,9 @@ describe('updating a plugin', () => {
         revision,
         version: revision,
       })
-      expect(result.status).toBe('skipped')
+      expect(result).toMatchObject({ status: 'skipped', byHand: true })
+      expect(result.downloadFailed).toBeUndefined()
+      expect(result.warning).not.toMatch(/download/i)
       expect(await h.plugins.list()).toEqual([])
     },
   )

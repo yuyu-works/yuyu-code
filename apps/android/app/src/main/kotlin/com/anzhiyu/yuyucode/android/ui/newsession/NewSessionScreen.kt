@@ -541,13 +541,8 @@ fun NewSessionScreen(
     val usableAgents = remember(selectedHostState?.agents) {
         selectedHostState?.agents?.menuAgents().orEmpty()
     }
-    val allVisibleAgentsCount = remember(selectedHostState?.agents, usableAgents) {
-        selectedHostState?.agents.orEmpty().count { agent ->
-            agent in usableAgents ||
-                NewSessionAgentFormat.isOutdatedForNewSession(agent) ||
-                NewSessionAgentFormat.isTurnedOff(agent) ||
-                NewSessionAgentFormat.isNotInstalled(agent)
-        }
+    val pickerAgents = remember(selectedHostState?.agents, selectedHostState?.agentOrder) {
+        NewSessionAgentGroups(selectedHostState?.agents.orEmpty(), selectedHostState?.agentOrder.orEmpty())
     }
     val effectiveAgentId = form.effectiveAgentId
     val selectedAgent = remember(usableAgents, effectiveAgentId) {
@@ -1056,8 +1051,8 @@ fun NewSessionScreen(
                     hostStates = hostStates,
                     selectedHost = selectedHost,
                     selectedHostState = selectedHostState,
-                    usableAgents = usableAgents,
-                    allVisibleAgentsCount = allVisibleAgentsCount,
+                    usableAgents = pickerAgents.usable,
+                    allVisibleAgentsCount = pickerAgents.all.size,
                     noAgent = noAgent,
                     customFullBranch = customFullBranch,
                     branchError = branchError,
@@ -1135,6 +1130,7 @@ fun NewSessionScreen(
         selectedHostState = selectedHostState,
         isOnline = isOnline,
         usableAgents = usableAgents,
+        pickerAgents = pickerAgents,
         canMention = canMention,
         availableSlashCommands = availableSlashCommands,
         pillsState = pillsState,
@@ -2027,6 +2023,7 @@ private fun NewSessionModalSheets(
     selectedHostState: HostUiState?,
     isOnline: Boolean,
     usableAgents: List<AgentStatus>,
+    pickerAgents: NewSessionAgentGroups,
     canMention: Boolean,
     availableSlashCommands: List<SlashCommand>,
     pillsState: NewSessionComposerPillsState,
@@ -2130,6 +2127,7 @@ private fun NewSessionModalSheets(
         NewSessionSheetKind.Agent -> {
             if (selectedHost != null && selectedHostState != null) {
                 NewSessionAgentSheet(
+                    groups = pickerAgents,
                     host = selectedHost,
                     hostState = selectedHostState,
                     selectedAgentId = form.effectiveAgentId,
@@ -2242,6 +2240,7 @@ private fun NewSessionModalSheets(
             ) {
                 val activeNewProv = selectedHostState?.let { newSessionProvider(form.draftProvider, it, aid) }
                 ModelPickerSheet(
+                    newSessionAgents = pickerAgents.usable,
                     agentId = aid,
                     host = selectedHost,
                     options = pillsState.modelSheetOptions,

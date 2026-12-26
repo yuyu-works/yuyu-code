@@ -132,6 +132,8 @@
 
 /* Compact 4-column provider library table (no "Used in" column) */
 .kmp-table {
+  --kmp-compact-columns: minmax(0, 1fr) minmax(0, 1fr) calc(76px * var(--ui-scale))
+    calc(32px * var(--ui-scale)) 14px;
   overflow: hidden;
   border-radius: var(--radius-card);
   background: var(--shell-card);
@@ -196,9 +198,22 @@
 }
 @media (max-width: 720px) {
   .kmp-tr {
-    grid-template-columns:
-      minmax(0, 1fr) minmax(0, 1fr) calc(76px * var(--ui-scale)) calc(32px * var(--ui-scale))
-      14px;
+    grid-template-columns: var(--kmp-compact-columns);
+  }
+}
+@container ui-as-main (max-width: 560px) {
+  [data-client='desktop'] .kmp-tr {
+    grid-template-columns: var(--kmp-compact-columns);
+  }
+  [data-client='desktop'] .kmp-tr:not(.kmp-th) {
+    height: auto;
+    min-height: calc(44px * var(--ui-scale));
+    padding-block: var(--space-1);
+  }
+  [data-client='desktop'] .kmp-name b,
+  [data-client='desktop'] .kmp-hero__t .k-name {
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 }
 .kmp-tr > span {
@@ -248,7 +263,7 @@
 }
 /* yuyu: why a saved key is held, on a line under the row, which has no column wide enough */
 .kmp-tr:has(> .kmp-why) {
-  grid-template-rows: 24px auto;
+  grid-template-rows: minmax(24px, auto) auto;
   height: auto;
   padding-block: 8px;
 }
@@ -441,6 +456,9 @@
   align-items: center;
   gap: calc(10px * var(--spacing-scale));
   min-width: 0;
+}
+[data-client='desktop'] .kmp-row__r:has(> .ui-buttonc:only-child) {
+  flex: none;
 }
 .kmp-row__r .kmp-res {
   min-width: calc(64px * var(--ui-scale));

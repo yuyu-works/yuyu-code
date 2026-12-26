@@ -137,7 +137,11 @@ describe('choosing among official and sponsor nodes', () => {
       // What a device asks its host for and where the host signs in, with `s-1` that far away.
       const picks = (premium: number, preferred: string[] = []): string[][] => {
         const rtt = (r: ListedRegion) => (r.id === 's-1' ? premium : r.id === 's-0' ? 1 : 5)
-        const plan = withSponsors([{ id: 'main', url: MAIN }], { list, preferred, hostRtt: rtt })
+        const plan = withSponsors([{ id: 'main', url: MAIN }], {
+          list,
+          preferred: [preferred],
+          hostRtt: rtt,
+        })
         return [fastestRegions(list, rtt, { pinned: true }), plan.slice(1).map((r) => r.id)]
       }
       const near = pro ? ['s-1', 's-0'] : ['s-0', 's-2']
@@ -336,7 +340,7 @@ describe('choosing among official and sponsor nodes', () => {
     } as never
     const ids = withSponsors(regions, {
       list,
-      preferred: ['s-3'],
+      preferred: [['s-3']],
       hostRtt: (region) => (region.id === 's-2' ? 10 : 90),
     }).map((region) => region.id)
     expect(ids).toHaveLength(8)

@@ -35,8 +35,8 @@ export function soundScenarioText(scenario: NotificationSoundScenario, language:
       return zh ? { title: '一轮完成', note: '普通会话跑完一轮' }
         : { title: 'Turn finished', note: 'A session finishes a turn' };
     case 'error':
-      return zh ? { title: '出错或中断', note: '出错、定时任务暂停、套餐限额用完' }
-        : { title: 'Errors', note: 'Failed turns, paused routines and reached plan limits' };
+      return zh ? { title: '出错或中断', note: '一轮对话失败、定时任务先停着或套餐额度用完' }
+        : { title: 'Errors', note: 'Failed turns, routines on hold, and reached plan limits' };
     case 'bot':
       return zh ? { title: 'Bot 消息', note: 'Bot 的回复和工作总结' }
         : { title: 'Bot messages', note: 'Bot replies and work summaries' };

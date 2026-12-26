@@ -234,6 +234,7 @@
     "pick_step_agents": "为步骤选智能体",
     "find_settings": "查找设置",
     "open_settings": "打开设置",
+    "assign_workflow_steps": "分配工作流步骤",
     "change_settings": "修改设置",
     "list_routines": "列出定时任务",
     "create_routine": "新建定时任务",
@@ -298,6 +299,7 @@
   },
   "permission": {
     "untrusted": {
+      "servers": "{{agent}} 的 MCP 服务器（{{servers}}）被拒绝，无法使用“始终允许”，可在对话顶部的横幅中选择“{{action}}”。",
       "why": "这里没有“始终允许”，因为 {{agent}} 还没有信任这个文件夹。",
       "show": "查看文件夹请求",
       "trust": "信任文件夹"
@@ -3140,6 +3142,7 @@
     "expired": "已超时结束"
   },
   "settingsChange": {
+    "workflowSteps_other": "修改 {{count}} 个工作流步骤的分工",
     "title_other": "修改 {{count}} 项设置",
     "whoMac": "{{agent}} 想修改这台 Mac 上 Kettu 的设置",
     "whoComputer": "{{agent}} 想修改这台电脑上 Kettu 的设置",

@@ -1,6 +1,7 @@
 // Failed work the user has not seen yet. The mark is kept with the work's request, so it outlasts
 // the work's worktree and session, and a restart.
 
+import { interruptedRoutineId } from '@shared/bot-work-source'
 import type { Bot, BotRequest } from '@shared/bots'
 
 export interface UnseenFailuresHost {
@@ -42,7 +43,9 @@ export class UnseenFailures {
 
   has(botId: string): boolean {
     for (const request of this.host.requests.values()) {
-      if (request.botId === botId && isUnseenFailure(request)) return true
+      if (request.botId === botId && isUnseenFailure(request) && !interruptedRoutineId(request)) {
+        return true
+      }
     }
     return false
   }

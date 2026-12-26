@@ -282,6 +282,91 @@ function resultContent(name: string, text: string): ToolContent[] {
   return [{ type: 'markdown', markdown: cut(toLf(text)) }]
 }
 
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value)
+}
+
+/**
+ * Time of the first non-empty output token in a compacted `assistant/message` stream, matching
+ * dsh's `assistantStreamFirstTokenTime`: text, reasoning and tool-call deltas count as output,
+ * while block, usage and finish chunks do not. Malformed records yield null.
+ */
+function streamFirstTokenTime(stream: unknown): number | null {
+  if (!Array.isArray(stream)) return null
+  for (const item of stream) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+    const rec = item as Record<string, unknown>
+    switch (rec.type) {
+      case 'text-chunks':
+      case 'reasoning-chunks': {
+        if (!isFiniteNumber(rec.time0) || !Array.isArray(rec.texts)) return null
+        const dt = Array.isArray(rec.dt) ? rec.dt : null
+        let time = rec.time0
+        for (let i = 0; i < rec.texts.length; i++) {
+          if (i > 0) {
+            if (!dt || !isFiniteNumber(dt[i - 1])) return null
+            time += dt[i - 1]
+            if (!Number.isFinite(time)) return null
+          }
+          if (typeof rec.texts[i] === 'string' && rec.texts[i] !== '') return time
+        }
+        break
+      }
+      case 'tool-call-chunks': {
+        if (!isFiniteNumber(rec.time0)) return null
+        if (typeof rec.name === 'string' && rec.name !== '') return rec.time0
+        if (!Array.isArray(rec.args)) return null
+        const dt = Array.isArray(rec.dt) ? rec.dt : null
+        let time = rec.time0
+        for (let i = 0; i < rec.args.length; i++) {
+          if (i > 0) {
+            if (!dt || !isFiniteNumber(dt[i - 1])) return null
+            time += dt[i - 1]
+            if (!Number.isFinite(time)) return null
+          }
+          if (typeof rec.args[i] === 'string' && rec.args[i] !== '') return time
+        }
+        break
+      }
+      case 'chunk': {
+        const chunk = rec.chunk
+        if (!chunk || typeof chunk !== 'object' || Array.isArray(chunk)) continue
+        const c = chunk as Record<string, unknown>
+        const isToken =
+          ((c.type === 'text-delta' || c.type === 'reasoning-delta') &&
+            typeof c.text === 'string' &&
+            c.text !== '') ||
+          (c.type === 'tool-call-delta' &&
+            ((typeof c.argumentsDelta === 'string' && c.argumentsDelta !== '') ||
+              (typeof c.name === 'string' && c.name !== '')))
+        if (isToken) return isFiniteNumber(rec.time) ? rec.time : null
+        break
+      }
+    }
+  }
+  return null
+}
+
+function streamHasReasoning(stream: unknown): boolean {
+  if (!Array.isArray(stream)) return false
+  for (const item of stream) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+    const rec = item as Record<string, unknown>
+    if (
+      rec.type === 'reasoning-chunks' &&
+      Array.isArray(rec.texts) &&
+      rec.texts.some((t) => typeof t === 'string' && t !== '')
+    ) {
+      return true
+    }
+    if (rec.type === 'chunk' && rec.chunk && typeof rec.chunk === 'object') {
+      const c = rec.chunk as Record<string, unknown>
+      if (c.type === 'reasoning-delta' && typeof c.text === 'string' && c.text !== '') return true
+    }
+  }
+  return false
+}
+
 /** A step's tokens in Kettu's totals: dsh's counts do not overlap, as Kettu's do not. */
 export function tokenTotals(usage: EventData['assistant/message']['usage']): TokenTotals | null {
   if (!usage) return null
@@ -440,8 +525,9 @@ export class SessionMapper {
   }
 
   /**
-   * Times each request for its speed. dsh sends a message only once it is whole, so the request is
-   * timed from when it went out: the turn's start, a tool's result, a retry or the message before.
+   * Times each request for its speed from when it went out (the turn's start, a tool's result, a
+   * retry or the message before) to when its committed message arrives, reading its first token's
+   * time from the compacted `stream` dsh embeds on `assistant/message`.
    */
   private timeMessage(ctx: MapperContext, out: MapperOutput, event: SessionEvent): void {
     switch (event.type) {
@@ -456,7 +542,13 @@ export class SessionMapper {
         const sentAt = latestTime(this.sentAt, ctx.thread.session.turnStartedAt)
         this.sentAt = ctx.now
         if (!data.usage || data.interrupted || ctx.cancelling) return
-        const sample = timeRequest(data.usage.outputTokens, sentAt, null, ctx.now)
+        const firstOutputAt = streamFirstTokenTime(data.stream)
+        const reasoning =
+          isFiniteNumber(data.usage.reasoningTokens) && data.usage.reasoningTokens >= 0
+            ? data.usage.reasoningTokens
+            : null
+        const hidden = streamHasReasoning(data.stream) ? 0 : reasoning
+        const sample = timeRequest(data.usage.outputTokens, sentAt, firstOutputAt, ctx.now, hidden)
         const session = ctx.thread.session
         const speed = sample && addSpeedSample(session.speed, sample, session.turnStartedAt)
         const totals = tokenTotals(data.usage)

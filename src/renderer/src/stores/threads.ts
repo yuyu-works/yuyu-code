@@ -25,6 +25,20 @@ import {
   type ThreadState,
   type UserContent,
 } from '@shared/thread'
+import {
+  bufferInFlightBatch,
+  bufferPendingBatch,
+  canApplyGapLoad,
+  classifyJumpWindowApply,
+  classifyMissingKeptEntry,
+  classifyRereadEntry,
+  clonePatchBatch,
+  firstSeq,
+  hasLostGap,
+  jumpAnchorOf,
+  jumpWindowParams,
+  planPendingBatches,
+} from '@shared/thread-sync'
 import { finishedThought, type ThoughtEntry } from '@shared/thought-auto-translate'
 import {
   advanceWritingActivity,
@@ -215,6 +229,8 @@ const snapshotsInFlight = new Map<string, SnapshotInFlight>()
 const awaitingTurn = new Set<string>()
 /** The entries each session's last snapshot kept and left to read again, less those read since. */
 const rereads = new Map<string, string[]>()
+/** Sessions whose next snapshot must replace the replica whole rather than keeping prior entries. */
+const replaceOnSnapshot = new Set<string>()
 const pagesInFlight = new Map<string, Promise<boolean>>()
 const gapInFlight = new Map<string, Promise<boolean>>()
 const entriesInFlight = new Map<string, Promise<void>>()
@@ -289,6 +305,7 @@ function invalidateReplica(sessionId: string): void {
   snapshotsInFlight.delete(sessionId)
   awaitingTurn.delete(sessionId)
   rereads.delete(sessionId)
+  replaceOnSnapshot.delete(sessionId)
   pagesInFlight.delete(sessionId)
   gapInFlight.delete(sessionId)
   windowEpochs.delete(sessionId)
@@ -521,11 +538,6 @@ function refreshFailed(sessionId: string, error: unknown): void {
   })
 }
 
-/** The first seq a batch covers: its own, or the first of those it merges. */
-function firstSeq(batch: PatchBatch): number {
-  return batch.from ?? batch.seq
-}
-
 // A smaller gap is the request's own delay or ordinary drift; correcting for it would only make the
 // turn's clocks step each time a session is opened.
 const CLOCK_SKEW_MS = 2000
@@ -538,11 +550,12 @@ function clockOffsetOf(snapshot: SessionSnapshot): number {
 
 function receiveSnapshot(sessionId: string, snapshot: SessionSnapshot, gen: number): void {
   const held = useThreadsStore.getState().replicas[sessionId]
+  const replace = replaceOnSnapshot.delete(sessionId)
   // What was kept may miss what the host took back since, so the page takes its place whole.
   const previous = held?.kept ? undefined : held
   noteEpoch(sessionId, previous?.epoch, snapshot.epoch)
   bumpWindowEpoch(sessionId)
-  const joined = joinLatestPage(previous, snapshot, rereads.get(sessionId))
+  const joined = joinLatestPage(replace ? undefined : previous, snapshot, rereads.get(sessionId))
   let { state, older, gap } = joined
   const { unsure, page } = joined
   // Kept until each is read, so that a snapshot that comes before then does not vouch for them.
@@ -554,14 +567,12 @@ function receiveSnapshot(sessionId: string, snapshot: SessionSnapshot, gen: numb
   const now = performance.now()
   let activity = syncWritingActivitySnapshot(writingActivities.get(sessionId), state, now)
   let overflowed = pendingOverflow.delete(sessionId)
-  const buffered = (pending.get(sessionId) ?? [])
-    .filter((batch) => sameEpoch(batch, snapshot))
-    .sort((a, b) => a.seq - b.seq)
+  const buffered = (pending.get(sessionId) ?? []).filter((batch) => sameEpoch(batch, snapshot))
   pending.delete(sessionId)
+  const pendingPlan = planPendingBatches(seq, buffered)
+  if (pendingPlan.refetch) overflowed = true
   const partial = older !== null || gap !== null
-  for (const batch of buffered) {
-    if (batch.seq <= seq) continue
-    if (firstSeq(batch) !== seq + 1) break
+  for (const batch of pendingPlan.apply) {
     const prevState = state
     try {
       state = applyPatches(state, batch.patches, { partial })
@@ -630,6 +641,8 @@ function receiveSnapshot(sessionId: string, snapshot: SessionSnapshot, gen: numb
  * host has one no more, it took back that and all after it while this window was not following, so
  * only the latest page stays and the pages before it load again.
  */
+const MAX_REREAD_RETRIES = 3
+
 async function rereadKept(
   sessionId: string,
   gen: number,
@@ -638,16 +651,30 @@ async function rereadKept(
 ): Promise<void> {
   const current = (): boolean =>
     isCurrentReplicaGen(sessionId, gen) && rereads.get(sessionId) === unsure
+  let retries = 0
   while (unsure.length > 0) {
     const entryId = unsure[0]!
+    const before = useThreadsStore.getState().replicas[sessionId]?.state?.byId[entryId]
+    if (!before) {
+      unsure.shift()
+      retries = 0
+      continue
+    }
     try {
       const entry = await host('sessions.entry', { sessionId, entryId })
       if (!current()) return
       // The host sends a session's patches before the entry, which has what they changed.
       flushFrame()
-      unsure.shift()
+      if (!current()) return
       const replica = useThreadsStore.getState().replicas[sessionId]
-      if (!replica?.state || !(entryId in replica.state.byId)) continue
+      const action = classifyRereadEntry(before, replica?.state?.byId[entryId], entry)
+      if (action === 'reread' && retries < MAX_REREAD_RETRIES) {
+        retries++
+        continue
+      }
+      unsure.shift()
+      retries = 0
+      if (action !== 'apply' || !replica?.state) continue
       const byId = { ...replica.state.byId, [entryId]: entry }
       setReplica(sessionId, { ...replica, state: { ...replica.state, byId } })
     } catch (error: unknown) {
@@ -655,10 +682,22 @@ async function rereadKept(
       const code = errorCode(error)
       if (code !== 'not_found' && code !== 'unknown_method') return refreshFailed(sessionId, error)
       flushFrame()
-      const held = useThreadsStore.getState().replicas[sessionId]?.state?.byId
-      if (held && entryId in held) return dropBefore(sessionId, page)
+      if (!current()) return
+      const action = classifyMissingKeptEntry(
+        useThreadsStore.getState().replicas[sessionId]?.state?.byId,
+        entryId,
+        page.entryId,
+      )
+      if (action === 'drop_before') return dropBefore(sessionId, page)
+      if (action === 'refetch_whole') {
+        rereads.delete(sessionId)
+        replaceOnSnapshot.add(sessionId)
+        void fetchSnapshot(sessionId, 'sessions.snapshot')
+        return
+      }
       // It was taken back just now, which its patch told; those before it are still to be read.
       unsure.shift()
+      retries = 0
     }
   }
 }
@@ -787,15 +826,7 @@ function flush(mode: ThreadFlushMode = 'all'): void {
     // The snapshot that waits its turn holds what this batch changes.
     if (!replica || awaitingTurn.has(batch.sessionId)) continue
     if (!replica.state || replica.kept || currentSnapshotInFlight(batch.sessionId)) {
-      if (pendingOverflow.has(batch.sessionId)) continue
-      const list = pending.get(batch.sessionId) ?? []
-      if (list.length >= MAX_PENDING_BATCHES) {
-        pending.delete(batch.sessionId)
-        pendingOverflow.add(batch.sessionId)
-        continue
-      }
-      list.push(batch)
-      pending.set(batch.sessionId, list)
+      bufferPendingBatch(pending, pendingOverflow, batch.sessionId, batch, MAX_PENDING_BATCHES)
       continue
     }
     if (isEndedEpoch(batch)) continue
@@ -1055,6 +1086,13 @@ export function receiveBatch(batch: PatchBatch): void {
     if (urgent) scheduleFlushFor(sessionId, true)
     return
   }
+  // Keep batches separate while a snapshot is in flight so they do not merge across its seq.
+  if (currentSnapshotInFlight(sessionId)) {
+    const prior = queuedLast.get(sessionId)
+    if (prior) dropQueuedFor(sessionId)
+    bufferInFlightBatch(pending, pendingOverflow, batch, prior, MAX_PENDING_BATCHES)
+    return
+  }
   const last = queuedLast.get(sessionId)
   if (last) {
     const same = sameEpoch(batch, last)
@@ -1082,13 +1120,7 @@ export function receiveBatch(batch: PatchBatch): void {
     scheduleFlushFor(sessionId, urgent)
     return
   }
-  const own: PatchBatch = {
-    sessionId,
-    seq: batch.seq,
-    from: firstSeq(batch),
-    epoch: batch.epoch,
-    patches: [...batch.patches],
-  }
+  const own = clonePatchBatch(batch)
   queue.push(own)
   queuedLast.set(sessionId, own)
   scheduleFlushFor(sessionId, urgent)
@@ -1168,6 +1200,8 @@ async function fetchPageWindow(
  * immediately instead of pulling every intervening page. Any unloaded history between the jumped
  * window and the live tail is tracked in `replica.gap` for on-demand loading.
  */
+const MAX_JUMP_ATTEMPTS = 4
+
 export async function loadForJump(
   sessionId: string,
   target: { pos: number | null; entryId?: string },
@@ -1178,134 +1212,128 @@ export async function loadForJump(
   const isActive = (): boolean =>
     isCurrentReplicaGen(sessionId, gen) && jumpTokens.get(sessionId) === token
 
-  const snap = currentSnapshotInFlight(sessionId)
-  if (snap) {
-    await snap
-    if (!isActive()) return { ok: false }
-  }
-
-  const replica = useThreadsStore.getState().replicas[sessionId]
-  if (!replica?.state) return { ok: false }
-  if (target.entryId && target.entryId in replica.state.byId) return { ok: true }
-  if (replica.kept) return { ok: false }
-  if (replica.older === null && replica.gap === null) return { ok: true }
-
-  // Close backward jump from an existing jumped window: extend the prefix upward without dropping it.
-  if (
-    replica.gap !== null &&
-    replica.older !== null &&
-    target.pos !== null &&
-    target.pos < replica.older &&
-    replica.older - target.pos <= JUMP_STEP_LIMIT
-  ) {
-    const before = replica.older
-    try {
-      const window = await fetchPageWindow(sessionId, {
-        before,
-        from: target.pos,
-        alignTurn: true,
-      })
+  for (let attempt = 0; attempt < MAX_JUMP_ATTEMPTS; attempt++) {
+    const snap = currentSnapshotInFlight(sessionId)
+    if (snap) {
+      await snap
       if (!isActive()) return { ok: false }
-      if (window && window.newer === null) {
-        flushFrame()
-        if (!isActive()) return { ok: false }
-        const latest = useThreadsStore.getState().replicas[sessionId]
-        if (!latest?.state) return { ok: false }
-        if (latest.older === before) {
-          const nextState = prependEntries(latest.state, window.entries)
-          bumpWindowEpoch(sessionId)
-          setReplica(sessionId, {
-            ...latest,
-            state: nextState,
-            older: window.older,
-            loadingOlder: false,
-            olderFailure: null,
-          })
-          return { ok: true }
-        }
-      }
-    } catch (error: unknown) {
-      if (!isActive()) return { ok: false }
-      const message = errorMessage(error)
-      console.warn(`Could not load entries for jump in ${sessionId}: ${message}`)
-      return { ok: false, error: message }
-    }
-  }
-
-  if (hasLostGap(replica)) return { ok: false }
-  const tailBefore = replica.gap !== null ? replica.gap.before : replica.older
-  if (tailBefore === null) return { ok: true }
-  const tailEntryId =
-    replica.gap !== null
-      ? replica.gap.beforeEntryId
-      : (replica.state.order.find((id) => isValidEntryId(id) && !isOptimisticSendingId(id)) ?? null)
-
-  const params: { before: number; from?: number; entryId?: string; alignTurn: boolean } =
-    target.pos !== null && target.pos < tailBefore
-      ? { before: tailBefore, from: target.pos, alignTurn: true }
-      : target.entryId
-        ? { before: tailBefore, entryId: target.entryId, alignTurn: true }
-        : target.pos !== null
-          ? { before: tailBefore, from: Math.max(0, tailBefore - 1), alignTurn: true }
-          : { before: tailBefore, from: 0, alignTurn: true }
-
-  try {
-    let window = await fetchPageWindow(sessionId, params)
-    if (!isActive()) return { ok: false }
-
-    if (window === null) {
-      // Legacy host with no `pos` (only `entryId`): page backward in bounded chunks until found.
-      const ok = await loadThrough(
-        sessionId,
-        0,
-        () =>
-          !isActive() ||
-          Boolean(
-            target.entryId &&
-            useThreadsStore.getState().replicas[sessionId]?.state?.byId[target.entryId],
-          ),
-      )
-      if (!isActive()) return { ok: false }
-      if (ok) return { ok: true }
-      const message = useThreadsStore.getState().replicas[sessionId]?.olderFailure?.message
-      return message ? { ok: false, error: message } : { ok: false }
     }
 
-    // If a cached outline position drifted and missed `entryId`, retry once by exact `entryId`.
+    const replica = useThreadsStore.getState().replicas[sessionId]
+    if (!replica?.state) return { ok: false }
+    if (target.entryId && target.entryId in replica.state.byId) return { ok: true }
+    if (replica.kept) return { ok: false }
+    if (replica.older === null && replica.gap === null) return { ok: true }
+
+    // Close backward jump from an existing jumped window: extend the prefix upward without dropping it.
     if (
-      target.entryId &&
-      params.from !== undefined &&
-      !window.entries.some((entry) => entry.id === target.entryId)
+      replica.gap !== null &&
+      replica.older !== null &&
+      target.pos !== null &&
+      target.pos < replica.older &&
+      replica.older - target.pos <= JUMP_STEP_LIMIT
     ) {
-      const byIdWindow = await fetchPageWindow(sessionId, {
-        before: tailBefore,
-        entryId: target.entryId,
-        alignTurn: true,
-      })
-      if (!isActive()) return { ok: false }
-      if (byIdWindow && byIdWindow.entries.length > 0) window = byIdWindow
+      const before = replica.older
+      try {
+        const window = await fetchPageWindow(sessionId, {
+          before,
+          from: target.pos,
+          alignTurn: true,
+        })
+        if (!isActive()) return { ok: false }
+        if (window && window.newer === null) {
+          flushFrame()
+          if (!isActive()) return { ok: false }
+          const latest = useThreadsStore.getState().replicas[sessionId]
+          if (!latest?.state || hasLostGap(latest)) return { ok: false }
+          if (latest.older === before && latest.gap !== null) {
+            bumpWindowEpoch(sessionId)
+            setReplica(sessionId, {
+              ...latest,
+              state: prependEntries(latest.state, window.entries),
+              older: window.older,
+              loadingOlder: false,
+              olderFailure: null,
+            })
+            return { ok: true }
+          }
+          continue
+        }
+      } catch (error: unknown) {
+        if (!isActive()) return { ok: false }
+        const message = errorMessage(error)
+        console.warn(`Could not load entries for jump in ${sessionId}: ${message}`)
+        return { ok: false, error: message }
+      }
     }
 
-    flushFrame()
-    if (!isActive()) return { ok: false }
-    const latest = useThreadsStore.getState().replicas[sessionId]
-    if (!latest?.state || hasLostGap(latest)) return { ok: false }
-    if (window.entries.length === 0) return { ok: true }
+    if (hasLostGap(replica)) return { ok: false }
+    const anchor = jumpAnchorOf(replica)
+    if (!anchor) return { ok: true }
+    const { before: tailBefore, entryId: tailEntryId } = anchor
 
-    bumpWindowEpoch(sessionId)
-    if (tailEntryId && tailEntryId in latest.state.byId) {
-      const nextState = replacePrefixBefore(latest.state, tailEntryId, window.entries)
+    const params = jumpWindowParams(tailBefore, target)
+
+    try {
+      let window = await fetchPageWindow(sessionId, params)
+      if (!isActive()) return { ok: false }
+
+      if (window === null) {
+        // Legacy host with no `pos` (only `entryId`): page backward in bounded chunks until found.
+        const ok = await loadThrough(
+          sessionId,
+          0,
+          () =>
+            !isActive() ||
+            Boolean(
+              target.entryId &&
+              useThreadsStore.getState().replicas[sessionId]?.state?.byId[target.entryId],
+            ),
+        )
+        if (!isActive()) return { ok: false }
+        if (ok) return { ok: true }
+        const message = useThreadsStore.getState().replicas[sessionId]?.olderFailure?.message
+        return message ? { ok: false, error: message } : { ok: false }
+      }
+
+      // If a cached outline position drifted and missed `entryId`, retry once by exact `entryId`.
+      if (
+        target.entryId &&
+        params.from !== undefined &&
+        !window.entries.some((entry) => entry.id === target.entryId)
+      ) {
+        const byIdWindow = await fetchPageWindow(sessionId, {
+          before: tailBefore,
+          entryId: target.entryId,
+          alignTurn: true,
+        })
+        if (!isActive()) return { ok: false }
+        if (byIdWindow && byIdWindow.entries.length > 0) window = byIdWindow
+      }
+
+      flushFrame()
+      if (!isActive()) return { ok: false }
+      const latest = useThreadsStore.getState().replicas[sessionId]
+      if (!latest?.state || hasLostGap(latest)) return { ok: false }
+      const decision = classifyJumpWindowApply(anchor, latest, window.newer)
+      if (decision.kind === 'retry') continue
+      if (decision.kind === 'refetch_then_retry') {
+        await fetchSnapshot(sessionId, 'sessions.snapshot')
+        if (!isActive()) return { ok: false }
+        continue
+      }
+      if (window.entries.length === 0) return { ok: true }
+
+      bumpWindowEpoch(sessionId)
+      const nextState =
+        decision.kind === 'replace' && tailEntryId
+          ? replacePrefixBefore(latest.state, tailEntryId, window.entries)
+          : prependEntries(latest.state, window.entries)
       const nextGap: HistoryGap | null =
-        window.newer !== null && window.newer < tailBefore
-          ? {
-              from: window.newer,
-              before: tailBefore,
-              beforeEntryId: tailEntryId,
-              loading: false,
-              failure: null,
-            }
+        decision.kind === 'replace' && decision.gap
+          ? { ...decision.gap, loading: false, failure: null }
           : null
-      if (nextGap === null) pageBoundaries.delete(sessionId)
+      if (decision.kind === 'replace' && nextGap === null) pageBoundaries.delete(sessionId)
       setReplica(sessionId, {
         ...latest,
         state: nextState,
@@ -1314,29 +1342,15 @@ export async function loadForJump(
         olderFailure: null,
         gap: nextGap,
       })
-    } else {
-      const nextState = prependEntries(latest.state, window.entries)
-      setReplica(sessionId, {
-        ...latest,
-        state: nextState,
-        older: window.older,
-        loadingOlder: false,
-        olderFailure: null,
-        gap: null,
-      })
+      return { ok: true }
+    } catch (error: unknown) {
+      if (!isActive()) return { ok: false }
+      const message = errorMessage(error)
+      console.warn(`Could not load entries for jump in ${sessionId}: ${message}`)
+      return { ok: false, error: message }
     }
-    return { ok: true }
-  } catch (error: unknown) {
-    if (!isActive()) return { ok: false }
-    const message = errorMessage(error)
-    console.warn(`Could not load entries for jump in ${sessionId}: ${message}`)
-    return { ok: false, error: message }
   }
-}
-
-/** Whether the entry after the gap was taken back, which only a new snapshot settles. */
-function hasLostGap({ state, gap }: Replica): boolean {
-  return state !== null && gap !== null && !(gap.beforeEntryId in state.byId)
+  return { ok: false }
 }
 
 /**
@@ -1360,6 +1374,8 @@ export function loadGap(
 
   const gen = ensureReplicaGen(sessionId)
   const epoch = ensureWindowEpoch(sessionId)
+  const isCurrent = (): boolean =>
+    isCurrentReplicaGen(sessionId, gen) && windowEpochs.get(sessionId) === epoch
   setReplica(sessionId, { ...replica, gap: { ...gap, loading: true } })
 
   const run = (async (): Promise<boolean> => {
@@ -1378,21 +1394,11 @@ export function loadGap(
         if (more || window.newer === null || window.newer <= cursor) break
         cursor = window.newer
       }
-      if (!isCurrentReplicaGen(sessionId, gen) || windowEpochs.get(sessionId) !== epoch) {
-        return false
-      }
-      if (!window) return false
+      if (!isCurrent() || !window) return false
       flushFrame()
+      if (!isCurrent()) return false
       const latest = useThreadsStore.getState().replicas[sessionId]
-      if (
-        !latest?.state ||
-        !latest.gap ||
-        latest.gap.beforeEntryId !== gap.beforeEntryId ||
-        latest.gap.from !== gap.from ||
-        latest.gap.before !== gap.before
-      ) {
-        return false
-      }
+      if (!latest?.state || !latest.gap || !canApplyGapLoad(latest, gap)) return false
       const nextState = settleSending(
         sessionId,
         insertEntriesBefore(latest.state, gap.beforeEntryId, window.entries),
@@ -1406,20 +1412,11 @@ export function loadGap(
     }
 
     const page = await host('sessions.page', { sessionId, before: gap.before })
-    if (!isCurrentReplicaGen(sessionId, gen) || windowEpochs.get(sessionId) !== epoch) {
-      return false
-    }
+    if (!isCurrent()) return false
     flushFrame()
+    if (!isCurrent()) return false
     const latest = useThreadsStore.getState().replicas[sessionId]
-    if (
-      !latest?.state ||
-      !latest.gap ||
-      latest.gap.beforeEntryId !== gap.beforeEntryId ||
-      latest.gap.from !== gap.from ||
-      latest.gap.before !== gap.before
-    ) {
-      return false
-    }
+    if (!latest?.state || !latest.gap || !canApplyGapLoad(latest, gap)) return false
     // An entry already held lies before the gap, so the page reaches over all of it, and what comes
     // before that entry belongs further up.
     const heldAt = page.entries.findLastIndex((entry) => entry.id in latest.state!.byId)
