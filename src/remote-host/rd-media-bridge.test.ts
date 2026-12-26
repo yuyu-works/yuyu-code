@@ -35,7 +35,11 @@ function picture(kind: RemoteDesktopVideoPacket['kind'], seq: number): RemoteDes
   }
 }
 
-function bridge(dedicated = false, peers: MediaConnection | null = connection) {
+function bridge(
+  dedicated = false,
+  peers: MediaConnection | null = connection,
+  requestedViewer = viewerId,
+) {
   const router = new DataLaneRouter()
   const owner = new AbortController()
   const messages: unknown[] = []
@@ -65,7 +69,7 @@ function bridge(dedicated = false, peers: MediaConnection | null = connection) {
     () => {},
     dedicated
       ? {
-          viewerId,
+          viewerId: requestedViewer,
           rdSessionId: 'session',
           media: peers?.register ? peers : undefined,
           signal: owner.signal,
@@ -85,7 +89,7 @@ function bridge(dedicated = false, peers: MediaConnection | null = connection) {
     id = 'one',
     media = false,
     laneId?: symbol,
-    viewer = viewerId,
+    viewer = requestedViewer,
   ) {
     const stream = signals()
     Object.assign(stream.host, { end: async () => {} })
@@ -287,6 +291,20 @@ describe('the signaling stream belongs to one live video stream', () => {
       expect((await open(MEDIA_CHANNEL)).accept).not.toHaveBeenCalled()
       expect(control.stream.closed).toBe(false)
       b.off()
+    },
+  )
+
+  it.each([` ${viewerId}`, `${viewerId}\t`])(
+    'refuses media for a padded viewer id %j',
+    async (id) => {
+      const b = bridge(false, connection, id)
+      const video = await b.open('rd/video', 'direct', 'desktop', 'one', true)
+      video.port.send(limits)
+      const attempt = await b.open(MEDIA_CHANNEL)
+      expect(attempt.reject).toHaveBeenCalledWith(expect.objectContaining({ code: 'forbidden' }))
+      expect(attempt.accept).not.toHaveBeenCalled()
+      expect(b.opened).toMatchObject([{ meta: { viewerId: id, media: false } }])
+      video.port.close()
     },
   )
 

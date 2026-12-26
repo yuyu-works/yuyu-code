@@ -431,11 +431,10 @@ export class HostDataLane {
     if (this.closed) return this.closing ?? Promise.resolve()
     if (this.closing) return this.closing
     this.closing = (async () => {
+      // Media can keep sending independently while the channel queues the goodbye.
+      this.stopStreams()
       if (reason) {
         if (typeof reason !== 'string') {
-          this.clearIdleTimer()
-          this.keepalive?.stop()
-          this.mux.close({ code: 'unavailable', message: 'Host data lane closed' })
           reason = await reason
           if (this.closed) return
         }
@@ -453,13 +452,18 @@ export class HostDataLane {
   end(): void {
     if (this.closed) return
     this.closed = true
+    this.stopStreams()
+    this.transport.close()
+    this.onEnded()
+  }
+
+  private stopStreams(): void {
     this.clearIdleTimer()
     this.keepalive?.stop()
     this.keepalive = null
     this.stopBeat?.()
+    this.stopBeat = null
     this.mux.close({ code: 'unavailable', message: 'Host data lane closed' })
-    this.transport.close()
-    this.onEnded()
   }
 
   // The mux registers an accepted stream before sending its ack. Keep that ack and all
@@ -505,7 +509,7 @@ export class HostDataLane {
   }
 
   private handleActiveCount(count: number): void {
-    if (this.closed) return
+    if (this.closed || this.mux.isClosed) return
     if (count > 0) this.clearIdleTimer()
     else this.armIdleTimer()
   }

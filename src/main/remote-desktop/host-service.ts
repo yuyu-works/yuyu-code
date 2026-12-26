@@ -1436,6 +1436,7 @@ export class RemoteDesktopHostService {
       reason === 'plugin_stopped' || reason === 'disabled' ? 'remote_disabled' : 'idle',
     )
     const active = [...this.viewers.values()]
+    for (const viewer of active) viewer.closing = true
     const hadRemoteController = active.some(
       (v) => v.mode === 'control' && v.caller.via !== 'local' && v.caller.kind !== 'agent',
     )
@@ -1467,7 +1468,9 @@ export class RemoteDesktopHostService {
       this.cleanupAgentSession(session, `Remote Desktop closed: ${reason}`)
     }
 
-    const goodbye = (viewer: ViewerRecord): void => {
+    // A stalled capture write must not keep any viewer connected.
+    for (const viewer of active) {
+      this.releaseTrackedKeys(viewer)
       this.emitToViewer(viewer, {
         type: 'remoteDesktop.closed',
         viewerId: viewer.viewerId,
@@ -1478,24 +1481,13 @@ export class RemoteDesktopHostService {
       viewer.dataLaneVideo?.close({ code: 'unavailable', message: `Closed: ${reason}` })
       viewer.dataLaneControl?.close({ code: 'unavailable', message: `Closed: ${reason}` })
     }
-    // The media sender can drain queued pictures independently of capture. Stop every dedicated
-    // sender before waiting for any viewer's pending controls or plugin shutdown.
-    for (const viewer of active) {
-      if (viewer.caller.rdSessionId === undefined || !viewer.dataLaneVideo?.media) continue
-      viewer.closing = true
-      this.releaseTrackedKeys(viewer)
-      goodbye(viewer)
-    }
-    for (const viewer of active) {
-      if (!viewer.closing) {
-        viewer.closing = true
-        this.releaseTrackedKeys(viewer)
+
+    await Promise.all(
+      active.map(async (viewer) => {
         await this.drainPluginControls(viewer)
-        goodbye(viewer)
-      }
-      await this.drainPluginControls(viewer)
-      await viewer.pluginStreams.close().catch(() => {})
-    }
+        await viewer.pluginStreams.close().catch(() => {})
+      }),
+    )
 
     await this.bridge.disconnectAll().catch(() => {})
     this.syncDisplaySleepBlocker()
@@ -2179,7 +2171,7 @@ export class RemoteDesktopHostService {
     }
 
     onData((chunk) => {
-      if (laneClosed || targetViewer.closing) return
+      if (laneClosed || targetViewer.closing || targetViewer.dataLaneControl !== sink) return
       const decoded = controlDecoder.push(chunk)
       if (!decoded.ok) {
         this.log.warn(
@@ -2605,7 +2597,7 @@ export class RemoteDesktopHostService {
       await this.pauseAgentComputerUseIfNeeded()
     }
 
-    // `disconnectAll` drops every viewer at once, then closes them one by one.
+    // An open can resume after `disconnectAll` has detached the viewer.
     const dropped = this.viewers.get(viewerId) !== viewer
     if (this.disposed || isAborted?.() || viewer.closing || dropped) {
       if (!dropped) {
@@ -2655,7 +2647,7 @@ export class RemoteDesktopHostService {
   private async promoteToController(
     viewer: ViewerRecord,
   ): Promise<{ mode: 'control'; activeController: RemoteDesktopControllerInfo }> {
-    // `disconnectAll` drops every viewer at once, and one still waiting to be closed may ask.
+    // A promotion request can already be in flight when `disconnectAll` marks everyone closing.
     if (viewer.closing || this.viewers.get(viewer.viewerId) !== viewer) {
       throw viewerNotActive(viewer.viewerId)
     }

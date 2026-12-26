@@ -309,7 +309,8 @@ export function bridgeRemoteDesktopDataLane(
     : connection
   const keyOf = (request: IncomingLaneRequest): string | undefined => {
     const id = request.meta?.viewerId
-    if (request.device.kind !== 'desktop' || typeof id !== 'string' || !id) return
+    if (request.device.kind !== 'desktop' || typeof id !== 'string' || !id || id !== id.trim())
+      return
     if (dedicated) {
       if (
         request.acceptVia !== 'rd-relay' ||

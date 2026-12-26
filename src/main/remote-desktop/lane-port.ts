@@ -84,10 +84,13 @@ export function connectLanePort(
   }
 
   let active: MediaControls | undefined
-  let pacing: 'untouched' | 'media' | 'auto' = 'untouched'
+  let pacing: 'media' | 'auto' = 'auto'
   function release(): void {
-    if (pacing !== 'untouched') active?.rate({ type: 'video.rate' })
-    active = undefined
+    if (pacing === 'media') {
+      pacing = 'auto'
+      active?.rate({ type: 'video.rate' })
+    }
+    if (closed) active = undefined
   }
   const sink: DataLaneOutputSink = {
     media,
@@ -118,8 +121,7 @@ export function connectLanePort(
       const { bitrateBps, fps } = msg
       const max = limits(active.quality(), route)
       if (!('bitrateBps' in msg) && !('fps' in msg)) {
-        pacing = 'auto'
-        active.rate({ type: 'video.rate' })
+        release()
       } else if (
         typeof bitrateBps === 'number' &&
         Number.isInteger(bitrateBps) &&

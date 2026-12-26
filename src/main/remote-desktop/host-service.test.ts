@@ -6965,20 +6965,20 @@ describe('media controls on the video port', () => {
       getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }),
     })
     const viewerId = 'rd_media'
-    async function attach(channel: string) {
+    async function attach(channel: string, id = viewerId) {
       const sent: RemoteDesktopLanePortMessage[] = []
       let receive!: (msg: unknown) => void
       let close!: () => void
       await new Promise<void>((resolve, reject) => {
         service.connectDataLanePort(
           {
-            deviceId: 'paired',
+            deviceId: id,
             deviceName: 'Viewer',
             role: 'owner',
             ...(via === 'rd-relay' ? { via: 'relay' as const, rdSessionId: 'session' } : { via }),
           },
           channel,
-          { viewerId, mode: 'view', quality: 'auto', ...(media ? { media: true } : {}) },
+          { viewerId: id, mode: 'view', quality: 'auto', ...(media ? { media: true } : {}) },
           {
             send(msg) {
               sent.push(msg)
@@ -7004,7 +7004,16 @@ describe('media controls on the video port', () => {
     const handle = bridge.viewerHandles.get(viewerId)!
     const send = (msg: Record<string, unknown>) =>
       control.receive({ type: 'lane.data', data: encodeRemoteDesktopControlMessage(msg) })
-    return { handle, video, control, service, send, replace: () => attach('rd/video') }
+    return {
+      bridge,
+      attach,
+      handle,
+      video,
+      control,
+      service,
+      send,
+      replace: () => attach('rd/video'),
+    }
   }
 
   const ack = { type: 'lane.ack', ok: true }
@@ -7053,30 +7062,69 @@ describe('media controls on the video port', () => {
     },
   )
 
-  it('ends dedicated media and says goodbye before waiting for capture controls', async () => {
-    const { service, video, control, handle } = await start(true, true, 'rd-relay')
+  function expectDisconnected(
+    viewerId: string,
+    video: RemoteDesktopLanePortMessage[],
+    control: RemoteDesktopLanePortMessage[],
+  ) {
+    const reason = 'host_disconnected'
+    expect(video.some((m) => m.type === 'lane.data')).toBe(false)
+    const goodbye = encodeRemoteDesktopControlMessage({ type: 'session.closed', viewerId, reason })
+    expect(control).toContainEqual({ type: 'lane.data', data: goodbye })
+    for (const sent of [video, control]) {
+      expect(sent.at(-1)).toMatchObject({
+        type: 'lane.close',
+        error: { message: `Closed: ${reason}` },
+      })
+    }
+  }
+
+  it.each(['direct', 'p2p', 'rd-relay'] as const)(
+    'ends media on %s and says goodbye before waiting for capture controls',
+    async (via) => {
+      const { service, video, control, handle } = await start(true, true, via)
+      const held = Promise.withResolvers<void>()
+      handle.sendControl = () => held.promise
+      video.receive(rate)
+      const done = service.disconnectByOwner()
+      try {
+        handle.emitVideo(picture('key', 2))
+        expectDisconnected('rd_media', video.sent, control.sent)
+        expect(handle.closeCalls).toBe(0)
+      } finally {
+        held.resolve()
+        await done
+        await service.dispose()
+      }
+    },
+  )
+
+  it('stops every picture on owner disconnect even when the first control write stalls', async () => {
+    const { service, bridge, attach, handle, video, control: firstControl } = await start()
     const held = Promise.withResolvers<void>()
-    handle.sendControl = () => held.promise
-    video.receive(rate)
-    const done = service.disconnectByOwner()
     try {
-      handle.emitVideo(picture('key', 2))
-      expect(video.sent.at(-1)).toMatchObject({ type: 'lane.close' })
-      expect(video.sent.some((m) => m.type === 'lane.data')).toBe(false)
-      const decoder = new RemoteDesktopControlDecoder()
-      const messages = control.sent.flatMap((m) => {
-        if (m.type !== 'lane.data') return []
-        const result = decoder.push(m.data)
-        return result.ok ? result.messages : []
-      })
-      expect(messages).toContainEqual({
-        type: 'session.closed',
-        viewerId: 'rd_media',
-        reason: 'host_disconnected',
-      })
-    } finally {
+      const viewerId = 'rd_second'
+      const control = await attach('rd/control', viewerId)
+      const otherVideo = await attach('rd/video', viewerId)
+      const other = bridge.viewerHandles.get(viewerId)!
+      const write = vi.spyOn(handle, 'sendControl').mockReturnValueOnce(held.promise)
+      video.receive(rate)
+      expect(write).toHaveBeenCalledWith({ ...rate, type: 'video.rate' })
+
+      const done = service.disconnectByOwner()
+      for (const viewer of [handle, other]) viewer.emitVideo(picture('key', 1))
+      expectDisconnected('rd_media', video.sent, firstControl.sent)
+      expectDisconnected(viewerId, otherVideo.sent, control.sent)
+
+      await vi.waitFor(() => expect(other.closeCalls).toBe(1))
+      expect(handle.closeCalls).toBe(0)
+      expect(bridge.disconnectAllCalls).toBe(0)
       held.resolve()
       await done
+      expect(handle.closeCalls).toBe(1)
+      expect(bridge.disconnectAllCalls).toBe(1)
+    } finally {
+      held.resolve()
       await service.dispose()
     }
   })
@@ -7097,6 +7145,57 @@ describe('media controls on the video port', () => {
       ])
       send({ type: 'session.setQuality', quality: 'smooth' })
       expect(video.sent.at(-1)).toEqual({ type: 'lane.limits', bitrateBps: 2_500_000, fps: 30 })
+    } finally {
+      await service.dispose()
+    }
+  })
+
+  it('ignores quality changes from the replaced control port', async () => {
+    const { service, attach, replace, send, handle } = await start()
+    try {
+      const current = await attach('rd/control')
+      const next = await replace()
+      const quality = { type: 'session.setQuality', quality: 'smooth' }
+      send(quality)
+      expect(next.sent).toEqual([ack, { type: 'lane.limits', bitrateBps: 12_000_000, fps: 60 }])
+      expect(handle.sentControls).not.toContainEqual(quality)
+      current.receive({ type: 'lane.data', data: encodeRemoteDesktopControlMessage(quality) })
+      expect(next.sent.at(-1)).toEqual({ type: 'lane.limits', bitrateBps: 2_500_000, fps: 30 })
+    } finally {
+      await service.dispose()
+    }
+  })
+
+  it('returns rate control only once across fallback and video close', async () => {
+    const { service, video, handle } = await start()
+    try {
+      const fallback = { type: 'lane.rate' }
+      video.receive(fallback)
+      video.receive(rate)
+      video.receive(fallback)
+      video.receive(fallback)
+      video.close()
+      expect(handle.sentControls.filter((m) => m.type === 'video.rate')).toEqual([
+        { ...rate, type: 'video.rate' },
+        reset,
+      ])
+    } finally {
+      await service.dispose()
+    }
+  })
+
+  it('queues an early keyframe behind the ack and limits on a replacement video port', async () => {
+    const { service, handle, replace } = await start()
+    try {
+      handle.emitVideo(picture('key', 1))
+      const next = replace()
+      const key = picture('key', 2)
+      handle.emitVideo(key)
+      expect((await next).sent).toEqual([
+        ack,
+        { type: 'lane.limits', bitrateBps: 12_000_000, fps: 60 },
+        { type: 'lane.data', data: key },
+      ])
     } finally {
       await service.dispose()
     }
