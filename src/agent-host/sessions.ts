@@ -1148,7 +1148,7 @@ import { SideQuestions } from './sessions/side-questions'
 import { BotLevels } from './sessions/bot-levels'
 import { droppedNotice, planBotTurn, type BotTurnPlan } from './sessions/bot-turn-plan'
 import { holdWithoutSession, pluginHold, routineHoldOfTurn } from './sessions/routine-holds'
-import { assertHeldToRead, assertReadHold, assertRunHold } from './sessions/read-hold'
+import { assertHeldToRead, assertReadHold, assertRunHold, mcpReadHold } from './sessions/read-hold'
 import { SessionImports, type TitledImportParams } from './sessions/imports'
 import { MovedBotChats, refuseMovedChat, type LeavingBotChats } from './sessions/moved-bot-chats'
 import { DecisionCards } from './sessions/decision-cards'
@@ -43303,27 +43303,9 @@ export class SessionManager {
     return this.starterRankFromConfig(record.agentId, config)
   }
 
-  /** A library check can start a process or use saved credentials, even through the gateway. */
   canCheckMcpServer(sessionId: string): boolean {
     const record = this.toolRecord(sessionId)
-    const held = (item: SessionRecord): boolean => {
-      const { id, bot } = item
-      const live = this.live.get(id)
-      if (
-        this.isReadOnlyOrPlanMode(id) ||
-        this.turnLevel(id) === 'read' ||
-        live?.routineScope?.level === 'read' ||
-        (live?.taskPermission ?? item.permissionPolicy)?.readOnly ||
-        this.toolPermission(id)?.level === 'read'
-      ) {
-        return true
-      }
-      if (item.origin !== 'bot_main' || !bot) return false
-      return (
-        this.deps.botChatCeiling?.(bot.botId, id) === 'read' ||
-        (!item.botModeChosen && this.deps.botChatLevel?.(bot.botId, id) === 'read')
-      )
-    }
+    const held = mcpReadHold(this, this.deps, this.live, (id) => this.isReadOnlyOrPlanMode(id))
     return !!record && !held(record) && !this.hasAncestor(record, held)
   }
 
