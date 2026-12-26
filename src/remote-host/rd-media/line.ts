@@ -136,7 +136,8 @@ export class MediaLine {
     private readonly clock: MediaClock = systemClock,
   ) {
     this.ssrc = (clock.random() * 2 ** 32) >>> 0 || 1
-    this.sequence = (clock.random() * 65536) >>> 0
+    // Leave room for initial loss before the first SRTP rollover.
+    this.sequence = Math.floor(clock.random() * 0x8000)
   }
 
   start(role: 'host' | 'viewer', stream: MediaStream): void {
