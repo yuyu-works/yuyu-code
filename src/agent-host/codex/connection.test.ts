@@ -6694,7 +6694,7 @@ describe('managed Codex relay', () => {
     expect(server.sent('thread/start')[0]?.serviceTier).toBe('default')
   })
 
-  it('bounds the relay config read even when MCP also needs it', async () => {
+  it('bounds the optional relay config read', async () => {
     const { server, connection } = await connect()
     const read = Promise.withResolvers<void>()
     server.on('config/read', () => {
@@ -6705,7 +6705,6 @@ describe('managed Codex relay', () => {
     try {
       const opening = connection.newSession('/project', {
         providerLaunch: launch(),
-        disableNativeComputerUse: true,
       })
       await read.promise
       await vi.advanceTimersByTimeAsync(5_000)
@@ -6715,6 +6714,113 @@ describe('managed Codex relay', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('waits for mandatory tool isolation before opening a managed thread', async () => {
+    const { server, connection } = await connect()
+    const read = Promise.withResolvers<void>()
+    const reply = Promise.withResolvers<unknown>()
+    server.on('config/read', () => {
+      read.resolve()
+      return reply.promise
+    })
+    vi.useFakeTimers()
+    try {
+      const opening = connection.newSession('/project', {
+        providerLaunch: launch(),
+        leaveOwnOut: true,
+      })
+      await read.promise
+      await vi.advanceTimersByTimeAsync(5_001)
+      expect.soft(server.sent('thread/start').length).toBe(0)
+      reply.resolve({
+        config: {
+          ...native(),
+          mcp_servers: { mine: { command: 'mine' } },
+          plugins: { 'notes@team': { enabled: true } },
+        },
+      })
+      await opening
+      expect(server.sent('thread/start')[0]?.config).toMatchObject({
+        mcp_servers: { mine: { enabled: false } },
+        plugins: { 'notes@team': { enabled: false } },
+      })
+      expect(server.sent('config/read')).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('fails closed when a required isolation read fails', async () => {
+    const { server, connection } = await connect()
+    server.on('config/read', () => {
+      throw new FakeRpcError(-32603, 'unavailable')
+    })
+    const opening = connection.newSession('/project', {
+      providerLaunch: launch(),
+      leaveOwnOut: true,
+    })
+    await expect(opening).rejects.toBeInstanceOf(AgentRequestError)
+    expect(server.sent('thread/start').length).toBe(0)
+  })
+
+  it('keeps /fast off local to the current relay session', async () => {
+    const { server, connection } = await connect()
+    server.on('config/read', () => ({ config: native() }))
+    const options = { providerLaunch: launch() }
+    const opened = await connection.newSession('/project', options)
+    const target = threadTarget()
+    connection.register(opened.sessionId, target.target)
+    await connection.prompt(opened.sessionId, [{ type: 'text', text: '/fast off' }])
+    const speed = target.thread().session.config.find((o) => o.id === 'fast-mode')
+    expect(speed?.value).toBe(false)
+    const pending = connection.prompt(opened.sessionId, [{ type: 'text', text: 'next' }])
+    await vi.waitFor(() => expect(server.sent('turn/start')).toHaveLength(1))
+    expect(server.sent('turn/start')[0]?.serviceTier).toBe('default')
+    server.notify('turn/completed', {
+      threadId: opened.sessionId,
+      turn: turn('turn-1', 'completed'),
+    })
+    await pending
+    const next = await connection.newSession('/project', options)
+    expect(next.config.find((o) => o.id === 'fast-mode')?.value).toBe(true)
+    expect(server.sent('thread/start')[1]?.serviceTier).toBe('priority')
+  })
+
+  it('keeps native and managed relay warnings out of diagnostics and notices', async () => {
+    const { server, connection, value, logs } = await connect()
+    const marker = 'synthetic-warning-value'
+    const providerLaunch = launch()
+    const config = native()
+    Object.assign(config.model_providers.current, { experimental_bearer_token: marker + 'a' })
+    Object.assign(providerLaunch.codexThreadConfig.config.model_providers.managed, {
+      http_headers: { custom: marker + 'b' },
+    })
+    let leaked = false
+    value.traffic = (_, message) => {
+      leaked ||= JSON.stringify(message).includes(marker)
+    }
+    server.on('config/read', () => {
+      server.notify('configWarning', {
+        summary: 'Invalid configuration; using defaults. ' + marker + 'a',
+        details: marker + 'b',
+        path: '/project/config.toml',
+      })
+      return { config }
+    })
+    const opened = await connection.newSession('/project', { providerLaunch })
+    const target = threadTarget()
+    connection.register(opened.sessionId, target.target)
+    const threadId = opened.sessionId
+    server.notify('warning', { threadId, message: 'Failed to parse config ' + marker + 'a' })
+    server.notify('configWarning', { threadId, summary: 'Invalid setting', details: marker + 'b' })
+    server.notify('configWarning', { threadId, summary: 'Safe warning' })
+    await vi.waitFor(() =>
+      expect(JSON.stringify(target.entries()).includes('Safe warning')).toBe(true),
+    )
+    expect.soft(leaked).toBe(false)
+    expect.soft(JSON.stringify(logs).includes(marker)).toBe(false)
+    expect(JSON.stringify(target.thread()).includes(marker)).toBe(false)
   })
 
   it('keeps relay credentials out of traffic, errors and session snapshots', async () => {

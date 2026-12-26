@@ -1284,6 +1284,8 @@ export interface PendingConfig {
 
 export interface ConfigOption {
   id: string
+  /** A Codex relay default must be revalidated on resume, never replayed as a user choice. */
+  inheritedServiceTier?: true
   name: string
   description?: string
   /** What Kettu wrote, for a viewer in another language; an agent's own words have none. */

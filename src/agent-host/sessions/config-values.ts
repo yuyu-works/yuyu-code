@@ -78,7 +78,11 @@ export function outsideOptionValues(
 }
 
 export function agentValues(config: readonly ConfigOption[]): Record<string, string | boolean> {
-  return Object.fromEntries(config.map((option) => [option.id, option.value]))
+  return Object.fromEntries(
+    config
+      .filter((option) => !option.inheritedServiceTier)
+      .map((option) => [option.id, option.value]),
+  )
 }
 
 /**

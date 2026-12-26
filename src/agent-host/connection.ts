@@ -865,6 +865,8 @@ export interface SessionOptions {
   initialModel?: string
   /** A managed Codex thread must respect an explicit speed choice from thread/start onward. */
   initialServiceTier?: string | boolean
+  /** Recheck the current relay before restoring an automatically selected speed. */
+  followRelayTier?: boolean
   /** Ask the agent for a guess at the user's next message after each turn, where it offers one. */
   suggestions?: boolean
   /** Antigravity next-message suggestion route chosen for this attach, persisted on `session/new`. */

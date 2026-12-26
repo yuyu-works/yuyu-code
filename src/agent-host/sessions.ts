@@ -12740,6 +12740,10 @@ export class SessionManager {
         : {}),
       ...(record.branchLeafId !== undefined ? { branchLeafId: record.branchLeafId } : {}),
       ...(providerLaunch ? { providerLaunch } : {}),
+      ...(providerLaunch?.codexThreadConfig &&
+      opening?.thread.session.config.some((option) => option.inheritedServiceTier)
+        ? { followRelayTier: true }
+        : {}),
       ...(officialProviderIsolation ? { officialProviderIsolation: true } : {}),
       ...(enforcePermissions ? { enforcePermissions: true } : {}),
       ...(enforcedPermissionMode ? { enforcedPermissionMode } : {}),
@@ -26006,7 +26010,9 @@ export class SessionManager {
               : option,
           )
         : effectiveOwn
-    const baseWanted = takeover ? [] : carryMode(desiredOwn, config)
+    const baseWanted = takeover
+      ? []
+      : carryMode(desiredOwn, config).filter((option) => !option.inheritedServiceTier)
     const isAgyResumed = resumed && !takeover && harnessOf(record.agentId) === 'antigravity'
     const attemptedOmitted = new Set<string>()
     let agyOmittedModelFailed = false
@@ -27794,7 +27800,10 @@ export class SessionManager {
       delete live.record.cache
       live.lastCacheSample = null
     }
-    const nextConfig = provider ? await this.providerEfforts.switched(live, provider) : undefined
+    let nextConfig = provider ? await this.providerEfforts.switched(live, provider) : undefined
+    if (prevPid !== nextPid && live.thread.session.config.some((o) => o.inheritedServiceTier)) {
+      nextConfig = (nextConfig ?? live.thread.session.config).filter((o) => !o.inheritedServiceTier)
+    }
     const modelChanged = prevPid !== nextPid || prev?.model !== provider?.model
     if (modelChanged) {
       live.contextRevision++
@@ -28479,7 +28488,7 @@ export class SessionManager {
       const prevConfigValues: Record<string, string | boolean> =
         from === agentId && provider === undefined
           ? prevConfig.length > 0
-            ? Object.fromEntries(prevConfig.map((option) => [option.id, option.value]))
+            ? agentValues(prevConfig)
             : { ...(prevRecordConfig ?? {}) }
           : {}
       const fallbackValues = this.sameHarnessTakeoverFallback(

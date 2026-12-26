@@ -55,3 +55,36 @@ export function matchingRelayConfig(
     },
   }
 }
+
+/**
+ * Extracts the effective `service_tier` from `config/read`, honoring `projectTrusted` so
+ * untrusted project layers cannot override the user's configured tier.
+ */
+export function extractConfiguredServiceTier(
+  response: ConfigReadResponse,
+  projectTrusted: boolean,
+): string | null {
+  const readTier = (value: unknown): string | null => {
+    if (!isRecord(value)) return null
+    const raw = typeof value.service_tier === 'string' ? value.service_tier : value.serviceTier
+    if (typeof raw !== 'string') return null
+    const trimmed = raw.trim()
+    return trimmed === '' ? null : trimmed
+  }
+  if (Array.isArray(response.layers) && response.layers.length > 0) {
+    let tier: string | null = null
+    let ignoredProjectTier = false
+    for (const layer of [...response.layers].reverse()) {
+      const layerTier = readTier(layer.config)
+      if (layerTier === null) continue
+      const active = projectTrusted || layer.name?.type !== 'project'
+      if (!active) {
+        ignoredProjectTier = true
+        continue
+      }
+      tier = layerTier
+    }
+    if (tier !== null || ignoredProjectTier) return tier
+  }
+  return readTier(response.config)
+}

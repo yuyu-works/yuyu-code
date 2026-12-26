@@ -63,21 +63,18 @@ interface Pending {
   cleanup?(): void
 }
 
-/** Config reads include every native relay. Thread overrides can also contain credentials. */
-function privateConfig(method: string, params: unknown): Pending['privateConfig'] {
-  if (method === 'config/read') return () => t('codex.unknownError')
-  if (!isRecord(params) || !isRecord(params.config)) return
-  const providers = params.config.model_providers
-  if (!isRecord(providers)) return
-  const secrets: string[] = []
-  for (const provider of Object.values(providers)) {
+function collectRelaySecrets(config: unknown, secrets: Set<string>): void {
+  if (!isRecord(config) || !isRecord(config.model_providers)) return
+  for (const provider of Object.values(config.model_providers)) {
     if (!isRecord(provider)) continue
     const headers = isRecord(provider.http_headers) ? Object.values(provider.http_headers) : []
     for (const value of [provider.experimental_bearer_token, ...headers]) {
-      if (typeof value === 'string') secrets.push(value)
+      if (typeof value !== 'string' || !value) continue
+      secrets.add(value)
+      const bearer = /^Bearer\s+(.+)$/i.exec(value)
+      if (bearer) secrets.add(bearer[1])
     }
   }
-  return providerErrorRedactor(null, {}, true, secrets)
 }
 
 function abortError(signal: AbortSignal): Error {
@@ -410,6 +407,8 @@ export function messageStream(transport: AgentTransport): { stream: RpcStream; c
 }
 
 export class RpcPeer {
+  private readonly relaySecrets = new Set<string>()
+  private readonly configReads = new Set<RequestId>()
   private readonly pending = new Map<RequestId, Pending>()
   private readonly served = new Map<string, AbortController>()
   private readonly channel: RpcChannel
@@ -440,6 +439,31 @@ export class RpcPeer {
     return this.ended
   }
 
+  /** A config read exposes native routes. Thread overrides can also contain credentials. */
+  private configRedactor(id: RequestId, method: string, params: unknown): Pending['privateConfig'] {
+    if (method === 'config/read') {
+      this.configReads.add(id)
+      return () => t('codex.unknownError')
+    }
+    if (!isRecord(params) || !isRecord(params.config) || !isRecord(params.config.model_providers)) {
+      return
+    }
+    collectRelaySecrets(params.config, this.relaySecrets)
+    return providerErrorRedactor(null, {}, true, this.relaySecrets)
+  }
+
+  private isPrivateWarning(params: unknown): boolean {
+    // The server can echo a value before the config response identifies it as a secret.
+    if (this.configReads.size) return true
+    const text = JSON.stringify(params)
+    if (!text) return false
+    if (/experimental_bearer_token|http_headers/i.test(text)) return true
+    for (const secret of this.relaySecrets) {
+      if (text.includes(JSON.stringify(secret).slice(1, -1))) return true
+    }
+    return false
+  }
+
   request<T>(
     method: string,
     params?: unknown,
@@ -463,12 +487,13 @@ export class RpcPeer {
           const entry = this.pending.get(id)
           if (!entry) return
           this.pending.delete(id)
+          this.configReads.delete(id)
           cleanup()
           reject(abortError(signal))
         }
         signal.addEventListener('abort', onAbort, { once: true })
       }
-      const redact = privateConfig(method, params)
+      const redact = this.configRedactor(id, method, params)
       this.pending.set(id, {
         privateConfig: redact,
         resolve: resolve as (value: unknown) => void,
@@ -482,6 +507,7 @@ export class RpcPeer {
         )
       } catch (error) {
         this.pending.delete(id)
+        this.configReads.delete(id)
         cleanup()
         reject(error)
       }
@@ -539,12 +565,28 @@ export class RpcPeer {
       error?: { code?: unknown; message?: unknown; data?: unknown }
     }
     if (typeof method === 'string') {
+      if (
+        (method === 'configWarning' || method === 'warning' || method === 'deprecationNotice') &&
+        this.isPrivateWarning(params)
+      ) {
+        return
+      }
       this.handlers.traffic('in', message)
       if (id === undefined || id === null) this.handlers.notification(method, params)
       else void this.serve(id, method, params)
       return
     }
     if (id === undefined || id === null) return
+    // A timed-out read may still produce warnings and a late reply on this channel.
+    const configRead = this.configReads.delete(id)
+    if ((configRead || !this.pending.has(id)) && isRecord(result)) {
+      collectRelaySecrets(result.config, this.relaySecrets)
+      if (Array.isArray(result.layers)) {
+        for (const layer of result.layers) {
+          if (isRecord(layer)) collectRelaySecrets(layer.config, this.relaySecrets)
+        }
+      }
+    }
     const pending = this.pending.get(id)
     if (!pending) return
     this.handlers.traffic('in', pending.privateConfig ? { id } : message)
@@ -590,6 +632,8 @@ export class RpcPeer {
       pending.reject(new RpcClosed())
     }
     this.pending.clear()
+    this.configReads.clear()
+    this.relaySecrets.clear()
     for (const served of this.served.values()) served.abort(new RpcClosed())
     this.served.clear()
     this.channel.close()
