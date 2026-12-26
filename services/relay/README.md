@@ -27,6 +27,8 @@
 
 运行鱼鱼 Code 的电脑用访问密钥登录中继后，你的手机、浏览器或其他电脑就能在任何网络下经它找到并连上这些电脑，不需要鱼鱼 Code 账号，也不限设备数。它只转发鱼鱼 Code 端到端加密的通道（Noise_IK / IKpsk1），看不到你的会话、代码、文件和密钥。它还提供鱼鱼 Code 的网页版，向持有访问密钥的设备列出你的电脑（`GET /v1/hosts`），也可以改用你自己的账号服务代替访问密钥来登录（`KETTU_RELAY_TOKEN_KEYS`、`KETTU_RELAY_VERIFY_URL`，见 [PROTOCOL.md](./PROTOCOL.md)）。
 
+赞助节点可设置 `KETTU_RELAY_RD_UDP=on`，在获批的 `KETTU_RELAY_STUN_LISTEN` 端口上[转发远程桌面画面](./PROTOCOL.md#desktop-video-over-udp)，默认关闭。
+
 ## 快速开始
 
 在有 systemd 的 Linux 服务器上，把域名解析过来，放开 80 和 443 端口，然后运行：

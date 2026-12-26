@@ -740,6 +740,7 @@ interface PendingRequest {
   listSyncEpoch: number;
   /** True for background read-ahead snapshots, which never mutate live state or buffers. */
   readAhead?: boolean;
+  panelOnly?: boolean;
 }
 
 interface WireThread {
@@ -2481,6 +2482,7 @@ export class LiveSessions {
   private summaries: Map<string, WireObject> = new Map();
   private threads: Map<string, WireThread> = new Map();
   private buffered: Map<string, WireObject[]> = new Map();
+  private swarmsOnly: Set<string> = new Set();
   private agentNames: Map<string, string> = new Map();
   private installLogs: Map<string, string[]> = new Map();
   private latestListId: number = 0;
@@ -3586,8 +3588,26 @@ export class LiveSessions {
 
   openSession(sessionId: string): LiveSessionRequest[] {
     identifier(sessionId);
+    this.swarmsOnly.delete(sessionId);
     this.buffered.set(sessionId, []);
     return [this.request('sessions.watch', { sessionId }), this.request('sessions.open', { sessionId })];
+  }
+
+  watchSwarm(sessionId: string): LiveSessionRequest {
+    this.swarmsOnly.add(identifier(sessionId));
+    return this.request('sessions.watch', { sessionId });
+  }
+
+  /** A panel needs session metadata without publishing a thread or draining an open in progress. */
+  panelSnapshot(sessionId: string): LiveSessionRequest {
+    const request = this.sessionState(sessionId);
+    const pending = this.pending.get(request.id);
+    if (pending !== undefined) pending.panelOnly = true;
+    return request;
+  }
+
+  isPanelSnapshot(requestId: number): boolean {
+    return this.pending.get(requestId)?.panelOnly === true;
   }
 
   snapshotSession(sessionId: string): LiveSessionRequest {
@@ -3648,7 +3668,7 @@ export class LiveSessions {
 
   unwatchSession(sessionId: string): LiveSessionRequest {
     identifier(sessionId);
-    this.buffered.delete(sessionId);
+    if (!this.swarmsOnly.delete(sessionId)) this.buffered.delete(sessionId);
     return this.request('sessions.unwatch', { sessionId });
   }
 
@@ -4479,6 +4499,7 @@ export class LiveSessions {
     this.summaryCache.clear();
     this.threads.clear();
     this.buffered.clear();
+    this.swarmsOnly.clear();
     this.agentNames.clear();
     this.optimistic.clear();
     this.sessionListRev = undefined;
@@ -4781,6 +4802,13 @@ export class LiveSessions {
       if (event.type === 'session.patches') {
         const batch = object(event.batch);
         sessionId = identifier(batch.sessionId);
+        if (this.swarmsOnly.has(sessionId)) {
+          const bringsSwarm = array(batch.patches ?? []).some((value: unknown): boolean => {
+            const patch = optionalObject(value);
+            return optionalObject(patch?.changes)?.swarm !== undefined || optionalObject(patch?.session)?.swarm !== undefined;
+          });
+          return bringsSwarm ? { hostEvent: wireEvent(event) } : {};
+        }
         resyncSessionId = sessionId;
         const waiting = this.buffered.get(sessionId);
         if (waiting !== undefined) {
@@ -4794,7 +4822,8 @@ export class LiveSessions {
         return this.publishThread(sessionId, next);
       }
       const eventType = text(event.type);
-      if (eventType === 'git.pr' ||
+      if (eventType === 'session.patch' || eventType === 'swarm.changed' || eventType === 'swarm.snapshot' ||
+        eventType === 'git.pr' ||
         eventType === 'themes.changed' ||
         eventType === 'host:sound' ||
         eventType === 'host:attention' ||
@@ -5902,6 +5931,7 @@ export class LiveSessions {
     if (request.method === 'sessions.snapshot' && !readsThread(request)) {
       const session = object(object(result).session);
       if (session.id !== request.params?.sessionId) throw new Error('Snapshot session does not match request');
+      if (pending.panelOnly === true) return {};
       return { sessionState: this.mapSummary(session) };
     }
     if (request.method === 'sessions.open' || request.method === 'sessions.snapshot') {

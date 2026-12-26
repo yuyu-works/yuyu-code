@@ -1,5 +1,6 @@
 import { sameRdRoute, validRdGrant } from '../protocol/RdCatalog';
-import type { RdGrant } from '../protocol/RdCatalog';
+import type { ViewerAttempt } from './ViewerDial';
+import type { RdGrant, RdNode } from '../protocol/RdCatalog';
 import { isRelayHostId } from '../protocol/Relay';
 import { localizedRegionName } from '../protocol/RelayRegions';
 import type { HostRelay } from '../protocol/ProtocolTypes';
@@ -8,16 +9,22 @@ import type { CancelSignal, FrameTransport, RdTransport, TransportDialer } from 
 
 export const RD_RELAY_FEATURE = 'rd-relay-v1';
 export const RD_PLUGIN_ID = 'sh.kettu.remote-desktop';
-const reasons = ['signed-out', 'policy', 'unavailable', 'failed', 'forbidden', 'busy', 'account-limit'] as const;
+const reasons = ['signed-out', 'policy', 'unavailable', 'failed', 'forbidden', 'busy', 'account-limit', 'approval-timeout'] as const;
 type Reply = typeof reasons[number];
 export type RdFailure = 'signed-out' | 'host-signed-out' | 'policy' | 'host-policy' | 'unsupported' |
   'no-node' | 'declined' | 'approval-timeout' | 'forbidden' | 'busy' | 'account-limit' | 'node-failed';
 
+export interface RdApproval {
+  approved(): boolean;
+  remember(): void;
+}
+
 export interface RdRelayAccess {
+  rdApproval?(account: string, node: RdNode): Promise<RdApproval>;
   rdAccountCurrent(account: string): boolean;
   allowsRdRelay(hostId: string, relay: HostRelay): boolean;
   isSponsorOrigin(origin: string): boolean;
-  rdGrant(previous?: RdGrant): Promise<RdGrant | null>;
+  rdGrant(previous?: RdGrant, preferred?: RdNode): Promise<RdGrant | null>;
   renewRdGrant(previous: RdGrant, rejected: boolean): Promise<RdGrant | null>;
   isRdGrantCurrent(grant: RdGrant): boolean;
   onRdChange(listener: () => void): () => void;
@@ -31,10 +38,14 @@ interface Binding {
 }
 
 export interface RdRequest {
+  preferred?: RdNode;
+  freshId?: () => string;
+  hostAnswers?: () => Promise<boolean>;
   viewerId: string;
   purpose?: string;
   language?: string;
   consent?: (name: string) => Promise<boolean>;
+  withdraw?: () => void;
 }
 
 // One preparation on exactly the authenticated control connection that advertised the capability.
@@ -45,6 +56,7 @@ export class RdControl {
   private readonly send: (raw: string) => Promise<void>;
   private binding?: Binding;
   private reply?: (reason?: Reply) => void;
+  private onWithdraw?: (reason: RdFailure) => void;
 
   constructor(access: RdRelayAccess, account: string, check: () => RdFailure | undefined,
     send: (raw: string) => Promise<void>) {
@@ -56,13 +68,14 @@ export class RdControl {
 
   get bindingActive(): boolean { return this.binding !== undefined; }
 
-  prepare(info: Binding): Promise<Reply | undefined> {
+  prepare(info: Binding, onWithdraw?: (reason: RdFailure) => void): Promise<Reply | undefined> {
     if (this.binding || this.check()) return Promise.resolve('failed');
     const { regionId, generation, viewerId, purpose } = info;
     const binding: Binding = purpose !== undefined
       ? { regionId, generation, viewerId, purpose }
       : { regionId, generation, viewerId };
     this.binding = binding;
+    this.onWithdraw = onWithdraw;
     const wire: Record<string, unknown> = { type: 'rd.prepare', regionId, generation, viewerId };
     if (purpose !== undefined) wire.purpose = purpose;
     const raw = JSON.stringify(wire);
@@ -90,11 +103,18 @@ export class RdControl {
     }
   }
 
+  // The registration can already own a socket while another path is opening video.
+  withdraw(reason: RdFailure): void {
+    if (this.onWithdraw) this.onWithdraw(reason);
+    else this.cancel();
+  }
+
   cancel(info?: Binding): void {
     const b = this.binding;
     if (!b || (info && (b.regionId !== info.regionId || b.generation !== info.generation ||
       b.viewerId !== info.viewerId || b.purpose !== info.purpose))) return;
     this.binding = undefined;
+    this.onWithdraw = undefined;
     this.reply?.('failed');
     const wire: Record<string, unknown> = {
       type: 'rd.cancel', regionId: b.regionId, generation: b.generation, viewerId: b.viewerId,
@@ -107,6 +127,13 @@ export class RdControl {
 export class RdDenied extends Error {
   readonly reason: RdFailure;
   constructor(reason: RdFailure) { super('Desktop relay unavailable'); this.reason = reason; }
+}
+
+export type NodeEnd = 'left' | 'refused' | 'lost';
+
+function nodeEnd(code: number): NodeEnd {
+  if (code === 1000 || code === 4404) return 'left';
+  return code >= 4400 && code < 4500 ? 'refused' : 'lost';
 }
 
 function refused(code: number): RdFailure {
@@ -136,6 +163,8 @@ export class RdSession {
   private ended = false;
   private closeHandler?: (code: number, reason: string) => void;
   failure?: RdFailure;
+  nodeEnd?: NodeEnd;
+  get node(): RdNode | undefined { return this.grant?.node; }
   name = '';
   maxStreams = 0;
 
@@ -168,7 +197,7 @@ export class RdSession {
   }
 
   async connect(id: string, request: RdRequest, dialer: TransportDialer,
-    signal?: CancelSignal, timeoutMs = 10000): Promise<FrameTransport> {
+    signal?: CancelSignal, timeoutMs = 10000, path?: ViewerAttempt): Promise<FrameTransport> {
     this.check();
     if (!isRelayHostId(id) || !/^[A-Za-z0-9_-]{1,128}$/.test(request.viewerId) || !dialer.dialRdRelay) {
       throw new RdDenied('no-node');
@@ -176,25 +205,42 @@ export class RdSession {
     this.unsubscribe = signal?.onCancel(() => this.close());
     this.check();
     const access = this.control.access;
-    const offered = await this.bounded(access.rdGrant(), 15000);
+    const offered = await this.bounded(access.rdGrant(undefined, request.preferred), 15000);
     if (!offered || !this.valid(offered)) throw new RdDenied('no-node');
+    path?.trace?.mark('listed');
     this.grant = offered;
     this.unwatch = access.onRdChange(() => {
-      if (this.grant && !this.valid(this.grant)) this.fail(this.control.check() ?? 'node-failed');
+      if (this.grant && !this.valid(this.grant)) this.fail(this.control.check() ?? 'policy');
     });
     this.check();
     const node = offered.node;
     this.name = localizedRegionName(node.name, node.names, request.language ?? '');
     this.maxStreams = node.maxStreams;
-    if (!request.consent || !await this.bounded(request.consent(this.name), 120000, 'approval-timeout')) {
-      throw new RdDenied('declined');
+    const approval = access.rdApproval ? await access.rdApproval(this.account, node) : undefined;
+    this.check();
+    if (!approval?.approved()) {
+      if (path) await path.turn();
+      this.check();
+      if (!request.consent) throw new RdDenied('declined');
+      path?.trace?.mark('ask');
+      path?.asking(true);
+      try {
+        if (!await this.bounded(request.consent(this.name), 120000, 'approval-timeout')) throw new RdDenied('declined');
+        this.check();
+        approval?.remember();
+      } finally {
+        path?.asking(false);
+        request.withdraw?.();
+      }
     }
     this.check();
     this.active = request.purpose !== undefined
       ? { regionId: node.id, generation: node.generation, viewerId: request.viewerId, purpose: request.purpose }
       : { regionId: node.id, generation: node.generation, viewerId: request.viewerId };
-    const answer = await this.bounded(this.control.prepare(this.active), 31000);
+    path?.trace?.mark('prepare');
+    const answer = await this.bounded(this.control.prepare(this.active, reason => this.fail(reason)), 31000);
     if (answer) throw new RdDenied(prepared(answer));
+    path?.trace?.mark('prepared');
     this.check();
     // Approval and host registration can outlive the original signed view.
     const confirmed = await this.bounded(access.rdGrant(offered), 15000);
@@ -211,7 +257,9 @@ export class RdSession {
         });
       } catch (error) {
         this.check();
-        const reason = refused((error as { code?: number })?.code ?? 0);
+        const code = (error as { code?: number })?.code ?? 0;
+        this.nodeEnd = nodeEnd(code);
+        const reason = refused(code);
         if (reason !== 'forbidden' || attempt !== 0) throw new RdDenied(reason);
         const fresh = await this.bounded(access.renewRdGrant(grant, true), 15000);
         this.check();
@@ -220,8 +268,14 @@ export class RdSession {
         continue;
       }
       if (!this.valid(grant)) { socket.close(); throw new RdDenied('node-failed'); }
+      path?.trace?.mark('socket');
       this.socket = socket;
-      socket.onClose(code => this.fail(refused(code)));
+      this.nodeEnd = undefined;
+      socket.onClose(code => {
+        if (this.ended) return;
+        this.nodeEnd = nodeEnd(code);
+        this.fail(refused(code));
+      });
       this.check();
       this.schedule(grant);
       return {
