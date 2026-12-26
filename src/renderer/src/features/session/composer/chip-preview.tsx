@@ -1,3 +1,4 @@
+import { Badge } from '@renderer/components/ui/badge'
 import { Alert02Icon, BubbleChatIcon, GlobalIcon, SparklesIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { isFullAccessMode } from '@shared/agents'
@@ -69,15 +70,9 @@ function SessionChipPreview({ chip }: { chip: Extract<Chip, { kind: 'session' }>
   ) : offline ? (
     <span className="text-tertiary">{t('mentions.sessionsOffline')}</span>
   ) : needsApproval ? (
-    <span className="inline-flex items-center gap-1 text-warning">
-      <span aria-hidden className="size-1.5 rounded-full bg-warning" />
-      <span>{t('mentions.sessionNeedsApproval')}</span>
-    </span>
+    <Badge variant="warning">{t('mentions.sessionNeedsApproval')}</Badge>
   ) : running ? (
-    <span className="inline-flex items-center gap-1 text-success">
-      <span aria-hidden className="size-1.5 rounded-full bg-success" />
-      <span>{t('mentions.sessionRunning')}</span>
-    </span>
+    <Badge variant="success">{t('mentions.sessionRunning')}</Badge>
   ) : archived ? (
     <span className="text-tertiary">{t('mentions.sessionsArchived')}</span>
   ) : summary ? (

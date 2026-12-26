@@ -487,7 +487,20 @@ class RelayRegionService(
     private val waitsDue = HashMap<String, Long>()
     private var waitGeneration = 0L
     private val waitSlots = Semaphore(4)
-    @Volatile internal var cellularOnly = false
+    /** Only the first measurement is safe until the app knows the default network. */
+    @Volatile
+    var cellularOnly: Boolean? = null
+        set(value) {
+            if (field == value) return
+            field = value
+            if (value == false) scope.launch {
+                val regions = mutex.withLock {
+                    list?.regions.orEmpty() + usableSponsorsLocked() +
+                        hosts.values.flatten().map { it.region } + sponsorHosts.values.flatten().map { it.region }
+                }
+                measureWaits(regions)
+            }
+        }
     private var ownRelays = HashMap<String, OwnRelayEndpoint>()
     private val ownTimes = HashMap<String, TimedSample>()
     private val measuringOwn = HashSet<String>()
@@ -3138,12 +3151,16 @@ class RelayRegionService(
 
     private suspend fun measure(regions: List<ListedRegion>, all: Boolean = false) {
         measureOnce(regions, all)
+        measureWaits(regions)
+    }
+
+    private suspend fun measureWaits(regions: List<ListedRegion>) {
         // A new list, a manual measurement and a tick can overlap. Claim each origin only once.
         val (generation, due) = mutex.withLock {
-            if (!active || !foreground || cellularOnly) return
+            if (!active || !foreground || cellularOnly != false) return
             val now = nowMs()
             val due = regions.distinctBy { it.origin }.filter {
-                (proRelay || it.effectiveGroup != RelayGroup.OFFICIAL) && it.origin !in measuring &&
+                (proRelay || it.effectiveGroup != RelayGroup.OFFICIAL) && !isBarred(it.origin) && it.origin !in measuring &&
                     times[it.origin]?.rtt != null && (waitsDue[it.origin] ?: Long.MIN_VALUE) <= now
             }
             for (region in due) waitsDue[region.origin] = Long.MAX_VALUE
@@ -3158,7 +3175,7 @@ class RelayRegionService(
     }
 
     private suspend fun timeWaits(region: ListedRegion, generation: Long): Boolean {
-        fun allowed() = active && foreground && !cellularOnly && generation == waitGeneration
+        fun allowed() = active && foreground && cellularOnly == false && generation == waitGeneration && !isBarred(region.origin)
         val took = ArrayList<Double>(PathTimes.WAITS_LEAST)
         val origin = region.origin
         try {

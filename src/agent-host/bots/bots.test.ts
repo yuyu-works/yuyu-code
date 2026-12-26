@@ -2744,6 +2744,97 @@ describe('BotManager & BotTools', () => {
     expect(manager.isMainServingHandoff(botSessionId)).toBe(false)
   })
 
+  it('keeps the handoff reply and its origin together when another turn ends first', async () => {
+    let origin: TurnOrigin = 'owner'
+    sessions.bridge.workOrigin = () => origin
+    const bot = await manager.create({ name: 'Sum Bot', handle: 'sum', agentId: 'claude-code' })
+    const { botSessionId } = await manager.handoff({
+      byUser: true,
+      botId: bot.id,
+      sessionId: 'caller',
+      text: 'Check the tests',
+    })
+    const work = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Tests',
+      prompt: 'Run the tests',
+      turnOrigin: manager.originOf(botSessionId),
+      source: { kind: 'main', sessionId: botSessionId, hostId: null },
+    })
+    const end = (sessionId: string, reply: string) => {
+      sessions.repliesBySession.set(sessionId, reply)
+      return manager.onLocalSessionUpdate({ sessionId, status: 'ready', permissionCount: 0 })
+    }
+    await end(botSessionId, 'Running the tests.')
+    const before = sessions.sent.length
+    await end(work.sessionId!, 'Passed.')
+    await vi.waitFor(() => expect(sessions.sent.length).toBeGreaterThan(before))
+
+    const changed = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    const inside = manager as unknown as { emitBotChanged(): Promise<void> }
+    vi.spyOn(inside, 'emitBotChanged').mockImplementationOnce(() => {
+      changed.resolve()
+      return resume.promise
+    })
+    const first = end(botSessionId, 'All tests passed.')
+    await changed.promise
+    origin = 'unattended'
+    await manager.onLocalSessionUpdate({
+      sessionId: botSessionId,
+      status: 'running',
+      permissionCount: 0,
+    })
+    await end(botSessionId, 'Another reply.')
+    resume.resolve()
+    await first
+    const back = sessions.reports.find((report) => report.sessionId === 'caller')
+    expect(back?.from.handoff?.result).toBe('All tests passed.')
+    expect(back?.from.turnOrigin).toBe('owner')
+  })
+
+  it.each(['outside', undefined] as const)(
+    'hands back a summary written in a turn of %s no more trusted than that turn',
+    async (left) => {
+      const origins = new Map<string, TurnOrigin | undefined>()
+      sessions.bridge.workOrigin = (id) => origins.get(id)
+      const bot = await manager.create({ name: 'Sum Bot', handle: 'sum', agentId: 'claude-code' })
+      const { botSessionId, entryId } = await manager.handoff({
+        byUser: true,
+        botId: bot.id,
+        sessionId: 'user-sess-sum',
+        text: 'Fix flaky auth tests in app',
+      })
+      const ends = (sessionId: string, reply: string) => {
+        sessions.repliesBySession.set(sessionId, reply)
+        return manager.onLocalSessionUpdate({ sessionId, status: 'ready', permissionCount: 0 })
+      }
+      origins.set(botSessionId, 'owner')
+      const work = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/app',
+        title: 'Fix flaky auth tests',
+        prompt: 'Investigate and fix flaky auth tests',
+        turnOrigin: manager.originOf(botSessionId),
+        source: { kind: 'main', sessionId: botSessionId, hostId: null },
+      })
+      await ends(botSessionId, 'Dispatched a work session.')
+      const sentBefore = sessions.sent.length
+      await ends(work.sessionId!, 'Fixed.')
+      await vi.waitFor(() => expect(sessions.sent.length).toBeGreaterThan(sentBefore))
+      // Something else joins the turn that writes the summary.
+      origins.set(botSessionId, left)
+      await ends(botSessionId, 'All of it is done.')
+      expect(sessions.handoffs.find((h) => h.entryId === entryId)?.status).toBe('completed')
+      const back = sessions.reports.find((report) => report.sessionId === 'user-sess-sum')
+      expect(back?.from.handoff?.result).toBe('All of it is done.')
+      expect(back?.from.turnOrigin).toBe(left)
+    },
+  )
+
   it('waits for all dispatched requests in a multi-dispatch handoff before settling (#3214)', async () => {
     const bot = await manager.create({
       name: 'Release Bot',
@@ -9537,6 +9628,7 @@ describe('Bot main-chat work report metadata (#3904)', () => {
         completedAt: clock,
       },
       ceiling: null,
+      turnOrigin: 'owner',
     })
 
     // 2. Single remote failed work session includes host attribution and null stopReason.
@@ -9637,6 +9729,7 @@ describe('Bot main-chat work report metadata (#3904)', () => {
         completedAt: clock,
       },
       ceiling: null,
+      turnOrigin: 'owner',
     })
   })
 })

@@ -5143,6 +5143,7 @@ export class AgentHost {
         worktreeState: (sessionId) => this.sessions.worktreeState(sessionId),
         botWorktreeOf: (botId, sessionId) => this.sessions.botWorktreeOf(botId, sessionId),
         workOrigin: (sessionId) => this.sessions.workOrigin(sessionId),
+        turnWorkOrigin: (sessionId) => this.sessions.turnWorkOrigin(sessionId),
         workReceived: (sessionId) => this.sessions.workReceived(sessionId),
         turnOrigin: (sessionId) =>
           this.sessions.has(sessionId) ||
@@ -12783,10 +12784,6 @@ export class AgentHost {
       'sessions.fork': ({ sessionId, entryId, worktree }) => {
         sessions.assertUserWritable(sessionId)
         return sessions.fork(sessionId, entryId, worktree)
-      },
-      'sessions.rereadHistory': ({ sessionId }) => {
-        sessions.assertUserWritable(sessionId)
-        return sessions.rereadHistory(sessionId)
       },
       'sessions.branches': ({ sessionId }) => sessions.branches(sessionId),
       'sessions.switchBranch': ({ sessionId, branchId }) => {
