@@ -265,29 +265,54 @@ describe('a start mode two computers changed', () => {
 })
 
 describe('a start mode a computer joins with', () => {
-  it.each([STRICT, WIDE])('leaves a cleared cloud empty when joining with %s', async (codex) => {
+  it.each([STRICT, WIDE])('keeps %s here until chosen over a cleared cloud', async (codex) => {
     const { computer, a, b } = await pair({ codex: CODEX })
     a.set({ codex: null })
     await settle(a, b)
     expect(modesOf([a, b])).toEqual([{}, {}])
 
     const c = await computer('dev-c', { codex })
-    expect(await c.sync()).toEqual({ asked: 0, pushed: 0 })
-    expect(c.modes()).toEqual({})
+    expect(await c.sync()).toEqual({ asked: 1, pushed: 0 })
+    expect(c.modes()).toEqual({ codex })
     await c.restart()
     await settle(a, b, c)
-    expect(modesOf([a, b, c])).toEqual([{}, {}, {}])
+    expect(await c.asked()).toEqual([[codex, null]])
+    expect(modesOf([a, b, c])).toEqual([{}, {}, { codex }])
+
+    await c.choose('local')
+    await settle(c, a, b)
+    expect(await c.asked()).toEqual([])
+    expect(modesOf([a, b, c])).toEqual(Array(3).fill({ codex }))
   })
 
-  it('honors a clear written by 0.2.13 before the computer joined', async () => {
+  it('waits for a choice across repeated clears from 0.2.13', async () => {
     const { computer, clearOnOldVersion } = await account()
     const a = await computer('dev-a', { codex: CODEX })
     await a.sync()
     await clearOnOldVersion()
     const b = await computer('dev-b', { codex: STRICT })
-    expect(await b.sync()).toEqual({ asked: 0, pushed: 0 })
+    expect(await b.sync()).toEqual({ asked: 1, pushed: 0 })
+    await b.restart()
+    await clearOnOldVersion()
     await settle(a, b)
-    expect(modesOf([a, b])).toEqual([{}, {}])
+    expect(await b.asked()).toEqual([[STRICT, null]])
+    expect(modesOf([a, b])).toEqual([{}, { codex: STRICT }])
+  })
+
+  it('clears the joining mode only after the user chooses the cloud', async () => {
+    const { computer, a, b } = await pair({ codex: CODEX })
+    a.set({ codex: null })
+    await settle(a, b)
+    const c = await computer('dev-c', { codex: STRICT })
+    await c.sync()
+    expect(c.modes()).toEqual({ codex: STRICT })
+    expect(await c.asked()).toEqual([[STRICT, null]])
+    await c.choose('remote')
+    expect(c.modes()).toEqual({})
+    await c.restart()
+    await settle(a, b, c)
+    expect(await c.asked()).toEqual([])
+    expect(modesOf([a, b, c])).toEqual([{}, {}, {}])
   })
 
   it('gives way to a stricter one', async () => {

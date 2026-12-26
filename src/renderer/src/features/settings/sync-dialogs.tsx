@@ -698,6 +698,11 @@ function SyncConflictSnapshotDialog({ open, onClose }: { open: boolean; onClose:
                           </div>
                           {conflict.remoteDeleted ? (
                             <p>{t('sync.dialogs.conflict.deleted')}</p>
+                          ) : conflict.domain === 'settings' &&
+                            conflict.itemId === 'startModes' &&
+                            conflict.entry?.length === 1 &&
+                            conflict.remotePreview === '' ? (
+                            <p>{t('agentSettings.agent.followAgent')}</p>
                           ) : (
                             <pre data-selectable="">{conflict.remotePreview}</pre>
                           )}
