@@ -3049,11 +3049,14 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     liveAnswered: ReadonlyArray<string> | undefined,
     dismissedExt: ReadonlyArray<string>,
   ): OpenRequest[] {
-    if ((liveAnswered === undefined || liveAnswered.length === 0) && dismissedExt.length === 0) {
+    const handled = new Set<string>(this.overviewResolvedRecords
+      .filter(record => record.sessionId === sessionId).map(record => record.key));
+    if (!handled.size && (liveAnswered === undefined || liveAnswered.length === 0) && dismissedExt.length === 0) {
       return raw.slice();
     }
     return raw.filter((r: OpenRequest): boolean => {
-      if (liveAnswered !== undefined && liveAnswered.includes(permissionAnswerKey(sessionId, r) ?? r.id)) return false;
+      const key = permissionAnswerKey(sessionId, r);
+      if ((key !== undefined && handled.has(key)) || liveAnswered?.includes(key ?? r.id)) return false;
       if (r.kind === 'extension_change' && dismissedExt.includes(r.entryId)) return false;
       return true;
     });

@@ -872,6 +872,16 @@ export function permissionAnswerKey(sessionId: string | undefined, request: Open
   return sessionId && id ? JSON.stringify([sessionId, id]) : undefined;
 }
 
+// Only older requests without a permission id need the entry and its time.
+export function overviewAnswerMatches(
+  sessionId: string | undefined, request: OpenRequest | undefined, itemId: string, askedAt: number,
+  answeredAt: (key: string) => number | undefined,
+): boolean {
+  const key = permissionAnswerKey(sessionId, request);
+  const at = answeredAt(key ?? itemId);
+  return at !== undefined && (key !== undefined || at >= askedAt);
+}
+
 /** Names what an answer to `request` goes to; changes when another ask takes the same entry id. */
 export function requestAnswerId(request: OpenRequest | undefined): string {
   if (request === undefined) return '';

@@ -4,7 +4,7 @@ import {
 } from '@yuyu/kit';
 import type { BatchPermissionTarget, TeamDeskState } from '@yuyu/kit';
 import {
-  buildOverviewResolvedEntries, buildPanoramaLiveJobs, buildUnifiedReviewItems, inboxMessageReviewKey,
+  buildOverviewResolvedEntries, buildPanoramaLiveJobs, buildUnifiedReviewItems, inboxMessageReviewKey, overviewAlreadyAnswered,
 } from '../../components/OverviewReviewTypes';
 import type { AppStore, OverviewResolutionTarget } from '../../state/AppStore';
 import type { NeedItem } from '../../state/RequestStore';
@@ -56,12 +56,7 @@ function currentChoice(store: AppStore, pick: NeedChoice, allow: boolean): NeedI
   if (rows.length !== 1 || batchIdentity(rows[0]) !== pick.identity) return undefined;
   const item = rows[0];
   const state = store.pendingAsksBySession[target.sessionId];
-  const answerKey = permissionAnswerKey(item.sessionId, item.request);
-  if (state?.failure || state?.answeredHere || state?.answeredRequestIds?.includes(answerKey ?? item.request?.id ?? '') ||
-    store.overviewResolvedRecords.some(r => r.hostId === pick.hostId &&
-      (answerKey !== undefined ? r.key === answerKey : r.key === target.id && r.at >= item.askedAt))) {
-    return undefined;
-  }
+  if (state?.failure || overviewAlreadyAnswered(store, item)) return undefined;
   const now = choiceTarget(item, allow);
   return now && now.sessionId === target.sessionId && now.requestId === target.requestId &&
     now.optionId === target.optionId ? item : undefined;

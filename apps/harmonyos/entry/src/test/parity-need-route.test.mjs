@@ -955,3 +955,35 @@ test('overview falls back to entry time only when the computer supplies no permi
   assert.equal(view(101).waiting.length, 0);
   assert.equal(view(99).waiting.length, 1);
 });
+
+test('a stale list arriving between batch receipts cannot put either permission back in Overview', async t => {
+  const { store, page, sent, finish } = overviewBatch(t, 1);
+  const first = store.pendingAsksBySession['h1/s'];
+  const second = nextPermission('other', 'entry2');
+  first.requests.push(second);
+  page.refreshReview();
+  const selected = page.safeBatchKeys(page.review);
+  const choices = scope.choosePermissions(store, store.globalNeedItems().reverse(), true, 'en', () => () => true);
+  assert.equal(choices.length, 2);
+  store.pendingAsksBySession['h1/s'] = { ...first, readKey: 'new', loading: true };
+  const pending = scope.answerChoices(store, choices, true, 'en', () => true);
+  finish(0);
+  await tick();
+  assert.equal(sent.length, 2);
+  const replacement = { ...first, requests: [nextPermission('token1'), nextPermission('other', 'entry2')],
+    readKey: 'new', loading: false };
+  store.pendingAsksBySession['h1/s'] = replacement;
+  finish(1);
+  await pending;
+  assert.equal(store.overviewResolvedRecords.length, 2);
+  assert.equal(waitingPermissions(store).waiting.length, 0);
+  page.refreshReview();
+  assert.equal(page.review.length, 0);
+  page.selectedBatchKeys = selected;
+  await page.runBatchAction('deny');
+  assert.deepEqual(sent.map(x => x.call.params.optionId), ['yes', 'yes']);
+  assert.deepEqual(store.filterPendingRequests('h1/s', replacement.requests, [], []), []);
+  replacement.requests = [nextPermission('token1', 'moved'), nextPermission('fresh', 'entry2')];
+  page.refreshReview();
+  assert.deepEqual(page.review.map(row => row.needItem.request.entry.permission.requestId), ['fresh']);
+});

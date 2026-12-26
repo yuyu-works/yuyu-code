@@ -16,6 +16,8 @@ import {
   isRunActive,
   isSessionAtWork,
   orderOverviewQueueItems,
+  overviewAnswerMatches,
+  permissionAnswerKey,
   permissionRiskOf,
   requestTakes,
   workflowLocaleName,
@@ -190,6 +192,18 @@ export function hostDisplayNameOf(store: AppStore, hostId: string): string {
   return hostId;
 }
 
+// The list and the last check before sending must agree even during a pending refresh.
+export function overviewAlreadyAnswered(store: AppStore, item: NeedItem,
+  records: OverviewResolvedRecord[] = store.overviewResolvedRecords): boolean {
+  const pending = item.sessionId ? store.pendingAsksBySession[item.sessionId] : undefined;
+  const request = item.request;
+  if (pending?.answeredHere || (request && pending?.answeredRequestIds?.includes(
+    permissionAnswerKey(item.sessionId, request) ?? request.id))) return true;
+  return overviewAnswerMatches(item.sessionId, request, item.id, item.askedAt,
+    (key: string): number | undefined => records.find(
+      (record: OverviewResolvedRecord): boolean => record.hostId === item.hostId && record.key === key)?.at);
+}
+
 /** Builds the unified three-tier review queue across blocking asks, Bot worktree deliveries, and agentInbox. */
 export function buildUnifiedReviewItems(
   store: AppStore,
@@ -201,6 +215,7 @@ export function buildUnifiedReviewItems(
 
   // 1. Blocking requests (Needs you)
   const rawNeeds = hostScope !== null ? store.globalNeedItems([hostScope]) : store.globalNeedItems();
+  const answered = store.overviewResolvedRecords;
   const orderedNeeds = orderOverviewQueueItems(
     rawNeeds,
     (n: NeedItem): string => n.id,
@@ -209,6 +224,7 @@ export function buildUnifiedReviewItems(
   );
   for (let i = 0; i < orderedNeeds.length; i++) {
     const need = orderedNeeds[i];
+    if (overviewAlreadyAnswered(store, need, answered)) continue;
     out.push({
       key: need.id,
       kind: 'blocking',

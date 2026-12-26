@@ -113,6 +113,7 @@ import {
   basenameOfFolder,
   buildUnifiedReviewItems,
   filterReviewItems,
+  overviewAlreadyAnswered,
   reviewItemAnswerId,
   reviewItemArtifacts,
   reviewItemFullSessionId,
@@ -289,7 +290,8 @@ export struct OverviewDetailPage {
   /** Goes along with an answer of `item` to where it is sent, and stops it there. */
   private checkFor(item: UnifiedReviewItem): AnswerCheck {
     return (sentTo: string): void => {
-      if (this.desk.maySend(item, this.drawn.id, sentTo)) return;
+      if (this.desk.maySend(item, this.drawn.id, sentTo) && this.store.isCurrentOverviewResolution(item) &&
+        (!item.needItem || !overviewAlreadyAnswered(this.store, item.needItem))) return;
       this.reloadItem();
       throw new AnswerNotShown(overviewStrings(this.lang).detailItemChanged);
     };

@@ -1,5 +1,5 @@
 import {
-  groupResolvedByDay, permissionAnswerKey, permissionToVerify, resolveBatchPermissionTarget,
+  groupResolvedByDay, overviewAnswerMatches, permissionAnswerKey, permissionToVerify, resolveBatchPermissionTarget,
 } from '../../../../../../yuyu_kit/src/main/ets/index';
 import type { OverviewDoneDayGroup } from '../../../../../../yuyu_kit/src/main/ets/index';
 import type { NeedItem, PendingSessionAskState } from '../../state/RequestStore';
@@ -106,9 +106,8 @@ function answered(row: NeedReview, pending: Record<string, PendingSessionAskStat
     if (item.request && state?.answeredRequestIds?.includes(key ?? item.request.id)) return true;
     if (state?.answeredHere) return true;
   }
-  if (key !== undefined) return done.has(scopedKey(row.hostId, key));
-  const at = done.get(needKey(row));
-  return at !== undefined && at >= row.at;
+  return overviewAnswerMatches(item?.sessionId, item?.request, row.key, row.at,
+    (id: string): number | undefined => done.get(scopedKey(row.hostId, id)));
 }
 
 export function needView(input: NeedInput, now: number): NeedView {
