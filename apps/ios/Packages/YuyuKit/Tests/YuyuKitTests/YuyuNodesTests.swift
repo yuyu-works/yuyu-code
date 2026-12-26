@@ -512,6 +512,13 @@ private func hostRelay(_ main: String) -> HostRelay { HostRelay(id: "aaaaaaaaaaa
     await service.setPreference(.automatic)
     for _ in 0..<3 { await service.dialed(far, .unreachable) }
     cloud.clock.withLock { $0 += 16 * 60 }
+    // Official nodes are still available, so the two resting sponsors stay out.
+    #expect(await service.preferSponsorMessage() == nil)
+    for id in ["gz-1", "jp-1"] {
+      let origin = try #require(await service.officialOrigin(forId: id))
+      for _ in 0..<3 { await service.failed(origin: origin) }
+      cloud.clock.withLock { $0 += 31 }
+    }
     #expect(await service.preferSponsorMessage()?["regions"] == ["s-1a2b3c4d", "s-5e6f7a8b"])
     await service.setActive(false)
   }

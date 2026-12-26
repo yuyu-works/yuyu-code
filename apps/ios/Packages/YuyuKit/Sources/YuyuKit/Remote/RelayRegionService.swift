@@ -167,6 +167,7 @@ public actor RelayRegionService {
   private let customFetch: Bool
   private let pinnedFetch: PinnedFetch?
   private let ping: Ping
+  private let reachable: @Sendable (RelayEndpoint) -> Bool
   private let file: URL?
   private let timing: Timing
   private let now: @Sendable () -> Date
@@ -260,6 +261,7 @@ public actor RelayRegionService {
     self.fetch = fetch ?? Self.urlSession
     self.pinnedFetch = pinnedFetch
     let time = ping ?? Self.timePing
+    self.reachable = reachable
     self.ping = { reachable($0) ? await time($0) : nil }
     self.timing = timing
     self.now = now
@@ -1962,13 +1964,18 @@ public actor RelayRegionService {
     }
   }
 
+  /// Evaluate the last-resort rule across both lists before splitting the messages.
+  private func preferenceRegions(sponsors: Bool) -> [ListedRegion] {
+    let active = ownRegions.filter { $0.state == .active } + usableSponsors
+    return available(active, origin: \.origin).filter { $0.isSponsor == sponsors }
+  }
+
   /// What this device tells a host, `relay.prefer`: its fastest healthy regions by
   /// `effectiveRtt(deviceRtt) + penaltyMs`, excluding regions in 15-minute repeated-failure
   /// cooldown unless all active regions are cooling down; only with a relay token.
   public func preferMessage() -> JSONValue? {
     guard hasRelayToken, let serial = list?.serial, let signed = saved.signed else { return nil }
-    let list = RegionList(
-      serial: serial, regions: available(ownRegions.filter { $0.state == .active }, origin: \.origin))
+    let list = RegionList(serial: serial, regions: preferenceRegions(sponsors: false))
     let at = now()
     let cooling: (ListedRegion) -> Bool = { region in
       self.isRepeatedFailureCoolingDown(region.origin, at: at)
@@ -1998,7 +2005,7 @@ public actor RelayRegionService {
   /// and its leg to each. While the user chose one of them the legs stay out, as `regions` then decides.
   public func preferSponsorMessage() -> JSONValue? {
     guard hasRelayToken, sponsorsOn, let serial = sponsorList?.serial, let signed = saved.sponsors else { return nil }
-    let list = RegionList(serial: serial, regions: available(usableSponsors, origin: \.origin))
+    let list = RegionList(serial: serial, regions: preferenceRegions(sponsors: true))
     let at = now()
     let cooling: (ListedRegion) -> Bool = { self.isRepeatedFailureCoolingDown($0.origin, at: at) }
     var selected = RelayRegions.fastest(list, deviceRtt: { times[$0.origin]?.rtt }, isCoolingDown: cooling)
@@ -2356,7 +2363,7 @@ public actor RelayRegionService {
   /// A saved origin alone is never authority to contact a node.
   private func retryEndpoint(_ origin: String) -> RelayEndpoint? {
     guard let region = regionInfo(origin), region.state == .active,
-      !region.isSponsor || sponsorsOn, proRelay || region.effectiveGroup != .official
+      !region.isSponsor || sponsorsOn, proRelay || region.effectiveGroup != .official, reachable(region.endpoint)
     else { return nil }
     return region.endpoint
   }
@@ -2402,18 +2409,23 @@ public actor RelayRegionService {
       guard node.until > 0, node.until <= at, let endpoint = retryEndpoint(origin) else { return nil }
       return (endpoint, node.until)
     }
-    let ping = ping
-    await withTaskGroup(of: (RelayEndpoint, Int64, Int?).self) { group in
+    await withTaskGroup(of: (RelayEndpoint, Int64, Bool).self) { group in
       for (endpoint, deadline) in due {
-        group.addTask { (endpoint, deadline, await ping(endpoint)) }
+        guard let url = URL(string: endpoint.origin + Relay.pingPath) else { continue }
+        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
+        group.addTask {
+          // One answer, even a refusal, proves reachability. Do not sample a round trip.
+          let reached = (try? await self.fetchEndpoint(endpoint, request)) != nil
+          return (endpoint, deadline, reached)
+        }
       }
-      for await (endpoint, deadline, rtt) in group {
+      for await (endpoint, deadline, reached) in group {
         let origin = endpoint.origin
         guard active, foreground, !Task.isCancelled, retryEndpoint(origin) == endpoint,
           history.nodes[origin]?.until == deadline
         else { continue }
         history.retried(origin)
-        if rtt == nil {
+        if !reached {
           history.failed(origin, main: main, at: RelayHistory.milliseconds(now()))
         }
         saveHistory()

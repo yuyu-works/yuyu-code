@@ -24,6 +24,22 @@ private struct RestVectors: Decodable {
 }
 
 @Suite struct RelayRestTests {
+  @Test func restoresOnlyValidDeadlinesAndRecentSamples() throws {
+    let origin = "https://node.example.test"
+    let now: Int64 = 86_400_001
+    func saved(until: Int64) throws -> Data {
+      let node: [String: Any] = [
+        "failures": [0, 2, 3], "joins": [0], "rests": 1, "until": until, "lastFailure": NSNull(),
+      ]
+      return try JSONSerialization.data(withJSONObject: ["version": 1, "nodes": [origin: node]])
+    }
+    let recent = RelayHistory.restored(try saved(until: now + 10), at: now)
+    #expect(recent.nodes[origin]?.failures == [2, 3])
+    #expect(recent.nodes[origin]?.joins == [])
+    let invalid = RelayHistory.restored(try saved(until: now + 86_400_000), at: now)
+    #expect(invalid.nodes.isEmpty)
+  }
+
   @Test func followsSharedRelayRestVectorsInMilliseconds() throws {
     let vectors = try JSONDecoder().decode(RestVectors.self, from: resource("relay-rest-vectors"))
     for scenario in vectors.cases {

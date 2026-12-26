@@ -1268,6 +1268,8 @@ public actor RemoteChannel: HostChannel {
           Task { await joinStandby() }
         }
         let ending = await serve()
+        // The connection can cross the ten-minute mark between its last pong and its end.
+        await confirmRelayStability()
         switch ending {
         case .moved(let held):
           // Left for the standby, the connection keeps being read there, from what came meanwhile.
@@ -3012,15 +3014,7 @@ public actor RemoteChannel: HostChannel {
       case "pong":
         session?.answeredAt = .now
         if let step = pings?.answered(&times, at: timing.now()) { timePath(step) }
-        // Only the same live session can confirm recovery. A dial that joined during a
-        // comparison, or ten minutes on a different path, cannot.
-        let now = timing.now()
-        if let since = session?.watchingRelaySince, now - since >= RelayHistory.stableAfter,
-          case .relay(let origin, _, _, false)? = session?.reach
-        {
-          session?.watchingRelaySince = nil
-          await relay?.regions?.stable(origin, after: now - since)
-        }
+        await confirmRelayStability()
       case "closing":
         // A reason this side does not know yet reconnects as after a drop.
         return .closing(value["reason"]?.stringValue.flatMap(ClosingReason.init(rawValue:)))
@@ -3039,6 +3033,18 @@ public actor RemoteChannel: HostChannel {
   }
 
   // MARK: Relay regions
+
+  /// Only the same session can confirm recovery. Briefly joining a relay during a
+  /// comparison, or spending ten minutes on a different path, cannot.
+  private func confirmRelayStability() async {
+    guard let since = session?.watchingRelaySince, case .relay(let origin, _, _, false)? = session?.reach else {
+      return
+    }
+    let elapsed = timing.now() - since
+    guard elapsed >= RelayHistory.stableAfter, !isGivenUp else { return }
+    session?.watchingRelaySince = nil
+    await relay?.regions?.stable(origin, after: elapsed)
+  }
 
   /// Refreshes official relay region metadata on the live session, standby, and aside connections
   /// whenever verified region lists update (for example, once a bare-IP node's name arrives).

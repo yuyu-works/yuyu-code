@@ -33,8 +33,8 @@ struct RelayHistory: Codable, Sendable {
   static func restored(_ data: Data?, at now: Int64) -> Self {
     guard let data, var history = try? JSONDecoder().decode(Self.self, from: data), history.version == 1,
       history.nodes.allSatisfy({ origin, node in
-        !origin.isEmpty && (0...Int(Int32.max)).contains(node.rests)
-          && (0...(now + day)).contains(node.until)
+        Relay.origin(of: origin) == origin && (0...Int(Int32.max)).contains(node.rests)
+          && (0...(now + node.duration)).contains(node.until)
           && (node.until == 0 || node.rests > 0)
           && node.joins.allSatisfy { (0...now).contains($0) }
           && node.failures.allSatisfy { (0...now).contains($0) }
@@ -58,6 +58,7 @@ struct RelayHistory: Codable, Sendable {
   mutating func joined(_ origin: String, at now: Int64) {
     trim(at: now)
     nodes[origin, default: Node()].joins.append(now)
+    if let until = nodes[origin]?.until, until <= now { nodes[origin]?.until = 0 }
   }
 
   mutating func failed(_ origin: String, main: String, at now: Int64) {

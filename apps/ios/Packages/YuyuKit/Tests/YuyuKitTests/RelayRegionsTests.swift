@@ -424,7 +424,7 @@ private final class FakeRegionRelays: Sendable {
     var etag = "\"42\""
     /// This device's round trip to each region, by origin; one missing does not answer.
     var pings: [String: Int] = [:]
-    var pingCount: [String: Int] = [:]
+    var retries: [String: Int] = [:]
     var reports: [(token: String?, body: JSONValue)] = []
     var listReads = 0
     var exchanges = 0
@@ -481,6 +481,14 @@ private final class FakeRegionRelays: Sendable {
           )
         }
         switch url.path() {
+        case Relay.pingPath:
+          let origin = try #require(Relay.origin(of: url.absoluteString))
+          let reached = state.withLock {
+            $0.retries[origin, default: 0] += 1
+            return $0.pings[origin] != nil
+          }
+          guard reached else { throw URLError(.cannotConnectToHost) }
+          return try answer(429, nil, [:])
         case Relay.infoPath:
           let features = state.withLock { $0.features }
           return try answer(
@@ -501,12 +509,7 @@ private final class FakeRegionRelays: Sendable {
           return try answer(404, nil, [:])
         }
       },
-      ping: { [self] endpoint in
-        state.withLock {
-          $0.pingCount[endpoint.origin, default: 0] += 1
-          return $0.pings[endpoint.origin]
-        }
-      },
+      ping: { [self] endpoint in state.withLock { $0.pings[endpoint.origin] } },
       timing: timing, now: { [self] in clock.withLock { $0 } }, rdAccount: signedIn)
   }
 
@@ -1498,12 +1501,9 @@ private final class TokenAsk: Sendable {
     relays.clock.withLock { $0 += 31 }
     for _ in 0..<3 { await service.failed(origin: sh) }
     await service.setForeground(false)
-    relays.state.withLock {
-      $0.pingCount = [:]
-      $0.pings[hk] = nil
-    }
+    relays.state.withLock { $0.pings[hk] = nil }
     await service.networkChanged()
-    #expect(relays.state.withLock { $0.pingCount.isEmpty })
+    #expect(relays.state.withLock { $0.retries.isEmpty })
     #expect(await service.history.nodes[hk]?.rests == 1)
     await service.setForeground(true)
     try await waitFor {
@@ -1512,15 +1512,19 @@ private final class TokenAsk: Sendable {
     }
     let at = RelayHistory.milliseconds(relays.clock.withLock { $0 })
     #expect(await service.history.nodes[hk]?.until == at + 14_400_000)
-    #expect(relays.state.withLock { $0.pingCount } == [hk: 1, sh: 1])
+    #expect(relays.state.withLock { $0.retries } == [hk: 1, sh: 1])
     await service.stable(sh, after: .seconds(600))
     #expect(await service.history.nodes[sh] == nil)
 
     relays.state.withLock { $0.pings[hk] = 12 }
     await service.networkChanged()
     try await waitFor { await service.history.nodes[hk]?.until == 0 }
-    #expect(relays.state.withLock { $0.pingCount } == [hk: 2, sh: 1])
+    #expect(relays.state.withLock { $0.retries } == [hk: 2, sh: 1])
     #expect(await service.history.nodes[hk]?.rests == 2)
+    await service.stable(hk, after: .milliseconds(599_999))
+    #expect(await service.history.nodes[hk]?.rests == 2)
+    await service.stable(hk, after: .seconds(600))
+    #expect(await service.history.nodes[hk] == nil)
     await service.setActive(false)
   }
 

@@ -424,11 +424,15 @@ public enum RelayRegions {
     _ candidates: [T], origin: KeyPath<T, String>, history: RelayHistory, main: String,
     manual: String?, at now: Int64
   ) -> [T] {
-    let usable = candidates.filter {
+    let usable = candidates.contains {
+      let url = $0[keyPath: origin]
+      return url != main && (history.nodes[url]?.until ?? 0) <= now
+    }
+    guard usable else { return candidates }
+    return candidates.filter {
       let url = $0[keyPath: origin]
       return url == main || url == manual || (history.nodes[url]?.until ?? 0) <= now
     }
-    return usable.contains { $0[keyPath: origin] != main } ? usable : candidates
   }
 
   /// The text the list's signature covers starts with this line, followed by the payload.
