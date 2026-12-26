@@ -83,6 +83,17 @@ export function homeSnapshot(): HomeSnapshot {
   return { ready: false, ownerId: '', hosts: [], projects: [], updatedAt: 0, limits: [], waiting: [], bots: [], picks: [] };
 }
 
+// Projects have paths instead of IDs. Use a stable local lookup key, keeping paths in memory only.
+export function cardKey(value: string): string {
+  let first = 0x811c9dc5;
+  let second = 0x9e3779b9;
+  for (let i = 0; i < value.length; i++) {
+    first = Math.imul(first ^ value.charCodeAt(i), 0x01000193);
+    second = Math.imul(second ^ value.charCodeAt(value.length - i - 1), 0x01000193);
+  }
+  return (first >>> 0).toString(16).padStart(8, '0') + (second >>> 0).toString(16).padStart(8, '0');
+}
+
 export function cardHost(id: string): boolean {
   return typeof id === 'string' && /^[^/\s]{1,200}$/.test(id);
 }
@@ -153,7 +164,7 @@ export function readChoice(raw: string): CardChoice | null {
   }
 }
 
-function readView(value: HomeView, data: HomeView): boolean {
+function readView(value: HomeView, data: HomeView, section: number): boolean {
   if (!Array.isArray(value.limits) || value.limits.length > 6 || !Array.isArray(value.projects) ||
     value.projects.length > 6) return false;
   for (const project of value.projects) {
@@ -168,17 +179,19 @@ function readView(value: HomeView, data: HomeView): boolean {
   if (value.projects.length + data.waiting.length + data.bots.length + value.limits.length > 6) return false;
   const keys: Set<string> = new Set();
   for (const row of value.limits) {
-    if (!validKey(row.key) || keys.has(row.key)) return false;
-    keys.add(row.key);
     if (!cardHost(row.host) || !title(row.title) || !Array.isArray(row.windows) ||
       row.windows.length === 0 || row.windows.length > 128) return false;
+    // Older snapshots did not assign a key to each plan. Keep explicit keys subject to validation.
+    const key = row.key === undefined ? cardKey(JSON.stringify([row.host, section, data.limits.length])) : row.key;
+    if (!validKey(key) || keys.has(key)) return false;
+    keys.add(key);
     const windows: CardWindow[] = [];
     for (const item of row.windows) {
       if (!validTime(item.reset) || typeof item.reached !== 'boolean' || !Number.isInteger(item.percent) ||
         item.percent < 0 || item.percent > 100) return false;
       windows.push({ percent: item.percent, reset: item.reset, reached: item.reached });
     }
-    data.limits.push({ key: row.key, host: row.host, title: row.title, windows });
+    data.limits.push({ key, host: row.host, title: row.title, windows });
   }
   return true;
 }
@@ -203,7 +216,7 @@ export function readHome(raw: string): HomeSnapshot | null {
       if (!cardHost(host.id) || typeof host.offline !== 'boolean' || typeof host.loading !== 'boolean') return null;
       data.hosts.push({ id: host.id, offline: host.offline, loading: host.loading });
     }
-    if (!readView(value, data) || !Array.isArray(value.picks) || value.picks.length > 256) return null;
+    if (!readView(value, data, 0) || !Array.isArray(value.picks) || value.picks.length > 256) return null;
     const forms: Set<string> = new Set();
     for (const item of value.picks) {
       if (!cardHost(item.id) && !validCardId(item.id)) return null;
@@ -216,7 +229,7 @@ export function readHome(raw: string): HomeSnapshot | null {
         }
         pick.formIds = item.formIds;
       }
-      if (!readView(item, pick)) return null;
+      if (!readView(item, pick, data.picks.length + 1)) return null;
       data.picks.push(pick);
     }
     const spend = value.spend;

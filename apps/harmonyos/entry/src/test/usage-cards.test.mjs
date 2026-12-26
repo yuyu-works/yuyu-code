@@ -429,3 +429,51 @@ test('the ArkUI list uses the opaque plan key without serializing the account ti
   const key = new Function('row', 'return ' + expression);
   assert.equal(key({ title: 'private@example.org', key: '0123456789abcdef' }), '0123456789abcdef');
 });
+
+test('cold redraws recover missing legacy plan keys per view but reject invalid or repeated keys', async () => {
+  const { feed, ask, update, read } = cards();
+  await feed.readUsage(['PlanLimits', 'Overview'], false, ask, now);
+  update();
+  const overview = read('Overview');
+  const choice = { id: host.id, ownerId: overview.ownerId };
+  feed.setChoices(new Map([['Overview', [choice]]]));
+  const { files, data } = usageLauncher();
+  const keys = new Set();
+  for (const name of ['PlanLimits', 'Overview']) {
+    const old = read(name);
+    for (const view of [old, ...old.picks]) {
+      delete view.limits[0].key;
+      view.limits.push(structuredClone(view.limits[0]));
+    }
+    const path = data.snapshotPath('app', name);
+    files.set(path, JSON.stringify(old));
+    const redraw = id => data.storedSessionCard('app', name, 4, 1, id);
+    const check = card => {
+      assert.equal(card.rows.filter(row => row.link === 'usage/h').length, 2);
+      if (name === 'Overview') assert.ok(card.rows.some(row => row.link === 'session/h/one'));
+    };
+    check(redraw(''));
+    if (name === 'Overview') {
+      files.set('app/card-choice-12.json', JSON.stringify(choice));
+      check(redraw('12'));
+    }
+    const restored = data.storedHome('app', name);
+    for (const view of [restored, ...restored.picks]) {
+      for (const row of view.limits) {
+        assert.match(row.key, /^[0-9a-f]{16}$/);
+        if (name === 'Overview') keys.add(row.key);
+      }
+    }
+    const original = restored.limits.map(row => row.key);
+    old.limits[0].title = 'Renamed';
+    assert.deepEqual(home.readHome(JSON.stringify(old)).limits.map(row => row.key), original);
+    const view = old.picks[0] ?? old;
+    for (const invalid of [null, '', 'invalid', 123]) {
+      view.limits[0].key = invalid;
+      assert.equal(home.readHome(JSON.stringify(old)), null);
+    }
+    view.limits[0].key = view.limits[1].key = '1234567890abcdef';
+    assert.equal(home.readHome(JSON.stringify(old)), null);
+  }
+  assert.equal(keys.size, 4);
+});

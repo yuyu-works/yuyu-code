@@ -1,19 +1,10 @@
 import type { BotView, Project, SessionSummary } from '../../../../../yuyu_kit/src/main/ets/index';
 import type { CardStatus } from './SessionSnapshot';
 import { validCardId } from './SessionSnapshot';
-import { homeSnapshot, trimOverview, visibleRow } from './HomeSnapshot';
+import { cardKey, homeSnapshot, trimOverview, visibleRow } from './HomeSnapshot';
 import type { CardChoice, CardPick, HomeSnapshot, HomeView, ProjectRow, RankedRow, RankedProject } from './HomeSnapshot';
 
-// Projects have paths instead of IDs. Use a stable local lookup key, keeping paths in memory only.
-export function cardKey(value: string): string {
-  let first = 0x811c9dc5;
-  let second = 0x9e3779b9;
-  for (let i = 0; i < value.length; i++) {
-    first = Math.imul(first ^ value.charCodeAt(i), 0x01000193);
-    second = Math.imul(second ^ value.charCodeAt(value.length - i - 1), 0x01000193);
-  }
-  return (first >>> 0).toString(16).padStart(8, '0') + (second >>> 0).toString(16).padStart(8, '0');
-}
+export { cardKey };
 
 export function projectOrder(a: RankedProject, b: RankedProject): number {
   return Number(b.needs > 0) - Number(a.needs > 0) || b.working - a.working ||
