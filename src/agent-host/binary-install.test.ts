@@ -61,6 +61,70 @@ function planContext(
   }
 }
 
+describe('npm install location', () => {
+  it('changes only the npm route for Codex on Windows', async () => {
+    const home = 'C:\\Users\\alice'
+    const root = 'D:\\开发 工具\\yuyu-harnesses'
+    const ctx = planContext({
+      agentId: 'codex',
+      executables: [
+        'C:\\Program Files\\PowerShell\\7\\pwsh.exe',
+        'C:\\Users\\alice\\AppData\\Local\\Microsoft\\WindowsApps\\winget.exe',
+      ],
+    })
+    const defaults = await installPlans(CODEX.installs!, ctx)
+    const plans = await installPlans(CODEX.installs!, { ...ctx, root, customRoot: true })
+    expect(plans.map((p) => p.id)).toEqual(['script', 'winget', 'npm'])
+    expect(plans.slice(0, 2)).toEqual(defaults.slice(0, 2))
+    expect(plans[0]?.run?.args.at(-1)).toContain('https://chatgpt.com/codex/install.ps1')
+    expect(plans[1]?.command).toBe('winget install --id OpenAI.Codex -e')
+    const flags = ['--no-fund', '--no-audit', '--no-update-notifier', '--loglevel=http']
+    expect(defaults[2]?.command).toBe("npm install -g '@openai/codex'")
+    expect(defaults[2]?.run?.args).toEqual(['install', '-g', '@openai/codex', ...flags])
+    const prefix = root + '\\codex'
+    expect(plans[2]?.command).toBe("npm install -g --prefix '" + prefix + "' '@openai/codex'")
+    expect(plans[2]?.run?.args).toEqual([
+      'install',
+      '-g',
+      '--prefix',
+      prefix,
+      '@openai/codex',
+      ...flags,
+    ])
+    const offer = installOffer({
+      def: CODEX,
+      platform: 'win32',
+      home,
+      root,
+      plans,
+      copy: null,
+      node: { nodePath: null, nodeVersion: null, npmPath: ctx.npm },
+      uv: false,
+      npm: new Map([['prefix', home + '\\AppData\\Roaming\\npm']]),
+    })
+    expect(offer.routes[0]?.details.folder).toBe(
+      home + '\\AppData\\Local\\Programs\\OpenAI\\Codex\\bin',
+    )
+    expect(offer.routes[2]?.details.folder).toBe(prefix)
+  })
+
+  it('keeps the scripts required by an npm-only agent in its own prefix', async () => {
+    const root = 'D:\\开发 工具\\yuyu-harnesses'
+    const [plan] = await installPlans(
+      MINIMAX.installs!,
+      planContext({ agentId: 'minimax', root, customRoot: true }),
+    )
+    expect(plan?.run?.args.slice(0, 6)).toEqual([
+      'install',
+      '-g',
+      '--prefix',
+      root + '\\minimax',
+      '--allow-scripts=@minimax-ai/code,better-sqlite3',
+      '@minimax-ai/code',
+    ])
+  })
+})
+
 describe('installPlans for CLAUDE_CODE', () => {
   it('omits broken npm and offers scriptWin and winget on Windows', async () => {
     const pwsh = 'C:\\Program Files\\PowerShell\\7\\pwsh.exe'
