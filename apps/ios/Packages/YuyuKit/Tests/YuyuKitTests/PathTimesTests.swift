@@ -3,6 +3,59 @@ import Testing
 
 @testable import YuyuKit
 
+private struct RestVectors: Decodable {
+  let main: String
+  let nodes: [String]
+  let cases: [Scenario]
+
+  struct Scenario: Decodable {
+    let name: String
+    let events: [Step]
+  }
+
+  struct Step: Decodable {
+    let kind: String
+    let at: Int64
+    let url, manual: String?
+    let failures, joins, rests: Int?
+    let since, until: Int64?
+    let candidates, available: [String]?
+  }
+}
+
+@Suite struct RelayRestTests {
+  @Test func followsSharedRelayRestVectorsInMilliseconds() throws {
+    let vectors = try JSONDecoder().decode(RestVectors.self, from: resource("relay-rest-vectors"))
+    for scenario in vectors.cases {
+      var history = RelayHistory()
+      for step in scenario.events {
+        let url = step.url ?? ""
+        let at = step.at
+        switch step.kind {
+        case "network": history.networkChanged(at: at)
+        case "stable": history.stable(url, since: try #require(step.since), at: at)
+        case "unreachable", "dropped": history.failed(url, main: vectors.main, at: at)
+        case "joined": history.joined(url, at: at)
+        case "answered", "closed", "check": break
+        default: Issue.record("Unknown relay event \(step.kind)")
+        }
+        let entry = history.nodes[url]
+        let context: Comment = "\(scenario.name) at \(at) ms"
+        if let count = step.failures { #expect((entry?.failures.count ?? 0) == count, context) }
+        if let count = step.joins { #expect((entry?.joins.count ?? 0) == count, context) }
+        if let count = step.rests { #expect((entry?.rests ?? 0) == count, context) }
+        if let until = step.until { #expect((entry?.until ?? 0) == until, context) }
+        if let expected = step.available {
+          let available = RelayRegions.available(
+            step.candidates ?? vectors.nodes, origin: \.self, history: history, main: vectors.main,
+            manual: step.manual, at: at)
+          #expect(available == expected, context)
+        }
+      }
+    }
+  }
+}
+
 @Suite struct PathRanking {
   private let direct = PathRef(key: "direct 192.168.1.20 47123", relay: false)
   private let relay = PathRef(key: "relay https://relay.kettu.sh", relay: true)
