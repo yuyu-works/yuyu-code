@@ -831,6 +831,19 @@ describe('banner allow & reload with real project files', () => {
     },
   )
 
+  it('names a shared server by its Kiro alias on the folder trust card', async () => {
+    await writeMcpFile('.mcp.json', 'sharedDocs', 'run-docs')
+    await writeMcpFile('.kiro/settings/mcp.json', 'kiroDocs', 'run-docs')
+    const { start, cards } = await launch({ folderDeclared: realFolderDeclared })
+    agent = 'kiro'
+    const [card] = await cards(await start())
+    expect(card).toMatchObject({
+      folderTrust: true,
+      servers: [{ name: 'kiroDocs', target: 'run-docs' }],
+      selfRun: ['kiroDocs'],
+    })
+  })
+
   it('trusts Kiro first without unlocking .mcp.json skips, then unlocks them on a second banner click', async () => {
     await writeMcpFile('.mcp.json', 'claude-only', 'run-claude-only')
     await writeMcpFile('.kiro/settings/mcp.json', 'kiro-own', 'run-kiro-own')

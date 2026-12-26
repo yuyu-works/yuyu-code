@@ -332,10 +332,6 @@
     "protocolConversionDetailWithStatus": "HTTP {{status}} · {{detail}}",
     "protocolConversionFallback": "Could not convert the request or response for this provider.",
     "protocolBridgeUpstreamFallback": "The provider rejected the request.",
-    "accountAutoSwitchFailed": {
-      "title": "Could not switch to backup account {{to}}",
-      "description": "Automatic switch from {{from}} to {{to}} failed: {{detail}}"
-    },
     "contentRestricted": {
       "title": "Request blocked by content restriction",
       "description": "This request matched an upstream content, safety, or copyright restriction and stayed on {{agent}} without switching accounts. Adjust your message before retrying.\n{{detail}}",

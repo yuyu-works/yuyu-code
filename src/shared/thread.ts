@@ -3038,6 +3038,7 @@ export interface SshAlertEntry {
   kind: 'ssh_alert'
   id: string
   alertKind: 'host_key_mismatch' | 'unverified_host'
+  knownHostsError?: string
   serverId: string
   alias: string
   endpoint: string
@@ -5277,6 +5278,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
     case 'ssh_alert':
       return (
         (value.alertKind === 'host_key_mismatch' || value.alertKind === 'unverified_host') &&
+        (value.knownHostsError === undefined || typeof value.knownHostsError === 'string') &&
         typeof value.serverId === 'string' &&
         typeof value.alias === 'string' &&
         typeof value.endpoint === 'string' &&
