@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { launch } from './external-arrival.mjs';
 import * as words from '../main/ets/yuyu/YuyuReportText.ts';
 import { yuyuUiCopy } from '../main/ets/yuyu/YuyuUiCopy.ts';
 
@@ -59,8 +60,160 @@ function report(hostId = '', online = true) {
     hostId, store, palette: {}, strings: { language: 'en' }, description: '  Screen went blank.  ',
     getUIContext: () => ({ getHostContext: () => ({}) }),
   });
-  return { page, env, store, calls };
+  return { page, env, store, calls, HostReportPage };
 }
+
+function reportStack(split = false, settings = false) {
+  const { HostReportPage, store, env, calls } = report('host');
+  const parts = { HostReportPage, accountSession: env.accountSession, accountScopeKey: () => env.scope };
+  if (settings) {
+    const { SettingsPage } = load('pages/SettingsPage.ets', {
+      ...kit, HostReportPage, getAppVersionName: () => '1', getAppVersionCode: () => 1, deviceInfo: {},
+    });
+    // Supply the settings links without starting the platform services.
+    parts.SettingsPage = props => SettingsPage.struct.prototype.build.call({
+      ...props, effectiveSubPage: () => props.subPage, livePalette: () => ({}),
+    });
+    Object.assign(parts, { $settingsSubPage: 'report', $settingsTrail: [], $settingsNotifHostId: '' });
+  }
+  const { page: shell } = launch(parts);
+  Object.assign(shell.store, store);
+  Object.assign(shell, {
+    build: split ? shell.SplitDetailSlot : shell.CompactShellSlot,
+    isSplitLayout: () => split, showsDockedSidebarNow: () => split, palette: () => ({}), isDark: () => false,
+    getUIContext: () => ({ getHostContext: () => ({}) }),
+  });
+  const visible = () => mountedComponent(shell, HostReportPage);
+  const cover = () => {
+    shell.routeExternalDeepLink({ kind: 'overview', fromShortcut: true });
+    assert.equal(visible(), undefined);
+  };
+  const back = () => { shell.popRoute(); return visible(); };
+  if (settings) {
+    shell.settingsScroll = { clear() {} };
+    shell.openSettings('report');
+  } else shell.openHostManage('host', 'report');
+  return { shell, visible, cover, back, calls, env };
+}
+
+test('covered reports keep the chosen logs, reviewed shots and both bundles through an overview shortcut', async () => {
+  for (const split of [false, true]) {
+    const { visible, cover, back, calls } = reportStack(split);
+    const page = visible();
+    page.description = 'Camera stopped';
+    page.rangeKind = 'today';
+    page.includeLog = false;
+    page.extraMessages = true;
+    page.extraDumps = false;
+    await page.addShots();
+    page.confirmShot();
+    cover();
+    const review = back();
+    assert.equal(review.description, 'Camera stopped');
+    assert.equal(review.checking, 1);
+    await review.buildBundle();
+    assert.equal(review.phone, null);
+    review.confirmShot();
+    await review.buildBundle();
+    const phone = review.phone;
+    const computer = review.builtReport;
+    cover();
+    const restored = back();
+    assert.equal(restored.rangeKind, 'today');
+    assert.equal(restored.includeLog, false);
+    assert.equal(restored.includeComputer, true);
+    assert.deepEqual(restored.selectedExtras(), { titles: true, messages: true, verbose: true, dumps: false });
+    assert.equal(restored.shots.length, 2);
+    assert.ok(phone && computer);
+    assert.equal(restored.phone, phone);
+    assert.equal(restored.builtReport, computer);
+    await restored.submitBundle();
+    assert.deepEqual(calls.map(call => call[0]), ['build', 'host', 'phone']);
+    cover();
+    assert.equal(back().description, '');
+  }
+});
+
+test('covered reports stay with their route and computer and expire on back or account replacement', async () => {
+  const { visible, shell, cover, back, env } = reportStack();
+  shell.store.hosts.push({ id: 'second', name: 'Office' });
+  shell.store.cloudEnabledByHost.second = true;
+  visible().description = 'Studio';
+  await visible().addShots();
+  shell.openHostManage('second', 'report');
+  assert.equal(visible().description, '');
+  visible().description = 'Office';
+  assert.equal(back().description, 'Studio');
+  shell.openHostManage('second', 'report');
+  assert.equal(visible().description, '');
+  assert.equal(back().shots.length, 2);
+  cover();
+  env.accountSession.sessionGeneration++;
+  shell.syncHostAccount();
+  const next = back();
+  assert.equal(next.description, '');
+  assert.equal(next.shots.length, 0);
+});
+
+test('covered reports from settings restore the selected computer until the user leaves the form', async () => {
+  const { visible, shell, cover, back } = reportStack(false, true);
+  shell.store.hosts.push({ id: 'second', name: 'Office' });
+  const page = visible();
+  page.selectHost('second');
+  page.description = 'From settings';
+  cover();
+  const restored = back();
+  assert.equal(restored.selectedHostId, 'second');
+  assert.equal(restored.description, 'From settings');
+  shell.settingsSubPage = 'none';
+  cover();
+  shell.settingsSubPage = 'report';
+  assert.equal(back().description, '');
+});
+
+test('covered reports accept late receipts without resending or keeping a submitted draft', async () => {
+  for (const stage of ['computer', 'phone']) {
+    for (const earlyReturn of [true, false]) {
+      const { visible, cover, back, env, shell, calls } = reportStack();
+      const page = visible();
+      page.description = 'Original';
+      page.includeComputer = stage === 'computer';
+      await page.buildBundle();
+      const answer = Promise.withResolvers();
+      if (page.includeComputer) shell.store.submitHostProblemReport = () => answer.promise;
+      else env.accountSession.submitReport = () => answer.promise;
+      const pending = page.submitBundle();
+      cover();
+      if (earlyReturn) assert.equal(back().sending, true);
+      answer.resolve(stage === 'computer' ? { id: 'KR-7F3K2Q' } : 'KR-123ABC');
+      await pending;
+      const restored = earlyReturn ? visible() : back();
+      assert.equal(restored.sending, false);
+      assert.equal(restored.description, stage === 'computer' ? 'Original' : '');
+      assert.equal(restored.computerReceipt, stage === 'computer' ? 'KR-7F3K2Q' : '');
+      assert.ok(!calls.some(call => call[0] === 'phone'));
+    }
+  }
+});
+
+test('covered reports retain a computer receipt and the check before retrying an uncertain upload', async () => {
+  const { visible, cover, back, calls, env } = reportStack();
+  const page = visible();
+  page.description = 'Unresponsive';
+  await page.buildBundle();
+  const send = env.accountSession.submitReport;
+  env.accountSession.submitReport = async () => '';
+  await page.submitBundle();
+  cover();
+  env.accountSession.submitReport = send;
+  const restored = back();
+  assert.equal(restored.computerReceipt, 'KR-7F3K2Q');
+  await restored.submitBundle();
+  assert.deepEqual(calls.map(call => call[0]), ['build', 'host']);
+  restored.checkFeedback = false;
+  await restored.submitBundle();
+  assert.deepEqual(calls.map(call => call[0]), ['build', 'host', 'phone']);
+});
 
 function files(report) {
   const zip = Buffer.from(report.bytes);
