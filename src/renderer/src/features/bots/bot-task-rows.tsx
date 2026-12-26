@@ -547,8 +547,7 @@ export function GrantAskRow({
             .join(' · ')
         : ask.registerProjectOnly || inheritedByComputer
           ? [
-              ask.registerProjectOnly &&
-                t('profile.grantRegisterProject', { name: shownName, bot: shownBotName }),
+              t('profile.grantRegisterProject', { name: shownName, bot: shownBotName }),
               !unchecked &&
                 t(
                   inheritedByComputer
