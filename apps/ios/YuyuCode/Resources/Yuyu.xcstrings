@@ -6577,10 +6577,16 @@
     "Once an agent has used this much of a plan limit, its routines wait for the limit to reset. Change it in Settings on %@.": {
       "extractionState": "manual",
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Once an agent has used this much of a plan limit, its routines go on hold until it resets. Change it in Settings on %@."
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "智能体的套餐限额用到这个数，它的定时任务就先不开始，等限额重置。请在 %@ 的设置中更改。"
+            "value": "智能体的套餐额度用到这个数，它的定时任务就先停着，恢复后接着跑。请在 %@ 的设置中更改。"
           }
         }
       }
@@ -6641,7 +6647,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "打开后，在 Bot 获得完全访问授权的目标上，这个 Bot 的定时运行和「立即运行」不再询问即可编辑文件、运行命令和读取项目外的文件。需要你本人确认的请求仍会等待你审批。"
+            "value": "打开后，在 Bot 获得完全访问授权的目标上，这个 Bot 的定时运行和「现在跑」不再询问即可编辑文件、运行命令和读取项目外的文件。需要你本人确认的请求仍会等待你审批。"
           }
         }
       }
@@ -7202,6 +7208,12 @@
     "Pause routines at": {
       "extractionState": "manual",
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hold routines at"
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
@@ -7251,10 +7263,16 @@
     "Paused · plan use reached %@": {
       "extractionState": "manual",
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "On hold · %@ of the plan limit used"
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已暂停 · 套餐限额已用到 %@"
+            "value": "先停着 · 套餐额度用了 %@"
           }
         }
       }
@@ -7339,10 +7357,16 @@
     "Plan use reached %@": {
       "extractionState": "manual",
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ of the plan limit used · On hold"
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "套餐限额已用到 %@"
+            "value": "套餐额度用了 %@，先停着"
           }
         }
       }
@@ -7350,10 +7374,16 @@
     "Plan use reached %@, paused until %@": {
       "extractionState": "manual",
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ of the plan limit used · On hold until %@"
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "套餐限额已用到 %1$@，%2$@ 恢复"
+            "value": "套餐额度用了 %1$@，先停着，%2$@ 恢复"
           }
         }
       }
@@ -8272,10 +8302,16 @@
     "Routines run on your computers while Yuyu Code is open there. A routine pauses when its agent has used %@ of a plan limit.": {
       "extractionState": "manual",
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Routines run on your computers while Yuyu Code is open there. They go on hold once the agent has used %@ of a plan limit and resume when it resets."
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "定时任务在开着鱼鱼 Code 的电脑上运行。智能体的套餐限额用到 %@ 时，定时任务会暂停。"
+            "value": "定时任务在开着鱼鱼 Code 的电脑上运行。智能体的套餐额度用到 %@ 时，定时任务会先停着，恢复后接着跑。"
           }
         }
       }
@@ -9037,10 +9073,16 @@
     "Skipped %lld times · Plan use reached %@": {
       "extractionState": "manual",
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skipped %lld times · %@ of the plan limit used"
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已跳过 %1$lld 次 · 套餐限额已用到 %2$@"
+            "value": "已跳过 %1$lld 次 · 套餐额度用了 %2$@"
           }
         }
       }
@@ -10390,6 +10432,74 @@
           "stringUnit": {
             "state": "translated",
             "value": "任务已被修改，请重新确认"
+          }
+        }
+      }
+    },
+    "Failed (routine)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没跑成"
+          }
+        }
+      }
+    },
+    "Failed %@ (routine)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@没跑成"
+          }
+        }
+      }
+    },
+    "%lld failed (routine)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld failed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 次没跑成"
+          }
+        }
+      }
+    },
+    "Off (routine)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Off"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关着"
           }
         }
       }
@@ -16032,6 +16142,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "这张卡已经处理过了。"
+          }
+        }
+      }
+    },
+    "Generation only": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只算生成"
+          }
+        }
+      }
+    },
+    "Average first token": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "平均等首 token"
+          }
+        }
+      }
+    },
+    "%@ s · %lld request": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ 秒 · %2$lld 次请求"
+          }
+        }
+      }
+    },
+    "%@ s · %lld requests": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ 秒 · %2$lld 次请求"
           }
         }
       }

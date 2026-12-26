@@ -87,7 +87,7 @@ import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { compactAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
-import { currentLocale } from '@renderer/lib/i18n'
+import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { useNow } from '@renderer/lib/use-now'
 import { useSwapped } from '@renderer/lib/use-swapped'
 import { cn } from '@renderer/lib/utils'
@@ -1290,11 +1290,15 @@ function BotRowSub({
         </>
       )
       break
+    case 'interrupted':
     case 'failed':
       content = (
         <>
-          <span className="kettu-bot-row__tag" data-tone="danger">
-            {t('sidebar.line.failed')}
+          <span
+            className="kettu-bot-row__tag"
+            data-tone={line.kind === 'failed' ? 'danger' : undefined}
+          >
+            {line.kind === 'failed' ? t('sidebar.line.failed') : i18n.t('routines:run.interrupted')}
           </span>
           <span className="kettu-bot-row__summary">{line.title}</span>
         </>

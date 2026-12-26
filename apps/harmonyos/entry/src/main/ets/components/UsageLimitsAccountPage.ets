@@ -218,11 +218,11 @@ export struct UsageLimitsAccountPage {
               "The plan usage couldn't be read. The figures above are the last ones read.", '无法读取计划用量。上方显示的是上次读取的结果。') :
               this.displayMode === 'left' ?
                 usageLimitsText(this.language,
-                  'At 0% left, sessions on this account wait for the window to reset; you can switch one to another agent and carry on. Routines pause before then and run after it.',
-                  '剩余 0% 后，该账号的会话会等待窗口重置；你也可以切换到其他智能体继续。定时任务会提前暂停，并在重置后运行。') :
+                  'At 0% left, sessions on this account wait for the window to reset; you can switch one to another agent and carry on. Routines go on hold before then and resume when it resets.',
+                  '剩余 0% 后，该账号的会话会等待窗口重置；你也可以切换到其他智能体继续。定时任务会在那之前先停着，额度恢复后接着跑。') :
                 usageLimitsText(this.language,
-                  'At 100%, sessions on this account wait for the window to reset; you can switch one to another agent and carry on. Routines pause before then and run after it.',
-                  '达到 100% 后，该账号的会话会等待窗口重置；你也可以切换到其他智能体继续。定时任务会提前暂停，并在重置后运行。'))
+                  'At 100%, sessions on this account wait for the window to reset; you can switch one to another agent and carry on. Routines go on hold before then and resume when it resets.',
+                  '达到 100% 后，该账号的会话会等待窗口重置；你也可以切换到其他智能体继续。定时任务会在那之前先停着，额度恢复后接着跑。'))
               .fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink3).padding({ left: 4, right: 4 });
             Text(usageLimitsText(this.language, 'Used on', '用在'))
               .fontSize(scaledFont(14, this.textSizeIndex)).fontWeight(FontWeight.Medium).fontColor(this.palette.ink);

@@ -5904,6 +5904,7 @@
         "keyUnlimitedShort": "不限额",
         "keyUnlimitedHint": "受账户余额限制",
         "keyUnlimitedTooltip": "此密钥未设独立限额，实际消费仍受账户余额限制",
+        "newApiQuotaHint": "在站点的令牌设置里打开「允许查询用户额度」，就能读到账户余额",
         "viewAccountBalance": "查账户余额",
         "openDashboard": "打开 {{name}}"
       },

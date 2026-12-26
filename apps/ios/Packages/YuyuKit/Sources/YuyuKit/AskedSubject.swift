@@ -445,11 +445,12 @@ public struct AskedSubject: Codable, Hashable, Sendable, Identifiable {
     func listed(_ path: String) -> Bool { matchesSingleKnownFilePath(path, paths: paths, folder: folder) }
     guard let data = trimmed.data(using: .utf8),
       let decoded = try? JSONDecoder().decode(JSONValue.self, from: data)
-    else { return !listed(trimmed) }
+    else { return !listed(sent) }
     switch decoded {
     case .string(let path): return !listed(path)
     case .object(let dict):
-      if dict.isEmpty { return true }
+      // A second key (even a duplicate lost during decoding) is not an empty path list.
+      if dict.isEmpty || (dict == ["paths": .array([])] && !trimmed.contains(",")) { return false }
       return dict.contains { key, value in
         switch value {
         case .null: false
@@ -463,6 +464,12 @@ public struct AskedSubject: Codable, Hashable, Sendable, Identifiable {
     }
   }
 
+  /// A diff does not account for arguments or targets missing from its list of files.
+  public func detailsBeyondDiff(_ files: [ToolEntry.FileDiff]) -> String? {
+    guard hasDiff, let text, text != files.map(\.name).joined(separator: "\n") else { return nil }
+    return text
+  }
+
   /// Whether `rawInput` names, at any depth, a file path not already present in `paths`.
   public static func hasUnlistedFilePaths(rawInput: String?, paths: [String], folder: String? = nil) -> Bool {
     guard let sent = filled(rawInput),
@@ -471,8 +478,12 @@ public struct AskedSubject: Codable, Hashable, Sendable, Identifiable {
     else { return false }
     func unlisted(_ path: String) -> Bool {
       let clean = path.trimmingCharacters(in: .whitespacesAndNewlines)
-      return !clean.isEmpty && !matchesSingleKnownFilePath(clean, paths: paths, folder: folder)
+      return !clean.isEmpty && !matchesSingleKnownFilePath(path, paths: paths, folder: folder)
     }
+    let pathKeys: Set<String> = [
+      "targets", "changes", "from", "to", "source", "destination", "dest", "uri",
+      "old_path", "oldpath", "new_path", "newpath", "move_path", "movepath",
+    ]
     func search(_ value: JSONValue, namesFiles: Bool) -> Bool {
       switch value {
       case .string(let path): return namesFiles && unlisted(path)
@@ -487,7 +498,7 @@ public struct AskedSubject: Codable, Hashable, Sendable, Identifiable {
           }
           return search(
             value,
-            namesFiles: isFilePathOnlyKey(key) || isFilePathListKey(key) || key.lowercased() == "targets")
+            namesFiles: isFilePathOnlyKey(key) || isFilePathListKey(key) || pathKeys.contains(key.lowercased()))
         }
       default: return false
       }
@@ -499,17 +510,30 @@ public struct AskedSubject: Codable, Hashable, Sendable, Identifiable {
     _ candidate: String, paths: [String], folder: String?
   ) -> Bool {
     func unprivate(_ path: String) -> String { path.hasPrefix("/private/") ? String(path.dropFirst(8)) : path }
+    if candidate == ".", let folder, !folder.isEmpty, paths.contains(folder) { return true }
+    if candidate.hasPrefix("~/"), !paths.contains(candidate) {
+      // Require independent evidence from the project, never infer a home from the target alone.
+      guard let folder, folder.hasPrefix("/Users/") || folder.hasPrefix("/home/") else { return false }
+      let parts = folder.split(separator: "/", omittingEmptySubsequences: false)
+      let tail = candidate.dropFirst(2)
+      guard parts.count >= 3, !parts[2].isEmpty, parts[2].lowercased() != "shared",
+        !parts.contains("."), !parts.contains(".."),
+        !tail.split(separator: "/", omittingEmptySubsequences: false).contains(where: {
+          $0.isEmpty || $0 == "." || $0 == ".."
+        })
+      else { return false }
+      return paths.contains("/\(parts[1])/\(parts[2])/\(tail)")
+    }
     func isWindowsPath(_ path: String) -> Bool {
-      let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
-      let chars = Array(trimmed)
+      let chars = Array(path)
       if chars.count >= 2, chars[0].isASCII, chars[0].isLetter, chars[1] == ":" {
         return chars.count == 2 || chars[2] == "\\" || chars[2] == "/"
       }
-      return trimmed.hasPrefix("\\\\") || trimmed.contains("\\")
+      return path.hasPrefix("\\\\") || path.contains("\\")
     }
     let isWindows = (folder.map(isWindowsPath) ?? false) || paths.contains(where: isWindowsPath)
     func normalize(_ path: String) -> String {
-      var value = unprivate(path.trimmingCharacters(in: .whitespacesAndNewlines))
+      var value = unprivate(path)
       if isWindows {
         value = value.replacingOccurrences(of: "\\", with: "/")
       }
@@ -531,10 +555,9 @@ public struct AskedSubject: Codable, Hashable, Sendable, Identifiable {
     }
     var known: Set<String> = []
     for path in paths where !path.isEmpty {
-      let clean = path.trimmingCharacters(in: .whitespacesAndNewlines)
-      let normalizedPath = normalize(clean)
+      let normalizedPath = normalize(path)
       known.insert(normalizedPath)
-      known.insert(normalize(name(clean, in: folder)))
+      known.insert(normalize(name(path, in: folder)))
       if let rel = relativeToFolder(normalizedPath), !rel.isEmpty {
         known.insert(rel)
       }
@@ -618,6 +641,29 @@ public struct OpenedSubject: Hashable, Sendable, Identifiable {
 }
 
 extension ToolEntry {
+  /// Bind review to what the user can approve. Status and streamed output may change while waiting.
+  public var permissionReviewKey: String {
+    struct Review: Hashable {
+      let kind: Kind
+      let title: String
+      let note: String?
+      let locations: [Location]
+      let input: String?
+      let digest: InputDigest?
+      let diffs: [ToolDiff]
+      let access: [String]
+      let permission: PendingPermission?
+    }
+    let diffs = content.compactMap { item -> ToolDiff? in
+      guard case .diff(let diff) = item else { return nil }
+      return diff
+    }
+    let review = Review(
+      kind: toolKind, title: title, note: description, locations: locations,
+      input: rawInput, digest: rawInputDigest, diffs: diffs, access: askedAccess, permission: permission)
+    return DockScrollKey.make(requestKey: "\(id):\(permission?.requestId ?? "")", content: review)
+  }
+
   /// What a call would change in one file.
   public struct FileDiff: Hashable, Sendable, Identifiable {
     public let name: String

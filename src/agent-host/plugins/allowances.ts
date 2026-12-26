@@ -101,7 +101,8 @@ export async function readAllowances<T extends { contents: PluginContents }>(
         const read = await readPackageFolder(path.join(root(record), ...at.split('/')))
         files.push(...read.map((file) => ({ ...file, path: `${at}/${file.path}` })))
       }
-      contents.allows = allowancesIn(contents, files)
+      // Reconstructing a missing record cannot establish consent to a live check.
+      contents.allows = allowancesIn(contents, files).filter((item) => !allowsServerCheck(item))
     } catch {
       continue
     }
@@ -143,13 +144,23 @@ function onlyReads(tool: string): boolean {
   const name = TOOL.exec(tool)![1]!
   if (READS.has(plainKey(name))) return true
   if (!MCP_TOOL.test(name)) return false
+  const own = ownMcpTool(name)
+  return own === null || OWN_READ_ONLY_TOOLS.has(own)
+}
+
+function ownMcpTool(name: string): string | null {
   const rest = name.slice(5)
   const sep = rest.indexOf('__')
-  if (sep === -1) return !OWN_MCP_SERVERS.has(plainKey(rest))
+  if (sep === -1) return OWN_MCP_SERVERS.has(plainKey(rest)) ? '' : null
   const server = rest.slice(0, sep)
-  const toolName = rest.slice(sep + 2)
-  if (!OWN_MCP_SERVERS.has(plainKey(server))) return true
-  return toolName !== '' && OWN_READ_ONLY_TOOLS.has(plainKey(toolName))
+  return OWN_MCP_SERVERS.has(plainKey(server)) ? plainKey(rest.slice(sep + 2)) : null
+}
+
+/** Older versions recorded a live server check as consent to read the library. */
+export function allowsServerCheck(allowance: PluginAllowance): boolean {
+  if (allowance.kind !== 'tool' || !allowance.high) return false
+  const name = TOOL.exec(allowance.what)?.[1]
+  return !!name && MCP_TOOL.test(name) && ownMcpTool(name) === plainKey('check_mcp_server')
 }
 
 /** What `after` allows that `before` did not: something new, or more than it had of it. */
@@ -161,12 +172,13 @@ export function addedAllowances(
     (now) =>
       !before.some(
         (was) =>
-          allowanceKey(was) === allowanceKey(now) ||
-          (was.kind === 'tool' &&
-            now.kind === 'tool' &&
-            was.item === now.item &&
-            was.name === now.name &&
-            covers(was.what, now.what)),
+          (was.high || !allowsServerCheck(now)) &&
+          (allowanceKey(was) === allowanceKey(now) ||
+            (was.kind === 'tool' &&
+              now.kind === 'tool' &&
+              was.item === now.item &&
+              was.name === now.name &&
+              covers(was.what, now.what))),
       ),
   )
 }

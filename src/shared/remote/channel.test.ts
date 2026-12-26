@@ -202,14 +202,22 @@ describe('Channel', () => {
     const came: string[] = []
     const receiver = new Channel(host, {
       write: () => {},
-      part: () => came.push('part'),
+      part: (long) => came.push(long ? 'long' : 'part'),
       message: () => came.push('message'),
       end: () => came.push('end'),
     })
     await sender.channel.send({ kind: 'bytes', stream: 2, data: bytes(2 * MAX_PAYLOAD) })
     await sender.channel.send({ kind: 'json', value: { type: 'ping' } })
+    // What a full frame carries is not long, however many small ones it takes.
+    sender.channel.cutSmall()
+    await sender.channel.send({ kind: 'bytes', stream: 2, data: bytes(16 * 1024) })
+    await sender.channel.send({ kind: 'bytes', stream: 2, data: bytes(MAX_PAYLOAD) })
     for (const frame of sender.frames) await receiver.receive(frame)
-    expect(came).toEqual(['part', 'part', 'part', 'message', 'message'])
+    expect(came).toEqual([
+      ...['long', 'long', 'long', 'message', 'message'],
+      ...['part', 'part', 'part', 'message'],
+      ...[...Array<string>(7).fill('part'), 'long', 'long', 'message'],
+    ])
   })
 
   it('carries a message of 32 MiB and refuses one byte more', async () => {

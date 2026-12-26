@@ -25,6 +25,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
+import { i18n } from '@renderer/lib/i18n'
 import { useRequestAgent } from './request-worker'
 import { Trans } from '@renderer/components/trans'
 import { useShallow } from 'zustand/react/shallow'
@@ -37,6 +38,7 @@ import {
   type BotRequest,
   type BotView,
 } from '@shared/bots'
+import { interruptedRoutineId } from '@shared/bot-work-source'
 import { sessionRemoved } from '@renderer/app/actions'
 import { popupOpen } from '@renderer/app/shortcuts'
 import {
@@ -851,6 +853,9 @@ function ResultPill({ request }: { request: BotRequest }) {
     case 'approval_timeout':
       return <Badge variant="warning">{t('tasks.timeout')}</Badge>
     case 'failed':
+      if (interruptedRoutineId(request)) {
+        return <Badge variant="neutral">{i18n.t('routines:run.interrupted')}</Badge>
+      }
       return <Badge variant="error">{t('tasks.failed')}</Badge>
     case 'expired':
       return <Badge variant="neutral">{t('tasks.expired')}</Badge>
