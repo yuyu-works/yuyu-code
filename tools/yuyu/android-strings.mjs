@@ -401,6 +401,13 @@ function brandTable(source) {
       'Page sharing is closed for now, so this page cannot be opened or changed.',
       '页面分享暂未开放，这个页面现在打不开，也不能修改。',
     ],
+    [
+      'Invalid Marketplace link. Check the author and listing name.',
+      '市场链接无效，请检查作者和条目名。',
+    ],
+    ['Opening Marketplace listing…', '正在打开市场条目…'],
+    ['Connect a computer to open this Marketplace listing.', '连接电脑后即可打开这条市场链接。'],
+    ['Marketplace listing not found.', '找不到这个市场条目。'],
     ['Taken down', '已下架'],
     [
       'This page was taken down for breaking the rules, so nobody can open it. If this is a mistake, write to yu@anzhiyu.com before you unpublish it, which deletes the page.',

@@ -82,6 +82,11 @@ sealed class YuyuLink {
         val hostId: String? = null,
     ) : YuyuLink()
 
+    /** A public address only, never an install target or command. */
+    data class Marketplace(val handle: String, val slug: String) : YuyuLink() {
+        val address: String get() = "@$handle/$slug"
+    }
+
     /** Deep link importing a model provider preset or custom endpoint (`kettu://provider/import?...`). */
     data class ProviderImport(
         val draft: ProviderImportLink,
@@ -102,6 +107,7 @@ sealed class YuyuLink {
         INVALID_ARTIFACT_PLACE,
         INVALID_SESSION_ID,
         INVALID_PROVIDER_IMPORT,
+        INVALID_MARKETPLACE_LINK,
     }
 
     companion object {
@@ -117,6 +123,7 @@ sealed class YuyuLink {
             "${OWN_SCHEME_PREFIX}artifact/",
             "${OWN_SCHEME_PREFIX}session/",
             "${OWN_SCHEME_PREFIX}request/",
+            "${OWN_SCHEME_PREFIX}marketplace/",
         )
 
         /** An artifact's address in running text, which the marks after it are no part of. */
@@ -186,11 +193,37 @@ sealed class YuyuLink {
         /** Returns true when [text] holds what looks like an artifact's address. */
         fun mentionsArtifact(text: String): Boolean = ARTIFACT_ADDRESS_REGEX.containsMatchIn(text)
 
+        private val MARKET_NAME = Regex("[A-Za-z0-9](?:[A-Za-z0-9-]{0,30}[A-Za-z0-9])?")
+
+        // Match the destination before OAuth detection, even with invalid credentials, ports or queries.
+        fun isMarketplaceUri(raw: String): Boolean {
+            if (!raw.startsWith(OWN_SCHEME_PREFIX, true) && !raw.startsWith(SCHEME_PREFIX, true)) return false
+            val authority = raw.substringAfter("://").substringBefore('/').substringBefore('?').substringBefore('#')
+            return authority.substringAfterLast('@').substringBefore(':').equals("marketplace", ignoreCase = true)
+        }
+
+        private fun parseMarketplace(raw: String): YuyuLink {
+            val invalid = Invalid("", InvalidReason.INVALID_MARKETPLACE_LINK)
+            val prefix = if (raw.startsWith(OWN_SCHEME_PREFIX)) OWN_SCHEME_PREFIX else SCHEME_PREFIX
+            val start = "${prefix}marketplace/"
+            if (!raw.startsWith(start) || raw.length > start.length + 3 * (1 + 32 + 1 + 32)) return invalid
+            // Split before decoding once. An encoded slash cannot supply the separator.
+            val parts = raw.substring(start.length).split('/')
+            if (parts.size != 2) return invalid
+            val author = LocalFileLink.percentDecode(parts[0]) ?: return invalid
+            val slug = LocalFileLink.percentDecode(parts[1]) ?: return invalid
+            if (!author.startsWith('@')) return invalid
+            val handle = author.drop(1)
+            if (!MARKET_NAME.matches(handle) || !MARKET_NAME.matches(slug)) return invalid
+            return Marketplace(handle.lowercase(Locale.ROOT), slug.lowercase(Locale.ROOT))
+        }
+
         /**
          * Parses a `kettu://` URI, or one to content in the app's own scheme, into a [YuyuLink].
          * Returns `null` when [raw] uses neither.
          */
         fun parse(raw: String): YuyuLink? {
+            if (isMarketplaceUri(raw.trim())) return parseMarketplace(raw)
             val trimmed = raw.trim()
             if (!isYuyuUri(trimmed)) return null
 
