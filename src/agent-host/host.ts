@@ -2824,7 +2824,7 @@ export class AgentHost {
           settings: () => this.settings.computerUse,
           allowAppsDirectly: (sessionId) =>
             pluginOfCaller(sessionId) === null &&
-            (this.sessions.isSessionFullAccess(sessionId) ||
+            (this.sessions.accessTier(sessionId) === 'full' ||
               this.sessions.relaxedSurfaceAccess(sessionId)),
           turnRefusal: (sessionId) => this.sessions.computerRefusal(sessionId),
           sessionTitle: (sessionId) => this.sessions.title(sessionId) ?? 'Untitled',
@@ -3233,10 +3233,18 @@ export class AgentHost {
       readRemoteArtifact: (params) => this.bots.proxyRemoteArtifact(params),
       browserCall: (request, caller) => this.browserCall(request, caller),
       browserAccess: {
+        // A paired browser only knows session grants. Keep its existing policy until it
+        // can honor a single call, without widening what the peer saves.
+        tabScope: (id) => {
+          if (this.resolveBrowserTarget(id).kind === 'main') return 'once'
+          return this.sessions.isSessionFullAccess(id) || this.sessions.relaxedSurfaceAccess(id)
+            ? 'session'
+            : 'ask'
+        },
         fullAccess: (sessionId) =>
           isExternalStarter(sessionId) || pluginOfCaller(sessionId) !== null
             ? false
-            : this.sessions.isSessionFullAccess(sessionId) ||
+            : this.sessions.accessTier(sessionId) === 'full' ||
               this.sessions.relaxedSurfaceAccess(sessionId),
         uploadDirect: (sessionId) =>
           !isExternalStarter(sessionId) &&
@@ -3287,7 +3295,7 @@ export class AgentHost {
         fullAccess: (sessionId) =>
           isExternalStarter(sessionId) || pluginOfCaller(sessionId) !== null
             ? false
-            : this.sessions.isSessionFullAccess(sessionId) ||
+            : this.sessions.accessTier(sessionId) === 'full' ||
               this.sessions.relaxedSurfaceAccess(sessionId),
         physicalDirect: (sessionId) =>
           !isExternalStarter(sessionId) &&
@@ -3311,7 +3319,7 @@ export class AgentHost {
             planning,
             fullAccess:
               !planning &&
-              (this.sessions.isSessionFullAccess(sessionId) ||
+              (this.sessions.accessTier(sessionId) === 'full' ||
                 this.sessions.relaxedSurfaceAccess(sessionId)),
           }
         },
@@ -10788,7 +10796,7 @@ export class AgentHost {
     const page = request.sessionId
     const previousRoute = this.browserRoutes.get(page)
     const target = this.resolveBrowserTarget(page)
-    if (target.kind === 'gone') {
+    if (target.kind === 'gone' || (request.allowTabOnce && target.kind !== 'main')) {
       return { error: { code: 'unavailable', message: BROWSER_GONE } }
     }
     const routeForCall = routeOfTarget(target, this.hub, this.options.hasMainBrowser === true)
@@ -10812,7 +10820,7 @@ export class AgentHost {
     const strictOrigins =
       !isExternalStarter(page) &&
       pluginOfCaller(page) === null &&
-      this.sessions.isSessionFullAccess(page)
+      this.sessions.accessTier(page) === 'full'
         ? false
         : this.settings.strictPermissions === true ||
           isExternalStarter(page) ||
@@ -10885,6 +10893,7 @@ export class AgentHost {
         args: request.args,
         projectPath: request.projectPath,
         ...(request.allowTab ? { allowTab: request.allowTab } : {}),
+        ...(request.allowTabOnce ? { allowTabOnce: request.allowTabOnce } : {}),
         ...(request.allowTarget ? { allowTarget: request.allowTarget } : {}),
         ...(request.allowUpload ? { allowUpload: request.allowUpload } : {}),
         ...(request.isolated ? { isolated: true } : {}),
