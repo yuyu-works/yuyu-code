@@ -2013,6 +2013,7 @@ data class BotSshAccessEntry(
     val outcome: BotSshAccessOutcome? = null,
     val device: FromDevice? = null,
     val after: String? = null,
+    val name: String? = null,
 ) {
     @Serializable(with = CurrentAccessSerializer::class)
     enum class CurrentAccess(val rawValue: String) {

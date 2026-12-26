@@ -3935,9 +3935,7 @@ internal fun requestHeadline(
             }
         }
     }
-    is ThreadRequest.BotSshAccess -> request.entry.alias.ifBlank {
-        request.entry.endpoint.ifBlank { YuyuStrings.t("SSH access") }
-    }
+    is ThreadRequest.BotSshAccess -> request.entry.serverLabel()
     is ThreadRequest.BotChannelReply -> request.entry.chatTitle?.takeIf { it.isNotBlank() }
         ?: request.entry.channelTitle.ifBlank { YuyuStrings.t("Channel reply") }
     is ThreadRequest.BotWorkRequest -> {
