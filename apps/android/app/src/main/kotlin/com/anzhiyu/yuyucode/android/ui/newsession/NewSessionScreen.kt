@@ -282,8 +282,7 @@ private class NewSessionFormState(
 
     var hostRoles by mutableStateOf<List<YuyuRole>>(emptyList())
     var activeRole by mutableStateOf<YuyuRole?>(null)
-    var pendingRoleModel by mutableStateOf<String?>(null)
-    var pendingRoleEffort by mutableStateOf<String?>(null)
+    var roleHints by mutableStateOf<RoleSuggests?>(null)
 
     var latestArtifacts by mutableStateOf<List<NewSessionArtifactItem>>(emptyList())
 
@@ -345,8 +344,7 @@ private class NewSessionFormState(
             selectedAgentId = status.id
             draftProvider = null
             activeRole = null
-            pendingRoleModel = null
-            pendingRoleEffort = null
+            roleHints = null
         }
         agentUserSelected = true
         pendingExplicitAgentId = null
@@ -366,8 +364,7 @@ private class NewSessionFormState(
             selectedAgentId = reconciled.agentId
             draftProvider = null
             activeRole = null
-            pendingRoleModel = null
-            pendingRoleEffort = null
+            roleHints = null
         }
         agentUserSelected = reconciled.agentUserSelected
         if (reconciled.agentUserSelected) {
@@ -376,9 +373,14 @@ private class NewSessionFormState(
     }
 
     fun selectRole(role: YuyuRole, usableAgents: List<AgentStatus>) {
+        if (activeRole?.ref == role.ref) {
+            activeRole = null
+            roleHints = null
+            return
+        }
         val suggested = role.suggests.agent?.let { aid ->
             usableAgents.firstOrNull { it.id == aid }
-                ?: usableAgents.firstOrNull { harnessOf(it.id).equals(aid, ignoreCase = true) }
+                ?: usableAgents.firstOrNull { harnessOf(it.id) == aid }
         }
         if (suggested != null) {
             if (suggested.id != selectedAgentId || agentNeedsChoice) {
@@ -391,8 +393,7 @@ private class NewSessionFormState(
             agentSwitchNote = null
         }
         activeRole = role
-        pendingRoleModel = role.suggests.model
-        pendingRoleEffort = role.suggests.effort
+        roleHints = role.suggests.takeIf { it.agent == null || suggested != null }
     }
 
     fun switchHost(
@@ -415,8 +416,7 @@ private class NewSessionFormState(
         draftProvider = null
         pendingExplicitAgentId = null
         activeRole = null
-        pendingRoleModel = null
-        pendingRoleEffort = null
+        roleHints = null
         stepPins.clear()
         resetGitState()
         errorText = null
@@ -655,48 +655,22 @@ fun NewSessionScreen(
             null
         }
     }
+    val hints = form.roleHints.takeIf { form.composeKind == ComposeKind.Session }
     val activeOptions = remember(
         selectedHostState?.prepared,
         selectedHostState?.agentOptions,
         selectedHostState?.providers,
+        selectedHostState?.agentProviders,
         startProvider,
         effectiveAgentId,
         preparedState.preparedForKey,
         preparedState.optionPicks,
         startKey,
+        hints,
     ) {
-        resolveNewSessionOptions(
-            prepared = selectedHostState?.prepared,
-            preparedForKey = preparedState.preparedForKey,
-            expectedKey = startKey,
-            agentId = effectiveAgentId,
-            agentOptions = selectedHostState?.agentOptions.orEmpty(),
-            picks = preparedState.optionPicks,
-            provider = startProvider,
-            providers = selectedHostState?.providers.orEmpty(),
-        )
-    }
-
-    // Apply Role suggested model & effort
-    LaunchedEffect(activeOptions, form.pendingRoleModel, form.pendingRoleEffort) {
-        val h = selectedHost ?: return@LaunchedEffect
-        val aid = effectiveAgentId ?: return@LaunchedEffect
-        form.pendingRoleModel?.let { wanted ->
-            val modelOpt = activeOptions.firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
-            val matched = RoleSuggests.choice(wanted, modelOpt)
-            if (modelOpt != null && matched != null) {
-                preparedController.pickOption(h, aid, modelOpt.id, ConfigValue.Text(matched))
-                form.pendingRoleModel = null
-            }
-        }
-        form.pendingRoleEffort?.let { wanted ->
-            val effortOpt = activeOptions.firstOrNull { it.category == ConfigOption.Category.THOUGHT_LEVEL && !it.isBoolean }
-            val matched = RoleSuggests.choice(wanted, effortOpt)
-            if (effortOpt != null && matched != null) {
-                preparedController.pickOption(h, aid, effortOpt.id, ConfigValue.Text(matched))
-                form.pendingRoleEffort = null
-            }
-        }
+        resolveDraftOptions(
+            selectedHostState, preparedState, startKey, effectiveAgentId, startProvider, hints,
+        ).config
     }
 
     // Attachments controller & pickers
@@ -1226,6 +1200,7 @@ private fun submitNewSession(
     val pinsSnapshot = form.stepPins.toMap().takeIf { it.isNotEmpty() }
     val pluginRefsSnapshot = form.pendingPluginMentions
     val roleRef = form.activeRole?.ref
+    val hints = form.roleHints.takeIf { composeKind == ComposeKind.Session }
 
     form.submitting = true
     form.errorText = null
@@ -1235,17 +1210,10 @@ private fun submitNewSession(
         val latestHostState = h.state.value
         val latestKey = newSessionStartKey(h.id, agentId, effectiveProjectPath)
         val startProvider = newSessionProvider(form.draftProvider, latestHostState, agentId)
-        val latestOptions = resolveNewSessionOptions(
-            prepared = latestHostState.prepared,
-            preparedForKey = latestPrep.preparedForKey,
-            expectedKey = latestKey,
-            agentId = agentId,
-            agentOptions = latestHostState.agentOptions,
-            picks = latestPrep.optionPicks,
-            provider = startProvider,
-            providers = latestHostState.providers,
+        val latestOptions = resolveDraftOptions(
+            latestHostState, latestPrep, latestKey, agentId, startProvider, hints,
         )
-        val startOpts = latestOptions.startValues(latestPrep.optionPicks)
+        val startOpts = latestOptions.config.startValues(latestOptions.picks)
         val preparedId = latestPrep.matchedPreparedId(latestKey)
 
         if (composeKind == ComposeKind.Workflow) {
@@ -2265,6 +2233,7 @@ private fun NewSessionModalSheets(
                             } else {
                                 SessionProviderArg.Official
                             }
+                            form.roleHints = form.roleHints?.copy(model = null)
                             form.draftProvider = nextArg
                             // Ahead of the model: the prepared session lists its account's models only once on it.
                             preparedController.setProvider(selectedHost, nextArg)
@@ -2299,6 +2268,11 @@ private fun NewSessionModalSheets(
                     onSetOption = { optId, value ->
                         form.markAgentUserSelected()
                         val opt = pillsState.modelSheetOptions.firstOrNull { it.id == optId }
+                        when (opt?.category) {
+                            ConfigOption.Category.MODEL -> form.roleHints = form.roleHints?.copy(model = null)
+                            ConfigOption.Category.THOUGHT_LEVEL -> form.roleHints = form.roleHints?.copy(effort = null)
+                            else -> Unit
+                        }
                         val choice = opt?.choices?.firstOrNull { it.value == (value as? ConfigValue.Text)?.value }
                         if (opt?.category == ConfigOption.Category.MODE && choice != null) {
                             scope.pickMode(app.lock, choice, (opt.value as? ConfigValue.Text)?.value) {

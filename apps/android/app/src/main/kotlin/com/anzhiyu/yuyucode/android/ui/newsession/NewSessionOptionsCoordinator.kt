@@ -25,6 +25,7 @@ import com.anzhiyu.yuyucode.kit.model.AgentOptions
 import com.anzhiyu.yuyucode.kit.model.ConfigOption
 import com.anzhiyu.yuyucode.kit.model.ConfigValue
 import com.anzhiyu.yuyucode.kit.model.HostModelProvider
+import com.anzhiyu.yuyucode.kit.model.RoleSuggests
 import com.anzhiyu.yuyucode.kit.model.YuyuCommand
 import com.anzhiyu.yuyucode.kit.model.SessionProviderArg
 import com.anzhiyu.yuyucode.kit.model.SessionProviderView
@@ -97,6 +98,56 @@ internal fun resolveNewSessionOptions(
         levels = known?.levels,
         picks = picks,
     )
+}
+
+internal data class NewSessionDraftOptions(
+    val config: List<ConfigOption>,
+    val picks: Map<String, ConfigValue>,
+)
+
+/** Only the draft sees role hints. Resolve the model before looking up its effort choices. */
+internal fun resolveDraftOptions(
+    state: HostUiState?,
+    prepared: NewSessionPreparedState,
+    key: String?,
+    agentId: String?,
+    provider: SessionProviderView?,
+    hints: RoleSuggests?,
+): NewSessionDraftOptions {
+    val effective = LinkedHashMap(prepared.optionPicks)
+    fun resolve() = resolveNewSessionOptions(
+        prepared = state?.prepared,
+        preparedForKey = prepared.preparedForKey,
+        expectedKey = key,
+        agentId = agentId,
+        agentOptions = state?.agentOptions.orEmpty(),
+        picks = effective,
+        provider = provider,
+        providers = state?.providers.orEmpty(),
+    )
+    var config = resolve()
+    fun suggest(category: ConfigOption.Category, wanted: String?) {
+        if (wanted.isNullOrBlank()) return
+        val option = config.firstOrNull { it.category == category && !it.isBoolean } ?: return
+        val choice = option.choices?.firstOrNull {
+            it.value.equals(wanted, ignoreCase = true) || it.name.equals(wanted, ignoreCase = true)
+        } ?: return
+        effective[option.id] = ConfigValue.Text(choice.value)
+        config = resolve()
+    }
+    if (hints != null && agentId != null) {
+        if (provider == null && state?.isOfficialDisabled(agentId) != true) {
+            // A manual level already acknowledged by the host has left optionPicks.
+            if (hints.model != null && hints.effort == null) {
+                config.firstOrNull { it.category == ConfigOption.Category.THOUGHT_LEVEL }?.let {
+                    effective[it.id] = it.value
+                }
+            }
+            suggest(ConfigOption.Category.MODEL, hints.model)
+        }
+        suggest(ConfigOption.Category.THOUGHT_LEVEL, hints.effort)
+    }
+    return NewSessionDraftOptions(config, effective)
 }
 
 /** The model provider a new session starts on: the one picked here, else the agent's default. */
