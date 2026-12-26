@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Observation
 import Synchronization
 import os
 
@@ -180,46 +181,69 @@ public struct KnownHost: Codable, Hashable, Sendable, Identifiable {
   public var signingId: String? { signingKey.map(Relay.hostId(publicKey:)) }
 }
 
+/// Only a readable list may be edited. A protected file is unavailable until unlock.
+public enum PairingsReadout: Equatable, Sendable {
+  case unavailable
+  case opened(damaged: Int)
+  case damagedFile(copy: URL?)
+
+  public var opened: Bool {
+    if case .opened = self { return true }
+    return false
+  }
+
+  public var needsAttention: Bool {
+    switch self {
+    case .unavailable: false
+    case .opened(let count): count > 0
+    case .damagedFile: true
+    }
+  }
+}
+
 /// The hosts this device knows, kept in a file in the app's container that the system protects
 /// until the device is first unlocked.
-public final class KnownHostStore: Sendable {
-  private struct File: Codable {
-    var version = 1
-    var hosts: [KnownHost]
+@Observable public final class KnownHostStore: Sendable {
+  private struct State: Sendable {
+    var readout: PairingsReadout = .unavailable
+    var document = PairingFile()
+    var source: Data?
+
+    mutating func show(_ file: PairingFile, source: Data?) {
+      self.source = source
+      document = file
+      readout = .opened(damaged: file.entries.count { $0.host == nil })
+    }
   }
 
   public let file: URL
-  // Only the channel for this pairing can update it. The ID is process-local:
-  // no writer survives a restart, and the on-disk format stays unchanged.
-  private struct Entry: Sendable {
-    var host: KnownHost
-    let pairing: UUID
-  }
+  private let state = Mutex(State())
+  // A background responder can open a second store for the same file.
+  private static let fileAccess = Mutex(())
 
-  private let state: Mutex<[Entry]>
-
-  /// `known-hosts.json` in the app's Application Support folder.
   public static var defaultFile: URL {
     URL.applicationSupportDirectory.appending(path: "known-hosts.json")
   }
 
   public init(file: URL = KnownHostStore.defaultFile) {
     self.file = file
-    var hosts: [KnownHost] = []
-    if let data = try? Data(contentsOf: file) {
-      do {
-        hosts = try JSONDecoder().decode(File.self, from: data).hosts
-      } catch {
-        Logger.remote.error("known-hosts.json is invalid: \(error.localizedDescription)")
-      }
-    }
-    state = Mutex(hosts.map { Entry(host: $0, pairing: UUID()) })
+    open()
   }
 
-  public var hosts: [KnownHost] { state.withLock { $0.map(\.host) } }
+  public var readout: PairingsReadout {
+    access(keyPath: \.readout)
+    return state.withLock { $0.readout }
+  }
+
+  public var hosts: [KnownHost] { state.withLock { $0.document.entries.compactMap(\.host) } }
 
   func pairingID(for key: Data) -> UUID? {
-    state.withLock { $0.first { $0.host.publicKey == key }?.pairing }
+    state.withLock { $0.document.entries.first { $0.host?.publicKey == key }?.pairing }
+  }
+
+  @discardableResult
+  public func open() -> Bool {
+    withFile { read(&$0) }
   }
 
   /// A completed pairing is the only operation that can add a host.
@@ -229,41 +253,90 @@ public final class KnownHostStore: Sendable {
 
   func save(_ host: KnownHost, pairing: UUID) throws {
     try change { entries in
-      let entry = Entry(host: host, pairing: pairing)
-      if let index = entries.firstIndex(where: { $0.host.publicKey == host.publicKey }) {
-        entries[index] = entry
-      } else {
-        entries.append(entry)
-      }
+      let entry = try PairingFile.Entry(host, pairing: pairing)
+      let index = entries.firstIndex { $0.publicKey == host.publicKey } ?? entries.endIndex
+      entries.removeAll { $0.publicKey == host.publicKey }
+      entries.insert(entry, at: index)
       return true
     }
   }
 
   func update(_ host: KnownHost, pairing: UUID) throws {
     try change { entries in
-      guard let index = entries.firstIndex(where: { $0.pairing == pairing && $0.host.publicKey == host.publicKey })
+      guard let index = entries.firstIndex(where: { $0.pairing == pairing && $0.host?.publicKey == host.publicKey })
       else { return false }
-      entries[index].host = host
+      entries[index] = try PairingFile.Entry(host, pairing: pairing)
       return true
     }
   }
 
   public func remove(_ id: String) throws {
     try change { entries in
-      entries.removeAll { $0.host.id == id }
+      entries.removeAll { $0.host?.id == id }
       return true
     }
   }
 
-  private func change(_ edit: (inout [Entry]) -> Bool) throws {
-    try state.withLock { entries in
-      var changed = entries
-      guard edit(&changed) else { return }
-      let data = try JSONEncoder().encode(File(hosts: changed.map(\.host)))
-      try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-      try data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-      entries = changed
+  public func discardDamaged() throws {
+    try change { entries in
+      entries.removeAll { $0.host == nil }
+      return true
     }
+  }
+
+  public func startOver() throws {
+    try withFile { state in
+      let confirmed = state.readout
+      let original = state.source
+      guard !read(&state) else { return }
+      guard case .damagedFile(.some) = confirmed, confirmed == state.readout, original == state.source
+      else { throw CocoaError(.fileReadCorruptFile) }
+      try write(PairingFile(), to: &state)
+    }
+  }
+
+  private func change(_ edit: (inout [PairingFile.Entry]) throws -> Bool) throws {
+    try withFile { state in
+      guard read(&state) else { throw CocoaError(.fileReadUnknown) }
+      var changed = state.document
+      guard try edit(&changed.entries) else { return }
+      try write(changed, to: &state)
+    }
+  }
+
+  private func withFile<T>(_ body: (inout State) throws -> T) rethrows -> T {
+    try withMutation(keyPath: \.readout) {
+      try Self.fileAccess.withLock { _ in try state.withLock { try body(&$0) } }
+    }
+  }
+
+  private func read(_ state: inout State) -> Bool {
+    let data: Data
+    do {
+      data = try Data(contentsOf: file)
+    } catch CocoaError.fileReadNoSuchFile {
+      state.show(PairingFile(), source: nil)
+      return true
+    } catch {
+      state.readout = .unavailable
+      return false
+    }
+    if case .opened = state.readout, data == state.source { return true }
+    guard let document = PairingFile(data, previous: state.document.entries) else {
+      state.source = data
+      state.document = PairingFile()
+      state.readout = .damagedFile(copy: try? PairingFile.backup(data, beside: file))
+      return false
+    }
+    state.show(document, source: data)
+    return true
+  }
+
+  private func write(_ document: PairingFile, to state: inout State) throws {
+    let data = document.data
+    try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    state.show(document, source: data)
   }
 }
 

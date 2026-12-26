@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// Which computer the Computers tab shows, kept across launches: a host's id, or every one.
 enum ComputerChoice {
@@ -51,6 +51,9 @@ struct ComputersTab: View {
           // The list of computers starts a card of its own, with a gap over it already.
           .padding(.bottom, chosen == nil ? -10 : 12)
           .formBareRow()
+        }
+        if app.showsDamagedPairings {
+          DamagedPairingsCard(store: app.knownHosts).id(app.knownHosts.file).padding(.bottom, 12).formBareRow()
         }
         if !app.pairingRequests.dismissedCards.isEmpty {
           PendingPairingBanner().padding(.bottom, 12).formBareRow()
