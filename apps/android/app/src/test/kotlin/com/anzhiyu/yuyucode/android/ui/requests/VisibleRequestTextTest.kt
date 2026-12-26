@@ -39,6 +39,17 @@ class VisibleRequestTextTest {
         YuyuStrings.currentLocale = prevLocale
     }
 
+    @Test
+    fun selectorsBelongOnlyToEmoji() {
+        val emoji = "ℹ️ ‼️ ↔️ ⁉️ 1️⃣ #️⃣ *️⃣ 👩‍💻"
+        assertEquals(emoji, visibleRequestText(emoji))
+        assertEquals("ℹ️[U+FE0F]", visibleRequestText("ℹ️\uFE0F"))
+        assertMarked("a\uFE0Fb", "a[U+FE0F]b")
+        assertMarked("a\uFE0F\u20E3", "a[U+FE0F]\u20E3")
+        assertMarked("a\uFE0F\u200D💻", "a[U+FE0F][U+200D]💻")
+        assertMarked("ℹ️\u202Eend", "ℹ️[U+202E]end")
+    }
+
     private fun command(input: String) = buildPermissionRequestPresentation(
         ToolEntry(id = "t1", title = "Check", toolKind = ToolEntry.Kind.EXECUTE, rawInput = input),
     )

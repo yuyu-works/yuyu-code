@@ -1,5 +1,7 @@
 package com.anzhiyu.yuyucode.android.ui.requests
 
+import com.anzhiyu.yuyucode.kit.model.isExtendedPictographic
+
 /** Longer runs of blanks than this can push what follows them out of sight. */
 private const val BLANK_RUN_MAX = 15
 private const val BLANK_LINES_MAX = 3
@@ -108,16 +110,21 @@ private fun joinsEmoji(text: String, at: Int): Boolean {
     if (at == 0) return false
     val before = text.codePointBefore(at)
     return when (text[at].code) {
-        // A keycap is a digit, this selector and U+20E3.
-        0xFE0F -> isPictograph(before) || text.getOrNull(at + 1)?.code == 0x20E3
-        0x200D -> (isPictograph(before) || before == 0xFE0F) &&
-            at + 1 < text.length && isPictograph(text.codePointAt(at + 1))
+        0xFE0F -> isPictograph(before) || (
+            (before in '0'.code..'9'.code || before == '#'.code || before == '*'.code) &&
+                text.getOrNull(at + 1)?.code == 0x20E3
+            )
+        0x200D -> {
+            val base = if (before == 0xFE0F && at > 1) text.codePointBefore(at - 1) else before
+            isPictograph(base) && at + 1 < text.length && isPictograph(text.codePointAt(at + 1))
+        }
         else -> false
     }
 }
 
 private fun isPictograph(code: Int): Boolean =
-    Character.getType(code) == Character.OTHER_SYMBOL.toInt() || code in 0x1F3FB..0x1F3FF
+    Character.getType(code) == Character.OTHER_SYMBOL.toInt() ||
+        isExtendedPictographic(code) || code in 0x1F3FB..0x1F3FF
 
 private fun drawsNothing(code: Int): Boolean = when (Character.getType(code)) {
     Character.CONTROL.toInt() -> code != '\n'.code && code != '\t'.code
