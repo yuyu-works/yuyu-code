@@ -3407,7 +3407,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   'bots.moveRequest': { params: { requestId: string; hostId: string | null }; result: BotRequest }
   'bots.moveToFront': { params: { requestId: string }; result: BotRequest }
   // Moves a Bot whose work has finished to another home computer.
-  'bots.moveHome': { params: { botId: string; hostId: string }; result: void }
+  'bots.moveHome': { params: { botId: string; hostId: string; skipUnread?: string }; result: void }
   // From the computer a Bot moves away from: takes the Bot in here.
   'bots.moveIn': { params: BotMoveBundle; result: BotView }
   'bots.archiveDone': { params: { botId: string }; result: { archived: number } }

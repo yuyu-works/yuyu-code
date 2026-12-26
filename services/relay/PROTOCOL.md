@@ -542,6 +542,54 @@ the same boot with nondecreasing counters. Report no account or device identifie
 Run `go test -race -count=1 -run ^TestRDWire$ ./internal/node` with `RD_TEST_VECTOR`
 set to an independently generated fixture in the same format to check interoperability.
 
+#### Desktop video over UDP
+
+With `KETTU_RELAY_RD_UDP=on`, a sponsor node adds `rd-udp-v1` to the dedicated
+`GET /v1` only while its [STUN listener](#optional-stun-listener) is open.
+The setting defaults to `off` and requires `KETTU_RELAY_STUN_LISTEN`. Ordinary
+and standalone relays never advertise it. Keep the TLS pair open and use it
+for video if the feature is absent or the UDP path stops working.
+
+Only the joined host-side `/v1/rd/hosts/<id>/accept/<token>` socket may send
+these text messages. The node replies on that same socket.
+
+| Request | Reply |
+| --- | --- |
+| `{"type":"udp","host":{"ufrag":"…","pwd":"…"},"device":{"ufrag":"…","pwd":"…"}}` | `{"type":"udp","port":3478}` with the actual UDP port on success. Each request replaces the pair's previous registration. |
+| `{"type":"udp"}` | `{"type":"udp"}` after removing the registration. |
+
+Use the two video ICE credentials. Each `ufrag` has 4 to 256 characters and
+each `pwd` has 22 to 256. Only ASCII letters, digits, `+` and `/` are valid.
+The message limit is 2048 bytes. Malformed messages, other sockets (including
+the device) and nodes with the setting off follow the existing 4400 rule.
+With the setting on, a closed UDP port, a full table or a conflicting username
+returns `{"type":"udp"}` and leaves TLS open. Each joined pair has at most one
+registration. The node refuses a new registration if the table already holds
+at least half the current socket limit, rounded down. Lowering the limit
+leaves existing registrations in place.
+
+- An ICE Binding request names the sender with the complete
+  `receiver-ufrag:sender-ufrag` username. The node checks MESSAGE-INTEGRITY
+  with the receiver's password, at most 100 checks per sender per second.
+  Only a valid check can bind or replace the sender's source IP and port.
+  A replacement immediately retires the old address. An address already
+  bound to another endpoint cannot be claimed.
+- Once both addresses are verified, the node forwards checks, STUN responses,
+  DTLS and SRTP unchanged to the opposite endpoint. It drops malformed checks,
+  unknown sources, packets without a verified destination and datagrams over
+  1500 bytes. Registration sends no UDP traffic. There is no queue or retry.
+- Both directions share the account and desktop bandwidth limits with TLS,
+  including the 250 ms burst. A packet that would have to wait for either
+  budget is dropped without closing TLS. UDP packets also count toward the
+  node-wide rate limit. Ordinary traffic waits longer to keep the combined
+  rate within that limit. Its queue alone cannot delay or drop a UDP packet.
+  Only successful UDP writes count toward `rdBytesOut`, node traffic and
+  throughput.
+- Ending the pair removes its registration, including on grant expiry,
+  revocation, policy loss, generation change and shutdown. Closing the STUN
+  listener clears all registrations without a notification. Register again
+  after it reopens.
+
 ## Signed region catalog (`GET /v1/regions`)
 
 Relays advertising `regions` serve `GET /v1/regions` (`HEAD` and `OPTIONS` supported, `ETag` / `If-None-Match`
@@ -621,8 +669,10 @@ list's `stun` array, as `host:port` or `[IPv6]:port`. Leave the sponsor list's a
 Clients use the mapped addresses to try a direct connection.
 
 The UDP service answers unauthenticated RFC 5389/8489 Binding requests with XOR-MAPPED-ADDRESS.
-It provides no TURN service. It drops packets over 512 bytes and accepts at most 20 requests
-per source IP and 512 across all sources per second. Only aggregate packet counts are logged.
+It provides no TURN service. See [Desktop video over UDP](#desktop-video-over-udp) for
+authenticated forwarding on this port. Plain Binding requests retain their 512-byte limit
+and rate limits of 20 per source IP and 512 across all sources per second. Only aggregate
+packet counts are logged.
 
 ## Self-hosted account service contract
 

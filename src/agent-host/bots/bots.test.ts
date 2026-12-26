@@ -6558,6 +6558,9 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
             ],
           }
         }
+        if (call.kind === 'count_bot_requests') {
+          return { ok: true, data: (await target!.list()).requests.length }
+        }
         if (call.kind === 'move_bot') {
           await target!.moveIn(call.bundle, 'macbook')
           return { ok: true, data: null }
