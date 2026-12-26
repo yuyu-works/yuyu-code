@@ -122,7 +122,7 @@ export async function tryPaths(times: PathTimes, paths: TimedPath[], cut: Cancel
   const best = rankPaths(due, times).slice(0, MAX_TRIALS);
   await Promise.all(best.map(async (path: TimedPath): Promise<void> => {
     const result = await tryPath(path.channel, times.least(path.key) ?? path.channel.roundTrip, cut);
-    if (result !== null && !cut.aborted) times.carries(path.key, result.likely, result.seen);
+    if (result !== null && !cut.aborted && !path.channel.trialClosed.aborted) times.carries(path.key, result.likely, result.seen);
   }));
 }
 

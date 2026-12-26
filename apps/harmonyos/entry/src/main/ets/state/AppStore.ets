@@ -12503,9 +12503,9 @@ export class AppStore implements BotGrantLabelStore {
         return officialOk
           ? relayRegions.resolveEndpoints(relay) : own === null ? [] : [own.url];
       },
-      onRelayDrain: (origin: string, official?: boolean): void => {
+      onRelayDrain: (origin: string, official?: boolean, probe?: boolean): void => {
         relayRegions.noteDrain(origin, official ?? true);
-        if (this.connections.get(id) === link) link.relayDrained(origin);
+        if (!probe && this.connections.get(id) === link) link.relayDrained(origin);
       },
     }, callbacks);
     if (this.desktopLocked) link.setDesktopLocked(true);

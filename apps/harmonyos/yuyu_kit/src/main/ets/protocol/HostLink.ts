@@ -1124,9 +1124,9 @@ export class HostLink {
     const path = `relay ${origin}`;
     this.times.failed(path);
     const keepOpening = this.connection?.pathKey === path && this.openingTrial?.signal.aborted === false;
-    if (!keepOpening && (this.connection?.pathKey === path || this.standby?.pathKey === path ||
-      Array.from(this.candidates).some((link: HostConnection): boolean => link.pathKey === path))) {
-      this.trial?.abort();
+    if (!keepOpening && this.connection?.pathKey === path) this.trial?.abort();
+    for (const link of Array.from(this.candidates)) {
+      if (link.pathKey === path) this.discard(link);
     }
     if (this.standby?.pathKey === path) {
       const standby = this.standby;

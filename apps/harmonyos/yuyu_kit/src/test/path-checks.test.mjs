@@ -561,3 +561,16 @@ test('carrier candidates skip the current path and standby, rank by rate and kee
   assert.deepEqual(carriers(times, origins.slice(0, 4), 'relay here', 'relay near'), ['new']);
   assert.deepEqual(carriers(times, ['b', 'b', 'a', 'c'], 'relay here'), ['b', 'a']);
 });
+
+test('a candidate that drains as its final reply arrives cannot publish a rate', async t => {
+  clock(t);
+  const { trial, closed, cut, channel } = await trialChannel();
+  const times = new PathTimes();
+  const active = trial.tryPaths(times, [{ ...other, channel }], cut.signal);
+  await new Promise(setImmediate);
+  channel.receivedBytes = 10000;
+  for (let i = 0; i < 5; i++) channel.padded.receive('reply');
+  closed.abort();
+  await active;
+  assert.equal(times.pace(other.key), null);
+});

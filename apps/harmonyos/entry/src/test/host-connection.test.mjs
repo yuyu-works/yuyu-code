@@ -1987,3 +1987,16 @@ test('The lock screen covers every page (37)', async () => {
   assert.ok(f.events().includes('deliver'));
   assert.ok(!f.events().includes('attach'));
 });
+
+test('a probe drain is reported to the region store without draining the session on the same relay', () => {
+  const f = storeFixture();
+  const link = f.store.newLink('host');
+  f.store.connections.set('host', link);
+  const noted = [];
+  f.regions.noteDrain = origin => noted.push(origin);
+  link.options.onRelayDrain(kit.RELAY_URL, true, true);
+  assert.deepEqual(noted, [kit.RELAY_URL]);
+  assert.equal(link.drained, undefined);
+  link.options.onRelayDrain(kit.RELAY_URL, true);
+  assert.deepEqual(link.drained, [kit.RELAY_URL]);
+});

@@ -183,7 +183,8 @@ async function session(t, lines, { everyMs = 0, relay, linkOptions, trials = fal
     dialRelay: (origin, _id, _token, onDrain) => dial(origin, onDrain),
   }, {
     appVersion: '1', osVersion: 'HarmonyOS', device: { name: 'Phone', model: 'Test' },
-    resolveRelayEndpoints: () => origins, onRelayDrain: origin => f.link.relayDrained(origin), ...linkOptions,
+    resolveRelayEndpoints: () => origins,
+    onRelayDrain: (origin, _official, probe) => { if (!probe) f.link.relayDrained(origin); }, ...linkOptions,
   }, { onState: state => f.states.push(state), onConnected() {}, onReceive() {} });
   t.after(() => f.link.close());
   f.link.start({
@@ -684,4 +685,46 @@ test('a backlog on a relay compares two separate candidates even when the slower
   await f.pass(90000);
   assert.deepEqual([...new Set(f.pads.filter(p => p.pad === 16384).map(p => p.path))].sort(), [HK, SH].sort());
   assert.deepEqual(f.trail, [RELAY_URL, SH]);
+});
+
+test('a draining short trial closes now and cannot take over or publish a late sample', async t => {
+  const f = await session(t, { [RELAY_URL]: 300, [HK]: 80 }, { trials: true });
+  await f.until(() => f.pads.length > 0);
+  const probe = f.pads[0].round;
+  const sent = f.pads.length;
+  probe.drain();
+  assert.equal(probe.closed, true);
+  await f.pass(10000);
+  assert.equal(f.link.times.unsure('relay ' + HK), true);
+  assert.equal(f.pads.length, sent);
+  assert.deepEqual(f.trail, [RELAY_URL]);
+});
+
+test('a draining carrier leaves the other trial running and only the survivor can move', async t => {
+  const f = await session(t, { [RELAY_URL]: 140, [HK]: 250, [SH]: 520 }, { trials: true });
+  f.behind.set(RELAY_URL, 25000);
+  f.rate.set(HK, 300000);
+  f.rate.set(SH, 160000);
+  f.every(4000, () => f.current.send({ type: 'event', event: { type: 'text', text: 'a'.repeat(20000) } }));
+  await f.until(() => f.pads.some(p => p.pad === 16384 && p.path === HK));
+  const probe = f.pads.find(p => p.path === HK && p.pad === 16384).round;
+  probe.drain();
+  assert.equal(probe.closed, true);
+  await f.pass(5100);
+  assert.deepEqual(f.trail, [RELAY_URL, SH]);
+  assert.equal(f.link.times.pace('relay ' + HK), null);
+});
+
+test('a drain on the extra connection to the same relay leaves the session alone', async t => {
+  const f = await session(t, { [RELAY_URL]: 230, [HK]: 300 }, { trials: true });
+  const active = f.current;
+  f.stalls.set(RELAY_URL, n => n % 6 === 0 ? 500 : 0);
+  await f.until(() => f.pads.some(p => p.path === RELAY_URL));
+  const probe = f.pads.find(p => p.path === RELAY_URL).round;
+  assert.notEqual(probe, active);
+  probe.drain();
+  assert.equal(probe.closed, true);
+  await f.pass(5000);
+  assert.equal(active.closed, false);
+  assert.equal(f.current, active);
 });
