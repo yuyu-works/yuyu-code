@@ -121,6 +121,7 @@ export class CrashReportStore {
   private directory: string = '';
   private now: () => number;
   private sending: Set<string> = new Set();
+  private sendListeners: Set<(id: string) => void> = new Set();
 
   constructor(now: () => number = Date.now) {
     this.now = now;
@@ -226,6 +227,15 @@ export class CrashReportStore {
     return write(this.directory + id, JSON.stringify(record));
   }
 
+  onSendChanged(listener: (id: string) => void): () => void {
+    this.sendListeners.add(listener);
+    return (): void => { this.sendListeners.delete(listener); };
+  }
+
+  isSending(id: string): boolean {
+    return this.sending.has(id);
+  }
+
   // Mark the outcome unknown before leaving the device, including across an app restart.
   beginSend(id: string): boolean {
     const record = this.current(id);
@@ -233,6 +243,7 @@ export class CrashReportStore {
     record.checkFeedback = true;
     if (!write(this.directory + id, JSON.stringify(record))) return false;
     this.sending.add(id);
+    this.sendListeners.forEach((notify: (id: string) => void): void => notify(id));
     return true;
   }
 
@@ -242,8 +253,15 @@ export class CrashReportStore {
     if (result === 'received') {
       try { fileIo.unlinkSync(this.directory + id); } catch { /* Keep the check reminder. */ }
     } else if (result === 'refused') {
-      this.checked(id);
+      // Settle only the original file, including when the phone has since locked or changed accounts.
+      const path = this.directory + id;
+      const record = read(path, Number(id.slice(0, 13)));
+      if (record?.checkFeedback) {
+        record.checkFeedback = false;
+        write(path, JSON.stringify(record));
+      }
     }
+    this.sendListeners.forEach((notify: (id: string) => void): void => notify(id));
   }
 
   checked(id: string): boolean {
