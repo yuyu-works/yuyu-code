@@ -4,20 +4,26 @@ import type { FoundSession, ImportReceipt, StorageHost } from './HostStorageProt
 
 const BATCH_SIZE = 20;
 
-// Per computer, in memory only. A late receipt must not clear a newer attempt.
+// Per computer, in memory only. Each unanswered fork needs its own receipt.
 export class ImportCopies {
-  readonly uncertain: Map<string, number> = new Map<string, number>();
+  readonly uncertain: Map<string, Set<number>> = new Map<string, Set<number>>();
   lastAttempt: number = 0;
   readonly nextVisit: Set<string> = new Set<string>();
   onLate?: (results: ImportReceipt[]) => void;
 
+  remember(key: string, attempt: number): void {
+    const pending = this.uncertain.get(key) ?? new Set<number>();
+    pending.add(attempt);
+    this.uncertain.set(key, pending);
+  }
+
   confirm(rows: FoundSession[], attempt: number, results?: ImportReceipt[]): void {
     const cleared = new Set<string>();
     for (const row of rows) {
-      if (this.uncertain.get(row.dedupeKey) === attempt) {
-        this.uncertain.delete(row.dedupeKey);
-        cleared.add(row.dedupeKey);
-      }
+      const pending = this.uncertain.get(row.dedupeKey);
+      if (!pending || !pending.delete(attempt)) continue;
+      if (pending.size === 0) this.uncertain.delete(row.dedupeKey);
+      cleared.add(row.dedupeKey);
     }
     if (!cleared.size) return;
     const receipts = (results ?? []).filter((item: ImportReceipt): boolean => cleared.has(item.dedupeKey));
@@ -59,7 +65,7 @@ export class HostImportState {
     this.changed = changed;
   }
 
-  get uncertain(): Map<string, number> {
+  get uncertain(): Map<string, Set<number>> {
     return this.copies.uncertain;
   }
 
@@ -103,7 +109,7 @@ export class HostImportState {
     for (const row of this.inFlight) {
       this.errors.delete(row.dedupeKey);
       if (row.held) {
-        this.uncertain.set(row.dedupeKey, this.attempt);
+        this.copies.remember(row.dedupeKey, this.attempt);
         this.selected.delete(row.dedupeKey);
       } else {
         this.selected.add(row.dedupeKey);
@@ -211,7 +217,6 @@ export class HostImportState {
     for (const result of results) {
       const key = result.dedupeKey;
       this.selected.delete(key);
-      if (!late) this.uncertain.delete(key);
       if (result.ok) {
         this.completed.add(key);
         this.errors.delete(key);
