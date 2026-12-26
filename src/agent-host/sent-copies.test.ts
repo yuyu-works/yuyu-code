@@ -628,4 +628,102 @@ describe('deleting sessions', () => {
     await host.attachments.sent.sessionsRemoved(['s2'], [])
     await expect(stat(file)).rejects.toThrow()
   })
+
+  it('keeps a shared file across a restart after removing one session and deleting the other', async () => {
+    const host = await start({
+      records: [record('s1', { projectPath: '/repo' }), record('s2', { projectPath: '/other' })],
+      threads: {
+        s1: [user(sent('a'))],
+        s2: [user([...sent('a'), ...sent('b')])],
+      },
+    })
+    await host.copy('a', 1)
+    await host.copy('b', 1)
+    await host.sessions.removeProject('/repo')
+    await host.attachments.flush()
+    await host.sessions.flush()
+
+    const next = await load(host.root, host.threads)
+    await next.sessions.delete('s2')
+    await settled({ ...host, ...next })
+    // `b` belonged only to `s2` and goes at once; `a` waits since `s1` can still be imported.
+    expect(await next.copies()).toEqual(['a'])
+
+    // Once `a` ages out in a sweep, its kept entry is pruned so sending it again deletes cleanly.
+    await host.copy('a', 31)
+    await next.attachments.sent.sweep()
+    expect(await next.copies()).toEqual([])
+
+    await host.copy('a', 1)
+    await next.attachments.sent.sessionsRemoved(['s3'], ['a'.repeat(64)])
+    expect(await next.copies()).toEqual([])
+  })
+
+  it('keeps a shared file across a restart when the first session could not be deleted upstream', async () => {
+    const host = await start({
+      records: [record('s1', { agentId: 'claude-code' }), record('s2', { agentId: 'codex' })],
+      threads: {
+        s1: [user(sent('a'))],
+        s2: [user(sent('a'))],
+      },
+      agents: {
+        ensureReady: async (agentId: string) => ({
+          init: { capabilities: { deleteSession: agentId === 'codex' } },
+          connection: { deleteSession: async () => {} },
+        }),
+      },
+    })
+    await host.copy('a', 1)
+    await host.sessions.delete('s1')
+    await host.attachments.flush()
+    await host.sessions.flush()
+
+    const next = await load(host.root, host.threads)
+    await next.sessions.delete('s2')
+    await settled({ ...host, ...next })
+    expect(await next.copies()).toEqual(['a', 'b'])
+  })
+
+  it.each<[string, Folder]>([
+    ['sent-kept.json is damaged', { state: { 'sent-kept.json': '{' } }],
+    [
+      'sent-kept.json holds an invalid hash',
+      { state: { 'sent-kept.json': JSON.stringify({ version: 1, hashes: ['not-a-hash'] }) } },
+    ],
+    [
+      'sent-kept.json is from a newer app',
+      { state: { 'sent-kept.json': '{"version":999,"hashes":[]}' } },
+    ],
+    [
+      'sent-kept.json was moved aside at an earlier start',
+      { state: { [path.basename(corruptName('sent-kept.json', 1))]: '{' } },
+    ],
+  ])('leaves immediate deletions to a later start when %s', async (_name, folder) => {
+    const host = await start({
+      records: [record('s1')],
+      threads: { s1: [user(sent('a'))] },
+      ...folder,
+    })
+    await host.copy('a', 1)
+    await host.sessions.delete('s1')
+    await settled(host)
+    expect(await host.copies()).toEqual(['a', 'b'])
+
+    // A later sweep still removes aged unreferenced copies.
+    await host.copy('a', 31)
+    await host.attachments.sent.sweep()
+    expect(await host.copies()).toEqual([])
+  })
+
+  it('leaves immediate deletions to a later start when threads.db was moved aside', async () => {
+    const host = await start({
+      records: [record('s1')],
+      threads: { s1: [user(sent('a'))] },
+      state: { 'threads.db.corrupt-2026-01-01T00-00-00-000Z': '' },
+    })
+    await host.copy('a', 1)
+    await host.sessions.delete('s1')
+    await settled(host)
+    expect(await host.copies()).toEqual(['a', 'b'])
+  })
 })

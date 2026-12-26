@@ -7,8 +7,7 @@
 import { mkdir, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { mapLimit } from './map-limit'
-import type { LoadStatus, LogFn } from './storage'
-import { notifyStorageWrite } from './storage'
+import { JsonFile, notifyStorageWrite, type LoadStatus, type LogFn } from './storage'
 import { addSentHashes, type SentRefsPage } from './threads/sent-refs'
 
 /** Once the host is up, so the sweep never slows a start. */
@@ -17,8 +16,29 @@ const STAT_LIMIT = 8
 const COPY_NAME = /^([0-9a-f]{64})(?:\.[a-z0-9]+)?$/
 /** The lists of sessions, returned messages and drafts, and the threads, moved aside as damaged. */
 const MOVED_ASIDE = /^(?:sessions\.json|returned\.json|attachments\.json|threads\.db)\.corrupt-/
-/** The files in state/ whose content the sessions tell as it is now. */
-const IN_SESSIONS: ReadonlySet<string> = new Set(['sessions.json', 'returned.json'])
+const KEPT_FILE = 'sent-kept.json'
+const KEPT_CORRUPT = /^sent-kept\.json\.corrupt-/
+const HASH_VALUE = /^[0-9a-f]{64}$/
+/** The files in state/ that `addFromState` skips (live session state or kept-hash index). */
+const IN_SESSIONS: ReadonlySet<string> = new Set(['sessions.json', 'returned.json', KEPT_FILE])
+
+interface SentKeptFile {
+  version: 1
+  /** Copies that an importable session outside Kettu may still name; wait for a sweep. */
+  hashes: string[]
+}
+
+function parseSentKeptFile(data: Record<string, unknown>): SentKeptFile | string {
+  if (!Array.isArray(data.hashes)) return 'hashes is not a list'
+  const hashes: string[] = []
+  for (const item of data.hashes) {
+    if (typeof item !== 'string' || !HASH_VALUE.test(item)) {
+      return 'hashes contains an invalid hash'
+    }
+    hashes.push(item)
+  }
+  return { version: 1, hashes }
+}
 
 /** What the sessions hold beside their stored threads. */
 export interface SessionSentRefs {
@@ -50,9 +70,9 @@ export interface SentCopiesOptions {
  * Whether a list that says what is in use was ever moved aside as damaged, also when that cannot be
  * told: what it held is not known, and it may still be brought back.
  */
-export async function listMovedAside(stateDir: string): Promise<boolean> {
+export async function listMovedAside(stateDir: string, extra?: RegExp): Promise<boolean> {
   const names = await readdir(stateDir).catch(() => null)
-  return !names || names.some((name) => MOVED_ASIDE.test(name))
+  return !names || names.some((name) => MOVED_ASIDE.test(name) || (extra?.test(name) ?? false))
 }
 
 export class SentCopies {
@@ -60,12 +80,42 @@ export class SentCopies {
   /** Who sent each copy since the host started; null for a workflow task. */
   private readonly sentTo = new Map<string, Set<string | null>>()
   private readonly locks = new Map<string, Promise<void>>()
+  /** Copies that an importable session outside Kettu may still name, persisted across restarts. */
+  private readonly keptFile: JsonFile<SentKeptFile>
+  private readonly kept = new Set<string>()
+  private keptLoaded = false
+  /** Leaves immediate deletions to a later start's sweep when kept hashes are unsure. */
+  private keepAll = false
+  private readonly pendingKeeps = new Set<Promise<void>>()
   /** Named by a deleted session, and not looked at yet. */
   private leaving = new Set<string>()
   private work: Promise<void> = Promise.resolve()
   private timer: ReturnType<typeof setTimeout> | null = null
 
-  constructor(private readonly options: SentCopiesOptions) {}
+  constructor(private readonly options: SentCopiesOptions) {
+    this.keptFile = new JsonFile<SentKeptFile>({
+      file: path.join(options.stateDir, KEPT_FILE),
+      version: 1,
+      migrations: {},
+      parse: parseSentKeptFile,
+      empty: () => ({ version: 1, hashes: [] }),
+      log: options.log,
+      now: options.now,
+    })
+  }
+
+  /** Reads the copies kept for importable sessions outside Kettu. */
+  async load(): Promise<void> {
+    const data = await this.keptFile.load()
+    for (const hash of data.hashes) this.kept.add(hash)
+    this.keptLoaded = true
+  }
+
+  /** Waits for pending keep lookups and writes any updated kept-hash index to disk. */
+  async flush(): Promise<void> {
+    if (this.pendingKeeps.size > 0) await Promise.allSettled([...this.pendingKeeps])
+    await this.keptFile.flush()
+  }
 
   use(sources: SentRefSources): void {
     this.sources = sources
@@ -118,6 +168,62 @@ export class SentCopies {
     return this.leaving.size === 0 ? this.work : this.enqueue(() => this.removeLeaving())
   }
 
+  /**
+   * The sessions left Kettu while an agent may still hold them to be imported again. Their files
+   * wait for a later start's sweep, even if another session that sent the same file is deleted.
+   */
+  sessionsLeft(sessionIds: readonly string[], hashes: readonly string[] = []): void {
+    const add: string[] = [...hashes]
+    for (const [hash, senders] of this.sentTo) {
+      let matched = false
+      for (const sessionId of sessionIds) {
+        if (senders.delete(sessionId)) matched = true
+      }
+      if (matched) add.push(hash)
+      if (senders.size === 0) this.sentTo.delete(hash)
+    }
+    this.keepHashes(add)
+  }
+
+  /**
+   * Keeps the copies a still-listed session may have left in a replaced upstream session, both
+   * those already known (`hashes`) and any it sent since this start.
+   */
+  keepSession(sessionId: string, hashes: Iterable<string> = []): void {
+    const add: string[] = [...hashes]
+    for (const [hash, senders] of this.sentTo) {
+      if (senders.has(sessionId)) add.push(hash)
+    }
+    this.keepHashes(add)
+  }
+
+  /** Marks sent copies as possibly named by an importable session outside Kettu. */
+  keepHashes(hashes: Iterable<string>): void {
+    let changed = false
+    for (const hash of hashes) {
+      const normalized = hash.toLowerCase()
+      if (HASH_VALUE.test(normalized) && !this.kept.has(normalized)) {
+        this.kept.add(normalized)
+        changed = true
+      }
+    }
+    if (changed) this.saveKept()
+  }
+
+  /** Leaves immediate deletions to a later start's sweep when kept hashes cannot be read. */
+  keepAllUntilSweep(): void {
+    this.keepAll = true
+  }
+
+  /** Registers an in-flight keep lookup so deletions and shutdown wait for its hashes. */
+  trackKeep(pending: Promise<void>): void {
+    const settled = pending.catch(() => {
+      this.keepAll = true
+    })
+    this.pendingKeeps.add(settled)
+    void settled.finally(() => this.pendingKeeps.delete(settled))
+  }
+
   sweep(): Promise<void> {
     return this.enqueue(async () => {
       const cutoff = this.options.now() - this.options.maxAgeMs
@@ -126,11 +232,14 @@ export class SentCopies {
           (await this.sentBefore(name, cutoff)) ? [name] : [],
         )
       ).flat()
-      if (old.length === 0 || (await listMovedAside(this.options.stateDir))) return
-      const refs = await this.references()
-      // A list that is not there says nothing of the sessions these were sent in.
-      if (!refs || refs.status === 'missing') return
-      await this.remove(old, refs.hashes, cutoff)
+      if (old.length > 0 && !(await listMovedAside(this.options.stateDir))) {
+        const refs = await this.references()
+        // A list that is not there says nothing of the sessions these were sent in.
+        if (refs && refs.status !== 'missing') {
+          await this.remove(old, refs.hashes, cutoff, false)
+        }
+      }
+      await this.pruneKept()
     })
   }
 
@@ -139,24 +248,68 @@ export class SentCopies {
     const leaving = this.leaving
     if (leaving.size === 0) return
     this.leaving = new Set()
-    const names = (await this.names()).filter((name) => leaving.has(hashOf(name)!))
+    if (this.pendingKeeps.size > 0) await Promise.allSettled([...this.pendingKeeps])
+    if (!(await this.canRemoveLeaving())) return
+    const names = (await this.names()).filter((name) => {
+      const hash = hashOf(name)
+      return hash !== null && leaving.has(hash) && !this.kept.has(hash)
+    })
     if (names.length === 0) return
     const refs = await this.references()
-    if (refs) await this.remove(names, refs.hashes, null)
+    if (refs) await this.remove(names, refs.hashes, null, true)
+  }
+
+  private async canRemoveLeaving(): Promise<boolean> {
+    if (!this.keptLoaded || this.keepAll) return false
+    if (this.keptFile.status === 'corrupt' || this.keptFile.status === 'newer') return false
+    if (await listMovedAside(this.options.stateDir, KEPT_CORRUPT)) return false
+    return true
+  }
+
+  private saveKept(): void {
+    if (this.keptFile.readOnly) {
+      this.keepAll = true
+      return
+    }
+    this.keptFile.save({ version: 1, hashes: [...this.kept].sort() })
+  }
+
+  /** Drops kept hashes whose files are already gone from attachments/sent/. */
+  private async pruneKept(): Promise<void> {
+    if (!this.keptLoaded || this.kept.size === 0 || this.keptFile.readOnly) return
+    if (this.keptFile.status === 'corrupt' || this.keptFile.status === 'newer') return
+    if (this.pendingKeeps.size > 0) await Promise.allSettled([...this.pendingKeeps])
+    const names = await this.namesOrNull()
+    if (names === null) return
+    const present = new Set<string>()
+    for (const name of names) {
+      const hash = hashOf(name)
+      if (hash !== null) present.add(hash)
+    }
+    let changed = false
+    for (const hash of [...this.kept]) {
+      if (!present.has(hash) && !this.sentTo.has(hash)) {
+        this.kept.delete(hash)
+        changed = true
+      }
+    }
+    if (changed) this.saveKept()
   }
 
   private async remove(
     names: readonly string[],
     held: ReadonlySet<string>,
     cutoff: number | null,
+    respectKept: boolean,
   ): Promise<void> {
     let removed = 0
     for (const name of names) {
       const hash = hashOf(name)!
       if (held.has(hash)) continue
       await this.locked(hash, async () => {
-        // Sent again meanwhile.
+        // Sent again or kept for an importable session meanwhile.
         if (this.sentTo.has(hash)) return
+        if (respectKept && (this.keepAll || this.kept.has(hash))) return
         if (cutoff !== null && !(await this.sentBefore(name, cutoff))) return
         const file = path.join(this.options.dir, name)
         await rm(file, { force: true }).then(
@@ -230,8 +383,17 @@ export class SentCopies {
   }
 
   private async names(): Promise<string[]> {
-    const entries = await readdir(this.options.dir, { withFileTypes: true }).catch(() => [])
-    return entries.filter((e) => e.isFile() && hashOf(e.name) !== null).map((e) => e.name)
+    return (await this.namesOrNull()) ?? []
+  }
+
+  private async namesOrNull(): Promise<string[] | null> {
+    try {
+      const entries = await readdir(this.options.dir, { withFileTypes: true })
+      return entries.filter((e) => e.isFile() && hashOf(e.name) !== null).map((e) => e.name)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+      return null
+    }
   }
 
   private sentBefore(name: string, cutoff: number): Promise<boolean> {

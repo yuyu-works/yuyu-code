@@ -57,8 +57,40 @@ function sentNothing(record: SessionRecord): boolean {
   return record.imported === true || (record.acpSessionId === '' && !record.earlier?.length)
 }
 
-const holdsWhole = (live: LiveMessages | undefined): boolean =>
+export const liveHoldsWhole = (live: LiveMessages | undefined): boolean =>
   !!live && !live.replaying && !live.partial && !live.emptyReplay && (live.windowFrom ?? 0) === 0
+
+function addLiveRefs(live: LiveMessages, into: Set<string>): void {
+  for (const id of live.thread.order) {
+    const entry = live.thread.byId[id]
+    if (entry && isMessage(entry)) addFrom(entry, into)
+  }
+  addFrom(
+    [
+      live.record,
+      live.thread.session,
+      live.setAside,
+      live.pendingInterSession,
+      live.first,
+      live.heldFirst,
+      live.turn?.content,
+      live.turn?.written,
+      live.failure,
+    ],
+    into,
+  )
+}
+
+/** Sent copies named by one session's record and in-memory state (thread, set-aside, queues). */
+export function sessionOwnSentRefs(
+  record: SessionRecord | undefined,
+  live: LiveMessages | undefined,
+): string[] {
+  const hashes = new Set<string>()
+  if (record) addFrom(record, hashes)
+  if (live) addLiveRefs(live, hashes)
+  return [...hashes]
+}
 
 /** How the lists were read: `sessions`, unless what was returned to a composer cannot be read. */
 export function listStatus(sessions: LoadStatus, returned: LoadStatus): LoadStatus {
@@ -70,28 +102,9 @@ export function sessionSentRefs(host: SentRefsHost): SessionSentRefs {
   const stored = new Set<string>()
   for (const record of host.records.values()) {
     addFrom(record, hashes)
-    if (!holdsWhole(host.live.get(record.id)) && !sentNothing(record)) stored.add(record.id)
+    if (!liveHoldsWhole(host.live.get(record.id)) && !sentNothing(record)) stored.add(record.id)
   }
-  for (const live of host.live.values()) {
-    for (const id of live.thread.order) {
-      const entry = live.thread.byId[id]
-      if (entry && isMessage(entry)) addFrom(entry, hashes)
-    }
-    addFrom(
-      [
-        live.record,
-        live.thread.session,
-        live.setAside,
-        live.pendingInterSession,
-        live.first,
-        live.heldFirst,
-        live.turn?.content,
-        live.turn?.written,
-        live.failure,
-      ],
-      hashes,
-    )
-  }
+  for (const live of host.live.values()) addLiveRefs(live, hashes)
   for (const message of host.kept) addFrom(message, hashes)
   const statuses = host.statuses ?? (host.status !== undefined ? [host.status] : [])
   const lost = statuses.find((status) => status === 'corrupt' || status === 'newer')
