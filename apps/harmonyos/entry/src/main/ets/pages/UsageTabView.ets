@@ -27,6 +27,9 @@ import { UsageFormat, usageText } from '../components/UsageFormat';
 import { UsageDashboard } from '../components/UsageDashboard';
 import { UsageFilters } from '../components/UsageFilters';
 import { UsageLimitsSection } from '../components/UsageLimitsSection';
+import { SUBSCRIPTION_DATES } from '../state/UsageSubscriptions';
+import type { SubscriptionChange } from '../state/UsageSubscriptions';
+import type { UsageLimitsPlace } from '../state/UsageLimitsModel';
 import { keepUsageFilterSelection, loadUsageFilterSelection, sameUsageRange } from '../components/UsageFilterState';
 import type { UsageFilterSelection, UsageFilterOption } from '../components/UsageFilterState';
 import { usageKind, usageValue } from '../components/UsageStats';
@@ -339,6 +342,8 @@ export struct UsageTabView {
   @Builder
   private Limits() {
     UsageLimitsSection({ cards: this.store.usageLimits.cards, unreported: this.store.usageLimits.unreported,
+      subscriptionDates: SUBSCRIPTION_DATES, phase: this.store.usageLimitsPhase, busy: this.store.usageLimitsBusy,
+      failedHosts: this.store.usageLimitsFailedHosts, onRetry: () => { void this.store.refreshUsageLimits(); },
       palette: this.palette, language: this.strings.language, textSizeIndex: this.store.textSizeIndex,
       isDark: this.palette.app === '#141416', now: Date.now(),
       displayMode: this.store.planLimitDisplayMode,
@@ -357,7 +362,9 @@ export struct UsageTabView {
     UsageLimitsAccountPage({ card: this.card(this.accountKey), title: this.cardTitle(this.accountKey), palette: this.palette,
       language: this.strings.language, textSizeIndex: this.store.textSizeIndex, isDark: this.palette.app === '#141416',
       displayMode: this.store.planLimitDisplayMode,
-      hostsCount: this.store.hosts.length,
+      hostsCount: this.store.hosts.length, subscriptionDates: SUBSCRIPTION_DATES,
+      onSaveSubscription: (key: string, change: SubscriptionChange, retry?: UsageLimitsPlace[]) =>
+        this.store.saveUsageSubscription(key, change, retry),
       onDisplayModeChange: (mode: PlanLimitDisplayMode): void => this.store.setPlanLimitDisplayMode(mode),
       today: this.cardToday(), refreshing: this.accountBusy, refreshFailed: this.accountRefreshFailed,
       onBack: () => { this.accountOpen = false; }, onRefresh: () => { void this.refreshAccount(); },

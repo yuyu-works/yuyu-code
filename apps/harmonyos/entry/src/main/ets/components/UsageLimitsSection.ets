@@ -10,10 +10,20 @@ import { AgentBubble } from './AgentMark';
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
 import { UsageLimitsRings } from './UsageLimitsRings';
+import { UsageSubscriptionRow } from './UsageSubscriptionRow';
+import type { UsageLimitsPhase } from '../state/UsageLimitsFeed';
+import { subscriptionRisk } from '../state/UsageSubscriptions';
+import { subscriptionSummary } from '../state/UsageSubscriptionText';
 
 @Component
 export struct UsageLimitsSection {
-  @Prop cards: UsageLimitsCard[] = [];
+  @Prop @Watch('updateRows') cards: UsageLimitsCard[] = [];
+  @Prop subscriptionDates: boolean = false;
+  @Prop phase: UsageLimitsPhase = 'empty';
+  @Prop failedHosts: string[] = [];
+  @Prop busy: boolean = false;
+  @State private revision: number = 0;
+  onRetry: () => void = () => {};
   @Prop unreported: UsageLimitsAgent[] = [];
   @Prop now: number = Date.now();
   @Prop palette: ThemePalette;
@@ -24,6 +34,79 @@ export struct UsageLimitsSection {
   onDisplayModeChange: (mode: PlanLimitDisplayMode) => void = () => {};
   onOpenCard: (card: UsageLimitsCard) => void = () => {};
   onSpendReset: (card: UsageLimitsCard) => void = () => {};
+
+  private updateRows(): void {
+    // Rebind the row and tap target without putting account data in the rendering key.
+    if (this.subscriptionDates) this.revision++;
+  }
+
+  private priority(card: UsageLimitsCard): number {
+    const risk = subscriptionRisk(card, this.now);
+    if (risk === 'stopped') return 0;
+    if (risk === 'login') return 1;
+    if (risk === 'soon') return 2;
+    return card.limits.some(limit => (limit.state === 'reached' || (limit.usedPercent ?? 0) >= 100) &&
+      (limit.resetsAt == null || limit.resetsAt > this.now)) ? 3 : 4;
+  }
+
+  private rows(attention: boolean): UsageLimitsCard[] {
+    return this.cards.filter(card => (this.priority(card) < 3) === attention)
+      .sort((a, b) => this.priority(a) - this.priority(b));
+  }
+
+  private summary(): string {
+    return subscriptionSummary(this.cards, this.now, this.language);
+  }
+
+  @Builder
+  private Group(attention: boolean) {
+    if (this.rows(attention).length > 0) {
+      if (this.summary()) {
+        Text((attention ? usageLimitsText(this.language, 'Needs your attention', '要你处理') :
+          usageLimitsText(this.language, 'Other accounts', '其余')) + '  ' + this.rows(attention).length)
+          .fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink2).margin({ top: 6, left: 4 });
+      }
+      Column() {
+        ForEach(this.rows(attention), (card: UsageLimitsCard, index: number) => {
+          if (index > 0) {
+            Divider().color(this.palette.lineSubtle);
+          }
+          UsageSubscriptionRow({ card: card, heading: usageLimitsHeading(card, this.cards), now: this.now,
+            palette: this.palette, language: this.language, textSizeIndex: this.textSizeIndex, isDark: this.isDark,
+            displayMode: this.displayMode, onOpen: () => this.onOpenCard(card) });
+        }, (_card: UsageLimitsCard, index: number): string => `${this.revision}/${index}`);
+      }.width('100%').backgroundColor(this.palette.card).borderRadius(18).clip(true)
+        .border({ width: 1, color: this.palette.lineSubtle });
+    }
+  }
+
+  @Builder
+  private SubscriptionList() {
+    if (this.phase === 'reading' || (this.busy && this.cards.length === 0)) {
+      Text(usageLimitsText(this.language, 'Reading…', '正在读取…'))
+        .fontSize(scaledFont(14, this.textSizeIndex)).fontColor(this.palette.ink2);
+    } else if (this.phase === 'failed') {
+      Row({ space: 8 }) {
+        Text(this.failedHosts.join(' · ') + ' · ' + usageLimitsText(this.language,
+          'Couldn’t read plan usage.', '无法读取套餐限额。'))
+          .fontSize(scaledFont(14, this.textSizeIndex)).fontColor(this.palette.dangerStrong).layoutWeight(1);
+        Button(usageLimitsText(this.language, 'Try again', '重试')).fontSize(scaledFont(14, this.textSizeIndex))
+          .fontColor(this.palette.control).backgroundColor(this.palette.subtle).enabled(!this.busy)
+          .onClick((): void => this.onRetry());
+      }.width('100%');
+    } else if (this.phase === 'offline') {
+      Text(usageLimitsText(this.language, 'No computers online.', '电脑已离线。'))
+        .fontSize(scaledFont(14, this.textSizeIndex)).fontColor(this.palette.ink2);
+    }
+    this.Group(true);
+    this.Group(false);
+    if (this.cards.some(card => card.subscription?.date?.source === 'estimated')) {
+      Text(usageLimitsText(this.language,
+        'Approximate dates are based on the start date. Check the provider’s website. Tap an account to edit.',
+        '写「约」的日期是按开通日推算的，实际以官网为准。点开账号可以改。'))
+        .fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink3);
+    }
+  }
 
   private cardRows(): UsageLimitsCard[][] {
     const wide = this.cards.filter(card => usageLimitsWide(card, this.now));
@@ -52,6 +135,14 @@ export struct UsageLimitsSection {
 
   build() {
     Column({ space: 9 }) {
+      if (this.subscriptionDates && this.summary()) {
+        Column({ space: 4 }) {
+          Text(this.summary().split('\n')[0]).fontSize(scaledFont(16, this.textSizeIndex)).fontWeight(FontWeight.Medium)
+            .fontColor(this.cards.some(card => card.subscription?.stoppedAt !== undefined) ?
+              this.palette.dangerStrong : this.palette.att);
+          Text(this.summary().split('\n')[1]).fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink2);
+        }.alignItems(HorizontalAlign.Start).padding({ left: 4, bottom: 5 }).accessibilityGroup(true);
+      }
       Row({ space: 8 }) {
         Column({ space: 1 }) {
           Row({ space: 6 }) {
@@ -94,7 +185,9 @@ export struct UsageLimitsSection {
           .backgroundColor(this.palette.subtle);
         }
       }.width('100%').alignItems(VerticalAlign.Center).padding({ left: 4 });
-      if (this.cards.length === 0) {
+      if (this.subscriptionDates && (this.phase !== 'empty' || this.cards.length > 0 || this.busy)) {
+        this.SubscriptionList();
+      } else if (this.cards.length === 0) {
         Text(usageLimitsText(this.language,
           'No agent has reported plan limits yet. Accounts signed in with a Claude or ChatGPT subscription show here.',
           '还没有智能体报告计划额度。使用 Claude 或 ChatGPT 订阅登录的账号会显示在这里。'))

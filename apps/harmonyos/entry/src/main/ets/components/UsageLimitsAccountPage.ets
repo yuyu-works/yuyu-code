@@ -6,6 +6,8 @@ import { usageLimitsBalanceExpiry, usageLimitsBalanceLabel, usageLimitsDate, usa
 import { formatCountForLanguage } from '../state/LanguagePreferenceSync';
 import type { ThemePalette } from '../theme/Palette';
 import { scaledFont } from '../theme/Typography';
+import { UsageSubscriptionPanel } from './UsageSubscriptionPanel';
+import type { SaveSubscription } from '../state/UsageSubscriptions';
 import { PageTitleBar } from './PageTitleBar';
 import { YuyuButton } from './YuyuControls';
 import { UsageLimitsRings, usageLimitsColor } from './UsageLimitsRings';
@@ -23,6 +25,8 @@ export struct UsageLimitsAccountPage {
   @Prop hostsCount: number = 1;
   @Prop today: number | null = null;
   @Prop refreshing: boolean = false;
+  @Prop subscriptionDates: boolean = false;
+  onSaveSubscription: SaveSubscription = async () => [];
   @Prop refreshFailed: boolean = false;
   @State private windows: UsageLimitsCardWindow[] = [];
   onDisplayModeChange: (mode: PlanLimitDisplayMode) => void = () => {};
@@ -97,6 +101,11 @@ export struct UsageLimitsAccountPage {
                 enabledState: !this.refreshing && this.card.places.some(place => place.connected),
                 onTap: () => this.onRefresh() }).width(116);
             }.width('100%');
+            if (this.subscriptionDates && (this.card.subscription || this.card.loginRequired || this.card.limitsError)) {
+              UsageSubscriptionPanel({ card: this.card, language: this.language, now: this.now, palette: this.palette,
+                textSizeIndex: this.textSizeIndex, refreshing: this.refreshing, onRefresh: () => this.onRefresh(),
+                onSave: this.onSaveSubscription });
+            }
             if (this.windows.length > 0) {
               Row({ space: 18 }) {
                 UsageLimitsRings({ windows: this.windows, palette: this.palette, ringSize: 128,

@@ -4,6 +4,9 @@ import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/et
 import * as model from '../main/ets/state/UsageLimitsModel.ts';
 import * as format from '../main/ets/state/UsageLimitsFormat.ts';
 
+import * as subscriptions from '../main/ets/state/UsageSubscriptions.ts';
+import * as subscriptionText from '../main/ets/state/UsageSubscriptionText.ts';
+
 const now = new Date(2026, 11, 25, 12).getTime();
 const props = { palette: {}, language: 'zh-CN', now, subscriptionDates: true };
 const host = { hostId: 'one', hostName: 'Laptop', connected: true, agentName: 'Studio', agentId: 'claude-code~a', harnessName: 'Claude' };
@@ -14,7 +17,10 @@ function card(extra = {}) {
     state: 'notYet', readAt: null, places: [host], targets: [host], subscription: plan('2026-12-25'), ...extra };
 }
 function pages(extra = {}) {
-  const parts = { ...model, ...format, scaledFont: size => size, usageLimitsColor: () => '', ...extra };
+  const parts = { ...model, ...format, ...subscriptions, ...subscriptionText,
+    scaledFont: size => size, usageLimitsColor: () => '', ...extra };
+  Object.assign(parts, load('components/UsageSubscriptionRow.ets', parts));
+  Object.assign(parts, load('components/UsageSubscriptionPanel.ets', parts));
   return { ...load('components/UsageLimitsSection.ets', parts), ...load('components/UsageLimitsAccountPage.ets', parts) };
 }
 
