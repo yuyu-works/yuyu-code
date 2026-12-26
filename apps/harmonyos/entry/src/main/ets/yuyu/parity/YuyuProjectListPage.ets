@@ -10,9 +10,9 @@ import { formatMonthHeading, projectStrings } from '../../theme/ProjectStrings';
 import type { AppLanguage } from '../../theme/Strings';
 import { scaledFont } from '../../theme/Typography';
 import { YuyuHomeCard, YuyuHomeSmallMark, YuyuHomeStatus } from './YuyuHomeCards';
-import { homeNested } from './YuyuHomeModel';
+import { homeNested, homeProgress } from './YuyuHomeModel';
 import type { HomeNested } from './YuyuHomeModel';
-import { homeChildren, homeRound, homeStep, homeWords } from './YuyuHomeText';
+import { homeChildren, homeRound, homeRunning, homeStep, homeTotal, homeWaiting, homeWords } from './YuyuHomeText';
 import type { HomeCardData, HomeFace, HomeRingStep } from './YuyuHomeCards';
 import { batchSummary, listSearch, sessionListWords } from './YuyuHomeListText';
 import { listArchiveCount, listCan, listRowAnchor, projectListView, projectPanels, sessionActions } from './YuyuProjectListModel';
@@ -61,7 +61,7 @@ function cardData(row: ListRow, language: AppLanguage, nowMs: number): HomeCardD
   const plan = row.session?.plan;
   const state = row.waiting ? 'wait' : row.running ? 'run' : row.failed ? 'error' : row.fresh ? 'new' : 'read';
   const age = relativeTimeText(row.updatedAt, language, nowMs);
-  const progress = plan && plan.total > 0 ? plan.done + '/' + plan.total : '';
+  const progress = homeProgress(plan);
   const waiting = row.session?.needsYouReason ? sessionReasonText(row.session.needsYouReason, language) :
     homeWords(language).approve;
   const main = row.waiting ? waiting : row.running ? words.running :
@@ -77,7 +77,12 @@ function cardData(row: ListRow, language: AppLanguage, nowMs: number): HomeCardD
   if (row.kind === 'batch' && row.dispatchedBy) {
     card.face = listBotFace(row.dispatchedBy);
     card.stacked = true;
-    card.subtitle = batchSummary(language, row.running, row.waiting, row.batch ?? 0);
+    card.counts = {
+      running: row.running ? homeRunning(row.running, language) : '',
+      waiting: row.waiting ? homeWaiting(row.waiting, language) : '',
+      rest: homeTotal(row.batch ?? 0, false, language),
+    };
+    card.subtitle = '';
     card.detail = '';
   } else if (row.dispatchedBy && row.kind === 'session') {
     card.badge = listBotFace(row.dispatchedBy);
@@ -348,7 +353,8 @@ export struct YuyuSessionList {
     }
     if (this.selecting) data.tag = undefined;
     data.expanded = !this.selecting && children.length > 0 && this.openCards.includes(listRowAnchor(row));
-    data.accessibilityLabel = [data.title, data.subtitle, data.detail ?? '', data.tag ?? '',
+    const summary = data.counts ? batchSummary(this.language, row.running, row.waiting, row.batch ?? 0) : data.subtitle;
+    data.accessibilityLabel = [data.title, summary, data.detail ?? '', data.tag ?? '',
       row.fresh ? homeWords(this.language).unread : ''].filter(s => !!s).join(' ');
     return data;
   }
@@ -509,7 +515,7 @@ export struct YuyuProjectListPage {
   @Prop undoLabel: string = '';
   onBack: () => void = () => {};
   onRetry: (hostId: string) => void = () => {};
-  onSwitchProject: (hostId: string, path: string | null) => void = () => {};
+  onSwitchProject: (hostId: string, path: string | null, total: number) => void = () => {};
   // Reuse the host's project menu, including sorting, import, worktrees and project management.
   onProjectMenu: (hostId: string, path: string | null) => void = () => {};
   onOpenPanel: (hostId: string, path: string | null, panel: ProjectPanel) => void = () => {};
@@ -584,7 +590,7 @@ export struct YuyuProjectListPage {
           .fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink3).textAlign(TextAlign.Center);
       }.layoutWeight(1).constraintSize({ minHeight: 44 }).justifyContent(FlexAlign.Center)
         .accessibilityRole(AccessibilityRoleType.BUTTON).accessibilityText(this.title() + ' ' + projectStrings(this.language).switchProjectHint)
-        .onClick((): void => this.onSwitchProject(this.input.hostId, this.input.path));
+        .onClick((): void => this.onSwitchProject(this.input.hostId, this.input.path, this.view.total));
       Row() {
         YuyuIcon({ icon: 'more', iconSize: 18, tint: this.palette.ink });
       }.width(44).height(44).justifyContent(FlexAlign.Center).backgroundColor(this.palette.card).borderRadius(22)

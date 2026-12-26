@@ -77,7 +77,7 @@ test('project states, host and folder boundaries, old capabilities and unbatched
   const input = full();
   const view = project.projectListView(input, '', now);
   assert.equal(view.state, 'ready');
-  assert.equal(view.total, 8);
+  assert.equal(view.total, 6);
   assert.deepEqual(view.groups.map(group => group.kind), ['waiting', 'running', 'today', 'yesterday', 'this_week', 'month']);
   const batch = view.groups[1].rows.find(row => row.kind === 'batch');
   assert.equal(batch.batch, 2);
@@ -168,7 +168,8 @@ test('only live project work bypasses the default when a computer sends no visib
   ], { dustHiddenSessionIds: ['a/Hidden'] }) });
   assert.deepEqual(project.projectWork(input.home, 'a', '/work').map(s => s.title), ['Live', 'Wait']);
   const view = project.projectListView(input, '', now);
-  assert.equal(view.total, 2);
+  assert.equal(view.total, 0);
+  assert.equal(view.state, 'ready');
   assert.equal(view.groups[0].kind, 'waiting');
   assert.equal(view.groups[0].count, 1);
   assert.equal(view.groups[0].rows[0].batch, 2);
@@ -517,4 +518,64 @@ test('dispatched work uses the project name on the work computer for rows, headi
   const page = botPage({ input, initialTab: 'sent' });
   press(page, 'Website 1');
   assert.equal(textNodes(page).find(n => n.text === 'Website').set.fontWeight[0], 600);
+});
+
+test('two extra running jobs stay in the list while the heading, stack and project total remain at eight', () => {
+  const input = full();
+  input.home.sessions.push(session('Pinned', { pinnedAt: 1 }), session('Another pin', { pinnedAt: 2 }));
+  const { YuyuHomePage } = load('yuyu/parity/YuyuHomePage.ets', scope);
+  for (const total of [8, 10]) {
+    input.home.shownBotIds = total === 8 ? [] : ['a/bot'];
+    const page = open(YuyuHomePage, {
+      input: input.home, palette: LIGHT_PALETTE, language: 'zh-CN', nowMs: now, maxCount: 1, reduceMotion: true,
+    });
+    const { rows } = page.lanes.find(lane => lane.section.host?.id === input.hostId);
+    const projectRows = Array.from({ length: rows.totalCount() }, (_, i) => rows.getData(i))
+      .filter(row => row.block.project?.project?.path === input.path);
+    assert.equal(projectRows.find(row => row.heading).heading.total, String(total));
+    assert.equal(projectRows.find(row => row.stack).card.title, '全部 ' + total + ' 个会话');
+    const view = project.projectListView(input, '', now);
+    const running = view.groups.find(group => group.kind === 'running');
+    assert.equal(running.count, 3);
+    assert.equal(running.rows.find(row => row.kind === 'batch').running, 2);
+    assert.equal(view.total, total);
+    assert.equal(project.projectListView(input, 'Job', now).total, total);
+    const switches = [];
+    const list = open(scope.YuyuProjectListPage, {
+      input, palette: LIGHT_PALETTE, nowMs: now, onSwitchProject: (...args) => switches.push(args),
+    });
+    press(list, 'Site');
+    assert.deepEqual(switches, [['a', '/work', total]]);
+  }
+});
+
+test('batch counts have separate color runs and a complete spoken summary', () => {
+  const input = full();
+  input.home.botSessions[0].pendingRequestCount = 2;
+  const view = project.projectListView(input, '', now);
+  const batch = rowsOf(view).find(row => row.kind === 'batch');
+  for (const display of displays) {
+    const list = open(scope.YuyuSessionList, { ...display, view, nowMs: now });
+    const data = list.data(batch);
+    const zh = display.language === 'zh-CN';
+    assert.deepEqual(data.counts, zh
+      ? { running: '1 个运行中', waiting: '1 个等你', rest: '共 2 个会话' }
+      : { running: '1 running', waiting: '1 needs you', rest: '2 sessions' });
+    assert.equal(data.accessibilityLabel, zh
+      ? 'Helper 1 个运行中 · 1 个等你 · 共 2 个会话'
+      : 'Helper 1 running · 1 needs you · 2 sessions');
+  }
+});
+
+test('running cards show the current plan step and hide completed progress', () => {
+  const plan = { done: 3, total: 6, current: { index: 3, text: 'Publishing' } };
+  const input = projectInput({ home: snapshot([session('Release', { phase: 'running', plan })]) });
+  const view = project.projectListView(input, '', now);
+  const list = open(scope.YuyuSessionList, { view, nowMs: now, palette: LIGHT_PALETTE });
+  const row = rowsOf(view)[0];
+  assert.equal(list.data(row).detail, 'Publishing · 4/6');
+  delete plan.current;
+  assert.equal(list.data(row).detail, '6/6');
+  plan.done = 6;
+  assert.equal(list.data(row).detail, '');
 });

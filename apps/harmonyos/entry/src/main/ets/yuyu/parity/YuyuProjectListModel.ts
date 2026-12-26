@@ -159,6 +159,15 @@ export function workRow(session: SessionSummary, home: HomeInput): ListRow {
 // HomeTree excludes Bot work. Both a project and its single-Bot drill-down
 // must include the same live exceptions to the Bot's display preference.
 export function projectWork(home: HomeInput, hostId: string, path: string): SessionSummary[] {
+  return projectWorkSnapshot(home, hostId, path).sessions;
+}
+
+interface ProjectWorkSnapshot {
+  sessions: SessionSummary[];
+  listed: number;
+}
+
+function projectWorkSnapshot(home: HomeInput, hostId: string, path: string): ProjectWorkSnapshot {
   const hidden = new Set<string>(home.dustHiddenSessionIds ?? []);
   const byId = new Map<string, SessionSummary>();
   const shown = new Set<string>(home.shownBotIds ?? []);
@@ -167,15 +176,18 @@ export function projectWork(home: HomeInput, hostId: string, path: string): Sess
     const owners = home.bots.filter(bot => bot.id === id);
     if (owners.length === 1) shown.add(owners[0].hostId + '/' + id);
   }
+  // Live work is visible in the list even when it does not contribute to Home's project count.
+  let listed = 0;
   for (const s of home.botSessions ?? []) {
     if (s.hostId !== hostId || s.origin !== 'bot_work' || !s.bot || s.archivedAt !== undefined ||
       s.scratch || s.projectPath !== path || hidden.has(s.id)) continue;
-    if (s.phase === 'running' || s.phase === 'needs_you' || s.pendingRequestCount > 0 ||
-      isProjectListed(s, home.visibilityBySession?.[s.id], shown.has((s.bot.homeHostId || hostId) + '/' + s.bot.botId))) {
+    const visible = isProjectListed(s, home.visibilityBySession?.[s.id], shown.has((s.bot.homeHostId || hostId) + '/' + s.bot.botId));
+    if (visible && !byId.has(s.id)) listed++;
+    if (visible || s.phase === 'running' || s.phase === 'needs_you' || s.pendingRequestCount > 0) {
       byId.set(s.id, s);
     }
   }
-  return Array.from(byId.values()).sort((a, b) => b.updatedAt - a.updatedAt);
+  return { sessions: Array.from(byId.values()).sort((a, b) => b.updatedAt - a.updatedAt), listed };
 }
 
 function workRows(input: ProjectListInput, sessions: SessionSummary[], query: string): ListRow[] {
@@ -287,12 +299,13 @@ export function projectListView(input: ProjectListInput, query: string, nowMs: n
   const sort = order?.sessionSort ?? 'activity';
   const rows = orderProjectTreeNodes(nodes, sort, order?.sessionOrder, prefs?.pinnedSessionSort, prefs?.pinnedSessionOrder)
     .map(node => nodeRow(node, home));
-  const sent = input.path === null ? [] : projectWork(home, input.hostId, input.path);
-  const work = workRows(input, sent, query);
-  const total = nodes.length + sent.length;
+  const sent = input.path === null ? undefined : projectWorkSnapshot(home, input.hostId, input.path);
+  const work = workRows(input, sent?.sessions ?? [], query);
+  const total = nodes.length + (sent?.listed ?? 0);
   const shown = rows.filter(row => listMatches(row, query)).concat(work);
   if (work.length && sort === 'activity') shown.sort((a, b) => b.updatedAt - a.updatedAt);
   if (work.length && sort === 'name') shown.sort((a, b) => a.title.localeCompare(b.title));
   const groups = listGroups(shown, nowMs, false, sort === 'created');
-  return { groups, total, state: input.phase === 'ready' && !total ? 'empty' : input.phase };
+  const empty = !nodes.length && !sent?.sessions.length;
+  return { groups, total, state: input.phase === 'ready' && empty ? 'empty' : input.phase };
 }
