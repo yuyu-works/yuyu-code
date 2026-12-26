@@ -150,6 +150,7 @@ export * from './model/HomeDisplay';
 export * from './model/ArchivedSessionsModel';
 export * from './model/DustSimulation';
 export * from './model/ExternalNavigationPlan';
+export * from './model/MarketplaceLink';
 export * from './model/MarketplaceModels';
 export * from './model/MarketplaceRedesign';
 export * from './model/ComputerUseState';

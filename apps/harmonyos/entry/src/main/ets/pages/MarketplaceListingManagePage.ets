@@ -7,6 +7,7 @@ import { pasteboard } from '@kit.BasicServicesKit';
 import {
   buildFixListingPrompt,
   formatItemKindFull,
+  marketplaceListingUrl,
   formatShortMarketDate,
   marketplaceReviewStatusLabel,
 } from '@yuyu/kit';
@@ -448,11 +449,7 @@ export struct MarketplaceListingManagePage {
   }
 
   private listingShareUrl(): string {
-    const slug = this.listing.slug.trim();
-    if (slug.length > 0) {
-      return `https://code.anzhiyu.com/marketplace/${slug}`;
-    }
-    return `https://code.anzhiyu.com/marketplace/${this.listing.id}`;
+    return marketplaceListingUrl(this.listing.handle, this.listing.slug);
   }
 
   @Builder
@@ -462,11 +459,13 @@ export struct MarketplaceListingManagePage {
         .onClick((): void => {
           this.editSheetOpen = true;
         });
-      MenuItem({ content: this.ms().itemCopyLink })
-        .onClick((): void => {
-          copyListingLink(this.listingShareUrl());
-          this.store.showToast(this.ms().actionCopied);
-        });
+      if (this.listingShareUrl().length > 0) {
+        MenuItem({ content: this.ms().itemCopyLink })
+          .onClick((): void => {
+            copyListingLink(this.listingShareUrl());
+            this.store.showToast(this.ms().actionCopied);
+          });
+      }
       if (this.listingVisibility !== 'unlisted') {
         MenuItem({ content: this.ms().manageUnlistAction })
           .onClick((): void => {

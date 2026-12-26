@@ -945,7 +945,7 @@ function parseCommunityItem(raw: unknown): MarketplaceDiscoverItem | null {
   const kind = normalizeMarketplaceKind(rec['kind']);
   const description = asTrimmedString(rec['description']);
   const handle = asTrimmedString(rec['handle']) || asTrimmedString(rec['publisher']) || asTrimmedString(rec['author']);
-  const slug = asTrimmedString(rec['slug']) || id;
+  const slug = asTrimmedString(rec['slug']);
   const lowerHandle = handle.toLowerCase();
   const official =
     rec['official'] === true ||
@@ -2382,7 +2382,7 @@ export function parseMarketplacePublished(raw: Object | null | undefined): Marke
       name,
       description: asTrimmedString(l['description']),
       handle: asTrimmedString(l['handle']) || asTrimmedString(publisherRec?.['handle']),
-      slug: asTrimmedString(l['slug']) || id,
+      slug: asTrimmedString(l['slug']),
       official: l['official'] === true,
       visibility,
       reviewStatus: review.status,

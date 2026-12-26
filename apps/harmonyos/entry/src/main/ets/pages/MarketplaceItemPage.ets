@@ -11,6 +11,7 @@ import {
   formatCompactInstalls,
   formatDiscoverPublisherName,
   formatItemKindFull,
+  marketplaceListingUrl,
   formatShortMarketDate,
   isVerifiedDiscoverItem,
   KETTU_THEME_BUILTIN_ID,
@@ -408,14 +409,8 @@ export struct MarketplaceItemPage {
   }
 
   private shareLinkUrl(): string {
-    if (this.item.source === 'community') {
-      const handle = (this.detail?.handle ?? this.item.publisher).replace(/^@/, '');
-      const slug = this.detail?.slug ?? this.item.slug;
-      if (handle.length > 0 && slug.length > 0) {
-        return `https://code.anzhiyu.com/marketplace/@${handle}/${slug}`;
-      }
-    }
-    return this.effectiveWebsiteUrl() || this.effectiveRepoUrl() || `yuyu://marketplace/${this.item.id}`;
+    if (this.item.source !== 'community') return '';
+    return marketplaceListingUrl(this.detail?.handle || this.item.publisher, this.detail?.slug || this.item.slug);
   }
 
   private effectiveWebsiteUrl(): string {
@@ -517,11 +512,13 @@ export struct MarketplaceItemPage {
             void this.handleAddWorkflowWithoutApproving();
           });
       }
-      MenuItem({ content: this.ms().itemCopyLink })
-        .onClick((): void => {
-          copyLinkText(this.shareLinkUrl());
-          this.store.showToast(this.ms().actionCopied);
-        });
+      if (this.shareLinkUrl().length > 0) {
+        MenuItem({ content: this.ms().itemCopyLink })
+          .onClick((): void => {
+            copyLinkText(this.shareLinkUrl());
+            this.store.showToast(this.ms().actionCopied);
+          });
+      }
       if (this.effectiveRepoUrl().length > 0) {
         MenuItem({ content: this.ms().itemSourceCode })
           .onClick((): void => this.openExternalUrl(this.effectiveRepoUrl()));
