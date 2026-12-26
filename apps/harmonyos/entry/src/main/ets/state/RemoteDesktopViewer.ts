@@ -9,6 +9,50 @@ import type {
   RemoteDesktopMode, RemoteDesktopOpenParams, RemoteDesktopQuality, RemoteDesktopVideoPacket,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 
+// All times come from the same monotonic clock, including replies to earlier heartbeats.
+export class RemoteDesktopLatency {
+  smoothedMs?: number;
+  poor = false;
+  private readonly pending = new Map<number, number>();
+  private waited = 0;
+  private slow = 0;
+  private calmSince?: number;
+
+  get shownMs(): number | undefined {
+    return this.smoothedMs === undefined ? undefined : Math.max(this.smoothedMs, this.waited);
+  }
+
+  sent(id: number, now: number): void {
+    this.pending.set(id, now);
+    this.look(now);
+  }
+
+  answered(id: number, now: number): void {
+    const sent = this.pending.get(id);
+    if (sent === undefined) return;
+    this.pending.forEach((_, key) => { if (key <= id) this.pending.delete(key); });
+    const delay = Math.max(0, now - sent);
+    this.smoothedMs = this.smoothedMs === undefined ? delay : this.smoothedMs * 0.7 + delay * 0.3;
+    this.slow = this.smoothedMs > 200 ? this.slow + 1 : 0;
+    this.look(now);
+  }
+
+  look(now: number): void {
+    // Some older computers never answer these pings.
+    if (this.smoothedMs === undefined) return;
+    let oldest = now;
+    this.pending.forEach(sent => { oldest = Math.min(oldest, sent); });
+    this.waited = now - oldest;
+    if ((this.shownMs ?? 0) > 200) {
+      this.calmSince = undefined;
+      if (this.slow >= 3 || this.waited >= 4000) this.poor = true;
+    } else {
+      if (this.calmSince === undefined) this.calmSince = now;
+      if (now - this.calmSince >= 5000) this.poor = false;
+    }
+  }
+}
+
 export type DesktopIssue = 'offline' | 'unsupported' | 'install' | 'enable' | 'permission' | 'restricted' |
   'owner' | 'disconnected' | 'timeout' | 'resolution' | 'paused';
 export type DesktopPhase = 'checking' | 'opening' | 'live' | 'stopped';
@@ -36,6 +80,7 @@ export class DesktopViewState {
   screenWidth = 0;
   quality: RemoteDesktopQuality = 'auto';
   rtt = 0;
+  poor = false;
   fps = 0;
   bitrate = 0;
   dropped = 0;
@@ -165,6 +210,7 @@ export class RemoteDesktopViewer {
   private startupRecovery?: ReturnType<typeof setTimeout>;
   private ping?: ReturnType<typeof setInterval>;
   private pingId = 0;
+  private readonly latency = new RemoteDesktopLatency();
   private lastRecovery = -Infinity;
   private frames = 0;
   private measuredAt = 0;
@@ -303,7 +349,19 @@ export class RemoteDesktopViewer {
         // Older hosts can exhaust the encoder window before rd/video opens. Resume clears
         // stale in-flight frames and requests a new picture without extending the deadline.
         this.scheduleStartupRecovery();
-        this.ping = setInterval(() => this.send(session.ping(++this.pingId)), 2000);
+        let sending = true;
+        const heartbeat = (): void => {
+          if (this.closed || session.closed) return;
+          const now = this.output.nowMs();
+          if (sending) {
+            this.latency.sent(++this.pingId, now);
+            this.send(session.ping(this.pingId));
+          } else this.latency.look(now);
+          sending = !sending;
+          if (this.updateLatency()) this.publish();
+        };
+        heartbeat();
+        this.ping = setInterval(heartbeat, 1000);
       }
       if (!this.closed && !this.streaming()) this.deadline(15000);
     } catch (error) {
@@ -481,16 +539,27 @@ export class RemoteDesktopViewer {
     }
     if (type === 'session.stats') {
       this.state.fps = count(e.fps);
-      this.state.rtt = count(e.rttMs) || this.state.rtt;
+      if (this.latency.smoothedMs === undefined) this.state.rtt = count(e.rttMs) || this.state.rtt;
       this.state.bitrate = count(e.bitrateBps);
       this.state.dropped = count(e.droppedFrames);
-    } else if (type === 'session.pong' && e.id === this.pingId && typeof e.sentAtMs === 'number') {
-      this.state.rtt = count(this.output.nowMs() - e.sentAtMs);
+    } else if (type === 'session.pong' && typeof e.id === 'number') {
+      this.latency.answered(e.id, this.output.nowMs());
+      this.updateLatency();
     } else if (type === 'notice') {
       this.state.notice = name(e.code);
       if (e.code === 'permission_lost') { this.close('permission'); return; }
     }
     this.publish();
+  }
+
+  private updateLatency(): boolean {
+    const shown = this.latency.shownMs;
+    if (shown === undefined) return false;
+    const rtt = Math.max(1, Math.round(shown));
+    if (this.state.rtt === rtt && this.state.poor === this.latency.poor) return false;
+    this.state.rtt = rtt;
+    this.state.poor = this.latency.poor;
+    return true;
   }
 
   private streaming(): boolean { return this.state.phase === 'live'; }

@@ -6,6 +6,7 @@ import {
   ClientDataLane, DATA_LANE_FEATURE, DataLaneFailure, LaneRequestError, RemoteDesktopControlDecoder,
   encodeRemoteDesktopControlMessage, encodeRemoteDesktopVideoFrame,
 } from '@yuyu/kit';
+import * as viewer from '../main/ets/state/RemoteDesktopViewer.ts';
 import {
   DesktopChoices, DesktopReconnect, DesktopViewState, RemoteDesktopViewer,
 } from '../main/ets/state/RemoteDesktopViewer.ts';
@@ -412,7 +413,9 @@ test('a stalled binary viewer resumes video once without extending the first pic
   const f = await binary(t);
   f.ready();
   t.mock.timers.tick(2000);
-  assert.deepEqual(f.messages, [{ type: 'video.pause', paused: false }]);
+  assert.deepEqual(f.messages, [
+    { type: 'session.ping', id: 1, sentAtMs: 1000 }, { type: 'video.pause', paused: false },
+  ]);
   t.mock.timers.tick(13001);
   assert.equal(f.state.issue, 'timeout');
   assert.equal(f.messages.filter(m => m.type === 'video.pause').length, 1);
@@ -527,7 +530,9 @@ test('a same-display displays.changed event during startup does not cancel the 2
   t.mock.timers.tick(500);
   f.control('displays.changed', { activeDisplayIndex: 0, displays: [{ index: 0 }, { index: 1 }, { index: 2 }] });
   t.mock.timers.tick(1500);
-  assert.deepEqual(f.messages, [{ type: 'video.pause', paused: false }]);
+  assert.deepEqual(f.messages, [
+    { type: 'session.ping', id: 1, sentAtMs: 1000 }, { type: 'video.pause', paused: false },
+  ]);
   t.mock.timers.tick(13001);
   assert.equal(f.state.issue, 'timeout');
   assert.equal(f.messages.filter(m => m.type === 'video.pause').length, 1);
@@ -571,7 +576,7 @@ test('binary view lock releases once and holds during a late control event', asy
   f.control('mode.changed', { mode: 'control' });
   f.viewer.input(move);
   assert.equal(f.state.control, false);
-  assert.deepEqual(f.messages.map(m => m.type), ['video.ack', 'input', 'input.releaseAll', 'session.setMode']);
+  assert.deepEqual(f.messages.map(m => m.type), ['session.ping', 'video.ack', 'input', 'input.releaseAll', 'session.setMode']);
   assert.deepEqual(f.calls.map(c => c.name), ['status']);
 });
 
@@ -1018,7 +1023,7 @@ test('automatic replacements name the last viewer without asking for control, a 
   assert.equal('takeOver' in next.meta, false);
   next.control('session.ready', { mode: 'view', activeController: { viewerId: first.id }, activeDisplayIndex: 0 });
   await setImmediate();
-  assert.equal(next.messages.length, 0);
+  assert.deepEqual(next.messages.map(m => m.type), ['session.ping']);
   assert.equal(next.choices.viewOnly, true);
   next.viewer.lose();
   const last = await binary(t, next.choices, true, assert.fail);
@@ -1114,4 +1119,69 @@ test('a control cut retries and a background pause leaves the last route for the
   assert.equal(next.meta.replaces, f.id);
   next.viewer.disconnected('cut');
   assert.equal(next.state.cut, true);
+});
+
+test('three slow smoothed answers warn once, five calm seconds recover once', () => {
+  const latency = new viewer.RemoteDesktopLatency();
+  let now = 0;
+  let id = 0;
+  const answer = ms => {
+    latency.sent(++id, now);
+    now += ms;
+    latency.answered(id, now);
+    return latency.poor;
+  };
+  assert.equal(answer(40), false);
+  assert.deepEqual(Array.from({ length: 7 }, () => answer(300)), [false, false, false, false, true, true, true]);
+  assert.equal(answer(40), true);
+  assert.equal(answer(40), true);
+  latency.look(now + 4999);
+  assert.equal(latency.poor, true);
+  latency.look(now + 5000);
+  assert.equal(latency.poor, false);
+  assert.ok(latency.shownMs < 200);
+});
+
+test('delayed answers keep their own clock, pending heartbeats grow and an old computer stays neutral', () => {
+  const latency = new viewer.RemoteDesktopLatency();
+  latency.sent(1, 0);
+  latency.look(10000);
+  assert.equal(latency.shownMs, undefined);
+  assert.equal(latency.poor, false);
+  latency.sent(2, 10000);
+  latency.answered(2, 10040);
+  latency.answered(1, 10041);
+  assert.equal(latency.shownMs, 40);
+  latency.sent(3, 12000);
+  latency.sent(4, 14000);
+  latency.look(15999);
+  assert.equal(latency.shownMs, 3999);
+  assert.equal(latency.poor, false);
+  latency.look(16000);
+  assert.equal(latency.poor, true);
+  latency.look(18000);
+  assert.equal(latency.shownMs, 6000);
+  latency.answered(4, 18000);
+  assert.equal(latency.shownMs, 1228);
+});
+
+test('the desktop sends a ping at once and stats cannot mask an unanswered one', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const f = await binary(t);
+  const first = f.messages.find(m => m.type === 'session.ping');
+  assert.ok(first, 'send the first ping immediately');
+  f.ready();
+  f.video(1);
+  f.presented();
+  f.now += 40;
+  f.control('session.pong', { id: first.id, sentAtMs: -1 });
+  assert.equal(f.state.rtt, 40);
+  for (let i = 1; i <= 7; i++) {
+    f.now = 1000 + 1000 * i;
+    t.mock.timers.tick(1000);
+    f.control('session.stats', { fps: 24, rttMs: 7 });
+    assert.equal(f.state.poor, i >= 6);
+    assert.equal(f.state.rtt, Math.max(40, (i - 2) * 1000));
+  }
+  assert.equal(f.messages.filter(m => m.type === 'session.ping').length, 4);
 });

@@ -67,6 +67,8 @@ export interface DesktopStrings {
   speed: string;
   frames: string;
   latency: string;
+  milliseconds: string;
+  poorNetwork: string;
   dropped: string;
   codec: string;
   zoom: string;
@@ -144,6 +146,8 @@ const EN_DESKTOP: DesktopStrings = {
   speed: 'Bitrate',
   frames: 'Frame rate',
   latency: 'Latency',
+  milliseconds: '%s ms',
+  poorNetwork: 'Poor network, %s ms',
   dropped: 'Dropped frames',
   codec: 'Video',
   zoom: 'Zoom',
@@ -221,6 +225,8 @@ const ZH_DESKTOP: DesktopStrings = {
   speed: '码率',
   frames: '帧率',
   latency: '延迟',
+  milliseconds: '%s 毫秒',
+  poorNetwork: '网络较差，%s 毫秒',
   dropped: '丢帧',
   codec: '画面',
   zoom: '缩放',
@@ -256,6 +262,7 @@ export interface DesktopControlsStrings {
   pointer: string;
   pointerSpeed: string;
   buttons: string;
+  showLatency: string;
   shortcuts: string;
   copy: string;
   paste: string;
@@ -302,6 +309,7 @@ const EN_CONTROLS: DesktopControlsStrings = {
   pointer: 'Pointer',
   pointerSpeed: 'Pointer speed',
   buttons: 'Show mouse buttons',
+  showLatency: 'Show latency',
   shortcuts: 'Shortcuts',
   copy: 'Copy',
   paste: 'Paste',
@@ -349,6 +357,7 @@ const ZH_CONTROLS: DesktopControlsStrings = {
   pointer: '鼠标指针',
   pointerSpeed: '指针速度',
   buttons: '显示鼠标按键',
+  showLatency: '显示延迟',
   shortcuts: '快捷键',
   copy: '复制',
   paste: '粘贴',

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { all, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as gestures from '../main/ets/state/RemoteDesktopGestures.ts';
 import * as layout from '../main/ets/state/RemoteDesktopLayout.ts';
 import * as toolbar from '../main/ets/state/RemoteDesktopToolbarInput.ts';
@@ -172,4 +172,33 @@ test('an automatic retry keeps the canvas, zoom and video surface', () => {
   const next = f.see().canvas;
   assert.equal(next.controller, before.controller);
   assert.equal(next.resetId, before.resetId);
+});
+
+test('latency opens controls, can stay hidden and uses the same words in both languages', () => {
+  const kept = {};
+  const f = desktop(kept);
+  f.live({ rtt: 45 });
+  const tap = controls(f.stage).find(item => item.label === '45 ms');
+  assert.ok(tap, 'the corner shows latency by default');
+  tap.press();
+  assert.equal(f.see().panel.showsLatency, true);
+  f.see().panel.onLatency(false);
+  assert.doesNotMatch(textOn(f.stage), /45 ms/);
+  const next = desktop(kept);
+  next.live({ rtt: 320, poor: true });
+  assert.doesNotMatch(textOn(next.stage), /Poor network/);
+  next.choose('onLatency', true);
+  assert.match(textOn(next.stage), /Poor network, 320 ms/);
+  next.stage.language = 'zh';
+  assert.match(textOn(next.stage), /网络较差，320 毫秒/);
+  next.live({ rtt: 45, askingHost: true });
+  assert.match(textOn(next.stage), /正在重连…/);
+  assert.doesNotMatch(textOn(next.stage), /45 毫秒/);
+  next.stage.windowWidth = 844;
+  next.stage.areaWidth = 844;
+  next.stage.areaHeight = 390;
+  next.stage.windowHeight = 390;
+  next.stage.arrange();
+  next.live({ rtt: 320, poor: true });
+  assert.match(textOn(next.stage), /网络较差，\n320 毫秒/);
 });

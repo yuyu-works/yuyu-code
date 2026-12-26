@@ -18,8 +18,8 @@ import {
   STATUS_BAR_HIDDEN_KEY, TOP_INSET_KEY, WINDOW_HEIGHT_KEY, WINDOW_WIDTH_KEY,
 } from '../entryability/EntryAbility';
 import {
-  APPEARANCE_KEY_DESKTOP_MOUSE_BUTTONS, APPEARANCE_KEY_DESKTOP_POINTER, APPEARANCE_KEY_DESKTOP_POINTER_SPEED,
-  APPEARANCE_KEY_DESKTOP_TOUCH_BUTTONS, loadStoredBooleanPref, loadStoredNumberPref, writeAppearancePref,
+  APPEARANCE_KEY_DESKTOP_LATENCY, APPEARANCE_KEY_DESKTOP_MOUSE_BUTTONS, APPEARANCE_KEY_DESKTOP_POINTER,
+  APPEARANCE_KEY_DESKTOP_POINTER_SPEED, APPEARANCE_KEY_DESKTOP_TOUCH_BUTTONS, loadStoredBooleanPref, loadStoredNumberPref, writeAppearancePref,
 } from '../state/AppearancePrefs';
 import type { AppStore } from '../state/AppStore';
 import { hasPhoneScreen, readOrientation, writeOrientation } from '../state/MainWindow';
@@ -150,6 +150,7 @@ struct DesktopStage {
   @StorageProp(APP_INACTIVE_PRIVACY_KEY) @Watch('checkVisibility') inactive: boolean = false;
   @StorageProp(SECURITY_LOCK_STATE_KEY) @Watch('checkVisibility') security: SecurityLockSnapshot = emptySecuritySnapshot();
   @State private info: DesktopViewState = new DesktopViewState();
+  @State private showsLatency: boolean = true;
   @State private trackpad: boolean = true;
   @State private pointerSpeed: number = 1;
   // Whether the mouse buttons are on the screen. Pointer mode and direct touch each remember that.
@@ -194,6 +195,7 @@ struct DesktopStage {
 
   aboutToAppear(): void {
     this.visible = true;
+    this.showsLatency = loadStoredBooleanPref(APPEARANCE_KEY_DESKTOP_LATENCY, true);
     this.trackpad = loadStoredBooleanPref(APPEARANCE_KEY_DESKTOP_POINTER, this.phone || this.windowWidth < 600);
     this.pointerSpeed = loadStoredNumberPref(APPEARANCE_KEY_DESKTOP_POINTER_SPEED, 1);
     this.pointerButtons = loadStoredBooleanPref(APPEARANCE_KEY_DESKTOP_MOUSE_BUTTONS, true);
@@ -324,6 +326,7 @@ struct DesktopStage {
       desktopHeight(this.areaHeight, this.windowHeight) : this.areaHeight;
     this.plan = desktopLayout({
       width: this.areaWidth, height: this.fullHeight, top: this.top, bottom: this.bottom, side: this.side,
+      showsLatency: this.showsLatency,
       aspect: this.videoSize.height > 0 ? this.videoSize.width / this.videoSize.height : 0,
     });
   }
@@ -409,7 +412,7 @@ struct DesktopStage {
   }
 
   private connection(): string {
-    if (this.info.phase !== 'live') return this.waiting();
+    if (this.info.phase !== 'live' || this.info.askingHost) return this.waiting();
     const parts: string[] = [];
     if (this.route()) parts.push(this.route());
     if (this.info.rtt) parts.push(this.info.rtt + ' ms');
@@ -601,10 +604,43 @@ struct DesktopStage {
     }.width('100%').height('100%').backgroundColor(this.palette.app).scrollBar(BarState.Auto);
   }
 
+  private latencyWords(): string {
+    if (!this.showsLatency) return '';
+    if (this.reconnecting || this.info.askingHost) return this.copy().reconnecting;
+    if (this.info.phase !== 'live' || !this.info.rtt) return '';
+    const format = this.info.poor ? this.copy().poorNetwork : this.copy().milliseconds;
+    const words = format.replace('%s', this.info.rtt.toString());
+    if (!this.plan.sideways || !this.info.poor) return words;
+    const number = words.search(/[0-9]/);
+    return number > 0 ? words.slice(0, number).trim() + '\n' + words.slice(number) : words;
+  }
+
+  @Builder
+  private Latency() {
+    Text(this.latencyWords())
+      .fontSize(12.5).fontWeight(FontWeight.Medium).maxFontScale(1.3)
+      .maxLines(this.plan.sideways && this.info.poor && !this.info.askingHost ? 2 : 1)
+      .minFontSize(7).maxFontSize(12.5).textAlign(TextAlign.Center)
+      .fontColor(this.info.poor && !this.info.askingHost ? '#624600' : Color.White)
+      .backgroundColor(this.info.poor && !this.info.askingHost ? '#FFF0BF' : '#B3000000')
+      .padding(this.plan.sideways ? 2 : 6).borderRadius(13)
+      .width(this.plan.sideways ? this.plan.latency.width - 4 : 'auto')
+      .constraintSize({ maxWidth: this.plan.latency.width, minHeight: 22, maxHeight: 40 })
+      .position({
+        x: this.plan.latency.x + (this.plan.sideways ? 2 : 8),
+        y: this.plan.latency.y + (this.plan.sideways ? this.plan.latency.height - 24 : 24),
+      }).markAnchor({ y: '50%' })
+      .onClick((): void => {
+        this.ime = false;
+        this.chrome = true;
+        this.panel = true;
+      });
+  }
+
   @Builder
   private Notices() {
     Column({ space: 10 }) {
-      if (this.reconnecting || this.info.askingHost) {
+      if (!this.showsLatency && (this.reconnecting || this.info.askingHost)) {
         Text(this.copy().reconnecting).fontColor(Color.White).fontSize(13).maxFontScale(1.3)
           .backgroundColor('#B3000000').padding(11).borderRadius(15);
       } else if (this.notice()) {
@@ -612,9 +648,12 @@ struct DesktopStage {
           .backgroundColor('#B3000000').padding(11).borderRadius(15).hitTestBehavior(HitTestMode.None);
       }
     }
-    .width('100%').height('100%').padding({ left: this.side + 12, right: this.side + 12, top: this.top + 10 })
+    .width('100%').height('100%').padding({
+      left: this.side + 12, right: this.side + 12,
+      top: this.top + (this.latencyWords() && !this.plan.sideways && this.plan.latency.y === this.top ? 48 : 10),
+    })
     .hitTestBehavior(HitTestMode.None);
-    if (this.info.phase !== 'live' && !this.reconnecting) {
+    if (this.info.phase !== 'live' && !this.reconnecting && !this.info.askingHost) {
       Column() {
         Column({ space: 14 }) {
           TurnDots({ phase: 'chase', color: '#FFFFFF', dotGridSize: 22, reduceMotion: this.store.reduceMotion });
@@ -649,7 +688,12 @@ struct DesktopStage {
       computer: this.store.hostById(this.hostId)?.name ?? this.copy().title,
       connection: this.connection(), facts: this.facts(), live: this.info.phase === 'live', holder: this.holder(),
       control: this.info.control, pointer: this.trackpad, pointerSpeed: this.pointerSpeed, buttons: this.buttons(),
-      quality: this.info.quality,
+      quality: this.info.quality, showsLatency: this.showsLatency, poor: this.info.poor || this.info.askingHost,
+      onLatency: (shown: boolean): void => {
+        this.showsLatency = shown;
+        writeAppearancePref(APPEARANCE_KEY_DESKTOP_LATENCY, shown);
+        this.arrange();
+      },
       zoomed: this.zoomed, canRotate: this.phone, canSwitch: this.info.screens.length > 1,
       onInput: (event: RemoteDesktopInputEvent): void => this.input(event, false),
       onLeave: (): void => this.leave(),
@@ -742,6 +786,9 @@ struct DesktopStage {
           this.Notices();
           if (this.chrome || this.info.phase !== 'live') {
             this.Chrome();
+          }
+          if (this.latencyWords()) {
+            this.Latency();
           }
         }
       }
