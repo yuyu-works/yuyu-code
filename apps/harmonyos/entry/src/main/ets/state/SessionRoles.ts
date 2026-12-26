@@ -1,5 +1,5 @@
 import type { ConfigChoice, RoleSuggests, SessionConfig, YuyuRole } from '../../../../../yuyu_kit/src/main/ets/index';
-import { harnessIdOf, isBooleanOption } from '../../../../../yuyu_kit/src/main/ets/index';
+import { harnessIdOf, isBooleanOption, optionTakes } from '../../../../../yuyu_kit/src/main/ets/index';
 
 export interface SessionRole {
   hostId: string;
@@ -55,7 +55,15 @@ export function roleConfig(selected: SessionRole, picks: Picks, resolve: (picks:
   allowModel: boolean): SessionConfig[] {
   const effective = new Map<string, string | boolean>(picks);
   let options = resolve(effective);
-  if (allowModel && suggest(options, effective, 'model', selected.hints.model)) options = resolve(effective);
-  if (suggest(options, effective, 'thought_level', selected.hints.effort)) options = resolve(effective);
+  const original = options.find((o: SessionConfig): boolean => o.category === 'thought_level');
+  const switched = allowModel && suggest(options, effective, 'model', selected.hints.model);
+  if (switched) options = resolve(effective);
+  if (suggest(options, effective, 'thought_level', selected.hints.effort)) return resolve(effective);
+  // A cached level describes the last observation of this model, not a new choice.
+  const level = options.find((o: SessionConfig): boolean => o.category === 'thought_level');
+  if (switched && original && level && !effective.has(level.id) && optionTakes(level, original.value)) {
+    effective.set(level.id, original.value);
+    return resolve(effective);
+  }
   return options;
 }

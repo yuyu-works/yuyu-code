@@ -191,6 +191,8 @@ export struct NewSessionPage {
   @State gitChangeCount: number = 0;
   @State @Watch('keepOptions') picks: Map<string, string | boolean> = new Map();
   @State preparedId: string = '';
+  private draftEffortId: string = '';
+  private pendingModel?: Promise<boolean>;
   @State @Watch('keepOptions') draftProviderSet: boolean = false;
   @State @Watch('keepOptions') draftProvider: SessionProviderView | null = null;
   @State loading: boolean = false;
@@ -481,7 +483,14 @@ export struct NewSessionPage {
   }
 
   private handlePickProvider(provider: SessionProviderView | null, officialModelId?: string): void {
+    if (this.starting) return;
     if (provider === null && this.store.isOfficialDisabled(this.hostId, this.agentId)) return;
+    if (provider !== null && this.draftEffortId) {
+      const picks = new Map(this.picks);
+      picks.delete(this.draftEffortId);
+      this.picks = picks;
+      this.draftEffortId = '';
+    }
     if (this.selectedRole !== null) this.selectedRole = withManualOption(this.selectedRole, 'model');
     if (provider === null) {
       const switchingSource = this.effectiveProvider() !== null;
@@ -603,6 +612,7 @@ export struct NewSessionPage {
     this.cachedProjectFilePaths = [];
     this.cachedProjectFileKey = '';
     this.discardCurrentPrepared(previousHost);
+    this.draftEffortId = '';
     this.picks = new Map();
     this.worktreeChoice = { mode: 'local', base: '', branch: '' };
     this.failed = false;
@@ -743,6 +753,7 @@ export struct NewSessionPage {
   }
 
   private discardCurrentPrepared(hostId: string): void {
+    this.pendingModel = undefined;
     if (this.preparedId.length > 0) {
       void this.store.discardSession(hostId, this.preparedId);
       this.preparedId = '';
@@ -818,6 +829,9 @@ export struct NewSessionPage {
 
   private preparedPicks(): Record<string, string | boolean> {
     const config = this.effectiveConfig(false);
+    if (this.draftEffortId) {
+      return sanitizeDraftPicks(config.filter((o: SessionConfig): boolean => o.id !== this.draftEffortId), this.picks);
+    }
     if (!this.selectedRole?.hints.model) return sanitizeDraftPicks(config, this.picks);
     // A level selected for the role's model belongs to creation, including while prepare is opening.
     const model = config.find((o: SessionConfig): boolean => o.category === 'model');
@@ -825,6 +839,13 @@ export struct NewSessionPage {
     const localModel = shown?.value !== model?.value;
     const offered = localModel ? config.filter((o: SessionConfig): boolean => o.category !== 'thought_level') : config;
     return sanitizeDraftPicks(offered, this.picks);
+  }
+
+  private setPrepared(id: string, value: string | boolean): void {
+    const request = this.store.setPreparedConfig(this.hostId, this.preparedId, id, value);
+    if (this.effectiveConfig(false).some((o: SessionConfig): boolean => o.id === id && o.category === 'model')) {
+      this.pendingModel = request;
+    }
   }
 
   private async prepare(): Promise<void> {
@@ -846,7 +867,7 @@ export struct NewSessionPage {
       // Apply choices made while the host was opening the session.
       const latest = this.preparedPicks();
       for (const key of Object.keys(latest)) {
-        if (latest[key] !== sent[key]) void this.store.setPreparedConfig(host.id, prepared.id, key, latest[key]);
+        if (latest[key] !== sent[key]) this.setPrepared(key, latest[key]);
       }
     } catch {
       // Preparation is optional. The host's agents.options still drives the menu and first send.
@@ -854,6 +875,7 @@ export struct NewSessionPage {
   }
 
   private async pick(id: string, value: string | boolean, switchingSource: boolean = false): Promise<void> {
+    if (this.starting) return;
     const option = this.effectiveConfig().find((item: SessionConfig): boolean => item.id === id);
     if (picksFullAccess(option, value)) {
       const generation = this.generation;
@@ -865,6 +887,10 @@ export struct NewSessionPage {
       this.selectedRole = withManualOption(this.selectedRole, option.category);
     }
     this.picks = new Map(this.picks).set(id, value);
+    if (option?.category === 'thought_level') {
+      this.draftEffortId = '';
+      if (this.selectedRole?.hints.model && this.preparedPicks()[id] !== value) this.draftEffortId = id;
+    }
     if (option?.category === 'model') {
       const clean = sanitizeDraftPicks(this.effectiveConfig(), this.picks);
       this.picks = new Map<string, string | boolean>(Object.entries(clean));
@@ -873,7 +899,7 @@ export struct NewSessionPage {
       void this.prepare();
     } else if (this.currentPreparedConfig() !== undefined &&
       (option?.category !== 'thought_level' || !this.selectedRole || this.preparedPicks()[id] === value)) {
-      void this.store.setPreparedConfig(this.hostId, this.preparedId, id, value);
+      this.setPrepared(id, value);
     }
   }
 
@@ -883,6 +909,7 @@ export struct NewSessionPage {
     this.discardCurrentPrepared(this.hostId);
     this.agentId = agentId;
     this.agentSwitchNote = '';
+    this.draftEffortId = '';
     this.picks = new Map();
     this.draftProviderSet = false;
     this.draftProvider = null;
@@ -1120,6 +1147,17 @@ export struct NewSessionPage {
         return;
       }
       const role = this.modeTab === 'session' && this.selectedRole?.hostId === host.id ? this.selectedRole.role.ref : undefined;
+      // When the role goes away the host adopts the prepared session as-is, ignoring create options.
+      const effort = this.draftEffortId;
+      const picked = this.picks.get(effort);
+      if (!role && preparedId && effort && picked !== undefined && options[effort] === picked) {
+        if (this.pendingModel && !await this.pendingModel) throw new Error('Model change failed');
+        const live = this.currentPreparedConfig() ?? [];
+        if (preparedId !== this.preparedId || host.id !== this.hostId ||
+          sanitizeDraftPicks(live, this.picks)[effort] !== picked) throw new Error('Effort unavailable');
+        if (!await this.store.setPreparedConfig(host.id, preparedId, effort, picked)) throw new Error('Effort change failed');
+        if (preparedId !== this.preparedId || host.id !== this.hostId) return;
+      }
       const id = await this.store.createSession(host.id, this.agentId, projectPath, options,
         text.length > 0 ? text : undefined, preparedId.length > 0 ? preparedId : undefined, worktree,
         this.providerArgForStart(), role, this.shareId);

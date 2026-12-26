@@ -12052,10 +12052,15 @@ export class AppStore implements BotGrantLabelStore {
   }
 
   // Sets one option of the prepared session, so its menus follow what was picked.
-  async setPreparedConfig(hostId: string, sessionId: string, optionId: string, value: string | boolean): Promise<void> {
+  async setPreparedConfig(hostId: string, sessionId: string, optionId: string, value: string | boolean): Promise<boolean> {
     const client = this.clients.get(hostId);
-    if (!client) { return; }
-    try { await client.call(client.wire.setConfig(sessionId, optionId, value)); } catch { /* A hint, not a command. */ }
+    if (!client) return false;
+    try {
+      await client.call(client.wire.setConfig(sessionId, optionId, value));
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   // Removes the prepared session New session's page leaves unused; one already started is left.

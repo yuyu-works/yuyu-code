@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import * as kit from '@yuyu/kit';
+import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import * as selection from '../main/ets/state/SessionRoles.ts';
 import { openApp } from './app-store.mjs';
 import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
 import * as roles from '../main/ets/state/RolesProtocol.ts';
@@ -73,4 +76,80 @@ test('sessions.create carries role alongside preparedId and options, or omits it
   }
   await app.store.createSession('h1', 'a', '/p');
   assert.equal('role' in app.calls.findLast(c => c.method === 'sessions.create').params, false);
+});
+
+// Exercise the request path without mounting the page. Explicit adoption uses the live values.
+function roleStart(levels = ['low', 'medium']) {
+  const app = openApp();
+  const { NewSessionPage } = load('pages/NewSessionPage.ets', {
+    ...kit, ...roles, ...selection, attachmentsReady: () => true, emptyRelaySnapshot: () => ({ rows: [] }),
+    ...load('theme/HomeNewSessionStrings.ets'),
+  });
+  const page = Object.assign(new NewSessionPage.struct(), {
+    store: app.store, hosts: app.store.hosts, hostId: 'h1', agentId: 'codex', prompt: 'go',
+    projects: [{ path: '/p' }], projectPath: '/p', preparedId: 'warm', visible: true,
+    loading: false, onCreated() {}, canPickWorktree: () => false,
+  });
+  const option = (id, category, value, choices) => ({
+    id, category, value, type: 'select', choices: choices.map(value => ({ name: value, value })),
+  });
+  const config = [option('engine', 'model', 'a', ['a', 'b']), option('depth', 'thought_level', 'low', levels)];
+  app.store.preparedConfigsByKey['h1/warm'] = config;
+  app.store.agentOptionsByHost.h1 = [{ agentId: 'codex', config, levels: {
+    b: option('depth', 'thought_level', 'high', ['low', 'medium', 'high']),
+  } }];
+  app.answers['sessions.create'] = { summary: { id: 'warm' } };
+  return { app, page };
+}
+
+test('a model-only role keeps the compatible prepared effort out of the model cache', async () => {
+  const { app, page } = roleStart();
+  page.chooseRole({ ...user, suggests: { model: 'b' } });
+  assert.deepEqual(page.effectiveConfig().map(o => o.value), ['b', 'low']);
+  await page.start();
+  assert.deepEqual(app.calls[0].params.options, { engine: 'b', depth: 'low' });
+  assert.equal(app.calls[0].params.role, user.ref);
+});
+
+for (const remove of ['clear', 'uninstall']) {
+  test('a manual effort settles before explicit adoption after role ' + remove, async () => {
+    const { app, page } = roleStart();
+    page.chooseRole({ ...user, suggests: { model: 'b', effort: 'high' } });
+    await page.pick('depth', 'medium');
+    assert.deepEqual(page.preparedPicks(), {});
+    assert.deepEqual(app.calls, []);
+    if (remove === 'clear') page.chooseRole(null);
+    else {
+      app.answers['roles.list'] = { result: { roles: [] } };
+      await page.loadRoles();
+    }
+    assert.deepEqual(page.effectiveConfig().map(o => o.value), ['a', 'medium']);
+    const gate = Promise.withResolvers();
+    app.answers['sessions.setConfigOption'] = gate.promise;
+    const send = page.start();
+    await new Promise(setImmediate);
+    assert.equal(app.calls.at(-1).method, 'sessions.setConfigOption');
+    assert.deepEqual(app.calls.at(-1).params, { sessionId: 'warm', optionId: 'depth', value: 'medium' });
+    gate.resolve({});
+    await send;
+    const { method, params } = app.calls.at(-1);
+    assert.equal(method, 'sessions.create');
+    assert.equal(params.preparedId, 'warm');
+    assert.equal(params.role, undefined);
+    assert.equal(params.requestId, undefined);
+    assert.deepEqual(params.options, { engine: 'a', depth: 'medium' });
+  });
+}
+
+test('an effort only the role model takes never goes to the prepared model', async () => {
+  for (const keep of [true, false]) {
+    const { app, page } = roleStart(['low']);
+    page.chooseRole({ ...user, suggests: { model: 'b', effort: 'high' } });
+    await page.pick('depth', 'medium');
+    if (!keep) page.chooseRole(null);
+    await page.start();
+    assert.equal(app.calls[0].method, 'sessions.create');
+    assert.deepEqual(app.calls[0].params.options, keep
+      ? { engine: 'b', depth: 'medium' } : { engine: 'a', depth: 'low' });
+  }
 });
