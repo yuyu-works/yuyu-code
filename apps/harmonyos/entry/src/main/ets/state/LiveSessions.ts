@@ -4224,8 +4224,10 @@ export class LiveSessions {
 
   checkPluginUpdates(): LiveSessionRequest { return this.request('plugins.checkUpdates', null); }
 
-  applyPluginUpdate(id: string): LiveSessionRequest {
-    return this.request('plugins.applyUpdate', { pluginId: identifier(id) });
+  applyPluginUpdate(id: string, updateToken?: string): LiveSessionRequest {
+    const pluginId = identifier(id);
+    if (updateToken === undefined) return this.request('plugins.applyUpdate', { pluginId });
+    return this.request('plugins.applyUpdate', { pluginId, updateToken });
   }
 
   declinePluginUpdate(id: string): LiveSessionRequest {

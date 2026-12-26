@@ -962,6 +962,7 @@ export function parseInstalledPlugin(raw: unknown): InstalledYuyuPlugin | undefi
 
   const prevObj = obj(o.previous);
   const heldObj = obj(o.held);
+  const available = obj(o.availableUpdate);
   let heldAllows: PluginAllowanceItem[] | undefined = undefined;
   if (heldObj !== undefined && Array.isArray(heldObj.allows)) {
     const parsedAllows: PluginAllowanceItem[] = [];
@@ -988,6 +989,7 @@ export function parseInstalledPlugin(raw: unknown): InstalledYuyuPlugin | undefi
     version: optStr(heldObj.version),
     revision: str(heldObj.revision),
     updateToken: optStr(heldObj.updateToken),
+    hasContents: heldObj.contents !== undefined,
     hasServerChanges: Array.isArray(heldObj.servers) && heldObj.servers.length > 0,
     script: bool(heldObj.script, false),
     permissions: strArray(heldObj.permissions),
@@ -1026,6 +1028,10 @@ export function parseInstalledPlugin(raw: unknown): InstalledYuyuPlugin | undefi
     previousVersion: optStr(prevObj?.version),
     previousRevision: optStr(prevObj?.revision),
     held,
+    availableUpdate: available !== undefined ? {
+      revision: str(available.revision),
+      version: optStr(available.version),
+    } : undefined,
     updateError: optStr(o.updateError),
     values,
     secretsSet: strArray(o.secretsSet),

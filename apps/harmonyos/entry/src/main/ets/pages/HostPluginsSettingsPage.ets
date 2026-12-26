@@ -486,7 +486,7 @@ export struct HostPluginsSettingsPage {
                           .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontWeight(600)
                           .fontColor('#FFFFFF').backgroundColor(this.palette.control)
                           .onClick((): void => toastFailure(
-                            this.store.applyHostPluginUpdate(this.hostId, plugin.id), this.strings.language));
+                            this.store.applyHostPluginUpdate(this.hostId, plugin), this.strings.language));
                       }
                       Button(hostAdminStrings(this.strings.language).pluginsDeclineUpdate)
                         .height(32).padding({ left: 12, right: 12 }).borderRadius(12)
@@ -621,7 +621,10 @@ export struct HostPluginsSettingsPage {
               }
               .padding(14).borderRadius(14).backgroundColor(this.palette.card)
               .border({ width: 0.5, color: this.palette.line }).width('100%');
-            }, (plugin: InstalledYuyuPlugin): string => `${plugin.id}:${plugin.updatedAt}:${JSON.stringify(plugin.held?.permissions)}:${JSON.stringify(plugin.contents.permissions)}:${plugin.enabled}:${plugin.held?.revision ?? ''}:${pluginUpdateNeedsComputer(plugin)}:${plugin.secretsSet.length}`);
+            }, (plugin: InstalledYuyuPlugin): string => JSON.stringify([
+              this.hostId, plugin.id, plugin.updatedAt, plugin.enabled, plugin.held, plugin.contents.permissions,
+              pluginUpdateNeedsComputer(plugin), plugin.secretsSet.length,
+            ]));
           }
         }
         .padding({ left: 16, right: 16, top: 12, bottom: 32 + this.bottomInset })
