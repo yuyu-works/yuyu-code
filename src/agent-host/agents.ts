@@ -10354,6 +10354,12 @@ export class AgentManager {
         offersTerminalFollow(this.deps.settings().mcp.kettu),
       capabilities: {
         loadSession: capabilities?.loadSession ?? false,
+        ...(capabilities?.loadSession &&
+        (activeProtocol === 'codex-app-server' ||
+          activeProtocol === 'claude-sdk' ||
+          activeProtocol === 'pi-rpc')
+          ? { rereadHistory: true as const }
+          : {}),
         listSessions: capabilities?.listSessions ?? false,
         ...(supportsDiskDiscovery(slot.def.id)
           ? { diskDiscovery: true, diskListAllSessions: true }
