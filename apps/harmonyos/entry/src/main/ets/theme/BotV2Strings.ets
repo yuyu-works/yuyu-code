@@ -2689,7 +2689,7 @@ export function botExampleDescription(id: string, lang: AppLanguage): string {
         : 'Coordinates feature work, bug fixes, and pull requests across projects.';
     case 'pr-reviewer':
       return zh
-        ? '审查代码变更，关注正确性、边界条件与回归风险，不修改文件。'
+        ? '只读审查代码变更，关注正确性、边界条件与回归风险。'
         : 'Reviews pull requests for correctness, edge cases, and regressions.';
     case 'ci-oncall':
       return zh
@@ -2709,8 +2709,8 @@ export function botExampleRoleMarkdown(id: string, lang: AppLanguage): string {
         : '# Role\nCoordinate engineering tasks across my authorized repositories. Break down complex requests into isolated work sessions and summarize progress clearly.\n\n# Delivery\nAfter tests pass, push the branch and open a pull request targeting `dev`. Wait for review before merging.';
     case 'pr-reviewer':
       return zh
-        ? '# Role\n审查代码改动和 PR，指出正确性缺陷、并发问题与缺失测试。不要修改文件，派发复审时也在任务里写明这一点。除非我指定权限模式，否则省略 mode。'
-        : '# Role\nReview diffs and pull requests without editing files. Include this constraint in review prompts and omit mode unless the user specifies one. Flag correctness bugs, concurrency issues, and missing tests concisely.';
+        ? '# Role\n严格以只读方式审查代码改动和 PR，精准指出正确性缺陷、并发问题与缺失测试。'
+        : '# Role\nInspect diffs and pull requests with read-only discipline. Flag correctness bugs, concurrency issues, and missing tests concisely.';
     case 'ci-oncall':
       return zh
         ? '# Role\n排查失败的 CI 检查和损坏的构建，在本地复现、定位根因并给出最小修复方案。'
