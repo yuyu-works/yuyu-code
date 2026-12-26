@@ -57,7 +57,7 @@ export class SessionWorkOrigins {
     )
     const kept = record.workOrigin
     const added = leastTrusted(
-      ...prompts.map((prompt, index) => workOriginOfPrompt(prompt, origins[index]!, kept)),
+      ...prompts.map((prompt, index) => workOriginOfPrompt(prompt, origins[index]!, kept, record.ownSince, this.host.now())),
     )
     // What an earlier turn left running may send out work in the middle of this one.
     const joins = options?.joins || record !== live.record || this.earlierWorkRuns(live)
@@ -104,7 +104,7 @@ export class SessionWorkOrigins {
         const origin = originBrought(live.record, prompt, (from) =>
           this.host.bringsOutsideText(from),
         )
-        return workOriginOfPrompt(prompt, origin, kept)
+        return workOriginOfPrompt(prompt, origin, kept, record.ownSince, this.host.now())
       }),
     )
     const joins = options?.joins || record !== live.record

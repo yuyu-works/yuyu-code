@@ -103,6 +103,7 @@ export interface DecisionCardsHost {
       channel?: FromChannel
       requestId?: string
       source?: TurnSource
+      madeAt?: number
     },
   ): Promise<{ itemId: string | null }>
   cancelPreparingSteer(live: Live, itemId?: string, includeSending?: boolean): void

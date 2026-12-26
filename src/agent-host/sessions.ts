@@ -1190,6 +1190,7 @@ import {
   type SwitchTarget,
 } from './sessions/provider-line'
 import { shouldDisableDefaultModeRequestUserInput } from './sessions/default-mode-questions'
+import { clientPatch } from './sessions/queue-view'
 import { BY_AGENT, SessionWorkOrigins } from './sessions/work-origins'
 import { WorkViews } from './sessions/work-views'
 
@@ -10910,7 +10911,7 @@ export class SessionManager {
     live.lastFlushAt = this.now()
     const ports = this.watchers.get(live.id)
     if (ports && ports.size > 0) {
-      const batch: PatchBatch = { sessionId: live.id, seq: live.seq, patches }
+      const batch: PatchBatch = { sessionId: live.id, seq: live.seq, patches: patches.map(clientPatch) }
       let cachedLegacy: PatchBatch | null = null
       const legacy = patches.some((patch) => patch.op === 'entry.appendOutput')
         ? () => (cachedLegacy ??= this.downgradeOutputPatches(live, batch))
@@ -27380,6 +27381,7 @@ export class SessionManager {
     language?: string,
     channel?: FromChannel,
     recoverGoneWorktree?: boolean,
+    madeAt?: number,
   ): void {
     // Preserve intentional handoff-owned sends (e.g. `switchAgent()`), while blocking all other
     // active history, branch, rewind, undo, or teardown transitions.
@@ -27396,7 +27398,7 @@ export class SessionManager {
     live.userTurn =
       kettu !== true && from === undefined && approval !== true && interSession === undefined
     live.channelTurn = channel !== undefined
-    const prompt: TurnPrompt = { from, channel, approval, kettu, source, own: live.userTurn }
+    const prompt: TurnPrompt = { from, channel, approval, kettu, source, madeAt, own: live.userTurn }
     this.noteTurnOrigin(live, [prompt])
     if (live.userTurn && live.record.origin === 'routine' && live.routineTurnEnded) {
       live.routineUserTakenOver = true
@@ -27466,6 +27468,8 @@ export class SessionManager {
       interSessionKind,
       language,
       channel,
+      undefined,
+      item.madeAt,
     )
     this.mayLeaveToUser(live, item)
     if (live.turn) live.turn.took = [item.id]
@@ -29607,6 +29611,7 @@ export class SessionManager {
       channel?: FromChannel
       requestId?: string
       source?: TurnSource
+      madeAt?: number
     },
   ): Promise<{ itemId: string | null }> {
     this.assertRegistered(sessionId)
@@ -29633,6 +29638,7 @@ export class SessionManager {
       channel?: FromChannel
       requestId?: string
       source?: TurnSource
+      madeAt?: number
     },
   ): Promise<{ itemId: string | null }> {
     this.refuseIfCannotSend(sessionId, {
@@ -29724,6 +29730,7 @@ export class SessionManager {
         ...(channel ? { channel } : {}),
         ...(isAutoReport ? { interSessionKind: 'notification' as const } : {}),
         ...(source ? { source: queuedSource(source) } : {}),
+        ...(options?.madeAt !== undefined ? { madeAt: options.madeAt } : {}),
       }
       if (
         canSend(status) &&
@@ -29750,6 +29757,8 @@ export class SessionManager {
           isAutoReport ? 'notification' : undefined,
           language,
           channel,
+          undefined,
+          item.madeAt,
         )
         this.mayLeaveToUser(live, item)
         return { itemId: null }
@@ -31021,6 +31030,7 @@ export class SessionManager {
       ...(recoverGoneWorktree ? { recoverGoneWorktree: true } : {}),
       retryNoticeId,
       ...(prompts.length === 1 && prompts[0]!.source ? { source: prompts[0]!.source } : {}),
+      ...(prompts.length === 1 && prompts[0]!.madeAt !== undefined ? { madeAt: prompts[0]!.madeAt } : {}),
       hadOutput: false,
       ends: [],
       suggestion: null,

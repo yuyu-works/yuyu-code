@@ -691,6 +691,8 @@ export interface QueuedPrompt {
   interSessionKind?: InterSessionKind
   /** What sent it, as the host's code that did says; only the host uses it. */
   source?: TurnSource
+  /** Local creation time of the card this answers, for the host alone. */
+  madeAt?: number
   /** Sent with `now`, so it may stop what the agent does. */
   now?: true
   /** The entry it had in a turn that was cut off before the agent read it. */

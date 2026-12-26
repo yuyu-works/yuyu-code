@@ -176,6 +176,7 @@ export class RunningTurns {
                 ...(turn.interSession ? { interSessionKind: turn.interSession } : {}),
                 // It waits again, so what goes before it may be anyone's.
                 ...(turn.source ? { source: queuedSource(turn.source)! } : {}),
+                ...(turn.madeAt !== undefined ? { madeAt: turn.madeAt } : {}),
               },
               entryId: entry.id,
               ...(turn.handover === 'giving' ? { giving: true as const } : {}),

@@ -193,6 +193,7 @@ export interface Turn {
   ready?: Promise<void>
   /** Whose message it opened with; not told of several that went as one. */
   source?: TurnSource
+  madeAt?: number
   /** What it opened with, as it goes back to the queue when it has to wait for the user after all. */
   openedWith?: QueuedPrompt
   /** Whether its message goes to the agent (`giving`) or got there (`given`); unset before. */

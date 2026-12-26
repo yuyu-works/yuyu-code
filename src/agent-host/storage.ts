@@ -1656,7 +1656,7 @@ function pendingInterSessionOf(value: unknown): { pendingInterSession?: QueuedPr
  * from comments keeps their summary, for its row.
  */
 function withFrom(item: QueuedPrompt): QueuedPrompt[] {
-  const { from, comments, channel, interSessionKind, source, ...kept } = item as QueuedPrompt & {
+  const { from, comments, channel, interSessionKind, source, madeAt, ...kept } = item as QueuedPrompt & {
     from?: unknown
     comments?: unknown
     channel?: unknown
@@ -1674,6 +1674,7 @@ function withFrom(item: QueuedPrompt): QueuedPrompt[] {
       ? { ...withChannel, interSessionKind: interSessionKind as InterSessionKind }
       : withChannel
   const rest: QueuedPrompt = isTurnSource(source) ? { ...withKind, source } : withKind
+  if (source === 'answer' && typeof madeAt === 'number' && Number.isFinite(madeAt)) rest.madeAt = madeAt
   const parsedFrom = parseFromSession(from)
   // A Bot's message that lost its level would run without it; it is dropped instead.
   if (!parsedFrom && isRecord(from) && from.bot !== undefined) return []

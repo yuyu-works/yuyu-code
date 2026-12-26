@@ -71,6 +71,7 @@ export interface GenUiCardsHost {
       channel?: FromChannel
       requestId?: string
       source?: TurnSource
+      madeAt?: number
     },
   ): Promise<{ itemId: string | null }>
   stopWaiting(live: Live): void
