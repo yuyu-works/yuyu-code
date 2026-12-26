@@ -4751,6 +4751,47 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     },
   )
 
+  it.each(['admin', 'member'])('checks permission before disclosing devices (%s)', async (role) => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId } = await bootstrapTeam(owner)
+    const actor = await addMember(owner, teamId, memberDir, memberId)
+    if (role === 'admin') {
+      expect((await owner.changeMemberRole(teamId, memberId, 'admin')).ok).toBe(true)
+      await actor.syncTeam(server.instanceId, teamId)
+    }
+    const second = await askingComputer(teamId)
+    const { requestId } = pendingOf(second, teamId)!
+    const request = server.teams.get(teamId)!.requests.get(requestId)!
+    // Even when the server returns another person's request to an ordinary member.
+    between = (path, forward) =>
+      path.endsWith('/' + requestId) ? Promise.resolve(Response.json(request)) : forward()
+    expect(await actor.startSasChallenge(teamId, requestId)).toEqual({
+      ok: false,
+      code: 'unauthorized',
+    })
+    expect(requestsTo('/sas')).toEqual([])
+  })
+
+  it('denies a member checking another new member before sending any challenge', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId } = await bootstrapTeam(owner)
+    const member = await addMember(owner, teamId, memberDir, memberId)
+    const invite = await owner.createInvite({ teamId })
+    if (!invite.ok) throw new Error('invite failed')
+    const other = makeManager(secondDevDir, generateUuidV4())
+    const joined = await other.joinAndEnrollFromInvite(invite.data.webLink)
+    if (!joined.ok || !joined.data.requestId) throw new Error('join failed')
+    const { requestId } = joined.data
+    const request = server.teams.get(teamId)!.requests.get(requestId)!
+    between = (path, forward) =>
+      path.endsWith('/' + requestId) ? Promise.resolve(Response.json(request)) : forward()
+    expect(await member.startSasChallenge(teamId, requestId)).toEqual({
+      ok: false,
+      code: 'unauthorized',
+    })
+    expect(requestsTo('/sas')).toEqual([])
+  })
+
   it('recognizes an approved request when the reply was lost', async () => {
     const owner = makeManager(ownerDir, ownerId)
     const { teamId } = await bootstrapTeam(owner)

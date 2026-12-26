@@ -160,7 +160,7 @@ import type { InstanceFetch } from '../instances/tls'
 import type { IdentityCipher } from '../remote-identity'
 import { canProtectSecrets } from '../secret-storage'
 import { reportAlarm, type RaisedAlarm } from './alarm'
-import { readEnrollment } from './enrollment'
+import { approvalError, readEnrollment } from './enrollment'
 import {
   TeamHttpClient,
   type TeamHttpError,
@@ -434,12 +434,6 @@ const isSignInOver = (err: TeamHttpError) =>
   err.fromServer && (err.status === 401 || err.errorCode === 'reauth_required')
 
 type TeamFailure = Extract<TeamActionResult, { ok: false }>
-
-function hasActiveDevice(state: State, accountHex: string): boolean {
-  return [...state.devices.values()].some(
-    (d) => !d.revoked && d.kind <= 2 && d.account === accountHex,
-  )
-}
 
 function mapHttpError(err: TeamHttpError): TeamFailure {
   if (!err.fromServer) return { ok: false, code: 'network', message: err.message }
@@ -4972,12 +4966,11 @@ export class TeamManager {
     const { ctx, http, secrets } = team
     const read = await this.readRequest(ctx, http, teamId, requestId)
     if (!read.ok) return read
-    if (read.wire.accountId !== ctx.accountId) {
-      const { state } = this.replayTeamChain(ctx, teamId, team.localState.teamChain)
-      if (hasActiveDevice(state, bytesToHex(read.request.account))) {
-        return { ok: false, code: 'member_has_device' }
-      }
-    }
+    const { state } = this.replayTeamChain(ctx, teamId, team.localState.teamChain)
+    const actor = bytesToHex(uuidToBytes(ctx.accountId))
+    const target = bytesToHex(read.request.account)
+    const denied = approvalError(state, actor, target, actor === target ? 'own-sas' : 'admin-sas')
+    if (denied) return { ok: false, code: denied }
     const { deviceId } = secrets.device
     const mine = read.wire.challenges.find((c) => c.approverDeviceId === deviceId)
     let check = secrets.approverChallenges[requestId]
@@ -5205,29 +5198,9 @@ export class TeamManager {
     const teamState = teamReplay.state
     const myAccountHex = bytesToHex(uuidToBytes(ctx.accountId))
     const targetHex = bytesToHex(uuidToBytes(reqAccountId))
-    const isNewMember = !hasActiveDevice(teamState, targetHex)
-    const isOwnRequest = reqAccountId === ctx.accountId
-
-    // Explicitly enforce approval method vs target account and active device count preconditions.
-    if (params.method === 'own-qr' || params.method === 'own-sas') {
-      if (!isOwnRequest || isNewMember) {
-        return { ok: false, code: 'unauthorized' }
-      }
-    } else {
-      if (
-        isOwnRequest ||
-        !isTeamManager(teamState, myAccountHex) ||
-        targetHex === teamState.owner
-      ) {
-        return { ok: false, code: 'unauthorized' }
-      }
-      if (!isNewMember) {
-        return {
-          ok: false,
-          code: params.method === 'admin-sas' ? 'member_has_device' : 'unauthorized',
-        }
-      }
-    }
+    const denied = approvalError(teamState, myAccountHex, targetHex, params.method)
+    if (denied) return { ok: false, code: denied }
+    const isNewMember = myAccountHex !== targetHex
 
     // Method-specific verification (zero bypass!).
     if (params.method === 'own-qr') {
