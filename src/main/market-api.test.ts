@@ -1493,7 +1493,7 @@ describe('the listing a shared address names', () => {
       result: { state: 'found', id: 'abcdefgh23' },
     })
     expect(sent.map(({ url, init }) => [init.method ?? 'GET', url])).toEqual([
-      ['GET', `${BASE}/api/v1/marketplace/share/@alex/weekly-report`],
+      ['GET', `${BASE}/api/v1/marketplace/by-name/alex/weekly-report`],
       ['GET', `${BASE}/api/v1/marketplace/share/s/8hQ2mK7xLpRt`],
     ])
     for (const { init } of sent) {

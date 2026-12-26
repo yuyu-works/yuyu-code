@@ -1517,6 +1517,35 @@ describe('the host files', () => {
     })
   })
 
+  it('loads a saved resume as a late continuation in the queue and the running snapshot', async () => {
+    const item = {
+      id: 'q1',
+      content: [{ type: 'text' as const, text: 'Go on' }],
+      at: 1,
+      source: 'resume' as const,
+    }
+    const index = sessionsFile(dir, log)
+    index.save({ version: 1, sessions: [{ ...session, queue: [item] }] })
+    const running = runningSessionsFile(dir, log)
+    running.save({
+      version: 1,
+      updatedAt: 2,
+      gracefulShutdown: false,
+      sessions: [
+        {
+          sessionId: session.id,
+          startedAt: 1,
+          waitingForUser: false,
+          message: { item, entryId: 'e:1' },
+        },
+      ],
+    })
+    await Promise.all([index.flush(), running.flush()])
+    const queued = (await sessionsFile(dir, log).load()).sessions[0]!.queue![0]!
+    const held = (await runningSessionsFile(dir, log).load()).sessions[0]!.message!.item
+    expect([queued.source, held.source]).toEqual(['late_resume', 'late_resume'])
+  })
+
   it('keeps who queued a prompt and whether they asked for no report of its turn', () => {
     const from = { sessionId: 's-parent', title: 'Build login' }
     const item = { id: 'q1', content: [{ type: 'text' as const, text: 'Review it' }], at: 1 }
