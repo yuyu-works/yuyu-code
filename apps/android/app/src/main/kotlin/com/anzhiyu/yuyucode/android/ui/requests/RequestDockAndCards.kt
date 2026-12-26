@@ -3328,6 +3328,7 @@ internal fun ExpandableRequestText(
     offersCopy: Boolean = true,
     openHeight: Dp = Dp.Unspecified,
     countInFolds: Boolean = true,
+    onExpand: (() -> Unit)? = null,
 ) {
     val colors = Palette.colors
     val shown = remember(text) { visibleRequestText(text.trim()) }
@@ -3387,7 +3388,9 @@ internal fun ExpandableRequestText(
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(6.dp))
-                    .clickable { expanded = !expanded }
+                    .clickable {
+                        if (!expanded && onExpand != null) onExpand() else expanded = !expanded
+                    }
                     .padding(horizontal = 4.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),

@@ -4,6 +4,32 @@ import Testing
 @testable import YuyuKit
 
 @Suite struct BotMemoryProposalTests {
+  @MainActor @Test func bothExpansionPathsPauseOnlyRemember() {
+    for manual in [true, false] {
+      let gate = RequestFoldGate()
+      let start = ContinuousClock.now
+      var saved = 0
+      var declined = 0
+      func answer(_ remember: Bool, after delay: Duration) {
+        guard remember else { declined += 1; return }
+        if !gate.revealIfFolded(at: start + delay) { saved += 1 }
+      }
+      func open() {
+        gate.pauseAfterExpansion(at: start)
+        gate.report("draft", whole: true)
+      }
+      gate.report("draft", whole: false, reveal: open)
+      if manual { open() } else { answer(true, after: .zero) }
+      answer(true, after: .zero)
+      answer(true, after: .milliseconds(599))
+      answer(false, after: .milliseconds(599))
+      #expect(saved == 0)
+      #expect(declined == 1)
+      answer(true, after: .milliseconds(600))
+      #expect(saved == 1)
+    }
+  }
+
   @Test func keepsProposalBodyAndCompleteness() throws {
     let data = Data(
       #"""

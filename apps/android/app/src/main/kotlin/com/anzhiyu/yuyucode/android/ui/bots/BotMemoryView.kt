@@ -888,7 +888,13 @@ internal fun BotMemoryProposalCard(
                 val folds = remember(proposal) { RequestFolds() }
                 key(proposal) {
                     RequestFoldsScope(folds) {
-                        ExpandableRequestText(text = body, maxLines = 4, style = YuyuType.facts, color = colors.ink)
+                        ExpandableRequestText(
+                            text = body,
+                            maxLines = 4,
+                            style = YuyuType.facts,
+                            color = colors.ink,
+                            onExpand = folds::openAll,
+                        )
                     }
                 }
                 if (folds.any) {

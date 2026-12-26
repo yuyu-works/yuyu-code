@@ -12,6 +12,7 @@ public final class RequestFoldGate {
   }
 
   private var sections: [String: Section] = [:]
+  private var pausedUntil: ContinuousClock.Instant?
   private var scrollSections: [String: Section] = [:]
 
   public init() {}
@@ -34,6 +35,7 @@ public final class RequestFoldGate {
 
   /// Clears all tracked sections when switching to a different request.
   public func reset() {
+    pausedUntil = nil
     sections.removeAll()
     scrollSections.removeAll()
   }
@@ -68,12 +70,16 @@ public final class RequestFoldGate {
     sections.values.allSatisfy(\.isWhole) && scrollSections.values.allSatisfy(\.isWhole)
   }
 
-  /// When any registered section is folded, clipped, or not yet scrolled to the bottom, invokes its
-  /// reveal/scroll handler and returns `true` so the caller stops one-step approval.
+  /// Call on expansion when the approval button can move under a second tap.
+  public func pauseAfterExpansion(at now: ContinuousClock.Instant = .now) {
+    pausedUntil = now + AnswerPause.length
+  }
+
+  /// Reveal any hidden sections and hold approval through the post-expansion pause.
   @discardableResult
-  public func revealIfFolded() -> Bool {
+  public func revealIfFolded(at now: ContinuousClock.Instant = .now) -> Bool {
     let folded = sections.values.filter { !$0.isWhole } + scrollSections.values.filter { !$0.isWhole }
-    guard !folded.isEmpty else { return false }
+    guard !folded.isEmpty else { return pausedUntil.map { now < $0 } ?? false }
     for section in folded {
       section.reveal()
     }

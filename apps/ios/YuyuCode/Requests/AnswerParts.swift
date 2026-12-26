@@ -319,6 +319,7 @@ struct AskCode: View {
   var foldId: String? = nil
   /// Reports whether all of the text is currently visible (not clipped, or expanded via Show all).
   var onWholeChange: ((Bool) -> Void)? = nil
+  var onExpand: (() -> Void)? = nil
   @Environment(\.requestFoldGate) private var foldGate
   @State private var open = false
   @State private var shownSample = FoldHeightSample()
@@ -402,6 +403,9 @@ struct AskCode: View {
           withAnimation(.easeOut(duration: 0.2)) { open = true }
         }
       }
+    }
+    .onChange(of: open) { _, expanded in
+      if expanded { onExpand?() }
     }
     .onChange(of: isWhole, initial: true) { _, next in
       onWholeChange?(next)

@@ -244,7 +244,10 @@ struct BotMemoryView: View {
 
     var body: some View {
       VStack(alignment: .leading, spacing: 4) {
-        AskCode(text: text, lines: 4, indent: 0, foldId: proposal.id, onWholeChange: { whole = $0 })
+        AskCode(
+          text: text, lines: 4, indent: 0, foldId: proposal.id, onWholeChange: { whole = $0 },
+          onExpand: { foldGate.pauseAfterExpansion() }
+        )
         if !whole {
           Text("Full text · \(text.count) characters")
             .font(Typography.scaled(12, relativeTo: .caption))
