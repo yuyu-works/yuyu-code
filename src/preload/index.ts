@@ -652,6 +652,7 @@ const api: YuyuApi = {
   },
   avatars: {
     load: (url) => invoke('avatars:load', url),
+    draw: (source) => invoke('avatars:draw', source),
   },
   loginItem: {
     getStatus: () => invoke('login-item:status'),
@@ -992,6 +993,7 @@ const api: YuyuApi = {
   caret: { usualBlink: () => invoke('caret:usual-blink') },
   unreadFiles: {
     list: () => invoke('unread-files:list'),
+    takeRemoteDesktopNotice: () => invoke('unread-files:take-remote-desktop-notice'),
     retry: () => invoke('unread-files:retry'),
     onChanged: subscribe('unread-files:changed'),
   },

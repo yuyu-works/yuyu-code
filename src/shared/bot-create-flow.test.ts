@@ -3,6 +3,7 @@ import enBots from '@shared/locales/en/bots.json'
 import zhBots from '@shared/locales/zh-CN/bots.json'
 import {
   INITIAL_BOT_CREATE_FLOW_STATE,
+  botProposalReply,
   createBotAvatarRetryRunner,
   runBotCreateFlow,
   type BotAvatarUploadPayload,
@@ -14,6 +15,33 @@ const AVATAR: BotAvatarUploadPayload = {
 }
 
 describe('bot-create-flow (#6891)', () => {
+  const proposal = { hostId: 'origin', sessionId: 'session', entryId: 'card' }
+
+  it('declines the original proposal without a Bot id after creation on another host', async () => {
+    const send = vi.fn(async () => undefined)
+    await runBotCreateFlow(INITIAL_BOT_CREATE_FLOW_STATE, null, {
+      createBot: async () => ({ id: 'local-bot', name: 'Ops' }),
+      answerProposal: botProposalReply(proposal, null, send),
+    })
+    expect(send.mock.calls).toStrictEqual([
+      ['origin', { sessionId: 'session', entryId: 'card', decision: 'decline' }],
+    ])
+  })
+
+  it('confirms the original proposal with the Bot id after creation on the same host', async () => {
+    const send = vi.fn(async () => undefined)
+    await runBotCreateFlow(INITIAL_BOT_CREATE_FLOW_STATE, null, {
+      createBot: async () => ({ id: 'bot-2', name: 'Ops' }),
+      answerProposal: botProposalReply(proposal, 'origin', send),
+    })
+    expect(send.mock.calls).toStrictEqual([
+      [
+        'origin',
+        { sessionId: 'session', entryId: 'card', decision: 'confirm', createdBotId: 'bot-2' },
+      ],
+    ])
+  })
+
   it('completes normally when creating a Bot without a custom avatar', async () => {
     const createBot = vi.fn(async () => ({ id: 'bot-1', name: 'Ops' }))
     const uploadAvatar = vi.fn(async () => undefined)
