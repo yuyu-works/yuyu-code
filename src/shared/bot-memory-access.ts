@@ -1,5 +1,7 @@
 // Pure Bot home-host resolution and fail-closed access/mutation guards for Bot memory views.
 
+import { botProposalBody } from './bot-memory-draft'
+import type { BotMemoryProposal } from './bots'
 import { hostOfScopedBotId } from './bot-sidebar-dedupe'
 import type { MemoryProvidersConfig, PluginMemoryBackendInfo } from './memory'
 import {
@@ -152,7 +154,7 @@ export function resolveBotMemoryAccess(input: ResolveBotMemoryAccessInput): BotM
 
 export type BotMemoryGuardedResult<T = undefined> =
   | { executed: true; hostId: string | null; value: T }
-  | { executed: false; hostId: string | null; reason: BotMemoryBlockReason }
+  | { executed: false; hostId: string | null; reason: BotMemoryBlockReason | 'review_required' }
 
 /**
  * Fail-closed guard for Bot-scoped memory reads (`memory.overview`, `memory.query`, `memory.get`).
@@ -181,12 +183,26 @@ export async function guardBotMemoryRead<T>(
 export async function guardBotMemoryMutation<T>(
   access: BotMemoryAccess,
   run: (hostId: string | null) => Promise<T>,
+  review?: {
+    proposal: Pick<BotMemoryProposal, 'body' | 'bodyIncomplete'>
+    decision: 'remember' | 'skip'
+    folds: { interceptAllow(allows: boolean): boolean }
+  },
 ): Promise<BotMemoryGuardedResult<T>> {
   if (!access.canMutateHost) {
     return {
       executed: false,
       hostId: access.homeHostId,
       reason: access.blockReason ?? 'host_offline',
+    }
+  }
+  if (review) {
+    const { proposal, decision, folds } = review
+    if (
+      !botProposalBody(proposal.body, proposal.bodyIncomplete).body ||
+      folds.interceptAllow(decision === 'remember')
+    ) {
+      return { executed: false, hostId: access.homeHostId, reason: 'review_required' }
     }
   }
   const value = await run(access.homeHostId)
