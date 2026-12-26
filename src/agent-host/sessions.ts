@@ -20469,14 +20469,15 @@ export class SessionManager {
     }
   }
 
+  private shouldAttachTakeoverWithoutReplay(live: Live): boolean {
+    return live.thread.order.length > 0 && isTakeoverCarry(live.record.carry)
+  }
+
   private runOpening(live: Live): Promise<void> {
     if (live.opening) return live.opening
-    const opening =
-      (live.thread.order.length > 0 || live.partial) &&
-      live.record.acpSessionId !== '' &&
-      isTakeoverCarry(live.record.carry)
-        ? this.attachTakeoverWithoutReplay(live)
-        : this.reconnect(live)
+    const opening = this.shouldAttachTakeoverWithoutReplay(live)
+      ? this.attachTakeoverWithoutReplay(live)
+      : this.reconnect(live)
     const run = opening
       .catch((error: unknown) => {
         // reconnect() normally moves the session to failed or auth_required; guard any unhandled throw.
@@ -20511,9 +20512,7 @@ export class SessionManager {
       await this.connect(live)
     } catch (error) {
       if (sameLive()) {
-        this.failStart(live, error, {
-          action: live.record.acpSessionId === '' ? 'create' : 'resume',
-        })
+        this.failStart(live, error, { action: 'resume' })
       }
       return
     }
@@ -23070,7 +23069,7 @@ export class SessionManager {
         await this.runOpening(live)
         return true
       default:
-        if (!live.record.acpSessionId) {
+        if (!live.record.acpSessionId && !this.shouldAttachTakeoverWithoutReplay(live)) {
           this.update(live, { status: 'starting', error: null })
           this.touch(live.id)
           await this.startNew(live).catch(() => {})
@@ -25199,11 +25198,7 @@ export class SessionManager {
         if (options?.signal?.aborted) throw error
         const moved = this.movedResume(live, error)
         const missingOmpModel = isOmp && !moved ? parseOmpModelRestoreError(error) : null
-        if (
-          activeCarry &&
-          (!moved || moved === 'missing') &&
-          resumeFailure(record.agentId, record.acpSessionId, error) !== 'temporary'
-        ) {
+        if (activeCarry && (!moved || moved === 'missing')) {
           // The session it had is gone, so it starts over with the whole conversation.
           const renewed = await this.renewFailedCarry(
             live,
@@ -25408,11 +25403,7 @@ export class SessionManager {
         if (options?.signal?.aborted) throw error
         const moved = this.movedResume(live, error)
         const missingOmpModel = isOmp && !moved ? parseOmpModelRestoreError(error) : null
-        if (
-          activeCarry &&
-          (!moved || moved === 'missing') &&
-          resumeFailure(record.agentId, record.acpSessionId, error) !== 'temporary'
-        ) {
+        if (activeCarry && (!moved || moved === 'missing')) {
           // The session it had is gone, so it starts over with the whole conversation.
           const renewed = await this.renewFailedCarry(
             live,
@@ -28781,9 +28772,10 @@ export class SessionManager {
       // An earlier native session may only resume when it ran under the same provider and
       // protocol; legacy entries without a recorded provider resume only for an implicit switch
       // when both default and target are official sign-in. ZCode locks a thread to its initial
-      // model, so a model change starts fresh. One its process still has open would go on there
-      // with MCP servers that ended as it was left.
+      // model, so naming a different model starts fresh. One its process still has open would go
+      // on there with MCP servers that ended as it was left.
       const open = this.deps.agents.runtime(agentId)?.connection.keptOpen
+      const nextZcodeModel = harnessOf(agentId) === 'zcode' ? nextProvider?.model?.trim() || '' : ''
       const candidate = skipEarlier
         ? undefined
         : earlier.findLast(
@@ -28791,10 +28783,7 @@ export class SessionManager {
               item.agentId === agentId &&
               item.acpSessionId !== '' &&
               !open?.has(item.acpSessionId) &&
-              !(
-                harnessOf(agentId) === 'zcode' &&
-                (item.provider?.model ?? null) !== (nextProvider?.model ?? null)
-              ) &&
+              !(nextZcodeModel !== '' && (item.provider?.model?.trim() || '') !== nextZcodeModel) &&
               (item.provider === undefined
                 ? legacyOfficialMatch
                 : sameEarlierProvider(

@@ -19,6 +19,7 @@ import {
   type SessionTarget,
 } from '../connection'
 import { Diagnostics } from '../diagnostics'
+import { t } from '../i18n'
 import { claudeOutside, type OutsideReader } from '../outside-sessions'
 import type { Projects } from '../projects'
 import { AgentProviderManager } from '../providers/manager'
@@ -207,11 +208,19 @@ interface ZCodePromptRecord {
   model: string | null
 }
 
+interface PiPromptRecord {
+  sessionId: string
+  text: string
+  model: string | null
+  mode: string | null
+}
+
 async function createSwitchBackHarness(params?: {
   providers?: ModelProvider[]
   codexConfig?: AgentProvidersConfig
   claudeConfig?: AgentProvidersConfig
   zcodeConfig?: AgentProvidersConfig
+  piPermissionModes?: boolean
   seedSessions?: (repoDir: string) => SessionRecord[]
   seedThreads?: (store: ThreadStore) => Promise<void>
   withMemoryThreads?: boolean
@@ -221,10 +230,21 @@ async function createSwitchBackHarness(params?: {
   now?: () => number
   claudeCapabilities?: { loadSession: boolean; resumeSession: boolean }
   onEnsureReady?: (agentId: AgentId) => Promise<void>
+  onCodexNew?: (options: SessionOptions) => Promise<void>
   onCodexResume?: (sessionId: string, options: SessionOptions) => Promise<void>
-  onCodexLoad?: (sessionId: string, options: SessionOptions) => Promise<void>
+  onCodexLoad?: (
+    sessionId: string,
+    options: SessionOptions,
+    target: SessionTarget | undefined,
+  ) => Promise<void>
   onClaudeLoad?: (sessionId: string, options: SessionOptions) => Promise<void>
   onClaudeResume?: (sessionId: string, options: SessionOptions) => Promise<void>
+  onPiResume?: (sessionId: string, options: SessionOptions) => Promise<void>
+  onPiPrompt?: (
+    sessionId: string,
+    text: string,
+    target: SessionTarget | undefined,
+  ) => Promise<PromptResult | void>
 }) {
   const dir = await makeTempDir('kettu-1183-')
   const repoDir = path.join(dir, 'repo')
@@ -265,6 +285,7 @@ async function createSwitchBackHarness(params?: {
         { providerId: providerB.id, mainModel: 'gpt-5-b' },
       ],
     },
+    pi: { bindings: [] },
   }
   const key = randomBytes(32)
   const agentProviders = new AgentProviderManager({
@@ -276,11 +297,14 @@ async function createSwitchBackHarness(params?: {
             ? 'claude-code'
             : id === 'zcode'
               ? 'zcode'
-              : null,
-      nameOf: (id) => (id === 'codex' ? 'Codex' : id === 'zcode' ? 'ZCode' : 'Claude Code'),
+              : id === 'pi'
+                ? 'pi'
+                : null,
+      nameOf: (id) =>
+        id === 'codex' ? 'Codex' : id === 'zcode' ? 'ZCode' : id === 'pi' ? 'Pi' : 'Claude Code',
       envOf: () => ({}),
       configDirOf: () => null,
-      listAgentIds: () => ['codex', 'claude-code', 'zcode'],
+      listAgentIds: () => ['codex', 'claude-code', 'zcode', 'pi'],
     },
     persistence: {
       read: (id) => persisted[id] ?? { bindings: [] },
@@ -319,6 +343,7 @@ async function createSwitchBackHarness(params?: {
     {
       modelProvider: string | null
       model: string
+      mode: string
       turnCount: number
       rolloutFile?: string
       ownTurns: { userText: string; reply: string }[]
@@ -337,13 +362,20 @@ async function createSwitchBackHarness(params?: {
   const zcodeTargets = new Map<string, SessionTarget>()
   const zcodeThreadState = new Map<string, { model: string }>()
 
-  const makeCodexConfig = (model: string): ConfigOption[] => [
+  const piNewCalls: { sessionId: string; options: SessionOptions }[] = []
+  const piResumeCalls: { sessionId: string; options: SessionOptions }[] = []
+  const piSetOptionCalls: { sessionId: string; optionId: string; value: string | boolean }[] = []
+  const piPrompts: PiPromptRecord[] = []
+  const piTargets = new Map<string, SessionTarget>()
+  const piThreadState = new Map<string, { model: string; mode: string }>()
+
+  const makeCodexConfig = (model: string, mode = 'agent'): ConfigOption[] => [
     {
       id: 'mode',
       name: 'Mode',
       category: 'mode',
       type: 'select',
-      value: 'agent',
+      value: mode,
       choices: [
         { value: 'read-only', name: 'Read only' },
         { value: 'agent', name: 'Agent' },
@@ -403,6 +435,34 @@ async function createSwitchBackHarness(params?: {
     },
   ]
 
+  const makePiConfig = (model = 'example/sonnet', mode = 'full-access'): ConfigOption[] => [
+    {
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value: mode,
+      choices: [
+        { value: 'default', name: 'Default' },
+        { value: 'accept-edits', name: 'Accept edits' },
+        { value: 'auto', name: 'Auto' },
+        { value: 'plan', name: 'Plan' },
+        { value: 'full-access', name: 'Full access' },
+      ],
+    },
+    {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: model,
+      choices: [
+        { value: 'example/sonnet', name: 'Sonnet' },
+        { value: 'example/opus', name: 'Opus' },
+      ],
+    },
+  ]
+
   const rolloutPathFor = (sessionId: string): string =>
     path.join(rolloutDayDir, `rollout-2026-12-20T10-00-00-${sessionId}.jsonl`)
 
@@ -418,10 +478,12 @@ async function createSwitchBackHarness(params?: {
     reopen: () => {},
     closeSession: async () => {},
     newSession: async (_cwd, options = {}): Promise<SessionSetup & { sessionId: string }> => {
+      await params?.onCodexNew?.(options)
       const sessionId = codexThreadId(codexNewCalls.length + 1)
       const inline = options.providerLaunch?.codexThreadConfig
       const modelProvider = inline?.modelProvider ?? null
       const model = inline?.model ?? options.initialModel ?? 'gpt-5.3-codex'
+      const mode = options.initialMode ?? 'agent'
       const rolloutFile = params?.writeCodexRollouts ? rolloutPathFor(sessionId) : undefined
       if (rolloutFile) {
         await writeFile(
@@ -433,6 +495,7 @@ async function createSwitchBackHarness(params?: {
       codexThreadState.set(sessionId, {
         modelProvider,
         model,
+        mode,
         turnCount: 0,
         rolloutFile,
         ownTurns: [],
@@ -440,7 +503,7 @@ async function createSwitchBackHarness(params?: {
       codexNewCalls.push({ sessionId, options })
       return {
         sessionId,
-        config: makeCodexConfig(model),
+        config: makeCodexConfig(model, mode),
         ...(modelProvider ? { modelProvider } : {}),
       }
     },
@@ -457,17 +520,18 @@ async function createSwitchBackHarness(params?: {
         )
       }
       const model = inline?.model ?? existing?.model ?? 'gpt-5.3-codex'
+      const mode = existing?.mode ?? 'agent'
       if (existing) existing.model = model
       return {
-        config: makeCodexConfig(model),
+        config: makeCodexConfig(model, mode),
         ...(requestedProvider ? { modelProvider: requestedProvider } : {}),
       }
     },
     loadSession: async (sessionId, _cwd, options = {}): Promise<SessionSetup> => {
       codexLoadCalls.push({ sessionId, options })
-      await params?.onCodexLoad?.(sessionId, options)
-      const existing = codexThreadState.get(sessionId)
       const target = codexTargets.get(sessionId)
+      await params?.onCodexLoad?.(sessionId, options, target)
+      const existing = codexThreadState.get(sessionId)
       // Replays only Codex's own recorded turns, mimicking a real full thread replay.
       if (target && existing) {
         for (const turn of existing.ownTurns) {
@@ -499,7 +563,7 @@ async function createSwitchBackHarness(params?: {
       }
       const model =
         options.providerLaunch?.codexThreadConfig?.model ?? existing?.model ?? 'gpt-5.3-codex'
-      return { config: makeCodexConfig(model) }
+      return { config: makeCodexConfig(model, existing?.mode ?? 'agent') }
     },
     setConfigOption: async (sessionId, optionId, value) => {
       codexSetOptionCalls.push({ sessionId, optionId, value })
@@ -507,7 +571,10 @@ async function createSwitchBackHarness(params?: {
       if (state && optionId === 'model' && typeof value === 'string') {
         state.model = value
       }
-      return makeCodexConfig(state?.model ?? 'gpt-5.3-codex')
+      if (state && optionId === 'mode' && typeof value === 'string') {
+        state.mode = value
+      }
+      return makeCodexConfig(state?.model ?? 'gpt-5.3-codex', state?.mode ?? 'agent')
     },
     injectHistory: async (sessionId, messages) => {
       codexInjected.push({ sessionId, messages: [...messages] })
@@ -693,6 +760,91 @@ async function createSwitchBackHarness(params?: {
       },
       connection: zcodeConnection,
     },
+    pi: {
+      init: {
+        capabilities: {
+          loadSession: false,
+          resumeSession: true,
+          closeSession: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection: {
+        isClosed: false,
+        register: (sessionId, target) => {
+          piTargets.set(sessionId, target)
+        },
+        unregister: (sessionId, target) => {
+          if (target && piTargets.get(sessionId) !== target) return
+          piTargets.delete(sessionId)
+        },
+        reopen: () => {},
+        closeSession: async () => {},
+        newSession: async (_cwd, options = {}): Promise<SessionSetup & { sessionId: string }> => {
+          const sessionId = `pi-${piNewCalls.length + 1}`
+          const model = 'example/sonnet'
+          const mode = options.initialMode ?? 'full-access'
+          piThreadState.set(sessionId, { model, mode })
+          piNewCalls.push({ sessionId, options })
+          return { sessionId, config: makePiConfig(model, mode) }
+        },
+        resumeSession: async (sessionId, _cwd, options = {}): Promise<SessionSetup> => {
+          piResumeCalls.push({ sessionId, options })
+          await params?.onPiResume?.(sessionId, options)
+          const existing = piThreadState.get(sessionId)
+          return {
+            config: makePiConfig(
+              existing?.model ?? 'example/sonnet',
+              existing?.mode ?? 'full-access',
+            ),
+          }
+        },
+        setConfigOption: async (sessionId, optionId, value) => {
+          piSetOptionCalls.push({ sessionId, optionId, value })
+          const state = piThreadState.get(sessionId)
+          if (state && optionId === 'model' && typeof value === 'string') {
+            state.model = value
+          }
+          if (state && optionId === 'mode' && typeof value === 'string') {
+            state.mode = value
+          }
+          return makePiConfig(state?.model ?? 'example/sonnet', state?.mode ?? 'full-access')
+        },
+        prompt: async (sessionId, blocks: readonly PromptBlock[]): Promise<PromptResult> => {
+          const text = blocks.map((b) => (b.type === 'text' ? b.text : '')).join('\n')
+          const state = piThreadState.get(sessionId)
+          piPrompts.push({
+            sessionId,
+            text,
+            model: state?.model ?? null,
+            mode: state?.mode ?? null,
+          })
+          const target = piTargets.get(sessionId)
+          if (params?.onPiPrompt) {
+            const custom = await params.onPiPrompt(sessionId, text, target)
+            if (custom) return custom
+          }
+          const reply = `Pi reply to: ${text.split('\n').at(-1) ?? text}`
+          target?.apply({
+            patches: [
+              {
+                op: 'entry.add',
+                entry: {
+                  kind: 'agent',
+                  id: target.context().nextId(),
+                  markdown: reply,
+                  attachments: [],
+                  streaming: false,
+                },
+              },
+            ],
+            effects: [],
+          })
+          return { stopReason: 'end_turn', tokens: null, models: [] }
+        },
+        cancel: async () => {},
+      } satisfies Partial<AgentConnection>,
+    },
   }
 
   const store = sessionsFile(dir, () => {})
@@ -738,17 +890,19 @@ async function createSwitchBackHarness(params?: {
 
   const sessions = new SessionManager({
     agents: {
-      has: (id: AgentId) => id === 'codex' || id === 'claude-code' || id === 'zcode',
+      has: (id: AgentId) => id === 'codex' || id === 'claude-code' || id === 'zcode' || id === 'pi',
       isDisabled: () => false,
       assertEnabled: () => {},
-      name: (id: AgentId) => (id === 'codex' ? 'Codex' : id === 'zcode' ? 'ZCode' : 'Claude Code'),
+      name: (id: AgentId) =>
+        id === 'codex' ? 'Codex' : id === 'zcode' ? 'ZCode' : id === 'pi' ? 'Pi' : 'Claude Code',
       restoreConfig: (_id: AgentId, cfg: ConfigOption[]) => cfg,
       runningConfig: () => null,
       environmentConfig: () => null,
       sessionsChanged: () => {},
       status: (id: AgentId) => ({
         id,
-        name: id === 'codex' ? 'Codex' : id === 'zcode' ? 'ZCode' : 'Claude Code',
+        name:
+          id === 'codex' ? 'Codex' : id === 'zcode' ? 'ZCode' : id === 'pi' ? 'Pi' : 'Claude Code',
         kind: 'acp',
         isDefault: true,
         installed: true,
@@ -795,6 +949,7 @@ async function createSwitchBackHarness(params?: {
         startModes: {},
         sessionTitles: false,
         lightModel: { mode: 'small' },
+        ...(params?.piPermissionModes ? { agents: { pi: { permissionModes: true } } } : {}),
       }) as never,
   })
   await sessions.load()
@@ -825,6 +980,10 @@ async function createSwitchBackHarness(params?: {
     zcodeNewCalls,
     zcodeResumeCalls,
     zcodePrompts,
+    piNewCalls,
+    piResumeCalls,
+    piSetOptionCalls,
+    piPrompts,
     rolloutPathFor,
   }
 }
@@ -2157,5 +2316,482 @@ describe('resuming earlier native session across agent switches with explicit pr
       .join('\n')
     expect(carried).toContain('Deferred turn 1 on Codex')
     expect(carried).toContain('Deferred turn 2 on Claude')
+  })
+  it('starts over from turn 1 when Codex resume reports held elsewhere, and keeps the original id for retry when renewing also fails', async () => {
+    const setupFailedClaude = async (opts: {
+      onCodexResume?: (sessionId: string, options: SessionOptions) => Promise<void>
+      onCodexNew?: (options: SessionOptions) => Promise<void>
+    }) => {
+      let failClaude = false
+      const h = await createSwitchBackHarness({
+        withMemoryThreads: true,
+        outside: {
+          lastRequest: async () => null,
+          holder: async () => null,
+          tail: async (agentId) =>
+            agentId === 'claude-code' && failClaude
+              ? { uuid: 'ext-claude-trigger', outside: true }
+              : null,
+        },
+        onEnsureReady: async (agentId) => {
+          if (agentId === 'claude-code' && failClaude) {
+            throw new Error('Claude unavailable')
+          }
+        },
+        onCodexResume: opts.onCodexResume,
+        onCodexNew: opts.onCodexNew,
+      })
+
+      const created = await h.sessions.create(
+        {
+          agentId: 'codex',
+          projectPath: h.repoDir,
+          provider: { providerId: h.providerA.id, model: 'gpt-5-a', protocol: 'responses' },
+          prompt: [{ type: 'text', text: 'Held case turn 1 on Codex' }],
+        },
+        'win-1',
+      )
+      await vi.waitFor(() => expect(h.sessions.summary(created.id).status).toBe('ready'))
+      const originalCodexId = h.codexNewCalls[0]!.sessionId
+
+      await h.sessions.switchAgent(
+        {
+          sessionId: created.id,
+          agentId: 'claude-code',
+          content: [{ type: 'text', text: 'Held case turn 2 on Claude' }],
+        },
+        'win-1',
+      )
+      await vi.waitFor(() => expect(h.sessions.summary(created.id).status).toBe('ready'))
+
+      await h.sessions.close(created.id)
+      failClaude = true
+      await h.sessions.open(created.id)
+      expect(h.sessions.summary(created.id).status).toBe('failed')
+      return { h, sessionId: created.id, originalCodexId }
+    }
+
+    // 1) Resume reports codex.heldElsewhere -> starts a fresh Codex thread from turn 1 instead of staying stuck on a failure card.
+    const held = await setupFailedClaude({
+      onCodexResume: async () => {
+        throw new AgentRequestError('agent_error', t('codex.heldElsewhere'))
+      },
+    })
+    await held.h.sessions.retry(held.sessionId, 'win-1', {
+      agentId: 'codex',
+      provider: { providerId: held.h.providerA.id, model: 'gpt-5-a', protocol: 'responses' },
+    })
+    expect(held.h.sessions.summary(held.sessionId).status).toBe('ready')
+    expect(held.h.sessions.summary(held.sessionId).error).toBeUndefined()
+    expect(held.h.codexNewCalls).toHaveLength(2)
+    expect(held.h.sessions.summary(held.sessionId).acpSessionId).toBe(
+      held.h.codexNewCalls[1]!.sessionId,
+    )
+
+    await held.h.sessions.prompt(held.sessionId, [
+      { type: 'text', text: 'Held case turn 3 on fresh Codex' },
+    ])
+    await vi.waitFor(() => expect(held.h.codexPrompts).toHaveLength(2))
+    await vi.waitFor(() => expect(held.h.sessions.summary(held.sessionId).status).toBe('ready'))
+    const carriedHeld = held.h.codexInjected[0]!.messages.map((m) => m.text).join('\n')
+    expect(carriedHeld).toContain('Held case turn 1 on Codex')
+    expect(carriedHeld).toContain('Held case turn 2 on Claude')
+
+    // 2) Both resume and renew fail transiently -> keeps original acpSessionId and retries resuming it first once recovered.
+    let failBoth = false
+    const both = await setupFailedClaude({
+      onCodexResume: async () => {
+        if (failBoth) throw new AgentRequestError('agent_error', 'network timeout during resume')
+      },
+      onCodexNew: async () => {
+        if (failBoth) throw new AgentRequestError('agent_error', 'network timeout during create')
+      },
+    })
+    failBoth = true
+    await both.h.sessions.retry(both.sessionId, 'win-1', {
+      agentId: 'codex',
+      provider: { providerId: both.h.providerA.id, model: 'gpt-5-a', protocol: 'responses' },
+    })
+    expect(both.h.sessions.summary(both.sessionId).status).toBe('failed')
+    expect(both.h.sessions.summary(both.sessionId).acpSessionId).toBe(both.originalCodexId)
+
+    failBoth = false
+    await both.h.sessions.retry(both.sessionId, 'win-1')
+    expect(both.h.sessions.summary(both.sessionId).status).toBe('ready')
+    expect(both.h.codexNewCalls).toHaveLength(1)
+    expect(both.h.codexResumeCalls.at(-1)!.sessionId).toBe(both.originalCodexId)
+    expect(both.h.sessions.summary(both.sessionId).acpSessionId).toBe(both.originalCodexId)
+
+    await both.h.sessions.prompt(both.sessionId, [
+      { type: 'text', text: 'Held case turn 3 resumed after recovery' },
+    ])
+    await vi.waitFor(() => expect(both.h.codexPrompts).toHaveLength(2))
+    await vi.waitFor(() => expect(both.h.sessions.summary(both.sessionId).status).toBe('ready'))
+    const carriedRecovered = both.h.codexInjected[0]!.messages.map((m) => m.text).join('\n')
+    expect(carriedRecovered).not.toContain('Held case turn 1 on Codex')
+    expect(carriedRecovered).toContain('Held case turn 2 on Claude')
+  })
+
+  it('renews Pi with turn 1 and preserves takeover model and permission ceiling when Pi exits at startup on resume', async () => {
+    // 1) Turn 1 on Pi failed without any answer (hasNeverAnswered === true), switched away and back with model + maxRank.
+    let failFirstPiPrompt = true
+    let failPiResume = false
+    const h = await createSwitchBackHarness({
+      piPermissionModes: true,
+      onPiPrompt: async () => {
+        if (failFirstPiPrompt) {
+          failFirstPiPrompt = false
+          throw new AgentRequestError('agent_error', 'Pi first turn interrupted')
+        }
+      },
+      onPiResume: async () => {
+        if (failPiResume) {
+          throw new AgentRequestError('agent_error', 'Pi exited: unexpected EOF', null, {
+            piResumeExited: true,
+          })
+        }
+      },
+    })
+
+    const created = await h.sessions.create(
+      {
+        agentId: 'pi',
+        projectPath: h.repoDir,
+        prompt: [{ type: 'text', text: 'Pi unanswered turn 1' }],
+      },
+      'win-1',
+    )
+    await vi.waitFor(() => expect(h.piPrompts).toHaveLength(1))
+    await vi.waitFor(() => expect(h.sessions.summary(created.id).status).toBe('ready'))
+
+    // Switch away to Claude without answering so hasNeverAnswered stays true, then back to Pi with opus + maxRank 1.
+    await h.sessions.switchAgentFromTool(created.id, { agentId: 'claude-code' })
+    failPiResume = true
+    await h.sessions.switchAgentFromTool(created.id, {
+      agentId: 'pi',
+      options: { model: 'example/opus' },
+      maxRank: 1,
+      text: 'Pi turn 2 after startup exit',
+    })
+    await vi.waitFor(() => expect(h.piPrompts).toHaveLength(2))
+    await vi.waitFor(() => expect(h.sessions.summary(created.id).status).toBe('ready'))
+
+    expect(h.piNewCalls).toHaveLength(2)
+    expect(h.piPrompts[1]!.text).toContain('Pi unanswered turn 1')
+    expect(h.piPrompts[1]!.model).toBe('example/opus')
+    expect(h.piPrompts[1]!.mode).toBe('default')
+    const snap1 = await h.sessions.snapshot(created.id)
+    expect(snap1.session.config.find((o) => o.id === 'model')?.value).toBe('example/opus')
+    expect(snap1.session.config.find((o) => o.id === 'mode')?.value).toBe('default')
+
+    // 2) Turn 1 already answered -> Pi startup exit still renews without overwriting takeover model or maxRank.
+    let failAnsweredPiResume = false
+    const h2 = await createSwitchBackHarness({
+      piPermissionModes: true,
+      onPiResume: async () => {
+        if (failAnsweredPiResume) {
+          throw new AgentRequestError('agent_error', 'Pi exited: unexpected EOF', null, {
+            piResumeExited: true,
+          })
+        }
+      },
+    })
+    const answered = await h2.sessions.create(
+      {
+        agentId: 'pi',
+        projectPath: h2.repoDir,
+        prompt: [{ type: 'text', text: 'Pi answered turn 1' }],
+      },
+      'win-1',
+    )
+    await vi.waitFor(() => expect(h2.sessions.summary(answered.id).status).toBe('ready'))
+    await h2.sessions.switchAgent(
+      {
+        sessionId: answered.id,
+        agentId: 'claude-code',
+        content: [{ type: 'text', text: 'Claude turn 2 before Pi exit' }],
+      },
+      'win-1',
+    )
+    await vi.waitFor(() => expect(h2.sessions.summary(answered.id).status).toBe('ready'))
+
+    failAnsweredPiResume = true
+    await h2.sessions.switchAgentFromTool(answered.id, {
+      agentId: 'pi',
+      options: { model: 'example/opus' },
+      maxRank: 1,
+      text: 'Pi turn 3 after startup exit',
+    })
+    await vi.waitFor(() => expect(h2.piPrompts).toHaveLength(2))
+    await vi.waitFor(() => expect(h2.sessions.summary(answered.id).status).toBe('ready'))
+
+    expect(h2.piNewCalls).toHaveLength(2)
+    expect(h2.piPrompts[1]!.text).toContain('Pi answered turn 1')
+    expect(h2.piPrompts[1]!.text).toContain('Claude turn 2 before Pi exit')
+    expect(h2.piPrompts[1]!.model).toBe('example/opus')
+    expect(h2.piPrompts[1]!.mode).toBe('default')
+  })
+
+  it('replays a takeover session without local cache on retry after an interrupted first replay and persists later turns', async () => {
+    const codexId = codexThreadId(91)
+    let loadAttempt = 0
+    const h = await createSwitchBackHarness({
+      withMemoryThreads: true,
+      seedSessions: (repoDir) => [
+        {
+          id: 'session-no-cache-replay',
+          agentId: 'codex',
+          acpSessionId: codexId,
+          projectPath: repoDir,
+          title: 'No Cache Replay',
+          createdAt: 100,
+          updatedAt: 200,
+          lastViewedAt: 200,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+          provider: { providerId: 'prov-a', model: 'gpt-5-a', protocol: 'responses' },
+          carry: { entryId: 'takeover-1', fromTurn: 2 },
+        },
+      ],
+      onCodexLoad: async (_sessionId, _options, target) => {
+        loadAttempt++
+        if (loadAttempt === 1) {
+          throw new Error('Replay interrupted before entries arrived')
+        }
+        target?.apply({
+          patches: [
+            {
+              op: 'entry.add',
+              entry: {
+                kind: 'user',
+                id: 'replayed-u1',
+                content: [{ type: 'text', text: 'Replayed turn 1 from disk' }],
+                at: 100,
+              },
+            },
+            {
+              op: 'entry.add',
+              entry: {
+                kind: 'agent',
+                id: 'replayed-a1',
+                markdown: 'Replayed reply 1 from disk',
+                attachments: [],
+                streaming: false,
+              },
+            },
+          ],
+          effects: [],
+        })
+      },
+    })
+
+    // First open has empty thread (no local cache) and fails mid-replay, leaving live.partial = true.
+    await h.sessions.open('session-no-cache-replay')
+    expect(h.sessions.summary('session-no-cache-replay').status).toBe('failed')
+    expect(h.codexLoadCalls).toHaveLength(1)
+
+    // Retry must still run full replay (not attachTakeoverWithoutReplay) so the thread is populated and live.partial clears.
+    await h.sessions.retry('session-no-cache-replay', 'win-1')
+    expect(h.sessions.summary('session-no-cache-replay').status).toBe('ready')
+    expect(h.codexLoadCalls).toHaveLength(2)
+    const snapAfterRetry = await h.sessions.snapshot('session-no-cache-replay')
+    expect(userTextsOf(snapAfterRetry.entries)).toContain('Replayed turn 1 from disk')
+
+    // Subsequent turns must checkpoint to the thread store rather than being skipped by a stale live.partial flag.
+    await h.sessions.prompt('session-no-cache-replay', [
+      { type: 'text', text: 'Persisted turn after replay retry' },
+    ])
+    await vi.waitFor(() => expect(h.codexPrompts).toHaveLength(1))
+    await vi.waitFor(() =>
+      expect(h.sessions.summary('session-no-cache-replay').status).toBe('ready'),
+    )
+    await h.sessions.flush()
+    const saved = h.memThreads!.stored.get('session-no-cache-replay')
+    expect(saved).toBeDefined()
+    expect(userTextsOf(saved!.entries.map((e) => e.entry))).toEqual([
+      'Replayed turn 1 from disk',
+      'Persisted turn after replay retry',
+    ])
+  })
+
+  it('keeps takeover model, mode, and prior turns when retrying after resume degrades to create and create fails', async () => {
+    let failClaude = false
+    let failCodexRenew = false
+    let switchingBackToCodex = false
+    let switchBackTailReads = 0
+    const h = await createSwitchBackHarness({
+      withMemoryThreads: true,
+      outside: {
+        lastRequest: async () => null,
+        holder: async () => null,
+        tail: async (agentId) => {
+          if (agentId === 'claude-code') {
+            return failClaude ? { uuid: 'ext-claude-trigger', outside: true } : null
+          }
+          if (agentId !== 'codex') return null
+          if (!switchingBackToCodex) {
+            return { uuid: 'baseline-1', outside: true, updatedAt: 100 }
+          }
+          switchBackTailReads++
+          // handOver's canResumeEarlier sees the unchanged baseline and keeps acpSessionId;
+          // attachStored's pre-attach check then sees an outside edit, clearing acpSessionId before renew.
+          if (switchBackTailReads === 1) {
+            return { uuid: 'baseline-1', outside: true, updatedAt: 100 }
+          }
+          return { uuid: 'outside-edit-2', outside: true, updatedAt: 500 }
+        },
+      },
+      onEnsureReady: async (agentId) => {
+        if (agentId === 'claude-code' && failClaude) {
+          throw new Error('Claude unavailable')
+        }
+      },
+      onCodexNew: async () => {
+        if (failCodexRenew) {
+          throw new Error('Codex renew failed transiently')
+        }
+      },
+    })
+
+    const created = await h.sessions.create(
+      {
+        agentId: 'codex',
+        projectPath: h.repoDir,
+        provider: { providerId: h.providerA.id, model: 'gpt-5-a', protocol: 'responses' },
+        prompt: [{ type: 'text', text: 'Renew-fail turn 1 on Codex' }],
+      },
+      'win-1',
+    )
+    await vi.waitFor(() => expect(h.sessions.summary(created.id).status).toBe('ready'))
+
+    await h.sessions.switchAgent(
+      {
+        sessionId: created.id,
+        agentId: 'claude-code',
+        content: [{ type: 'text', text: 'Renew-fail turn 2 on Claude' }],
+      },
+      'win-1',
+    )
+    await vi.waitFor(() => expect(h.sessions.summary(created.id).status).toBe('ready'))
+
+    await h.sessions.close(created.id)
+    failClaude = true
+    await h.sessions.open(created.id)
+    expect(h.sessions.summary(created.id).status).toBe('failed')
+
+    // Switch back to Codex naming model gpt-5-a2 and mode read-only:
+    // handOver keeps the earlier id, attachStored sees the outside edit and clears acpSessionId to '',
+    // and renew fails so the session lands in failed with acpSessionId === ''.
+    switchingBackToCodex = true
+    failCodexRenew = true
+    await h.sessions.retry(created.id, 'win-1', {
+      agentId: 'codex',
+      provider: { providerId: h.providerA.id, model: 'gpt-5-a2', protocol: 'responses' },
+      options: { mode: 'read-only' },
+    })
+    expect(h.sessions.summary(created.id).status).toBe('failed')
+    expect(h.sessions.summary(created.id).acpSessionId).toBeNull()
+
+    // A second renew failure on retry must stay on the takeover attach path (action: 'resume'),
+    // not fall into reconnect()'s action: 'create' -> startNew().
+    await h.sessions.retry(created.id, 'win-1')
+    expect(h.sessions.summary(created.id).status).toBe('failed')
+    expect(h.sessions.summary(created.id).acpSessionId).toBeNull()
+
+    // Retrying once Codex is healthy must go through runOpening -> attachTakeoverWithoutReplay -> attachStored,
+    // keeping takeover model (gpt-5-a2), mode (read-only), and all prior turns.
+    failCodexRenew = false
+    await h.sessions.retry(created.id, 'win-1')
+    expect(h.sessions.summary(created.id).status).toBe('ready')
+    expect(h.codexLoadCalls).toHaveLength(0)
+    expect(h.codexNewCalls).toHaveLength(2)
+    const snap = await h.sessions.snapshot(created.id)
+    expect(snap.session.config.find((o) => o.id === 'model')?.value).toBe('gpt-5-a2')
+    expect(snap.session.config.find((o) => o.id === 'mode')?.value).toBe('read-only')
+    expect(userTextsOf(snap.entries)).toEqual([
+      'Renew-fail turn 1 on Codex',
+      'Renew-fail turn 2 on Claude',
+    ])
+
+    await h.sessions.prompt(created.id, [{ type: 'text', text: 'Renew-fail turn 3 on Codex' }])
+    await vi.waitFor(() => expect(h.codexPrompts).toHaveLength(2))
+    await vi.waitFor(() => expect(h.sessions.summary(created.id).status).toBe('ready'))
+    expect(h.codexPrompts[1]!.model).toBe('gpt-5-a2')
+    const carried = h.codexInjected[0]!.messages.map((m) => m.text).join('\n')
+    expect(carried).toContain('Renew-fail turn 1 on Codex')
+    expect(carried).toContain('Renew-fail turn 2 on Claude')
+  })
+
+  it('resumes the original ZCode thread when switching back without naming a model on a provider with no mainModel', async () => {
+    const h = await createSwitchBackHarness({
+      zcodeConfig: {
+        bindings: [{ providerId: 'prov-a', mainModel: '' }],
+        defaultSelection: { kind: 'provider', providerId: 'prov-a' },
+      },
+    })
+
+    const created = await h.sessions.create(
+      {
+        agentId: 'zcode',
+        projectPath: h.repoDir,
+        prompt: [{ type: 'text', text: 'ZCode no-mainModel turn 1' }],
+      },
+      'win-1',
+    )
+    await vi.waitFor(() => expect(h.sessions.summary(created.id).status).toBe('ready'))
+    const originalZCodeId = h.zcodeNewCalls[0]!.sessionId
+
+    await h.sessions.switchAgent(
+      {
+        sessionId: created.id,
+        agentId: 'claude-code',
+        content: [{ type: 'text', text: 'ZCode no-mainModel turn 2 on Claude' }],
+      },
+      'win-1',
+    )
+    await vi.waitFor(() => expect(h.sessions.summary(created.id).status).toBe('ready'))
+
+    // Implicit switch back to ZCode without naming a model -> resumes original thread.
+    await h.sessions.switchAgent(
+      {
+        sessionId: created.id,
+        agentId: 'zcode',
+        content: [{ type: 'text', text: 'ZCode no-mainModel turn 3 implicit back' }],
+      },
+      'win-1',
+    )
+    await vi.waitFor(() => expect(h.zcodeResumeCalls).toHaveLength(1))
+    await vi.waitFor(() => expect(h.sessions.summary(created.id).status).toBe('ready'))
+    expect(h.zcodeNewCalls).toHaveLength(1)
+    expect(h.zcodeResumeCalls[0]!.sessionId).toBe(originalZCodeId)
+    expect(h.zcodePrompts.at(-1)!.text).not.toContain('ZCode no-mainModel turn 1')
+    expect(h.zcodePrompts.at(-1)!.text).toContain('ZCode no-mainModel turn 2 on Claude')
+
+    // Explicit switch back with the same provider and an empty model also keeps the original thread.
+    await h.sessions.switchAgent(
+      {
+        sessionId: created.id,
+        agentId: 'claude-code',
+        content: [{ type: 'text', text: 'ZCode no-mainModel turn 4 on Claude' }],
+      },
+      'win-1',
+    )
+    await vi.waitFor(() => expect(h.sessions.summary(created.id).status).toBe('ready'))
+
+    await h.sessions.switchAgent(
+      {
+        sessionId: created.id,
+        agentId: 'zcode',
+        provider: { providerId: 'prov-a', model: '' },
+        content: [{ type: 'text', text: 'ZCode no-mainModel turn 5 explicit empty model' }],
+      },
+      'win-1',
+    )
+    await vi.waitFor(() => expect(h.zcodeResumeCalls).toHaveLength(2))
+    await vi.waitFor(() => expect(h.sessions.summary(created.id).status).toBe('ready'))
+    expect(h.zcodeNewCalls).toHaveLength(1)
+    expect(h.zcodeResumeCalls[1]!.sessionId).toBe(originalZCodeId)
   })
 })
