@@ -4,16 +4,24 @@
 // Ported 1:1 from Kettu for iOS TaskDocumentScreen.swift.
 
 import {
+  ARTIFACT_COMMENT_MAX_CHARS,
   diffPlanLines,
   parseMarkdown,
   planDiffStats,
 } from '@yuyu/kit';
 import type {
-  ArtifactCommentItem,
-  ArtifactCommentThread,
+  ArtifactCommentMessage,
+  ArtifactCommentThreadFull,
   PlanDiffLine,
   PlanDiffStats,
 } from '@yuyu/kit';
+import type { HostWireEvent } from '../state/LiveSessions';
+import { parseArtifactVersionEvent } from '../state/ArtifactsProtocol';
+import { documentVersionChanged, readDocumentHead, taskDocumentOwner, threadStamp,
+  writeDocumentThread, documentFailure } from '../yuyu/YuyuDocumentComments';
+import type { DocumentAction, DocumentHead, DocumentWrite } from '../yuyu/YuyuDocumentComments';
+import { documentWords } from '../yuyu/YuyuDocumentText';
+import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
 import type { AppStore } from '../state/AppStore';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
@@ -28,11 +36,12 @@ import { BackArrow } from '../components/BackStep';
 
 @Component
 export struct TaskDocumentScreen {
-  @ObjectLink store: AppStore;
-  @Prop hostId: string = '';
+  @ObjectLink @Watch('checkOwner') store: AppStore;
+  @Prop ownerAtOpen: string = '';
+  @Prop @Watch('openDocument') hostId: string = '';
   @Prop taskId: string = '';
-  @Prop artifactId: string = '';
-  @Prop version: number = 1;
+  @Prop @Watch('openDocument') artifactId: string = '';
+  @Prop @Watch('openDocument') version: number = 1;
   @Prop docTitle: string = '';
   @Prop reviewRoundId: string = '';
   @Prop topInset: number = 0;
@@ -49,30 +58,206 @@ export struct TaskDocumentScreen {
   @State prevMarkdown: string | null = null;
   @State loading: boolean = true;
   @State showDiff: boolean = false;
-  @State comments: ArtifactCommentThread[] = [];
+  @State comments: ArtifactCommentThreadFull[] = [];
   @State showComments: boolean = false;
   @State reviewNote: string = '';
   @State submitting: boolean = false;
   @State errorText: string = '';
 
+  @State private head: DocumentHead | null = null;
+  @State private commentBusy: boolean = false;
+  @State private commentError: string = '';
+  @State private replying: string = '';
+  @State private replyText: string = '';
+  @State private markPending: string[] = [];
+  @State private obsolete: boolean = false;
+  @State private commentsRevision: number = 0;
+  private pageId: number = 0;
+  @State private opened: boolean = false;
+  private owner: string = '';
+  private stopWatching?: () => void;
+
   aboutToAppear(): void {
+    this.opened = true;
+    this.openDocument();
+  }
+
+  aboutToDisappear(): void {
+    this.closeDocument();
+  }
+
+  private closeDocument(): void {
+    this.opened = false;
+    this.pageId++;
+    this.stopWatching?.();
+    this.stopWatching = undefined;
+  }
+
+  private sameDocument(page: number): boolean {
+    return this.opened && page === this.pageId && this.owner === taskDocumentOwner(this.store, this.hostId);
+  }
+
+  private checkOwner(): void {
+    if (!this.opened || !this.owner || this.owner === taskDocumentOwner(this.store, this.hostId)) return;
+    this.closeDocument();
+    this.comments = [];
+    this.head = null;
+    this.replyText = '';
+    this.reviewNote = '';
+    this.markPending = [];
+    this.markdown = '';
+    this.prevMarkdown = null;
+    this.loading = false;
+    this.errorText = documentWords(this.lang).owner;
+  }
+
+  private openDocument(): void {
+    if (!this.opened) return;
+    this.pageId++;
+    this.stopWatching?.();
+    this.stopWatching = undefined;
+    this.owner = this.ownerAtOpen || taskDocumentOwner(this.store, this.hostId);
+    this.checkOwner();
+    if (!this.opened) return;
+    this.comments = [];
+    this.head = null;
+    this.commentError = '';
+    this.commentBusy = false;
+    this.markPending = [];
+    this.replying = '';
+    this.replyText = '';
+    this.reviewNote = '';
+    this.obsolete = false;
+    this.markdown = '';
+    this.prevMarkdown = null;
+    const host = this.hostId;
+    const id = this.artifactId;
+    const page = this.pageId;
+    const owner = this.owner;
+    const unsubscribe = this.store.onHostEvent((hostId: string, event: HostWireEvent): void => {
+      if (hostId !== host || !this.sameDocument(page)) return;
+      if (event.type === 'artifacts.version') {
+        const v = parseArtifactVersionEvent(event.raw);
+        if (v?.id === id && v.version > this.version) this.obsolete = true;
+      }
+    });
+    void this.store.watchArtifact(host, id).catch((): void => {});
+    this.stopWatching = (): void => {
+      unsubscribe();
+      if (owner === taskDocumentOwner(this.store, host)) void this.store.unwatchArtifact(host, id).catch((): void => {});
+    };
     void this.loadAll();
   }
 
   private async loadAll(): Promise<void> {
+    const page = this.pageId;
+    const host = this.hostId;
+    const id = this.artifactId;
+    const version = this.version;
     this.loading = true;
     this.errorText = '';
     try {
-      const text = await this.store.readArtifactDocumentMarkdown(this.hostId, this.artifactId, this.version);
+      const text = await this.store.readArtifactDocumentMarkdown(host, id, version);
+      if (!this.sameDocument(page)) return;
       this.markdown = text ?? '';
-      if (this.version > 1) {
-        this.prevMarkdown = await this.store.readArtifactDocumentMarkdown(this.hostId, this.artifactId, this.version - 1);
+      if (version > 1) {
+        const prev = await this.store.readArtifactDocumentMarkdown(host, id, version - 1);
+        if (!this.sameDocument(page)) return;
+        this.prevMarkdown = prev;
       }
-      this.comments = await this.store.fetchArtifactComments(this.hostId, this.artifactId);
     } catch (e) {
-      this.errorText = (e as Error).message;
+      if (this.sameDocument(page)) this.errorText = rpcFailureWords(e, this.lang);
     } finally {
-      this.loading = false;
+      if (this.sameDocument(page)) this.loading = false;
+    }
+    if (this.sameDocument(page)) await this.refreshComments();
+  }
+
+  private async refreshComments(): Promise<void> {
+    const page = this.pageId;
+    if (!this.sameDocument(page) || this.commentBusy) return;
+    this.commentBusy = true;
+    this.commentError = '';
+    try {
+      const rows = await this.store.readArtifactCommentsFull(this.hostId, this.artifactId);
+      if (!this.sameDocument(page)) return;
+      this.comments = rows;
+      this.commentsRevision++;
+      const head = await readDocumentHead(this.store, this.hostId, this.artifactId);
+      if (!this.sameDocument(page)) return;
+      if (!head || head.version !== this.version) this.obsolete = true;
+      else if (this.head && (head.sessionId !== this.head.sessionId || head.project !== this.head.project)) {
+        this.commentError = documentWords(this.lang).session;
+      } else {
+        this.head = head;
+      }
+    } catch (err) {
+      if (this.sameDocument(page)) this.commentError = rpcFailureWords(err, this.lang);
+    } finally {
+      if (this.sameDocument(page)) this.commentBusy = false;
+    }
+  }
+
+  private stale(): boolean {
+    return this.obsolete || documentVersionChanged(this.store, this.hostId, this.artifactId, this.version);
+  }
+
+  private canComment(): boolean {
+    return this.head !== null && !this.loading && !this.commentBusy && !this.submitting && !this.stale();
+  }
+
+  private reviewing(): boolean {
+    if (this.reviewRoundId.length > 0) return true;
+    const task = this.store.taskViewFor(this.hostId, this.taskId);
+    if (!task?.fullRounds) return false;
+    return task.fullRounds.some(round => round.document?.artifactId === this.artifactId &&
+      round.document.version === this.version && task.needs.some(need => need.kind === 'review' && need.roundId === round.id));
+  }
+
+  private writeTarget(page: number, forwarding: boolean = false): DocumentWrite {
+    const host = this.hostId;
+    const head = this.head;
+    const version = this.version;
+    if (!head || !this.sameDocument(page) || head.id !== this.artifactId || head.version !== version) {
+      throw new Error(documentWords(this.lang).version);
+    }
+    const allowed = this.store.hostWriteGuard(host);
+    const current = (): boolean => this.sameDocument(page) && this.hostId === host && head.id === this.artifactId &&
+      this.version === version && !this.stale() && (!forwarding || !this.reviewing()) && allowed();
+    return { hostId: host, head, language: this.lang, current };
+  }
+
+  private async threadAction(thread: ArtifactCommentThreadFull, action: DocumentAction): Promise<void> {
+    if (!this.canComment()) return;
+    const stamp = threadStamp(thread);
+    if (!this.comments.some(t => t.id === thread.id && threadStamp(t) === stamp)) return;
+    const sending = action === 'send' || action === 'mark';
+    if (sending && (this.reviewing() || thread.sentAt !== null || this.markPending.includes(stamp) !== (action === 'mark'))) return;
+    const text = this.replyText;
+    if (action === 'reply' && (this.replying !== thread.id || !text.trim())) return;
+    const page = this.pageId;
+    this.commentBusy = true;
+    this.commentError = '';
+    try {
+      const target = this.writeTarget(page, sending);
+      await writeDocumentThread(this.store, target, thread, action, text.trim(), (): void => {
+        if (this.sameDocument(page)) this.markPending = this.markPending.concat([stamp]);
+      });
+      if (!this.sameDocument(page)) return;
+      if (this.replying === thread.id && this.replyText === text && (action === 'reply' || action === 'resolve')) {
+        this.replying = '';
+        this.replyText = '';
+      }
+      if (sending) this.store.showToast(documentWords(this.lang).sent);
+      const rows = await this.store.readArtifactCommentsFull(target.hostId, target.head.id);
+      if (!this.sameDocument(page)) return;
+      this.comments = rows;
+      this.commentsRevision++;
+      if (sending) this.markPending = this.markPending.filter(key => key !== stamp);
+    } catch (err) {
+      if (this.sameDocument(page)) this.commentError = documentFailure(err as Error, this.lang, sending);
+    } finally {
+      if (this.sameDocument(page)) this.commentBusy = false;
     }
   }
 
@@ -88,13 +273,13 @@ export struct TaskDocumentScreen {
   private openCommentCount(): number {
     let n = 0;
     for (let i = 0; i < this.comments.length; i++) {
-      if (!this.comments[i].resolved) n++;
+      if (this.comments[i].resolvedAt === null) n++;
     }
     return n;
   }
 
   private async submitReview(approve: boolean): Promise<void> {
-    if (this.submitting || this.reviewRoundId.length === 0 || this.taskId.length === 0) return;
+    if (!this.sameDocument(this.pageId) || this.commentBusy || this.submitting || this.reviewRoundId.length === 0 || this.taskId.length === 0) return;
     this.submitting = true;
     this.errorText = '';
     try {
@@ -150,7 +335,7 @@ export struct TaskDocumentScreen {
             .onClick((): void => { this.showDiff = !this.showDiff; });
           }
 
-          if (this.comments.length > 0) {
+          if (this.opened) {
             Row({ space: 4 }) {
               YuyuIcon({ icon: 'chat', iconSize: 14, tint: this.showComments ? '#FFFFFF' : this.palette.ink2 });
               Text(String(this.openCommentCount() > 0 ? this.openCommentCount() : this.comments.length))
@@ -317,27 +502,36 @@ export struct TaskDocumentScreen {
   @Builder
   private CommentsSection() {
     Column({ space: 10 }) {
-      Text(workflowCopy(this.lang).documentCommentsTitle)
-        .fontSize(13)
-        .fontWeight(600)
-        .fontColor(this.palette.ink3);
+      Row() {
+        Text(workflowCopy(this.lang).documentCommentsTitle)
+          .fontSize(13).fontWeight(600).fontColor(this.palette.ink3).layoutWeight(1);
+        Text(documentWords(this.lang).refresh)
+          .fontSize(13).fontColor(this.palette.control).height(36).enabled(!this.commentBusy)
+          .onClick((): void => { void this.refreshComments(); });
+      }.width('100%');
+      if (this.stale() || this.commentError) {
+        Text(this.stale() ? documentWords(this.lang).version : this.commentError)
+          .fontSize(13).fontColor(this.palette.danger).width('100%');
+      } else if (!this.commentBusy && this.comments.length === 0) {
+        Text(documentWords(this.lang).empty).fontSize(13).fontColor(this.palette.ink2);
+      }
 
       ForEach(
         this.comments,
-        (thr: ArtifactCommentThread) => {
+        (thr: ArtifactCommentThreadFull) => {
           Column({ space: 8 }) {
             Row({ space: 6 }) {
-              Text(thr.resolved ? workflowCopy(this.lang).documentResolved : workflowCopy(this.lang).documentOpenComments)
+              Text(thr.resolvedAt !== null ? workflowCopy(this.lang).documentResolved : workflowCopy(this.lang).documentOpenComments)
                 .fontSize(11)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(thr.resolved ? this.palette.ok : this.palette.fox)
+                .fontColor(thr.resolvedAt !== null ? this.palette.ok : this.palette.fox)
                 .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                 .borderRadius(6)
-                .backgroundColor(thr.resolved ? this.palette.successTint : this.palette.attTint);
+                .backgroundColor(thr.resolvedAt !== null ? this.palette.successTint : this.palette.attTint);
             }
 
-            if (thr.anchorText.length > 0) {
-              Text(`“${thr.anchorText}”`)
+            if (thr.anchor.text.length > 0) {
+              Text(`“${thr.anchor.text}”`)
                 .fontSize(12.5)
                 .fontStyle(FontStyle.Italic)
                 .fontColor(this.palette.ink2)
@@ -349,10 +543,10 @@ export struct TaskDocumentScreen {
 
             ForEach(
               thr.comments,
-              (cm: ArtifactCommentItem) => {
+              (cm: ArtifactCommentMessage) => {
                 Column({ space: 2 }) {
                   Row({ space: 6 }) {
-                    Text(cm.byAgent ? 'Agent' : (this.lang === 'zh-CN' ? '你' : 'You'))
+                    Text(cm.authorSession !== null ? documentWords(this.lang).agent : documentWords(this.lang).you)
                       .fontSize(12)
                       .fontWeight(600)
                       .fontColor(this.palette.ink);
@@ -370,8 +564,51 @@ export struct TaskDocumentScreen {
                 .width('100%')
                 .alignItems(HorizontalAlign.Start);
               },
-              (cm: ArtifactCommentItem): string => cm.id,
+              (cm: ArtifactCommentMessage, idx: number): string => `${cm.n ?? idx}:${cm.createdAt}`,
             );
+            Row({ space: 12 }) {
+              if (thr.resolvedAt === null) {
+                Text(documentWords(this.lang).reply)
+                  .fontSize(13).fontColor(this.palette.control).height(36)
+                  .enabled(this.canComment())
+                  .onClick((): void => {
+                    if (this.replying !== thr.id) this.replyText = '';
+                    this.replying = this.replying === thr.id ? '' : thr.id;
+                  });
+              }
+              Text(thr.resolvedAt === null ? documentWords(this.lang).resolve : documentWords(this.lang).reopen)
+                .fontSize(13).fontColor(this.palette.ink2).height(36)
+                .enabled(this.canComment())
+                .onClick((): void => { void this.threadAction(thr, thr.resolvedAt === null ? 'resolve' : 'reopen'); });
+              if (thr.sentAt !== null && thr.resolvedAt === null) {
+                Text(documentWords(this.lang).sent).fontSize(12).fontColor(this.palette.ok).layoutWeight(1);
+              }
+            }.width('100%');
+
+            if (thr.resolvedAt === null && this.replying === thr.id) {
+              Row({ space: 8 }) {
+                TextInput({ text: this.replyText, placeholder: documentWords(this.lang).replyHint })
+                  .placeholderColor(this.palette.ink2).fontColor(this.palette.ink)
+                  .fontSize(14).maxLength(ARTIFACT_COMMENT_MAX_CHARS).layoutWeight(1)
+                  .onChange((value: string): void => { this.replyText = value; });
+                Button(documentWords(this.lang).sendReply)
+                  .height(36).fontSize(13).fontColor(this.palette.primaryInk).backgroundColor(this.palette.control)
+                  .enabled(this.canComment() && this.replyText.trim().length > 0)
+                  .onClick((): void => { void this.threadAction(thr, 'reply'); });
+              }.width('100%');
+            }
+
+            if (!this.reviewing() && thr.resolvedAt === null && thr.sentAt === null && this.head?.sessionId) {
+              if (this.markPending.length > 0 && this.markPending.includes(threadStamp(thr))) {
+                Button(documentWords(this.lang).retryMark)
+                  .height(36).fontSize(13).fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
+                  .enabled(this.canComment()).onClick((): void => { void this.threadAction(thr, 'mark'); });
+              } else {
+                Button(documentWords(this.lang).forward)
+                  .height(36).fontSize(13).fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
+                  .enabled(this.canComment()).onClick((): void => { void this.threadAction(thr, 'send'); });
+              }
+            }
           }
           .width('100%')
           .padding(13)
@@ -380,27 +617,8 @@ export struct TaskDocumentScreen {
           .border({ width: 0.75, color: this.palette.lineSubtle })
           .alignItems(HorizontalAlign.Start);
         },
-        (thr: ArtifactCommentThread): string => thr.id,
+        (thr: ArtifactCommentThreadFull): string => `${thr.id}:${this.commentsRevision}`,
       );
-
-      // Hide "Send to" footer while the document is actively under review (`reviewRoundId` non-empty).
-      if (this.reviewRoundId.length === 0 && this.openCommentCount() > 0) {
-        Row({ space: 8 }) {
-          YuyuIcon({ icon: 'send-up', iconSize: 14, tint: this.palette.control });
-          Text(this.openCommentCount() === 1
-            ? workflowCopy(this.lang).commentsSendOne
-            : workflowCopy(this.lang).commentsSendMany.replace('{n}', String(this.openCommentCount())))
-            .fontSize(13)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.control)
-            .layoutWeight(1);
-        }
-        .width('100%')
-        .padding({ left: 12, right: 12, top: 10, bottom: 10 })
-        .borderRadius(11)
-        .backgroundColor(this.palette.controlTint)
-        .alignItems(VerticalAlign.Center);
-      }
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start);
@@ -430,7 +648,7 @@ export struct TaskDocumentScreen {
           .layoutWeight(1)
           .borderRadius(11)
           .backgroundColor(this.palette.subtle)
-          .enabled(!this.submitting)
+          .enabled(!this.submitting && !this.commentBusy && this.opened)
           .onClick((): void => { void this.submitReview(false); });
 
           Button({ type: ButtonType.Normal }) {
@@ -448,7 +666,7 @@ export struct TaskDocumentScreen {
           .layoutWeight(1.3)
           .borderRadius(11)
           .backgroundColor(this.palette.control)
-          .enabled(!this.submitting)
+          .enabled(!this.submitting && !this.commentBusy && this.opened)
           .onClick((): void => { void this.submitReview(true); });
         }
         .width('100%');

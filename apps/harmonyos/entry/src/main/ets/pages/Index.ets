@@ -244,6 +244,7 @@ import { SessionDetailPage } from './SessionDetailPage';
 import { SettingsPage, YouSubPage } from './SettingsPage';
 import { SshServersPage } from './SshServersPage';
 import { TaskDocumentScreen } from './TaskDocumentScreen';
+import { taskDocumentOwner } from '../yuyu/YuyuDocumentComments';
 import { TaskScreen } from './TaskScreen';
 import { TeamMainView } from './TeamMainView';
 import { TeamStepPage } from './TeamStepPage';
@@ -378,6 +379,7 @@ interface NavRoute extends ReportRoute {
   taskId?: string;
   artifactId?: string;
   docVersion?: number;
+  docOwner?: string;
   docTitle?: string;
   reviewRoundId?: string;
   workflowId?: string;
@@ -1133,6 +1135,7 @@ struct Index {
       taskId,
       artifactId,
       docVersion: version,
+      docOwner: taskDocumentOwner(this.store, hostId),
       docTitle: title,
       reviewRoundId,
     });
@@ -3536,6 +3539,7 @@ struct Index {
         taskId: route.taskId ?? '',
         artifactId: route.artifactId ?? '',
         version: route.docVersion ?? 1,
+        ownerAtOpen: route.docOwner ?? '',
         docTitle: route.docTitle ?? '',
         reviewRoundId: route.reviewRoundId ?? '',
         topInset: 0,

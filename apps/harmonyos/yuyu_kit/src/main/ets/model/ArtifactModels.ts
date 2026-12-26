@@ -41,6 +41,8 @@ export interface ArtifactCommentAnchor {
 }
 
 export interface ArtifactCommentMessage {
+  n?: number;
+  sentAt?: number | null;
   authorPerson: string;
   authorSession: string | null;
   createdAt: number;
