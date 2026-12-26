@@ -3,6 +3,7 @@
 
 import { useEffect, useMemo } from 'react'
 import { create } from 'zustand'
+import { SUBSCRIPTION_ACCOUNTS } from '@shared/yuyu/features'
 import { currentCardOrder } from '@shared/plan-accounts'
 import { isQuotaSortMode, reorderCardKeys, type QuotaSortMode } from '@shared/plan-quota'
 import type { HostAgentList } from '@renderer/lib/plan-readings'
@@ -18,7 +19,7 @@ function readCardOrder(): string[] {
 
 function readQuotaSort(): QuotaSortMode {
   const stored = readJson<unknown>(PLAN_QUOTA_SORT_KEY, 'risk')
-  return isQuotaSortMode(stored) ? stored : 'risk'
+  return isQuotaSortMode(stored, SUBSCRIPTION_ACCOUNTS) ? stored : 'risk'
 }
 
 interface PlanOrderStore {
@@ -61,6 +62,7 @@ export function movePlanCard(visibleKeys: readonly string[], from: number, to: n
 }
 
 export function setPlanQuotaSort(sort: QuotaSortMode): void {
+  if (!isQuotaSortMode(sort, SUBSCRIPTION_ACCOUNTS)) return
   writeJson(PLAN_QUOTA_SORT_KEY, sort)
   usePlanOrderStore.setState({ sort })
 }

@@ -772,3 +772,24 @@ describe('classifyQuotaReadError, extractQuotaErrorHost, and sanitizeQuotaErrorD
     expect(extractQuotaErrorHost('server_oauth.go failed without url')).toBeNull()
   })
 })
+
+describe('plan account order', () => {
+  const cards = [
+    { ...makeCard('full', 'D', [makeLimit({ usedPercent: 100 })]) },
+    { ...makeCard('soon', 'C', []), attention: 'soon', expiresOn: '2027-01-31' },
+    { ...makeCard('login', 'B', []), attention: 'login' },
+    { ...makeCard('stop', 'A', []), attention: 'stopped', expiresOn: '2027-02-28' },
+  ] as const
+
+  it('puts account actions before exhausted windows only in risk order', () => {
+    const saved = ['full', 'stop', 'soon', 'login']
+    const keys = (mode: Parameters<typeof sortQuotaCards>[1]) =>
+      sortQuotaCards(cards, mode, NOW, saved).map((card) => card.key)
+    expect(keys('risk')).toEqual(['stop', 'login', 'soon', 'full'])
+    expect(keys('expiry')).toEqual(['soon', 'stop', 'full', 'login'])
+    expect(keys('name')).toEqual(['stop', 'login', 'soon', 'full'])
+    expect(keys('reset')[0]).toBe('full')
+    expect(keys('custom')).toEqual(saved)
+    expect(saved).toEqual(['full', 'stop', 'soon', 'login'])
+  })
+})

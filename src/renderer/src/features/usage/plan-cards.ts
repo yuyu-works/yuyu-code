@@ -5,13 +5,14 @@ import type { AgentId, HarnessId } from '@shared/thread'
 import {
   collectAccountPlaces,
   mergedAccountTitle,
-  paysPerRequest,
   planAccountKeys,
   workspaceNames,
   workspaceUsageKey,
   type PlanAccountKeys,
   type PlanAccountPlace,
 } from '@shared/plan-accounts'
+import { accountPlan, planAccountPlacement, type AccountPlan } from '@shared/plan-subscriptions'
+import { localDay } from '@shared/remote/relay-report'
 import { windowParts } from '@shared/plan-limits'
 import {
   PLAN_CARD_DETAIL_WINDOW_LIMIT,
@@ -102,6 +103,7 @@ export type CardPlace = PlanAccountPlace
 /** One account's card on the Usage page, an OpenCode provider's included. */
 export interface UsageCard {
   key: string
+  accountPlan?: AccountPlan
   agentId: AgentId
   /** The harness this card belongs to. */
   harnessId: HarnessId
@@ -209,13 +211,6 @@ export type LimitRead = 'reading' | 'failed'
 const normalizeName = (name: string): string => name.trim().toLowerCase()
 
 /**
- * Whether plan-limit reading was disabled on an older host that still exposed a per-agent toggle.
- */
-function isLimitsOff(agent: AgentStatus): boolean {
-  return agent.limitsOff === true
-}
-
-/**
  * Whether `agent` is already represented among `cards`, so listing it again as unreported or
  * turned off would contradict the card shown right beside the notice.
  */
@@ -265,6 +260,7 @@ export function usageCards(
   reads: Readonly<Partial<Record<string, LimitRead>>>,
   now: number,
   readErrors: Readonly<Partial<Record<string, string>>> = {},
+  subscriptions = false,
 ): { cards: UsageCard[]; unreported: AgentStatus[]; limitsOff: AgentStatus[] } {
   const cards: UsageCard[] = []
   const unreportedCandidates: AgentStatus[] = []
@@ -346,26 +342,16 @@ export function usageCards(
       const balances = accountBalances(agent)
       const balanceRead = accountBalanceRead(agent)
       const balanceError = balanceRead?.error ?? null
-      const shown =
-        limits.length > 0 ||
-        balances.length > 0 ||
-        balanceError !== null ||
-        agent.limitsPending === true ||
-        usedHere.includes(agent.id)
-      if (!shown) continue
-      // An API key or a gateway pays per request: with nothing read, it has no plan to wait for.
-      const perRequest = paysPerRequest(agent)
-      if (
-        limits.length === 0 &&
-        balances.length === 0 &&
-        balanceError === null &&
-        (perRequest || !agent.capabilities.reports)
-      ) {
-        if (!perRequest && isLimitsOff(agent)) {
-          limitsOffCandidates.push(agent)
-        } else {
-          unreportedCandidates.push(agent)
-        }
+      const placement = planAccountPlacement(agent, subscriptions, {
+        hasReading: limits.length > 0 || balances.length > 0 || balanceError !== null,
+        pending: agent.limitsPending,
+        used: usedHere.includes(agent.id),
+        reports: agent.capabilities.reports,
+        limitsOff: agent.limitsOff,
+      })
+      if (placement !== 'card') {
+        if (placement === 'limitsOff') limitsOffCandidates.push(agent)
+        if (placement === 'unreported') unreportedCandidates.push(agent)
         continue
       }
       const key = account === null ? ownKey(hostId, agent.id) : accountCardKey(account)
@@ -403,8 +389,12 @@ export function usageCards(
           ? agent.limitsErrorAction
           : null
       const signedIn = agent.account?.kind === 'account' ? agent.account : null
+      const places = account === null ? undefined : agentsByAccount.get(account)
       const card: UsageCard = {
         key,
+        ...(subscriptions
+          ? { accountPlan: accountPlan(places ?? [{ hostId, agent }], localDay(now)) }
+          : {}),
         agentId: agent.id,
         harnessId: agent.harnessId,
         hostId,
