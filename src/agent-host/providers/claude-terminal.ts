@@ -32,6 +32,7 @@ export function claudeTerminalEdit(
   const env = isObject(settings.env) ? settings.env : {}
   const current = (key: Field) => (key === 'apiKeyHelper' ? settings[key] : env[key])
   const legacy = previous === undefined && (!wrote || terminalEnabled)
+  const sameAddress = previous?.own.ANTHROPIC_BASE_URL === previous?.wrote.ANTHROPIC_BASE_URL
   const own: Settings = {}
   const changes: Change[] = []
   const remaining = new Set(Object.keys(env))
@@ -44,8 +45,12 @@ export function claudeTerminalEdit(
         if (key === 'apiKeyHelper') own[key] = value
       } else if (intact) {
         own[key] = previous.own[key]
-      } else if (!previous || value !== previous.wrote[key] || value === previous.own[key]) {
-        // Keep user edits and values that already matched before takeover.
+      } else if (
+        !previous ||
+        value !== previous.wrote[key] ||
+        (sameAddress && value === previous.own[key])
+      ) {
+        // Keep user edits and matching original values at the same address.
         own[key] = value
       }
       const next = (wrote ?? own)[key]

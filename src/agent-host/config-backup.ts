@@ -395,13 +395,14 @@ export class SealedConfigBackups {
           : null
         next.takeovers = { ...bucket.takeovers, [params.file]: sealed }
       }
-      const save = async (rollback?: () => Promise<void>) => {
+      const takeover = managed && edit.takeover !== null
+      const save = async (blob?: string | null) => {
         const agents = { ...ledger.agents, [params.agentId]: next }
         const written = await this.save({ ...ledger, agents })
-        if (managed && edit.takeover && (!written || this.deps.ledger.readOnly)) {
+        if (takeover && (!written || this.deps.ledger.readOnly)) {
           // Replace the failed snapshot in memory and in the pending retry.
           await this.save(ledger)
-          await rollback?.()
+          await this.blobs.drop(blob)
           throw new Error('Could not save the terminal config takeover')
         }
       }
@@ -411,17 +412,6 @@ export class SealedConfigBackups {
       }
 
       const blob = before !== null ? await this.blobs.sealText(before) : null
-      const put = async () => {
-        if ((await configTarget(params.file)) !== target) throw new Error('Config target changed')
-        await writeTarget(target, after)
-      }
-      try {
-        await (params.claudeLock ? withClaudeLock(params.file, put) : put())
-      } catch (error) {
-        await this.blobs.drop(blob)
-        throw error
-      }
-
       const record: SealedConfigBackupRecord = {
         id: randomUUID(),
         at: Date.now(),
@@ -431,11 +421,21 @@ export class SealedConfigBackups {
       }
       const { kept, dropped } = pruneSealedBackups([...bucket.backups, record], this.maxBackups)
       next.backups = kept
-      await save(async () => {
-        if (before === null) await rm(target, { force: true })
-        else await writeTarget(target, before)
+
+      // Persist the takeover and its backup together before replacing the config.
+      if (takeover) await save(blob)
+      const put = async () => {
+        if ((await configTarget(params.file)) !== target) throw new Error('Config target changed')
+        await writeTarget(target, after)
+      }
+      try {
+        await (params.claudeLock ? withClaudeLock(params.file, put) : put())
+      } catch (error) {
+        if (takeover) await this.save(ledger)
         await this.blobs.drop(blob)
-      })
+        throw error
+      }
+      if (!takeover) await save()
       for (const old of dropped) {
         for (const entry of old.files) await this.blobs.drop(entry.blob)
       }

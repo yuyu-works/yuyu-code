@@ -2,10 +2,11 @@
 // for use in a terminal, and what is left there afterwards (#1287).
 
 import { randomBytes } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from 'node:fs/promises'
+import { existsSync, mkdirSync, readFileSync, renameSync } from 'node:fs'
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished } from 'vitest'
 import type { AgentProvidersConfig } from '@shared/agent-providers'
 import {
   configBackupsLedgerFile,
@@ -14,6 +15,7 @@ import {
   SealedConfigBackups,
   type SealedConfigBackupLedger,
 } from '../config-backup'
+import { observeStorageWrites } from '../storage'
 import { terminalConfigPath } from './adapters'
 import { ProviderLibrary } from './library'
 import { AgentProviderManager } from './manager'
@@ -42,6 +44,15 @@ const homes: string[] = []
 afterEach(async () => {
   for (const home of homes.splice(0)) await rm(home, { recursive: true, force: true })
 })
+
+function onNextLedgerWrite(ledger: string, run: () => void) {
+  const stop = observeStorageWrites(path.dirname(ledger), ({ file }) => {
+    if (file !== ledger) return
+    stop()
+    run()
+  })
+  onTestFinished(stop)
+}
 
 async function terminalOf(agentId: 'claude-code' | 'pi', own?: object) {
   const home = await mkdtemp(path.join(tmpdir(), 'terminal-credentials-'))
@@ -99,6 +110,7 @@ async function terminalOf(agentId: 'claude-code' | 'pi', own?: object) {
   return {
     file,
     ledger,
+    copies,
     port,
     warnings,
     rotateBackupKey: () => {
@@ -334,7 +346,21 @@ describe('a provider in the terminal configuration of Claude Code', () => {
     expect(await terminal.read()).toEqual({ env, apiKeyHelper: 'another-helper' })
   })
 
-  it.each([true, false])('rolls back a failed takeover (existing file: %s)', async (exists) => {
+  it.each([false, true])('drops a matching token at a new URL (rewrite: %s)', async (rewrite) => {
+    const terminal = await terminalOf('claude-code', {
+      env: { ANTHROPIC_BASE_URL: LOCAL, ANTHROPIC_AUTH_TOKEN: KEY },
+    })
+    const id = await terminal.add(REMOTE, { authKind: 'bearer', key: KEY })
+    await terminal.write(id)
+    const current = await terminal.read()
+    current.env.ANTHROPIC_CUSTOM_HEADERS = 'x-user: edited'
+    await writeFile(terminal.file, JSON.stringify(current))
+    if (rewrite) await terminal.choose(id, 'model-b')
+    await terminal.takeBack(id)
+    expect(await terminal.read()).toEqual({ env: { ANTHROPIC_CUSTOM_HEADERS: 'x-user: edited' } })
+  })
+
+  it.each([true, false])('never writes before the ledger (existing file: %s)', async (exists) => {
     const terminal = await terminalOf('claude-code', exists ? OWN : undefined)
     const id = await terminal.add(REMOTE, { authKind: 'bearer', key: KEY })
     const manager = terminal.manager()
@@ -343,15 +369,38 @@ describe('a provider in the terminal configuration of Claude Code', () => {
     const backups = await manager.listTerminalBackups('claude-code')
     // Block the ledger write after it has been loaded.
     await mkdir(terminal.ledger)
+    let during: string | null | undefined
+    onNextLedgerWrite(terminal.ledger, () => {
+      during = existsSync(terminal.file) ? readFileSync(terminal.file, 'utf8') : null
+    })
     await expect(terminal.write(id)).rejects.toThrow('Could not save the terminal config takeover')
+    expect(during).toBe(before)
     expect(await readTextIfExists(terminal.file)).toBe(before)
     expect(manager.getConfig('claude-code')).toEqual(config)
     expect(await manager.listTerminalBackups('claude-code')).toEqual(backups)
+    if (exists) expect(await readdir(terminal.copies)).toEqual([])
 
     await rm(terminal.ledger, { recursive: true })
     await terminal.write(id)
     await terminal.takeBack(id)
     expect(await terminal.read()).toEqual(exists ? OWN : {})
+  })
+
+  it('restores the ledger when the config cannot be replaced', async () => {
+    const terminal = await terminalOf('claude-code', OWN)
+    const id = await terminal.add(REMOTE, { authKind: 'bearer', key: KEY })
+    await terminal.write(id)
+    const before = await readFile(terminal.ledger, 'utf8')
+    const backups = await terminal.manager().listTerminalBackups('claude-code')
+    const copies = await readdir(terminal.copies)
+    onNextLedgerWrite(terminal.ledger, () => {
+      renameSync(terminal.file, terminal.file + '.original')
+      mkdirSync(terminal.file)
+    })
+    await expect(terminal.choose(id, 'model-b')).rejects.toThrow()
+    expect(await readFile(terminal.ledger, 'utf8')).toBe(before)
+    expect(await terminal.manager().listTerminalBackups('claude-code')).toEqual(backups)
+    expect(await readdir(terminal.copies)).toEqual(copies)
   })
 
   it('restores the whole group after 25 changes and a restart', async () => {
