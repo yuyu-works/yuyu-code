@@ -97,7 +97,7 @@ import {
   waitingForDownload,
   type PendingApply,
 } from './pending-apply'
-import { matchPluginIds, otherPluginEntry, pluginAt, withSyncedSource } from './plugin-ids'
+import * as pluginIds from './plugin-ids'
 import { approvalIdFor, ExecutableApprovalGate, inspectExecutableCandidate } from './gate'
 import {
   noteLocalChoices,
@@ -982,7 +982,7 @@ function exportedItem(
   domain: CollectionDomain,
   itemId: string,
 ): unknown {
-  if (domain === 'plugins') return pluginAt(exported.plugins, itemId)
+  if (domain === 'plugins') return pluginIds.pluginAt(exported.plugins, itemId)
   const items = exported[domain] as Record<string, unknown>
   return Object.hasOwn(items, itemId) ? items[itemId] : undefined
 }
@@ -1375,6 +1375,7 @@ export class ConfigSyncManager {
         this.rereadLaterFields(isNoted ? parsed.laterFields : undefined)
         for (const entry of Object.values(this.state.items)) {
           const { record } = entry
+          pluginIds.normalizePluginRecord(record)
           const names: string[] = []
           if (record.domain === 'optional' && omitLegacyHeaders(record.value, names)) {
             const wasClean = record.baseChecksum === record.checksum
@@ -2984,7 +2985,7 @@ export class ConfigSyncManager {
       if (this.cursorResetVersion === handledCursorResetVersion) this.pendingCursorReset = false
       committed = true
 
-      matchPluginIds(latest.exported, round.state.items)
+      pluginIds.matchPluginIds(latest.exported, round.state.items)
       this.reconcileLocal(round, latest, { includeUnknown: true })
       const pushStopped = await this.pushChanges(round, latest)
       this.collectIssues(round, latest)
@@ -3263,7 +3264,7 @@ export class ConfigSyncManager {
     this.checkLive()
     if (raw.optional?.botOwner?.hostId) this.localHostId = raw.optional.botOwner.hostId
     const exported = exportPortableWorkspace(raw, this.providerOptions)
-    matchPluginIds(exported, state.items)
+    pluginIds.matchPluginIds(exported, state.items)
     const settings = (raw.settings ?? {}) as Record<string, unknown>
     const unset = new Set([...(raw.unsetSettings ?? []), ...(state.retaken ?? [])])
     // An account of this computer alone is chosen for these, which says nothing about the others.
@@ -4159,7 +4160,7 @@ export class ConfigSyncManager {
     const key = itemKey(domain, itemId)
     const existing = state.items[key]
     const localValue = exportedItem(local.exported, domain, itemId)
-    if (domain === 'plugins' && otherPluginEntry(itemId, state.items)) {
+    if (domain === 'plugins' && pluginIds.otherPluginEntry(itemId, state.items)) {
       delete state.items[key]
       return 'merged'
     }
@@ -5470,7 +5471,7 @@ export class ConfigSyncManager {
         ) {
           continue
         }
-        if (entry.pendingApply) {
+        if (entry.pendingApply && !wasUninstalled(entry.record, local.exported)) {
           // Hold the conflict even while the clear is being written. Only the
           // local choice needs proof of deletion. A first import still retries.
           if (
@@ -6047,7 +6048,7 @@ export class ConfigSyncManager {
     }
 
     assertNoSensitiveLeak(value, `incoming sync item ${domain}`)
-    return domain === 'plugins' ? withSyncedSource(value) : value
+    return domain === 'plugins' ? pluginIds.withSyncedSource(value) : value
   }
 
   private addIssue(
@@ -6200,6 +6201,10 @@ export class ConfigSyncManager {
       else if (!this.isLeftOut(round, key)) (deleted ? deletions : uploads).push(entry)
     }
 
+    const canWrite = (entry: PersistedItemState) => this.isDue(state, local, entry)
+    const copies = pluginIds.duplicates(state.items, local.exported, this.options, canWrite)
+    uploads.push(...copies.keys())
+
     // A key goes after the addresses it was given for, and only if they were taken.
     const keysLast = (a: PersistedItemState, b: PersistedItemState): number =>
       Number(a.record.domain === 'secrets') - Number(b.record.domain === 'secrets')
@@ -6327,6 +6332,10 @@ export class ConfigSyncManager {
       })
       if (stopped) return stopped
     }
+    const retired = await pluginIds.retire(copies, state.items, (copy) =>
+      this.pushDeletion(round, copy, copy.record),
+    )
+    if (retired) return retired
     for (const [groupId, notice] of notices) {
       const known = state.noticeGroups[groupId]
       if (unreadable.has(groupId) || (known?.notice.id === notice.id && !known.pendingUpload))

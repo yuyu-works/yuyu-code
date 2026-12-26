@@ -349,13 +349,99 @@ it.each([MIXED, FOLDER])('keeps a remote uninstall under its old id for %s', asy
   expect(live()).toEqual([])
 })
 
-it.each([MIXED, FOLDER])('joins with %s already installed without writing a second id', async (url) => {
-  const { a, b, gateway, live, settle } = await legacyPair(url)
-  await b.host().install(url)
+it.each([MIXED, FOLDER])(
+  'joins with %s already installed without writing a second id',
+  async (url) => {
+    const { a, b, gateway, live, settle } = await legacyPair(url)
+    await b.host().install(url)
+    const writes = gateway.writes('acc', 'plugins')
+    await settle(b, a)
+    expect(live()).toEqual([encodeSyncItemId(`github:${url}`)])
+    expect(gateway.writes('acc', 'plugins')).toEqual(writes)
+  },
+)
+
+it('converges after both computers upgrade with two old ids for one plugin', async () => {
+  const { a, b, gateway, live, settle } = await legacyPair(MIXED, `${REVIEW_KIT}.git`)
+  expect(live()).toHaveLength(2)
+  await settle()
+  expect(live()).toHaveLength(1)
   const writes = gateway.writes('acc', 'plugins')
-  await settle(b, a)
-  expect(live()).toEqual([encodeSyncItemId(`github:${url}`)])
+  await settle()
   expect(gateway.writes('acc', 'plugins')).toEqual(writes)
+  const [plugin] = await a.host().plugins.list()
+  const id = plugin!.id
+  await a.host().plugins.setSetting(id, 'team', 'blue')
+  await settle()
+  expect((await b.host().plugins.list())[0]?.values).toEqual({ team: 'blue' })
+  await b.host().plugins.setSetting(id, 'team', 'red')
+  await settle(b, a)
+  expect((await a.host().plugins.list())[0]?.values).toEqual({ team: 'red' })
+  await a.host().plugins.uninstall(id)
+  await settle()
+  expect(await a.names()).toEqual([])
+  expect(await b.names()).toEqual([])
+  expect(live()).toEqual([])
+})
+
+it.each(['put', 'delete'])('keeps both old ids until a failed %s can be retried', async (step) => {
+  const { a, b, gateway, live, settle } = await legacyPair(MIXED, `${REVIEW_KIT}.git`)
+  gateway.fault = (request) =>
+    request.step === step ? { status: 400, error: 'invalid_request' } : null
+  await a.sync.sync()
+  expect(live()).toHaveLength(2)
+  gateway.fault = null
+  await settle()
+  expect(live()).toHaveLength(1)
+  for (const each of [a, b]) {
+    expect(each.removed).toEqual([])
+    expect(await each.names()).toEqual(['review-kit'])
+  }
+})
+
+it('keeps one of two old ids when two upgrades overlap', async () => {
+  const { a, b, gateway, live, settle } = await legacyPair(MIXED, `${REVIEW_KIT}.git`)
+  gateway.before = async ({ step }) => {
+    if (step !== 'delete') return
+    gateway.before = null
+    expect(await b.sync.sync()).toMatchObject({ status: 'ok', conflicts: [] })
+  }
+  await settle()
+  expect(gateway.before).toBeNull()
+  expect(live()).toHaveLength(1)
+  for (const each of [a, b]) {
+    expect(each.removed).toEqual([])
+    expect(await each.names()).toEqual(['review-kit'])
+  }
+})
+
+it('removes both old ids when uninstalled before the first sync after upgrade', async () => {
+  const { a, b, live, settle } = await legacyPair(MIXED, `${REVIEW_KIT}.git`)
+  const [plugin] = await b.host().plugins.list()
+  await b.host().plugins.uninstall(plugin!.id)
+  await settle(b, a)
+  expect(live()).toEqual([])
+  expect(await a.names()).toEqual([])
+  expect(await b.names()).toEqual([])
+})
+
+it('keeps the plugin when only one of two old ids disappears', async () => {
+  const { a, gateway, live } = await legacyPair(MIXED, `${REVIEW_KIT}.git`)
+  const backend = gatewayBackend(gateway, 'acc', 'dev-b')
+  const itemId = encodeSyncItemId(`github:${MIXED}`)
+  const { generation, keyId } = gateway.vault('acc')
+  const removed = await backend.delete({
+    domain: 'plugins',
+    itemId,
+    vaultGeneration: generation,
+    keyId: keyId!,
+    ifMatch: gateway.item('acc', itemId).etag,
+  })
+  expect(removed.ok).toBe(true)
+  expect(await a.sync.sync()).toMatchObject({ status: 'ok', conflicts: [] })
+  expect(await a.names()).toEqual(['review-kit'])
+  expect(a.removed).toEqual([])
+  expect(live()).toHaveLength(1)
 })
 
 it('remembers an unsynced uninstall when the rest of the list is lost', async () => {

@@ -1,30 +1,43 @@
+import { encodeSyncItemId } from '@shared/config-sync'
 import { canonicalPluginId, syncedGithubSource } from '@shared/plugin-sync-id'
+import type { SyncRunResult } from './manager'
+import { computeSyncChecksum, type CollectionItemRecord } from './merge'
+import { clearPendingApply, type PendingApply } from './pending-apply'
 import type { ExportedSyncItems } from './provider'
 
-type Tracked = Readonly<
-  Record<string, { record: { domain: string; itemId: string; deleted?: boolean } }>
->
+interface PluginEntry extends PendingApply {
+  record: CollectionItemRecord
+  etag: string | null
+  remoteItemId?: string
+  pendingUpload?: boolean
+  conflictHold?: boolean
+  gated?: boolean
+}
+
+type Tracked = Readonly<Record<string, PluginEntry>>
+
+function priority(entry: PluginEntry, here: string): number {
+  if (entry.record.deleted) return 0
+  if (entry.pendingApplyReason === 'not_visible') return 1
+  return entry.record.itemId === here ? 3 : 2
+}
 
 /** The two reads around a remote uninstall must agree even after its entry became a tombstone. */
 export function matchPluginIds(exported: ExportedSyncItems, items: Tracked): void {
   const { plugins, untouchedPlugins } = exported
   const local = new Map(Object.keys(plugins).map((id) => [canonicalPluginId(id), id]))
   if (!local.size) return
-  const matches = new Map<string, Tracked[string]['record']>()
-  for (const { record } of Object.values(items)) {
+  const matches = new Map<string, PluginEntry>()
+  for (const entry of Object.values(items)) {
+    const { record } = entry
     if (record.domain !== 'plugins') continue
     const here = local.get(canonicalPluginId(record.itemId))
     if (!here) continue
     const current = matches.get(here)
-    if (
-      !current ||
-      (current.deleted && !record.deleted) ||
-      (current.deleted === record.deleted && record.itemId === here)
-    ) {
-      matches.set(here, record)
-    }
+    if (!current || priority(entry, here) > priority(current, here)) matches.set(here, entry)
   }
-  for (const [here, { itemId: id }] of matches) {
+  for (const [here, { record }] of matches) {
+    const id = record.itemId
     if (here === id) continue
     plugins[id] = { ...plugins[here]!, id }
     delete plugins[here]
@@ -35,7 +48,8 @@ export function matchPluginIds(exported: ExportedSyncItems, items: Tracked): voi
 /** Compare the same plugin under the requested key on both sides of the merge. */
 export function pluginAt(plugins: ExportedSyncItems['plugins'], id: string) {
   if (Object.hasOwn(plugins, id)) return plugins[id]
-  const local = plugins[canonicalPluginId(id)]
+  const canonical = canonicalPluginId(id)
+  const local = Object.values(plugins).find((plugin) => canonicalPluginId(plugin.id) === canonical)
   return local && { ...local, id }
 }
 
@@ -48,6 +62,17 @@ export function withSyncedSource(value: unknown): unknown {
   return url === source.url ? value : { ...item, source: { ...source, url } }
 }
 
+/** Normalize the saved baseline too, without marking an unsent local edit as synced. */
+export function normalizePluginRecord(record: CollectionItemRecord): void {
+  if (record.domain !== 'plugins' || record.deleted) return
+  const value = withSyncedSource(record.value)
+  if (value === record.value) return
+  const checksum = computeSyncChecksum(value)
+  if (record.baseChecksum === record.checksum) record.baseChecksum = checksum
+  record.value = value
+  record.checksum = checksum
+}
+
 /** Retiring one of two cloud keys must not uninstall the one plugin they refer to. */
 export function otherPluginEntry(id: string, items: Tracked): boolean {
   const canonical = canonicalPluginId(id)
@@ -58,4 +83,63 @@ export function otherPluginEntry(id: string, items: Tracked): boolean {
       record.itemId !== id &&
       canonicalPluginId(record.itemId) === canonical,
   )
+}
+
+/**
+ * Two old clients stored the very same install twice. Each recognized its own key and marked
+ * the other as not visible. Keep the other's key: an older peer still uses it for uninstall.
+ * Refresh it conditionally first so two upgrades cannot each delete the other's last copy.
+ */
+export function duplicates<T extends PluginEntry>(
+  items: Record<string, T>,
+  exported: ExportedSyncItems,
+  { deviceId }: { deviceId: string },
+  canWrite: (entry: T) => boolean,
+): Map<T, T> {
+  const duplicates = new Map<T, T>()
+  const local = new Map(Object.keys(exported.plugins).map((id) => [canonicalPluginId(id), id]))
+  if (!local.size) return duplicates
+  for (const other of Object.values(items)) {
+    const { domain, itemId, deleted } = other.record
+    if (domain !== 'plugins' || deleted || other.pendingApplyReason !== 'not_visible') continue
+    const here = local.get(canonicalPluginId(itemId))
+    if (!here || here === itemId) continue
+    const own = items[`plugins\0${here}`]
+    if (!own || own.record.deviceId !== deviceId || own.pendingApply) continue
+    if (
+      ![own, other].every(
+        (entry) =>
+          entry.etag &&
+          !entry.pendingUpload &&
+          !entry.gated &&
+          !entry.conflictHold &&
+          entry.remoteItemId === encodeSyncItemId(entry.record.itemId) &&
+          entry.record.checksum === entry.record.baseChecksum &&
+          entry.record.checksum ===
+            computeSyncChecksum(pluginAt(exported.plugins, entry.record.itemId)),
+      )
+    )
+      continue
+    const keep = { ...other, pendingUpload: true }
+    clearPendingApply(keep)
+    if (canWrite(keep) && canWrite({ ...own, pendingUpload: true })) duplicates.set(keep, own)
+  }
+  return duplicates
+}
+
+/** A failed refresh or conditional delete leaves the old key and its baseline intact. */
+export async function retire<T extends PluginEntry>(
+  copies: Map<T, T>,
+  items: Record<string, T>,
+  remove: (copy: T) => Promise<SyncRunResult | null>,
+): Promise<SyncRunResult | null> {
+  for (const [keep, old] of copies) {
+    if (keep.pendingUpload) continue
+    items[`plugins\0${keep.record.itemId}`] = keep
+    const copy = { ...old }
+    const stopped = await remove(copy)
+    if (stopped) return stopped
+    if (copy.etag === null) delete items[`plugins\0${old.record.itemId}`]
+  }
+  return null
 }
