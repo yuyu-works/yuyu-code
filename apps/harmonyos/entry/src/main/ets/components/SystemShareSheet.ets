@@ -23,6 +23,7 @@ import type {
 } from '@yuyu/kit';
 import { TOP_INSET_KEY, BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import type { AppStore } from '../state/AppStore';
+import type { LiveAgent } from '../state/LiveSessions';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { scaledFont } from '../theme/Typography';
@@ -64,6 +65,8 @@ export struct SystemShareSheet {
   @State projectPath: string = '';
   @State projects: Project[] = [];
   @State showAllProjects: boolean = false;
+  @State private selectedAgentId: string = '';
+  private agentByHost: Map<string, string> = new Map();
   @State projectStatus: string = '';
   private projectRequest: number = 0;
   private active: boolean = false;
@@ -113,6 +116,9 @@ export struct SystemShareSheet {
     this.projectPath = '';
     this.projects = [];
     this.showAllProjects = false;
+    this.selectedAgentId = '';
+    this.agentByHost.clear();
+    if (item?.hostId && item.agentId) this.agentByHost.set(item.hostId, item.agentId);
     this.projectStatus = '';
     this.newSession = item?.newSession ?? false;
     this.selectDefaultTarget();
@@ -122,10 +128,11 @@ export struct SystemShareSheet {
   private rememberShare(): boolean {
     const item = this.saved(this.shownPayloadId);
     if (!item) return false;
-    if (item.note === this.noteText && item.hostId === this.selectedHostId &&
+    const agentId = this.pickedAgentId();
+    if (item.note === this.noteText && item.hostId === this.selectedHostId && item.agentId === agentId &&
       item.projectPath === this.projectPath && item.newSession === this.newSession) return true;
     const ok = this.save({ owner: item.owner, payload: item.payload, note: this.noteText,
-      hostId: this.selectedHostId, projectPath: this.projectPath, newSession: this.newSession });
+      hostId: this.selectedHostId, projectPath: this.projectPath, newSession: this.newSession, agentId });
     if (!ok) this.submitError = this.copy().shareNotStored;
     return ok;
   }
@@ -135,6 +142,9 @@ export struct SystemShareSheet {
     const request = ++this.projectRequest;
     this.newSession = true;
     this.selectedHostId = hostId;
+    const options = hostId && this.store.hasSharedDraft(this.shownPayloadId)
+      ? this.store.draftOptions(this.store.newDraftKey(this.shownPayloadId)) : undefined;
+    this.selectedAgentId = this.agentByHost.get(hostId) ?? (options?.hostId === hostId ? options.agentId ?? '' : '');
     this.projectPath = restore;
     this.projects = [];
     this.showAllProjects = false;
@@ -145,6 +155,7 @@ export struct SystemShareSheet {
       return;
     }
     this.projectStatus = 'loading';
+    if (this.store.hostAgentsByHost[hostId] === undefined) void this.store.refreshHostAgents(hostId);
     try {
       const list = await this.store.listProjects(hostId, true);
       if (!this.active || this.projectRequest !== request) return;
@@ -190,6 +201,38 @@ export struct SystemShareSheet {
     this.projectPath = path;
     this.submitError = '';
     this.rememberShare();
+  }
+
+  private projectAgents(): LiveAgent[] {
+    return this.store.hostAgentsByHost[this.selectedHostId] ?? [];
+  }
+
+  private pickedAgentId(): string | undefined {
+    if (!this.newSession) return undefined;
+    // Only the editor's fresh list can establish that a saved choice is gone.
+    return this.selectedAgentId || (this.projectPath ? this.projectAgents()[0]?.id : undefined);
+  }
+
+  private pickedAgentName(): string {
+    const id = this.pickedAgentId();
+    return this.projectAgents().find((agent: LiveAgent): boolean => agent.id === id)?.name || id || '';
+  }
+
+  private agentMenu(): MenuElement[] {
+    const request = this.projectRequest;
+    const path = this.projectPath;
+    return this.projectAgents().map((agent: LiveAgent): MenuElement => ({
+      value: agent.name || agent.id,
+      action: (): void => {
+        if (!this.active || this.submitting || this.store.sharesBlocked || !this.newSession ||
+          request !== this.projectRequest || path !== this.projectPath || !this.store.isHostConnected(this.selectedHostId) ||
+          !this.projectAgents().some((a: LiveAgent): boolean => a.id === agent.id)) return;
+        this.selectedAgentId = agent.id;
+        this.agentByHost.set(this.selectedHostId, agent.id);
+        this.submitError = '';
+        this.rememberShare();
+      },
+    }));
   }
 
   private projectNotice(): string {
@@ -617,6 +660,28 @@ export struct SystemShareSheet {
   }
 
   @Builder
+  private AgentChoice() {
+    Row({ space: 6 }) {
+      Text(this.copy().shareAgent)
+        .fontSize(scaledFont(13, this.store.textSizeIndex))
+        .fontColor(this.palette.ink2);
+      Text(this.pickedAgentName())
+        .fontSize(scaledFont(14, this.store.textSizeIndex))
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.palette.control)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .flexShrink(1);
+      YuyuIcon({ icon: 'chevron-down', iconSize: 14, tint: this.palette.control });
+    }
+    .constraintSize({ minHeight: 44, maxWidth: '100%' })
+    .padding({ left: 10, right: 10 })
+    .borderRadius(12)
+    .backgroundColor(this.palette.controlTint)
+    .bindMenu(this.agentMenu());
+  }
+
+  @Builder
   private ProjectRows($$: ShareProjects) {
     if ($$.rows.length > 0) {
       Column({ space: 8 }) {
@@ -648,6 +713,9 @@ export struct SystemShareSheet {
             if (!this.newSession) void this.loadProjects(row.host.id, row.project.path);
             else if (this.selectedHostId === row.host.id) this.pickProject(row.project.path);
           });
+          if (this.newSession && this.projectPath === row.project.path && this.projectAgents().length > 1) {
+            this.AgentChoice();
+          }
         }, (row: ShareProject): string => JSON.stringify([row.host.id, row.host.name, row.project.path,
           row.project.name, this.newSession, this.projectPath]));
         if (!this.showAllProjects && $$.rows.length > RECENT_PROJECT_COUNT) {

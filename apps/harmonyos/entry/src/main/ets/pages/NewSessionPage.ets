@@ -140,6 +140,7 @@ export struct NewSessionPage {
   @Prop initialNoProject: boolean = false;
   @Prop initialWorkflowId: string = '';
   @Prop shareId: string = '';
+  onShareAgentChange: (agentId: string) => boolean = () => false;
   @Prop inbox: PendingSystemShare[] = [];
   onResumeShare: (id: string, hostId?: string, path?: string) => void = () => {};
   @State sharedTiles: DraftTile[] = [];
@@ -388,7 +389,7 @@ export struct NewSessionPage {
   }
 
   /** Puts back what was chosen for the draft, as far as this computer still offers it. */
-  private restoreOptions(): void {
+  private restoreOptions(shareAgentId?: string): void {
     const saved = this.savedOptions();
     if (saved === undefined || saved.hostId !== this.hostId) return;
     const route = this.currentRoleDraft();
@@ -409,6 +410,8 @@ export struct NewSessionPage {
     if (saved.worktree !== undefined && saved.projectPath !== undefined && saved.projectPath === this.project()?.path) {
       this.worktreeChoice = { mode: saved.worktree.mode, base: saved.worktree.base, branch: saved.worktree.branch };
     }
+    // A new choice on the share sheet supersedes the previous agent and its provider and options.
+    if (shareAgentId && saved.agentId !== shareAgentId) return;
     if (saved.agentId === undefined || !this.agents.some((a: LiveAgent): boolean => a.id === saved.agentId)) return;
     this.agentId = saved.agentId;
     this.picks = new Map<string, string | boolean>(Object.entries(saved.picks ?? {}));
@@ -779,9 +782,16 @@ export struct NewSessionPage {
           this.onResumeShare(this.shareId, id, this.initialProjectPath);
           return;
         }
-        const preferred = this.defaultAgentIdFor(id);
+        const picked = this.store.shareTarget(this.shareId, id, this.initialProjectPath)?.agentId;
+        const preferred = picked || this.defaultAgentIdFor(id);
         this.agentId = agents.find((a: LiveAgent): boolean => a.id === preferred)?.id ?? agents[0]?.id ?? '';
-        this.restoreOptions();
+        if (picked && picked !== this.agentId) {
+          const hs = homeNewSessionStrings(this.lang());
+          this.agentSwitchNote = (this.agentId ? hs.agentNotOnHostSwitched : hs.agentNotOnHostNone)
+            .replace('{prev}', picked).replace('{host}', this.host()?.name ?? id)
+            .replace('{next}', agents[0]?.name ?? this.agentId);
+        }
+        this.restoreOptions(picked);
         this.finishHostLoad();
         return;
       }
@@ -936,7 +946,7 @@ export struct NewSessionPage {
     }
     const ordered = this.pickerAgents(this.agents, (a: LiveAgent): string => a.id);
     const agent = roleAgent(role.suggests.agent, ordered.map((a: LiveAgent): string => a.id));
-    if (agent !== undefined && agent !== this.agentId) void this.chooseAgent(agent);
+    if (agent !== undefined && !this.chooseAgent(agent)) return;
     this.selectedRole = chooseSessionRole(this.hostId, role);
   }
 
@@ -998,8 +1008,19 @@ export struct NewSessionPage {
     }
   }
 
-  private async chooseAgent(agentId: string): Promise<void> {
-    if (agentId === this.agentId || this.starting) return;
+  private chooseAgent(agentId: string): boolean {
+    if (agentId === this.agentId) return true;
+    if (this.starting) return false;
+    if (this.shareId) {
+      if (!this.visible || !this.shareCurrent() ||
+        !this.agents.some((a: LiveAgent): boolean => a.id === agentId)) return false;
+      if (!this.onShareAgentChange(agentId)) {
+        this.failed = true;
+        this.shareFailure = personalAgentCopy(this.lang()).shareNotStored;
+        return false;
+      }
+      this.clearStartFailure();
+    }
     this.selectedRole = null;
     this.discardCurrentPrepared(this.hostId);
     this.agentId = agentId;
@@ -1008,6 +1029,7 @@ export struct NewSessionPage {
     this.draftProviderSet = false;
     this.draftProvider = null;
     void this.prepare();
+    return true;
   }
 
   private async chooseProject(path: string | null): Promise<void> {
