@@ -9,8 +9,26 @@ struct PairingFile: Sendable {
     let publicKey: Data?
     let pairing: UUID
 
-    init(_ host: KnownHost, pairing: UUID) throws {
-      bytes = try JSONEncoder().encode(host)
+    init(_ host: KnownHost, pairing: UUID, preserving previous: Entry? = nil) throws {
+      var updated = try JSONEncoder().encode(host)
+      if let original = previous?.bytes,
+        let start = original.firstIndex(of: UInt8(ascii: "{")), let end = original.lastIndex(of: UInt8(ascii: "}"))
+      {
+        // Keep unknown fields byte for byte. A known optional field omitted by the encoder was cleared.
+        updated.removeLast()
+        for field in PairingFile.elements(original[(start + 1)..<end]) {
+          if let colon = field.firstIndex(of: UInt8(ascii: ":")),
+            let key = try? JSONDecoder().decode(String.self, from: field[..<colon]),
+            KnownHost.recognizes(key)
+          {
+            continue
+          }
+          updated.append(UInt8(ascii: ","))
+          updated.append(field)
+        }
+        updated.append(UInt8(ascii: "}"))
+      }
+      bytes = updated
       self.host = host
       publicKey = host.publicKey
       self.pairing = pairing

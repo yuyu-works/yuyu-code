@@ -1249,7 +1249,7 @@ final class AppModel {
       return step
     } catch {
       pairingSaveFailed = true
-      return .failed(.storage)
+      return .failed(KnownHostStore.isOutOfSpace(error) ? .outOfSpace : .storage)
     }
   }
 

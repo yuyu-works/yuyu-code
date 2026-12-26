@@ -214,7 +214,7 @@ struct AccountPairingAlert {
   var title: Text {
     let model = UIDevice.current.model
     return switch failure {
-    case .storage: Text("The pairing could not be stored on this device.", tableName: "Yuyu")
+    case .storage, .outOfSpace: Text("The pairing could not be stored on this device.", tableName: "Yuyu")
     case .rejected: Text("\(name) did not add this \(model).")
     case .void: Text("\(name) did not add this \(model).")
     case .otherAccount: Text("\(name) belongs to another Kettu account")
@@ -225,6 +225,7 @@ struct AccountPairingAlert {
   var message: Text {
     let model = UIDevice.current.model
     return switch failure {
+    case .outOfSpace: Text("Free up space on this device and try again.", tableName: "Yuyu")
     case .storage:
       Text(
         "The list of paired computers couldn't be read or updated. Check Computers, then try again.", tableName: "Yuyu")
