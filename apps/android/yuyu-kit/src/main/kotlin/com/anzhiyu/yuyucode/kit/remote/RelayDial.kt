@@ -176,6 +176,7 @@ internal suspend fun RemoteChannel.RelayAccess.dial(
     plan: suspend () -> Pair<List<RelayEndpoint>, RelayRoutingMode>,
     clock: RelayTokenWait = RelayTokenWait(),
     waiting: (Boolean) -> Unit = {},
+    autoStaggerMs: Long = staggerMs,
     tierStaggerMs: Long = Relay.PRIORITY_TIER_STAGGER_MS,
     isCoolingDown: (String) -> Boolean = { false },
     attempted: (String, RelayAttempt, Boolean) -> Unit = { _, _, _ -> },
@@ -185,22 +186,26 @@ internal suspend fun RemoteChannel.RelayAccess.dial(
     }
     var shared = credential(null)
     var refreshed = false
+    var expiredResult: RelayDialResult = RelayDialResult.Unreachable
     while (true) {
         currentCoroutineContext().ensureActive()
         val (endpoints, mode) = plan()
         val result = RelayDial.dial(
             relays = endpoints, id = id, shared = shared, timeoutMs = timeoutMs,
-            staggerMs = staggerMs, mode = mode, tierStaggerMs = tierStaggerMs,
+            staggerMs = autoStaggerMs, mode = mode, tierStaggerMs = tierStaggerMs,
+            expiredResult = expiredResult,
             isCoolingDown = isCoolingDown, allowed = { canUseOfficial }, regions = regions, open = open,
             attempted = { origin, attempt -> attempted(origin, attempt, endpoints.any { it.origin == origin && it.sendsToken }) },
         )
         val refused = result is RelayDialResult.Forbidden ||
             (result is RelayDialResult.Refused && result.refusal == RelayRefusal.UNAUTHORIZED)
         val current = shared.given
-        if (refused && !refreshed && current != null && canUseOfficial) {
+        if (refused && !refreshed && current != null && canUseOfficial && clock.remainingMs(timeoutMs) > 0) {
             val renewal = credential(current)
             val fresh = renewal.value()
             if (fresh != null && fresh != current) {
+                // Rebuilding the plan can use up the last of the dial budget before any retry starts.
+                expiredResult = result
                 shared = renewal
                 refreshed = true
                 continue
@@ -291,8 +296,10 @@ object RelayDial {
         regions: RelayRegionService?,
         open: (String, String?) -> RelaySocket,
         attempted: (String, RelayAttempt) -> Unit,
+        expiredResult: RelayDialResult = RelayDialResult.Unreachable,
     ): RelayDialResult {
-        if (relays.isEmpty() || shared.clock.remainingMs(timeoutMs) <= 0) return RelayDialResult.Unreachable
+        if (shared.clock.remainingMs(timeoutMs) <= 0) return expiredResult
+        if (relays.isEmpty()) return RelayDialResult.Unreachable
 
         val priorityTiers: List<List<RelayEndpoint>>? = if (mode == RelayRoutingMode.PRIORITY) {
             buildPriorityTiers(relays, isCoolingDown)

@@ -3,6 +3,7 @@ package com.anzhiyu.yuyucode.kit.remote
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
@@ -10,6 +11,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -443,6 +446,59 @@ class ConnectionRelayP0Test {
     }
 
     @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `QR pairing starts the own relay beside two pending official routes without a stagger`() = runTest {
+        val main = "https://main.relay.test"
+        val key = NoiseKeyPair.generate()
+        val secret = ByteArray(32) { (it + 7).toByte() }
+        val own = OwnRelayEndpoint(url = "https://own.example.com")
+        for (mode in listOf(RelayRoutingMode.AUTO, RelayRoutingMode.PRIORITY)) {
+            val relay = HostRelay(
+                id = Relay.hostId(key.publicKey), urls = listOf("https://east.relay.test", main), own = own,
+                policy = RelayPolicy(mode = mode, order = listOf("community", "own:${own.url}")),
+            )
+            assertEquals(2, Relay.relays(relay, main, null).size)
+            val pending = CompletableDeferred<String?>()
+            val (client, host) = MemoryTransport.pair()
+            backgroundScope.launch { serveHost(key, host, psk = secret, relay = relay)() }
+            var asked = 0
+            var ownOnly = false
+            val channel = RemoteChannel(
+                pairingCode = PairingCode.create(key.publicKey, secret, emptyList(), relay),
+                device = PairingDevice("Pixel", "Pixel"),
+                clientProvider = { ClientInfo(version = "0.2.0") },
+                deviceKey = { NoiseKeyPair.generate() },
+                relay = RemoteChannel.RelayAccess(
+                    main = main,
+                    token = { asked++; pending.await() },
+                    open = { url, _ ->
+                        BridgedRelaySocket(
+                            onConnectText = { text ->
+                                ownOnly = "own.example.com" in url && text == Relay.connectMessage(null)
+                            },
+                            mem = client,
+                        )
+                    },
+                ),
+                nowMonotonicMs = { testScheduler.currentTime },
+                dispatcher = StandardTestDispatcher(testScheduler),
+            )
+            try {
+                val start = testScheduler.currentTime
+                val paired = withTimeout(1_000) { channel.pair() }
+                assertEquals("TestMac", paired.name)
+                assertEquals(start, testScheduler.currentTime)
+                assertEquals(1, asked)
+                assertTrue(ownOnly)
+            } finally {
+                channel.stop()
+                pending.complete(null)
+                host.close()
+            }
+        }
+    }
+
+    @Test
     fun `pairing races fastest active verified official regions including pinned bare-IP nodes`() = runBlocking {
         withHostScope { hostScope, makePair ->
         val dir = Files.createTempDirectory("kettu-pair-regions").toFile()
@@ -507,7 +563,7 @@ class ConnectionRelayP0Test {
                 )
                 val code = PairingCode.create(hostKey.publicKey, secret, emptyList(), dualRelay)
 
-                val openedCalls = CopyOnWriteArrayList<Triple<String, String?, String>>()
+                val openedCalls = CopyOnWriteArrayList<Triple<String, String?, Boolean>>()
                 val channel = RemoteChannel(
                     pairingCode = code,
                     device = PairingDevice("Pixel", "Pixel 9"),
@@ -525,13 +581,15 @@ class ConnectionRelayP0Test {
                                 val (devEnd, hostEnd) = makePair()
                                 hostScope.launch { serveHost(hostKey, hostEnd, psk = secret, relay = dualRelay)() }
                                 BridgedRelaySocket(
-                                    onConnectText = { text -> openedCalls.add(Triple(url, pin, text)) },
+                                    onConnectText = { text ->
+                                        openedCalls.add(Triple(url, pin, text == Relay.connectMessage(nodeToken("sh-1"))))
+                                    },
                                     mem = devEnd,
                                 )
                             } else {
                                 object : RelaySocket {
                                     override suspend fun open() {
-                                        openedCalls.add(Triple(url, pin, ""))
+                                        openedCalls.add(Triple(url, pin, false))
                                         throw RelaySocketClosedException(RelayRefusal.OFFLINE.closeCode)
                                     }
                                     override fun send(message: RelaySocketMessage) = Unit
@@ -547,12 +605,10 @@ class ConnectionRelayP0Test {
                 try {
                     val paired = withTimeout(15_000L) { channel.pair() }
                     assertEquals("TestMac", paired.name)
-                    // Fastest active bare-IP region sh-1 was dialed first with its verified SPKI pin and relay token.
-                    val first = openedCalls.first()
-                    assertTrue(first.first.startsWith("wss://203.0.113.80:24443/v1/hosts/$relayId/connect"))
-                    assertEquals(shPin, first.second)
-                    assertTrue(first.third.contains("kr2."))
-                    assertFalse(first.third.contains("relay_tok_v4"))
+                    // QR pairing races all candidates. Check the winning pinned node independently of launch order.
+                    val winner = openedCalls.single { it.first.startsWith("wss://203.0.113.80:24443/v1/hosts/$relayId/connect") }
+                    assertEquals(shPin, winner.second)
+                    assertTrue(winner.third)
                     assertTrue(openedCalls.none { it.first.contains("tyo-2") }, "PROBE regions must never be dialed")
                 } finally {
                     channel.stop()
@@ -1358,6 +1414,85 @@ class ConnectionRelayP0Test {
     // ------------------------------------------------------------------------
     // 8. Discovery SPKI pinning, AccountPairing SPKI pinning, other_account
     // ------------------------------------------------------------------------
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `a renewal plan that spends the last millisecond keeps the original refusal`() = runTest {
+        var plans = 0
+        var opens = 0
+        val access = RemoteChannel.RelayAccess(
+            token = { if (it == null) "initial" else "renewed" },
+            open = { _, _ ->
+                opens++
+                object : RelaySocket {
+                    override suspend fun open() = Unit
+                    override fun send(message: RelaySocketMessage) = Unit
+                    override suspend fun receive(): RelaySocketMessage = throw RelaySocketClosedException(4401)
+                    override suspend fun drained(below: Int) = Unit
+                    override fun close() = Unit
+                }
+            },
+        )
+        val outcome = access.dial(
+            id = "a".repeat(26), timeoutMs = 100, tokenTimeoutMs = 1_000,
+            clock = RelayTokenWait { testScheduler.currentTime },
+            plan = {
+                if (++plans == 2) delay(100)
+                listOf(RelayEndpoint(Relay.MAIN)) to RelayRoutingMode.AUTO
+            },
+        )
+        assertEquals(RelayDialResult.Refused(RelayRefusal.UNAUTHORIZED), outcome.result)
+        assertEquals(2, plans)
+        assertEquals(1, opens)
+    }
+
+    @Test
+    fun `a silent second relay cannot erase an explicit pairing refusal at the deadline`() = runBlocking {
+        val main = "https://main.relay.test"
+        val key = NoiseKeyPair.generate().publicKey
+        val host = AccountHost(
+            relayId = Relay.hostId(key), publicKey = key, name = "Mac", platform = "darwin",
+            relays = listOf(main, "https://east.relay.test"),
+        )
+        for (status in listOf(401, 4401, 4403)) {
+            val pending = CompletableDeferred<RelaySocketMessage>()
+            val opened = AtomicInteger()
+            val asked = AtomicInteger()
+            val access = RemoteChannel.RelayAccess(
+                main = main, staggerMs = 0,
+                token = { if (asked.incrementAndGet() == 1) "initial" else "renewed" },
+                open = { url, _ ->
+                    opened.incrementAndGet()
+                    object : RelaySocket {
+                        override suspend fun open() = Unit
+                        override fun send(message: RelaySocketMessage) = Unit
+                        override suspend fun receive(): RelaySocketMessage {
+                            if ("east.relay.test" in url) return pending.await()
+                            if (status == 401) throw RelaySocketClosedException(null, httpStatus = status)
+                            throw RelaySocketClosedException(status)
+                        }
+                        override suspend fun drained(below: Int) = Unit
+                        override fun close() = Unit
+                    }
+                },
+            )
+            val pairing = AccountPairing.viaRelay(
+                host = host, device = PairingDevice("Pixel", "Pixel"),
+                client = ClientInfo(version = "0.2.0", account = "account"),
+                deviceKey = { NoiseKeyPair.generate() }, relayAccess = access, timeoutMs = 500,
+            )
+            try {
+                val failed = withTimeout(5_000) { pairing.steps().first { it is AccountPairing.Step.Failed } }
+                val expected = if (status == 4403) AccountPairingFailure.WRONG_ACCOUNT else AccountPairingFailure.SIGNED_OUT
+                assertEquals(AccountPairing.Step.Failed(expected), failed)
+                assertEquals(2, opened.get())
+                assertEquals(1, asked.get())
+            } finally {
+                pairing.cancel()
+                pending.cancel()
+            }
+        }
+    }
 
     @Test
     fun `a missing pairing token needs sign-in only when signed out and another 4401 ends sign-in`() = runBlocking {

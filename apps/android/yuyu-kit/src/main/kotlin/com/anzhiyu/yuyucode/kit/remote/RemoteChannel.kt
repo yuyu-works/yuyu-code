@@ -2786,7 +2786,7 @@ class RemoteChannel private constructor(
                     val relays = resolveEndpoints()
                     if (trial != null) synchronized(lock) { trial.willDial(relays) }
                     dialedMs = nowMonotonicMs()
-                    relays to effective.mode
+                    relays to if (isPairing) RelayRoutingMode.AUTO else effective.mode
                 },
                 clock = clock ?: RelayTokenWait(nowMonotonicMs),
                 waiting = { waiting ->
@@ -2795,6 +2795,7 @@ class RemoteChannel private constructor(
                         if (roundClock === clock) reconnectingClock?.update(waiting)
                     }
                 },
+                autoStaggerMs = if (isPairing) 0L else access.staggerMs,
                 tierStaggerMs = timing.priorityTierStaggerMs,
                 isCoolingDown = { origin -> synchronized(lock) { times.isCoolingDown("relay $origin") } },
                 attempted = { origin, attempt, official -> relayDialed(origin, attempt, official, dialedMs) },
