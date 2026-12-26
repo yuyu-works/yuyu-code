@@ -1546,9 +1546,9 @@ for (const stage of ['preparing', 'waiting', 'opening', 'live']) {
 }
 
 /** The store's connection callbacks and cancellation path, with the real request queue. */
-async function gitWatchFixture(t, resume = true) {
+async function gitWatchFixture(t, resumeFirst = true) {
   const f = await fixture(t, round => ({
-    features: ['bytes'], ...(round > 1 && resume ? { resumed: { request: 0 } } : {}),
+    features: ['bytes'], ...(round > 1 && (resumeFirst || round > 2) ? { resumed: { request: 0 } } : {}),
   }));
   const { store } = openApp(new Map(), {
     GitHubReferenceWatch, deviceInfo: {}, getAppVersionName: () => '1',
@@ -1630,5 +1630,53 @@ for (const resume of [true, false]) {
     }
     await upload;
     assert.deepEqual(received.map(r => r.params.urls), resume ? [[]] : []);
+  });
+}
+
+async function openGitPanel(f) {
+  const first = f.store.watchPanelGit('h1', '/one');
+  const [request] = await f.delivered(0);
+  await f.rounds[0].send({ type: 'response', id: request.id, result: { projectPath: '/one' } });
+  await first;
+}
+
+for (const resume of [true, false]) {
+  test(`Git panel folders left offline are ${resume ? 'unwatched once on resume' : 'forgotten on a fresh link'}`, async t => {
+    const f = await gitWatchFixture(t, resume);
+    await openGitPanel(f);
+    await f.offline();
+    const left = ['/one', '/two', '/three'];
+    for (const [index, folder] of left.entries()) {
+      f.store.unwatchPanelGit('h1', folder);
+      await f.store.watchPanelGit('h1', left[index + 1] ?? '/four');
+    }
+    f.link.setForeground(true);
+    const received = await f.delivered(1);
+    const paths = method => received.filter(r => r.method === method && r.params.watcher === 'panel')
+      .map(r => r.params.projectPath).sort();
+    assert.deepEqual(paths('git.unwatch'), resume ? left.sort() : []);
+    assert.deepEqual(paths('git.status'), ['/four']);
+    for (const request of received) {
+      await f.rounds[1].send({ type: 'response', id: request.id, result: { projectPath: request.params.projectPath } });
+    }
+    f.rounds[1].drop();
+    assert.deepEqual((await f.delivered(2)).map(r => r.method), ['git.status']);
+  });
+}
+
+for (const offline of [true, false]) {
+  test(`Git panel reopened offline cancels an ${offline ? 'offline' : 'unacknowledged'} unwatch`, async t => {
+    const f = await gitWatchFixture(t);
+    await openGitPanel(f);
+    if (offline) await f.offline();
+    f.store.unwatchPanelGit('h1', '/one');
+    if (!offline) {
+      await until(() => f.rounds[0].requests.some(r => r.method === 'git.unwatch'));
+      await f.offline();
+    }
+    await f.store.watchPanelGit('h1', '/one');
+    f.link.setForeground(true);
+    const received = await f.delivered(1);
+    assert.deepEqual(received.map(r => [r.method, r.params.projectPath]), [['git.status', '/one']]);
   });
 }
