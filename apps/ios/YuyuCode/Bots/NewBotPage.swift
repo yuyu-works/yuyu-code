@@ -552,7 +552,7 @@ struct NewBotPage: View {
   }
 
   private func create() {
-    guard let host else { return }
+    guard !creating, let host else { return }
     creating = true
     // The example's handle while it keeps the example's name, with a number when another Bot has it.
     let named = example.flatMap { BotV2Labels.exampleName($0.id) == trimmedName ? $0.defaultHandle : nil }
@@ -592,25 +592,27 @@ struct NewBotPage: View {
         }
       }
       do {
-        let created = try await host.createBot(draft)
-        if let originAnswer = NewBotFormPolicy.originCardAnswer(
-          sourceHostId: prefill?.sourceHostId,
-          initialHostId: self.hostId,
-          sourceSessionId: prefill?.sourceSessionId,
-          sourceEntryId: prefill?.sourceEntryId,
-          createdOnHostId: host.id,
-          createdBotId: created.id
-        ), let answerHost = app.host(originAnswer.hostId) {
-          try? await answerHost.client.answerBotChange(
-            originAnswer.sessionId,
-            entryId: originAnswer.entryId,
-            decision: originAnswer.decision,
-            createdBotId: originAnswer.createdBotId,
-            shown: []
-          )
-        }
-        app.goBack()
-        app.open(BotRef(hostId: host.id, botId: created.id))
+        try await NewBotFormPolicy.createAndOpen(
+          create: { try await host.createBot(draft).id },
+          open: { id in
+            app.goBack()
+            app.open(BotRef(hostId: host.id, botId: id))
+          },
+          answerOrigin: { [app, prefill, hostId] id in
+            guard
+              let answer = NewBotFormPolicy.originCardAnswer(
+                sourceHostId: prefill?.sourceHostId,
+                initialHostId: hostId,
+                sourceSessionId: prefill?.sourceSessionId,
+                sourceEntryId: prefill?.sourceEntryId,
+                createdOnHostId: host.id,
+                createdBotId: id
+              ), let answerHost = app.host(answer.hostId)
+            else { return }
+            try? await answerHost.client.answerBotChange(
+              answer.sessionId, entryId: answer.entryId, decision: answer.decision,
+              createdBotId: answer.createdBotId, shown: [])
+          })
       } catch {
         failure = host.words(for: error)
       }

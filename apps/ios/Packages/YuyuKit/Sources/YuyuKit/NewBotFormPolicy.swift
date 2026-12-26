@@ -208,6 +208,17 @@ public enum NewBotFormPolicy {
     return nil
   }
 
+  @MainActor public static func createAndOpen(
+    create: () async throws -> String,
+    open: (String) -> Void,
+    answerOrigin: @escaping @MainActor (String) async -> Void
+  ) async rethrows {
+    let id = try await create()
+    open(id)
+    // The proposal host may be asleep. Its reply must outlive the form.
+    Task { await answerOrigin(id) }
+  }
+
   public struct OriginCardAnswer: Hashable, Sendable {
     public var hostId: String
     public var sessionId: String

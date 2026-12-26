@@ -316,6 +316,40 @@ struct NewBotFormPolicyTests {
     #expect(!newBot.contains("Text(verbatim: host.displayName)"))
   }
 
+  @Test @MainActor func creationOpensBeforeOriginAnswer() async throws {
+    let (started, start) = AsyncStream<Void>.makeStream()
+    let (waiting, release) = AsyncStream<Void>.makeStream()
+    let (finished, finish) = AsyncStream<Void>.makeStream()
+    var creates = 0
+    var opened: [String] = []
+    let page = Task {
+      await NewBotFormPolicy.createAndOpen(
+        create: {
+          creates += 1
+          return "new"
+        },
+        open: { opened.append($0) },
+        answerOrigin: { id in
+          #expect(id == "new")
+          start.finish()
+          for await _ in waiting {}
+          #expect(!Task.isCancelled)
+          finish.finish()
+        })
+    }
+    for await _ in started {}
+    #expect(opened == ["new"])
+    page.cancel()
+    release.finish()
+    for await _ in finished {}
+    await page.value
+    #expect(creates == 1)
+    #expect(opened == ["new"])
+    let source = try read("YuyuCode/Bots/NewBotPage.swift")
+    #expect(source.contains("NewBotFormPolicy.createAndOpen("))
+    #expect(source.components(separatedBy: "host.createBot(draft)").count == 2)
+  }
+
   @Test func alreadyHandledOriginCardReportsMessageInsteadOfFailingSilently() throws {
     let openEntry = ThreadEntry(json: [
       "id": .string("entry-open"),
