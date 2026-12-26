@@ -194,7 +194,9 @@ export class PictureCache {
     }
   }
 
-  private keepAttached(bytes: Uint8Array, mimeType: string, attachmentId: string, clearing: number): void {
+  get clearingRevision(): number { return this.clearings; }
+
+  keepAttached(bytes: Uint8Array, mimeType: string, attachmentId: string, clearing: number): void {
     this.changing(async (): Promise<void> => {
       const hash = await this.write(bytes, undefined, clearing);
       if (hash === undefined) return;
@@ -428,15 +430,6 @@ export class PictureStore {
       this.caches.set(hostId, cache);
     }
     return cache;
-  }
-
-  /** The picture of an attachment a draft holds, whichever computer it is on: no two give out the same id. */
-  async attached(attachmentId: string): Promise<string | undefined> {
-    for (const cache of this.caches.values()) {
-      const url = await cache.attached(attachmentId);
-      if (url !== undefined) return url;
-    }
-    return undefined;
   }
 
   /** Deletes every computer's pictures, and is done once they are gone. */

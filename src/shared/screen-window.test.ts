@@ -11,6 +11,8 @@ const HANDOVER = {
 
 describe('parseScreenHandover', () => {
   it('takes what it knows and nothing else', () => {
+    expect(parseScreenHandover({ ...HANDOVER, platform: 'win32' })?.platform).toBe('win32')
+    expect(parseScreenHandover({ ...HANDOVER, platform: 'unknown' })).toEqual(HANDOVER)
     expect(parseScreenHandover({ ...HANDOVER, preload: '/tmp/x.js' })).toEqual(HANDOVER)
     expect(parseScreenHandover({ ...HANDOVER, routeKind: 'rd-relay' })?.routeKind).toBe('rd-relay')
     expect(parseScreenHandover({ ...HANDOVER, routeKind: 'carrier-pigeon' })?.routeKind).toBeNull()

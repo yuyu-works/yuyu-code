@@ -606,6 +606,7 @@ export struct MarkdownText {
       github.onOpen(ref.href);
       return;
     }
+    if (!ref && this.threadRefs?.onPluginLink?.(span.url ?? '')) return;
     this.openExternalUrl(span.url ?? '');
   }
 

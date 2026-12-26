@@ -6,7 +6,7 @@ import { contextBridge } from 'electron'
 import { isLocale, type Locale } from '@shared/locale'
 import type { ScreenWindowApi } from '@shared/screen-window'
 import { invoke, send, subscribe } from './ipc'
-import { openRemoteDesktopBinaryViewer, ownClipboard } from './rd-viewer'
+import { openRemoteDesktopBinaryViewer, ownClipboard, systemKeys } from './rd-viewer'
 
 const NO_LANE = {
   code: 'unavailable',
@@ -36,6 +36,7 @@ const api: ScreenWindowApi = {
   window: { onFullScreen: subscribe('window:fullscreen') },
   remoteDesktop: {
     clipboard: ownClipboard,
+    systemKeys,
     openBinaryViewer: (hostId, params) => {
       const handle = openRemoteDesktopBinaryViewer(hostId, params)
       return {

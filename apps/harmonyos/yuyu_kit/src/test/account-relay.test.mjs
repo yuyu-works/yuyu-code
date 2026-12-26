@@ -1020,6 +1020,7 @@ async function discoveryHostFixture({ closeReason = null, bareCloseOnCommit = fa
     pump(frame).catch(() => {});
   });
   pair.host.onClose(() => {});
+  fixture.earlyWelcome = () => hostChannel.send({ kind: 'json', value: fixture.welcome });
   fixture.accountHost = {
     relayId: HOST_RELAY_ID, publicKey: encodeBase64Url(hostKey.publicKey),
     name: 'Studio', platform: 'darwin', relays: [MAIN],
@@ -2883,4 +2884,52 @@ test('phone report validates ids and maps service failures without leaking error
     await assert.rejects(send(), err => err.code === code && !JSON.stringify(err).includes('sensitive-text'));
   }
   assert.equal(f.requests.length, 5);
+});
+
+test('an early welcome cannot replace a local comparison', async () => {
+  const f = await discoveryHostFixture();
+  const steps = [];
+  const pairing = new AccountPairing(f.accountHost, f.deviceKey, () => ({ type: 'hello' }),
+    async () => ({ transport: f.deviceTransport, origin: MAIN }), step => steps.push(step));
+  const running = pairing.run();
+  await until(() => steps.some(step => step.kind === 'compare'));
+  await f.earlyWelcome();
+  await running;
+  assert.equal(steps.at(-1).kind, 'failed');
+  assert.equal(f.received.some(m => m.type === 'pair-confirm'), false);
+});
+
+test('each discovery commit carries the same sorted group and its own transcript', async () => {
+  const kit = await import('../main/ets/index.ts');
+  const targets = ['c', 'a', 'b'].map(letter => letter.repeat(26));
+  for (const ids of [[], targets.slice(0, 1), [targets[0], targets[0]], ['bad', targets[1]],
+    Array.from('abcdefghijklmnopq', c => c.repeat(26))]) {
+    assert.equal(kit.createPairGroup(ids), undefined);
+  }
+  const group = kit.createPairGroup(targets);
+  assert.equal(decodeBase64Url(group.id).length, 16);
+  assert.deepEqual(group.hosts, targets.slice().sort());
+  const parts = [];
+  for (const relayId of targets) {
+    const f = await discoveryHostFixture();
+    f.accountHost.relayId = relayId;
+    const steps = [];
+    const pairing = new AccountPairing(f.accountHost, f.deviceKey, () => ({ type: 'hello' }),
+      async () => ({ transport: f.deviceTransport, origin: MAIN }), step => steps.push(step), group);
+    const running = pairing.run();
+    await until(() => steps.some(step => step.kind === 'compare'));
+    assert.deepEqual(f.received[0].group, group);
+    assert.equal(steps.at(-1).code, await f.code());
+    assert.deepEqual(steps.at(-1).transcript, { hash: encodeBase64Url(f.handshakeHash()),
+      hostNonce: encodeBase64Url(f.hostNonce), deviceNonce: encodeBase64Url(f.deviceNonce()) });
+    parts.push({ relayId, transcript: steps.at(-1).transcript });
+    await pairing.confirm(true);
+    await running;
+    assert.equal(steps.at(-1).kind, 'added');
+  }
+  assert.equal(await kit.outgoingGroupCode(group, parts), await kit.groupCodeOf(parts, group.hosts));
+  for (const bad of [parts.slice(1), [...parts, parts[0]], [parts[1], ...parts.slice(1)],
+    [{ ...parts[0], relayId: 'z'.repeat(26) }, ...parts.slice(1)]]) {
+    assert.equal(await kit.outgoingGroupCode(group, bad), null);
+  }
 });

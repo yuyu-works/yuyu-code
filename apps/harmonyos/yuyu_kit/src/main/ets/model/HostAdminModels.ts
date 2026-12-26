@@ -1103,7 +1103,16 @@ export interface PluginScriptDecl {
   api: number;
 }
 
+export const PLUGIN_NOTICE_KINDS: string[] = ['permission', 'turnEnded', 'error', 'routines', 'planLimits'];
+
+export interface PluginChannelDecl {
+  id: string;
+  title: Record<string, string>;
+  description: Record<string, string>;
+}
+
 export interface PluginContents {
+  channels: PluginChannelDecl[];
   name: string;
   title: string;
   description: string;
@@ -1191,6 +1200,7 @@ export interface PluginHeldUpdate {
 }
 
 export interface InstalledYuyuPlugin {
+  channelKinds: Record<string, string[]>;
   id: string;
   source: PluginSource;
   development: boolean;
@@ -1217,7 +1227,8 @@ export function pluginUpdateNeedsComputer(plugin: InstalledYuyuPlugin): boolean 
   if (plugin.source.kind === 'github' || held.updateToken !== undefined ||
     held.native === true || held.hasServerChanges === true || (held.allows?.length ?? 0) > 0) return true;
   const permissions = plugin.contents.permissions.concat(held.permissions, held.declared ?? []);
-  return permissions.some((name: string): boolean => parsePluginPermission(name).risk === 'high');
+  // The display tier does not authorize platform updates from a phone.
+  return permissions.some((name: string): boolean => name.startsWith('yuyu.') || parsePluginPermission(name).risk === 'high');
 }
 
 export type PluginRisk = 'normal' | 'caution' | 'high';
@@ -1256,6 +1267,7 @@ function pluginFixedPermissionRisk(raw: string): PluginRisk {
     case 'workspace.read':
     case 'usage.read':
     case 'remote.hosts':
+    case 'yuyu.pages':
       return 'normal';
     case 'prompt.attach':
     case 'requests.check':
@@ -1268,7 +1280,13 @@ function pluginFixedPermissionRisk(raw: string): PluginRisk {
     case 'projects.paths':
     case 'projects.add':
     case 'artifacts':
+    case 'yuyu.files.pick':
+    case 'yuyu.library':
+    case 'yuyu.media.export':
       return 'caution';
+    case 'yuyu.profiles.use':
+    case 'yuyu.jobs.submit':
+    case 'yuyu.sessions.attach':
     case 'sessions.content':
     case 'sessions.start':
     case 'sessions.control':

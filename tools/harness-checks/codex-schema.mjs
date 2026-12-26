@@ -25,7 +25,11 @@ const UNIONS = ['ClientRequest', 'ClientNotification', 'ServerRequest', 'ServerN
 /** The unions whose requests have answers, which a `result` field links to by name. */
 const ANSWERED = new Set(['ClientRequest', 'ServerRequest'])
 /** The mapping's source, whose names choose what the cut keeps. */
-const SOURCES = ['src/agent-host/codex', 'src/agent-host/marketplace/codex-plugins.ts']
+const SOURCES = [
+  'src/agent-host/codex',
+  'src/agent-host/marketplace/own-plugins.ts',
+  'src/agent-host/auto-compact/settings.ts',
+]
 const TAG_ORDER = ['method', 'type', 'mode', 'kind']
 
 /** A bundle's node at a `#/definitions/...` reference. */
