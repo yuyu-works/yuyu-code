@@ -536,6 +536,7 @@ import type { TurnSender } from '../sessions/outside-turns'
 import { readNotHeld } from '../sessions/read-hold'
 import { RequestWorkers } from './request-worker'
 import { originOfChat, originOfSource, remoteWorkRequests } from './work-origins'
+import { cutByRestart, hasCard, isUnreadWork } from './work-state'
 import { WorkLevels } from './work-levels'
 import { OnceGrants } from './once-grants'
 import {
@@ -590,37 +591,6 @@ const PLAN_APPROVAL_LEVELS: ReadonlyMap<string, BotGrantLevel> = new Map([
   ['exit-plan-auto', 'commands'],
   ['implement', 'read'],
 ])
-
-/**
- * Whether the session still stands where its host's stop cut its turn off. Quitting stops the
- * agents, so that turn reads as failed as well, until the session's next one.
- */
-function cutByRestart(update: {
-  status: string
-  interrupted?: SessionInterrupted | null
-}): boolean {
-  return update.interrupted != null && (update.status === 'ready' || update.status === 'closed')
-}
-
-/** Whether work stands as waiting on a card. Read back from disk, only the times of it are left. */
-function hasCard(request: BotRequest): boolean {
-  return (
-    Boolean(request.escalatedEntryId || request.waitingTitle) ||
-    request.waitingUserSince !== undefined ||
-    request.askedAt !== undefined
-  )
-}
-
-/** Work that failed only because the record of its session did not read, and still points at it. */
-function isUnreadWork(request: BotRequest): boolean {
-  return (
-    request.status === 'failed' &&
-    request.errorCode === 'bot_session_damaged' &&
-    request.sessionId !== null &&
-    request.archivedAt === null &&
-    !request.supersededBy
-  )
-}
 
 /** Told to a session that would hand on what someone else set off. */
 const OUTSIDE_HANDOFF_REFUSAL =
