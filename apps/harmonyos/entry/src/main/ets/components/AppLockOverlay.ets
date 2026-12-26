@@ -12,6 +12,7 @@ import {
 } from '../entryability/EntryAbility';
 import { AuthAttemptOutcome, primaryAuthKind, SecurityLockSnapshot } from '../state/SecurityLockModel';
 import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, securityLock } from '../state/SecurityLockStore';
+import { yuyuSecurityText } from '../yuyu/YuyuSecurityText';
 import { securityOutcomeMessage } from '../pages/SecuritySettings';
 import { resolveProtectedPalette, ThemePalette } from '../theme/Palette';
 import { stringsFor } from '../theme/Strings';
@@ -102,12 +103,12 @@ export struct AppLockOverlay {
   }
 
   private scheduleAutoPrompt(): void {
-    if (!this.canAutoPrompt || this.autoPrompted || !this.security.locked) {
+    if (!this.canAutoPrompt || this.autoPrompted || this.security.readFailed || !this.security.locked) {
       return;
     }
     this.autoPrompted = true;
     setTimeout((): void => {
-      if (this.canAutoPrompt && this.security.locked && !this.security.authenticating) {
+      if (this.canAutoPrompt && this.security.locked && !this.security.readFailed && !this.security.authenticating) {
         this.requestUnlock();
       }
     }, 120);
@@ -125,6 +126,7 @@ export struct AppLockOverlay {
     if (this.security.authenticating) {
       return this.strings.secVerifying;
     }
+    if (this.security.readFailed) return this.strings.retry;
     const kind = primaryAuthKind(this.security.capability, this.security.allowPinFallback);
     if (kind === 'none') return this.strings.retry;
     if (kind === 'face') {
@@ -179,6 +181,13 @@ export struct AppLockOverlay {
           .fontWeight(FontWeight.Bold)
           .fontColor(this.palette.ink)
           .textAlign(TextAlign.Center);
+
+        if (this.security.readFailed) {
+          Text(yuyuSecurityText(this.strings.language).lockReadFailed)
+            .fontSize(scaledFont(13, this.textSizeIndex))
+            .fontColor(this.palette.ink3)
+            .textAlign(TextAlign.Center);
+        }
 
         if (this.statusNote.length > 0) {
           Text(this.statusNote)
