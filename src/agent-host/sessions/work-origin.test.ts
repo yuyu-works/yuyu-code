@@ -1099,6 +1099,28 @@ describe('what a session sends out', () => {
         await h.ended('own')
       })
 
+      it('restores the origin at the start of a held turn while a user command still runs', async () => {
+        const on = { it: false }
+        const h = await setup([record('own')], {
+          plugins: pluginsOf(on, { rewrite: async () => refusal }),
+        })
+        await h.turn('own', () => h.tell('own', outside))
+        await h.turn(
+          'own',
+          () => h.say('own', 'user'),
+          () => h.effect('own', { kind: 'backgroundRunning', running: true, listed: true }),
+        )
+        on.it = true
+        await h.say('own', 'user', 'Thanks')
+        await vi.waitFor(async () => {
+          const { entries } = await h.sessions.snapshot('own')
+          expect(entries.some(({ kind }) => kind === 'notice')).toBe(true)
+        }, PATIENT)
+        on.it = false
+        await h.turn('own', () => h.say('own', 'user'))
+        expect(h.sessions.workOrigin('own')).toBe('owner')
+      })
+
       it('saves the previous origin at once when a plugin holds the message', async () => {
         const on = { it: false }
         const h = await setup([record('own')], {
