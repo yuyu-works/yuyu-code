@@ -132,6 +132,7 @@ export * from './model/SessionBrowserTabs';
 export * from './model/ComposerPreferences';
 export * from './model/ComposerQueueState';
 export * from './model/ComposerMentions';
+export * from './model/GitHubReference';
 export * from './model/ComposerControls';
 export * from './model/QuestionAnswers';
 export * from './model/WorkbenchChanges';

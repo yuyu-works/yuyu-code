@@ -11,6 +11,7 @@ import {
   pluginSettingDescription,
   pluginSettingOptionTitle,
   pluginSettingTitle,
+  pluginUpdateNeedsComputer,
   RELAY_URL,
 } from '../../../yuyu_kit/src/main/ets/index.ts';
 
@@ -729,4 +730,23 @@ test('host.submitReport preserves report_quota_exceeded server message and falls
     const src = readFileSync(new URL(`../main/ets/${rel}`, import.meta.url), 'utf8');
     assert.match(src, /formatReportSubmitError\(/, `${rel} must format report submit errors`);
   }
+});
+
+test('held plugin updates retain desktop review requirements', () => {
+  const plugin = parseInstalledPlugin({
+    id: 'example', source: { kind: 'kettu', id: 'example' }, contents: { name: 'Demo' },
+    held: { revision: 'next', updateToken: 'review' },
+  });
+  assert.equal(plugin.held.updateToken, 'review');
+  assert.equal(pluginUpdateNeedsComputer(plugin), true);
+  const ordinary = { ...plugin, held: { revision: 'next', permissions: ['sessions.summary'] } };
+  assert.equal(pluginUpdateNeedsComputer(ordinary), false);
+  assert.equal(pluginUpdateNeedsComputer({ ...ordinary, source: { kind: 'github' } }), true);
+  for (const held of [{ permissions: ['process.run'] }, { declared: ['ssh'] }, { native: true },
+    { servers: [{ name: 'extra' }] }, { allows: [{ kind: 'tool', name: 'demo' }] }]) {
+    assert.equal(pluginUpdateNeedsComputer(parseInstalledPlugin({ ...ordinary, held })), true);
+  }
+  const previous = { ...ordinary, contents: { ...plugin.contents, permissions: ['yuyu.agents.delegate'] } };
+  assert.equal(pluginUpdateNeedsComputer(previous), true);
+  assert.equal(pluginUpdateNeedsComputer({ ...previous, held: undefined }), false);
 });

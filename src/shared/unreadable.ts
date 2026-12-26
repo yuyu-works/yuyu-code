@@ -7,6 +7,8 @@ export interface UnreadableNotice {
   kind: UnreadableKind
   /** How many entries did not read; null when nothing of the file did. */
   entries: number | null
+  /** Up to three affected sessions, with their identifiers when available. */
+  sessionNames?: string[]
   /** The full path of the copy of the original, on the host's computer. */
   copy: string
 }

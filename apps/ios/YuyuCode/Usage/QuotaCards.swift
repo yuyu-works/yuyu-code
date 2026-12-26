@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 // The accounts under Plan quota: each account's card, the sources beside the agents, and what the
 // tile says of them all.
@@ -365,6 +365,16 @@ struct QuotaBoard {
   var rings: [Ring]
   /// The agents with usage that report no quota.
   var silent: [String]
+
+  func currencies(for part: UsagePart) -> [String] {
+    let plans = cards + money
+    let limits = plans.flatMap(\.card.limits) + sources.flatMap(\.card.limits)
+    let balances = plans.flatMap(\.card.balances) + sources.flatMap(\.card.balances)
+    let units = limits.compactMap { $0.amount?.unit } + balances.map(\.currency)
+    let tile = rings.compactMap { $0.rings.max { $0.percent < $1.percent }?.limit.amount?.unit }
+    return (part == .quota ? units : tile).map { $0.trimmingCharacters(in: .whitespaces).uppercased() }
+      .filter { Locale.commonISOCurrencyCodes.contains($0) }
+  }
 
   var empty: Bool { cards.isEmpty && money.isEmpty && sources.isEmpty }
 

@@ -19,6 +19,7 @@ import {
 } from '@shared/remote/rd-relay'
 import type { IncomingLaneRequest } from './data-lane'
 import { FAREWELL_MS } from './device-remote-desktop'
+import type { MediaConnection } from './rd-media/line'
 import { RdRelayPreparations } from './rd-relay-preparations'
 import type { AcceptVia, RemoteServerOptions } from './server'
 import { connectDevice, type TestDevice } from './testing/device'
@@ -50,7 +51,11 @@ async function setup(options: Partial<RemoteServerOptions> = {}) {
     dedicated: boolean,
     hello: Record<string, unknown> = {},
     key = env.deviceKey,
-    { via = 'community-relay', pongs = true }: { via?: AcceptVia; pongs?: boolean } = {},
+    {
+      via = 'community-relay',
+      pongs = true,
+      media,
+    }: { via?: AcceptVia; pongs?: boolean; media?: MediaConnection } = {},
   ) => {
     const [local, remote] = memoryTransports()
     // A node closes the host's end with 1000 once the device's end went.
@@ -58,7 +63,7 @@ async function setup(options: Partial<RemoteServerOptions> = {}) {
       ...remote,
       onClose: (closed: (code?: number) => void) => remote.onClose(() => closed(1000)),
     }
-    if (dedicated) env.server.acceptRdRelay(relayed, binding)
+    if (dedicated) env.server.acceptRdRelay(relayed, binding, media)
     else env.server.accept(remote, via)
     return connectDevice({
       transport: local,
@@ -92,6 +97,33 @@ async function received(device: TestDevice, message: unknown): Promise<void> {
 }
 
 describe('Paired Remote Desktop relay admission', () => {
+  const media: MediaConnection = {
+    peers: {} as MediaConnection['peers'],
+    stun: [],
+    register: async () => null,
+  }
+
+  it.each([
+    [true, true],
+    [true, false],
+    [false, true],
+  ])('advertises media only with a capable node (%s) and library (%s)', async (udp, library) => {
+    const env = await setup({ remoteDesktopMedia: library })
+    await env.reserve()
+    const lane = await env.connect(true, data, env.deviceKey, { media: udp ? media : undefined })
+    const welcome = (await lane.first) as Welcome
+    expect(welcome.features.includes('remote-desktop-media')).toBe(udp && library)
+    await lane.send({
+      type: 'lane.open',
+      target: controlTarget,
+      stream: 1,
+      initWindow: 262_144,
+      meta: { viewerId: binding.viewerId, media: true },
+    })
+    await received(lane, expect.objectContaining({ type: 'lane.ack', ok: true }))
+    expect(env.opens[0]!.meta?.media).toBe(udp && library)
+  })
+
   it('requires the same window subscription and purpose through preparation and claim', async () => {
     const register = vi.fn(async () => null)
     const env = await setup({ prepareRdRelay: register })
@@ -151,7 +183,7 @@ describe('Paired Remote Desktop relay admission', () => {
     const session = {}
     const claim = async () => {
       await offers.prepare(session, owner, window, vi.fn())
-      return offers.claim(offers.candidates(window), env.device, window, drop, vi.fn())!
+      return offers.claim(offers.candidates(window), env.device, window, drop, vi.fn(), media)!
     }
     const lane = await claim()
     const request: IncomingLaneRequest = {
@@ -167,6 +199,7 @@ describe('Paired Remote Desktop relay admission', () => {
       reject: vi.fn(),
     }
     expect(lane.router.resolve(controlTarget)).toBeNull()
+    expect(lane.router.hasPlugin(REMOTE_DESKTOP_ID, 'rd/media')).toBe(false)
     expect(lane.router.resolve({ kind: 'core', service: 'file-transfer' })).toBeNull()
     await lane.router.dispatch({ ...request, acceptVia: 'official-relay' })
     await lane.router.dispatch({ ...request, meta: { v: 1, viewerId: 'other' } })
