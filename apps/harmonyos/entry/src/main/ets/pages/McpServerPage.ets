@@ -535,7 +535,7 @@ export struct McpServerPage {
           return false;
         }
       }
-      const next = cloneServer(latest);
+      let next = cloneServer(latest);
       if (!edit(next)) {
         this.displayServer(latest);
         // Keep the input. A second Save compares it with the version just acknowledged.
@@ -544,7 +544,11 @@ export struct McpServerPage {
         this.toggleRevision++;
         return false;
       }
-      await this.store.putMcpLibraryServers(host, [next]);
+      await this.store.putMcpLibraryServers(host, [next], (fresh: McpLibraryServer): boolean => {
+        if (!current() || !edit(fresh)) return false;
+        next = fresh;
+        return true;
+      });
       if (!current()) return false;
       this.displayServer(next, submitted);
       if (submitted) this.store.showToast(this.ms().serverSaved);
@@ -789,6 +793,8 @@ export struct McpServerPage {
           return;
         }
         if (!await this.saveServerMutation((next: McpLibraryServer): boolean => {
+          if (next.spec.url !== url || next.spec.type !== latest.spec.type ||
+            (next.spec.oauthFlow && next.spec.oauthFlow !== flow)) return false;
           next.spec.oauthFlow = flow;
           return true;
         }, { verified: latest })) return;

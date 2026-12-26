@@ -135,7 +135,8 @@ function withUnanswered(draft: SessionDraft): SessionDraft {
   const outgoing = (draft.outgoing ?? []).map(unsure);
   const next = withSessionChanges(draft, { outgoing: undefined,
     held: draft.held.map((item: HeldMessage): HeldMessage =>
-      item.sending === true && (item.send !== undefined || item.sent !== undefined) ? unsure(item) : item) });
+      item.sending === true && (item.denyRequestId !== undefined || item.send !== undefined || item.sent !== undefined)
+        ? unsure(item) : item) });
   if (outgoing.length === 0) return next;
   const first = outgoing[0];
   if (outgoing.length === 1 && boxIsEmpty(next)) {
