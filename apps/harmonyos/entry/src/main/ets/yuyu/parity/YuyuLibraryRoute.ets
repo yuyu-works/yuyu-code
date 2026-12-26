@@ -400,6 +400,7 @@ export struct YuyuLibraryRoute {
         .fontSize(scaledFont(TypeSize.detail, this.store.textSizeIndex)).fontColor(this.palette.ink2);
       if (target.need.kind === 'blocked') {
         TextInput({ text: this.note, placeholder: workflowCopy(this.strings.language).blockedNotePlaceholder })
+          .placeholderColor(this.palette.faint)
           .fontColor(this.palette.ink).enabled(!this.retryBusy)
           .onChange((value: string): void => { this.note = value; });
       }
