@@ -57,7 +57,7 @@ class RelayOrderAfterLeavingTest {
     private val dialed = Channel<Dial>(Channel.UNLIMITED)
     private val sessions = Channel<Pair<Dial, Transport>>(Channel.UNLIMITED)
     private val unanswered = Channel<String>(Channel.UNLIMITED)
-    private val slept = AtomicLong()
+    private val nowMs = AtomicLong()
     private lateinit var channel: RemoteChannel
 
     /** The computer's end of the connection that the session is on. */
@@ -323,7 +323,7 @@ class RelayOrderAfterLeavingTest {
 
     /** Time passes, as it does for a device that sleeps: no timer ends any earlier. */
     private fun passes(ms: Long) {
-        slept.addAndGet(ms)
+        nowMs.addAndGet(ms)
     }
 
     private fun line(relay: String): MutableStateFlow<Line> = lines.computeIfAbsent(relay) { MutableStateFlow(Line.UP) }
@@ -357,7 +357,8 @@ class RelayOrderAfterLeavingTest {
             probeMs = 60_000L,
             promoteMs = 100L,
         ),
-        nowMonotonicMs = { System.nanoTime() / 1_000_000L + slept.get() },
+        // Scheduler jitter on an in-memory handshake can trigger a real path comparison.
+        nowMonotonicMs = nowMs::get,
         dispatcher = Dispatchers.Default.limitedParallelism(1),
         connect = {
             if (!atHome) throw IOException("Not at home")
