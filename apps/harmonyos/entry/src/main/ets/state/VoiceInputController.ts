@@ -121,8 +121,11 @@ export class VoiceInputController {
         complete: (): void => {
           if (!this.current(id, original)) return;
           const words = this.words;
-          this.end(words.length > 0 ? 'idle' : 'empty', false);
-          if (words.length > 0) this.insert(original, words);
+          if (words.length === 0) {
+            this.end('empty', false);
+            return;
+          }
+          this.end('idle', false, (): void => this.insert(original, words));
         },
         failed: (reason?: AsrFailure): void => this.fail(id, reason),
       });
@@ -165,11 +168,11 @@ export class VoiceInputController {
     const original = this.original;
     if (!original || !this.current(id, original)) return;
     this.failure = reason ?? this.engine?.timeoutFailure;
-    if (this.words && this.failure) this.insert(original, this.words);
-    this.end('failed');
+    const words = this.words;
+    this.end('failed', true, words && this.failure ? (): void => this.insert(original, words) : undefined);
   }
 
-  private end(phase: VoicePhase, cancel: boolean = true): void {
+  private end(phase: VoicePhase, cancel: boolean = true, insert?: () => void): void {
     // Invalidate first: cancel and shutdown can themselves deliver callbacks.
     this.generation++;
     clearInterval(this.timer);
@@ -186,6 +189,7 @@ export class VoiceInputController {
       }
       try { engine.shutdown(); } catch { /* Service may have exited. */ }
     }
-    this.port.changed();
+    // Publish the result before the bar closes so its owner can switch directly to preview.
+    try { insert?.(); } finally { this.port.changed(); }
   }
 }
