@@ -2642,7 +2642,7 @@ export struct RequestDock {
                       }
                       .width('100%')
                       .alignItems(VerticalAlign.Top);
-                    }, (gl: BotChangeGrantLine): string => `dock-${gl.key}`);
+                    }, (gl: BotChangeGrantLine): string => `dock-${gl.key}:${gl.label}`);
                   }
                   .width('100%')
                   .alignItems(HorizontalAlign.Start);

@@ -383,6 +383,7 @@ export type ManagedSshServerTier = 'standard' | 'production';
 export interface ManagedSshServer {
   id: string;
   alias: string;
+  name?: string;
   host: string;
   port: number;
   username: string;
@@ -393,9 +394,9 @@ export interface ManagedSshServer {
 }
 
 export function managedSshServerEndpoint(server: ManagedSshServer): string {
-  return server.port === 22
-    ? `${server.username}@${server.host}`
-    : `${server.username}@${server.host}:${server.port}`;
+  const user = server.username.length > 0 ? `${server.username}@` : '';
+  const port = server.port === 22 ? '' : `:${server.port}`;
+  return `${user}${server.host}${port}`;
 }
 
 export interface SshVaultSnapshot {

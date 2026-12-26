@@ -9,6 +9,7 @@ import { botAsksText } from '../../../entry/src/main/ets/yuyu/YuyuPersonalAgentT
 import { pendingErrorMessage } from '../../../entry/src/main/ets/yuyu/YuyuPendingText.ts';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
 import {
+  parseManagedSshServer,
   parseBotChangeEntry,
   parseBotChannelReplyEntry,
   parseBotSshAccessEntry,
@@ -917,6 +918,21 @@ test('botGrantDisplayLabel resolves hosts strictly by ID across all 4 views, nev
 });
 
 
+test('SSH server names come from the computer and keep the real endpoint and hidden marks', async () => {
+  const { parseSshVaultServer } = await import('../../../entry/src/main/ets/state/SshVaultProtocol.ts');
+  const raw = { id: 'db', alias: 'alias', name: '生产库', host: '10.0.1.10', username: 'ops' };
+  const grant = { kind: 'ssh', serverId: 'db', name: 'test', level: 'read' };
+  const server = parseManagedSshServer(raw);
+  const store = { sshServersByHost: { h: [server] } };
+  assert.equal(kit.botGrantDisplayLabel(grant, store, 'h', 'zh-CN'), '生产库（ops@10.0.1.10）');
+  assert.equal(parseSshVaultServer(raw).name, '生产库');
+  server.name = 'Prod\u202E\nDB';
+  server.port = 2222;
+  assert.equal(kit.botGrantDisplayLabel(grant, store, 'h', 'en'), 'Prod[U+202E]↵DB (ops@10.0.1.10:2222)');
+  server.name = ' ';
+  assert.equal(kit.botGrantDisplayLabel(grant, store, 'h', 'en'), 'alias');
+});
+
 test('SSH grants look up real server name by serverId and fall back to serverId instead of agent-supplied name', () => {
   const gKnown = { kind: 'ssh', serverId: 'srv-prod', name: 'dev-readonly', level: 'exec' };
   const gHostOnly = { kind: 'ssh', serverId: 'srv-ip', name: 'harmless-box', level: 'read' };
@@ -965,6 +981,8 @@ test('SSH grants look up real server name by serverId and fall back to serverId 
   assert.match(dockText, /Prod DB/);
   assert.match(dockText, /srv-999/);
   assert.doesNotMatch(dockText, /dev-readonly|local-sandbox/);
+  store.sshServersByHost['h-mac'][0].name = '生产库';
+  for (const page of [card, dock]) assert.ok(textOn(page).includes('生产库（ops@10.0.0.5）'));
   const execPills = all(dock, 'Text').filter((s) =>
     s.borderRadius?.[0] === 999 && s.fontColor?.[0] === palette.att && s.backgroundColor?.[0] === palette.attTint);
   assert.ok(execPills.length >= 2, 'SSH exec grants must use warning tone (att / attTint)');

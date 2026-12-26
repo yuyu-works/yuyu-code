@@ -9,6 +9,7 @@ import type {
   BotToolItem,
   BotToolKind,
 } from './BotModels';
+import { managedSshServerEndpoint } from './BotModelsV2';
 import type { BotLimits } from './BotLimits';
 import type {
   BotGrant,
@@ -746,6 +747,7 @@ function resolveGrantSshName(
   store: BotGrantLabelStore,
   homeHostId: string,
   serverId: string,
+  language: string,
 ): string {
   const rawId = serverId.trim();
   if (rawId.length === 0) return '';
@@ -753,7 +755,13 @@ function resolveGrantSshName(
   if (servers !== undefined) {
     for (let i = 0; i < servers.length; i++) {
       if (servers[i].id === rawId) {
-        const alias = servers[i].alias.trim();
+        const server = servers[i];
+        const name = server.name ?? '';
+        if (name.trim().length > 0) {
+          const endpoint = server.host.trim().length > 0 ? managedSshServerEndpoint(server) : rawId;
+          return language === 'zh-CN' ? `${name}（${endpoint}）` : `${name} (${endpoint})`;
+        }
+        const alias = server.alias.trim();
         if (alias.length > 0) return alias;
         const host = servers[i].host.trim();
         if (host.length > 0) return host;
@@ -781,7 +789,7 @@ export function botGrantDisplayLabel(
     const tool = visibleInlineText(g.tool.trim());
     return server.length > 0 ? `${server} / ${tool}` : tool;
   }
-  if (g.kind === 'ssh') return visibleInlineText(resolveGrantSshName(store, homeHostId, g.serverId));
+  if (g.kind === 'ssh') return visibleInlineText(resolveGrantSshName(store, homeHostId, g.serverId, language));
   const host = visibleInlineText(resolveGrantHostName(store, homeHostId, g.hostId, language));
   if (g.kind === 'computer') {
     const suffix = visibleInlineText((wholeComputerLabel ?? '').trim());

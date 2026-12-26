@@ -1037,7 +1037,7 @@ export struct BotChangeCard {
                 }
                 .width('100%')
                 .alignItems(VerticalAlign.Top);
-              }, (gl: BotChangeGrantLine): string => gl.key);
+              }, (gl: BotChangeGrantLine): string => `${gl.key}:${gl.label}`);
             }
             .width('100%')
             .alignItems(HorizontalAlign.Start)
