@@ -12,6 +12,10 @@ export interface SkippedSshServer {
   reason: 'existing' | 'full' | 'invalid';
 }
 
+interface ImportRequests {
+  sequence: number;
+}
+
 interface ImportReceipt {
   before: string[];
   submitted: SshImportCandidate[];
@@ -40,19 +44,24 @@ export class SshConfigImport {
   skipped: SkippedSshServer[] = [];
   private saved: string[] = [];
   private importUnsupported: boolean = false;
-  private sequence: number = 0;
+  // Keep cancellation outside the observed fields. ArkUI forbids state changes in onWillDisappear.
+  private requests: ImportRequests = { sequence: 0 };
   private receipt: ImportReceipt | null = null;
 
   busy(): boolean {
     return this.phase === 'checking' || this.phase === 'sending' || this.phase === 'refreshing';
   }
 
-  dismiss(): void {
+  async dismiss(): Promise<void> {
     // Once submitted, keep the write and its receipt alive until the vault is refreshed.
     if (this.phase === 'sending' || this.phase === 'refreshing' || this.phase === 'refreshFailed') return;
+    // Cancel a pending check immediately and clear the UI after the callback returns.
+    const loading = this.phase === 'loading';
+    const seq = loading ? this.requests.sequence : ++this.requests.sequence;
+    await Promise.resolve();
+    if (seq !== this.requests.sequence) return;
     this.skipped = [];
-    if (this.phase === 'loading') return;
-    this.sequence++;
+    if (loading) return;
     this.uncertain = false;
     this.selected = [];
     this.candidates = [];
@@ -62,7 +71,7 @@ export class SshConfigImport {
   }
 
   disconnect(): void {
-    this.sequence++;
+    this.requests.sequence++;
     if (this.phase === 'sending') this.uncertain = true;
     this.importUnsupported = false;
     this.phase = 'offline';
@@ -72,13 +81,13 @@ export class SshConfigImport {
   async load(rpc: SshVaultRpcCaller, snapshot?: SshVaultFullSnapshot): Promise<boolean> {
     if (this.busy() || this.importUnsupported) return false;
     if (this.receipt && snapshot && this.finish(snapshot)) return true;
-    const seq = ++this.sequence;
+    const seq = ++this.requests.sequence;
     this.phase = 'loading';
     this.failure = '';
     this.selected = [];
     try {
       const result = await discoverSshConfig(rpc);
-      if (seq !== this.sequence) return false;
+      if (seq !== this.requests.sequence) return false;
       this.available = true;
       if (result.state === 'failed') {
         this.failure = result.reason;
@@ -90,7 +99,7 @@ export class SshConfigImport {
         this.phase = 'ready';
       }
     } catch (error) {
-      if (seq === this.sequence) {
+      if (seq === this.requests.sequence) {
         this.available = !isUnknownMethodError(error);
         this.phase = 'failed';
       }
@@ -133,20 +142,20 @@ export class SshConfigImport {
 
   async submit(rpc: SshVaultRpcCaller, update: (snapshot: SshVaultFullSnapshot) => void): Promise<boolean> {
     if (this.phase !== 'ready' || this.selected.length === 0) return false;
-    const seq = ++this.sequence;
+    const seq = ++this.requests.sequence;
     const submitted = this.candidates.filter((item, i) => this.selected.includes(i) && !this.added(i));
     this.phase = 'checking';
     this.uncertain = false;
     this.skipped = [];
     try {
       const before = aliases(await fetchSshVault(rpc));
-      if (seq !== this.sequence) return false;
+      if (seq !== this.requests.sequence) return false;
       this.phase = 'sending';
       const result = await importSshServers(rpc, submitted);
-      if (seq !== this.sequence) return false;
+      if (seq !== this.requests.sequence) return false;
       this.receipt = { before, submitted, skipped: result.skipped };
     } catch (error) {
-      if (seq !== this.sequence) return false;
+      if (seq !== this.requests.sequence) return false;
       this.available = !isUnknownMethodError(error);
       this.importUnsupported = !this.available && this.phase === 'sending';
       this.uncertain = this.available && this.phase === 'sending';
@@ -163,17 +172,17 @@ export class SshConfigImport {
   }
 
   private async refresh(rpc: SshVaultRpcCaller, update: (snapshot: SshVaultFullSnapshot) => void): Promise<boolean> {
-    const seq = ++this.sequence;
+    const seq = ++this.requests.sequence;
     this.phase = 'refreshing';
     try {
       const snapshot = await fetchSshVault(rpc);
-      if (seq !== this.sequence) return false;
+      if (seq !== this.requests.sequence) return false;
       update(snapshot);
       if (this.receipt) return this.finish(snapshot);
       this.phase = 'idle';
       return this.load(rpc, snapshot);
     } catch {
-      if (seq === this.sequence) this.phase = 'refreshFailed';
+      if (seq === this.requests.sequence) this.phase = 'refreshFailed';
       return false;
     }
   }

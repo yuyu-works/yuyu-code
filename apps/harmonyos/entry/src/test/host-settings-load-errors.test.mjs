@@ -533,14 +533,80 @@ async function chooseSshServer() {
   return { mac, page };
 }
 
+function sshSheetOptions(page) {
+  return all(page, 'Column').find(c => c.bindSheet?.[0]).bindSheet[2];
+}
+
+function startSshSwipe(page) {
+  const options = sshSheetOptions(page);
+  assert.equal(options.onWillDismiss, undefined);
+  options.onWillDisappear?.();
+  // A swipe writes back the binding and unmounts the sheet when the animation ends.
+  return () => {
+    page.importOpen = false;
+    assert.equal(all(page, 'SshConfigImportSheet').length, 0);
+  };
+}
+
+async function closeSshSheet(page) {
+  const options = sshSheetOptions(page);
+  await press(page, 'Close');
+  assert.equal(page.importOpen, false);
+  options.onWillDisappear?.();
+}
+
+test('SSH swipe cancels a check that answers before the sheet unmounts', async () => {
+  const { mac, page } = await chooseSshServer();
+  const check = Promise.withResolvers();
+  mac.handlers['sshVault.get'] = () => check.promise;
+  await press(page, 'Import 1');
+  assert.equal(page.importer.phase, 'checking');
+  const finishSwipe = startSshSwipe(page);
+  check.resolve(SSH_VAULT);
+  await settled();
+  assert.equal(mac.asked.filter(m => m === 'sshVault.importServers').length, 0);
+  finishSwipe();
+});
+
+test('SSH swipe preserves skips that arrive before the sheet unmounts', async () => {
+  const { mac, page } = await chooseSshServer();
+  const answer = Promise.withResolvers();
+  mac.handlers['sshVault.importServers'] = () => answer.promise;
+  await press(page, 'Import 1');
+  assert.equal(page.importer.phase, 'sending');
+  const finishSwipe = startSshSwipe(page);
+  answer.resolve({ imported: [], skipped: ['web'] });
+  await settled();
+  assert.deepEqual(page.importer.skipped.map(row => row.alias), ['web']);
+  finishSwipe();
+  await press(page, 'Import from SSH config');
+  assert.match(textOn(page), /Skipped servers.*web.*rejected/);
+  assert.equal(mac.asked.filter(m => m === 'sshVault.importServers').length, 1);
+});
+
+test('SSH swipe keeps an uncertain outcome received during the exit animation', async () => {
+  const { mac, page } = await chooseSshServer();
+  const answer = Promise.withResolvers();
+  mac.handlers['sshVault.importServers'] = () => answer.promise;
+  await press(page, 'Import 1');
+  assert.equal(page.importer.phase, 'sending');
+  const finishSwipe = startSshSwipe(page);
+  answer.resolve(rpcError('timeout', 'timeout'));
+  await settled();
+  assert.equal(page.importer.uncertain, true);
+  finishSwipe();
+  await press(page, 'Import from SSH config');
+  assert.match(textOn(page), /The import may have gone through/);
+  assert.equal(mac.asked.filter(m => m === 'sshVault.importServers').length, 1);
+});
+
 test('SSH Close cancels the check before the write even if the sheet is still disappearing', async () => {
   const { mac, page } = await chooseSshServer();
   const check = Promise.withResolvers();
   mac.handlers['sshVault.get'] = () => check.promise;
   await press(page, 'Import 1');
   assert.equal(page.importer.phase, 'checking');
-  await press(page, 'Close');
-  assert.equal(page.importOpen, false);
+  await closeSshSheet(page);
   check.resolve(SSH_VAULT);
   await settled();
   assert.ok(!mac.asked.includes('sshVault.importServers'));
@@ -552,7 +618,7 @@ test('SSH Close leaves a sent import running and the late reply updates the page
   mac.handlers['sshVault.importServers'] = () => answer.promise;
   await press(page, 'Import 1');
   assert.equal(page.importer.phase, 'sending');
-  await press(page, 'Close');
+  await closeSshSheet(page);
   assert.equal(all(page, 'SshConfigImportSheet').length, 0);
   const added = { ...SSH_WEB, id: 'new' };
   mac.handlers['sshVault.get'] = { ...SSH_VAULT, servers: [added] };
@@ -568,16 +634,14 @@ test('SSH swipe and reopen show the same import, then show background skips once
   const answer = Promise.withResolvers();
   mac.handlers['sshVault.importServers'] = () => answer.promise;
   await press(page, 'Import 1');
-  const sheet = all(page, 'Column').find(c => c.bindSheet?.[0]).bindSheet;
-  assert.equal(sheet[2].onWillDismiss, undefined);
-  page.importOpen = false;
-  assert.equal(all(page, 'SshConfigImportSheet').length, 0);
+  const finishSwipe = startSshSwipe(page);
+  finishSwipe();
   const requests = mac.asked.length;
   await press(page, 'Import from SSH config');
   assert.match(textOn(page), /Importing/);
   assert.equal(mac.asked.length, requests);
   assert.ok(!controls(page).some(c => c.label === 'Import 1'));
-  await press(page, 'Close');
+  await closeSshSheet(page);
   answer.resolve({ imported: [], skipped: ['web'] });
   await settled();
   assert.equal(all(page, 'SshConfigImportSheet').length, 0);
@@ -585,7 +649,7 @@ test('SSH swipe and reopen show the same import, then show background skips once
   await press(page, 'Import from SSH config');
   assert.deepEqual(mac.asked.slice(beforeResults), ['sshVault.discoverConfig']);
   assert.match(textOn(page), /Skipped servers.*web.*rejected/);
-  await press(page, 'Close');
+  await closeSshSheet(page);
   await press(page, 'Import from SSH config');
   assert.doesNotMatch(textOn(page), /Skipped servers/);
   assert.equal(all(page, 'TextInput').length, 1);
@@ -601,14 +665,14 @@ test('SSH closing during refresh preserves the receipt and retries only the fail
   };
   await press(page, 'Import 1');
   assert.equal(page.importer.phase, 'refreshing');
-  await press(page, 'Close');
+  await closeSshSheet(page);
   assert.equal(all(page, 'SshConfigImportSheet').length, 0);
   const count = mac.asked.length;
   await press(page, 'Import from SSH config');
   assert.equal(page.importer.phase, 'refreshing');
   refresh.resolve(rpcError('timeout', 'timeout'));
   await settled();
-  await press(page, 'Close');
+  await closeSshSheet(page);
   await press(page, 'Import from SSH config');
   assert.match(textOn(page), /refresh the server list/);
   assert.equal(mac.asked.length, count);
@@ -623,7 +687,7 @@ test('SSH shows background skips even when discovery fails', async () => {
   const answer = Promise.withResolvers();
   mac.handlers['sshVault.importServers'] = () => answer.promise;
   await press(page, 'Import 1');
-  await press(page, 'Close');
+  await closeSshSheet(page);
   assert.equal(all(page, 'SshConfigImportSheet').length, 0);
   answer.resolve({ imported: [], skipped: ['web'] });
   await settled();
@@ -631,7 +695,7 @@ test('SSH shows background skips even when discovery fails', async () => {
   await press(page, 'Import from SSH config');
   assert.match(textOn(page), /Skipped servers.*web/);
   assert.equal(page.importer.phase, 'failed');
-  await press(page, 'Close');
+  await closeSshSheet(page);
   await press(page, 'Import from SSH config');
   assert.match(textOn(page), /denied/);
   assert.doesNotMatch(textOn(page), /Skipped servers/);
@@ -667,7 +731,7 @@ test('SSH reopening during discovery waits for the same read without showing sta
   const count = mac.asked.length;
   await press(page, 'Import from SSH config');
   assert.doesNotMatch(textOn(page), /web.example/);
-  await press(page, 'Close');
+  await closeSshSheet(page);
   await press(page, 'Import from SSH config');
   assert.deepEqual(mac.asked.slice(count), ['sshVault.discoverConfig']);
   discovery.resolve({ state: 'ok', candidates: [{ ...SSH_WEB, host: 'fresh.example' }] });
@@ -683,7 +747,7 @@ test('SSH closing and reopening reads a fresh configuration and clears the old s
   const page = await openPage(SshServersPage, mac);
   await press(page, 'Import from SSH config');
   await press(page, 'Select all');
-  await press(page, 'Close');
+  await closeSshSheet(page);
   textOn(page);
   mac.handlers['sshVault.discoverConfig'] = { state: 'ok', candidates: [{ ...SSH_WEB, host: 'new.example' }] };
   await press(page, 'Import from SSH config');

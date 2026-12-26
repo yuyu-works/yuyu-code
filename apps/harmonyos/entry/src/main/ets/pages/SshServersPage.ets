@@ -1787,6 +1787,7 @@ export struct SshServersPage {
         height: SheetSize.LARGE,
         dragBar: true,
         backgroundColor: this.palette.card,
+        onWillDisappear: (): void => { void this.importer.dismiss(); },
         showClose: false,
       })
       Column().width(0).height(0).bindSheet($$this.verifySheetOpen, this.VerifyHostKeysSheet, {
