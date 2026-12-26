@@ -168,6 +168,9 @@ import com.anzhiyu.yuyucode.android.ui.common.LinkConfirmationDialog
 import com.anzhiyu.yuyucode.android.ui.common.LinkTapDecision
 import com.anzhiyu.yuyucode.android.ui.common.LocalYuyuHazeState
 import com.anzhiyu.yuyucode.android.ui.common.collectSessionProjectRoots
+import com.anzhiyu.yuyucode.android.app.resolveBotHomeHostId
+import com.anzhiyu.yuyucode.kit.model.isPairedBotHomeHost
+import com.anzhiyu.yuyucode.android.ui.common.collectKeyedHostStates
 import com.anzhiyu.yuyucode.android.ui.common.collectSliceAsState
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.common.PlanProgressRing
@@ -1223,21 +1226,47 @@ fun SessionScreen(
         val botSessionRef = summary?.bot ?: view?.bot
         val isBotWorkSession = summary?.isBotWork == true ||
             view?.origin == com.anzhiyu.yuyucode.kit.model.SessionOrigin.BOT_WORK
-        val botHomeHostId = botSessionRef?.homeHostId ?: host.id
-        val pairedBotHomeHost = remember(botHomeHostId, host.id) {
-            app.hostById(botHomeHostId)
+        val crossHostBotHosts = if (isBotWorkSession && !botSessionRef?.homeHostId.isNullOrBlank()) {
+            app.state.collectSliceAsState { it.hosts }.value
+        } else {
+            emptyList()
         }
-        val botHomeHost = pairedBotHomeHost ?: host
-        val botHomeState by botHomeHost.state.collectAsState()
-        val owningBot = remember(botHomeState.bots, botSessionRef?.botId) {
-            botSessionRef?.botId?.let { bid -> botHomeState.bot(bid) }
+        val crossHostBotPairs = collectKeyedHostStates(crossHostBotHosts)
+        val crossHostBotStates = remember(host.id, hostState, crossHostBotPairs) {
+            buildMap {
+                put(host.id, hostState)
+                for ((h, st) in crossHostBotPairs) put(h.id, st)
+            }
+        }
+        val botHomeHostId = remember(host.id, botSessionRef, crossHostBotStates) {
+            resolveBotHomeHostId(
+                sessionHostId = host.id,
+                botRef = botSessionRef,
+                hostStatesById = crossHostBotStates,
+            )
+        }
+        val pairedBotHomeHost = remember(botHomeHostId, host.id, crossHostBotHosts, crossHostBotStates) {
+            val candidate = if (botHomeHostId == host.id) host else app.hostById(botHomeHostId)
+            val candidateState = candidate?.let { crossHostBotStates[it.id] ?: it.state.value }
+            candidate?.takeIf {
+                isPairedBotHomeHost(
+                    closingReason = candidateState?.closingReason,
+                    wasRemoved = it.isDeviceForgotten,
+                )
+            }
+        }
+        val botHomeState = pairedBotHomeHost?.let { h ->
+            crossHostBotStates[h.id] ?: h.state.value
+        }
+        val owningBot = remember(botHomeState?.bots, botSessionRef?.botId) {
+            botSessionRef?.botId?.let { bid -> botHomeState?.bot(bid) }
         }
         val matchingBotWorkRequest = remember(
-            botHomeState.botRequests,
+            botHomeState?.botRequests,
             sessionRef.sessionId,
             botSessionRef?.requestId,
         ) {
-            if (isBotWorkSession) {
+            if (isBotWorkSession && botHomeState != null) {
                 findBotWorkRequest(
                     requests = botHomeState.botRequests,
                     workSessionId = sessionRef.sessionId,
@@ -1269,14 +1298,24 @@ fun SessionScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(colors.subtle)
-                    .clickable { onNavigate(AppRoute.BotPage(botHomeHostId, botSessionRef.botId)) }
+                    .then(
+                        if (pairedBotHomeHost != null) {
+                            Modifier.clickable { onNavigate(AppRoute.BotPage(botHomeHostId, botSessionRef.botId)) }
+                        } else {
+                            Modifier
+                        },
+                    )
                     .padding(horizontal = 14.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 BotWorkAttributionChip(
                     ref = botSessionRef,
-                    sourceBadgeLabel = resolveBotSessionSourceLabel(botSessionRef, botHomeState.botRequests),
+                    sourceBadgeLabel = resolveBotSessionSourceLabel(
+                        botSessionRef,
+                        botHomeState?.botRequests.orEmpty(),
+                    ),
+                    bot = owningBot,
                 )
                 Text(
                     text = YuyuStrings.t("Bot work session"),
@@ -1286,7 +1325,9 @@ fun SessionScreen(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                YuyuIconView(icon = YuyuIcon.ChevronRight, size = 13.dp, tint = colors.faint)
+                if (pairedBotHomeHost != null) {
+                    YuyuIconView(icon = YuyuIcon.ChevronRight, size = 13.dp, tint = colors.faint)
+                }
             }
             HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
         }
@@ -1521,16 +1562,20 @@ fun SessionScreen(
                                                 .onFailure { app.showToast(it.message ?: YuyuStrings.t("Undo failed")) }
                                         }
                                     },
-                                    onOpenBotMemory = botSessionRef?.let { ref ->
-                                        {
-                                            onNavigate(
-                                                AppRoute.BotPanel(
-                                                    hostId = botHomeHostId,
-                                                    botId = ref.botId,
-                                                    section = com.anzhiyu.yuyucode.android.ui.bots.BotPanelSection.Memory,
-                                                ),
-                                            )
+                                    onOpenBotMemory = if (pairedBotHomeHost != null) {
+                                        botSessionRef?.let { ref ->
+                                            {
+                                                onNavigate(
+                                                    AppRoute.BotPanel(
+                                                        hostId = botHomeHostId,
+                                                        botId = ref.botId,
+                                                        section = com.anzhiyu.yuyucode.android.ui.bots.BotPanelSection.Memory,
+                                                    ),
+                                                )
+                                            }
                                         }
+                                    } else {
+                                        null
                                     },
                                     toolStartMillis = { sessionModel.toolStartMillis(it) },
                                     toolDurationMillis = { sessionModel.toolDurationMillis(it) },
@@ -2383,7 +2428,7 @@ fun SessionScreen(
 
                     // Bottom interactive tray: RequestDock (including direct bot_work approval per #4795) vs legacy fallback bar vs Archived vs Subagent read-only vs BotWork watch-only bar vs ComposerTray
                     if (openFailure == null) {
-                        val botHomeOnline = botHomeState.effectiveLinkVisual() == HostLinkVisual.Online
+                        val botHomeOnline = botHomeState?.effectiveLinkVisual() == HostLinkVisual.Online
                         Box(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
@@ -2421,9 +2466,13 @@ fun SessionScreen(
                                             )
                                             when (route) {
                                                 is BotWorkApprovalRoute.Direct -> {
-                                                    val targetHost = if (route.targetHostId == botHomeHost.id) botHomeHost else host
+                                                    val targetHost = if (pairedBotHomeHost != null && route.targetHostId == pairedBotHomeHost.id) {
+                                                        pairedBotHomeHost
+                                                    } else {
+                                                        host
+                                                    }
                                                     val fallbackHost = route.fallbackHostId?.let { fhid ->
-                                                        if (fhid == botHomeHost.id) botHomeHost else app.hostById(fhid)
+                                                        if (fhid == pairedBotHomeHost?.id) pairedBotHomeHost else app.pairedBotHomeHostById(fhid)
                                                     }
                                                     host.answers.answerWithFallback(
                                                         trackingSessionId = sessionRef.sessionId,
@@ -2438,8 +2487,8 @@ fun SessionScreen(
                                                             botWorkDirectRestricted = true
                                                         },
                                                         onAnswered = {
-                                                            if (botHomeHost.id != host.id || route.fallbackSessionId != null) {
-                                                                botHomeHost.scheduleRefresh()
+                                                            if (pairedBotHomeHost != null && (pairedBotHomeHost.id != host.id || route.fallbackSessionId != null)) {
+                                                                pairedBotHomeHost.scheduleRefresh()
                                                             }
                                                         },
                                                     )
@@ -2496,7 +2545,7 @@ fun SessionScreen(
                                     botRef = botSessionRef,
                                     bot = owningBot,
                                     homeHostId = botHomeHostId,
-                                    homeHost = botHomeHost,
+                                    homeHost = pairedBotHomeHost,
                                     canOpenBotMainChat = pairedBotHomeHost != null,
                                     host = host,
                                     pendingTitle = requestHeadline(firstRestricted, hostState.name),
@@ -2550,7 +2599,7 @@ fun SessionScreen(
                                     botRef = botSessionRef,
                                     bot = owningBot,
                                     homeHostId = botHomeHostId,
-                                    homeHost = botHomeHost,
+                                    homeHost = pairedBotHomeHost,
                                     host = host,
                                     isRunning = sessionState.isRunning,
                                     isOnline = isOnline,

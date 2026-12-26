@@ -339,8 +339,8 @@ private struct RunningRow: View {
         title: item.title,
         facts: Text(verbatim: "\(item.subtitleSubject) · \(item.host.displayName)")
       ) {
-        if let bot = item.bot {
-          PostedMark(agentId: item.agentId, bot: bot, name: item.botFallbackName, host: item.botHost ?? item.host)
+        if let bot = item.bot, let botHost = item.botHost {
+          PostedMark(agentId: item.agentId, bot: bot, name: item.botFallbackName, host: botHost)
         } else if item.ringStates.count > 1 {
           TaskRing(states: item.ringStates, size: 20, line: 2.4)
         } else {

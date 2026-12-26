@@ -169,6 +169,13 @@ struct RunningNowItem: Identifiable {
   static func items(in app: AppModel) -> [RunningNowItem] {
     var out: [RunningNowItem] = []
     var seenSessions: Set<RunningNowSessionKey> = []
+    var cachedSnapshots: [BotHomeHostSnapshot]?
+    func snapshots() -> [BotHomeHostSnapshot] {
+      if let cachedSnapshots { return cachedSnapshots }
+      let built = app.botHomeHostSnapshots()
+      cachedSnapshots = built
+      return built
+    }
 
     // 1. Active Bot dispatches (running / received, unarchived; queued excluded) deduplicated by
     // (targetHostId ?? homeHostId, sessionId) so the dispatched work session is not counted twice.
@@ -184,7 +191,8 @@ struct RunningNowItem: Identifiable {
         if let sessionKey {
           guard seenSessions.insert(sessionKey).inserted else { continue }
         }
-        let bot = homeHost.bot(req.botId)
+        let pairedHome = homeHost.isPairedBotHomeHost ? homeHost : nil
+        let bot = pairedHome?.bot(req.botId)
         let displayHost = targetHost ?? homeHost
         let title = req.title.isEmpty ? (bot?.name ?? String(localized: "Bot")) : req.title
         let subject =
@@ -203,7 +211,7 @@ struct RunningNowItem: Identifiable {
           RunningNowItem(
             id: "botreq:\(homeHost.id)/\(req.id)",
             host: displayHost,
-            botHost: homeHost,
+            botHost: pairedHome,
             group: group,
             title: title,
             subtitleSubject: subject,
@@ -280,7 +288,7 @@ struct RunningNowItem: Identifiable {
           let ref = RunningNowSessionKey(hostId: host.id, sessionId: summary.id)
           guard seenSessions.insert(ref).inserted else { continue }
           let waiting = group == .needsYou
-          let botInfo = Self.resolveBot(for: summary, on: host, in: app)
+          let botInfo = Self.resolveBot(for: summary, on: host, in: app, snapshotsProvider: snapshots)
           let (ring, stepText) = Self.sessionProgress(summary: summary, waiting: waiting)
           let subject =
             botInfo?.name
@@ -289,7 +297,7 @@ struct RunningNowItem: Identifiable {
             RunningNowItem(
               id: "session:\(host.id)/\(summary.id)",
               host: host,
-              botHost: botInfo.flatMap { app.host($0.ref.hostId) },
+              botHost: botInfo.flatMap { app.pairedBotHomeHost($0.ref.hostId) },
               group: group,
               title: summary.shownTitle,
               subtitleSubject: subject,
@@ -311,7 +319,7 @@ struct RunningNowItem: Identifiable {
         guard let group = OverviewRunningNowLogic.sessionGroup(summary) else { continue }
         let ref = RunningNowSessionKey(hostId: host.id, sessionId: summary.id)
         guard seenSessions.insert(ref).inserted else { continue }
-        let botInfo = Self.resolveBot(for: summary, on: host, in: app)
+        let botInfo = Self.resolveBot(for: summary, on: host, in: app, snapshotsProvider: snapshots)
         if summary.origin == .botMain, let bot = botInfo?.bot, bot.chat(forSessionId: summary.id)?.archived == true {
           continue
         }
@@ -321,7 +329,7 @@ struct RunningNowItem: Identifiable {
           RunningNowItem(
             id: "bot:\(host.id)/\(summary.id)",
             host: host,
-            botHost: botInfo.flatMap { app.host($0.ref.hostId) },
+            botHost: botInfo.flatMap { app.pairedBotHomeHost($0.ref.hostId) },
             group: group,
             title: summary.shownTitle,
             subtitleSubject: botInfo?.name ?? String(localized: "Bot"),
@@ -372,10 +380,15 @@ struct RunningNowItem: Identifiable {
   }
 
   @MainActor
-  private static func resolveBot(for summary: SessionSummary, on host: HostModel, in app: AppModel) -> NeedBot? {
+  private static func resolveBot(
+    for summary: SessionSummary,
+    on host: HostModel,
+    in app: AppModel,
+    snapshotsProvider: () -> [BotHomeHostSnapshot]
+  ) -> NeedBot? {
     guard summary.origin == .botMain || summary.origin == .botWork, let ref = summary.bot else { return nil }
-    let homeId = ref.homeHostId ?? host.id
-    let bot = app.host(homeId)?.bot(ref.botId) ?? host.bot(ref.botId)
+    let homeId = app.resolveBotHomeHost(for: ref, on: host.id, snapshotsProvider: snapshotsProvider)
+    let bot = app.pairedBotHomeHost(homeId)?.bot(ref.botId)
     let name = bot?.name ?? ref.botName ?? String(localized: "Bot")
     let chatId = summary.origin == .botMain ? bot?.chat(forSessionId: summary.id)?.id : nil
     return NeedBot(ref: BotRef(hostId: homeId, botId: ref.botId), bot: bot, name: name, chatId: chatId)
@@ -401,7 +414,7 @@ struct RunningNowItem: Identifiable {
     case .task(let task):
       app.open(TaskRef(hostId: host.id, taskId: task.id))
     case .session(let summary, let bot):
-      if summary.origin == .botMain, let bot, app.host(bot.ref.hostId) != nil {
+      if summary.origin == .botMain, let bot, app.pairedBotHomeHost(bot.ref.hostId) != nil {
         if let chatId = bot.chatId {
           app.open(.botChat(BotChatRoute(hostId: bot.ref.hostId, botId: bot.ref.botId, chatId: chatId)))
         } else {
@@ -413,7 +426,7 @@ struct RunningNowItem: Identifiable {
     case .botRequest(let homeHostId, let targetHostId, let botId, let sessionId):
       if let sessionId, !sessionId.isEmpty, app.host(targetHostId) != nil {
         app.open(SessionRef(hostId: targetHostId, sessionId: sessionId), regular: regular)
-      } else {
+      } else if app.pairedBotHomeHost(homeHostId) != nil {
         app.open(BotRef(hostId: homeHostId, botId: botId))
       }
     case .routineRun(let ref, let routineId):

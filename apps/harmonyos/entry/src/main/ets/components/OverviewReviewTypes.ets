@@ -25,6 +25,7 @@ import type {
   AgentInboxItem,
   AgentInboxTone,
   ArtifactSummary,
+  BotHomeHostSnapshot,
   BotRequest,
   BotView,
   OverviewDecisionGroup,
@@ -551,7 +552,6 @@ export function buildPanoramaLiveJobs(
   for (let i = 0; i < store.bots.length; i++) {
     const b = store.bots[i];
     botMap.set(`${b.hostId}/${b.id}`, b);
-    if (!botMap.has(b.id)) botMap.set(b.id, b);
   }
   const sessionById = new Map<string, SessionSummary>();
   for (let i = 0; i < store.sessions.length; i++) {
@@ -575,7 +575,8 @@ export function buildPanoramaLiveJobs(
       : undefined;
     if (fullSid !== undefined && seenSessionIds.has(fullSid)) continue;
     if (fullSid !== undefined) seenSessionIds.add(fullSid);
-    const bot = botMap.get(`${req.hostId}/${req.botId}`) ?? botMap.get(req.botId);
+    const pairedHome = store.hasPairedHost(req.hostId);
+    const bot = pairedHome ? botMap.get(`${req.hostId}/${req.botId}`) : undefined;
     const sess = fullSid !== undefined ? sessionById.get(fullSid) : undefined;
     const waiting = sess !== undefined &&
       (sess.phase === 'needs_you' || sess.pendingRequestCount > 0 || sess.status === 'awaiting_permission');
@@ -591,7 +592,7 @@ export function buildPanoramaLiveJobs(
       kind: 'bot',
       state,
       hostId: targetHostId,
-      botHostId: req.hostId,
+      botHostId: pairedHome ? req.hostId : undefined,
       hostName: hostDisplayNameOf(store, targetHostId),
       title,
       projectName: req.projectName,
@@ -668,6 +669,13 @@ export function buildPanoramaLiveJobs(
 
   // 3. Active sessions & Bot sessions
   const allSessions: SessionSummary[] = store.sessions.concat(store.botSessions);
+  let cachedBotHomeSnapshots: BotHomeHostSnapshot[] | undefined = undefined;
+  const getBotHomeSnapshots = (): ReadonlyArray<BotHomeHostSnapshot> => {
+    if (cachedBotHomeSnapshots === undefined) {
+      cachedBotHomeSnapshots = store.botHomeHostSnapshots();
+    }
+    return cachedBotHomeSnapshots;
+  };
   for (let i = 0; i < allSessions.length; i++) {
     const sess = allSessions[i];
     if (sess.archivedAt !== undefined) continue;
@@ -681,11 +689,16 @@ export function buildPanoramaLiveJobs(
 
     const isBot = sess.origin === 'bot_work' || sess.origin === 'bot_main' || sess.bot !== undefined;
     const botId = sess.bot?.botId ?? '';
-    const botHomeHostId = (sess.bot?.homeHostId !== undefined && sess.bot.homeHostId.length > 0)
-      ? sess.bot.homeHostId
+    const resolvedBotHomeHostId = sess.bot !== undefined
+      ? store.resolveBotHomeHost(sess.hostId, sess.bot, getBotHomeSnapshots)
       : sess.hostId;
-    const botName = (botId.length > 0 ? (botMap.get(`${botHomeHostId}/${botId}`) ?? botMap.get(botId))?.name : undefined)
-      ?? sess.bot?.botName ?? '';
+    const botHomeHostId = sess.bot !== undefined && store.hasPairedHost(resolvedBotHomeHostId)
+      ? resolvedBotHomeHostId
+      : undefined;
+    const resolvedBot = botHomeHostId !== undefined && botId.length > 0
+      ? store.botById(botHomeHostId, botId)
+      : undefined;
+    const botName = resolvedBot?.name ?? sess.bot?.botName ?? '';
     const baseTitle = sess.title.trim().length > 0 ? sess.title.trim() : sess.agentName;
     const title = isBot && botName.length > 0 && !baseTitle.startsWith(botName)
       ? `${botName} · ${baseTitle}`

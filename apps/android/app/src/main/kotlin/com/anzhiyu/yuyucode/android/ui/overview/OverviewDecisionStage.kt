@@ -328,7 +328,7 @@ internal fun OverviewDecisionStage(
                 val label = when (item.entry.needItem.kind) {
                     is NeedItem.Kind.Task -> YuyuStrings.t("Open task")
                     is NeedItem.Kind.BotMain -> YuyuStrings.t("Open Bot")
-                    else -> if (item.entry.needItem.bot(allHostStates) != null) {
+                    else -> if (item.entry.needItem.bot(allHostStates)?.let { allHostStates[it.hostId]?.isPairedBotHomeHost == true } == true) {
                         YuyuStrings.t("Open Bot")
                     } else {
                         YuyuStrings.t("Open session")
@@ -1332,11 +1332,11 @@ private fun BlockingStageBody(
                         request = req,
                         needBot = bot,
                     )
-                    val botHomeHost = (bot?.hostId ?: botMainTarget?.first)?.let { app.hostById(it) }
+                    val botHomeHost = (bot?.hostId ?: botMainTarget?.first)?.let { app.pairedBotHomeHostById(it) }
                     val botHomeState = botHomeHost?.state?.collectAsState()?.value
                     val matchingWorkReq = if (isBotWorkSession) {
                         findBotWorkRequest(
-                            requests = botHomeState?.botRequests ?: item.hostState.botRequests,
+                            requests = botHomeState?.botRequests.orEmpty(),
                             workSessionId = sid,
                             explicitRequestId = sessionSummary?.bot?.requestId,
                         )
@@ -1378,7 +1378,7 @@ private fun BlockingStageBody(
                             item.host
                         }
                         val fallbackHost = directRoute.fallbackHostId?.let { fhid ->
-                            if (fhid == botHomeHost?.id) botHomeHost else app.hostById(fhid)
+                            if (fhid == botHomeHost?.id) botHomeHost else app.pairedBotHomeHostById(fhid)
                         }
                         val targetConnected = if (targetHost.id != item.host.id) targetHost.isOnline else connected
                         RequestInteractiveContent(
@@ -1517,7 +1517,7 @@ private fun BlockingStageBody(
 private fun openSourceLabel(needItem: NeedItem, allHostStates: Map<String, HostUiState>): String = when (needItem.kind) {
     is NeedItem.Kind.Task -> YuyuStrings.t("Open task")
     is NeedItem.Kind.BotMain -> YuyuStrings.t("Open Bot")
-    else -> if (needItem.bot(allHostStates) != null) YuyuStrings.t("Open Bot") else YuyuStrings.t("Open session")
+    else -> if (needItem.bot(allHostStates)?.let { allHostStates[it.hostId]?.isPairedBotHomeHost == true } == true) YuyuStrings.t("Open Bot") else YuyuStrings.t("Open session")
 }
 
 @Composable

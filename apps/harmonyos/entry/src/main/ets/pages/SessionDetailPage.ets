@@ -83,7 +83,7 @@ import { ATTACHMENT_COUNT } from '../state/AttachmentDraft';
 import type { AppStore } from '../state/AppStore';
 import { ThreadPlace } from '../state/ThreadPlace';
 import { sessionWorktreeQuestion } from '../state/WorktreeQuestions';
-import { ThreadRefDirectory } from '../state/ThreadRefDirectory';
+import { resolveThreadRefBotChat, ThreadRefDirectory } from '../state/ThreadRefDirectory';
 import { usageLimitsBarName } from '../state/UsageLimitsFormat';
 import type { UsageLimitsCardWindow, UsageLimitsWindow } from '../state/UsageLimitsModel';
 import { resolveLimitBackupAccount } from '../state/LimitBackupAccount';
@@ -392,15 +392,10 @@ export struct SessionDetailPage {
     this.sheetOpen = false;
     const session = record.session;
     if (session !== undefined) {
-      const bot = session.bot;
-      if (bot !== undefined && bot.role === 'main') {
-        const homeId = bot.homeHostId ?? session.hostId;
-        const owner = this.store.botById(homeId, bot.botId);
-        const chat = owner === undefined ? undefined : botChatForSessionId(owner, rawSessionIdOf(session.id));
-        if (chat !== undefined) {
-          this.onOpenBotChat(homeId, bot.botId, chat.id);
-          return;
-        }
+      const targetChat = resolveThreadRefBotChat(this.store, session);
+      if (targetChat !== undefined) {
+        this.onOpenBotChat(targetChat.hostId, targetChat.botId, targetChat.chatId);
+        return;
       }
       this.onOpenSession(session.id);
     } else if (record.request !== undefined) {
@@ -1529,12 +1524,20 @@ export struct SessionDetailPage {
       this.otherViewers().length > 0;
   }
 
+  private activeBotHomeHostId(): string {
+    return this.store.resolveBotHomeHost(this.resolvedHostId(), this.store.activeSummary?.bot);
+  }
+
+  private canOpenActiveBot(): boolean {
+    const botRef = this.store.activeSummary?.bot;
+    return botRef !== undefined && botRef.botId.length > 0 && this.store.hasPairedHost(this.activeBotHomeHostId());
+  }
+
   private activeBotName(): string {
     const botRef = this.store.activeSummary?.bot;
     if (botRef === undefined || botRef.botId.length === 0) return '';
-    const homeHostId = botRef.homeHostId !== undefined && botRef.homeHostId.length > 0
-      ? botRef.homeHostId : this.resolvedHostId();
-    return this.store.botById(homeHostId, botRef.botId)?.name ?? '';
+    if (!this.canOpenActiveBot()) return botRef.botName ?? '';
+    return this.store.botById(this.activeBotHomeHostId(), botRef.botId)?.name ?? botRef.botName ?? '';
   }
 
   private hasAnotherOnlineHost(): boolean {
@@ -1767,8 +1770,8 @@ export struct SessionDetailPage {
   private openBotWorkFallbackChat(): void {
     const botRef = this.store.activeSummary?.bot;
     if (botRef === undefined || botRef.botId.length === 0) return;
-    const homeHostId = botRef.homeHostId !== undefined && botRef.homeHostId.length > 0
-      ? botRef.homeHostId : this.resolvedHostId();
+    const homeHostId = this.activeBotHomeHostId();
+    if (!this.store.hasPairedHost(homeHostId)) return;
     const bot = this.store.botById(homeHostId, botRef.botId);
     let chatId = 'main';
     if (bot !== undefined) {
@@ -2304,6 +2307,7 @@ export struct SessionDetailPage {
             if (this.showsBotWorkHeaderPill()) {
               BotWorkHeaderPill({
                 botName: this.activeBotName(),
+                canTap: this.canOpenActiveBot(),
                 palette: this.palette,
                 lang: this.strings.language,
                 textSizeIndex: this.store.textSizeIndex,
@@ -2833,8 +2837,7 @@ export struct SessionDetailPage {
                     .fontColor(this.palette.att)
                     .layoutWeight(1)
                     .maxLines(2);
-                  if (this.store.activeSummary?.bot?.botId !== undefined &&
-                    this.store.activeSummary.bot.botId.length > 0) {
+                  if (this.canOpenActiveBot()) {
                     Button(botV2Strings(this.strings.language).answerInBotChat, { type: ButtonType.Normal })
                       .height(32)
                       .padding({ left: 10, right: 10 })
@@ -3047,8 +3050,8 @@ export struct SessionDetailPage {
           canFork: this.canForkSession(),
           canMute: this.store.canMuteHost(this.resolvedHostId()),
           isMuted: this.store.isSessionMuted(this.sessionId),
-          hasBot: this.store.activeSummary?.bot?.botId !== undefined &&
-            this.store.botById(this.resolvedHostId(), this.store.activeSummary.bot.botId) !== undefined,
+          hasBot: this.canOpenActiveBot() &&
+            this.store.botById(this.activeBotHomeHostId(), this.store.activeSummary!.bot!.botId) !== undefined,
           outlineCount: this.outlineEntries.length,
           supportsBranches: this.supportsNativeBranches(),
           palette: this.palette,
@@ -3097,7 +3100,12 @@ export struct SessionDetailPage {
             this.onBack();
           },
           onDelete: (): void => this.confirmDeleteSession(),
-          onOpenBotChat: (botId: string): void => this.onOpenBot(this.resolvedHostId(), botId),
+          onOpenBotChat: (botId: string): void => {
+            const homeHostId = this.activeBotHomeHostId();
+            if (this.store.hasPairedHost(homeHostId)) {
+              this.onOpenBot(homeHostId, botId);
+            }
+          },
           onDetachBotSession: (): void => { void this.handleDetachBotSession(); },
           onOpenParentSession: (fullSessionId: string): void => this.onOpenSession(fullSessionId),
           onSwitchAgent: (agentId: string): void => {
