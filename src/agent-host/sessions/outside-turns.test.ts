@@ -14,6 +14,7 @@ import type { AgentManager } from '../agents'
 import { Diagnostics } from '../diagnostics'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
+import { t } from '../i18n'
 import { SessionManager } from '../sessions'
 import type { MapperOutput } from '../session-updates'
 import { returnedFile, sessionsFile, type SessionRecord } from '../storage'
@@ -1121,6 +1122,19 @@ describe('a stricter mode the agent stays out of', () => {
     expect(h.agent.prompts.map(({ mode }) => mode)).toEqual(ran)
     // It did not go on, so nothing says that it does.
     expect(await noticesOf(h)).not.toContain('notice.levelAfterTurn.title')
+  })
+
+  it("keeps the owner's own message back, and says that it is their mode it waits for", async () => {
+    const h = await setup(ASK, { botModeChosen: undefined }, EVERY_MODE)
+    await h.hear('Ship it', 'act')
+    await h.reached('Ship it')
+    h.agent.refuses = [ASK]
+    h.finish()
+    await h.idle()
+    await h.type('Mine now')
+    await failed(h)
+    expect(h.sessions.summary(CHAT).error).toBe(t('session.ownModeNotBack'))
+    expect(h.agent.prompts).toHaveLength(1)
   })
 
   it('is told of once, however often the agent wakes up in the wider one', async () => {

@@ -438,7 +438,7 @@ export class OutsideTurns {
       for (let next = this.host.changing(live); next; next = this.host.changing(live)) await next
       if (live.closing || live.removing) return null
       const turn = live.outsideTurn
-      const unheld = turn ? await this.hold(live, turn) : await this.putBack(live)
+      const unheld = turn ? await this.hold(live, turn) : await this.comeBack(live)
       if (turn && !unheld) delete turn.unheld
       // The owner may have set another level while the agent took this one.
       if (unheld || !this.host.changing(live)) return unheld
@@ -459,10 +459,10 @@ export class OutsideTurns {
       if (held) live.routineScope = turn.applied
     }
     if (turn.asOwn) {
-      const unheld = await this.putBack(live)
+      const back = await this.putBack(live)
       // The mode it stays in may go no further, yet leave the agent more than reading.
       const reads = joined || turn.level !== 'read' || holdsReadIn(live, null)
-      return unheld ?? (reads ? null : this.refusal())
+      return back && reads ? null : this.refusal()
     }
     const plan = this.planOf(live, turn.level)
     if (plan === null) return this.refusal()
@@ -790,11 +790,20 @@ export class OutsideTurns {
     return this.modesOver(live, restore).some((mode) => isWiderMode(agentId, mode, restore.value))
   }
 
-  /** The owner's own message comes next: the mode an earlier turn replaced goes back first. */
-  private async putBack(live: Live): Promise<HostError | null> {
+  /** The owner's own message comes next; the answer is why it must not go out. */
+  private async comeBack(live: Live): Promise<HostError | null> {
+    if (await this.putBack(live)) return null
+    return new HostError('restricted', t('session.ownModeNotBack'))
+  }
+
+  /**
+   * Has the agent work in the owner's own mode again, which an earlier turn replaced; false while
+   * it goes further than that.
+   */
+  private async putBack(live: Live): Promise<boolean> {
     const { record } = live
     const restore = record.botTurnRestore
-    if (!restore) return null
+    if (!restore) return true
     const due = this.isReplaced(live, restore)
     if (due) {
       try {
@@ -810,7 +819,7 @@ export class OutsideTurns {
       this.host.showNextMode(live, restore.optionId, null)
       this.keep(live, null)
     }
-    return this.goesWider(live, restore) ? this.refusal() : null
+    return !this.goesWider(live, restore)
   }
 
   /** The agent woke up by itself: its mode follows while it already runs. */
