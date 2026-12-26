@@ -184,7 +184,8 @@ export interface LiveHostOptions {
   hasRelayPreference?: () => boolean;
   matchesRelayPreference?: (origin: string, relay: HostRelay) => boolean;
   /** Host-scoped preferred relay origin, or null when global preference does not apply to this host. */
-  getPreferredRelayOrigin?: (relay: HostRelay, hostId: string, routePreference?: HostRelayRoutePreference) => string | null;
+  getPreferredRelayOrigin?: (relay: HostRelay, hostId: string, routePreference?: HostRelayRoutePreference,
+    currentOrigin?: string) => string | null;
   /** Official pins from a verified region list, never from host metadata or pairing codes. */
   getRelayPin?: (origin: string) => string | null;
   /** The sponsor node at an origin with the token made for it alone, or null when it may not be dialed. */

@@ -1610,6 +1610,56 @@ test('preferredRelayOriginForHost scopes global preference per host and honors p
   assert.equal(f.store.preferredRelayOriginForHost('host-b', relayB, 'official'), null);
 });
 
+test('priority honors a healthy pick only when comparing an eligible relay of the same or lower tier', async () => {
+  const f = setup();
+  await f.start();
+  const own = 'https://own.example';
+  const relay = { id: 'host', urls: [main], own: { url: own },
+    policy: { mode: 'priority', order: ['own:' + own, 'community'] } };
+  await f.store.adoptHostRegions(relay.id, f.message(f.answer, [{ id: 'hk', rtt: 15 }, { id: 'primary', rtt: 60 }]));
+  const preferred = current => f.store.preferredRelayOriginForHost(relay.id, relay, 'follow', current);
+  const hk = region('hk').origin;
+  assert.equal(preferred(main), null);
+  f.store.setPreference({ kind: 'own', origin: own });
+  assert.equal(preferred(main), null);
+  f.store.setPreference({ kind: 'official', id: 'sh' });
+  assert.equal(preferred(main), null);
+  f.store.setPreference({ kind: 'official', id: 'hk' });
+  assert.equal(preferred(), null);
+  assert.equal(preferred(own), null);
+  const cloudFirst = { ...relay, policy: { mode: 'priority', order: ['community', 'own:' + own] } };
+  assert.equal(f.store.preferredRelayOriginForHost(relay.id, cloudFirst, 'follow', own), hk);
+  assert.equal(preferred(hk), hk);
+  assert.equal(preferred(main), hk);
+  f.store.failed(hk);
+  assert.equal(preferred(main), null);
+  f.store.networkChanged();
+  assert.equal(preferred(main), hk);
+  f.store.noteDrain(hk);
+  assert.equal(preferred(main), null);
+});
+
+test('priority accepts the picked premium sponsor only while that host can use it', async () => {
+  const f = setup();
+  const premium = region('s-prem', { origin: 'https://203.0.113.31:7443', pin: 'pin-s-prem',
+    group: 'community', operator: 'sponsor', pool: 'premium', pro: true });
+  const sponsors = f.signed(2, [premium]);
+  f.verifySponsors = async () => null;
+  f.account.nodeToken = id => id === premium.id ? 'node-token' : null;
+  f.answer = { ...f.answer, sponsors };
+  await f.start();
+  const relay = { id: 'host', urls: [main], policy: { mode: 'priority', order: ['community'] } };
+  await f.store.adoptHostRegions(relay.id, f.message(f.answer, [{ id: 'primary', rtt: 60 }]));
+  f.store.setPreference({ kind: 'official', id: premium.id });
+  const preferred = () => f.store.preferredRelayOriginForHost(relay.id, relay, 'follow', main);
+  assert.equal(preferred(), null);
+  await f.store.adoptHostSponsors(relay.id, { type: 'relay.sponsors', list: sponsors, regions: [{ id: premium.id, rtt: 120 }] });
+  assert.ok(f.store.resolveTargets(relay).some(target => target.node === premium.id));
+  assert.equal(preferred(), premium.origin);
+  f.store.setOfficialOnly(true);
+  assert.equal(preferred(), null);
+});
+
 test('cold-start QR pairing resolveTargets races top 3 fastest active official regions including pinned IPs alongside relay.urls and own', async () => {
   const f = setup();
   const cn1 = region('cn-1', { origin: 'https://203.0.113.10:34945', pin: 'pin-cn1' });

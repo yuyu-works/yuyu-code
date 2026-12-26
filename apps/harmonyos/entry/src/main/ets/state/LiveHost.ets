@@ -302,8 +302,9 @@ export class LiveHost {
         features: this.options.features,
         hasRelayPreference: (): boolean =>
           relayRegions.preferredRelayOriginForHost(host.id, host.relay, host.relayPreference) !== null,
-        getPreferredRelayOrigin: (relay: HostRelay, hostId: string, routePref?: HostRelayRoutePreference): string | null =>
-          relayRegions.preferredRelayOriginForHost(hostId, relay, routePref),
+        getPreferredRelayOrigin: (relay: HostRelay, hostId: string, routePref?: HostRelayRoutePreference,
+          currentOrigin?: string): string | null =>
+          relayRegions.preferredRelayOriginForHost(hostId, relay, routePref, currentOrigin),
         matchesRelayPreference: (origin: string, relay: HostRelay): boolean => relayRegions.matchesPreference(origin, relay),
         getRelayGroup: (origin: string): RelayGroup | 'main' => relayRegions.cloudRelayGroup(origin),
         resolveEffectivePolicy: (

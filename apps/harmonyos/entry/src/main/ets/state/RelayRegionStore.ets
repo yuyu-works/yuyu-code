@@ -919,7 +919,8 @@ class RelayRegionStore {
   preferredRelayOriginForHost(
     hostId: string,
     relay?: HostRelay,
-    routePreference?: HostRelayRoutePreference
+    routePreference?: HostRelayRoutePreference,
+    currentOrigin?: string
   ): string | null {
     const resolvedRelay = this.resolveHostRelayForId(hostId, relay);
     if (resolvedRelay === null) {
@@ -944,13 +945,22 @@ class RelayRegionStore {
       }
       return own.url;
     }
+    const preference = this.preferring;
     if (routePref === 'follow') {
       const effective = this.resolveEffectivePolicyForHost(resolvedRelay, hostId, routePref);
       if (effective.hasHostPolicy && effective.mode === 'priority') {
-        return null;
+        // Initial dials follow the host's tiers. A comparison may honor a pick within or above this tier.
+        if (currentOrigin === undefined || preference.kind !== 'official' || !this.officialActive()) return null;
+        const endpoints = rawOwns.length > 0 ? rawOwns : this.liveOwnEndpointsForRelayId(resolvedRelay.id);
+        const isOwn = endpoints.some((ep: OwnRelayEndpoint): boolean => ep.url === currentOrigin);
+        const tier = relaySlotTierIndex(currentOrigin, isOwn, this.cloudRelayGroup(currentOrigin), effective.order);
+        const targets = this.resolveTargets(resolvedRelay, { includeOfficial: true, hostId, routePreference: routePref });
+        // Sponsor IDs come from the verified sponsor list, separate from the official regions.
+        const picked = targets.find((ep: RelayEndpoint): boolean => ep.isPicked === true || ep.node === preference.id);
+        return picked !== undefined && picked.tier !== undefined && picked.tier <= tier &&
+          !picked.coolingDown && !this.isDrained(picked.origin) ? picked.origin : null;
       }
     }
-    const preference = this.preferring;
     if (preference.kind === 'auto') {
       return null;
     }
