@@ -112,7 +112,6 @@ import type { AgentInit, ForkPoint, RewindPoint } from './connection'
 import { corruptName, DamagedOriginal, renameWithRetry, type DamagedFile } from './damaged-original'
 import { readable, type ListParser, type ReportDamage } from './damaged-lists'
 import type { StorageWriteOutcome } from './disk-full'
-import { releaseFiles } from './file-handoff'
 import { LAST_TURN_REASONS } from './sessions/last-turn-reasons'
 import { movedChatFields, type MovedBotChat } from './sessions/moved-chat-record'
 import { withoutCommands } from './sessions/prompt-sender'
@@ -340,7 +339,7 @@ export class JsonFile<T> {
   /** 动态注入的原始 JSON 序列化器，优先级高于构造参数 `options.serializeRaw`。 */
   private serializeRawFn?: (data: T) => string
   private readonly original: DamagedOriginal
-  /** Neither newer files nor files handed to another writer may be changed. */
+  /** A file from a newer version of the app is never overwritten. */
   readOnly = false
   /** `corrupt` when some of the file did not read, even if the rest did. */
   status: LoadStatus = 'missing'
@@ -547,27 +546,34 @@ export class JsonFile<T> {
     this.generation += 1
     this.pending = data
     this.pendingGeneration = this.generation
-    this.clearRetry()
+    if (this.retryTimer) {
+      clearTimeout(this.retryTimer)
+      this.retryTimer = null
+    }
     const delay = Math.max(0, options?.delayMs ?? this.options.debounceMs ?? 500)
     const dueAt = Date.now() + delay
     if (this.timer !== null) {
       if (dueAt >= this.timerDueAt) return
       clearTimeout(this.timer)
+      this.timer = null
     }
     this.timerDueAt = dueAt
-    this.timer = setTimeout(() => void this.flushWritten(), delay)
+    this.timer = setTimeout(() => {
+      this.timer = null
+      this.timerDueAt = 0
+      void this.writePending()
+    }, delay)
   }
 
-  /** `flush`, resolving to whether the last write reached the disk. */
-  flushWritten(): Promise<boolean> {
-    if (this.timer) clearTimeout(this.timer)
-    this.timer = null
-    this.timerDueAt = 0
+  private writePending(): Promise<boolean> {
     const data = this.pending
     if (data === null) return this.writing
     const writeGen = this.pendingGeneration
     this.pending = null
-    this.clearRetry()
+    if (this.retryTimer) {
+      clearTimeout(this.retryTimer)
+      this.retryTimer = null
+    }
     const { serialize, compact, stamp, file } = this.options
     const serializeRaw = this.serializeRawFn ?? this.options.serializeRaw
     const content = (): unknown => {
@@ -592,7 +598,10 @@ export class JsonFile<T> {
           if (this.pending !== null && this.pendingGeneration <= this.persistedGeneration) {
             this.pending = null
           }
-          if (this.pending === null) this.clearRetry()
+          if (this.retryTimer && this.pending === null) {
+            clearTimeout(this.retryTimer)
+            this.retryTimer = null
+          }
           if (customWriter) notifyStorageWrite(this.options.file, true)
           this.emitWrite({ file: this.options.file, ok: true })
           return true
@@ -604,7 +613,6 @@ export class JsonFile<T> {
           )
           if (customWriter) notifyStorageWrite(this.options.file, false, error)
           this.emitWrite({ file: this.options.file, ok: false, error })
-          if (this.readOnly) return false
           // Only retry if this failed write is still the latest snapshot and has not been
           // superseded by a newer queued or persisted save.
           if (writeGen === this.generation && writeGen > this.persistedGeneration) {
@@ -618,25 +626,15 @@ export class JsonFile<T> {
     return this.writing
   }
 
-  private clearRetry(): void {
-    if (this.retryTimer) clearTimeout(this.retryTimer)
-    this.retryTimer = null
-  }
-
   private retryLater(): void {
     if (this.timer || this.retryTimer) return
     const delay = Math.min((this.options.retryMs ?? 5_000) * 2 ** this.failures, MAX_RETRY_MS)
     this.failures++
-    this.retryTimer = setTimeout(() => void this.flushWritten(), delay)
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null
+      void this.writePending()
+    }, delay)
     this.retryTimer.unref?.()
-  }
-
-  get dirty(): boolean {
-    return this.generation !== this.persistedGeneration
-  }
-
-  release(): Promise<boolean> {
-    return releaseFiles(this)
   }
 
   /** Writes what is pending now, and waits for writes in flight. */
@@ -644,12 +642,14 @@ export class JsonFile<T> {
     await this.flushWritten()
   }
 
-  /** Drop automatic repairs from a temporary reader that never took ownership. */
-  discard(): void {
-    this.readOnly = true
-    this.pending = null
-    if (this.timer) clearTimeout(this.timer)
-    this.clearRetry()
+  /** `flush`, resolving to whether the last write reached the disk. */
+  flushWritten(): Promise<boolean> {
+    if (this.timer) {
+      clearTimeout(this.timer)
+      this.timer = null
+      this.timerDueAt = 0
+    }
+    return this.writePending()
   }
 }
 

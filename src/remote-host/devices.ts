@@ -194,7 +194,6 @@ export class DeviceStore {
 
   private constructor(
     private readonly file: JsonFile<DevicesFile>,
-    private readonly ledger: DamagedRecords,
     devices: StoredDevice[],
     removed: RemovedDevice[],
     readonly requiresConfirmation: boolean,
@@ -227,27 +226,15 @@ export class DeviceStore {
       empty: () => ({ version: 1, devices: [], removed: [] }),
       log,
     })
-    try {
-      await ledger.load()
-      const { devices, removed = [] } = await file.load()
-      return new DeviceStore(
-        file,
-        ledger,
-        devices,
-        removed,
-        file.readOnly || (await removalsUnknown(ledger)),
-        now,
-      )
-    } catch (error) {
-      try {
-        await ledger.release(file)
-      } catch (cleanup) {
-        log('error', `Could not release paired devices: ${String(cleanup)}`)
-      } finally {
-        ledger.discard(file)
-      }
-      throw error
-    }
+    await ledger.load()
+    const { devices, removed = [] } = await file.load()
+    return new DeviceStore(
+      file,
+      devices,
+      removed,
+      file.readOnly || (await removalsUnknown(ledger)),
+      now,
+    )
   }
 
   list(): PairedDevice[] {
@@ -320,7 +307,6 @@ export class DeviceStore {
     const removedBefore = this.removedByKey.get(device.publicKey)
     const id = await deviceId(key)
     while (this.pendingAdd) await this.pendingAdd.write
-    if (this.file.readOnly) return null
     if (before && !this.isCurrent(before)) return null
     if (this.removedByKey.get(device.publicKey) !== removedBefore) return null
     if (!this.byId.has(id) && this.byId.size >= MAX_DEVICES) return null
@@ -578,22 +564,13 @@ export class DeviceStore {
     return true
   }
 
-  discard(): void {
-    this.ledger.discard(this.file)
-  }
-
-  async release(): Promise<boolean> {
-    while (this.pendingAdd) await this.pendingAdd.write
-    return this.ledger.release(this.file)
-  }
-
   async flush(): Promise<void> {
     await this.flushWritten()
   }
 
   async flushWritten(): Promise<boolean> {
     while (this.pendingAdd) await this.pendingAdd.write
-    return !this.file.readOnly && this.file.flushWritten()
+    return this.file.flushWritten()
   }
 
   private put(device: PairedDevice, approved = false): void {

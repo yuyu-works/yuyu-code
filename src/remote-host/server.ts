@@ -228,7 +228,6 @@ import {
   type OutboxWriteTiming,
 } from './outbox'
 import type { PairingCode, PairingCodes } from './pairing'
-import { PairingHandoff } from './pairing-handoff'
 import { StatePacer } from './state-pacer'
 import { SessionTitles } from './titles'
 import { UploadCounts, UploadError, Uploads } from './uploads'
@@ -468,7 +467,6 @@ export class RemoteServer {
   readonly suspendedLinks = new Set<string>()
   /** Connections that have no session yet: in their handshake, hello or pairing. */
   private readonly connections = new Set<DeviceConnection>()
-  readonly pairings = new PairingHandoff()
   private readonly sessions = new Set<DeviceSession>()
   /** 已完成认证并运行独立 Data Lane 协议的数据面连接，与控制面会话物理隔离。 */
   private readonly dataLanes = new Set<HostDataLane>()
@@ -749,10 +747,13 @@ export class RemoteServer {
   }
 
   /** Compare and remove before yielding. Removal itself answers with closing(removed). */
-  rollbackPairing(id: string, owner: symbol): Promise<boolean> | 'preserved' | 'unknown' {
+  rollbackPairing(id: string, owner: symbol): 'closing' | 'preserved' | 'unknown' {
     const { devices } = this.options
-    if (!devices.ownsPairing(id, owner)) return devices.abandonPairing(id, owner)
-    return this.pairings.track(this.removeDevice(id))
+    if (!devices.ownsPairing(id, owner)) {
+      return devices.abandonPairing(id, owner)
+    }
+    void this.removeDevice(id)
+    return 'closing'
   }
 
   /** Tells a device why and ends all it has open here: sessions, standbys and data lanes. */
@@ -926,12 +927,19 @@ export class RemoteServer {
   }
 
   /** Removes every device, forgets the removed ones and voids the code, for a new identity. */
-  reset(): Promise<void> {
-    return this.pairings.reset(this, this.connections)
+  async reset(): Promise<void> {
+    // Staged return devices are intentionally absent from list(). Cancel them
+    // before the first await so a late done cannot grant access to the next identity.
+    this.options.twoWay?.cancel()
+    this.options.pairing.stop()
+    this.options.discovery?.stop()
+    for (const device of this.options.devices.list()) await this.removeDevice(device.id, 'reset')
+    await this.options.devices.clearRemoved()
+    await Promise.all([this.options.devices.flush(), this.options.activity.flush()])
   }
 
   /** Tells every device why, ends every connection and writes the devices' last connections. */
-  async stop(reason: 'remote_off' | 'stopping', onPending?: () => void): Promise<void> {
+  async stop(reason: 'remote_off' | 'stopping'): Promise<void> {
     this.stopped = true
     this.resetRdRelay(undefined, `by this computer (${reason})`)
     if (this.refusedTimer) clearTimeout(this.refusedTimer)
@@ -949,10 +957,7 @@ export class RemoteServer {
       ...[...this.sessions].map((session) => session.close(reason)),
       ...[...this.dataLanes].map((lane) => lane.close(reason)),
     ])
-    await this.pairings.drain()
-    const { devices, activity } = this.options
-    const [written] = await Promise.all([devices.release(), activity.flush()])
-    if (!written) onPending?.()
+    await Promise.all([this.options.devices.flush(), this.options.activity.flush()])
   }
 
   note(id: string, event: NewActivity): void {
@@ -1212,10 +1217,6 @@ class DeviceConnection {
     const channel = this.channel!
     if (!this.viaBlockedRdRelay) return channel
     return { send: (message, options) => channel.send(withoutRemoteDesktopFrame(message), options) }
-  }
-
-  cancelConfirmation(): void {
-    if (this.state === 'confirming') this.drop()
   }
 
   /** Ends the connection, after telling the device why once the channel is up. */
@@ -1534,16 +1535,15 @@ class DeviceConnection {
       )
       return void this.close('other_account')
     }
-    const { pairings } = this.server
     let device: PairedDevice | null
     if (this.returnApproval) {
       if (!this.twoWay || hello.resume) return this.close('invalid')
       this.state = 'confirming'
       const approve = this.returnApproval
       this.returnApproval = null
-      device = await pairings.track(approve(account, this))
-    } else if (this.discovery) device = await pairings.track(this.confirmDiscovery(hello))
-    else if (this.pairing) device = await pairings.track(this.confirm(hello))
+      device = await approve(account, this)
+    } else if (this.discovery) device = await this.confirmDiscovery(hello)
+    else if (this.pairing) device = await this.confirm(hello)
     else device = known && !devices.isProvisional(known.id) ? devices.get(known.id) : null
     if (this.state !== 'hello' && this.state !== 'confirming') return
     if (!device) {
@@ -1755,7 +1755,7 @@ class DeviceConnection {
     if (!added || !options.devices.isCurrent(added)) return null
     // A cancellation can race the store flush, before a session can send a welcome.
     if (this.state !== 'confirming') {
-      if (owner) await this.server.rollbackPairing(added.id, owner)
+      if (owner) this.server.rollbackPairing(added.id, owner)
       return null
     }
     this.pairingOwner = owner
@@ -1947,7 +1947,7 @@ class DeviceConnection {
     } else {
       this.server.connectionEnded(this)
       if (this.device && this.pairingOwner)
-        void this.server.rollbackPairing(this.device.id, this.pairingOwner)
+        this.server.rollbackPairing(this.device.id, this.pairingOwner)
     }
   }
 }
@@ -2934,7 +2934,7 @@ class DeviceSession {
         this.send({ type: 'response', id, result: 'unknown' })
       } else {
         const result = this.server.rollbackPairing(this.device.id, this.pairingOwner)
-        if (typeof result === 'string') this.send({ type: 'response', id, result })
+        if (result !== 'closing') this.send({ type: 'response', id, result })
       }
       return
     }
