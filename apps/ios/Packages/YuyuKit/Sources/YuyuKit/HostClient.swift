@@ -208,7 +208,12 @@ public struct HostClient: Sendable {
   public func page(_ sessionId: String, before: Int, from: Int? = nil) async throws -> OlderPage {
     var params: JSONObject = ["sessionId": .string(sessionId), "before": .int(before)]
     if let from { params["from"] = .int(from) }
-    return try await call("sessions.page", .object(params))
+    let page: OlderPage = try await call("sessions.page", .object(params))
+    // Both a search for a missing entry and a short thread can immediately ask for another page.
+    if let next = page.older, next < 0 || next >= before {
+      throw HostRequestError(code: "internal", message: t("The host sent a malformed answer."))
+    }
+    return page
   }
 
   public func watch(_ sessionId: String) async throws {

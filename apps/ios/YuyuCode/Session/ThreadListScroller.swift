@@ -80,6 +80,34 @@ final class ThreadListScroller {
     return list.contentOffset.y + list.adjustedContentInset.top < list.bounds.height * screens
   }
 
+  /// Only a thread that still fits on screen needs another page without a new scroll.
+  var fitsViewport: Bool {
+    guard let list = resolveLiveCollectionView(), !list.hasUncommittedUpdates, list.contentSize.height > 0 else {
+      return false
+    }
+    let inset = list.adjustedContentInset
+    return list.contentSize.height + inset.top + inset.bottom <= list.bounds.height
+  }
+
+  /// Estimated heights can briefly put the end at the finger. Check the trailing sentinel too.
+  var isAtEnd: Bool {
+    guard let list = resolveLiveCollectionView(), !list.hasUncommittedUpdates, list.numberOfSections > 0,
+      remainingToBottom(list) <= Self.settleTolerance
+    else { return false }
+    let last = list.numberOfItems(inSection: 0) - 1
+    return list.indexPathsForVisibleItems.contains { $0.section == 0 && $0.item == last }
+  }
+
+  private func remainingToBottom(_ list: UICollectionView) -> Double {
+    ThreadListScrollPlan.remainingToBottom(
+      currentOffsetY: Double(list.contentOffset.y),
+      contentHeight: Double(list.contentSize.height),
+      boundsHeight: Double(list.bounds.height),
+      topInset: Double(list.adjustedContentInset.top),
+      bottomInset: Double(list.adjustedContentInset.bottom)
+    )
+  }
+
   /// UIKit is taking the list somewhere this scroller did not send it, as after a tap on the status
   /// bar. Not so a list that SwiftUI lays out anew, which can stand at its top for a moment, or the
   /// way to an end that came closer, as when the phone turns.
@@ -356,14 +384,7 @@ final class ThreadListScroller {
       }
 
       if !collectionView.hasUncommittedUpdates {
-        let remaining = ThreadListScrollPlan.remainingToBottom(
-          currentOffsetY: Double(collectionView.contentOffset.y),
-          contentHeight: Double(collectionView.contentSize.height),
-          boundsHeight: Double(collectionView.bounds.height),
-          topInset: Double(collectionView.adjustedContentInset.top),
-          bottomInset: Double(collectionView.adjustedContentInset.bottom)
-        )
-        if remaining > Self.settleTolerance {
+        if remainingToBottom(collectionView) > Self.settleTolerance {
           settledChecks = 0
           scrollCollectionToBottom(collectionView, animated: false)
         } else {
