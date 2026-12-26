@@ -1,6 +1,6 @@
-import YuyuKit
 import SwiftUI
 import UIKit
+import YuyuKit
 
 /// What a Bot remembers, shared by every chat with it: what waits for the user's word first, then
 /// the entries. Memory kept by another provider is searched there, and says when it is not ready.
@@ -196,24 +196,63 @@ struct BotMemoryView: View {
         BotWaitCard {
           BotRowTile(raised: true) { source(sessionId: proposal.sessionId, agentId: nil, size: 18) }
         } content: {
-          Text(verbatim: proposal.title)
+          Text(verbatim: VisibleText.marked(proposal.title))
             .font(Typography.scaled(15.5, .semibold, relativeTo: .body))
             .foregroundStyle(Palette.ink)
           Text(
             verbatim: proposal.description.isEmpty
-              ? String(localized: "It came from someone else, so it waits for you.") : proposal.description
+              ? String(localized: "It came from someone else, so it waits for you.")
+              : VisibleText.marked(proposal.description)
           )
           .foregroundStyle(Palette.ink2)
           .fixedSize(horizontal: false, vertical: true)
-          HStack(spacing: 8) {
-            Button("Remember") { answer(proposal, remember: true) }.buttonStyle(.primary(.small))
-            Button("Don’t") { answer(proposal, remember: false) }.buttonStyle(.ghost(.small))
+          if let body = proposal.reviewBody {
+            ProposalReview(proposal: proposal, text: body, canWrite: canWrite) {
+              answer(proposal, remember: $0)
+            }
+            .id(proposal)
+            .disabled(!online || busyProposalId != nil)
+          } else {
+            Button("Open in session") {
+              host.session(proposal.sessionId).revealOnOpen = (proposal.entryId, Int.max)
+              app?.open(SessionRef(hostId: host.id, sessionId: proposal.sessionId))
+            }
+            .buttonStyle(.primary(.small))
+            .padding(.top, 5)
           }
-          .disabled(!online || busyProposalId == proposal.id)
-          .padding(.top, 5)
         }
         .font(Typography.scaled(13.5, relativeTo: .footnote))
       }
+    }
+  }
+
+  private struct ProposalReview: View {
+    let proposal: BotMemoryProposal
+    let text: String
+    let canWrite: Bool
+    let answer: (Bool) -> Void
+    @State private var foldGate = RequestFoldGate()
+    @State private var whole = false
+
+    var body: some View {
+      VStack(alignment: .leading, spacing: 4) {
+        AskCode(text: text, lines: 4, indent: 0, foldId: proposal.id, onWholeChange: { whole = $0 })
+        if !whole {
+          Text("Full text · \(text.count) characters")
+            .font(Typography.scaled(12, relativeTo: .caption))
+            .foregroundStyle(Palette.ink3)
+        }
+        HStack(spacing: 8) {
+          Button("Remember") {
+            if !foldGate.revealIfFolded() && whole { answer(true) }
+          }
+          .buttonStyle(.primary(.small))
+          .disabled(!canWrite)
+          Button("Don’t") { answer(false) }.buttonStyle(.ghost(.small))
+        }
+        .padding(.top, 5)
+      }
+      .environment(\.requestFoldGate, foldGate)
     }
   }
 
