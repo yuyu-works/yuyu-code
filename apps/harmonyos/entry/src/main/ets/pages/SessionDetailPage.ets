@@ -2933,6 +2933,7 @@ export struct SessionDetailPage {
             .border({ width: { top: 0.5 }, color: this.palette.attRing });
           }
           ComposerBar({
+            currentSession: (): string => this.store.activeSessionId ?? '',
             cardInset: this.splitDetail ? THREAD_HORIZONTAL_INSET_VP : 0,
             editor: this.editor,
             session: this.store.activeSummary, thread: this.store.activeThread, host: this.store.activeHost,

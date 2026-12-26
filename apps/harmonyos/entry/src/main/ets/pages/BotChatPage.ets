@@ -7,6 +7,8 @@
 // - Active chat: embeds SessionDetailPage with BotLiveWorkStrip and BotWorkApprovalDock.
 // - Visibility & unread sync via store.botAppear / store.botDisappear.
 
+import { VoiceButton, VoiceRecordingBar } from '../components/VoiceRecordingBar';
+import type { VoiceDraft } from '../state/VoiceInputController';
 import { securityLock } from '../state/SecurityLockStore';
 import { fullAccessVerifyPrompt } from '../yuyu/YuyuNewBotText';
 import { common } from '@kit.AbilityKit';
@@ -102,6 +104,9 @@ export struct BotChatPage {
 
   @State currentChatId: string = 'main';
   @State firstDraft: string = '';
+  @State private voice: VoiceDraft | null = null;
+  private firstEditor: TextAreaController = new TextAreaController();
+  private firstCaret: number = -1;
   @State firstTiles: DraftTile[] = [];
   @State private pendingTick: number = 0;
   @State sendError: string = '';
@@ -154,6 +159,10 @@ export struct BotChatPage {
   onOpenSettings: (hostId: string, botId: string, tab: BotSettingsTab) => void = () => {};
   onOpenNewBot: (hostId: string, prefill: NewBotPrefill) => void = () => {};
   onOpenUsage: (hostId: string) => void = () => {};
+
+  private voiceDraft(): VoiceDraft {
+    return { target: this.chatInView(), text: this.firstDraft, caret: this.firstCaret };
+  }
 
   aboutToAppear(): void {
     botChatScreenSeq += 1;
@@ -242,6 +251,7 @@ export struct BotChatPage {
   private restoreFirstDraft(): void {
     const id = firstMessageDraftId(this.hostId, this.botId, this.firstDraftChatId());
     this.firstDraftId = id;
+    this.firstCaret = -1;
     const options = this.store.draftOptions(id);
     this.firstDraft = this.store.draftText(id);
     if (options !== undefined) {
@@ -1493,8 +1503,10 @@ export struct BotChatPage {
             placeholder: this.isPersonalAssistant(bot)
               ? this.personalCopy().personalComposerPlaceholder
               : botV2Strings(this.lang()).botChatPlaceholder.replace('{name}', bot.name),
-            text: this.firstDraft,
+            text: this.firstDraft, controller: this.firstEditor,
           })
+            .enabled(this.voice === null)
+            .onTextSelectionChange((_start: number, end: number): void => { this.firstCaret = end; })
             .fontSize(scaledFont(15, this.store.textSizeIndex))
             .fontColor(this.palette.ink)
             .placeholderColor(this.palette.faint)
@@ -1503,6 +1515,18 @@ export struct BotChatPage {
             .constraintSize({ minHeight: 44, maxHeight: 120 })
             .onChange((v: string): void => this.handleFirstDraftChange(v));
 
+          if (this.voice !== null) {
+            VoiceRecordingBar({
+              original: this.voice, target: this.chatInView(),
+              palette: this.palette, language: this.strings.language, editor: this.firstEditor,
+              draft: (): VoiceDraft => this.voiceDraft(),
+              insert: (text: string, caret: number): void => {
+                this.firstCaret = caret;
+                this.setFirstDraft(text);
+              },
+              onClose: (): void => { this.voice = null; },
+            });
+          }
           Row({ space: 6 }) {
             // + menu: Photos, Camera, Files, Quick dispatch…
             Stack({ alignContent: Alignment.Center }) {
@@ -1553,11 +1577,17 @@ export struct BotChatPage {
             }
             .height(32)
             .constraintSize({ maxWidth: 120 })
+            .flexShrink(1)
             .padding({ left: 9, right: 8 })
             .borderRadius(16)
             .border({ width: 0.5, color: this.palette.line })
             .bindMenu(this.FirstModelMenu);
-
+            if (!this.isSendingFirst()) {
+              VoiceButton({
+                palette: this.palette, language: this.strings.language,
+                onStart: (): void => { this.voice = this.voiceDraft(); },
+              });
+            }
             // Send button
             Stack({ alignContent: Alignment.Center }) {
               if (this.isSpinning('send_first')) {
@@ -1586,6 +1616,7 @@ export struct BotChatPage {
               }
             });
           }
+          .visibility(this.voice === null ? Visibility.Visible : Visibility.None)
           .width('100%')
           .alignItems(VerticalAlign.Center);
         }

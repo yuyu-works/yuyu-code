@@ -1,0 +1,127 @@
+import { APP_INACTIVE_PRIVACY_KEY, HOST_FOREGROUND_KEY } from '../entryability/EntryAbility';
+import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, SecurityLockSnapshot } from '../state/SecurityLockStore';
+import { createVoiceEngine, requestMicrophone, supportsVoiceInput } from '../state/SystemVoiceInput';
+import { VoiceDraft, VoiceInputController, VoicePhase } from '../state/VoiceInputController';
+import type { ThemePalette } from '../theme/Palette';
+import { voiceText } from '../yuyu/YuyuVoiceText';
+
+@Component
+export struct VoiceRecordingBar {
+  @Prop palette: ThemePalette;
+  @Prop language: string;
+  @Prop @Watch('cancel') target: string;
+  @Prop original: VoiceDraft;
+  onClose: () => void = () => {};
+  @StorageProp(HOST_FOREGROUND_KEY) @Watch('visibilityChanged') foreground: boolean = true;
+  @StorageProp(APP_INACTIVE_PRIVACY_KEY) @Watch('visibilityChanged') inactive: boolean = false;
+  @StorageProp(SECURITY_LOCK_STATE_KEY) @Watch('visibilityChanged') security: SecurityLockSnapshot = emptySecuritySnapshot();
+  @State private phase: VoicePhase = 'idle';
+  @State private seconds: number = 0;
+  draft: () => VoiceDraft = (): VoiceDraft => ({ target: '', text: '', caret: -1 });
+  insert: (text: string, caret: number) => void = () => {};
+  editor: TextAreaController = new TextAreaController();
+  private controller: VoiceInputController = new VoiceInputController({
+    supported: supportsVoiceInput(),
+    request: async (): Promise<boolean> => {
+      const context = this.getUIContext().getHostContext();
+      return context !== undefined && await requestMicrophone(context);
+    },
+    create: createVoiceEngine,
+    canCapture: (): boolean => AppStorage.get<boolean>(HOST_FOREGROUND_KEY) === true &&
+      AppStorage.get<boolean>(APP_INACTIVE_PRIVACY_KEY) === false &&
+      AppStorage.get<SecurityLockSnapshot>(SECURITY_LOCK_STATE_KEY)?.locked === false,
+    draft: (): VoiceDraft => this.draft(),
+    insert: (text: string, caret: number): void => {
+      this.insert(text, caret);
+      const target = this.original.target;
+      const editor = this.editor;
+      const read = this.draft;
+      setTimeout((): void => {
+        const draft = read();
+        if (draft.target === target && draft.text === text) editor.caretPosition(caret);
+      }, 0);
+    },
+    changed: (): void => this.sync(),
+  });
+
+  private sync(): void {
+    this.phase = this.controller.phase;
+    this.seconds = this.controller.seconds;
+    const copy = voiceText(this.language);
+    if (this.phase === 'denied' || this.phase === 'failed' || this.phase === 'empty') {
+      const message = this.phase === 'denied' ? copy.denied : this.phase === 'empty' ? copy.empty : copy.failed;
+      this.getUIContext().getPromptAction().showToast({ message, duration: 5000 });
+    }
+    if (!this.controller.active) this.onClose();
+  }
+
+  aboutToAppear(): void {
+    if (this.foreground && !this.inactive && !this.security.locked && this.controller.showMicrophone) {
+      void this.controller.start(this.original);
+    } else {
+      this.onClose();
+    }
+  }
+
+  visibilityChanged(): void {
+    if (this.security.locked) this.controller.interrupt('locked');
+    else if (!this.foreground) this.controller.interrupt('background');
+    else if (this.inactive) this.controller.interrupt('inactive');
+  }
+
+  cancel(): void {
+    this.controller.cancel();
+  }
+
+  aboutToDisappear(): void {
+    this.cancel();
+  }
+
+  private status(): string {
+    const copy = voiceText(this.language);
+    if (this.phase === 'recording') return '0:' + this.seconds.toString().padStart(2, '0');
+    return this.phase === 'finishing' ? copy.finishing : copy.preparing;
+  }
+
+  build() {
+    Row({ space: 8 }) {
+      Button(voiceText(this.language).cancel)
+        .height(34).fontSize(14).fontColor(this.palette.ink)
+        .backgroundColor(this.palette.subtle)
+        .onClick((): void => this.cancel());
+      Text(this.status())
+        .layoutWeight(1).textAlign(TextAlign.Center)
+        .fontSize(15).fontColor(this.palette.ink).maxLines(1);
+      Button(voiceText(this.language).finish)
+        .height(34).fontSize(14).fontColor(this.palette.primaryInk)
+        .backgroundColor(this.palette.primaryBg)
+        .enabled(this.phase === 'recording')
+        .opacity(this.phase === 'recording' ? 1 : 0.55)
+        .onClick((): void => this.controller.finish());
+    }
+    .width('100%')
+    .padding({ left: 8, right: 8, bottom: 8 })
+    .onVisibleAreaChange([0], (visible: boolean): void => {
+      if (!visible) this.cancel();
+    });
+  }
+}
+
+@Component
+export struct VoiceButton {
+  @Prop palette: ThemePalette;
+  @Prop language: string;
+  onStart: () => void = () => {};
+
+  build() {
+    if (supportsVoiceInput()) {
+      Button({ type: ButtonType.Circle }) {
+        SymbolGlyph($r('sys.symbol.mic')).fontSize(19).fontColor([this.palette.ink2]);
+      }
+      .width(34).height(34)
+      .backgroundColor(this.palette.subtle)
+      .accessibilityText(voiceText(this.language).title)
+      .onClick((): void => this.onStart());
+    }
+  }
+}
