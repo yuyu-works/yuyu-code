@@ -5,6 +5,7 @@ import { PortRequestError, type PortErrorCode } from '@shared/port-rpc'
 import type { HostConnection } from '@shared/remote/hosts'
 import {
   REMOTE_DESKTOP_ERROR_REASONS,
+  type SystemKeyEvent,
   type RemoteDesktopBinaryViewerHandle,
   type RemoteDesktopBinaryViewerOpenParams,
   type RemoteDesktopEvent,
@@ -41,6 +42,7 @@ import {
   type RemoteDesktopCanvasSink,
 } from '@renderer/stores/remote-desktop-sessions'
 import { RemoteDesktopMousePresses, type RemoteDesktopPress } from './mouse-presses'
+import { watchSystemKeys } from './use-system-keys'
 import { computeRemoteDesktopAvailability } from './remote-desktop-availability'
 
 interface EffectSlot {
@@ -2373,6 +2375,92 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       expect(t.opens).toHaveLength(1)
       expect(t.session()).toMatchObject({ phase: 'live', notice: { code: 'display_asleep' } })
     })
+  })
+
+  it('captures system shortcuts only during focused live control and releases held keys', () => {
+    const stop = vi.fn()
+    const capture = vi.fn((_listener: (event: SystemKeyEvent) => void) => stop)
+    const access = vi.fn()
+    const page = Object.assign(new EventTarget(), {
+      kettu: { remoteDesktop: { systemKeys: { capture } } },
+    })
+    let focused = false
+    const doc = Object.assign(new EventTarget(), { hidden: false, hasFocus: () => focused })
+    vi.stubGlobal('window', page)
+    vi.stubGlobal('document', doc)
+    const fake = createFakeBinaryHandle()
+    resetRemoteDesktopSessionsForTest({
+      openBinaryViewer: () => fake.handle,
+      request: vi.fn().mockResolvedValue(makeStatus()),
+      subscribe: () => () => {},
+      supportsWebCodecs: () => true,
+      now: () => fakeNow,
+      monotonicMs: () => fakeNow,
+      idleSuspendMs: 5 * 60_000,
+    })
+    attachRemoteDesktopViewer('host', 'Mac', noopCanvasSink)
+    fake.emit({ type: 'phase', phase: 'live', routeKind: 'p2p' })
+    fake.emit({
+      type: 'control',
+      message: { type: 'mode.changed', viewerId: 'v-1', mode: 'control', activeController: null },
+    })
+    focused = true
+    watchSystemKeys('host', false, 'live', 'control', access)?.()
+    watchSystemKeys('host', true, 'paused', 'control', access)?.()
+    watchSystemKeys('host', true, 'live', 'view', access)?.()
+    focused = false
+    const cleanup = watchSystemKeys('host', true, 'live', 'control', access)
+    expect(capture).not.toHaveBeenCalled()
+    focused = true
+    page.dispatchEvent(new Event('focus'))
+    page.dispatchEvent(new Event('focus'))
+    expect(capture).toHaveBeenCalledOnce()
+    const receive = capture.mock.calls[0]![0]
+    const tab = {
+      type: 'key',
+      code: 'Tab',
+      action: 'down',
+      repeat: false,
+      metaKey: true,
+      ctrlKey: false,
+      shiftKey: false,
+      altKey: false,
+    } as const
+    fake.sent.length = 0
+    receive(tab)
+    expect(fake.sent).toEqual([
+      { type: 'input', event: { kind: 'key', code: 'Tab', action: 'down', modifiers: ['meta'] } },
+    ])
+    focused = false
+    page.dispatchEvent(new Event('blur'))
+    expect(stop).toHaveBeenCalledOnce()
+    expect(fake.sent.slice(1)).toEqual([
+      { type: 'input', event: { kind: 'key', code: 'Tab', action: 'up', modifiers: [] } },
+      { type: 'input.releaseAll' },
+    ])
+    focused = true
+    page.dispatchEvent(new Event('focus'))
+    fake.sent.length = 0
+    receive(tab)
+    expect(fake.sent).toEqual([])
+    capture.mock.calls[1]![0]({ type: 'accessibility' })
+    expect(access).toHaveBeenLastCalledWith(true)
+    doc.hidden = true
+    doc.dispatchEvent(new Event('visibilitychange'))
+    expect(stop).toHaveBeenCalledTimes(2)
+    doc.hidden = false
+    doc.dispatchEvent(new Event('visibilitychange'))
+    const next = capture.mock.calls[2]![0]
+    next({ type: 'ready' })
+    expect(access).toHaveBeenLastCalledWith(false)
+    next(tab)
+    next({ type: 'stopped' })
+    expect(fake.sent.at(-1)).toEqual({ type: 'input.releaseAll' })
+    expect(capture).toHaveBeenCalledTimes(3)
+    cleanup?.()
+    page.dispatchEvent(new Event('focus'))
+    expect(stop).toHaveBeenCalledTimes(3)
+    expect(capture).toHaveBeenCalledTimes(3)
   })
 
   it('tracks viewer keys and emits key-ups plus input.releaseAll on blur, visibility hide, display switch, mode switch, and disconnect', async () => {
