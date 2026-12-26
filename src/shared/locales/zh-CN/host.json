@@ -1016,6 +1016,8 @@
     "baseNotFound": "找不到起点 {{base}}",
     "outsideRoot": "工作树的文件夹超出了它的根目录",
     "namesTaken": "从 {{first}} 到 {{last}} 的名称都已被占用",
+    "hiddenCommits": "{{path}} 里有尚未推送的提交",
+    "hiddenChanges": "{{path}} 有尚未提交的改动",
     "changedSinceInspected": "检查之后，这个工作树又有了变化",
     "commitsOnNoBranch": "{{path}} 里有提交不在任何分支上，请先为它们新建分支，再移除工作树",
     "stoppedMidway": "{{path}} 里的变基或二分查找还没结束，请先在那里完成或中止，再重试",

@@ -124,7 +124,8 @@ export function taskWorktreeRemoval(
         const result = await manager.remove(projectPath, record, {
           branch,
           expected: expected ?? state,
-          ...(expected ? { confirmed: true as const } : { checkHiddenWork: true as const }),
+          checkHiddenWork: true,
+          ...(expected ? { confirmed: true as const } : {}),
           ...(stillWanted ? { stillWanted } : {}),
         })
         const told = result.saved ? { saved: result.saved } : {}

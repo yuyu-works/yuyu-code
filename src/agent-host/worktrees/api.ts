@@ -104,10 +104,23 @@ export interface HiddenWork {
   cause?: string
 }
 
-/** Stops a cleanup that nobody asked for, before anything is deleted. */
+/** A manual removal may be retried with the exact work the user saw. */
 export class HiddenWorkError extends HostError {
-  constructor(readonly found: HiddenWork) {
-    super('conflict', `${found.path} may have work that is saved nowhere else.`)
+  constructor(
+    readonly found: HiddenWork,
+    details: readonly HiddenWork[] = [found],
+    hiddenWork?: string,
+  ) {
+    const message = details
+      .map(({ path, reason }) =>
+        reason === 'unknown'
+          ? t('worktree.filesUnknown', { path })
+          : reason === 'unpushed'
+            ? t('worktree.hiddenCommits', { path })
+            : t('worktree.hiddenChanges', { path }),
+      )
+      .join('\n')
+    super('conflict', message, { hiddenWork: hiddenWork ?? null })
   }
 }
 

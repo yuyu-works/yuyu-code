@@ -1031,6 +1031,8 @@
     "baseNotFound": "Base {{base}} not found",
     "outsideRoot": "Worktree folder outside its root",
     "namesTaken": "Every name from {{first}} to {{last}} is taken",
+    "hiddenCommits": "Unpushed commits in {{path}}",
+    "hiddenChanges": "Uncommitted changes in {{path}}",
     "changedSinceInspected": "The worktree changed since it was inspected",
     "commitsOnNoBranch": "{{path}} has commits that are on no branch. Create a branch for them before removing the worktree",
     "stoppedMidway": "{{path}} is in the middle of a rebase or bisect. Finish or abort it there, then retry",
