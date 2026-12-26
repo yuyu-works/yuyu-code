@@ -281,6 +281,11 @@ export function formatProbeErrorSummary(
       return tSsh('probeError.detail.agentUnavailable', { alias })
     case 'host_key_untrusted':
       return tSsh('probeError.detail.hostKeyUntrusted', { alias })
+    case 'known_hosts_unreadable':
+      return tSsh('probeError.detail.knownHostsUnreadable', {
+        alias,
+        detail: probeRawErrorText(server) ?? 'known_hosts',
+      })
     case 'host_key_changed':
       return tSsh('probeError.detail.hostKeyChanged', { alias })
     case 'timeout':
@@ -307,8 +312,16 @@ export function formatProbeErrorSummary(
       })
     case 'network_unreachable':
       return tSsh('probeError.detail.networkUnreachable', { alias })
-    case 'jump_host_failed':
+    case 'jump_host_failed': {
+      const issue = server.lastCheck?.jumpKey
+      if (issue) {
+        const jump = issue.alias
+        return issue.reason === 'changed'
+          ? tSsh('probeError.detail.jumpKeyChanged', { alias, jump })
+          : tSsh('probeError.detail.jumpKeyUnverified', { alias, jump })
+      }
       return tSsh('probeError.detail.jumpHostFailed', { alias })
+    }
     case 'connection_closed':
       return tSsh('probeError.detail.connectionClosed', { alias })
     case 'ssh_config_missing':

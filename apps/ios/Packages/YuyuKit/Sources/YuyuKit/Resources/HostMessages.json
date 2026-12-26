@@ -449,6 +449,7 @@
   "permission.allowSession": {"en":"Always allow in this session","zh":"本会话始终允许"},
   "permission.allowSessionDescription": {"en":"Allow tool requests for the rest of this session","zh":"本会话中后续工具请求不再询问"},
   "permission.allowSessionMode": {"en":"Switch this session to {{mode}}","zh":"将本会话切换为{{mode}}模式"},
+  "permission.botGrantsChanged": {"en":"Access has changed. Review the updated card before confirming again.","zh":"授权刚变过，卡片已更新，请重新看过再点。"},
   "permission.changeSeparator": {"en":"; ","zh":"；"},
   "permission.exitPlan.keepPlanning": {"en":"Keep planning","zh":"继续规划"},
   "permission.listSeparator": {"en":", ","zh":"、"},
