@@ -1,13 +1,14 @@
 import { sanitizeUrlSecrets } from '@shared/left-out-values'
 import { canonicalPluginId, syncedGithubSource } from '@shared/plugin-sync-id'
 import { wasUninstalled } from './deletions'
-import { computeSyncChecksum, type CollectionItemRecord } from './merge'
+import { computeSyncChecksum, createActiveRecord, type CollectionItemRecord } from './merge'
 import { clearPendingApply, type PendingApply } from './pending-apply'
 import type { ExportedSyncItems } from './provider'
 
 interface PluginEntry extends PendingApply {
   record: CollectionItemRecord
   revision: number
+  pendingUpload?: boolean
 }
 
 type Tracked = Readonly<Record<string, PluginEntry>>
@@ -124,15 +125,26 @@ export function normalizePluginRecord(record: CollectionItemRecord): void {
 }
 
 /** A deletion of just one old key leaves the installation under its other key. */
-export function otherPluginEntry(id: string, items: Tracked): boolean {
+export function keepOtherPluginEntry(id: string, items: Tracked): boolean {
   const canonical = canonicalPluginId(id)
-  return Object.values(items).some(
+  const other = Object.values(items).find(
     ({ record }) =>
       record.domain === 'plugins' &&
       !record.deleted &&
       record.itemId !== id &&
       canonicalPluginId(record.itemId) === canonical,
   )
+  if (!other) return false
+  const here = items[`plugins\0${id}`]
+  if (here?.pendingUpload && !here.record.deleted) {
+    // This edit has no shared baseline with the other key. Its deletion must meet the edit too.
+    const { itemId } = other.record
+    const value = { ...(here.record.value as object), id: itemId }
+    other.record = createActiveRecord({ ...here.record, itemId, value, baseChecksum: null })
+    if (other.pendingApplyReason === 'not_visible') clearPendingApply(other)
+    other.pendingUpload = true
+  }
+  return true
 }
 
 /** A local export has only one key, even when an older host omits the uninstall list. */

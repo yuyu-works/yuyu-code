@@ -4160,7 +4160,7 @@ export class ConfigSyncManager {
     const key = itemKey(domain, itemId)
     const existing = state.items[key]
     const localValue = exportedItem(local.exported, domain, itemId)
-    if (domain === 'plugins' && pluginIds.otherPluginEntry(itemId, state.items)) {
+    if (domain === 'plugins' && pluginIds.keepOtherPluginEntry(itemId, state.items)) {
       delete state.items[key]
       return 'merged'
     }

@@ -556,6 +556,30 @@ it('removes both old ids when uninstalled before the first sync after upgrade', 
   expect(await b.names()).toEqual([])
 })
 
+it('keeps an offline edit and data when both old keys are deleted', async () => {
+  const { a, b, live, settle } = await legacyPair(MIXED, `${REVIEW_KIT}.git`)
+  const [plugin] = await a.host().plugins.list()
+  const id = plugin!.id
+  // Make the first key the latest, so it holds the edit and its deletion arrives first.
+  await a.host().plugins.setSetting(id, 'team', 'blue')
+  await settle()
+  const notes = await keepNotes(b, id)
+  await b.host().plugins.setSetting(id, 'team', 'red')
+  await a.host().plugins.uninstall(id)
+  await a.sync.sync()
+  expect(live()).toEqual([])
+  const result = await b.sync.sync()
+  expect(result.conflicts).toMatchObject([
+    { domain: 'plugins', localValue: { values: { team: 'red' } }, remoteValue: null },
+  ])
+  await b.sync.sync()
+  expect((await b.sync.getStatus()).unresolvedConflicts).toBe(1)
+  expect(b.removed).toEqual([])
+  expect(await b.host().plugins.list()).toMatchObject([{ id, values: { team: 'red' } }])
+  expect(await readFile(notes, 'utf8')).toBe(NOTES)
+  expect(live()).toEqual([])
+})
+
 it('keeps the plugin when only one of two old ids disappears', async () => {
   const { a, gateway, live } = await legacyPair(MIXED, `${REVIEW_KIT}.git`)
   const backend = gatewayBackend(gateway, 'acc', 'dev-b')
