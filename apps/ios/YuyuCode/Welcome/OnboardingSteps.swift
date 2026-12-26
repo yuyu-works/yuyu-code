@@ -294,10 +294,12 @@ struct OnboardingChoose: View {
       if let addCompanyServer {
         // Under the cards, where it shows however far they scroll.
         Button(action: addCompanyServer) {
-          Text(LocalizedStringResource("Add company server menu", defaultValue: "Add company server…", table: "Yuyu").shown)
-            .font(Typography.scaled(14, .medium, relativeTo: .footnote))
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
+          Text(
+            LocalizedStringResource("Add company server menu", defaultValue: "Add company server…", table: "Yuyu").shown
+          )
+          .font(Typography.scaled(14, .medium, relativeTo: .footnote))
+          .frame(minHeight: 44)
+          .contentShape(Rectangle())
         }
         .buttonStyle(.startText)
       }
@@ -780,14 +782,12 @@ private struct OnboardingPairBox: View {
     self.pairing = pairing
     defer { Task { await pairing.cancel() } }
     for await next in pairing.steps(review: review) {
-      guard !Task.isCancelled, review.current else { return }
-      step = next
-      switch next {
+      guard !Task.isCancelled, review.current, let accepted = app.acceptPairingStep(next, review: review) else {
+        return
+      }
+      step = accepted
+      switch accepted {
       case .added(let known):
-        guard (try? review.accept(known, store: app.knownHosts)) == true else {
-          review.cancel()
-          return
-        }
         finished = true
         app.added(known)
         ended(nil)
