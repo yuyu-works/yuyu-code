@@ -670,13 +670,13 @@ struct RequestSummary {
     let subject = AskedSubject(tool, folder: folder)
     line = subject.line
     switch tool.toolKind {
-    case .execute: ask = subject.agentTitle.map { String(localized: "The agent says: \($0)") }
+    case .execute: ask = subject.shownAgentTitle.map { String(localized: "The agent says: \($0)") }
     case .edit: ask = String(localized: "Change a file")
     case .delete: ask = String(localized: "Delete a file")
     case .move: ask = String(localized: "Move a file")
     case .read: ask = String(localized: "Read a file")
     case .fetch: ask = String(localized: "Open a web page")
-    default: ask = subject.agentTitle
+    default: ask = subject.shownAgentTitle
     }
     destructive = tool.effectivePermissionRisk == .destructive || tool.toolKind == .delete
     if destructive {
