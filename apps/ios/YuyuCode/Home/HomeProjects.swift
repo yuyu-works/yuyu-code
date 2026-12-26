@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// A row of Home's Projects: a project on a computer, or the computer's sessions started without
 /// one, with its parents the latest first.
@@ -143,6 +143,8 @@ struct HomeProject: Identifiable, Equatable {
       app.open(.noProject(hostId: host.id))
     }
   }
+
+  var canStartSession: Bool { host.state.isConnected && project?.missing != true }
 
   /// 预选当前主机与项目进入新建会话页。
   @MainActor func startNewSession(in app: AppModel) {
@@ -324,7 +326,7 @@ struct HomeProjectContextMenu: View {
       } label: {
         Label("New session", image: .newSession)
       }
-      .disabled(!live || item.project?.missing == true)
+      .disabled(!item.canStartSession)
       Button {
         item.markAllRead()
       } label: {

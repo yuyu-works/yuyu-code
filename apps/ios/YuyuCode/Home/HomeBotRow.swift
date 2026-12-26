@@ -66,8 +66,7 @@ struct HomeBotRow: View {
   var place: String?
   var selected = false
   @Environment(AppModel.self) private var app
-  /// The room the chats' button takes at the end of the second line.
-  @ScaledMetric(relativeTo: .subheadline) private var chatsWidth: CGFloat = 84
+  @State private var starting = false
 
   private var bot: BotView { item.bot }
   private var host: HostModel { item.host }
@@ -88,23 +87,25 @@ struct HomeBotRow: View {
             AgentMark(bot.agentId, size: 15)
             if let place { Text(verbatim: place).font(Typography.facts).foregroundStyle(Palette.faint) }
             Spacer(minLength: 8)
-            HomeRowEndView(end(line))
+            HomeRowEndView(end(open: open))
           }
           let word = word(line.state)
           if word != nil || !line.text.isEmpty || chats > 1 {
             HStack(spacing: 5) {
               if let word {
-                word.fontWeight(.semibold).foregroundStyle(line.state == .waits ? Palette.att : Palette.ink).fixedSize()
+                word.fontWeight(.semibold).foregroundStyle(line.state == .waits ? Palette.att : Palette.ink)
+                  .layoutPriority(1)
               }
               Text(verbatim: line.text).foregroundStyle(Palette.ink2)
-              Spacer(minLength: chats > 1 ? chatsWidth : 0)
+              Spacer(minLength: 0)
+              if chats > 1 { chatCount(chats, open: open).hidden() }
             }
-            .font(Typography.scaled(15, relativeTo: .subheadline))
+            .font(Typography.scaled(15, relativeTo: .subheadline, largest: 1.25))
           }
         }
         .lineLimit(1)
       }
-      .homeRow(HomeSize.bot, dim: host.isOffline, selected: selected)
+      .homeRow(HomeSize.bot, trailing: HomeSize.beforeAdd, dim: host.isOffline, selected: selected)
     }
     .buttonStyle(RowPressStyle())
     .accessibilityElement(children: .combine)
@@ -114,30 +115,51 @@ struct HomeBotRow: View {
         Button {
           withAnimation(.snappy(duration: 0.22)) { app.folds.set(key: key, open: !open) }
         } label: {
-          HStack(spacing: 1) {
-            Text("\(chats) chats").monospacedDigit()
-            Image(icon: .chevronRight).font(Typography.icon(12)).rotationEffect(.degrees(open ? 90 : 0))
-              .frame(width: 16)
-          }
-          .font(Typography.scaled(15, relativeTo: .subheadline))
-          .foregroundStyle(Palette.ink3)
-          .padding(.trailing, HomeSize.edge)
-          .padding(.leading, 12)
-          .frame(height: 38)
-          .contentShape(Rectangle())
+          chatCount(chats, open: open)
+            .padding(.trailing, HomeSize.beforeAdd)
+            .padding(.leading, 8)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .opacity(host.isOffline ? 0.62 : 1)
         .accessibilityHint(open ? Text("Double-tap to collapse") : Text("Double-tap to expand"))
       }
     }
-    .contextMenu { HomeBotMenu(item: item) }
+    .contextMenu { HomeBotMenu(item: item, starting: starting, newChat: startChat) }
+    .homeRowAdd(
+      Text("Start a new chat in \(bot.name)", tableName: "Yuyu"),
+      enabled: host.state.isConnected && !starting, action: startChat
+    )
     .swipeActions(edge: .leading) {
       if bot.unread {
         SwipeButton(title: Text("Mark as read"), icon: .checkDouble, color: Palette.control) {
           host.markBotSeen(bot.id)
         }
       }
+    }
+  }
+
+  private func chatCount(_ chats: Int, open: Bool) -> some View {
+    HStack(spacing: 1) {
+      Text("\(chats) chats").monospacedDigit()
+      Image(icon: .chevronRight).font(Typography.icon(12)).rotationEffect(.degrees(open ? 90 : 0))
+        .frame(width: 16)
+    }
+    .font(Typography.scaled(15, relativeTo: .subheadline, largest: 1.25))
+    .foregroundStyle(Palette.ink3)
+    .fixedSize()
+  }
+
+  private func startChat() {
+    guard !starting, host.state.isConnected else { return }
+    starting = true
+    let nextTap = ContinuousClock.now + .milliseconds(400)
+    Task {
+      await item.startNewChat(in: app)
+      // A fast computer can reply between the taps of a double-tap.
+      try? await Task.sleep(until: nextTap, clock: .continuous)
+      starting = false
     }
   }
 
@@ -160,13 +182,13 @@ struct HomeBotRow: View {
     }
   }
 
-  private func end(_ line: HomeBotLine) -> HomeRowEnd {
-    switch line.state {
-    case .waits: .waits
-    case .runs: .runs(live: host.state.isConnected, step: nil)
-    case .done: .unread
-    case .paused, .quiet: line.at.map { .time(RelativeTime.brief($0)) } ?? .none
-    }
+  private func end(open: Bool) -> HomeRowEnd {
+    let running = open ? line.running.work : line.running.total
+    let waiting = line.state == .waits
+    if waiting || running > 0 { return .counts(waiting: waiting, running: running, live: host.state.isConnected) }
+    if line.running.total > 0 { return .none }
+    if line.state == .done { return .unread }
+    return line.at.map { .time(RelativeTime.brief($0)) } ?? .none
   }
 }
 
@@ -231,6 +253,8 @@ extension BotChat {
 /// A Bot's long press: start something, look at it, then what changes it.
 struct HomeBotMenu: View {
   let item: HostBot
+  let starting: Bool
+  let newChat: () -> Void
   @Environment(AppModel.self) private var app
 
   var body: some View {
@@ -238,18 +262,10 @@ struct HomeBotMenu: View {
     let host = item.host
     let live = host.state.isConnected
     Section {
-      Button {
-        Task {
-          if let chat = try? await host.newBotChat(bot.id) {
-            app.open(.botChat(BotChatRoute(hostId: host.id, botId: bot.id, chatId: chat.chatId)))
-          } else {
-            app.open(BotRef(hostId: host.id, botId: bot.id))
-          }
-        }
-      } label: {
+      Button(action: newChat) {
         Label("New chat", image: .newSession)
       }
-      .disabled(!live)
+      .disabled(!live || starting)
       Button {
         app.open(.botPanel(BotPanelRoute(hostId: host.id, botId: bot.id, tab: .tasks)))
       } label: {

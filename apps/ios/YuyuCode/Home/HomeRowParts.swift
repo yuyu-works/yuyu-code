@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// The measures of Home's list. Nothing a finger can tap is under 44, a Bot stands clearly above a
 /// session, and the names line up in two columns: 50 for computers and projects, 76 for Bots and
@@ -25,6 +25,7 @@ enum HomeRowEnd: Equatable {
   case none
   case waits
   case runs(live: Bool, step: String?)
+  case counts(waiting: Bool, running: Int, live: Bool)
   case failed(Bool)
   case unread
   case time(String)
@@ -33,7 +34,10 @@ enum HomeRowEnd: Equatable {
   static func of(_ node: HomeNode, run: RunLine?) -> HomeRowEnd {
     if node.needsYou { return .waits }
     if let task = node.task, task.status == .running {
-      return task.error ? .failed(false) : .time(task.at.map { "\($0)/\(task.steps.count)" } ?? "")
+      if task.error { return .failed(false) }
+      let step = task.at.map { "\($0)/\(task.steps.count)" }
+      if node.overviewRunning == true { return .runs(live: node.host.state.isConnected, step: step) }
+      return .time(step ?? "")
     }
     if HomeGroup(node) == .running {
       return .runs(live: node.host.state.isConnected, step: run?.plan.map { "\($0.number)/\($0.total)" })
@@ -66,6 +70,15 @@ struct HomeRowEndView: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Running")
+      case .counts(let waiting, let running, let live):
+        HStack(spacing: 5) {
+          if waiting { WaitDot(size: 9, still: true).frame(width: 18).accessibilityLabel("Needs you") }
+          if running > 0 {
+            DotMatrix(size: 14, tint: Palette.attDot, live: live)
+            Text(running, format: .number).fontWeight(.medium).foregroundStyle(Palette.ink2)
+              .accessibilityLabel(Text("\(running) running"))
+          }
+        }
       case .failed(let limited):
         Text(limited ? "Limit" : "Failed").fontWeight(.medium).foregroundStyle(Palette.danger)
       case .unread: unread
@@ -121,6 +134,7 @@ extension RelativeTime {
 struct HomeRowFrame: ViewModifier {
   var height = HomeSize.row
   var leading = HomeSize.edge
+  var trailing = HomeSize.edge
   var dim = false
   var selected = false
 
@@ -129,7 +143,7 @@ struct HomeRowFrame: ViewModifier {
       .frame(maxWidth: .infinity, alignment: .leading)
       .frame(minHeight: height)
       .padding(.leading, leading)
-      .padding(.trailing, HomeSize.edge)
+      .padding(.trailing, trailing)
       .grayscale(dim ? 1 : 0)
       .opacity(dim ? 0.62 : 1)
       .background {
@@ -143,9 +157,10 @@ struct HomeRowFrame: ViewModifier {
 
 extension View {
   func homeRow(
-    _ height: CGFloat = HomeSize.row, leading: CGFloat = HomeSize.edge, dim: Bool = false, selected: Bool = false
+    _ height: CGFloat = HomeSize.row, leading: CGFloat = HomeSize.edge, trailing: CGFloat = HomeSize.edge,
+    dim: Bool = false, selected: Bool = false
   ) -> some View {
-    modifier(HomeRowFrame(height: height, leading: leading, dim: dim, selected: selected))
+    modifier(HomeRowFrame(height: height, leading: leading, trailing: trailing, dim: dim, selected: selected))
   }
 }
 
