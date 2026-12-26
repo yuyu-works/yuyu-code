@@ -93,6 +93,7 @@ export function choosePermissions(
 
 export async function answerChoices(
   store: AppStore, picked: NeedChoice[], allow: boolean, language: AppLanguage, active: () => boolean,
+  stopOnChange: boolean = false,
 ): Promise<void> {
   const strings = overviewStrings(language);
   const words = needWords(language);
@@ -103,6 +104,7 @@ export async function answerChoices(
   let failure = '';
   let skipped = false;
   let unconfirmed = false;
+  let answered = 0;
   for (const pick of picked) {
     if (!active()) return;
     if (!confirmed()) {
@@ -112,6 +114,7 @@ export async function answerChoices(
     const item = currentChoice(store, pick, allow);
     if (!item) {
       skipped = true;
+      if (stopOnChange) break;
       continue;
     }
     const target = pick.target;
@@ -123,13 +126,16 @@ export async function answerChoices(
       if (!active()) return;
       if (!store.isCurrentOverviewResolution(pick) || result.status === 'already_answered') {
         skipped = true;
+        if (stopOnChange) break;
         continue;
       }
       if (result.status !== 'answered') {
         if (result.error) failure = result.error;
         else unconfirmed = true;
+        if (stopOnChange) break;
         continue;
       }
+      answered++;
       // A refresh keeps the previous rows while it reads the new list.
       const state = store.pendingAsksBySession[target.sessionId];
       if (state && !state.loading && state.readKey === pick.readKey && currentChoice(store, pick, allow)) {
@@ -146,13 +152,17 @@ export async function answerChoices(
       if (!active()) return;
       if (error instanceof AnswerNotShown) skipped = true;
       else failure = (error as Error).message || words.writeFailed;
+      if (stopOnChange) break;
     }
   }
   if (!active()) return;
   const ids = Array.from(sessions).filter(id =>
     picked.some(p => p.target.sessionId === id && p.connected() && store.isCurrentOverviewResolution(p)));
   if (ids.length) store.refreshPendingAsks(ids);
-  if (unconfirmed || failure || skipped) store.showToast(unconfirmed ? words.writeFailed : failure || words.skipped,
+  if (stopOnChange && (unconfirmed || failure || skipped)) {
+    store.showToast(words.stopped.replace('{n}', String(answered)).replace('{total}', String(picked.length)),
+      '', undefined, 'alert');
+  } else if (unconfirmed || failure || skipped) store.showToast(unconfirmed ? words.writeFailed : failure || words.skipped,
     '', undefined, 'alert');
   else store.showToast(label, '', undefined, 'check-circle', 3);
 }

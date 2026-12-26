@@ -806,3 +806,80 @@ test('single permission answers still report a host failure and do not use the b
   await assert.rejects(store.resolvePermission('h1/s', 'token', 'yes'), /host failure/);
   assert.deepEqual(sent, [[undefined, undefined]]);
 });
+
+const { OverviewPage } = load('pages/OverviewPage.ets', scope);
+
+function overviewBatch(t, size = 3) {
+  const lock = { lockCount: 0, snapshot: () => ({ locked: false }) };
+  const { store } = openApp(new Map(), { buildGlobalNeedItems, isSessionPending, pendingAskReadKey,
+    securityLock: lock, HostRequestNotStarted });
+  const sent = [], notices = [], versions = {};
+  store.hosts = [];
+  store.hostOnline = () => true;
+  store.botWorkApprovalRouteFor = () => undefined;
+  store.workflowOwner = () => 'first';
+  store.hostPairingKey = id => JSON.stringify([id, versions[id] ?? 1]);
+  store.swarmCoordinatorIdFor = () => null;
+  store.pendingBotDeliveries = store.openAgentInboxItems = store.doneAgentInboxItems = () => [];
+  store.showToast = text => notices.push(text);
+  store.refreshPendingAsks = () => {};
+  for (let i = 1; i <= size; i++) {
+    const id = 'h' + i;
+    store.hosts.push(host(id));
+    const client = new HostSessions(id, id, async (raw, _upload, _receive, canSend) => {
+      sent.push({ call: JSON.parse(raw), client, canSend });
+    }, update => store.receiveUpdate(id, update));
+    t.after(() => client.close());
+    store.clients.set(id, client);
+    const session = { id: 's', agentId: 'codex', title: 'Check', projectPath: '/demo', status: 'awaiting_permission',
+      permissionCount: 1, updatedAt: 100 + i, createdAt: 90, origin: 'user' };
+    const update = client.wire.receive({ type: 'event', event: { type: 'session.summary', summary: session } });
+    store.pendingAsksBySession[id + '/s'] = {
+      requests: [request(id, 'safe', 'token' + i).request], readKey: pendingAskReadKey(update.sessions[0]),
+    };
+    store.receiveUpdate(id, update);
+  }
+  const page = Object.assign(new OverviewPage.struct(), { store, strings: { language: 'en' }, selecting: true,
+    refreshReview() { this.review = scope.buildUnifiedReviewItems(store, null); },
+    visibleReview() { return this.review; } });
+  page.refreshReview();
+  page.selectedBatchKeys = page.safeBatchKeys(page.review);
+  assert.equal(page.selectedBatchKeys.length, size);
+  const finish = (index, error) => {
+    const { call, client } = sent[index];
+    client.receive({ type: 'response', id: call.id, ...(error ? { error } : { result: null }) });
+  };
+  return { store, sent, notices, lock, versions, page, finish };
+}
+
+test('overview stops a confirmed batch before a changed request and never replays it', async t => {
+  for (const change of ['account', 'pairing', 'connection', 'lock', 'command', 'option', 'exit']) {
+    const { store, page, sent, notices, versions, lock, finish } = overviewBatch(t);
+    const next = page.review[1];
+    const pending = page.runBatchAction('allow_once');
+    assert.equal(sent.length, 1);
+    const permission = next.needItem.request.entry.permission;
+    if (change === 'account') store.workflowOwner = () => 'second';
+    if (change === 'pairing') versions[next.hostId] = 2;
+    if (change === 'connection') store.connections.set(next.hostId, { connectionGeneration: 2 });
+    if (change === 'lock') lock.lockCount++;
+    if (change === 'command') permission.command = 'git diff';
+    if (change === 'option') permission.options[0].optionId = 'different';
+    if (change === 'exit') page.aboutToDisappear();
+    finish(0);
+    await tick();
+    assert.equal(sent.length, 1, change);
+    await pending;
+    if (change === 'command') assert.match(notices.at(-1), /1.*3/);
+  }
+});
+
+test('overview rechecks a queued permission before the first frame', async t => {
+  const { page, sent, versions, finish } = overviewBatch(t, 1);
+  const pending = page.runBatchAction('deny');
+  assert.equal(sent[0].canSend(), true);
+  versions.h1 = 2;
+  assert.equal(sent[0].canSend(), false);
+  finish(0);
+  await pending;
+});

@@ -32,7 +32,7 @@ export function waiting() {
         id, title, hostId, hostName: 'Mac', agentId: 'codex', agentName: 'Codex', projectPath: '/repo',
         projectName: 'repo', phase: 'needs_you', attention: 'permission', pendingRequestCount: 1, updatedAt: 1,
       });
-      entry = { id: `entry-${requestId}`, createdAt, ...entry, [entry.kind]: { requestId, ...entry[entry.kind] } };
+      entry = { id: `entry-${requestId}`, createdAt, ...entry, [entry.kind]: { requestId, sessionId: title, ...entry[entry.kind] } };
       this.pendingAsksBySession = { ...this.pendingAsksBySession, [id]: { requests: kit.waitingOpenRequests([entry]) } };
     },
     globalNeedItems(hostIds) {
@@ -56,6 +56,11 @@ export function waiting() {
     openAgentInboxItems() { return this.messages.map(item => ({ hostId: 'mac', item })); },
     unreadAgentInboxCount: () => 0, archivableAgentInboxReportsCount: () => 0,
     hostOnline: () => true, pendingBotDeliveries() { return this.deliveries; }, sessionOutputsFor() {}, ensureOverviewUsageLimits() {},
+    overviewResolvedRecords: [], workflowOwner: () => 'owner', overviewBatchGuard: () => () => true,
+    async resolveBatchPermission(session, requestId, optionId, current) {
+      if (!current()) throw new kit.AnswerNotShown(requestId);
+      return this.resolvePermissionOutcome(session, requestId, optionId);
+    },
     overviewResolutionScope: id => id,
     isCurrentOverviewResolution(item) { return this.overviewResolutionScope(item.hostId) === item.resolutionScope; },
     refreshPendingAsks() {}, recordOverviewResolved() {}, showToast() {},

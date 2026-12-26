@@ -16,14 +16,11 @@ import type { HdsNavigationMenuContentOptions } from '@kit.UIDesignKit';
 import {
   REVIEW_FILTER_MIN_ITEMS,
   formatWaitingDuration,
-  resolveBatchPermissionTarget,
   resolveDefaultOverviewTab,
-  runBatchPermissionResponses,
 } from '@yuyu/kit';
 import type {
   AgentInboxTone,
   ArtifactSummary,
-  BatchPermissionTarget,
   HostSummary,
   OverviewDecisionCounts,
   OverviewDecisionGroup,
@@ -33,6 +30,9 @@ import type {
 } from '@yuyu/kit';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import type { AppStore } from '../state/AppStore';
+import type { NeedItem } from '../state/RequestStore';
+import { answerChoices, choosePermissions } from '../yuyu/parity/YuyuNeedActions';
+import { batchIdentity } from '../yuyu/parity/YuyuNeedModel';
 import { TEAM_STATE_KEY, teamDesk } from '../state/TeamState';
 import type { ThemePalette } from '../theme/Palette';
 import type { YuyuStrings } from '../theme/Strings';
@@ -50,7 +50,6 @@ import {
   buildUnifiedReviewItems,
   filterReviewItems,
   groupUnifiedReviewItems,
-  reviewItemAnswerId,
   reviewItemIsMonoTitle,
   reviewItemRevision,
   reviewItemSubtitle,
@@ -130,6 +129,7 @@ export struct OverviewPage {
   @State selecting: boolean = false;
   @State selectedBatchKeys: string[] = [];
   @State batchBusy: boolean = false;
+  private batchVisit: number = 0;
   private refreshTimer: number = -1;
   /** The computer whose items are listed, or null for all. */
   private shownScope: string | null = null;
@@ -155,6 +155,8 @@ export struct OverviewPage {
   }
 
   aboutToDisappear(): void {
+    this.batchVisit++;
+    this.exitSelection();
     clearTimeout(this.refreshTimer);
   }
 
@@ -293,7 +295,7 @@ export struct OverviewPage {
   }
 
   private batchSelectionId(item: UnifiedReviewItem): string {
-    return `${item.key}${reviewItemAnswerId(item)}`;
+    return JSON.stringify([item.resolutionScope, item.needItem ? batchIdentity(item.needItem) : item.key]);
   }
 
   private safeBatchKeys(items: UnifiedReviewItem[]): string[] {
@@ -335,68 +337,27 @@ export struct OverviewPage {
     const picked = new Set<string>(this.effectiveBatchKeys(items));
     if (picked.size === 0) return;
 
-    const targets: BatchPermissionTarget[] = [];
-    const byKey = new Map<string, UnifiedReviewItem>();
-    for (let i = 0; i < items.length; i++) {
-      const it = items[i];
-      if (!picked.has(this.batchSelectionId(it)) || it.needItem === undefined) continue;
-      const t = resolveBatchPermissionTarget(
-        it.key,
-        it.needItem.sessionId,
-        it.needItem.request,
-        it.needItem.hostOnline,
-        mode,
-        it.needItem.kind === 'bot_work',
-      );
-      if (t !== undefined) {
-        targets.push(t);
-        byKey.set(it.key, it);
+    const selected: NeedItem[] = [];
+    for (const item of items) {
+      if (item.needItem && picked.has(this.batchSelectionId(item)) && this.store.isCurrentOverviewResolution(item)) {
+        selected.push(item.needItem);
       }
     }
-    if (targets.length === 0) return;
-
-    this.batchBusy = true;
-    const s = overviewStrings(this.lang());
-    try {
-      const outcome = await runBatchPermissionResponses(
-        targets,
-        mode,
-        async (sessionId: string, requestId: string, optionId: string): Promise<string | undefined> =>
-          this.store.resolvePermissionWithReason(sessionId, requestId, optionId),
-      );
-      for (let i = 0; i < outcome.succeededIds.length; i++) {
-        const key = outcome.succeededIds[i];
-        const it = byKey.get(key);
-        if (it?.needItem?.sessionId !== undefined && this.store.isCurrentOverviewResolution(it)) {
-          this.store.markRequestAnsweredOptimistically(it.needItem.sessionId, it.needItem.request?.id);
-          this.store.recordOverviewResolved({
-            key: it.key,
-            hostId: it.hostId,
-            resolutionScope: it.resolutionScope,
-            hostName: it.hostName,
-            title: reviewItemTitle(it, this.lang()),
-            answerLabel: mode === 'allow_once' ? s.detailAnsweredAllowed : s.detailAnsweredDenied,
-            declined: mode === 'deny',
-            at: Date.now(),
-            sessionId: it.needItem.sessionId,
-            agentId: it.needItem.session?.agentId,
-            agentName: it.needItem.session?.agentName,
-            botId: it.needItem.botId,
-            projectName: it.needItem.projectName,
-          });
-        }
-      }
-      if (outcome.succeededIds.length > 0) {
-        this.store.showToast(
-          mode === 'allow_once' ? s.detailAnsweredAllowed : s.detailAnsweredDenied,
-          '',
-          undefined,
-          'check-circle',
-          3,
-        );
-      }
+    const visit = this.batchVisit;
+    const owner = this.store.workflowOwner();
+    const active = (): boolean => this.batchVisit === visit && this.store.workflowOwner() === owner;
+    const allow = mode === 'allow_once';
+    const choices = choosePermissions(this.store, selected, allow, this.lang(),
+      (id: string): () => boolean => this.store.overviewBatchGuard(id));
+    if (choices.length !== selected.length || !choices.length) {
+      this.store.showToast(overviewStrings(this.lang()).detailItemChanged, '', undefined, 'alert');
       this.exitSelection();
-      this.store.refreshPendingAsks();
+      return;
+    }
+    this.batchBusy = true;
+    try {
+      await answerChoices(this.store, choices, allow, this.lang(), active, true);
+      if (active()) this.exitSelection();
     } finally {
       this.batchBusy = false;
     }

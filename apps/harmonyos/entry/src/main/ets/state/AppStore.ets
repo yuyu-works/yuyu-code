@@ -15072,6 +15072,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
   }
 
+  overviewBatchGuard(hostId: string): () => boolean {
+    if (!this.clients.has(hostId) || !this.hostOnline(hostId)) return (): boolean => false;
+    return this.hostWriteGuard(hostId);
+  }
+
   // HostLink also calls this right before the first frame, after any queued attachment.
   private hostWriteGuard(hostId: string): () => boolean {
     const client = this.requireHostClient(hostId);

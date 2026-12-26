@@ -588,7 +588,8 @@ test('every screen that answers a permission request asks the shared rule first'
   const rules = {
     'components/ApprovalCard.ets': 'boxAllowStep(', 'components/RequestDock.ets': 'dockAllowStep(',
     'components/BotApprovalViews.ets': 'dockAllowStep(', 'components/BotThreadCardsV2.ets': 'boxAllowStep(',
-    'pages/OverviewDetailPage.ets': 'boxAllowStep(', 'pages/OverviewPage.ets': 'resolveBatchPermissionTarget(',
+    'pages/OverviewDetailPage.ets': 'boxAllowStep(', 'pages/OverviewPage.ets': 'choosePermissions(',
+    'yuyu/parity/YuyuNeedActions.ets': 'resolveBatchPermissionTarget(',
     'components/SwarmLanesView.ets': 'textShownWhole(', 'components/SshSessionCards.ets': 'textAllowStep(',
     'pages/Index.ets': 'permissionNotice(',
   };
