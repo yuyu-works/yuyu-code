@@ -862,6 +862,13 @@ import { i18n } from '@kit.LocalizationKit';
 
 type HostSwitchGroup = 'settings' | 'notifications' | 'memory';
 
+// Scope a completed verification to its original operation, separately from the outgoing request.
+const VERIFIED_BOT_CHANGE = 'bots.answerChange';
+const VERIFIED_BOT_TARGET = 'sessions.answerBotTargetAccess';
+const VERIFIED_PERMISSION = 'permissions.respond';
+const VERIFIED_PLUGIN_INSTALL = 'plugins.install';
+const VERIFIED_PLUGIN_UPDATE = 'plugins.applyUpdate';
+
 interface PendingHostSwitch {
   field: string;
   reads?: number;
@@ -7101,7 +7108,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     check?.(entryId);
     await target.client.call(
       target.client.wire.answerBotChange(target.id, entryId, decision, keepSessions, createdBotId, shown),
-      undefined, canSend, canSend ? 'noReplay' : undefined, undefined, verified ? 'bots.answerChange' : undefined,
+      undefined, canSend, canSend ? 'noReplay' : undefined, undefined, verified ? VERIFIED_BOT_CHANGE : undefined,
     );
   }
 
@@ -7144,7 +7151,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         shown,
       ),
       undefined, canSend, canSend ? 'noReplay' : undefined, undefined,
-      canSend ? 'sessions.answerBotTargetAccess' : undefined,
+      canSend ? VERIFIED_BOT_TARGET : undefined,
     );
   }
 
@@ -8446,7 +8453,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       await sendAnswer(requestId, check, (): Promise<LiveSessionUpdate> =>
         primaryTarget.client.call(buildRequest(primaryTarget.client.wire, primaryTarget.id), undefined,
           verified || batchCurrent ? guard : undefined, verified || batchCurrent ? 'noReplay' : undefined,
-          undefined, verified ? 'permissions.respond' : undefined));
+          undefined, verified ? VERIFIED_PERMISSION : undefined));
       // A summary clearing the last permission can arrive before its successful receipt.
       if (!batchActive || batchActive()) this.clearBotWorkDirectRestricted(sessionId);
       return { status: 'answered' };
@@ -8476,7 +8483,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
               await sendAnswer(requestId, check, (): Promise<LiveSessionUpdate> =>
                 fallbackTarget.client.call(buildRequest(fallbackTarget.client.wire, fallbackTarget.id), undefined,
                   fallbackCheck === undefined ? undefined : (resending?: boolean): boolean => fallbackCheck(true, resending),
-                  fallbackCheck ? 'noReplay' : undefined, undefined, fallbackCheck ? 'permissions.respond' : undefined));
+                  fallbackCheck ? 'noReplay' : undefined, undefined, fallbackCheck ? VERIFIED_PERMISSION : undefined));
               return { status: 'answered' };
             } catch (fallbackErr) {
               if (fallbackErr instanceof AnswerNotShown) throw fallbackErr as Error;
@@ -16234,7 +16241,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       };
       if (verified && !current()) throw new HostRequestNotStarted(yuyuSecurityText(this.effectiveAppLanguage()).verificationRequired);
       await client.call(client.wire.applyPluginUpdate(shown.id, updateToken), undefined, current,
-        canSend || verified ? 'noReplay' : undefined, undefined, verified ? 'plugins.applyUpdate' : undefined);
+        canSend || verified ? 'noReplay' : undefined, undefined, verified ? VERIFIED_PLUGIN_UPDATE : undefined);
     } catch (error) {
       if (error instanceof HostCallError && (error.code === 'conflict' || error.code === 'restricted')) {
         await this.refreshHostPlugins(hostId).catch((): void => {});
@@ -17873,7 +17880,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       throw new HostRequestNotStarted(yuyuSecurityText(this.effectiveAppLanguage()).verificationRequired);
     }
     await client.call(client.wire.request('plugins.install', buildPluginTokenParams(token)),
-      undefined, canSend, 'noReplay', undefined, verified ? 'plugins.install' : undefined);
+      undefined, canSend, 'noReplay', undefined, verified ? VERIFIED_PLUGIN_INSTALL : undefined);
     void this.refreshHostPlugins(hostId);
   }
 
