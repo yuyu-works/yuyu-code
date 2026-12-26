@@ -344,7 +344,17 @@ export class RemoteDesktopViewer {
           consent: name => this.approve(name),
           withdraw: () => this.answer(false, true),
           preferred: choices.node,
-          attaching: id => { if (!choices.replaces && !this.closed) choices.replaces = id; },
+          attaching: (id, replacing) => {
+            if (this.closed) return;
+            this.replacing = replacing;
+            choices.replaces = id;
+          },
+          keepViewOnly: () => {
+            if (this.closed) return;
+            this.locked = true;
+            choices.viewOnly = true;
+            choices.lostId = '';
+          },
           onClose: (error, hasLine) => { void this.ended(error, hasLine, true); },
           decoderQueueDepth: () => this.output.depth(),
           nowUs: () => Math.floor(this.output.nowMs() * 1000), pluginVersion: this.version,

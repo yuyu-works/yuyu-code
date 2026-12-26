@@ -73,7 +73,7 @@ async function fixture() {
           },
         });
         record.send = value => channel.send({ kind: 'json', value });
-        record.write = stream => channel.send({ kind: 'bytes', stream, data: Uint8Array.of(1) });
+        record.write = (stream, data = Uint8Array.of(1)) => channel.send({ kind: 'bytes', stream, data });
         deliver(reply);
       },
     };
@@ -752,4 +752,213 @@ test('the desktop trace times the node and gives a closed vocabulary for errors 
   bad.failed('direct', 'secret');
   bad.finish('secret', 'secret');
   assert.doesNotMatch(lines.join(' '), /secret|Test node|invalid|alice|https|example/);
+});
+
+const onChannel = (host, name) => host.messages.find(m => m.target?.channel === 'rd/' + name);
+async function acceptStream(host, name) {
+  await until(() => onChannel(host, name));
+  const open = onChannel(host, name);
+  await host.send({ type: 'lane.ack', stream: open.stream, ok: true, initWindow: 256 * 1024 });
+  return open;
+}
+
+async function openingPaths(t, modern = true, withOwner = false) {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 });
+  const { options, opened, socket } = await fixture();
+  const direct = Promise.withResolvers(), cancel = new CancelController();
+  const picked = [], controls = [], frames = [], ends = [], punch = [];
+  options.signal = cancel.signal;
+  options.host.addresses = [address('test.local')];
+  options.dialer.dialDirect = () => direct.promise;
+  options.openPeer = () => socket('peer');
+  if (withOwner) {
+    options.host.relay = { id: relayId, urls: [RELAY_URL], own: { url: owner } };
+    options.relayTargets = [{ origin: owner, sendsToken: false, own: true, pin: null }];
+    options.dialer.dialRelay = () => socket('owner');
+  }
+  options.selected = route => picked.push(route);
+  options.notePunch = ok => punch.push(ok);
+  const client = new RemoteDesktopClient({ hostId: options.host.id, route: 'direct',
+    features: ['data-lane', ...(modern ? ['remote-desktop-replaces'] : [])] });
+  const result = client.open(options, { mode: 'control', takeOver: true }, {
+    onControl: event => controls.push(event), onVideo: frame => frames.push(frame),
+    onClose: error => ends.push(error), decoderQueueDepth: () => 0, nowUs: () => 0,
+  });
+  void result.catch(() => {});
+  t.after(() => cancel.abort());
+  t.mock.timers.tick(300);
+  await until(() => punch[0] === true);
+  direct.resolve(await socket('direct'));
+  const peer = opened.find(s => s.name === 'peer');
+  const first = opened.find(s => s.name === 'direct');
+  await until(() => onChannel(first, 'control'));
+  const control = onChannel(first, 'control');
+  const write = message => first.write(control.stream,
+    kit.encodeRemoteDesktopControlMessage({ viewerId: control.meta.viewerId, ...message }));
+  const startVideo = async () => {
+    await acceptStream(first, 'control');
+    await until(() => onChannel(first, 'video'));
+  };
+  async function usePeer() {
+    assert.equal(peer.closed, false, 'keep the connected peer until both streams open');
+    const next = await acceptStream(peer, 'control');
+    assert.notEqual(next.meta.viewerId, control.meta.viewerId);
+    assert.deepEqual(picked, []);
+    const video = await acceptStream(peer, 'video');
+    const session = await result;
+    assert.equal(session.viewerId, next.meta.viewerId);
+    assert.equal(video.meta.viewerId, session.viewerId);
+    assert.deepEqual(picked, ['p2p']);
+    assert.equal(first.closed, true);
+    assert.equal(session.closed, false);
+    assert.deepEqual(ends, []);
+    return next.meta;
+  }
+  return { first, peer, relay: opened.find(s => s.name === 'owner'), result, picked, control,
+    write, startVideo, usePeer, controls, frames, ends };
+}
+
+test('direct breaks after welcome and the already connected punch opens the desktop', async t => {
+  const f = await openingPaths(t);
+  assert.deepEqual(f.picked, [], 'welcome alone cannot select a route');
+  f.first.disconnect(1006);
+  const next = await f.usePeer();
+  assert.equal(next.replaces, f.control.meta.viewerId);
+  assert.equal(next.takeOver, undefined);
+});
+
+test('video open timeout keeps the punch and isolates early and late direct events', async t => {
+  const f = await openingPaths(t);
+  await f.startVideo();
+  await f.write({ type: 'session.ready', activeDisplayIndex: 0, mode: 'control' });
+  await f.first.send({ type: 'ping' });
+  await until(() => f.first.messages.some(m => m.type === 'pong'));
+  t.mock.timers.tick(15000);
+  const next = await f.usePeer();
+  await f.write({ type: 'session.closed', reason: 'host_disconnected' });
+  await f.first.write(onChannel(f.first, 'video').stream, kit.encodeRemoteDesktopVideoFrame({
+    kind: 'jpeg', seq: 1, timestampUs: 10, displayIndex: 0, width: 300, height: 200,
+    hardwareEncoded: false, cursorIncluded: false, payload: Uint8Array.of(1),
+  }));
+  f.first.disconnect(1006);
+  await f.peer.write(onChannel(f.peer, 'control').stream, kit.encodeRemoteDesktopControlMessage({
+    type: 'session.ready', viewerId: next.viewerId, activeDisplayIndex: 0, mode: 'control',
+  }));
+  await until(() => f.controls.some(event => event.viewerId === next.viewerId));
+  assert.deepEqual(f.controls.map(event => event.viewerId), [next.viewerId]);
+  assert.deepEqual(f.frames, []);
+  assert.deepEqual(f.ends, []);
+});
+
+for (const modern of [true, false]) {
+  test('view-only during setup follows the next viewer ' + (modern ? 'with replaces' : 'on an old host'), async t => {
+    const f = await openingPaths(t, modern);
+    await f.startVideo();
+    await f.write({ type: 'session.ready', activeDisplayIndex: 0, mode: 'control' });
+    await f.write({ type: 'mode.changed', mode: 'view' });
+    await f.first.send({ type: 'ping' });
+    await until(() => f.first.messages.some(m => m.type === 'pong'));
+    f.first.disconnect(1006);
+    const next = await f.usePeer();
+    assert.equal(next.replaces, modern ? f.control.meta.viewerId : undefined);
+    assert.equal(next.takeOver, undefined);
+    if (!modern) assert.equal(next.mode, 'view');
+    assert.deepEqual(f.controls, []);
+  });
+}
+
+for (const end of ['host_disconnected', 'permission_lost', 'remote_off', 'forbidden']) {
+  test('no other path opens when the host stops setup with ' + end, async t => {
+    const f = await openingPaths(t);
+    await f.startVideo();
+    if (end === 'host_disconnected') await f.write({ type: 'session.closed', reason: end });
+    if (end === 'permission_lost') await f.write({ type: 'notice', code: end });
+    if (end === 'remote_off') await f.first.send({ type: 'closing', reason: end });
+    if (end === 'forbidden') await f.first.send({ type: 'lane.ack', ok: false,
+      stream: onChannel(f.first, 'video').stream, error: { code: end, message: 'Denied' } });
+    await until(() => f.peer.closed || onChannel(f.peer, 'control'));
+    assert.deepEqual(f.picked, [], 'no route was established');
+    await assert.rejects(f.result);
+    assert.equal(f.peer.closed, true);
+    assert.equal(onChannel(f.peer, 'control'), undefined);
+    if (end === 'host_disconnected') assert.equal(f.controls.at(-1).reason, end);
+    if (end === 'permission_lost') assert.equal(f.controls.at(-1).code, end);
+  });
+}
+
+test('a pending node question lasts through control and is withdrawn only after video opens', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: vectors.now });
+  const { options, socket, opened, log } = await nodeFixture(t);
+  options.controlFeatures = [...features, 'p2p-data'];
+  const peer = Promise.withResolvers(), answer = Promise.withResolvers();
+  options.openPeer = () => peer.promise;
+  const events = [];
+  const client = new RemoteDesktopClient({ hostId: options.host.id, route: 'cloud', features });
+  const result = client.open(options, { mode: 'view' }, {
+    consent: () => { events.push('ask'); return answer.promise; }, withdraw: () => events.push('withdraw'),
+    onControl() {}, onVideo() {}, onClose() {}, decoderQueueDepth: () => 0, nowUs: () => 0,
+  });
+  void result.catch(() => {});
+  t.mock.timers.tick(3000);
+  await until(() => events.length);
+  peer.resolve(await socket('peer'));
+  await acceptStream(opened[0], 'control');
+  await until(() => onChannel(opened[0], 'video'));
+  assert.deepEqual(events, ['ask'], 'the question still matters until video opens');
+  await acceptStream(opened[0], 'video');
+  const session = await result;
+  assert.deepEqual(events, ['ask', 'withdraw']);
+  answer.resolve(true);
+  await delay(1);
+  assert.deepEqual(log, ['grant']);
+  session.close();
+});
+
+test('an old host stays view-only across two failed paths and only the winning ready event is published', async t => {
+  const f = await openingPaths(t, false, true);
+  await f.startVideo();
+  await f.write({ type: 'session.ready', activeDisplayIndex: 0, mode: 'view' });
+  await f.first.send({ type: 'ping' });
+  await until(() => f.first.messages.some(m => m.type === 'pong'));
+  assert.equal(f.peer.closed, false, 'a punch is still available');
+  f.first.disconnect(1006);
+  await until(() => onChannel(f.peer, 'control'));
+  assert.equal(onChannel(f.peer, 'control').meta.mode, 'view');
+  f.peer.disconnect(1006);
+  const control = await acceptStream(f.relay, 'control');
+  assert.equal(control.meta.mode, 'view', 'read-only survives a second lost path');
+  assert.equal(control.meta.takeOver, undefined);
+  assert.equal(control.meta.replaces, undefined);
+  await f.relay.write(control.stream, kit.encodeRemoteDesktopControlMessage({
+    type: 'session.ready', viewerId: control.meta.viewerId, activeDisplayIndex: 0, mode: 'view',
+  }));
+  await acceptStream(f.relay, 'video');
+  const session = await f.result;
+  assert.deepEqual(f.picked, ['ownRelay']);
+  assert.deepEqual(f.controls.map(e => e.viewerId), [session.viewerId]);
+  assert.equal(new Set([f.control.meta.viewerId, onChannel(f.peer, 'control').meta.viewerId, session.viewerId]).size, 3);
+});
+
+test('a lost punch cannot hide a later node approval timeout', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: vectors.now });
+  const { options, socket, opened, log } = await nodeFixture(t);
+  options.controlFeatures = [...features, 'p2p-data'];
+  const peer = Promise.withResolvers(), asked = Promise.withResolvers();
+  options.openPeer = () => opened.length ? Promise.reject(new Error('offline')) : peer.promise;
+  const client = new RemoteDesktopClient({ hostId: options.host.id, route: 'cloud', features,
+    request: async () => ({ enabled: true }) });
+  const result = client.open(options, { mode: 'view' }, {
+    consent: () => { asked.resolve(); return new Promise(() => {}); },
+    onControl() {}, onVideo() {}, onClose() {}, decoderQueueDepth: () => 0, nowUs: () => 0,
+  }).catch(error => error);
+  t.mock.timers.tick(3000);
+  await asked.promise;
+  peer.resolve(await socket('peer'));
+  await acceptStream(opened[0], 'control');
+  await until(() => onChannel(opened[0], 'video'));
+  opened[0].disconnect(1006);
+  await delay(1);
+  t.mock.timers.tick(120000);
+  assert.equal((await result).relay, 'approval-timeout', 'the last refusal still ends the opening');
+  assert.deepEqual(log, ['grant']);
 });

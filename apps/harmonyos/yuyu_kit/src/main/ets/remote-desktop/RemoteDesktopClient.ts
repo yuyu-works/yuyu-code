@@ -2,9 +2,10 @@ import type { ViewerTrace } from './ViewerTrace';
 import type { RdNode } from '../protocol/RdCatalog';
 import { encodeHex } from '../crypto/BaseEncoding';
 import { currentCryptoPrimitives } from '../crypto/Primitives';
-import { ClientDataLane, DataLaneCancelled, DataLaneFailure } from './ClientDataLane';
+import { ClientDataLane, DataLaneCancelled, DataLaneFailure, DataLaneForbidden, DataLaneUnsupported } from './ClientDataLane';
 import type { DataLaneOptions } from './ClientDataLane';
-import { DATA_LANE_FEATURE } from './DataLane';
+import { DATA_LANE_FEATURE, LaneRequestError } from './DataLane';
+import { ViewerPathLost } from './ViewerDial';
 import type { MuxStream } from './StreamMux';
 import {
   encodeRemoteDesktopControlMessage, parseAvcConfiguration, REMOTE_DESKTOP_VIDEO_HEADER_BYTES,
@@ -70,7 +71,8 @@ export interface RemoteDesktopSink {
   onControl: (message: DesktopEvent) => void;
   onVideo: (packet: RemoteDesktopVideoPacket) => void;
   onClose: (error?: Error, hasLine?: boolean) => void;
-  attaching?: (id: string) => void;
+  attaching?: (id: string, replacing: boolean) => void;
+  keepViewOnly?: () => void;
   preferred?: RdNode;
   decoderQueueDepth: () => number;
   nowUs: () => number;
@@ -119,24 +121,14 @@ export class RemoteDesktopClient {
 
   async open(options: DataLaneOptions, params: RemoteDesktopOpenParams,
     sink: RemoteDesktopSink): Promise<RemoteDesktopBinarySession> {
-    if (this.link.hostId !== options.host.id) throw new Error('Different desktop host');
-    const modern = this.link.features.includes(REMOTE_DESKTOP_REPLACES);
-    const meta = openParams(params, modern);
-    let lane: ClientDataLane;
     try {
-      lane = await ClientDataLane.dial(options, {
-        viewerId: newViewerId(), freshId: newViewerId, consent: sink.consent, withdraw: sink.withdraw,
-        language: sink.language, preferred: sink.preferred, hostAnswers: modern ? undefined : this.link.hostAnswers,
-      });
+      return await RemoteDesktopBinarySession.dial(this.link, options, params, sink);
     } catch (error) {
       if (error instanceof DataLaneFailure && await this.confirmsDisabled()) {
         throw new RemoteDesktopDisabled('Desktop sharing is disabled on this host');
       }
       throw error;
     }
-    const viewerId = lane.nodeViewerId ?? newViewerId();
-    sink.attaching?.(viewerId);
-    return RemoteDesktopBinarySession.attach(lane, meta, sink, options.signal, viewerId);
   }
 
   private legacy(method: string, params: Record<string, unknown>): Promise<unknown> {
@@ -205,6 +197,16 @@ export class RemoteDesktopClient {
   releaseAll(viewerId: string): Promise<unknown> { return this.legacy('releaseAll', { viewerId }); }
 }
 
+// Only the selected pair of streams may publish to the page. Keep control messages local
+// while opening video, but act on a refusal immediately and carry read-only across paths.
+class PendingViewer {
+  controls: DesktopEvent[] = [];
+  video?: MuxStream;
+  error?: Error;
+  hasLine = false;
+  viewOnly = false;
+}
+
 export class RemoteDesktopBinarySession {
   readonly viewerId: string;
   readonly keys = new RemoteDesktopKeyTracker();
@@ -215,6 +217,7 @@ export class RemoteDesktopBinarySession {
   private readonly gate = new RemoteDesktopFrameGate();
   private readonly acks = new RemoteDesktopReceiveAckScheduler();
   private control?: MuxStream;
+  private pending?: PendingViewer;
   private ended = false;
   private mode: RemoteDesktopMode = 'view';
   private display?: number;
@@ -230,27 +233,86 @@ export class RemoteDesktopBinarySession {
   get closed(): boolean { return this.ended; }
   get node(): RdNode | undefined { return this.lane.node; }
 
+  static async dial(link: DesktopControlLink, options: DataLaneOptions, params: RemoteDesktopOpenParams,
+    sink: RemoteDesktopSink): Promise<RemoteDesktopBinarySession> {
+    if (link.hostId !== options.host.id) throw new Error('Different desktop host');
+    const modern = link.features.includes(REMOTE_DESKTOP_REPLACES);
+    const hostAnswers = modern ? undefined : link.hostAnswers;
+    const meta = openParams(params, modern);
+    let session: RemoteDesktopBinarySession | undefined;
+    const attach = async (lane: ClientDataLane): Promise<void> => {
+      const id = lane.nodeViewerId ?? newViewerId();
+      const candidate = new RemoteDesktopBinarySession(lane, sink, id);
+      const pending = new PendingViewer();
+      candidate.pending = pending;
+      sink.attaching?.(id, !!meta.replaces);
+      try {
+        pending.video = await candidate.openStreams(meta, options.signal);
+        session = candidate;
+      } catch (cause) {
+        const error = pending.error ?? (cause instanceof Error ? cause : new Error('Desktop setup failed'));
+        if (options.signal?.aborted || error instanceof DataLaneCancelled || error instanceof DataLaneForbidden ||
+          error instanceof DataLaneUnsupported || (error instanceof LaneRequestError && error.code !== 'timeout')) throw error;
+        const problem = error instanceof DataLaneFailure ? error : undefined;
+        if (problem && (problem.nodeEnd === 'refused' || problem.relay !== 'node-failed')) throw problem;
+        if (hostAnswers && (problem?.nodeEnd === 'left' || pending.hasLine) &&
+          await hostAnswers().catch(() => false)) throw new DataLaneForbidden();
+        // This candidate has already identified itself. A replacement never takes control by force.
+        meta.takeOver = undefined;
+        if (modern) meta.replaces = id;
+        if (pending.viewOnly) {
+          meta.mode = 'view';
+          sink.keepViewOnly?.();
+        }
+        throw new ViewerPathLost(error);
+      }
+    };
+    await ClientDataLane.dial(options, {
+      viewerId: newViewerId(), freshId: newViewerId, consent: sink.consent, withdraw: sink.withdraw,
+      language: sink.language, preferred: sink.preferred, hostAnswers, attach,
+    });
+    if (!session) throw new DataLaneCancelled();
+    session.activate();
+    return session;
+  }
+
+  private activate(): void {
+    const pending = this.pending;
+    if (!pending?.video || this.ended) throw pending?.error ?? new DataLaneCancelled();
+    this.pending = undefined;
+    for (const message of pending.controls) {
+      if (this.ended) return;
+      this.sink.onControl(message);
+    }
+    this.watch(pending.video, bytes => this.receiveVideo(bytes));
+  }
+
   static async attach(lane: ClientDataLane, params: Record<string, unknown>, sink: RemoteDesktopSink,
     signal?: DataLaneOptions['signal'], viewerId: string = newViewerId()): Promise<RemoteDesktopBinarySession> {
     const session = new RemoteDesktopBinarySession(lane, sink, viewerId);
-    session.unsubscribe = signal?.onCancel((): void => session.close(new DataLaneCancelled()));
+    const video = await session.openStreams(params, signal);
+    session.watch(video, bytes => session.receiveVideo(bytes));
+    return session;
+  }
+
+  private async openStreams(params: Record<string, unknown>, signal?: DataLaneOptions['signal']): Promise<MuxStream> {
+    this.unsubscribe = signal?.onCancel((): void => this.close(new DataLaneCancelled()));
     try {
       if (signal?.aborted) throw new DataLaneCancelled();
-      const viewerId = session.viewerId;
+      const viewerId = this.viewerId;
       const pluginId = REMOTE_DESKTOP_PLUGIN_ID;
-      const control = await lane.openStream({ kind: 'plugin', pluginId, channel: 'rd/control' },
+      const control = await this.lane.openStream({ kind: 'plugin', pluginId, channel: 'rd/control' },
         { initWindow: 256 * 1024, meta: { ...params, viewerId } });
-      sink.trace?.mark('control');
-      session.control = control;
-      session.watch(control, bytes => session.receiveControl(bytes));
-      const video = await lane.openStream({ kind: 'plugin', pluginId, channel: 'rd/video' },
+      this.sink.trace?.mark('control');
+      this.control = control;
+      this.watch(control, bytes => this.receiveControl(bytes));
+      const video = await this.lane.openStream({ kind: 'plugin', pluginId, channel: 'rd/video' },
         { initWindow: 1024 * 1024, meta: { viewerId } });
-      sink.trace?.mark('video');
-      session.watch(video, bytes => session.receiveVideo(bytes));
-      if (session.closed) throw new Error('Desktop closed during setup');
-      return session;
+      this.sink.trace?.mark('video');
+      if (this.closed) throw new Error('Desktop closed during setup');
+      return video;
     } catch (error) {
-      session.close(error instanceof Error ? error : new Error('Failed to open desktop'));
+      this.close(error instanceof Error ? error : new Error('Failed to open desktop'));
       if (signal?.aborted) throw new DataLaneCancelled();
       throw error;
     }
@@ -292,8 +354,24 @@ export class RemoteDesktopBinarySession {
         this.mode = message.mode === 'control' ? 'control' : 'view';
         if (this.mode === 'view') this.keys.clear();
       }
-      this.sink.onControl(message);
-      if (type === 'session.closed') this.close();
+      if (this.pending) {
+        if (type === 'session.closed' || (type === 'notice' && message.code === 'permission_lost')) {
+          this.sink.onControl(message);
+          this.close(new DataLaneForbidden());
+          return;
+        }
+        // Transient cursor and statistics updates can arrive at frame rate before video is ready.
+        if (type === 'cursor.state' || type === 'session.stats') {
+          const prior = this.pending.controls.findIndex(event => event.type === type);
+          if (prior >= 0) this.pending.controls.splice(prior, 1);
+        }
+        if (this.pending.controls.length >= 32) throw new Error('Too many early desktop messages');
+        if ((type === 'session.ready' || type === 'mode.changed') && this.mode === 'view') this.pending.viewOnly = true;
+        this.pending.controls.push(message);
+      } else {
+        this.sink.onControl(message);
+        if (type === 'session.closed') this.close();
+      }
     }
   }
 
@@ -402,6 +480,9 @@ export class RemoteDesktopBinarySession {
     this.keys.clear();
     this.acks.reset();
     this.lane.close(error);
-    this.sink.onClose(error, hasLine);
+    if (this.pending) {
+      this.pending.error = error;
+      this.pending.hasLine = hasLine;
+    } else this.sink.onClose(error, hasLine);
   }
 }

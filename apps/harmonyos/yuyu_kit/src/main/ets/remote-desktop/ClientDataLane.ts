@@ -91,6 +91,10 @@ export interface DataLaneOptions {
   idleTimeoutMs?: number;
 }
 
+interface ViewerRequest extends RdRequest {
+  attach?: (lane: ClientDataLane) => Promise<void>;
+}
+
 interface Authenticated {
   reader: FrameReader;
   ciphers: TransportCiphers;
@@ -284,7 +288,7 @@ export class ClientDataLane {
 
   static async dial(
     options: DataLaneOptions,
-    viewer?: RdRequest,
+    viewer?: ViewerRequest,
     computerLiveViewerId?: string,
   ): Promise<ClientDataLane> {
     checkCancelled(options.signal);
@@ -326,6 +330,8 @@ export class ClientDataLane {
       path?: ViewerAttempt): Promise<ClientDataLane> => {
       if (way === 'direct') {
         options.onStage?.('direct');
+        // A connection can still break during stream setup, after a successful welcome.
+        direct = 'handshake';
         try {
           const selected = await directRace(dials, options, key);
           return await ClientDataLane.open(selected, options, 'direct', undefined, undefined, computerLiveViewerId);
@@ -338,6 +344,7 @@ export class ClientDataLane {
 
       if (way === 'p2p' && openPeer) {
         options.onStage?.('p2p');
+        peer = { kind: 'handshake' };
         try {
           const selected = await authenticate(signal => openPeer(signal, options.bypassPeerBackoff === true),
             options, key, options.signal ?? new CancelController().signal, options.dialTimeoutMs ?? P2P_OPEN_TIMEOUT_MS + 6000);
@@ -420,10 +427,11 @@ export class ClientDataLane {
           ? options.welcomeTimeoutMs ?? 8000 : options.welcomeTimeoutMs, idleTimeoutMs: options.idleTimeoutMs,
       };
       return connect(path.way, attempt, path);
-    }, failure, () => new DataLaneCancelled(), error => error instanceof DataLaneFailure &&
+    }, lost => lost && !nodeError && !skipped ? lost : failure(),
+      () => new DataLaneCancelled(), error => error instanceof DataLaneFailure &&
       !(error.relay === 'account-limit' && options.lastRoute === 'rdRelay'),
       error => error instanceof DataLaneFailure && error.relay === 'node-failed' &&
-        error.nodeEnd !== 'refused' && options.canRetryNode?.() === true);
+        error.nodeEnd !== 'refused' && options.canRetryNode?.() === true, viewer?.attach);
     if (stage !== winner.route) show(winner.route, winner.nodeName);
     return winner;
   }

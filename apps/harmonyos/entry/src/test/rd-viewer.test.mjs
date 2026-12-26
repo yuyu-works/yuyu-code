@@ -314,6 +314,14 @@ test('an unavailable backup node explains the first failure without ending retri
   }
 });
 
+function offerLane(t, connect) {
+  return t.mock.method(ClientDataLane, 'dial', async (options, request) => {
+    const lane = connect(options);
+    await request.attach?.(lane);
+    return lane;
+  });
+}
+
 // Keep the real binary session, packet decoders and input gate. Replace only the dialed lane.
 async function binary(t, choices, modern = false, hostAnswers, route = 'p2p') {
   const f = fixture(t, 'cloud', '1.1.1', choices);
@@ -323,7 +331,7 @@ async function binary(t, choices, modern = false, hostAnswers, route = 'p2p') {
   f.laneClosed = 0;
   const decoder = new RemoteDesktopControlDecoder();
   const streams = new Map();
-  const dial = t.mock.method(ClientDataLane, 'dial', async options => {
+  const dial = offerLane(t, options => {
     options.onStage('direct');
     options.onStage(route);
     return {
@@ -1092,7 +1100,7 @@ test('an owner demotion stays read-only, and an explicit ending cannot start ano
 test('owner refusal in lane.ack stops a replacement even when the goodbye was lost', async t => {
   const f = fixture(t);
   f.binding.link.features = [DATA_LANE_FEATURE, 'remote-desktop-replaces'];
-  t.mock.method(ClientDataLane, 'dial', async () => ({
+  offerLane(t, () => ({
     async openStream() {
       throw new LaneRequestError({ code: 'forbidden', dataReason: 'rd_owner_disconnected', message: '' });
     },
@@ -1250,7 +1258,7 @@ test('a node that loses the host while opening video still needs the old compute
   const f = fixture(t);
   f.binding.link.features = [DATA_LANE_FEATURE];
   f.binding.link.hostAnswers = async () => { checked++; return true; };
-  t.mock.method(ClientDataLane, 'dial', async () => ({
+  offerLane(t, () => ({
     async openStream(target) {
       if (target.channel === 'rd/control') return { onData() {}, onEnd() {}, onClose() {} };
       throw new DataLaneFailure('cellular', { kind: 'unsupported' }, 'node-failed', '', 0, 'left');
@@ -1271,4 +1279,26 @@ test('a refusal is not traced or retried as a broken connection', async t => {
   assert.equal(f.state.lost, false);
   assert.match(f.logs[0], /forbidden=0ms/);
   assert.doesNotMatch(f.logs[0], /private/);
+});
+
+test('an old host demotion before video opens is remembered even when the next path needs a new dial', async t => {
+  const f = fixture(t);
+  f.binding.link.features = [DATA_LANE_FEATURE];
+  offerLane(t, () => ({
+    async openStream(target, { meta }) {
+      if (target.channel === 'rd/video') throw new Error('connection gone');
+      return {
+        onData(receive) {
+          for (const [type, mode] of [['session.ready', 'control'], ['mode.changed', 'view']]) {
+            receive(encodeRemoteDesktopControlMessage({ type, mode, viewerId: meta.viewerId, activeDisplayIndex: 0 }));
+          }
+        },
+        consume() {}, onEnd() {}, onClose() {},
+      };
+    },
+    close() {},
+  }));
+  await f.start();
+  assert.equal(f.choices.viewOnly, true, 'remember a demotion before the last path fails');
+  assert.equal(f.state.lost, true);
 });

@@ -4,9 +4,20 @@ import type { CancelSignal } from '../transport/Transport';
 import type { ViewerTrace } from './ViewerTrace';
 import { ViewerRace } from './ViewerRace';
 
+// Only a lost transport or a timed out stream can give another path a turn.
+export class ViewerPathLost extends Error {
+  readonly problem: Error;
+
+  constructor(problem: Error) {
+    super('Desktop path lost during setup');
+    this.problem = problem;
+  }
+}
+
 interface Running {
   cancel: CancelController;
   lane?: ClientDataLane;
+  ended?: Error;
 }
 
 export interface ViewerAttempt {
@@ -22,8 +33,9 @@ export interface ViewerAttempt {
 // One driver per desktop. Every pending dial, including a consent prompt, is cancelled
 // independently. A completed lane can still die while waiting for a preferred way.
 export function raceViewer(options: DataLaneOptions, ways: DataLaneRoute[],
-  open: (attempt: ViewerAttempt) => Promise<ClientDataLane>, failure: () => Error,
-  cancelled: () => Error, recoverable: (error: Error) => boolean, retryNode: (error: Error) => boolean): Promise<ClientDataLane> {
+  open: (attempt: ViewerAttempt) => Promise<ClientDataLane>, failure: (lost?: ViewerPathLost) => Error,
+  cancelled: () => Error, recoverable: (error: Error) => boolean, retryNode: (error: Error) => boolean,
+  attach?: (lane: ClientDataLane) => Promise<void>): Promise<ClientDataLane> {
   const clock = options.now ?? Date.now;
   const started = clock();
   const now = (): number => clock() - started;
@@ -35,6 +47,8 @@ export function raceViewer(options: DataLaneOptions, ways: DataLaneRoute[],
   return new Promise<ClientDataLane>((resolve, reject) => {
     let done = false;
     let taken: Running | undefined;
+    let opening: Running | undefined;
+    let lost: ViewerPathLost | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let unsubscribe = (): void => {};
     const finish = (error?: Error, winner?: Running): void => {
@@ -65,20 +79,39 @@ export function raceViewer(options: DataLaneOptions, ways: DataLaneRoute[],
         } else resolve(lane);
       } else reject(error ?? failure());
     };
+    const failed = (way: DataLaneRoute, path: Running, error: Error): void => {
+      if (done || running.get(way) !== path) return;
+      running.delete(way);
+      path.cancel.abort();
+      path.lane?.close();
+      if (way === 'p2p') options.notePunch?.(false);
+      race.failed(way, now(), way === 'rdRelay' && retryNode(error));
+      advance();
+    };
+    const use = (way: DataLaneRoute): void => {
+      const path = running.get(way);
+      if (opening || !path?.lane) return;
+      if (!attach) { finish(undefined, path); return; }
+      opening = path;
+      void attach(path.lane).then(() => {
+        if (done) return;
+        if (path.ended) finish(path.ended);
+        else finish(undefined, path);
+      }, (error: Error) => {
+        if (done) return;
+        if (!(error instanceof ViewerPathLost)) { finish(error); return; }
+        opening = undefined;
+        lost = error;
+        options.trace?.failed(way, 'lost');
+        failed(way, path, error.problem);
+      });
+    };
     const start = (way: DataLaneRoute): void => {
       const path: Running = { cancel: new CancelController() };
       running.set(way, path);
       options.trace?.mark(way);
       const retry = tried.has(way);
       tried.add(way);
-      const failed = (error: Error): void => {
-        if (done || running.get(way) !== path) return;
-        running.delete(way);
-        path.cancel.abort();
-        if (way === 'p2p') options.notePunch?.(false);
-        race.failed(way, now(), way === 'rdRelay' && retryNode(error));
-        advance();
-      };
       const attempt: ViewerAttempt = {
         way, signal: path.cancel.signal, retry, trace: options.trace,
         turn: () => turn,
@@ -90,12 +123,15 @@ export function raceViewer(options: DataLaneOptions, ways: DataLaneRoute[],
           if (taken === path) {
             unsubscribe();
             options.onEnded?.(error);
-          } else if (path.lane) failed(error);
+          } else if (opening === path) {
+            // The stream reader may have a more specific reason than the transport.
+            path.ended = error;
+          } else if (path.lane) failed(way, path, error);
         },
       };
       void open(attempt).then(lane => {
         if (done || running.get(way) !== path) { lane.close(); return; }
-        if (lane.closed) { failed(failure()); return; }
+        if (lane.closed) { failed(way, path, failure()); return; }
         options.trace?.mark('welcome');
         path.lane = lane;
         if (way === 'p2p') options.notePunch?.(true);
@@ -103,7 +139,7 @@ export function raceViewer(options: DataLaneOptions, ways: DataLaneRoute[],
         advance();
       }, (error: Error) => {
         if (path.cancel.signal.aborted) return;
-        if (recoverable(error)) failed(error);
+        if (recoverable(error)) failed(way, path, error);
         else finish(error);
       });
     };
@@ -116,8 +152,8 @@ export function raceViewer(options: DataLaneOptions, ways: DataLaneRoute[],
         start(way);
       }
       if (step.ask) release();
-      if (step.use) finish(undefined, running.get(step.use));
-      else if (step.over) finish(failure());
+      if (step.use) use(step.use);
+      if (step.over) finish(failure(lost));
       else if (!done && step.again !== undefined) timer = setTimeout(advance, Math.max(0, step.again - now()));
     };
     unsubscribe = options.signal?.onCancel(() => finish(cancelled())) ?? (() => {});
