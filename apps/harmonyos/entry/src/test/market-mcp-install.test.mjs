@@ -2,12 +2,15 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate as settle } from 'node:timers/promises';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
-import { HostCallError } from '../main/ets/state/HostSessions.ts';
+import { all, controls, load } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import * as sessions from '../main/ets/state/HostSessions.ts';
 import * as mcp from '../main/ets/state/McpProtocol.ts';
 import * as market from '../main/ets/state/MarketplaceProtocol.ts';
 import * as copy from '../main/ets/yuyu/YuyuMarketText.ts';
 import { openApp } from './app-store.mjs';
+
+const strings = load('theme/MarketplaceStrings.ets');
+const { HostCallError, HostSessions, isUnsentHostRequest } = sessions;
 
 const old = {
   id: 'example.org/test', name: 'kept', title: 'Original', version: '1', source: 'registry',
@@ -16,7 +19,7 @@ const old = {
 };
 
 function install(previous = [old]) {
-  const deps = { ...kit, ...mcp, ...market, ...copy };
+  const deps = { ...kit, ...mcp, ...market, ...copy, ...sessions };
   const { store, disk } = openApp(new Map(), {
     ...deps, writeAppearancePref() {}, writeStoredStringListPref() {}, LiveHost: { async forgetHost() {} },
     relayRegions: { officialPinOf: () => null, setHostRoutePreference() {}, accountChanged() {} },
@@ -33,7 +36,7 @@ function install(previous = [old]) {
     if (method === 'market.connect') return { loginId: 'login', kind: 'device' };
     if (method === 'settings.update') {
       const patch = structuredClone(params.patch.marketplace);
-      if (state.legacy && patch.mcpEdit) throw new Error('marketplace.mcpEdit');
+      if (state.legacy && patch.mcpEdit) throw new HostCallError('invalid_params', 'marketplace.mcpEdit');
       state.writes.push(host);
       if (patch.mcp) state[host] = patch.mcp;
       for (const server of patch.mcpEdit?.put ?? []) {
@@ -44,7 +47,10 @@ function install(previous = [old]) {
     return { marketplace: { mcp: structuredClone(state[host]) } };
   };
   const { MarketplaceInstallSheet } = load('components/MarketplaceInstallSheet.ets', {
-    ...deps, marketplaceStrings: () => ({ actionCancel: 'Cancel' }),
+    ...deps, ...strings, scaledFont: n => n, DARK_PALETTE: { app: 'dark' },
+    marketplaceStrings: language => ({
+      ...strings.marketplaceStrings(language), actionCancel: 'Cancel', installSheetReopenedToast: 'Reopened',
+    }),
     setInterval: () => 1, clearInterval() {},
   });
   const page = Object.assign(new MarketplaceInstallSheet.struct(), {
@@ -350,7 +356,8 @@ test('a reconnect resolves the retry state even when the sheet stays open', asyn
 });
 
 test('an unsent or refused write never rolls back the same install made by another phone', async () => {
-  for (const outcome of ['offline', 'refused', 'legacy conflict', 'legacy offline']) {
+  for (const outcome of ['offline', 'denied', 'forbidden', 'invalid_params', 'unknown_method', 'method_not_found',
+    'legacy conflict', 'legacy offline']) {
     const s = install([]);
     const { store } = s.page;
     const request = store.requestHost;
@@ -359,11 +366,11 @@ test('an unsent or refused write never rolls back the same install made by anoth
       if (method === 'settings.get') reads++;
       if (method === 'settings.update' && s.B.length === 0) {
         const patch = params.patch.marketplace;
-        if (outcome === 'legacy offline' && patch.mcpEdit) throw new Error('marketplace.mcpEdit');
+        if (outcome === 'legacy offline' && patch.mcpEdit) throw new HostCallError('invalid_params', 'marketplace.mcpEdit');
         s.B = structuredClone(patch.mcpEdit?.put ?? patch.mcp);
         if (outcome === 'legacy conflict') throw new HostCallError('invalid_params', 'marketplace.mcpEdit');
-        if (outcome === 'refused') throw new HostCallError('denied', 'Not allowed');
-        throw new Error('offline');
+        if (outcome.endsWith('offline')) throw new Error('offline');
+        throw new HostCallError(outcome, 'Rejected before applying');
       }
       return request(host, method, params);
     };
@@ -376,6 +383,98 @@ test('an unsent or refused write never rolls back the same install made by anoth
     assert.equal(s.page.restorePending, false);
     assert.deepEqual(s.writes, []);
   }
+});
+
+for (const stop of ['locked', 'queued', 'sent']) {
+  test('only a write that reached the sender can require recovery: ' + stop, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const s = install();
+    const { store } = s.page;
+    const request = store.requestHost;
+    const reads = [];
+    const cancelled = [];
+    const sends = [];
+    const client = new HostSessions('B', 'Computer B', async (raw, upload, reply, canSend) => {
+      const req = JSON.parse(raw);
+      sends.push(req.id);
+      if (stop === 'sent') {
+        assert.ok(canSend());
+        await request('B', req.method, req.params);
+      }
+    }, () => {}, id => cancelled.push(id));
+    client.isAppLocked = () => stop === 'locked';
+    store.clients.set('B', client);
+    let failure;
+    store.requestHost = async (...args) => {
+      const [host, method, params] = args;
+      if (method === 'settings.get') reads.push(host);
+      if (method !== 'settings.update' || failure) return request(...args);
+      try {
+        return await Object.getPrototypeOf(store).requestHost.call(store, ...args);
+      } catch (error) {
+        failure = error;
+        // Another phone independently installed the same version while this one was waiting.
+        if (stop !== 'sent') s.B = structuredClone(params.patch.marketplace.mcpEdit.put);
+        throw error;
+      }
+    };
+    const pending = replace(s);
+    await settle();
+    await settle();
+    t.mock.timers.tick(60000);
+    await pending;
+    assert.ok(failure);
+    assert.equal(isUnsentHostRequest(failure), false, 'other callers must not see an offline rejection');
+    assert.equal(sends.length, stop === 'locked' ? 0 : 1);
+    assert.deepEqual(cancelled, sends);
+    assert.equal(s.page.change, null);
+    assert.equal(store.mcpInstalls.get('B')?.size ?? 0, 0);
+    await reconnect(s);
+    if (stop === 'sent') {
+      assert.deepEqual(s.B, [old]);
+      assert.deepEqual(s.writes, ['B', 'B']);
+    } else {
+      assert.equal(s.B[0]?.title, 'New');
+      assert.deepEqual(reads, ['B', 'B'], 'no recovery read after local rejection');
+      assert.deepEqual(s.writes, []);
+    }
+  });
+}
+
+test('an uncertain host error after settings were applied still restores the original', async () => {
+  for (const code of ['internal', 'timeout', 'unexpected_error']) {
+    const s = install();
+    const { store } = s.page;
+    const request = store.requestHost;
+    store.requestHost = async (...args) => {
+      const reply = await request(...args);
+      if (args[1] === 'settings.update' && s.writes.length === 1) {
+        throw new HostCallError(code, 'Could not answer');
+      }
+      return reply;
+    };
+    await replace(s);
+    assert.deepEqual(s.B, [old], code);
+    assert.deepEqual(s.writes, ['B', 'B']);
+    assert.equal(s.page.change, null);
+    assert.deepEqual(s.done, []);
+  }
+});
+
+test('an uncertain error mentioning mcpEdit cannot trigger a legacy write', async () => {
+  const s = install();
+  const { store } = s.page;
+  const request = store.requestHost;
+  store.requestHost = async (...args) => {
+    if (args[1] === 'settings.update' && args[2].patch.marketplace.mcpEdit) {
+      throw new HostCallError('internal', 'Could not confirm marketplace.mcpEdit');
+    }
+    return request(...args);
+  };
+  await replace(s);
+  assert.deepEqual(s.writes, []);
+  assert.deepEqual(s.B, [old]);
+  assert.equal(s.page.change, null);
 });
 
 test('an offline readback after an acknowledged update still needs restoration', async () => {
@@ -486,6 +585,27 @@ test('a lost input receipt warns about keys only after restoring the server', as
   }
 });
 
+test('a host error saving inputs warns about the keys unless it rules out a write', async () => {
+  for (const code of ['invalid_params', 'forbidden', 'unknown_method', 'internal', 'timeout', 'unknown_error']) {
+    const s = install();
+    s.page.inputValues = { workspace: 'sample' };
+    await replace(s);
+    const save = holdRequest(s, 'marketplace.setKeys');
+    signedIn(s);
+    await save.started;
+    s.offline = true;
+    save.fail(new HostCallError(code, 'Could not answer'));
+    await settle();
+    const uncertain = ['internal', 'timeout', 'unknown_error'].includes(code);
+    assert.equal(s.page.change.checkKeys, uncertain, code);
+    s.messages.length = 0;
+    await reconnect(s);
+    assert.deepEqual(s.B, [old]);
+    assert.equal(s.messages.length, uncertain ? 1 : 0, code);
+    if (uncertain) assert.match(s.messages[0], /restored.*keys.*sign-in/i);
+  }
+});
+
 test('only a keyTargets difference counts as restored with a warning, even after a lost reply', async () => {
   for (const outcome of ['changed targets', 'lost reply', 'different title']) {
     const original = { ...old, keyTargets: { workspace: 'old' } };
@@ -527,6 +647,8 @@ test('losing the account or computer clears the open retry sheet and its restore
     await forgetOwner(s.page.store, action);
     assert.equal(s.page.change, null);
     assert.equal(change.onRestored, undefined);
+    assert.equal(change.previous, null);
+    assert.deepEqual(change.written, {});
     assert.equal(s.page.restorePending, false);
     assert.equal(s.page.errorText, '');
     assert.deepEqual(s.page.inputValues, {});
@@ -556,22 +678,108 @@ test('a delayed login cannot populate the sheet or act after its account goes aw
   assert.deepEqual(s.writes, ['B']);
 });
 
-test('a browser sign-in restarted by a previous account cannot act on the new account', async () => {
+async function waitingForBrowser() {
   const s = install([]);
   const { store } = s.page;
   s.page.item.oauthFlow = 'browser';
-  store.marketConnect = async () => ({ loginId: 'login', kind: 'browser' });
+  const request = store.requestHost;
+  store.requestHost = async (...args) => args[1] === 'market.connect'
+    ? { loginId: 'login', kind: 'browser' } : request(...args);
   await s.page.submitInstall();
-  const restart = Promise.withResolvers();
-  store.marketOpenConnect = async () => { throw new Error('not_found'); };
-  store.marketConnect = () => restart.promise;
-  const reopening = s.page.reopenBrowserAuth();
-  await settle();
-  await forgetOwner(store, 'account');
-  restart.resolve({ loginId: 'later', kind: 'browser' });
-  await reopening;
-  assert.deepEqual(s.cancelled, []);
-  assert.equal(s.page.connectInfo, null);
+  store.requestHost = request;
+  assert.equal(s.page.stage, 'waiting');
+  return s;
+}
+
+for (const phase of ['initial', 'reopen', 'restart']) {
+  test('a queued browser login stops before send when cancelled: ' + phase, async () => {
+    for (const exit of ['close', 'account', 'forget', 'disappear']) {
+      const s = phase === 'initial' ? install([]) : await waitingForBrowser();
+      s.page.item.oauthFlow = 'browser';
+      const { store } = s.page;
+      const request = store.requestHost;
+      const gate = Promise.withResolvers();
+      const queued = [];
+      const sent = [];
+      store.requestHost = async (...args) => {
+        const [host, method, , , canSend] = args;
+        if (phase === 'restart' && method === 'market.openConnect') {
+          throw new HostCallError('not_found', 'not_found');
+        }
+        if (method !== 'market.connect' && method !== 'market.openConnect') return request(...args);
+        queued.push([host, method, canSend?.() ?? true]);
+        await gate.promise;
+        if (canSend && !canSend()) throw new Error('offline');
+        sent.push(method);
+        return { loginId: 'later', kind: 'browser', opened: true };
+      };
+      const pending = phase === 'initial' ? s.page.submitInstall() : s.page.reopenBrowserAuth();
+      await settle();
+      assert.deepEqual(queued, [['B', phase === 'reopen' ? 'market.openConnect' : 'market.connect', true]]);
+      if (exit === 'close') s.dismiss();
+      else if (exit === 'disappear') s.page.aboutToDisappear();
+      else await forgetOwner(store, exit);
+      gate.resolve();
+      await pending;
+      await settle();
+      assert.deepEqual(sent, [], exit);
+      assert.deepEqual(s.done, []);
+      assert.equal(s.page.connectInfo, null);
+      if (exit === 'close' || exit === 'disappear') assert.deepEqual(s.B, []);
+      else assert.deepEqual(s.writes, ['B']);
+    }
+  });
+}
+
+test('expired browser logins restart by code in both languages', async () => {
+  for (const message of ['That browser sign-in is no longer active', '该浏览器登录已失效或不存在']) {
+    const s = await waitingForBrowser();
+    const { store } = s.page;
+    store.marketOpenConnect = async () => { throw new HostCallError('not_found', message); };
+    store.marketConnect = async () => ({ loginId: 'later', kind: 'browser', openedOnHost: true });
+    await s.page.reopenBrowserAuth();
+    assert.equal(s.page.connectInfo.loginId, 'later');
+    assert.deepEqual(s.messages, ['Reopened']);
+  }
+});
+
+test('an unrelated host error mentioning not_found cannot restart sign-in', async () => {
+  const s = await waitingForBrowser();
+  const { store } = s.page;
+  store.marketOpenConnect = async () => { throw new HostCallError('internal', 'not_found'); };
+  let attempts = 0;
+  store.marketConnect = async () => { attempts++; return null; };
+  await s.page.reopenBrowserAuth();
+  assert.equal(attempts, 0);
+  assert.equal(s.page.connectInfo.loginId, 'login');
+});
+
+test('a late restarted login is cancelled only while it belongs to the same account and computer', async () => {
+  for (const exit of ['close', 'account', 'forget', 'account after close', 'forget after close']) {
+    const s = await waitingForBrowser();
+    const { store } = s.page;
+    const restart = Promise.withResolvers();
+    store.marketOpenConnect = async () => { throw new HostCallError('not_found', 'not_found'); };
+    let started = false;
+    store.marketConnect = () => { started = true; return restart.promise; };
+    const reopening = s.page.reopenBrowserAuth();
+    await settle();
+    assert.ok(started);
+    const closed = exit.endsWith('close');
+    if (closed) {
+      s.dismiss();
+      await settle();
+      assert.equal(s.closed, true);
+      assert.deepEqual(s.B, []);
+    }
+    if (exit !== 'close') await forgetOwner(store, exit.startsWith('account') ? 'account' : 'forget');
+    restart.resolve({ loginId: 'later', kind: 'browser' });
+    await reopening;
+    const expected = closed ? [['B', 'login']] : [];
+    if (exit === 'close') expected.push(['B', 'later']);
+    assert.deepEqual(s.cancelled, expected, exit);
+    assert.equal(s.page.connectInfo, null);
+  }
 });
 
 test('closing before writing invalidates the sheet immediately, including a late confirmation', async () => {
@@ -643,4 +851,41 @@ test('a pending dismissal still works after reconnection completed the restore',
   assert.equal(s.page.change, null);
   s.dialog.secondaryButton.action();
   assert.equal(s.closed, true);
+});
+
+test('MCP installation freezes fields and access, including prior callbacks, until a failed read returns', async () => {
+  const { page } = install([]);
+  page.item.oauthFlow = null;
+  page.item.specRaw.headers = [{ name: 'workspace', input: true }];
+  page.store.hostAgentsByHost = { B: [{ id: 'one', name: 'First agent' }, { id: 'two', name: 'Second agent' }] };
+  const choose = label => controls(page).find(button => button.label.includes(label)).press;
+  const input = () => all(page, 'TextInput')[0];
+  const type = input().onChange[0];
+  type('first');
+  const some = choose('Only some agents');
+  some();
+  const first = choose('First agent');
+  const everyone = choose('All agents');
+  assert.deepEqual(page.selectedAgentIds, ['one', 'two']);
+  const read = Promise.withResolvers();
+  page.store.requestHost = () => read.promise;
+  const pending = page.submitInstall();
+  assert.equal(page.submitting, true);
+  assert.equal(input().enabled?.[0], false);
+  assert.ok(!controls(page).some(button => /All agents|Only some agents|First agent/.test(button.label)));
+  type('late');
+  first();
+  everyone();
+  assert.deepEqual(page.inputValues, { workspace: 'first' });
+  assert.equal(page.allAgentsMode, false);
+  assert.deepEqual(page.selectedAgentIds, ['one', 'two']);
+  read.reject(new Error('offline'));
+  await pending;
+  assert.equal(page.submitting, false);
+  assert.notEqual(input().enabled?.[0], false);
+  assert.deepEqual(page.inputValues, { workspace: 'first' });
+  type('second');
+  first();
+  assert.deepEqual(page.inputValues, { workspace: 'second' });
+  assert.deepEqual(page.selectedAgentIds, ['two']);
 });
