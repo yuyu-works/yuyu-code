@@ -101,9 +101,9 @@ describe('Host file saves', () => {
 
   it('does not overwrite a file created after the initial check', async () => {
     const { service, file } = await setup()
-    vi.mocked(open).mockImplementationOnce(async (at, flags, mode) => {
+    vi.mocked(stat).mockImplementationOnce(async () => {
       await fs.writeFile(file, 'other')
-      return fs.open(at, flags, mode)
+      throw errno('ENOENT')
     })
     await expect(service.write(file, 'edit', null)).rejects.toMatchObject({ code: 'conflict' })
     expect(await fs.readFile(file, 'utf8')).toBe('other')
@@ -194,6 +194,39 @@ describe('Host file saves', () => {
       expect(await fs.readFile(file, 'utf8')).toBe('new')
     },
   )
+
+  it.skipIf(windows)('creates a missing symlink target without replacing the link', async () => {
+    const { service, file, alias } = await setup()
+    await fs.symlink(path.basename(file), alias)
+    await service.write(alias, 'new', null)
+    expect(await fs.readlink(alias)).toBe(path.basename(file))
+    expect(await fs.readFile(file, 'utf8')).toBe('new')
+  })
+
+  it.skipIf(windows)(
+    'resolves a linked folder before a parent segment in a dangling link',
+    async () => {
+      const { service, dir, file, alias } = await setup()
+      await fs.mkdir(path.join(dir, 'real', 'child'), { recursive: true })
+      await fs.symlink('real/child', path.join(dir, 'hop'))
+      await fs.symlink('hop/../note', alias)
+      await fs.writeFile(file, 'unrelated')
+      await service.write(alias, 'new', null)
+      expect(await fs.readFile(file, 'utf8')).toBe('unrelated')
+      expect(await fs.readFile(alias, 'utf8')).toBe('new')
+    },
+  )
+
+  it('does not fall back when an error occurs after temp creation', async () => {
+    const { service, file, dir } = await setup()
+    await fs.writeFile(file, 'old')
+    duringTempWrite(async () => {
+      throw errno('EACCES')
+    })
+    await expect(service.write(file, 'new', null)).rejects.toMatchObject({ code: 'forbidden' })
+    expect(await fs.readFile(file, 'utf8')).toBe('old')
+    expect(await fs.readdir(dir)).toEqual(['note'])
+  })
 
   it.runIf(process.platform === 'darwin')('preserves macOS extended attributes', async () => {
     const { service, file } = await setup()

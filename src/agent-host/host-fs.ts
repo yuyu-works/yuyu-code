@@ -10,6 +10,7 @@ import {
   mkdir,
   open,
   readdir,
+  readlink,
   realpath,
   rename,
   rm,
@@ -169,9 +170,24 @@ export class HostFsService {
     return this.lockKey(full)
   }
 
-  private async writeLockKey(target: string): Promise<string> {
-    const real = await realpath(target).catch(() => null)
-    return real !== null ? this.lockKey(real) : this.entryLockKey(target)
+  private async writeDestination(target: string): Promise<string> {
+    try {
+      return await realpath(target)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || target.endsWith(this.sep))
+        throw error
+    }
+    // Exclusive creation never follows a dangling link. Resolve its missing target so
+    // the link and the target use the same lock, even before the first save.
+    const parent = await realpath(this.paths.dirname(target))
+    const link = await readlink(target).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return null
+      if (error.code === 'EINVAL') throw new HostError('conflict', `Path already exists: ${target}`)
+      throw error
+    })
+    if (link === null) return this.paths.join(parent, this.paths.basename(target))
+    // Let the filesystem traverse links before interpreting any '..' in the link text.
+    return this.writeDestination(this.paths.isAbsolute(link) ? link : `${parent}${this.sep}${link}`)
   }
 
   private resolveTarget(rawPath: string): string {
@@ -420,10 +436,13 @@ export class HostFsService {
     if (bytes.length > limit) {
       throw invalidParams(`Text exceeds ${limit} byte write limit`)
     }
-    const key = await this.writeLockKey(target)
-    return this.locks.run([key], async () => {
-      try {
-        const info = await stat(target).catch((error: NodeJS.ErrnoException) => {
+    try {
+      const key = this.lockKey(await this.writeDestination(target))
+      return await this.locks.run([key], async () => {
+        const real = await this.writeDestination(target)
+        const conflict = () => new HostError('conflict', `File changed since read: ${target}`)
+        if (this.lockKey(real) !== key) throw conflict()
+        const info = await stat(real).catch((error: NodeJS.ErrnoException) => {
           if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null
           throw error
         })
@@ -435,13 +454,10 @@ export class HostFsService {
           }
           // Pipes and devices must be written directly, never replaced by a regular file.
           if (info) await writeFile(target, bytes)
-          else await writeNew(target, bytes)
+          else await writeNew(real, bytes)
           return { version: versionOf(bytes), size: bytes.length }
         }
 
-        const real = await realpath(target)
-        const conflict = () => new HostError('conflict', `File changed since read: ${target}`)
-        if (this.lockKey(real) !== key) throw conflict()
         const checkVersion = async (size: number): Promise<void> => {
           if (expectedVersion === null) return
           if (size > limit) throw conflict()
@@ -456,12 +472,12 @@ export class HostFsService {
           info.nlink !== 1 ||
           (posix && (info.uid !== process.geteuid?.() || info.gid !== process.getegid?.()))
         ) {
-          return await writeInPlace(this.deps, real, bytes, limit)
+          return writeInPlace(this.deps, real, bytes, limit)
         }
 
         // A writable directory alone must not let a save overwrite a read-only file.
         await access(real, fsConstants.W_OK)
-        return await replaceFile(this.deps, real, bytes, info.mode, limit, {
+        return replaceFile(this.deps, real, bytes, info.mode, limit, {
           fallbackOnTempDenied: true,
           preserveOwner: posix ? info : undefined,
           check: async () => {
@@ -481,10 +497,10 @@ export class HostFsService {
             await checkVersion(current.size)
           },
         })
-      } catch (error) {
-        throw toHostError(error, target)
-      }
-    })
+      })
+    } catch (error) {
+      throw toHostError(error, target)
+    }
   }
 
   async mkdir(rawPath: string): Promise<void> {
