@@ -196,6 +196,7 @@ export struct ComposerBar {
   editor: TextAreaController = new TextAreaController();
   currentSession: () => string = (): string => this.session.id;
   currentPrompt: () => string = (): string => this.draftText();
+  guardVoiceSend?: () => () => boolean;
   @Prop @Watch('bindReferences') session: SessionSummary;
   threadRefs?: ThreadRefDirectory;
   @Prop thread: SessionThread;
@@ -355,6 +356,18 @@ export struct ComposerBar {
 
   private voiceDraft(): VoiceDraft {
     return { target: this.currentSession(), text: this.currentPrompt(), caret: this.caret };
+  }
+
+  private canSendVoice(): boolean {
+    return this.online && this.canSend && !this.isPrimaryBusy() && attachmentsReady(this.items) &&
+      !waitingPermission(this.thread.entries) && this.currentSession() === this.session.id;
+  }
+
+  private sendVoice(text: string): void {
+    if (!this.canSendVoice() || this.currentPrompt() !== text || this.draft.text !== text) return;
+    // Editing a recalled message clears history in the parent before its prop refreshes.
+    this.recalledText = '';
+    void this.submit();
   }
 
   private syncSessionReset(): void {
@@ -1513,6 +1526,8 @@ export struct ComposerBar {
               original: this.voice, target: this.session.id,
               palette: this.palette, language: this.strings.language, editor: this.editor,
               draft: (): VoiceDraft => this.voiceDraft(),
+              canSendDirectly: this.canSendVoice(), guardSend: this.guardVoiceSend,
+              onDirectSend: (text: string): void => this.sendVoice(text),
               insert: (text: string, caret: number): void => {
                 this.caret = caret;
                 this.updateDraft(text);

@@ -8,6 +8,7 @@ import type { ThemePalette } from '../theme/Palette';
 import { VOLCENGINE_SELECTED, voiceVault } from '../state/VoiceVault';
 import { VolcengineVoiceInput } from '../state/VolcengineVoiceInput';
 import { voiceFailure, voiceText } from '../yuyu/YuyuVoiceText';
+import { YuyuIcon } from './YuyuIcon';
 
 @Component
 export struct VoiceRecordingBar {
@@ -15,6 +16,9 @@ export struct VoiceRecordingBar {
   @Prop language: string;
   @Prop @Watch('cancel') target: string;
   @Prop original: VoiceDraft;
+  @Prop canSendDirectly: boolean = false;
+  guardSend?: () => () => boolean;
+  onDirectSend?: (text: string) => void;
   onReady: (cancel: () => void) => void = () => {};
   onCloudFailure?: (message: string) => void;
   onClose: () => void = () => {};
@@ -23,6 +27,7 @@ export struct VoiceRecordingBar {
   @StorageProp(SECURITY_LOCK_STATE_KEY) @Watch('visibilityChanged') security: SecurityLockSnapshot = emptySecuritySnapshot();
   @State private phase: VoicePhase = 'idle';
   @State private seconds: number = 0;
+  @State private hasSpeech: boolean = false;
   draft: () => VoiceDraft = (): VoiceDraft => ({ target: '', text: '', caret: -1 });
   insert: (text: string, caret: number) => void = () => {};
   editor: TextAreaController = new TextAreaController();
@@ -60,6 +65,7 @@ export struct VoiceRecordingBar {
   private sync(): void {
     this.phase = this.controller.phase;
     this.seconds = this.controller.seconds;
+    this.hasSpeech = this.controller.hasSpeech;
     if (this.controller.active) return;
     this.stopWatching();
     if (this.phase === 'denied' || this.phase === 'failed' || this.phase === 'empty') {
@@ -148,6 +154,25 @@ export struct VoiceRecordingBar {
     this.cancel();
   }
 
+  private canFinishAndSend(): boolean {
+    return this.phase === 'recording' && this.hasSpeech && this.canSendDirectly;
+  }
+
+  private finishAndSend(): void {
+    if (!this.canFinishAndSend() || !this.guardSend || !this.onDirectSend) return;
+    let current: () => boolean;
+    try {
+      current = this.guardSend();
+    } catch {
+      // A disconnected host can still leave the transcript in the editor.
+      this.controller.finish();
+      return;
+    }
+    this.controller.finish((text: string): void => {
+      if (this.canSendDirectly && current()) this.onDirectSend?.(text);
+    });
+  }
+
   private status(): string {
     const copy = voiceText(this.language);
     if (this.phase === 'recording') {
@@ -167,11 +192,22 @@ export struct VoiceRecordingBar {
         .layoutWeight(1).textAlign(TextAlign.Center)
         .fontSize(15).fontColor(this.palette.ink).maxLines(2);
       Button(voiceText(this.language).finish)
-        .height(34).fontSize(14).fontColor(this.palette.primaryInk)
-        .backgroundColor(this.palette.primaryBg)
+        .height(34).fontSize(14).fontColor(this.onDirectSend ? this.palette.ink : this.palette.primaryInk)
+        .backgroundColor(this.onDirectSend ? this.palette.selected : this.palette.primaryBg)
         .enabled(this.phase === 'recording')
         .opacity(this.phase === 'recording' ? 1 : 0.55)
         .onClick((): void => this.controller.finish());
+      if (this.onDirectSend) {
+        Button({ type: ButtonType.Circle }) {
+          YuyuIcon({ icon: 'send-up', iconSize: 17,
+            tint: this.canFinishAndSend() ? this.palette.primaryInk : this.palette.ink3 });
+        }
+        .width(34).height(34)
+        .backgroundColor(this.canFinishAndSend() ? this.palette.primaryBg : this.palette.selected)
+        .enabled(this.canFinishAndSend())
+        .accessibilityText(voiceText(this.language).finishAndSend)
+        .onClick((): void => this.finishAndSend());
+      }
     }
     .width('100%')
     .padding({ left: 8, right: 8, bottom: 8 })

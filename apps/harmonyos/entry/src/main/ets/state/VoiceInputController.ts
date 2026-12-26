@@ -10,6 +10,7 @@ export interface VoiceListener {
   started(): void;
   current(): boolean;
   cancelled(): void;
+  preview?(text: string): void;
   result(text: string, replace?: boolean): void;
   complete(): void;
   failed(reason?: AsrFailure): void;
@@ -39,8 +40,10 @@ export type VoicePhase = 'idle' | 'permission' | 'preparing' | 'recording' | 'fi
 export class VoiceInputController {
   phase: VoicePhase = 'idle';
   seconds: number = 0;
+  hasSpeech: boolean = false;
   failure?: AsrFailure;
   private words: string = '';
+  private sendAfterInsert?: (text: string) => void;
   private original?: VoiceDraft;
   private port: VoiceInputPort;
   private generation: number = 0;
@@ -114,9 +117,14 @@ export class VoiceInputController {
           }, 59000);
           this.port.changed();
         },
+        preview: (text: string): void => {
+          if (id === this.generation) this.updateSpeech(this.words.length > 0 || text.trim().length > 0);
+        },
         result: (text: string, replace: boolean = false): void => {
           // System finals are clauses. Volcengine revises the entire transcript.
-          if (id === this.generation) this.words = replace ? text.trim() : this.words + text.trim();
+          if (id !== this.generation) return;
+          this.words = replace ? text.trim() : this.words + text.trim();
+          this.updateSpeech(this.words.length > 0);
         },
         complete: (): void => {
           if (!this.current(id, original)) return;
@@ -125,7 +133,8 @@ export class VoiceInputController {
             this.end('empty', false);
             return;
           }
-          this.end('idle', false, (): void => this.insert(original, words));
+          const send = this.sendAfterInsert;
+          this.end('idle', false, (): void => this.insert(original, words, send));
         },
         failed: (reason?: AsrFailure): void => this.fail(id, reason),
       });
@@ -134,8 +143,15 @@ export class VoiceInputController {
     }
   }
 
-  finish(): void {
+  private updateSpeech(present: boolean): void {
+    if (this.hasSpeech === present) return;
+    this.hasSpeech = present;
+    this.port.changed();
+  }
+
+  finish(send?: (text: string) => void): void {
     if (this.phase !== 'recording' || !this.engine) return;
+    this.sendAfterInsert = send;
     const id = this.generation;
     clearInterval(this.timer);
     clearTimeout(this.timeout);
@@ -159,9 +175,11 @@ export class VoiceInputController {
     if (this.active) this.end('idle');
   }
 
-  private insert(original: VoiceDraft, words: string): void {
+  private insert(original: VoiceDraft, words: string, send?: (text: string) => void): void {
     const at = Math.min(original.caret < 0 ? original.text.length : original.caret, original.text.length);
-    this.port.insert(original.text.slice(0, at) + words + original.text.slice(at), at + words.length);
+    const text = original.text.slice(0, at) + words + original.text.slice(at);
+    this.port.insert(text, at + words.length);
+    send?.(text);
   }
 
   private fail(id: number, reason?: AsrFailure): void {
@@ -180,6 +198,8 @@ export class VoiceInputController {
     const engine = this.engine;
     this.engine = undefined;
     this.original = undefined;
+    this.sendAfterInsert = undefined;
+    this.hasSpeech = false;
     this.words = '';
     this.seconds = 0;
     this.phase = phase;

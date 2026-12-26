@@ -655,10 +655,10 @@ export struct BotChatPage {
     return this.firstBox === null || this.firstBox.ready;
   }
 
-  private canSendFirst(): boolean {
+  private canSendFirst(hasText: boolean = this.firstDraft.trim().length > 0): boolean {
     if (this.isSendingFirst() || !this.hostConnected() || this.liveBot()?.paused === true) return false;
     if (!this.firstAttachmentsReady()) return false;
-    return this.firstDraft.trim().length > 0 || this.firstTiles.length > 0;
+    return hasText || this.firstTiles.length > 0;
   }
 
   private async pickInitialAttachment(source: AttachmentSource): Promise<void> {
@@ -1529,6 +1529,12 @@ export struct BotChatPage {
               original: this.voice, target: this.chatInView(),
               palette: this.palette, language: this.strings.language, editor: this.firstEditor,
               draft: (): VoiceDraft => this.voiceDraft(),
+              canSendDirectly: this.canSendFirst(true),
+              guardSend: (): () => boolean => this.store.hostWriteGuard(this.hostId),
+              onDirectSend: (text: string): void => {
+                if (!this.closed && this.shownChat === this.chatInView() && this.rawSessionId().length === 0 &&
+                  text === this.firstDraft && this.canSendFirst()) void this.sendFirstMessage(text);
+              },
               insert: (text: string, caret: number): void => {
                 this.firstCaret = caret;
                 this.setFirstDraft(text);

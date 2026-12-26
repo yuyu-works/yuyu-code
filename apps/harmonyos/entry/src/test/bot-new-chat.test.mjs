@@ -35,6 +35,7 @@ const botAt = (at, chats, more = {}) => ({
 // What the page hands to the views it opens, as it was last drawn.
 let switcher;
 let session;
+let recording;
 // What comes in between a tap and what it starts.
 let meanwhile;
 const parts = {
@@ -43,6 +44,7 @@ const parts = {
   firstMessageDraftId,
   BotChatSwitcherSheet: (props) => { switcher = props; },
   SessionDetailPage: (props) => { session = props.sessionId; },
+  VoiceRecordingBar: props => { recording = props; },
   PendingActionTracker: class extends PendingActionTracker {
     run(key, start, options) {
       return super.run(key, async () => {
@@ -134,6 +136,23 @@ async function onPage(chats = [MAIN, SIDE], prepare = () => {}) {
     },
   });
 }
+
+test('a dictated first message uses the open chat and keeps its mode', async () => {
+  const phone = await onPage();
+  await phone.newChat();
+  phone.page.pickedMode = 'plan';
+  phone.page.voice = phone.page.voiceDraft();
+  phone.view();
+  assert.equal(recording.canSendDirectly, true);
+  recording.insert('Hello', 5);
+  assert.equal(phone.view().typed, 'Hello');
+  assert.equal(phone.asked.some(call => call.method === 'bots.sendChat'), false);
+  recording.onDirectSend('Hello');
+  await settled();
+  const sent = phone.answer('bots.sendChat', { sessionId: 'sess-blank', bot: botAt(6000, [MAIN, SIDE, SENT]) });
+  assert.deepEqual([sent.chatId, sent.text, sent.start.mode], ['blank', 'Hello', 'plan']);
+  await settled();
+});
 
 test('a new chat stays in view and gets what is sent through a hundred older states', async () => {
   const phone = await onPage();
