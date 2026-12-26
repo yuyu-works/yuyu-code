@@ -52,24 +52,15 @@ function AllowanceLine({ row, added }: { row: AllowanceRow; added: boolean }) {
     <Line
       icon={CommandLineIcon}
       risk={row.high ? 'high' : undefined}
-      title={
-        row.kind === 'unknown' ? (
-          t('marketplace:plugin.allows.unknown')
-        ) : (
-          <ConsentText text={row.what} />
-        )
-      }
-      note={t(
-        added && row.kind !== 'unknown'
-          ? 'marketplace:plugin.allows.addedIn'
-          : 'marketplace:plugin.allows.in',
-        { items },
-      )}
+      title={row.kind === 'unknown' ? t('plugin.allows.unknown') : <ConsentText text={row.what} />}
+      note={t(added && row.kind !== 'unknown' ? 'plugin.allows.addedIn' : 'plugin.allows.in', {
+        items,
+      })}
       tag={
         row.high && (
           <span className="mx-risk">
             <Icon icon={Alert02Icon} size={12} />
-            <span>{t('marketplace:plugin.risk.high')}</span>
+            <span>{t('plugin.risk.high')}</span>
           </span>
         )
       }
