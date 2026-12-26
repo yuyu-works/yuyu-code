@@ -12,6 +12,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import {
   INITIAL_BOT_CREATE_FLOW_STATE,
+  botProposalReply,
   createBotAvatarRetryRunner,
   runBotCreateFlow,
   type BotAvatarUploadPayload,
@@ -395,16 +396,10 @@ export default function NewBotPage({
     const pendingAvatar: BotAvatarUploadPayload | null = upload
       ? { mimeType: upload.mimeType, dataBase64: upload.dataBase64 }
       : null
-    const proposal = prefill?.proposal && prefill.proposal.hostId === home ? prefill.proposal : null
-    const answerProposal = proposal
-      ? (botId: string) =>
-          hostAt(proposal.hostId, 'bots.answerChange', {
-            sessionId: proposal.sessionId,
-            entryId: proposal.entryId,
-            decision: 'confirm',
-            createdBotId: botId,
-          })
-      : undefined
+    const proposal = prefill?.proposal
+    const answerProposal = botProposalReply(proposal, home, (hostId, answer) =>
+      hostAt(hostId, 'bots.answerChange', answer),
+    )
     try {
       const outcome = await runBotCreateFlow(createFlowRef.current, pendingAvatar, {
         createBot: () =>
@@ -422,7 +417,9 @@ export default function NewBotPage({
               limits,
               roleMarkdown: role,
               ...(syncMode === 'replica' ? { syncMode } : {}),
-              ...(proposal && prefill?.createdBy ? { createdBy: prefill.createdBy } : {}),
+              ...(proposal?.hostId === home && prefill?.createdBy
+                ? { createdBy: prefill.createdBy }
+                : {}),
             },
             home,
           ),

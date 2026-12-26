@@ -39,6 +39,29 @@ const GENERIC_CTX: HiddenPermissionContext = {
 }
 
 describe('hidden-permission 只读权限策略', () => {
+  it.each([
+    { absolute_path: `${HOME}/.ssh/id_rsa` },
+    { filepath: '~/.ssh/id_rsa' },
+    { uri: '~/.ssh/id_rsa' },
+    { uri: `file://${HOME}/%2Essh/id_rsa` },
+    { paths: ['README.md'], files: ['notes.txt', '~/.ssh/id_rsa'] },
+  ])('rejects sensitive hidden reads through %j', (rawInput) => {
+    expect(resolveHiddenPermission({ kind: 'read', rawInput }, OPTIONS, GENERIC_CTX).decision).toBe(
+      'reject_once',
+    )
+  })
+
+  it('allows safe files and checks file URIs against explicit ask rules', () => {
+    const rawInput = { files: ['notes.txt'], uri: `file://${CWD}/private%20notes/a.txt` }
+    expect(isSafeHiddenReadOnlyTool({ kind: 'read', rawInput }, GENERIC_CTX)).toBe(true)
+    expect(
+      isSafeHiddenReadOnlyTool(
+        { kind: 'read', rawInput },
+        { ...AGY_CTX, userAskRules: [{ action: 'read_file', target: `${CWD}/private notes` }] },
+      ),
+    ).toBe(false)
+  })
+
   it('对安全只读类工具返回 allow_once（含标准 ACP kind 与 agy 专用只读工具名）', () => {
     const cases = [
       { kind: 'read', locations: [{ path: `${CWD}/src/app.ts` }] },

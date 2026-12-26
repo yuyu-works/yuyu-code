@@ -1,4 +1,4 @@
-import { EventEmitter } from 'node:events'
+import { EventEmitter, once } from 'node:events'
 import { access, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -92,6 +92,7 @@ class FakeAutoUpdater extends EventEmitter {
     if (this.holdDownloads) {
       await new Promise((_resolve, reject) => {
         if (!this.ignoreCancel) token?.once('cancel', () => reject(new Error('cancelled')))
+        this.emit('download-held')
       })
     }
     await writeFile(
@@ -221,6 +222,13 @@ describe('switching the update channel (#10805)', () => {
     await settle()
   }
 
+  /** A held download has written its package and listens for cancellation. Others write metadata too. */
+  async function answerDownload(feed: Feed, version: string): Promise<void> {
+    const written = once(auto, auto.holdDownloads ? 'download-held' : 'update-downloaded')
+    feed.answer(version)
+    await written
+  }
+
   it('drops the result of a check the switch interrupted and checks the new channel', async () => {
     const { updater, state, switchTo } = start('beta')
     await check(updater)
@@ -236,8 +244,7 @@ describe('switching the update channel (#10805)', () => {
     expect(state.stableCheck).toBeNull()
     expect(auto.feeds.map((feed) => feed.channel)).toEqual(['beta', 'stable'])
 
-    auto.feeds[1]!.answer(STABLE)
-    await settle()
+    await answerDownload(auto.feeds[1]!, STABLE)
     expect(auto.downloads).toEqual([STABLE])
     expect(updater.getStatus().state).toMatchObject({ kind: 'ready', version: STABLE })
     expect(state.stableCheck).toMatchObject({ latest: STABLE })
@@ -255,8 +262,7 @@ describe('switching the update channel (#10805)', () => {
     auto.feeds[0]!.answer(BETA)
     await settle()
     expect(auto.feeds.map((feed) => feed.channel)).toEqual(['beta', 'stable'])
-    auto.feeds[1]!.answer(STABLE)
-    await settle()
+    await answerDownload(auto.feeds[1]!, STABLE)
     expect(auto.downloads).toEqual([STABLE])
     expect(updater.getStatus()).toMatchObject({
       channel: 'stable',
@@ -272,8 +278,7 @@ describe('switching the update channel (#10805)', () => {
     await settle()
     expect(updater.getStatus().state.kind).toBe('checking')
     expect(auto.feeds.map((feed) => feed.channel)).toEqual(['beta', 'stable'])
-    auto.feeds[1]!.answer(STABLE)
-    await settle()
+    await answerDownload(auto.feeds[1]!, STABLE)
     expect(auto.downloads).toEqual([STABLE])
   })
 
@@ -294,9 +299,10 @@ describe('switching the update channel (#10805)', () => {
     auto.feeds[0]!.answer(BETA)
     await settle()
     expect(updater.getStatus().state).toMatchObject({ kind: 'available', version: STABLE })
-    void updater.download()
-    await settle()
+    await updater.download()
     expect(auto.downloads).toEqual([STABLE])
+    expect(auto.downloadedUpdateHelper?.file).toBe(join(pendingDir, packageName(STABLE)))
+    expect(updater.getStatus().state).toMatchObject({ kind: 'ready', version: STABLE })
   })
 
   it.each([
@@ -308,8 +314,7 @@ describe('switching the update channel (#10805)', () => {
       const { updater, switchTo } = start(from)
       auto.holdDownloads = true
       await check(updater)
-      auto.feeds[0]!.answer(old)
-      await settle()
+      await answerDownload(auto.feeds[0]!, old)
       expect(updater.getStatus().state).toMatchObject({ kind: 'downloading', version: old })
       const other = join(pendingDir, 'someone-elses-file.exe')
       await writeFile(other, 'keep')
@@ -329,8 +334,7 @@ describe('switching the update channel (#10805)', () => {
       expect(await readdir(pendingDir)).toEqual(['someone-elses-file.exe'])
       expect(await readdir(resumeDir)).toEqual(['other.part'])
       expect(auto.feeds.map((feed) => feed.channel)).toEqual([from, to])
-      auto.feeds[1]!.answer(next)
-      await settle()
+      await answerDownload(auto.feeds[1]!, next)
       expect(auto.downloads).toEqual([old, next])
       expect(updater.getStatus().state).toMatchObject({ kind: 'ready', version: next })
       expect(await exists(other)).toBe(true)
@@ -342,8 +346,7 @@ describe('switching the update channel (#10805)', () => {
     auto.holdDownloads = true
     auto.ignoreCancel = true
     await check(updater)
-    auto.feeds[0]!.answer(BETA)
-    await settle()
+    await answerDownload(auto.feeds[0]!, BETA)
     switchTo('stable')
     await settle()
     await vi.advanceTimersByTimeAsync(LONG)
@@ -355,8 +358,7 @@ describe('switching the update channel (#10805)', () => {
   it('discards a Beta that waits for its restart, but nothing outside its folder', async () => {
     const { updater, switchTo } = start('beta')
     await check(updater)
-    auto.feeds[0]!.answer(BETA)
-    await settle()
+    await answerDownload(auto.feeds[0]!, BETA)
     expect(updater.getStatus().state).toMatchObject({ kind: 'ready', version: BETA })
     expect(auto.autoInstallOnAppQuit).toBe(true)
     // The updater names a file elsewhere: it is not one Kettu downloaded.
@@ -370,16 +372,14 @@ describe('switching the update channel (#10805)', () => {
     expect(await exists(pendingDir)).toBe(false)
     expect(await exists(outside)).toBe(true)
     expect(auto.downloadedUpdateHelper).toBeNull()
-    auto.feeds[1]!.answer(STABLE)
-    await settle()
+    await answerDownload(auto.feeds[1]!, STABLE)
     expect(updater.getStatus().state).toMatchObject({ kind: 'ready', version: STABLE })
   })
 
   it.skipIf(process.platform === 'win32')('deletes nothing through a linked folder', async () => {
     const { updater, switchTo } = start('beta')
     await check(updater)
-    auto.feeds[0]!.answer(BETA)
-    await settle()
+    await answerDownload(auto.feeds[0]!, BETA)
     const elsewhere = join(userDataDir, 'elsewhere')
     await mkdir(elsewhere)
     await writeFile(join(elsewhere, packageName(BETA)), 'keep')
@@ -393,15 +393,13 @@ describe('switching the update channel (#10805)', () => {
   it('keeps a stable update that waits for its restart until Beta has a newer one', async () => {
     const { updater, switchTo } = start('stable')
     await check(updater)
-    auto.feeds[0]!.answer(STABLE)
-    await settle()
+    await answerDownload(auto.feeds[0]!, STABLE)
     switchTo('beta')
     await settle()
     expect(updater.getStatus().state).toMatchObject({ kind: 'ready', version: STABLE })
     expect(await exists(join(pendingDir, packageName(STABLE)))).toBe(true)
     expect(auto.feeds.map((feed) => feed.channel)).toEqual(['stable', 'beta'])
-    auto.feeds[1]!.answer(BETA)
-    await settle()
+    await answerDownload(auto.feeds[1]!, BETA)
     expect(updater.getStatus().state).toMatchObject({ kind: 'ready', version: BETA })
   })
 })

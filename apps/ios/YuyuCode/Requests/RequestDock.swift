@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// One waiting request in the dock at the bottom of a session: what is asked on one line, the
 /// question's choices or the plan's modes when it has them, and its answers as every request has
@@ -211,11 +211,12 @@ struct RequestDock: View {
       let hasDetails =
         subject.reason != nil || !subject.agentWords.isEmpty || tool.asksForAccess || !tool.askedAccess.isEmpty
       if whole {
-        DockScroll {
+        DockScroll(scrollKey: request.scrollKey) {
           RequestAsk(request: request, host: answerer.host, computer: computer, folder: folder, drafts: drafts)
         }
+        .id(request.scrollKey)
       } else if hasDetails {
-        DockScroll {
+        DockScroll(scrollKey: request.scrollKey) {
           VStack(alignment: .leading, spacing: 4) {
             if let why = subject.reason {
               AskFact(
@@ -230,29 +231,36 @@ struct RequestDock: View {
           }
           .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .id(request.scrollKey)
       }
     case .botWorkUnshownEdit:
-      DockScroll {
+      DockScroll(scrollKey: request.scrollKey) {
         RequestAsk(request: request, host: answerer.host, computer: computer, folder: folder, drafts: drafts)
       }
+      .id(request.scrollKey)
     case .projectMcp(let entry):
-      DockScroll {
+      DockScroll(scrollKey: request.scrollKey) {
         ProjectSettingsDock(
           entry: entry, agentName: agentName, folder: folder, projectName: folder.map(answerer.host.projectName))
       }
+      .id(request.scrollKey)
     case .mcpChange(let entry):
-      DockScroll { McpChangeDock(entry: entry, host: answerer.host) }
+      DockScroll(scrollKey: request.scrollKey) { McpChangeDock(entry: entry, host: answerer.host) }
+        .id(request.scrollKey)
     case .extensionChange(let entry):
-      DockScroll { ExtensionChangeDock(entry: entry, host: answerer.host) }
+      DockScroll(scrollKey: request.scrollKey) { ExtensionChangeDock(entry: entry, host: answerer.host) }
+        .id(request.scrollKey)
     case .botChange(let entry):
-      DockScroll { BotChangeDock(entry: entry, host: answerer.host) }
+      DockScroll(scrollKey: request.scrollKey) { BotChangeDock(entry: entry, host: answerer.host) }
+        .id(request.scrollKey)
     case .botTargetAccess(let entry):
       RequestAsk(
         request: .botTargetAccess(entry), host: answerer.host, computer: computer, folder: folder, drafts: drafts)
     case .botSshAccess:
       RequestAsk(request: request, host: answerer.host, computer: computer, folder: folder, drafts: drafts)
     case .routineChange(let entry):
-      DockScroll { RoutineChangeDock(entry: entry, host: answerer.host) }
+      DockScroll(scrollKey: request.scrollKey) { RoutineChangeDock(entry: entry, host: answerer.host) }
+        .id(request.scrollKey)
     case .memory(let entry) where entry.layer == .global && !whole:
       HStack {
         Text("Global memory always asks")
@@ -266,9 +274,10 @@ struct RequestDock: View {
       .padding(.top, 2)
     default:
       if whole {
-        DockScroll {
+        DockScroll(scrollKey: request.scrollKey) {
           RequestAsk(request: request, host: answerer.host, computer: computer, folder: folder, drafts: drafts)
         }
+        .id(request.scrollKey)
       }
     }
   }
@@ -331,7 +340,8 @@ extension OpenRequest {
   fileprivate var short: Text? {
     guard case .permission(let tool) = self, let name = AskedSubject(tool).name else { return nil }
     return Text(
-      "Run \(Text(verbatim: name).font(Typography.mono(14.5, relativeTo: .subheadline, protected: true)).foregroundStyle(Palette.ink))")
+      "Run \(Text(verbatim: name).font(Typography.mono(14.5, relativeTo: .subheadline, protected: true)).foregroundStyle(Palette.ink))"
+    )
   }
 }
 

@@ -3,6 +3,7 @@
 // succeeds, the created Bot's id is recorded immediately; subsequent retries only confirm an
 // unsettled proposal and retry the avatar upload, never creating a duplicate Bot.
 
+import type { HostParams } from '@shared/agent-host'
 import type { BotAvatarMimeType } from '@shared/bots'
 
 export interface CreatedBotIdentity {
@@ -34,6 +35,18 @@ export interface BotCreateFlowDeps {
   createBot: () => Promise<CreatedBotIdentity>
   uploadAvatar?: (botId: string, payload: BotAvatarUploadPayload) => Promise<unknown>
   answerProposal?: (botId: string) => Promise<unknown>
+}
+
+export function botProposalReply(
+  proposal: { hostId: string | null; sessionId: string; entryId: string } | undefined,
+  home: string | null,
+  send: (hostId: string | null, answer: HostParams<'bots.answerChange'>) => Promise<unknown>,
+): BotCreateFlowDeps['answerProposal'] {
+  if (!proposal) return undefined
+  const { hostId, sessionId, entryId } = proposal
+  // A Bot id belongs to its host. A different host can only close the original proposal.
+  if (hostId !== home) return () => send(hostId, { sessionId, entryId, decision: 'decline' })
+  return (botId) => send(hostId, { sessionId, entryId, decision: 'confirm', createdBotId: botId })
 }
 
 export type BotCreateFlowOutcome =

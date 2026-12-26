@@ -132,6 +132,44 @@ const REGISTRIES: Record<string, (at: string) => Promise<unknown>> = {
 }
 
 describe('what the Remote Desktop plugin left', () => {
+  it('keeps unread settings off even with a default version marker', async () => {
+    const settings = (await start()).get()
+    expect(
+      settledRemoteDesktop({
+        ...settings,
+        unread: true,
+        remoteDesktop: { ...settings.remoteDesktop, enabled: true },
+      }).enabled,
+    ).toBe(false)
+  })
+
+  it.each(['does not read', 'is no JSON'])(
+    'distinguishes a registry that %s from a plugin that was off',
+    async (found) => {
+      await leave(IN_USE)
+      await REGISTRIES[found]!(data)
+      expect(await formerPluginWasOn(plugins())).toBeNull()
+      const settings = await start()
+      expect(isOn(settings)).toBe(false)
+      expect(settings.takeRemoteDesktopNotice()).toBe(true)
+      expect(settings.takeRemoteDesktopNotice()).toBe(false)
+      disk.held.clear()
+      expect((await start()).takeRemoteDesktopNotice()).toBe(false)
+    },
+  )
+
+  it('reports a failed registry read when the settings retry settles the switch', async () => {
+    await leave(IN_USE)
+    disk.held.add(settingsFile())
+    const settings = await start()
+    expect(settings.takeRemoteDesktopNotice()).toBe(false)
+    disk.held.clear()
+    disk.held.add(registryFile())
+    expect(await retryUnread()).toEqual([])
+    expect(settings.takeRemoteDesktopNotice()).toBe(true)
+    await settings.flush()
+  })
+
   it.each(Object.keys(REGISTRIES))(
     'settles the switch once, and clears it, where the registry %s',
     async (found) => {
@@ -147,7 +185,11 @@ describe('what the Remote Desktop plugin left', () => {
 
           // On only for who had the plugin in use, and never by itself.
           const on = was && files && found === 'has it in use'
-          expect(isOn(await start(at)), cell).toBe(on)
+          const settings = await start(at)
+          expect(isOn(settings), cell).toBe(on)
+          expect(settings.takeRemoteDesktopNotice(), cell).toBe(
+            was && (found === 'does not read' || found === 'is no JSON'),
+          )
           expect(await json(settingsFile(at)), cell).toMatchObject(settled(on))
           expect(existsSync(pluginFiles(at)), cell).toBe(false)
           disk.held.delete(registryFile(at))
