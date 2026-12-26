@@ -107,6 +107,7 @@ function platformSetup(options = {}) {
     '\nreturn { FALLBACK_APP_VERSION, FALLBACK_APP_VERSION_CODE, readAppBundleVersion, getAppBundleVersion, getAppVersionName, getAppVersionCode };');
   f.version = versionFactory(bundleManager);
   const bindings = {
+    securityLock: { snapshot: () => ({ locked: f.locked === true }) },
     AccountService, AccountSession, AccountError, ACCOUNT_ORIGIN,
     yuyuSiteUrl, yuyuShownName, YUYU_HOST, YUYU_CONTACT_EMAIL,
     SecureAccountVault: function () { return f.vault; },
@@ -1381,4 +1382,16 @@ test('a repeated access credential cannot go back to a main relay that refused i
   const again = await f.session.mainRelayCredential(access);
   const next = await f.session.mainRelayCredential();
   assert.ok(again === null && next === null, 'main received refused access again');
+});
+
+test('The lock screen covers every page (24)', async () => {
+  const f = platformSetup();
+  await f.login();
+  const context = {
+    getPromptAction: () => ({
+      showDialog: async () => { f.locked = true; return { index: 1 }; },
+    }),
+  };
+  assert.equal(await f.platform.confirmAccountSignOut(context, true), false);
+  assert.equal(f.session.state.status, 'signedIn');
 });
