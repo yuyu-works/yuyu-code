@@ -32,7 +32,7 @@ struct HomeProjectRow: View {
       ) { icon }
       .padding(.leading, 12).padding(.trailing, 4)
     }
-    .buttonStyle(RowPressStyle())
+    .buttonStyle(HomeTitlePressStyle(open: open))
     .accessibilityElement(children: .combine)
     .accessibilityHint(empty ? Text("") : open ? Text("Double-tap to collapse") : Text("Double-tap to expand"))
     .homeRowAdd(
@@ -41,7 +41,7 @@ struct HomeProjectRow: View {
     ) {
       item.startNewSession(in: app)
     }
-    .homeCardSurface(dim: host.isOffline, open: open, joinedAbove: joinedAbove, joinedBelow: joinedBelow)
+    .homeTitleSurface(dim: host.isOffline, open: open, joinedAbove: joinedAbove, joinedBelow: joinedBelow)
     .contentShape(open ? [] : .contextMenuPreview, homeCardOutline(joinedAbove: joinedAbove, joinedBelow: joinedBelow))
     .contextMenu {
       HomeProjectContextMenu(
@@ -101,7 +101,7 @@ struct HomeNodeRow: View {
       }
     }
     .homeCardInsets()
-    .plainRow()
+    .homeListRow()
   }
 
   private var label: some View {
@@ -200,7 +200,7 @@ struct HomeFirstBotRow: View {
         }
       }
     }
-    .buttonStyle(RowPressStyle())
+    .buttonStyle(HomeCardPressStyle())
     .homeCardInsets()
   }
 }
@@ -221,7 +221,7 @@ struct HomeFirstProjectRow: View {
           .foregroundStyle(Palette.ink)
       }
     }
-    .buttonStyle(RowPressStyle())
+    .buttonStyle(HomeCardPressStyle())
     .homeCardInsets()
   }
 }
@@ -245,7 +245,7 @@ struct HomeLoading: View {
         .homeCardInsets()
       }
     }
-    .plainRow()
+    .homeListRow()
     .accessibilityHidden(true)
   }
 

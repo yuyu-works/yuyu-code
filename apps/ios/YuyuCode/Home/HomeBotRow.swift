@@ -87,12 +87,11 @@ struct HomeBotRow: View {
 
   var body: some View {
     let chats = line.preview.rows.count
-    let counts = HomeCardStatus.counts(
-      running: line.running.total, waiting: line.waiting,
-      total: Text("\(chats) chats total", tableName: "Yuyu"))
-    let detail =
+    let activity =
       line.running.total == 0 && line.state == .runs
-      ? HomeCardStatus.joined([Text("Working"), Text(verbatim: line.text), counts]) : counts
+      ? HomeCardStatus.joined([Text("Working"), Text(verbatim: line.text)])
+      : HomeCardStatus.activity(running: line.running.total, waiting: line.waiting)
+    let detail = HomeCardStatus.joined([activity, Text("\(chats) chats total", tableName: "Yuyu")])
     Button {
       if chats > 0 || line.dispatch.count > 0 {
         toggle()
@@ -100,12 +99,14 @@ struct HomeBotRow: View {
         app.open(BotRef(hostId: host.id, botId: bot.id))
       }
     } label: {
-      HomeBotTitle(name: bot.name, agentId: bot.agentId, detail: detail, open: open, computer: place) {
+      HomeBotTitle(
+        name: bot.name, agentId: bot.agentId, detail: detail, activity: activity, open: open, computer: place
+      ) {
         face(line.state)
       }
       .padding(.leading, 12)
     }
-    .buttonStyle(RowPressStyle())
+    .buttonStyle(HomeTitlePressStyle(open: open))
     .accessibilityElement(children: .combine)
     .accessibilityValue(Text("Assistant", tableName: "Yuyu"), isEnabled: item.isPersonal)
     .accessibilityHint(open ? Text("Double-tap to collapse") : Text("Double-tap to expand"))
@@ -114,7 +115,7 @@ struct HomeBotRow: View {
       Text("Start a new chat in \(bot.name)", tableName: "Yuyu"),
       enabled: host.state.isConnected && !starting, action: startChat
     )
-    .homeCardSurface(selected: selected, dim: host.isOffline, open: open)
+    .homeTitleSurface(selected: selected, dim: host.isOffline, open: open)
     .homeCardPreview(enabled: !open)
     .contextMenu { HomeBotMenu(item: item, starting: starting, newChat: startChat) }
     .homeCardInsets(bottom: open ? 0 : 8)

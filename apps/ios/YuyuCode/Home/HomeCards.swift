@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import YuyuKit
 
 /// Shared by Home, the project list and Bot chats. The caller supplies navigation and menu actions.
@@ -84,6 +85,35 @@ struct HomeCardDetail: View {
   }
 }
 
+/// Drop the total before the computer name, keeping the full line for VoiceOver.
+private struct HomeCountLine: View {
+  let detail: Text
+  let activity: Text?
+  var computer: String?
+  let open: Bool
+  @Environment(\.dynamicTypeSize) private var size
+
+  var body: some View {
+    let full = computer.map { Text("\(detail) · \($0)") } ?? detail
+    HStack(spacing: 5) {
+      if size.isAccessibilitySize {
+        full.fixedSize(horizontal: false, vertical: true)
+      } else {
+        ViewThatFits(in: .horizontal) {
+          full.fixedSize()
+          if let activity, let computer {
+            Text("\(activity) · \(computer)").fixedSize()
+          }
+          activity ?? computer.map { Text(verbatim: $0) } ?? detail
+        }.lineLimit(1)
+      }
+      HomeDisclosure(open: open)
+    }
+    .foregroundStyle(Palette.ink3).multilineTextAlignment(.leading)
+    .accessibilityElement(children: .ignore).accessibilityLabel(full)
+  }
+}
+
 struct HomeCardTag: View {
   let title: Text
   let expanded: Bool
@@ -92,7 +122,7 @@ struct HomeCardTag: View {
   var body: some View {
     Button(action: action) {
       HStack(spacing: 2) {
-        title.font(Typography.scaled(12, relativeTo: .caption))
+        title.font(Typography.scaled(12, relativeTo: .caption, largest: HomeTypeLimit.tag)).lineLimit(1)
         HomeDisclosure(open: expanded)
       }
       .foregroundStyle(Palette.ink2).padding(.horizontal, 7).frame(minHeight: 20)
@@ -108,6 +138,7 @@ struct HomeCardLabel: View {
   let mark: HomeCardMark
   let title: Text
   let detail: Text
+  var compactDetail: Text?
   var end: HomeCardEnd = .none
   var unread = false
   var tag: HomeCardTag?
@@ -120,7 +151,9 @@ struct HomeCardLabel: View {
       mark.padding(.trailing, 12).allowsHitTesting(false)
       VStack(alignment: .leading, spacing: 2) {
         title.font(Typography.scaled(16, unread ? .semibold : .regular, relativeTo: .callout))
-          .foregroundStyle(Palette.ink).lineLimit(1).allowsHitTesting(false).accessibilityHidden(open != nil)
+          .foregroundStyle(Palette.ink).multilineTextAlignment(.leading)
+          .lineLimit(size.isAccessibilitySize ? 2 : 1).fixedSize(horizontal: false, vertical: true)
+          .allowsHitTesting(false).accessibilityHidden(open != nil)
         if let tag {
           ViewThatFits(in: .horizontal) {
             HStack(spacing: 5) {
@@ -130,6 +163,9 @@ struct HomeCardLabel: View {
               HomeCardDetail(text: detail).allowsHitTesting(false).accessibilityHidden(open != nil); tag
             }
           }
+        } else if let compactDetail {
+          HomeCountLine(detail: detail, activity: compactDetail, open: false)
+            .font(Typography.scaled(13.5, relativeTo: .footnote))
         } else {
           HStack(spacing: 5) {
             HomeCardDetail(text: detail).lineLimit(size > .large ? nil : 1)
@@ -147,7 +183,7 @@ struct HomeCardLabel: View {
       if let open {
         // A sibling of the tag, so opening the children never also opens the parent.
         Button(action: open) { Color.clear.contentShape(Rectangle()) }
-          .buttonStyle(.plain)
+          .buttonStyle(HomeCardPressStyle())
           .accessibilityLabel(Text("\(title), \(detail)"))
           .accessibilitySortPriority(1)
       } else {
@@ -173,6 +209,32 @@ struct HomeCard: View {
   }
 }
 
+struct HomeCardPressStyle: ButtonStyle {
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label.overlay {
+      if configuration.isPressed {
+        RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Palette.hover).allowsHitTesting(false)
+      }
+    }
+  }
+}
+
+/// A folded heading shares its card with a separate add button.
+private nonisolated struct HomeFoldedPress: PreferenceKey {
+  static let defaultValue = false
+  static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
+}
+
+struct HomeTitlePressStyle: ButtonStyle {
+  var open = true
+
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label
+      .opacity(open && configuration.isPressed ? 0.55 : 1)
+      .preference(key: HomeFoldedPress.self, value: !open && configuration.isPressed)
+  }
+}
+
 func homeCardOutline(joinedAbove: Bool, joinedBelow: Bool) -> UnevenRoundedRectangle {
   let top: CGFloat = joinedAbove ? 0 : 18
   let bottom: CGFloat = joinedBelow ? 0 : 18
@@ -184,6 +246,17 @@ extension View {
   /// Apply to the whole face before the menu, with the pile and row margins outside it.
   func homeCardPreview(enabled: Bool = true) -> some View {
     contentShape(enabled ? .contextMenuPreview : [], RoundedRectangle(cornerRadius: 18, style: .continuous))
+  }
+
+  func homeTitleSurface(
+    selected: Bool = false, dim: Bool, open: Bool, joinedAbove: Bool = false, joinedBelow: Bool = false
+  ) -> some View {
+    backgroundPreferenceValue(HomeFoldedPress.self) { pressed in
+      if pressed && !open {
+        homeCardOutline(joinedAbove: joinedAbove, joinedBelow: joinedBelow).fill(Palette.hover).allowsHitTesting(false)
+      }
+    }
+    .homeCardSurface(selected: selected, dim: dim, open: open, joinedAbove: joinedAbove, joinedBelow: joinedBelow)
   }
 
   /// A joined run of closed folders has one outside border and inset separators.
@@ -225,6 +298,7 @@ struct HomeCardStack: View {
   let mark: HomeCardMark
   let title: Text
   let detail: Text
+  var compactDetail: Text?
   var end: HomeCardEnd = .none
   var dim = false
   var selected = false
@@ -234,9 +308,10 @@ struct HomeCardStack: View {
 
   var body: some View {
     Button(action: open) {
-      HomeCardLabel(mark: mark, title: title, detail: detail, end: end, unread: true, link: true)
+      HomeCardLabel(
+        mark: mark, title: title, detail: detail, compactDetail: compactDetail, end: end, unread: true, link: true)
     }
-    .buttonStyle(RowPressStyle())
+    .buttonStyle(HomeCardPressStyle())
     .accessibilityElement(children: .combine)
     .overlay(alignment: .trailing) {
       if let toggle {
@@ -286,6 +361,20 @@ struct HomeDisclosure: View {
   }
 }
 
+/// Typography scales UIKit fonts before SwiftUI applies local Dynamic Type limits.
+private enum HomeTypeLimit {
+  static let count = multiplier(15, like: .subheadline, through: .xxxLarge)
+  static let tag = multiplier(12, like: .caption1, through: .accessibility1)
+
+  private static func multiplier(
+    _ size: CGFloat, like style: UIFont.TextStyle, through limit: DynamicTypeSize
+  ) -> CGFloat {
+    let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(limit))
+    let metrics = UIFontMetrics(forTextStyle: style)
+    return metrics.scaledFont(for: .systemFont(ofSize: size), compatibleWith: traits).pointSize / size
+  }
+}
+
 struct HomeTitleCounts: View {
   let waiting: Int
   let running: Int
@@ -297,7 +386,8 @@ struct HomeTitleCounts: View {
         HStack(spacing: 6) {
           DotMatrix(size: 13, tint: Palette.attDot, live: live)
           Text(verbatim: String(running)).monospacedDigit()
-            .font(Typography.scaled(15, .medium, relativeTo: .subheadline)).foregroundStyle(Palette.ink2)
+            .font(Typography.scaled(15, .medium, relativeTo: .subheadline, largest: HomeTypeLimit.count))
+            .foregroundStyle(Palette.ink2)
         }.accessibilityElement(children: .ignore).accessibilityLabel(Text("\(running) running"))
       }
     }.fixedSize()
@@ -309,6 +399,7 @@ struct HomeDeviceTitle: View {
   let connection: Text
   let open: Bool
   let counts: HomeTitleCounts
+  @Environment(\.dynamicTypeSize) private var size
 
   var body: some View {
     HStack(spacing: 8) {
@@ -326,8 +417,10 @@ struct HomeDeviceTitle: View {
     }.frame(minHeight: 50).contentShape(Rectangle())
   }
   private var title: some View {
-    Text(verbatim: name).font(Typography.scaled(22, .bold, relativeTo: .title2)).lineLimit(1).foregroundStyle(
-      Palette.ink)
+    Text(verbatim: name).font(Typography.scaled(22, .bold, relativeTo: .title2)).foregroundStyle(Palette.ink)
+      .lineLimit(size.isAccessibilitySize ? 2 : 1)
+      .minimumScaleFactor(size.isAccessibilitySize ? 0.7 : 1)
+      .fixedSize(horizontal: false, vertical: true)
   }
   private var note: some View {
     connection.font(Typography.scaled(14, relativeTo: .subheadline)).foregroundStyle(Palette.ink3)
@@ -339,6 +432,7 @@ struct HomeBotTitle<Avatar: View>: View {
   let name: String
   let agentId: String
   let detail: Text
+  let activity: Text?
   let open: Bool
   var computer: String?
   @ViewBuilder let avatar: Avatar
@@ -351,12 +445,8 @@ struct HomeBotTitle<Avatar: View>: View {
           Text(verbatim: name).font(Typography.scaled(17, .semibold, relativeTo: .body)).lineLimit(1)
           AgentMark(agentId, size: 15)
         }.foregroundStyle(Palette.ink)
-        HStack(spacing: 5) {
-          (computer.map { Text("\(detail) · \($0)") } ?? detail).font(Typography.scaled(14, relativeTo: .subheadline))
-            .foregroundStyle(Palette.ink3)
-            .fixedSize(horizontal: false, vertical: true)
-          HomeDisclosure(open: open)
-        }
+        HomeCountLine(detail: detail, activity: activity, computer: computer, open: open)
+          .font(Typography.scaled(14, relativeTo: .subheadline))
       }.multilineTextAlignment(.leading).padding(.vertical, 6)
       Spacer(minLength: 0)
     }.frame(minHeight: open ? 62 : 66).contentShape(Rectangle())
@@ -382,7 +472,8 @@ struct HomeFolderTitle<Icon: View>: View {
           if pinned {
             Image(icon: .pin).font(Typography.icon(12)).foregroundStyle(Palette.faint).accessibilityLabel("Pinned")
           }
-          Text(verbatim: String(count)).font(Typography.scaled(15, relativeTo: .subheadline))
+          Text(verbatim: String(count))
+            .font(Typography.scaled(15, relativeTo: .subheadline, largest: HomeTypeLimit.count))
             .foregroundStyle(Palette.ink3).fixedSize()
           if let computer {
             Text(verbatim: computer).font(Typography.facts).foregroundStyle(Palette.ink3)

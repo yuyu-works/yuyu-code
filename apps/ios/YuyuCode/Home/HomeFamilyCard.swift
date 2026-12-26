@@ -46,7 +46,7 @@ struct HomeFamilyCard: View {
           HomeCardLabel(
             mark: node.cardMark(in: app), title: title, detail: detail, end: status.end, unread: status.unread)
         }
-        .buttonStyle(RowPressStyle()).accessibilityElement(children: .combine)
+        .buttonStyle(HomeCardPressStyle()).accessibilityElement(children: .combine)
       }
       if expanded {
         let children = node.task.map(workflowRows) ?? node.children
@@ -205,7 +205,7 @@ private struct HomeBranchRow<Mark: View, End: View>: View {
     HStack(spacing: 0) {
       Group {
         if let action {
-          Button(action: action) { label }.buttonStyle(RowPressStyle())
+          Button(action: action) { label }.buttonStyle(HomeCardPressStyle())
         } else {
           label
         }

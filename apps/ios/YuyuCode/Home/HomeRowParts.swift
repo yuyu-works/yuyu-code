@@ -180,7 +180,7 @@ struct HomeComputerHeader: View {
         )
         .padding(.trailing, 6)
       }
-      .buttonStyle(.plain)
+      .buttonStyle(HomeTitlePressStyle())
       .accessibilityElement(children: .combine)
       .accessibilityAddTraits(.isHeader)
       .accessibilityHint(
@@ -317,14 +317,14 @@ struct HomeMissedComputer: View {
 
   var body: some View {
     HomeComputerHeader(host: host, folded: false, first: first, waiting: 0, running: 0, stateBelow: true) {}
-      .plainRow()
+      .homeListRow()
     HomeNotice(
       icon: .wifiOff, text: Text("Can't connect to this computer", tableName: "Yuyu"),
       note: Text(verbatim: host.pickerConnection()), button: (Text("Retry"), { host.retry() }),
       lines: 4
     )
     .homeCardSurface().homeCardInsets()
-    .plainRow()
+    .homeListRow()
   }
 }
 

@@ -19,7 +19,7 @@ struct HomeBotChats: View {
       HomeBotChatRow(
         item: item, chat: chat, main: chat.id == item.bot.defaultChat?.id, selected: selected(chat), actions: actions
       )
-      .transition(.identity).zIndex(-1).plainRow()
+      .transition(.identity).zIndex(-1).homeListRow()
     }
     HomePreviewTail(
       preview: list, title: Text("All \(list.rows.count) chats", tableName: "Yuyu"), shortened: shortened,
@@ -58,7 +58,7 @@ struct HomeBotChatRow: View {
         title: main ? Text("Main chat") : Text(verbatim: chat.shownTitle(in: item.bot, on: item.host)),
         detail: status.detail, end: status.end, unread: status.unread, selected: selected, dim: item.host.isOffline)
     }
-    .buttonStyle(RowPressStyle())
+    .buttonStyle(HomeCardPressStyle())
     .accessibilityElement(children: .combine)
     .modifier(BotChatRowActions(target: target, actions: actions))
     .homeCardInsets()

@@ -92,6 +92,8 @@ struct HomeBotWorkRow: View {
       let bot = app.resolveBot(for: ref, fallbackHost: host)?.bot
       let waiting = row.nodes.count(where: \.needsYou)
       let running = row.homeItem.running
+      let activity = HomeCardStatus.activity(running: running, waiting: waiting)
+      let total = Text("\(row.nodes.count) sessions total", tableName: "Yuyu")
       let end: HomeCardEnd =
         waiting > 0
         ? .waiting(waiting)
@@ -99,9 +101,7 @@ struct HomeBotWorkRow: View {
           ? .running(live: host.state.isConnected) : row.unread.isEmpty ? .none : .unread
       HomeCardStack(
         mark: bot.map { .avatar($0.avatar) } ?? .agent(row.nodes.first?.session?.agentId), title: row.botName(in: app),
-        detail: HomeCardStatus.counts(
-          running: running, waiting: waiting,
-          total: Text("\(row.nodes.count) sessions total", tableName: "Yuyu")),
+        detail: HomeCardStatus.joined([activity, total]), compactDetail: activity ?? total,
         end: end, dim: host.isOffline, selected: selected, open: open
       )
       .botWorkActions(row, on: host, open: nil)
