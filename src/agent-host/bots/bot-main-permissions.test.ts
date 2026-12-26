@@ -1081,7 +1081,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
       await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
       expect(sessions.surfaceAccessOf(id).fullAccess).toBe(true)
       expect(sessions.sshSessionMode(id)).toMatchObject({
-        mode: 'ask',
+        mode: sourceKind === 'standalone routine' ? 'full_access' : 'ask',
         unattended: true,
       })
       if (sourceKind !== 'standalone routine') {

@@ -47,8 +47,10 @@ export function canUseFullAccessTier(
 ): boolean {
   if (holdsOutsideText(record) || leavingFullAccess(live)) return false
   switch (record.origin) {
-    case 'user':
     case 'routine':
+      // Scheduled runs have a fresh origin even when an old channel mark is all that remains.
+      return !record.startedOutside && unscoped(live)
+    case 'user':
     case 'bot_main':
       return unscoped(live)
     case 'bot_work':
