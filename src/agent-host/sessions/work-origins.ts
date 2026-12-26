@@ -60,7 +60,7 @@ export class SessionWorkOrigins {
     )
     // What an earlier turn left running may send out work in the middle of this one.
     const joins = options?.joins || record !== live.record || this.earlierWorkRuns(live)
-    if (!joins) live.workOriginBefore = kept
+    if (!options?.joins && record === live.record) live.workOriginBefore = kept
     if (!options?.joins) live.stillOwnBefore = record.stillOwn === true
     const holds = fullAccessHolds(added)
     // A resume only goes on with a turn, which the user may have taken out of the thread since.

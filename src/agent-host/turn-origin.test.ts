@@ -164,6 +164,7 @@ const NAMED_IN: Record<TurnSource, string[]> = {
     'host.ts sessions.prompt',
     'host.ts sessions.queue',
     'host.ts sessions.switchAgent',
+    'sessions.ts openTurn',
     'sessions.ts queue',
   ],
   routine: ['sessions.ts createRun'],

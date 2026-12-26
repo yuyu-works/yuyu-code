@@ -660,6 +660,8 @@ export interface Live {
   workOriginBefore: TurnOrigin | undefined
   /** Whether that work was still the user's own before the last turn began. */
   stillOwnBefore: boolean
+  /** The prompt that can start the user's work again if its very next turn retries it. */
+  unsentOwnEntryId: string | null
   /** That of the running turn without what its agent went on with by itself; null before that. */
   workOriginAsked: { origin: TurnOrigin | undefined; stillOwn: boolean } | null
   /**
