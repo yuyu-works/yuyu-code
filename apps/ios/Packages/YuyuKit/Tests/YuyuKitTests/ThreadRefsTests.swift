@@ -39,11 +39,19 @@ private func source(
 
 @Suite struct ThreadRefsTests {
   @Test func readsALinkWithAndWithoutItsComputer() {
-    #expect(
-      ThreadRefs.parse(link: "kettu://session/\(sessionId)") == ThreadRefTarget(kind: .session, id: sessionId))
-    let remote = ThreadRefTarget(kind: .request, id: requestId, hostId: hostId)
-    #expect(ThreadRefs.parse(link: "kettu://request/\(hostId)/\(requestId)") == remote)
-    #expect(ThreadRefs.parse(link: remote.link) == remote)
+    let localSession = ThreadRefTarget(kind: .session, id: sessionId)
+    let remoteSession = ThreadRefTarget(kind: .session, id: sessionId, hostId: hostId)
+    let localRequest = ThreadRefTarget(kind: .request, id: requestId)
+    let remoteRequest = ThreadRefTarget(kind: .request, id: requestId, hostId: hostId)
+    for scheme in ["kettu", YuyuBrand.urlScheme] {
+      #expect(ThreadRefs.parse(link: "\(scheme)://session/\(sessionId)") == localSession)
+      #expect(ThreadRefs.parse(link: "\(scheme)://session/\(hostId)/\(sessionId)") == remoteSession)
+      #expect(ThreadRefs.parse(link: "\(scheme)://request/\(requestId)") == localRequest)
+      #expect(ThreadRefs.parse(link: "\(scheme)://request/\(hostId)/\(requestId)") == remoteRequest)
+      #expect(ThreadRefs.isBare(label: "\(scheme)://session/\(sessionId)", of: localSession))
+    }
+    #expect(remoteRequest.link == "kettu://request/\(hostId)/\(requestId)")
+    #expect(ThreadRefs.parse(link: remoteRequest.link) == remoteRequest)
   }
 
   @Test(arguments: [
@@ -60,6 +68,12 @@ private func source(
     "kettu://request/req-FB4E94798588",
     "kettu://project/\(sessionId)",
     "KETTU://session/\(sessionId)",
+    "YUYU://session/\(sessionId)",
+    "yuyu://settings",
+    "yuyu://session/",
+    "yuyu://session/\(sessionId)?prompt=run",
+    "yuyu://session/\(hostId)/\(sessionId)/more",
+    "yuyu://request/req-fb4e9479",
     "https://session/\(sessionId)",
   ])
   func refusesAnyOtherLink(_ link: String) {

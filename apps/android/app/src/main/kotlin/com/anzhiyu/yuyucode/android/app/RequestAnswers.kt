@@ -2,6 +2,7 @@ package com.anzhiyu.yuyucode.android.app
 
 import com.anzhiyu.yuyucode.android.system.ApprovalGate
 import com.anzhiyu.yuyucode.android.system.requiredApprovalGate
+import com.anzhiyu.yuyucode.android.ui.requests.buildPermissionRequestPresentation
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuServiceText
 import kotlinx.coroutines.CancellationException
@@ -58,6 +59,7 @@ import com.anzhiyu.yuyucode.kit.model.DecisionAnswerKind
 import com.anzhiyu.yuyucode.kit.model.DeviceAccessEntry
 import com.anzhiyu.yuyucode.kit.model.FormValue
 import com.anzhiyu.yuyucode.kit.model.HostRequestEntry
+import com.anzhiyu.yuyucode.kit.model.KETTU_ALLOW_SESSION_OPTION_ID
 import com.anzhiyu.yuyucode.kit.model.MarketPublishEntry
 import com.anzhiyu.yuyucode.kit.model.ExtensionChangeEntry
 import com.anzhiyu.yuyucode.kit.model.McpChangeEntry
@@ -299,6 +301,26 @@ class RequestAnswerer(
             onAnsweredSuspend = onAnsweredSuspend,
         )
     }
+
+    /** Notifications and member cards already have an option ID, without the rest of the card. */
+    internal fun answerPermissionOption(
+        sessionId: String,
+        requestId: String,
+        optionId: String,
+        allows: Boolean,
+        onAccepted: () -> Unit = {},
+        onFailed: (String) -> Unit = {},
+        onAnswered: (Any?) -> Unit = {},
+    ): Boolean = send(
+        sessionId = sessionId,
+        requestId = requestId,
+        allows = allows || grantsSessionAccess(optionId),
+        grantsFullAccess = grantsSessionAccess(optionId),
+        call = { it.respondToPermission(sessionId, requestId, optionId) },
+        onAccepted = onAccepted,
+        onFailed = onFailed,
+        onAnswered = onAnswered,
+    )
 
     /** Sends [call] as the answer to the request [requestId] names, its [answerKey]. */
     fun send(
@@ -854,6 +876,9 @@ internal fun answerAllows(request: ThreadRequest, decision: String, payload: Map
         -> false
     }
 
+private fun grantsSessionAccess(optionId: String?): Boolean =
+    optionId == KETTU_ALLOW_SESSION_OPTION_ID
+
 /** Whether an allowing answer grants Full access, which also verifies through [RequestAnswerer.verifyAllow]. */
 internal fun answerGrantsFullAccess(
     request: ThreadRequest,
@@ -861,6 +886,18 @@ internal fun answerGrantsFullAccess(
     payload: Map<String, Any?> = emptyMap(),
 ): Boolean {
     if (!answerAllows(request, decision, payload)) return false
+    val permission = when (request) {
+        is ThreadRequest.Permission -> request.permission
+        is ThreadRequest.PlanApproval -> request.permission
+        is ThreadRequest.Elicitation -> request.permission.takeIf { payload["values"] !is Map<*, *> }
+        is ThreadRequest.BotWorkRequest -> request.entry.permission?.takeIf {
+            it.questions.isNullOrEmpty() && (it.elicitation == null || payload["values"] !is Map<*, *>)
+        }
+        else -> null
+    }
+    if (permission != null) {
+        return grantsSessionAccess(permissionOptionId(permission.options, decision, payload))
+    }
     return when (request) {
         is ThreadRequest.BotTargetAccess ->
             ((payload["level"] as? BotGrantLevel) ?: request.entry.requestedLevel) == BotGrantLevel.FULL
@@ -892,7 +929,7 @@ internal fun permissionOptionId(
 
 /** An option the request does not list counts as allowing, so it never goes unverified. */
 internal fun optionAllows(options: List<PendingPermission.Option>, optionId: String?): Boolean =
-    optionId != null && (options.firstOrNull { it.id == optionId }?.kind?.allows ?: true)
+    grantsSessionAccess(optionId) || (optionId != null && (options.firstOrNull { it.id == optionId }?.kind?.allows ?: true))
 
 internal fun deviceAccessChoice(decision: String): DeviceAccessEntry.Choice = when (decision) {
     "session" -> DeviceAccessEntry.Choice.SESSION
@@ -947,7 +984,7 @@ internal fun batchPermissionAnswerSpec(
     val options = permission.options
     if (allow) {
         val opt = options.firstOrNull { it.kind == PermissionKind.ALLOW_ONCE }
-        if (opt == null && options.isNotEmpty()) return null
+        if (grantsSessionAccess(opt?.id) || (opt == null && options.isNotEmpty())) return null
         val decision = opt?.kind?.rawValue ?: "allow_once"
         val payload = if (opt != null) mapOf<String, Any?>("optionId" to opt.id) else emptyMap()
         return decision to payload
@@ -995,6 +1032,9 @@ internal suspend fun executeBatchPermissionAnswers(
     val failed = java.util.concurrent.ConcurrentHashMap<String, String>()
     val pending = mutableListOf<CompletableDeferred<Unit>>()
     for (target in targets) {
+        if (allow && target.request.tool.rawInput != null &&
+            !buildPermissionRequestPresentation(target.request).fitsOneLine
+        ) continue
         val (decision, payload) = batchPermissionAnswerSpec(target.request.permission, allow = allow) ?: continue
         val done = CompletableDeferred<Unit>()
         val started = target.answerer.answer(
