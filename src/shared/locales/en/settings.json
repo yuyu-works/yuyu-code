@@ -3372,7 +3372,19 @@
       "body_one": "It belongs to another Kettu account than the one signed in here. Sign in with that account to bring it back.",
       "body_other": "They belong to another Kettu account than the one signed in here. Sign in with that account to bring them back."
     },
-    "keyFailed": "The system could not decrypt the key this computer connects to other hosts with, so it connects to none.",
+    "keyFailed": "Can’t read the key used to connect to other computers. Unlock the system’s secure storage and retry in Settings › Computers. If that fails, reset the key and pair again.",
+    "recovery": {
+      "retry": "Retry",
+      "reset": "Reset connection key…",
+      "title": "Reset connection key?",
+      "body": "Add this computer again to every computer paired using this key. Devices paired to this computer won’t need to pair again.",
+      "affected": "Affected computers",
+      "incomplete": "The list of affected computers may be incomplete.",
+      "confirm": "Reset key",
+      "success": "Choose Add computer… to pair again.",
+      "unavailable": "Can’t load this computer’s connection details. Please retry.",
+      "failed": "Couldn’t recover the connection key. Unlock the system’s secure storage and try again."
+    },
     "add": {
       "button": "Add computer…",
       "title": "Add computer",
