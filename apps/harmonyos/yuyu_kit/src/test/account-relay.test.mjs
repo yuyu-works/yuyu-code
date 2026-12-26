@@ -2840,7 +2840,36 @@ test('report consent is rechecked before bearer renewal and after it, with no re
   }
 });
 
-test('phone report validates ids and maps service and network failures without leaking error text', async () => {
+test('a phone report timeout or missing receipt is uncertain and never replayed', async () => {
+  const { makePhoneReport } = await import('../main/ets/index.ts');
+  const report = makePhoneReport('test', '', []);
+  const f = sessionFixture();
+  await f.login();
+  const responses = [
+    async () => { throw new Error('request timed out'); },
+    async () => { throw new AccountError('network'); },
+    async () => reply({}, 408),
+    async () => reply({}, 504),
+    async () => reply({}),
+    async () => reply({ id: 'KR-123ABC\nprivate' }),
+    async () => ({ status: 200, body: '{' }),
+  ];
+  for (const respond of responses) {
+    f.requests.length = 0;
+    f.respond = respond;
+    await assert.rejects(f.session.submitReport(report, '1', '', approved), { code: 'report_unconfirmed' });
+    assert.equal(f.requests.length, 1);
+  }
+  f.requests.length = 0;
+  f.respond = async path => {
+    if (path === '/api/v1/reports') return reply({ error: 'invalid_token' }, 401);
+    throw new Error('token refresh timed out');
+  };
+  await assert.rejects(f.session.submitReport(report, '1', '', approved), { code: 'network' });
+  assert.equal(f.requests.filter(request => request.path === '/api/v1/reports').length, 1);
+});
+
+test('phone report validates ids and maps service failures without leaking error text', async () => {
   const { makePhoneReport } = await import('../main/ets/index.ts');
   const report = makePhoneReport('test', '', []);
   const f = sessionFixture();
@@ -2849,13 +2878,9 @@ test('phone report validates ids and maps service and network failures without l
   const send = () => f.session.submitReport(report, '1', '', approved);
   await assert.rejects(f.session.submitReport(report, '1', 'KR-fake-id', approved), { code: 'invalid_request' });
   assert.equal(f.requests.length, 0);
-  f.respond = async () => reply({ id: 'KR-123ABC\nprivate' });
-  await assert.rejects(send(), { code: 'invalid_request' });
   for (const code of ['report_too_large', 'report_quota_exceeded', 'reports_full', 'invalid_request', 'rate_limited']) {
     f.respond = async () => reply({ error: code, message: 'Authorization: sensitive-text' }, 400);
     await assert.rejects(send(), err => err.code === code && !JSON.stringify(err).includes('sensitive-text'));
   }
-  f.respond = async () => { throw new Error('token=private'); };
-  await assert.rejects(send(), { code: 'network' });
-  assert.equal(f.requests.length, 7);
+  assert.equal(f.requests.length, 5);
 });

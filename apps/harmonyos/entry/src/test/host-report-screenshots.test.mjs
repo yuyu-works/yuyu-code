@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as words from '../main/ets/yuyu/YuyuReportText.ts';
 import { yuyuUiCopy } from '../main/ets/yuyu/YuyuUiCopy.ts';
 
@@ -209,6 +209,79 @@ test('a lost computer submission reply leaves delivery uncertain and the phone u
     assert.equal(page.submitted, null);
     assert.equal(page.computerReceipt, '');
     assert.deepEqual(calls.map(call => call[0]), ['build', 'host']);
+  }
+});
+
+test('editing phone attachments after a 413 keeps the computer receipt across previews', async () => {
+  const { page, env, store, calls } = report('host');
+  await page.addShots();
+  page.confirmShot();
+  page.confirmShot();
+  await page.buildBundle();
+  const send = env.accountSession.submitReport;
+  env.accountSession.submitReport = async () => {
+    calls.push(['too large']);
+    throw new kit.AccountError('report_too_large');
+  };
+  await page.submitBundle();
+  assert.match(page.errorText, /Remove attachments/);
+  page.removeShot(0);
+  await page.buildBundle();
+  assert.equal(page.computerReceipt, 'KR-7F3K2Q');
+  assert.match(textOn(page), /KR-7F3K2Q/);
+  assert.deepEqual(files(page.phone).get('screenshot-1.jpg'), Buffer.from(shot(41).bytes));
+  env.photos = [shot(55)];
+  await page.addShots();
+  await page.maskShot(0.3);
+  page.confirmShot();
+  const toggles = all(page, 'Toggle');
+  toggles[1].onChange[0](false);
+  assert.equal(page.includeLog, false);
+  store.isHostConnected = () => false;
+  await page.buildBundle();
+  assert.equal(page.computerReceipt, 'KR-7F3K2Q');
+  env.accountSession.submitReport = send;
+  await page.submitBundle();
+  assert.deepEqual(calls.map(call => call[0]), ['build', 'host', 'too large', 'phone']);
+  assert.equal(calls[3][3], 'KR-7F3K2Q');
+  assert.deepEqual(files(calls[3][1]).get('screenshot-2.jpg'), Buffer.from(shot(66).bytes));
+  assert.equal(page.submitted.id, 'KR-123ABC');
+});
+
+test('an uncertain phone upload keeps the draft and requires a feedback check before resending', async () => {
+  for (const issue of ['report_unconfirmed', 'missing']) {
+    const { page, env, calls } = report(issue === 'missing' ? '' : 'host');
+    page.strings = { language: 'zh-CN' };
+    page.description = '闪退';
+    await page.addShots();
+    page.confirmShot();
+    page.confirmShot();
+    await page.buildBundle();
+    const preview = page.phone;
+    const send = env.accountSession.submitReport;
+    let attempts = 0;
+    env.accountSession.submitReport = async () => {
+      attempts++;
+      if (issue === 'missing') return '';
+      throw new kit.AccountError(issue);
+    };
+    await page.submitBundle();
+    assert.match(textOn(page), /不确定有没有送到.*反馈/);
+    assert.doesNotMatch(textOn(page), /只需重试|重新生成|发送失败/);
+    assert.equal(page.description, '闪退');
+    assert.equal(page.phone, preview);
+    assert.equal(page.shots.length, 2);
+    assert.equal(page.submitted, null);
+    await page.saveBundle();
+    await page.submitBundle();
+    assert.equal(attempts, 1);
+    assert.equal(env.saved, preview.bytes);
+    env.accountSession.submitReport = send;
+    controls(page).find(button => button.label === '已核对反馈列表').press();
+    assert.equal(page.submitted, null);
+    await page.submitBundle();
+    assert.equal(page.submitted.id, 'KR-123ABC');
+    assert.equal(calls.at(-1)[3], issue === 'missing' ? '' : 'KR-7F3K2Q');
   }
 });
 

@@ -1031,6 +1031,11 @@ export class AccountService {
     try {
       return await this.transport.request(path, method, headers, body, quiet, maxAnswerBytes);
     } catch (error) {
+      // A transport timeout can follow a successful upload. Token renewal uses a different path.
+      if (path === REPORT_PATH && typeof body !== 'string' &&
+        (!(error instanceof AccountError) || error.code === 'network')) {
+        throw new AccountError('report_unconfirmed');
+      }
       if (error instanceof AccountError) {
         throw error;
       }
@@ -2029,6 +2034,7 @@ export class AccountSession {
     const body = concatBytes([utf8Encode(head), report.bytes, utf8Encode('\r\n--' + boundary + '--\r\n')]);
     const headers: Record<string, string> = { 'Content-Type': 'multipart/form-data; boundary=' + boundary };
     const response = await this.request({ method: 'POST', path: REPORT_PATH, body: body.buffer, headers, canSend });
+    if (response.status === 408 || response.status === 504) throw new AccountError('report_unconfirmed');
     if (response.status < 200 || response.status >= 300) {
       const code = readServiceFailure(response)?.error ?? '';
       if (['report_quota_exceeded', 'report_too_large', 'reports_full', 'rate_limited', 'invalid_request'].includes(code)) {
@@ -2042,9 +2048,9 @@ export class AccountSession {
     try {
       receipt = JSON.parse(response.body) as ReportReceipt | null;
     } catch {
-      throw new AccountError('invalid_request');
+      throw new AccountError('report_unconfirmed');
     }
-    if (typeof receipt?.id !== 'string' || !validReportId(receipt.id)) throw new AccountError('invalid_request');
+    if (typeof receipt?.id !== 'string' || !validReportId(receipt.id)) throw new AccountError('report_unconfirmed');
     return receipt.id;
   }
 
