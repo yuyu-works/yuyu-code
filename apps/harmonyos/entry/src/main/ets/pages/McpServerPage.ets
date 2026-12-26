@@ -5,6 +5,9 @@
 import { marketControls } from '../yuyu/YuyuMarketText';
 import {
   activeMcpTerminalNames,
+  compareMarketplaceVersions,
+  parseCommunityStandings,
+  parseMarketplaceMcpCatalog,
   formatMcpCommandLine,
   formatRelativeMcpCallTime,
   formatTerminalNameList,
@@ -17,6 +20,7 @@ import {
 } from '@yuyu/kit';
 import type {
   CommunityListingDetail,
+  MarketplaceDiscoverItem,
   McpAgentCost,
   McpCallRecord,
   McpCheck,
@@ -46,7 +50,7 @@ import { McpToolReviewSheet } from '../components/McpToolReviewSheet';
 import { TurnDots } from '../components/TurnDots';
 import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
 import type { HostWireEvent, LiveAgent } from '../state/LiveSessions';
-import { buildDetectSignInParams, parseDetectedSignIn, buildMcpStopInstanceParams, parseMarketWireEvent } from '../state/McpProtocol';
+import { mcpInstallServers, buildDetectSignInParams, parseDetectedSignIn, buildMcpStopInstanceParams, parseMarketWireEvent } from '../state/McpProtocol';
 import { MarketplaceStrings, marketplaceStrings } from '../theme/MarketplaceStrings';
 import { mcpStrings, McpStrings } from '../theme/McpStrings';
 import { DARK_PALETTE, ThemePalette } from '../theme/Palette';
@@ -60,6 +64,32 @@ type InspectorTab = 'overview' | 'tools' | 'calls' | 'logs' | 'settings';
 type ToolFilter = 'all' | 'on' | 'off' | 'held';
 type CallsRange = '1h' | '24h' | '7d';
 type RunMode = 'session' | 'folder' | 'all' | 'agent';
+
+interface McpUpdateSource {
+  listingId?: string;
+  marketplace?: McpUpdateSource;
+}
+
+interface McpVersionRead {
+  state: 'read' | 'gone' | 'failed';
+  version?: string | null;
+}
+
+interface McpRefreshParams {
+  refresh: boolean;
+}
+
+interface McpCatalogReply {
+  error?: string;
+  stale?: boolean;
+  sections?: Object[];
+  items?: Object[];
+}
+
+function comparableVersion(raw: string | null | undefined): string {
+  const value = raw?.trim().replace(/^v/i, '').split('+')[0] ?? '';
+  return /^\d+\.\d+\.\d+(-[\da-zA-Z.-]+)?$/.test(value) ? value : '';
+}
 
 function copyTextToPasteboard(text: string): void {
   try {
@@ -118,6 +148,7 @@ export struct McpServerPage {
 
   @State private tab: InspectorTab = 'overview';
   @State private loading: boolean = true;
+  @State private loadFailed: boolean = false;
   @State private server: McpLibraryServer | null = null;
   @State private check: McpCheck | undefined = undefined;
   @State private connection: McpMarketConnection | undefined = undefined;
@@ -132,6 +163,7 @@ export struct McpServerPage {
   @State private showAllTools: boolean = false;
   @State private checking: boolean = false;
   @State private saving: boolean = false;
+  @State private toggleRevision: number = 0;
   @State private errorText: string = '';
 
   // Tools tab state
@@ -139,6 +171,8 @@ export struct McpServerPage {
   @State private toolFilter: ToolFilter = 'all';
 
   // Calls tab state
+  private callsGeneration: number = 0;
+  @State private callsReadFailed: boolean = false;
   @State private callsLoading: boolean = false;
   @State private calls: McpCallRecord[] = [];
   @State private callsQuery: string = '';
@@ -204,6 +238,7 @@ export struct McpServerPage {
 
   aboutToDisappear(): void {
     this.alive = false;
+    this.callsGeneration++;
     this.loadGeneration++;
     this.resetSignIn();
     if (this.unsubEvents !== null) {
@@ -251,6 +286,11 @@ export struct McpServerPage {
   }
 
   private targetChanged(): void {
+    this.callsGeneration++;
+    this.calls = [];
+    this.callsReadFailed = false;
+    this.callsLoading = false;
+    this.expandedCallKey = '';
     this.resetSignIn();
     this.server = null;
     this.check = undefined;
@@ -261,23 +301,31 @@ export struct McpServerPage {
 
   private resetSignIn(): void {
     this.targetGeneration++;
+    this.checkingUpdates = false;
     this.confirmingFlow = false;
     this.detection = '';
     this.detectionKey = '';
     this.connectSheetOpen = false;
   }
 
+  private async readLibrary(host: string): Promise<McpLibraryServer[] | null> {
+    return mcpInstallServers(await this.store.requestHost(host, 'settings.get', null));
+  }
+
   private async loadAll(): Promise<void> {
     const generation = ++this.loadGeneration;
-    if (this.hostId.length === 0 || this.serverId.length === 0) {
+    this.loadFailed = false;
+    this.errorText = '';
+    if (!this.hostId || !this.serverId || !this.store.hostOnline(this.hostId)) {
+      this.loadFailed = true;
       this.loading = false;
       return;
     }
     this.loading = true;
-    this.errorText = '';
+    const previous = this.server;
     try {
       const results = await Promise.all([
-        this.store.fetchMcpLibraryServers(this.hostId).catch((): McpLibraryServer[] => []),
+        this.readLibrary(this.hostId),
         this.store.fetchMcpChecks(this.hostId).catch((): Record<string, McpCheck> => ({})),
         this.store.fetchMcpConnections(this.hostId).catch((): Record<string, McpMarketConnection> => ({})),
         this.store.fetchMcpInsights(this.hostId, this.serverId).catch((): McpServerInsight[] => []),
@@ -290,14 +338,22 @@ export struct McpServerPage {
         this.store.fetchMcpHeldKeys(this.hostId).catch((): Record<string, string[]> | null => null),
       ]);
       if (!this.alive || generation !== this.loadGeneration) return;
+      if (previous !== this.server || this.saving) return;
       const servers = results[0];
+      if (!servers) {
+        this.loadFailed = true;
+        return;
+      }
       const found = servers.find((s: McpLibraryServer): boolean => s.id === this.serverId) ?? null;
       if (found?.spec.url !== this.server?.spec.url || found?.spec.type !== this.server?.spec.type) {
         this.resetSignIn();
         this.saving = false;
       }
       this.server = found;
-      if (found !== null) this.syncSettingsDraft(found);
+      if (found !== null) {
+        this.syncSettingsDraft(found);
+        if (!previous && this.tab === 'calls') void this.loadCalls();
+      }
       this.check = results[1][this.serverId];
       this.connection = results[2][this.serverId];
       this.insight = results[3].find((i: McpServerInsight): boolean => i.serverId === this.serverId) ?? results[3][0] ?? null;
@@ -313,8 +369,8 @@ export struct McpServerPage {
       this.lastCallAt = latest;
       const held = results[9];
       if (held !== null) this.heldKeys = held[this.serverId] ?? [];
-    } catch (err) {
-      if (this.alive) this.errorText = err instanceof Error ? err.message : String(err);
+    } catch {
+      if (this.alive && generation === this.loadGeneration && previous === this.server) this.loadFailed = true;
     } finally {
       if (this.alive && generation === this.loadGeneration) this.loading = false;
     }
@@ -367,18 +423,27 @@ export struct McpServerPage {
   }
 
   private async loadCalls(): Promise<void> {
+    const generation = ++this.callsGeneration;
+    const host = this.hostId;
+    const id = this.serverId;
+    const failed = this.callsFailedOnly;
+    const range = this.callsRange;
+    const query = this.callsQuery;
+    const current = (): boolean => this.alive && generation === this.callsGeneration &&
+      host === this.hostId && id === this.serverId && failed === this.callsFailedOnly &&
+      range === this.callsRange && query === this.callsQuery;
     this.callsLoading = true;
+    this.callsReadFailed = false;
+    this.expandedCallKey = '';
+    this.calls = [];
     try {
-      const spanMs = this.callsRange === '1h'
-        ? 3600 * 1000
-        : (this.callsRange === '7d' ? 7 * 24 * 3600 * 1000 : 24 * 3600 * 1000);
-      const since = Date.now() - spanMs;
-      const list = await this.store.fetchMcpCalls(this.hostId, this.serverId, this.callsFailedOnly, since, this.callsQuery);
-      if (this.alive) this.calls = list;
-    } catch (err) {
-      if (this.alive) this.errorText = err instanceof Error ? err.message : String(err);
+      const spanMs = range === '1h' ? 3600 * 1000 : (range === '7d' ? 7 : 1) * 24 * 3600 * 1000;
+      const list = await this.store.fetchMcpCalls(host, id, failed, Date.now() - spanMs, query);
+      if (current()) this.calls = list;
+    } catch {
+      if (current()) this.callsReadFailed = true;
     } finally {
-      if (this.alive) this.callsLoading = false;
+      if (current()) this.callsLoading = false;
     }
   }
 
@@ -414,7 +479,10 @@ export struct McpServerPage {
       if (toastMsg !== undefined && toastMsg.length > 0) this.store.showToast(toastMsg);
       return true;
     } catch (err) {
-      if (this.alive && generation === this.targetGeneration) this.errorText = err instanceof Error ? err.message : String(err);
+      if (this.alive && generation === this.targetGeneration) {
+        this.errorText = err instanceof Error ? err.message : String(err);
+        this.toggleRevision++;
+      }
       return false;
     } finally {
       if (this.alive && generation === this.targetGeneration) this.saving = false;
@@ -422,7 +490,7 @@ export struct McpServerPage {
   }
 
   private toggleServerOn(isOn: boolean): void {
-    if (this.server === null) return;
+    if (!this.server || this.saving || this.server.on === isOn) return;
     const next = cloneServer(this.server);
     next.on = isOn;
     void this.saveServerMutation(next);
@@ -444,8 +512,8 @@ export struct McpServerPage {
     return total;
   }
 
-  private alsoInTerminalChecked(srv: McpLibraryServer): boolean {
-    return isMcpServerAlsoInTerminal(this.terminalRows, srv);
+  private alsoInTerminalChecked(): boolean {
+    return this.server !== null && isMcpServerAlsoInTerminal(this.terminalRows, this.server);
   }
 
   private openTerminalManager(): void {
@@ -455,6 +523,7 @@ export struct McpServerPage {
   }
 
   private async toggleAlsoInTerminal(nextOn: boolean): Promise<void> {
+    const generation = this.targetGeneration;
     if (this.server === null || this.saving) {
       this.terminalToggleRevision++;
       return;
@@ -468,18 +537,19 @@ export struct McpServerPage {
           this.errorText = '';
           try {
             await this.store.putMcpLibraryServers(this.hostId, [restored]);
-            if (this.alive) this.server = restored;
+            if (this.alive && generation === this.targetGeneration) this.server = restored;
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
-            if (this.alive) {
+            if (this.alive && generation === this.targetGeneration) {
               this.errorText = isUnsupportedTerminalSettingError(msg)
                 ? this.mks().installedTerminalUnsupportedHost.replace('{host}', this.hostName())
                 : msg;
             }
           } finally {
-            if (this.alive) this.saving = false;
+            if (this.alive && generation === this.targetGeneration) this.saving = false;
           }
         }
+        if (!this.alive || generation !== this.targetGeneration) return;
         this.openTerminalManager();
       }
       this.terminalToggleRevision++;
@@ -492,10 +562,10 @@ export struct McpServerPage {
     this.errorText = '';
     try {
       await this.store.putMcpLibraryServers(this.hostId, [updated]);
-      if (this.alive) this.server = updated;
+      if (this.alive && generation === this.targetGeneration) this.server = updated;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      if (this.alive) {
+      if (this.alive && generation === this.targetGeneration) {
         if (isUnsupportedTerminalSettingError(msg)) {
           const hint = this.mks().installedTerminalUnsupportedHost.replace('{host}', this.hostName());
           this.errorText = hint;
@@ -506,12 +576,20 @@ export struct McpServerPage {
         this.terminalToggleRevision++;
       }
     } finally {
-      if (this.alive) this.saving = false;
+      if (this.alive && generation === this.targetGeneration) this.saving = false;
     }
   }
 
-  private toggleTool(toolName: string): void {
-    if (this.server === null) return;
+  private toolEnabled(name: string): boolean {
+    return this.server !== null && !this.server.toolsOff.includes(name);
+  }
+
+  private toolKey(tool: McpToolInfo): string {
+    return JSON.stringify([tool.name, tool.summary, String(tool.held), String(this.toolEnabled(tool.name)), String(this.toggleRevision)]);
+  }
+
+  private toggleTool(toolName: string, isOn: boolean): void {
+    if (!this.server || this.saving || this.toolEnabled(toolName) === isOn) return;
     const next = cloneServer(this.server);
     const idx = next.toolsOff.indexOf(toolName);
     if (idx >= 0) next.toolsOff.splice(idx, 1);
@@ -526,7 +604,7 @@ export struct McpServerPage {
   }
 
   private setAgentsMode(all: boolean): void {
-    if (this.server === null) return;
+    if (!this.server || this.saving || (this.server.agents === 'all') === all) return;
     const next = cloneServer(this.server);
     if (all) {
       next.agents = 'all';
@@ -864,64 +942,64 @@ export struct McpServerPage {
 
   @State private checkingUpdates: boolean = false;
 
-  private async handleCheckUpdates(): Promise<void> {
-    if (this.checkingUpdates || this.server === null) return;
-    this.checkingUpdates = true;
-    const srv = this.server;
-    try {
-      let latestVer = '';
-      if (srv.source === 'kettu') {
-        const rawObj = srv.raw as Record<string, Object | null | undefined> | undefined;
-        const mktObj = rawObj !== undefined && typeof rawObj['marketplace'] === 'object' && rawObj['marketplace'] !== null
-          ? (rawObj['marketplace'] as Record<string, Object | null | undefined>)
-          : undefined;
-        const kettuPrefixId = srv.id.startsWith('kettu:') ? srv.id.substring(6).trim() : '';
-        const listingId = (mktObj !== undefined && typeof mktObj['listingId'] === 'string' ? mktObj['listingId'] : '') ||
-          (rawObj !== undefined && typeof rawObj['listingId'] === 'string' ? rawObj['listingId'] : '') ||
-          kettuPrefixId ||
-          srv.id;
-        if (listingId.length > 0) {
-          const detail = await this.store.fetchCommunityListing(this.hostId, listingId)
-            .catch((): CommunityListingDetail | null => null);
-          if (detail !== null && detail.version !== null && detail.version.length > 0) {
-            latestVer = detail.version;
-          }
-        }
-        if (latestVer.length === 0) {
-          const rawInstalled = await this.store.requestHost(this.hostId, 'market.communityInstalled', null)
-            .catch((): Object | null => null);
-          const rootRec = rawInstalled !== null && typeof rawInstalled === 'object'
-            ? (rawInstalled as Record<string, Object | null | undefined>)
-            : undefined;
-          const standings = rootRec !== undefined && typeof rootRec['standings'] === 'object' && rootRec['standings'] !== null
-            ? (rootRec['standings'] as Record<string, Object | null | undefined>)
-            : undefined;
-          if (standings !== undefined) {
-            const entry = (standings[listingId] ?? standings[srv.id]) as Record<string, Object | null | undefined> | undefined;
-            if (entry !== undefined && typeof entry['current'] === 'string' && entry['current'].trim().length > 0) {
-              latestVer = entry['current'].trim();
-            }
-          }
-        }
+  private async readUpdateVersion(host: string, server: McpLibraryServer): Promise<McpVersionRead> {
+    const refresh: McpRefreshParams = { refresh: true };
+    if (server.source === 'registry') {
+      const raw = await this.store.requestHost(host, 'market.catalog', refresh) as McpCatalogReply | null;
+      if (!raw || raw.error || raw.stale || (!Array.isArray(raw.sections) && !Array.isArray(raw.items))) {
+        return { state: 'failed' };
       }
-      const servers = await this.store.fetchMcpLibraryServers(this.hostId).catch((): McpLibraryServer[] => []);
-      const refreshed = servers.find((s: McpLibraryServer): boolean => s.id === this.serverId) ?? null;
-      if (refreshed !== null && this.alive) this.server = refreshed;
-      const currentVer = refreshed?.version ?? srv.version ?? '';
-      if (latestVer.length > 0 && currentVer.length > 0 && latestVer !== currentVer) {
-        this.store.showToast(
-          this.mks().installedUpdateFoundToast.replace('{version}', latestVer),
-          '',
-          undefined,
-          'sparkles',
-        );
+      const item = parseMarketplaceMcpCatalog(raw).find((row: MarketplaceDiscoverItem): boolean => row.id === server.id);
+      return { state: 'read', version: item?.version };
+    }
+    if (server.source !== 'kettu') return { state: 'read' };
+    const raw = server.raw as McpUpdateSource | undefined;
+    const listing = raw?.marketplace?.listingId || raw?.listingId || server.id.replace(/^kettu:/, '');
+    const detail = await this.store.fetchCommunityListing(host, listing).catch((): CommunityListingDetail | null => null);
+    if (detail?.state === 'gone' || detail?.state === 'taken-down') return { state: 'gone' };
+    if (detail && detail.id === listing && detail.version) return { state: 'read', version: detail.version };
+    const standings = parseCommunityStandings(await this.store.requestHost(host, 'market.communityInstalled', refresh));
+    const entry = standings.get(listing) ?? standings.get(server.id);
+    if (entry?.state === 'gone' || entry?.state === 'taken-down') return { state: 'gone' };
+    if (entry?.state === 'listed' || entry?.state === 'unlisted') return { state: 'read', version: entry.current };
+    return { state: 'failed' };
+  }
+
+  private async handleCheckUpdates(): Promise<void> {
+    if (this.checkingUpdates || !this.server || this.saving) return;
+    this.checkingUpdates = true;
+    const host = this.hostId;
+    const id = this.serverId;
+    const generation = this.targetGeneration;
+    const current = (): boolean => this.alive && generation === this.targetGeneration &&
+      host === this.hostId && id === this.serverId;
+    try {
+      const servers = await this.readLibrary(host);
+      if (!current()) return;
+      const installed = servers?.find((s: McpLibraryServer): boolean => s.id === id);
+      if (!installed) {
+        this.store.showToast(servers ? this.ms().serverRemoved : this.mks().installedUpdateCheckFailedToast);
+        return;
+      }
+      const result = await this.readUpdateVersion(host, installed);
+      if (!current()) return;
+      const latest = comparableVersion(result.version);
+      const version = comparableVersion(installed.version);
+      if (result.state === 'gone') {
+        this.store.showToast(this.mks().itemTakenDownBody);
+      } else if (result.state === 'failed') {
+        this.store.showToast(this.mks().installedUpdateCheckFailedToast);
+      } else if (!latest || !version) {
+        this.store.showToast(marketControls(this.strings.language).noComparableVersion);
+      } else if (compareMarketplaceVersions(latest, version) > 0) {
+        this.store.showToast(this.mks().installedUpdateFoundToast.replace('{version}', latest), '', undefined, 'sparkles');
       } else {
         this.store.showToast(this.mks().installedUpToDateToast, '', undefined, 'check');
       }
     } catch {
-      this.store.showToast(this.mks().installedUpdateCheckFailedToast, '', undefined, 'alert');
+      if (current()) this.store.showToast(this.mks().installedUpdateCheckFailedToast, '', undefined, 'alert');
     } finally {
-      if (this.alive) this.checkingUpdates = false;
+      if (current()) this.checkingUpdates = false;
     }
   }
 
@@ -1009,29 +1087,48 @@ export struct McpServerPage {
   }
 
   @Builder
-  private OverviewTab(srv: McpLibraryServer) {
+  private ToolToggle(name: string) {
+    Toggle({ type: ToggleType.Switch, isOn: this.toolEnabled(name) })
+      .selectedColor(this.palette.switchOn)
+      .enabled(!this.saving)
+      .onChange((isOn: boolean): void => this.toggleTool(name, isOn));
+  }
+
+  @Builder
+  private ServerToggle() {
+    // Recreate the native switch after a refused change even if the saved value did not change.
+    ForEach([this.toggleRevision], (_revision: number) => {
+      Toggle({ type: ToggleType.Switch, isOn: this.server?.on === true })
+        .selectedColor(this.palette.switchOn)
+        .enabled(!this.saving)
+        .onChange((isOn: boolean): void => this.toggleServerOn(isOn));
+    }, (revision: number): string => String(revision));
+  }
+
+  @Builder
+  private OverviewTab() {
     Column({ space: 16 }) {
       // 1. Hero card
       Column({ space: 12 }) {
         Row({ space: 14 }) {
           MarketItemTile({
             kind: 'mcp',
-            siteUrl: srv.site ?? srv.spec.url ?? '',
-            title: srv.title,
+            siteUrl: this.server!.site ?? this.server!.spec.url ?? '',
+            title: this.server!.title,
             tileSize: 64,
             palette: this.palette,
           });
           Column({ space: 5 }) {
-            Text(srv.title)
+            Text(this.server!.title)
               .fontSize(scaledFont(20, this.store.textSizeIndex))
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette.ink)
               .maxLines(2);
             Row({ space: 8 }) {
               MarketStatusPill({
-                label: this.summaryStatusLabel(srv),
-                fgColor: this.summaryStatusFg(srv),
-                bgColor: this.summaryStatusBg(srv),
+                label: this.summaryStatusLabel(this.server!),
+                fgColor: this.summaryStatusFg(this.server!),
+                bgColor: this.summaryStatusBg(this.server!),
                 textSizeIndex: this.store.textSizeIndex,
               });
               if (this.lastCallAt > 0) {
@@ -1050,7 +1147,7 @@ export struct McpServerPage {
         }
         .width('100%');
 
-        if (srv.on && this.waitsForKeys()) {
+        if (this.server!.on && this.waitsForKeys()) {
           Text(yuyuUiCopy(this.strings.language).mcpKeysHeldNote.replace('{computer}', this.hostName()))
             .fontSize(scaledFont(13.5, this.store.textSizeIndex))
             .fontColor(this.palette.ink2)
@@ -1148,12 +1245,13 @@ export struct McpServerPage {
                 maxShown: 3,
               });
             }
-            MarketRadioDot({ selected: srv.agents === 'all', palette: this.palette });
+            MarketRadioDot({ selected: this.server!.agents === 'all', palette: this.palette });
           }
           .width('100%')
           .padding({ left: 16, right: 16, top: 13, bottom: 13 })
+          .enabled(!this.saving)
           .onClick((): void => {
-            if (srv.agents !== 'all') this.setAgentsMode(true);
+            this.setAgentsMode(true);
           });
 
           Column().width('100%').height(0.5).backgroundColor(this.palette.lineSubtle).margin({ left: 16 });
@@ -1170,15 +1268,16 @@ export struct McpServerPage {
             }
             .alignItems(HorizontalAlign.Start)
             .layoutWeight(1);
-            MarketRadioDot({ selected: srv.agents !== 'all', palette: this.palette });
+            MarketRadioDot({ selected: this.server!.agents !== 'all', palette: this.palette });
           }
           .width('100%')
           .padding({ left: 16, right: 16, top: 13, bottom: 13 })
+          .enabled(!this.saving)
           .onClick((): void => {
-            if (srv.agents === 'all') this.setAgentsMode(false);
+            this.setAgentsMode(false);
           });
 
-          if (srv.agents !== 'all') {
+          if (this.server!.agents !== 'all') {
             ForEach(this.hostAgents(), (ag: LiveAgent) => {
               Column().width('100%').height(0.5).backgroundColor(this.palette.lineSubtle).margin({ left: 54 });
               Row({ space: 10 }) {
@@ -1210,6 +1309,7 @@ export struct McpServerPage {
               }
               .width('100%')
               .padding({ left: 16, right: 16, top: 10, bottom: 10 })
+              .enabled(!this.saving)
               .onClick((): void => this.toggleAgent(ag.id));
             }, (ag: LiveAgent): string => ag.id);
           }
@@ -1253,20 +1353,20 @@ export struct McpServerPage {
             });
 
             if (this.terminalToggleRevision % 2 === 0) {
-              Toggle({ type: ToggleType.Switch, isOn: this.alsoInTerminalChecked(srv) })
+              Toggle({ type: ToggleType.Switch, isOn: this.alsoInTerminalChecked() })
                 .selectedColor(this.palette.switchOn)
                 .enabled(!this.saving)
                 .onChange((isOn: boolean): void => {
-                  if (isOn !== this.alsoInTerminalChecked(srv)) {
+                  if (isOn !== this.alsoInTerminalChecked()) {
                     void this.toggleAlsoInTerminal(isOn);
                   }
                 });
             } else {
-              Toggle({ type: ToggleType.Switch, isOn: this.alsoInTerminalChecked(srv) })
+              Toggle({ type: ToggleType.Switch, isOn: this.alsoInTerminalChecked() })
                 .selectedColor(this.palette.switchOn)
                 .enabled(!this.saving)
                 .onChange((isOn: boolean): void => {
-                  if (isOn !== this.alsoInTerminalChecked(srv)) {
+                  if (isOn !== this.alsoInTerminalChecked()) {
                     void this.toggleAlsoInTerminal(isOn);
                   }
                 });
@@ -1312,7 +1412,7 @@ export struct McpServerPage {
                     .fontSize(scaledFont(14, this.store.textSizeIndex))
                     .fontFamily(MONO_FONT_FAMILY)
                     .fontWeight(FontWeight.Medium)
-                    .fontColor(srv.toolsOff.indexOf(tool.name) >= 0 ? this.palette.ink3 : this.palette.ink)
+                    .fontColor(!this.toolEnabled(tool.name) ? this.palette.ink3 : this.palette.ink)
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis });
                   if (tool.summary.length > 0) {
@@ -1326,17 +1426,12 @@ export struct McpServerPage {
                 .alignItems(HorizontalAlign.Start)
                 .layoutWeight(1);
 
-                Toggle({ type: ToggleType.Switch, isOn: srv.toolsOff.indexOf(tool.name) < 0 })
-                  .selectedColor(this.palette.switchOn)
-                  .onChange((isOn: boolean): void => {
-                    const currentlyOn = srv.toolsOff.indexOf(tool.name) < 0;
-                    if (isOn !== currentlyOn) this.toggleTool(tool.name);
-                  });
+                this.ToolToggle(tool.name);
               }
               .width('100%')
               .padding({ left: 16, right: 16, top: 10, bottom: 10 })
               .alignItems(VerticalAlign.Center);
-            }, (tool: McpToolInfo): string => tool.name);
+            }, (tool: McpToolInfo): string => this.toolKey(tool));
 
             if (this.totalToolCount() > 6) {
               Column().width('100%').height(0.5).backgroundColor(this.palette.lineSubtle).margin({ left: 16 });
@@ -1440,7 +1535,7 @@ export struct McpServerPage {
         }
         .width('100%')
         .alignItems(HorizontalAlign.Start);
-      } else if (this.configuredKeys.length > 0 || srv.spec.headers.length > 0 || srv.spec.env.length > 0) {
+      } else if (this.configuredKeys.length > 0 || this.server!.spec.headers.length > 0 || this.server!.spec.env.length > 0) {
         Row({ space: 10 }) {
           YuyuIcon({ icon: 'lock', iconSize: 16, tint: this.palette.ink2 });
           Text(this.mks().mcpEditKeys)
@@ -1474,23 +1569,19 @@ export struct McpServerPage {
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette.ink)
               .layoutWeight(1);
-            Toggle({ type: ToggleType.Switch, isOn: srv.on })
-              .selectedColor(this.palette.switchOn)
-              .onChange((isOn: boolean): void => {
-                if (isOn !== srv.on) this.toggleServerOn(isOn);
-              });
+            this.ServerToggle();
           }
           .width('100%')
           .padding({ left: 16, right: 16, top: 12, bottom: 12 });
 
-          if ((srv.version ?? '').length > 0) {
+          if ((this.server!.version ?? '').length > 0) {
             Column().width('100%').height(0.5).backgroundColor(this.palette.lineSubtle).margin({ left: 16 });
             Row() {
               Text(this.mks().itemFactVersion)
                 .fontSize(scaledFont(14.5, this.store.textSizeIndex))
                 .fontColor(this.palette.ink2)
                 .layoutWeight(1);
-              Text(srv.version ?? '')
+              Text(this.server!.version ?? '')
                 .fontSize(scaledFont(14.5, this.store.textSizeIndex))
                 .fontColor(this.palette.ink3);
             }
@@ -1500,12 +1591,12 @@ export struct McpServerPage {
 
           Column().width('100%').height(0.5).backgroundColor(this.palette.lineSubtle).margin({ left: 16 });
           Row({ space: 10 }) {
-            Text(srv.spec.type === 'stdio' ? this.ms().commandLabel : this.ms().endpointLabel)
+            Text(this.server!.spec.type === 'stdio' ? this.ms().commandLabel : this.ms().endpointLabel)
               .fontSize(scaledFont(14, this.store.textSizeIndex))
               .fontColor(this.palette.ink2);
-            Text(srv.spec.type === 'stdio'
-              ? formatMcpCommandLine(srv.spec.command ?? '', srv.spec.args)
-              : (srv.spec.url ?? ''))
+            Text(this.server!.spec.type === 'stdio'
+              ? formatMcpCommandLine(this.server!.spec.command ?? '', this.server!.spec.args)
+              : (this.server!.spec.url ?? ''))
               .fontSize(scaledFont(12.5, this.store.textSizeIndex))
               .fontFamily(MONO_FONT_FAMILY)
               .fontColor(this.palette.ink3)
@@ -1517,7 +1608,7 @@ export struct McpServerPage {
           .width('100%')
           .padding({ left: 16, right: 16, top: 13, bottom: 13 });
 
-          if (this.onViewInDiscover !== undefined && (srv.source === 'registry' || srv.source === 'kettu')) {
+          if (this.onViewInDiscover !== undefined && (this.server!.source === 'registry' || this.server!.source === 'kettu')) {
             Column().width('100%').height(0.5).backgroundColor(this.palette.lineSubtle).margin({ left: 16 });
             Row({ space: 10 }) {
               Text(this.mks().installedViewInDiscover)
@@ -1529,7 +1620,7 @@ export struct McpServerPage {
             .width('100%')
             .padding({ left: 16, right: 14, top: 13, bottom: 13 })
             .onClick((): void => {
-              if (this.onViewInDiscover !== undefined) this.onViewInDiscover(srv.id);
+              if (this.server) this.onViewInDiscover?.(this.server.id);
             });
           }
         }
@@ -1562,7 +1653,7 @@ export struct McpServerPage {
   }
 
   @Builder
-  private ToolsTab(srv: McpLibraryServer) {
+  private ToolsTab() {
     Column({ space: 10 }) {
       if (mcpToolChangesHeld(this.toolChanges)) {
         Row({ space: 10 }) {
@@ -1660,9 +1751,7 @@ export struct McpServerPage {
                 .borderRadius(8)
                 .onClick((): void => { this.reviewSheetOpen = true; });
             } else {
-              Toggle({ type: ToggleType.Switch, isOn: srv.toolsOff.indexOf(tool.name) < 0 })
-                .selectedColor(this.palette.switchOn)
-                .onChange((_isOn: boolean): void => this.toggleTool(tool.name));
+              this.ToolToggle(tool.name);
             }
           }
           .width('100%')
@@ -1670,7 +1759,7 @@ export struct McpServerPage {
           .borderRadius(12)
           .backgroundColor(this.palette.card)
           .border({ width: 0.5, color: this.palette.line });
-        }, (tool: McpToolInfo): string => `${tool.name}:${srv.toolsOff.indexOf(tool.name) < 0}:${tool.held === true}`);
+        }, (tool: McpToolInfo): string => this.toolKey(tool));
       }
     }
     .width('100%');
@@ -1729,6 +1818,10 @@ export struct McpServerPage {
         .width('100%')
         .padding({ top: 32, bottom: 32 })
         .alignItems(HorizontalAlign.Center);
+      } else if (this.callsReadFailed || !this.store.hostOnline(this.hostId)) {
+        Text(this.store.hostOnline(this.hostId) ? marketControls(this.strings.language).callsReadFailed
+          : marketControls(this.strings.language).installOffline).fontColor(this.palette.ink2);
+        Button(this.ms().retry).onClick((): void => { void this.loadCalls(); });
       } else if (this.calls.length === 0) {
         Text(this.ms().callsEmpty)
           .fontSize(scaledFont(13.5, this.store.textSizeIndex))
@@ -1780,7 +1873,7 @@ export struct McpServerPage {
             const k = `${call.at}:${idx}`;
             this.expandedCallKey = this.expandedCallKey === k ? '' : k;
           });
-        }, (call: McpCallRecord, idx: number): string => `${call.at}:${call.tool}:${idx}:${this.expandedCallKey}`);
+        }, (call: McpCallRecord, idx: number): string => `${this.callsGeneration}:${call.at}:${call.tool}:${idx}:${this.expandedCallKey}`);
       }
     }
     .width('100%');
@@ -1856,7 +1949,7 @@ export struct McpServerPage {
   }
 
   @Builder
-  private SettingsTab(srv: McpLibraryServer) {
+  private SettingsTab() {
     Column({ space: 12 }) {
       // Enabled switch
       Row({ space: 10 }) {
@@ -1865,9 +1958,7 @@ export struct McpServerPage {
           .fontWeight(FontWeight.Medium)
           .fontColor(this.palette.ink)
           .layoutWeight(1);
-        Toggle({ type: ToggleType.Switch, isOn: srv.on })
-          .selectedColor(this.palette.switchOn)
-          .onChange((isOn: boolean): void => this.toggleServerOn(isOn));
+        this.ServerToggle();
       }
       .width('100%')
       .padding(14)
@@ -1883,7 +1974,7 @@ export struct McpServerPage {
           .fontColor(this.palette.ink3)
           .width('100%');
 
-        if (srv.spec.type === 'stdio') {
+        if (this.server!.spec.type === 'stdio') {
           Text(this.ms().commandLineLabel)
             .fontSize(scaledFont(12, this.store.textSizeIndex))
             .fontColor(this.palette.ink3)
@@ -2033,7 +2124,7 @@ export struct McpServerPage {
       // Remove server
       if (this.confirmRemove) {
         Column({ space: 8 }) {
-          Text(this.ms().removeServerConfirm.replace('{name}', srv.title))
+          Text(this.ms().removeServerConfirm.replace('{name}', this.server!.title))
             .fontSize(scaledFont(13.5, this.store.textSizeIndex))
             .fontColor(this.palette.danger)
             .width('100%');
@@ -2114,6 +2205,7 @@ export struct McpServerPage {
         .width(40)
         .height(40)
         .backgroundColor(this.palette.card)
+        .enabled(this.server !== null)
         .bindMenu(this.OverflowMenu);
       }
       .width('100%')
@@ -2129,6 +2221,16 @@ export struct McpServerPage {
           .width('100%');
       }
 
+      if (this.loadFailed) {
+        Column({ space: 12 }) {
+          Text(this.store.hostOnline(this.hostId) ? marketControls(this.strings.language).serverChanged
+            : marketControls(this.strings.language).installOffline)
+            .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink2)
+            .textAlign(TextAlign.Center);
+          Button(this.ms().retry).onClick((): void => { void this.loadAll(); });
+        }.width('100%').padding(20);
+      }
+
       if (this.loading && this.server === null) {
         Column() {
           TurnDots({ phase: 'read', color: this.palette.control, dotGridSize: 22 });
@@ -2140,15 +2242,15 @@ export struct McpServerPage {
         Scroll() {
           Column() {
             if (this.tab === 'overview') {
-              this.OverviewTab(this.server);
+              this.OverviewTab();
             } else if (this.tab === 'tools') {
-              this.ToolsTab(this.server);
+              this.ToolsTab();
             } else if (this.tab === 'calls') {
               this.CallsTab();
             } else if (this.tab === 'logs') {
               this.LogsTab();
             } else {
-              this.SettingsTab(this.server);
+              this.SettingsTab();
             }
           }
           .width('100%')
@@ -2158,6 +2260,9 @@ export struct McpServerPage {
         .width('100%')
         .layoutWeight(1)
         .scrollBar(BarState.Off);
+      } else if (!this.loadFailed) {
+        Text(this.ms().serverRemoved).fontColor(this.palette.ink2)
+          .textAlign(TextAlign.Center).width('100%').layoutWeight(1);
       }
 
       // Separate zero-size sheet anchors
