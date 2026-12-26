@@ -93,13 +93,16 @@ export async function asrFrame(gzip: ChannelCompression, sequence: number, data:
   return bytes;
 }
 
-export function asrFailure(code: number, detail: string = ''): AsrFailure {
+export function asrFailure(code: number, detail: string = '', http: number = 0): AsrFailure {
+  if (http === 401 || http === 403) return 'credentials';
+  if (http === 402 || http === 429) return 'quota';
+  if (http === 408) return 'network';
   if (code === 408 || code === 45000081) return 'network';
   if (code === 55000031) return 'server';
   if (code === 402 || code === 429 ||
     /quota|balance|arrears|overdue|exhausted|insufficient|concurren|rate limit|too many requests|qps|额度|余额|欠费|超限|并发|配额/i.test(detail)) return 'quota';
   if (code === 401 || code === 403 ||
-    /auth|forbidden|invalid key|api[ -]key|access key|token|app key|appid|signature|permission|resource not granted|resource id|鉴权|认证|密钥|无权限/i.test(detail)) return 'credentials';
+    /auth|forbidden|invalid key|api[ -]key|access key|token|app key|app ?id|signature|permission|resource not granted|resource id|鉴权|认证|密钥|无权限/i.test(detail)) return 'credentials';
   if (code === 45000001 || code === 45000002 || code === 45000151) return 'audio';
   return 'server';
 }

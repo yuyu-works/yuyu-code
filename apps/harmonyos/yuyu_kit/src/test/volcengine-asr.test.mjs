@@ -119,7 +119,8 @@ function socketFixture(status, matches = true) {
       const nonce = /Sec-WebSocket-Key: (\S+)/.exec(sent[0].toString())[1];
       const accept = createHash('sha1').update(nonce + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
       const headers = status === 101 ? 'Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ' + accept :
-        'Location: https://other.invalid/\r\nX-Api-Message: fake-key';
+        'Location: https://other.invalid/\r\nX-Api-Message: fake-key' +
+        ([401, 429].includes(status) ? '\r\nX-Api-Status-Code: 45000001' : '');
       handlers.message({ message: new TextEncoder().encode('HTTP/1.1 ' + status + ' Result\r\n' + headers + '\r\n\r\n').buffer });
     },
   };

@@ -35,7 +35,7 @@ export class HarmonyAsrSocket {
       if (!head) continue;
       if (head.status !== 101) {
         const code = Number(head.headers['x-api-status-code']) || head.status;
-        throw new AsrError(asrFailure(code, head.headers['x-api-message']));
+        throw new AsrError(asrFailure(code, head.headers['x-api-message'], head.status));
       }
       if (head.bodyStart > 16384 || !isWebSocketUpgrade(this.rest.subarray(0, head.bodyStart), accept)) break;
       this.rest = this.rest.slice(head.bodyStart);
