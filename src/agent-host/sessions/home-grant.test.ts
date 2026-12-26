@@ -50,6 +50,7 @@ describe('remote work grant lifetime', () => {
     vi.advanceTimersByTime(4_999)
     expect(grant.summary('work')).toEqual({ botGrantCheck: sent[0] })
     vi.advanceTimersByTime(1)
+    expect(grant.summary('work')).toEqual({})
     expect(await waiting).toBe(false)
     const skipped = grant.ask('work')
     expect(sent).toHaveLength(1)
