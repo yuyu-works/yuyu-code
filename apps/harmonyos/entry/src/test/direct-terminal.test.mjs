@@ -13,7 +13,7 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
 const info = (id, projectPath = '/p') => protocol.parseTerminalInfoFull({ id, projectPath, title: id });
 
 function surfaces(options = {}) {
-  const created = [], listed = [], deviceCalls = [], toasts = [], prompts = [];
+  const created = [], guards = [], listed = [], deviceCalls = [], toasts = [], prompts = [];
   let connection, tell, closed = 0;
   const kept = options.kept ?? {};
   const prefs = load('state/AppearancePrefs.ets', { preferences: { getPreferencesSync: () => ({
@@ -52,14 +52,18 @@ function surfaces(options = {}) {
       listed.push(protocol.buildTerminalsListParams(project));
       return options.list?.() ?? [];
     },
-    terminalCreate: async (...args) => { created.push(args); return options.create?.() ?? info('new', args[1]); },
+    terminalCreate: async (...args) => {
+      created.push(args.slice(0, 5));
+      guards.push(args[5]);
+      return options.create?.() ?? info('new', args[1]);
+    },
   };
   const page = open(SurfacesPage, {
     store, hostId: 'h', projectPath: options.project ?? '', language: 'en', palette: {},
     terminalOnly: !options.session, sessionId: options.session ?? '', initialFocus: 'terminal',
     onClose: () => { closed++; },
   });
-  return { page, kept, created, listed, deviceCalls, toasts, prompts, security, closed: () => closed,
+  return { page, kept, created, guards, listed, deviceCalls, toasts, prompts, security, closed: () => closed,
     reconnect: () => connection('h'), event: (type, data) => tell('h', { type, raw: { type, ...data } }) };
 }
 
@@ -365,4 +369,178 @@ test('an old attach reply cannot replace the active terminal replay', async () =
   late.resolve('stale');
   await pending;
   assert.equal(page.emulator.plainLines()[0], 'active');
+});
+
+test('a queued create checks the page, computer, project and lock again before its first send', async () => {
+  const wait = Promise.withResolvers();
+  const view = surfaces({ project: '/p', create: () => wait.promise });
+  await tick();
+  const current = view.guards[0];
+  assert.equal(typeof current, 'function');
+  assert.equal(current(), true);
+  view.page.hostId = 'other';
+  assert.equal(current(), false);
+  view.page.hostId = 'h';
+  view.page.projectPath = '/other';
+  assert.equal(current(), false);
+  view.page.projectPath = '/p';
+  view.security.locked = true;
+  assert.equal(current(), false);
+  view.security.locked = false;
+  view.page.locked = true;
+  assert.equal(current(), false);
+  view.page.locked = false;
+  view.page.aboutToDisappear();
+  assert.equal(current(), false);
+  wait.resolve(null);
+});
+
+test('an uncertain create refreshes the list before offering a manual retry, even after reconnect', async () => {
+  for (const reason of ['host_restarted', 'Request cancelled']) {
+    const again = Promise.withResolvers();
+    let count = 0;
+    const view = surfaces({ list: () => ++count === 1 ? [] : again.promise,
+      create: async () => { throw new Error(reason); } });
+    await tick();
+    assert.equal(view.listed.length, 2);
+    assert.equal(view.page.listReady, false);
+    await view.page.createNewTerminal();
+    assert.equal(view.created.length, 1);
+    again.resolve([]);
+    await tick();
+    view.reconnect();
+    await tick();
+    assert.equal(view.created.length, 1);
+    assert.equal(view.page.listReady, true);
+    assert.match(view.toasts.join(' '), /may have run|could not confirm/i);
+    assert.ok(!view.toasts.includes(reason));
+    assert.ok(textOn(view.page).includes('New terminal'));
+  }
+});
+
+test('queued input and interrupt stay on their original computer and report uncertain results', async () => {
+  for (const interrupt of [false, true]) {
+    const pending = Promise.withResolvers();
+    let current;
+    const view = surfaces({ list: () => [info('t')] });
+    await tick();
+    const { TerminalPage } = load('pages/TerminalPage.ets', { ...kit, ...protocol });
+    const page = Object.assign(new TerminalPage.struct(), {
+      hostId: 'h', terminalId: 't', locked: false, store: {
+        terminalInput: (_h, _id, _text, guard) => { current = guard; return pending.promise; },
+      },
+      onWriteUnconfirmed: () => view.page.writeUnconfirmed(),
+    });
+    if (interrupt) page.sendInterrupt();
+    else page.sendInput('queued');
+    await tick();
+    assert.equal(current(), true);
+    page.hostId = 'other';
+    assert.equal(current(), false, 'input must not move to a different computer');
+    page.hostId = 'h';
+    page.terminalId = 'other';
+    assert.equal(current(), false);
+    page.terminalId = 't';
+    pending.reject(new Error('host_restarted'));
+    await tick();
+    assert.equal(view.listed.length, 2);
+    assert.match(view.toasts.join(' '), /may have run|could not confirm/i);
+    assert.deepEqual(view.created, []);
+  }
+});
+
+test('file menu creation checks its active session and waits for a fresh list on a lost reply', async () => {
+  const sent = Promise.withResolvers(), list = Promise.withResolvers(), notices = [], reads = [];
+  let guard;
+  const { SessionPanelSheet } = load('components/SessionPanelSheets.ets', {
+    ...kit, ...protocol, terminalPageText, rawSessionIdOf: id => id.split('/')[1],
+  });
+  const panel = open(SessionPanelSheet, {
+    hostIdOverride: 'h', projectPathOverride: '/work', sessionId: 'h/s', panel: 'files', strings: { language: 'zh-CN' },
+    store: {
+      listProjectFiles: async () => ({ paths: [], truncated: false }),
+      terminalCreate: (...args) => { guard = args[5]; return sent.promise; },
+      listTerminalsFull: (...args) => { reads.push(args); return list.promise; },
+      showToast: text => notices.push(text),
+    },
+  });
+  const pending = panel.createAndOpenTerminal('src');
+  assert.equal(typeof guard, 'function');
+  assert.ok(guard());
+  panel.sessionId = 'h/other';
+  assert.equal(guard(), false);
+  panel.sessionId = 'h/s';
+  sent.reject(new Error('host_restarted'));
+  await tick();
+  assert.deepEqual(reads, [['h', '/work']]);
+  assert.match(notices[0], /不确定有没有执行/);
+  assert.equal(panel.surfaceBusy, true);
+  list.resolve([info('t', '/work')]);
+  await pending;
+  assert.equal(panel.surfaceBusy, false);
+  panel.aboutToDisappear();
+  assert.equal(guard(), false);
+});
+
+test('a session also waits for its refreshed list after an uncertain terminal write', async () => {
+  const wait = Promise.withResolvers();
+  const options = { project: '/p', session: 'h/s', list: () => [info('one')] };
+  const view = surfaces(options);
+  await tick();
+  options.list = () => wait.promise;
+  view.page.writeUnconfirmed();
+  await view.page.createNewTerminal();
+  assert.equal(view.created.length, 0);
+  wait.resolve([info('one')]);
+  await tick();
+  await view.page.createNewTerminal();
+  assert.equal(view.created.length, 1);
+});
+
+test('AppStore passes both terminal guards down to the client and rechecks app and host state', async () => {
+  const { openApp } = await import('./app-store.mjs');
+  const { store } = openApp(new Map(), protocol);
+  const guards = [];
+  store.hosts[0].terminalAllowed = true;
+  store.clients.get('h1').call = async (request, _upload, current) => {
+    guards.push([request.method, current]);
+    return { result: null };
+  };
+  let visible = true;
+  await store.terminalCreate('h1', '/p', 80, 24, undefined, () => visible);
+  await store.terminalInput('h1', 't', 'x', () => visible);
+  assert.deepEqual(guards.map(([method]) => method), ['terminals.create', 'terminals.input']);
+  for (const [, current] of guards) {
+    assert.equal(typeof current, 'function');
+    assert.equal(current(), true);
+    visible = false;
+    assert.equal(current(), false);
+    visible = true;
+    store.desktopLocked = true;
+    assert.equal(current(), false);
+    store.desktopLocked = false;
+    store.hosts[0].terminalAllowed = false;
+    assert.equal(current(), false);
+    store.hosts[0].terminalAllowed = true;
+  }
+});
+
+test('a failed refresh after an unconfirmed write offers list retry instead of a second write', async () => {
+  for (const session of ['', 'h/s']) {
+    const options = { session, project: '/p', list: () => [info('one')] };
+    const view = surfaces(options);
+    await tick();
+    options.list = () => { throw new Error('host_restarted'); };
+    view.page.writeUnconfirmed();
+    await tick();
+    assert.ok(textOn(view.page).includes('Retry'), 'the list can be retried');
+    assert.ok(!textOn(view.page).includes('host_restarted'));
+    await view.page.createNewTerminal();
+    assert.equal(view.created.length, 0);
+    options.list = () => [];
+    await view.page.reloadAll(false);
+    assert.equal(view.created.length, 0);
+    await view.page.createNewTerminal();
+    assert.equal(view.created.length, 1);
+  }
 });

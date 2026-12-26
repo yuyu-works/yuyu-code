@@ -33,6 +33,7 @@ import { parseMobileDeviceWireEvent } from '../state/MobileDeviceProtocol';
 import {
   buildTerminalsRevokeAccessParams,
   parseTerminalWireEvent,
+  terminalWriteUnconfirmed,
 } from '../state/TerminalProtocol';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
@@ -58,6 +59,7 @@ let surfacesDeviceWatchSeq: number = 0;
 let terminalLeftAt: number = 0;
 // A new route may list the same computer before the previous route's create has reached it.
 const openingTerminals: Map<string, Promise<void>> = new Map();
+const unconfirmedCreates: Set<string> = new Set();
 
 function rawIdFromFullSession(fullSessionId: string): string {
   const idx = fullSessionId.indexOf('/');
@@ -102,6 +104,7 @@ export struct SurfacesPage {
   private unsubConnection: (() => void) | null = null;
   private reloadVersion: number = 0;
   private firstHandled: boolean = false;
+  private checkingWrite: boolean = false;
   private pendingChanges: Map<string, TerminalInfoFull | null> = new Map();
   private lockMachine: TerminalLockMachine = new TerminalLockMachine();
   private terminalPresent: boolean = false;
@@ -149,6 +152,8 @@ export struct SurfacesPage {
   onHostChanged(): void {
     if (!this.isOnScreen) return;
     this.firstHandled = false;
+    this.checkingWrite = false;
+    this.loadError = '';
     this.keptFolder = undefined;
     this.home = undefined;
     this.terminals = [];
@@ -394,6 +399,14 @@ export struct SurfacesPage {
     return terminalStartFolder(this.home, this.store.projectsForHost(this.hostId), this.keptFolder);
   }
 
+  private writeUnconfirmed(): void {
+    this.firstHandled = true;
+    this.listReady = false;
+    this.checkingWrite = true;
+    this.store.showToast(terminalPageText(this.language).unconfirmed);
+    void this.reloadAll(false);
+  }
+
   private openFirst(): void {
     if (!this.terminalOnly || this.firstHandled || !this.listReady || this.busy || this.locked ||
       !this.terminalPresent || this.appLocked() || !this.terminalAllowed() || !this.store.hostOnline(this.hostId)) return;
@@ -446,10 +459,18 @@ export struct SurfacesPage {
       this.keptFolder = this.startFolder();
       if (this.selectedTerminal() === null) this.pickDefaultSelection();
       if (this.terminals.length > 0) this.firstHandled = true;
+      if (unconfirmedCreates.delete(host)) {
+        this.firstHandled = true;
+        this.store.showToast(terminalPageText(this.language).unconfirmed);
+      }
+      this.checkingWrite = false;
       this.listReady = true;
       this.openFirst();
     } catch (err) {
-      if (version === this.reloadVersion) this.loadError = err instanceof Error ? err.message : String(err);
+      if (version === this.reloadVersion) {
+        this.loadError = terminalWriteUnconfirmed(err) ? terminalPageText(this.language).unconfirmed
+          : (err instanceof Error ? err.message : String(err));
+      }
     } finally {
       if (version === this.reloadVersion) {
         this.pendingChanges.clear();
@@ -466,17 +487,24 @@ export struct SurfacesPage {
       return;
     }
     if (applyInitialFocus) this.loading = true;
+    this.loadError = '';
     try {
       const results = await Promise.all([
         this.store.listTerminalsFull(this.hostId, this.projectPath.length > 0 ? this.projectPath : undefined)
-          .catch((): TerminalInfoFull[] => []),
+          .catch((): null => null),
         this.store.listMobileDevicesFull(this.hostId)
           .catch((): MobileDeviceInfo[] => []),
         this.store.fetchDevicesEnvironment(this.hostId)
           .catch((): MobileDeviceEnvironment | null => null),
       ]);
       if (version !== this.reloadVersion) return;
-      this.terminals = results[0];
+      if (results[0] === null && this.checkingWrite) {
+        this.loadError = terminalPageText(this.language).unconfirmed;
+        return;
+      }
+      this.terminals = results[0] ?? [];
+      this.checkingWrite = false;
+      this.listReady = true;
       this.devices = results[1];
       this.environment = results[2];
       if (applyInitialFocus || this.selectedKind === 'none') {
@@ -533,13 +561,19 @@ export struct SurfacesPage {
   }
 
   private async createNewTerminal(): Promise<void> {
-    if (this.busy || !this.isOnScreen || !this.foreground || this.appLocked()) return;
-    if (this.terminalOnly && (!this.listReady || !this.terminalAllowed() || !this.store.hostOnline(this.hostId))) return;
+    if (this.busy || !this.listReady || !this.isOnScreen || !this.foreground || this.appLocked()) return;
+    if (!this.terminalAllowed() || !this.store.hostOnline(this.hostId)) return;
     if (this.locked && (this.terminalOnly || this.selectedKind === 'terminal')) return;
     const host = this.hostId;
     const project = this.projectPath;
     const folder = this.terminalOnly ? this.startFolder() : project;
     if (!folder) return;
+    const session = this.sessionId;
+    const lock = this.lockMachine;
+    const current = (): boolean => this.isOnScreen && this.hostId === host && this.projectPath === project &&
+      this.sessionId === session;
+    const canSend = (): boolean => current() && this.foreground && !this.appLocked() && !this.locked &&
+      lock === this.lockMachine && this.terminalAllowed() && this.store.hostOnline(host) && this.startFolder() === folder;
     this.firstHandled = true;
     this.busy = true;
     this.addSheetOpen = false;
@@ -550,8 +584,9 @@ export struct SurfacesPage {
         80,
         24,
         this.rawSessionId().length > 0 ? this.rawSessionId() : undefined,
+        canSend,
       );
-      if (!this.isOnScreen || host !== this.hostId || project !== this.projectPath) return;
+      if (!current()) return;
       if (created !== null) {
         if (this.terminalOnly && !this.listReady) this.pendingChanges.set(created.id, created);
         const exists = this.terminals.some((t: TerminalInfoFull): boolean => t.id === created.id);
@@ -560,7 +595,12 @@ export struct SurfacesPage {
         this.selectedId = created.id;
       }
     } catch (err) {
-      this.store.showToast(err instanceof Error ? err.message : String(err));
+      if (terminalWriteUnconfirmed(err)) {
+        if (current()) this.writeUnconfirmed();
+        else unconfirmedCreates.add(host);
+      } else if (current()) {
+        this.store.showToast(err instanceof Error ? err.message : String(err));
+      }
     } finally {
       if (host === this.hostId && project === this.projectPath) this.busy = false;
     }
@@ -1022,6 +1062,12 @@ export struct SurfacesPage {
       } else if (this.loading) {
         Column() { TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 22 }); }
           .layoutWeight(1).width('100%').justifyContent(FlexAlign.Center);
+      } else if (!this.locked && this.loadError.length > 0) {
+        Column({ space: 12 }) {
+          Text(this.loadError).fontColor(this.palette.danger);
+          Button(terminalPageText(this.language).retry)
+            .onClick((): void => { void this.reloadAll(false); });
+        }.layoutWeight(1).width('100%').padding(20).justifyContent(FlexAlign.Center);
       } else if (this.selectedKind === 'terminal' && this.selectedTerminal() !== null) {
         Column() {
           TerminalPage({
@@ -1031,7 +1077,9 @@ export struct SurfacesPage {
             locked: this.locked,
             unlockError: this.unlockError,
             onUnlock: (): void => { void this.unlockTerminal(false); },
-            canInput: (): boolean => this.terminalPresent && !this.locked && !this.appLocked() &&
+            onWriteUnconfirmed: (): void => this.writeUnconfirmed(),
+            canInput: (): boolean => this.listReady && this.terminalPresent &&
+              !this.locked && !this.appLocked() &&
               this.store.hostOnline(this.hostId) && this.terminalAllowed(),
             fontSize: this.fontSize,
             initialInfo: this.selectedTerminal(),
@@ -1081,10 +1129,6 @@ export struct SurfacesPage {
             Text(this.unlockError || this.copy().terminalLockedHint).fontColor(this.palette.ink2);
             Button(this.copy().unlock).fontColor(this.palette.onFill).backgroundColor(this.palette.control)
               .onClick((): void => { void this.unlockTerminal(false); });
-          } else if (this.loadError.length > 0) {
-            Text(this.loadError).fontColor(this.palette.danger);
-            Button(terminalPageText(this.language).retry)
-              .onClick((): void => { void this.reloadAll(false); });
           } else if (this.busy) {
             TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 22 });
           } else if (this.startFolder()) {

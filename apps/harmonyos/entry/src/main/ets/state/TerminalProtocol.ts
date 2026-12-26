@@ -78,6 +78,12 @@ export function parseTerminalInfoFull(raw: unknown): TerminalInfoFull | null {
   };
 }
 
+// HostLink cancels one-shot writes on drop. HostSessions also rejects pending calls on a fresh session.
+export function terminalWriteUnconfirmed(error: unknown): boolean {
+  const reason = error instanceof Error ? error.message : str(error);
+  return reason === 'host_restarted' || reason === 'Request cancelled' || obj(error)?.code === 'host_restarted';
+}
+
 export function parseTerminalInfoList(raw: unknown): TerminalInfoFull[] {
   if (!Array.isArray(raw)) throw new Error('Malformed terminal list');
   const out: TerminalInfoFull[] = [];

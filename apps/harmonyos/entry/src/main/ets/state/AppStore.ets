@@ -14714,12 +14714,18 @@ export class AppStore implements BotGrantLabelStore {
     return parseTerminalInfoList(raw);
   }
 
+  private canWriteTerminal(hostId: string): boolean {
+    return this.foreground && !this.isAppLocked() && this.hostOnline(hostId) &&
+      this.hostById(hostId)?.terminalAllowed === true;
+  }
+
   async terminalCreate(
     hostId: string,
     projectPath: string,
     cols: number,
     rows: number,
-    sessionId?: string,
+    sessionId: string | undefined,
+    canSend: () => boolean,
     folder?: string,
     commandText?: string,
     commandRun: boolean = false,
@@ -14728,6 +14734,7 @@ export class AppStore implements BotGrantLabelStore {
       hostId,
       'terminals.create',
       buildTerminalsCreateParams(projectPath, cols, rows, sessionId, folder, commandText, commandRun),
+      undefined, (): boolean => this.canWriteTerminal(hostId) && canSend(),
     );
     return parseTerminalInfoFull(raw);
   }
@@ -14738,7 +14745,8 @@ export class AppStore implements BotGrantLabelStore {
   }
 
   async terminalInput(hostId: string, terminalId: string, data: string, canSend: () => boolean): Promise<void> {
-    await this.requestHost(hostId, 'terminals.input', buildTerminalsInputParams(terminalId, data), undefined, canSend);
+    await this.requestHost(hostId, 'terminals.input', buildTerminalsInputParams(terminalId, data),
+      undefined, (): boolean => this.canWriteTerminal(hostId) && canSend());
   }
 
   async terminalResize(hostId: string, terminalId: string, cols: number, rows: number): Promise<void> {

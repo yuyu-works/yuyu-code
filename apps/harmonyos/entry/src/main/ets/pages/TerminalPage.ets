@@ -21,7 +21,7 @@ import {
 } from '@yuyu/kit';
 import type { TerminalInfoFull } from '@yuyu/kit';
 import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
-import { parseTerminalWireEvent } from '../state/TerminalProtocol';
+import { parseTerminalWireEvent, terminalWriteUnconfirmed } from '../state/TerminalProtocol';
 import type { HostWireEvent } from '../state/LiveSessions';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
@@ -66,6 +66,7 @@ export struct TerminalPage {
   @Prop @Watch('onFontChanged') fontSize: number = 12;
   @Prop unlockError: string = '';
   onUnlock: () => void = () => {};
+  onWriteUnconfirmed?: () => void;
   canInput: () => boolean = (): boolean => true;
   @State private renaming: boolean = false;
   @State private renameText: string = '';
@@ -168,10 +169,7 @@ export struct TerminalPage {
   }
 
   private sendInterrupt(): void {
-    if (this.locked || !this.canInput() || this.isEnded()) return;
-    const version = this.inputVersion;
-    void this.store.terminalInput(this.hostId, this.terminalId, '\x03',
-      (): boolean => version === this.inputVersion && !this.locked && this.canInput()).catch((): void => {});
+    this.sendInput('\x03', true);
   }
 
   aboutToDisappear(): void {
@@ -296,18 +294,31 @@ export struct TerminalPage {
     }
   }
 
-  private sendInput(raw: string): void {
-    if (raw.length === 0 || this.agentHolds() || this.locked || !this.canInput() || this.isEnded()) return;
+  private sendInput(raw: string, interrupt: boolean = false): void {
     const version = this.inputVersion;
-    this.scrollOffset = 0;
-    this.inputChain = this.inputChain.then(async (): Promise<void> => {
-      if (version !== this.inputVersion || this.locked || !this.canInput() || this.agentHolds() || this.isEnded()) return;
+    const host = this.hostId;
+    const terminal = this.terminalId;
+    const current = (): boolean => version === this.inputVersion && host === this.hostId && terminal === this.terminalId;
+    const canSend = (): boolean => current() && !this.locked && this.canInput() &&
+      (interrupt || !this.agentHolds()) && !this.isEnded();
+    if (raw.length === 0 || !canSend()) return;
+    const send = async (): Promise<void> => {
+      if (!canSend()) return;
       try {
-        await this.store.terminalInput(this.hostId, this.terminalId, raw,
-          (): boolean => version === this.inputVersion && !this.locked && this.canInput() &&
-            !this.agentHolds() && !this.isEnded());
-      } catch { /* ignore send error on closed terminal */ }
-    });
+        await this.store.terminalInput(host, terminal, raw, canSend);
+      } catch (err) {
+        if (current() && terminalWriteUnconfirmed(err)) {
+          this.inputVersion++;
+          this.onWriteUnconfirmed?.();
+        }
+      }
+    };
+    if (interrupt) {
+      void send();
+    } else {
+      this.scrollOffset = 0;
+      this.inputChain = this.inputChain.then(send);
+    }
   }
 
   private submitDraft(sendEnter: boolean): void {
