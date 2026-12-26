@@ -91,6 +91,8 @@ import { ClipboardBanner } from './clipboard-banner'
 import { ViewerCursor } from './watched-cursor'
 import { useRemotePointer } from './remote-pointer'
 import { formatRemoteDesktopViewerError, p2pReasonCopyKey } from './viewer-error'
+import { ShortcutAccess } from './shortcut-access'
+import { useSystemKeys } from './use-system-keys'
 import { useViewerBarFold } from './viewer-bar-fold'
 import { useViewerFullscreen } from './viewer-fullscreen'
 import './remote-desktop-viewer.css'
@@ -502,6 +504,7 @@ export function RemoteDesktopViewer({
 
   // Full screen, there is nothing of this app's to use a shortcut on but the bar.
   const capturing = captureShortcuts || (fullscreen.active && mode === 'control')
+  const showShortcutAccess = useSystemKeys(hostId, capturing, phase, mode)
 
   const handleKeyDown = useCallback(
     (event: KeyboardEvent<HTMLDivElement>) => {
@@ -725,7 +728,14 @@ export function RemoteDesktopViewer({
   ]
   const barHidden = fullscreen.active && !fullscreen.barShown && !hudOpen && !moreOpen
   const { barRef, folded } = useViewerBarFold(
-    [displayName, statsLabel, displays.length, cornered, fullscreen.active].join('|'),
+    [
+      displayName,
+      statsLabel,
+      displays.length,
+      cornered,
+      fullscreen.active,
+      showShortcutAccess,
+    ].join('|'),
   )
   const fullscreenLabel = t(fullscreen.active ? 'viewer.exitFullscreen' : 'viewer.fullscreen')
   const toggleFullscreen = (): void => {
@@ -890,6 +900,7 @@ export function RemoteDesktopViewer({
             <Icon icon={KeyboardIcon} size={13} />
             <span>{t('viewer.captureShortcuts')}</span>
           </button>
+          {showShortcutAccess && <ShortcutAccess />}
 
           <button
             type="button"
@@ -1000,6 +1011,7 @@ export function RemoteDesktopViewer({
                     <Icon icon={KeyboardIcon} size={15} />
                     {t('viewer.captureShortcuts')}
                   </DropdownMenuCheckboxItem>
+                  {showShortcutAccess && <ShortcutAccess menu />}
                 </>
               )}
             </DropdownMenuContent>
