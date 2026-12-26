@@ -9,6 +9,9 @@ import { importRelayKey, relayHostId, signInText, verifyRelaySignature } from '@
 import type { Transport } from '@shared/remote/transport'
 import {
   encodeRemoteDesktopVideoFrame,
+  encodeRemoteDesktopControlMessage,
+  parseRemoteDesktopViewerControl,
+  RemoteDesktopControlDecoder,
   type RemoteDesktopBinaryViewerOpenParams,
   type RemoteDesktopViewerInbound,
 } from '@shared/remote-desktop'
@@ -22,14 +25,15 @@ import * as relayNet from './relay-net'
 import { attachRemoteDesktopViewerPort } from './rd-viewer-bridge'
 import { selfSigned } from './testing/certificate'
 import { memoryPorts, memoryTransports } from './testing/memory'
+import { mediaNode } from './testing/rd-udp'
 import { setupRdRelayClient, setupRdRelayServer } from './testing/rd-relay'
 
 const generation = 2 ** 40 + 5
 const nonce = 'test_nonce_for_a_challenge'
 const ticket = 'single_use_join_token'
-const frameNumbered = (seq: number): Uint8Array =>
+const frameNumbered = (seq: number, kind: 'config' | 'key' = 'key'): Uint8Array =>
   encodeRemoteDesktopVideoFrame({
-    kind: 'key',
+    kind,
     displayIndex: 0,
     cursorIncluded: false,
     hardwareEncoded: true,
@@ -60,6 +64,9 @@ async function setup(
   const messages: { type: string; token: string; signature?: string }[] = []
   const udp = {
     supported: false,
+    node: undefined as Awaited<ReturnType<typeof mediaNode>> | undefined,
+    answer: 'register' as 'register' | 'refuse' | 'silent',
+    keys: 0,
     register: undefined as RegisterUdp | undefined,
     messages: [] as unknown[],
     reply: (port?: number) => accepted?.send(JSON.stringify({ type: 'udp', port })),
@@ -107,7 +114,12 @@ async function setup(
       ws.on('close', () => paired.close())
       paired.on('close', () => ws.close())
       ws.on('message', (data, binary) => {
-        if (!binary) udp.messages.push(JSON.parse(data.toString()))
+        if (!binary) {
+          const request = JSON.parse(data.toString())
+          udp.messages.push(request)
+          if (udp.node && udp.answer !== 'silent')
+            udp.reply(udp.answer === 'refuse' ? undefined : udp.node.register(request))
+        }
         if (binary && !unanswered) {
           bytes += Buffer.byteLength(data.toString())
           paired.send(data)
@@ -180,7 +192,9 @@ async function setup(
   const log: string[] = []
   const viewerLog: string[] = []
   let picture: PortChannel | undefined
+  let goodbye: (() => void) | undefined
   const env = await setupRdRelayServer({
+    remoteDesktopMedia: true,
     log: (_level, message) => void log.push(message),
     relay: () => ({ id, urls: ['https://main.example.test'], groups: ['community'] }),
     prepareRdRelay: (binding, signal) =>
@@ -190,22 +204,63 @@ async function setup(
           key,
           accept: (transport, grant, register) => {
             udp.register = register
-            env.server.acceptRdRelay(transport, {
-              regionId: grant.id,
-              generation: grant.generation,
-            })
+            env.server.acceptRdRelay(
+              transport,
+              {
+                regionId: grant.id,
+                generation: grant.generation,
+              },
+              register && udp.node ? { ...udp.node.host, register } : undefined,
+            )
           },
           lost: (reason, code) => env.server.resetRdRelay(binding, registrationLost(reason, code)),
         },
         binding,
         signal,
       ),
-    openRemoteDesktopLanePort: async ({ channel }) => {
+    openRemoteDesktopLanePort: async ({ channel, meta }) => {
       const [remote, main] = memoryPorts()
       main.send({ type: 'lane.ack', ok: true })
       if (channel === 'rd/video') {
         picture = main
+        if (meta?.media === true) {
+          main.onMessage((raw) => {
+            if ((raw as { type: string }).type === 'lane.keyframe') udp.keys++
+          })
+          main.send({ type: 'lane.limits', bitrateBps: 8_000_000, fps: 60 })
+          main.send({ type: 'lane.data', data: frameNumbered(0, 'config') })
+        }
         main.send({ type: 'lane.data', data: frame })
+      } else if (meta?.media === true) {
+        const send = (message: unknown) =>
+          main.send({ type: 'lane.data', data: encodeRemoteDesktopControlMessage(message) })
+        const decoder = new RemoteDesktopControlDecoder()
+        main.onMessage((raw) => {
+          const msg = raw as { type: string; data: Uint8Array }
+          if (msg.type !== 'lane.data') return
+          const result = decoder.push(msg.data)
+          if (!result.ok) throw new Error(result.message)
+          for (const value of result.messages) {
+            const ping = parseRemoteDesktopViewerControl(value)
+            if (ping?.type === 'session.ping')
+              setTimeout(() => send({ ...ping, type: 'session.pong', hostTimeMs: 0 }), 30)
+          }
+        })
+        send({
+          type: 'session.ready',
+          viewerId: meta.viewerId,
+          codec: 'h264',
+          capabilities: ['video.rate'],
+          width: 640,
+          height: 480,
+          displays: [],
+          activeDisplayIndex: 0,
+          hardware: true,
+        })
+        goodbye = () => {
+          send({ type: 'session.closed', viewerId: meta.viewerId, reason: 'kicked_by_owner' })
+          main.send({ type: 'lane.close' })
+        }
       }
       return remote
     },
@@ -225,7 +280,7 @@ async function setup(
     const events: RemoteDesktopViewerInbound[] = []
     ui.onMessage((raw) => events.push(raw as RemoteDesktopViewerInbound))
     const heard = (_level: string, line: string): void => void viewerLog.push(line)
-    attachRemoteDesktopViewerPort(client, hostId, params, bridge, heard, env.dir)
+    attachRemoteDesktopViewerPort(client, hostId, params, bridge, heard, env.dir, udp.node?.device)
     return { events, ui }
   }
   /** A window that shows its first picture, which the user agreed to. */
@@ -272,6 +327,9 @@ async function setup(
     names,
     move,
     hang,
+    goodbye: () => goodbye!(),
+    unpair: () => env.server.removeDevice(env.device.id),
+    disconnectDevice: () => env.server.disconnectDevice(env.device.id),
     showFrame: (seq: number) => picture?.send({ type: 'lane.data', data: frameNumbered(seq) }),
     grants,
     udp,
@@ -392,6 +450,88 @@ describe('the paired desktop relay path', () => {
     await expect(pending).resolves.toBeNull()
     await expect(ask()).resolves.toBeNull()
   })
+
+  it.each([
+    ['node', 'rebind'],
+    ['node', 'owner'],
+    ['node', 'unpair'],
+    ['node', 'disconnect'],
+    ['node', 'expire'],
+    ['direct', 'register'],
+    ['direct', 'refuse'],
+    ['direct', 'silent'],
+  ] as const)(
+    'delivers native media on %s (%s)',
+    async (path, action) => {
+      const node = await mediaNode(path === 'direct')
+      onTestFinished(node.close)
+      const env = await setup()
+      onTestFinished(env.close)
+      env.udp.supported = true
+      env.udp.node = node
+      if (action === 'refuse' || action === 'silent') env.udp.answer = action
+      const { events } = await env.watch()
+      // The window numbers the initial config and key from one.
+      const frames = () =>
+        events.flatMap((m) => (m.type === 'video' && m.packet.kind === 'key' ? [m.packet.seq] : []))
+      await vi.waitFor(() => expect(env.udp.keys, env.viewerLog.join(' ')).toBeGreaterThan(0), {
+        timeout: 4000,
+      })
+      env.showFrame(2)
+      await vi.waitFor(() => expect(frames()).toEqual([2, 3]), { timeout: 1500 })
+      const switches = () => env.viewerLog.filter((s) => s.includes('switched to media'))
+      expect(switches()).toEqual([expect.stringContaining(`(${path})`)])
+      expect(switches()[0]).not.toContain('127.0.0.1')
+      expect(env.udp.messages.length).toBe(1)
+      if (path === 'node') {
+        expect(node.relayCandidates).toEqual(new Set(['host', 'device']))
+        expect(node.forwarded()).toBeGreaterThan(0)
+      }
+      if (action === 'rebind' || action === 'silent') {
+        if (action === 'rebind') {
+          const keys = env.udp.keys
+          node.rebind()
+          await vi.waitFor(() => expect(node.rebound(), env.viewerLog.join(' ')).toBe(true), {
+            timeout: 6600,
+          })
+          await vi.waitFor(() => expect(env.udp.keys).toBeGreaterThan(keys), { timeout: 1000 })
+        } else {
+          await vi.waitFor(() => expect(env.udp.messages[1]).toEqual({ type: 'udp' }), {
+            timeout: 5500,
+          })
+        }
+        env.showFrame(3)
+        await vi.waitFor(() => expect(frames()).toEqual([2, 3, 4]), { timeout: 1200 })
+        expect(switches()).toHaveLength(1)
+        expect(env.viewerLog.some((s) => s.includes('back from media'))).toBe(false)
+      }
+      if (action === 'owner') {
+        env.goodbye()
+        await vi.waitFor(() =>
+          expect(events).toContainEqual(
+            expect.objectContaining({
+              type: 'control',
+              message: expect.objectContaining({
+                type: 'session.closed',
+                reason: 'kicked_by_owner',
+              }),
+            }),
+          ),
+        )
+      } else if (action === 'unpair' || action === 'disconnect') {
+        const done = action === 'unpair' ? env.unpair() : env.disconnectDevice()
+        expect(node.closed.has('host')).toBe(true)
+        expect(await done).toBe(true)
+      } else if (action === 'expire') {
+        env.grants.host.expiresAt = Date.now()
+        env.hostRelay.changed()
+        expect(node.closed.has('host')).toBe(true)
+      } else env.refuse('pair', 1000)
+      await vi.waitFor(() => expect(node.closed).toEqual(new Set(['host', 'device'])))
+      expect(events.some((m) => m.type === 'error')).toBe(false)
+    },
+    9500,
+  )
 
   it('shares a ready registration until the last pending viewer leaves', async () => {
     const env = await setup()
