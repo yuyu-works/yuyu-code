@@ -235,13 +235,25 @@ struct DiscoveryVectors: Decodable {
     #expect(hosts[1].relays == ["https://relay.kettu.sh", "https://hk.relay.kettu.sh"])
   }
 
+  @Test(arguments: [true, false])
+  func missingListingTokenUsesTheCurrentSignIn(signedIn: Bool) async {
+    let result = await Discovery.accountHosts(
+      relays: [mainRelay], token: nil, signedIn: signedIn, paired: []
+    ) { _, _ in
+      Issue.record("Discovery ran without a credential")
+      return (401, Data())
+    }
+    #expect(result == (signedIn ? .unavailable : .signedOut))
+  }
+
   @Test func saysWhyWhenNoRelayLists() async {
     #expect(
       await Discovery.accountHosts(relays: ["https://relay.kettu.sh"], token: nil, paired: []) { _, _ in (200, Data()) }
         == .signedOut)
     #expect(
-      await Discovery.accountHosts(relays: ["https://relay.kettu.sh"], token: "t", paired: []) { _, _ in (401, Data()) }
-        == .signedOut)
+      await Discovery.accountHosts(relays: [mainRelay], token: "t", signedIn: true, paired: []) { _, _ in
+        (401, Data())
+      } == .signedOut)
     #expect(
       await Discovery.accountHosts(relays: ["https://relay.kettu.sh"], token: "t", paired: []) { _, _ in (503, Data()) }
         == .unavailable)
@@ -687,6 +699,44 @@ private final class DiscoveringHost: Sendable {
     #expect(AccountPairing.failure("rejected") == .rejected)
     #expect(AccountPairing.failure("remote_off") == .hostOffline)
     #expect(AccountPairing.failure("invalid") == .void)
+  }
+
+  @Test(arguments: [true, false])
+  func missingPairingTokenUsesTheCurrentSignIn(signedIn: Bool) async {
+    let access = RemoteChannel.RelayAccess(
+      token: { _ in nil }, account: { signedIn ? "account-a" : nil },
+      open: { _, _ in
+        Issue.record("Pairing opened an official socket without a credential")
+        throw TransportError.closed
+      })
+    let pairing = AccountPairing(
+      host: Self.listing(DiscoveringHost()), device: PairingDevice(name: "iPhone", model: "iPhone"),
+      client: ClientInfo(version: "1.0.0", platform: "ios", account: "account-a"),
+      deviceKey: { NoiseKeyPair() }, store: nil, relay: access)
+    var last: AccountPairing.Step?
+    for await step in pairing.steps() { last = step }
+    #expect(last == .failed(signedIn ? .unreachable : .signedOut))
+  }
+
+  @Test func aSecondUnauthorizedPairingEndsTheSignInAfterOneRefresh() async {
+    let relays = FakeRelays()
+    relays.rejectUnauthorized("old")
+    relays.rejectUnauthorized("fresh")
+    let asked = Mutex<[String?]>([])
+    let access = RemoteChannel.RelayAccess(
+      token: { refused in
+        asked.withLock { $0.append(refused) }
+        return refused == nil ? "old" : "fresh"
+      }, account: { "account-a" }, open: relays.open)
+    let pairing = AccountPairing(
+      host: Self.listing(DiscoveringHost()), device: PairingDevice(name: "iPhone", model: "iPhone"),
+      client: ClientInfo(version: "1.0.0", platform: "ios", account: "account-a"),
+      deviceKey: { NoiseKeyPair() }, store: nil, relay: access)
+    var last: AccountPairing.Step?
+    for await step in pairing.steps() { last = step }
+    #expect(last == .failed(.signedOut))
+    #expect(asked.withLock { $0 } == [nil, "old"])
+    #expect(relays.connects.map(\.token) == ["old", "fresh"])
   }
 
   @Test func dialsDiscoveredPinnedRegionalNodeWithItsSPKIPin() async throws {

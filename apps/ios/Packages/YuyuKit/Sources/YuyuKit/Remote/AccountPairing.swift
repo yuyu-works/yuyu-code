@@ -326,15 +326,16 @@ extension Discovery {
   /// computers this device has not paired with, each once with every relay that listed it.
   /// - Parameters:
   ///   - relays: the relays to ask, the main relay first.
+  ///   - signedIn: whether the device is still signed in after asking for the token.
   ///   - paired: the public keys of the computers this device has paired with.
   ///   - fetch: answers a GET with the token as a bearer token, its status and body.
   public static func accountHosts(
-    relays: [String], token: String?, paired: Set<Data>,
+    relays: [String], token: String?, signedIn: Bool = false, paired: Set<Data>,
     fetch: @escaping @Sendable (URL, String) async throws -> (Int, Data) = Discovery.fetch
   ) async -> AccountHosts {
     await accountHosts(
       endpoints: relays.map { RelayEndpoint(origin: $0) },
-      token: token,
+      token: token, signedIn: signedIn,
       paired: paired,
       fetch: { _, url, token in try await fetch(url, token) })
   }
@@ -343,10 +344,10 @@ extension Discovery {
   /// verified regional IP nodes), merging and deduplicating by relay id while preserving each
   /// endpoint's origin and optional SPKI pin.
   public static func accountHosts(
-    endpoints: [RelayEndpoint], token: String?, paired: Set<Data>,
+    endpoints: [RelayEndpoint], token: String?, signedIn: Bool = false, paired: Set<Data>,
     fetch: @escaping EndpointFetch = Discovery.fetchEndpoint
   ) async -> AccountHosts {
-    guard let token else { return .signedOut }
+    guard let token else { return signedIn ? .unavailable : .signedOut }
     var uniqueEndpoints: [RelayEndpoint] = []
     for endpoint in endpoints where endpoint.sendsToken {
       let origin = Relay.origin(of: endpoint.origin) ?? endpoint.origin
@@ -634,8 +635,9 @@ public actor AccountPairing {
       case .unauthorized: throw Unreached(.signedOut)
       case .refused: throw Unreached(.unreachable)
       case .unreachable:
-        if !hadToken && access.allowed() && endpoints.allSatisfy(\.sendsToken) { throw Unreached(.signedOut) }
-        throw Unreached(.unreachable)
+        let signedIn = access.account.map { $0() != nil } ?? (client.account != nil)
+        let needsSignIn = !signedIn && !hadToken && access.allowed() && endpoints.contains(where: \.sendsToken)
+        throw Unreached(needsSignIn ? .signedOut : .unreachable)
       }
     }
   }
