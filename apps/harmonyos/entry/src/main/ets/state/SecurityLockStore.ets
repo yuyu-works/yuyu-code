@@ -9,6 +9,7 @@ import { BusinessError, systemDateTime } from '@kit.BasicServicesKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { userAuth } from '@kit.UserAuthenticationKit';
+import type { AppLockWindow } from './AppLockWindow';
 import { downgradePendingAllowEnvelope, PENDING_NOTIFICATION_ACTION_KEY } from './NotificationAnswers';
 import {
   applyGuardedPinFallbackChange,
@@ -67,6 +68,8 @@ function errorCodeOf(err: Object | null | undefined): number {
 class SecurityLockStore {
   private prefs: preferences.Preferences | undefined;
   private mainWindow: window.Window | undefined;
+  private lockWindow?: AppLockWindow;
+  private inactive: boolean = false;
   private cancelActive?: () => void;
   private authEpoch: number = 0;
   private backgroundedAt: number | null = null;
@@ -99,9 +102,27 @@ class SecurityLockStore {
     this.applyWindowPrivacy();
   }
 
-  attachWindow(win: window.Window): void {
+  attachWindow(win: window.Window, cover: AppLockWindow): void {
     this.mainWindow = win;
+    this.lockWindow = cover;
+    this.syncCover();
     this.applyWindowPrivacy();
+  }
+
+  detachWindow(): void {
+    this.lockWindow?.update(false, false);
+    this.lockWindow = undefined;
+    this.mainWindow = undefined;
+  }
+
+  setWindowInactive(inactive: boolean): void {
+    this.inactive = inactive;
+    this.syncCover();
+    if (this.config.enabled) this.applyWindowPrivacy();
+  }
+
+  syncCover(): void {
+    this.lockWindow?.update(this.locked, this.config.enabled && this.inactive);
   }
 
   snapshot(): SecurityLockSnapshot {
@@ -138,6 +159,7 @@ class SecurityLockStore {
   }
 
   onBackground(): void {
+    this.setWindowInactive(true);
     this.downgradePendingNotificationAllow();
     if (!this.loaded) {
       return;
@@ -178,6 +200,7 @@ class SecurityLockStore {
       return;
     }
     this.lockIfDue();
+    this.inactive = false;
     this.backgroundedAt = null;
     this.probeCapabilities();
     if (this.locked && !hasAnyEnrolledAuth(this.capability)) {
@@ -601,7 +624,7 @@ class SecurityLockStore {
     if (win === undefined) {
       return;
     }
-    const privacy = this.config.hideInRecents;
+    const privacy = this.config.hideInRecents || this.locked || (this.config.enabled && this.inactive);
     void win.setWindowPrivacyMode(privacy).catch((err: BusinessError): void => {
       hilog.warn(LOG_DOMAIN, LOG_TAG, 'setWindowPrivacyMode(%{public}s) failed %{public}d',
         privacy ? 'true' : 'false', err.code ?? 0);
@@ -671,6 +694,7 @@ class SecurityLockStore {
   }
 
   private publish(): void {
+    this.syncCover();
     this.rev += 1;
     AppStorage.setOrCreate<SecurityLockSnapshot>(SECURITY_LOCK_STATE_KEY, this.snapshot());
   }

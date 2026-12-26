@@ -135,7 +135,7 @@ test('HarmonyOS manifest, EntryAbility, Index, Settings and Search wire native s
 
   const ability = source('ets/entryability/EntryAbility.ets');
   assert.match(ability, /securityLock\.initialize\(this\.context\)/);
-  assert.match(ability, /securityLock\.attachWindow\(win\)/);
+  assert.match(ability, /securityLock\.attachWindow\(win, new AppLockWindow\(win, windowStage\)\)/);
   assert.match(ability, /securityLock\.onForeground\(\)/);
   assert.match(ability, /securityLock\.onBackground\(\)/);
 

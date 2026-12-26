@@ -339,7 +339,7 @@ test('SecurityLockModel approvalAuthDecision strictly gates enrolled and real de
 test('HarmonyOS ArkUI sheets, Index, SecurityLockStore, and Strings uphold design and security invariants', () => {
   const indexSrc = readMain('ets/pages/Index.ets');
   assert.match(indexSrc, /import \{ PairingRequestSheet \} from '\.\.\/components\/PairingRequestSheet'/);
-  assert.match(indexSrc, /if \(this\.store\.frontPairingRequest !== null && !this\.store\.pairingRequestDismissed && !this\.security\.locked\)/);
+
   assert.match(indexSrc, /this\.store\.dismissPairingRequestSheet\(\)/);
   assert.match(indexSrc, /PairingRequestSheet\(/);
   assert.ok(
@@ -407,4 +407,13 @@ test('pairing failure copy stays outside upstream tables and preserves the unrea
   assert.doesNotMatch(upstreamTable, /\bpairFailConfirmationTitle\b|\bpairFailConfirmationDetail\b/);
   assert.match(upstreamTable, /pairFailUnreachableTag: 'No connection in 15 s'/);
   assert.match(upstreamTable, /pairFailUnreachableTag: '15 秒内未连上'/);
+});
+
+
+test('The lock screen covers every page (10)', () => {
+  const index = readMain('ets/pages/Index.ets');
+  assert.match(index, /if \(this\.store\.frontPairingRequest !== null && !this\.store\.pairingRequestDismissed\)\s*\{\s*this\.PairingRequestOverlay\(\)/);
+  const sheet = index.slice(index.indexOf('private PairingRequestOverlay()'), index.indexOf('private MainTabs()'));
+  assert.match(sheet, /\.visibility\(this\.security\.locked \? Visibility\.Hidden : Visibility\.Visible\)/);
+  assert.match(sheet, /\.enabled\(!this\.security\.locked\)/);
 });

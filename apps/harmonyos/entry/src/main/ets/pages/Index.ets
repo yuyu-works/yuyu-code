@@ -805,7 +805,10 @@ struct Index {
   }
 
   onBackPress(): boolean {
-    if (this.security.locked) return false;
+    if (this.security.locked) {
+      securityLock.cancelAuthentication();
+      return true;
+    }
     if (TEAM_INSTANCES && this.certOverlayOpen) {
       if (handleActiveCertVerifyBackPress()) {
         return true;
@@ -3617,7 +3620,7 @@ struct Index {
 
       InlineMathHost();
 
-      if (this.store.frontPairingRequest !== null && !this.store.pairingRequestDismissed && !this.security.locked) {
+      if (this.store.frontPairingRequest !== null && !this.store.pairingRequestDismissed) {
         this.PairingRequestOverlay();
       }
 
@@ -3704,6 +3707,7 @@ struct Index {
 
       if (this.security.locked) {
         AppLockOverlay({
+          primary: true,
           palette: this.protectedPalette(),
           isDark: this.isDark(),
           strings: this.strings(),
@@ -4470,7 +4474,9 @@ struct Index {
       });
     }
     .width('100%')
-    .height('100%');
+    .height('100%')
+    .enabled(!this.security.locked)
+    .visibility(this.security.locked ? Visibility.Hidden : Visibility.Visible);
   }
 
   @Builder
