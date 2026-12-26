@@ -6,6 +6,7 @@ import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import { tabComputers } from '../main/ets/yuyu/parity/YuyuComputersModel.ts';
 import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as artifactsProtocol from '../main/ets/state/ArtifactsProtocol.ts';
 import { HostSessions, isUnsentHostRequest } from '../main/ets/state/HostSessions.ts';
@@ -34,6 +35,7 @@ afterEach(async () => {
 });
 
 const parts = {
+  tabComputers,
   SUBSCRIPTION_DATES: false, subscriptionExpiryTitle,
   isUnsentHostRequest,
   ...kit,
