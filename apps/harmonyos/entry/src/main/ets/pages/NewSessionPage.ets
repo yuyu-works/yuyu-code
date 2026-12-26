@@ -716,7 +716,10 @@ export struct NewSessionPage {
     }
     const route = this.currentRoleDraft();
     if (route && this.ownerDraftId && (restored || (!userInitiated && route.options && route.options.hostId !== id))) {
-      route.options = this.store.draftOptions(this.ownerDraftId) ?? { hostId: id };
+      // A fresh route still owns its explicit project selection.
+      if (previousHost || route.options) {
+        route.options = this.store.draftOptions(this.ownerDraftId) ?? { hostId: id };
+      }
       route.selected = undefined;
       route.needsProject = false;
     } else if (isRealSwitch && route) {

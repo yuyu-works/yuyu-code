@@ -530,6 +530,46 @@ function newSessionRoute({ project, workflow, prompt, shareId, shortcut, folder 
   return { store, calls, disk, projects, show, route };
 }
 
+for (const attach of [true, false]) {
+  test('new session routes keep separate drafts per computer ' + (attach ? 'with files' : 'with text only'), async () => {
+    const { store, route, show, calls, disk } = newSessionRoute({ project: '/a' });
+    store.hosts.push({ ...store.hosts[0], id: 'h2', name: 'Other' });
+    const key = store.newSessionDraftId;
+    const first = await show();
+    first.editPrompt('First draft');
+    if (attach) await first.pickAttachment('files');
+    const files = first.tiles().map(tile => tile.record);
+    assert.equal(files.length, attach ? 1 : 0);
+    first.aboutToDisappear();
+
+    Object.assign(route, { hostId: 'h2', projectPath: '/b',
+      roleDraft: { owner: store.workflowOwner(), revision: store.newDraftRevision } });
+    const second = await show();
+    assert.equal(second.hostId, 'h2');
+    assert.equal(second.prompt, '');
+    assert.deepEqual(second.tiles(), []);
+    assert.equal(second.project()?.path, '/b');
+    second.editPrompt('Second draft');
+    second.aboutToDisappear();
+    assert.equal(disk.get(key).otherDrafts[0].text, 'First draft');
+
+    const reopened = newSessionRoute({ project: '/a' });
+    reopened.disk.set(key, disk.get(key));
+    reopened.store.hosts = store.hosts;
+    const back = await reopened.show();
+    assert.equal(back.hostId, 'h1');
+    assert.equal(back.prompt, 'First draft');
+    assert.deepEqual(back.tiles().map(tile => tile.record), files);
+    assert.equal(back.project()?.path, '/a');
+    await back.chooseHost('h2', true);
+    assert.equal(back.prompt, 'Second draft');
+    assert.deepEqual(back.tiles(), []);
+    assert.equal(back.project()?.path, '/b');
+    assert.equal([...calls, ...reopened.calls].some(c => c.method === 'attachments.remove'), false);
+    back.aboutToDisappear();
+  });
+}
+
 test('new session route sends to the chosen project after a pane rebuild', async () => {
   const { show, calls } = newSessionRoute({ project: '/a' });
   const page = await show();

@@ -55,7 +55,7 @@ export interface SharedSessionSend {
 }
 
 export interface SessionDraft {
-  /** Independent new-session drafts when recovery finds files on another computer. */
+  /** Independent new-session drafts on other computers. */
   otherDrafts?: SessionDraft[];
   /** Identify a Bot draft across retries, even if the destination write outlives its flush. */
   botDraftVersion?: string;
@@ -468,8 +468,10 @@ export class ComposerDrafts {
       this.replace(id, withSessionChanges(draft, { attachmentHost: hostId }));
       return false;
     }
-    if (!draft.otherDrafts?.length || draft.attachmentHost === hostId) return false;
-    this.replace(id, selectHostDraft(draft, hostId));
+    // A text-only draft may only identify its computer in the saved options.
+    const owner = draft.attachmentHost || draft.options?.hostId;
+    if (!owner || owner === hostId || !draftHasContent(draft)) return false;
+    this.replace(id, selectHostDraft(withSessionChanges(draft, { attachmentHost: owner }), hostId));
     void this.save(id);
     return true;
   }
