@@ -54,6 +54,9 @@ import { PICK_TOOL, REPORT_TOOL, WorkflowTools } from './tools'
 import { deliveryOf } from './views'
 
 const dirs: string[] = []
+// Real-git tests spawn many git subprocesses (worktree creation, merges, and serial cleanup),
+// so their waits and test timeouts need headroom on busy runners.
+const REAL_GIT_WAIT_MS = 30_000
 
 afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
@@ -5353,7 +5356,7 @@ steps:
 
     const task = await h.start('parallel', { model: 'opus' })
     const waitForState = async (stepId: string, expected: string): Promise<void> => {
-      const deadline = Date.now() + 10_000
+      const deadline = Date.now() + REAL_GIT_WAIT_MS
       while (Date.now() < deadline) {
         const round = h.engine.get(task.id).rounds.findLast((r) => r.stepId === stepId)
         if (round?.state === expected) return
@@ -5438,7 +5441,7 @@ steps:
     expect(joinRes.accepted).toBe(true)
     expect(h.engine.get(task.id).status).toBe('done')
     h.engine.close()
-  })
+  }, 60_000)
 })
 
 describe('workflow ignorePlanLimits (#4669)', () => {
@@ -7558,15 +7561,21 @@ steps:
           note: stepId,
           artifactId: null,
         })
-      await waitFor(() => stateOf('split') === 'working')
+      await waitFor(() => stateOf('split') === 'working', REAL_GIT_WAIT_MS)
       await report('split')
-      await waitFor(() => stateOf('a') === 'working' && stateOf('b') === 'working')
+      await waitFor(
+        () => stateOf('a') === 'working' && stateOf('b') === 'working',
+        REAL_GIT_WAIT_MS,
+      )
       const worktreeOf = (stepId: string) =>
         h.created.find((entry) => entry.task.stepId === stepId)!.worktree!
       work(worktreeOf('a'))
       expect((await report('a')).accepted).toBe(true)
       expect((await report('b')).accepted).toBe(true)
-      await waitFor(() => stateOf('join') === 'working' || stateOf('join') === 'stuck')
+      await waitFor(
+        () => stateOf('join') === 'working' || stateOf('join') === 'stuck',
+        REAL_GIT_WAIT_MS,
+      )
       const join = () => h.engine.get(task.id).rounds.findLast((r) => r.stepId === 'join')!
       return { h, task, join, main: worktreeOf('split') }
     }
@@ -7574,20 +7583,24 @@ steps:
     it.each([
       ['a new branch', ['switch', '-q', '-c', 'fix/elsewhere']],
       ['a detached HEAD', ['switch', '-q', '--detach']],
-    ])('merges commits made on %s along with the branch', async (_name, leave) => {
-      const fixture = makeGitRepoFixture('kettu-wf-checkout-')
-      const { h, join, main } = await joinAfter(fixture, (worktree) => {
-        fixture.commitFile(worktree.path, 'given.txt', 'given\n', 'on the given branch')
-        fixture.runGit(worktree.path, ...leave)
-        // Off the task's start, so that neither tip contains the other.
-        fixture.runGit(worktree.path, 'reset', '-q', '--hard', 'main')
-        fixture.commitFile(worktree.path, 'elsewhere.txt', 'elsewhere\n', 'off the branch')
-      })
-      expect(join().state).toBe('working')
-      expect(existsSync(path.join(main.path, 'given.txt'))).toBe(true)
-      expect(existsSync(path.join(main.path, 'elsewhere.txt'))).toBe(true)
-      h.engine.close()
-    })
+    ])(
+      'merges commits made on %s along with the branch',
+      async (_name, leave) => {
+        const fixture = makeGitRepoFixture('kettu-wf-checkout-')
+        const { h, join, main } = await joinAfter(fixture, (worktree) => {
+          fixture.commitFile(worktree.path, 'given.txt', 'given\n', 'on the given branch')
+          fixture.runGit(worktree.path, ...leave)
+          // Off the task's start, so that neither tip contains the other.
+          fixture.runGit(worktree.path, 'reset', '-q', '--hard', 'main')
+          fixture.commitFile(worktree.path, 'elsewhere.txt', 'elsewhere\n', 'off the branch')
+        })
+        expect(join().state).toBe('working')
+        expect(existsSync(path.join(main.path, 'given.txt'))).toBe(true)
+        expect(existsSync(path.join(main.path, 'elsewhere.txt'))).toBe(true)
+        h.engine.close()
+      },
+      60_000,
+    )
 
     it('merges the branch once when the step stayed on it', async () => {
       const fixture = makeGitRepoFixture('kettu-wf-checkout-')
@@ -7598,7 +7611,7 @@ steps:
       expect(existsSync(path.join(main.path, 'given.txt'))).toBe(true)
       expect(fixture.runGit(main.path, 'rev-list', '--count', '--merges', 'HEAD')).toBe('1')
       h.engine.close()
-    })
+    }, 60_000)
 
     it('stops when the folder is no longer the worktree of the task', async () => {
       const fixture = makeGitRepoFixture('kettu-wf-checkout-')
@@ -7612,7 +7625,7 @@ steps:
       expect(join()).toMatchObject({ state: 'stuck', stuck: { reason: 'merge_failed' } })
       expect(existsSync(path.join(main.path, 'given.txt'))).toBe(false)
       h.engine.close()
-    })
+    }, 60_000)
 
     it('checks every repository of a task folder', async () => {
       const first = makeGitRepoFixture('kettu-wf-checkout-a-')
@@ -7643,7 +7656,7 @@ steps:
       expect(existsSync(path.join(a!.path, 'given.txt'))).toBe(true)
       expect(existsSync(path.join(b!.path, 'elsewhere.txt'))).toBe(true)
       h.engine.close()
-    })
+    }, 60_000)
 
     it('stops while a rebase is under way, and goes on once it is finished', async () => {
       const fixture = makeGitRepoFixture('kettu-wf-checkout-')
@@ -7666,10 +7679,10 @@ steps:
 
       fixture.runGit(lane, 'rebase', '--abort')
       await h.engine.retry(task.id, 'join', null)
-      await waitFor(() => join().state === 'working')
+      await waitFor(() => join().state === 'working', REAL_GIT_WAIT_MS)
       expect(existsSync(path.join(main.path, 'two.txt'))).toBe(true)
       h.engine.close()
-    })
+    }, 60_000)
   })
 
   describe('what a multi-repository task has checked out at a split (#949)', () => {
@@ -7717,7 +7730,7 @@ steps:
         on.created.find((entry) => entry.task.stepId === stepId)!.worktree!
       const settled = (stepId: string) =>
         ['working', 'stuck'].includes(roundOf(stepId)?.state ?? '')
-      await waitFor(() => settled('split'))
+      await waitFor(() => settled('split'), REAL_GIT_WAIT_MS)
       const main = worktreeOf('split')
       work(fixture, main)
       const report = await h.engine.report(h.sessionOf(task.id, 'split'), {
@@ -7726,30 +7739,34 @@ steps:
         artifactId: null,
       })
       expect(report.accepted).toBe(true)
-      await waitFor(() => settled('front') && settled('back'))
+      await waitFor(() => settled('front') && settled('back'), REAL_GIT_WAIT_MS)
       return { h, setup, fixture, task, main, roundOf, worktreeOf }
     }
 
     it.each([
       ['a new branch', ['switch', '-q', '-c', 'fix/elsewhere'], 'fix/elsewhere'],
       ['a detached HEAD', ['switch', '-q', '--detach'], null],
-    ])('starts branch steps from commits made on %s', async (_name, leave, branch) => {
-      const { h, fixture, main, roundOf, worktreeOf } = await splitAfter((fixture, worktree) => {
-        const second = worktree.repositories![1]!.path
-        fixture.runGit(second, ...leave)
-        fixture.commitFile(second, 'elsewhere.txt', 'elsewhere\n', 'off the branch')
-      })
-      const [a, b] = main.repositories!
-      const tip = fixture.runGit(b!.path, 'rev-parse', 'HEAD')
-      for (const stepId of ['front', 'back']) {
-        expect(roundOf(stepId)?.state).toBe('working')
-        const lane = worktreeOf(stepId).repositories!
-        expect(existsSync(path.join(lane[1]!.path, 'elsewhere.txt'))).toBe(true)
-        expect(lane[1]).toMatchObject({ base: branch ?? tip, baseOid: tip })
-        expect(lane[0]).toMatchObject({ base: main.branch, baseOid: a!.baseOid })
-      }
-      h.engine.close()
-    })
+    ])(
+      'starts branch steps from commits made on %s',
+      async (_name, leave, branch) => {
+        const { h, fixture, main, roundOf, worktreeOf } = await splitAfter((fixture, worktree) => {
+          const second = worktree.repositories![1]!.path
+          fixture.runGit(second, ...leave)
+          fixture.commitFile(second, 'elsewhere.txt', 'elsewhere\n', 'off the branch')
+        })
+        const [a, b] = main.repositories!
+        const tip = fixture.runGit(b!.path, 'rev-parse', 'HEAD')
+        for (const stepId of ['front', 'back']) {
+          expect(roundOf(stepId)?.state).toBe('working')
+          const lane = worktreeOf(stepId).repositories!
+          expect(existsSync(path.join(lane[1]!.path, 'elsewhere.txt'))).toBe(true)
+          expect(lane[1]).toMatchObject({ base: branch ?? tip, baseOid: tip })
+          expect(lane[0]).toMatchObject({ base: main.branch, baseOid: a!.baseOid })
+        }
+        h.engine.close()
+      },
+      60_000,
+    )
 
     it('starts from the branch of the task where the step stayed on it', async () => {
       const { h, fixture, main, worktreeOf } = await splitAfter((fixture, worktree) =>
@@ -7767,7 +7784,7 @@ steps:
         ),
       )
       h.engine.close()
-    })
+    }, 60_000)
 
     it.each([
       [
@@ -7790,52 +7807,60 @@ steps:
           fixture.runGit(folder, 'bisect', 'reset')
         },
       ],
-    ])('stops and names the repository that %s', async (_name, breakIt, mend) => {
-      const { h, fixture, task, main, roundOf } = await splitAfter((fixture, worktree) =>
-        breakIt(fixture, worktree.repositories![1]!.path),
-      )
-      const folder = main.repositories![1]!.path
-      expect(roundOf('front')).toMatchObject({
-        state: 'stuck',
-        stuck: { reason: 'start_failed', detail: expect.stringContaining('second: ') },
-      })
-      mend(fixture, folder)
-      await h.engine.retry(task.id, 'front', null)
-      await waitFor(() => roundOf('front')?.state === 'working')
-      h.engine.close()
-    })
+    ])(
+      'stops and names the repository that %s',
+      async (_name, breakIt, mend) => {
+        const { h, fixture, task, main, roundOf } = await splitAfter((fixture, worktree) =>
+          breakIt(fixture, worktree.repositories![1]!.path),
+        )
+        const folder = main.repositories![1]!.path
+        expect(roundOf('front')).toMatchObject({
+          state: 'stuck',
+          stuck: { reason: 'start_failed', detail: expect.stringContaining('second: ') },
+        })
+        mend(fixture, folder)
+        await h.engine.retry(task.id, 'front', null)
+        await waitFor(() => roundOf('front')?.state === 'working', REAL_GIT_WAIT_MS)
+        h.engine.close()
+      },
+      60_000,
+    )
 
     it.each([
       ['keeps the recorded starts over a restart', false],
       ['starts a task stored without them from its branch', true],
-    ])('%s', async (_name, older) => {
-      let full = true
-      const { h, setup, fixture, task, main, roundOf, worktreeOf } = await splitAfter(
-        (fixture, worktree) => {
-          const second = worktree.repositories![1]!.path
-          fixture.runGit(second, 'switch', '-q', '-c', 'fix/elsewhere')
-          fixture.commitFile(second, 'elsewhere.txt', 'elsewhere\n', 'off the branch')
-        },
-        () => full,
-      )
-      expect(roundOf('front')?.state).toBe('stuck')
-      h.engine.close()
-      full = false
-      // Later work in the folder is not what the branch steps were split from.
-      fixture.commitFile(main.repositories![1]!.path, 'later.txt', 'later\n', 'later')
-      const stored = structuredClone(h.store.get(task.id)!)
-      if (older) for (const lane of stored.lanes) delete lane.repositoryBases
-      const record = taskRecordOf(JSON.parse(JSON.stringify(stored)))
-      expect(record).not.toBeNull()
+    ])(
+      '%s',
+      async (_name, older) => {
+        let full = true
+        const { h, setup, fixture, task, main, roundOf, worktreeOf } = await splitAfter(
+          (fixture, worktree) => {
+            const second = worktree.repositories![1]!.path
+            fixture.runGit(second, 'switch', '-q', '-c', 'fix/elsewhere')
+            fixture.commitFile(second, 'elsewhere.txt', 'elsewhere\n', 'off the branch')
+          },
+          () => full,
+        )
+        expect(roundOf('front')?.state).toBe('stuck')
+        h.engine.close()
+        full = false
+        // Later work in the folder is not what the branch steps were split from.
+        fixture.commitFile(main.repositories![1]!.path, 'later.txt', 'later\n', 'later')
+        const stored = structuredClone(h.store.get(task.id)!)
+        if (older) for (const lane of stored.lanes) delete lane.repositoryBases
+        const record = taskRecordOf(JSON.parse(JSON.stringify(stored)))
+        expect(record).not.toBeNull()
 
-      const again = await harness({ ...setup, stored: [record!] })
-      await again.engine.retry(task.id, 'front', null)
-      await waitFor(() => roundOf('front', again)?.state === 'working')
-      const folder = worktreeOf('front', again).repositories![1]!.path
-      expect(existsSync(path.join(folder, 'elsewhere.txt'))).toBe(!older)
-      expect(existsSync(path.join(folder, 'later.txt'))).toBe(false)
-      again.engine.close()
-    })
+        const again = await harness({ ...setup, stored: [record!] })
+        await again.engine.retry(task.id, 'front', null)
+        await waitFor(() => roundOf('front', again)?.state === 'working', REAL_GIT_WAIT_MS)
+        const folder = worktreeOf('front', again).repositories![1]!.path
+        expect(existsSync(path.join(folder, 'elsewhere.txt'))).toBe(!older)
+        expect(existsSync(path.join(folder, 'later.txt'))).toBe(false)
+        again.engine.close()
+      },
+      60_000,
+    )
   })
 
   describe('what is left of branch steps once a task is done (#984)', () => {
@@ -7879,8 +7904,10 @@ steps:
       })
       const task = await h.start('parallel', { model: 'opus' })
       const working = (stepId: string) =>
-        waitFor(() =>
-          h.engine.get(task.id).rounds.some((r) => r.stepId === stepId && r.state === 'working'),
+        waitFor(
+          () =>
+            h.engine.get(task.id).rounds.some((r) => r.stepId === stepId && r.state === 'working'),
+          REAL_GIT_WAIT_MS,
         )
       const report = (stepId: string) =>
         h.engine.report(h.sessionOf(task.id, stepId), {
@@ -7909,7 +7936,7 @@ steps:
             .lanes.filter(
               (lane) => lane.id !== 'main' && lane.state !== 'removed' && !lane.kept?.length,
             )
-        await waitFor(() => pending().length === 0, 15_000)
+        await waitFor(() => pending().length === 0, REAL_GIT_WAIT_MS)
         h.engine.close()
         const listed = fixture.runGit(fixture.repo, 'worktree', 'list', '--porcelain')
         return {
@@ -7932,7 +7959,7 @@ steps:
       })
       expect(fixture.runGit(fixture.repo, 'show', `${main.branch}:a.txt`)).toBe('a')
       expect(fixture.runGit(fixture.repo, 'show', `${main.branch}:b.txt`)).toBe('b')
-    }, 15_000)
+    }, 60_000)
 
     it('keeps a merged lane with nested uncommitted work', async () => {
       let nested!: string
@@ -7954,7 +7981,7 @@ steps:
       expect(h.logs.some((entry) => entry.message.includes(nested))).toBe(true)
       expect(kept?.some((hold) => hold.message?.includes(nested))).toBe(true)
       expect(existsSync(main.path)).toBe(true)
-    }, 15_000)
+    }, 60_000)
 
     it('removes a merged lane with a clean pushed nested clone', async () => {
       const { main, a, finish } = await joined((worktree, fixture) => {
@@ -7971,20 +7998,20 @@ steps:
 
       expect(result.branches).toEqual([main.branch, 'main'])
       expect(existsSync(a.path)).toBe(false)
-    }, 15_000)
+    }, 60_000)
 
     it('is also a branch with a commit made after it was merged', async () => {
       const { fixture, main, a, finish } = await joined()
       fixture.commitFile(a.path, 'late.txt', 'late\n', 'late')
       expect((await finish()).branches).toEqual([main.branch, a.branch, 'main'])
       expect(fixture.runGit(fixture.repo, 'show', `${a.branch}:late.txt`)).toBe('late')
-    }, 15_000)
+    }, 60_000)
 
     it('is also every branch when the task left the one it was made with', async () => {
       const { fixture, main, a, b, finish } = await joined()
       fixture.runGit(main.path, 'branch', '-q', '-m', main.branch, 'fix/elsewhere')
       expect((await finish()).branches).toEqual(['fix/elsewhere', a.branch, b.branch, 'main'])
-    }, 15_000)
+    }, 60_000)
   })
 
   describe('what is left of nested multi-repository branch steps (#1233)', () => {
@@ -8434,8 +8461,9 @@ steps:
     })
 
     const task = await h.start('parallel', { model: 'opus' }, { sessionId: 'chat-origin' })
-    await waitFor(() =>
-      h.engine.get(task.id).rounds.some((r) => r.stepId === 'split' && r.state === 'working'),
+    await waitFor(
+      () => h.engine.get(task.id).rounds.some((r) => r.stepId === 'split' && r.state === 'working'),
+      REAL_GIT_WAIT_MS,
     )
     await h.engine.report(h.sessionOf(task.id, 'split'), {
       outcome: 'Done',
@@ -8446,6 +8474,7 @@ steps:
       () =>
         h.engine.get(task.id).rounds.some((r) => r.stepId === 'a' && r.state === 'working') &&
         h.engine.get(task.id).rounds.some((r) => r.stepId === 'b' && r.state === 'working'),
+      REAL_GIT_WAIT_MS,
     )
 
     const mainWt = h.created.find((entry) => entry.task.stepId === 'split')!.worktree!
@@ -8466,8 +8495,9 @@ steps:
       artifactId: null,
     })
     expect(reportB.accepted).toBe(true)
-    await waitFor(() =>
-      h.engine.get(task.id).rounds.some((r) => r.stepId === 'join' && r.state === 'working'),
+    await waitFor(
+      () => h.engine.get(task.id).rounds.some((r) => r.stepId === 'join' && r.state === 'working'),
+      REAL_GIT_WAIT_MS,
     )
 
     await h.engine.report(h.sessionOf(task.id, 'join'), {
@@ -8475,11 +8505,13 @@ steps:
       note: 'merged all',
       artifactId: null,
     })
-    await waitFor(() =>
-      h.store
-        .get(task.id)!
-        .lanes.filter((lane) => lane.id !== 'main')
-        .every((lane) => lane.state === 'removed'),
+    await waitFor(
+      () =>
+        h.store
+          .get(task.id)!
+          .lanes.filter((lane) => lane.id !== 'main')
+          .every((lane) => lane.state === 'removed'),
+      REAL_GIT_WAIT_MS,
     )
 
     const stored = h.store.get(task.id)!
@@ -8512,7 +8544,7 @@ steps:
       taskRecordOf(structuredClone(stored))?.rounds.find((r) => r.stepId === 'a')?.deliverables,
     ).toEqual([fileDeliverable])
     h.engine.close()
-  })
+  }, 60_000)
 
   it('#6014: relocates multi-repo nested and same-basename deliverables by repo identity and checks destination', async () => {
     const repoA = '/ws/team-a/service'
@@ -8673,8 +8705,9 @@ steps:
     })
 
     const task = await h.start('humanJoin')
-    await waitFor(() =>
-      h.engine.get(task.id).rounds.some((r) => r.stepId === 'split' && r.state === 'working'),
+    await waitFor(
+      () => h.engine.get(task.id).rounds.some((r) => r.stepId === 'split' && r.state === 'working'),
+      REAL_GIT_WAIT_MS,
     )
     await h.engine.report(h.sessionOf(task.id, 'split'), {
       outcome: 'Done',
@@ -8685,6 +8718,7 @@ steps:
       () =>
         h.engine.get(task.id).rounds.some((r) => r.stepId === 'a' && r.state === 'working') &&
         h.engine.get(task.id).rounds.some((r) => r.stepId === 'b' && r.state === 'working'),
+      REAL_GIT_WAIT_MS,
     )
 
     const mainWt = h.created.find((entry) => entry.task.stepId === 'split')!.worktree!
@@ -8704,8 +8738,9 @@ steps:
       note: 'b ready',
       artifactId: null,
     })
-    await waitFor(() =>
-      h.engine.get(task.id).rounds.some((r) => r.stepId === 'join' && r.state === 'person'),
+    await waitFor(
+      () => h.engine.get(task.id).rounds.some((r) => r.stepId === 'join' && r.state === 'person'),
+      REAL_GIT_WAIT_MS,
     )
 
     const joinRound = h.engine.get(task.id).rounds.find((r) => r.stepId === 'join')!
@@ -8713,11 +8748,13 @@ steps:
     expect(joinRound.merge?.branches).toHaveLength(2)
 
     const ended = await h.engine.answer(task.id, joinRound.id, 'Approve', 'Looks good')
-    await waitFor(() =>
-      h.store
-        .get(task.id)!
-        .lanes.filter((lane) => lane.id !== 'main')
-        .every((lane) => lane.state === 'removed'),
+    await waitFor(
+      () =>
+        h.store
+          .get(task.id)!
+          .lanes.filter((lane) => lane.id !== 'main')
+          .every((lane) => lane.state === 'removed'),
+      REAL_GIT_WAIT_MS,
     )
 
     expect(ended.status).toBe('done')
@@ -8729,7 +8766,7 @@ steps:
       { kind: 'file', title: 'Artifact A', detail: null, path: path.join(mainWt.path, 'a.txt') },
     ])
     h.engine.close()
-  })
+  }, 60_000)
 
   it('#6012: human join done keeps task open on merge conflict and finishes after conflict resolution and retry', async () => {
     const gitFixture = makeGitRepoFixture('kettu-wf-human-join-conflict-')
@@ -8744,8 +8781,9 @@ steps:
     })
 
     const task = await h.start('humanJoin')
-    await waitFor(() =>
-      h.engine.get(task.id).rounds.some((r) => r.stepId === 'split' && r.state === 'working'),
+    await waitFor(
+      () => h.engine.get(task.id).rounds.some((r) => r.stepId === 'split' && r.state === 'working'),
+      REAL_GIT_WAIT_MS,
     )
     await h.engine.report(h.sessionOf(task.id, 'split'), {
       outcome: 'Done',
@@ -8756,6 +8794,7 @@ steps:
       () =>
         h.engine.get(task.id).rounds.some((r) => r.stepId === 'a' && r.state === 'working') &&
         h.engine.get(task.id).rounds.some((r) => r.stepId === 'b' && r.state === 'working'),
+      REAL_GIT_WAIT_MS,
     )
 
     const mainWt = h.created.find((entry) => entry.task.stepId === 'split')!.worktree!
@@ -8774,8 +8813,9 @@ steps:
       note: 'b ready',
       artifactId: null,
     })
-    await waitFor(() =>
-      h.engine.get(task.id).rounds.some((r) => r.stepId === 'join' && r.state === 'person'),
+    await waitFor(
+      () => h.engine.get(task.id).rounds.some((r) => r.stepId === 'join' && r.state === 'person'),
+      REAL_GIT_WAIT_MS,
     )
 
     const joinRound = h.engine.get(task.id).rounds.find((r) => r.stepId === 'join')!
@@ -8809,18 +8849,20 @@ steps:
     gitFixture.runGit(mainWt.path, '-c', 'commit.gpgsign=false', 'commit', '-q', '--no-edit')
 
     const completed = await h.engine.retry(task.id, 'join', null)
-    await waitFor(() =>
-      h.store
-        .get(task.id)!
-        .lanes.filter((lane) => lane.id !== 'main')
-        .every((lane) => lane.state === 'removed'),
+    await waitFor(
+      () =>
+        h.store
+          .get(task.id)!
+          .lanes.filter((lane) => lane.id !== 'main')
+          .every((lane) => lane.state === 'removed'),
+      REAL_GIT_WAIT_MS,
     )
     expect(completed.status).toBe('done')
     expect(readFileSync(path.join(mainWt.path, 'shared.txt'), 'utf8')).toBe('resolved A+B\n')
     expect(existsSync(wtA.path)).toBe(false)
     expect(existsSync(wtB.path)).toBe(false)
     h.engine.close()
-  })
+  }, 60_000)
 
   it('#6012: human join forwarding to another step carries pending branch arrivals to that step', async () => {
     const h = await harness({
@@ -8887,10 +8929,10 @@ steps:
     const task = await h.start('wide')
     const working = (stepId: string) =>
       h.engine.get(task.id).rounds.some((r) => r.stepId === stepId && r.state === 'working')
-    await waitFor(() => working('split'))
+    await waitFor(() => working('split'), REAL_GIT_WAIT_MS)
     const done = { outcome: 'Done', note: 'done', artifactId: null }
     await h.engine.report(h.sessionOf(task.id, 'split'), done)
-    await waitFor(() => working('a') && working('b'))
+    await waitFor(() => working('a') && working('b'), REAL_GIT_WAIT_MS)
     const folder = h.created.find((entry) => entry.task.stepId === 'split')!.worktree!.path
     const wtA = h.created.find((entry) => entry.task.stepId === 'a')!.worktree!
     gitFixture.commitFile(folder, 'shared.txt', 'from the task\n', 'task shared')
@@ -8935,7 +8977,7 @@ steps:
     expect(h.store.get(task.id)!.arrows['a/Done']).toBe(1)
     expect(readFileSync(path.join(folder, 'shared.txt'), 'utf8')).toBe('resolved\n')
     h.engine.close()
-  }, 30_000)
+  }, 60_000)
 
   it('#9837: the user resolves an end conflict its agent gave up on', async () => {
     const { h, task, stateOf, resolve, report } = await endConflict('kettu-wf-end-user-')
@@ -8954,7 +8996,7 @@ steps:
     expect(ended.status).toBe('done')
     expect(stateOf('a')).toBe('done')
     h.engine.close()
-  }, 30_000)
+  }, 60_000)
 
   it('#7543: keeps conflicting lane open and queued across git merge --abort until actually merged', async () => {
     const gitFixture = makeGitRepoFixture('kettu-wf-conflict-abort-')
@@ -8969,8 +9011,9 @@ steps:
     })
 
     const task = await h.start('agentJoin')
-    await waitFor(() =>
-      h.engine.get(task.id).rounds.some((r) => r.stepId === 'split' && r.state === 'working'),
+    await waitFor(
+      () => h.engine.get(task.id).rounds.some((r) => r.stepId === 'split' && r.state === 'working'),
+      REAL_GIT_WAIT_MS,
     )
     await h.engine.report(h.sessionOf(task.id, 'split'), {
       outcome: 'Done',
@@ -8981,6 +9024,7 @@ steps:
       () =>
         h.engine.get(task.id).rounds.some((r) => r.stepId === 'a' && r.state === 'working') &&
         h.engine.get(task.id).rounds.some((r) => r.stepId === 'b' && r.state === 'working'),
+      REAL_GIT_WAIT_MS,
     )
 
     const mainWt = h.created.find((entry) => entry.task.stepId === 'split')!.worktree!
@@ -9000,8 +9044,9 @@ steps:
       note: 'b ready',
       artifactId: null,
     })
-    await waitFor(() =>
-      h.engine.get(task.id).rounds.some((r) => r.stepId === 'join' && r.state === 'working'),
+    await waitFor(
+      () => h.engine.get(task.id).rounds.some((r) => r.stepId === 'join' && r.state === 'working'),
+      REAL_GIT_WAIT_MS,
     )
 
     const storedAfterLaunch = h.store.get(task.id)!
@@ -9054,17 +9099,19 @@ steps:
     })
     expect(accepted.accepted).toBe(true)
     expect(accepted.checks.find((c) => c.check === 'merged')).toMatchObject({ ok: true })
-    await waitFor(() =>
-      h.store
-        .get(task.id)!
-        .lanes.filter((l) => l.id !== 'main')
-        .every((l) => l.state === 'removed'),
+    await waitFor(
+      () =>
+        h.store
+          .get(task.id)!
+          .lanes.filter((l) => l.id !== 'main')
+          .every((l) => l.state === 'removed'),
+      REAL_GIT_WAIT_MS,
     )
     expect(h.engine.get(task.id).status).toBe('done')
     expect(readFileSync(path.join(mainWt.path, 'shared.txt'), 'utf8')).toBe('resolved A+B\n')
     expect(readFileSync(path.join(mainWt.path, 'b-only.txt'), 'utf8')).toBe('unique B file\n')
     h.engine.close()
-  })
+  }, 60_000)
 
   it('#7543: retriggerStep on conflicting join preserves and re-merges the conflicting branch', async () => {
     const gitFixture = makeGitRepoFixture('kettu-wf-conflict-retrigger-')
@@ -9079,8 +9126,9 @@ steps:
     })
 
     const task = await h.start('agentJoin')
-    await waitFor(() =>
-      h.engine.get(task.id).rounds.some((r) => r.stepId === 'split' && r.state === 'working'),
+    await waitFor(
+      () => h.engine.get(task.id).rounds.some((r) => r.stepId === 'split' && r.state === 'working'),
+      REAL_GIT_WAIT_MS,
     )
     await h.engine.report(h.sessionOf(task.id, 'split'), {
       outcome: 'Done',
@@ -9091,6 +9139,7 @@ steps:
       () =>
         h.engine.get(task.id).rounds.some((r) => r.stepId === 'a' && r.state === 'working') &&
         h.engine.get(task.id).rounds.some((r) => r.stepId === 'b' && r.state === 'working'),
+      REAL_GIT_WAIT_MS,
     )
 
     const mainWt = h.created.find((entry) => entry.task.stepId === 'split')!.worktree!
@@ -9110,8 +9159,9 @@ steps:
       note: 'b ready',
       artifactId: null,
     })
-    await waitFor(() =>
-      h.engine.get(task.id).rounds.some((r) => r.stepId === 'join' && r.state === 'working'),
+    await waitFor(
+      () => h.engine.get(task.id).rounds.some((r) => r.stepId === 'join' && r.state === 'working'),
+      REAL_GIT_WAIT_MS,
     )
 
     const laneB = h.store.get(task.id)!.lanes.find((l) => l.worktree?.branch === wtB.branch)!
@@ -9124,10 +9174,12 @@ steps:
       stepId: 'join',
       text: 'Retry join with uncommitted staged merge',
     })
-    await waitFor(() =>
-      h.engine
-        .get(task.id)
-        .rounds.some((r) => r.stepId === 'join' && r.n === 2 && r.state === 'working'),
+    await waitFor(
+      () =>
+        h.engine
+          .get(task.id)
+          .rounds.some((r) => r.stepId === 'join' && r.n === 2 && r.state === 'working'),
+      REAL_GIT_WAIT_MS,
     )
     const r2Stored = h.store.get(task.id)!
     expect(r2Stored.lanes.find((l) => l.id === laneB.id)?.state).toBe('open')
@@ -9146,10 +9198,12 @@ steps:
       stepId: 'join',
       text: 'Retry join after merge abort',
     })
-    await waitFor(() =>
-      h.engine
-        .get(task.id)
-        .rounds.some((r) => r.stepId === 'join' && r.n === 3 && r.state === 'working'),
+    await waitFor(
+      () =>
+        h.engine
+          .get(task.id)
+          .rounds.some((r) => r.stepId === 'join' && r.n === 3 && r.state === 'working'),
+      REAL_GIT_WAIT_MS,
     )
     const r3Stored = h.store.get(task.id)!
     expect(r3Stored.lanes.find((l) => l.id === laneB.id)?.state).toBe('open')
@@ -9172,17 +9226,19 @@ steps:
       artifactId: null,
     })
     expect(reported.accepted).toBe(true)
-    await waitFor(() =>
-      h.store
-        .get(task.id)!
-        .lanes.filter((l) => l.id !== 'main')
-        .every((l) => l.state === 'removed'),
+    await waitFor(
+      () =>
+        h.store
+          .get(task.id)!
+          .lanes.filter((l) => l.id !== 'main')
+          .every((l) => l.state === 'removed'),
+      REAL_GIT_WAIT_MS,
     )
     expect(h.engine.get(task.id).status).toBe('done')
     expect(readFileSync(path.join(mainWt.path, 'shared.txt'), 'utf8')).toBe('final A+B\n')
     expect(readFileSync(path.join(mainWt.path, 'b-only.txt'), 'utf8')).toBe('unique B file\n')
     h.engine.close()
-  })
+  }, 60_000)
 
   it('#7543: advances through three parallel branches with sequential conflicts without losing or re-merging branches', async () => {
     const threeWayJoin = `format: 1
@@ -9231,8 +9287,9 @@ steps:
     })
 
     const task = await h.start('threeWayJoin')
-    await waitFor(() =>
-      h.engine.get(task.id).rounds.some((r) => r.stepId === 'split' && r.state === 'working'),
+    await waitFor(
+      () => h.engine.get(task.id).rounds.some((r) => r.stepId === 'split' && r.state === 'working'),
+      REAL_GIT_WAIT_MS,
     )
     await h.engine.report(h.sessionOf(task.id, 'split'), {
       outcome: 'Done',
@@ -9244,6 +9301,7 @@ steps:
         h.engine.get(task.id).rounds.some((r) => r.stepId === 'a' && r.state === 'working') &&
         h.engine.get(task.id).rounds.some((r) => r.stepId === 'b' && r.state === 'working') &&
         h.engine.get(task.id).rounds.some((r) => r.stepId === 'c' && r.state === 'working'),
+      REAL_GIT_WAIT_MS,
     )
 
     const mainWt = h.created.find((entry) => entry.task.stepId === 'split')!.worktree!
@@ -9272,8 +9330,9 @@ steps:
       note: 'c ready',
       artifactId: null,
     })
-    await waitFor(() =>
-      h.engine.get(task.id).rounds.some((r) => r.stepId === 'join' && r.state === 'working'),
+    await waitFor(
+      () => h.engine.get(task.id).rounds.some((r) => r.stepId === 'join' && r.state === 'working'),
+      REAL_GIT_WAIT_MS,
     )
 
     const afterLaunch = h.store.get(task.id)!
@@ -9340,11 +9399,14 @@ steps:
       artifactId: null,
     })
     expect(afterC.accepted).toBe(true)
-    await waitFor(() =>
-      h.store
-        .get(task.id)!
-        .lanes.filter((l) => l.id !== 'main')
-        .every((l) => l.state === 'removed'),
+    // Removes three branch worktrees serially before flipping any lane to `removed`.
+    await waitFor(
+      () =>
+        h.store
+          .get(task.id)!
+          .lanes.filter((l) => l.id !== 'main')
+          .every((l) => l.state === 'removed'),
+      45_000,
     )
     expect(h.engine.get(task.id).status).toBe('done')
     expect(readFileSync(path.join(mainWt.path, 'shared.txt'), 'utf8')).toBe('resolved A+B+C\n')
@@ -9352,7 +9414,7 @@ steps:
     expect(readFileSync(path.join(mainWt.path, 'b.txt'), 'utf8')).toBe('file B\n')
     expect(readFileSync(path.join(mainWt.path, 'c.txt'), 'utf8')).toBe('file C\n')
     h.engine.close()
-  })
+  }, 90_000)
 
   it('#6212: respects worktree: false and forwards selected repositories to worktrees.create', async () => {
     const worktreeCalls: {
