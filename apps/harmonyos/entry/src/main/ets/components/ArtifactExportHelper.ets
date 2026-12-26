@@ -383,16 +383,17 @@ export async function saveLocalDeliverables(
     const uris = await view.save(options);
     if (uris.length === 0 || (current && !current())) return false;
     for (let i = 0; i < Math.min(uris.length, left.length); i++) {
-      const target = await fileIo.open(uris[i], fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
+      const source = await fileIo.open(left[i].path, fileIo.OpenMode.READ_ONLY);
       try {
-        const source = await fileIo.open(left[i].path, fileIo.OpenMode.READ_ONLY);
+        if (current && !current()) return false;
+        const target = await fileIo.open(uris[i], fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
         try {
           await fileIo.copyFile(source.fd, target.fd);
         } finally {
-          await fileIo.close(source);
+          await fileIo.close(target);
         }
       } finally {
-        await fileIo.close(target);
+        await fileIo.close(source);
       }
     }
     left = left.slice(uris.length);
