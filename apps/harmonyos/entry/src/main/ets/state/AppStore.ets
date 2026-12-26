@@ -1840,6 +1840,14 @@ export class AppStore implements BotGrantLabelStore {
   onHostConnected: ((hostId: string) => void) | null = null;
   onSessionCardChange: ((freshHost?: string) => void) | null = null;
 
+  onCardBots: ((hostId: string) => void) | null = null;
+  onCardUsage: (() => void) | null = null;
+  onCardRead: ((id: string, method: string, params: Object | null) =>
+    ((reply: Object | null) => void) | undefined) | null = null;
+  usagePageOpen: boolean = false;
+
+  cardForeground(): boolean { return this.foreground; }
+
   sessionCardHosts(): HostSummary[] {
     return this.hosts.filter((host: HostSummary): boolean => {
       const owner = this.savedHosts.get(host.id)?.account;
@@ -1908,10 +1916,20 @@ export class AppStore implements BotGrantLabelStore {
     return this.hosts.map((host: HostSummary): UsageHost => ({ id: host.id, name: host.name, online: this.hostOnline(host.id) }));
   }
 
+  private async usageRequest(id: string, method: string, params: Object | null): Promise<Object | null> {
+    const accept = this.onCardRead?.(id, method, params);
+    const value = await this.requestHost(id, method, params);
+    if (accept) {
+      accept(value);
+      this.onSessionCardChange?.();
+    }
+    return value;
+  }
+
   private ensureUsageLimitsFeed(): UsageLimitsFeed {
     if (this.usageLimitsFeed === null) {
       this.usageLimitsFeed = new UsageLimitsFeed(
-        (id: string, method: string, params: Object | null): Promise<Object | null> => this.requestHost(id, method, params),
+        (id: string, method: string, params: Object | null): Promise<Object | null> => this.usageRequest(id, method, params),
         (state: UsageLimitsFeedState): void => {
           this.usageLimits = state.limits;
           this.usageLimitHosts = state.hosts;
@@ -1946,10 +1964,11 @@ export class AppStore implements BotGrantLabelStore {
   }
 
   openUsage(hostId?: string): void {
+    this.usagePageOpen = true;
     this.usageHostId = hostId;
     if (this.usageFeed === null) {
       this.usageFeed = new UsageFeed(
-        (id: string, method: string, params: Object | null): Promise<Object | null> => this.requestHost(id, method, params),
+        (id: string, method: string, params: Object | null): Promise<Object | null> => this.usageRequest(id, method, params),
         (state: UsageState): void => { this.usage = state; this.usageLimitsFeed?.setUsed(state.used); },
         (): UsageCalendar => new UsageCalendar(
           i18n.getCalendar(this.effectiveUsageLocale()).getFirstDayOfWeek() - 1,
@@ -1963,7 +1982,12 @@ export class AppStore implements BotGrantLabelStore {
   }
 
   waitForUsageAgents(hostId: string): Promise<void> { return this.ensureUsageLimitsFeed().waitForAgents(hostId); }
-  closeUsage(): void { this.usageFeed?.close(); this.usageLimitsFeed?.close(); this.usageHostId = undefined; }
+  closeUsage(): void {
+    this.usagePageOpen = false;
+    this.usageFeed?.close();
+    this.usageLimitsFeed?.close();
+    this.usageHostId = undefined;
+  }
   updateUsageHosts(): void {
     this.usageFeed?.updateHosts(this.usageHosts(), this.allUsageHosts());
     this.usageLimitsFeed?.updateHosts(this.allUsageHosts(), this.usageHosts().map((host: UsageHost): string => host.id));
@@ -5150,6 +5174,7 @@ export class AppStore implements BotGrantLabelStore {
     const next = this.bots.slice();
     next[idx] = withBotUnread(next[idx], false);
     this.bots = next;
+    this.onSessionCardChange?.();
     this.saveListsToCache(hostId);
   }
 
@@ -5177,6 +5202,7 @@ export class AppStore implements BotGrantLabelStore {
     const normalized = this.normalizeVisibleBot(bot);
     const filtered = this.bots.filter((b: BotView): boolean => !(b.hostId === normalized.hostId && b.id === normalized.id));
     this.bots = sortBotsHomeOrder(filtered.concat([normalized]));
+    this.onSessionCardChange?.();
     this.syncBotAvatarForBot(normalized);
     this.saveListsToCache(normalized.hostId);
     void this.loadBotAvatar(normalized.hostId, normalized.id);
@@ -5184,6 +5210,7 @@ export class AppStore implements BotGrantLabelStore {
 
   private removeBotLocal(hostId: string, botId: string): void {
     this.bots = this.bots.filter((b: BotView): boolean => !(b.hostId === hostId && b.id === botId));
+    this.onSessionCardChange?.();
     this.botChatsOrder.keepOnly(this.bots);
     this.botRequests = this.botRequests.filter((r: BotRequest): boolean => !(r.hostId === hostId && r.botId === botId));
     if (this.personalBotIdByHost[hostId] === botId) {
@@ -5882,6 +5909,7 @@ export class AppStore implements BotGrantLabelStore {
             const normalizedBots = list.bots.map((b: BotView): BotView =>
               this.normalizeVisibleBot(this.botChatsOrder.listed(b, askedAt)));
             this.bots = sortBotsHomeOrder(this.bots.filter((b: BotView): boolean => b.hostId !== id).concat(normalizedBots));
+            this.onCardBots?.(id);
             this.botChatsOrder.keepOnly(this.bots);
             this.botRequests = this.botRequests.filter((r: BotRequest): boolean => r.hostId !== id)
               .concat(list.requests)
@@ -8615,12 +8643,15 @@ export class AppStore implements BotGrantLabelStore {
       persistDraft: (sessionId: string): Promise<boolean> => this.persistDraft(sessionId),
       clearIssue: (sessionId: string): void => this.clearIssue(sessionId),
       setIssue: (sessionId: string, code: string): void => this.issue(sessionId, code),
+      onSummaryFailure: (): void => this.showToast(this.effectiveAppLanguage() === 'zh-CN'
+        ? '未能确认总结结果，正在继续发送消息。' : 'Could not confirm the summary. Sending the message anyway.'),
       putBackDraft: (
         sessionId: string,
         text: string,
         attachments: AttachmentRecord[],
+        refs: ContentRefItem[],
         switchTo?: SessionSwitchPick,
-      ): void => this.putBack(sessionId, text, attachments, [], switchTo),
+      ): void => this.putBack(sessionId, text, attachments, refs, switchTo),
       beginOptimistic: (
         sessionId: string,
         id: string,
@@ -8835,6 +8866,7 @@ export class AppStore implements BotGrantLabelStore {
         const restoredHeld: AppHeldMessage[] = normalized.draft.held.map((item: HeldMessage): AppHeldMessage => {
           const mapped: AppHeldMessage = { id: item.id, text: item.text };
           if (item.sending === true) mapped.sending = true;
+          if (item.compactBeforeSend === true) mapped.compactBeforeSend = true;
           if (item.attachments !== undefined) mapped.attachments = item.attachments;
           if (item.refs !== undefined) mapped.refs = item.refs;
           if (item.switchTo !== undefined) mapped.switchTo = item.switchTo;
@@ -8858,6 +8890,7 @@ export class AppStore implements BotGrantLabelStore {
     const meta = this.coordHeldMeta.get(item.id);
     const out: AppHeldMessage = { id: item.id, text: item.text };
     if (item.sending !== undefined) out.sending = item.sending;
+    if (item.compactBeforeSend === true) out.compactBeforeSend = true;
     if (item.attachments !== undefined) out.attachments = item.attachments;
     if (item.refs !== undefined) out.refs = item.refs;
     if (item.send !== undefined) out.send = item.send;
@@ -8873,6 +8906,7 @@ export class AppStore implements BotGrantLabelStore {
       const meta = this.coordHeldMeta.get(item.id);
       const out: HeldMessage = { id: item.id, text: item.text };
       if (item.sending !== undefined) out.sending = item.sending;
+      if (item.compactBeforeSend === true) out.compactBeforeSend = true;
       if (item.attachments !== undefined) out.attachments = item.attachments;
       if (item.refs !== undefined) out.refs = item.refs;
       if (item.send !== undefined) out.send = item.send;
@@ -8909,6 +8943,7 @@ export class AppStore implements BotGrantLabelStore {
       }
       const out: AppHeldMessage = { id: item.id, text: item.text };
       if (item.sending !== undefined) out.sending = item.sending;
+      if (item.compactBeforeSend === true) out.compactBeforeSend = true;
       if (item.attachments !== undefined) out.attachments = item.attachments;
       if (item.refs !== undefined) out.refs = item.refs;
       if (item.switchTo !== undefined) out.switchTo = item.switchTo;
@@ -10135,6 +10170,7 @@ export class AppStore implements BotGrantLabelStore {
       this.pairing.step === 'daemonAdd' || this.pairing.step === 'adding')) {
       this.closePairingSheet();
     }
+    if (returning) this.onCardUsage?.();
     if (foreground) this.usageFeed?.tick();
     if (foreground) {
       this.pruneExpiredPairingRequests();
@@ -11008,6 +11044,7 @@ export class AppStore implements BotGrantLabelStore {
       this.sessions = prevTop.filter((s: SessionSummary) => s.hostId !== hostId).concat(nextHostTop);
       this.emitTurnCompletions(hostId, prevTop, nextHostTop);
       this.onSessionCardChange?.(hostId);
+      this.onCardUsage?.();
       selectionDirty = true;
       listsDirty = true;
     }
@@ -13653,6 +13690,7 @@ export class AppStore implements BotGrantLabelStore {
     } else if (resumed && this.listRequests.get(host.id) === 0) {
       ahead?.synced();
     }
+    if (resumed) this.onCardUsage?.();
     this.readChangingLists(host.id);
     void this.refreshBots(host.id);
     void this.refreshSshServers(host.id);

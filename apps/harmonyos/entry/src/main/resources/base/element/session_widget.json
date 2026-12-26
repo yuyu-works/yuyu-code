@@ -7,6 +7,30 @@
     {
       "name": "session_card_description",
       "value": "See sessions that need you or are running"
+    },
+    {
+      "name": "planlimits_card_name",
+      "value": "Plan limits"
+    },
+    {
+      "name": "planlimits_card_description",
+      "value": "See plan usage and reset times"
+    },
+    {
+      "name": "usage_card_name",
+      "value": "Usage"
+    },
+    {
+      "name": "usage_card_description",
+      "value": "See token usage for the day and the last two weeks"
+    },
+    {
+      "name": "overview_card_name",
+      "value": "Overview"
+    },
+    {
+      "name": "overview_card_description",
+      "value": "See what needs you, Bots and plan limits"
     }
   ]
 }
