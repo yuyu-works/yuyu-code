@@ -55,6 +55,7 @@ type Options struct {
 	// requires a separate verifier that returns an RDGrant for each endpoint.
 	RDAdmission Admission
 	RDOrigin    func(*http.Request) string
+	RDUDP       RDUDP
 	// Origin is the relay origin hosts sign, for a request; it must be the origin clients use.
 	Origin func(*http.Request) string
 	// Address is the client address a request counts against for the limits.
@@ -175,6 +176,7 @@ type socket struct {
 	pair       *socket
 	live       bool
 	rdIdentity rdIdentity
+	udp        *udpRegistration
 
 	// Guarded by Relay.rate.
 	share share
@@ -275,7 +277,7 @@ func (r *Relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	case "/v1":
 		var features []string
 		for _, f := range r.opts.Features() {
-			if f != FeatureRDRelay {
+			if f != FeatureRDRelay && f != FeatureRDUDP {
 				features = append(features, f)
 			}
 		}
@@ -577,6 +579,10 @@ func (r *Relay) message(s *socket, typ websocket.MessageType, data []byte) {
 			r.renew(s, message.Credential)
 		}
 		r.mu.Unlock()
+	case s.rd != nil && s.kind == kindAccept && s.state == joined && s.pair != nil &&
+		typ == websocket.MessageText && r.opts.RDUDP != nil:
+		r.udpMessage(s, data)
+		r.mu.Unlock()
 	case s.kind == kindAccept || (s.kind == kindDevice && s.state == joined):
 		if typ != websocket.MessageBinary {
 			r.end(s, CloseMalformed, CloseMalformed)
@@ -833,6 +839,7 @@ func (r *Relay) end(s *socket, code, pairCode int) {
 		return
 	}
 	s.ended = true
+	s.removeUDP()
 	r.stopTimer(s)
 	if s.rd != nil {
 		r.releaseRD(s)

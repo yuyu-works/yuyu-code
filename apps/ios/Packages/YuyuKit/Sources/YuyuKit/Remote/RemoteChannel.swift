@@ -811,6 +811,7 @@ public actor RemoteChannel: HostChannel {
   {
     if let paired { return try paired.get() }
     guard pairing != nil else { return host }
+    guard store?.open() != false else { throw PairingError.storage }
     return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { (waiter: CheckedContinuation<KnownHost, any Error>) in
         guard pairing != nil, !stopped else { return waiter.resume(throwing: CancellationError()) }
@@ -1228,7 +1229,7 @@ public actor RemoteChannel: HostChannel {
         // The hello just went.
         sentAt = .now
         missed = nil
-        remember(welcome, via: session.reach)
+        guard remember(welcome, via: session.reach) else { return failPairing(.storage) }
         continuation.yield(.host(host))
         continuation.yield(.features(welcome.features))
         continuation.yield(.terminal(allowed: welcome.terminal))
@@ -1537,7 +1538,7 @@ public actor RemoteChannel: HostChannel {
     } catch is Refused {
       return .refused
     } catch {
-      Logger.remote.debug("A connection attempt failed: \(String(describing: error))")
+      Logger.remote.debug("A connection attempt failed")
       if handshaken.withLock({ $0 }) {
         if pairing == nil, let reach = joinedRelay.withLock({ $0 }) {
           await failed(reach, since: began)
@@ -1682,8 +1683,7 @@ public actor RemoteChannel: HostChannel {
           }
           resolved = resolved.filter(\.isWorthMoving) + resolved.filter { !$0.isWorthMoving }
         }
-        Logger.remote.debug(
-          "Relays to try (\(mode.rawValue, privacy: .public)): \(resolved.map(\.origin), privacy: .public)")
+        Logger.remote.debug("Trying \(resolved.count) relays")
         return (resolved, isPairing ? .auto : mode)
       }
 
@@ -1701,7 +1701,7 @@ public actor RemoteChannel: HostChannel {
           let isOfficial = await regions?.isOfficialOrigin(origin) ?? false
           isOwn = !isOfficial && owns.contains(where: { $0.url == origin }) && Relay.isOwn(origin, main: main)
         }
-        Logger.remote.info("Joined the host through \(origin, privacy: .public)")
+        Logger.remote.info("Joined the host through a relay")
         // Read through a handoff, so the connection can pass to the standby and back.
         let transport = HandoffTransport(RelayTransport(socket) { drained(origin, isOwn) })
         if isOwn {
@@ -2554,7 +2554,7 @@ public actor RemoteChannel: HostChannel {
       endMoving()
       return false
     }
-    Logger.remote.info("Moving the device session to \(target.reach.pathKey, privacy: .public)")
+    Logger.remote.info("Moving the device session to another path")
     moved = Move(
       session: Session(transport: target.transport, channel: channel, reach: target.reach), welcome: welcome,
       resume: resume)
@@ -2699,7 +2699,7 @@ public actor RemoteChannel: HostChannel {
       return transport.close()
     }
     times.sample(opened.reach.pathKey, opened.rtt)
-    Logger.remote.info("Keeping \(opened.reach.pathKey, privacy: .public) as the standby")
+    Logger.remote.info("Keeping a standby connection")
     standby = makeAside(transport, channel, opened.reach)
     await leaveBarredRelays()
   }
@@ -2825,7 +2825,7 @@ public actor RemoteChannel: HostChannel {
         if !reclaiming { received(unreadable) }
         continue
       } catch {
-        Logger.remote.error("The channel ended: \(String(describing: error))")
+        Logger.remote.error("The channel ended")
         return .dropped
       }
       if reclaiming {
@@ -3796,7 +3796,7 @@ public actor RemoteChannel: HostChannel {
     }
   }
 
-  private func remember(_ welcome: Welcome, via reach: HostReach) {
+  private func remember(_ welcome: Welcome, via reach: HostReach) -> Bool {
     var daemon = welcome.daemon
     daemon?.clientInfo.verifiedHostId = host.id
     latestAttachSnapshot = DaemonAttachSnapshot(
@@ -3834,7 +3834,7 @@ public actor RemoteChannel: HostChannel {
     let addresses = welcome.addresses.isEmpty ? pairing?.addresses ?? [] : welcome.addresses
     var direct: DirectAddress?
     if case .direct(let address) = reach { direct = address }
-    remember(addresses, at: direct, adding: pairing != nil)
+    return remember(addresses, at: direct, adding: pairing != nil)
   }
 
   /// Bind both HTTP requests and the single attach to this authenticated welcome.
@@ -3926,11 +3926,12 @@ public actor RemoteChannel: HostChannel {
 
   /// Keeps the host's addresses for the next connection, and the one this connection used when
   /// the host does not list it, as a loopback or forwarded address.
-  private func remember(_ addresses: [DirectAddress], at address: DirectAddress?, adding: Bool = false) {
+  @discardableResult
+  private func remember(_ addresses: [DirectAddress], at address: DirectAddress?, adding: Bool = false) -> Bool {
     var addresses = addresses
     if let address, !addresses.contains(where: { $0.key == address.key }) { addresses.append(address) }
     host.addresses = addresses
-    keep(adding: adding)
+    return keep(adding: adding)
   }
 
   // MARK: Data Lane & WebRTC P2P
@@ -4371,8 +4372,9 @@ public actor RemoteChannel: HostChannel {
     return state
   }
 
-  private func keep(adding: Bool = false) {
-    guard !discardingPairing else { return }
+  @discardableResult
+  private func keep(adding: Bool = false) -> Bool {
+    guard !discardingPairing else { return !adding }
     do {
       if let pendingHost {
         try pendingHost.save(host)
@@ -4383,8 +4385,10 @@ public actor RemoteChannel: HostChannel {
           try store?.update(host, pairing: storePairing)
         }
       }
+      return true
     } catch {
-      Logger.remote.error("Could not keep the host: \(error.localizedDescription)")
+      Logger.remote.error("Could not keep the host")
+      return !adding
     }
   }
 

@@ -182,6 +182,7 @@ struct DesktopBarCell {
   @Prop ems: number;
   @Prop active: boolean = false;
   @Prop dimmed: boolean = false;
+  @Prop bottom: number = 0;
   onTap: () => void = () => {};
 
   private ink(): string {
@@ -196,7 +197,7 @@ struct DesktopBarCell {
         .textAlign(TextAlign.Center).fontColor(this.ink());
     }
     .width(this.spot.width).height(this.spot.height).position({ x: this.spot.x, y: this.spot.y })
-    .padding({ left: 3, right: 3 }).justifyContent(FlexAlign.Center)
+    .padding({ left: 3, right: 3, bottom: this.bottom }).justifyContent(FlexAlign.Center)
     .stateStyles({ normal: { .opacity(1) }, pressed: { .opacity(0.5) } })
     .accessibilityGroup(true).accessibilityText(this.label.replace(/\u2060/g, ''))
     .accessibilitySelected(this.active)
@@ -280,6 +281,7 @@ export struct RemoteDesktopControls {
       }
       DesktopBarCell({
         palette: this.palette, spot: this.plan.cells[0], icon: 'all-windows', label: this.copy().windows, ems: this.ems(),
+        bottom: this.plan.sideways ? this.plan.cells[0].height - this.plan.cells[1].height : 0,
         dimmed: !this.ready, onTap: (): void => this.onView('windows'),
       });
       DesktopBarCell({
