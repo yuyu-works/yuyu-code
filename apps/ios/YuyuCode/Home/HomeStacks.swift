@@ -61,13 +61,12 @@ struct HomePreviewTail<Row: Identifiable & Equatable>: View where Row.ID == Stri
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var motion = HomeFoldMotion()
 
-  private func changeLength() {
-    motion.revealHeading(rows: preview.shown(shortened: shortened).count, reduceMotion: reduceMotion)
-    toggle()
-  }
-
   var body: some View {
     let stack = preview.stack(shortened: shortened)
+    let changeLength: () -> Void = {
+      motion.revealHeading(rows: preview.shown(shortened: shortened).count, reduceMotion: reduceMotion)
+      toggle()
+    }
     if stack != nil || dispatch.count > 0 {
       let marks = (stack?.marks ?? []).map { preview.rows[$0].flatMap(agent) } + dispatch.agents
       let workOnly = stack == nil
