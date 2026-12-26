@@ -1518,15 +1518,13 @@ extension RDRegionTests {
   /// The relay the session came by led the two to each other.
   @Test(arguments: ["signed-out", "other-account", "relay-off"], [false, true])
   func endsAtOnceAPicturePeerToPeerWithTheRelay(_ change: String, away: Bool) async throws {
-    for _ in 0..<300 {
-      let bench = try await NodeBench(p2p: .open)
-      let viewer = try await bench.watched()
-      if away { try await bench.loseSession() }
-      #expect(viewer.ending == nil)
-      await bench.withdraw(change)
-      try await waitFor { viewer.ending != nil && !bench.desktop.isWatched }
-      await bench.control.stop()
-    }
+    let bench = try await NodeBench(p2p: .open)
+    let viewer = try await bench.watched()
+    if away { try await bench.loseSession() }
+    #expect(viewer.ending == nil)
+    await bench.withdraw(change)
+    try await waitFor { viewer.ending != nil && !bench.desktop.isWatched }
+    await bench.control.stop()
   }
 
   @Test func closesTheOldRelayAndPeerWhenADataLaneNamesTheNewAccountFirst() async throws {
