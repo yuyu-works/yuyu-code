@@ -7,6 +7,7 @@ import * as api from '../main/ets/state/RolesProtocol.ts';
 import * as editor from '../main/ets/state/RoleEditor.ts';
 import * as selection from '../main/ets/state/SessionRoles.ts';
 import * as copy from '../main/ets/yuyu/YuyuRoleText.ts';
+import { openApp } from './app-store.mjs';
 
 const parts = {
   ...kit, ...api, ...editor, ...selection, ...copy, scaledFont: n => n,
@@ -18,7 +19,7 @@ const user = { title: 'Review', ref: 'review', slug: 'review', origin: { kind: '
 const plugin = { ...user, title: 'Inspect', slug: 'inspect', ref: 'kit:inspect', origin: { kind: 'plugin', id: 'p', title: 'Kit' } };
 function store() {
   return {
-    rows: [user, plugin], writes: [], loads: 0, textSizeIndex: 2, agentOptionsByHost: {}, preparedConfigsByKey: {},
+    rows: [user, plugin], writes: [], loads: 0, roleDrafts: new Map(), textSizeIndex: 2, agentOptionsByHost: {}, preparedConfigsByKey: {},
     onHostEvent(fn) { this.event = fn; return () => { this.event = null; }; },
     hostConnectionGeneration: () => 1, refreshAgentOptions: async () => {}, availableAgents: async () => [],
     hostAgentsByHost: {}, isHostLoadSupported: () => false, loadHostAdminCore: () => {},
@@ -38,7 +39,97 @@ const press = (page, word) => {
   assert.ok(control, 'Missing control ' + word);
   control.press();
 };
-const manage = () => open(load('pages/HostRolesPage.ets', parts).HostRolesPage, props());
+const manage = (app = store(), hostId = 'mac') =>
+  open(load('pages/HostRolesPage.ets', parts).HostRolesPage, { ...props(), store: app, hostId });
+const rebuild = page => {
+  page.aboutToDisappear();
+  return manage(page.store, page.hostId);
+};
+
+test('a rebuilt role editor keeps the original, edits and hints until the user discards', async () => {
+  const page = manage();
+  await settle();
+  press(page, 'Review');
+  all(page, 'TextArea')[0].onChange[0]('My draft');
+  page.setHint('model', 'mine');
+  page.store.rows = [{ ...user, body: 'Edited elsewhere' }];
+  const next = rebuild(page);
+  await settle();
+  assert.equal(next.draft.body, 'My draft');
+  assert.equal(next.draft.suggests.model, 'mine');
+  assert.equal(next.source.body, user.body);
+  press(next, 'Save');
+  await settle();
+  assert.match(textOn(next), /Overwrite/);
+  assert.deepEqual(page.store.writes, []);
+  press(next, 'Cancel');
+  next.back();
+  press(next, 'Discard');
+  assert.equal(rebuild(next).editing, false);
+});
+
+test('new and copied roles stay in memory per computer and go away with their computer', async () => {
+  const { store: app, disk } = openApp();
+  Object.assign(app, store(), { roleDrafts: app.roleDrafts });
+  const first = manage(app, 'h1');
+  await settle();
+  press(first, 'New role');
+  all(first, 'TextInput')[0].onChange[0]('My title');
+  first.aboutToDisappear();
+  const second = manage(app, 'h2');
+  await settle();
+  assert.equal(second.editing, false);
+  press(second, 'Inspect');
+  press(second, 'Edit a copy');
+  all(second, 'TextInput')[1].onChange[0]('Copy description');
+  second.aboutToDisappear();
+  assert.equal(manage(app, 'h1').draft.title, 'My title');
+  const copyPage = manage(app, 'h2');
+  assert.equal(copyPage.draft.description, 'Copy description');
+  assert.equal(copyPage.source, null);
+  assert.equal(disk.size, 0);
+  app.discardHostDrafts('h1');
+  assert.equal(manage(app, 'h1').editing, false);
+  assert.equal(rebuild(copyPage).draft.description, 'Copy description');
+});
+
+test('a save or deletion finishing after a rebuild clears the restored editor', async () => {
+  for (const deleting of [false, true]) {
+    const page = manage();
+    await settle();
+    press(page, 'Review');
+    all(page, 'TextArea')[0].onChange[0]('Sent');
+    const write = Promise.withResolvers();
+    page.store.requestHost = async (_, method) => method === 'roles.listEditable' ?
+      { roles: [user], rolesDir: '/roles' } : write.promise;
+    if (deleting) press(page, 'Delete');
+    press(page, deleting ? 'Delete' : 'Save');
+    await settle();
+    const next = rebuild(page);
+    assert.equal(next.busy, true);
+    write.resolve(deleting ? {} : { role: { ...user, body: 'Sent' } });
+    await settle();
+    assert.equal(next.editing, false);
+    assert.equal(rebuild(next).editing, false);
+  }
+});
+
+test('a lost save reply can be reconciled after the role page is rebuilt', async () => {
+  const page = manage();
+  await settle();
+  press(page, 'New role');
+  all(page, 'TextInput')[0].onChange[0]('Reader');
+  all(page, 'TextArea')[0].onChange[0]('Read now');
+  press(page, 'Save');
+  await settle();
+  page.store.rows.push({ ...user, ...page.store.writes[0][1], ref: 'reader' });
+  const next = rebuild(page);
+  assert.equal(next.draft.body, 'Read now');
+  press(next, 'Save');
+  await settle();
+  assert.equal(page.store.writes.length, 1);
+  assert.equal(next.editing, false);
+});
 
 test('role page retains a failed draft across refreshes and requires deletion confirmation', async () => {
   const page = manage();

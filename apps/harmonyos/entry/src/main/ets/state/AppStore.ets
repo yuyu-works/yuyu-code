@@ -727,6 +727,7 @@ import {
 } from './OfflineShareStore';
 import { boxIsEmpty, boxIsUnedited, canHold, ComposerDrafts, withRefs } from './ComposerDrafts';
 import type { DraftOptions, DraftStorage, HeldMessage, SessionDraft } from './ComposerDrafts';
+import type { RoleEdit } from './RoleEditor';
 import { afterFailure, cannotCheck, confirmSend, mayHaveArrived, nextSend, SendOnce, sentMessage, withOtherOptions } from './PendingSend';
 import type { PendingSend } from './PendingSend';
 import type { OptimisticReceipt, SentMark } from './OptimisticSend';
@@ -1618,6 +1619,7 @@ export class AppStore implements BotGrantLabelStore {
   private tileWatchers: Map<string, () => void> = new Map();
   private heldTimer: number = -1;
   private knownDraftIds: Set<string> = new Set();
+  readonly roleDrafts: Map<string, RoleEdit[]> = new Map();
   private switchDrafts: Map<string, SessionSwitchPick> = new Map();
   private coordHeldMeta: Map<string, CoordHeldMeta> = new Map();
   private coordDraftsLoaded: Set<string> = new Set();
@@ -8617,6 +8619,11 @@ export class AppStore implements BotGrantLabelStore {
   }
 
   private discardHostDrafts(hostId: string): void {
+    for (const edit of this.roleDrafts.get(hostId) ?? []) {
+      edit.editor.close();
+      edit.notify = undefined;
+    }
+    this.roleDrafts.delete(hostId);
     const prefix = hostId + '/';
     const ids: Set<string> = new Set();
     this.knownDraftIds.forEach((id: string): void => {

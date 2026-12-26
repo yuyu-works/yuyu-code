@@ -40,6 +40,27 @@ function userRole(list: EditableRoles, slug: string): EditableRole | null {
   return list.roles.find((r: EditableRole): boolean => r.origin.kind === 'user' && r.slug === slug) ?? null;
 }
 
+// The editor and its last unacknowledged write belong to the draft, not to a layout.
+export interface RoleEdit {
+  key: string;
+  source: EditableRole | null;
+  draft: RoleDraft;
+  editor: RoleEditor;
+  busy: boolean;
+  question: '' | 'overwrite' | 'changed';
+  failure: '' | 'save' | 'delete';
+  notify?: (closed: boolean) => void;
+}
+
+export function closeRoleEdit(drafts: Map<string, RoleEdit[]>, hostId: string, edit: RoleEdit): void {
+  edit.editor.close();
+  const remaining = drafts.get(hostId)?.filter((item: RoleEdit): boolean => item !== edit);
+  if (remaining?.length) drafts.set(hostId, remaining);
+  else drafts.delete(hostId);
+  edit.notify?.(true);
+  edit.notify = undefined;
+}
+
 export class RoleEditor {
   private api: RolesProtocol;
   private original: EditableRole | null;

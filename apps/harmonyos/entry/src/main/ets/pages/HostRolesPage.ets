@@ -5,7 +5,8 @@ import { YuyuIcon } from '../components/YuyuIcon';
 import { BOTTOM_INSET_KEY, HOST_FOREGROUND_KEY } from '../entryability/EntryAbility';
 import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
 import type { AgentStartOptions, HostWireEvent, LiveAgent } from '../state/LiveSessions';
-import { RoleEditor, roleDraft, roleTooLarge, sameRole } from '../state/RoleEditor';
+import type { RoleEdit } from '../state/RoleEditor';
+import { closeRoleEdit, RoleEditor, roleDraft, roleTooLarge, sameRole } from '../state/RoleEditor';
 import { RolesProtocol, rolesUnsupported } from '../state/RolesProtocol';
 import { roleAgent } from '../state/SessionRoles';
 import type { ThemePalette } from '../theme/Palette';
@@ -36,12 +37,29 @@ export struct HostRolesPage {
   @State question: Question = '';
   @State busy: boolean = false;
   @State failure: '' | 'save' | 'delete' = '';
-  private editor: RoleEditor | null = null;
+  private edit: RoleEdit | null = null;
+  private readonly notify: (closed: boolean) => void = (closed: boolean): void => {
+    if (closed) {
+      this.edit = null;
+      this.editing = false;
+      this.source = null;
+      this.busy = false;
+      this.question = '';
+      this.refresh();
+    } else if (this.edit !== null) {
+      this.source = this.edit.source;
+      this.busy = this.edit.busy;
+      this.failure = this.edit.failure;
+      this.question = this.edit.question;
+    }
+  };
   private unsubscribe: HostEventUnsubscribe | null = null;
   private revision: number = 0;
   private listVersion: number = 0;
 
   aboutToAppear(): void {
+    const drafts = this.store.roleDrafts.get(this.hostId);
+    if (drafts && drafts.length > 0) this.attach(drafts[drafts.length - 1]);
     this.unsubscribe = this.store.onHostEvent((id: string, ev: HostWireEvent): void => {
       if (id === this.hostId && ev.type === 'plugins.changed') this.refresh();
     });
@@ -50,7 +68,8 @@ export struct HostRolesPage {
 
   aboutToDisappear(): void {
     this.revision++;
-    this.editor?.close();
+    if (this.edit?.notify === this.notify) this.edit.notify = undefined;
+    this.edit = null;
     this.unsubscribe?.();
   }
 
@@ -82,72 +101,89 @@ export struct HostRolesPage {
   }
 
   private open(role?: EditableRole, copy: boolean = false): void {
-    this.editor?.close();
-    this.source = copy ? null : role ?? null;
-    this.editor = new RoleEditor(new RolesProtocol(this.store, this.hostId), this.source ?? undefined);
-    this.draft = roleDraft(role);
-    if (copy) this.draft.title = this.words().copyTitle.replace('{title}', this.draft.title);
+    if (this.edit !== null) this.closeEditor();
+    const source = copy ? null : role ?? null;
+    const key = role === undefined ? 'new' : copy ? 'copy/' + role.ref : 'edit/' + role.slug;
+    const existing = this.store.roleDrafts.get(this.hostId)?.find((item: RoleEdit): boolean => item.key === key);
+    if (existing !== undefined) {
+      this.attach(existing);
+      return;
+    }
+    const draft = roleDraft(role);
+    if (copy) draft.title = this.words().copyTitle.replace('{title}', draft.title);
+    const editor = new RoleEditor(new RolesProtocol(this.store, this.hostId), source ?? undefined);
+    this.attach({ key, source, draft, editor, busy: false, failure: '', question: '' });
+    if (copy) this.keep();
+  }
+
+  private attach(edit: RoleEdit): void {
+    this.edit = edit;
+    edit.notify = this.notify;
+    this.draft = edit.draft;
     this.editing = true;
-    this.question = '';
-    this.failure = '';
+    this.notify(false);
     if (!this.readOnly()) {
       void this.store.refreshAgentOptions(this.hostId);
       void this.store.availableAgents(this.hostId).catch((): void => {});
     }
   }
 
+  private keep(): void {
+    const edit = this.edit;
+    if (edit === null || edit.notify !== this.notify) return;
+    edit.draft = roleDraft(this.draft);
+    const list = this.store.roleDrafts.get(this.hostId) ?? [];
+    if (!list.includes(edit)) this.store.roleDrafts.set(this.hostId, list.concat(edit));
+  }
+
   private closeEditor(): void {
-    this.editor?.close();
-    this.editor = null;
-    this.source = null;
-    this.editing = false;
-    this.question = '';
-    this.refresh();
+    if (this.edit !== null) closeRoleEdit(this.store.roleDrafts, this.hostId, this.edit);
   }
 
   private back(): void {
     if (this.busy) return;
-    if (this.question !== '') this.question = '';
+    if (this.question !== '') this.cancel();
     else if (!this.editing) this.onBack();
     else if (!sameRole(this.draft, this.source ?? roleDraft())) this.question = 'discard';
     else this.closeEditor();
   }
 
-  private async save(overwrite: boolean = false): Promise<void> {
-    const editor = this.editor;
-    if (editor === null || this.busy || this.readOnly()) return;
-    this.busy = true;
-    this.failure = '';
+  private cancel(): void {
     this.question = '';
-    const sent = roleDraft(this.draft);
-    try {
-      const saved = await editor.save(sent, overwrite);
-      if (editor !== this.editor) return;
-      if (saved === null) this.question = 'overwrite';
-      else if (sameRole(sent, this.draft)) this.closeEditor();
-      else {
-        this.source = saved;
-        this.editor = new RoleEditor(new RolesProtocol(this.store, this.hostId), saved);
-      }
-    } catch {
-      this.failure = 'save';
-    } finally {
-      this.busy = false;
-    }
+    if (this.edit) this.edit.question = '';
   }
 
-  private async remove(): Promise<void> {
-    if (this.question !== 'delete' || this.busy || this.editor === null || this.readOnly()) return;
-    this.busy = true;
-    this.question = '';
-    this.failure = '';
+  private async write(action: 'save' | 'delete', overwrite: boolean = false): Promise<void> {
+    const edit = this.edit;
+    if (edit === null || edit.busy || this.readOnly() || edit.notify !== this.notify) return;
+    if (action === 'delete' && this.question !== 'delete') return;
+    const store = this.store;
+    const hostId = this.hostId;
+    this.keep();
+    edit.busy = true;
+    edit.question = '';
+    edit.failure = '';
+    edit.notify(false);
     try {
-      if (await this.editor.remove()) this.closeEditor();
-      else this.question = 'changed';
+      if (action === 'delete') {
+        if (await edit.editor.remove()) closeRoleEdit(store.roleDrafts, hostId, edit);
+        else edit.question = 'changed';
+      } else {
+        const sent = roleDraft(edit.draft);
+        const saved = await edit.editor.save(sent, overwrite);
+        if (saved === null) edit.question = 'overwrite';
+        else if (sameRole(sent, edit.draft)) closeRoleEdit(store.roleDrafts, hostId, edit);
+        else {
+          edit.source = saved;
+          edit.key = 'edit/' + saved.slug;
+          edit.editor = new RoleEditor(new RolesProtocol(store, hostId), saved);
+        }
+      }
     } catch {
-      this.failure = 'delete';
+      edit.failure = action;
     } finally {
-      this.busy = false;
+      edit.busy = false;
+      edit.notify?.(false);
     }
   }
 
@@ -162,6 +198,7 @@ export struct HostRolesPage {
     else if (hint === 'model') draft.suggests.model = value;
     else draft.suggests.effort = value;
     this.draft = draft;
+    this.keep();
   }
 
   private choices(hint: Hint): MenuElement[] {
@@ -231,13 +268,13 @@ export struct HostRolesPage {
       } else {
         TextInput({ text: this.draft.title, placeholder: this.words().title })
           .fontColor(this.palette.ink).backgroundColor(this.palette.subtle)
-          .onChange((v: string): void => { this.draft.title = v; });
+          .onChange((v: string): void => { this.draft.title = v; this.keep(); });
         TextInput({ text: this.draft.description, placeholder: this.words().description })
           .fontColor(this.palette.ink).backgroundColor(this.palette.subtle)
-          .onChange((v: string): void => { this.draft.description = v; });
+          .onChange((v: string): void => { this.draft.description = v; this.keep(); });
         TextArea({ text: this.draft.body, placeholder: this.words().instructions })
           .fontColor(this.palette.ink).backgroundColor(this.palette.subtle).height(196)
-          .onChange((v: string): void => { this.draft.body = v; });
+          .onChange((v: string): void => { this.draft.body = v; this.keep(); });
         if (roleTooLarge(this.draft.body)) {
           Text(this.words().tooLong).fontColor(this.palette.dangerStrong);
         }
@@ -267,7 +304,7 @@ export struct HostRolesPage {
   private questionText(): string {
     if (this.question === 'delete') return this.words().removeQuestion.replace('{title}', this.source?.title ?? '');
     if (this.question === 'discard') return this.words().discardQuestion;
-    return this.editor?.latest === null ? this.words().missing : this.words().changed;
+    return this.edit?.editor.latest === null ? this.words().missing : this.words().changed;
   }
 
   @Builder
@@ -278,22 +315,22 @@ export struct HostRolesPage {
         Button(this.question === 'delete' ? this.words().remove : this.words().discard)
           .fontColor(this.palette.dangerStrong).backgroundColor(this.palette.subtle)
           .onClick((): void => {
-            if (this.question === 'delete') void this.remove();
+            if (this.question === 'delete') void this.write('delete');
             else this.closeEditor();
           });
       } else {
         if (this.question === 'overwrite') {
-          Button(this.editor?.latest === null ? this.words().add : this.words().overwrite)
+          Button(this.edit?.editor.latest === null ? this.words().add : this.words().overwrite)
             .fontColor(this.palette.dangerStrong).backgroundColor(this.palette.subtle)
-            .onClick((): void => { void this.save(true); });
+            .onClick((): void => { void this.write('save', true); });
         }
-        if (this.editor?.latest !== null) {
+        if (this.edit?.editor.latest !== null) {
           Button(this.words().latest).fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
-            .onClick((): void => this.open(this.editor?.latest ?? undefined));
+            .onClick((): void => this.open(this.edit?.editor.latest ?? undefined));
         }
       }
       Button(this.words().cancel).fontColor(this.palette.ink).backgroundColor(this.palette.subtle)
-        .onClick((): void => { this.question = ''; });
+        .onClick((): void => this.cancel());
     }.width('100%').padding(16).backgroundColor(this.palette.card);
   }
 
@@ -367,7 +404,7 @@ export struct HostRolesPage {
           .backgroundColor(this.palette.controlTint).fontColor(this.palette.control)
           .enabled(!this.busy && this.draft.title.trim().length > 0 && this.draft.body.trim().length > 0 &&
             !roleTooLarge(this.draft.body))
-          .onClick((): void => { void this.save(); });
+          .onClick((): void => { void this.write('save'); });
       }
     }.width('100%').height('100%').padding({ bottom: this.bottomInset + 12 }).backgroundColor(this.palette.desk);
   }
