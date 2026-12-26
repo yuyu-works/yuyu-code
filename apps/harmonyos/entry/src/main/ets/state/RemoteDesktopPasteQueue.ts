@@ -30,14 +30,14 @@ export class RemoteDesktopPasteQueue {
     return MAX_WAITING - this.waiting.length - this.downs.size;
   }
 
-  paste(platform: string, read: DesktopPasteReader, failed: () => void): void {
+  paste(platform: string, share: boolean, read: DesktopPasteReader, failed: () => void): void {
     if (this.room() < 1) return;
     const held = new Promise<DesktopPaste | undefined>(resolve => {
       const cancel = (): void => finish(undefined);
       const finish = (data?: DesktopPaste, failure = false): void => {
         if (!this.reads.delete(cancel)) return;
         clearTimeout(timer);
-        resolve(data);
+        resolve(data && !share ? { text: data.text, shareable: false } : data);
         if (failure) failed();
       };
       const fail = (): void => finish(undefined, true);

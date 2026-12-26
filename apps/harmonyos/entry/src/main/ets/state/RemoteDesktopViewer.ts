@@ -205,6 +205,7 @@ export class RemoteDesktopViewer {
   private binary?: RemoteDesktopBinarySession;
   private readonly clipboard = new RemoteDesktopClipboardShare();
   private sharesClipboard = false;
+  private screenLocked = false;
   private clipboardRevision = 0;
   private waitingText?: string;
   private writing = false;
@@ -590,7 +591,7 @@ export class RemoteDesktopViewer {
       return;
     }
     if (type === 'clipboard' || type === 'clipboard.long') {
-      if (!this.sharesClipboard || !this.state.control || this.locked ||
+      if (!this.sharesClipboard || this.screenLocked || !this.state.control || this.locked ||
         (e.viewerId !== undefined && e.viewerId !== this.id)) return;
       if (type === 'clipboard.long') {
         this.resetClipboard();
@@ -618,6 +619,11 @@ export class RemoteDesktopViewer {
       this.updateLatency();
     } else if (type === 'notice') {
       this.state.notice = name(e.code);
+      if (e.code === 'screen_locked' && !this.screenLocked) {
+        this.screenLocked = true;
+        this.cancelPaste();
+        this.resetClipboard();
+      } else if (e.code === 'screen_unlocked') this.screenLocked = false;
       if (e.code === 'permission_lost') { this.close('permission'); return; }
     }
     this.publish();
@@ -745,7 +751,9 @@ export class RemoteDesktopViewer {
   paste(platform: string, read: DesktopPasteReader): void {
     if (!this.canInput()) return;
     const queue = this.pasting ?? new RemoteDesktopPasteQueue();
-    queue.paste(platform, read, () => this.output.clipboardNotice('readFailed'));
+    // An unlock during the system read must not put a login paste on the computer's clipboard.
+    const share = this.sharesClipboard && !this.screenLocked;
+    queue.paste(platform, share, read, () => this.output.clipboardNotice('readFailed'));
     if (this.pasting) return;
     this.pasting = queue;
     this.send(this.drainPaste(queue));
@@ -771,7 +779,7 @@ export class RemoteDesktopViewer {
 
   private async sendPaste(platform: string, data: DesktopPaste, current: () => boolean): Promise<void> {
     const session = this.binary;
-    const paste = this.clipboard.paste(data.text, !!session && this.sharesClipboard && data.shareable);
+    const paste = this.clipboard.paste(data.text, !!session && data.shareable);
     if (paste === 'long') {
       this.output.clipboardNotice('tooLong');
     } else if (paste === 'shortcut') {

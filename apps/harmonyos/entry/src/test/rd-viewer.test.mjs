@@ -1812,3 +1812,72 @@ test('closing cancels both active and queued pasteboard reads without later noti
   assert.deepEqual(f.notices, []);
   assert.equal(f.actions().length, 0);
 });
+
+test('locking the computer stops the rest of a paste even after a quick unlock', async t => {
+  const f = await heldPaste(t);
+  f.viewer.input(enterKey);
+  f.control('notice', { code: 'screen_locked' });
+  f.control('notice', { code: 'screen_unlocked' });
+  await f.resume();
+  assert.deepEqual(f.actions().map(m => m.part), [0]);
+});
+
+test('a locked computer gets typing despite other notices and a fresh transfer on unlock', async t => {
+  const f = await clipboardLane(t);
+  f.paste('shared');
+  await setImmediate();
+  f.control('notice', { code: 'screen_locked' });
+  f.control('notice', { code: 'encoder_fallback' });
+  f.paste('shared');
+  await setImmediate();
+  f.paste('new');
+  await setImmediate();
+  assert.deepEqual(f.actions().slice(1).map(m => m.event?.kind), ['text', 'text']);
+  assert.deepEqual(f.actions().slice(1).map(m => m.event.text), ['shared', 'new']);
+  f.control('notice', { code: 'screen_unlocked' });
+  f.paste('new');
+  await setImmediate();
+  assert.equal(f.actions().at(-1).type, 'clipboard');
+  f.paste('new');
+  await setImmediate();
+  assert.equal(f.actions().at(-1).event.code, 'KeyV');
+});
+
+test('a tap while locked stays local to the keyboard even if the read finishes after unlock', async t => {
+  const f = await clipboardLane(t);
+  const read = Promise.withResolvers();
+  f.control('notice', { code: 'screen_locked' });
+  f.viewer.paste('darwin', () => read.promise);
+  f.control('notice', { code: 'screen_unlocked' });
+  read.resolve({ text: 'late', shareable: true });
+  await setImmediate();
+  assert.equal(f.actions()[0].event?.kind, 'text');
+  f.paste('late');
+  await setImmediate();
+  assert.equal(f.actions()[1].type, 'clipboard');
+});
+
+test('a screen lock forgets partial and confirmed copies without stopping a phone write', async t => {
+  const f = await clipboardLane(t);
+  const writing = Promise.withResolvers();
+  const finished = [];
+  f.write = async text => { await writing.promise; finished.push(text); };
+  f.receive(1, 0, 1, 'whole');
+  f.receive(2, 0, 2, 'old');
+  f.control('notice', { code: 'screen_locked' });
+  writing.resolve();
+  await setImmediate();
+  assert.deepEqual(finished, ['whole']);
+  f.control('notice', { code: 'screen_unlocked' });
+  f.receive(2, 1, 2, 'tail');
+  await setImmediate();
+  assert.deepEqual(f.writes, ['whole']);
+  f.paste('whole');
+  await setImmediate();
+  assert.equal(f.actions().at(-1).type, 'clipboard');
+  f.control('notice', { code: 'screen_locked' });
+  f.control('notice', { code: 'screen_unlocked' });
+  f.paste('whole');
+  await setImmediate();
+  assert.equal(f.actions().at(-1).type, 'clipboard');
+});
