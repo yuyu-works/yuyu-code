@@ -720,7 +720,7 @@ import {
   resolvedScopeAnswer,
   withinResolvedScope,
 } from './routines/scope'
-import { CONTEXT_REPORT, runReport, type HiddenRuntime } from './reports'
+import { CONTEXT_REPORT, type HiddenRuntime } from './reports'
 import {
   HiddenWorkError,
   worktreeOutOfReach,
@@ -1088,7 +1088,6 @@ import {
   turnCacheSample,
   suggestCacheHitRatio,
 } from './sessions/usage-values'
-import { isPastRequest } from './sessions/past-requests'
 import { patchFlushPolicy } from './sessions/patch-flush'
 import { endThinking, thinkingChange, thinks } from './sessions/thinking-estimate'
 import {
@@ -1175,9 +1174,9 @@ import {
 } from './sessions/plugin-sessions'
 import { ArchivedList } from './sessions/archived-list'
 import { noteMissingUpstream } from './sessions/missing-upstream'
-import { MappedDriveResolver, type ResolvedLaunchPath } from './mapped-paths'
+import type { ResolvedLaunchPath } from './mapped-paths'
 import { CommandLists } from './sessions/command-lists'
-import { SessionMappedCwd } from './sessions/mapped-cwd'
+import { MappedSessionLaunch } from './sessions/mapped-launch'
 import { StreamedText } from './sessions/streamed-text'
 import { tellOwnPlan } from './sessions/own-plan'
 import { UserActions } from './sessions/user-actions'
@@ -1724,7 +1723,7 @@ export class SessionManager {
   readonly pluginSessions: PluginSessions
   private readonly archivedList: ArchivedList
   private readonly commandLists: CommandLists
-  private readonly mappedCwd: SessionMappedCwd
+  private readonly mappedCwd: MappedSessionLaunch
 
   constructor(private readonly deps: SessionManagerDeps) {
     this.folderQuestions = new FolderQuestions(
@@ -1851,13 +1850,13 @@ export class SessionManager {
     }
     this.timings = baseTimings
     this.now = deps.now ?? Date.now
-    this.mappedCwd = new SessionMappedCwd({
-      platform: deps.platform,
-      resolver:
-        deps.mappedDriveResolver ??
-        new MappedDriveResolver({ platform: deps.platform, realpath: deps.realpath }),
-      preferredRoots: (projectPath) => deps.projects.mappedDriveRoots?.(projectPath) ?? [],
-      ...(deps.hasClaudeInstructions ? { hasClaudeInstructions: deps.hasClaudeInstructions } : {}),
+    this.mappedCwd = new MappedSessionLaunch({
+      deps,
+      live: this.live,
+      records: this.records,
+      nextId: (live) => this.nextId(live),
+      emit: (live, patches) => this.emit(live, patches),
+      save: (live) => this.save(live),
     })
     this.commandLists = new CommandLists({
       deps: this.deps,
@@ -8904,18 +8903,13 @@ export class SessionManager {
     let setup
     try {
       await this.abortProactiveCompact(source)
-      const forkCwd = own ? (own.cwd ?? own.path) : workDir(source.record)
-      forkLaunch = await this.mappedCwd.resolveForFork(source.record, forkCwd, Boolean(own))
-      forkAttach = this.mappedCwd.withCanonicalCwd(
-        await this.forkAttachOptions(copyId, source, runtime, { own }),
-        forkCwd,
-        forkLaunch.cwd,
+      const fork = await this.mappedCwd.forFork(source.record, own, () =>
+        this.forkAttachOptions(copyId, source, runtime, { own }),
       )
-      setup = await runtime.connection.forkSession(
-        source.record.acpSessionId,
-        forkLaunch.cwd,
-        forkAttach,
-      )
+      forkLaunch = fork.launch
+      forkAttach = fork.attach
+      const { acpSessionId } = source.record
+      setup = await runtime.connection.forkSession(acpSessionId, forkLaunch.cwd, forkAttach)
     } catch (error) {
       forkAttach?.providerLaunch?.bridgeLease?.release()
       this.deps.mcp?.detached(copyId)
@@ -8996,11 +8990,10 @@ export class SessionManager {
         Boolean(runtime.connection.systemPromptAppend),
       )
     }
-    if (forkLaunch.mapping) record.launchCwd = forkLaunch.cwd
-    else delete record.launchCwd
+    this.mappedCwd.recordFork(record, forkLaunch)
     this.stampConfig(record)
     const live = this.makeLive(record, false, 'starting')
-    live.activeMappedDrive = forkLaunch.mapping
+    this.mappedCwd.recordExistingLaunch(live, forkLaunch)
     this.adoptBridgeLease(live, forkAttach?.providerLaunch)
     live.unread = false
     live.used = true
@@ -12867,10 +12860,7 @@ export class SessionManager {
       ...(this.deps.botTools?.leavesOwnOut(record) ? { leaveOwnOut: true as const } : {}),
       ...(!openclaw && workspace.extraRoots.length > 0
         ? {
-            additionalDirectories: await this.mappedCwd.resolveAdditionalDirectories(
-              workspace.extraRoots,
-              record.projectOwner ?? record.projectPath,
-            ),
+            additionalDirectories: await this.mappedCwd.extraRoots(record, workspace.extraRoots),
           }
         : {}),
       ...(append ? { systemPromptAppend: append } : {}),
@@ -17448,33 +17438,21 @@ export class SessionManager {
         nextAttach = { ...nextAttach, fullAccess: true }
       }
       try {
-        if (gone()) throw removedWhileStarting()
-        const launch = await this.mappedCwd.resolveForNew(live.record, cwd)
-        if (gone()) throw removedWhileStarting()
-        nextAttach = this.mappedCwd.withCanonicalCwd(nextAttach, cwd, launch.cwd)
-        const nextSetup = await currentRuntime.connection.newSession(launch.cwd, nextAttach)
-        return { setup: nextSetup, attach: nextAttach, launch }
+        return await this.mappedCwd.openNew(live, currentRuntime.connection, cwd, nextAttach, gone)
       } catch (error) {
         nextAttach.providerLaunch?.bridgeLease?.release()
         throw error
       }
     }
-    let setup
+    let setup: OpenedSession
     let attach: SessionOptions
     let launch: ResolvedLaunchPath
     try {
-      const opened = await openPrepareOnce(runtime)
-      setup = opened.setup
-      attach = opened.attach
-      launch = opened.launch
+      ;({ setup, attach, launch } = await openPrepareOnce(runtime))
     } catch (error) {
       throw mapPrepareError(error)
     }
-    this.deps.prepared?.add({
-      agentId,
-      acpSessionId: setup.sessionId,
-      cwd: launch.cwd,
-    })
+    this.mappedCwd.trackPrepared(agentId, setup, launch)
     if (gone()) {
       attach.providerLaunch?.bridgeLease?.release()
       await this.removeUnlisted(live.id, runtime, setup.sessionId)
@@ -17519,18 +17497,11 @@ export class SessionManager {
       try {
         runtime = await this.deps.agents.ensureReady(agentId)
         if (gone()) throw removedWhileStarting()
-        const retried = await openPrepareOnce(runtime)
-        setup = retried.setup
-        attach = retried.attach
-        launch = retried.launch
+        ;({ setup, attach, launch } = await openPrepareOnce(runtime))
       } catch (error) {
         throw mapPrepareError(error)
       }
-      this.deps.prepared?.add({
-        agentId,
-        acpSessionId: setup.sessionId,
-        cwd: launch.cwd,
-      })
+      this.mappedCwd.trackPrepared(agentId, setup, launch)
       if (gone()) {
         attach.providerLaunch?.bridgeLease?.release()
         await this.removeUnlisted(live.id, runtime, setup.sessionId)
@@ -17796,7 +17767,7 @@ export class SessionManager {
       })
       this.save(live)
       this.touch(live.id)
-      void this.maybeEmitClaudeUncNotice(live)
+      void this.mappedCwd.maybeEmitClaudeUncNotice(live)
       return { sessionId: live.id }
     } catch (error) {
       if (params.holdOpening && live.promptSubmitHolds > 0) live.promptSubmitHolds -= 1
@@ -18009,33 +17980,21 @@ export class SessionManager {
         nextAttach = { ...nextAttach, initialMode: explicitMode }
       }
       try {
-        if (gone()) throw removedWhileStarting()
-        const launch = await this.mappedCwd.resolveForNew(live.record, cwd)
-        if (gone()) throw removedWhileStarting()
-        nextAttach = this.mappedCwd.withCanonicalCwd(nextAttach, cwd, launch.cwd)
-        const nextSetup = await currentRuntime.connection.newSession(launch.cwd, nextAttach)
-        return { setup: nextSetup, attach: nextAttach, launch }
+        return await this.mappedCwd.openNew(live, currentRuntime.connection, cwd, nextAttach, gone)
       } catch (error) {
         nextAttach.providerLaunch?.bridgeLease?.release()
         throw error
       }
     }
-    let setup
+    let setup: OpenedSession
     let attach: SessionOptions
     let launch: ResolvedLaunchPath
     try {
-      const opened = await openPrepareOnce(runtime)
-      setup = opened.setup
-      attach = opened.attach
-      launch = opened.launch
+      ;({ setup, attach, launch } = await openPrepareOnce(runtime))
     } catch (error) {
       throw mapPrepareError(error)
     }
-    this.deps.prepared?.add({
-      agentId,
-      acpSessionId: setup.sessionId,
-      cwd: launch.cwd,
-    })
+    this.mappedCwd.trackPrepared(agentId, setup, launch)
     if (gone()) {
       attach.providerLaunch?.bridgeLease?.release()
       await this.removeUnlisted(live.id, runtime, setup.sessionId)
@@ -18084,18 +18043,11 @@ export class SessionManager {
       try {
         runtime = await this.deps.agents.ensureReady(agentId)
         if (gone()) throw removedWhileStarting()
-        const retried = await openPrepareOnce(runtime)
-        setup = retried.setup
-        attach = retried.attach
-        launch = retried.launch
+        ;({ setup, attach, launch } = await openPrepareOnce(runtime))
       } catch (error) {
         throw mapPrepareError(error)
       }
-      this.deps.prepared?.add({
-        agentId,
-        acpSessionId: setup.sessionId,
-        cwd: launch.cwd,
-      })
+      this.mappedCwd.trackPrepared(agentId, setup, launch)
       if (gone()) {
         attach.providerLaunch?.bridgeLease?.release()
         await this.removeUnlisted(live.id, runtime, setup.sessionId)
@@ -18688,7 +18640,7 @@ export class SessionManager {
     this.save(live)
     this.syncInitialUpstreamTitle(live)
     this.touch(live.id)
-    void this.maybeEmitClaudeUncNotice(live)
+    void this.mappedCwd.maybeEmitClaudeUncNotice(live)
     if (prompt && entryId) {
       if (this.waitsForWorktreeSetup(live)) {
         live.heldFirst = {
@@ -18823,8 +18775,8 @@ export class SessionManager {
     }
     if (gone()) throw removedWhileStarting()
     if (aborted()) throw routineStartCancelled()
-    let setup
-    let attach: SessionOptions | undefined
+    let setup: OpenedSession
+    let attach: SessionOptions
     let launch: ResolvedLaunchPath
     const openNewOnce = async (currentRuntime: AgentRuntime) => {
       let nextAttach = await this.attachOptions(live.id, live.record, currentRuntime)
@@ -18850,24 +18802,15 @@ export class SessionManager {
         if (explicitMode !== undefined) {
           nextAttach = { ...nextAttach, initialMode: explicitMode }
         }
-        if (gone()) throw removedWhileStarting()
-        if (aborted()) throw routineStartCancelled()
-        const nextLaunch = await this.mappedCwd.resolveForNew(live.record, cwd)
-        if (gone()) throw removedWhileStarting()
-        if (aborted()) throw routineStartCancelled()
-        nextAttach = this.mappedCwd.withCanonicalCwd(nextAttach, cwd, nextLaunch.cwd)
-        const nextSetup = await currentRuntime.connection.newSession(nextLaunch.cwd, nextAttach)
-        return { setup: nextSetup, attach: nextAttach, launch: nextLaunch }
+        const { connection } = currentRuntime
+        return await this.mappedCwd.openNew(live, connection, cwd, nextAttach, gone, aborted)
       } catch (error) {
         nextAttach.providerLaunch?.bridgeLease?.release()
         throw error
       }
     }
     try {
-      const opened = await openNewOnce(runtime)
-      setup = opened.setup
-      attach = opened.attach
-      launch = opened.launch
+      ;({ setup, attach, launch } = await openNewOnce(runtime))
     } catch (error) {
       // Its failure, such as the agent's exit, no longer belongs to a session that went meanwhile.
       if (gone()) throw removedWhileStarting()
@@ -18924,10 +18867,7 @@ export class SessionManager {
         runtime = await this.deps.agents.ensureReady(live.record.agentId)
         if (gone()) throw removedWhileStarting()
         if (aborted()) throw routineStartCancelled()
-        const retried = await openNewOnce(runtime)
-        setup = retried.setup
-        attach = retried.attach
-        launch = retried.launch
+        ;({ setup, attach, launch } = await openNewOnce(runtime))
       } catch (error) {
         if (gone()) throw removedWhileStarting()
         if (aborted()) throw routineStartCancelled()
@@ -19105,7 +19045,7 @@ export class SessionManager {
     })
     live.agyPoisonedProcess = poisonedAgyNew
     this.save(live)
-    void this.maybeEmitClaudeUncNotice(live)
+    void this.mappedCwd.maybeEmitClaudeUncNotice(live)
     live.startValues = mergeStartValues(setup.config, live.startValues)
     const config = await this.applyStartOptions(live, runtime.connection, live.startValues, {
       remember:
@@ -20720,17 +20660,14 @@ export class SessionManager {
           this.syncIdleRelease()
         }
       }
-      const runLoadOrResume = async (nextAttach: SessionOptions): Promise<SessionSetup> => {
-        const launch = await this.mappedCwd.resolveForExisting(live.record, projectPath)
-        const launchAttach = this.mappedCwd.withCanonicalCwd(nextAttach, projectPath, launch.cwd)
-        const opened = useLoad
-          ? await this.replays.load(live, connection, kept, caps.closeSession, (signal) =>
-              connection.loadSession(acpSessionId, launch.cwd, { ...launchAttach, signal }),
-            )
-          : await connection.resumeSession(acpSessionId, launch.cwd, launchAttach)
-        this.mappedCwd.recordExistingLaunch(live, launch)
-        return opened
-      }
+      const runLoadOrResume = (nextAttach: SessionOptions): Promise<SessionSetup> =>
+        this.mappedCwd.openExisting(live, live.record, projectPath, nextAttach, (cwd, options) =>
+          useLoad
+            ? this.replays.load(live, connection, kept, caps.closeSession, (signal) =>
+                connection.loadSession(acpSessionId, cwd, { ...options, signal }),
+              )
+            : connection.resumeSession(acpSessionId, cwd, options),
+        )
       try {
         const setup = await runLoadOrResume(attach)
         config = setup.config
@@ -21073,7 +21010,7 @@ export class SessionManager {
       wanted = restored.wanted
     }
     this.opened(live, config, modelLevels, modelSpeeds)
-    void this.maybeEmitClaudeUncNotice(live)
+    void this.mappedCwd.maybeEmitClaudeUncNotice(live)
     if (resumed) this.toolReminders.mark(live, 'resume')
     if (useLoad && !renewed) {
       this.seedCache(live)
@@ -21184,11 +21121,7 @@ export class SessionManager {
     if (typeof connection.newSession === 'function' && !connection.isClosed) {
       let createdId: string | null = null
       try {
-        const launchCwd = await this.mappedCwd.resolveProbeCwd(
-          projectPath,
-          live.record.projectOwner ?? live.record.projectPath,
-        )
-        const opened = await connection.newSession(launchCwd, { hidden: 'options' })
+        const opened = await this.mappedCwd.probeOptions(live.record, connection, projectPath)
         createdId = opened.sessionId
         const restored = this.deps.agents.restoreConfig(
           live.record.agentId,
@@ -25128,11 +25061,13 @@ export class SessionManager {
       if (options?.signal) attach = { ...attach, signal: options.signal }
       try {
         if (live.startOver) throw startedOver(record.acpSessionId)
-        const canonicalCwd = resolvedCwd ?? (await this.cwdOf(live))
-        const launch = await this.mappedCwd.resolveForExisting(record, canonicalCwd)
-        const launchAttach = this.mappedCwd.withCanonicalCwd(attach, canonicalCwd, launch.cwd)
-        const setup = await connection.resumeSession(record.acpSessionId, launch.cwd, launchAttach)
-        this.mappedCwd.recordExistingLaunch(live, launch)
+        const setup = await this.mappedCwd.resume(
+          live,
+          record,
+          connection,
+          resolvedCwd ?? (await this.cwdOf(live)),
+          attach,
+        )
         if (isOmp && setup.modelFallback?.detached) {
           attach.providerLaunch?.bridgeLease?.release()
           const recoveredOmp = await this.recoverOmpAttachModelRestore({
@@ -25490,7 +25425,7 @@ export class SessionManager {
     this.attachedOn(live, version, resumed)
     this.checkRewind(live, connection)
     this.opened(live, config, modelLevels, modelSpeeds)
-    void this.maybeEmitClaudeUncNotice(live)
+    void this.mappedCwd.maybeEmitClaudeUncNotice(live)
     if (modelFallback && !modelFallback.detached) {
       this.emitModelFallbackNotice(
         live,
@@ -26794,14 +26729,10 @@ export class SessionManager {
         ? 'openai'
         : null
     const cwd = resolvedCwd ?? (await this.cwdOf(live))
-    const resumeOrLoad = async (nextAttach: SessionOptions): Promise<SessionSetup> => {
-      if (useLoad) return this.loadQuietly(live, connection, nextAttach)
-      const launch = await this.mappedCwd.resolveForExisting(record, cwd)
-      const launchAttach = this.mappedCwd.withCanonicalCwd(nextAttach, cwd, launch.cwd)
-      const opened = await connection.resumeSession(record.acpSessionId, launch.cwd, launchAttach)
-      this.mappedCwd.recordExistingLaunch(live, launch)
-      return opened
-    }
+    const resumeOrLoad = (nextAttach: SessionOptions): Promise<SessionSetup> =>
+      useLoad
+        ? this.loadQuietly(live, connection, nextAttach)
+        : this.mappedCwd.resume(live, record, connection, cwd, nextAttach)
 
     // Session did not target a different provider: restore its original provider inline from
     // Kettu's store (for kettu_<id>) or preserve its original model_provider across config.toml
@@ -26976,9 +26907,7 @@ export class SessionManager {
     modelProvider?: string
   }> {
     const canonicalCwd = cwd ?? (await this.cwdOf(live))
-    const launch = await this.mappedCwd.resolveForNew(live.record, canonicalCwd)
-    const launchAttach = this.mappedCwd.withCanonicalCwd(attach, canonicalCwd, launch.cwd)
-    const setup = await connection.newSession(launch.cwd, launchAttach)
+    const { setup, launch } = await this.mappedCwd.openNew(live, connection, canonicalCwd, attach)
     if (attach.signal?.aborted) {
       if (runtime) await this.removeUnlisted(live.id, runtime, setup.sessionId).catch(() => {})
       throw attach.signal.reason ?? new Error('Aborted')
@@ -27044,16 +26973,10 @@ export class SessionManager {
     }
     connection.register(record.acpSessionId, quiet)
     try {
-      const canonicalCwd = workDir(record)
-      const launch = await this.mappedCwd.resolveForExisting(record, canonicalCwd)
-      const launchAttach = this.mappedCwd.withCanonicalCwd(
-        { ...attach, quiet: true },
-        canonicalCwd,
-        launch.cwd,
+      const cwd = workDir(record)
+      return await this.mappedCwd.openExisting(live, record, cwd, attach, (dir, options) =>
+        connection.loadSession(record.acpSessionId, dir, { ...options, quiet: true }),
       )
-      const loaded = await connection.loadSession(record.acpSessionId, launch.cwd, launchAttach)
-      this.mappedCwd.recordExistingLaunch(live, launch)
-      return loaded
     } finally {
       connection.unregister(record.acpSessionId, quiet)
       // Updates after the replay wait for the session, which attaches once its values are set.
@@ -27208,14 +27131,11 @@ export class SessionManager {
       try {
         // A query opened to read gets what an attach hands the agent, so that what Kettu adds,
         // its MCP servers above all, counts as the next turn sends it.
-        const canonicalCwd = workDir(record)
-        const launch = await this.mappedCwd.resolveForExisting(record, canonicalCwd)
-        options = this.mappedCwd.withCanonicalCwd(
-          await this.attachOptions(sessionId, record, runtime, { aside: true }),
-          canonicalCwd,
-          launch.cwd,
+        const context = await this.mappedCwd.contextOptions(record, () =>
+          this.attachOptions(sessionId, record, runtime, { aside: true }),
         )
-        breakdown = await connection.readContext(record.acpSessionId, launch.cwd, options)
+        options = context.attach
+        breakdown = await connection.readContext(record.acpSessionId, context.launch.cwd, options)
       } catch (error) {
         throw agentError(error)
       } finally {
@@ -27231,21 +27151,7 @@ export class SessionManager {
       const log = (message: string): void => this.deps.diagnostics.log('warn', message)
       let messages: string[]
       try {
-        const canonicalCwd = workDir(record)
-        const launch = await this.mappedCwd.resolveForExisting(record, canonicalCwd)
-        messages = await runReport(
-          runtime,
-          async () =>
-            (
-              await connection.forkSession(record.acpSessionId, launch.cwd, {
-                hidden: 'context',
-                ...(launch.cwd !== canonicalCwd ? { canonicalCwd } : {}),
-                ...(record.branchLeafId !== undefined ? { branchLeafId: record.branchLeafId } : {}),
-              })
-            ).sessionId,
-          CONTEXT_REPORT,
-          log,
-        )
+        messages = await this.mappedCwd.contextReport(record, runtime, log)
       } catch (error) {
         throw agentError(error)
       }
@@ -31826,20 +31732,14 @@ export class SessionManager {
       let forkAttach: SessionOptions | undefined
       try {
         assertSourceStable()
-        const forkCwd = own ? (own.cwd ?? own.path) : workDir(sourceRecordSnapshot)
-        const forkLaunch = await this.mappedCwd.resolveForFork(
-          sourceRecordSnapshot,
-          forkCwd,
-          Boolean(own),
-        )
-        forkAttach = this.mappedCwd.withCanonicalCwd(
-          await this.forkAttachOptions(forkId, source, runtime, {
+        const fork = await this.mappedCwd.forFork(sourceRecordSnapshot, own, () =>
+          this.forkAttachOptions(forkId, source, runtime, {
             own,
             sourceRecord: sourceRecordSnapshot,
           }),
-          forkCwd,
-          forkLaunch.cwd,
         )
+        const forkLaunch = fork.launch
+        forkAttach = fork.attach
         assertSourceStable()
         const emptyForkSource =
           entries.length === 0 &&
@@ -31994,11 +31894,10 @@ export class SessionManager {
             Boolean(runtime.connection.systemPromptAppend),
           )
         }
-        if (forkLaunch.mapping) record.launchCwd = forkLaunch.cwd
-        else delete record.launchCwd
+        this.mappedCwd.recordFork(record, forkLaunch)
         this.stampConfig(record)
         const live = this.makeLive(record, false, 'starting')
-        live.activeMappedDrive = forkLaunch.mapping
+        this.mappedCwd.recordExistingLaunch(live, forkLaunch)
         this.adoptBridgeLease(live, forkAttach.providerLaunch)
         live.unread = false
         live.used = true
@@ -39508,47 +39407,14 @@ export class SessionManager {
     )
   }
 
-  private async maybeEmitClaudeUncNotice(live: Live): Promise<void> {
-    const launchCwd = live.activeMappedDrive
-      ? (live.record.launchCwd ?? workDir(live.record))
-      : workDir(live.record)
-    const hasStored =
-      live.partial && this.deps.threads
-        ? async (): Promise<boolean> => {
-            const stored = await this.deps.threads!.byKind(live.id, 'notice').catch(() => null)
-            return (stored?.entries ?? []).some(
-              ({ entry }) =>
-                entry.kind === 'notice' &&
-                entry.noticeCopy?.kind === 'claude_unc_instructions_skipped',
-            )
-          }
-        : undefined
-    const patch = await this.mappedCwd.claudeUncNoticePatch(
-      live,
-      launchCwd,
-      () => this.nextId(live),
-      hasStored,
-    )
-    if (!patch || live.closing || this.live.get(live.id) !== live) return
-    this.emit(live, [patch])
-    if (live.saved) this.save(live)
-  }
-
   private requestPermission(
     live: Live,
     request: PermissionRequest,
     signal: AbortSignal,
   ): Promise<PermissionAnswer> {
-    if (isPastRequest(live, request, this.live, this.records)) return Promise.resolve('cancelled')
-    if (this.mappedCwd.needsPermissionVerify(live, request.output)) {
-      return this.mappedCwd.verifyBeforePermission(live, request.output).then(() => {
-        if (signal.aborted || isPastRequest(live, request, this.live, this.records)) {
-          return 'cancelled'
-        }
-        return this.finishRequestPermission(live, request, signal)
-      })
-    }
-    return this.finishRequestPermission(live, request, signal)
+    return this.mappedCwd.withVerifiedPermission(live, request, signal, (normalized) =>
+      this.finishRequestPermission(live, normalized, signal),
+    )
   }
 
   private finishRequestPermission(
@@ -39556,18 +39422,15 @@ export class SessionManager {
     request: PermissionRequest,
     signal: AbortSignal,
   ): Promise<PermissionAnswer> {
-    const normalizedOutput = this.mappedCwd.normalizeOutput(live, request.output)
-    const normalizedRequest =
-      normalizedOutput === request.output ? request : { ...request, output: normalizedOutput }
-    this.applyOutput(live, normalizedRequest.output)
+    this.applyOutput(live, request.output)
     if (live.turn && !live.turn.ended) this.noteTurnStreamActivity(live.turn)
     // The user already stopped this turn or closed the session: the request is moot.
     if (live.closing || live.turn?.cancelRequested) return Promise.resolve('cancelled')
-    if (normalizedRequest.pluginChecked || !this.hasPermissionPlugins(live)) {
-      return this.askPermission(live, normalizedRequest, signal)
+    if (request.pluginChecked || !this.hasPermissionPlugins(live)) {
+      return this.askPermission(live, request, signal)
     }
-    return this.checkPermissionPlugin(live, normalizedRequest, signal).then(
-      (denied) => denied ?? this.askPermission(live, normalizedRequest, signal),
+    return this.checkPermissionPlugin(live, request, signal).then(
+      (denied) => denied ?? this.askPermission(live, request, signal),
     )
   }
 
@@ -42015,11 +41878,8 @@ export class SessionManager {
     if (gone()) return beforeConfig
     const launch = await this.mappedCwd.resolveForNew(live.record, cwd)
     if (gone()) return beforeConfig
-    let attach = this.mappedCwd.withCanonicalCwd(
-      await this.attachOptions(live.id, live.record, runtime, { freshPrefix: true }),
-      cwd,
-      launch.cwd,
-    )
+    const options = await this.attachOptions(live.id, live.record, runtime, { freshPrefix: true })
+    let attach = this.mappedCwd.withCanonicalCwd(options, cwd, launch.cwd)
     if (wantFull) attach = { ...attach, fullAccess: true }
     if (gone()) {
       attach.providerLaunch?.bridgeLease?.release()
@@ -42054,7 +41914,7 @@ export class SessionManager {
     if (live.prepared) {
       live.prepared.fullAccess = wantFull
       live.prepared.followNativeMode = false
-      this.deps.prepared?.add({ agentId, acpSessionId: setup.sessionId, cwd: launch.cwd })
+      this.mappedCwd.trackPrepared(agentId, setup, launch)
     }
     if (oldAcpSessionId) {
       connection.unregister(oldAcpSessionId, live.target)
