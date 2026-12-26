@@ -25,7 +25,7 @@ export interface AgentText {
 }
 
 /** A larger one is not looked through, and an agent has no use for it either. */
-const TEXT_BYTES = 1024 * 1024
+export const TEXT_BYTES = 1024 * 1024
 
 const KINDS: ReadonlyMap<string, TextKind> = new Map([
   ['skills', 'skill'],

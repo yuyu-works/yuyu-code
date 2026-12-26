@@ -35,6 +35,17 @@ export type ReleaseAreaId =
   | 'sync'
   | 'usage'
   | 'web-client'
+  | 'plugins'
+  | 'files-terminal'
+  | 'mcp'
+  | 'connections'
+  | 'account'
+  | 'lock'
+  | 'personal-assistant'
+  | 'android'
+  | 'iphone'
+  | 'install'
+  | 'inbox'
 
 export interface ReleaseHighlight {
   title: string
@@ -276,6 +287,26 @@ const AREA_ALIASES: Readonly<Record<string, ReleaseAreaId>> = {
   'web client': 'web-client',
   网页版: 'web-client',
   网页端: 'web-client',
+  plugins: 'plugins',
+  插件: 'plugins',
+  'files & terminal': 'files-terminal',
+  文件与终端: 'files-terminal',
+  mcp: 'mcp',
+  connections: 'connections',
+  连接: 'connections',
+  account: 'account',
+  账号: 'account',
+  lock: 'lock',
+  锁定: 'lock',
+  'personal assistant': 'personal-assistant',
+  个人助理: 'personal-assistant',
+  android: 'android',
+  安卓: 'android',
+  iphone: 'iphone',
+  install: 'install',
+  安装: 'install',
+  inbox: 'inbox',
+  收件箱: 'inbox',
 }
 
 const FENCE_LINE = /^\s*(`{3,}|~{3,})/
@@ -328,6 +359,7 @@ const CJK_BOUNDARY = /[\s\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]/
 /** Maps a release area display name (EN or ZH) to its canonical icon id, or null if unknown. */
 export function resolveReleaseAreaId(raw: string): ReleaseAreaId | null {
   const key = raw.trim().replace(/\s+/g, ' ').toLowerCase()
+  if (!Object.hasOwn(AREA_ALIASES, key)) return null
   return AREA_ALIASES[key] ?? null
 }
 

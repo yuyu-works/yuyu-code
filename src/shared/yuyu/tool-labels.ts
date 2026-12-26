@@ -1,4 +1,5 @@
-import { KETTU_SERVER, mcpCallOf } from '../mcp-call'
+import type { SessionActivity } from '../agent-host'
+import { KETTU_SERVER, mcpCallOf, mcpCallsOf } from '../mcp-call'
 import { productName } from './brand-text'
 
 // Only for display. Permission matching and tool dispatch need the original spelling.
@@ -33,6 +34,39 @@ export function displayToolTitle(title: string, locale: string): string {
     }
   }
   return names.join(', ')
+}
+
+/** A running call's summary, or the names of all tools in a script when it has no summary. */
+export function displayActivityText(
+  activity: SessionActivity | null | undefined,
+  locale: string,
+): string | undefined {
+  if (activity?.detail?.trim()) return activity.detail
+  const title = activity?.title.trim()
+  if (!title) return undefined
+  const calls = mcpCallsOf(title)
+  if (!calls) {
+    const parts = title.split(',').map((part) => part.trim())
+    const prefix = KETTU_SERVER + '.'
+    if (
+      !parts.some((part) => part.startsWith(prefix)) ||
+      !parts.every((part) => /^[A-Za-z_$][\w$]*\.[A-Za-z_$][\w$]*$/.test(part))
+    ) {
+      return displayToolTitle(title, locale)
+    }
+    return parts
+      .map((part) =>
+        part.startsWith(prefix)
+          ? builtinToolTitle(part.slice(prefix.length), locale)
+          : part.replace('.', ': '),
+      )
+      .join(', ')
+  }
+  return calls
+    .map(({ server, tool }) =>
+      server === KETTU_SERVER ? builtinToolTitle(tool, locale) : `${server}: ${tool}`,
+    )
+    .join(', ')
 }
 
 // Older hosts send the already translated notification with the original tool id.

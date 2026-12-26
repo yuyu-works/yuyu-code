@@ -24,6 +24,7 @@ work = "2.10.1"
 datastore = "1.1.4"
 splashscreen = "1.0.1"
 junit5 = "5.12.1"
+robolectric = "4.15.1"
 androidxRunner = "1.7.0"
 benchmark = "1.5.0"
 uiautomator = "2.4.1"
@@ -78,6 +79,9 @@ androidx-glance-appwidget = { module = "androidx.glance:glance-appwidget", versi
 androidx-glance-material3 = { module = "androidx.glance:glance-material3", version.ref = "glance" }
 
 # 测试
+junit4 = { module = "junit:junit", version = "4.13.2" }
+robolectric = { module = "org.robolectric:robolectric", version.ref = "robolectric" }
+junit5-vintage = { module = "org.junit.vintage:junit-vintage-engine", version.ref = "junit5" }
 junit5-jupiter = { module = "org.junit.jupiter:junit-jupiter", version.ref = "junit5" }
 junit5-platform-launcher = { module = "org.junit.platform:junit-platform-launcher" }
 androidx-benchmark-macro-junit4 = { module = "androidx.benchmark:benchmark-macro-junit4", version.ref = "benchmark" }

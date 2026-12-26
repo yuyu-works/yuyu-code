@@ -14,6 +14,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
+import { markHidden } from '@shared/hidden-text'
 import { resolveSshLeaseHostId, revokeSshAccessLease } from '@shared/ssh-lease-revoke'
 import { sshServerDisplayName, type SshLeaseDurationMinutes } from '@shared/ssh-vault'
 import type { SshAccessEntry as Entry } from '@shared/thread'
@@ -22,13 +23,17 @@ import { Button } from '@renderer/components/ui/button'
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage, host, hostAt, sessionHost } from '@renderer/lib/host'
+import { formatShortcut } from '@renderer/lib/platform'
 import { containsActiveElement } from '@renderer/lib/protected-surface'
 import { cn } from '@renderer/lib/utils'
 import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { loadHostSshLeases, useHostSshState, useSshServerName } from '@renderer/stores/ssh-vault'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { revealWaiting } from './helpers'
+import { RequestFoldsContext, useCardRequestFolds, useRegisterRequestFold } from './request-folds'
 import { useSessionHost } from './session-host'
+import { hasMarkedHidden } from './approval-text'
+import { HiddenTextNotice } from './tool-parts'
 import { useAnswering } from './use-answering'
 
 const DURATIONS: readonly SshLeaseDurationMinutes[] = [15, 30, 0]
@@ -74,6 +79,8 @@ export function SshAccessCard({
   const { name: hostLabel, hostId: summaryHostId } = useSessionHost(sessionId)
   const serverName = useSshServerName(resolveSshLeaseHostId(summaryHostId, sessionHost(sessionId)))
   const card = useRef<HTMLDivElement>(null)
+  const targetsRef = useRef<HTMLDivElement>(null)
+  const folds = useCardRequestFolds()
   const [duration, setDuration] = useState<SshLeaseDurationMinutes>(entry.defaultDurationMinutes)
   const [expanded, setExpanded] = useState(false)
 
@@ -81,8 +88,18 @@ export function SshAccessCard({
     revealWaiting(card.current)
   }, [])
 
+  const hasProduction = entry.targets.some((target) => target.tier === 'production')
+  const shownTargets = expanded ? entry.targets : entry.targets.slice(0, COLLAPSED_TARGETS)
+  const hiddenCount = Math.max(0, entry.targets.length - shownTargets.length)
+  useRegisterRequestFold(hiddenCount > 0, () => setExpanded(true), {
+    folds,
+    element: () => targetsRef.current,
+    contentKey: entry.targets.map((t) => t.id).join('\0'),
+  })
+
   const answer = async (decision: 'allow' | 'allow_readonly' | 'deny'): Promise<void> => {
     if (away || answering !== null) return
+    if (decision !== 'deny' && folds.interceptAllow(true)) return
     const focused = containsActiveElement(card.current)
     const sent = await send(decision, () =>
       host('sessions.answerSshAccess', {
@@ -95,214 +112,233 @@ export function SshAccessCard({
     if (sent && focused) emitAppEvent({ kind: 'focus-composer' })
   }
 
-  const hasProduction = entry.targets.some((target) => target.tier === 'production')
-  const shownTargets = expanded ? entry.targets : entry.targets.slice(0, COLLAPSED_TARGETS)
-  const hiddenCount = Math.max(0, entry.targets.length - shownTargets.length)
+  const hiddenDetected = hasMarkedHidden(
+    entry.groupLabel,
+    hostLabel,
+    ...entry.targets.flatMap((target) => [
+      serverName(target.id, sshServerDisplayName(target)),
+      target.endpoint,
+      target.jumpAlias,
+    ]),
+  )
   const disabled = answering !== null || away
 
   return (
     <div ref={card} data-entry-id={entry.id} className={cn('min-w-0', className)}>
       <ProtectedSurface surface="permission" scope="thread" elevated>
-        <section
-          aria-label={t('ssh.access.cardLabel')}
-          className={cn(
-            'overflow-hidden rounded-2xl border bg-(--thread-card) shadow-(--thread-card-shadow)',
-            hasProduction ? 'border-(--danger-border)' : 'border-border-strong',
-          )}
-        >
-          {/* Header */}
-          <div className="flex flex-wrap items-center gap-2 border-b border-border-subtle px-4 py-3">
-            <div
-              className={cn(
-                'flex size-7 shrink-0 items-center justify-center rounded-lg',
-                hasProduction ? 'bg-(--danger-tint) text-(--danger)' : 'bg-subtle text-foreground',
-              )}
-            >
-              <HugeiconsIcon icon={ServerStack02Icon} size={15} strokeWidth={1.8} />
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-ui font-semibold text-foreground">
-                  {t('ssh.access.title', { agent: agentName })}
-                </span>
-                <span
-                  className={cn(
-                    'rounded-md px-1.5 py-0.5 text-[calc(11px*var(--ui-scale))] font-medium',
-                    entry.requestedLevel === 'exec'
-                      ? 'bg-(--warning-tint) text-(--warning)'
-                      : 'bg-(--success-tint) text-(--success)',
-                  )}
-                >
-                  {entry.requestedLevel === 'exec' ? t('ssh.level.exec') : t('ssh.level.read')}
-                </span>
-                {entry.groupLabel && (
-                  <span className="rounded-md bg-subtle px-1.5 py-0.5 font-mono text-[calc(11px*var(--ui-scale))] text-secondary">
-                    {entry.groupLabel}
-                  </span>
-                )}
-                {hasProduction && (
-                  <span className="rounded-md bg-(--danger-tint) px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-semibold tracking-wide text-(--danger)">
-                    {t('ssh.targets.prodBadge')}
-                  </span>
-                )}
-              </div>
-              <p className="text-[calc(12px*var(--ui-scale))] text-secondary">
-                {t('ssh.access.subtitle', {
-                  count: entry.targets.length,
-                  host: hostLabel ?? 'localhost',
-                })}
-              </p>
-            </div>
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-(--warning-tint) px-2.5 py-0.5 text-[calc(11px*var(--ui-scale))] font-medium text-(--attention)">
-              <span className="size-1.5 rounded-full bg-(--attention-dot)" />
-              {t('status.needsApproval')}
-            </span>
-          </div>
-
-          {/* Body */}
-          <div className="flex flex-col gap-3 px-4 py-3">
-            {entry.reason && (
-              <p
-                className="rounded-lg bg-subtle px-3 py-2 text-hint text-foreground"
-                data-selectable=""
-              >
-                {entry.reason}
-              </p>
+        <RequestFoldsContext value={folds}>
+          <section
+            aria-label={t('ssh.access.cardLabel')}
+            className={cn(
+              'overflow-hidden rounded-2xl border bg-(--thread-card) shadow-(--thread-card-shadow)',
+              hasProduction ? 'border-(--danger-border)' : 'border-border-strong',
             )}
-
-            {/* Target list */}
-            <div className="flex flex-col gap-1.5">
-              <div className="flex flex-wrap gap-1.5">
-                {shownTargets.map((target) => (
+          >
+            {/* Header */}
+            <div className="flex flex-wrap items-center gap-2 border-b border-border-subtle px-4 py-3">
+              <div
+                className={cn(
+                  'flex size-7 shrink-0 items-center justify-center rounded-lg',
+                  hasProduction
+                    ? 'bg-(--danger-tint) text-(--danger)'
+                    : 'bg-subtle text-foreground',
+                )}
+              >
+                <HugeiconsIcon icon={ServerStack02Icon} size={15} strokeWidth={1.8} />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-ui font-semibold text-foreground">
+                    {t('ssh.access.title', { agent: agentName })}
+                  </span>
                   <span
-                    key={target.id}
                     className={cn(
-                      'inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 font-mono text-[calc(11px*var(--ui-scale))]',
-                      target.tier === 'production'
-                        ? 'border-(--danger-border) bg-(--danger-tint) text-foreground'
-                        : 'border-border-subtle bg-surface text-foreground',
+                      'rounded-md px-1.5 py-0.5 text-[calc(11px*var(--ui-scale))] font-medium',
+                      entry.requestedLevel === 'exec'
+                        ? 'bg-(--warning-tint) text-(--warning)'
+                        : 'bg-(--success-tint) text-(--success)',
                     )}
                   >
-                    <span className="font-semibold">
-                      {serverName(target.id, sshServerDisplayName(target))}
+                    {entry.requestedLevel === 'exec' ? t('ssh.level.exec') : t('ssh.level.read')}
+                  </span>
+                  {entry.groupLabel && (
+                    <span className="rounded-md bg-subtle px-1.5 py-0.5 font-mono text-[calc(11px*var(--ui-scale))] text-secondary">
+                      {markHidden(entry.groupLabel)}
                     </span>
-                    <span className="text-tertiary">{target.endpoint}</span>
-                    {target.jumpAlias && (
-                      <span className="text-tertiary">
-                        {t('ssh.targets.via', { jump: target.jumpAlias })}
-                      </span>
-                    )}
-                    {target.tier === 'production' && (
-                      <span className="font-sans text-[calc(10px*var(--ui-scale))] font-semibold text-(--danger)">
-                        {t('ssh.targets.prodBadge')}
-                      </span>
-                    )}
-                  </span>
-                ))}
+                  )}
+                  {hasProduction && (
+                    <span className="rounded-md bg-(--danger-tint) px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-semibold tracking-wide text-(--danger)">
+                      {t('ssh.targets.prodBadge')}
+                    </span>
+                  )}
+                </div>
+                <p className="text-[calc(12px*var(--ui-scale))] text-secondary">
+                  {t('ssh.access.subtitle', {
+                    count: entry.targets.length,
+                    host: hostLabel ?? 'localhost',
+                  })}
+                </p>
               </div>
-              {(hiddenCount > 0 || expanded) && entry.targets.length > COLLAPSED_TARGETS && (
-                <button
-                  type="button"
-                  onClick={() => setExpanded((prev) => !prev)}
-                  className="inline-flex w-fit items-center gap-1 text-[calc(12px*var(--ui-scale))] font-medium text-secondary hover:text-foreground"
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-(--warning-tint) px-2.5 py-0.5 text-[calc(11px*var(--ui-scale))] font-medium text-(--attention)">
+                {t('status.needsApproval')}
+              </span>
+            </div>
+
+            {/* Body */}
+            <div className="flex flex-col gap-3 px-4 py-3">
+              {hiddenDetected && <HiddenTextNotice />}
+              {entry.reason && (
+                <p
+                  className="rounded-lg bg-subtle px-3 py-2 text-hint text-foreground"
+                  data-selectable=""
                 >
+                  {entry.reason}
+                </p>
+              )}
+
+              {/* Target list */}
+              <div ref={targetsRef} className="flex flex-col gap-1.5">
+                <div className="flex flex-wrap gap-1.5">
+                  {shownTargets.map((target) => (
+                    <span
+                      key={target.id}
+                      className={cn(
+                        'inline-flex max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-lg border px-2 py-1 font-mono text-[calc(11px*var(--ui-scale))]',
+                        target.tier === 'production'
+                          ? 'border-(--danger-border) bg-(--danger-tint) text-foreground'
+                          : 'border-border-subtle bg-surface text-foreground',
+                      )}
+                    >
+                      <span className="min-w-0 font-semibold [overflow-wrap:anywhere]">
+                        {markHidden(serverName(target.id, sshServerDisplayName(target)))}
+                      </span>
+                      <span className="min-w-0 [overflow-wrap:anywhere] text-tertiary">
+                        {markHidden(target.endpoint)}
+                      </span>
+                      {target.jumpAlias && (
+                        <span className="min-w-0 [overflow-wrap:anywhere] text-tertiary">
+                          {t('ssh.targets.via', { jump: markHidden(target.jumpAlias) })}
+                        </span>
+                      )}
+                      {target.tier === 'production' && (
+                        <span className="font-sans text-[calc(10px*var(--ui-scale))] font-semibold text-(--danger)">
+                          {t('ssh.targets.prodBadge')}
+                        </span>
+                      )}
+                    </span>
+                  ))}
+                </div>
+                {(hiddenCount > 0 || expanded) && entry.targets.length > COLLAPSED_TARGETS && (
+                  <button
+                    type="button"
+                    onClick={() => setExpanded((prev) => !prev)}
+                    className="inline-flex w-fit items-center gap-1 text-[calc(12px*var(--ui-scale))] font-medium text-secondary hover:text-foreground"
+                  >
+                    <HugeiconsIcon
+                      icon={expanded ? ArrowDown01Icon : ArrowRight01Icon}
+                      size={13}
+                      strokeWidth={1.8}
+                    />
+                    <span>
+                      {expanded
+                        ? t('ssh.targets.collapse')
+                        : t('ssh.targets.showMore', { count: hiddenCount })}
+                    </span>
+                  </button>
+                )}
+              </div>
+
+              {hasProduction && (
+                <div className="flex items-start gap-2 rounded-xl border border-(--danger-border) bg-(--danger-tint) px-3 py-2 text-[calc(12px*var(--ui-scale))] text-(--danger)">
                   <HugeiconsIcon
-                    icon={expanded ? ArrowDown01Icon : ArrowRight01Icon}
-                    size={13}
-                    strokeWidth={1.8}
+                    icon={Shield01Icon}
+                    size={15}
+                    strokeWidth={1.9}
+                    className="mt-0.5 shrink-0"
                   />
-                  <span>
-                    {expanded
-                      ? t('ssh.targets.collapse')
-                      : t('ssh.targets.showMore', { count: hiddenCount })}
-                  </span>
-                </button>
+                  <span>{t('ssh.access.prodNotice')}</span>
+                </div>
               )}
             </div>
 
-            {hasProduction && (
-              <div className="flex items-start gap-2 rounded-xl border border-(--danger-border) bg-(--danger-tint) px-3 py-2 text-[calc(12px*var(--ui-scale))] text-(--danger)">
-                <HugeiconsIcon
-                  icon={Shield01Icon}
-                  size={15}
-                  strokeWidth={1.9}
-                  className="mt-0.5 shrink-0"
-                />
-                <span>{t('ssh.access.prodNotice')}</span>
-              </div>
-            )}
-          </div>
-
-          {/* Footer */}
-          <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-border-subtle bg-subtle px-4 py-2.5">
-            <div
-              role="radiogroup"
-              aria-label={t('ssh.access.durationLabel')}
-              className="inline-flex items-center rounded-lg bg-surface p-0.5 text-[calc(12px*var(--ui-scale))] shadow-xs"
-            >
-              {DURATIONS.map((opt) => {
-                const active = duration === opt
-                return (
-                  <button
-                    key={String(opt)}
-                    type="button"
-                    role="radio"
-                    aria-checked={active}
-                    disabled={disabled}
-                    onClick={() => setDuration(opt)}
-                    className={cn(
-                      'rounded-md px-2 py-1 font-medium transition-colors',
-                      active
-                        ? 'bg-subtle text-foreground shadow-xs'
-                        : 'text-secondary hover:text-foreground',
-                    )}
-                  >
-                    {opt === 0
-                      ? t('ssh.duration.session')
-                      : t('ssh.duration.minutes', { minutes: opt })}
-                  </button>
-                )
-              })}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-1.5">
-              <Button
-                type="button"
-                variant="outline"
-                size="dialog"
-                disabled={disabled}
-                className="ui-prc__btn--deny"
-                onClick={() => void answer('deny')}
+            {/* Footer */}
+            <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-border-subtle bg-subtle px-4 py-2.5">
+              <div
+                role="radiogroup"
+                aria-label={t('ssh.access.durationLabel')}
+                className="inline-flex items-center rounded-lg bg-surface p-0.5 text-[calc(12px*var(--ui-scale))] shadow-xs"
               >
-                <HugeiconsIcon icon={Cancel01Icon} size={13} strokeWidth={1.9} />
-                <span>{t('ssh.access.deny')}</span>
-              </Button>
+                {DURATIONS.map((opt) => {
+                  const active = duration === opt
+                  return (
+                    <button
+                      key={String(opt)}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      disabled={disabled}
+                      onClick={() => setDuration(opt)}
+                      className={cn(
+                        'rounded-md px-2 py-1 font-medium transition-colors',
+                        active
+                          ? 'bg-subtle text-foreground shadow-xs'
+                          : 'text-secondary hover:text-foreground',
+                      )}
+                    >
+                      {opt === 0
+                        ? t('ssh.duration.session')
+                        : t('ssh.duration.minutes', { minutes: opt })}
+                    </button>
+                  )
+                })}
+              </div>
 
-              {entry.requestedLevel === 'exec' && (
+              <div className="flex flex-wrap items-center gap-1.5">
                 <Button
                   type="button"
                   variant="outline"
                   size="dialog"
                   disabled={disabled}
-                  onClick={() => void answer('allow_readonly')}
+                  className="ui-prc__btn--deny"
+                  onClick={() => void answer('deny')}
                 >
-                  <span>{t('ssh.access.allowReadOnly')}</span>
+                  <HugeiconsIcon icon={Cancel01Icon} size={13} strokeWidth={1.9} />
+                  <span>{t('ssh.access.deny')}</span>
                 </Button>
-              )}
 
-              <Button
-                type="button"
-                size="dialog"
-                disabled={disabled}
-                data-answer-enter=""
-                onClick={() => void answer('allow')}
-              >
-                <HugeiconsIcon icon={Tick02Icon} size={14} strokeWidth={2} />
-                <span>{t('ssh.access.allow')}</span>
-              </Button>
+                {entry.requestedLevel === 'exec' && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="dialog"
+                    disabled={disabled}
+                    onClick={() => void answer('allow_readonly')}
+                  >
+                    <span>{t('ssh.access.allowReadOnly')}</span>
+                  </Button>
+                )}
+
+                <Button
+                  type="button"
+                  size="dialog"
+                  disabled={disabled}
+                  data-answer-enter=""
+                  data-confirm-key={hasProduction ? 'mod-enter' : undefined}
+                  onClick={() => void answer('allow')}
+                >
+                  <HugeiconsIcon icon={Tick02Icon} size={14} strokeWidth={2} />
+                  <span>{t('ssh.access.allow')}</span>
+                  <kbd
+                    aria-hidden="true"
+                    className="ml-0.5 inline-flex items-center rounded bg-current/15 px-1 py-0.5 font-sans text-[calc(10px*var(--ui-scale))] leading-none opacity-80"
+                  >
+                    {hasProduction ? formatShortcut('Mod+Enter') : '↵'}
+                  </kbd>
+                </Button>
+              </div>
             </div>
-          </div>
-        </section>
+          </section>
+        </RequestFoldsContext>
         {error && (
           <p role="alert" className="ks-card-error">
             {error}
