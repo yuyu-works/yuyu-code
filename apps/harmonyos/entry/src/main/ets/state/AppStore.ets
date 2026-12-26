@@ -8852,6 +8852,7 @@ export class AppStore implements BotGrantLabelStore {
         requestId: string,
         text: string,
         attachments: AttachmentRecord[],
+        refs: ContentRefItem[],
       ): (() => Promise<boolean>) | undefined => {
         const target = this.target(sessionId);
         if (target === undefined || !requestId) return undefined;
@@ -8863,7 +8864,7 @@ export class AppStore implements BotGrantLabelStore {
           reject.options.find((opt) => opt.kind === 'reject_always') ??
           reject.options.find((opt) => opt.tone === 'danger');
         if (option === undefined) return undefined;
-        const takesNote: boolean = option.takesNote === true && attachments.length === 0;
+        const takesNote: boolean = option.takesNote === true && attachments.length === 0 && refs.length === 0;
         const before = permissionToVerify(reject, option.optionId);
         const stillOpen = (): boolean => this.isLive(sessionId) && this.sameSessionConnection(sessionId, target) &&
           before !== undefined && permissionToVerify(current(), option.optionId) === before;

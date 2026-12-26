@@ -84,7 +84,13 @@ export interface SessionSendAdapter {
   ): Promise<string | null>;
   sendNow(sessionId: string, itemId: string): Promise<void>;
   /** Bind the open request before taking the draft. True means the denial carried the text as a note. */
-  prepareDeny?(sessionId: string, requestId: string, text: string, attachments: AttachmentRecord[]): (() => Promise<boolean>) | undefined;
+  prepareDeny?(
+    sessionId: string,
+    requestId: string,
+    text: string,
+    attachments: AttachmentRecord[],
+    refs: ContentRefItem[],
+  ): (() => Promise<boolean>) | undefined;
   resyncSession?(sessionId: string): void;
   onStateChanged?(sessionId: string): void;
   lateDelayMs?: number;
@@ -231,7 +237,7 @@ export class SessionSendCoordinator {
         this.adapter.setIssue(sessionId, 'denyWaiting');
         return false;
       }
-      deny = this.adapter.prepareDeny?.(sessionId, input.denyRequestId ?? '', trimmed, attachments);
+      deny = this.adapter.prepareDeny?.(sessionId, input.denyRequestId ?? '', trimmed, attachments, refs);
       if (deny === undefined) {
         this.adapter.setIssue(sessionId, 'denyChanged');
         return false;

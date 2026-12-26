@@ -423,6 +423,24 @@ test('Send actions: a tap on the old button cannot deny the replacement request'
   assert.deepEqual(store.loadDraft(id).held, []);
 });
 
+test('Send actions: a refs-only draft follows a note-capable denial into the turn', async t => {
+  const snapshot = approvalSnapshot('shown');
+  snapshot.entries[0].permission.options[0].note = true;
+  const h = await actionSession(t, snapshot);
+  const { store, fullSessionId: id } = h;
+  const page = { kind: 'page', id: 'tab-42', name: 'Preview', token: '@page:Preview' };
+  store.setDraftRefs(id, [page]);
+  assert.equal(await store.sendMessage(id, '', 'deny', store.activeDraft.refs, true, false, 'shown'), true);
+  assert.deepEqual(h.rpcCalls.map(call => call.method), ['permissions.respond', 'sessions.queue', 'sessions.sendNow']);
+  assert.deepEqual(h.rpcCalls[0].params, { sessionId: 's1', requestId: 'shown', optionId: 'no' });
+  assert.deepEqual(h.rpcCalls[1].params.content, [
+    { type: 'ref', ref: { kind: 'page', tabId: page.id, name: page.name } },
+  ]);
+  assert.deepEqual(h.rpcCalls[2].params, { sessionId: 's1', itemId: 'queued' });
+  assert.deepEqual(store.activeDraft.refs, []);
+  assert.deepEqual(store.loadDraft(id).held, []);
+});
+
 test('Send actions: a disconnect during denial never retries the draft as a message', async t => {
   const h = await actionSession(t);
   const { store, fullSessionId: id } = h;
