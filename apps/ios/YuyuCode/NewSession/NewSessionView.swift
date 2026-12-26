@@ -162,7 +162,12 @@ struct NewSessionView: View {
         shown = resolve()
       }
     }
-    suggest(roleEffort, in: shown.first { $0.category == .thoughtLevel })
+    let level = shown.first { $0.category == .thoughtLevel }
+    // A different role can still use an effort chosen on the previous role's model.
+    if let level, level.id == draftEffortId, let picked = effective[level.id], level.takes(picked) {
+      return (shown, effective)
+    }
+    suggest(roleEffort, in: level)
     return (shown, effective)
   }
   private var mode: ConfigOption? { options.first { $0.category == .mode } }
