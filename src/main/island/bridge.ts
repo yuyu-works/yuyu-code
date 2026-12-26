@@ -982,16 +982,11 @@ export class IslandBridge {
       return
     }
     const host = this.hosts.get(sent.hostKey)
-    const waiting = host?.feed.requests
+    const cached = host?.feed.requests
       .get(sent.sessionId)
       ?.requests.find((request) => request.entryId === sent.entryId)
-    if (!host || !waiting) {
+    if (!host || !cached) {
       reply({ result: 'elsewhere' })
-      return
-    }
-    if (!mayStillAnswer(sent, optionId, waiting, seen)) {
-      this.deps.log.warn('The island allowed a request that it did not show all of')
-      reply({ result: 'failed', message: t('island.openToAllow') })
       return
     }
     if (this.answering.has(requestKey) || this.answering.size >= MAX_ANSWERS) {
@@ -1000,6 +995,26 @@ export class IslandBridge {
     }
     this.answering.add(requestKey)
     try {
+      let current = cached
+      if (sent.granting.has(optionId)) {
+        const freshList = await host.feed.refreshRequests(sent.sessionId, 3_000)
+        if (freshList === null) {
+          this.deps.log.warn('Could not refresh the island request before allowing')
+          reply({ result: 'failed', message: t('island.openToAllow') })
+          return
+        }
+        const fresh = freshList.find((request) => request.entryId === sent.entryId)
+        if (!fresh) {
+          reply({ result: 'elsewhere' })
+          return
+        }
+        current = fresh
+      }
+      if (!mayStillAnswer(sent, optionId, current, seen)) {
+        this.deps.log.warn('The island allowed a request that it did not show all of')
+        reply({ result: 'failed', message: t('island.openToAllow') })
+        return
+      }
       await host.request(call.method, call.params as never)
       reply({ result: 'answered' })
     } catch (error) {

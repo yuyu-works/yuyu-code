@@ -34,7 +34,6 @@ import {
   PieChartIcon,
   Robot01Icon,
   ServerStack01Icon,
-  Shield01Icon,
   SparklesIcon,
   SquareLock01Icon,
   TimeScheduleIcon,
@@ -56,7 +55,6 @@ import {
   BOT_NAME_CHARS,
   BOT_TERMINAL_STATUSES,
   DEFAULT_BOT_LIMITS,
-  botChats,
   botGrantHold,
   botShowsWorkInProjects,
   botSyncMode,
@@ -66,13 +64,11 @@ import {
   type BotAvatar as BotAvatarSpec,
   type BotChanges,
   type BotGrant,
-  type BotGrantAsk,
   type BotGrantLevel,
   type BotHandoffView,
   type BotHostTarget,
   type BotNotify,
   type BotSyncMode,
-  type BotTargetAccessDecision,
   type BotView,
 } from '@shared/bots'
 import { hostReachable } from '@shared/host-reach'
@@ -86,7 +82,6 @@ import {
 } from '@shared/bot-settings-sections'
 import { BOT_MOVE_KEEPS_CHATS_FEATURE } from '@shared/remote/protocol'
 import { TIME_LIMITS, type TimeLimitMinutes } from '@shared/routines'
-import type { BotSshAccessDecision } from '@shared/thread'
 import { Dropdown, Icon, Popover } from '@renderer/components/affect/app-shell'
 import { Trans } from '@renderer/components/trans'
 import {
@@ -100,7 +95,6 @@ import {
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
 import { DialogLedger } from '@renderer/components/ui/dialog-parts'
-import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { toast } from '@renderer/components/ui/toast'
 import { useLocalWslDistroForHost } from '@renderer/features/files/wsl-local'
 import { mapWslPathToWindows } from '@shared/wsl-path'
@@ -109,7 +103,6 @@ import { useHostInfo } from '@renderer/features/session/composer/host-info'
 import { Markdown } from '@renderer/features/session/markdown'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
-import { useEntry } from '@renderer/features/session/use-thread'
 import {
   DangerButton,
   Pill,
@@ -123,10 +116,8 @@ import { SETTINGS_NAV_GLIDE } from '@renderer/features/settings/settings-glide'
 import { ensureBotHostRoute, formatBotHostError } from '@renderer/lib/bot-ui-state'
 import { mediumAgo, storageBytes } from '@renderer/lib/format'
 import { glideRef } from '@renderer/lib/row-glide'
-import { botHost, errorMessage, host, routineHost } from '@renderer/lib/host'
-import { onHost } from '@renderer/lib/host-paths'
+import { botHost, errorMessage, routineHost } from '@renderer/lib/host'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
-import { useNow } from '@renderer/lib/use-now'
 import { useBackLayersStore } from '@renderer/stores/back-layers'
 import { openBotColumn } from '@renderer/stores/bot-panel'
 import { useBotsStore } from '@renderer/stores/bots'
@@ -139,7 +130,6 @@ import {
   openBotManage,
   openMarketplace,
   openNewSession,
-  openSession,
   useViewStore,
   type BotManagePage,
 } from '@renderer/stores/view'
@@ -165,6 +155,7 @@ import { DeleteBotDialog } from './delete-bot-dialog'
 import { AddGrantRow, GrantRow } from './grant-rows'
 import { RoleEditor } from './new-bot-page'
 import { BotAutoRoutingSettingsBlock, PersonalAgentSettingsBlock } from './personal-settings-blocks'
+import { PendingGrantAskRow } from './pending-grant-ask-row'
 import { SshAuditRow, SshGrantRow } from './ssh-grant-rows'
 import { BotRoutinePage, BotRoutineRows, NewBotRoutinePage } from './routine-entries'
 import { NewWebhookPage, WebhookRows, WebhookSecretDialog } from './webhook-entries'
@@ -1077,6 +1068,7 @@ function ModelSection({ bot, home }: { bot: BotView; home: string | null }) {
               choice === CHAT_LEVEL_FOLLOW_AGENT
                 ? t('manage.chatLevelFollowAgent')
                 : t(`grants.levels.${choice}`),
+            danger: choice === 'full',
           }))}
           onChange={(choice) =>
             void save({ chatLevel: choice === CHAT_LEVEL_FOLLOW_AGENT ? null : choice })
@@ -1089,227 +1081,17 @@ function ModelSection({ bot, home }: { bot: BotView; home: string | null }) {
 
 // ---------- 3. Access (Pending Grant Asks + Workspace + Grants + SSH) ----------
 
-function PendingGrantAskRow({ bot, ask }: { bot: BotView; ask: BotGrantAsk }) {
-  const { t } = useTranslation('bots')
-  const now = useNow()
-  const showChat = useBotsStore((s) => s.showChat)
-  const request = useBotsStore((s) =>
-    Object.values(s.requestsById).find(
-      (item) => item.botId === bot.id && item.sessionId === ask.sessionId,
-    ),
-  )
-  const targetEntry = useEntry(ask.sessionId, ask.entryId, 'bot_target_access')
-  const [busy, setBusy] = useState(false)
-
-  const botHome = useBotsStore((s) => s.homes[bot.id] ?? null) ?? botHost(bot.id)
-  const askHostId = ask.ssh
-    ? undefined
-    : ask.hostId !== undefined
-      ? ask.hostId
-      : targetEntry?.hostId
-  const hostName = useResolvedHostLabel(askHostId, ask.hostName, botHome)
-  const chat = botChats(bot).find((item) => item.sessionId === ask.sessionId)
-  const name = ask.ssh?.alias ?? ask.projectName ?? hostName
-  const minutesLeft = Math.max(0, Math.ceil((ask.expiresAt - now) / 60_000))
-  const requestedPath = targetEntry?.requestedProjectPath ?? null
-  const canAnswerSsh = Boolean(ask.ssh)
-  const canAnswerTarget = !ask.ssh && Boolean(requestedPath)
-
-  const openSource = () => {
-    if (!chat && request?.sessionId) {
-      openSession(request.sessionId, onHost(request.targetHostId, request.projectPath))
-      return
-    }
-    closeBotManage()
-    if (chat) showChat(bot.id, chat.id)
-  }
-
-  const answerSsh = async (decision: BotSshAccessDecision) => {
-    if (busy || !ask.ssh) return
-    setBusy(true)
-    try {
-      await host('sessions.answerBotSshAccess', {
-        sessionId: ask.sessionId,
-        entryId: ask.entryId,
-        decision,
-        ...(decision === 'decline' ? {} : { level: ask.ssh.level }),
-      })
-    } catch (error) {
-      toast(errorMessage(error), undefined, { tone: 'warning' })
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const answerTarget = async (
-    decision: BotTargetAccessDecision,
-    options?: { registerProject?: boolean; unregisterProject?: boolean },
-  ) => {
-    if (busy) return
-    const registerProject = options?.registerProject === true
-    const unregisterProject = options?.unregisterProject === true
-    setBusy(true)
-    try {
-      await host('sessions.answerBotTargetAccess', {
-        sessionId: ask.sessionId,
-        entryId: ask.entryId,
-        decision,
-        ...(decision === 'decline' || !requestedPath
-          ? ask.handoff && { projectMode: 'all_projects' as const, projectPaths: [] }
-          : {
-              projectMode: 'selected_projects' as const,
-              projectPaths: [requestedPath],
-              ...(unregisterProject ? { unregisterProject: true } : { level: ask.level }),
-              ...(registerProject ? { registerProject: true } : {}),
-            }),
-      })
-    } catch (error) {
-      toast(errorMessage(error), undefined, { tone: 'warning' })
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const isFolderMigration =
-    !ask.ssh &&
-    !ask.registerProjectOnly &&
-    !ask.unregisterProjectOnly &&
-    Boolean(ask.existingFolderGrantLevel)
-  const what =
-    ask.projectName === null
-      ? t('targetAccess.askHost')
-      : ask.level === 'read'
-        ? t('targetAccess.askRead')
-        : t('targetAccess.askWrite')
-  const title = ask.ssh
-    ? t(ask.ssh.level === 'exec' ? 'sshAccess.askRowExec' : 'sshAccess.askRowRead', { name })
-    : ask.handoff
-      ? t('targetAccess.handoffTitle', { handle: ask.handoff.handle })
-      : ask.unregisterProjectOnly
-        ? ask.projectName
-          ? t('targetAccess.askRowUnregisterProject', { name })
-          : t('targetAccess.askRowUnregisterProjects', {
-              count: ask.unregisterProjectCount ?? 1,
-            })
-        : ask.registerProjectOnly
-          ? t('targetAccess.askRowRegisterProject', { name })
-          : isFolderMigration
-            ? t('targetAccess.askRowMigrateProject', { name })
-            : t('targetAccess.askRow', { what, name })
-  const meta = [
-    ...(isFolderMigration && ask.existingFolderGrantLevel
-      ? [t('grants.folderKind'), t(`grants.levels.${ask.existingFolderGrantLevel}`)]
-      : []),
-    hostName,
-    ...(minutesLeft > 0 ? [t('profile.expiresIn', { count: minutesLeft })] : []),
-  ]
-    .filter(Boolean)
-    .join(' · ')
-
-  return (
-    <PlainRow
-      lead={<Icon icon={ask.ssh ? ServerStack01Icon : Shield01Icon} size={16} />}
-      name={title}
-      line={meta}
-    >
-      <div className="kbs-ask-acts">
-        {canAnswerSsh ? (
-          <>
-            <SetButton disabled={busy} onClick={() => void answerSsh('allow_once')}>
-              {t('profile.allowOnce')}
-            </SetButton>
-            <SetButton disabled={busy} onClick={() => void answerSsh('allow_permanent')}>
-              {t('profile.alwaysAllow')}
-            </SetButton>
-            <SetButton variant="ghost" disabled={busy} onClick={() => void answerSsh('decline')}>
-              {t('targetAccess.decline')}
-            </SetButton>
-          </>
-        ) : ask.handoff ? (
-          <>
-            <SetButton disabled={busy} onClick={openSource}>
-              {t('tasks.handleInChat')}
-            </SetButton>
-            <SetButton variant="ghost" disabled={busy} onClick={() => void answerTarget('decline')}>
-              {t('targetAccess.handoffDecline')}
-            </SetButton>
-          </>
-        ) : canAnswerTarget && ask.unregisterProjectOnly ? (
-          <>
-            <SetButton
-              disabled={busy}
-              onClick={() => void answerTarget('allow_permanent', { unregisterProject: true })}
-            >
-              {t('targetAccess.removeFromSidebar')}
-            </SetButton>
-            <SetButton variant="ghost" disabled={busy} onClick={() => void answerTarget('decline')}>
-              {t('targetAccess.decline')}
-            </SetButton>
-          </>
-        ) : canAnswerTarget && ask.registerProjectOnly ? (
-          <>
-            <SetButton
-              disabled={busy}
-              onClick={() => void answerTarget('allow_permanent', { registerProject: true })}
-            >
-              {t('targetAccess.addAsProjectAndAllow')}
-            </SetButton>
-            <SetButton variant="ghost" disabled={busy} onClick={() => void answerTarget('decline')}>
-              {t('targetAccess.decline')}
-            </SetButton>
-          </>
-        ) : canAnswerTarget && isFolderMigration ? (
-          <>
-            <SetButton disabled={busy} onClick={() => void answerTarget('allow_permanent')}>
-              {t('targetAccess.migrateToProject')}
-            </SetButton>
-            <SetButton disabled={busy} onClick={() => void answerTarget('allow_once')}>
-              {t('profile.allowOnce')}
-            </SetButton>
-            <SetButton variant="ghost" disabled={busy} onClick={() => void answerTarget('decline')}>
-              {t('targetAccess.decline')}
-            </SetButton>
-          </>
-        ) : canAnswerTarget ? (
-          <>
-            <SetButton disabled={busy} onClick={() => void answerTarget('allow_once')}>
-              {t('profile.allowOnce')}
-            </SetButton>
-            <SetButton disabled={busy} onClick={() => void answerTarget('allow_permanent')}>
-              {t('profile.alwaysAllow')}
-            </SetButton>
-            <SetButton variant="ghost" disabled={busy} onClick={() => void answerTarget('decline')}>
-              {t('targetAccess.decline')}
-            </SetButton>
-          </>
-        ) : (
-          <>
-            <SetButton disabled={busy} onClick={openSource}>
-              {t('tasks.handleInChat')}
-            </SetButton>
-            <SetButton variant="ghost" disabled={busy} onClick={() => void answerTarget('decline')}>
-              {t('targetAccess.decline')}
-            </SetButton>
-          </>
-        )}
-      </div>
-    </PlainRow>
-  )
-}
-
 /** The access requests waiting on one page, or nothing. */
 function PendingGrantAsks({ bot, page }: { bot: BotView; page: 'projects' | 'ssh' }) {
   const { t } = useTranslation('bots')
   const asks = (bot.grantAsks ?? []).filter((ask) => botGrantAskPage(ask) === page)
   if (asks.length === 0) return null
   return (
-    <ProtectedSurface surface="permission" scope="settings">
-      <Section label={t('manage.pendingGrants')} count={asks.length}>
-        {asks.map((ask) => (
-          <PendingGrantAskRow key={ask.entryId} bot={bot} ask={ask} />
-        ))}
-      </Section>
-    </ProtectedSurface>
+    <Section label={t('manage.pendingGrants')} count={asks.length}>
+      {asks.map((ask) => (
+        <PendingGrantAskRow key={ask.entryId} bot={bot} ask={ask} />
+      ))}
+    </Section>
   )
 }
 

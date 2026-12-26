@@ -33,6 +33,8 @@ import {
   isThreadEntry,
   type BotWorkRequestEntry,
   type ConfigOption,
+  type PatchBatch,
+  type PendingPermission,
   type PermissionOption,
   type StopReason,
   type ToolEntry,
@@ -56,9 +58,14 @@ import { SessionTools } from '../session-tools'
 import type { SessionToolsDeps } from '../session-tools/types'
 import { projectsFile, returnedFile, sessionsFile } from '../storage'
 import { QuietBotManager } from '../testing/bot-manager'
+import { inThreadWorker } from '../testing/thread-worker'
 import { tempFolder } from '../testing/temp'
+import { settled } from '../threads/model'
+import { ThreadStore } from '../threads/store'
 import { createValidators } from '../validate'
 import type { BotManager } from './manager'
+import { remoteToolEntryToSnapshot } from './remote-work'
+import { workRequestContent } from './work-permissions'
 import type { BotManagerDeps, BotSessionBridge } from './manager-deps'
 import {
   ANSWER_WORK_REQUEST,
@@ -257,10 +264,12 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
     failInitialStart?: boolean
     narrowBackup?: boolean
     checkRemoteWorkRetry?: () => Promise<boolean>
+    threads?: ThreadStore | null
   }) {
     let acpSeq = 1
     const targets = new Map<string, SessionTarget>()
     const attentionEvents: Array<{ sessionId: string; kind: string; request?: unknown }> = []
+    const patchBatches: PatchBatch[] = []
     const badgeCounts: number[] = []
     const requestedWorkPerms: BotWorkPermissionSnapshot[] = []
     const settledWorkPerms: Array<{
@@ -370,6 +379,9 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
         summary: (summary: SessionSummary, portIds?: readonly string[]) => {
           if (!portIds) options?.onSummary?.(summary)
         },
+        patches: (batch: PatchBatch) => {
+          patchBatches.push(JSON.parse(JSON.stringify(batch)) as PatchBatch)
+        },
         attention: (...[sessionId, kind, , , request]: Parameters<SessionEvents['attention']>) => {
           attentionEvents.push({ sessionId, kind, request })
         },
@@ -424,7 +436,7 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
       file: sessionsFile(tmpDir, () => {}),
       returned: returnedFile(tmpDir, () => {}),
       portOpen: () => false,
-      threads: null,
+      threads: options?.threads ?? null,
       reportsDir: path.join(tmpDir, 'reports'),
       diagnostics: new Diagnostics(),
       git: () => null,
@@ -467,6 +479,7 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
       sessions,
       targets,
       attentionEvents,
+      patchBatches,
       badgeCounts,
       requestedWorkPerms,
       settledWorkPerms,
@@ -534,6 +547,7 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
     const riskyTool: ToolEntry = {
       kind: 'tool',
       id: 'tool-risky-1',
+      commandInput: JSON.stringify({ command: 'rm -rf dist', cwd: '/other' }),
       title: 'Run rm -rf dist',
       toolKind: 'execute',
       status: 'pending',
@@ -562,6 +576,7 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
 
     // Escalate into bot_main via addBotWorkRequestEntry: counts in main's waiting & attention,
     // and answering forwards through botWorkRequestAnswered.
+    expect(h.requestedWorkPerms[0]?.commandInput).toBe(riskyTool.commandInput)
     const requestId = h.requestedWorkPerms[0]!.requestId
     const cardEntryId = await h.sessions.addBotWorkRequestEntry(mainId, {
       kind: 'bot_work_request',
@@ -2149,6 +2164,437 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
       expect(h.sessions.toolPermission(writableSessionId)).toBeNull()
     } finally {
       await botManager.dispose()
+    }
+  })
+  it('carries file diffs on local and remote bot_work_request snapshots alongside asked access', async () => {
+    const diff = {
+      type: 'diff' as const,
+      path: '/repo/src/app.ts',
+      oldText: 'const x = 1\n',
+      newText: 'const x = 2\n',
+    }
+    const access = {
+      type: 'markdown' as const,
+      markdown: '- Network access',
+      permissionLines: [{ key: 'codex.approval.network' as const }],
+    }
+    const perm: PendingPermission = { requestId: 'req-diff', options: ALLOW_AND_DENY }
+    expect(
+      workRequestContent(perm, [{ type: 'markdown', markdown: 'unrelated' }, access, diff]),
+    ).toEqual([access, diff])
+
+    // Remote work session snapshot forwards diffs onto the Bot work permission snapshot.
+    const remoteSnap = remoteToolEntryToSnapshot(
+      {
+        id: 'req-remote-diff',
+        botId: 'bot-1',
+        title: 'Update port',
+        prompt: 'Change port',
+        targetHostId: 'host-2',
+        targetHostName: 'Studio',
+        targetPlatform: 'darwin',
+        projectPath: '/repo',
+        projectName: 'repo',
+        agentId: 'claude-code',
+        model: null,
+        scope: { level: 'read' },
+        level: 'read',
+        worktree: false,
+        sessionId: 'remote-work-1',
+        branch: null,
+        status: 'running',
+        summary: null,
+        error: null,
+        dedupKey: null,
+        createdAt: 1,
+        updatedAt: 1,
+        startedAt: 1,
+        endedAt: null,
+        archivedAt: null,
+        source: { kind: 'main' },
+      } as BotRequest,
+      {
+        kind: 'tool',
+        id: 'tool-edit-remote',
+        title: 'Edit src/app.ts',
+        toolKind: 'edit',
+        status: 'pending',
+        locations: [{ path: diff.path }],
+        content: [diff],
+        permission: { requestId: 'remote-perm-1', options: ALLOW_AND_DENY },
+        permissionResult: null,
+      },
+      'local-perm-1',
+    )
+    expect(remoteSnap.content).toEqual([diff])
+
+    // Local Bot work session edit request includes diff content in its snapshot & escalated card.
+    const repo = path.join(tmpDir, 'repo-work-diff')
+    await mkdir(repo, { recursive: true })
+    const h = createSessionHarness()
+    await h.sessions.load()
+    try {
+      const bot = makeBot({ id: 'bot-diff', name: 'Editor', handle: 'editor-diff' })
+      const { sessionId: mainSessionId } = await h.sessions.createBotMainSession({
+        bot,
+        workspaceDir,
+        workspaceScoped: true,
+        title: bot.name,
+      })
+      const { sessionId: workSessionId } = await h.sessions.createBotWorkSession({
+        projectPath: repo,
+        agentId: 'claude-code',
+        model: null,
+        prompt: 'Patch app',
+        title: 'Patch app',
+        level: 'read',
+        bot: {
+          botId: bot.id,
+          role: 'work',
+          botName: bot.name,
+          botHandle: bot.handle,
+          requestId: 'req-local-diff',
+          sourceKind: 'main',
+        },
+      })
+      const mainSession = { id: mainSessionId }
+      const workSession = { id: workSessionId }
+      const workTarget = h.targets.get(h.sessions.summary(workSession.id).acpSessionId!)!
+      const localDiff = {
+        type: 'diff' as const,
+        path: path.join(repo, 'src/app.ts'),
+        oldText: 'export const v = 1\n',
+        newText: 'export const v = 2\n',
+      }
+      const editTool: ToolEntry = {
+        kind: 'tool',
+        id: 'tool-edit-local',
+        title: 'Edit src/app.ts',
+        toolKind: 'edit',
+        status: 'pending',
+        locations: [{ path: localDiff.path }],
+        content: [localDiff],
+        permission: null,
+        permissionResult: null,
+      }
+      const askPromise = workTarget.requestPermission(
+        {
+          toolCallId: 'call-edit-local',
+          toolEntryId: editTool.id,
+          options: ALLOW_AND_DENY,
+          output: { patches: [{ op: 'entry.add', entry: editTool }], effects: [] },
+        },
+        new AbortController().signal,
+      )
+      await vi.waitFor(() => expect(h.requestedWorkPerms).toHaveLength(1))
+      const snapshot = h.requestedWorkPerms[0]!
+      expect(snapshot.content).toEqual([localDiff])
+      expect(h.sessions.pendingWorkPermissions(workSession.id)[0]?.content).toEqual([localDiff])
+      await h.sessions.addBotWorkRequestEntry(mainSession.id, {
+        kind: 'bot_work_request',
+        workSessionId: workSession.id,
+        workSessionTitle: 'Patch app',
+        workAgentId: snapshot.agentId,
+        workHostId: null,
+        workHostName: null,
+        toolTitle: snapshot.toolTitle,
+        toolKind: snapshot.toolKind,
+        locations: snapshot.locations,
+        content: snapshot.content,
+        permission: snapshot.permission,
+        permissionResult: null,
+      })
+      const mainCard = (await h.sessions.snapshot(mainSession.id)).entries.find(
+        (e) => e.kind === 'bot_work_request',
+      )
+      expect(mainCard).toMatchObject({ content: [localDiff] })
+      h.sessions.respond(workSession.id, snapshot.requestId, { optionId: 'reject-once' })
+      await askPromise
+    } finally {
+      h.sessions.shutdown()
+      await h.sessions.flush()
+    }
+  })
+
+  it('drops all diffs from workRequestContent when total UTF-8 diff bytes exceed 256 KiB while keeping asked access', () => {
+    const access = {
+      type: 'markdown' as const,
+      markdown: '- Network access',
+      permissionLines: [{ key: 'codex.approval.network' as const }],
+    }
+    const perm: PendingPermission = { requestId: 'req-cap', options: ALLOW_AND_DENY }
+
+    // Exactly 256 KiB total stays included alongside asked access.
+    const exactDiff = {
+      type: 'diff' as const,
+      path: '/repo/exact.ts',
+      oldText: 'a'.repeat(128 * 1024),
+      newText: 'b'.repeat(128 * 1024),
+    }
+    expect(workRequestContent(perm, [access, exactDiff])).toEqual([access, exactDiff])
+
+    // Two smaller diffs whose combined size exceeds 256 KiB drop ALL diffs, keeping asked access.
+    const halfA = {
+      type: 'diff' as const,
+      path: '/repo/a.ts',
+      oldText: 'a'.repeat(75 * 1024),
+      newText: 'b'.repeat(75 * 1024),
+    }
+    const halfB = {
+      type: 'diff' as const,
+      path: '/repo/b.ts',
+      oldText: 'c'.repeat(75 * 1024),
+      newText: 'd'.repeat(75 * 1024),
+    }
+    expect(workRequestContent(perm, [access, halfA, halfB])).toEqual([access])
+
+    // Multi-hunk structured diffs count every hunk's oldText and newText.
+    const bigMultiHunk = {
+      type: 'diff' as const,
+      path: '/repo/hunks.ts',
+      oldText: '',
+      newText: '',
+      hunks: [
+        {
+          oldStart: 1,
+          newStart: 1,
+          oldText: 'x'.repeat(100 * 1024),
+          newText: 'y'.repeat(100 * 1024),
+        },
+        {
+          oldStart: 500,
+          newStart: 500,
+          oldText: 'z'.repeat(40 * 1024),
+          newText: 'w'.repeat(40 * 1024),
+        },
+      ],
+    }
+    expect(workRequestContent(perm, [access, bigMultiHunk])).toEqual([access])
+
+    // Multi-byte UTF-8 text is measured in UTF-8 bytes rather than UTF-16 code units.
+    // 90,000 CJK chars = 270,000 UTF-8 bytes (> 256 KiB), though .length is only 90,000.
+    const cjkDiff = {
+      type: 'diff' as const,
+      path: '/repo/cjk.ts',
+      oldText: null,
+      newText: '汉'.repeat(90_000),
+    }
+    expect(workRequestContent(perm, [access, cjkDiff])).toEqual([access])
+  })
+
+  it('strips diffs from bot_work_request cards on settle, close, and restart recovery across DB, sessions.page, and mobile patches', async () => {
+    const access = {
+      type: 'markdown' as const,
+      markdown: '- Network access',
+      permissionLines: [{ key: 'codex.approval.network' as const }],
+    }
+    const diff = {
+      type: 'diff' as const,
+      path: '/repo/src/app.ts',
+      oldText: 'export const v = 1\n',
+      newText: 'export const v = 2\n',
+    }
+    const makeDraft = (requestId: string, withAccess: boolean) => ({
+      kind: 'bot_work_request' as const,
+      workSessionId: 'work-1',
+      workSessionTitle: 'Patch app',
+      workAgentId: 'claude-code' as const,
+      workHostId: null,
+      workHostName: null,
+      toolTitle: 'Edit src/app.ts',
+      toolKind: 'edit' as const,
+      locations: [{ path: diff.path }],
+      content: withAccess ? [access, diff] : [diff],
+      permission: { requestId, options: ALLOW_AND_DENY },
+      permissionResult: null,
+    })
+
+    // Unit check for restart recovery in threads/model.ts settled().
+    const settledCard = settled({
+      ...makeDraft('req-unit', true),
+      id: 'w-unit',
+      after: null,
+    })
+    expect(settledCard).toMatchObject({
+      kind: 'bot_work_request',
+      permission: null,
+      permissionResult: 'withdrawn',
+      content: [access],
+    })
+
+    const threads = new ThreadStore({
+      file: path.join(tmpDir, 'threads-work-req.db'),
+      createWorker: inThreadWorker,
+      log: () => {},
+    })
+    await threads.ready
+    try {
+      const h = createSessionHarness({ threads })
+      await h.sessions.load()
+      const bot = makeBot({ id: 'bot-strip', name: 'Strip', handle: 'strip' })
+
+      // 1. settleBotWorkRequestEntry (normal settle): both [access, diff] and [diff]-only cards.
+      const { sessionId: main1 } = await h.sessions.createBotMainSession({
+        bot,
+        workspaceDir,
+        workspaceScoped: true,
+        title: 'Main 1',
+      })
+      h.sessions.watch(main1, 'phone-1')
+      const card1 = (await h.sessions.addBotWorkRequestEntry(main1, makeDraft('req-s1', true)))!
+      const card1OnlyDiff = (await h.sessions.addBotWorkRequestEntry(
+        main1,
+        makeDraft('req-s2', false),
+      ))!
+      await vi.waitFor(() => {
+        const added = h.patchBatches
+          .filter((b) => b.sessionId === main1)
+          .flatMap((b) => b.patches)
+          .filter(
+            (p) => p.op === 'entry.add' && (p.entry.id === card1 || p.entry.id === card1OnlyDiff),
+          )
+        expect(added).toHaveLength(2)
+      })
+      h.patchBatches.length = 0
+      expect(
+        h.sessions.settleBotWorkRequestEntry(main1, 'req-s1', {
+          optionId: 'allow-once',
+          kind: 'allow_once',
+        }),
+      ).toBe(true)
+      expect(
+        h.sessions.settleBotWorkRequestEntry(main1, 'req-s2', {
+          optionId: 'reject-once',
+          kind: 'reject_once',
+        }),
+      ).toBe(true)
+
+      // Mobile patch stream receives updated content without diffs.
+      await vi.waitFor(() => {
+        const updates = h.patchBatches
+          .filter((b) => b.sessionId === main1)
+          .flatMap((b) => b.patches)
+          .filter((p) => p.op === 'entry.update' && (p.id === card1 || p.id === card1OnlyDiff))
+        expect(updates).toHaveLength(2)
+      })
+      const updates1 = h.patchBatches
+        .filter((b) => b.sessionId === main1)
+        .flatMap((b) => b.patches)
+        .filter((p): p is Extract<typeof p, { op: 'entry.update' }> => p.op === 'entry.update')
+      expect(updates1.find((p) => p.id === card1)?.changes).toMatchObject({
+        permission: null,
+        content: [access],
+      })
+      expect(updates1.find((p) => p.id === card1OnlyDiff)?.changes).toMatchObject({
+        permission: null,
+        content: [],
+      })
+
+      // sessions.page has no diffs while keeping asked access.
+      const page1 = await h.sessions.page(main1, 100)
+      expect(page1.entries.find((e) => e.id === card1)).toMatchObject({
+        permission: null,
+        content: [access],
+      })
+      expect(page1.entries.find((e) => e.id === card1OnlyDiff)).toMatchObject({
+        permission: null,
+        content: [],
+      })
+
+      // SQLite database has no diffs while keeping asked access.
+      await vi.waitFor(async () => {
+        const stored = await threads.load(main1)
+        const dbCard1 = stored?.entries.find((e) => e.entry.id === card1)?.entry
+        const dbCard2 = stored?.entries.find((e) => e.entry.id === card1OnlyDiff)?.entry
+        expect(dbCard1).toMatchObject({ permission: null, content: [access] })
+        expect(dbCard2).toMatchObject({ permission: null, content: [] })
+      })
+
+      // 2. Closing a session withdraws pending workRequests and strips diffs everywhere.
+      const { sessionId: main2 } = await h.sessions.createBotMainSession({
+        bot,
+        workspaceDir,
+        workspaceScoped: true,
+        title: 'Main 2',
+      })
+      h.sessions.watch(main2, 'phone-1')
+      const card2 = (await h.sessions.addBotWorkRequestEntry(main2, makeDraft('req-close', true)))!
+      await vi.waitFor(() => {
+        const added = h.patchBatches
+          .filter((b) => b.sessionId === main2)
+          .flatMap((b) => b.patches)
+          .some((p) => p.op === 'entry.add' && p.entry.id === card2)
+        expect(added).toBe(true)
+      })
+      h.patchBatches.length = 0
+      await h.sessions.close(main2)
+
+      const closeUpdate = h.patchBatches
+        .filter((b) => b.sessionId === main2)
+        .flatMap((b) => b.patches)
+        .find(
+          (p): p is Extract<typeof p, { op: 'entry.update' }> =>
+            p.op === 'entry.update' && p.id === card2,
+        )
+      expect(closeUpdate?.changes).toMatchObject({
+        permission: null,
+        permissionResult: 'withdrawn',
+        content: [access],
+      })
+      const stored2 = await threads.load(main2)
+      expect(stored2?.entries.find((e) => e.entry.id === card2)?.entry).toMatchObject({
+        permission: null,
+        permissionResult: 'withdrawn',
+        content: [access],
+      })
+      const page2 = await h.sessions.page(main2, 100)
+      expect(page2.entries.find((e) => e.id === card2)).toMatchObject({
+        permission: null,
+        permissionResult: 'withdrawn',
+        content: [access],
+      })
+
+      // 3. Restart recovery settles unsettled bot_work_request cards and strips diffs in page + DB.
+      const { sessionId: main3 } = await h.sessions.createBotMainSession({
+        bot,
+        workspaceDir,
+        workspaceScoped: true,
+        title: 'Main 3',
+      })
+      const card3 = (await h.sessions.addBotWorkRequestEntry(main3, makeDraft('req-crash', true)))!
+      h.sessions.shutdown()
+      await h.sessions.flush()
+      await vi.waitFor(async () => {
+        const raw = await threads.load(main3)
+        expect(raw?.entries.some((e) => e.entry.id === card3)).toBe(true)
+      })
+
+      const h2 = createSessionHarness({ threads })
+      await h2.sessions.load()
+      const page3 = await h2.sessions.page(main3, 100)
+      expect(page3.entries.find((e) => e.id === card3)).toMatchObject({
+        permission: null,
+        permissionResult: 'withdrawn',
+        content: [access],
+      })
+      // Reviving after restart writes the settled diff-free card back to SQLite.
+      await (h2.sessions as unknown as { revive: (id: string) => Promise<unknown> }).revive(main3)
+      await vi.waitFor(async () => {
+        const stored3 = await threads.load(main3)
+        expect(stored3?.entries.find((e) => e.entry.id === card3)?.entry).toMatchObject({
+          permission: null,
+          permissionResult: 'withdrawn',
+          content: [access],
+        })
+      })
+      h2.sessions.shutdown()
+      await h2.sessions.flush()
+    } finally {
+      for (const m of managers.splice(0)) {
+        m.shutdown()
+        await m.flush()
+      }
+      await threads.close()
     }
   })
 })

@@ -140,6 +140,7 @@ import {
   isReadOnlyModeValue,
   KETTU_ALLOW_BOT_MCP_OPTION_ID,
   KETTU_ALLOW_SESSION_OPTION_ID,
+  stripReservedPermissionOptions,
   modeOptionIdFor,
   resolveInheritedParentMode,
   resolveSessionAlwaysAllowAction,
@@ -302,7 +303,6 @@ import type {
 } from './decision/tools'
 import {
   applyPatchInPlace,
-  askedAccessOf,
   backgroundTaskOutputReadable,
   backgroundTaskStopCapability,
   coalescePatches,
@@ -453,6 +453,7 @@ import type { McpAnswer, McpAsk } from './marketplace/mcp-tools'
 import type { ExtensionAnswer, ExtensionAsk } from './marketplace/extension-tools'
 import { chatTurnOf, channelDataBlocks, senderBlock, type ChatTurn } from './bots/channel-chats'
 import { isInBotWorkspace } from './bots/own-workspace'
+import { workRequestContent, workRequestInput } from './bots/work-permissions'
 import {
   checksPassed,
   CHECKS_FAILED_TEXT,
@@ -537,6 +538,7 @@ import {
 import {
   AgentRequestError,
   ForkSubagentUnsupportedError,
+  permissionToolIdentity,
   promptBlocks,
   RewindPointMissingError,
   RewindUnsupportedError,
@@ -810,6 +812,7 @@ import {
   PAGE_LIMIT,
   settled,
   splitLinks,
+  withoutWorkRequestDiffs,
   storedBlobs,
   storedSession,
   type ImageMode,
@@ -6173,8 +6176,8 @@ export class SessionManager {
     registerProject?: boolean,
     unregisterProject?: boolean,
     shown?: readonly ShownPart[],
-  ): void {
-    this.botTargets.answerBotTargetAccess(
+  ): void | Promise<void> {
+    return this.botTargets.answerBotTargetAccess(
       sessionId,
       entryId,
       decision,
@@ -9263,17 +9266,25 @@ export class SessionManager {
         live.answered.delete(live.answered.keys().next().value!)
       }
     }
-    if (live.thread.byId[pending.entryId]) {
+    const existing = live.thread.byId[pending.entryId]
+    const strippedContent =
+      existing?.kind === 'bot_work_request' ? withoutWorkRequestDiffs(existing.content) : undefined
+    if (existing) {
       this.emit(live, [
         {
           op: 'entry.update',
           id: pending.entryId,
-          changes: { permission: null, permissionResult: result },
+          changes: {
+            permission: null,
+            permissionResult: result,
+            ...(strippedContent !== undefined ? { content: strippedContent } : {}),
+          },
         },
       ])
     }
     this.touch(live.id)
     this.persist(live)
+    if (strippedContent !== undefined && !live.closing && !live.removing) this.checkpoint(live)
     this.updateBadge()
     return true
   }
@@ -12376,6 +12387,7 @@ export class SessionManager {
           : this.hasDelegatedAgyFullAccess(live)),
       context: () => ({
         thread: live.thread,
+        cwd: workDir(live.record),
         hasEntry: (id) => id in live.thread.byId || live.positions.has(id),
         replaying: live.replaying,
         cancelling:
@@ -24714,11 +24726,13 @@ export class SessionManager {
     }
     const now = this.now()
     let settledBotTarget = false
+    let settledBotWorkRequest = false
     for (const { pos, entry } of entries) {
       const shown = settled(entry, now, this.folderQuestions.entryOf(live.id))
       if (shown !== entry) {
         live.dirty.add(entry.id)
         if (entry.kind === 'bot_target_access') settledBotTarget = true
+        if (entry.kind === 'bot_work_request') settledBotWorkRequest = true
       }
       order.push(entry.id)
       byId[entry.id] = shown
@@ -24794,8 +24808,8 @@ export class SessionManager {
     if (staleSubagent) live.sessionDirty = true
     live.planProgressDirty = true
     live.lastCompletedRequest = lastRequest
-    // Flush settled bot_target_access cards or cleared stale subagent metadata immediately.
-    if (settledBotTarget || staleSubagent) this.checkpoint(live)
+    // Flush settled bot cards or cleared stale subagent metadata immediately.
+    if (settledBotTarget || settledBotWorkRequest || staleSubagent) this.checkpoint(live)
     else this.scheduleCheckpoint(live)
   }
 
@@ -39337,7 +39351,7 @@ export class SessionManager {
     const decision =
       live.permissions.get(requestId)?.workDecision ??
       this.classifyBotWorkPermission(live, tool, permission)
-    const access = askedAccessOf({ permission, content: tool?.content })
+    const content = workRequestContent(permission, tool?.content)
     return {
       workSessionId: live.id,
       botId: bot.botId,
@@ -39351,9 +39365,8 @@ export class SessionManager {
       hostId: this.deps.hostId ?? null,
       hostName: null,
       projectPath: live.record.projectPath,
-      locations: tool?.locations ?? [],
-      ...(tool?.rawInput !== undefined ? { rawInput: tool.rawInput } : {}),
-      ...(access?.length ? { content: access } : {}),
+      ...workRequestInput(tool),
+      ...(content.length > 0 ? { content } : {}),
       permission,
       ...decision,
       ...(mcpTool ? { mcpTool } : {}),
@@ -39446,19 +39459,22 @@ export class SessionManager {
 
   private requestPermission(
     live: Live,
-    request: PermissionRequest,
+    rawRequest: PermissionRequest,
     signal: AbortSignal,
   ): Promise<PermissionAnswer> {
+    const options = stripReservedPermissionOptions(rawRequest.options)
+    const strippedAllOptions = rawRequest.options.length > 0 && options.length === 0
+    const request: PermissionRequest = { ...rawRequest, options }
     if (isPastRequest(live, request, this.live, this.records)) return Promise.resolve('cancelled')
     this.applyOutput(live, request.output)
     if (live.turn && !live.turn.ended) this.noteTurnStreamActivity(live.turn)
     // The user already stopped this turn or closed the session: the request is moot.
     if (live.closing || live.turn?.cancelRequested) return Promise.resolve('cancelled')
     if (request.pluginChecked || !this.hasPermissionPlugins(live)) {
-      return this.askPermission(live, request, signal)
+      return this.askPermission(live, request, signal, strippedAllOptions)
     }
     return this.checkPermissionPlugin(live, request, signal).then(
-      (denied) => denied ?? this.askPermission(live, request, signal),
+      (denied) => denied ?? this.askPermission(live, request, signal, strippedAllOptions),
     )
   }
 
@@ -39715,12 +39731,36 @@ export class SessionManager {
 
   private askPermission(
     live: Live,
-    request: PermissionRequest,
+    rawRequest: PermissionRequest,
     signal: AbortSignal,
+    strippedAllOptions = false,
   ): Promise<PermissionAnswer> {
+    const strippedOptions = stripReservedPermissionOptions(rawRequest.options)
+    const hadOnlyReservedOptions =
+      strippedAllOptions || (rawRequest.options.length > 0 && strippedOptions.length === 0)
+    const request: PermissionRequest = { ...rawRequest, options: strippedOptions }
+    if (!live.thread.byId[request.toolEntryId]) this.applyOutput(live, request.output)
     const gateEntry = live.thread.byId[request.toolEntryId]
     const isStructuredQuestion =
       Boolean(request.questions) || (gateEntry?.kind === 'tool' && gateEntry.question !== undefined)
+    // A non-question, non-form request whose only options were spoofed reserved IDs would leave
+    // an unanswerable options: [] card; cancel it right away instead.
+    if (hadOnlyReservedOptions && !isStructuredQuestion && !request.elicitation) {
+      if (gateEntry) {
+        this.emit(live, [
+          {
+            op: 'entry.update',
+            id: request.toolEntryId,
+            changes: {
+              permission: null,
+              permissionResult: 'cancelled',
+            },
+          },
+        ])
+      }
+      this.touch(live.id)
+      return Promise.resolve('cancelled')
+    }
     const unattendedQuestion = isStructuredQuestion ? this.unattendedQuestionReason(live) : null
     if (unattendedQuestion !== null) {
       this.deps.diagnostics.log(
@@ -40132,6 +40172,7 @@ export class SessionManager {
       !request.nonBlocking &&
       !request.unlisted &&
       !(asked?.kind === 'tool' && asked.question !== undefined)
+    const baseOptions = request.options
     const sessionAllowAction =
       blockedByStepPaths || request.mustAsk || request.askedByPlugin
         ? null
@@ -40146,14 +40187,14 @@ export class SessionManager {
             toolKind: asked?.kind === 'tool' ? asked.toolKind : undefined,
             risk: computedRisk,
             heuristicRisky,
-            options: request.options,
+            options: baseOptions,
             allowFullAccess: this.allowsAgentFullAccess(live.record.agentId),
             ...(isEnforcedPiUserSubsession ? { hasEnforcedGate: true } : {}),
           })
     const allowOnceForSession = sessionAllowAction
-      ? (request.options.find((option) => option.kind === 'allow_once') ?? null)
+      ? (baseOptions.find((option) => option.kind === 'allow_once') ?? null)
       : null
-    let options = request.options
+    let options = baseOptions
     if (sessionAllowAction && allowOnceForSession) {
       const modeChoiceName =
         sessionAllowAction.kind === 'mode'
@@ -40171,7 +40212,7 @@ export class SessionManager {
             ? t('permission.allowSessionMode', { mode: modeChoiceName })
             : t('permission.allowSessionDescription'),
       }
-      const nextOptions = [...request.options]
+      const nextOptions = [...baseOptions]
       const allowIdx = nextOptions.findIndex((option) => option.kind === 'allow_once')
       if (allowIdx >= 0) nextOptions.splice(allowIdx + 1, 0, sessionOption)
       else nextOptions.unshift(sessionOption)
@@ -40179,7 +40220,7 @@ export class SessionManager {
     }
     const allowOnceForBotMcp =
       botMcpTool && live.record.bot && !workDecision?.requiresUser && computedRisk !== 'destructive'
-        ? (request.options.find((option) => option.kind === 'allow_once') ?? null)
+        ? (baseOptions.find((option) => option.kind === 'allow_once') ?? null)
         : null
     const offerBotMcpAllow = Boolean(botMcpTool && live.record.bot && allowOnceForBotMcp)
     if (botMcpTool && live.record.bot && allowOnceForBotMcp) {
@@ -40275,9 +40316,7 @@ export class SessionManager {
               ...(request.risk ? { risk: request.risk } : {}),
               ...(request.reason ? { reason: request.reason } : {}),
               ...(request.autoReview ? { autoReview: request.autoReview } : {}),
-              ...(offerBotMcpAllow && botMcpTool
-                ? { mcpTool: { server: botMcpTool.server, tool: botMcpTool.tool } }
-                : {}),
+              ...permissionToolIdentity(request, offerBotMcpAllow ? botMcpTool : null),
             },
             permissionResult: null,
             ...(asksAgain ? { questionEnd: null } : {}),

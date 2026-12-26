@@ -9,6 +9,7 @@ import {
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import type { ComputerSetupStep, ComputerUseStatus } from '@shared/computer-use'
+import { markHidden } from '@shared/hidden-text'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ApprovalCard } from '@renderer/components/affect/approval-card'
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
@@ -285,7 +286,9 @@ export const ComputerSetupEntry = memo(function ComputerSetupEntry({
             title={
               canAct
                 ? t(`computerSetup.${step}.title`)
-                : t('computerSetup.elsewhere', { host: where ?? t('computerSetup.thatComputer') })
+                : t('computerSetup.elsewhere', {
+                    host: where ? markHidden(where) : t('computerSetup.thatComputer'),
+                  })
             }
             description={
               <>
@@ -303,7 +306,9 @@ export const ComputerSetupEntry = memo(function ComputerSetupEntry({
                         openSession(entry.workSessionId!, work?.projectPath ?? '')
                       }}
                     >
-                      {t('computerSetup.fromWorkSession', { title: entry.workSessionTitle })}
+                      {t('computerSetup.fromWorkSession', {
+                        title: markHidden(entry.workSessionTitle),
+                      })}
                     </button>
                   </>
                 )}

@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { DeclaredMcpServer } from '@shared/thread'
 
-const TARGET_CHARS = 300
+const TARGET_CHARS = 64 * 1024
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -60,5 +60,5 @@ function target(config: unknown): string {
       : typeof config.command === 'string'
         ? [config.command, ...args].join(' ')
         : ''
-  return text.length > TARGET_CHARS ? `${text.slice(0, TARGET_CHARS - 1)}…` : text
+  return text.length > TARGET_CHARS ? `${text.slice(0, TARGET_CHARS)}\n…` : text
 }

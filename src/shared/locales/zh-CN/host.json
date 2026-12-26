@@ -1058,6 +1058,7 @@
     }
   },
   "permission": {
+    "botGrantsChanged": "授权刚变过，卡片已更新，请重新看过再点。",
     "pluginAsks": "{{plugin}} 要求先由你确认：{{reason}}",
     "allowOnce": "允许一次",
     "allowAlways": "始终允许{{changes}}",

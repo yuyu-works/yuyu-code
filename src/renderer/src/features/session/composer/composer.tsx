@@ -2938,7 +2938,7 @@ function ComposerInner({
       !event.altKey &&
       cardKey &&
       waitingCard &&
-      pressWaitingCard(sessionId, cardKey, event.repeat)
+      (event.repeat || pressWaitingCard(sessionId, cardKey, event.repeat))
     ) {
       event.preventDefault()
       return

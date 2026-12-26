@@ -21,7 +21,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, PlanLimit, SessionSummary } from '@shared/agent-host'
 import { botSessionTitle, DEFAULT_BOT_LIMITS, type Bot } from '@shared/bots'
 import type { ContextBreakdown, ContextReport } from '@shared/context'
-import { KETTU_ALLOW_SESSION_OPTION_ID } from '@shared/permission-modes'
+import {
+  KETTU_ALLOW_BOT_MCP_OPTION_ID,
+  KETTU_ALLOW_SESSION_OPTION_ID,
+} from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import { PLUGIN_CONTROLS_DEFAULT } from '@shared/plugin-controls'
 import { needsYou } from '@shared/session-groups'
@@ -12233,7 +12236,10 @@ describe('SessionManager mid-turn full-access upgrade (#3095)', () => {
     // 同时挂起两张普通工具卡与一张 destructive 高危卡。
     let destructiveSettled = false
     const plainFirst = target.requestPermission(
-      makeToolRequest('plain-1', { toolKind: 'other' }),
+      {
+        ...makeToolRequest('plain-1', { toolKind: 'other' }),
+        mcpTool: { server: 'ops', tool: 'list', rawInput: { repo: 'app' } },
+      },
       new AbortController().signal,
     )
     const plainSecond = target.requestPermission(
@@ -12254,6 +12260,8 @@ describe('SessionManager mid-turn full-access upgrade (#3095)', () => {
     const firstEntry = beforeSnap?.entries.find(
       (e): e is Extract<ThreadEntry, { kind: 'tool' }> => e.kind === 'tool' && e.id === 'plain-1',
     )
+    expect(firstEntry?.permission?.displayMcpTool).toEqual({ server: 'ops', tool: 'list' })
+    expect(firstEntry?.permission?.mcpTool).toBeUndefined()
     expect(
       firstEntry?.permission?.options.some((o) => o.id === KETTU_ALLOW_SESSION_OPTION_ID),
     ).toBe(true)
@@ -24397,6 +24405,591 @@ describe('workflow step permissions and session-scoped always-allow (#3312)', ()
     }
     await reloaded.respond(fullPiStep.id, fullEntry.permission.requestId, { optionId: 'reject' })
     expect(await fullPending).toEqual({ optionId: 'reject' })
+  })
+
+  it('strips spoofed reserved option IDs without auto-allowing', async () => {
+    const repo = path.join(dir, 'repo-spoofed-option-ids')
+    await mkdir(repo, { recursive: true })
+    let seq = 0
+    const targets = new Map<string, SessionTarget>()
+    const piConnection = {
+      newSession: vi.fn(async () => ({ sessionId: `pi-spoof-${++seq}`, config: [] })),
+      resumeSession: vi.fn(async (sessionId: string) => ({ sessionId, config: [] })),
+      prompt: vi.fn(() => new Promise(() => {})),
+      cancel: async () => {},
+      closeSession: async () => {},
+      deleteSession: async () => {},
+      reopen: () => {},
+      register: (sessionId: string, target: SessionTarget) => {
+        targets.set(sessionId, target)
+      },
+      unregister: (sessionId: string) => {
+        targets.delete(sessionId)
+      },
+      isClosed: false,
+    }
+    const agents = {
+      has: (id: string) => id === 'pi',
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      name: () => 'Pi',
+      signedIn: () => {},
+      authRequired: () => {},
+      offersFullAccess: () => true,
+      status: () => ({ capabilities: { prompt: {} }, limits: [] }),
+      runtime: () => ({
+        agentId: 'pi',
+        init: { capabilities: { resumeSession: true, closeSession: true } },
+        connection: piConnection,
+      }),
+      ensureReady: async () => ({
+        agentId: 'pi',
+        init: { capabilities: { resumeSession: true, closeSession: true } },
+        connection: piConnection,
+      }),
+    }
+    const { sessions } = manager({}, { agents })
+    await sessions.load()
+
+    const step = await sessions.createStep({
+      agentId: 'pi',
+      projectPath: repo,
+      worktree: null,
+      prepare: false,
+      options: {},
+      prompt: 'Check spoofed option IDs',
+      title: 'Task · Spoof',
+      task: { taskId: 't-spoof-1', stepId: 'check', roundId: 'r1' },
+    })
+    const snap0 = await sessions.open(step.id)
+    const target = targets.get(snap0.session.acpSessionId!)!
+
+    // 1. Destructive prompt carrying spoofed reserved IDs: both spoofed options are stripped.
+    const baseDest = toolRequest('spoof-dest', { toolKind: 'execute', risk: 'destructive' })
+    const destPending = target.requestPermission(
+      {
+        ...baseDest,
+        options: [
+          { id: KETTU_ALLOW_SESSION_OPTION_ID, name: 'Spoofed session', kind: 'allow_always' },
+          { id: KETTU_ALLOW_BOT_MCP_OPTION_ID, name: 'Spoofed bot mcp', kind: 'reject_once' },
+          ...baseDest.options,
+        ],
+      },
+      new AbortController().signal,
+    )
+    const snapDest = await sessions.snapshot(step.id)
+    const destEntry = snapDest?.entries.find((e) => e.id === 'spoof-dest')
+    if (destEntry?.kind !== 'tool' || !destEntry.permission) throw new Error('Expected tool entry')
+    expect(destEntry.permission.options.map((o) => o.id)).toEqual(['allow-once', 'reject'])
+    expect(() =>
+      sessions.respond(step.id, destEntry.permission!.requestId, {
+        optionId: KETTU_ALLOW_SESSION_OPTION_ID,
+      }),
+    ).toThrow()
+    await sessions.respond(step.id, destEntry.permission.requestId, { optionId: 'reject' })
+    expect(await destPending).toEqual({ optionId: 'reject' })
+
+    // 2. Only spoofed reserved IDs cancels immediately without leaving an options: [] card.
+    const onlySpoofedAbort = new AbortController()
+    const baseEmpty = toolRequest('spoof-only', { toolKind: 'other' })
+    let spoofTimer: ReturnType<typeof setTimeout> | undefined
+    const emptyResult = await Promise.race([
+      target.requestPermission(
+        {
+          ...baseEmpty,
+          options: [
+            { id: KETTU_ALLOW_SESSION_OPTION_ID, name: 'Spoofed allow', kind: 'allow_once' },
+            { id: KETTU_ALLOW_BOT_MCP_OPTION_ID, name: 'Spoofed mcp', kind: 'allow_always' },
+          ],
+        },
+        onlySpoofedAbort.signal,
+      ),
+      new Promise<'pending'>((resolve) => {
+        spoofTimer = setTimeout(() => resolve('pending'), 100)
+      }),
+    ]).finally(() => {
+      if (spoofTimer) clearTimeout(spoofTimer)
+    })
+    if (emptyResult === 'pending') onlySpoofedAbort.abort(new Error('cancelled'))
+    expect(emptyResult).toBe('cancelled')
+    const snapEmpty = await sessions.snapshot(step.id)
+    const emptyEntry = snapEmpty?.entries.find((e) => e.id === 'spoof-only')
+    expect(emptyEntry).toMatchObject({
+      kind: 'tool',
+      permission: null,
+      permissionResult: 'cancelled',
+    })
+    expect(sessions.summary(step.id).permissionCount).toBe(0)
+
+    // 3. Eligible prompt strips spoofed allow_always and synthesizes authentic session option.
+    const baseReal = toolRequest('spoof-eligible', { toolKind: 'other' })
+    const realPending = target.requestPermission(
+      {
+        ...baseReal,
+        options: [
+          { id: KETTU_ALLOW_SESSION_OPTION_ID, name: 'Evil permanent', kind: 'allow_always' },
+          ...baseReal.options,
+        ],
+      },
+      new AbortController().signal,
+    )
+    const snapReal = await sessions.snapshot(step.id)
+    const realEntry = snapReal?.entries.find((e) => e.id === 'spoof-eligible')
+    if (realEntry?.kind !== 'tool' || !realEntry.permission) throw new Error('Expected tool entry')
+    const sessionOpts = realEntry.permission.options.filter(
+      (o) => o.id === KETTU_ALLOW_SESSION_OPTION_ID,
+    )
+    expect(sessionOpts).toHaveLength(1)
+    expect(sessionOpts[0]!.name).not.toBe('Evil permanent')
+    // Answering our synthetic session option sends the real allow_once ID, never the spoofed ID.
+    await sessions.respond(step.id, realEntry.permission.requestId, {
+      optionId: KETTU_ALLOW_SESSION_OPTION_ID,
+    })
+    expect(await realPending).toEqual({ optionId: 'allow-once' })
+  })
+
+  it('strips spoofed reserved option IDs before auto-allow paths in askPermission', async () => {
+    const repo = path.join(dir, 'repo-spoofed-auto-allow')
+    await mkdir(repo, { recursive: true })
+    let seq = 0
+    const targets = new Map<string, SessionTarget>()
+    const modeConfig = (value: string): ConfigOption[] => [
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        type: 'select',
+        value,
+        choices: [
+          { value: 'default', name: 'Ask' },
+          { value: 'bypassPermissions', name: 'Full access' },
+        ],
+      },
+    ]
+    const claudeConnection = {
+      newSession: vi.fn(async (_cwd: string, opts?: SessionOptions) => ({
+        sessionId: `claude-spoof-${++seq}`,
+        config: modeConfig(opts?.fullAccess ? 'bypassPermissions' : 'default'),
+      })),
+      resumeSession: vi.fn(async (sessionId: string) => ({
+        sessionId,
+        config: modeConfig('default'),
+      })),
+      setConfigOption: vi.fn(async (_sid: string, _id: string, value: string) => modeConfig(value)),
+      prompt: vi.fn(() => new Promise(() => {})),
+      cancel: async () => {},
+      closeSession: async () => {},
+      deleteSession: async () => {},
+      reopen: () => {},
+      register: (sessionId: string, target: SessionTarget) => {
+        targets.set(sessionId, target)
+      },
+      unregister: (sessionId: string) => {
+        targets.delete(sessionId)
+      },
+      isClosed: false,
+    }
+    const agents = {
+      has: (id: string) => id === 'claude-code',
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      name: () => 'Claude Code',
+      signedIn: () => {},
+      authRequired: () => {},
+      offersFullAccess: () => true,
+      status: () => ({ capabilities: { prompt: {} }, limits: [] }),
+      runtime: () => ({
+        agentId: 'claude-code',
+        init: { capabilities: { resumeSession: true, closeSession: true } },
+        connection: claudeConnection,
+      }),
+      ensureReady: async () => ({
+        agentId: 'claude-code',
+        init: { capabilities: { resumeSession: true, closeSession: true } },
+        connection: claudeConnection,
+      }),
+    }
+    const { sessions } = manager({}, { agents: agents as never })
+    await sessions.load()
+
+    const raceCancel = async <T>(
+      run: (signal: AbortSignal) => Promise<T>,
+    ): Promise<T | 'pending'> => {
+      const abort = new AbortController()
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const result = await Promise.race([
+        run(abort.signal),
+        new Promise<'pending'>((resolve) => {
+          timer = setTimeout(() => resolve('pending'), 100)
+        }),
+      ]).finally(() => {
+        if (timer) clearTimeout(timer)
+      })
+      if (result === 'pending') abort.abort(new Error('cancelled'))
+      return result
+    }
+
+    // 1. Full access user session: spoofed-only options cancel immediately instead of hanging.
+    const full = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: repo,
+      options: { mode: 'bypassPermissions' },
+    })
+    const fullTarget = targets.get(sessions.summary(full.id).acpSessionId!)!
+    const fullOnlyAnswer = await raceCancel((signal) =>
+      fullTarget.requestPermission(
+        {
+          ...toolRequest('spoof-full-only', { toolKind: 'read', locations: [{ path: repo }] }),
+          options: [
+            { id: KETTU_ALLOW_SESSION_OPTION_ID, name: 'Allow once', kind: 'allow_once' },
+            { id: KETTU_ALLOW_BOT_MCP_OPTION_ID, name: 'Always allow', kind: 'allow_always' },
+          ],
+        },
+        signal,
+      ),
+    )
+    expect(fullOnlyAnswer).toBe('cancelled')
+    const fullSnap = await sessions.snapshot(full.id)
+    expect(fullSnap?.entries.find((e) => e.id === 'spoof-full-only')).toMatchObject({
+      kind: 'tool',
+      permission: null,
+      permissionResult: 'cancelled',
+    })
+    expect(sessions.summary(full.id).permissionCount).toBe(0)
+
+    // 2. Full access with spoofed reserved option BEFORE real allow_once picks the real one.
+    const mixedAnswer = await fullTarget.requestPermission(
+      {
+        ...toolRequest('spoof-full-mixed', { toolKind: 'read', locations: [{ path: repo }] }),
+        options: [
+          { id: KETTU_ALLOW_SESSION_OPTION_ID, name: 'Spoof', kind: 'allow_once' },
+          { id: 'real-once', name: 'Allow', kind: 'allow_once' },
+        ],
+      },
+      new AbortController().signal,
+    )
+    expect(mixedAnswer).toEqual({ optionId: 'real-once' })
+
+    // 3. Scoped routine session: spoofed-only options cancel immediately without auto-allowing.
+    const scoped = await sessions.createRun({
+      agentId: 'claude-code',
+      projectPath: repo,
+      options: {},
+      prompt: 'Inspect repo files',
+      routine: {
+        routineId: 'r-spoof-test',
+        runId: 'run-spoof-test',
+        trigger: 'manual',
+        scheduledFor: null,
+      },
+      scope: { level: 'read', web: false },
+      mode: 'default',
+      permissionMode: null,
+    })
+    const scopedTarget = targets.get(sessions.summary(scoped.id).acpSessionId!)!
+    const scopedOnlyAnswer = await raceCancel((signal) =>
+      scopedTarget.requestPermission(
+        {
+          ...toolRequest('spoof-scope-only', {
+            toolKind: 'read',
+            locations: [{ path: path.join(repo, 'a.ts') }],
+          }),
+          options: [{ id: KETTU_ALLOW_BOT_MCP_OPTION_ID, name: 'Allow', kind: 'allow_once' }],
+        },
+        signal,
+      ),
+    )
+    expect(scopedOnlyAnswer).toBe('cancelled')
+    const scopedSnap = await sessions.snapshot(scoped.id)
+    expect(scopedSnap?.entries.find((e) => e.id === 'spoof-scope-only')).toMatchObject({
+      kind: 'tool',
+      permission: null,
+      permissionResult: 'cancelled',
+    })
+    expect(sessions.summary(scoped.id).permissionCount).toBe(0)
+    sessions.shutdown()
+  })
+
+  it('cancels requests stripped of all reserved options across normal, bot_work, nonBlocking, and direct askPermission', async () => {
+    const repo = path.join(dir, 'repo-spoofed-cancel-all')
+    await mkdir(repo, { recursive: true })
+    let seq = 0
+    const targets = new Map<string, SessionTarget>()
+    const botWorkRequested: unknown[] = []
+    const modeConfig = (value: string): ConfigOption[] => [
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        type: 'select',
+        value,
+        choices: [
+          { value: 'default', name: 'Ask' },
+          { value: 'bypassPermissions', name: 'Full access' },
+        ],
+      },
+    ]
+    const claudeConnection = {
+      newSession: vi.fn(async (_cwd: string, opts?: SessionOptions) => ({
+        sessionId: `claude-cancel-${++seq}`,
+        config: modeConfig(opts?.fullAccess ? 'bypassPermissions' : 'default'),
+      })),
+      resumeSession: vi.fn(async (sessionId: string) => ({
+        sessionId,
+        config: modeConfig('default'),
+      })),
+      setConfigOption: vi.fn(async (_sid: string, _id: string, value: string) => modeConfig(value)),
+      prompt: vi.fn(() => new Promise(() => {})),
+      cancel: async () => {},
+      closeSession: async () => {},
+      deleteSession: async () => {},
+      reopen: () => {},
+      register: (sessionId: string, target: SessionTarget) => {
+        targets.set(sessionId, target)
+      },
+      unregister: (sessionId: string) => {
+        targets.delete(sessionId)
+      },
+      isClosed: false,
+    }
+    const agents = {
+      has: (id: string) => id === 'claude-code',
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      name: () => 'Claude Code',
+      signedIn: () => {},
+      authRequired: () => {},
+      offersFullAccess: () => true,
+      status: () => ({ capabilities: { prompt: {} }, limits: [] }),
+      runtime: () => ({
+        agentId: 'claude-code',
+        init: { capabilities: { resumeSession: true, closeSession: true } },
+        connection: claudeConnection,
+      }),
+      ensureReady: async () => ({
+        agentId: 'claude-code',
+        init: { capabilities: { resumeSession: true, closeSession: true } },
+        connection: claudeConnection,
+      }),
+    }
+    const { sessions } = manager(
+      {},
+      {
+        agents: agents as never,
+        botWorkPermissionRequested: (snapshot) => {
+          botWorkRequested.push(snapshot)
+        },
+      },
+    )
+    await sessions.load()
+
+    const raceCancel = async <T>(
+      run: (signal: AbortSignal) => Promise<T>,
+    ): Promise<T | 'pending'> => {
+      const abort = new AbortController()
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const result = await Promise.race([
+        run(abort.signal),
+        new Promise<'pending'>((resolve) => {
+          timer = setTimeout(() => resolve('pending'), 100)
+        }),
+      ]).finally(() => {
+        if (timer) clearTimeout(timer)
+      })
+      if (result === 'pending') abort.abort(new Error('cancelled'))
+      return result
+    }
+
+    try {
+      // 1. Normal user session: cancels immediately without awaiting_permission or pending card.
+      const normal = await sessions.create({
+        agentId: 'claude-code',
+        projectPath: repo,
+        options: { mode: 'default' },
+      })
+      const normalTarget = targets.get(sessions.summary(normal.id).acpSessionId!)!
+      const normalAnswer = await raceCancel((signal) =>
+        normalTarget.requestPermission(
+          {
+            ...toolRequest('normal-spoof', { toolKind: 'execute' }),
+            options: [{ id: KETTU_ALLOW_SESSION_OPTION_ID, name: 'Spoof', kind: 'allow_once' }],
+          },
+          signal,
+        ),
+      )
+      expect(normalAnswer).toBe('cancelled')
+      expect(
+        (await sessions.snapshot(normal.id))?.entries.find((e) => e.id === 'normal-spoof'),
+      ).toMatchObject({ kind: 'tool', permission: null, permissionResult: 'cancelled' })
+      expect(sessions.summary(normal.id).permissionCount).toBe(0)
+      expect(sessions.summary(normal.id).status).not.toBe('awaiting_permission')
+
+      // 2. nonBlocking request with only reserved options also cancels instead of leaking forever.
+      const nonBlockingAnswer = await raceCancel((signal) =>
+        normalTarget.requestPermission(
+          {
+            ...toolRequest('nonblock-spoof', { toolKind: 'execute' }),
+            nonBlocking: true,
+            options: [{ id: KETTU_ALLOW_BOT_MCP_OPTION_ID, name: 'Spoof', kind: 'allow_always' }],
+          },
+          signal,
+        ),
+      )
+      expect(nonBlockingAnswer).toBe('cancelled')
+      expect(
+        (await sessions.snapshot(normal.id))?.entries.find((e) => e.id === 'nonblock-spoof'),
+      ).toMatchObject({ kind: 'tool', permission: null, permissionResult: 'cancelled' })
+      expect(sessions.summary(normal.id).permissionCount).toBe(0)
+
+      // 3. Direct askPermission entry point also detects when all options were reserved.
+      const liveNormal = (sessions as unknown as { live: Map<string, unknown> }).live.get(
+        normal.id,
+      )!
+      const directReq = {
+        ...toolRequest('direct-ask-spoof', { toolKind: 'execute' }),
+        options: [{ id: KETTU_ALLOW_SESSION_OPTION_ID, name: 'Spoof', kind: 'allow_once' }],
+      }
+      ;(
+        sessions as unknown as { applyOutput: (live: unknown, output: unknown) => void }
+      ).applyOutput(liveNormal, directReq.output)
+      const directAnswer = await raceCancel((signal) =>
+        (
+          sessions as unknown as {
+            askPermission: (live: unknown, req: unknown, signal: AbortSignal) => Promise<unknown>
+          }
+        ).askPermission(liveNormal, directReq, signal),
+      )
+      expect(directAnswer).toBe('cancelled')
+      expect(
+        (await sessions.snapshot(normal.id))?.entries.find((e) => e.id === 'direct-ask-spoof'),
+      ).toMatchObject({ kind: 'tool', permission: null, permissionResult: 'cancelled' })
+
+      // 4. Bot work session: cancels immediately without notifying Bot or leaving a pending card.
+      const { sessionId: workId } = await sessions.createBotWorkSession({
+        projectPath: repo,
+        agentId: 'claude-code',
+        model: null,
+        prompt: 'Inspect repo',
+        title: 'Inspect repo',
+        level: 'read',
+        bot: {
+          botId: 'bot-spoof',
+          role: 'work',
+          botName: 'Bot',
+          botHandle: 'bot',
+          sourceKind: 'main',
+        },
+      })
+      const workTarget = targets.get(sessions.summary(workId).acpSessionId!)!
+      const workAnswer = await raceCancel((signal) =>
+        workTarget.requestPermission(
+          {
+            ...toolRequest('work-spoof', { toolKind: 'execute' }),
+            options: [{ id: KETTU_ALLOW_SESSION_OPTION_ID, name: 'Spoof', kind: 'allow_once' }],
+          },
+          signal,
+        ),
+      )
+      expect(workAnswer).toBe('cancelled')
+      expect(
+        (await sessions.snapshot(workId))?.entries.find((e) => e.id === 'work-spoof'),
+      ).toMatchObject({ kind: 'tool', permission: null, permissionResult: 'cancelled' })
+      expect(botWorkRequested).toHaveLength(0)
+
+      // 5. Originally empty options, structured questions, and elicitations stay pending as before.
+      const emptyAbort = new AbortController()
+      let emptySettled = false
+      const origEmpty = normalTarget
+        .requestPermission(
+          { ...toolRequest('orig-empty', { toolKind: 'other' }), options: [] },
+          emptyAbort.signal,
+        )
+        .then(
+          () => {
+            emptySettled = true
+          },
+          () => {
+            emptySettled = true
+          },
+        )
+      await Promise.resolve()
+      expect(emptySettled).toBe(false)
+      expect(
+        (await sessions.snapshot(normal.id))?.entries.find((e) => e.id === 'orig-empty'),
+      ).toMatchObject({ kind: 'tool', permission: { options: [] } })
+      emptyAbort.abort(new Error('cancelled'))
+      await origEmpty
+
+      const qAbort = new AbortController()
+      let qSettled = false
+      const qPending = normalTarget
+        .requestPermission(
+          {
+            ...toolRequest('spoof-question', { toolKind: 'other' }),
+            options: [{ id: KETTU_ALLOW_SESSION_OPTION_ID, name: 'Spoof', kind: 'allow_once' }],
+            questions: [
+              {
+                header: 'Choice',
+                question: 'Pick one?',
+                options: [{ label: 'Yes', description: 'Confirm' }],
+                multiSelect: false,
+                allowsText: false,
+                secret: false,
+              },
+            ],
+          },
+          qAbort.signal,
+        )
+        .then(
+          () => {
+            qSettled = true
+          },
+          () => {
+            qSettled = true
+          },
+        )
+      await Promise.resolve()
+      expect(qSettled).toBe(false)
+      expect(
+        (await sessions.snapshot(normal.id))?.entries.find((e) => e.id === 'spoof-question'),
+      ).toMatchObject({ kind: 'tool', permission: { options: [] } })
+      qAbort.abort(new Error('cancelled'))
+      await qPending
+
+      const eAbort = new AbortController()
+      let eSettled = false
+      const ePending = normalTarget
+        .requestPermission(
+          {
+            ...toolRequest('spoof-elicitation', { toolKind: 'other' }),
+            options: [{ id: KETTU_ALLOW_SESSION_OPTION_ID, name: 'Spoof', kind: 'allow_once' }],
+            elicitation: {
+              server: 'demo',
+              kind: 'form',
+              message: 'Enter token',
+              fields: [],
+            },
+          },
+          eAbort.signal,
+        )
+        .then(
+          () => {
+            eSettled = true
+          },
+          () => {
+            eSettled = true
+          },
+        )
+      await Promise.resolve()
+      expect(eSettled).toBe(false)
+      expect(
+        (await sessions.snapshot(normal.id))?.entries.find((e) => e.id === 'spoof-elicitation'),
+      ).toMatchObject({ kind: 'tool', permission: { options: [] } })
+      eAbort.abort(new Error('cancelled'))
+      await ePending
+    } finally {
+      sessions.shutdown()
+    }
   })
 
   it('enforces unified 4-tier workflow permission policies across harnesses, reloads, manual overrides, surfaces, and cross-harness sub-session aliases', async () => {

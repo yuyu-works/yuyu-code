@@ -1074,6 +1074,7 @@
     }
   },
   "permission": {
+    "botGrantsChanged": "Access has changed. Review the updated card before confirming again.",
     "pluginAsks": "{{plugin}} wants you to confirm this first: {{reason}}",
     "allowOnce": "Allow once",
     "allowAlways": "Always allow {{changes}}",

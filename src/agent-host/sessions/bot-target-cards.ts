@@ -10,7 +10,7 @@ import {
   type BotTargetAccessDecision,
   type BotTargetAccessOutcome,
 } from '@shared/bots'
-import { minGrantLevel } from '@shared/bot-grants'
+import { botTargetAccessRegisterOutcome, minGrantLevel } from '@shared/bot-grants'
 import type { BotSshAnswer } from '../ssh/tools'
 import type {
   FromDevice,
@@ -115,6 +115,7 @@ export class BotTargetCards {
       const entry = live.thread.byId[entryId]
       const openEntry = entry?.kind === 'bot_target_access' && entry.outcome === null ? entry : null
       const expiresAt = openEntry?.expiresAt ?? wait?.expiresAt
+      if (!force && wait?.applying === 'committing') continue
       const expired = expiresAt !== undefined && now >= expiresAt
 
       // While a replay goes in, the card is out of the thread until its end.
@@ -259,10 +260,11 @@ export class BotTargetCards {
     // 先注册活跃 waiter 并将条目写入线程，再登记 live.origins 与触发 touch/badge，
     // 保证任意时刻 live.origins 中存在 bot-target:* 时，thread 条目与 botTargetWaits 均已就绪。
     const answer = new Promise<BotTargetAccessAnswer>((resolve) => {
-      const timer = setTimeout(
-        () => this.settleBotTargetAccess(sessionId, entry.id, { decision: 'expired' }),
-        waitMs,
-      )
+      const timer = setTimeout(() => {
+        if (this.host.botTargetWaits.get(waitKey)?.applying !== 'committing') {
+          this.settleBotTargetAccess(sessionId, entry.id, { decision: 'expired' })
+        }
+      }, waitMs)
       this.host.botTargetWaits.set(waitKey, {
         sessionId,
         entryId: entry.id,
@@ -301,7 +303,7 @@ export class BotTargetCards {
     registerProject?: boolean,
     unregisterProject?: boolean,
     shown?: readonly ShownPart[],
-  ): void {
+  ): void | Promise<void> {
     const record = this.host.recordOf(sessionId)
     const live = this.host.live.get(sessionId)
     if (!live) {
@@ -315,6 +317,7 @@ export class BotTargetCards {
     }
     const waitKey = this.host.botTargetWaitKey(sessionId, entryId)
     const wait = this.host.botTargetWaits.get(waitKey)
+    if (wait?.applying) throw new HostError('busy', t('session.waiting.botTarget.answered'))
     const expired = this.host.now() >= entry.expiresAt
     if (entry.outcome === null && (!wait || expired)) {
       // 卡片已无活跃 waiter 或已过超时时间：立刻收敛为终态并清除 needsYou，避免界面残留可点击按钮。
@@ -407,22 +410,89 @@ export class BotTargetCards {
         )
       }
     }
-    // The user may lower the level the card asked for, never raise it. The grant it adds is kept
-    // as read or write, while this run stays within what was asked.
+    // The user may lower the level the card asked for, never raise it.
     const asked = entry.level ?? 'read'
     const allowed = level ? minGrantLevel(asked, level) : asked
-    this.settleBotTargetAccess(
-      sessionId,
-      entryId,
-      {
-        decision,
-        projectMode: resolvedMode,
-        projectPaths: resolvedPaths,
-        ...(unregister ? { unregisteredProjects: true as const } : { level: allowed }),
-        ...(promote ? { promotedProject: true as const } : {}),
-      },
-      device,
+    const answer: BotTargetAccessAnswer = {
+      decision,
+      projectMode: resolvedMode,
+      projectPaths: resolvedPaths,
+      ...(unregister ? { unregisteredProjects: true as const } : { level: allowed }),
+      ...(promote ? { promotedProject: true as const } : {}),
+    }
+    const migration =
+      !folder && !unregister && (entry.existingFolderGrantLevel || wait.reviewingProject)
+    const apply = this.host.deps.applyBotTargetGrant
+    if (decision !== 'allow_permanent' || !(promote || migration) || !apply) {
+      this.settleBotTargetAccess(sessionId, entryId, answer, device)
+      return
+    }
+    const path = entry.requestedProjectPath
+    if (
+      !path ||
+      resolvedMode !== 'selected_projects' ||
+      resolvedPaths.length !== 1 ||
+      resolvedPaths[0] !== path
+    ) {
+      throw invalidParams('Only the project shown on the card may be authorized.')
+    }
+    const expected = botTargetAccessRegisterOutcome(
+      allowed,
+      entry.existingFolderGrantLevel,
+      entry.existingComputerGrantLevel,
     )
+    wait.applying = 'checking'
+    return apply({
+      botId: entry.botId,
+      sessionId,
+      hostId: entry.hostId,
+      decision,
+      projectMode: resolvedMode,
+      projectPaths: resolvedPaths,
+      level: allowed,
+      ...(promote
+        ? { registerProject: true, folder: { path, name: entry.requestedProjectName ?? path } }
+        : {}),
+      review: (plan, committing) => {
+        if (!this.host.isActiveBotTargetWait(live, entryId) || live.closing || live.removing) {
+          throw notFound(t('session.waiting.botTarget.gone'))
+        }
+        if (
+          plan.effectiveLevel !== expected.targetLevel ||
+          plan.inheritedByComputer !== expected.inheritedByComputer
+        ) {
+          // Replace the same entry so a revoked grant disappears on JSON transports too.
+          const refreshed = { ...entry }
+          delete refreshed.existingFolderGrantLevel
+          delete refreshed.existingComputerGrantLevel
+          wait.reviewingProject = true
+          this.host.emit(live, [{ op: 'entry.add', entry: { ...refreshed, ...plan.snapshot } }])
+          this.host.touch(sessionId)
+          this.host.checkpoint(live)
+          this.host.deps.botTargetCardChanged?.(entry.botId)
+          throw new HostError('conflict', t('permission.botGrantsChanged'))
+        }
+        if (committing) wait.applying = 'committing'
+      },
+    })
+      .then((applied) => {
+        if (this.host.botTargetWaits.get(waitKey) !== wait) return
+        this.settleBotTargetAccess(
+          sessionId,
+          entryId,
+          {
+            ...answer,
+            decision,
+            level: applied.level,
+            applied,
+          },
+          device,
+        )
+      })
+      .finally(() => {
+        delete wait.applying
+        if (this.host.botTargetWaits.get(waitKey) === wait) this.reconcileBotTargetAccess(live)
+      })
   }
 
   /** Records an explicit settled outcome on a Bot target authorization card entry. */
@@ -467,6 +537,8 @@ export class BotTargetCards {
           level: entry.level ?? 'read',
           expiresAt: entry.expiresAt,
           ...(entry.handoff ? { handoff: entry.handoff } : {}),
+          ...(entry.grantsChecked ? { grantsChecked: true as const } : {}),
+          ...(entry.requestedFolder ? { requestedFolder: true } : {}),
           ...(entry.registerProjectOnly ? { registerProjectOnly: true as const } : {}),
           ...(entry.unregisterProjectOnly
             ? {
@@ -476,6 +548,9 @@ export class BotTargetCards {
             : {}),
           ...(entry.existingFolderGrantLevel
             ? { existingFolderGrantLevel: entry.existingFolderGrantLevel }
+            : {}),
+          ...(entry.existingComputerGrantLevel
+            ? { existingComputerGrantLevel: entry.existingComputerGrantLevel }
             : {}),
         })
       }

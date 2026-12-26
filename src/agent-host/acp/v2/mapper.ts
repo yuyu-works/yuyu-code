@@ -42,6 +42,7 @@ import {
 import {
   addEntry,
   commandDescription,
+  commandInputOf,
   compactionEntryId,
   findMessageEntryId,
   findPlanEntryId,
@@ -657,6 +658,12 @@ function mapToolCallUpdate(
   }
 
   if (update.rawInput !== undefined) {
+    const input = commandInputOf(
+      update.rawInput,
+      ctx.cwd ?? ctx.thread.session.projectPath,
+      platform,
+    )
+    if (input || (existing?.kind === 'tool' && existing.commandInput)) changes.commandInput = input
     if (update.rawInput === null) {
       changes.rawInput = undefined
       changes.description = undefined
@@ -715,6 +722,7 @@ function mapToolCallUpdate(
     permission: null,
     permissionResult: null,
     ...(changes.rawInput !== undefined ? { rawInput: changes.rawInput } : {}),
+    ...(changes.commandInput ? { commandInput: changes.commandInput } : {}),
     ...(changes.description !== undefined ? { description: changes.description } : {}),
     ...(question !== undefined ? { question } : {}),
   }
@@ -1403,7 +1411,11 @@ export function mapV2PermissionRequest(
       title: params.title,
       kind: 'execute',
       status: 'pending',
-      rawInput: { command: subject.command, cwd: subject.cwd },
+      rawInput: Object.fromEntries(
+        Object.entries(subject).filter(
+          ([key]) => !['type', 'toolCallId', 'terminalId'].includes(key),
+        ),
+      ),
       ...(subject.terminalId
         ? { content: [{ type: 'terminal', terminalId: subject.terminalId }] }
         : {}),
