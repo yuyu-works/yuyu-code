@@ -1002,20 +1002,22 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
   )
 
   it.each([
-    ['computer', 'read', 'full'],
-    ['computer', 'full', 'read'],
-    ['computer', 'full', undefined],
-    ['computer', 'read', undefined],
-    ['queued', 'read', 'full'],
-    ['folder', 'read', 'full'],
-    ['folder', 'full', 'read'],
-    ['ordinary', 'read', 'full'],
-    ['migration', 'read', 'full'],
-    ['migration', 'full', 'read'],
-    ['folder', 'full', 'full'],
+    ['computer', 'read', 'full', 'read'],
+    ['computer', 'full', 'read', undefined],
+    ['computer', 'full', undefined, 'read'],
+    ['computer', 'read', undefined, 'read'],
+    ['queued', 'read', 'full', 'read'],
+    ['folder', 'read', 'full', 'read'],
+    ['folder', 'full', 'read', 'read'],
+    ['ordinary', 'read', 'full', 'read'],
+    ['migration', 'read', 'full', 'read'],
+    ['migration', 'full', 'read', 'read'],
+    ['folder', 'full', 'full', 'read'],
+    ['folder', 'full', undefined, 'full'],
+    ['computer', 'read', undefined, 'full'],
   ] as const)(
-    'checks %s access before confirming a project (%s to %s)',
-    async (kind, before, after) => {
+    'checks %s access before confirming a project (%s to %s, requested %s)',
+    async (kind, before, after, requested) => {
       const migration = kind === 'migration'
       const ordinary = kind === 'ordinary'
       const hostId = migration ? 'peer-1' : null
@@ -1083,7 +1085,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
         migration || ordinary ? REQUEST_BOT_TARGET_ACCESS : REGISTER_PROJECT,
         {
           ...(migration || ordinary ? { hostId, projectPath: dir } : { path: dir }),
-          ...(kind === 'computer' && after === 'read' ? {} : { level: 'read' }),
+          ...(requested ? { level: requested } : {}),
           reason: 'Check access',
         },
       )

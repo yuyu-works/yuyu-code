@@ -452,7 +452,9 @@ export class BotTargetCards {
           checkActive()
           if (
             plan.effectiveLevel !== expected.targetLevel ||
-            plan.inheritedByComputer !== expected.inheritedByComputer
+            plan.inheritedByComputer !== expected.inheritedByComputer ||
+            plan.snapshot.existingFolderGrantLevel !== entry.existingFolderGrantLevel ||
+            plan.snapshot.existingComputerGrantLevel !== entry.existingComputerGrantLevel
           ) {
             // Replace the same entry so a revoked grant disappears on JSON transports too.
             const refreshed = { ...entry, grantRevision: (entry.grantRevision ?? 0) + 1 }
