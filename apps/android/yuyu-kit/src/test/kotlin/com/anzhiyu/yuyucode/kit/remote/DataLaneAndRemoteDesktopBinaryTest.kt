@@ -1,7 +1,9 @@
 package com.anzhiyu.yuyucode.kit.remote
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -53,9 +55,10 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopVideoPacket
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopVideoStreamDecoder
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopViewerToHostControl
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.CoroutineContext
 
 class DataLaneAndRemoteDesktopBinaryTest {
 
@@ -1062,145 +1065,192 @@ class DataLaneAndRemoteDesktopBinaryTest {
     }
 
     @Test
-    fun `concurrent attach and close never leaks owned lane or streams on shared lane`() = runBlocking {
-        // Part 1: ownsLane = true — immediate close and raced close during control/video open must always close the lane.
-        repeat(20) { iteration ->
-            val hostScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-            val gateControl = CompletableDeferred<Unit>()
-            val sawControlOpen = CompletableDeferred<Unit>()
-            val gateVideo = CompletableDeferred<Unit>()
-            val sawVideoOpen = CompletableDeferred<Unit>()
-
-            val harness = createInMemoryDataLaneHarness(
-                scope = hostScope,
-                onIncoming = { req ->
-                    val plugin = req.target as LaneTarget.Plugin
-                    when (plugin.channel) {
-                        RemoteDesktopBinaryConstants.CONTROL_CHANNEL -> {
-                            sawControlOpen.complete(Unit)
-                            hostScope.launch {
-                                gateControl.await()
-                                runCatching { req.accept(initWindow = req.initWindow) }
-                            }
-                        }
-                        RemoteDesktopBinaryConstants.VIDEO_CHANNEL -> {
-                            sawVideoOpen.complete(Unit)
-                            hostScope.launch {
-                                gateVideo.await()
-                                runCatching { req.accept(initWindow = req.initWindow) }
-                            }
-                        }
+    fun `closing after video ack but before openPair resumes releases only that viewer`(): Unit = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val requests = Channel<MuxIncomingRequest>(Channel.UNLIMITED)
+        val harness = createInMemoryDataLaneHarness(scope) { requests.trySend(it) }
+        val sibling = RemoteDesktopBinarySession.attach(harness.lane)
+        val session = RemoteDesktopBinarySession("rd_handoff")
+        try {
+            val control = withTimeout(2_000L) {
+                val first = requests.receive().accept()
+                requests.receive().accept()
+                val live = sibling.events.receive() as RemoteDesktopBinaryInbound.PhaseChanged
+                assertEquals(RemoteDesktopBinaryInbound.Phase.LIVE, live.phase)
+                first
+            }
+            val accepted = withTimeout(5_000L) {
+                // Drive just the opening job and its video child. The lane readers run independently.
+                val steps = Channel<Runnable>(Channel.UNLIMITED)
+                val dispatcher = object : CoroutineDispatcher() {
+                    override fun dispatch(context: CoroutineContext, block: Runnable) {
+                        if (steps.trySend(block).isFailure) Dispatchers.Default.dispatch(context, block)
                     }
-                },
-            )
-
-            val session = RemoteDesktopBinarySession.attach(harness.lane, ownsLane = true)
-            when (iteration % 3) {
-                0 -> {
-                    // Close immediately before runAttached may even start.
-                    session.close()
-                    gateControl.complete(Unit)
-                    gateVideo.complete(Unit)
                 }
-                1 -> {
-                    // Close concurrently as rd/control lane.ack is sent.
-                    withTimeout(2_000L) { sawControlOpen.await() }
-                    gateControl.complete(Unit)
-                    session.close()
-                    gateVideo.complete(Unit)
+                val opening = launch(dispatcher, start = CoroutineStart.UNDISPATCHED) {
+                    session.openPair(harness.lane, RemoteDesktopBinaryOpenParams(), owns = false, dialing = false)
                 }
-                else -> {
-                    // Allow rd/control, then close concurrently as rd/video lane.ack is sent.
-                    gateControl.complete(Unit)
-                    withTimeout(2_000L) { sawVideoOpen.await() }
-                    gateVideo.complete(Unit)
+                try {
+                    requests.receive().accept()
+                    steps.receive().run() // Resume control open and schedule the video child.
+                    steps.receive().run() // Send video open.
+                    val video = requests.receive()
+                    assertEquals(RemoteDesktopBinaryConstants.VIDEO_CHANNEL, (video.target as LaneTarget.Plugin).channel)
+                    val stream = video.accept()
+                    steps.receive().run() // Finish the child, leaving the parent queued in await.
+                    assertFalse(stream.isClosed)
+                    assertFalse(session.canSwitchNode)
+                    val resumeParent = steps.tryReceive().getOrThrow()
+                    opening.cancel()
                     session.close()
+                    session.close()
+                    resumeParent.run()
+                    stream
+                } finally {
+                    steps.close()
+                    while (true) {
+                        val step = steps.tryReceive().getOrNull() ?: break
+                        step.run()
+                    }
+                    opening.join()
                 }
             }
-
-            assertSettles("Owned lane or host stream leaked on iteration $iteration") {
-                harness.lane.isClosed && harness.hostMux.activeCount == 0
+            val message = "Cancelled after video ack ${accepted.id}"
+            assertEquals(2, harness.lane.activeStreams, harness.counts(message))
+            harness.assertSettles(message) {
+                accepted.isClosed && harness.lane.activeStreams == 2 && harness.hostMux.activeCount == 2
             }
-            assertTrue(session.isClosed)
-
+            withTimeout(2_000L) {
+                sibling.send(RemoteDesktopViewerToHostControl.VideoPause(true))
+                assertTrue(control.events.receive() is MuxStreamEvent.Data)
+                sibling.close()
+                sibling.close()
+            }
+            harness.assertSettles("After closing the surviving viewer") {
+                harness.lane.activeStreams == 0 && harness.hostMux.activeCount == 0
+            }
+            assertFalse(harness.lane.isClosed)
+        } finally {
+            session.close()
+            sibling.close()
             harness.close()
-            hostScope.cancel()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `closing before video ack leaves a late accept closed on the shared lane`(): Unit = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val requests = Channel<MuxIncomingRequest>(Channel.UNLIMITED)
+        val harness = createInMemoryDataLaneHarness(scope) { requests.trySend(it) }
+        val session = RemoteDesktopBinarySession.attach(harness.lane)
+        try {
+            val video = withTimeout(2_000L) {
+                requests.receive().accept()
+                requests.receive()
+            }
+            assertEquals(RemoteDesktopBinaryConstants.VIDEO_CHANNEL, (video.target as LaneTarget.Plugin).channel)
+            session.close()
+            session.close()
+            harness.assertSettles("Closed before video ack ${video.streamId}") {
+                harness.lane.activeStreams == 0 && harness.hostMux.activeCount == 0
+            }
+            assertTrue(video.accept().isClosed)
+            assertEquals(0, harness.hostMux.activeCount)
+            assertFalse(harness.lane.isClosed)
+        } finally {
+            session.close()
+            harness.close()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `concurrent attach and close never leaks owned lane or streams on shared lane`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        // An open can arrive before attach returns or after close. Keep both gates with that viewer.
+        val rounds = ConcurrentHashMap<String, AttachRound>()
+        fun round(viewer: String) = rounds.computeIfAbsent(viewer) { AttachRound() }
+        suspend fun harness() = createInMemoryDataLaneHarness(scope) { request ->
+            val current = round(checkNotNull(request.meta.str("viewerId")))
+            scope.launch { current.accept(request) }
         }
 
-        // Part 2: ownsLane = false (shared lane) — racing close during rd/control and rd/video open must leak zero streams.
-        val sharedHostScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val currentControlSaw = AtomicReference<CompletableDeferred<Unit>?>(null)
-        val currentControlGate = AtomicReference<CompletableDeferred<Unit>?>(null)
-        val currentVideoSaw = AtomicReference<CompletableDeferred<Unit>?>(null)
-        val currentVideoGate = AtomicReference<CompletableDeferred<Unit>?>(null)
-
-        val sharedHarness = createInMemoryDataLaneHarness(
-            scope = sharedHostScope,
-            onIncoming = { req ->
-                val plugin = req.target as LaneTarget.Plugin
-                when (plugin.channel) {
-                    RemoteDesktopBinaryConstants.CONTROL_CHANNEL -> {
-                        val saw = currentControlSaw.get()
-                        val gate = currentControlGate.get()
-                        saw?.complete(Unit)
-                        sharedHostScope.launch {
-                            gate?.await()
-                            runCatching { req.accept(initWindow = req.initWindow) }
-                        }
+        suspend fun race(pair: InMemoryDataLaneHarness, ownsLane: Boolean, iteration: Int) {
+            val session = RemoteDesktopBinarySession.attach(pair.lane, ownsLane = ownsLane)
+            val current = round(session.viewerId)
+            try {
+                when (iteration % 3) {
+                    0 -> session.close()
+                    1 -> {
+                        withTimeout(2_000L) { current.controlOpen.await() }
+                        current.allowControl.complete(Unit)
+                        session.close()
                     }
-                    RemoteDesktopBinaryConstants.VIDEO_CHANNEL -> {
-                        val saw = currentVideoSaw.get()
-                        val gate = currentVideoGate.get()
-                        saw?.complete(Unit)
-                        sharedHostScope.launch {
-                            gate?.await()
-                            runCatching { req.accept(initWindow = req.initWindow) }
-                        }
+                    else -> {
+                        current.allowControl.complete(Unit)
+                        withTimeout(2_000L) { current.videoOpen.await() }
+                        current.allowVideo.complete(Unit)
+                        session.close()
                     }
                 }
-            },
-        )
-
-        repeat(20) { iteration ->
-            val sawCtrl = CompletableDeferred<Unit>()
-            val gateCtrl = CompletableDeferred<Unit>()
-            val sawVid = CompletableDeferred<Unit>()
-            val gateVid = CompletableDeferred<Unit>()
-            currentControlSaw.set(sawCtrl)
-            currentControlGate.set(gateCtrl)
-            currentVideoSaw.set(sawVid)
-            currentVideoGate.set(gateVid)
-
-            val session = RemoteDesktopBinarySession.attach(sharedHarness.lane, ownsLane = false)
-            when (iteration % 3) {
-                0 -> {
-                    session.close()
-                    gateCtrl.complete(Unit)
-                    gateVid.complete(Unit)
+                current.actions.add("close")
+                current.allowControl.complete(Unit)
+                current.allowVideo.complete(Unit)
+                session.close()
+                pair.assertSettles("Iteration $iteration ownsLane=$ownsLane", current.actions) {
+                    pair.lane.isClosed == ownsLane && pair.lane.activeStreams == 0 && pair.hostMux.activeCount == 0
                 }
-                1 -> {
-                    withTimeout(2_000L) { sawCtrl.await() }
-                    gateCtrl.complete(Unit)
-                    session.close()
-                    gateVid.complete(Unit)
-                }
-                else -> {
-                    gateCtrl.complete(Unit)
-                    withTimeout(2_000L) { sawVid.await() }
-                    gateVid.complete(Unit)
-                    session.close()
-                }
+                assertTrue(session.isClosed)
+                assertEquals(ownsLane, pair.lane.isClosed)
+            } finally {
+                session.close()
             }
-
-            assertSettles("Stream leaked on iteration $iteration") {
-                sharedHarness.lane.activeStreams == 0 && sharedHarness.hostMux.activeCount == 0
-            }
-            assertTrue(session.isClosed)
-            assertFalse(sharedHarness.lane.isClosed, "Shared lane must remain open when ownsLane=false")
         }
 
-        sharedHarness.close()
-        sharedHostScope.cancel()
+        try {
+            repeat(20) { iteration ->
+                val owned = harness()
+                try {
+                    race(owned, true, iteration)
+                } finally {
+                    owned.close()
+                }
+            }
+            val shared = harness()
+            try {
+                repeat(20) { race(shared, false, it) }
+            } finally {
+                shared.close()
+            }
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    private class AttachRound {
+        val controlOpen = CompletableDeferred<Unit>()
+        val videoOpen = CompletableDeferred<Unit>()
+        val allowControl = CompletableDeferred<Unit>()
+        val allowVideo = CompletableDeferred<Unit>()
+        val actions = CopyOnWriteArrayList<String>()
+
+        suspend fun accept(request: MuxIncomingRequest) {
+            val channel = (request.target as LaneTarget.Plugin).channel
+            actions.add("open $channel ${request.streamId}")
+            when (channel) {
+                RemoteDesktopBinaryConstants.CONTROL_CHANNEL -> {
+                    controlOpen.complete(Unit)
+                    allowControl.await()
+                }
+                RemoteDesktopBinaryConstants.VIDEO_CHANNEL -> {
+                    videoOpen.complete(Unit)
+                    allowVideo.await()
+                }
+            }
+            val stream = request.accept(request.initWindow)
+            actions.add("accept ${stream.id} closed=${stream.isClosed}")
+        }
     }
 }
 
@@ -1210,7 +1260,9 @@ class DataLaneAndRemoteDesktopBinaryTest {
  * Waits until [settled] holds and keeps holding. A host that accepts a stream just after the viewer
  * gave it up counts it until the viewer's cancel arrives, so a count can be 0, then 1, then 0 for good.
  */
-private suspend fun assertSettles(message: String, settled: () -> Boolean) {
+private suspend fun InMemoryDataLaneHarness.assertSettles(
+    message: String, actions: List<String> = emptyList(), settled: () -> Boolean,
+) {
     var held = 0
     val done = withTimeoutOrNull(5_000L) {
         while (held < 5) {
@@ -1219,8 +1271,11 @@ private suspend fun assertSettles(message: String, settled: () -> Boolean) {
         }
         true
     }
-    assertTrue(done == true, message)
+    assertTrue(done == true, counts("$message $actions"))
 }
+
+private fun InMemoryDataLaneHarness.counts(message: String) =
+    "$message client=${lane.activeStreams} host=${hostMux.activeCount} laneClosed=${lane.isClosed}"
 
 internal class InMemoryDataLaneHarness(
     val lane: ClientDataLane,
