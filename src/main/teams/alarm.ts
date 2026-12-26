@@ -25,6 +25,7 @@ const REASONS: Readonly<Record<string, WireSecurityAlarm['reasonCode'] | undefin
   approver_mismatch: 'invalid_signature',
   // The user says that the device checking this computer has other numbers.
   code_mismatch: 'invalid_signature',
+  code_mismatch_approved: 'invalid_signature',
 }
 
 export interface RaisedAlarm {

@@ -46,9 +46,12 @@ export type TeamErrorCode =
   | 'invalid_code'
   | 'wrong_device_code'
   | 'project_changed'
+  | 'member_has_device'
   | 'sas_mismatch'
   | 'sas_expired'
   | 'check_started'
+  | 'already_approved'
+  | 'scan_answered'
   | 'request_expired'
   | 'anchor_mismatch'
   | 'preview_mismatch'
@@ -97,6 +100,10 @@ export interface TeamRolledBackItem {
 }
 
 export interface TeamScopeLockState {
+  /** Identifies the standing team alarm across refreshes and restarts. */
+  alarmId?: string
+  /** The declined device belongs to the owner. Used only for the recovery notice. */
+  ownerDevice?: boolean
   level: 'none' | 'locked' | 'alarm'
   reasonCode?: string
   message?: string
@@ -552,6 +559,7 @@ export interface TeamsApi {
   joinAndEnrollFromInvite(
     rawInput: string,
     explicitInstanceId?: string,
+    acknowledgedAlarmId?: string,
   ): Promise<
     TeamActionResult<{
       teamId: string
@@ -563,6 +571,7 @@ export interface TeamsApi {
   startOwnDeviceEnrollment(
     teamId: string,
     explicitInstanceId?: string,
+    acknowledgedAlarmId?: string,
   ): Promise<TeamActionResult<{ requestId: string }>>
   startSasChallenge(
     teamId: string,

@@ -36,6 +36,10 @@ export function parseUuidField(value: unknown, label: string): string {
   return trimmed
 }
 
+export function parseAcknowledgedAlarmId(value: unknown): string | undefined {
+  return value === undefined ? undefined : parseUuidField(value, 'acknowledgedAlarmId')
+}
+
 export function parseOptionalUuidField(value: unknown, label: string): string | undefined {
   if (value === undefined || value === null || value === '') return undefined
   return parseUuidField(value, label)

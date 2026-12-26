@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  parseAcknowledgedAlarmId,
   parseActivateProjectResourcesInput,
   parseApproveDeviceInput,
   parseCreateInviteInput,
@@ -24,6 +25,14 @@ const VALID_GROUPS = [
 ]
 
 describe('team IPC field-level validators', () => {
+  it('accepts only a UUID or no value for the current alarm', () => {
+    expect(parseAcknowledgedAlarmId(undefined)).toBeUndefined()
+    expect(parseAcknowledgedAlarmId(VALID_UUID)).toBe(VALID_UUID)
+    for (const value of [true, null, 0, {}, [], '', 'anything']) {
+      expect(() => parseAcknowledgedAlarmId(value)).toThrow(TypeError)
+    }
+  })
+
   it('validates CreateTeamInput fields and rejects malformed groups or modes', () => {
     const ok = parseCreateTeamInput({
       instanceId: 'inst-1',
