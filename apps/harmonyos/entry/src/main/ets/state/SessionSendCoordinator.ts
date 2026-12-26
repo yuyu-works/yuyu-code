@@ -86,7 +86,7 @@ export interface SessionSendAdapter {
 export function isLostConnectionError(error: unknown): boolean {
   if (error instanceof HostCallError) return false;
   if (!(error instanceof Error)) return false;
-  return error.message === 'offline' || error.message === 'host_restarted' || error.message === 'transport';
+  return error.message === 'offline' || error.message === 'transport' || mayHaveArrived(error);
 }
 
 export function sessionHasSwitch(
@@ -360,6 +360,7 @@ export class SessionSendCoordinator {
             confirmedMissing = true;
           }
         }
+        if (next.send?.replyStarted) break;
         if (!confirmedMissing && next.sent !== undefined) {
           if (this.pendingResync.has(sessionId)) break;
           const raw = this.adapter.rawThread(sessionId);

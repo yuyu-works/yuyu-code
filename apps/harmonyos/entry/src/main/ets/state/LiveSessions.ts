@@ -404,6 +404,7 @@ export interface LiveSessionAck {
 }
 
 export interface LiveSessionError {
+  unreadable?: boolean;
   code: string;
   message: string;
   reason?: string;
@@ -4915,7 +4916,7 @@ export class LiveSessions {
         return { error, resyncSessionId };
       }
       const error: LiveSessionError = {
-        code: 'invalid_message', message: cause instanceof Error ? cause.message : 'Invalid session message',
+        unreadable: true, code: 'invalid_message', message: cause instanceof Error ? cause.message : 'Invalid session message',
         requestId: request?.id, method: request?.method, sessionId,
       };
       return { error, resyncSessionId };

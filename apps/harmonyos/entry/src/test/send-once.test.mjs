@@ -107,10 +107,17 @@ test('only an unchanged retry keeps the id', () => {
   assert.notEqual(sends.sentMessage('Go', [file]), sends.sentMessage('Go'));
 });
 
-test('a send is unsure when no answer came, and stays so when the next try is refused', () => {
+test('a send is unsure when no answer came, and stays so when the next try is refused', async () => {
   const made = sends.nextSend(undefined, 's1', sends.sentMessage('Go'), '', () => 'r1');
   const refused = new HostCallError('busy', 'The session is busy');
   assert.equal(sends.afterFailure(made, refused), undefined);
+  for (const code of ['stream', 'download', 'invalid_message']) {
+    const client = new HostSessions('h1', 'Mac', async () => {}, () => {});
+    const request = client.wire.sendText('s1', 'Go', [], [], made.requestId);
+    const reply = client.call(request).catch(error => error);
+    client.receive({ type: 'error', id: request.id, error: { code, message: 'Denied' } });
+    assert.equal(sends.afterFailure(made, await reply), undefined);
+  }
   assert.equal(sends.afterFailure(made, new Error('offline')), undefined);
   const unsure = sends.afterFailure(made, new Error('host_restarted'));
   assert.deepEqual([unsure.requestId, unsure.unsure], ['r1', true]);
@@ -125,6 +132,88 @@ test('a call open when the link closes may have arrived; one never sent did not'
   await assert.rejects(call, sends.mayHaveArrived);
   const unsent = new HostSessions('h1', 'Studio', async () => { throw new Error('offline'); }, () => {});
   await assert.rejects(unsent.call(unsent.wire.sendText('s1', 'Go')), (error) => !sends.mayHaveArrived(error));
+});
+
+// Let the real download, link and call handlers carry a lost reply into the outbox.
+function loseReply(t, store, host, problem) {
+  const client = store.clients.get('h1');
+  const link = new kit.HostLink({}, {}, {
+    onState() {}, onReceive: raw => client.receive(raw),
+  });
+  const connection = link.makeConnection();
+  link.connection = connection;
+  link.welcomed = true;
+  connection.online = true;
+  connection.welcome = {};
+  t.after(() => link.close());
+  const normal = client.send;
+  client.send = raw => JSON.parse(raw).method === 'sessions.checkSend' ? normal(raw) : link.send(raw);
+  connection.send = async raw => {
+    const request = JSON.parse(raw);
+    host.handle(request);
+    const receive = value => connection.receive({ kind: 'json', value }, {});
+    if (problem === 'transport') {
+      await receive({ type: 'response.stream', id: request.id, stream: 2, size: 10 });
+      connection.finishDownloads();
+    } else {
+      await receive({ type: 'response', id: request.id, result: { field: { $stream: 2, size: 10 } } });
+      await receive({ type: 'stream.end', stream: 2 });
+    }
+  };
+}
+
+for (const problem of ['transport', 'invalid_message']) {
+  for (const bot of [false, true]) {
+    test((bot ? 'Bot' : 'session') + ' only checks the original send after ' + problem, async t => {
+      const host = studio();
+      const app = phone(t, host);
+      let store = app.start();
+      loseReply(t, store, host, problem);
+      const id = bot ? drafts.firstMessageDraftId('h1', 'b1', 'main') : 'h1/s1';
+      store.checkSend = async () => { throw new Error('offline'); };
+      if (bot) {
+        store.setDraft(id, 'Go');
+        const item = store.startSend(id, 'b1', 'Go', [], []);
+        const error = await store.sendBotChat('h1', 'b1', 'main', 'Go', [], undefined, [], item.send.requestId)
+          .catch(error => error);
+        assert.equal(error.code, problem);
+        assert.equal(store.keepUnanswered(id, item, error, 'Go'), true);
+      } else {
+        assert.equal(await send(store, 'Go'), false);
+      }
+      const pending = bot ? store.loadDraft(id).pending : store.loadDraft(id).held[0]?.send;
+      assert.equal(pending?.unsure, true);
+      assert.equal(pending.requestId, host.ids[0]);
+      await settle();
+      store = app.start();
+      if (bot) store.checkPendingSend(id);
+      else {
+        const answer = host.answers.get(pending.requestId);
+        host.answers.delete(pending.requestId);
+        await store.flushHeld(id);
+        assert.deepEqual(host.ids, [pending.requestId]);
+        host.answers.set(pending.requestId, answer);
+        await store.flushHeld(id);
+      }
+      await settle();
+      assert.ok(host.checks > 0);
+      assert.deepEqual(host.ids, [pending.requestId]);
+      assert.equal(store.loadDraft(id).pending, undefined);
+      assert.deepEqual(store.loadDraft(id).held, []);
+    });
+  }
+}
+
+test('a missing Bot answer keeps its send id without claiming the host refused', async t => {
+  const host = studio();
+  const store = phone(t, host).start();
+  const send = sends.nextSend(undefined, 'b1', 'Go', '', () => 'r1');
+  const error = await store.sendBotChat('h1', 'b1', 'main', 'Go', [], undefined, [], send.requestId)
+    .catch(error => error);
+  assert.equal(error instanceof HostCallError, false);
+  const pending = sends.afterFailure(send, error);
+  assert.equal(pending.requestId, 'r1');
+  assert.equal(pending.unsure, true);
 });
 
 test('a message without an answer stays held and runs once on reconnect, after a restart too', async (t) => {

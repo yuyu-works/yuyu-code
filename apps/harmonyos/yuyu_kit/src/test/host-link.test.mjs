@@ -478,6 +478,38 @@ test('resume preserves read requests, retransmits unread requests with fresh wir
   assert.equal(f.states.includes('reconnecting'), true);
 });
 
+for (const method of ['roles.save', 'sessions.snapshot']) {
+  test('losing half a streamed ' + method + ' reply never becomes a refusal on resume', async t => {
+    const f = await fixture(t, round => round > 1 ? { resumed: { request: 1 } } : {});
+    const old = f.rounds[0];
+    const done = f.link.send(JSON.stringify({ type: 'request', id: 81, method, params: {} }))
+      .then(() => 'answered', error => error.message);
+    await until(() => old.requests.length === 1);
+    const bytes = Buffer.from('{"entries":[]}');
+    await old.send({ type: 'response.stream', id: 1, stream: 2, size: bytes.length });
+    await old.sendBytes(2, bytes.subarray(0, 7));
+    await until(() => f.link.connection.downloads.active.get(2)?.offset === 7);
+    old.drop();
+    await until(() => f.connections.length === 2);
+    assert.deepEqual(f.received, []);
+    const next = f.rounds[1];
+    assert.equal(next.hello.resume.received, 2);
+    if (method === 'roles.save') {
+      assert.equal(await done, 'transport');
+      assert.deepEqual(next.requests, []);
+    } else {
+      await until(() => next.requests.length === 1);
+      assert.equal(next.requests[0].method, method);
+      assert.notEqual(next.requests[0].id, 1);
+      await next.send({ type: 'response', id: next.requests[0].id, result: { entries: [] } });
+      assert.equal(await done, 'answered');
+      assert.deepEqual(f.received, [{ type: 'response', id: 81, result: { entries: [] } }]);
+    }
+    assert.equal(f.link.requests.size, 0);
+    assert.equal(f.link.inFlight.size, 0);
+  });
+}
+
 test('resume never repeats a worktree retry or skip, even when the host did not read it', async t => {
   // src/remote-host/server.ts:2285,2738 (resume cursor) and src/agent-host/host.ts:12427-12431 (list without since).
   const f = await fixture(t, round => round > 1 ? { resumed: { request: 0 } } : {});

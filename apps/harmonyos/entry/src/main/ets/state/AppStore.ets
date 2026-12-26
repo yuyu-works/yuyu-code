@@ -235,6 +235,7 @@ import {
   HostDiagnosticsStatus,
   HostEnvironmentInfo,
   HostInboxStatus,
+  HostResponseError,
   HostLoad,
   HostNotificationsPatch,
   HostNotificationsState,
@@ -5141,7 +5142,11 @@ export class AppStore implements BotGrantLabelStore {
     } catch (error) {
       if (this.botOrderSends.get(hostId) !== send) return;
       this.botOrderSends.delete(hostId);
-      // Without an answer it stays unsent, and goes again with the computer's next list.
+      // Once a reply started, the next list must settle the order without writing it again.
+      if (error instanceof HostResponseError) {
+        this.setBotOrderUnsent(hostId, false);
+        return;
+      }
       const refusal = error instanceof HostCallError ? error : undefined;
       if (refusal === undefined) return;
       this.setBotOrderUnsent(hostId, false);
@@ -5357,7 +5362,7 @@ export class AppStore implements BotGrantLabelStore {
         );
         // Sending without it would lose the file and still say that everything was handed over.
         if (uploaded.attachment === undefined) {
-          throw new HostCallError('invalid_message', 'The computer did not keep this file.');
+          throw new HostResponseError('invalid_message');
         }
         records.push(uploaded.attachment);
       }
@@ -6154,7 +6159,7 @@ export class AppStore implements BotGrantLabelStore {
   ): Promise<BotSendMainResult> {
     const client = this.requireBotClient(hostId);
     const res = await client.call(client.wire.sendBotChat(botId, chatId, textValue, attachments, start, refs, requestId));
-    if (res.botSendMain === undefined) throw new HostCallError('invalid_message', 'Missing sendChat response');
+    if (res.botSendMain === undefined) throw new HostResponseError('invalid_message');
     this.upsertBot(res.botSendMain.bot);
     return res.botSendMain;
   }

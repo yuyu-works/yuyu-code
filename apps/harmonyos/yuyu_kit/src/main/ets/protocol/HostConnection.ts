@@ -4,6 +4,7 @@ import type { RdRelayAccess } from '../remote-desktop/RdRelay';
 import type { X25519KeyPair } from '../crypto/Primitives';
 import { EncryptedChannel, MAX_CHANNEL_BYTES } from './Channel';
 import { findStreamPlaceholders, HostDownloads } from './HostDownloads';
+import type { ResponseFailure } from './HostDownloads';
 import type { DaemonClientInfo } from './AccountClient';
 import type { ChannelCompression, ChannelMessage } from './Channel';
 import { linkPairingCode } from './Pairing';
@@ -227,6 +228,7 @@ export interface LiveHostOptions {
 export interface LiveHostCallbacks {
   onReceive: (rawJson: string) => void;
   expectsResponse?: (id: number) => boolean;
+  onResponseFailure?: (id: number, cause: ResponseFailure) => void;
   onDisconnect: (error: Error) => void;
   onVerificationCode: (code: string) => void;
   /** Reports a round trip measured while no PathPings times the path, as on a standby. */
@@ -258,6 +260,16 @@ interface HostUpload {
 }
 
 export class HostUploadError extends Error {}
+
+/** The request reached the host, but the reply was lost or unreadable here. */
+export class HostResponseError extends Error {
+  readonly code: ResponseFailure;
+
+  constructor(code: ResponseFailure) {
+    super(code);
+    this.code = code;
+  }
+}
 
 export interface HostRoute {
   key: string;
@@ -580,6 +592,7 @@ export class HostConnection {
       (raw: string): void => this.callbacks.onReceive(raw),
       (stream: number): void => { void this.control({ type: 'stream.cancel', stream }); },
       compression,
+      (id: number, cause: ResponseFailure): void => this.callbacks.onResponseFailure?.(id, cause),
     );
   }
 
@@ -2052,11 +2065,7 @@ export class HostConnection {
       } else if (encoding !== undefined && encoding !== null && encoding !== 'deflate') {
         this.downloads.clearRawResponse(value.id);
         this.downloads.rejectStream(stream);
-        this.callbacks.onReceive(JSON.stringify({
-          type: 'error',
-          id: value.id,
-          error: { code: 'stream', message: 'Unsupported response stream encoding' },
-        }));
+        this.callbacks.onResponseFailure?.(value.id, 'invalid_message');
       } else {
         this.downloads.beginResponse(value.id, stream, size, encoding === 'deflate');
       }
@@ -2069,12 +2078,13 @@ export class HostConnection {
     } else if ((value.type === 'stream.end' || value.type === 'stream.cancel') &&
       typeof value.stream === 'number' && value.stream % 2 === 0) {
       const errObj = objectValue(value.error);
-      const errPayload = errObj !== null && typeof errObj.code === 'string' && typeof errObj.message === 'string'
-        ? { code: errObj.code, message: errObj.message }
+      const errPayload = value.type === 'stream.cancel' && errObj !== null &&
+        typeof errObj.code === 'string' && typeof errObj.message === 'string'
+        ? { code: errObj.code, message: errObj.message, data: errObj.data }
         : undefined;
       const done = this.downloads.end(value.stream, value.type === 'stream.end', errPayload);
       return done.then((): void => {
-        this.countReceived();
+        if (this.ended === null && !this.aside) this.countReceived();
       });
     } else if (value.type === 'stream.cancel') {
       const stream = value.stream;

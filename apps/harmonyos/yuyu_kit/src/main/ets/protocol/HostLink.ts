@@ -19,9 +19,10 @@ import type { CancelSignal, FrameTransport, TransportDialer } from '../transport
 import type { ChannelCompression } from './Channel';
 import { ChannelMessageTooLarge } from './Channel';
 import {
-  HOST_SILENCE_MS, HostClosedError, HostConnection, HostUploadError, parseHostAddresses,
+  HOST_SILENCE_MS, HostClosedError, HostConnection, HostResponseError, HostUploadError, parseHostAddresses,
   RELAY_WAITING_EARLY_COMPARE_MS,
 } from './HostConnection';
+import type { ResponseFailure } from './HostDownloads';
 import type { HostRoute, LiveHostOptions, PairedHost, PrepareRelayOptions } from './HostConnection';
 import { AWAY_COMPARE_MS, CompareTimer, PathPings, PathTimes, PROBE_TIMEOUT_MS, rankPaths,
   shouldCarry, shouldMove, UNTRIED_MS } from './PathTimes';
@@ -1287,6 +1288,7 @@ export class HostLink {
       // Desktop calls share the wire counter. A late open still needs its viewer closed.
       expectsResponse: (id: number): boolean => this.connection === link &&
         (this.inFlight.has(id) || this.desktop?.calls.has(id) === true || this.legacyOpens.has(id)),
+      onResponseFailure: (wire: number, cause: ResponseFailure): void => this.responseFailed(link, wire, cause),
       onReceive: (raw: string): void => {
         if (this.connection === link) this.receive(raw);
       },
@@ -2185,6 +2187,32 @@ export class HostLink {
     if (compareDelay !== null) {
       this.compareSoon(compareDelay);
     }
+  }
+
+  private responseFailed(link: HostConnection, wire: number, cause: ResponseFailure): void {
+    if (link === this.connection) {
+      this.legacyOpens.delete(wire);
+      const call = this.desktop?.calls.get(wire);
+      if (call) {
+        this.desktop?.calls.delete(wire);
+        clearTimeout(call.timer);
+        call.reject(new HostResponseError(cause));
+        return;
+      }
+    }
+    const id = this.inFlight.get(wire);
+    if (id === undefined) return;
+    const request = this.requests.get(id);
+    if (request?.sentOn !== link || request.wire !== wire) return;
+    this.inFlight.delete(wire);
+    // The resume cursor already covers the stream header. Only a new read can replace it.
+    if (cause === 'transport' && request.message.method === 'sessions.snapshot' && !this.stopped) {
+      request.sentOn = null;
+      return;
+    }
+    this.requests.delete(id);
+    request.reject(new HostResponseError(cause));
+    link.setWaiting(this.requests.size > 0);
   }
 
   private bindRawResponse(link: HostConnection, id: number, request: LinkRequest): void {

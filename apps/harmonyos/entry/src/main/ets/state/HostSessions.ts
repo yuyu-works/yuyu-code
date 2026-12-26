@@ -1,5 +1,5 @@
 import type { DiscoveryAnswerResult, DiscoveryRequestEvent, HostMessage } from '../../../../../yuyu_kit/src/main/ets/index';
-import { hostMessage, shownLanguage, wordedText } from '../../../../../yuyu_kit/src/main/ets/index';
+import { hostMessage, HostResponseError, shownLanguage, wordedText } from '../../../../../yuyu_kit/src/main/ets/index';
 import { needsUnlockedApp } from './AppLockActions';
 import { yuyuSecurityText } from '../yuyu/YuyuSecurityText';
 import type { ReadAheadPayload } from './DeviceCache';
@@ -251,6 +251,10 @@ export class HostSessions {
     if (update === null) return;
     if (update.removedSessionIds !== undefined) this.pictures?.forget(update.removedSessionIds);
     const id = update.ack?.requestId ?? update.error?.requestId;
+    if (id !== undefined && update.error?.unreadable) {
+      this.fail(id, new HostResponseError('invalid_message'));
+      return;
+    }
     if (id !== undefined) {
       const call = this.calls.get(id);
       if (!call) return;
