@@ -465,6 +465,100 @@ test('a viewer that only looks on sends no click to a computer that takes the co
   assert.equal(lane.messages.some(m => m.type === 'input'), false);
 });
 
+test('display_ready clears only a pending display wait on the legacy viewer', async t => {
+  const f = fixture(t);
+  await f.start();
+  const notice = code => f.emit('notice', { code, message: '' });
+  notice('display_waiting');
+  assert.equal(f.state.notice, 'display_waiting');
+  f.emit('notice', { code: 'display_ready', viewerId: 'old' });
+  notice('future_notice');
+  notice('uipi_cleared');
+  assert.equal(f.state.notice, 'display_waiting');
+  notice('display_ready');
+  assert.equal(f.state.notice, '');
+  for (const code of ['screen_locked', 'screen_saver_protected', 'display_asleep', 'uipi_blocked']) {
+    notice(code);
+    notice('display_waiting');
+    notice('display_ready');
+    assert.equal(f.state.notice, code);
+    if (code === 'screen_locked') {
+      assert.equal(f.state.screenLocked, true);
+      notice('screen_unlocked');
+    }
+  }
+  notice('permission_lost');
+  assert.equal(f.state.issue, 'permission');
+});
+
+test('only presentation on the selected display ends its wait without display_ready', async t => {
+  const f = await binary(t);
+  f.ready();
+  const wait = () => f.control('notice', { code: 'display_waiting', message: 'From host' });
+  wait();
+  f.video(1);
+  const old = f.presented;
+  assert.equal(f.state.notice, 'display_waiting');
+  old();
+  assert.equal(f.state.notice, '');
+  wait();
+  assert.equal(f.state.notice, '');
+  f.viewer.selectDisplay(1);
+  wait();
+  f.control('displays.changed', { activeDisplayIndex: 1, displays });
+  f.control('cursor.state', { x: 0.5, y: 0.5, visible: true });
+  f.video(2, 0);
+  old();
+  f.video(3, 1, 'config');
+  f.video(4, 1, 'key');
+  assert.equal(f.state.phase, 'opening');
+  assert.equal(f.state.notice, 'display_waiting');
+  assert.deepEqual(f.packets.map(p => p.seq), [1, 3, 4]);
+  f.presented();
+  assert.equal(f.state.phase, 'live');
+  assert.equal(f.state.notice, '');
+});
+
+test('a second ready on another screen invalidates the old presentation callback', async t => {
+  const f = await binary(t);
+  f.ready();
+  f.video(1);
+  const stale = f.presented;
+  f.control('session.ready', { mode: 'control', activeDisplayIndex: 1, displays });
+  f.control('notice', { code: 'display_waiting' });
+  stale();
+  assert.equal(f.state.phase, 'opening');
+  assert.equal(f.state.notice, 'display_waiting');
+  f.video(2, 1);
+  f.presented();
+  assert.equal(f.state.phase, 'live');
+  assert.equal(f.state.notice, '');
+});
+
+test('display waits keep startup and display switch recovery and deadlines', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const switching of [false, true]) {
+    const f = await binary(t);
+    f.ready();
+    if (switching) {
+      f.video(1);
+      f.presented();
+      f.viewer.selectDisplay(1);
+      f.control('displays.changed', { activeDisplayIndex: 1, displays });
+    }
+    const wait = () => f.control('notice', { code: 'display_waiting' });
+    wait();
+    t.mock.timers.tick(2000);
+    assert.equal(f.messages.filter(m => m.type === 'video.pause' && !m.paused).length, 1);
+    t.mock.timers.tick(12999);
+    wait();
+    assert.equal(f.state.phase, 'opening');
+    assert.equal(f.state.notice, 'display_waiting');
+    t.mock.timers.tick(1);
+    assert.equal(f.state.issue, 'timeout');
+  }
+});
+
 test('a stalled binary viewer resumes video once without extending the first picture deadline', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = await binary(t);

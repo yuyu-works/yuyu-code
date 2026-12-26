@@ -588,7 +588,13 @@ export class RemoteDesktopViewer {
           this.changeDisplay(e.activeDisplayIndex);
         }
       } else {
-        this.state.screen = e.activeDisplayIndex;
+        // The host and the capture program can each announce readiness on a different display.
+        if (!this.ready) this.state.screen = e.activeDisplayIndex;
+        else if (this.selecting === e.activeDisplayIndex ||
+          (this.selecting === undefined && this.state.screen !== e.activeDisplayIndex)) {
+          this.displayRevision++;
+          this.changeDisplay(e.activeDisplayIndex);
+        }
         this.id = String(e.viewerId);
         this.cancelPaste();
         this.resetClipboard();
@@ -638,7 +644,7 @@ export class RemoteDesktopViewer {
       this.latency.answered(e.id, this.output.nowMs());
       this.updateLatency();
     } else if (type === 'notice') {
-      this.state.notice = name(e.code);
+      this.updateNotice(e.code);
       if (e.code === 'screen_locked' && !this.state.screenLocked) {
         this.state.screenLocked = true;
         this.cancelPaste();
@@ -647,6 +653,33 @@ export class RemoteDesktopViewer {
       if (e.code === 'permission_lost') { this.close('permission'); return; }
     }
     this.publish();
+  }
+
+  private updateNotice(code: unknown): void {
+    const shown = this.state.notice;
+    switch (code) {
+      case 'display_waiting':
+        if (!shown && !this.state.screenLocked && this.state.phase === 'opening' &&
+          (!this.ready || this.presentation || this.selecting !== undefined)) this.state.notice = code;
+        break;
+      case 'display_ready':
+        if (shown === 'display_waiting') this.state.notice = '';
+        break;
+      case 'screen_unlocked':
+        if (shown === 'screen_locked') this.state.notice = '';
+        break;
+      case 'screen_saver_cleared':
+        if (shown.startsWith('screen_saver_')) this.state.notice = '';
+        break;
+      case 'uipi_cleared':
+        if (shown === 'uipi_blocked') this.state.notice = '';
+        break;
+      case 'screen_locked': case 'permission_lost': case 'display_asleep': case 'no_active_display':
+      case 'screen_saver_protected': case 'screen_saver_view_only': case 'screen_saver_active':
+      case 'uipi_blocked': case 'encoder_fallback':
+        this.state.notice = code;
+        break;
+    }
   }
 
   private updateLatency(): boolean {
@@ -953,12 +986,12 @@ export class RemoteDesktopViewer {
   // A packet is not proof of presentation. Only the new decoder or JPEG surface can resume input.
   private changeDisplay(index: number): void {
     this.cancelPaste();
+    if (this.streaming() || this.selecting !== undefined) this.deadline(15000);
     this.selecting = undefined;
     this.choices.screen = index;
     this.state.screen = index;
     this.state.phase = 'opening';
     this.pictureQueued = false;
-    this.deadline(15000);
     this.awaitPicture();
     this.scheduleStartupRecovery();
   }
@@ -967,6 +1000,7 @@ export class RemoteDesktopViewer {
     const presented = (): void => {
       if (this.closed || this.presentation !== presented) return;
       this.presentation = undefined;
+      this.updateNotice('display_ready');
       this.live();
     };
     this.presentation = presented;

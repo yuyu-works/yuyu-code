@@ -13,6 +13,7 @@ import {
   isRemoteDesktopRemoteMethod,
   normalizeRemoteDesktopCoords,
   parseRemoteDesktopViewerControl,
+  remoteDesktopNoticeAfter,
   remoteDesktopSwitch,
   planRemoteDesktopKeyEvent,
   pluginSupportsRemoteDesktopInputReleaseAll,
@@ -20,6 +21,7 @@ import {
   REMOTE_DESKTOP_MAX_CONTROL_MESSAGE_BYTES,
   REMOTE_DESKTOP_MAX_TEXT_BYTES,
   REMOTE_DESKTOP_MAX_VIDEO_PAYLOAD_BYTES,
+  REMOTE_DESKTOP_PICTURELESS_NOTICES,
   REMOTE_DESKTOP_PRE_OPEN_BUFFER_LIMIT,
   REMOTE_DESKTOP_VIDEO_HEADER_BYTES,
   REMOTE_DESKTOP_VIDEO_PROTOCOL_VERSION,
@@ -27,10 +29,12 @@ import {
   RemoteDesktopFrameKindByte,
   RemoteDesktopKeyTracker,
   RemoteDesktopOpenEventBuffer,
+  RemoteDesktopPictureTarget,
   RemoteDesktopVideoStreamDecoder,
   sanitizeRemoteDesktopInputEvent,
   type RemoteDesktopEvent,
   type RemoteDesktopHostStatus,
+  type RemoteDesktopNoticeCode,
   type RemoteDesktopVideoPacket,
 } from './remote-desktop'
 import { DEFAULT_SETTINGS } from './settings'
@@ -78,6 +82,55 @@ describe('remote-desktop protocol codecs & validators', () => {
     expect(isRemoteDesktopNoticeCode('uipi_blocked')).toBe(true)
     expect(isRemoteDesktopNoticeCode('encoder_fallback')).toBe(true)
     expect(isRemoteDesktopNoticeCode('unknown_notice')).toBe(false)
+  })
+
+  it('shows display_waiting only until this display has a picture or reports ready', () => {
+    type Notice = { code: RemoteDesktopNoticeCode; message: string }
+    const waiting: Notice = { code: 'display_waiting', message: 'From host' }
+    const ready: Notice = { code: 'display_ready', message: '' }
+    expect(isRemoteDesktopNoticeCode(waiting.code)).toBe(true)
+    expect(isRemoteDesktopNoticeCode(ready.code)).toBe(true)
+    expect(REMOTE_DESKTOP_PICTURELESS_NOTICES.has(waiting.code)).toBe(false)
+    expect(REMOTE_DESKTOP_PICTURELESS_NOTICES.has('display_asleep')).toBe(true)
+    expect(remoteDesktopNoticeAfter(null, waiting)).toBe(waiting)
+    expect(remoteDesktopNoticeAfter(waiting, ready)).toBeNull()
+    expect(remoteDesktopNoticeAfter(null, ready)).toBeNull()
+    expect(remoteDesktopNoticeAfter(null, waiting, true)).toBeNull()
+    expect(remoteDesktopNoticeAfter(waiting, { code: 'uipi_cleared', message: '' })).toBe(waiting)
+    const future = { code: 'future' as RemoteDesktopNoticeCode, message: 'New' }
+    expect(remoteDesktopNoticeAfter(waiting, future)).toBe(waiting)
+  })
+
+  it('keeps unrelated notices through display waits and recovery', () => {
+    for (const code of [
+      'screen_locked',
+      'permission_lost',
+      'display_asleep',
+      'no_active_display',
+      'screen_saver_protected',
+      'uipi_blocked',
+    ] as const) {
+      const shown: { code: RemoteDesktopNoticeCode } = { code }
+      expect(remoteDesktopNoticeAfter(shown, { code: 'display_waiting' })).toBe(shown)
+      expect(remoteDesktopNoticeAfter(shown, { code: 'display_ready' })).toBe(shown)
+    }
+  })
+
+  it('rejects late frames and display reports during a switch, even when switching back', () => {
+    const target = new RemoteDesktopPictureTarget()
+    const displays = [{ index: 0 }, { index: 1 }]
+    expect(target.report(0, displays)).toBe(0)
+    const original = target.revision
+    target.select(1)
+    expect(target.report(0, displays)).toBe(1)
+    expect(target.accepts(0)).toBe(false)
+    expect(target.report(1, displays)).toBe(1)
+    expect(target.accepts(1)).toBe(true)
+    target.select(0)
+    expect(target.revision).not.toBe(original)
+    expect(target.accepts(1)).toBe(false)
+    expect(target.report(1, [{ index: 1 }])).toBe(1)
+    expect(target.accepts(0)).toBe(false)
   })
 
   it('declares desktop.control as a high-risk plugin permission', () => {

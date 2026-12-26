@@ -803,6 +803,7 @@ struct DesktopStage {
   }
 
   private notice(): string {
+    if (this.info.notice === 'display_waiting') return this.copy().displayWaiting;
     if (this.info.notice === 'encoder_fallback') return this.copy().compatibility;
     if (this.info.notice === 'uipi_blocked') return this.copy().limited;
     if (this.info.notice === 'display_asleep' || this.info.notice === 'no_active_display') return this.copy().asleep;

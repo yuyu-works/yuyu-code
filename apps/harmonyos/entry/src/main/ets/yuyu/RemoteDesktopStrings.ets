@@ -79,6 +79,7 @@ export interface DesktopStrings {
   codec: string;
   zoom: string;
   limited: string;
+  displayWaiting: string;
   asleep: string;
   compatibility: string;
 }
@@ -164,6 +165,7 @@ const EN_DESKTOP: DesktopStrings = {
   codec: 'Video',
   zoom: 'Zoom',
   limited: 'An elevated window is blocking input.',
+  displayWaiting: 'Waiting for a picture from this display…',
   asleep: 'Wake the display on the computer.',
   compatibility: 'Using compatibility video mode.',
 };
@@ -249,6 +251,7 @@ const ZH_DESKTOP: DesktopStrings = {
   codec: '画面',
   zoom: '缩放',
   limited: '管理员窗口阻止了远程输入。',
+  displayWaiting: '正在等待这块显示器的画面…',
   asleep: '请唤醒电脑显示器。',
   compatibility: '已切换到兼容视频模式。',
 };

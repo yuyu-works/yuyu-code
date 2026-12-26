@@ -517,6 +517,7 @@
     "noStun": "跨网 P2P 暂不可用，目前只有同一网络里的设备能直连。"
   },
   "remoteDesktop": {
+    "displayWaiting": "正在等待这块显示器的画面…",
     "frameTimeout": "未能及时收到画面，请重试。"
   },
   "threadNotice": {

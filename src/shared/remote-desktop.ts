@@ -142,6 +142,8 @@ export const REMOTE_DESKTOP_NOTICE_CODES = [
   'uipi_cleared',
   'permission_lost',
   'encoder_fallback',
+  'display_waiting',
+  'display_ready',
   'display_asleep',
   'no_active_display',
   'screen_saver_view_only',
@@ -153,11 +155,21 @@ export const REMOTE_DESKTOP_NOTICE_CODES = [
 ] as const
 export type RemoteDesktopNoticeCode = (typeof REMOTE_DESKTOP_NOTICE_CODES)[number]
 
+/** Only these conditions suspend the first-picture deadline. A slow display still has to deliver. */
+export const REMOTE_DESKTOP_PICTURELESS_NOTICES: ReadonlySet<RemoteDesktopNoticeCode> = new Set([
+  'display_asleep',
+  'no_active_display',
+  'screen_saver_view_only',
+  'screen_saver_protected',
+  'screen_saver_active',
+] as const)
+
 /** The notices that only end earlier ones, and which ones they end. */
 const REMOTE_DESKTOP_NOTICE_ENDS: Partial<
   Record<RemoteDesktopNoticeCode, readonly RemoteDesktopNoticeCode[]>
 > = {
   uipi_cleared: ['uipi_blocked'],
+  display_ready: ['display_waiting'],
   screen_saver_cleared: ['screen_saver_view_only', 'screen_saver_protected', 'screen_saver_active'],
   screen_unlocked: ['screen_locked'],
 }
@@ -169,8 +181,10 @@ const REMOTE_DESKTOP_NOTICE_ENDS: Partial<
 export function remoteDesktopNoticeAfter<T extends { code: RemoteDesktopNoticeCode }>(
   shown: T | null,
   next: T,
+  hasPicture = false,
 ): T | null {
   if (!isRemoteDesktopNoticeCode(next.code)) return shown
+  if (next.code === 'display_waiting' && (hasPicture || shown)) return shown
   const ends = REMOTE_DESKTOP_NOTICE_ENDS[next.code]
   if (!ends) return next
   return shown && ends.includes(shown.code) ? null : shown
@@ -219,6 +233,38 @@ export function remoteDesktopSwitch(settings: SettingsFile | undefined): boolean
 export interface RemoteDesktopPermissions {
   screenRecording: boolean
   accessibility: boolean
+}
+
+/** Video and display reports travel separately. A selection wins until confirmed or unplugged. */
+export class RemoteDesktopPictureTarget {
+  private index?: number
+  private pending?: number
+  revision = 0
+
+  select(index: number): void {
+    this.revision++
+    this.pending = index
+    this.expect(index)
+  }
+
+  expect(index: number): void {
+    this.index = index
+  }
+
+  report(index: number, displays: readonly { index: number }[]): number {
+    const pending = this.pending
+    if (pending !== undefined && index !== pending && displays.some((d) => d.index === pending))
+      return pending
+    this.revision++
+    this.pending = undefined
+    // A host with no display list can still send a single unnumbered stream.
+    if (displays.length || this.index !== undefined) this.expect(index)
+    return index
+  }
+
+  accepts(index: number): boolean {
+    return this.index === undefined || this.index === index
+  }
 }
 
 export interface RemoteDesktopDisplay {
