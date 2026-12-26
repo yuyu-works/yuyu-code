@@ -3,6 +3,7 @@ import test from 'node:test';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as inlineMath from '../main/ets/state/InlineMathCache.ts';
+import * as hostSessions from '../main/ets/state/HostSessions.ts';
 import { PendingActionTracker } from '../main/ets/yuyu/YuyuPendingActions.ts';
 
 const url = 'yuyu://artifact/art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3/frame/prototype';
@@ -130,4 +131,85 @@ test('standalone previews use their own computer, cancel on exit and leave unsco
   link(page).press();
   page.aboutToDisappear();
   assert.deepEqual(f.dropped, [2]);
+});
+
+function embeddedDock(t, entry, callbacks = {}) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const scope = { ...parts, ...hostSessions };
+  for (const file of ['theme/SessionStrings', 'theme/BotStrings', 'components/RequestCopy',
+    'components/DecisionCards', 'components/ArtifactLinkHosts']) {
+    Object.assign(scope, load(file + '.ets', scope));
+  }
+  let comparison;
+  const { RequestDock } = load('components/RequestDock.ets', {
+    ...scope, DecisionCompareSheet: props => { comparison = props; },
+  });
+  const events = [];
+  const store = { textSizeIndex: 2, openArtifactLink: (raw, host) => events.push([raw, host]) };
+  const page = open(RequestDock, {
+    ...ui, store, hostId: 'mac', sessionId: 'mac/child', inSheet: true, hideReplyInstead: true,
+    requests: kit.waitingOpenRequests([entry]), check: id => events.push(['check', id]),
+    onAnswered: () => events.push('answered'), ...callbacks,
+  });
+  t.after(() => page.aboutToDisappear());
+  textOn(page);
+  t.mock.timers.tick(kit.OPEN_PAUSE_MS);
+  function compare() {
+    const cover = all(page, 'DecisionDock').find(node => node.bindContentCover?.[0])?.bindContentCover;
+    assert.ok(cover, 'Compare should present the decision sheet');
+    cover[1].call(page);
+    return comparison;
+  }
+  return { page, events, compare };
+}
+
+function choice() {
+  const decision = { id: 'choice', title: 'Pick a design', status: 'waiting', blocking: true, compare: 'side',
+    options: ['First', 'Second'].map(label => ({ id: label.toLowerCase(), label, summary: '',
+      preview: { kind: 'image', blob: label } })) };
+  return { id: decision.id, kind: 'decision', decision };
+}
+
+test('an embedded request compares the selected child preview with its original answer guard', t => {
+  const entry = choice();
+  const { page, events, compare } = embeddedDock(t, entry);
+  controls(page).find(c => c.label.includes('Second')).press();
+  controls(page).find(c => c.label.includes('Compare')).press();
+  const sheet = compare();
+  assert.deepEqual([sheet.hostId, sheet.fullSessionId, sheet.entry, sheet.initialOptionId],
+    ['mac', 'mac/child', entry.decision, 'second']);
+  assert.deepEqual(events, []);
+  sheet.check('choice');
+  assert.throws(() => sheet.check('other'), kit.AnswerNotShown);
+  page.sessionId = 'mac/another';
+  assert.throws(() => sheet.check('choice'), kit.AnswerNotShown);
+  page.sessionId = 'mac/child';
+  const changed = choice();
+  changed.decision.options.pop();
+  page.requests = kit.waitingOpenRequests([changed]);
+  assert.throws(() => sheet.check('choice'), kit.AnswerNotShown);
+  assert.ok(!all(page, 'DecisionDock').some(node => node.bindContentCover?.[0]));
+  page.requests = kit.waitingOpenRequests([entry]);
+  controls(page).find(c => c.label.includes('Compare')).press();
+  compare().onAnswered();
+  assert.deepEqual(events, [['check', 'choice'], 'answered']);
+  assert.ok(!all(page, 'DecisionDock').some(node => node.bindContentCover?.[0]));
+});
+
+test('a parent that owns the comparison still receives the selected decision once', t => {
+  const entry = choice();
+  const calls = [];
+  const { page } = embeddedDock(t, entry, { onOpenDecisionCompare: (...args) => calls.push(args) });
+  controls(page).find(c => c.label.includes('Compare')).press();
+  assert.deepEqual(calls, [[entry.decision, 'first']]);
+  assert.ok(!all(page, 'DecisionDock').some(node => node.bindContentCover?.[0]));
+});
+
+test('an embedded plan without a parent link handler opens on the child computer', t => {
+  const { page, events } = embeddedDock(t, { id: 'ask', kind: 'permission', permission: {
+    requestId: 'plan', title: 'Plan', summary: '', options: [], plan: { markdown },
+  } });
+  assert.ok(link(page), 'the embedded plan should offer its artifact link');
+  link(page).press();
+  assert.deepEqual(events, [[url, 'mac']]);
 });
