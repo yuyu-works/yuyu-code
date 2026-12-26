@@ -112,7 +112,7 @@ export function appUpdateText(notice: AppUpdateNotice): AppUpdateText {
     href: string | null = null,
   ): AppUpdateText => ({
     title: missed ? i18n.t('updates:app.missed') : title,
-    note: missed ? i18n.t('updates:app.missedNote') : note,
+    note,
     rowNote,
     action,
     actionLabel,
@@ -129,7 +129,7 @@ export function appUpdateText(notice: AppUpdateNotice): AppUpdateText {
             : i18n.t('updates:app.waitingSoon')
       return text(
         i18n.t('updates:app.ready', { version }),
-        waitingNote ?? i18n.t('updates:app.readyNote'),
+        waitingNote ?? i18n.t(missed ? 'updates:app.missedNote' : 'updates:app.readyNote'),
         waitingNote ?? i18n.t('updates:app.readyRow'),
         'restart',
         i18n.t('updates:app.restart'),
