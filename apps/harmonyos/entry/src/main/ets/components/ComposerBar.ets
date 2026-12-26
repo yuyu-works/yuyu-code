@@ -84,6 +84,8 @@ import type { ThemePalette } from '../theme/Palette';
 import type { YuyuStrings } from '../theme/Strings';
 import { sessionStrings } from '../theme/SessionStrings';
 import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
+import type { ThreadRefDirectory } from '../state/ThreadRefDirectory';
+import { GitHubReferenceChip } from './GitHubReferenceChip';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { AgentBubble } from './AgentMark';
 import { AttachmentTray } from './AttachmentTray';
@@ -185,10 +187,11 @@ export struct ComposerBar {
   @Prop cardInset: number = 0;
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   editor: TextAreaController = new TextAreaController();
-  @Prop session: SessionSummary;
+  @Prop @Watch('bindReferences') session: SessionSummary;
+  threadRefs?: ThreadRefDirectory;
   @Prop thread: SessionThread;
   @Prop host: HostSummary | undefined = undefined;
-  @ObjectLink draft: ActiveDraft;
+  @ObjectLink @Watch('draftChanged') draft: ActiveDraft;
   @Prop queuedSend: string = '';
   @Prop palette: ThemePalette;
   @Prop strings: YuyuStrings;
@@ -273,6 +276,7 @@ export struct ComposerBar {
   });
 
   aboutToAppear(): void {
+    this.bindReferences();
     this.lastSessionId = this.session.id;
     this.cacheNow = Date.now();
     this.cacheTimer = setInterval((): void => {
@@ -281,6 +285,8 @@ export struct ComposerBar {
   }
 
   aboutToDisappear(): void {
+    clearTimeout(this.chipTimer);
+    this.stopRepository?.();
     clearInterval(this.cacheTimer);
     this.cacheTimer = -1;
     this.pending.dispose();
@@ -541,8 +547,32 @@ export struct ComposerBar {
     return filterSlashCommands(this.draft.text, commands).slice(0, 6);
   }
 
-  private composerLinkChips(): ComposerLinkChip[] {
-    return extractComposerLinkChips(this.draft.text);
+  @State private chips: ComposerLinkChip[] = [];
+  private chipTimer: number = -1;
+  private chipSession: string = '';
+  private chipText: string = '';
+  private stopRepository?: () => void;
+
+  private bindReferences(): void {
+    if (this.chipSession === this.session.id) return;
+    this.stopRepository?.();
+    this.chipSession = this.session.id;
+    this.stopRepository = this.threadRefs?.github?.onRepository((): void => this.refreshChips());
+    this.refreshChips();
+  }
+
+  private draftChanged(): void {
+    if (this.draft.text === this.chipText) return;
+    clearTimeout(this.chipTimer);
+    this.chipText = this.draft.text;
+    if (!this.chipText.includes('#') && !this.chipText.includes('github.com/')) this.chips = [];
+    else this.chipTimer = setTimeout((): void => this.refreshChips(), 200);
+  }
+
+  private refreshChips(): void {
+    clearTimeout(this.chipTimer);
+    this.chipText = this.draft.text;
+    this.chips = extractComposerLinkChips(this.chipText, this.threadRefs?.github?.repository);
   }
 
   // MARK: Prompt Cache
@@ -1250,7 +1280,7 @@ export struct ComposerBar {
           }
 
           // Pending ContentRef chips (@page:, @terminal, @device, @plugin) & inline GitHub PR/Issue chips
-          if (this.draft.refs.length > 0 || this.composerLinkChips().length > 0) {
+          if (this.draft.refs.length > 0 || this.chips.length > 0) {
             Scroll() {
               Row({ space: 6 }) {
                 ForEach(this.draft.refs, (ref: ContentRefItem) => {
@@ -1275,24 +1305,12 @@ export struct ComposerBar {
                   .backgroundColor(this.palette.controlTint);
                 }, (ref: ContentRefItem): string => refKey(ref));
 
-                ForEach(this.composerLinkChips(), (chip: ComposerLinkChip) => {
-                  Row({ space: 4 }) {
-                    YuyuIcon({
-                      icon: chip.kind === 'pr' ? 'pr' : 'github',
-                      iconSize: 12,
-                      tint: this.palette.ink2,
-                    });
-                    Text(chip.label)
-                      .fontSize(scaledFont(11.5, this.textSizeIndex))
-                      .fontFamily(MONO_FONT_FAMILY)
-                      .fontColor(this.palette.ink2)
-                      .maxLines(1);
-                  }
-                  .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-                  .borderRadius(9)
-                  .backgroundColor(this.palette.subtle)
-                  .border({ width: 0.5, color: this.palette.line });
-                }, (chip: ComposerLinkChip): string => chip.url);
+                ForEach(this.chips, (chip: ComposerLinkChip) => {
+                  GitHubReferenceChip({
+                    reference: chip, references: this.threadRefs?.github, fallback: true,
+                    palette: this.palette, language: this.strings.language, textSizeIndex: this.textSizeIndex,
+                  });
+                }, (chip: ComposerLinkChip): string => this.session.id + ':' + chip.href);
               }
               .padding({ left: 12, right: 12, top: 4, bottom: 4 });
             }
