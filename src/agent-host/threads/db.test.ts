@@ -1744,6 +1744,7 @@ describe('the thread database', () => {
     const db = open(file)
     const saved = turns(2, 1)
     db.write('s1', { head, entries: saved })
+    db.setOutlineTitles('s1', [{ pos: 4, title: 'Saved title' }])
     const raw = new DatabaseSync(file)
     const rows = () => raw.prepare('SELECT entry_id, json FROM entries ORDER BY pos').all()
     const before = rows()
@@ -1755,6 +1756,18 @@ describe('the thread database', () => {
     expect(rows().filter((row) => !ids(additions).includes(String(row.entry_id)))).toEqual(before)
     expect(db.load('s1')?.entries).toEqual(change.entries)
     const after = rows()
+    const title = () => raw.prepare('SELECT pos FROM outline_titles WHERE title = ?').get('Saved title')?.pos
+    expect(title()).toBe(6)
+    const hash = 'ab'.repeat(32)
+    raw.exec("CREATE TRIGGER full BEFORE INSERT ON entries BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+    expect(() => db.write('s1', {
+      ...change, entries: [user('new'), ...entries].map((entry, pos) => ({ entry, pos })),
+      blobs: [{ hash, mime: 'image/png', data: new Uint8Array([1, 2]) }],
+    })).toThrow()
+    expect(db.blob('s1', hash)).toBeNull()
+    expect(title()).toBe(6)
+    expect(rows()).toStrictEqual(after)
+    raw.exec('DROP TRIGGER full')
     expect(() => db.write('s1', { ...change, entries: saved })).toThrow(ThreadDbError)
     expect(rows()).toStrictEqual(after)
     raw.close()

@@ -517,6 +517,23 @@ describe('manual history reload', () => {
     expect(entries).toEqual([...saved, ...missing])
   })
 
+  it('does not insert a plan again when replay allocates a fresh local id', async () => {
+    const saved: ThreadEntry[] = [
+      prompt('e:1', 'turn'),
+      { kind: 'plan', id: 'e:2', items: [{ content: 'Keep', status: 'completed', priority: 'medium' }] },
+      makeTurnEntries(1, '', 'Done')[1]!,
+    ]
+    const check = original(saved)
+    const { sessions, id, threads } = await cached('codex', saved, async (target) => {
+      await replay([prompt('m:u1', 'turn'), { kind: 'plan', id: target.context().nextId(), items: [] }, saved[2]!])(target)
+    })
+    const write = vi.spyOn(threads.store, 'write')
+    const filled = await sessions.rereadHistory(id)
+    check(threads.stored.get(id)!.entries.map(({ entry }) => entry))
+    expect(filled).toBe(false)
+    expect(write).not.toHaveBeenCalled()
+  })
+
   it('keeps a compacted Claude prefix and never checkpoints a matching suffix', async () => {
     const saved = [...makeTurnEntries(1, 'First', 'One'), ...makeTurnEntries(2, 'Next', 'Two')]
     const check = original(saved)
