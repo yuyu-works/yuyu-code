@@ -3,6 +3,7 @@
 // - HostDataLane：承载主机侧已认证配对设备的 `role: 'data'` 连接，零会话开销、60 秒空闲自动断开；
 // - ClientDataLane / ClientDataLanePool：客户端按需惰性建连、复用、响应中继 drain 切路、非 bulk 回落限速与 60 秒空闲回收。
 
+import { MEDIA_CHANNEL } from './rd-media/line'
 import { PortRequestError, type PortError } from '@shared/port-rpc'
 import { REMOTE_DESKTOP_CONTROL_CHANNEL, REMOTE_DESKTOP_ID } from '@shared/remote-desktop'
 import type { Channel, ChannelMessage, ChannelSendOptions } from '@shared/remote/channel'
@@ -131,6 +132,8 @@ export function laneSatisfiesRelayPolicy(
 
 /** 主机侧收到一条已认证配对设备发起的入站数据面逻辑流请求。 */
 export interface IncomingLaneRequest {
+  /** Identifies streams on the same authenticated connection, even across a route change. */
+  readonly laneId?: symbol
   readonly streamId: number
   /** 已通过 Noise_IK 认证且处于有效配对状态的对端设备信息。 */
   readonly device: PairedDevice
@@ -309,6 +312,7 @@ export interface HostDataLaneOptions {
  * 专职在独立 Noise 加密通道上运行 `StreamMux` 并将入站流派发至 `DataLaneRouter`。
  */
 export class HostDataLane {
+  private readonly laneId = Symbol()
   readonly device: PairedDevice
   readonly via: 'direct' | 'relay'
   private readonly computerLive: boolean
@@ -427,11 +431,10 @@ export class HostDataLane {
     if (this.closed) return this.closing ?? Promise.resolve()
     if (this.closing) return this.closing
     this.closing = (async () => {
+      // Media can keep sending independently while the channel queues the goodbye.
+      this.stopStreams()
       if (reason) {
         if (typeof reason !== 'string') {
-          this.clearIdleTimer()
-          this.keepalive?.stop()
-          this.mux.close({ code: 'unavailable', message: 'Host data lane closed' })
           reason = await reason
           if (this.closed) return
         }
@@ -449,13 +452,18 @@ export class HostDataLane {
   end(): void {
     if (this.closed) return
     this.closed = true
+    this.stopStreams()
+    this.transport.close()
+    this.onEnded()
+  }
+
+  private stopStreams(): void {
     this.clearIdleTimer()
     this.keepalive?.stop()
     this.keepalive = null
     this.stopBeat?.()
+    this.stopBeat = null
     this.mux.close({ code: 'unavailable', message: 'Host data lane closed' })
-    this.transport.close()
-    this.onEnded()
   }
 
   // The mux registers an accepted stream before sending its ack. Keep that ack and all
@@ -464,7 +472,7 @@ export class HostDataLane {
     const target = this.mux.getStream(stream)?.target
     return target?.kind === 'plugin' &&
       target.pluginId === REMOTE_DESKTOP_ID &&
-      target.channel === REMOTE_DESKTOP_CONTROL_CHANNEL
+      (target.channel === REMOTE_DESKTOP_CONTROL_CHANNEL || target.channel === MEDIA_CHANNEL)
       ? { priority: 'high' }
       : undefined
   }
@@ -483,6 +491,7 @@ export class HostDataLane {
       return Promise.resolve()
     }
     return this.router.dispatch({
+      laneId: this.laneId,
       streamId: request.streamId,
       device: this.device,
       via: this.via,
@@ -500,7 +509,7 @@ export class HostDataLane {
   }
 
   private handleActiveCount(count: number): void {
-    if (this.closed) return
+    if (this.closed || this.mux.isClosed) return
     if (count > 0) this.clearIdleTimer()
     else this.armIdleTimer()
   }

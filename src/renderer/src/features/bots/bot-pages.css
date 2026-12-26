@@ -800,6 +800,25 @@
 .kbs .k-page-head {
   margin-bottom: 24px;
 }
+.kbs-ask-row .kbg-row.ui-sg-row {
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+.kbs-ask-row .kbg-row .ui-sg-label {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.kbs-ask-row .kbg-row .ui-sg-label b {
+  flex-wrap: wrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.kbs-ask-row .kbg-row .ui-sg-label small {
+  overflow: visible;
+  white-space: normal;
+  text-overflow: clip;
+  overflow-wrap: anywhere;
+}
 .kbs-ask-acts {
   display: inline-flex;
   flex-wrap: wrap;

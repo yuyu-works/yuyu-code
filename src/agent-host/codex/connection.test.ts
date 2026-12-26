@@ -2644,6 +2644,36 @@ describe('approvals', () => {
     })
   })
 
+  it('updates the approval directory even for an already started command', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession(os.tmpdir())
+    const t = threadTarget(() => ({ optionId: 'decline' }))
+    connection.register('thread-1', t.target)
+    const at = { threadId: 'thread-1', turnId: 'turn-1' }
+    const command = 'pnpm test'
+    const itemId = 'exec-cwd'
+    server.notify('item/started', {
+      ...at,
+      item: {
+        type: 'commandExecution',
+        id: itemId,
+        command,
+        cwd: '/other',
+        status: 'inProgress',
+        commandActions: [],
+        aggregatedOutput: null,
+        exitCode: null,
+      },
+    })
+    await server.request('item/commandExecution/requestApproval', {
+      ...at,
+      itemId,
+      command,
+      cwd: os.tmpdir(),
+    }).answer
+    expect(t.entry('t:exec-cwd')).toMatchObject({ rawInput: command, commandInput: null })
+  })
+
   it('offers no rule Codex would keep for a command whose options can write', async () => {
     const { server, connection } = await connect()
     await connection.newSession('/project')

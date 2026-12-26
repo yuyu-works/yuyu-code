@@ -12,6 +12,7 @@ import {
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
+import { markHidden } from '@shared/hidden-text'
 import { restoreStands } from '@shared/mcp-switch'
 import type { McpSwitchTarget } from '@shared/mcp-switch'
 import type {
@@ -42,6 +43,8 @@ import { openMarketplace } from '@renderer/stores/view'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { revealWaiting } from './helpers'
 import { useSessionHost } from './session-host'
+import { hasMarkedHidden } from './approval-text'
+import { HiddenTextNotice } from './tool-parts'
 import { useAnswering } from './use-answering'
 
 /**
@@ -157,19 +160,25 @@ function AddRows({
         : server.agents.map((id) => agentName(id, hostId)).join(', '),
   })
   const unset = server.values.some((value) => value.state === 'unset')
+  const hiddenDetected = hasMarkedHidden(...rows.flatMap((row) => [row.label, row.value]))
   return (
     <div className="ks-settings-rows ks-routine-rows" data-selectable="">
+      {hiddenDetected && (
+        <div className="px-3 pt-2">
+          <HiddenTextNotice />
+        </div>
+      )}
       <ul aria-label={t('mcpChange.rows')}>
         {rows.map((row) => (
           <li key={row.label} className="ks-settings-rows__row">
-            <span className="ks-routine-rows__label">{row.label}</span>
+            <span className="ks-routine-rows__label">{markHidden(row.label)}</span>
             <span
               className={cn(
                 'ks-settings-rows__value ks-routine-rows__value',
                 row.mono && 'ks-mcp-rows__mono',
               )}
             >
-              {row.value}
+              {markHidden(row.value)}
             </span>
           </li>
         ))}
@@ -184,26 +193,32 @@ function SwitchRows({ items, hostId }: { items: McpSwitchItem[]; hostId: string 
   const { t } = useTranslation('session')
   const words = useTargetWords(hostId)
   const state = (on: boolean) => (on ? t('mcpChange.on') : t('mcpChange.off'))
+  const hiddenDetected = hasMarkedHidden(
+    ...items.flatMap((item) => [item.title, words(item.target)]),
+  )
   return (
-    <ul className="ks-settings-rows" aria-label={t('mcpChange.rows')} data-selectable="">
-      {items.map((item, index) => (
-        <li key={index}>
-          <div className="ks-settings-rows__row">
-            <span className="ks-settings-rows__name">
-              <span className="ks-settings-rows__place">{item.title} › </span>
-              {words(item.target)}
-            </span>
-            <span className="ks-settings-rows__value">
-              <del>{state(item.from)}</del>
-              <span aria-hidden className="ks-settings-rows__arrow">
-                →
+    <div className="flex flex-col gap-2">
+      {hiddenDetected && <HiddenTextNotice />}
+      <ul className="ks-settings-rows" aria-label={t('mcpChange.rows')} data-selectable="">
+        {items.map((item, index) => (
+          <li key={index}>
+            <div className="ks-settings-rows__row">
+              <span className="ks-settings-rows__name">
+                <span className="ks-settings-rows__place">{markHidden(item.title)} › </span>
+                {markHidden(words(item.target))}
               </span>
-              <ins>{state(item.to)}</ins>
-            </span>
-          </div>
-        </li>
-      ))}
-    </ul>
+              <span className="ks-settings-rows__value">
+                <del>{state(item.from)}</del>
+                <span aria-hidden className="ks-settings-rows__arrow">
+                  →
+                </span>
+                <ins>{state(item.to)}</ins>
+              </span>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </div>
   )
 }
 

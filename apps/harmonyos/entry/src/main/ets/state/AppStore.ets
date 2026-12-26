@@ -1,5 +1,6 @@
 // Reactive root application store coordinating hosts, sessions, threads, pairing, and preferences.
 
+import { yuyuPluginUpdateOnComputer } from '../yuyu/YuyuMarketText';
 import {
   activeSshServers,
   AGENT_INBOX_DEFAULT_LATER_MS,
@@ -250,6 +251,7 @@ import {
   IdleReleaseState,
   ImportableSessions,
   InstalledYuyuPlugin,
+  pluginUpdateNeedsComputer,
   isOwnRelayDiscoveredHost,
   keepDeviceLocalState,
   KnownHostRef,
@@ -10882,6 +10884,76 @@ export class AppStore implements BotGrantLabelStore {
     }
   }
 
+  private setupTarget(id: string): LiveSessionTarget {
+    const target = this.target(id);
+    const summary = this.activeSummary;
+    if (target === undefined || this.activeSessionId !== id || summary?.id !== id ||
+        !this.isLive(id) || !this.desktopReachable(summary.hostId)) throw new Error('offline');
+    return target;
+  }
+
+  // There is no setup flag in welcome. Probe with the read-only call before offering either write.
+  async worktreeSetupLog(id: string): Promise<string | null> {
+    const target = this.setupTarget(id);
+    try {
+      const update = await target.client.call(target.client.wire.worktreeSetupLog(target.id));
+      if (!this.sameSessionConnection(id, target) || update.worktreeSetupLog === undefined) throw new Error('offline');
+      return update.worktreeSetupLog;
+    } catch (error) {
+      const cause = error instanceof Error ? error : new Error(String(error));
+      if (this.isMethodUnavailable(cause)) return null;
+      throw cause;
+    }
+  }
+
+  worktreeFailureRevision(id: string): number {
+    const target = this.target(id);
+    return target === undefined ? 0 : target.client.wire.setupFailureRevision(target.id);
+  }
+
+  async recheckWorktreeSetup(id: string, current: () => boolean): Promise<void> {
+    const target = this.setupTarget(id);
+    const opened = this.openGeneration;
+    const request = target.client.wire.sessionSummary(target.id);
+    const timer = setTimeout((): void => target.client.cancelRequest(request.id, 'Request timed out'), 15000);
+    try {
+      const update = await target.client.call(request);
+      if (opened !== this.openGeneration || this.activeSessionId !== id || !this.sameSessionConnection(id, target) ||
+          !this.isLive(id) || !current()) return;
+      target.client.receive(target.client.wire.worktreeSetupEvent(target.id, update));
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  canRunWorktreeSetup(id: string): boolean {
+    const summary = this.activeSummary;
+    return summary?.id === id && summary.worktree?.state === 'setup-failed' && !summary.worktree.externalWorktree &&
+      summary.archivedAt === undefined && summary.origin !== 'bot_work' && summary.origin !== 'subagent' &&
+      !this.activeThread.heldOutside && this.activeThread.status !== 'auth_required';
+  }
+
+  async runWorktreeSetup(id: string, action: 'retry' | 'skip', current: () => boolean,
+    onRetryAck: (failureRevision: number) => void): Promise<boolean> {
+    const target = this.setupTarget(id);
+    if (!this.canRunWorktreeSetup(id)) throw new Error('Worktree setup changed');
+    const wire = target.client.wire;
+    const opened = this.openGeneration;
+    const canSend = (): boolean => opened === this.openGeneration && this.activeSessionId === id &&
+      this.sameSessionConnection(id, target) && this.isLive(id) && this.activeSummary !== undefined &&
+      this.desktopReachable(this.activeSummary.hostId) && this.canRunWorktreeSetup(id) && current();
+    try {
+      const request = action === 'retry' ? wire.retryWorktreeSetup(target.id, onRetryAck) : wire.skipWorktreeSetup(target.id);
+      await target.client.call(request, undefined, canSend);
+      if (!this.sameSessionConnection(id, target)) throw new Error('offline');
+      return true;
+    } catch (error) {
+      const cause = error instanceof Error ? error : new Error(String(error));
+      if (this.isMethodUnavailable(cause)) return false;
+      throw cause;
+    }
+  }
+
   async inspectWorktree(fullSessionId: string): Promise<WorktreeInspection> {
     const target = this.target(fullSessionId);
     if (target === undefined) throw new Error('Host is offline');
@@ -12651,8 +12723,8 @@ export class AppStore implements BotGrantLabelStore {
     const client = new HostSessions(
       id,
       shownHostName(host),
-      (raw: string, upload?: Uint8Array, onRawResponse?: (bytes: Uint8Array) => void): Promise<void> =>
-        link.send(raw, upload, onRawResponse),
+      (raw: string, upload?: Uint8Array, onRawResponse?: (bytes: Uint8Array) => void, canSend?: () => boolean): Promise<void> =>
+        link.send(raw, upload, onRawResponse, canSend),
       (update: LiveSessionUpdate): void => this.receiveUpdate(id, update),
       (requestId: number): void => link.cancelRequest(requestId),
       (slow: boolean): void => this.setHostSlow(id, slow),
@@ -13795,6 +13867,10 @@ export class AppStore implements BotGrantLabelStore {
 
   async applyHostPluginUpdate(hostId: string, pluginId: string): Promise<void> {
     const client = this.requireHostClient(hostId);
+    const plugin = this.hostPlugins(hostId).find((item: InstalledYuyuPlugin): boolean => item.id === pluginId);
+    if (plugin !== undefined && pluginUpdateNeedsComputer(plugin)) {
+      throw new Error(yuyuPluginUpdateOnComputer(this.effectiveAppLanguage()));
+    }
     await client.call(client.wire.applyPluginUpdate(pluginId));
     await this.refreshHostPlugins(hostId).catch((): void => {});
   }

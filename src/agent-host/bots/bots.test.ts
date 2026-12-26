@@ -1135,6 +1135,162 @@ describe('BotManager & BotTools', () => {
     expect(settled.at(-1)).toMatchObject({ kind: 'failed', reason: 'handle_taken', handle: 'late' })
   })
 
+  it('computes widerGrantIndices on update_bot via BotManager.enrichCreateProposal', async () => {
+    const proposer = await manager.create({
+      name: 'Reader',
+      handle: 'reader',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/repo-a', level: 'read' }],
+    })
+    const target = await manager.create({
+      name: 'Worker',
+      handle: 'worker',
+      agentId: 'claude-code',
+      grants: [],
+    })
+    const mainSessionId = await manager.ensureMainSession(proposer.id)
+    const asks: BotAsk[] = []
+    let resolveCard: ((answer: BotAnswer) => void) | null = null
+    const tools = new BotTools({
+      list: () => manager.list(),
+      get: (id) => manager.get(id),
+      findByHandle: () => null,
+      create: (d) => manager.create(d),
+      update: (id, c) => manager.update(id, c),
+      delete: (id) => manager.delete(id),
+      workOf: (id) => manager.workOf(id),
+      handoff: (p) => manager.handoff(p),
+      countSessions: (id) => manager.countSessions(id),
+      allowAgentHandoff: () => true,
+      createProposer: (sessionId, grants) => manager.enrichCreateProposal({ sessionId, grants }),
+      botIdOfSession: (sid) => manager.botIdOfMainSession(sid),
+      sessionAgent: () => 'claude-code',
+      agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+      ask: (_sid, ask) => {
+        asks.push(ask)
+        return {
+          entryId: `card-${asks.length}`,
+          answer: new Promise<BotAnswer>((resolve) => {
+            resolveCard = resolve
+          }),
+        }
+      },
+      settle: () => {},
+    })
+
+    // Proposing one covered grant (repo-a:read) and one wider grant (repo-b:write) marks index 1.
+    const caller = { sessionId: mainSessionId, project: '/Users/dev' }
+    const updatePromise = tools.call(caller, UPDATE_BOT, {
+      bot: target.id,
+      grants: [
+        { kind: 'project', hostId: null, path: '/Users/dev/repo-a', level: 'read' },
+        { kind: 'project', hostId: null, path: '/Users/dev/repo-b', level: 'write' },
+      ],
+    })
+    await vi.waitFor(() => expect(asks).toHaveLength(1))
+    expect(asks[0]!.proposer).toMatchObject({
+      botId: proposer.id,
+      botName: 'Reader',
+      widerGrantIndices: [1],
+    })
+    expect(asks[0]!.proposer).not.toHaveProperty('createdBy')
+    resolveCard!({ decision: 'decline' })
+    await updatePromise
+
+    // Proposing only grants already held by the proposer omits widerGrantIndices.
+    const narrowPromise = tools.call(caller, UPDATE_BOT, {
+      bot: target.id,
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/repo-a', level: 'read' }],
+    })
+    await vi.waitFor(() => expect(asks).toHaveLength(2))
+    expect(asks[1]!.proposer?.widerGrantIndices).toBeUndefined()
+    resolveCard!({ decision: 'decline' })
+    await narrowPromise
+  })
+
+  it('excludes unchanged and downgraded existing grants from widerGrantIndices on update_bot', async () => {
+    const proposer = await manager.create({
+      name: 'Reader',
+      handle: 'reader-narrow',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/docs', level: 'read' }],
+    })
+    const target = await manager.create({
+      name: 'Worker',
+      handle: 'worker-existing',
+      agentId: 'claude-code',
+      grants: [
+        { kind: 'project', hostId: null, path: '/Users/dev/prod', level: 'full' },
+        { kind: 'project', hostId: null, path: '/Users/dev/app', level: 'write' },
+        { kind: 'project', hostId: null, path: '/Users/dev/raise', level: 'read' },
+        { kind: 'ssh', serverId: 'srv-1', level: 'exec' },
+        { kind: 'mcp_tool', server: 'github', tool: 'list_issues' },
+      ],
+    })
+    const mainSessionId = await manager.ensureMainSession(proposer.id)
+    const asks: BotAsk[] = []
+    let resolveCard: ((answer: BotAnswer) => void) | null = null
+    const tools = new BotTools({
+      list: () => manager.list(),
+      get: (id) => manager.get(id),
+      findByHandle: () => null,
+      create: (d) => manager.create(d),
+      update: (id, c) => manager.update(id, c),
+      delete: (id) => manager.delete(id),
+      workOf: (id) => manager.workOf(id),
+      handoff: (p) => manager.handoff(p),
+      countSessions: (id) => manager.countSessions(id),
+      allowAgentHandoff: () => true,
+      createProposer: (sessionId, grants, existingGrants) =>
+        manager.enrichCreateProposal({ sessionId, grants, existingGrants }),
+      botIdOfSession: (sid) => manager.botIdOfMainSession(sid),
+      sessionAgent: () => 'claude-code',
+      agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+      ask: (_sid, ask) => {
+        asks.push(ask)
+        return {
+          entryId: `card-${asks.length}`,
+          answer: new Promise<BotAnswer>((resolve) => {
+            resolveCard = resolve
+          }),
+        }
+      },
+      settle: () => {},
+    })
+
+    const caller = { sessionId: mainSessionId, project: '/Users/dev' }
+    const mixedPromise = tools.call(caller, UPDATE_BOT, {
+      bot: target.id,
+      grants: [
+        { kind: 'project', hostId: null, path: '/Users/dev/prod', level: 'full' },
+        { kind: 'project', hostId: null, path: '/Users/dev/app', level: 'read' },
+        { kind: 'project', hostId: null, path: '/Users/dev/raise', level: 'commands' },
+        { kind: 'project', hostId: null, path: '/Users/dev/docs', level: 'read' },
+        { kind: 'project', hostId: null, path: '/Users/dev/new', level: 'write' },
+        { kind: 'ssh', serverId: 'srv-1', level: 'read' },
+      ],
+    })
+    await vi.waitFor(() => expect(asks).toHaveLength(1))
+    expect(asks[0]!.proposer?.widerGrantIndices).toEqual([2, 4])
+    expect(asks[0]!.bot.grants?.[2]).toMatchObject({ path: '/Users/dev/raise', level: 'commands' })
+    expect(asks[0]!.bot.grants?.[4]).toMatchObject({ path: '/Users/dev/new', level: 'write' })
+    resolveCard!({ decision: 'decline' })
+    await mixedPromise
+
+    const downgradeOnlyPromise = tools.call(caller, UPDATE_BOT, {
+      bot: target.id,
+      grants: [
+        { kind: 'project', hostId: null, path: '/Users/dev/prod', level: 'full' },
+        { kind: 'project', hostId: null, path: '/Users/dev/app', level: 'read' },
+        { kind: 'project', hostId: null, path: '/Users/dev/docs', level: 'read' },
+      ],
+    })
+    await vi.waitFor(() => expect(asks).toHaveLength(2))
+    expect(asks[1]!.proposer?.widerGrantIndices).toBeUndefined()
+    resolveCard!({ decision: 'decline' })
+    await downgradeOnlyPromise
+  })
+
   it('rejects duplicate Bot handles on create and update with structured handle_taken metadata (#7380)', async () => {
     const first = await manager.create({ name: 'First', handle: 'bot', agentId: 'claude-code' })
     const second = await manager.create({ name: 'Second', handle: 'dev', agentId: 'claude-code' })

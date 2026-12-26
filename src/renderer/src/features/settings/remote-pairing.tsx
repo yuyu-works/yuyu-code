@@ -191,7 +191,7 @@ export function PairFlow({
   const ended = shown.kind === 'pairing' && shown.pairing.state === 'void'
   const failedRevoked = shown.kind === 'failed' && (shown.revoked === true || connectionRevoked)
   return (
-    <SettingsDialogContent>
+    <SettingsDialogContent initialFocus={confirm ? false : undefined}>
       {confirm ? (
         <Confirm ref={confirmRef} pairing={confirm} link={link} onAnswer={answer} />
       ) : (
@@ -629,7 +629,6 @@ export function Confirm({
           <input
             id="pair-name"
             value={name}
-            autoFocus
             autoComplete="off"
             spellCheck={false}
             className={DIALOG_FIELD}

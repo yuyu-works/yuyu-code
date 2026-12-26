@@ -109,6 +109,17 @@ export class UnsupportedQuestionError extends Error {
   }
 }
 
+/** Only the grant target may be used to remember a Bot approval. Never forward its raw input. */
+export function permissionToolIdentity(
+  request: PermissionRequest,
+  grant: PendingPermission['mcpTool'] | null,
+): Pick<PendingPermission, 'displayMcpTool' | 'mcpTool'> {
+  if (grant) return { mcpTool: { server: grant.server, tool: grant.tool } }
+  if (!request.mcpTool) return {}
+  const { server, tool } = request.mcpTool
+  return server.trim() && tool.trim() ? { displayMcpTool: { server, tool } } : {}
+}
+
 /** An answer that picks an option, which is all a request without questions or a form gets. */
 export type OptionAnswer = { optionId: string; note?: string } | 'cancelled'
 

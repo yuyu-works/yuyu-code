@@ -522,6 +522,26 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
     expect(vault.snapshot().servers.find((s) => s.id === 'srv-config')?.hostKey?.trustSource).toBe(
       'kettu_known_hosts',
     )
+    const saved = vault.snapshot().servers.find((s) => s.id === 'srv-config')!
+    await vault.applyProbeResults([
+      {
+        serverId: saved.id,
+        alias: saved.alias,
+        username: saved.username,
+        host: saved.host,
+        port: saved.port,
+        status: 'new_fingerprint',
+        errorCode: 'known_hosts_unreadable',
+        resolvedHost: 'other.test',
+        resolvedProxyJump: '',
+      },
+    ])
+    const checked = vault.snapshot().servers.find((s) => s.id === saved.id)!
+    expect(checked.lastCheck?.status).toBe('new_host_key')
+    expect(checked.lastCheck?.offeredKey).toBeUndefined()
+    expect(checked.hostKey).toEqual(saved.hostKey)
+    expect(checked.host).toBe(saved.host)
+    expect(checked.proxyJump).toBe(saved.proxyJump)
   })
 
   it('appends and queries local SSH audit records in reverse chronological order', async () => {
