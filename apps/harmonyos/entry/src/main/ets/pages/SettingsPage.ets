@@ -2,7 +2,8 @@
 // Computers, This device, Connection and About & Support groups, plus the Appearance, Language and
 // About sub pages. Rows that lead to features the HarmonyOS app does not have yet show a toast.
 
-import { supportsVoiceInput } from '../state/SystemVoiceInput';
+import { VOLCENGINE_SELECTED } from '../state/VoiceVault';
+import { VoiceSettings } from './VoiceSettings';
 import { voiceText } from '../yuyu/YuyuVoiceText';
 import { common } from '@kit.AbilityKit';
 import { display, PathShape } from '@kit.ArkUI';
@@ -136,7 +137,7 @@ import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { Scrim } from '../components/Scrim';
 
 export type YouSubPage =
-  'none' | 'account' | 'server' | 'certVerify' | 'appearance' | 'language' | 'about' | 'storage' | 'help' | 'connection' | 'security' | 'input' | 'whatsNew'
+  'none' | 'account' | 'server' | 'certVerify' | 'appearance' | 'language' | 'about' | 'storage' | 'help' | 'connection' | 'security' | 'input' | 'voice' | 'whatsNew'
   | 'notifications' | 'hostNotifications' | 'themeLibrary' | 'appIcon' | 'report';
 
 type AppIconGroup = 'classic' | 'origami';
@@ -412,6 +413,7 @@ const STORAGE_COLORS: StorageColors = {
 
 @Component
 export struct SettingsPage {
+  @StorageProp(VOLCENGINE_SELECTED) cloudVoice: boolean = false;
   @StorageLink(ACCOUNT_STATE_KEY) account: AccountViewState = initialAccountState();
   @StorageLink(INSTANCE_STATE_KEY) instanceState: InstanceViewSnapshot = emptyInstanceSnapshot();
   @StorageLink(SYSTEM_FONT_SCALE_KEY) systemFontScale: number = 1;
@@ -495,7 +497,7 @@ export struct SettingsPage {
   }
 
   private isProtectedSubPage(): boolean {
-    return this.subPage === 'account' || this.subPage === 'security' ||
+    return this.subPage === 'account' || this.subPage === 'security' || this.subPage === 'voice' ||
       this.subPage === 'server' || this.subPage === 'certVerify';
   }
 
@@ -575,6 +577,7 @@ export struct SettingsPage {
     if (active === 'security') {
       return this.strings.youSecurity;
     }
+    if (active === 'voice') return voiceText(this.strings.language).title;
     if (active === 'input') {
       return this.strings.youInput;
     }
@@ -967,6 +970,12 @@ export struct SettingsPage {
                   this.HelpContent();
                 } else if (page === 'security') {
                   this.SecurityContent();
+                } else if (page === 'voice') {
+                  if (!this.security.locked) {
+                    VoiceSettings({
+                      palette: this.surfacePalette(), language: this.strings.language, textSizeIndex: this.store.textSizeIndex,
+                    });
+                  }
                 } else if (page === 'input') {
                   this.InputContent();
                 } else if (page === 'whatsNew') {
@@ -1332,9 +1341,8 @@ export struct SettingsPage {
     SettingsCardRow({
       icon: 'mic',
       title: voiceText(this.strings.language).title,
-      subtitle: supportsVoiceInput() ? voiceText(this.strings.language).supported :
-        voiceText(this.strings.language).unsupported,
-      tail: 'none',
+      value: this.cloudVoice ? voiceText(this.strings.language).cloud : voiceText(this.strings.language).system,
+      onTap: (): void => this.openSub('voice'),
       palette: this.livePalette(),
       textSizeIndex: this.store.textSizeIndex,
     });
