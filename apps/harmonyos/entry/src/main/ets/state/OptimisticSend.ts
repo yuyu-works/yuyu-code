@@ -9,6 +9,8 @@ export interface SentMark {
   after?: string;
   /** True when the thread was loaded and held no non-optimistic entries before this send. */
   wasEmpty?: boolean;
+  /** Queue items already present when Send now was pressed cannot be its target. */
+  queueBefore?: string[];
   /** Unix timestamp in milliseconds when the send left this device. */
   at: number;
 }
@@ -247,6 +249,35 @@ export function checkSentDelivery(
   ownDeviceId: string,
   taken: Set<string>,
 ): SentDelivery {
+  return locateSentDelivery(mark, content, thread, ownDeviceId, taken).status;
+}
+
+export interface DeliveryMatch {
+  status: SentDelivery;
+  queuedItemId?: string;
+  ambiguous?: boolean;
+}
+
+/** An arrival in the thread is final. An arrival in the queue may still need Send now. */
+export function locateSentDelivery(
+  mark: SentMark,
+  content: WireEntry[],
+  thread: SentDeliveryThread,
+  ownDeviceId: string,
+  taken: Set<string>,
+  confirmedId?: string,
+): DeliveryMatch {
+  const queue = thread.queue ?? [];
+  if (confirmedId !== undefined) {
+    // Do not substitute another copy after the confirmed item left the queue.
+    const item = queue.find((entry: WireEntry): boolean => entry.id === confirmedId);
+    if (!item || taken.has(confirmedId)) return { status: 'arrived' };
+    taken.add(confirmedId);
+    if (!Array.isArray(item.content) || !sameContent(content, item.content as WireEntry[])) {
+      return { status: 'arrived', ambiguous: true };
+    }
+    return queuedDelivery(item);
+  }
   const earliest = mark.at - ECHO_SKEW_MS;
   const entries = thread.entries;
   const afterIndex = mark.after !== undefined
@@ -263,29 +294,41 @@ export function checkSentDelivery(
       if (typeof entry.at !== 'number' || entry.at < earliest) continue;
     }
     taken.add(id);
-    return 'arrived';
+    return { status: 'arrived' };
   }
 
-  const queue = thread.queue ?? [];
+  let matched: WireEntry | undefined;
+  let copies = 0;
   for (let i = queue.length - 1; i >= 0; i--) {
     const item = queue[i];
     const id = asString(item.id);
-    if (id.length === 0 || taken.has(id)) continue;
+    if (!id || (Array.isArray(mark.queueBefore) && mark.queueBefore.includes(id))) continue;
     if (!isOwnUserItem(item, ownDeviceId)) continue;
     if (typeof item.at !== 'number' || item.at < earliest) continue;
     if (!sameContent(content, item.content as WireEntry[])) continue;
-    taken.add(id);
-    return 'arrived';
+    copies++;
+    if (!matched && !taken.has(id)) matched = item;
+  }
+  if (matched) {
+    taken.add(asString(matched.id));
+    if (copies !== 1 || !ownDeviceId) return { status: 'arrived', ambiguous: true };
+    return queuedDelivery(matched);
   }
 
-  if (thread.older === undefined || afterIndex >= 0) return 'missing';
+  if (thread.older === undefined || afterIndex >= 0) return { status: 'missing' };
   for (let i = 0; i < entries.length; i++) {
     const entryAt = entries[i]?.at;
     if (typeof entryAt === 'number') {
-      return entryAt < earliest ? 'missing' : 'unknown';
+      return { status: entryAt < earliest ? 'missing' : 'unknown' };
     }
   }
-  return 'unknown';
+  return { status: 'unknown' };
+}
+
+function queuedDelivery(item: WireEntry): DeliveryMatch {
+  // The host can retain an item at the front while it stops the current turn.
+  if (item.now === true || item.nextTurn === true) return { status: 'arrived' };
+  return { status: 'arrived', queuedItemId: asString(item.id) };
 }
 
 export class OptimisticSend {
