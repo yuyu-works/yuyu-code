@@ -37,7 +37,7 @@ export class Protection {
     const usual = independent(k, this.loss + 0.015)
     if (this.history.length < 30) return usual
     this.fractions ??= this.history.map((b) => b.missing / b.total).sort((a, b) => a - b)
-    const p = this.fractions[Math.floor(this.fractions.length * (spare ? 0.97 : 0.93))]
+    const p = this.fractions[Math.floor(this.fractions.length * (spare ? 0.98 : 0.93))]
     return Math.max(usual, Math.ceil(k * Math.min(0.8, p / (1 - p))))
   }
 
@@ -46,7 +46,10 @@ export class Protection {
   dispersion(): number {
     if (this.history.length < 30) return 1.5
     const n = this.history.reduce((sum, b) => sum + b.total, 0)
-    const p = Math.max(0.005, this.history.reduce((sum, b) => sum + b.missing, 0) / n)
+    const p = Math.min(
+      0.995,
+      Math.max(0.005, this.history.reduce((sum, b) => sum + b.missing, 0) / n),
+    )
     const variance = this.history.reduce((sum, b) => sum + (b.missing - b.total * p) ** 2, 0)
     return Math.max(1, Math.sqrt(variance / (n * p * (1 - p))))
   }

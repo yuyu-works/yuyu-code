@@ -228,3 +228,35 @@ it('compares frame and feedback serials across zero and rejects old reports', ()
   sender.receive(encodeFeedback({ ...reports[0], echo: null, held: 0, sequence: 1, key: 1 }))
   expect(sender.target.key).toBe(true)
 })
+
+it('keeps the repair queue bounded when a peer repeats a whole-frame request', () => {
+  const { sender, receiver, advance, reports } = pair()
+  sender.enqueue(video(300_000), 0)
+  advance(970)
+  receiver.tick()
+  for (let i = 0; i < 20; i++) {
+    sender.receive(encodeFeedback({ ...reports[0], sequence: i, requests: [[1, WHOLE, 0]] }))
+  }
+  const resent = advance(990)
+  expect(resent).toHaveLength(256)
+  expect(resent.every((packet) => decodeShard(packet)?.resent)).toBe(true)
+})
+
+it('reports every 40 ms without requiring matching clock origins', () => {
+  const { sender, advance } = pair()
+  sender.enqueue(video(1000), 0)
+  const [a] = advance(30)
+  let time = 0
+  const reports: Feedback[] = []
+  const receiver = new MediaReceiver({
+    now: () => time,
+    send: (p) => reports.push(decodeFeedback(p)!),
+    show: () => {},
+  })
+  receiver.receive(a)
+  for (; time <= 80; time += 8) receiver.tick()
+  expect(reports).toHaveLength(3)
+  expect(reports[0].delay).toBeLessThan(0)
+  expect(reports[1].echo).toBeNull()
+  expect(reports[2].samples[0].count).toBe(1)
+})

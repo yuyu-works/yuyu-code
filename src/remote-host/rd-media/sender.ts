@@ -51,6 +51,7 @@ export class MediaSender {
   private retained = 0
   private queue: Pending[] = []
   private retries: Pending[] = []
+  private repairs: { at: number; bytes: number }[] = []
   private sequence: number
   private frame = 0
   private lastReport?: number
@@ -75,7 +76,9 @@ export class MediaSender {
   get target() {
     const waiting = (this.queue.length + this.retries.length) * MTU
     return {
-      ready: !this.silent && (this.keyWanted || waiting <= this.rate.bytesPerSecond * 0.06),
+      ready:
+        !this.silent &&
+        (this.keyWanted ? this.keySent !== Infinity : waiting <= this.rate.bytesPerSecond * 0.06),
       key: this.keyWanted,
       bps: this.rate.bps,
       fps: this.rate.fps,
@@ -87,6 +90,7 @@ export class MediaSender {
     this.retained = 0
     this.queue = []
     this.retries = []
+    this.repairs = []
   }
 
   enqueue(bytes: Uint8Array, captured: number): boolean {
@@ -106,7 +110,8 @@ export class MediaSender {
       this.keyWanted = false
       this.keySent = Infinity
     }
-    const id = (this.frame = (this.frame + 1) >>> 0)
+    this.frame = (this.frame + 1) >>> 0
+    const id = this.frame
     if (key) this.keyFrame = id
     const { count, size, blocks } = layout(bytes.length)
     const padded = new Uint8Array(size * count)
@@ -127,6 +132,8 @@ export class MediaSender {
       const data = Array.from({ length: k }, (_, i) =>
         padded.subarray((start + i) * size, (start + i + 1) * size),
       )
+      // Only probes can exceed the normal 80% repair budget. Padding the
+      // probe with extra parity keeps the encoded picture size unchanged.
       const extra = Math.ceil((wanted * k) / count) - k
       const parity = Math.min(127, Math.max(this.rate.protection.count(k, this.rate.spare), extra))
       frame.blocks.push({ data, parity, sent: 0, requested: new Map(), reported: false })
@@ -172,8 +179,9 @@ export class MediaSender {
       if (!retry) group.sent++
       else group.requested.set(index, now)
       const payload = group.data[index] ?? parityShard(group.data, index)
+      this.sequence = (this.sequence + 1) >>> 0
       const packet = encodeShard({
-        sequence: (this.sequence = (this.sequence + 1) >>> 0),
+        sequence: this.sequence,
         frame: frame.id,
         key: frame.key,
         captured: frame.captured,
@@ -225,7 +233,8 @@ export class MediaSender {
     for (const [id, b, missing] of report.losses) {
       const frame = this.history.get(id)
       const group = frame?.blocks[b]
-      if (!group || group.reported || frame?.probe || missing > group.sent) continue
+      if (this.rate.congested || !group || group.reported || frame?.probe || missing > group.sent)
+        continue
       group.reported = true
       this.rate.protection.record(group.data.length + group.parity, missing)
     }
@@ -235,9 +244,15 @@ export class MediaSender {
 
   private resend(requests: Feedback['requests'], now: number): void {
     const keyCost = Math.max(60_000, this.rate.bps / this.rate.fps)
+    // A short transmit queue hides the repairs already on the wire. During
+    // congestion include one round trip of requested deltas in the comparison.
+    this.repairs = this.repairs.filter((r) => now - r.at < this.rate.rtt)
+    let expense = this.repairs.reduce((sum, r) => sum + r.bytes, 0)
+    if (this.rate.congested && expense > keyCost && this.keySent !== Infinity) this.keyWanted = true
     for (const [id, block, index] of requests) {
       const frame = this.history.get(id)
       if (!frame || this.keyWanted) continue
+      if (!frame.key && now - frame.captured > Math.max(1000, 4 * this.rate.rtt)) continue
       const whole = block === WHOLE
       for (let b = whole ? 0 : block; b < (whole ? frame.blocks.length : block + 1); b++) {
         const group = frame.blocks[b]
@@ -250,10 +265,15 @@ export class MediaSender {
           if (this.retries.length >= MAX_RETRIES) return
           group.requested.set(i, Infinity)
           this.retries.push({ frame, block: b, index: i })
+          if (!frame.key) {
+            this.repairs.push({ at: now, bytes: group.data[0].length + HEADER })
+            if (this.repairs.length > MAX_RETRIES) this.repairs.shift()
+            expense += group.data[0].length + HEADER
+          }
           if (
             !frame.key &&
             this.keySent !== Infinity &&
-            this.retries.length * MTU > 1.2 * keyCost
+            (this.rate.congested ? expense : this.retries.length * MTU) > 1.2 * keyCost
           ) {
             this.keyWanted = true
             return

@@ -29,6 +29,8 @@ export class MediaRate {
   private width = 3_250_000
   private resendShare = 0
   private starting = true
+  private previousWidth = 0
+  private recoverUntil = 0
   private probeInterval = PROBE_INTERVAL
   private nextProbe = 2
   private current: Segment
@@ -96,6 +98,7 @@ export class MediaRate {
   }
 
   tick(now: number): void {
+    if (now > this.recoverUntil) this.previousWidth = 0
     const duration = this.current.probe ? 200 : Math.max(200, this.rtt)
     if (now - this.current.start >= duration) this.current = this.open(this.current.serial + 1, now)
   }
@@ -109,6 +112,7 @@ export class MediaRate {
   resume(now: number): void {
     this.width *= 0.7
     this.starting = true
+    this.previousWidth = 0
     this.draining = this.cut = undefined
     this.baseline = []
     this.recent = []
@@ -131,10 +135,19 @@ export class MediaRate {
 
   private drain(now: number, delivered: number): void {
     this.draining ??= { at: now, width: this.width }
+    this.previousWidth = Math.max(this.previousWidth, this.width)
     this.width = Math.min(this.width, delivered)
     this.measurements = []
     this.starting = false
-    this.nextProbe = this.current.serial + PROBE_INTERVAL
+    // Retry sooner after a large drop while the previous delivery rate is still recent.
+    this.recoverUntil = now + 10_000
+    this.nextProbe =
+      this.current.serial + (this.width < 0.7 * this.draining.width ? 3 : PROBE_INTERVAL)
+    this.probeInterval = PROBE_INTERVAL
+  }
+
+  get congested(): boolean {
+    return !!this.draining
   }
 
   receive(report: Feedback, now: number): void {
@@ -143,7 +156,7 @@ export class MediaRate {
       if (sample > 0 && sample <= MAX_RTT) this.rtt += (sample - this.rtt) * (this.rtt ? 0.1 : 1)
     }
     if (report.delay !== null) this.recent.push({ at: now, low: report.delay })
-    this.recent = this.recent.filter((s) => now - s.at <= 150).slice(-20)
+    this.recent = this.recent.filter((s) => now - s.at <= 150).slice(-2)
     const samples: { local: Segment; remote: Sample }[] = []
     for (const remote of report.samples) {
       const local = this.segments.get(remote.segment)
@@ -167,14 +180,22 @@ export class MediaRate {
     // sudden capacity drop before the first full segment has been reported.
     const tail = latest.remote
     const span = tail.last - tail.first
+    const offered = tail.lastSent - tail.firstSent
+    const carried = span > 0 ? this.delivered(tail.bytes, span) : 0
+    const severe = offered < span * 0.4 && carried < this.width * 0.45
+    const checks = severe ? 1 : 2
     if (
       !this.draining &&
-      span >= 80 &&
-      tail.lastSent - tail.firstSent < span * 0.75 &&
-      this.recent.length >= 3 &&
-      this.recent.every((s) => this.queue(s.low) > this.normal + Math.max(60, 4 * this.variation))
+      span >= (severe ? 50 : 80) &&
+      offered >= 0 &&
+      offered < span * 0.75 &&
+      this.recent.length >= checks &&
+      this.recent
+        .slice(-checks)
+        .every((s) => this.queue(s.low) > this.normal + Math.max(20, 3 * this.variation)) &&
+      carried < this.width * 0.75
     ) {
-      this.drain(now, this.delivered(tail.bytes, span))
+      this.drain(now, carried)
       this.retarget()
     }
     for (const { local, remote } of samples) {
@@ -184,7 +205,9 @@ export class MediaRate {
   }
 
   private observeLoss(local: Segment, sample: Sample, full: boolean): void {
-    if (local.probe || (this.cut && local.serial <= this.cut.after)) return
+    // Queue overflow and probe losses would inflate the random loss estimate,
+    // which in turn overstates how much capacity the path can deliver.
+    if (full || this.draining || local.probe || (this.cut && local.serial <= this.cut.after)) return
     const history = this.measurements
     history.push({
       sent: local.packets,
@@ -203,7 +226,7 @@ export class MediaRate {
     const fec = this.protection
     if (this.cut && history.length > 1) {
       // If reducing the rate didn't reduce loss, learn the path's new loss floor.
-      if (!full && lost > fec.loss + 0.6 * (this.cut.loss - fec.loss)) {
+      if (lost > fec.loss + 0.6 * (this.cut.loss - fec.loss)) {
         fec.loss = Math.min(0.5, lost)
         this.width = Math.max(this.width, this.cut.width)
       }
@@ -244,7 +267,10 @@ export class MediaRate {
       if (local.probe && !this.draining && !this.cut) {
         if (delivered > this.width * 1.1) {
           this.probeInterval = PROBE_INTERVAL
-          this.nextProbe = Math.min(this.nextProbe, this.current.serial + 2)
+          this.nextProbe = Math.min(
+            this.nextProbe,
+            this.current.serial + (this.width < this.previousWidth ? 1 : 2),
+          )
         } else {
           this.starting = false
           this.probeInterval = Math.min(40, this.probeInterval * 2)
