@@ -4835,6 +4835,7 @@ export class AgentManager {
       def,
       platform,
       home: os.homedir(),
+      localAppData: getEnv(env, 'LOCALAPPDATA', platform),
       root: this.installRoot,
       plans,
       copy,

@@ -532,6 +532,12 @@ export async function installedFolder(
   return routeFolder(plan, installs, { ...ctx, npmPrefix })
 }
 
+/** The default user directory of a portable package from the WinGet source. */
+export function wingetPackageFolder(local: string, id: string): string {
+  const folder = id + '_Microsoft.Winget.Source_8wekyb3d8bbwe'
+  return path.win32.join(local, 'Microsoft', 'WinGet', 'Packages', folder)
+}
+
 /**
  * The folder a route puts the program into, as far as Kettu can tell before it runs; `npmPrefix`
  * is npm's global prefix, which only the npm route needs.
@@ -539,10 +545,15 @@ export async function installedFolder(
 export function routeFolder(
   plan: InstallPlan | ReinstallPlan,
   installs: BinaryInstalls,
-  ctx: { platform: Platform; home: string; npmPrefix: string | null },
+  ctx: { platform: Platform; home: string; localAppData?: string; npmPrefix: string | null },
 ): string | null {
   if ('folder' in plan) return plan.folder
   const p = platformPath(ctx.platform)
+  const local = ctx.localAppData || p.join(ctx.home, 'AppData', 'Local')
+  const fromHome = (parts: string[]) =>
+    ctx.platform === 'win32' && parts[0] === 'AppData' && parts[1] === 'Local'
+      ? p.join(local, ...parts.slice(2))
+      : p.join(ctx.home, ...parts)
   switch (plan.id) {
     case 'archive':
       return plan.archive?.folder ?? null
@@ -554,14 +565,15 @@ export function routeFolder(
         ctx.platform === 'win32'
           ? (installs.scriptHomeWin ?? installs.scriptBin)
           : installs.scriptBin
-      return folder ? p.join(ctx.home, ...folder) : null
+      return folder ? fromHome(folder) : null
     }
     case 'npm': {
       const prefix = plan.npmPrefix ?? ctx.npmPrefix
       return prefix ? npmBin(prefix, ctx.platform) : null
     }
     case 'winget':
-      return null
+      if (installs.wingetHome) return fromHome(installs.wingetHome)
+      return installs.winget ? wingetPackageFolder(local, installs.winget) : null
   }
 }
 

@@ -95,6 +95,7 @@ describe('npm install location', () => {
       def: CODEX,
       platform: 'win32',
       home,
+      localAppData: 'C:\\Local Data',
       root,
       plans,
       copy: null,
@@ -102,8 +103,9 @@ describe('npm install location', () => {
       uv: false,
       npm: new Map([['prefix', home + '\\AppData\\Roaming\\npm']]),
     })
-    expect(offer.routes[0]?.details.folder).toBe(
-      home + '\\AppData\\Local\\Programs\\OpenAI\\Codex\\bin',
+    expect(offer.routes[0]?.details.folder).toBe('C:\\Local Data\\Programs\\OpenAI\\Codex\\bin')
+    expect(offer.routes[1]?.details.folder).toBe(
+      'C:\\Local Data\\Microsoft\\WinGet\\Packages\\OpenAI.Codex_Microsoft.Winget.Source_8wekyb3d8bbwe',
     )
     expect(offer.routes[2]?.details.folder).toBe(prefix)
   })
