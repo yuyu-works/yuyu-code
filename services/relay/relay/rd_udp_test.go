@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/coder/websocket"
@@ -362,4 +363,51 @@ func TestRDUDPCountsOnlyWrittenPackets(t *testing.T) {
 	p := connectUDP(t, s, port, "")
 	udpQuiet(t, p.a)
 	check(uint64(len(p.db)))
+}
+
+func TestRDUDPNodeLimit(t *testing.T) {
+	for name, inOrder := range map[string]bool{"fair": false, "in order": true} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r, a := testRDRelay(t)
+				const nodeRate, packet, count = 2000, 100, 10
+				r.SetRate(nodeRate)
+				r.SetLimits(Limits{InOrder: inOrder})
+				s := udpPair(t, r, a, "host", "one")
+				s.udp = &udpRegistration{remove: func() {}}
+
+				// Fill the burst and keep a normal transfer waiting the entire time.
+				ordinary := &socket{room: new(room), dead: make(chan struct{})}
+				defer ordinary.close(CloseNormal)
+				done := make(chan int, 1)
+				start := time.Now()
+				go func() {
+					n := 0
+					for r.waitTurn(ordinary, packet) {
+						n += packet
+					}
+					done <- n
+				}()
+				synctest.Wait()
+
+				// The desktop is entitled to 1000 bytes per second.
+				for i := range count {
+					if !r.reserveUDP(s, s.udp, packet) {
+						t.Fatalf("UDP packet %d dropped behind ordinary traffic", i)
+					}
+					time.Sleep(100 * time.Millisecond)
+					synctest.Wait()
+				}
+				ordinary.close(CloseNormal)
+				tcp := <-done
+				if elapsed := time.Since(start); elapsed != time.Second {
+					t.Fatalf("UDP waited for the node: elapsed %v", elapsed)
+				}
+				want := nodeRate + int(nodeRate*rateBurst/time.Second)
+				if total := tcp + count*packet; total != want {
+					t.Fatalf("ordinary %d plus UDP %d = %d bytes, want %d with burst", tcp, count*packet, total, want)
+				}
+			})
+		})
+	}
 }

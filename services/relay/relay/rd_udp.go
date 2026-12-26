@@ -103,5 +103,6 @@ func (r *Relay) reserveUDP(s *socket, reg *udpRegistration, n int) bool {
 		return false
 	}
 	usage.free = free
+	r.chargeUDP(n, now)
 	return true
 }
