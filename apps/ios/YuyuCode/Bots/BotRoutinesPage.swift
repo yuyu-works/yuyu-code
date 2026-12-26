@@ -61,7 +61,7 @@ struct BotRoutinesPage: View {
   /// "Weekdays at 9:00 · next in 23 h"
   private func when(_ routine: Routine) -> String {
     let words = RoutineFormat.words(routine.schedule, short: true)
-    guard routine.enabled else { return "\(words) · \(String(localized: "off"))" }
+    guard routine.enabled else { return "\(words) · \(String(localized: "Off (routine)", table: "Yuyu"))" }
     guard let next = routine.nextRunAt else { return words }
     return "\(words) · \(String(localized: "next \(RoutineFormat.away(next))"))"
   }
