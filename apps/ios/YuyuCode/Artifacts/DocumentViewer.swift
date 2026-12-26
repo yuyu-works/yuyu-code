@@ -1,8 +1,8 @@
 import CoreText
 import ImageIO
-import YuyuKit
 import SwiftUI
 import UIKit
+import YuyuKit
 
 // The document type drawn natively, as the desktop's viewer draws it with its chat's Markdown: the
 // same renderer as the agent's replies, in a reading column, with the document's tables and its
@@ -112,7 +112,8 @@ struct DocumentContent: View {
       ForEach(blocks) { block in
         switch block.kind {
         case .text(let blocks):
-          MarkdownText(markdown: "", font: font, blocks: blocks, selectsText: selectsText)
+          MarkdownText(
+            markdown: "", font: font, blocks: blocks, selectsText: selectsText, animatesReferences: selectsText)
         case .image(let path, let alt):
           ArtifactImage(path: path, alt: alt, version: version, files: files)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -247,6 +248,7 @@ nonisolated struct DocumentTable: Equatable, Sendable {
 struct DocumentTableView: View {
   let table: DocumentTable
   var selectable = false
+  var animatesReferences = false
   var onReply: ((String) -> Void)?
   var context = ReferenceContext()
   var pr: PullRequestRef?
@@ -486,16 +488,17 @@ struct DocumentTableView: View {
 
   /// Lightweight SwiftUI `Text` renderer used when `selectable == false` (such as thumbnails),
   /// keeping inline code, bold, links, and KaTeX formulas styled consistently with prose.
-  private func lightweightCellText(_ cell: AttributedString, isHeader: Bool, font: UIFont) -> Text {
+  private func lightweightCellText(_ cell: AttributedString, isHeader: Bool, font: UIFont) -> some View {
     let linkedCell = marks.apply(to: Self.linked(cell))
     let dark = colorScheme == .dark
     let size = font.pointSize
     let codeFont = Font(ReplyType.mono((size * 0.9 * 2).rounded() / 2))
     var parts: [Text] = []
+    var dots = InlineRunningMarks(live: animatesReferences)
     for run in linkedCell.runs {
       var piece = AttributedString(linkedCell[run.range])
       if let ref = run[ThreadRefAttribute.self] {
-        parts.append(ref.text(piece, points: size, dark: dark))
+        parts.append(ref.text(piece, points: size, dark: dark, dots: &dots))
       } else if run.inlinePresentationIntent?.contains(.code) == true,
         let tex = MathMarkup.tex(String(piece.characters))
       {
@@ -518,7 +521,7 @@ struct DocumentTableView: View {
         parts.append(Text(piece))
       }
     }
-    return BalancedReduce.reduce(parts) { Text("\($0)\($1)") } ?? Text(verbatim: "")
+    return dots.draw(BalancedReduce.reduce(parts) { Text("\($0)\($1)") } ?? Text(verbatim: ""))
   }
 
   /// Extracts every inline LaTeX formula inside a cell for `BlockRenderer` keep-alive.
