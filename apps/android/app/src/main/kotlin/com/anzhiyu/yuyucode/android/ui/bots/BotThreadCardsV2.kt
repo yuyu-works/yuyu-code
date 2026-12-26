@@ -108,6 +108,7 @@ import com.anzhiyu.yuyucode.kit.model.BotReceiptEntry
 import com.anzhiyu.yuyucode.kit.model.BotReceiptJob
 import com.anzhiyu.yuyucode.kit.model.BotRequest
 import com.anzhiyu.yuyucode.kit.model.BotRequestStatus
+import com.anzhiyu.yuyucode.kit.model.interruptedRoutineId
 import com.anzhiyu.yuyucode.kit.model.BotSessionRef
 import com.anzhiyu.yuyucode.kit.model.BotSshAccessDecision
 import com.anzhiyu.yuyucode.kit.model.BotSshAccessEntry
@@ -749,7 +750,7 @@ fun BotNoticeCard(
                         BotRequestStatus.WaitingUser -> colors.att
                         BotRequestStatus.Running -> colors.fox
                         BotRequestStatus.Delivered -> colors.success
-                        BotRequestStatus.Failed -> colors.dangerStrong
+                        BotRequestStatus.Failed -> if (liveReq?.interruptedRoutineId != null) colors.ink3 else colors.dangerStrong
                         else -> colors.ink3
                     },
                 )
