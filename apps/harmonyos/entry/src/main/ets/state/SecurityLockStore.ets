@@ -71,6 +71,9 @@ class SecurityLockStore {
   private saving: boolean = false;
   private prefs: preferences.Preferences | undefined;
   private mainWindow: window.Window | undefined;
+  private privacyAttempt: number = 0;
+  private windowPrivacyApplied: boolean = false;
+  private windowPrivacyFailed: boolean = false;
   private lockWindow?: AppLockWindow;
   private inactive: boolean = false;
   private cancelActive?: () => void;
@@ -138,8 +141,10 @@ class SecurityLockStore {
 
   attachWindow(win: window.Window, cover: AppLockWindow): void {
     this.mainWindow = win;
+    this.windowPrivacyApplied = false;
+    this.windowPrivacyFailed = false;
     this.lockWindow = cover;
-    this.syncCover();
+    this.publish();
     this.applyWindowPrivacy();
   }
 
@@ -147,6 +152,10 @@ class SecurityLockStore {
     this.lockWindow?.update(false, false);
     this.lockWindow = undefined;
     this.mainWindow = undefined;
+    this.privacyAttempt++;
+    this.windowPrivacyApplied = false;
+    this.windowPrivacyFailed = false;
+    this.publish();
   }
 
   setWindowInactive(inactive: boolean): void {
@@ -178,6 +187,8 @@ class SecurityLockStore {
       timeoutMs: this.config.timeoutMs,
       allowPinFallback: this.config.allowPinFallback,
       hideInRecents: this.config.hideInRecents,
+      windowPrivacyApplied: this.windowPrivacyApplied,
+      windowPrivacyFailed: this.windowPrivacyFailed,
       capability: {
         face: this.capability.face,
         fingerprint: this.capability.fingerprint,
@@ -473,12 +484,15 @@ class SecurityLockStore {
   }
 
   async setHideInRecents(hide: boolean): Promise<AuthAttemptOutcome> {
-    if (this.locked || this.config.hideInRecents === hide) return 'canceled';
-    if (!await this.writePref(KEY_HIDE_IN_RECENTS, hide)) return 'saveFailed';
-    this.config.hideInRecents = hide;
-    this.publish();
-    this.applyWindowPrivacy();
-    return 'success';
+    if (this.locked) return 'canceled';
+    if (this.config.hideInRecents !== hide) {
+      if (!await this.writePref(KEY_HIDE_IN_RECENTS, hide)) return 'saveFailed';
+      this.config.hideInRecents = hide;
+      this.publish();
+    } else if (!this.windowPrivacyFailed && this.windowPrivacyApplied === hide) {
+      return 'canceled';
+    }
+    return this.applyWindowPrivacy();
   }
 
   private authenticate(promptTitle: string, allowPinFallback: boolean): Promise<AuthAttemptOutcome> {
@@ -662,16 +676,34 @@ class SecurityLockStore {
     return fallback;
   }
 
-  private applyWindowPrivacy(): void {
+  private async applyWindowPrivacy(): Promise<AuthAttemptOutcome> {
     const win = this.mainWindow;
-    if (win === undefined) {
-      return;
-    }
+    const attempt = ++this.privacyAttempt;
     const privacy = this.config.hideInRecents || this.locked || (this.config.enabled && this.inactive);
-    void win.setWindowPrivacyMode(privacy).catch((err: BusinessError): void => {
+    if (!win) {
+      if (this.config.hideInRecents && !this.windowPrivacyFailed) {
+        this.windowPrivacyFailed = true;
+        this.publish();
+      }
+      return 'privacyFailed';
+    }
+    try {
+      await win.setWindowPrivacyMode(privacy);
+    } catch (err) {
+      if (attempt !== this.privacyAttempt || win !== this.mainWindow) return 'canceled';
       hilog.warn(LOG_DOMAIN, LOG_TAG, 'setWindowPrivacyMode(%{public}s) failed %{public}d',
-        privacy ? 'true' : 'false', err.code ?? 0);
-    });
+        privacy ? 'true' : 'false', errorCodeOf(err as BusinessError));
+      this.windowPrivacyFailed = true;
+      this.publish();
+      return 'privacyFailed';
+    }
+    if (attempt !== this.privacyAttempt || win !== this.mainWindow) return 'canceled';
+    if (this.windowPrivacyApplied !== privacy || this.windowPrivacyFailed) {
+      this.windowPrivacyApplied = privacy;
+      this.windowPrivacyFailed = false;
+      this.publish();
+    }
+    return 'success';
   }
 
   private monotonicMs(): number {

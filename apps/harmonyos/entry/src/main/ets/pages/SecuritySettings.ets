@@ -44,6 +44,8 @@ export function securityOutcomeMessage(outcome: AuthAttemptOutcome, strings: Yuy
       return strings.secErrBusy;
     case 'pinExpired':
       return strings.secErrPinExpired;
+    case 'privacyFailed':
+      return yuyuSecurityText(strings.language).privacyFailed;
     case 'saveFailed':
       return yuyuSecurityText(strings.language).saveFailed;
     case 'error':
@@ -164,6 +166,17 @@ export struct SecuritySettings {
         this.toast(msg);
       }
     });
+  }
+
+  private async changeWindowPrivacy(on: boolean): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    try {
+      const outcome = await securityLock.setHideInRecents(on);
+      this.toast(securityOutcomeMessage(outcome, this.strings));
+    } finally {
+      this.busy = false;
+    }
   }
 
   private async changeVerification(full: boolean, next: boolean): Promise<void> {
@@ -406,7 +419,8 @@ export struct SecuritySettings {
                 .fontSize(scaledFont(16, this.store.textSizeIndex))
                 .fontColor(this.palette.ink)
                 .maxLines(1);
-              Text(this.strings.secHideRecentsSub)
+              Text(this.security.hideInRecents && !this.security.windowPrivacyApplied && !this.security.windowPrivacyFailed
+                ? yuyuSecurityText(this.strings.language).privacyPending : this.strings.secHideRecentsSub)
                 .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                 .lineHeight(scaledFont(17, this.store.textSizeIndex))
                 .fontColor(this.palette.ink3)
@@ -418,17 +432,19 @@ export struct SecuritySettings {
               Toggle({ type: ToggleType.Switch, isOn: this.security.hideInRecents })
                 .selectedColor(this.palette.switchOn)
                 .enabled(!this.busy)
-                .onChange((on: boolean) => {
-                  this.busy = true;
-                  void securityLock.setHideInRecents(on).then((outcome: AuthAttemptOutcome): void => {
-                    this.busy = false;
-                    this.toast(securityOutcomeMessage(outcome, this.strings));
-                  });
-                });
+                .onChange((on: boolean): void => { void this.changeWindowPrivacy(on); });
             }, (rev: number): string => `recents:${rev}`);
           }
           .width('100%')
           .padding({ left: 14, right: 14, top: 13, bottom: 13 });
+          if (this.security.windowPrivacyFailed) {
+            Row({ space: 12 }) {
+              Text(yuyuSecurityText(this.strings.language).privacyFailed)
+                .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2).layoutWeight(1);
+              Button(this.strings.retry).enabled(!this.busy)
+                .onClick((): void => { void this.changeWindowPrivacy(this.security.hideInRecents); });
+            }.width('100%').padding({ left: 14, right: 14, bottom: 12 });
+          }
         }
         .groupCard();
         this.SectionFooter(this.strings.secLocalOnlyFooter);

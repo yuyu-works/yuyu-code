@@ -760,3 +760,79 @@ test('the approval switch explains a failed read, retries it, and reports a reje
   assert.equal(page.notifState.prefs.requireAuthBeforeAllow, true);
   assert.deepEqual(messages, [yuyuSecurityText('en').saveFailed]);
 });
+
+test('window privacy waits for the system, reports an unapplied choice and retries without another preference write', async () => {
+  const { load, open, controls, textOn } = await import('../../../yuyu_kit/src/test/ets-page.mjs');
+  const { yuyuSecurityText } = await import('../main/ets/yuyu/YuyuSecurityText.ts');
+  const h = createSecurityLockHarness({});
+  const pending = Promise.withResolvers();
+  const modes = [];
+  let supported = false;
+  h.store.attachWindow({
+    async setWindowPrivacyMode(on) {
+      modes.push(on);
+      if (on && !supported) await pending.promise;
+    },
+  });
+  await new Promise(setImmediate);
+  assert.equal(h.store.snapshot().enabled, false);
+  const settled = [];
+  const saving = h.store.setHideInRecents(true).then(result => settled.push(result));
+  await new Promise(setImmediate);
+  assert.deepEqual(modes, [false, true]);
+  assert.deepEqual(settled, [], 'success waits for the active window');
+  pending.reject(new Error('unavailable'));
+  await saving;
+  assert.deepEqual(settled, ['privacyFailed']);
+  assert.equal(h.prefMap.get('hideInRecents'), true);
+  assert.equal(h.store.snapshot().hideInRecents, true);
+  assert.equal(h.store.snapshot().windowPrivacyApplied, false);
+  const { SecuritySettings } = load('pages/SecuritySettings.ets', {
+    ...securityModel, securityLock: h.store, yuyuSecurityText,
+    emptyNotificationSnapshot: () => ({ prefs: { requireAuthBeforeAllow: false } }),
+    providersThemesStrings: () => ({}), scaledFont: size => size,
+  });
+  const page = open(SecuritySettings, {
+    store: { textSizeIndex: 1 }, palette: {}, strings: { language: 'zh-CN', retry: '重试' }, security: h.store.snapshot(),
+  });
+  await new Promise(setImmediate);
+  page.security = h.store.snapshot();
+  assert.match(textOn(page), /这项还没生效/);
+  supported = true;
+  h.store.prefs.putSync = () => assert.fail('retry should use the saved choice');
+  controls(page).find(c => c.label === '重试').press();
+  await new Promise(setImmediate);
+  page.security = h.store.snapshot();
+  assert.equal(page.security.windowPrivacyApplied, true);
+  assert.equal(page.security.windowPrivacyFailed, false);
+  assert.doesNotMatch(textOn(page), /这项还没生效/);
+});
+
+test('a detached window cannot mark the current window as protected', async () => {
+  const h = createSecurityLockHarness({ hideInRecents: true });
+  const previous = Promise.withResolvers();
+  h.store.attachWindow({ setWindowPrivacyMode: () => previous.promise });
+  h.store.detachWindow();
+  h.store.attachWindow({ setWindowPrivacyMode: async () => { throw new Error('not supported'); } });
+  await new Promise(setImmediate);
+  previous.resolve();
+  await new Promise(setImmediate);
+  assert.equal(h.store.snapshot().windowPrivacyFailed, true);
+  assert.equal(h.store.snapshot().windowPrivacyApplied, false);
+});
+
+test('a rejected privacy change keeps the last confirmed window mode separate from the choice', async () => {
+  const h = createSecurityLockHarness({ hideInRecents: true });
+  h.store.attachWindow({
+    setWindowPrivacyMode(on) {
+      if (!on) throw new Error('unavailable');
+      return Promise.resolve();
+    },
+  });
+  await new Promise(setImmediate);
+  assert.equal(h.store.snapshot().windowPrivacyApplied, true);
+  assert.equal(await h.store.setHideInRecents(false), 'privacyFailed');
+  assert.equal(h.store.snapshot().hideInRecents, false);
+  assert.equal(h.store.snapshot().windowPrivacyApplied, true);
+  assert.equal(h.store.snapshot().windowPrivacyFailed, true);
+});
