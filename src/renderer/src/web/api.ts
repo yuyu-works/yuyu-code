@@ -3,6 +3,7 @@
 // what a browser can do itself. What needs the desktop app's own window is never offered: the
 // page hides it, and a call that comes anyway is refused.
 
+import { SUBSCRIPTION_NOTICES } from '@shared/subscription-expiry'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { DEFAULT_INBOX_DIR_NAME } from '@shared/settings'
 import { TEAM_INSTANCES } from '@shared/yuyu/features'
@@ -115,6 +116,7 @@ import {
 } from './media'
 import {
   browserNotifications,
+  commandOn,
   notifyAttention,
   notifyTest,
   type WebNotifyDeps,
@@ -264,10 +266,7 @@ async function done(call: Promise<unknown>): Promise<void> {
   await call
 }
 
-/** What a notification opens, on the other computer it came from. */
-export function commandOn(hostId: string, command: AppCommand): AppCommand {
-  return command.kind === 'open-session' ? { ...command, hostId } : command
-}
+export { commandOn }
 
 /** A host's connection state as a window's port reports it. */
 function portState(link: HostLink): PortConnectionState {
@@ -528,11 +527,13 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       return false
     }
   }
-  /**
-   * Tells the user what needs them, on the page's own host or on the other `hostId` names. The
-   * text is in the page's language already.
-   */
+  // Attention is already in the language of this page.
   const tell = (attention: HostAttention, hostId: string | null): void => {
+    if (
+      attention.kind === 'subscription-expiry' &&
+      (!SUBSCRIPTION_NOTICES || !attention.items?.length)
+    )
+      return
     const currentSettings = settings.current()
     const isPushed =
       document.visibilityState === 'hidden' &&
@@ -575,7 +576,6 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       for (const listener of notices) listener(notice)
     }
   }
-  // A host writes in its own language.
   const inPageLanguage = (sent: HostAttention): HostAttention =>
     alertText(sent, pageLocale(settings.current().general.language))
   adminEvent('attention', ({ attention }) => tell(inPageLanguage(attention), null))

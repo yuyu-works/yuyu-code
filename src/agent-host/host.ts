@@ -324,7 +324,7 @@ import {
 import { Diagnostics } from './diagnostics'
 import { isDiskFullError } from './disk-full'
 import { HostError, invalidParams, notFound, personalAgentV1DisabledError } from './errors'
-import { setLocale, t, tSettings, tSettingsEnglish } from './i18n'
+import { currentLocale, setLocale, t, tSettings, tSettingsEnglish } from './i18n'
 import { answerFileList, FilesService } from './files'
 import { statOutsidePath } from './outside-path'
 import { FilesWatches } from './files-watch'
@@ -745,6 +745,8 @@ import { sessionChangeRequests } from './host/session-changes'
 import { BridgeCalls } from './host/bridge-calls'
 import { McpProblems } from './host/mcp-problems'
 import { sessionOwnMcp } from './host/session-own-mcp'
+import { SUBSCRIPTION_NOTICES } from '@shared/subscription-expiry'
+import { SubscriptionNotices } from './subscription-notices'
 import { SubscriptionUses } from './host/subscription-use'
 import { IdleArchivePause, jsonFileSource } from './host/idle-archive-pause'
 import { type HostOptions, harnessesFolder, moveHarnessInstalls } from './host/options'
@@ -914,6 +916,7 @@ export class AgentHost {
   })
   /** What cloud sync covers and changed here; a quit has it told at once. */
   readonly syncedChanges: SyncedChanges
+  private subscriptionNotices?: SubscriptionNotices
   private readonly subscriptionUses = new SubscriptionUses({
     routines: () => this.routines.list(),
     bots: async () => (await this.bots.list()).bots,
@@ -3687,11 +3690,15 @@ export class AgentHost {
       status: (status) => {
         this.hub.broadcast({ type: 'agent.status', status })
         this.limitsNoticed(status)
+        this.subscriptionNotices?.changed()
         this.routines.limitsChanged(status.id)
         this.tasks?.recheck()
         this.scheduleActivity()
       },
-      removed: (agentId) => this.hub.broadcast({ type: 'agent.removed', agentId }),
+      removed: (agentId) => {
+        this.hub.broadcast({ type: 'agent.removed', agentId })
+        this.subscriptionNotices?.changed()
+      },
       processes: (processes) => this.reportProcesses(processes),
       trees: this.trees,
       authCommands: (commands) => options.send({ type: 'host:auth-commands', commands }),
@@ -6134,7 +6141,20 @@ export class AgentHost {
     await host.syncExternalMcp()
     host.sendServicePorts()
     await host.writeConnect()
+    if (SUBSCRIPTION_NOTICES) {
+      try {
+        host.subscriptionNotices = await SubscriptionNotices.load(options.userDataPath, {
+          statuses: () => host.agents.statuses(),
+          locale: () => (currentLocale() === 'zh-CN' ? 'zh-CN' : 'en'),
+          send: (notice) => host.attend({ type: 'host:attention', ...notice }),
+        })
+        host.agents.subscriptions.onRefused = (id) => host.subscriptionNotices?.refused(id)
+      } catch {
+        writeLog('warn', 'host', 'Could not load subscription reminders')
+      }
+    }
     options.send({ type: 'host:ready' })
+    host.subscriptionNotices?.changed()
     host.reminders.start()
     void host.subscriptionUses.start().catch((error: unknown) => {
       writeLog('warn', 'host', `Could not count what each agent runs: ${(error as Error).message}`)
@@ -9613,7 +9633,10 @@ export class AgentHost {
   power(state: 'suspend' | 'resume'): void {
     // While runs are held the schedule stays stopped, and goes on once they are released.
     if (state === 'suspend' || !this.folderChange.held) this.routines.power(state)
-    if (state === 'resume') this.reminders.store.woke()
+    if (state === 'resume') {
+      this.reminders.store.woke()
+      this.subscriptionNotices?.check()
+    }
     void this.bots.power(state).catch((error: unknown) => {
       writeLog('warn', 'bots', `Could not settle Bot work after ${state}: ${String(error)}`)
     })
@@ -11434,6 +11457,7 @@ export class AgentHost {
       this.autofix.beginShutdown()
       const log: LogFn = (level, message) => this.diagnostics.log(level, message)
       const teamStopped = this.teamIsolation.shutdown() // yuyu: ours
+      this.subscriptionNotices?.stop()
       const routinesSaved = this.routines.shutdown()
       this.webhookConnector.dispose()
       const botsSaved = this.bots.dispose()

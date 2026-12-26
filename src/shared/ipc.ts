@@ -360,6 +360,12 @@ export type AppCommand =
   | { kind: 'open-task'; taskId: string }
   | { kind: 'open-routines' }
   | { kind: 'open-usage' }
+  | {
+      kind: 'open-subscription'
+      agentId?: AgentId
+      hostId?: string | null
+      notice?: { title: string; body: string }
+    }
   | { kind: 'open-artifacts' }
   /** An artifact in its viewer, at a place in it, from a `yuyu://artifact/` deep link. */
   | { kind: 'open-artifact'; artifactId: string; place: ArtifactPlace | null }

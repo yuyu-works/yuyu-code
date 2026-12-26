@@ -1,3 +1,7 @@
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { expiryKey, expiryMessage } from '../agent-host/subscription-notices'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { DiscoveryRequestEvent } from '@shared/remote/discovery'
 import type { HostAttention } from '@shared/remote/host-admin'
@@ -40,7 +44,10 @@ class FakeBrowserWindow {
 class FakeNotification {
   static isSupported = () => true
   on = mockNotificationOn
-  show = mockNotificationShow
+  show(): void {
+    mockNotificationShow()
+    mockNotificationOn.mock.calls.findLast(([event]) => event === 'show')?.[1]()
+  }
   close = vi.fn()
 
   constructor(options?: unknown) {
@@ -66,6 +73,7 @@ vi.mock('./notification-sound', () => ({
 
 const { createDevToolsWindow, markPanel } = await import('./window')
 const {
+  DesktopExpiry,
   configureThemeSoundResolver,
   notifyAttention,
   notifyDiscovery,
@@ -548,4 +556,122 @@ describe('notification focus detection against auxiliary panel windows (#7516)',
     expect(mockNotificationShow).toHaveBeenCalledTimes(1)
     expect(mockNotificationOptions[0]).not.toHaveProperty('actions')
   })
+})
+
+it('merges two hosts after filtering receipts and keeps a late delivery quiet after restart', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'expiry-test-'))
+  const settings = settingsWith({ planLimits: false })
+  const a = { group: 'a'.repeat(32), key: '1'.repeat(32), agentId: 'codex' as const }
+  const b = { group: 'b'.repeat(32), key: '2'.repeat(32), agentId: 'codex~two' as const }
+  const other = { id: 'remote', name: 'Other' }
+  const make = () =>
+    new DesktopExpiry(
+      dir,
+      () => settings,
+      () => 'en',
+    )
+  try {
+    const first = make()
+    first.receive(expiryMessage([a], 'en'), null)
+    first.receive(expiryMessage([a, b], 'en'), other)
+    await first.flush()
+    expect(mockNotificationOptions).toMatchObject([{ title: '2 accounts need your attention' }])
+    const next = make()
+    next.receive(expiryMessage([b], 'en'), null)
+    next.receive(expiryMessage([a], 'en'), other)
+    await next.flush()
+    expect(mockNotificationShow).toHaveBeenCalledTimes(1)
+    const c = { ...a, key: '3'.repeat(32) }
+    next.receive(expiryMessage([c], 'en'), other)
+    settings.notifications.subscriptionExpiry = false
+    await next.flush()
+    expect(mockNotificationShow).toHaveBeenCalledTimes(1)
+    settings.notifications.subscriptionExpiry = true
+    next.receive(expiryMessage([c], 'en'), other)
+    await next.flush()
+    expect(mockNotificationShow).toHaveBeenCalledTimes(2)
+    expect(mockNotificationOptions[1]).toMatchObject({ title: expect.stringContaining('Other') })
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+it('checks a better date and explicit renewal on a connected host even when it sent no alert', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'expiry-hosts-'))
+  const group = expiryKey('profile', 'codex\n#workspace')
+  const day = '2026-12-29'
+  const reminder = expiryMessage(
+    [
+      {
+        group,
+        agentId: 'codex',
+        key: expiryKey(group, day, 7),
+        soon: { date: { day, source: 'user' }, days: 4, weekKey: expiryKey(group, day, 7) },
+      },
+    ],
+    'en',
+  )
+  const remote = {
+    id: 'codex',
+    harnessId: 'codex',
+    limits: [],
+    account: { kind: 'account', label: 'Plus', email: null, id: 'workspace' },
+    subscription: { date: { day: '2027-01-29', source: 'exact' }, renews: false, renewsSet: true },
+  }
+  try {
+    const desktop = new DesktopExpiry(dir, settingsWith, () => 'en')
+    desktop.connect(
+      { agentStatuses: async () => [] },
+      { openHosts: () => ['remote'], call: async () => [remote] },
+    )
+    desktop.receive(reminder, null)
+    await desktop.flush()
+    expect(mockNotificationShow).not.toHaveBeenCalled()
+    remote.subscription.date.day = day
+    remote.subscription.renews = true
+    await desktop.flush()
+    expect(mockNotificationShow).not.toHaveBeenCalled()
+    remote.subscription.renews = false
+    await desktop.flush()
+    expect(mockNotificationShow).toHaveBeenCalledOnce()
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+it('records only a shown reminder and keeps the remote agent target in a focused window', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'expiry-retry-'))
+  try {
+    const remote = { id: 'remote', name: 'Studio' }
+    const desktop = new DesktopExpiry(dir, settingsWith, () => 'en')
+    const reminder = expiryMessage(
+      [{ group: 'a'.repeat(32), key: 'c'.repeat(32), agentId: 'codex' }],
+      'en',
+    )
+    mockNotificationShow.mockImplementationOnce(() => {
+      mockNotificationOn.mock.calls.findLast(([event]) => event === 'failed')?.[1](
+        {},
+        'unavailable',
+      )
+    })
+    desktop.receive(reminder, remote)
+    await desktop.flush()
+    const window = new FakeBrowserWindow()
+    FakeBrowserWindow.focused = window
+    desktop.receive(reminder, remote)
+    await desktop.flush()
+    expect(window.webContents.send).toHaveBeenCalledWith(
+      'app:command',
+      expect.objectContaining({
+        kind: 'open-subscription',
+        hostId: 'remote',
+        agentId: 'codex',
+        notice: expect.objectContaining({ title: expect.stringContaining('Studio') }),
+      }),
+    )
+    await desktop.flush()
+    expect(window.webContents.send).toHaveBeenCalledOnce()
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 })

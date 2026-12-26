@@ -1,4 +1,13 @@
 import { Notification, type BrowserWindow } from 'electron'
+import type { Locale } from '@shared/locale'
+import type { ExpiryAttention, ExpiryItem } from '@shared/subscription-expiry'
+import { ExpiryReceipts, readExpiryItems } from '../agent-host/host/subscription-receipts'
+import { planAccountKeys } from '@shared/plan-accounts'
+import { acrossComputers, isCalendarDay, type AgentSubscription } from '@shared/agent-subscription'
+import { toTrayHostAgent } from './tray-host-agents'
+import type { AgentHost } from './agent-host'
+import type { HostSessions } from './host-sessions'
+import { expiryKey, expiryMessage } from '../agent-host/subscription-notices'
 import type { HostEvent } from '@shared/agent-host'
 import { hidesText } from '@shared/hidden-text'
 import type { HostToMain } from '@shared/host-control'
@@ -154,27 +163,41 @@ export function notifyAttention(
   settings: SettingsFile,
   allowOnce: (sessionId: string, requestId: string, optionId: string) => boolean,
   host: AttentionHost | null = null,
-): void {
+  multipleHosts = false,
+  presented?: (ok: boolean) => void,
+): boolean {
   const target = attentionTarget(message)
   if (!target) {
     log.warn('Ignored a malformed attention message')
-    return
+    return false
   }
-  if (!settings.notifications[attentionSetting(message)]) return
+  if (!settings.notifications[attentionSetting(message)]) return false
   const title = host
     ? t('notifications.onHost', { host: host.name, title: message.title })
     : message.title
+  const command =
+    target.command.kind === 'open-subscription' && !multipleHosts
+      ? { ...target.command, hostId: host?.id ?? null }
+      : target.command
   const window = focusedAppWindow()
   if (window) {
+    if (command.kind === 'open-subscription') {
+      sendEvent(liveContents(window), 'app:command', {
+        ...command,
+        notice: attentionText({ ...message, title }),
+      })
+      presented?.(true)
+      return true
+    }
     const notice = attentionNotice(message, title)
     if (notice) sendEvent(liveContents(window), 'app:attention', notice)
     playScenarioSound(attentionSoundScenario(message), settings, { focused: true })
-    return
+    return Boolean(notice)
   }
-  playScenarioSound(attentionSoundScenario(message), settings, { focused: false })
-  if (!Notification.isSupported()) return
+  const expiry = message.kind === 'subscription-expiry'
+  if (!expiry) playScenarioSound(attentionSoundScenario(message), settings, { focused: false })
+  if (!Notification.isSupported()) return false
 
-  const { command } = target
   // Agent ids repeat across hosts, so a pause on one never replaces another's.
   const key = host ? `${host.id}:${target.key}` : target.key
   const reminder = attentionReminder(message)
@@ -192,8 +215,12 @@ export function notifyAttention(
       background > 0
         ? t('notifications.stillRunning', { count: background, body: text.body })
         : text.body,
-    // Custom per-scenario audio plays through notificationSoundPlayer; keep OS chime silent.
-    silent: true,
+    // Use the OS channel for expiry sounds so system Focus also silences them.
+    silent:
+      !expiry ||
+      !resolveNotificationSound(settings.notifications, attentionSoundScenario(message), {
+        focused: false,
+      }),
     ...(answer
       ? {
           actions: [
@@ -213,7 +240,9 @@ export function notifyAttention(
   const forget = (): void => {
     if (shown.get(key) === notification) shown.delete(key)
   }
+  if (presented) notification.on('show', () => presented(true))
   notification.on('click', () => {
+    presented?.(true)
     forget()
     sendCommand(command)
   })
@@ -231,13 +260,18 @@ export function notifyAttention(
       allowOnce(message.sessionId, answer.requestId, answer.optionId)
     if (!allowed) sendCommand(command)
   })
-  notification.on('close', forget)
-  notification.on('failed', (_, error) => {
+  notification.on('close', () => {
+    presented?.(false)
     forget()
-    log.warn(`Notification failed: ${error}`)
+  })
+  notification.on('failed', (_, error) => {
+    presented?.(false)
+    forget()
+    log.warn(expiry ? 'Subscription notification failed' : `Notification failed: ${error}`)
   })
   shown.set(key, notification)
   notification.show()
+  return true
 }
 
 /** A session's reminder was handled or put off, on whichever computer: its notification goes. */
@@ -460,4 +494,147 @@ export function notifyTest(settings: SettingsFile): boolean {
   notification.on('failed', (_, error) => log.warn(`Test notification failed: ${error}`))
   notification.show()
   return true
+}
+
+/** Host snapshots can overlap. Filter the individual reminders before choosing the click target. */
+export class DesktopExpiry {
+  private readonly receipts: ExpiryReceipts
+  private readonly sources = new Map<
+    string | null,
+    { host: AttentionHost | null; items: ExpiryItem[] }
+  >()
+  private timer?: NodeJS.Timeout
+  private revision = 0
+  private readonly pending = new Set<string>()
+  private profiles?: () => Promise<unknown[]>
+
+  constructor(
+    folder: string,
+    private readonly settings: () => SettingsFile,
+    private readonly locale: () => Locale,
+  ) {
+    this.receipts = new ExpiryReceipts(folder, 'desktop')
+  }
+
+  // A host that knows a later renewal or an explicit opt-in may have no alert of its own.
+  connect(
+    local: Pick<AgentHost, 'agentStatuses'>,
+    remote: Pick<HostSessions, 'openHosts' | 'call'>,
+  ): void {
+    this.profiles = async () => {
+      const other = remote.openHosts()
+      if (!other.length) return []
+      const reads = [
+        local.agentStatuses(),
+        ...other.map((id) => remote.call(id, 'agents.list', undefined)),
+      ]
+      const found: unknown[] = []
+      const done = Promise.allSettled(
+        reads.map(async (read) => {
+          const agents = await read
+          if (Array.isArray(agents)) found.push(...agents)
+        }),
+      )
+      // An offline computer cannot hold up a local reminder.
+      let timeout: NodeJS.Timeout | undefined
+      await Promise.race([
+        done,
+        new Promise<void>((resolve) => {
+          timeout = setTimeout(resolve, 1000)
+        }),
+      ])
+      clearTimeout(timeout)
+      return found
+    }
+  }
+
+  receive(message: ExpiryAttention, host: AttentionHost | null): void {
+    const items = readExpiryItems(message)
+    if (!items) return
+    this.sources.set(host?.id ?? null, { host, items })
+    this.changed()
+  }
+
+  ended(hostId: string): void {
+    if (this.sources.delete(hostId)) this.changed()
+  }
+
+  changed(): void {
+    this.revision++
+    if (this.timer) clearTimeout(this.timer)
+    this.timer = setTimeout(() => {
+      void this.flush().catch(() => log.warn('Could not record a subscription notification'))
+    }, 250)
+  }
+
+  async flush(): Promise<void> {
+    clearTimeout(this.timer)
+    const revision = this.revision
+    if (!this.settings().notifications.subscriptionExpiry || !(await this.receipts.ready())) return
+    const sources = [...this.sources.values()]
+    let items = this.receipts.unseen(
+      'desktop',
+      sources.flatMap((source) => source.items),
+    )
+    if (this.profiles && items.some((item) => item.soon)) {
+      items = stillDue(items, await this.profiles())
+    }
+    const settings = this.settings()
+    if (!items.length || revision !== this.revision || !settings.notifications.subscriptionExpiry)
+      return
+    items = items.filter((item) => !this.pending.has(item.key))
+    if (!items.length) return
+    const origins = sources.filter((source) => source.items.some((item) => items.includes(item)))
+    const host = origins.length === 1 ? origins[0]!.host : null
+    const message = expiryMessage(items, this.locale())
+    const shown = Promise.withResolvers<boolean>()
+    for (const item of items) this.pending.add(item.key)
+    try {
+      if (!notifyAttention(message, settings, () => false, host, origins.length > 1, shown.resolve))
+        return
+      if (await shown.promise) await this.receipts.accepted('desktop', items)
+    } finally {
+      for (const item of items) this.pending.delete(item.key)
+    }
+  }
+}
+
+function stillDue(items: ExpiryItem[], profiles: unknown[]): ExpiryItem[] {
+  const agents = profiles.flatMap((raw) => {
+    const agent = toTrayHostAgent(raw)
+    if (!agent || agent.officialDisabled) return []
+    const status = raw as {
+      subscription?: AgentSubscription
+      disabled?: boolean
+      registered?: boolean
+    }
+    const sub = status.subscription
+    if (status.disabled || status.registered === false || !sub || typeof sub.renews !== 'boolean')
+      return []
+    if (
+      sub.date &&
+      (!isCalendarDay(sub.date.day) ||
+        !['user', 'exact', 'estimated'].includes(sub.date.source) ||
+        (sub.date.checkedAt !== undefined && !Number.isFinite(sub.date.checkedAt)))
+    )
+      return []
+    return [{ ...agent, subscription: sub }]
+  })
+  const keys = planAccountKeys(agents)
+  const known = new Map<string, AgentSubscription[]>()
+  for (const agent of agents) {
+    const key = keys.of(agent)
+    if (!key) continue
+    for (const alias of [key, ...keys.aliases(key)]) {
+      const group = expiryKey('profile', alias)
+      known.set(group, [...(known.get(group) ?? []), agent.subscription])
+    }
+  }
+  return items.filter(({ group, soon }) => {
+    const all = known.get(group)
+    if (!soon || !all) return true
+    if (all.some((sub) => sub.stopped)) return false
+    const best = acrossComputers([...all, { date: soon.date, renews: false }])!
+    return !best.renews && best.date?.day === soon.date.day
+  })
 }

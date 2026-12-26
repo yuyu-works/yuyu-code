@@ -1,3 +1,5 @@
+import type { ExpiryItem } from '@shared/subscription-expiry'
+import { expiryMessage } from '../agent-host/subscription-notices'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { HostActivitySnapshot } from '@shared/host-control'
 import {
@@ -1290,5 +1292,92 @@ describe('Notifier foreground and background suppression', () => {
     })
     expect(legacy).toMatchObject({ inFront: true, devices: ['phone'] })
     expect(legacy?.localInFront).toBeUndefined()
+  })
+})
+
+describe('subscription notifications', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('releases a rejected delivery for a later retry', async () => {
+    vi.useFakeTimers()
+    const phone = makeDevice()
+    const jobs: PushJob[] = []
+    const notifier = new Notifier({
+      devices: () => [phone],
+      showing: () => false,
+      mergeMs: 10,
+      send: (job) => jobs.push(job),
+    })
+    const item = { group: 'c'.repeat(32), key: 'd'.repeat(32), agentId: 'codex' as const }
+    notifier.attention(parseAttention(expiryMessage([item], 'en'))!)
+    await vi.advanceTimersByTimeAsync(10)
+    expect(jobs).toHaveLength(1)
+    notifier.notSent(jobs[0]!)
+    notifier.deviceChanged()
+    await vi.advanceTimersByTimeAsync(10)
+    expect(jobs).toHaveLength(2)
+    notifier.accepted(jobs[1]!)
+    notifier.deviceChanged()
+    await vi.advanceTimersByTimeAsync(10)
+    expect(jobs).toHaveLength(2)
+    notifier.stop()
+  })
+
+  it('checks each device again after the delay, groups only unseen items and withdraws by tag', async () => {
+    vi.useFakeTimers()
+    const phone = makeDevice()
+    const other = makeDevice({ choices: { ...DEFAULT_CHOICES, onlyAway: true } }, 'other')
+    const jobs: PushJob[] = []
+    const notifier = new Notifier({
+      devices: () => [phone, other],
+      showing: () => false,
+      send: (job) => {
+        jobs.push(job)
+        notifier.accepted(job)
+      },
+      mergeMs: 10,
+    })
+    const one = { group: 'a'.repeat(32), key: 'b'.repeat(32), agentId: 'codex' as const }
+    const two = { group: 'c'.repeat(32), key: 'd'.repeat(32), agentId: 'codex~two' as const }
+    const tell = (...items: ExpiryItem[]) =>
+      notifier.attention(parseAttention(expiryMessage(items, 'en'))!)
+    notifier.setPresent(true)
+    tell(one)
+    phone.push.choices.subscriptionExpiry = false
+    await vi.advanceTimersByTimeAsync(10)
+    expect(jobs).toEqual([])
+    phone.push.choices.subscriptionExpiry = true
+    tell(one)
+    tell()
+    await vi.advanceTimersByTimeAsync(10)
+    expect(jobs).toEqual([])
+    tell(one)
+    await vi.advanceTimersByTimeAsync(10)
+    expect(jobs).toHaveLength(1)
+    expect(jobs[0]).toMatchObject({
+      deviceId: 'phone',
+      event: { kind: 'subscription-expiry', level: 'stopped', key: one.key, agentId: 'codex' },
+    })
+    tell(one, two)
+    notifier.setPresent(false)
+    await vi.advanceTimersByTimeAsync(10)
+    expect(jobs).toHaveLength(3)
+    expect(jobs.find((job) => job.deviceId === 'other')).toMatchObject({
+      event: { keys: [one.key, two.key] },
+    })
+    expect(jobs.filter((job) => job.deviceId === 'phone')[1]).toMatchObject({
+      event: { key: two.key, agentId: two.agentId },
+    })
+    tell(one, two)
+    await vi.advanceTimersByTimeAsync(10)
+    expect(jobs).toHaveLength(3)
+    tell()
+    expect(jobs.slice(3).map((job) => job.type === 'background' && job.event)).toEqual(
+      Array(3).fill({ kind: 'withdraw' }),
+    )
+    expect(notifier.isJobValid(jobs[0]!)).toBe(false)
+    notifier.stop()
   })
 })

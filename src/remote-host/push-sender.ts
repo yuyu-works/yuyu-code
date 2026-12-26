@@ -4,6 +4,8 @@
 // replaces one still waiting; a gateway or network that fails is tried again later. The log says
 // which device and why, never the content, the tokens or the target.
 
+import type { Locale } from '@shared/locale'
+import { templateText } from '@shared/template-text'
 import type { NotificationTemplates } from '@shared/message-templates'
 import {
   LIVE_ACTIVITY_V1,
@@ -77,6 +79,8 @@ export const LIMIT_ACTIVITY_STALE_S = 30 * 60
 /** Chooses the APNs expiration window in seconds for an alert event. */
 export function alertTtlSeconds(event: PushEvent): number {
   switch (event.kind) {
+    case 'subscription-expiry':
+      return event.level === 'stopped' ? IMPORTANT_ALERT_TTL_S : TURN_ALERT_TTL_S
     case 'turn-ended':
     case 'routine-ended':
     case 'device-joined':
@@ -123,7 +127,21 @@ export function activityStaleSeconds(
 /** Which of a device's tokens a push went to, which Apple may say is gone. */
 export type PushTokenKind = 'device' | 'activity-start' | 'activity-update'
 
+export function privatePushText(
+  event: PushEvent,
+  locale: Locale = 'en',
+): { title?: string; body?: string } {
+  if (event.kind !== 'subscription-expiry') return {}
+  return {
+    title: templateText({ key: 'attention.expiry.privateTitle' }, locale)!,
+    body: templateText({ key: 'attention.expiry.privateBody' }, locale)!,
+  }
+}
+
 export interface PushSenderOptions {
+  locale?(): Locale
+  accepted?(job: PushJob): void
+  notSent?(job: PushJob): void
   /** The gateway's origin. */
   url: string
   key: RelayKey
@@ -255,6 +273,8 @@ export class PushSender {
   /** Queues a push for its device; the token it goes to is the one the device has now. */
   send(job: PushJob): void {
     const notifyStartNotSent = (): void => {
+      if (job.type === 'alert' && job.event.kind === 'subscription-expiry')
+        this.options.notSent?.(job)
       if (job.type === 'activity' && job.action === 'start') {
         this.options.activityStartNotSent?.(job)
       }
@@ -418,6 +438,14 @@ export class PushSender {
     } finally {
       if (this.active.get(deviceId) === entry) this.active.delete(deviceId)
       if (
+        !entry.cancelled &&
+        !entry.delivered &&
+        entry.job.type === 'alert' &&
+        entry.job.event.kind === 'subscription-expiry'
+      ) {
+        this.options.notSent?.(entry.job)
+      }
+      if (
         !this.stopped &&
         entry.job.type === 'activity' &&
         entry.job.action === 'start' &&
@@ -475,6 +503,13 @@ export class PushSender {
     })
     const headers = await pushRequestHeaders(key, url, hostId, body, accessToken)
     if (entry.cancelled || this.stopped) return { retry: false }
+    if (
+      entry.job.type === 'alert' &&
+      entry.job.event.kind === 'subscription-expiry' &&
+      (this.options.shouldSend?.(entry.job, this.now() - entry.queuedAt) === false ||
+        device.push.choices.details !== this.options.device(deviceId)?.push.choices.details)
+    )
+      return { retry: false }
     const sentAt = this.now()
     entry.uncertainDelivery = true
     const response = await this.fetch(`${url}${PUSH_PATH}`, {
@@ -485,6 +520,7 @@ export class PushSender {
     })
     if (response.ok) {
       entry.delivered = true
+      this.options.accepted?.(entry.job)
       entry.uncertainDelivery = false
       const acceptedAt = this.now()
       const timing = {
@@ -565,7 +601,7 @@ export class PushSender {
         const unsaid = withoutAllowing(event)
         const text = details
           ? { title: clip(job.title, MAX_PUSH_TITLE), body: clip(job.body, MAX_PUSH_BODY_TEXT) }
-          : {}
+          : privatePushText(event, this.options.locale?.())
         const said = job.body.length > MAX_PUSH_BODY_TEXT ? unsaid : event
         // The parts repeat the text, so they go first where both do not fit. A text too long once
         // sealed goes without it, as with details off.

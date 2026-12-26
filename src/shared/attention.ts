@@ -9,6 +9,7 @@ import { isNotificationSoundScenario, type NotificationSoundScenario } from './n
 import type { PlanLimitNoticeLevel } from './plan-limits'
 import type { HostAttention } from './remote/host-admin'
 import type { SettingsFile } from './settings'
+import { validExpiryEvent } from './subscription-expiry'
 import { cutText } from './whole-text'
 
 /** Boolean notification toggle keys on `SettingsFile['notifications']`. */
@@ -25,6 +26,7 @@ export const ATTENTION_SETTING = {
   'routine-ended': 'routines',
   'routine-paused': 'routines',
   'plan-limit': 'planLimits',
+  'subscription-expiry': 'subscriptionExpiry',
   'task-needs-you': 'permission',
   'task-ended': 'turnEnded',
 } as const satisfies Record<HostAttention['kind'], NotificationToggleKey>
@@ -77,6 +79,16 @@ export function attentionTarget(
     return null
   }
   if (typeof message.title !== 'string' || typeof message.body !== 'string') return null
+  if (message.kind === 'subscription-expiry') {
+    if (!validExpiryEvent(message)) return null
+    return {
+      key: 'subscription:' + message.key,
+      command: {
+        kind: 'open-subscription',
+        ...(message.agentId ? { agentId: message.agentId } : {}),
+      },
+    }
+  }
   if (message.kind === 'plan-limit') {
     if (!isId(message.agentId) || !isId(message.key)) return null
     if (!PLAN_LIMIT_LEVELS.includes(message.level)) return null
@@ -246,6 +258,8 @@ export function attentionSoundScenario(message: HostAttention): NotificationSoun
       return 'error'
     case 'routine-ended':
       return 'subtask'
+    case 'subscription-expiry':
+      return message.level === 'stopped' ? 'error' : 'turnEnded'
     case 'plan-limit':
       return message.level === 'reached' ? 'error' : 'turnEnded'
     case 'turn-ended':
