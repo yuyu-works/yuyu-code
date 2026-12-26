@@ -99,7 +99,7 @@ import com.anzhiyu.yuyucode.android.ui.marketplace.ThemeHomeScreen
 import com.anzhiyu.yuyucode.android.ui.marketplace.PluginHomeScreen
 import com.anzhiyu.yuyucode.android.ui.marketplace.WorkflowDetailScreen
 import com.anzhiyu.yuyucode.android.ui.plugins.PluginPanelScreen
-import com.anzhiyu.yuyucode.android.ui.projects.ProjectPageScreen
+import com.anzhiyu.yuyucode.android.ui.home.cards.ProjectListRoute
 import com.anzhiyu.yuyucode.android.ui.projects.ProjectWorktreeSettingsScreen
 import com.anzhiyu.yuyucode.android.ui.projects.ProjectWorktreesScreen
 import com.anzhiyu.yuyucode.android.ui.remotedesktop.RemoteDesktopScreen
@@ -621,7 +621,7 @@ fun SecondaryRouteHost(
         is AppRoute.Project -> {
             val host = resolveHost(route.hostId)
             if (host != null) {
-                ProjectPageScreen(
+                ProjectListRoute(
                     app = app,
                     host = host,
                     initialPath = route.path,
@@ -636,7 +636,7 @@ fun SecondaryRouteHost(
         is AppRoute.NoProject -> {
             val host = resolveHost(route.hostId)
             if (host != null) {
-                ProjectPageScreen(
+                ProjectListRoute(
                     app = app,
                     host = host,
                     initialPath = null,
