@@ -118,7 +118,7 @@ export interface WebhookSessionsHost {
   hasSlot(bot: Bot): boolean
   /** Whether work at `level` must wait for a free slot, or for other work in its folder. */
   mustWait(bot: Bot, request: BotRequest, level: BotGrantLevel, at: number): boolean
-  assertQueueRoom(bot: Bot): void
+  assertQueueRoom(bot: Bot, except?: string): void
   assertQuota(bot: Bot, request: BotRequest): Promise<void>
   open(
     bot: Bot,
@@ -232,6 +232,7 @@ export function parseWebhookSessionsState(raw: unknown): WebhookSessionsState | 
 }
 
 type Settle = {
+  answered?: true
   resolve: (outcome: WebhookCallOutcome) => void
   reject: (error: unknown) => void
 }
@@ -284,12 +285,12 @@ export class WebhookSessions {
    * Keyed conversations waiting for a Bot slot: at most one per key, excluding keys whose own work
    * is still open (running or already counted in the ledger queue) or currently starting a call.
    */
-  waitingCount(botId: string): number {
+  waitingCount(botId: string, except?: string): number {
     const state = this.bots.get(botId)
     if (!state) return 0
     let count = 0
     for (const session of state.sessions) {
-      if (session.waiting.length === 0) continue
+      if (session.requestId === except || session.waiting.length === 0) continue
       if (session.waiting.some((call) => this.starting.has(call))) continue
       const request = session.requestId ? this.host.request(session.requestId) : undefined
       if (request && isOpen(request)) continue
@@ -395,6 +396,13 @@ export class WebhookSessions {
       return await Promise.race([settled, inLine])
     } finally {
       this.callers.delete(call)
+    }
+  }
+
+  /** The connector got an early answer while the session was being checked. */
+  answered(deliveryId: string): void {
+    for (const [call, caller] of this.callers) {
+      if (call.deliveryId === deliveryId) caller.answered = true
     }
   }
 
@@ -569,12 +577,18 @@ export class WebhookSessions {
           }
         } else {
           const fit = await this.fit(bot, hook, allowed, session, request, call)
-          if (this.host.disposed() || fit === 'wait') return
+          if (this.host.disposed()) return
           // What was read may be from before a change of the settings or of the work.
           if (this.host.bot(botId) !== bot) continue
           if (isOpen(request) || this.host.settling(request)) return
+          if (
+            fit === 'wait' ||
+            (fit !== 'new' && this.host.mustWait(bot, request, fit.level, call.at))
+          ) {
+            if (this.leaveWaiting(bot, session, call)) return
+            continue
+          }
           if (fit !== 'new') {
-            if (this.host.mustWait(bot, request, fit.level, call.at)) return
             try {
               await this.host.assertQuota(bot, request)
             } catch (error) {
@@ -583,9 +597,15 @@ export class WebhookSessions {
             }
             if (this.host.bot(botId) !== bot || isOpen(request)) continue
             // Other work may have taken the free slot, or the folder, while the quota was read.
-            if (this.host.mustWait(bot, request, fit.level, call.at)) return
+            if (this.host.mustWait(bot, request, fit.level, call.at)) {
+              if (this.leaveWaiting(bot, session, call)) return
+              continue
+            }
             const taken = await this.follow(bot, hook, session, request, call, fit.level)
-            if (taken === 'wait') return
+            if (taken === 'wait') {
+              if (this.leaveWaiting(bot, session, call)) return
+              continue
+            }
             if (taken === 'yes') {
               await this.enforce(botId, session)
               continue
@@ -597,6 +617,19 @@ export class WebhookSessions {
       }
       await this.open(bot, hook, session, request, call)
       await this.enforce(botId, session)
+    }
+  }
+
+  /** Only a caller still awaiting its answer can be refused a place in the Bot's line. */
+  private leaveWaiting(bot: Bot, session: WebhookKeySession, call: WebhookWaitingCall): boolean {
+    const caller = this.callers.get(call)
+    if (!caller || caller.answered) return true
+    try {
+      this.host.assertQueueRoom(bot, session.requestId ?? undefined)
+      return true
+    } catch (error) {
+      this.refuse(bot, session, call, error)
+      return false
     }
   }
 

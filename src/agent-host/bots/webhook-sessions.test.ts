@@ -722,6 +722,27 @@ describe('webhook calls with a key', () => {
     await vi.waitFor(() => expect(sent.map((item) => item.sessionId)).toEqual([first]))
   })
 
+  it('counts returning keys that cannot start even with free slots', async () => {
+    const { botId, hookId } = await botWith()
+    for (let i = 0; i <= BOT_QUEUE_MAX; i++) {
+      await send(hookId, { sessionKey: String(i), n: 1 })
+      await finish(created[i]!.sessionId)
+    }
+    const probe = vi.spyOn(
+      manager as unknown as { readWorkStateProbe(): Promise<{ kind: 'offline'; message: string }> },
+      'readWorkStateProbe',
+    )
+    probe.mockResolvedValue({ kind: 'offline', message: 'Offline' })
+    const next = (i: number) =>
+      send(hookId, { sessionKey: String(i), n: 2 }, { 'x-kettu-delivery': String(i) })
+    for (let i = 0; i < BOT_QUEUE_MAX; i++) expect(await next(i)).toEqual(ACCEPTED)
+    expect(await next(BOT_QUEUE_MAX)).toEqual({ status: 'rate_limited' })
+    expect((await manager.get(botId)).webhookDeliveries?.[0]?.cause).toBe('queue_full')
+    probe.mockRestore()
+    expect(await next(BOT_QUEUE_MAX)).toEqual(ACCEPTED)
+    expect(sent.some((item) => item.sessionId === created[BOT_QUEUE_MAX]!.sessionId)).toBe(true)
+  })
+
   it('waits again when other work took the free slot while the quota was read', async () => {
     const { hookId } = await botWith({}, { maxConcurrent: 1 })
     await send(hookId, { sessionKey: 'c1', n: 1 })

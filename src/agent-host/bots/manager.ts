@@ -13312,7 +13312,7 @@ export class BotManager {
   }
 
   /** How many non-owner requests and keyed webhook calls wait in line for this Bot. */
-  private queuedCount(botId: string): number {
+  private queuedCount(botId: string, except?: string): number {
     let count = 0
     for (const r of this.requests.values()) {
       if (
@@ -13325,7 +13325,7 @@ export class BotManager {
         count++
       }
     }
-    return count + this.webhookSessions.waitingCount(botId)
+    return count + this.webhookSessions.waitingCount(botId, except)
   }
 
   /** Checks queue room before asking the user for a grant card when the work would have to wait. */
@@ -13362,9 +13362,9 @@ export class BotManager {
   }
 
   /** Refuses non-owner work that would wait in a Bot's line once the line is full. */
-  private assertQueueRoom(bot: Bot, turnOrigin: TurnOrigin | undefined): void {
+  private assertQueueRoom(bot: Bot, turnOrigin: TurnOrigin | undefined, except?: string): void {
     if (mayReadOwnWork(turnOrigin)) return
-    if (this.queuedCount(bot.id) < BOT_QUEUE_MAX) return
+    if (this.queuedCount(bot.id, except) < BOT_QUEUE_MAX) return
     throw new HostError(
       'conflict',
       t('bot.work.queueFull', { name: bot.name, max: BOT_QUEUE_MAX }),
@@ -16939,7 +16939,10 @@ export class BotManager {
       })
     let timer: ReturnType<typeof setTimeout> | undefined
     const deadline = new Promise<WebhookAnswer>((resolve) => {
-      timer = setTimeout(() => resolve({ status: 'accepted' }), WEBHOOK_ANSWER_MS)
+      timer = setTimeout(() => {
+        this.webhookSessions.answered(call.deliveryId)
+        resolve({ status: 'accepted' })
+      }, WEBHOOK_ANSWER_MS)
       timer.unref?.()
     })
     let answer: WebhookAnswer
@@ -17204,7 +17207,7 @@ export class BotManager {
         !this.hasConcurrencySlot(bot) ||
         this.writerAhead({ ...request, level }) !== null ||
         this.earlierWorkReady(bot, at),
-      assertQueueRoom: (bot) => this.assertQueueRoom(bot, 'outside'),
+      assertQueueRoom: (bot, except) => this.assertQueueRoom(bot, 'outside', except),
       assertQuota: (bot, request) =>
         this.assertUnattendedPlanQuota(
           bot,
