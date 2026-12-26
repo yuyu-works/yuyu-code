@@ -193,34 +193,40 @@
           id: "art_qa_late", title: "QA Late", project: web, session: .grid, version: 1, ago: 4,
           files: [
             "index.html": """
-              <body><script>
-              setTimeout(() => {
-                const image = new Image()
-                image.onload = () => document.body.append(image, 'LATE 1806')
-                image.src = 'assets/late.svg'
-              }, 1300)
-              </script></body>
-              """,
+            <body><script>
+            setTimeout(() => {
+              const image = new Image()
+              image.onload = () => document.body.append(image, 'LATE 1806')
+              image.src = 'assets/late.svg'
+            }, 1300)
+            </script></body>
+            """,
             "assets/late.svg": """
-              <svg xmlns="http://www.w3.org/2000/svg" width="240" height="150">
-                <path fill="navy" d="M20 150V98h42v52 M90 150V20h42v130 M160 150V48h42v102"/>
-              </svg>
-              """,
+            <svg xmlns="http://www.w3.org/2000/svg" width="240" height="150">
+              <path fill="navy" d="M20 150V98h42v52 M90 150V20h42v130 M160 150V48h42v102"/>
+            </svg>
+            """,
           ]),
         Item(
           id: "art_qa_auto", title: "QA 390x844", project: web, session: .grid, version: 1, ago: 4,
-          pages: 2, files: ["index.html": """
+          pages: 2,
+          files: [
+            "index.html": """
             <style>section{display:flex;flex-direction:column;justify-content:space-between;
             width:390px;height:844px;background:#d7efff}</style>
             <body><section data-page="A">A<span>QA-FOOTER-A</span></section>
             <section data-page="B">B<span>QA-FOOTER-B</span></section></body>
-            """]),
+            """
+          ]),
         Item(
           id: "art_qa_scoped", title: "QA Selected", project: web, session: .grid, version: 1, ago: 4,
-          pages: 2, files: ["index.html": """
+          pages: 2,
+          files: [
+            "index.html": """
             <body><section data-page="A">QA-SELECTED</section>
             <section data-page="B" aria-busy="true">B<img src="missing.png"></section></body>
-            """]),
+            """
+          ]),
         Item(
           id: "art_qa_navigation", title: "QA Navigate", project: web, session: .grid, version: 2, ago: 4,
           files: [

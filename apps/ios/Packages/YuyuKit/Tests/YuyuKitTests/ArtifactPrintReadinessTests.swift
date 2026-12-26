@@ -29,7 +29,7 @@
         })()
         if (requireLateImage && !(document.body.innerText.includes('LATE') && document.images[0]?.naturalWidth))
           return [-1]
-        return result === true ? [] : result
+        return result
         """
       let arguments: [String: Any] = [
         "group": group, "index": index, "noFrames": noFrames, "requireLateImage": requireLateImage,
@@ -99,8 +99,15 @@
       let html = """
         <body><div data-page-group>
           <section data-page style="width:390px;height:844px">A<div style="margin-top:790px">Footer</div></section>
-          <section data-page aria-busy="true"><img src="data:image/png,broken"><canvas></canvas>
-          <script>setInterval(() => document.querySelector('canvas').title = Date.now(), 30)</script></section>
+          <section data-page aria-busy="true"><img><img src="data:image/png,broken"><canvas></canvas>
+          <script>
+          const hidden = document.querySelector('canvas')
+          hidden.animate([{opacity:0},{opacity:1}], 60000)
+          setInterval(() => hidden.title = Date.now(), 30)
+          const font = new FontFace('Hidden', 'url(data:font/woff2,broken)')
+          document.fonts.add(font)
+          font.load().catch(() => {})
+          </script></section>
         </div></body>
         """
       #expect(try await probe(html, group: 1, index: 1) == [0, 0, 390, 844])
@@ -112,6 +119,9 @@
       let broken = "<img loading='lazy' src='data:image/png,broken'>"
       await #expect(throws: HostRequestError.self) {
         _ = try await probe("<body><div data-page>A</div><div data-page>B\(broken)</div>", index: 2)
+      }
+      await #expect(throws: HostRequestError.self) {
+        _ = try await probe("<body><div data-page>A<img></div><div data-page>B</div>", index: 1)
       }
       await #expect(throws: HostRequestError.self) {
         _ = try await probe("<body><div style='height:3600px'>Title</div>\(broken)</body>")

@@ -43,7 +43,7 @@ struct ArtifactPDF {
   }
 
   private enum Event: Sendable {
-    case loaded, ready, captured(Data)
+    case loaded, ready([Double]), captured(Data)
   }
 
   /// The stream also interrupts a pending JavaScript or PDF callback on cancellation or process loss.
@@ -84,20 +84,37 @@ struct ArtifactPDF {
     guard view.load(URLRequest(url: url)) != nil else { throw ArtifactFiles.failure }
     var iterator = events.makeAsyncIterator()
     guard case .loaded? = try await iterator.next() else { throw CancellationError() }
-    view.callAsyncJavaScript(ArtifactPrintPlan.readyScript, in: nil, in: .defaultClient) { result in
-      guard case .success(let ready) = result, ready as? Bool == true else {
-        sink.finish(throwing: ArtifactFiles.failure)
-        return
+    let legacy = page.flatMap { $0.file == nil ? $0 : nil }
+    let arguments = ["group": legacy?.group ?? 0, "index": legacy?.index ?? 0]
+    var crop: CGRect?
+    while true {
+      try Task.checkCancellation()
+      let responses = handler.exportResponses
+      view.callAsyncJavaScript(ArtifactPrintPlan.readyScript, arguments: arguments, in: nil, in: .defaultClient) {
+        result in
+        guard case .success(let value) = result, let rect = value as? [Double] else {
+          sink.finish(throwing: ArtifactFiles.failure)
+          return
+        }
+        sink.yield(.ready(rect))
       }
-      sink.yield(.ready)
+      guard case .ready(let rect)? = try await iterator.next(), view.url == url else { throw ArtifactFiles.failure }
+      // Legacy siblings share one document and can keep fetching even when CSS excludes them.
+      if legacy == nil, handler.loadingResources || responses != handler.exportResponses { continue }
+      if !rect.isEmpty {
+        guard legacy != nil, rect.count == 4, rect.allSatisfy({ $0.isFinite }),
+          rect[0] >= 0, rect[1] >= 0, rect[2] > 0, rect[3] > 0, rect[2] <= 8000, rect[3] <= 8000
+        else { throw ArtifactFiles.failure }
+        crop = CGRect(x: rect[0], y: rect[1], width: rect[2], height: rect[3])
+      }
+      break
     }
-    guard case .ready? = try await iterator.next(), view.url == url else { throw ArtifactFiles.failure }
     view.layoutIfNeeded()
     let rects: [CGRect]
     if page == nil {
       rects = try ArtifactPrintPlan.slices(size: view.scrollView.contentSize, pageHeight: view.bounds.height)
     } else {
-      rects = [view.bounds]
+      rects = [crop ?? view.bounds]
     }
     for (index, rect) in rects.enumerated() {
       try Task.checkCancellation()

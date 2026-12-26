@@ -220,6 +220,9 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
   var desktopWidth: Int?
   /// A print job may read relative resources, but only from the requested version.
   var exportVersion: Int?
+  /// A late fetch or detached Image may finish before it has changed any visible DOM.
+  private(set) var exportResponses = 0
+  var loadingResources: Bool { !running.isEmpty }
   /// The mark each HTML file was last served with, which its elements carry with their offsets.
   private(set) var marks: [String: String] = [:]
   /// Answers a page's `kettu.use` through the computer that keeps the artifact; off for thumbnails
@@ -326,6 +329,7 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
         answer = .missing
       }
       guard running.remove(key) != nil else { return }
+      if exportVersion != nil { exportResponses += 1 }
       respond(task, answer)
     }
   }
