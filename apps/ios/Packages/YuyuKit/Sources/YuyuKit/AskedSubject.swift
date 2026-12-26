@@ -641,6 +641,29 @@ public struct OpenedSubject: Hashable, Sendable, Identifiable {
 }
 
 extension ToolEntry {
+  /// Bind review to what the user can approve. Status and streamed output may change while waiting.
+  public var permissionReviewKey: String {
+    struct Review: Hashable {
+      let kind: Kind
+      let title: String
+      let note: String?
+      let locations: [Location]
+      let input: String?
+      let digest: InputDigest?
+      let diffs: [ToolDiff]
+      let access: [String]
+      let permission: PendingPermission?
+    }
+    let diffs = content.compactMap { item -> ToolDiff? in
+      guard case .diff(let diff) = item else { return nil }
+      return diff
+    }
+    let review = Review(
+      kind: toolKind, title: title, note: description, locations: locations,
+      input: rawInput, digest: rawInputDigest, diffs: diffs, access: askedAccess, permission: permission)
+    return DockScrollKey.make(requestKey: "\(id):\(permission?.requestId ?? "")", content: review)
+  }
+
   /// What a call would change in one file.
   public struct FileDiff: Hashable, Sendable, Identifiable {
     public let name: String

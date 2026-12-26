@@ -1240,7 +1240,7 @@ struct BotWorkApprovalContext {
         failed: { [weak model] in model?.fail($0) },
         onRestricted: { [weak model] in model?.botWorkDirectRestricted = true },
         isOpenRequest: { [weak model] in model?.isOpenRequest(requestId: $0) ?? false },
-        isOpenEntry: { [weak model] in model?.isOpenEntry($0) ?? false }
+        currentRequest: { [weak model] id in model?.requests.first { $0.id == id } }
       )
     } else {
       answerer = model.answerer

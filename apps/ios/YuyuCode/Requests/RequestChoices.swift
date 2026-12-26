@@ -84,7 +84,9 @@ extension OpenRequest {
           verbatim: PermissionOptionCopy.title(
             for: once, isEdit: isEdit, hasMultipleRejects: hasMultipleRejects))
         out.append(
-          main(once.id, onceTitle, outlined: destroys, missing: missing) { answerer.permission(requestId, once) })
+          main(once.id, onceTitle, outlined: destroys, missing: missing) {
+            answerer.permission(requestId, once, reviewed: tool)
+          })
       }
       for option in options where option.id != deny?.id && option.id != once?.id {
         if destroys && option.kind.allows { continue }
@@ -105,7 +107,7 @@ extension OpenRequest {
             icon: option.id == kettuAllowBotMcpOptionId
               ? .bot : wide ? .checkDouble : option.kind.allows ? .check : .close,
             role: wide ? .more : .extra, allows: option.kind.allows, missing: option.kind.allows ? missing : nil
-          ) { answerer.permission(requestId, option) })
+          ) { answerer.permission(requestId, option, reviewed: tool) })
       }
       return out
     case .botWorkUnshownEdit(let e):
