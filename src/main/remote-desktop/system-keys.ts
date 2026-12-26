@@ -203,9 +203,12 @@ export class SystemKeyCapture {
     if (!enabled || !page || !window.isFocused()) return
     this.stop()
     const stop = () => this.stop()
+    const navigate = (event: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>) => {
+      if (event.isMainFrame && !event.isSameDocument) stop()
+    }
     window.once('blur', stop)
     window.once('closed', stop)
-    page.once('did-start-loading', stop)
+    page.on('did-start-navigation', navigate)
     page.once('render-process-gone', stop)
     page.once('destroyed', stop)
     this.owner = {
@@ -214,7 +217,7 @@ export class SystemKeyCapture {
       detach: () => {
         window.removeListener('blur', stop)
         window.removeListener('closed', stop)
-        page.removeListener('did-start-loading', stop)
+        page.removeListener('did-start-navigation', navigate)
         page.removeListener('render-process-gone', stop)
         page.removeListener('destroyed', stop)
       },
