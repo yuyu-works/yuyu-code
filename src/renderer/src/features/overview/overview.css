@@ -648,13 +648,6 @@
   color: var(--fill-ink);
 }
 
-.k-ov-queue-footer__left {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-}
-
 /* ==========================================================================
    Center Reading Stage (680px Centered Single-Layer + Sticky Action Dock)
    ========================================================================== */
