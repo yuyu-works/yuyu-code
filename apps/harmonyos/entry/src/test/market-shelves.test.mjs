@@ -141,3 +141,18 @@ test('a restricted marketplace opens Installed without running a public search o
   assert.equal(page.pendingAddress, page.initialAddress);
   assert.deepEqual(searches, []);
 });
+
+test('the publisher page reloads on pull and ignores a second pull during the read', () => {
+  const { MarketplaceYouPage } = load('pages/MarketplaceYouPage.ets', {
+    ...kit, ...copy, ...load('theme/MarketplaceStrings.ets'), scaledFont: n => n, DARK_PALETTE: {},
+  });
+  let reads = 0;
+  const page = Object.assign(new MarketplaceYouPage.struct(), {
+    palette: {}, strings: { language: 'en' }, publishingState: 'signedOut', onReload: () => reads++,
+  });
+  const pull = all(page, 'Refresh')[0].onRefreshing[0];
+  pull();
+  page.loading = true;
+  pull();
+  assert.equal(reads, 1);
+});

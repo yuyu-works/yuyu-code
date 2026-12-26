@@ -305,6 +305,13 @@ export struct MarketplaceYouPage {
         },
       });
     } else {
+      this.PublisherView();
+    }
+  }
+
+  @Builder
+  private PublisherView() {
+    Refresh({ refreshing: this.loading }) {
       Column({ space: 0 }) {
         // Top bar
         Row({ space: 10 }) {
@@ -820,5 +827,8 @@ export struct MarketplaceYouPage {
       .height('100%')
       .backgroundColor(this.palette.desk);
     }
+    .width('100%')
+    .height('100%')
+    .onRefreshing((): void => { if (!this.loading) this.onReload(); });
   }
 }
