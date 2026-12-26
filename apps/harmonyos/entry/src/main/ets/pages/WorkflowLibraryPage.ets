@@ -3,6 +3,7 @@
 // supports search filtering, host selection, and adding workflows from GitHub URL or YAML.
 
 import {
+  visibleInlineText,
   workflowAwaitsApproval,
   workflowEntryShownDescription,
   workflowEntryShownName,
@@ -10,6 +11,7 @@ import {
 } from '@yuyu/kit';
 import type {
   HostSummary,
+  UnreadableWorkflow,
   WorkflowEntry,
   WorkflowGroupKind,
 } from '@yuyu/kit';
@@ -21,6 +23,7 @@ import {
   workflowCopy,
   workflowGroupLabel,
 } from '../theme/WorkflowStrings';
+import { workflowLimitsText, workflowEndingsText, unreadableWorkflowText, workflowRetryText } from '../yuyu/YuyuWorkflowText';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { TurnDots } from '../components/TurnDots';
 import { BackArrow } from '../components/BackStep';
@@ -28,9 +31,14 @@ import { Scrim } from '../components/Scrim';
 
 const GROUP_ORDER: WorkflowGroupKind[] = ['official', 'community', 'added', 'yours'];
 
+interface LibraryRow {
+  entry?: WorkflowEntry;
+  unreadable?: UnreadableWorkflow;
+}
+
 interface WorkflowGroup {
   group: WorkflowGroupKind;
-  items: WorkflowEntry[];
+  items: LibraryRow[];
 }
 
 @Component
@@ -47,6 +55,7 @@ export struct WorkflowLibraryPage {
   @State hostId: string = '';
   @State searchText: string = '';
   @State refreshing: boolean = false;
+  @State retrying: UnreadableWorkflow[] = [];
   @State showAddModal: boolean = false;
   @State addMode: 'url' | 'yaml' = 'url';
   @State addUrl: string = '';
@@ -71,11 +80,17 @@ export struct WorkflowLibraryPage {
     }
   }
 
-  private workflowsForHost(): WorkflowEntry[] {
-    const all = this.store.workflowsForHost(this.hostId);
+  private workflowsForHost(): LibraryRow[] {
+    const all: LibraryRow[] = this.store.workflowsForHost(this.hostId).map((entry: WorkflowEntry): LibraryRow =>
+      ({ entry }));
+    for (const row of this.store.unreadableWorkflows) {
+      if (row.hostId === this.hostId) all.splice(row.index, 0, { unreadable: row });
+    }
     const q = this.searchText.trim().toLowerCase();
     if (q.length === 0) return all;
-    return all.filter((wf: WorkflowEntry): boolean => {
+    return all.filter((row: LibraryRow): boolean => {
+      const wf = row.entry;
+      if (wf === undefined) return (row.unreadable?.name ?? '').toLowerCase().includes(q);
       const name = workflowEntryShownName(wf, this.lang).toLowerCase();
       const desc = (workflowEntryShownDescription(wf, this.lang) ?? '').toLowerCase();
       return name.includes(q) || desc.includes(q) || wf.id.toLowerCase().includes(q);
@@ -87,14 +102,14 @@ export struct WorkflowLibraryPage {
     const out: WorkflowGroup[] = [];
     for (let s = 0; s < GROUP_ORDER.length; s++) {
       const grp = GROUP_ORDER[s];
-      const matching = list.filter((w: WorkflowEntry): boolean => workflowGroupOf(w) === grp);
+      const matching = list.filter((row: LibraryRow): boolean => workflowGroupOf(row.entry ?? row.unreadable!) === grp);
       if (matching.length > 0) out.push({ group: grp, items: matching });
     }
     return out;
   }
 
   /** Read again for the inner list, which would otherwise keep the workflows its heading was drawn with. */
-  private workflowsInGroup(group: string): WorkflowEntry[] {
+  private workflowsInGroup(group: string): LibraryRow[] {
     return this.grouped().find((grp: WorkflowGroup): boolean => grp.group === group)?.items ?? [];
   }
 
@@ -272,10 +287,16 @@ export struct WorkflowLibraryPage {
                       Column({ space: 8 }) {
                         ForEach(
                           this.workflowsInGroup(grp.group),
-                          (wf: WorkflowEntry) => {
-                            this.WorkflowTile(wf);
+                          (row: LibraryRow) => {
+                            if (row.entry !== undefined) {
+                              this.WorkflowTile(row.entry);
+                            } else if (row.unreadable !== undefined) {
+                              this.UnreadableTile(row.unreadable);
+                            }
                           },
-                          (wf: WorkflowEntry): string => `${wf.hostId}/${wf.id}:${wf.hash}:${wf.approval}`,
+                          (row: LibraryRow): string => row.entry !== undefined
+                            ? `${row.entry.hostId}/${row.entry.id}:${row.entry.hash}:${row.entry.approval}`
+                            : `unreadable:${row.unreadable!.hostId}:${row.unreadable!.index}:${row.unreadable!.id}:${row.unreadable!.name}`,
                         );
                       }
                       .width('100%');
@@ -311,6 +332,52 @@ export struct WorkflowLibraryPage {
     }
     .width('100%')
     .height('100%');
+  }
+
+  private async retryRow(row: UnreadableWorkflow): Promise<void> {
+    const current = this.store.unreadableWorkflows.find((w: UnreadableWorkflow): boolean =>
+      w.hostId === this.hostId && w.hostId === row.hostId && w.index === row.index && w.id === row.id);
+    if (current === undefined || this.retrying.includes(current)) return;
+    this.retrying = this.retrying.concat([current]);
+    try {
+      await this.store.retryWorkflow(current);
+    } catch {
+      // Keep the placeholder and its retry control on a failed read.
+    } finally {
+      this.retrying = this.retrying.filter((w: UnreadableWorkflow): boolean => w !== current);
+    }
+  }
+
+  @Builder
+  private UnreadableTile(row: UnreadableWorkflow) {
+    Row({ space: 12 }) {
+      Column({ space: 3 }) {
+        if (row.name.length > 0) {
+          Text(visibleInlineText(row.name))
+            .fontSize(15)
+            .fontWeight(600)
+            .fontColor(this.palette.ink)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis });
+        }
+        Text(unreadableWorkflowText(this.lang)).fontSize(12.5).fontColor(this.palette.danger);
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1);
+      if (this.retrying.includes(row)) {
+        TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 12 });
+      } else if (this.store.isHostConnected(row.hostId)) {
+        Text(workflowRetryText(this.lang, row.id === undefined))
+          .fontSize(14)
+          .fontColor(this.palette.control)
+          .padding(10)
+          .onClick((): void => { void this.retryRow(row); });
+      }
+    }
+    .width('100%')
+    .padding(13)
+    .borderRadius(14)
+    .backgroundColor(this.palette.card);
   }
 
   @Builder
@@ -360,6 +427,16 @@ export struct WorkflowLibraryPage {
             .textOverflow({ overflow: TextOverflow.Ellipsis });
         }
 
+        if (wf.workflow !== undefined && workflowLimitsText(wf.workflow, this.lang).length > 0) {
+          Text(workflowLimitsText(wf.workflow, this.lang))
+            .fontSize(12.5)
+            .fontColor(this.palette.ink2);
+        }
+        if (wf.workflow !== undefined && workflowEndingsText(wf.workflow, this.lang).length > 0) {
+          Text(workflowEndingsText(wf.workflow, this.lang))
+            .fontSize(12.5)
+            .fontColor(this.palette.ink2);
+        }
         Text(this.wfMetaLine(wf))
           .fontSize(11.5)
           .fontColor(this.palette.faint);

@@ -188,6 +188,7 @@ test('unified BotGrant merging, display names, ceilings, and legacy derivation',
   assert.equal(botGrantIsFullAccess(merged[0]), true);
   assert.equal(merged[3].kind, 'ssh');
   assert.equal(merged[3].level, 'exec');
+  assert.equal(botGrantIsFullAccess(merged[3]), true);
 
   // Legacy authorizedHosts + extraFolders derivation when grants is absent.
   const legacyBot = makeBot({
