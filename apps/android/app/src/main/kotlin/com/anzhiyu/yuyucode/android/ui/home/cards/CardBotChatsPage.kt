@@ -9,6 +9,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -16,8 +17,12 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -420,31 +425,45 @@ private fun BotLists(
 @Composable
 private fun ChatTabs(current: ChatTab, chats: Int, work: Int, archived: Int, onChange: (ChatTab) -> Unit) {
     val colors = Palette.colors
+    val measurer = rememberTextMeasurer()
+    val countStyle = LocalTextStyle.current.copy(fontSize = 14.sp)
+    val gap = 5.dp
+    val gapPx = with(LocalDensity.current) { gap.roundToPx() }
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 12.dp).clip(RoundedCornerShape(12.dp))
             .background(colors.selected).selectableGroup().padding(2.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         ChatTab.entries.forEach { tab ->
             val count = when (tab) {
                 ChatTab.Chats -> chats
                 ChatTab.Dispatched -> work
                 ChatTab.Archived -> archived
-            }
+            }.toString()
             val selected = tab == current
-            Row(
+            val label = YuyuStrings.t(tab.label)
+            val labelStyle = countStyle.copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
+            BoxWithConstraints(
                 Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
                     .then(if (selected) Modifier.background(colors.raised) else Modifier)
                     .selectable(selected, role = Role.Tab, onClick = { onChange(tab) })
                     .heightIn(min = 44.dp).padding(horizontal = 3.dp),
-                horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
-                verticalAlignment = Alignment.CenterVertically,
+                contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    YuyuStrings.t(tab.label), Modifier.weight(1f, false), color = if (selected) colors.ink else colors.ink2,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                    fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                )
-                Text(count.toString(), color = colors.ink3, fontSize = 14.sp)
+                val labelWidth = measurer.measure(label, labelStyle, softWrap = false, maxLines = 1).size.width
+                val countWidth = measurer.measure(count, countStyle, softWrap = false, maxLines = 1).size.width
+                val showCount = labelWidth + gapPx + countWidth <= constraints.maxWidth
+                Row(
+                    Modifier.clearAndSetSemantics { contentDescription = "$label $count" },
+                    horizontalArrangement = Arrangement.spacedBy(gap),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        label, color = if (selected) colors.ink else colors.ink2, style = labelStyle,
+                        maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
+                    )
+                    if (showCount) Text(count, style = countStyle, color = colors.ink3, maxLines = 1, softWrap = false)
+                }
             }
         }
     }
