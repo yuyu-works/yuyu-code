@@ -239,6 +239,11 @@ test('only collapsed cards round their corners, keeping sticky headings opaque t
     assert.deepEqual(all(heading, 'Column')[0].borderRadius[0],
       card ? { topLeft: 0, topRight: 0, bottomLeft: 18, bottomRight: 18 } : 0);
     assert.equal(all(heading, 'Divider').length, card ? 1 : 0);
+    if (card) {
+      heading.palette = { card: 'card' };
+      heading.clearBackground = true;
+      assert.equal(all(heading, 'Column')[0].backgroundColor[0], 'card');
+    }
   }
 });
 
