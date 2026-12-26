@@ -139,6 +139,8 @@ import com.anzhiyu.yuyucode.kit.client.uploadBotAvatar
 import com.anzhiyu.yuyucode.kit.client.deleteTask as rpcDeleteTask
 import com.anzhiyu.yuyucode.kit.client.hostDetails
 import com.anzhiyu.yuyucode.kit.client.hostSettings
+import com.anzhiyu.yuyucode.kit.client.installAndRegisterAgent as rpcInstallAndRegisterAgent
+import com.anzhiyu.yuyucode.kit.client.retryFailed as rpcRetryFailed
 import com.anzhiyu.yuyucode.kit.client.issue
 import com.anzhiyu.yuyucode.kit.client.kettuCommands
 import com.anzhiyu.yuyucode.kit.client.moveProject as rpcMoveProject
@@ -1391,6 +1393,28 @@ class HostModel(
             remote?.computerRenamed(taken) ?: _state.update { it.copy(name = taken) }
         }
         return ComputerRename.Computer
+    }
+
+    /**
+     * Installs an agent and registers its default agent on [scope] so leaving the screen only
+     * cancels waiting for the outcome, not the post-install check, registration, or host refresh.
+     */
+    suspend fun installAndRegisterAgent(status: AgentStatus, method: String? = null) {
+        scope.async {
+            client.rpcInstallAndRegisterAgent(status, method)
+            refreshAll()
+        }.await()
+    }
+
+    /**
+     * Retries a failed agent install, update, or start on [scope] so leaving the screen does not
+     * drop post-install registration or the host refresh once the retry finishes.
+     */
+    suspend fun retryFailedAgent(status: AgentStatus) {
+        scope.async {
+            client.rpcRetryFailed(status)
+            refreshAll()
+        }.await()
     }
 
     /** Adopts a custom phone name into the device-local `chosenDeviceName` if still unset. */
