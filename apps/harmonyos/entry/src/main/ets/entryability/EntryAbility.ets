@@ -158,13 +158,13 @@ export default class EntryAbility extends UIAbility {
       accountAvatarStore.onAccountState(state);
       observeCardAccount(this.context.filesDir, accountScopeKey(), state, this.context.config?.fontSizeScale);
     });
-    initializeDrafts(this.context);
     initializeOfflineShares(this.context);
     appUpdateStore.initialize();
     themeStore.initialize(this.context.filesDir);
     securityLock.initialize(this.context);
     notificationController.initialize(this.context);
     initializeAccount(this.context.filesDir);
+    initializeDrafts(this.context, accountScopeKey() || 'official', accountSession.state);
     initializeTeams(this.context.filesDir);
     relayRegions.initialize(this.context.filesDir, this.context);
     this.observeNetwork();

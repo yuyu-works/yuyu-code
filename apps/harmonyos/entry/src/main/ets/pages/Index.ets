@@ -2003,7 +2003,11 @@ struct Index {
   }
 
   syncHostAccount(): void {
+    const draftRevision = this.store.newDraftRevision;
     this.store.accountChanged();
+    if (draftRevision !== this.store.newDraftRevision) {
+      this.navStack = this.navStack.filter((route: NavRoute): boolean => route.kind !== 'create' || !!route.shareId);
+    }
     this.consumeSystemShare();
     if (this.linkHostsReady) this.consumeDeepLink();
     const accountId = accountSession.state.reading?.account.id ?? '';
