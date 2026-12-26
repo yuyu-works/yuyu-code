@@ -1,3 +1,4 @@
+import { clientView } from './queue-view'
 import { mkdir } from 'node:fs/promises'
 import type {
   ConversationHit,
@@ -209,7 +210,7 @@ export class ThreadPages {
           const entries = this.heldNow(live, page?.entries ?? [], true)
           const first = entries[0] ? live.positions.get(entries[0].id) : undefined
           const snapshot: SessionSnapshot = {
-            session: live.thread.session,
+            session: clientView(live.thread.session),
             entries,
             seq: live.seq,
             hostNow: this.host.now(),
@@ -270,7 +271,7 @@ export class ThreadPages {
     const start =
       from === undefined ? pageStart(order, byId, order.length) : this.indexAt(live, from)
     return {
-      session: live.thread.session,
+      session: clientView(live.thread.session),
       entries: order.slice(start).map((id) => stripLegacyBotContextFromEntry(byId[id]!)),
       seq: live.seq,
       hostNow: this.host.now(),
@@ -281,7 +282,7 @@ export class ThreadPages {
 
   /** The view of a session that is not live, with its stored page; empty without one. */
   storedSnapshot(record: SessionRecord, page: ThreadPage | null): SessionSnapshot {
-    const view = this.host.closedView(record)
+    const view = clientView(this.host.closedView(record))
     // Recover a readable fallback title when opening a cached Codex session whose stale `root` title was cleared.
     if (
       page &&

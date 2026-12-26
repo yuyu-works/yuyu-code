@@ -31,6 +31,8 @@ import { botRemoteSessionUpdateEvent, handleBotRemoteCall } from '../../main/bot
 import { handleHostBridgeCall } from '../../main/host-bridge'
 import { SESSION_FLAG_META } from '../acp/agy-access'
 import type { AgentLauncher } from '../agent-manager/deps'
+import type { SdkMessage } from '../claude/sdk'
+import { WakeCause } from '../claude/wake-cause'
 import type { PermissionAnswer, PermissionRequest, SessionTarget } from '../connection'
 import type { ArtifactServiceDeps } from '../artifacts/service'
 import { isBotToolAllowedForRole } from '../bots/tools'
@@ -1210,7 +1212,7 @@ it('runs remote work sent after a report without a card, unless the remote omits
 })
 
 /** Shows `chat` a card for reading files and has the user allow it, which its agent hears of. */
-async function answerCard({ host }: TestHost, chat: string): Promise<void> {
+async function answerCard({ host }: TestHost, chat: string, at?: number): Promise<void> {
   const { live } = host.sessions as unknown as { live: Map<string, { target: SessionTarget }> }
   live.get(chat)!.target.apply({
     patches: [
@@ -1219,6 +1221,7 @@ async function answerCard({ host }: TestHost, chat: string): Promise<void> {
         entry: {
           kind: 'file_access',
           id: 'fa-1',
+          ...(at === undefined ? {} : { at }),
           requestId: 0,
           hasDirectory: false,
           after: null,
@@ -1234,6 +1237,213 @@ async function answerCard({ host }: TestHost, chat: string): Promise<void> {
   })
   expect(await host.sessions.completeFileAccessFallback(chat, 'fa-1', { mode: 'fda' })).toBe(true)
 }
+
+function event({ host }: TestHost, id: string, ...effects: MapperEffect[]): void {
+  const { live } = host.sessions as unknown as { live: Map<string, { target: SessionTarget }> }
+  live.get(id)!.target.apply({ patches: [], effects })
+}
+
+const ended: MapperEffect = {
+  kind: 'agentTurn',
+  phase: 'ended',
+  result: { stopReason: 'end_turn', tokens: null, models: [] },
+}
+
+it.each([false, true])(
+  'continues a command and a card without asking (remote: %s)',
+  async (there) => {
+    const h = await setUp()
+    const chat = await h.say('Look at the queue')
+    await turnsEnded(h.home, chat, 1)
+    const first = await startWork(h, chat, 'first', { there })
+    expect(await askedFor(h, first)).toEqual([])
+    expect(await reported(h, chat, 'first')).toBe('report')
+    const since = Date.now()
+    leaveCommand(h.home, chat)
+    event(
+      h.home,
+      chat,
+      { kind: 'tasks', tasks: [] },
+      { kind: 'backgroundRunning', running: false, listed: true },
+      { kind: 'agentTurn', phase: 'started', since },
+    )
+    expect(h.home.host.sessions.workOrigin(chat)).toBe('continued')
+    const next = await startWork(h, chat, 'next', { there })
+    event(h.home, chat, ended)
+    expect(await askedFor(h, next)).toEqual([])
+    expect(await reported(h, chat, 'next')).toBe('continued')
+    const count = (await h.home.host.sessions.snapshot(chat)).entries.filter(
+      (e) => e.kind === 'turn_end',
+    ).length
+    await answerCard(h.home, chat, Date.now())
+    await turnsEnded(h.home, chat, count + 1)
+    expect(h.home.host.sessions.workOrigin(chat)).toBe('continued')
+    expect(await askedFor(h, await startWork(h, chat, 'after', { there }))).toEqual([])
+  },
+)
+
+it('continues a local inbox answer on a paired computer', async () => {
+  const h = await setUp()
+  const chat = await h.say('Check')
+  await turnsEnded(h.home, chat, 1)
+  const { id } = await callTool(h.home, chat, 'post_inbox', { kind: 'hand_off', title: 'Go on?' })
+  await h.window.request('agentInbox.answer', { id: id as string, answer: { text: 'Yes' } })
+  await turnsEnded(h.home, chat, 2)
+  expect(h.home.host.sessions.workOrigin(chat)).toBe('continued')
+  expect(await askedFor(h, await startWork(h, chat, 'next', { there: true }))).toEqual([])
+})
+
+it('keeps queued card times and sources on the host', async () => {
+  const h = await setUp()
+  const chat = await h.say('/cancel')
+  const { sessions } = h.home.host
+  await vi.waitFor(() => expect(sessions.summary(chat).status).toBe('running'), PATIENT)
+  const phone = h.home.connect({ id: 'phone', name: 'Phone' })
+  await phone.request('sessions.watch', { sessionId: chat })
+  await answerCard(h.home, chat, Date.now())
+  for (const method of ['sessions.snapshot', 'sessions.open'] as const) {
+    for (const client of [h.window, phone]) {
+      const snapshot = await client.request(method, { sessionId: chat })
+      const [answer] = snapshot.session.queue
+      expect(answer).toBeDefined()
+      expect(answer).not.toHaveProperty('source')
+      expect(answer).not.toHaveProperty('madeAt')
+    }
+  }
+  const updates = phone.events.flatMap((event) =>
+    event.type === 'session.patches' && event.batch.sessionId === chat
+      ? event.batch.patches.flatMap((patch) =>
+          patch.op === 'session.update' ? (patch.changes.queue ?? []) : [],
+        )
+      : [],
+  )
+  expect(updates.length).toBeGreaterThan(0)
+  for (const item of updates) {
+    expect(item).not.toHaveProperty('source')
+    expect(item).not.toHaveProperty('madeAt')
+  }
+})
+
+function openingWake(h: Computers, chat: string) {
+  const wake = new WakeCause((effect) => event(h.home, chat, effect))
+  const read = (frame: object) => wake.observe({ ...frame, session_id: chat } as SdkMessage)
+  const command = { type: 'command_lifecycle', state: 'started' }
+  wake.sent('prompt')
+  read({ ...command, command_uuid: 'prompt' })
+  return { wake, read, command }
+}
+
+it.each([
+  ['stopped', false],
+  ['undated', false],
+  ['earlier', false],
+  ['earlier', true],
+] as const)('asks after a %s task in the opening request (remote: %s)', async (kind, there) => {
+  const h = await setUp()
+  const chat = await h.say('Build')
+  await turnsEnded(h.home, chat, 1)
+  const { wake, read } = openingWake(h, chat)
+  read({
+    type: 'system',
+    subtype: 'background_tasks_changed',
+    tasks: [
+      { task_id: 'build', start_time: Date.now() },
+      { task_id: 'other', ...(kind === 'earlier' ? { start_time: 1 } : {}) },
+    ],
+  })
+  const done = { type: 'system', subtype: 'task_notification', status: 'completed' }
+  read({ ...done, task_id: 'build', status: kind === 'stopped' ? 'stopped' : 'completed' })
+  if (kind === 'undated') read({ ...done, task_id: 'other' })
+  wake.start()
+  if (kind === 'earlier') {
+    expect(h.home.host.sessions.workOrigin(chat)).toBe('continued')
+    read({ ...done, task_id: 'other' })
+  }
+  read({ type: 'stream_event', event: { type: 'message_start' } })
+  expect(h.home.host.sessions.workOrigin(chat)).toBe('unattended')
+  const work = await startWork(h, chat, 'after', { there })
+  event(h.home, chat, ended)
+  expect(await askedFor(h, work)).toEqual(BOTH)
+})
+
+it.each([
+  ['child', 'before'],
+  ['child', 'after'],
+  ['timer', 'before'],
+  ['timer', 'after'],
+] as const)('keeps a %s correction %s a prompt joins the wake', async (cause, order) => {
+  const h = await setUp()
+  const chat = await h.say('Build')
+  await turnsEnded(h.home, chat, 1)
+  await h.say('/cancel')
+  const { sessions } = h.home.host
+  const entries = async () => (await sessions.snapshot(chat)).entries
+  await vi.waitFor(async () => {
+    const thread = await entries()
+    expect(thread.findLastIndex((entry) => entry.kind === 'agent')).toBeGreaterThan(
+      thread.findLastIndex((entry) => entry.kind === 'turn_end'),
+    )
+  }, PATIENT)
+  const { wake, read, command } = openingWake(h, chat)
+  read({
+    type: 'system',
+    subtype: 'background_tasks_changed',
+    tasks: [{ task_id: 'build', task_type: 'local_bash', start_time: Date.now() }],
+  })
+  read({ type: 'system', subtype: 'task_notification', task_id: 'build', status: 'completed' })
+  wake.start()
+  expect(sessions.workOrigin(chat)).toBe('continued')
+  if (order === 'after') wake.join()
+  if (cause === 'child') {
+    read({
+      type: 'user',
+      uuid: 'child',
+      isReplay: true,
+      origin: { kind: 'peer', senderTaskId: 'helper' },
+    })
+  } else read({ ...command, command_uuid: 'timer', wakeup_source: 'schedule_wakeup' })
+  if (order === 'before') wake.join()
+  expect(sessions.workOrigin(chat)).toBe('unattended')
+  event(h.home, chat, { kind: 'agentTurnCause', since: Date.now() })
+  expect(sessions.workOrigin(chat)).toBe('unattended')
+  expect((await entries()).filter((entry) => entry.kind === 'turn_end')).toHaveLength(1)
+  await h.window.request('sessions.cancel', { sessionId: chat })
+  await turnsEnded(h.home, chat, 2)
+  await h.window.untilStatus(chat, 'ready')
+  expect((await entries()).filter((entry) => entry.kind === 'turn_end')).toHaveLength(2)
+  expect(await askedFor(h, await startWork(h, chat, 'joined'))).toEqual(BOTH)
+  await reported(h, chat, 'joined')
+  await h.say('Go on')
+  await h.window.untilStatus(chat, 'ready')
+  expect(await askedFor(h, await startWork(h, chat, 'next'))).toEqual([])
+})
+
+it('asks when a task changes to an unknown cause', async () => {
+  const h = await setUp()
+  const chat = await h.say('Check')
+  await turnsEnded(h.home, chat, 1)
+  event(h.home, chat, { kind: 'agentTurn', phase: 'started', since: Date.now() })
+  expect(h.home.host.sessions.workOrigin(chat)).toBe('continued')
+  event(h.home, chat, { kind: 'agentTurnCause' })
+  expect(await askedFor(h, await startWork(h, chat, 'next'))).toEqual(BOTH)
+  event(h.home, chat, ended)
+})
+
+it('keeps the origin of a message that did not come through the app with the work and report', async () => {
+  const h = await setUp()
+  const chat = await h.say('Check')
+  await turnsEnded(h.home, chat, 1)
+  const work = await startWork(h, chat, 'first', { prompt: '/cancel' })
+  event(h.home, work, { kind: 'heardElsewhere' })
+  expect((await kept(h, work)).origins).toEqual(['unattended', 'unattended', 'unattended'])
+  await tell(h.home, chat, { id: work })
+  expect(await askedFor(h, work, 2)).toEqual(BOTH)
+  expect(await reported(h, chat, 'first')).toBe('unattended')
+  expect(await askedFor(h, await startWork(h, chat, 'next'))).toEqual(BOTH)
+  await reported(h, chat, 'next')
+  await h.say('Go on')
+  expect(await askedFor(h, await startWork(h, chat, 'again'))).toEqual([])
+})
 
 /** The agent of `chat` goes on by itself, as when a command it left running ends. */
 function wake({ host }: TestHost, chat: string): void {

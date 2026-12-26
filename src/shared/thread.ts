@@ -692,8 +692,12 @@ export interface QueuedPrompt {
   interSessionKind?: InterSessionKind
   /** What sent it, as the host's code that did says; only the host uses it. */
   source?: TurnSource
+  /** Local creation time of the card this answers, for the host alone. */
+  madeAt?: number
   /** Sent with `now`, so it may stop what the agent does. */
   now?: true
+  /** A steer held back by the running turn's permission check. */
+  nextTurn?: true
   /** The entry it had in a turn that was cut off before the agent read it. */
   steeredEntry?: string
   /**
@@ -1976,6 +1980,8 @@ export interface ComputerSetupEntry {
 export interface FileAccessEntry {
   kind: 'file_access'
   id: string
+  /** Local creation time; absent on older cards. */
+  at?: number
   source: 'tool' | 'fallback'
   /** Host wait id for blocking tool calls; 0 for non-blocking fallback cards. */
   requestId: number
@@ -2626,6 +2632,8 @@ export interface BotTargetAccessEntry {
   requestedFolder?: boolean
   /** The host checked both path and computer grants, including when neither exists. */
   grantsChecked?: true
+  /** Revision of the grant preview, present after the host refreshes it. */
+  grantRevision?: number
   /** True when the card specifically proposes registering an unregistered local folder as a sidebar project. */
   registerProjectOnly?: true
   /** True when the card specifically proposes unregistering one or more local sidebar projects. */
@@ -5011,6 +5019,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.requestedProjectName === null || typeof value.requestedProjectName === 'string') &&
         (value.requestedFolder === undefined || typeof value.requestedFolder === 'boolean') &&
         (value.grantsChecked === undefined || value.grantsChecked === true) &&
+        (value.grantRevision === undefined || isPositiveSafeInt(value.grantRevision)) &&
         (value.registerProjectOnly === undefined || value.registerProjectOnly === true) &&
         (value.unregisterProjectOnly === undefined || value.unregisterProjectOnly === true) &&
         !(value.registerProjectOnly === true && value.unregisterProjectOnly === true) &&
