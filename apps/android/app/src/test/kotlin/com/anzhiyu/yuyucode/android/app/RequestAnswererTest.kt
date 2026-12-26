@@ -135,9 +135,10 @@ class RequestAnswererTest {
             mayChooseFullAccessOverride = { checks++; false },
         )
         try {
+            channel.clearRecorded()
             host.answerFromNotification("s", "req", KETTU_ALLOW_SESSION_OPTION_ID, allow = true)
             assertEquals(1, checks)
-            assertTrue(channel.recorded.isEmpty())
+            assertEquals(emptyList<String>(), channel.recorded.map { it.method })
             assertTrue(host.answers.answerWithFallback(
                 trackingSessionId = "s",
                 targetSessionId = "t",
@@ -146,7 +147,7 @@ class RequestAnswererTest {
                 payload = mapOf("optionId" to KETTU_ALLOW_SESSION_OPTION_ID),
             ))
             assertEquals(2, checks)
-            assertTrue(channel.recorded.isEmpty())
+            assertEquals(emptyList<String>(), channel.recorded.map { it.method })
         } finally {
             host.stop()
         }
