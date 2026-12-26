@@ -234,6 +234,10 @@ export class RemoteDesktopViewer {
   private readonly display = new RemoteDesktopDisplayTarget();
   private startupRecoveryRevision = 0;
   private selecting?: number;
+  private selectedId?: number;
+  private needsDisplayReport = false;
+  private reportedScreen = 0;
+  private readonly displayIds = new Map<number, number>();
   private readonly widths = new Map<number, number>();
   private presentation?: () => void;
   private pictureQueued = false;
@@ -500,10 +504,21 @@ export class RemoteDesktopViewer {
         const issue = desktopSetup(status);
         const controller = record(status.activeController);
         if (issue) { this.close(issue); return; }
+        if (this.selecting !== undefined && this.selectedId !== undefined && Array.isArray(status.displays)) {
+          for (const item of status.displays) {
+            const row = record(item);
+            const id = row?.id;
+            const index = row?.index;
+            if (!display(index) || typeof id !== 'number' || !Number.isSafeInteger(id) || id < 0) continue;
+            if (index === this.selecting && id !== this.selectedId) this.needsDisplayReport = true;
+            if (id === this.selectedId) this.selecting = index;
+          }
+        }
         if (this.ready && this.selecting === undefined && Array.isArray(status.displays)) {
           this.binary?.displayStatus(status.displays);
           if (this.display.replaced(status.displays)) {
             this.displayRevision++;
+            this.release();
             this.changeDisplay(this.state.screen);
             this.publish();
           }
@@ -576,16 +591,23 @@ export class RemoteDesktopViewer {
       const screens: number[] = [];
       if (Array.isArray(e.displays)) {
         this.widths.clear();
+        this.displayIds.clear();
         for (const item of e.displays) {
           const row = record(item);
           const index = row?.index;
           if (!display(index) || screens.includes(index)) continue;
           screens.push(index);
+          const id = row?.id;
+          if (typeof id === 'number' && Number.isSafeInteger(id) && id >= 0) this.displayIds.set(index, id);
           this.widths.set(index, pointsWide(row));
         }
       }
-      const pending = this.selecting !== undefined && this.selecting !== e.activeDisplayIndex &&
-        (!screens.length || screens.includes(this.selecting));
+      this.reportedScreen = e.activeDisplayIndex;
+      const byId = this.selectedId !== undefined && screens.length > 0 && this.displayIds.size > 0;
+      const requested = byId ? screens.find(screen => this.displayIds.get(screen) === this.selectedId) : this.selecting;
+      if (requested !== undefined) this.selecting = requested;
+      const pending = requested !== undefined && requested !== e.activeDisplayIndex &&
+        (!screens.length || screens.includes(requested));
       if (!screens.includes(e.activeDisplayIndex)) screens.push(e.activeDisplayIndex);
       this.state.screens = screens;
       // Either report can confirm the selection. An empty list does not prove an unplug.
@@ -595,8 +617,7 @@ export class RemoteDesktopViewer {
         if (type === 'displays.changed' || reset) this.displayRevision++;
         if (!this.ready) this.state.screen = e.activeDisplayIndex;
         else if (reset) {
-          if (type === 'displays.changed' && this.selecting === undefined &&
-            this.state.screen !== e.activeDisplayIndex) this.release();
+          if (this.selecting === undefined) this.release();
           this.changeDisplay(e.activeDisplayIndex);
         }
       }
@@ -664,8 +685,11 @@ export class RemoteDesktopViewer {
   private updateNotice(code: unknown): void {
     const shown = this.state.notice;
     switch (code) {
+      case 'encoder_fallback':
+        if (!shown) this.state.notice = code;
+        break;
       case 'display_waiting':
-        if (!shown && !this.state.screenLocked && this.state.phase === 'opening' &&
+        if ((!shown || shown === 'encoder_fallback') && !this.state.screenLocked && this.state.phase === 'opening' &&
           (!this.ready || this.presentation || this.selecting !== undefined)) this.state.notice = code;
         break;
       case 'display_ready':
@@ -682,7 +706,7 @@ export class RemoteDesktopViewer {
         break;
       case 'screen_locked': case 'permission_lost': case 'display_asleep': case 'no_active_display':
       case 'screen_saver_protected': case 'screen_saver_view_only': case 'screen_saver_active':
-      case 'uipi_blocked': case 'encoder_fallback':
+      case 'uipi_blocked':
         this.state.notice = code;
         break;
     }
@@ -995,11 +1019,17 @@ export class RemoteDesktopViewer {
     // A pending selection already started its deadline, even if the confirmation arrived late.
     if (this.streaming()) this.deadline(15000);
     this.selecting = undefined;
+    this.selectedId = undefined;
     this.choices.screen = index;
     this.state.screen = index;
     this.state.phase = 'opening';
     this.pictureQueued = false;
     this.awaitPicture();
+    const notice = this.state.notice;
+    if (this.state.screenLocked || notice === 'display_asleep' || notice === 'no_active_display' ||
+      notice === 'permission_lost' || notice.startsWith('screen_saver_')) return;
+    if (this.binary) this.binary.requestDisplayPicture();
+    else if (this.legacy) void this.client!.requestKeyframe(this.id).catch(() => {});
     this.scheduleStartupRecovery();
   }
 
@@ -1007,6 +1037,7 @@ export class RemoteDesktopViewer {
     const presented = (): void => {
       if (this.closed || this.presentation !== presented) return;
       this.presentation = undefined;
+      this.reportedScreen = this.state.screen;
       this.updateNotice('display_ready');
       this.live();
     };
@@ -1020,6 +1051,8 @@ export class RemoteDesktopViewer {
     this.cancelPaste();
     if (this.binary) this.releaseButtons();
     this.selecting = index;
+    this.selectedId = this.displayIds.get(index);
+    this.needsDisplayReport = false;
     this.state.phase = 'opening';
     this.clearStartupRecovery();
     this.deadline(15000);
@@ -1033,12 +1066,15 @@ export class RemoteDesktopViewer {
         if (this.closed || revision !== this.displayRevision) return;
         const reply = record(value);
         if (reply?.activeDisplayIndex === index) {
+          const id = record(reply.display)?.id;
+          if (this.needsDisplayReport || this.selecting !== index || (this.selectedId !== undefined && typeof id === 'number' &&
+            Number.isSafeInteger(id) && id >= 0 && id !== this.selectedId)) return;
           this.display.report(index, [reply.display]);
           this.changeDisplay(index);
         } else {
-          this.changeDisplay(this.state.screen);
+          this.display.report(this.reportedScreen, []);
+          this.changeDisplay(this.reportedScreen);
           this.updateNotice('display_ready');
-          if (!this.state.screenLocked && !this.state.notice) void client.requestKeyframe(this.id).catch(() => {});
         }
         this.publish();
       });

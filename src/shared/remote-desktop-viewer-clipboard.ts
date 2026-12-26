@@ -31,6 +31,11 @@ export class ViewerClipboard {
   private writing: Promise<void> = Promise.resolve()
   private readonly writeNewest: (text: string) => Promise<void>
   private writes = 0
+  private revision = 0
+
+  get generation(): number {
+    return this.revision
+  }
   private pasting: Promise<void> | null = null
 
   constructor(private readonly deps: ViewerClipboardDeps) {
@@ -42,6 +47,12 @@ export class ViewerClipboard {
     this.both = null
   }
 
+  /** Stop pending reads and let the next display start its own queue. */
+  cancelInput(): void {
+    this.revision++
+    this.pasting = null
+  }
+
   /** What was pasted and is not on its way yet. Input that follows it has to wait for it. */
   get pending(): Promise<void> | null {
     return this.pasting
@@ -49,20 +60,25 @@ export class ViewerClipboard {
 
   /** The user pasted `text`. The computer gets it on its clipboard and pastes it, if it `shares`. */
   async paste(text: string, shares: boolean): Promise<void> {
+    const generation = this.generation
     const before = this.pasting
     const pasting = (async () => {
       await before
-      await this.pasteNow(text, shares)
+      if (generation === this.generation) await this.pasteNow(text, shares, generation)
     })()
     this.pasting = pasting
     await pasting
     if (this.pasting === pasting) this.pasting = null
   }
 
-  private async pasteNow(text: string, shares: boolean): Promise<void> {
+  private async pasteNow(text: string, shares: boolean, generation: number): Promise<void> {
     if (text.length > REMOTE_DESKTOP_CLIPBOARD_CHARS) {
       this.deps.say({ kind: 'long' })
-    } else if (shares && (await this.held()).kind !== 'private') {
+      return
+    }
+    const share = shares && (await this.held()).kind !== 'private'
+    if (generation !== this.generation) return
+    if (share) {
       this.sendText(text, true)
     } else {
       for (const event of typedText(text)) this.deps.type(event)
@@ -71,8 +87,11 @@ export class ViewerClipboard {
 
   /** The user turns to the computer: what they copied here is there to be pasted from a menu. */
   async offer(): Promise<void> {
+    const generation = this.generation
     await this.writing
+    if (generation !== this.generation) return
     const held = await this.held()
+    if (generation !== this.generation) return
     if (held.kind === 'text' && held.text !== this.both) this.sendText(held.text, false)
   }
 

@@ -155,6 +155,25 @@ describe('MacInput', () => {
     expect(await plain.send(...copy)).toEqual(['ControlLeft down ctrl', 'KeyC press ctrl'])
   })
 
+  it('drops pending input for a previous display but still lets go of held keys', async () => {
+    const gate = Promise.withResolvers<void>()
+    const started = Promise.withResolvers<void>()
+    const got: string[] = []
+    const input = new MacInput(async (message) => {
+      got.push(brief(message))
+      started.resolve()
+      await gate.promise
+    })
+    const first = input.send({ type: 'input', event: key('KeyA', 'down') })
+    await started.promise
+    const stale = input.send({ type: 'input', event: key('Enter', 'press') })
+    const select = input.send({ type: 'session.selectDisplay', displayIndex: 1 })
+    gate.resolve()
+    await Promise.all([first, stale, select])
+    await input.send({ type: 'input', event: button('click') })
+    expect(got).toEqual(['KeyA down', 'KeyA up', 'session.selectDisplay', 'left click'])
+  })
+
   it('lets go of everything held before the device can no longer enter anything', async () => {
     for (const message of [
       { type: 'input.releaseAll' },

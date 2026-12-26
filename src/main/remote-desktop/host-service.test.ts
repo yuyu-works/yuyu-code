@@ -7836,6 +7836,47 @@ describe('input and cursor copies across the desktop bridge', () => {
     },
   )
 
+  it.each(['select', 'replace', 'status', 'restore control'])(
+    'drops input queued behind a paste on display %s',
+    async (change) => {
+      const s = await setup()
+      s.viewer.write(pressA)
+      s.viewer.write(pasteText)
+      await s.writing.promise
+      s.viewer.write(down)
+      s.viewer.write(key)
+      s.viewer.write({ type: 'input.releaseAll' })
+      expect(await s.viewer.readUp(1000)).toBe(true)
+      if (change === 'select') s.viewer.write({ type: 'session.selectDisplay', displayIndex: 1 })
+      else if (change === 'replace')
+        s.capture.emitControl({
+          type: 'displays.changed',
+          displays: [{ ...TEST_DISPLAYS[0]!, id: 99 }],
+          activeDisplayIndex: 0,
+        })
+      else if (change === 'status')
+        s.bridge.events.emit('state', {
+          ...s.bridge.state,
+          displays: [{ ...TEST_DISPLAYS[0]!, id: 99 }],
+        })
+      else {
+        s.viewer.write({ type: 'session.setMode', mode: 'view' })
+        s.viewer.write({ type: 'session.takeOver' })
+      }
+      expect(await s.viewer.readUp(1000)).toBe(true)
+      const released = s.capture.sentControls.some((m) => m.type === 'input.releaseAll')
+      const fresh = { type: 'input', event: { kind: 'text', text: 'new' } } as const
+      s.viewer.write(fresh)
+      expect(await s.viewer.readUp(1000)).toBe(true)
+      const before = s.inputs()
+      s.paste.resolve()
+      await s.service['clipboardWork']
+      expect(s.inputs()).toEqual([pressA, fresh])
+      expect(before).toContainEqual(fresh)
+      if (change !== 'restore control') expect(released).toBe(true)
+    },
+  )
+
   it('applies display, pause and mode changes during an unfinished paste', async () => {
     const s = await setup()
     s.viewer.write(pasteText)
@@ -7848,7 +7889,7 @@ describe('input and cursor copies across the desktop bridge', () => {
     ] as const
     for (const message of changes) s.viewer.write(message)
     expect(await s.viewer.readUp(1000)).toBe(true)
-    expect(s.capture.sentControls.slice(from)).toEqual(changes)
+    expect(s.capture.sentControls.slice(from)).toEqual([{ type: 'input.releaseAll' }, ...changes])
   })
 
   it('honors the owner setting read-only after a second viewer takes over during a paste', async () => {

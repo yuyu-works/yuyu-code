@@ -144,6 +144,21 @@ const ENTER = { kind: 'key', code: 'Enter', action: 'press' } as const
 const pasteOf = (text: string) => clipboardParts(0, text, true)[0]!
 
 describe('the clipboard of a computer under control', () => {
+  it('discards partial pastes across a display switch', async () => {
+    const s = await connect()
+    try {
+      const first = { ...pasteOf('old'), parts: 2 }
+      s.send(first)
+      s.send({ type: 'session.selectDisplay', displayIndex: 1 })
+      s.send({ ...first, part: 1, text: 'screen' })
+      s.send({ type: 'input', event: ENTER })
+      await vi.waitFor(() => expect(s.inputs()).toContainEqual(ENTER))
+      expect(s.inputs()).toEqual([ENTER])
+    } finally {
+      await s.service.dispose()
+    }
+  })
+
   it.each([
     ['darwin', 'meta'],
     ['win32', 'ctrl'],

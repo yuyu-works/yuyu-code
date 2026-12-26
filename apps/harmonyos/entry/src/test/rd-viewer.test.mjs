@@ -652,7 +652,7 @@ test('a failed selection restores the confirmed display and ignores a late failu
     reply.reject(new Error('Selection failed'));
     await setImmediate();
     assert.equal(f.state.phase, 'opening');
-    assert.equal(f.sent('requestKeyframe').length, confirmed ? 0 : 1);
+    assert.equal(f.sent('requestKeyframe').length, 1);
     f.frame(2, confirmed ? 0 : 1);
     f.frame(3, confirmed ? 1 : 0);
     assert.deepEqual(f.packets.map(p => p.seq), [1, 3]);
@@ -682,6 +682,100 @@ test('a status update invalidates binary video configuration without confirming 
   assert.equal(f.state.phase, 'opening');
 });
 
+test('a selected ID follows reordering even when another screen inherits its index', async t => {
+  const f = await binary(t);
+  const a = { index: 0, id: 10 };
+  const b = { index: 1, id: 11 };
+  f.control('session.ready', { mode: 'control', activeDisplayIndex: 0, displays: [a, b] });
+  f.video(1);
+  f.presented();
+  f.viewer.selectDisplay(1);
+  const next = [a, { index: 1, id: 12 }, { index: 2, id: 11 }];
+  f.control('displays.changed', { activeDisplayIndex: 1, displays: next });
+  f.video(2, 1);
+  f.control('displays.changed', { activeDisplayIndex: 2, displays: next });
+  f.video(3, 2);
+  assert.deepEqual(f.packets.map(p => p.seq), [1, 3]);
+  f.presented();
+  assert.equal(f.state.screen, 2);
+  assert.equal(f.state.phase, 'live');
+});
+
+test('legacy reversal failure recovers the display presented from the preceding receipt', async t => {
+  const f = fixture(t);
+  await f.start();
+  f.frame(1);
+  f.presented();
+  f.viewer.selectDisplay(1);
+  await setImmediate();
+  f.frame(2, 1);
+  f.presented();
+  f.answers.selectDisplay = () => Promise.reject(new Error('failed'));
+  f.viewer.selectDisplay(0);
+  await setImmediate();
+  f.frame(3, 0);
+  f.frame(4, 1);
+  f.presented();
+  assert.equal(f.state.screen, 1);
+  assert.deepEqual(f.packets.map(p => p.seq), [1, 2, 4]);
+});
+
+test('a status list cannot let an older RPC receipt confirm a reused index', async t => {
+  const f = fixture(t);
+  const a = { index: 0, id: 10 };
+  const b = { index: 1, id: 11 };
+  f.answers.open = () => ({ ...opened, displays: [a, b] });
+  const reply = Promise.withResolvers();
+  f.answers.selectDisplay = () => reply.promise;
+  await f.start();
+  f.frame(1);
+  f.presented();
+  f.viewer.selectDisplay(1);
+  const next = [a, { index: 1, id: 12 }, { index: 2, id: 11 }];
+  f.emit('status', { status: { ...ready, displays: next } });
+  reply.resolve({ activeDisplayIndex: 1, display: b });
+  await setImmediate();
+  f.frame(2, 1);
+  f.emit('displays', { activeDisplayIndex: 2, displays: next });
+  f.frame(3, 2);
+  f.presented();
+  assert.deepEqual(f.packets.map(p => p.seq), [1, 3]);
+  assert.equal(f.state.screen, 2);
+  assert.equal(f.sent('requestKeyframe').length, 1);
+});
+
+test('a static binary display confirmed at 14s gets one immediate keyframe request', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = await binary(t);
+  f.ready();
+  f.video(1);
+  f.presented();
+  f.viewer.selectDisplay(1);
+  await setImmediate();
+  f.video(2, 1);
+  t.mock.timers.tick(14000);
+  for (let i = 0; i < 2; i++) f.control('displays.changed', { activeDisplayIndex: 1, displays });
+  assert.equal(f.messages.filter(m => m.type === 'video.requestKeyframe').length, 1);
+  f.video(3, 1);
+  f.presented();
+  t.mock.timers.tick(1000);
+  assert.equal(f.state.phase, 'live');
+});
+
+test('encoder fallback allows waits and recovery after selection failure', async t => {
+  const f = fixture(t);
+  f.answers.selectDisplay = () => Promise.reject(new Error('failed'));
+  await f.start();
+  f.frame(1);
+  f.presented();
+  f.viewer.selectDisplay(1);
+  f.emit('notice', { code: 'encoder_fallback' });
+  f.emit('notice', { code: 'display_waiting' });
+  assert.equal(f.state.notice, 'display_waiting');
+  await setImmediate();
+  assert.equal(f.sent('requestKeyframe').length, 1);
+});
+
 test('legacy selection replies at 14s keep the original deadline', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = fixture(t);
@@ -694,6 +788,7 @@ test('legacy selection replies at 14s keep the original deadline', async t => {
   t.mock.timers.tick(14000);
   reply.resolve({ activeDisplayIndex: 1 });
   await setImmediate();
+  assert.equal(f.sent('requestKeyframe').length, 1);
   t.mock.timers.tick(1000);
   assert.equal(f.state.issue, 'timeout');
 });

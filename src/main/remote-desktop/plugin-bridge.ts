@@ -71,6 +71,7 @@ export interface RemoteDesktopPluginState {
 
 /** Active viewer streams (`rd/control` + `rd/video`) opened into the native plugin. */
 export interface RemoteDesktopPluginViewerStreams {
+  cancelPendingInput?(): void
   sendControl(message: RemoteDesktopHostToPluginControl): Promise<void>
   onControl(listener: (message: RemoteDesktopPluginToHostControl) => void): () => void
   /** Receives raw binary chunks from the plugin's `rd/video` stream (24-byte-header packets). */
@@ -595,6 +596,7 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
     })
 
     return {
+      cancelPendingInput: () => macInput?.cancelPendingInput(),
       async sendControl(message: RemoteDesktopHostToPluginControl): Promise<void> {
         if (closed || leaving) return
         if (message.type === 'input') entered = true

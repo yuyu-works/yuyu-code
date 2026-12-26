@@ -20,6 +20,7 @@ export interface WheelPlatforms {
 }
 
 interface WheelSession extends WheelPlatforms {
+  canScroll(): boolean
   canZoom(): boolean
   keys: RemoteDesktopKeyTracker
   reconcile(flags: RemoteDesktopModifierFlagsLike): void
@@ -123,6 +124,7 @@ export function attachRemoteWheel(canvas: HTMLCanvasElement, session: WheelSessi
 
   function onWheel(event: WheelEvent): void {
     event.preventDefault()
+    if (!session.canScroll()) return
     if (!event.ctrlKey) physicalCtrl = false
     const { momentum, wheelDeltaY } = event as WheelEvent & {
       momentum?: boolean

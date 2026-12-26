@@ -254,7 +254,7 @@ export class RemoteDesktopBinarySession {
   private readonly lane: ClientDataLane;
   private readonly controlDecoder = new RemoteDesktopControlDecoder();
   private readonly videoDecoder = new RemoteDesktopVideoStreamDecoder();
-  private readonly gate = new RemoteDesktopFrameGate();
+  private gate = new RemoteDesktopFrameGate();
   private readonly acks = new RemoteDesktopReceiveAckScheduler();
   private control?: MuxStream;
   private pending?: PendingViewer;
@@ -464,6 +464,12 @@ export class RemoteDesktopBinarySession {
 
   decoderDrained(): void {
     this.sendAcks(this.acks.onDecoderQueueDrained(this.sink.decoderQueueDepth()));
+  }
+
+  // A request made before confirmation could only recover the previous decoder.
+  requestDisplayPicture(): void {
+    this.gate = new RemoteDesktopFrameGate();
+    this.requestRecovery();
   }
 
   displayStatus(displays: unknown): void {

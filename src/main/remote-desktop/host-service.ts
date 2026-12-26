@@ -88,6 +88,7 @@ import { typedText, type RemoteDesktopOwnClipboard } from '@shared/remote-deskto
 import { systemClock } from '../../remote-host/rd-media/line'
 import type { DataLaneRouter, IncomingLaneRequest } from '../../remote-host/data-lane'
 import type { NativePluginLogger } from '../native-plugins/host'
+import { ControlWrites } from './control-writes'
 import { ClipboardShare, PASTE_MS, type CameText } from './clipboard'
 import {
   LocalRemoteDesktopPluginBridge,
@@ -236,10 +237,9 @@ interface ViewerRecord {
   /** Key codes sent by this viewer with no matching key-up yet. */
   readonly pressedKeys: Set<string>
   inputGeneration: number
-  /** Active FIFO barrier while a control write waits on an async precondition (wake / handoff). */
-  controlWriteBarrier: Promise<void> | null
-  /** In-flight plugin control writes awaited before closing the plugin stream. */
-  readonly pendingControlWrites: Set<Promise<void>>
+  inputTarget: { paste?: Promise<void> }
+  displayId?: number
+  readonly writes: ControlWrites
   /** True from a `no_active_display` notice until a display is back. */
   noActiveDisplayNotified?: boolean
   closing: boolean
@@ -522,6 +522,9 @@ export class RemoteDesktopHostService {
     this.hasProbedState = this.pluginState.version !== null
     this.unsubBridgeState = this.bridge.onStateChange((state) => {
       this.pluginState = state
+      for (const viewer of this.viewers.values()) {
+        this.setViewerDisplay(viewer, viewer.displayIndex, state.displays)
+      }
       if (state.version !== null) {
         this.hasProbedState = true
       }
@@ -1498,7 +1501,7 @@ export class RemoteDesktopHostService {
 
     await Promise.all(
       active.map(async (viewer) => {
-        await this.drainPluginControls(viewer)
+        await viewer.writes.drain()
         await viewer.pluginStreams.close().catch(() => {})
       }),
     )
@@ -1914,6 +1917,7 @@ export class RemoteDesktopHostService {
       attached = null
       if (viewer.dataLaneControl === sink) {
         viewer.dataLaneControl = null
+        viewer.inputTarget = {}
       }
       if (viewer.dataLaneVideo === sink) {
         viewer.dataLaneVideo = null
@@ -2149,6 +2153,8 @@ export class RemoteDesktopHostService {
       (message) => void this.handleDataLaneControlMessage(targetViewer, message),
     )
     viewer.dataLaneControl?.cursors?.setOpen(false)
+    if (viewer.dataLaneControl && viewer.mode === 'control')
+      void this.releaseViewerInputs(viewer, true)
     // A video lane can precede its control stream, but must never inherit another stream's numbers.
     const id = Symbol()
     if (viewer.dataLaneVideo) viewer.dataLaneVideo.controlId ??= id
@@ -2218,6 +2224,8 @@ export class RemoteDesktopHostService {
       if (targetViewer.dataLaneControl === sink) {
         cursors?.setOpen(false)
         targetViewer.dataLaneControl = null
+        if (!targetViewer.closing && targetViewer.mode === 'control')
+          void this.releaseViewerInputs(targetViewer, true)
         // Standalone Data Lane viewers close when their control lane drops.
         if (targetViewer.portEntry === null && !targetViewer.closing) {
           void this.closeViewer(targetViewer, 'host_disconnected', false, {
@@ -2239,8 +2247,13 @@ export class RemoteDesktopHostService {
 
     // Keep releases behind presses waiting for a paste. Delaying session or display changes
     // could undo a later owner decision or wake a disconnected host.
-    if (this.clipboardWork && (parsed.type === 'input' || parsed.type === 'input.releaseAll')) {
-      await this.clipboardWork
+    const target = viewer.inputTarget
+    const current = () =>
+      viewer.inputTarget === target && !viewer.closing && viewer.mode === 'control'
+    if (target.paste && (parsed.type === 'input' || parsed.type === 'input.releaseAll')) {
+      if (!current()) return
+      await target.paste
+      if (!current()) return
     }
 
     switch (parsed.type) {
@@ -2250,10 +2263,11 @@ export class RemoteDesktopHostService {
         const came = this.clipboard?.receive(parsed)
         if (!came) return
         const work = (this.clipboardWork ?? Promise.resolve())
-          .then(() => this.handleClipboardText(viewer, came))
+          .then(() => this.handleClipboardText(viewer, came, current))
           .catch((error: unknown) => this.log.warn(`Could not paste: ${(error as Error).message}`))
-        this.clipboardWork = work
+        target.paste = this.clipboardWork = work
         await work
+        if (target.paste === work) target.paste = undefined
         if (this.clipboardWork === work) this.clipboardWork = null
         break
       }
@@ -2597,8 +2611,9 @@ export class RemoteDesktopHostService {
       pendingStart: null,
       pressedKeys: new Set(),
       inputGeneration: 0,
-      controlWriteBarrier: null,
-      pendingControlWrites: new Set(),
+      inputTarget: {},
+      displayId: displays.length ? activeDisplay.id : undefined,
+      writes: new ControlWrites(),
       closing: false,
     }
 
@@ -2797,6 +2812,22 @@ export class RemoteDesktopHostService {
     viewer.needsConfigReplay = true
   }
 
+  private setViewerDisplay(
+    viewer: ViewerRecord,
+    index: number,
+    displays: RemoteDesktopDisplay[],
+  ): void {
+    const id = displays.find((d) => d.index === index)?.id
+    const known = id !== undefined && Number.isSafeInteger(id) && id >= 0
+    const switched = index !== viewer.displayIndex
+    if (switched || (known && viewer.displayId !== undefined && viewer.displayId !== id)) {
+      this.invalidateCachedConfig(viewer)
+      if (viewer.mode === 'control') void this.releaseViewerInputs(viewer, true)
+    }
+    if (known || switched) viewer.displayId = known ? id : undefined
+    viewer.displayIndex = index
+  }
+
   private async handleSelectDisplay(
     viewer: ViewerRecord,
     displayIndex: number,
@@ -2811,11 +2842,9 @@ export class RemoteDesktopHostService {
       scaleFactor: 1,
       primary: displayIndex === 0,
     }
-    const displayChanged = viewer.displayIndex !== display.index
-    viewer.displayIndex = display.index
+    this.setViewerDisplay(viewer, display.index, displays)
     viewer.width = display.width
     viewer.height = display.height
-    if (displayChanged) this.invalidateCachedConfig(viewer)
     await this.sendPluginControl(viewer, {
       type: 'session.selectDisplay',
       displayIndex: display.index,
@@ -2848,7 +2877,7 @@ export class RemoteDesktopHostService {
       if (viewer.closing) return
       switch (msg.type) {
         case 'session.ready':
-          viewer.displayIndex = msg.activeDisplayIndex
+          this.setViewerDisplay(viewer, msg.activeDisplayIndex, msg.displays)
           viewer.codec = msg.codec
           viewer.hardwareEncoder = msg.hardware
           viewer.width = msg.width
@@ -2882,17 +2911,15 @@ export class RemoteDesktopHostService {
               changedDisplayIndices.add(idx)
             }
           }
-          const activeDisplayChanged = viewer.displayIndex !== msg.activeDisplayIndex
-          viewer.displayIndex = msg.activeDisplayIndex
+          this.setViewerDisplay(viewer, msg.activeDisplayIndex, msg.displays)
           const nextActive = nextDisplays.get(msg.activeDisplayIndex)
           if (nextActive) {
             viewer.width = nextActive.width
             viewer.height = nextActive.height
           }
           if (
-            activeDisplayChanged ||
-            (viewer.lastConfigPacket !== null &&
-              viewer.lastConfigPacket.displayIndex !== msg.activeDisplayIndex)
+            viewer.lastConfigPacket !== null &&
+            viewer.lastConfigPacket.displayIndex !== msg.activeDisplayIndex
           ) {
             this.invalidateCachedConfig(viewer)
           }
@@ -3298,7 +3325,7 @@ export class RemoteDesktopHostService {
     viewer.dataLaneVideo?.close()
     viewer.dataLaneControl?.close()
     this.releaseTrackedKeys(viewer)
-    await this.drainPluginControls(viewer)
+    await viewer.writes.drain()
     await viewer.pluginStreams.close().catch(() => {})
 
     if (this.viewers.size === 0 && this.openingViewers === 0) {
@@ -3434,6 +3461,9 @@ export class RemoteDesktopHostService {
     assertTurnedOn()
     if (!this.disposed && this.probeEpoch === epoch) {
       this.pluginState = state
+      for (const viewer of this.viewers.values()) {
+        this.setViewerDisplay(viewer, viewer.displayIndex, state.displays)
+      }
       if (state.version !== null) {
         this.hasProbedState = true
       }
@@ -3795,8 +3825,9 @@ export class RemoteDesktopHostService {
       pendingStart: null,
       pressedKeys: new Set(),
       inputGeneration: 0,
-      controlWriteBarrier: null,
-      pendingControlWrites: new Set(),
+      inputTarget: {},
+      displayId: displays.length ? activeDisplay.id : undefined,
+      writes: new ControlWrites(),
       closing: false,
     }
 
@@ -4082,11 +4113,15 @@ export class RemoteDesktopHostService {
     message: RemoteDesktopHostToPluginControl,
     after?: Promise<unknown>,
   ): Promise<void> {
+    const target = viewer.inputTarget
     const run = (): Promise<void> => {
       // Control can change while a handoff or wake blocks writes. Releases still clean up holds.
       if (
         message.type === 'input' &&
-        (viewer.closing || this.activeControllerId !== viewer.viewerId || this.windowController) &&
+        (viewer.inputTarget !== target ||
+          viewer.closing ||
+          this.activeControllerId !== viewer.viewerId ||
+          this.windowController) &&
         !('action' in message.event && message.event.action === 'up')
       ) {
         return Promise.resolve()
@@ -4097,44 +4132,7 @@ export class RemoteDesktopHostService {
         return Promise.reject(error)
       }
     }
-    const barrier = viewer.controlWriteBarrier
-    let next: Promise<void>
-    if (barrier || after) {
-      const wait = barrier && after ? Promise.allSettled([barrier, after]) : (barrier ?? after!)
-      next = wait.then(run, run)
-      const settled = next.then(
-        () => {
-          if (viewer.controlWriteBarrier === settled) viewer.controlWriteBarrier = null
-        },
-        () => {
-          if (viewer.controlWriteBarrier === settled) viewer.controlWriteBarrier = null
-        },
-      )
-      viewer.controlWriteBarrier = settled
-    } else {
-      next = run()
-    }
-    const tracked = next.then(
-      () => {
-        viewer.pendingControlWrites.delete(tracked)
-      },
-      () => {
-        viewer.pendingControlWrites.delete(tracked)
-      },
-    )
-    viewer.pendingControlWrites.add(tracked)
-    return next
-  }
-
-  private async drainPluginControls(viewer: ViewerRecord): Promise<void> {
-    while (viewer.controlWriteBarrier || viewer.pendingControlWrites.size > 0) {
-      if (viewer.controlWriteBarrier) {
-        await viewer.controlWriteBarrier
-      }
-      if (viewer.pendingControlWrites.size > 0) {
-        await Promise.all([...viewer.pendingControlWrites])
-      }
-    }
+    return viewer.writes.send(run, after)
   }
 
   private async forwardViewerInput(
@@ -4184,8 +4182,8 @@ export class RemoteDesktopHostService {
     this.deps.onPointerInput?.(event, display?.primary ?? viewer.displayIndex === 0)
   }
 
-  private async releaseViewerInputs(viewer: ViewerRecord): Promise<void> {
-    const release = this.releaseTrackedKeys(viewer)
+  private async releaseViewerInputs(viewer: ViewerRecord, changing = false): Promise<void> {
+    const release = this.releaseTrackedKeys(viewer, changing)
     const releaseAll = pluginSupportsRemoteDesktopInputReleaseAll(this.pluginState.version)
       ? this.sendPluginControl(viewer, { type: 'input.releaseAll' }).catch(() => {})
       : undefined
@@ -4196,7 +4194,12 @@ export class RemoteDesktopHostService {
     }
   }
 
-  private releaseTrackedKeys(viewer: ViewerRecord): Promise<void> | undefined {
+  private releaseTrackedKeys(viewer: ViewerRecord, changing = true): Promise<void> | undefined {
+    if (changing) {
+      viewer.inputTarget = {}
+      viewer.pluginStreams.cancelPendingInput?.()
+      if (viewer.viewerId === this.activeControllerId) this.clipboard?.cancelInput()
+    }
     viewer.inputGeneration++
     if (viewer.pressedKeys.size === 0) return undefined
     const reversed = [...viewer.pressedKeys].reverse()
@@ -4406,7 +4409,7 @@ export class RemoteDesktopHostService {
         viewer.noActiveDisplayNotified = false
         // The helper skips `displays.changed` when a probe was first to see the new display.
         const active = displays.find((d) => d.index === viewer.displayIndex) ?? displays[0]!
-        viewer.displayIndex = active.index
+        this.setViewerDisplay(viewer, active.index, displays)
         const change = {
           displays: structuredClone(displays),
           activeDisplayIndex: active.index,
@@ -4540,18 +4543,22 @@ export class RemoteDesktopHostService {
     )
   }
 
-  private async handleClipboardText(viewer: ViewerRecord, came: CameText): Promise<void> {
-    if (viewer.mode !== 'control' || !this.clipboard) return
+  private async handleClipboardText(
+    viewer: ViewerRecord,
+    came: CameText,
+    current: () => boolean,
+  ): Promise<void> {
+    if (!current() || !this.clipboard) return
     if (this.screenLock.locked === null) await this.screenLock.ask()
-    if (this.screenLock.locked) return
+    if (!current() || this.screenLock.locked) return
     const kept = this.sharesClipboard() && (await this.clipboard.keep(came))
-    if (!came.paste || viewer.mode !== 'control' || this.screenLock.locked) return
+    if (!came.paste || !current() || this.screenLock.locked) return
     await this.pauseAgentComputerUseIfNeeded()
-    if (viewer.mode !== 'control' || this.screenLock.locked) return
     const input: RemoteDesktopInputEvent[] = kept
       ? [{ kind: 'key', code: 'KeyV', action: 'press', modifiers: [this.pasteModifier] }]
       : typedText(came.text)
     for (const event of input) {
+      if (!current() || this.screenLock.locked) return
       await this.sendPluginControl(viewer, { type: 'input', event }).catch(() => {})
     }
     // An app may take a moment to act on the shortcut, and would take an Enter that follows first.

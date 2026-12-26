@@ -101,6 +101,17 @@ describe('remote-desktop protocol codecs & validators', () => {
     expect(remoteDesktopNoticeAfter(waiting, future)).toBe(waiting)
   })
 
+  it('prioritizes an outstanding display wait over the encoder fallback', () => {
+    const fallback = { code: 'encoder_fallback' } as const
+    const waiting = { code: 'display_waiting' } as const
+    expect(remoteDesktopNoticeAfter<{ code: RemoteDesktopNoticeCode }>(fallback, waiting)).toBe(
+      waiting,
+    )
+    expect(remoteDesktopNoticeAfter<{ code: RemoteDesktopNoticeCode }>(waiting, fallback)).toBe(
+      waiting,
+    )
+  })
+
   it('keeps unrelated notices through display waits and recovery', () => {
     for (const code of [
       'screen_locked',
@@ -186,6 +197,41 @@ describe('remote-desktop protocol codecs & validators', () => {
     target.report(2, [])
     expect(target.accepts(0)).toBe(false)
     expect(target.accepts(2)).toBe(true)
+  })
+
+  it('does not treat a write receipt before a rapid reversal as a host report', () => {
+    const target = new RemoteDesktopPictureTarget()
+    const displays = [
+      { index: 0, id: 10 },
+      { index: 1, id: 11 },
+    ]
+    target.report(0, displays)
+    target.select(1, displays)
+    expect(target.written(1, displays[1])).toBe(true)
+    target.select(0, displays)
+    target.written(0, displays[0])
+    expect(target.report(1, displays)).toBe(0)
+    expect(target.accepts(1)).toBe(false)
+    target.report(0, displays)
+    expect(target.accepts(0)).toBe(true)
+  })
+
+  it('distinguishes a moved ID from removal and an unnumbered host', () => {
+    const target = new RemoteDesktopPictureTarget()
+    const a = { index: 0, id: 10 }
+    const b = { index: 1, id: 11 }
+    const c = { index: 1, id: 12 }
+    target.report(0, [a, b])
+    target.select(1, [a, b])
+    expect(target.written(1, c)).toBe(false)
+    expect(target.report(1, [a, c, { ...b, index: 2 }])).toBe(2)
+    expect(target.written(1, b)).toBe(false)
+    expect(target.accepts(1)).toBe(false)
+    expect(target.report(0, [a, c])).toBe(0)
+    expect(target.accepts(0)).toBe(true)
+    target.select(1, [a, c])
+    target.report(1, [])
+    expect(target.accepts(1)).toBe(true)
   })
 
   it('detects a replaced display at the same index using only valid IDs', () => {

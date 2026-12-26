@@ -285,7 +285,8 @@ function RemoteScreenWatch({
     !readOnly &&
     (control.kind === 'you' || control.kind === 'asks') &&
     session?.phase === 'live' &&
-    session.mode === 'control'
+    session.mode === 'control' &&
+    session.hasFirstFrame
   const interactiveRef = useRef(interactive)
   const bindCanvas = useCallback(
     (canvas: HTMLCanvasElement | null) => {

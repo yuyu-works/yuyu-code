@@ -288,7 +288,7 @@ export function RemoteDesktopViewer({
   const sharing = phase === 'live' && mode === 'control' && session?.sharesClipboard === true
   const { handlers, onPointerDown, blur } = useRemotePointer(
     hostId,
-    phase === 'live' && mode === 'control',
+    phase === 'live' && mode === 'control' && (hasFirstFrame || wakesOnInput),
     canvasRef,
     hostPlatform,
   )
@@ -464,7 +464,7 @@ export function RemoteDesktopViewer({
   const capturing = captureShortcuts || (fullscreen.active && mode === 'control')
   const showShortcutAccess = useSystemKeys(
     hostId,
-    capturing,
+    capturing && (hasFirstFrame || wakesOnInput),
     phase,
     mode,
     fullscreen.active ? 'fullscreen' : stageRef,

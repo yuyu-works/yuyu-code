@@ -49,11 +49,17 @@ export class MacInput {
   private ctrlIsCommand = true
   private sending: Promise<void> = Promise.resolve()
   private settledAt = 0
+  private generation = 0
 
   constructor(private readonly write: (message: Message) => Promise<void>) {}
 
+  cancelPendingInput(): void {
+    this.generation++
+  }
+
   /** Sends `message` with what it needs, after everything before it. */
   send(message: Message): Promise<void> {
+    if (message.type === 'session.selectDisplay') this.cancelPendingInput()
     return this.queue(this.plan(message))
   }
 
@@ -63,11 +69,19 @@ export class MacInput {
   }
 
   private queue(messages: Message[]): Promise<void> {
+    const generation = this.generation
     const sent = this.sending.then(async () => {
       for (const message of messages) {
         const event = message.type === 'input' ? message.event : null
         const left = this.settledAt - performance.now()
         if (event && left > 0) await delay(left)
+        if (
+          generation !== this.generation &&
+          event &&
+          !('action' in event && event.action === 'up') &&
+          !(event.kind === 'zoom' && event.phase === 'end')
+        )
+          continue
         await this.write(message)
         if (event?.kind === 'key' && event.action !== 'down' && modifierOf(event.code)) {
           this.settledAt = performance.now() + SETTLE_MS

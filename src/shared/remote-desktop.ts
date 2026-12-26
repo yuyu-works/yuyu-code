@@ -184,7 +184,12 @@ export function remoteDesktopNoticeAfter<T extends { code: RemoteDesktopNoticeCo
   hasPicture = false,
 ): T | null {
   if (!isRemoteDesktopNoticeCode(next.code)) return shown
-  if (next.code === 'display_waiting' && (hasPicture || shown)) return shown
+  if (next.code === 'encoder_fallback' && shown) return shown
+  if (
+    next.code === 'display_waiting' &&
+    (hasPicture || (shown && shown.code !== 'encoder_fallback'))
+  )
+    return shown
   const ends = REMOTE_DESKTOP_NOTICE_ENDS[next.code]
   if (!ends) return next
   return shown && ends.includes(shown.code) ? null : shown

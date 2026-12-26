@@ -26,6 +26,7 @@ import {
   disconnectAllRemoteDesktopSessions,
   disconnectRemoteDesktopSession,
   getReenterableRemoteDesktopSession,
+  pasteIntoRemoteDesktop,
   reconcileRemoteDesktopModifiers,
   reconnectRemoteDesktopSession,
   releaseRemoteDesktopInputs,
@@ -1722,12 +1723,12 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     const sink = { ...noopCanvasSink, canvas: { style } }
     attachRemoteDesktopViewer('pointer', 'Mac', sink, { initialMode: mode })
     fake.emit({ type: 'phase', phase: 'live', routeKind: 'lan-direct' })
-    const frame = (seq: number, cursorIncluded = false) =>
+    const frame = (seq: number, cursorIncluded = false, displayIndex = 0) =>
       fake.emit({
         type: 'video',
         packet: {
           kind: 'jpeg',
-          displayIndex: 0,
+          displayIndex,
           cursorIncluded,
           hardwareEncoded: false,
           seq,
@@ -1766,6 +1767,266 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     const inputs = () => fake.sent.flatMap((m) => (m.type === 'input' ? [m.event] : []))
     return { fake, control, ready, state, snapshot, open, style, frame, inputs }
   }
+
+  function jpeg(displayIndex: number) {
+    return {
+      kind: 'jpeg' as const,
+      displayIndex,
+      seq: 1,
+      width: 800,
+      height: 600,
+      cursorIncluded: true,
+      hardwareEncoded: false,
+      timestampUs: 1000,
+      payload: new Uint8Array([1]),
+    }
+  }
+
+  async function paint(fake: ReturnType<typeof createFakeBinaryHandle>, displayIndex = 0) {
+    vi.stubGlobal('createImageBitmap', async () => ({ width: 800, height: 600, close() {} }))
+    fake.emit({ type: 'video', packet: jpeg(displayIndex) })
+    await flushMicrotasks()
+  }
+
+  const screen = (index: number, id = index) => ({
+    id,
+    index,
+    name: String(id),
+    width: 800,
+    height: 600,
+    scaleFactor: 1,
+    primary: index === 0,
+  })
+  const screens = [screen(0), screen(1)]
+  const click = { kind: 'mouseButton', button: 'left', action: 'down' } as const
+  const enter = { kind: 'key', code: 'Enter', action: 'press' } as const
+  async function paintedSession() {
+    const t = cursorSession()
+    t.frame(1)
+    await flushMicrotasks()
+    return t
+  }
+
+  it('blocks cached canvas input until a confirmed picture actually draws', async () => {
+    const t = await paintedSession()
+    const drawFrame = vi.fn(() => false)
+    attachRemoteDesktopViewer('pointer', 'Mac', { ...noopCanvasSink, drawFrame })
+    const wheel = wheelCanvas()
+    const attempt = async () => {
+      sendRemoteDesktopInput('pointer', click)
+      sendRemoteDesktopKeyEvent('pointer', 'down', {
+        code: 'KeyA',
+        metaKey: false,
+        ctrlKey: false,
+        altKey: false,
+        shiftKey: false,
+      })
+      pasteIntoRemoteDesktop('pointer', 'blocked')
+      wheel(12)
+      await vi.advanceTimersByTimeAsync(20)
+      expect(t.inputs()).toEqual([])
+    }
+    await selectRemoteDesktopDisplay('pointer', 1)
+    t.frame(2, false, 1)
+    await attempt()
+    expect(drawFrame).not.toHaveBeenCalled()
+    t.control({ type: 'displays.changed', activeDisplayIndex: 1, displays: screens })
+    t.frame(3, false, 1)
+    await flushMicrotasks()
+    expect(drawFrame).toHaveBeenCalledOnce()
+    await attempt()
+    drawFrame.mockReturnValue(true)
+    t.frame(4, false, 1)
+    await flushMicrotasks()
+    sendRemoteDesktopInput('pointer', click)
+    expect(t.inputs()).toEqual([click])
+    t.control({ type: 'displays.changed', activeDisplayIndex: 1, displays: [screen(1, 42)] })
+    await attemptAfterChange()
+    reconnectRemoteDesktopSession('pointer')
+    t.fake.emit({ type: 'phase', phase: 'live', routeKind: 'lan-direct' })
+    t.ready()
+    await attemptAfterChange()
+    async function attemptAfterChange() {
+      sendRemoteDesktopInput('pointer', enter)
+      expect(t.inputs()).toEqual([click])
+    }
+  })
+
+  it('admits a wake key but not a paste on a sleeping, unpainted display', async () => {
+    const t = cursorSession()
+    t.control({ type: 'notice', code: 'display_asleep', message: '' })
+    pasteIntoRemoteDesktop('pointer', 'hidden')
+    sendRemoteDesktopInput('pointer', enter)
+    await flushMicrotasks()
+    expect(t.inputs()).toEqual([enter])
+    await selectRemoteDesktopDisplay('pointer', 1)
+    sendRemoteDesktopInput('pointer', enter)
+    expect(t.inputs()).toEqual([enter])
+  })
+
+  it('keeps the original timeout when a selection is confirmed with one second left', async () => {
+    const t = await paintedSession()
+    await selectRemoteDesktopDisplay('pointer', 1)
+    await vi.advanceTimersByTimeAsync(14000)
+    t.control({ type: 'displays.changed', activeDisplayIndex: 1, displays: screens })
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(t.snapshot().viewerError?.code).toBe('frame_timeout')
+  })
+
+  it('drops pastes and input queued for a previous picture even after the next draw', async () => {
+    const t = await paintedSession()
+    const read = createDeferred<{ kind: 'private' }>()
+    const clipboard = { read: vi.fn(() => read.promise), write: vi.fn() }
+    vi.stubGlobal('window', { kettu: { remoteDesktop: { clipboard } } })
+    t.control({
+      type: 'session.ready',
+      viewerId: 'v',
+      mode: 'control',
+      codec: 'jpeg',
+      width: 800,
+      height: 600,
+      hardware: false,
+      displays: screens,
+      activeDisplayIndex: 0,
+      clipboard: true,
+    })
+    pasteIntoRemoteDesktop('pointer', 'old')
+    await flushMicrotasks()
+    expect(clipboard.read).toHaveBeenCalledOnce()
+    sendRemoteDesktopInput('pointer', click)
+    sendRemoteDesktopInput('pointer', enter)
+    await selectRemoteDesktopDisplay('pointer', 1)
+    t.control({ type: 'displays.changed', activeDisplayIndex: 1, displays: screens })
+    t.frame(2, false, 1)
+    await flushMicrotasks()
+    sendRemoteDesktopInput('pointer', { kind: 'text', text: 'new' })
+    expect(t.inputs()).toEqual([{ kind: 'text', text: 'new' }])
+    read.resolve({ kind: 'private' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.inputs()).toEqual([{ kind: 'text', text: 'new' }])
+  })
+
+  it.each([5000, 14000])(
+    'recovers a static selection once at confirmation after %i ms',
+    async (ms) => {
+      const t = await paintedSession()
+      await selectRemoteDesktopDisplay('pointer', 1)
+      t.frame(2, false, 1)
+      await vi.advanceTimersByTimeAsync(ms)
+      t.fake.sent.length = 0
+      const confirm = () =>
+        t.control({ type: 'displays.changed', activeDisplayIndex: 1, displays: screens })
+      confirm()
+      confirm()
+      expect(t.fake.sent.filter((m) => m.type === 'video.requestKeyframe')).toHaveLength(1)
+      t.frame(3, false, 1)
+      await vi.advanceTimersByTimeAsync(15000 - ms)
+      expect(t.snapshot()).toMatchObject({ phase: 'live', hasFirstFrame: true })
+    },
+  )
+
+  it('follows a selected display ID to a new index without admitting its replacement', async () => {
+    const t = await paintedSession()
+    const report = (activeDisplayIndex: number, displays: typeof screens) =>
+      t.control({ type: 'displays.changed', activeDisplayIndex, displays })
+    report(0, screens)
+    await selectRemoteDesktopDisplay('pointer', 1)
+    const reordered = [screen(0), screen(1, 3), screen(2, 1)]
+    report(1, reordered)
+    t.frame(2, false, 1)
+    await flushMicrotasks()
+    expect(t.snapshot().hasFirstFrame).toBe(false)
+    report(2, reordered)
+    t.frame(3, false, 2)
+    await flushMicrotasks()
+    expect(t.snapshot()).toMatchObject({ activeDisplayIndex: 2, hasFirstFrame: true })
+  })
+
+  it.each([true, false])(
+    'keeps host reports separate from rapid RPC switch back (failed: %s)',
+    async (failed) => {
+      const first = createDeferred<unknown>()
+      const back = createDeferred<unknown>()
+      const replies = [first, back]
+      let emit!: (event: RemoteDesktopEvent) => void
+      const request = vi.fn(async (_host: string | null, method: string) => {
+        if (method === 'remoteDesktop.open')
+          return {
+            viewerId: 'rpc',
+            mode: 'control',
+            codec: 'jpeg',
+            displays: screens,
+            activeDisplayIndex: 0,
+            width: 800,
+            height: 600,
+          }
+        if (method === 'remoteDesktop.selectDisplay') return replies.shift()!.promise
+        return { ok: true }
+      })
+      resetRemoteDesktopSessionsForTest({
+        openBinaryViewer: () => null,
+        request: request as never,
+        subscribe: (_, listen) => {
+          emit = listen
+          return () => {}
+        },
+        supportsWebCodecs: () => false,
+        now: () => fakeNow,
+        monotonicMs: () => fakeNow,
+        idleSuspendMs: 300_000,
+      })
+      vi.stubGlobal('createImageBitmap', async () => ({ width: 800, height: 600, close() {} }))
+      attachRemoteDesktopViewer('rpc', 'Mac', noopCanvasSink)
+      await flushMicrotasks()
+      const report = (activeDisplayIndex: number) =>
+        emit({
+          type: 'remoteDesktop.displays',
+          viewerId: 'rpc',
+          displays: screens,
+          activeDisplayIndex,
+        })
+      const frame = (displayIndex: number) =>
+        emit({
+          type: 'remoteDesktop.frame',
+          viewerId: 'rpc',
+          kind: 'jpeg',
+          displayIndex,
+          seq: 1,
+          width: 800,
+          height: 600,
+          cursorIncluded: true,
+          hardwareEncoded: false,
+          timestampUs: 1000,
+          data: new Uint8Array([1]),
+        })
+      const snapshot = () => useRemoteDesktopSessionsStore.getState().byKey.rpc!
+      frame(0)
+      await flushMicrotasks()
+      const a = selectRemoteDesktopDisplay('rpc', 1)
+      const b = selectRemoteDesktopDisplay('rpc', 0)
+      if (failed) {
+        report(1)
+        back.reject(new Error('failed'))
+      } else back.resolve({ activeDisplayIndex: 0, display: screen(0) })
+      await b
+      first.resolve({ activeDisplayIndex: 1, display: screen(1) })
+      await a
+      if (!failed) {
+        report(1)
+        expect(snapshot().activeDisplayIndex).toBe(0)
+        frame(1)
+        await flushMicrotasks()
+        expect(snapshot().hasFirstFrame).toBe(false)
+        report(0)
+      }
+      frame(failed ? 1 : 0)
+      await flushMicrotasks()
+      expect(snapshot()).toMatchObject({ activeDisplayIndex: failed ? 1 : 0, hasFirstFrame: true })
+      expect(
+        request.mock.calls.filter(([, method]) => method === 'remoteDesktop.requestKeyframe'),
+      ).toHaveLength(1)
+    },
+  )
 
   it('sets the native cursor for all six shapes without showing a second pointer', async () => {
     const t = cursorSession()
@@ -1896,8 +2157,8 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     expect(full.style.cursor).toBe('text')
   })
 
-  it('sends the first and last moves, caps a burst and flushes before a button', () => {
-    const t = cursorSession()
+  it('sends the first and last moves, caps a burst and flushes before a button', async () => {
+    const t = await paintedSession()
     const inputs = () => t.fake.sent.flatMap((msg) => (msg.type === 'input' ? [msg.event] : []))
     const move = (x: number) =>
       sendRemoteDesktopInput('pointer', { kind: 'mouseMove', x, y: 1 / 3 })
@@ -1937,6 +2198,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
 
   it('keeps sending moves after RPC fallback while input replies are pending', async () => {
     const fake = createFakeBinaryHandle()
+    let emit!: (event: RemoteDesktopEvent) => void
     const reply = createDeferred<{ ok: true }>()
     const input = vi.fn().mockReturnValue(reply.promise)
     resetRemoteDesktopSessionsForTest({
@@ -1957,12 +2219,18 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
           })
         return Promise.resolve(makeStatus())
       }),
-      subscribe: () => () => {},
+      subscribe: (_, listen) => {
+        emit = listen
+        return () => {}
+      },
       supportsWebCodecs: () => false,
       monotonicMs: () => fakeNow,
     })
     attachRemoteDesktopViewer('pointer', 'Mac', noopCanvasSink)
     fake.emit({ type: 'fallback-rpc', routeKind: 'lan-direct' })
+    await flushMicrotasks()
+    vi.stubGlobal('createImageBitmap', async () => ({ width: 800, height: 600, close() {} }))
+    emit({ type: 'remoteDesktop.frame', viewerId: 'v', ...jpeg(0), data: new Uint8Array([1]) })
     await flushMicrotasks()
     const move = (x: number) => sendRemoteDesktopInput('pointer', { kind: 'mouseMove', x, y: 0 })
     move(0)
@@ -1999,8 +2267,8 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     } as unknown as import('react').PointerEvent<HTMLCanvasElement>
   }
 
-  it('drops raw side buttons and zoom independently at the viewer boundary', () => {
-    const t = cursorSession()
+  it('drops raw side buttons and zoom independently at the viewer boundary', async () => {
+    const t = await paintedSession()
     const press = { kind: 'mouseButton', button: 'forward', action: 'down' } as const
     const zoom = { kind: 'zoom', phase: 'begin', amount: 0 } as const
     const send = () => {
@@ -2018,7 +2286,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
   })
 
   it('never turns mouse button 3 into a left click', async () => {
-    const t = cursorSession()
+    const t = await paintedSession()
     const { createRemotePointer } = await import('./remote-pointer')
     const pointer = createRemotePointer('pointer')
     const event = mouseButton(3)
@@ -2033,7 +2301,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
   ] as const)(
     'keeps %s out of local navigation and out of the click count',
     async (button, name) => {
-      const t = cursorSession()
+      const t = await paintedSession()
       t.ready(['input.clicks', 'input.sideButtons'])
       const { createRemotePointer } = await import('./remote-pointer')
       const pointer = createRemotePointer('pointer')
@@ -2080,8 +2348,8 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     }
   }
 
-  it('never scrolls on a pinch without a physical Ctrl key', () => {
-    const t = cursorSession()
+  it('never scrolls on a pinch without a physical Ctrl key', async () => {
+    const t = await paintedSession()
     const wheel = wheelCanvas()
     wheel(-6, { ctrlKey: true })
     vi.advanceTimersByTime(16)
@@ -2091,8 +2359,8 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
   const ctrl = { ctrlKey: true, metaKey: false, shiftKey: false, altKey: false }
   const frame = () => vi.advanceTimersByTime(16)
 
-  it('sends one zoom change per frame around the latest point and ends after 150 ms', () => {
-    const t = cursorSession()
+  it('sends one zoom change per frame around the latest point and ends after 150 ms', async () => {
+    const t = await paintedSession()
     t.ready(['input.zoom'])
     const wheel = wheelCanvas()
     wheel(-4, ctrl)
@@ -2111,7 +2379,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
   })
 
   it.each(['blur', 'disconnect', 'view'])('ends a pinch once on %s', async (end) => {
-    const t = cursorSession()
+    const t = await paintedSession()
     t.ready(['input.zoom'])
     const wheel = wheelCanvas()
     wheel(-4, ctrl)
@@ -2124,8 +2392,8 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     expect(t.inputs()).toHaveLength(3)
   })
 
-  it('turns a pinch into whole Ctrl-wheel steps on Windows', () => {
-    const t = cursorSession()
+  it('turns a pinch into whole Ctrl-wheel steps on Windows', async () => {
+    const t = await paintedSession()
     const wheel = wheelCanvas('darwin', 'win32')
     wheel(-6, ctrl)
     frame()
@@ -2146,8 +2414,8 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
   const command = { ...ctrl, ctrlKey: false, metaKey: true }
   const physicalCtrl = () => window.dispatchEvent(Object.assign(new Event('keydown'), ctrl))
 
-  it('keeps a plain glide scrolling when Command goes down', () => {
-    const t = cursorSession()
+  it('keeps a plain glide scrolling when Command goes down', async () => {
+    const t = await paintedSession()
     const wheel = wheelCanvas('darwin', 'win32')
     wheel(12)
     frame()
@@ -2165,8 +2433,8 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     ])
   })
 
-  it('drops the rest of a modified glide after Command goes up', () => {
-    const t = cursorSession()
+  it('drops the rest of a modified glide after Command goes up', async () => {
+    const t = await paintedSession()
     const wheel = wheelCanvas('darwin', 'win32')
     wheel(-8, command)
     frame()
@@ -2190,9 +2458,9 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
 
   it.each(['win32', 'linux'] as const)(
     'keeps one gesture through repeated Ctrl downs from %s',
-    (local) => {
+    async (local) => {
       for (const remote of ['darwin', 'win32'] as const) {
-        const t = cursorSession()
+        const t = await paintedSession()
         if (remote === 'darwin') t.ready(['input.zoom'])
         const wheel = wheelCanvas(local, remote)
         for (let n = 0; n <= 10; n++) {
@@ -2221,8 +2489,8 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     },
   )
 
-  it('uses zoom for physical Windows Ctrl-wheel on a Mac that announced it', () => {
-    const t = cursorSession()
+  it('uses zoom for physical Windows Ctrl-wheel on a Mac that announced it', async () => {
+    const t = await paintedSession()
     t.ready(['input.zoom'])
     const wheel = wheelCanvas('win32', 'darwin')
     physicalCtrl()
@@ -2245,8 +2513,8 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     ['win32', 'darwin', ctrl, 'ControlLeft'],
   ] as const)(
     'holds a single modifier from %s to %s across frames',
-    (local, remote, flags, code) => {
-      const t = cursorSession()
+    async (local, remote, flags, code) => {
+      const t = await paintedSession()
       const wheel = wheelCanvas(local, remote)
       if (flags.ctrlKey) physicalCtrl()
       wheel(5, flags)
@@ -2263,8 +2531,8 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     },
   )
 
-  it('keeps a short Ctrl-wheel ahead of the key release that beat its frame', () => {
-    const t = cursorSession()
+  it('keeps a short Ctrl-wheel ahead of the key release that beat its frame', async () => {
+    const t = await paintedSession()
     const wheel = wheelCanvas()
     window.dispatchEvent(Object.assign(new Event('pointermove'), ctrl))
     wheel(4, ctrl)
@@ -2290,7 +2558,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     'flags',
     'keyup',
   ])('releases a borrowed modifier before %s and never releases it twice', async (end) => {
-    const t = cursorSession()
+    const t = await paintedSession()
     const wheel = wheelCanvas('darwin', 'win32')
     wheel(5, command)
     frame()
@@ -2316,7 +2584,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
   })
 
   it('cancels the frame before switching displays', async () => {
-    const t = cursorSession()
+    const t = await paintedSession()
     const wheel = wheelCanvas()
     wheel(-80, command)
     await selectRemoteDesktopDisplay('pointer', 1)
@@ -2324,8 +2592,8 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     expect(t.inputs()).toEqual([])
   })
 
-  it('leaves captured Ctrl held and never borrows Windows or Alt', () => {
-    const t = cursorSession()
+  it('leaves captured Ctrl held and never borrows Windows or Alt', async () => {
+    const t = await paintedSession()
     const wheel = wheelCanvas('win32', 'win32')
     physicalCtrl()
     const key = { ...ctrl, code: 'ControlRight' }
@@ -2344,8 +2612,8 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     ])
   })
 
-  it('keeps fractional pixels across frames but forgets them after 200 ms', () => {
-    const t = cursorSession()
+  it('keeps fractional pixels across frames but forgets them after 200 ms', async () => {
+    const t = await paintedSession()
     const wheel = wheelCanvas()
     wheel(-0.75, { deltaX: 0.8 })
     frame()
@@ -2365,8 +2633,8 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     ['darwin', 'win32', -80],
   ] as const)(
     'scales a non-Mac notch only for Windows from %s to %s',
-    (local, remote, expected) => {
-      const t = cursorSession()
+    async (local, remote, expected) => {
+      const t = await paintedSession()
       const wheel = wheelCanvas(local, remote, 1.25)
       wheel(-80, { wheelDeltaY: 96 })
       frame()
@@ -2386,7 +2654,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
   })
 
   it.each(['up', 'cancel', 'lost', 'blur'])('releases a captured drag once on %s', async (end) => {
-    const t = cursorSession()
+    const t = await paintedSession()
     const { createRemotePointer } = await import('./remote-pointer')
     const pointer = createRemotePointer('pointer')
     const canvas = {
@@ -2833,7 +3101,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     expect(stop).toHaveBeenCalledTimes(2)
   })
 
-  it('captures system shortcuts only during focused live control and releases held keys', () => {
+  it('captures system shortcuts only during focused live control and releases held keys', async () => {
     const stop = vi.fn()
     const capture = vi.fn<(listener: (event: SystemKeyEvent) => void) => () => void>(() => stop)
     const access = vi.fn()
@@ -2860,6 +3128,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       type: 'control',
       message: { type: 'mode.changed', viewerId: 'v-1', mode: 'control', activeController: null },
     })
+    await paint(fake)
     focused = true
     watchSystemKeys('host', false, 'live', 'control', access, 'fullscreen')?.()
     watchSystemKeys('host', true, 'paused', 'control', access, 'fullscreen')?.()
@@ -2956,6 +3225,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       isComposing: false,
     }
 
+    await paint(fake)
     // 1. Uncaptured standalone ControlLeft / MetaLeft never send key-down to the host.
     fake.sent.length = 0
     expect(
@@ -3045,6 +3315,13 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       { type: 'input.releaseAll' },
       { type: 'session.selectDisplay', displayIndex: 1 },
     ])
+
+    expect(sendRemoteDesktopKeyEvent('host-win', 'down', { ...baseKey, code: 'KeyA' })).toBe(false)
+    fake.emit({
+      type: 'control',
+      message: { type: 'displays.changed', activeDisplayIndex: 1, displays: screens },
+    })
+    await paint(fake, 1)
 
     // 6. Switching to read-only ('view') releases held keys before session.setMode('view'), and
     // once in 'view' mode releaseRemoteDesktopInputs is a silent no-op.
