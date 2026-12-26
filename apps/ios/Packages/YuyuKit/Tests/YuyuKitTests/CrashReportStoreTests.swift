@@ -90,6 +90,21 @@ extension CrashReportStoreTests {
     #expect(again.draft?.id == reopened.draft?.id)
   }
 
+  @Test func onlyAVisibleNoticeIsConsumedOnLeavingTheForeground() throws {
+    let device = try Device()
+    defer { device.clear() }
+    let store = device.interrupted()
+    store.record(.foreground)
+    store.record(nil)
+    store.record(.foreground)
+    #expect(store.notice)
+    store.presented()
+    store.record(nil)
+    store.record(.foreground)
+    #expect(!store.notice)
+    #expect(store.draft?.activity == .webStopped)
+  }
+
   @Test func normalDepartureAndUpgradesAreNotInterruptions() throws {
     let device = try Device()
     defer { device.clear() }

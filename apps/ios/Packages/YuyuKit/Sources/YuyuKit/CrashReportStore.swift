@@ -136,6 +136,7 @@ public final class CrashReportStore {
 
   /// Called for the aggregate app phase, never for the departure of an individual window.
   public func record(_ activity: Activity?) {
+    if activity == nil, let showing, journal.seen.contains(showing) { self.showing = nil }
     guard started, journal.active?.activity != activity else { return }
     if activity == .webStopped && journal.active?.activity != .artifact { return }
     if journal.active == nil { load() }

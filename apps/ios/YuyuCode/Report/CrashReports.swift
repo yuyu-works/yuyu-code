@@ -50,8 +50,9 @@ final class CrashReports: NSObject, MXMetricManagerSubscriber {
     }
     center.addObserver(
       self, selector: #selector(restore), name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
-    center.addObserver(
-      self, selector: #selector(leaving), name: UIApplication.willTerminateNotification, object: nil)
+    for name in [UIApplication.didEnterBackgroundNotification, UIApplication.willTerminateNotification] {
+      center.addObserver(self, selector: #selector(leaving), name: name, object: nil)
+    }
     MXMetricManager.shared.add(self)
     serializeAndKeep(MXMetricManager.shared.pastDiagnosticPayloads)
   }

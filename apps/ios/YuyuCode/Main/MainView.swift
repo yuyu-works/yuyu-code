@@ -175,7 +175,9 @@ struct MainView: View {
 
   private var showCrashNotice: Bool {
     guard !app.isSample, !app.lock.locked, scenePhase == .active, app.toast == nil,
-      !app.requests.sheet, app.pairing == nil, app.remoteDesktop == nil, app.teams.flow == nil
+      !app.requests.sheet, !app.pickingComputer, app.pairingRequests.front == nil,
+      app.pairing == nil, app.remoteDesktop == nil, app.teams.flow == nil, app.newSession == nil,
+      !app.needsLocalNetworkNote, !app.pairingLinks.needsDeviceReview
     else { return false }
     if case .phoneReport = app.paths[.home]?.last { return false }
     return CrashReports.shared.store.notice
@@ -339,7 +341,7 @@ private struct CrashNotice: View {
         Button("Report a problem") {
           app.open(.phoneReport(crash: true))
         }
-        .font(.system(size: 14.5, weight: .medium))
+        .font(.subheadline.weight(.medium))
         .foregroundStyle(Palette.primaryInk)
         .buttonStyle(.plain)
         .padding(.top, 2)
