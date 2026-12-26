@@ -1218,6 +1218,8 @@ describe('a call that is not run', { timeout: 30_000 }, () => {
         const delivery = (await h.calls(botId))[0]!
         const missing = scenario === 'missing' || scenario === 'moved'
         expect(received).toEqual(disconnected || missing ? [] : [delivery.id])
+        expect(checks).toEqual([])
+        expect(delivery.outcome).toBeUndefined()
         disconnected = false
         if (scenario === 'taken over' || scenario === 'unsent takeover') h.far.outsideOnly = false
         if (scenario === 'moved') recordsOf(h).get(original)!.sessionId = 'far-2'

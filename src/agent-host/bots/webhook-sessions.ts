@@ -733,7 +733,7 @@ export class WebhookSessions {
         }
         if (arrived === null || !sameTarget(pending, request)) {
           this.blocked.add(call)
-          this.retryLater(call)
+          this.retryLater(session, call)
           return
         }
       }
@@ -765,7 +765,7 @@ export class WebhookSessions {
           const fit = await this.fit(bot, hook, allowed, session, request, call)
           if (fit === 'wait') {
             this.blocked.add(call)
-            if (retrying || pending) this.retryLater(call)
+            if (retrying || pending) this.retryLater(session, call)
           } else this.blocked.delete(call)
           if (this.host.disposed()) return
           // What was read may be from before a change of the settings or of the work.
@@ -810,7 +810,7 @@ export class WebhookSessions {
       // A key that moved cannot answer for an earlier session. Never open replacement work
       // while that session may already have taken this call.
       if (call.send && !call.send.unsent) {
-        this.retryLater(call)
+        this.retryLater(session, call)
         return
       }
       if (!request && this.host.limited(bot)) {
@@ -891,7 +891,10 @@ export class WebhookSessions {
     return working ? 'wait' : { level }
   }
 
-  private retryLater(call: WebhookWaitingCall): void {
+  private retryLater(session: WebhookKeySession, call: WebhookWaitingCall): void {
+    // A wake queued during this pass predates the interruption. Leave the next attempt
+    // to the timer or a fresh wake, such as the computer coming online.
+    this.again.delete(session)
     this.retryAt.set(call, this.host.now() + WAITING_HOST_RECONCILE_MS)
     this.host.changed()
   }
@@ -951,7 +954,7 @@ export class WebhookSessions {
         (request.targetHostId !== null || call.send) &&
         !(await this.prepareSend(bot, session, request, call))
       ) {
-        this.retryLater(call)
+        this.retryLater(session, call)
         return 'wait'
       }
       await this.host.follow(bot, hook, request, call, this.repeatIdOf(session, call), level)
@@ -962,7 +965,7 @@ export class WebhookSessions {
       }
       if (webhookRefusal(error) === 'host_offline') {
         // A brief disconnect can end before the send reports it. No further online event is due.
-        this.retryLater(call)
+        this.retryLater(session, call)
         return 'wait'
       }
       delete call.send
