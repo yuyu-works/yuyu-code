@@ -191,7 +191,7 @@ export class HostSessions {
       const call: PendingCall = { method: request.method, resolve, reject, onSettled };
       // Opening may wake the agent. The other reads need only the host and the return trip.
       if (request.method === 'sessions.open' || request.method === 'sessions.watch' ||
-          request.method === 'sessions.snapshot' || request.method === 'sessions.show') {
+          request.method === 'sessions.snapshot' || request.method === 'sessions.show' || request.method.startsWith('roles.')) {
         call.timer = setTimeout((): void => this.cancelRequest(request.id, 'Request timed out'),
           request.method === 'sessions.open' ? 120000 : 60000);
       }

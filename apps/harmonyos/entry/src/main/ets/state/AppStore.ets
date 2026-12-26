@@ -11099,7 +11099,7 @@ export class AppStore implements BotGrantLabelStore {
 
   async createSession(hostId: string, agentId: string, path: string | null,
     options: Record<string, string | boolean> = {}, promptText?: string, preparedId?: string,
-    worktree?: NewWorktree, provider?: SessionProviderView | null): Promise<string> {
+    worktree?: NewWorktree, provider?: SessionProviderView | null, role?: string): Promise<string> {
     const client = this.clients.get(hostId);
     if (!client) { throw new Error('Host is offline'); }
     const box = this.attachmentBox(NEW_SESSION_DRAFT, hostId);
@@ -11109,7 +11109,7 @@ export class AppStore implements BotGrantLabelStore {
     const resolvedProvider = this.resolveProviderForStart(hostId, agentId, provider);
     try {
       const response = await client.call(client.wire.createSession(agentId, path, options, promptText, preparedId,
-        attachments, undefined, worktree, resolvedProvider));
+        attachments, undefined, worktree, resolvedProvider, role));
       if (!response.summary) throw new Error('Missing session');
       if (preparedId !== undefined) this.clearPreparedState(hostId, preparedId);
       const current = this.loadDraft(NEW_SESSION_DRAFT);

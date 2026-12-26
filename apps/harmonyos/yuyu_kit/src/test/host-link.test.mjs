@@ -1230,3 +1230,18 @@ test('resumed connection re-registers expectRawResponse and clears stale raw han
     assert.deepEqual(received, []);
   }
 });
+
+test('unread role writes never replay on resume, while role reads still recover', async t => {
+  const f = await fixture(t, round => round > 1 ? { resumed: { request: 0 } } : {});
+  const call = (id, method) => f.link.send(JSON.stringify({ type: 'request', id, method, params: {} }));
+  const writes = [call(1, 'roles.save'), call(2, 'roles.delete')].map(p => p.catch(e => e.message));
+  const read = call(3, 'roles.list');
+  await until(() => f.rounds[0].requests.length === 3);
+  f.rounds[0].drop();
+  await until(() => f.connections.length === 2 && f.rounds[1].requests.some(r => r.method === 'roles.list'));
+  const replay = f.rounds[1].requests;
+  await f.rounds[1].send({ type: 'response', id: replay.at(-1).id, result: { roles: [] } });
+  await read;
+  assert.deepEqual(replay.map(r => r.method), ['roles.list']);
+  assert.deepEqual(await Promise.all(writes), ['offline', 'offline']);
+});
