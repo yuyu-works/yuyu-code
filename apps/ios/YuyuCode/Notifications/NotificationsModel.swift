@@ -286,7 +286,7 @@ final class NotificationsModel {
     } else if changed {
       deviceToken = nil
       sent.removeAll()
-      keepPushHosts()
+      keepPushHosts(clearForPolicy: true)
     }
     if changed { syncAll() }
   }
@@ -500,13 +500,14 @@ final class NotificationsModel {
   /// Keeps the keys of the hosts this device knows where the extensions read them.
   /// Serializes writes on a dedicated queue; when `sync` is true (background transition), flushes
   /// synchronously so `push-hosts.json` is atomically readable before APNs updates arrive.
-  private func keepPushHosts(sync: Bool = false) {
+  private func keepPushHosts(sync: Bool = false, clearForPolicy: Bool = false) {
     #if DEBUG
       if SystemGallery.isOn { return }
     #endif
     guard let app, let folder = AppGroup.container else { return }
     let file = AppGroupFile.pushHosts(in: folder)
     if !allowsVendorPush {
+      guard clearForPolicy || app.knownHosts.readout != .unavailable else { return }
       let empty = PushHosts(known: [], liveKeys: [:])
       let work: @Sendable () -> Void = {
         guard file.read() != empty else { return }
@@ -515,8 +516,8 @@ final class NotificationsModel {
       if sync { pushHostsQueue.sync(execute: work) } else { pushHostsQueue.async(execute: work) }
       return
     }
+    guard let known = app.knownHosts.notificationHosts else { return }
     let visibleHosts = app.hosts
-    let known = app.knownHosts.hosts
     let ids = Set(visibleHosts.map(\.id))
     let preserveNonEmpty = visibleHosts.isEmpty && !app.allHosts.isEmpty
     let filtered =
@@ -524,8 +525,10 @@ final class NotificationsModel {
       ? known.filter { !$0.wasRemoved }
       : known.filter { ids.contains($0.id) }
     let liveKeys = Dictionary(uniqueKeysWithValues: states.map { ($0.key, $0.value.hostKey) })
-    let clockOffsets = Dictionary(uniqueKeysWithValues: visibleHosts.map { ($0.id, $0.clock.measured) })
-      .compactMapValues(\.self)
+    let clockOffsets = Dictionary(
+      visibleHosts.map { ($0.id, $0.clock.measured) }, uniquingKeysWith: { first, _ in first }
+    )
+    .compactMapValues(\.self)
     let read = PushHosts(known: filtered, liveKeys: liveKeys, clockOffsets: clockOffsets)
     let work: @Sendable () -> Void = {
       let existing = file.read()
