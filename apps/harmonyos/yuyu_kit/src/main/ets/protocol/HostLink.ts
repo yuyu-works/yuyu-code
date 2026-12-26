@@ -120,8 +120,7 @@ function requireOrdinaryMessage(message: DesktopEvent): void {
 
 function isHostFileChange(message: DesktopEvent): boolean {
   return message.method === 'fs.write' || message.method === 'fs.delete' || message.method === 'fs.mkdir' ||
-    message.method === 'fs.rename' || message.method === 'files.upload' ||
-    message.method === 'files.write' || message.method === 'files.delete';
+    message.method === 'fs.rename' || message.method === 'files.upload';
 }
 
 interface LinkRequest {

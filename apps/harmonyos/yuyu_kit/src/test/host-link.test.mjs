@@ -1254,8 +1254,6 @@ test('host file actions never move to a resumed connection or wait for one', asy
     ['fs.delete', { paths: ['/a'], permanently: true }],
     ['fs.write', { path: '/a', text: 'changed', version: null }],
     ['files.upload', { projectPath: '/', path: 'a', source: { bytes: null }, replace: true }],
-    ['files.delete', { projectPath: '/p', paths: ['a'], permanently: true }],
-    ['files.write', { projectPath: '/p', path: 'a', text: 'changed', version: null }],
     ['fs.mkdir', { path: '/b' }], ['fs.rename', { from: '/b', to: '/c' }],
   ];
   function send(id, method, params) {
@@ -1276,6 +1274,28 @@ test('host file actions never move to a resumed connection or wait for one', asy
   assert.equal(await read, 'ok');
   assert.equal(await offline, 'offline');
   assert.deepEqual(await Promise.all(pending), actions.map(() => 'Request cancelled'));
+});
+
+test('project writes and deletes still resume when the host has not read them', async t => {
+  const welcome = Promise.withResolvers();
+  const f = await fixture(t, n => n === 1 ? {} : welcome.promise);
+  const actions = [
+    ['files.write', { projectPath: '/p', path: 'a', text: 'changed', version: 'v1' }],
+    ['files.delete', { projectPath: '/p', paths: ['b'] }],
+  ];
+  const pending = actions.map(([method, params], i) =>
+    f.link.send(JSON.stringify({ type: 'request', id: i + 1, method, params })).then(() => 'ok', e => e.message));
+  await until(() => f.rounds[0].requests.length === actions.length);
+  f.rounds[0].drop();
+  await until(() => f.rounds.length === 2);
+  const read = f.link.send(JSON.stringify({ type: 'request', id: 3, method: 'fs.roots', params: {} }));
+  welcome.resolve({ resumed: { request: 0 } });
+  await until(() => f.rounds[1].requests.some(r => r.method === 'fs.roots'));
+  const received = f.rounds[1].requests;
+  for (const request of received) await f.rounds[1].send({ type: 'response', id: request.id, result: {} });
+  await read;
+  assert.deepEqual(await Promise.all(pending), ['ok', 'ok']);
+  assert.deepEqual(received.slice(0, 2).map(r => [r.method, r.params]), actions);
 });
 
 async function resumableDesktop(t, change = '', route = 'rdRelay') {
