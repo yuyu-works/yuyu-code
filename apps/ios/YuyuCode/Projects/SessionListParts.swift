@@ -1,0 +1,242 @@
+import SwiftUI
+import YuyuKit
+
+extension View {
+  func sessionCardList() -> some View {
+    listStyle(.plain)
+      .environment(\.defaultMinListRowHeight, 1)
+      .environment(\.defaultMinListHeaderHeight, 0)
+      .listSectionSpacing(0)
+      .scrollContentBackground(.hidden)
+      .background {
+        ZStack {
+          Palette.desk
+          ThemeBackgroundLayer(region: .window)
+        }.ignoresSafeArea()
+      }
+      .scrollDismissesKeyboard(.immediately)
+      .contentMargins(.top, 0, for: .scrollContent)
+  }
+}
+
+extension HomeProjectSessionGroup.Kind {
+  var sectionTitle: Text {
+    switch self {
+    case .pinned: Text("Pinned")
+    case .today: Text("Today")
+    case .yesterday: Text("Yesterday")
+    case .thisWeek: Text("Earlier this week")
+    case .month(let date):
+      Calendar.current.isDate(date, equalTo: .now, toGranularity: .year)
+        ? Text(date, format: .dateTime.month(.wide)) : Text(date, format: .dateTime.month(.wide).year())
+    case .all: Text("Sessions")
+    }
+  }
+
+  var startsClosed: Bool {
+    switch self {
+    case .thisWeek, .month: true
+    default: false
+    }
+  }
+}
+
+/// A plain List pins the header as the cards scroll underneath. Older groups start as a single row.
+struct SessionListSection<Rows: View>: View {
+  let title: Text
+  let count: Int
+  var collapsible = false
+  var searching = false
+  @ViewBuilder let rows: () -> Rows
+  @State private var expanded = false
+
+  var body: some View {
+    if count > 0 {
+      if collapsible && !expanded && !searching {
+        Button {
+          expanded = true
+        } label: {
+          heading
+            .padding(.horizontal, 17).frame(minHeight: 54)
+            .homeCardSurface().homeCardInsets()
+        }
+        .buttonStyle(RowPressStyle())
+        .accessibilityHint("Double-tap to expand")
+        .plainRow()
+      } else {
+        Section {
+          rows()
+        } header: {
+          Group {
+            if collapsible && !searching {
+              Button {
+                expanded = false
+              } label: {
+                heading
+              }
+              .buttonStyle(.plain)
+              .accessibilityHint("Double-tap to collapse")
+            } else {
+              heading
+            }
+          }
+          .padding(.horizontal, 20)
+          .padding(.top, 16).padding(.bottom, 8)
+          .background(Palette.desk)
+          .textCase(nil)
+          .listRowInsets(EdgeInsets())
+        }
+        .listSectionSeparator(.hidden)
+      }
+    }
+  }
+
+  private var heading: some View {
+    HStack(spacing: 7) {
+      title.font(Typography.scaled(15, .semibold, relativeTo: .subheadline)).foregroundStyle(Palette.ink2)
+      Text(count, format: .number)
+        .font(Typography.scaled(15, relativeTo: .subheadline)).foregroundStyle(Palette.ink3).monospacedDigit()
+      Spacer(minLength: 0)
+      if collapsible && !searching { HomeDisclosure(open: expanded) }
+    }
+    .contentShape(Rectangle())
+    .accessibilityElement(children: .combine)
+  }
+}
+
+struct SessionListSearch: View {
+  @Binding var query: String
+  let prompt: Text
+  @FocusState private var focused: Bool
+
+  var body: some View {
+    HStack(spacing: 8) {
+      Image(icon: .search).font(Typography.icon(17)).foregroundStyle(Palette.ink3).accessibilityHidden(true)
+      TextField(text: $query) { prompt.foregroundStyle(Palette.ink3) }
+        .font(Typography.scaled(16, relativeTo: .callout))
+        .foregroundStyle(Palette.ink)
+        .submitLabel(.search)
+        .focused($focused)
+        .autocorrectionDisabled()
+      if !query.isEmpty {
+        Button {
+          query = ""
+        } label: {
+          Image(icon: .xCircle).font(Typography.icon(17)).foregroundStyle(Palette.ink3)
+            .frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Clear")
+      }
+    }
+    .padding(.leading, 13).padding(.trailing, query.isEmpty ? 13 : 0)
+    .frame(minHeight: 44)
+    .hairlineCard(radius: 14)
+    .contentShape(Rectangle())
+    .onTapGesture { focused = true }
+    .padding(.horizontal, 12)
+    .plainRow()
+  }
+}
+
+struct SessionListBar: View {
+  let title: Text
+  let agent: String?
+  let enabled: Bool
+  let action: () -> Void
+
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: 10) {
+        if let agent { AgentMark(agent, size: 20).accessibilityHidden(true) }
+        title
+          .font(Typography.scaled(16, relativeTo: .callout))
+          .foregroundStyle(Palette.ink2)
+          .lineLimit(1)
+          .truncationMode(.middle)
+        Spacer(minLength: 8)
+        Image(icon: .newSession).font(Typography.icon(19)).foregroundStyle(Palette.ink2)
+      }
+      .padding(.horizontal, 18)
+      .frame(minHeight: 56)
+      .contentShape(Capsule())
+      .yuyuGlass(in: Capsule(), interactive: true, fallback: .tray)
+    }
+    .buttonStyle(.plain)
+    .disabled(!enabled)
+    .opacity(enabled ? 1 : 0.5)
+    .padding(.horizontal, 20)
+    .padding(.bottom, 4)
+  }
+}
+
+struct SessionListOffline: View {
+  let host: HostModel
+
+  var body: some View {
+    Text("\(host.displayName) is offline · Read-only until reconnected")
+      .font(Typography.facts).foregroundStyle(Palette.ink2)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .padding(.horizontal, 20).padding(.vertical, 8).plainRow()
+  }
+}
+
+/// Let a cached session open offline without offering actions that need the computer.
+struct SessionListNode: View {
+  let node: HomeNode
+  let run: RunLine?
+  var project: String?
+  @Environment(AppModel.self) private var app
+  @Environment(\.splitCanDockColumns) private var splitCanDockColumns
+
+  private var selected: Bool {
+    splitCanDockColumns && app.selection == SessionRef(hostId: node.host.id, sessionId: node.parentId)
+  }
+
+  var body: some View {
+    if node.host.state.isConnected {
+      HomeNodeRow(node: node, run: run, computer: project, selected: selected)
+    } else {
+      Button {
+        switch node.kind {
+        case .session(let summary):
+          app.open(SessionRef(hostId: node.host.id, sessionId: summary.id), regular: splitCanDockColumns)
+        case .task(let task):
+          app.open(TaskRef(hostId: node.host.id, taskId: task.id))
+        }
+      } label: {
+        let status = HomeCardStatus(node: node, run: run)
+        HomeCard(
+          mark: node.cardMark(in: app), title: Text(verbatim: node.title),
+          detail: HomeCardStatus.joined([status.detail, project.map { Text(verbatim: $0) }]),
+          end: status.end, unread: status.unread, selected: selected, dim: true)
+      }
+      .buttonStyle(RowPressStyle())
+      .homeCardInsets().plainRow()
+    }
+  }
+}
+
+struct SessionListArchive: View {
+  let count: Int
+  let action: () -> Void
+
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: 12) {
+        Image(icon: .archive).font(Typography.icon(18)).foregroundStyle(Palette.iconInk).frame(width: 30)
+        Text("Archived sessions").font(Typography.body).foregroundStyle(Palette.ink)
+        Spacer(minLength: 8)
+        Text(count, format: .number).font(Typography.facts).foregroundStyle(Palette.ink3).monospacedDigit()
+        Image(icon: .chevronRight).font(Typography.icon(12)).foregroundStyle(.tertiary)
+      }
+      .padding(.horizontal, 20)
+      .padding(.vertical, 13)
+      .homeCardSurface()
+      .homeCardInsets()
+      .padding(.top, 10)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(RowPressStyle())
+  }
+}
