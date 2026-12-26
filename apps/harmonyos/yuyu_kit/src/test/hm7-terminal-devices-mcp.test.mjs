@@ -698,3 +698,144 @@ test('device replay acknowledges delivered sequence numbers across gaps', async 
   stream.completed(1);
   assert.deepEqual(done, [1, 17]);
 });
+
+async function devicePage(t, options = {}) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 10000 });
+  const kit = await import('../main/ets/index.ts');
+  const { load } = await import('./ets-page.mjs');
+  const { parseMobileDeviceWireEvent } = await import('../../../entry/src/main/ets/state/MobileDeviceProtocol.ts');
+  const { mediaBytesToDataUrl } = await import('../../../entry/src/main/ets/state/MediaProtocol.ts');
+  const { HostCallError } = await import('../../../entry/src/main/ets/state/HostSessions.ts');
+  const calls = [];
+  const device = { id: 'sim', state: 'booted', kind: 'simulator', sessionId: 's', problems: [] };
+  let online = true;
+  const store = {
+    desktopReachable: () => online, isHostConnected: () => online, hostById: () => ({}),
+    onHostEvent: () => () => {}, retainDeviceListWatch() {}, releaseDeviceListWatch() {},
+    listMobileDevicesFull: async () => [device],
+    deviceWatch: async (...args) => {
+      calls.push(['watch', ...args]);
+      if (options.pending) return options.pending;
+      if (options.watch) throw new HostCallError(options.watch, options.watch);
+      return portrait;
+    },
+    deviceUnwatch: async (...args) => { calls.push(['unwatch', ...args]); },
+    deviceFrame: async () => null, deviceAppearance: async () => null,
+    deviceScreenshot: async () => {
+      calls.push(['shot']);
+      if (options.noShot) throw new HostCallError('unknown_method', 'unknown_method');
+      return options.shot ? options.shot() : 'AA==';
+    },
+    deviceAck: async (...args) => { calls.push(['ack', ...args]); },
+  };
+  const { DeviceViewerPage } = load('pages/DeviceViewerPage.ets', {
+    ...kit, ...load('theme/TerminalDevicesStrings.ets'), HostCallError, parseMobileDeviceWireEvent,
+    ...await import('../../../entry/src/main/ets/yuyu/YuyuDeviceText.ts'),
+    mediaBytesToDataUrl, emptySecuritySnapshot: () => ({ locked: false }),
+    systemDateTime: { getUptime: Date.now, TimeType: {} },
+    util: { Base64Helper: class { decodeSync(s) { return new Uint8Array(Buffer.from(s, 'base64')); } } },
+    DeviceVideoController: class { surfaceId = '1'; },
+    createDeviceDecoder: () => ({
+      submit: () => true, poll: () => ({ completed: 1, width: 540, height: 960 }), close() {},
+    }),
+  });
+  const page = Object.assign(new DeviceViewerPage.struct(), { store, hostId: 'h', sessionId: 's', initialDevice: device });
+  const tick = async ms => { t.mock.timers.tick(ms); await new Promise(resolve => setImmediate(resolve)); };
+  page.aboutToAppear();
+  t.after(() => page.aboutToDisappear());
+  await tick(0);
+  function event(type, raw) { page.handleHostEvent({ type, raw: { deviceId: 'sim', ...raw } }); }
+  function frame(seq, kind, bytes) { event('device.frame', { seq, kind, data: Buffer.from(bytes).toString('base64') }); }
+  return { calls, page, frame, tick, event, online: value => { online = value; page.syncVisibility(); } };
+}
+
+test('ten seconds live never poll screenshots and a late seed cannot replace decoded video', async t => {
+  const { calls, page, frame, tick } = await devicePage(t);
+  frame(1, 'description', avcDescription);
+  frame(2, 'key', keyPicture);
+  await tick(4);
+  assert.deepEqual(calls.filter(c => c[0] === 'ack').map(c => c.at(-1)), [1]);
+  await tick(20);
+  frame(3, 'seed', [255,216,255,217]);
+  await tick(10000);
+  assert.equal(page.frameDataUrl, '');
+  assert.equal(page.liveVideo, true);
+  assert.equal(calls.filter(c => c[0] === 'shot').length, 0);
+});
+
+test('device reconnect, lock and restart each retire the old watch before reconnecting', async t => {
+  const { calls, page, tick, event, online, frame } = await devicePage(t);
+  frame(1, 'description', avcDescription);
+  online(false);
+  await tick(1000);
+  online(true);
+  await tick(1100);
+  page.security = { locked: true };
+  page.syncVisibility();
+  page.security.locked = false;
+  page.syncVisibility();
+  await tick(1100);
+  event('devices.restarted');
+  event('devices.restarted');
+  await tick(1100);
+  assert.deepEqual(calls.map(c => c[0]), ['watch','unwatch','watch','unwatch','watch','unwatch','watch']);
+  page.hostId = 'other';
+  page.onHostChanged();
+  assert.deepEqual(calls.at(-1), ['unwatch','h','sim','s']);
+});
+
+test('a restricted watch or changed owner stops requests, including screenshots', async t => {
+  const { calls, page, tick, event } = await devicePage(t, { watch: 'restricted' });
+  await tick(10000);
+  assert.equal(page.streamState, 'error');
+  assert.equal(calls.filter(c => c[0] === 'shot').length, 0);
+  const before = calls.length;
+  event('devices.restarted');
+  event('devices.changed', { devices: [{ id: 'sim', sessionId: 'other', state: 'booted' }] });
+  await tick(10000);
+  assert.equal(calls.length, before);
+});
+
+test('fallback has a reason, a single flight and ignores old screenshots on ownership loss', async t => {
+  let resolve;
+  const pending = new Promise(r => { resolve = r; });
+  const { calls, page, event, tick } = await devicePage(t, { watch: 'unknown_method', shot: () => pending });
+  await tick(10000);
+  assert.ok(page.fallbackReason);
+  assert.equal(calls.filter(c => c[0] === 'shot').length, 1);
+  event('devices.changed', { devices: [] });
+  resolve('AA==');
+  await tick(3000);
+  assert.equal(page.frameDataUrl, '');
+  assert.equal(calls.filter(c => c[0] === 'shot').length, 1);
+});
+
+test('an older computer without watch or screenshots stops with an explanation', async t => {
+  const { calls, page, tick } = await devicePage(t, { watch: 'method_not_found', noShot: true });
+  await tick(5000);
+  assert.equal(calls.filter(c => c[0] === 'shot').length, 1);
+  assert.equal(page.streamState, 'error');
+  assert.equal(page.streamError, 'This computer cannot preview this device.');
+});
+
+test('a pending watch cannot trigger snapshot fallback before a rejection', async t => {
+  let reject;
+  const pending = new Promise((_, r) => { reject = r; });
+  const { calls, event, frame, page, tick } = await devicePage(t, { pending });
+  event('device.screen', { screen: { ...portrait, codec: 'vp9' } });
+  frame(1, 'seed', [255,216,255,217]);
+  await tick(20);
+  reject(new Error('restricted'));
+  await tick(1000);
+  assert.equal(page.streamState, 'error');
+  assert.deepEqual(calls.map(c => c[0]), ['watch','unwatch']);
+});
+
+test('owner loss clears the live watch and an unsent acknowledgement', async t => {
+  const { calls, event, frame, page, tick } = await devicePage(t);
+  frame(1, 'description', avcDescription);
+  event('devices.changed', { devices: [{ id: 'sim', state: 'booted', sessionId: 'another' }] });
+  await tick(3000);
+  assert.equal(page.streamState, 'error');
+  assert.deepEqual(calls.map(c => c[0]), ['watch','unwatch']);
+});

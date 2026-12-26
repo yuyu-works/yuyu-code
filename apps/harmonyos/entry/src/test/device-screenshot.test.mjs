@@ -39,7 +39,7 @@ function viewer({ destinations = [album], failure, capture = async () => png } =
     }),
   };
   const parts = {
-    ...kit, yuyuUiCopy, ...load('theme/TerminalDevicesStrings.ets'), decodeFlexibleBase64, mediaBytesToDataUrl,
+    ...kit, emptySecuritySnapshot: () => ({ locked: false }), yuyuUiCopy, ...load('theme/TerminalDevicesStrings.ets'), decodeFlexibleBase64, mediaBytesToDataUrl,
     fileIo, photoAccessHelper, fileUri: { getUriFromPath: path => 'file://' + path },
     util: { generateRandomUUID: () => 'random' },
   };
