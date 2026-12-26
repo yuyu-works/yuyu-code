@@ -70,6 +70,10 @@ export interface PhoneReport {
   bytes: Uint8Array;
 }
 
+export function validReportId(id: string): boolean {
+  return id.length === 9 && /^KR-[0-9A-HJKMNP-TV-Z]{6}$/.test(id);
+}
+
 export const REPORT_MAX_BYTES = 50 * 1024 * 1024;
 export const REPORT_MAX_SHOTS = 4;
 

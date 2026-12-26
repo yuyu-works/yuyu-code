@@ -2,7 +2,9 @@
 // relay tokens, and the account's device list. Pure ArkTS: the platform injects
 // the HTTP transport, the credential vault, and the PKCE randomness.
 
-import { decodeBase64, encodeBase64 } from '../crypto/BaseEncoding';
+import { concatBytes, decodeBase64, encodeBase64, utf8Encode } from '../crypto/BaseEncoding';
+import { REPORT_MAX_BYTES, safeReportText, validReportId } from '../yuyu/PhoneReport';
+import type { PhoneReport } from '../yuyu/PhoneReport';
 import { currentCryptoPrimitives } from '../crypto/Primitives';
 import type { Ed25519KeyPair } from '../crypto/Primitives';
 import { SESSION_PROOF_HEADER, sessionKeyHash, signSessionProof } from '../crypto/SessionProof';
@@ -283,12 +285,18 @@ export interface AccountResponse {
   headers?: Record<string, string>;
 }
 
+export const REPORT_PATH = '/api/v1/reports';
+
+interface ReportReceipt {
+  id?: string;
+}
+
 export interface AccountTransport {
   /**
    * `quiet` marks a request the app repeats by itself, whose failure no page may show yet. `maxAnswerBytes` is for
    * what can answer at more length than a sign-in does.
    */
-  request(path: string, method: string, headers: Record<string, string>, body: string,
+  request(path: string, method: string, headers: Record<string, string>, body: string | ArrayBuffer,
     quiet?: boolean, maxAnswerBytes?: number): Promise<AccountResponse>;
 }
 
@@ -296,8 +304,9 @@ export interface AccountTransport {
 export interface AccountRequest {
   method: string;
   path: string;
-  /** JSON, or nothing. */
-  body?: string;
+  /** JSON, or a binary form for the problem report endpoint only. */
+  body?: string | ArrayBuffer;
+  canSend?: () => boolean;
   headers?: Record<string, string>;
   quiet?: boolean;
   maxAnswerBytes?: number;
@@ -670,7 +679,11 @@ export class AccountService {
     }
     headers['Authorization'] = `Bearer ${accessToken}`;
     const body = asked.body !== undefined ? asked.body : '';
-    if (body.length > 0) {
+    if (typeof body !== 'string') {
+      if (asked.path !== REPORT_PATH || asked.method !== 'POST' || this.instance.mode !== 'hosted' ||
+        this.instance.instanceId !== OFFICIAL_INSTANCE_ID || this.instance.origin !== ACCOUNT_ORIGIN ||
+        asked.canSend?.() !== true) throw new AccountError('policy_blocked');
+    } else if (body.length > 0) {
       headers['Content-Type'] = 'application/json';
     }
     return this.request(asked.path, asked.method, headers, body, asked.quiet, asked.maxAnswerBytes);
@@ -1012,7 +1025,7 @@ export class AccountService {
     }
   }
 
-  private async request(path: string, method: string, headers: Record<string, string>, body: string,
+  private async request(path: string, method: string, headers: Record<string, string>, body: string | ArrayBuffer,
     quiet: boolean = false, maxAnswerBytes?: number): Promise<AccountResponse> {
     headers['Accept'] = 'application/json';
     try {
@@ -1996,6 +2009,45 @@ export class AccountSession {
     }
   }
 
+  async submitReport(report: PhoneReport, version: string, computerId: string, canSend: () => boolean): Promise<string> {
+    const config = this.service.instanceConfig();
+    if (!canSend() || config.mode !== 'hosted' || config.origin !== ACCOUNT_ORIGIN ||
+      config.instanceId !== OFFICIAL_INSTANCE_ID) throw new AccountError('policy_blocked');
+    if (computerId.length > 0 && !validReportId(computerId)) throw new AccountError('invalid_request');
+    const description = report.description + (computerId.length > 0 ? '\n\nComputer: ' + computerId : '');
+    if (!/^[a-zA-Z0-9.+_-]{1,40}$/.test(version) || report.description.length === 0 ||
+      safeReportText(report.description) !== report.description || report.bytes.length === 0) {
+      throw new AccountError('invalid_request');
+    }
+    if (description.length > 10000 || report.bytes.length > REPORT_MAX_BYTES) throw new AccountError('report_too_large');
+    const boundary = 'YuyuReport-' + this.crypto.randomToken(24);
+    const field = (name: string, value: string): string =>
+      '--' + boundary + '\r\nContent-Disposition: form-data; name="' + name + '"\r\n\r\n' + value + '\r\n';
+    const head = field('description', description) + field('version', version) + field('platform', 'harmonyos') +
+      '--' + boundary + '\r\nContent-Disposition: form-data; name="bundle"; filename="report.zip"\r\n' +
+      'Content-Type: application/zip\r\n\r\n';
+    const body = concatBytes([utf8Encode(head), report.bytes, utf8Encode('\r\n--' + boundary + '--\r\n')]);
+    const headers: Record<string, string> = { 'Content-Type': 'multipart/form-data; boundary=' + boundary };
+    const response = await this.request({ method: 'POST', path: REPORT_PATH, body: body.buffer, headers, canSend });
+    if (response.status < 200 || response.status >= 300) {
+      const code = readServiceFailure(response)?.error ?? '';
+      if (['report_quota_exceeded', 'report_too_large', 'reports_full', 'rate_limited', 'invalid_request'].includes(code)) {
+        throw new AccountError(code);
+      }
+      if (response.status === 429) throw new AccountError('rate_limited');
+      if (response.status === 413) throw new AccountError('report_too_large');
+      throw new AccountError('service');
+    }
+    let receipt: ReportReceipt | null = null;
+    try {
+      receipt = JSON.parse(response.body) as ReportReceipt | null;
+    } catch {
+      throw new AccountError('invalid_request');
+    }
+    if (typeof receipt?.id !== 'string' || !validReportId(receipt.id)) throw new AccountError('invalid_request');
+    return receipt.id;
+  }
+
   /**
    * Sends what a feature asks as the signed-in account and hands back the answer as it is. Access that the server
    * knows no more is renewed once. Throws when nothing answered, as `expired` without a sign-in, and as `cancelled`
@@ -2008,6 +2060,7 @@ export class AccountSession {
     const generation = this.generation;
     const service = this.service;
     const forward = async (refused: string): Promise<AccountResponse> => {
+      if (asked.canSend !== undefined && !asked.canSend()) throw new AccountError('policy_blocked');
       const access = await this.accessToken(refused);
       this.checkStillCurrent(generation, service);
       const answer = await service.forward(access, asked);
