@@ -135,9 +135,9 @@ for (const [button, change] of [['Skip', 'setup'], ['Retry', 'setup'], ['Retry',
 
 test('setup log reads use the local session id and reject a malformed answer', async t => {
   const f = phone(t);
-  const read = f.store.worktreeSetupLog('mac/a', 9);
+  const read = f.store.worktreeSetupLog('mac/a');
   assert.equal(f.sent[0].method, 'worktrees.setupLog');
-  assert.deepEqual(f.sent[0].params, { sessionId: 'a', from: 9 });
+  assert.deepEqual(f.sent[0].params, { sessionId: 'a' });
   await Promise.all([assert.rejects(read), f.reply({ log: false })]);
 });
 
@@ -524,32 +524,30 @@ async function poll(t, f, log) {
 test('the log cleared after copying does not extend the previous command', async t => {
   const f = phone(t, 'setup');
   const card = f.show();
-  await f.reply({ log: 'OLD ERROR', start: 0, end: 9 });
+  await f.log('OLD ERROR');
   await poll(t, f, 'NEW START and still running');
   assert.match(textOn(card), /NEW START and still running/);
   assert.doesNotMatch(textOn(card), /OLD ERROR/);
 });
 
-test('a changed overlap beyond the first window requests a complete replacement', async t => {
+test('a new first line replaces the old one even with 128 identical trailing lines', async t => {
   const f = phone(t, 'setup');
-  const card = f.show();
-  const old = 'A'.repeat(500);
-  const next = 'NEW START ' + 'B'.repeat(600);
-  await f.reply({ log: old, start: 0, end: old.length });
-  await poll(t, f, next);
-  assert.equal(f.sent.length, 3);
-  assert.deepEqual(f.sent[2].params, { sessionId: 'a' });
-  await f.reply({ log: next, start: 0, end: next.length });
-  assert.ok(textOn(card).includes(next));
-  assert.doesNotMatch(textOn(card), /AAA/);
+  const card = f.show({ LazyForEach: (data, draw) => draw(data.getData(0), 0) });
+  const tail = 'x\n'.repeat(128);
+  await f.log('OLD ERROR\n' + tail);
+  await poll(t, f, 'NEW START\n' + tail);
+  f.press('Show output');
+  assert.doesNotMatch(textOn(card), /OLD ERROR/);
+  assert.match(textOn(card), /NEW START/);
+  assert.deepEqual(f.sent.map(r => r.params), [{ sessionId: 'a' }, { sessionId: 'a' }]);
 });
 
-test('late replacement output cannot overwrite a new failure', async t => {
+test('late poll output cannot overwrite a new failure', async t => {
   const f = phone(t, 'setup');
   const card = f.show();
-  await f.reply({ log: 'A'.repeat(300), start: 0, end: 300 });
-  await poll(t, f, 'B'.repeat(600));
-  const late = f.sent[2];
+  await f.log('initial');
+  t.mock.timers.tick(2000);
+  const late = f.sent[1];
   assert.ok(late);
   f.push('setup-failed');
   textOn(card);
@@ -571,7 +569,7 @@ test('scrolling up within a wrapped last row pauses following until the actual e
     },
   });
   const line = 'output'.repeat(2000);
-  await f.reply({ log: line, start: 0, end: line.length });
+  await f.log(line);
   f.press('Show output');
   function scroll(offset, end) {
     const list = all(card, 'List')[0];
@@ -591,7 +589,7 @@ test('scrolling up within a wrapped last row pauses following until the actual e
   assert.deepEqual(scrolled, [1]);
 });
 
-test('only visible rows of a long log are built and matching overlap appends once', async t => {
+test('only visible rows of a long log are built when the computer returns the whole log', async t => {
   const f = phone(t, 'setup');
   const drawn = [];
   let start = 0;
@@ -603,18 +601,18 @@ test('only visible rows of a long log are built and matching overlap appends onc
     }
   } });
   const log = Array.from({ length: 6000 }, (_, i) => 'line ' + i).join('\n') + '\n';
-  await f.reply({ log, start: 0, end: log.length });
+  await f.log(log);
   f.press('Show output');
   assert.equal(all(card, 'ListItem').length, 12);
   assert.deepEqual(drawn, Array.from({ length: 12 }, (_, i) => 'line ' + i));
   start = 5989;
   t.mock.timers.tick(2000);
-  assert.deepEqual(f.sent[1].params, { sessionId: 'a', from: log.length - 256 });
-  await f.reply({ log: log.slice(-256) + 'last', start: log.length - 256, end: log.length + 4 });
+  assert.deepEqual(f.sent[1].params, { sessionId: 'a' });
+  await f.log(log + 'last');
   assert.deepEqual(scrolled, [6000]);
   assert.match(textOn(card), /line 5989.*line 5999 last/);
   t.mock.timers.tick(2000);
-  await f.reply({ log: 'replacement', start: 0, end: 11 });
+  await f.log('replacement');
   start = 0;
   assert.match(textOn(card), /replacement/);
   assert.doesNotMatch(textOn(card), /line 0/);

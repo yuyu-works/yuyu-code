@@ -540,7 +540,7 @@ import type {
   ConversationSearch, FileSearchResult, GitChangedFile, GitFileDiffResult, GitPullRequestDetail, HostFileContent,
   HostFileList, HostFolderListing, HostMobileDevice, HostTerminalInfo, HostWireEvent, LiveAgent, LiveAgentStatus, LiveProject, LiveSessionRequest, TaskWorktreeRemoved,
   LiveSessions, LiveSessionUpdate, ModelRequestsOverviewData, ModelRequestsPageData, PluginMentionSearchResult, PluginRefSource,
-  ProjectUpdatePatch, RewoundContentResult, SearchRoutine, SessionFindResult, TaskOutputResult, TaskUpdatePatch, WorktreeSetupLog,
+  ProjectUpdatePatch, RewoundContentResult, SearchRoutine, SessionFindResult, TaskOutputResult, TaskUpdatePatch,
 } from './LiveSessions';
 import type { ArtifactTitles } from './ArtifactTitles';
 import {
@@ -10890,10 +10890,10 @@ export class AppStore implements BotGrantLabelStore {
   }
 
   // There is no setup flag in welcome. Probe with the read-only call before offering either write.
-  async worktreeSetupLog(id: string, from?: number): Promise<WorktreeSetupLog | null> {
+  async worktreeSetupLog(id: string): Promise<string | null> {
     const target = this.setupTarget(id);
     try {
-      const update = await target.client.call(target.client.wire.worktreeSetupLog(target.id, from));
+      const update = await target.client.call(target.client.wire.worktreeSetupLog(target.id));
       if (!this.sameSessionConnection(id, target) || update.worktreeSetupLog === undefined) throw new Error('offline');
       return update.worktreeSetupLog;
     } catch (error) {
