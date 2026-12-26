@@ -466,6 +466,256 @@ const SSH_WEB = {
   source: 'ssh_config', configFile: 'config.d/web', future: { extra: true },
 };
 
+const SSH_DB = { ...SSH_VAULT.servers[0], id: 'db', alias: 'db', host: 'db.example', groups: [], note: '' };
+const SSH_LOGIN = { id: 'login', name: 'Build', authType: 'managed_password', updatedAt: 123 };
+const SSH_LIST = { ...SSH_VAULT, servers: [...SSH_VAULT.servers, SSH_DB], credentials: [SSH_LOGIN] };
+const SSH_ADDED = { ...SSH_DB, id: 'app', alias: 'app', host: 'app.example' };
+
+function startServer(page) {
+  page.openAddServer();
+  page.srvHost = SSH_ADDED.host;
+}
+
+for (const action of ['add server', 'edit server', 'add credential']) {
+  test(`SSH ${action} reads the complete list once after a single-item reply`, async () => {
+    const mac = paired({ 'sshVault.get': SSH_LIST });
+    const page = await openPage(SshServersPage, mac);
+    const credential = action === 'add credential';
+    const editing = action === 'edit server';
+    const method = credential ? 'sshVault.upsertCredential' : 'sshVault.upsertServer';
+    const saved = credential ? { ...SSH_LOGIN, id: 'second', name: 'Deploy', authType: 'ssh_agent' }
+      : editing ? { ...SSH_DB, host: 'edited.example' } : SSH_ADDED;
+    const servers = editing ? [SSH_LIST.servers[0], saved] : credential ? SSH_LIST.servers : [...SSH_LIST.servers, saved];
+    const credentials = credential ? [SSH_LOGIN, saved] : [SSH_LOGIN];
+    mac.handlers[method] = saved;
+    mac.handlers['sshVault.get'] = { vault: { enabled: false, servers, credentials } };
+    const before = mac.asked.length;
+    if (credential) {
+      page.viewMode = 'credentials';
+      page.openAddCredential();
+      page.credLabel = saved.name;
+      page.credAuthType = 'agent';
+      await page.saveCredential();
+      assert.equal(page.credSheetOpen, false);
+    } else {
+      if (editing) page.openServerDetail(page.vault.servers[1]);
+      else startServer(page);
+      page.srvHost = saved.host;
+      await page.saveServer();
+      assert.equal(page.viewMode, 'main');
+    }
+    assert.deepEqual(mac.asked.slice(before), [method, 'sshVault.get']);
+    assert.equal(page.vault.enabled, false);
+    assert.deepEqual(page.activeServers().map(s => s.host), servers.map(s => s.host));
+    assert.deepEqual(page.activeCredentials().map(c => c.label), credentials.map(c => c.name));
+    assert.ok(textOn(page).includes(credential ? saved.name : saved.host));
+  });
+}
+
+for (const [kind, result] of [['server', null], ['credential', SSH_DB]]) {
+  test(`SSH keeps the editor and both lists when the ${kind} reply cannot confirm the save`, async () => {
+    const method = kind === 'server' ? 'sshVault.upsertServer' : 'sshVault.upsertCredential';
+    const mac = paired({ 'sshVault.get': SSH_LIST, [method]: result });
+    const messages = [];
+    mac.store.showToast = message => messages.push(message);
+    const page = await openPage(SshServersPage, mac);
+    const previous = page.vault;
+    const before = mac.asked.length;
+    if (kind === 'server') {
+      startServer(page);
+      await page.saveServer();
+      assert.equal(page.viewMode, 'server');
+    } else {
+      page.openEditCredential(page.vault.credentials[0]);
+      await page.saveCredential();
+      assert.equal(page.credSheetOpen, true);
+    }
+    assert.equal(page.vault, previous);
+    assert.deepEqual(mac.asked.slice(before), [method]);
+    assert.match(messages.join(' '), /refresh/i);
+    assert.doesNotMatch(messages.join(' '), /^Saved/i);
+  });
+}
+
+for (const [reason, response] of [['timeout', rpcError('timeout', 'Timed out')], ['missing table', { servers: [] }]]) {
+  test(`SSH confirmed save followed by ${reason} keeps the list and retries only the read`, async () => {
+    const mac = paired({ 'sshVault.get': SSH_LIST, 'sshVault.upsertServer': SSH_ADDED, 'sshVault.upsertCredential': SSH_LOGIN });
+    const page = await openPage(SshServersPage, mac);
+    const previous = page.vault;
+    mac.handlers['sshVault.get'] = response;
+    const before = mac.asked.length;
+    if (reason === 'timeout') {
+      startServer(page);
+      await page.saveServer();
+      assert.equal(page.viewMode, 'main');
+    } else {
+      page.viewMode = 'credentials';
+      page.openEditCredential(page.vault.credentials[0]);
+      await page.saveCredential();
+      assert.equal(page.credSheetOpen, false);
+    }
+    assert.equal(page.vault, previous);
+    assert.equal(page.loading, false);
+    assert.match(textOn(page), /Saved.*[Rr]efresh/);
+    page.lang = 'zh-CN';
+    assert.match(textOn(page), /已保存.*刷新/);
+    mac.handlers['sshVault.get'] = { ...SSH_LIST, servers: [SSH_ADDED] };
+    await press(page, parts.hostAdminStrings(page.lang).retry);
+    assert.deepEqual(mac.asked.slice(before).filter(m => m.startsWith('sshVault.upsert')),
+      [reason === 'timeout' ? 'sshVault.upsertServer' : 'sshVault.upsertCredential']);
+    assert.equal(page.activeServers()[0].id, SSH_ADDED.id);
+    assert.equal(page.loadFailure, null);
+    assert.doesNotMatch(textOn(page), /已保存/);
+  });
+}
+
+test('SSH file keys stay on the computer and renaming an agent keeps its socket and key filter', async () => {
+  const agent = { ...SSH_LOGIN, authType: 'ssh_agent', agentProvider: 'custom',
+    agentSocketPath: '/example/socket', agentPublicKey: 'example-filter' };
+  const file = { ...SSH_LOGIN, id: 'file', authType: 'key_file' };
+  const mac = paired({ 'sshVault.get': { ...SSH_LIST, credentials: [file, agent] } });
+  const page = await openPage(SshServersPage, mac);
+  page.viewMode = 'credentials';
+  page.openEditCredential(page.vault.credentials[0]);
+  assert.equal(page.credSheetOpen, false);
+  page.openEditCredential(page.vault.credentials[1]);
+  page.credLabel = 'Renamed';
+  let preserved = false;
+  mac.handlers['sshVault.upsertCredential'] = ({ input }) => {
+    preserved = input.agentSocketPath === agent.agentSocketPath && input.agentPublicKey === agent.agentPublicKey;
+    return { ...agent, name: 'Renamed' };
+  };
+  await page.saveCredential();
+  assert.ok(preserved);
+});
+
+test('SSH a rejected credential write keeps the editor and never echoes raw host details', async () => {
+  const marker = 'untrusted host detail';
+  const mac = paired({ 'sshVault.get': SSH_LIST, 'sshVault.upsertCredential': rpcError('invalid', marker) });
+  let safe = false;
+  mac.store.showToast = message => { safe = message.length > 0 && !message.includes(marker); };
+  const page = await openPage(SshServersPage, mac);
+  page.openEditCredential(page.vault.credentials[0]);
+  page.credSecret = 'synthetic-test-value';
+  const before = mac.asked.length;
+  await page.saveCredential();
+  assert.ok(safe);
+  assert.equal(page.credSheetOpen, true);
+  assert.deepEqual(mac.asked.slice(before), ['sshVault.upsertCredential']);
+});
+
+for (const action of ['delete', 'import', 'toggle', 'trust']) {
+  test(`SSH ${action} supersedes a refresh waiting for leases`, async () => {
+    const { mac, page } = await chooseSshServer();
+    const leases = Promise.withResolvers();
+    mac.handlers['ssh.listLeases'] = () => leases.promise;
+    const old = page.reloadAll();
+    await settled();
+    assert.equal(mac.asked.at(-1), 'ssh.listLeases');
+    const changed = { ...SSH_LIST, enabled: false };
+    if (action === 'import') {
+      page.tierFilter = 'production';
+      mac.handlers['sshVault.importServers'] = () => {
+        mac.handlers['sshVault.get'] = { ...SSH_LIST, servers: [{ ...SSH_WEB, id: 'w' }] };
+        return { imported: [SSH_WEB], skipped: [] };
+      };
+      await press(page, 'Import 1');
+      assert.equal(page.tierFilter, 'all');
+      assert.equal(page.activeServers()[0].id, 'w');
+    } else if (action === 'delete') {
+      mac.handlers['sshVault.deleteServers'] = { ...SSH_VAULT, servers: [] };
+      page.openServerDetail(page.vault.servers[0]);
+      await page.confirmDeleteServer();
+      assert.equal(page.activeServers().length, 0);
+    } else if (action === 'toggle') {
+      mac.handlers['sshVault.setEnabled'] = changed;
+      all(page, 'Toggle')[0].onChange[0](false);
+      await settled();
+      assert.equal(page.vault.enabled, false);
+    } else {
+      mac.handlers['sshVault.trustHostKeys'] = SSH_LIST;
+      page.probeResults = [{ serverId: 'srv-1', status: 'unverified', receivedFingerprint: 'SHA256:example' }];
+      await page.commitTrustKeys();
+      assert.equal(page.activeServers().length, 2);
+    }
+    const applied = page.vault;
+    const loading = page.loading;
+    leases.resolve([]);
+    await old;
+    assert.equal(page.vault, applied);
+    assert.equal(loading, false);
+    assert.equal(page.loadFailure, null);
+  });
+}
+
+test('SSH deleting the last login and server leaves an empty list despite an older read failing', async () => {
+  const mac = paired({ 'sshVault.get': { ...SSH_VAULT, credentials: [SSH_LOGIN] },
+    'sshVault.deleteServers': { ...SSH_VAULT, servers: [], credentials: [SSH_LOGIN] },
+    'sshVault.deleteCredential': { ...SSH_VAULT, servers: [] } });
+  const page = await openPage(SshServersPage, mac);
+  page.openServerDetail(page.vault.servers[0]);
+  await page.confirmDeleteServer();
+  assert.equal(page.activeCredentials().length, 1);
+  const read = Promise.withResolvers();
+  mac.handlers['sshVault.get'] = () => read.promise;
+  const old = page.reloadAll();
+  await page.removeCredential(SSH_LOGIN.id);
+  read.resolve(rpcError('internal', REASON));
+  await old;
+  assert.equal(page.loadFailure, null);
+  assert.equal(page.loading, false);
+  assert.equal(page.activeCredentials().length, 0);
+  assert.ok(textOn(page).includes(parts.providersThemesStrings('en').sshEmptyServers));
+});
+
+test('SSH a delayed read after saving cannot undo a later deletion', async () => {
+  const mac = paired({ 'sshVault.get': SSH_LIST, 'sshVault.upsertServer': SSH_ADDED,
+    'sshVault.deleteServers': { ...SSH_LIST, servers: [SSH_ADDED] } });
+  const page = await openPage(SshServersPage, mac);
+  const read = Promise.withResolvers();
+  mac.handlers['sshVault.get'] = () => read.promise;
+  startServer(page);
+  const save = page.saveServer();
+  await settled();
+  assert.equal(page.viewMode, 'main');
+  assert.equal(mac.asked.at(-1), 'sshVault.get');
+  page.openServerDetail(SSH_DB);
+  await page.confirmDeleteServer();
+  read.resolve(SSH_LIST);
+  await save;
+  assert.deepEqual(page.activeServers().map(s => s.id), [SSH_ADDED.id]);
+  assert.equal(page.loading, false);
+});
+
+for (const action of ['reconnect', 'reopen', 'change host']) {
+  test(`SSH ignores a late write reply after ${action}`, async () => {
+    const answer = Promise.withResolvers();
+    const mac = paired({ 'sshVault.get': SSH_LIST, 'sshVault.upsertServer': () => answer.promise });
+    const page = await openPage(SshServersPage, mac);
+    startServer(page);
+    const save = page.saveServer();
+    mac.handlers['sshVault.get'] = SSH_VAULT;
+    if (action === 'reconnect') {
+      mac.setOnline(false);
+      mac.setOnline(true);
+    } else if (action === 'reopen') {
+      page.aboutToDisappear();
+      page.aboutToAppear();
+    } else {
+      mac.store.clients.set('h2', mac.store.clients.get('h1'));
+      page.hostId = 'h2';
+      page.changeHost();
+    }
+    await settled();
+    const count = mac.asked.length;
+    answer.resolve(SSH_ADDED);
+    await save;
+    assert.equal(page.activeServers()[0]?.id, 'srv-1');
+    assert.equal(mac.asked.length, count);
+    assert.equal(page.savingServer, false);
+  });
+}
+
 test('SSH import stays hidden on old computers and distinguishes timeouts, unreadable and empty configs', async () => {
   const title = 'Import from SSH config';
   const mac = paired({ 'sshVault.get': SSH_VAULT });
