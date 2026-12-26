@@ -147,7 +147,7 @@ function setup(initial = 0) {
       const key = p.kind === 'key'
       if (key) {
         expect(config?.displayIndex).toBe(p.displayIndex)
-        expect(config?.seq).toBe(p.seq)
+        expect(config?.seq).toBe((p.seq - 1) >>> 0)
       } else {
         expect(config).toBeUndefined()
         expect(p.seq).toBe((shown.at(-1)!.seq + 1) >>> 0)
@@ -187,12 +187,14 @@ function setup(initial = 0) {
     },
   })
   function send(forceKey = false, size?: number) {
-    seq = (seq + 1) >>> 0
     const fresh = forceKey || key
+    seq = (seq + (fresh ? 2 : 1)) >>> 0
     const frame = encode(
       packet(fresh ? 'key' : 'delta', seq, display, size ?? (fresh ? 8000 : 3200)),
     )
-    const bytes = fresh ? Buffer.concat([encode(packet('config', seq, display, 16)), frame]) : frame
+    const bytes = fresh
+      ? Buffer.concat([encode(packet('config', seq - 1, display, 16)), frame])
+      : frame
     key = false
     host.video(bytes.subarray(0, 7))
     host.video(bytes.subarray(7, 43))
@@ -347,12 +349,17 @@ it('falls back on track close, suppressing deltas until the next key', () => {
   const s = setup()
   s.connect()
   s.run(60)
+  const last = s.send()
   s.tracks[1].closed()
-  s.host.video(encode(packet('delta', 61)))
+  s.host.video(encode(packet('delta', last + 1)))
   s.advance(600)
-  s.run(40)
+  s.host.video(encode(packet('config', last + 2)))
+  s.host.video(encode(packet('key', last + 3)))
+  s.host.video(encode(packet('delta', last + 4)))
+  s.advance(1100)
   expect(s.reasons).toEqual(['closed'])
-  expect(s.video.filter((seq) => seq === 61)).toHaveLength(2)
+  expect(s.video).not.toContain(last + 1)
+  expect(s.video.slice(-3)).toEqual([last + 2, last + 3, last + 4])
   expect(s.events.filter((e) => e.kind === 'auto')).toHaveLength(1)
   s.close()
 })
@@ -441,11 +448,11 @@ it('keeps old configs out of the decoder and requires a new key to change source
   s.connect()
   s.run(50)
   const last = s.shown.at(-1)!.seq
-  s.viewer.video(packet('config', last))
+  s.viewer.video(packet('config', last - 1))
   s.viewer.video(packet('key', last))
   s.viewer.video(packet('delta', last + 1))
   expect(s.shown.at(-1)?.seq).toBe(last)
-  s.viewer.video(packet('config', last + 30))
+  s.viewer.video(packet('config', last + 29))
   s.viewer.video(packet('key', last + 30))
   s.run(10)
   expect(s.shown.at(-1)?.seq).toBe(last + 30)
@@ -520,13 +527,13 @@ it('does not borrow an old display config for a new resolution during fallback',
   viewer.connect(stream.viewer, { peers, stun: [] })
   advance(150)
   host.video(encode(packet('config', 1)))
-  host.video(encode(packet('key', 1)))
+  host.video(encode(packet('key', 2)))
   advance(150)
   tracks[1].closed()
-  host.video(encode({ ...packet('key', 2), width: 1600 }))
-  expect(written).toEqual([])
-  host.video(encode({ ...packet('config', 3), width: 1600 }))
   host.video(encode({ ...packet('key', 3), width: 1600 }))
+  expect(written).toEqual([])
+  host.video(encode({ ...packet('config', 4), width: 1600 }))
+  host.video(encode({ ...packet('key', 5), width: 1600 }))
   expect(written).toHaveLength(2)
   host.close()
   viewer.close()
@@ -574,4 +581,51 @@ it('falls back when the track throws on send', () => {
   expect(s.reasons).toEqual(['failed'])
   expect(s.link.closed).toBe(2)
   s.close()
+})
+
+it.each(['video', 'media'])('shows deltas across a config sequence gap on %s', (route) => {
+  const { timer, advance, alarms } = clock()
+  const { peers, link } = path(timer)
+  link.loss = 0
+  const shown: number[] = []
+  const viewer = new MediaViewer({
+    clock: timer,
+    show(p) {
+      shown.push(p.seq)
+    },
+  })
+  const host = new MediaHost({
+    clock: timer,
+    writeVideo() {
+      throw new Error('Unexpected fallback')
+    },
+    target() {},
+    requestKey() {},
+  })
+  if (route === 'media') {
+    const stream = signals()
+    host.connect(stream.host, { peers, stun: [] })
+    viewer.connect(stream.viewer, { peers, stun: [] })
+    advance(150)
+  }
+  for (const p of [
+    packet('config', 7),
+    packet('key', 8),
+    packet('delta', 9),
+    packet('config', 10, 1),
+    packet('delta', 11),
+    packet('config', 12, 1),
+    packet('key', 13, 1),
+    packet('delta', 14, 1),
+  ]) {
+    if (route === 'media') host.video(encode(p))
+    else viewer.video(p)
+    advance(34)
+  }
+  advance(150)
+  expect(shown).toEqual([7, 8, 9, 11, 12, 13, 14])
+  host.close()
+  viewer.close()
+  advance(150)
+  expect(alarms.size).toBe(0)
 })

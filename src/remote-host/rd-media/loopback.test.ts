@@ -14,6 +14,7 @@ it('switches to a local native media track, delivers pictures and shuts down', a
   if (!peers) throw new Error('node-datachannel failed to load')
   const stream = signals()
   const shown: number[] = []
+  const expected: number[] = []
   const fallback: string[] = []
   const viewer = new MediaViewer({
     show(p) {
@@ -47,7 +48,8 @@ it('switches to a local native media track, delivers pictures and shuts down', a
     },
   })
   const capture = () => {
-    if (paused || seq >= 41) return
+    if (paused || expected.length >= 41) return
+    if (key) seq++
     const frame: RemoteDesktopVideoPacket = {
       width: 640,
       height: 480,
@@ -61,8 +63,14 @@ it('switches to a local native media track, delivers pictures and shuts down', a
     }
     if (key)
       host.video(
-        encodeRemoteDesktopVideoFrame({ ...frame, kind: 'config', payload: Uint8Array.of(1) }),
+        encodeRemoteDesktopVideoFrame({
+          ...frame,
+          kind: 'config',
+          seq: seq - 1,
+          payload: Uint8Array.of(1),
+        }),
       )
+    expected.push(frame.seq)
     key = false
     host.video(encodeRemoteDesktopVideoFrame(frame))
   }
@@ -74,9 +82,9 @@ it('switches to a local native media track, delivers pictures and shuts down', a
     await expect.poll(() => switched || fallback.length > 0, { timeout: 4500 }).toBe(true)
     expect(fallback).toEqual([])
     interval = setInterval(capture, 33)
-    await expect.poll(() => shown.at(-1), { timeout: 3500 }).toBe(41)
+    await expect.poll(() => shown.length, { timeout: 3500 }).toBe(41)
     expect(reliable).toBe(1)
-    expect(shown).toEqual(Array.from({ length: 41 }, (_, i) => i + 1))
+    expect(shown).toEqual(expected)
     expect(fallback).toEqual([])
   } finally {
     clearInterval(interval)

@@ -77,7 +77,7 @@ export class MediaViewer {
       this.config = packet
       return
     }
-    const config = this.config
+    const config = packet.kind === 'key' ? this.config : undefined
     this.config = undefined
     this.display('video', packet, config)
   }
@@ -88,11 +88,8 @@ export class MediaViewer {
     config?: RemoteDesktopVideoPacket,
   ): void {
     if (this.closed || (this.last !== undefined && !newer(frame.seq, this.last))) return
-    if (
-      frame.kind === 'delta' &&
-      (source !== this.source || this.last === undefined || frame.seq !== (this.last + 1) >>> 0)
-    )
-      return
+    // Config packets also consume sequence numbers. Each transport already orders deltas.
+    if (frame.kind === 'delta' && source !== this.source) return
     if (config && !matchesConfig(config, frame)) return
     this.last = frame.seq
     this.source = source

@@ -265,7 +265,7 @@ it('reports every 40 ms without requiring matching clock origins', () => {
 
 it('carries a config and its key as one recoverable picture and rejects other pairs', () => {
   const { sender, receiver, shown, advance } = pair()
-  const config = video(64)
+  const config = video(64, true, 1)
   config[1] = frameKindToByte('config')
   const key = video(3000)
   const bytes = Buffer.concat([config, key])
