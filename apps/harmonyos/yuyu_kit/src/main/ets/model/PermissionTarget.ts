@@ -239,13 +239,13 @@ export function permissionCommandOf(
 }
 
 function relativePath(path: string, folder?: string): string {
-  const trimmed = path.trim();
-  if (folder === undefined) return trimmed;
+  if (!path.trim()) return '';
+  if (folder === undefined) return path;
   const root = folder.replace(/[\\/]+$/, '');
-  if (root.length > 0 && (trimmed.startsWith(`${root}/`) || trimmed.startsWith(`${root}\\`))) {
-    return trimmed.substring(root.length + 1);
+  if (root.length > 0 && (path.startsWith(`${root}/`) || path.startsWith(`${root}\\`))) {
+    return path.substring(root.length + 1);
   }
-  return trimmed;
+  return path;
 }
 
 /** Files stand a line each, so a line break in a name is shown as a mark. */
@@ -350,14 +350,14 @@ function hasUnlistedFilePaths(raw: string, paths: string[], folder?: string): bo
   }
   const windows = /^[a-z]:[\\/]|^\\\\/i.test(folder ?? '') || paths.some((p: string): boolean => p.includes('\\'));
   const normalize = (path: string): string => {
-    const clean = path.trim().replace(/^\/private\//, '/');
+    const clean = path.replace(/^\/private\//, '/');
     return (windows ? clean.replace(/\\/g, '/').toLowerCase() : clean).replace(/^(\.\/)+/, '');
   };
   const base = normalize(folder ?? '');
   const known = new Set<string>(paths.map(normalize));
   const unlisted = (path: string): boolean => {
     const name = normalize(path);
-    return name.length > 0 && !known.has(name) && !known.has(relativePath(name, base));
+    return name.trim().length > 0 && !known.has(name) && !known.has(relativePath(name, base));
   };
   const pending: FileArgument[] = [{ value: root, namesFiles: true, changes: false }];
   while (pending.length > 0) {
@@ -367,7 +367,7 @@ function hasUnlistedFilePaths(raw: string, paths: string[], folder?: string): bo
       if (arg.namesFiles && unlisted(value)) return true;
     } else if (Array.isArray(value)) {
       for (const item of value) {
-        pending.push({ value: item, namesFiles: arg.namesFiles, changes: false });
+        pending.push({ value: item, namesFiles: arg.namesFiles || arg.changes, changes: false });
       }
     } else if (value !== null && typeof value === 'object') {
       for (const pair of Object.entries(value as Record<string, FileArgumentValue>)) {

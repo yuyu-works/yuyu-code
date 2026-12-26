@@ -970,6 +970,9 @@ for (const [name, input] of Object.entries({
   'from and to': { from: 'a.ts', to: 'b.ts' },
   'a nested move': { changes: { 'a.ts': { kind: { move_path: 'b.ts' } } } },
   'file objects': { files: [{ file: 'b.ts' }] },
+  'a changes list': { changes: ['a.ts', 'b.ts'] },
+  'a filename with trailing whitespace': { source: 'a.ts', destination: 'a.ts ' },
+  'a filename with leading whitespace': { source: 'a.ts', destination: ' a.ts' },
 })) {
   test('a diff missing the destination in ' + name + ' prevents quick and batch approval', () => {
     const entry = fileChange(input);
@@ -986,7 +989,10 @@ test('host path fields reveal unlisted paths and keep matching write and edit di
     const entry = fileChange({ [key]: key.toLowerCase().endsWith('paths') ? ['a.ts', 'b.ts'] : 'b.ts' });
     assert.equal(permissionTarget(entry.permission).detail, entry.permission.rawInput, key);
   }
-  for (const input of [{ file_path: 'a.ts', content: 'new' }, { file: 'a.ts', old_string: 'a', new_string: 'b' }]) {
+  for (const input of [
+    { file_path: 'a.ts', content: 'new' }, { file: 'a.ts', old_string: 'a', new_string: 'b' },
+    { changes: ['a.ts'] }, { changes: { 'a.ts': {} } },
+  ]) {
     const entry = fileChange(input, 'edit');
     assert.equal(permissionTarget(entry.permission).detail, '');
     assert.equal(permissionNotice(entry.permission, '', false).allowOnce, true);
