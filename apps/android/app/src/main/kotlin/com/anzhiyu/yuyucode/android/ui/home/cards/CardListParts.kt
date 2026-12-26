@@ -40,6 +40,7 @@ import com.anzhiyu.yuyucode.android.ui.main.LocalTabletSidebarToggle
 import com.anzhiyu.yuyucode.android.ui.main.TabletSidebarToggleButton
 import com.anzhiyu.yuyucode.android.ui.projects.formatYearMonthHeader
 import com.anzhiyu.yuyucode.android.ui.session.SessionBackButton
+import com.anzhiyu.yuyucode.kit.model.HomeListState
 import com.anzhiyu.yuyucode.kit.model.ProjectSessionGroup.Kind
 import com.anzhiyu.yuyucode.kit.model.SessionListSection
 import com.anzhiyu.yuyucode.kit.model.sessionSectionCount
@@ -225,7 +226,7 @@ internal fun <T> LazyListScope.cardSections(
     searching: Boolean,
     key: (T) -> String,
     projectLabel: (T) -> String = { "" },
-    batchSize: (T) -> Int? = { null },
+    batchStates: (T) -> List<HomeListState> = { emptyList() },
     row: @Composable (T) -> Unit,
 ) {
     for ((section, entries) in sections) {
@@ -249,7 +250,7 @@ internal fun <T> LazyListScope.cardSections(
                     }
                 }
                 SectionLabel(
-                    title, sessionSectionCount(entries, batchSize), waiting = section == SessionListSection.Waiting,
+                    title, sessionSectionCount(section, entries, batchStates), waiting = section == SessionListSection.Waiting,
                     expanded = open.takeIf { folded && !searching },
                 ) { onExpand(if (open) expanded - id else expanded + id) }
             }

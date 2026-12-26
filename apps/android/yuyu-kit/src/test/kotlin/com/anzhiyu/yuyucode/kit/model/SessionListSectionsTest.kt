@@ -8,9 +8,25 @@ class SessionListSectionsTest {
     @Test
     fun sectionCountsSessionsInsideWorkBatchesAlongsideStandaloneCards() {
         val cards = listOf("regular", "single", "batch", "another")
-        val batchSizes = mapOf("single" to 0, "batch" to 5, "another" to 2)
-        assertEquals(9, sessionSectionCount(cards) { batchSizes[it] })
-        assertEquals(4, sessionSectionCount(cards))
+        val batches = mapOf(
+            "single" to emptyList(),
+            "batch" to List(5) { HomeListState.READ },
+            "another" to listOf(HomeListState.READ, HomeListState.NEW),
+        )
+        for (kind in listOf(Kind.Today, Kind.Yesterday, Kind.ThisWeek, Kind.Month(java.time.YearMonth.of(2026, 1)))) {
+            val section = SessionListSection.Group(kind)
+            assertEquals(9, sessionSectionCount(section, cards) { batches[it].orEmpty() })
+            assertEquals(4, sessionSectionCount(section, cards))
+        }
+    }
+
+    @Test
+    fun activeSectionsOnlyCountMatchingSessionsWithinEachBatch() {
+        val running = List(5) { HomeListState.RUN } + listOf(HomeListState.READ, HomeListState.NEW)
+        val waiting = listOf(HomeListState.WAIT, HomeListState.RUN, HomeListState.READ, HomeListState.WAIT)
+        val single = emptyList<HomeListState>()
+        assertEquals(6, sessionSectionCount(SessionListSection.Running, listOf(single, running)) { it })
+        assertEquals(2, sessionSectionCount(SessionListSection.Waiting, listOf(waiting)) { it })
     }
 
     @Test

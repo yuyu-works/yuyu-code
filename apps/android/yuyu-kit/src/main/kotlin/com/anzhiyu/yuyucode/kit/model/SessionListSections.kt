@@ -46,6 +46,17 @@ fun <T> sessionListSections(entries: List<SessionListEntry<T>>): Map<SessionList
     }
 }
 
-/** Ordinary cards and individual work rows each count as one session. */
-fun <T> sessionSectionCount(items: List<T>, batchSize: (T) -> Int? = { null }): Int =
-    items.sumOf { (batchSize(it) ?: 0).coerceAtLeast(1) }
+/** A batch stays in one section. Active headers count matching sessions, dates count the whole batch. */
+fun <T> sessionSectionCount(
+    section: SessionListSection,
+    items: List<T>,
+    batchStates: (T) -> List<HomeListState> = { emptyList() },
+): Int = items.sumOf { item ->
+    val states = batchStates(item)
+    when {
+        states.isEmpty() -> 1
+        section == SessionListSection.Waiting -> states.count { it == HomeListState.WAIT }
+        section == SessionListSection.Running -> states.count { it == HomeListState.RUN }
+        else -> states.size
+    }
+}

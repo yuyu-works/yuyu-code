@@ -327,7 +327,16 @@ private fun CardProjectPage(
             }
             cardSections(
                 sections, expanded, { expanded = it }, query.isNotBlank(), { it.stableListKey },
-                batchSize = { workRows[it.stableListKey]?.batch?.size },
+                batchStates = { node ->
+                    workRows[node.stableListKey]?.batch.orEmpty().map { row ->
+                        when {
+                            row.waiting > 0 -> HomeListState.WAIT
+                            row.node.running -> HomeListState.RUN
+                            row.fresh -> HomeListState.NEW
+                            else -> HomeListState.READ
+                        }
+                    }
+                },
             ) { node ->
                 val id = node.stableListKey
                 val entry = workRows[id]
