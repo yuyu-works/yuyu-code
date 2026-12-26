@@ -197,6 +197,11 @@ export class ActivityLog {
     return this.file.flush()
   }
 
+  release(): Promise<boolean> {
+    this.settle(true)
+    return this.file.release()
+  }
+
   /** Notes closed the terminals left open 10 minutes ago or more, or all of them. */
   private settle(all: boolean): void {
     const now = this.now()

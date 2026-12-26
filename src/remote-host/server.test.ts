@@ -30,7 +30,7 @@ import {
   PROTOCOL_VERSION,
 } from '@shared/remote/protocol'
 import { encodeRelayBytes, importRelayKey, newRelaySeed, relayHostId } from '@shared/remote/relay'
-import { writeFileAtomic, type JsonFileOptions } from '../agent-host/storage'
+import { observeStorageWrites, writeFileAtomic, type JsonFileOptions } from '../agent-host/storage'
 import { startTestHost, type TestHost } from '../agent-host/testing/harness'
 import { tempFolder } from '../agent-host/testing/temp'
 import { ActivityLog } from './activity'
@@ -1895,6 +1895,41 @@ describe('durable pairing boundaries', () => {
     return { reached, release }
   }
 
+  it('finishes a cancelled approval rollback before handing off the device file', async () => {
+    const t = await setup()
+    const key = await generateKeyPair()
+    const device = await t.connect(
+      key,
+      { device: { name: 'Tablet', model: 'iPad' }, features: ['pairing-rollback-v2'] },
+      t.openCode(),
+    )
+    await t.until(1, 'confirm')
+    const { reached, release } = pauseWrite(t)
+    t.pairing.answer(1, { add: true, name: 'Tablet' })
+    await reached.promise
+    const stopping = t.server.stop('remote_off')
+    await device.closing
+    release.resolve()
+    await stopping
+    const after = await DeviceStore.load(t.dir, () => {})
+    expect(after.withKey(key.publicKey)).toBeNull()
+    expect(after.removedWithKey(key.publicKey)).not.toBeNull()
+    expect(after.withKey(t.phoneKey.publicKey)).not.toBeNull()
+  })
+
+  it('refuses a reverse grant still computing its id at handoff', async () => {
+    const t = await setup()
+    const key = await generateKeyPair()
+    const grant = t.server.addDevice(
+      { ...t.phone, publicKey: base64(key.publicKey), kind: 'desktop' },
+      'reverse',
+    )
+    await t.server.stop('remote_off')
+    expect(await grant).toBeNull()
+    expect(t.joined).toEqual([])
+    expect((await DeviceStore.load(t.dir, () => {})).withKey(key.publicKey)).toBeNull()
+  })
+
   it('does not sweep a replacement while it is committing', async () => {
     let now = 1
     const t = await setup({ now: () => now })
@@ -3107,14 +3142,13 @@ describe('devices not seen for 90 days', () => {
   })
 })
 
-it.each(['reset', 'stop'])('releases devices on %s despite a write failure', async (how) => {
+it('releases devices on stop despite a write failure', async () => {
   const t = await setup()
   vi.useFakeTimers()
   try {
     const unblock = blockFileWrites(path.join(t.dir, 'remote', 'devices.json'))
     t.devices.connected(t.phone.id)
-    if (how === 'reset') await t.server.reset()
-    else await t.server.stop('remote_off')
+    await t.server.stop('remote_off')
     unblock()
     const current = await DeviceStore.load(t.dir, () => {})
     expect(await current.remove(t.phone.id)).toBe(true)
@@ -3128,6 +3162,30 @@ it.each(['reset', 'stop'])('releases devices on %s despite a write failure', asy
 })
 
 describe('reset', () => {
+  it('fails a reset while the empty device list cannot be written and retries it', async () => {
+    const t = await setup()
+    const file = path.join(t.dir, 'remote', 'devices.json')
+    const retried = Promise.withResolvers<void>()
+    const unwatch = observeStorageWrites(t.dir, (write) => {
+      if (write.ok && write.file === file) retried.resolve()
+    })
+    vi.useFakeTimers()
+    try {
+      const unblock = blockFileWrites(file)
+      await expect(t.server.reset()).rejects.toThrow()
+      unblock()
+      await vi.runOnlyPendingTimersAsync()
+      await retried.promise
+      await t.server.stop('remote_off')
+      const after = await DeviceStore.load(t.dir, () => {})
+      expect(after.list()).toEqual([])
+      expect(after.removedWithKey(t.phoneKey.publicKey)).toBeNull()
+    } finally {
+      unwatch()
+      vi.useRealTimers()
+    }
+  })
+
   it('removes every device, closing its sessions, and voids the code', async () => {
     const t = await setup()
     const device = await t.connect()

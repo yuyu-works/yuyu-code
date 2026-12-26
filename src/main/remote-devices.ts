@@ -37,10 +37,20 @@ export interface StoredDevices {
 }
 
 export async function loadStoredDevices(userDataPath: string, log: LogFn): Promise<StoredDevices> {
-  const [devices, activity] = await Promise.all([
+  const [paired, events] = await Promise.allSettled([
     DeviceStore.load(userDataPath, log),
     ActivityLog.load(userDataPath, log),
   ])
+  if (paired.status === 'rejected') {
+    if (events.status === 'fulfilled') await events.value.release()
+    throw paired.reason
+  }
+  const devices = paired.value
+  if (events.status === 'rejected') {
+    await devices.release()
+    throw events.reason
+  }
+  const activity = events.value
   return {
     list: () => devices.list(),
     async rename(id, name, by = 'owner') {
@@ -61,7 +71,7 @@ export async function loadStoredDevices(userDataPath: string, log: LogFn): Promi
     },
     activity: (id) => activity.list(id),
     release: async () => {
-      await Promise.all([devices.release(), activity.flush()])
+      await Promise.all([devices.release(), activity.release()])
     },
   }
 }

@@ -1976,6 +1976,6 @@ export type RemoteHostToMain =
       channel: string
       payload: unknown
     }
-  | { type: 'remote-host:reset'; requestId: number }
+  | { type: 'remote-host:reset'; requestId: number; ok: boolean }
   | { type: 'remote-host:stop-serving'; requestId: number }
   | { type: 'remote-host:stopped' }

@@ -2868,12 +2868,18 @@ export function startRemoteHost(
       case 'remote-host:reset': {
         const { requestId } = message
         if (!Number.isSafeInteger(requestId)) break
-        const done = (): void => send({ type: 'remote-host:reset', requestId })
-        const reset = withServing(async ({ server: s }) => {
-          await s.reset()
-          done()
-        }, done)
-        if (!reset) done()
+        const reply = (ok: boolean): void => send({ type: 'remote-host:reset', requestId, ok })
+        const failed = () => reply(false)
+        const reset = withServing(async ({ server }) => {
+          try {
+            await server.reset()
+          } catch (error) {
+            log('error', `Could not reset remote access: ${String(error)}`)
+            return failed()
+          }
+          reply(true)
+        }, failed)
+        if (!reset) failed()
         break
       }
       case 'remote-host:pair-host': {

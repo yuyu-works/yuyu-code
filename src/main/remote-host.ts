@@ -1752,7 +1752,8 @@ export class RemoteHost {
     const run = this.changes.then(async () => {
       if (!this.host || !this.serving || !this.latest) throw new Error(t('remoteHost.notOn'))
       const answer = await this.request((requestId) => ({ type: 'remote-host:reset', requestId }))
-      if (!answer) throw new Error(t('remoteHost.resetFailed'))
+      if (answer?.type !== 'remote-host:reset' || !answer.ok)
+        throw new Error(t('remoteHost.resetFailed'))
       await this.stopServing()
       this.ownKey = null
       this.ownHostId = null

@@ -635,9 +635,9 @@ export class JsonFile<T> {
   }
 
   /** Drain pending writes once. Neither later saves nor failures can queue another write. */
-  release(): Promise<void> {
+  release(): Promise<boolean> {
     this.readOnly = true
-    return this.flush()
+    return this.flushWritten()
   }
 
   /** Writes what is pending now, and waits for writes in flight. */

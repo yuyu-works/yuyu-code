@@ -75,6 +75,31 @@ it.each(['devices.json', 'damaged-devices.json'])(
   },
 )
 
+it('retires a device writer when loading activity fails first', async () => {
+  const { dir, remote } = await setup()
+  const paired = await peer(1)
+  const file = join(remote, 'devices.json')
+  await writeFile(file, JSON.stringify({ version: 1, devices: [paired, null] }))
+  await mkdir(join(remote, 'activity.json'))
+  vi.useFakeTimers()
+  const unblock = blockFileWrites(file)
+  const load = vi.spyOn(DeviceStore, 'load')
+  try {
+    await expect(loadStoredDevices(dir, log)).rejects.toMatchObject({ code: 'EISDIR' })
+    const old = await load.mock.results[0]!.value
+    unblock()
+    const current = await DeviceStore.load(dir, log)
+    expect(await current.remove(paired.id)).toBe(true)
+    await vi.runOnlyPendingTimersAsync()
+    await old.flush()
+    const after = await DeviceStore.load(dir, log)
+    expect(after.list()).toEqual([])
+    expect(after.removedWithKey(Buffer.from(paired.publicKey, 'base64'))?.id).toBe(paired.id)
+  } finally {
+    load.mockRestore()
+  }
+})
+
 it('writes pending device changes once and ignores later saves by the outgoing owner', async () => {
   const { dir, remote } = await setup()
   const paired = await peer(1)

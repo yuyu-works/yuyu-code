@@ -1748,7 +1748,7 @@ describe('RemoteHost change queue failure isolation (#6938)', () => {
       const resetReq = child.posted.find((m) => m.type === 'remote-host:reset')
       expect(resetReq).toBeDefined()
       if (resetReq?.type === 'remote-host:reset') {
-        child.emit({ type: 'remote-host:reset', requestId: resetReq.requestId })
+        child.emit({ type: 'remote-host:reset', requestId: resetReq.requestId, ok: true })
       }
     })
     await vi.waitFor(() => {
