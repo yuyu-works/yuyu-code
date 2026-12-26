@@ -1296,12 +1296,12 @@ export class RemoteDesktopHostService {
     }
 
     const fullCaller: RemoteDesktopCaller = { ...caller, kind: 'remote' }
+    const route = caller.rdSessionId !== undefined ? 'rd-relay' : caller.via
     connectLanePort(
       port,
-      meta?.media === true &&
-        (caller.via === 'p2p' || caller.via === 'direct') &&
-        caller.rdSessionId === undefined,
-      caller.via === 'direct',
+      meta?.media === true && (route === 'direct' || route === 'p2p' || route === 'rd-relay')
+        ? route
+        : undefined,
       async (sink, onData, onClose, accepted) => {
         const { viewer, afterAccept } = await this.attachDataLane(
           fullCaller,

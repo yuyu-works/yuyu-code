@@ -6950,7 +6950,11 @@ describe('Remote Desktop handleAgentCall concurrent open coalescing and TOCTOU m
 })
 
 describe('media controls on the video port', () => {
-  async function start(media = true, rate = true, via: 'direct' | 'p2p' | 'relay' = 'p2p') {
+  async function start(
+    media = true,
+    rate = true,
+    via: 'direct' | 'p2p' | 'relay' | 'rd-relay' = 'p2p',
+  ) {
     const bridge = new MockPluginBridge()
     if (rate) bridge.state.capabilities = ['video.rate']
     const service = new RemoteDesktopHostService({
@@ -6967,7 +6971,12 @@ describe('media controls on the video port', () => {
       let close!: () => void
       await new Promise<void>((resolve, reject) => {
         service.connectDataLanePort(
-          { deviceId: 'paired', deviceName: 'Viewer', via, role: 'owner' },
+          {
+            deviceId: 'paired',
+            deviceName: 'Viewer',
+            role: 'owner',
+            ...(via === 'rd-relay' ? { via: 'relay' as const, rdSessionId: 'session' } : { via }),
+          },
           channel,
           { viewerId, mode: 'view', quality: 'auto', ...(media ? { media: true } : {}) },
           {
@@ -7018,6 +7027,8 @@ describe('media controls on the video port', () => {
     [false, true, 'direct'],
     [true, false, 'p2p'],
     [false, true, 'relay'],
+    [true, true, 'relay'],
+    [false, true, 'rd-relay'],
   ] as const)(
     'leaves legacy traffic intact (media %s, rate %s, %s)',
     async (media, capable, via) => {
@@ -7041,6 +7052,27 @@ describe('media controls on the video port', () => {
       }
     },
   )
+
+  it('caps dedicated relay video at 8 Mbps on both sides of the rate control', async () => {
+    const { service, video, handle, send } = await start(true, true, 'rd-relay')
+    try {
+      const max = { type: 'lane.limits', bitrateBps: 8_000_000, fps: 60 }
+      expect(video.sent).toEqual([ack, max])
+      for (const quality of ['native', 'crisp']) {
+        send({ type: 'session.setQuality', quality })
+        expect(video.sent.at(-1)).toEqual(max)
+      }
+      video.receive({ ...rate, bitrateBps: 8_000_001 })
+      video.receive({ ...rate, bitrateBps: 8_000_000 })
+      expect(handle.sentControls.filter((m) => m.type === 'video.rate')).toEqual([
+        { type: 'video.rate', bitrateBps: 8_000_000, fps: 0 },
+      ])
+      send({ type: 'session.setQuality', quality: 'smooth' })
+      expect(video.sent.at(-1)).toEqual({ type: 'lane.limits', bitrateBps: 2_500_000, fps: 30 })
+    } finally {
+      await service.dispose()
+    }
+  })
 
   it('sends limits after the ack and only accepts bounded rates from the current video port', async () => {
     const { service, video, control, handle, replace, send } = await start()

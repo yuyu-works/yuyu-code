@@ -37,10 +37,13 @@ export function viewerCapabilities(
   return capabilities.filter((name) => name !== 'video.rate' || sink?.media)
 }
 
-function limits(quality: RemoteDesktopQuality, direct: boolean) {
+type MediaRoute = 'direct' | 'p2p' | 'rd-relay'
+
+function limits(quality: RemoteDesktopQuality, route: MediaRoute) {
+  if (route === 'rd-relay' && quality !== 'smooth') return { bitrateBps: 8_000_000, fps: 60 }
   switch (quality) {
     case 'auto':
-      return { bitrateBps: direct ? 20_000_000 : 12_000_000, fps: 60 }
+      return { bitrateBps: route === 'direct' ? 20_000_000 : 12_000_000, fps: 60 }
     case 'smooth':
       return { bitrateBps: 2_500_000, fps: 30 }
     case 'crisp':
@@ -52,8 +55,7 @@ function limits(quality: RemoteDesktopQuality, direct: boolean) {
 
 export function connectLanePort(
   port: PortChannel<RemoteDesktopLanePortMessage>,
-  media: boolean,
-  direct: boolean,
+  route: MediaRoute | undefined,
   attach: (
     sink: DataLaneOutputSink,
     onData: (listener: (chunk: Uint8Array) => void) => void,
@@ -62,6 +64,7 @@ export function connectLanePort(
   ) => Promise<Attached | MediaControls>,
   asError: (error: unknown) => PortError,
 ): void {
+  const media = route !== undefined
   const dataListeners = new Set<(chunk: Uint8Array) => void>()
   const closeListeners = new Set<() => void>()
   let closed = false
@@ -110,10 +113,10 @@ export function connectLanePort(
     if (closed || !raw || typeof raw !== 'object') return
     const msg = raw as RemoteDesktopLanePortMessage
     if (msg.type === 'lane.rate' || msg.type === 'lane.keyframe') {
-      if (!active?.current()) return
+      if (!route || !active?.current()) return
       if (msg.type === 'lane.keyframe') return active.requestKey()
       const { bitrateBps, fps } = msg
-      const max = limits(active.quality(), direct)
+      const max = limits(active.quality(), route)
       if (!('bitrateBps' in msg) && !('fps' in msg)) {
         pacing = 'auto'
         active.rate({ type: 'video.rate' })
@@ -166,10 +169,10 @@ export function connectLanePort(
       if (!closed) {
         handshakeAckSent = true
         port.send({ type: 'lane.ack', ok: true })
-        if ('quality' in attached && attached.current()) {
+        if (route && 'quality' in attached && attached.current()) {
           active = attached
           sink.limits = (quality) => {
-            if (active?.current()) port.send({ type: 'lane.limits', ...limits(quality, direct) })
+            if (active?.current()) port.send({ type: 'lane.limits', ...limits(quality, route) })
           }
           sink.limits(active.quality())
         }
