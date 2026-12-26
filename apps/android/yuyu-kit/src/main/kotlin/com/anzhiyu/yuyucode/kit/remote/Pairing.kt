@@ -716,16 +716,18 @@ object Discovery {
         token: String?,
         pairedPublicKeys: Set<String>,
         timeoutMs: Long = ACCOUNT_HOSTS_TIMEOUT_MS,
+        signedIn: Boolean = false,
         fetch: suspend (endpoint: RelayEndpoint, url: String, token: String) -> Pair<Int, ByteArray> = ::defaultPinnedFetch,
     ): AccountHosts {
-        if (token == null) return AccountHosts.SignedOut
-        if (endpoints.isEmpty()) return AccountHosts.Unavailable
+        if (token == null) return if (signedIn) AccountHosts.Unavailable else AccountHosts.SignedOut
+        val official = endpoints.filter { it.sendsToken }
+        if (official.isEmpty()) return AccountHosts.Unavailable
         data class Answer(val index: Int, val list: List<ListedHost>?, val unauthorized: Boolean)
         val completed = ConcurrentHashMap<Int, Answer>()
         val batchJob = SupervisorJob(coroutineContext[Job])
         val batchScope = CoroutineScope(coroutineContext + batchJob)
         try {
-            val jobs = endpoints.mapIndexed { index, endpoint ->
+            val jobs = official.mapIndexed { index, endpoint ->
                 batchScope.launch {
                     val answer = try {
                         val (status, body) = fetch(endpoint, endpoint.origin + HOSTS_PATH, endpoint.token ?: token)
@@ -754,7 +756,7 @@ object Discovery {
         }
         val byId = LinkedHashMap<String, AccountHost>()
         for (ans in answers) {
-            val endpoint = endpoints[ans.index]
+            val endpoint = official[ans.index]
             val origin = endpoint.origin
             val pin = endpoint.pin
             for (host in ans.list.orEmpty()) {
@@ -803,11 +805,13 @@ object Discovery {
         relays: List<String>,
         token: String?,
         pairedPublicKeys: Set<String>,
+        signedIn: Boolean = false,
         fetch: suspend (url: String, token: String) -> Pair<Int, ByteArray> = ::defaultFetch,
     ): AccountHosts = accountHosts(
         endpoints = relays.map { RelayEndpoint(origin = it) },
         token = token,
         pairedPublicKeys = pairedPublicKeys,
+        signedIn = signedIn,
         fetch = { _, url, tok -> fetch(url, tok) },
     )
 
@@ -816,11 +820,13 @@ object Discovery {
         relays: List<String>,
         token: String?,
         paired: Collection<ByteArray>,
+        signedIn: Boolean = false,
         fetch: suspend (url: String, token: String) -> Pair<Int, ByteArray> = ::defaultFetch,
     ): AccountHosts = accountHosts(
         relays = relays,
         token = token,
         pairedPublicKeys = paired.map { HexCodec.encode(it) }.toSet(),
+        signedIn = signedIn,
         fetch = fetch,
     )
 
@@ -1593,53 +1599,42 @@ class AccountPairing(
                 main = relayAccess.main,
             ) {
                 if (!relayAccess.allowed()) throw UnreachedException(AccountPairingFailure.UNREACHABLE)
-                val firstToken = relayAccess.token(null) ?: throw UnreachedException(AccountPairingFailure.SIGNED_OUT)
                 suspend fun resolveEndpoints(): List<RelayEndpoint> {
                     val regionSvc = relayAccess.regions
-                    val allowedOrigins = regionSvc?.allowed(host.relays) ?: host.relays
                     val snap = regionSvc?.snapshot()
-                    val endpoints = allowedOrigins.map { rawOrigin ->
-                        val origin = Relay.origin(rawOrigin) ?: rawOrigin
+                    return host.relays.mapNotNull { rawOrigin ->
+                        val origin = Relay.origin(rawOrigin) ?: return@mapNotNull null
                         val pin = snap?.findRegionByOrigin(origin)?.pin
                             ?: regionSvc?.pinForOrigin(origin)
                             ?: host.relayPins[origin]
                             ?: host.relayPins[rawOrigin]
+                        if (!Relay.isTrusted(origin, relayAccess.main) && pin == null) return@mapNotNull null
                         RelayEndpoint(origin = origin, pin = pin, sendsToken = true)
                     }
-                    return regionSvc?.authorized(endpoints) ?: endpoints
                 }
-                var endpoints = resolveEndpoints()
-                if (endpoints.isEmpty()) throw UnreachedException(AccountPairingFailure.UNREACHABLE)
-                suspend fun dialWith(relays: List<RelayEndpoint>, token: String) = RelayDial.dial(
-                    relays = relays,
+                val outcome = relayAccess.dial(
                     id = id,
-                    token = { token },
                     timeoutMs = timeoutMs,
-                    staggerMs = relayAccess.staggerMs,
-                    open = relayAccess.open,
+                    tokenTimeoutMs = RemoteChannel.Timing().tokenMs,
+                    plan = { resolveEndpoints() to RelayRoutingMode.AUTO },
                 )
-                var result = dialWith(endpoints, firstToken)
-                if (result is RelayDialResult.Forbidden ||
-                    (result is RelayDialResult.Refused && result.refusal == RelayRefusal.UNAUTHORIZED)
-                ) {
-                    val fresh = relayAccess.token(firstToken)
-                    if (fresh != null && fresh != firstToken) {
-                        endpoints = resolveEndpoints()
-                        result = dialWith(endpoints, fresh)
-                    }
-                }
-                when (result) {
+                when (val result = outcome.result) {
                     is RelayDialResult.Joined -> RelayTransport(result.socket) to result.relay
                     RelayDialResult.Offline -> throw UnreachedException(AccountPairingFailure.HOST_OFFLINE)
                     RelayDialResult.Forbidden -> throw UnreachedException(AccountPairingFailure.WRONG_ACCOUNT)
                     is RelayDialResult.Refused -> {
                         if (result.refusal == RelayRefusal.UNAUTHORIZED) {
-                            throw UnreachedException(AccountPairingFailure.WRONG_ACCOUNT)
+                            throw UnreachedException(AccountPairingFailure.SIGNED_OUT)
                         }
                         throw UnreachedException(AccountPairingFailure.UNREACHABLE)
                     }
-                    RelayDialResult.PinMismatch, RelayDialResult.Unreachable ->
+                    RelayDialResult.PinMismatch -> throw UnreachedException(AccountPairingFailure.UNREACHABLE)
+                    RelayDialResult.Unreachable -> {
+                        if (!outcome.hadToken && relayAccess.allowed() && !relayAccess.isSignedIn() &&
+                            outcome.endpoints.any { it.sendsToken }
+                        ) throw UnreachedException(AccountPairingFailure.SIGNED_OUT)
                         throw UnreachedException(AccountPairingFailure.UNREACHABLE)
+                    }
                 }
             }
         }

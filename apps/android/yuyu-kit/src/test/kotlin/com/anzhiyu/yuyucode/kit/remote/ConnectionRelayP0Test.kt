@@ -1360,6 +1360,59 @@ class ConnectionRelayP0Test {
     // ------------------------------------------------------------------------
 
     @Test
+    fun `a missing pairing token needs sign-in only when signed out and another 4401 ends sign-in`() = runBlocking {
+        val key = NoiseKeyPair.generate().publicKey
+        val host = AccountHost(
+            relayId = Relay.hostId(key), publicKey = key, name = "Mac", platform = "darwin", relays = listOf(Relay.MAIN),
+        )
+        val sent = CopyOnWriteArrayList<String>()
+        val asked = CopyOnWriteArrayList<String?>()
+        suspend fun failure(access: RemoteChannel.RelayAccess): AccountPairing.Step {
+            val pairing = AccountPairing.viaRelay(
+                host = host,
+                device = PairingDevice("Pixel", "Pixel"),
+                client = ClientInfo(version = "0.2.0", platform = "android", account = "account"),
+                deviceKey = { NoiseKeyPair.generate() },
+                relayAccess = access,
+            )
+            return try {
+                withTimeout(5_000) { pairing.steps().first { it is AccountPairing.Step.Failed } }
+            } finally {
+                pairing.cancel()
+            }
+        }
+        val signedIn = AtomicBoolean(true)
+        val access = RemoteChannel.RelayAccess(
+            isSignedIn = { signedIn.get() },
+            token = { null },
+            open = { _, _ ->
+                object : RelaySocket {
+                    override suspend fun open() = Unit
+                    override fun send(message: RelaySocketMessage) {
+                        sent.add((message as RelaySocketMessage.Text).text)
+                    }
+                    override suspend fun receive(): RelaySocketMessage = throw RelaySocketClosedException(4401)
+                    override suspend fun drained(below: Int) = Unit
+                    override fun close() = Unit
+                }
+            },
+        )
+        val signedOut = AccountPairing.Step.Failed(AccountPairingFailure.SIGNED_OUT)
+        assertEquals(AccountPairing.Step.Failed(AccountPairingFailure.UNREACHABLE), failure(access))
+        assertEquals(signedOut, failure(access.copy(token = { signedIn.set(false); null })))
+        assertEquals(signedOut, failure(access))
+        assertTrue(sent.isEmpty())
+
+        signedIn.set(true)
+        assertEquals(signedOut, failure(access.copy(token = { refused ->
+            asked.add(refused)
+            if (refused == null) "old" else "fresh"
+        })))
+        assertEquals(listOf(null, "old"), asked)
+        assertEquals(listOf(Relay.connectMessage("old"), Relay.connectMessage("fresh")), sent)
+    }
+
+    @Test
     fun `Discovery and AccountPairing pass verified SPKI pins and map other_account properly`() = runBlocking {
         val shOrigin = "https://203.0.113.80:24443"
         val shPin = Base64Url.encode(ByteArray(32) { 0x51 })
