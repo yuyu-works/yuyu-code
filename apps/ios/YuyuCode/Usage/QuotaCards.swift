@@ -366,6 +366,16 @@ struct QuotaBoard {
   /// The agents with usage that report no quota.
   var silent: [String]
 
+  var currencySymbols: UsageCurrencySymbols {
+    let plans = cards + money
+    let limits = plans.flatMap(\.card.limits) + sources.flatMap(\.card.limits)
+    let balances = plans.flatMap(\.card.balances) + sources.flatMap(\.card.balances)
+    let units = limits.compactMap { $0.amount?.unit } + balances.map(\.currency)
+    return UsageCurrencySymbols(
+      units.map { $0.trimmingCharacters(in: .whitespaces).uppercased() }
+        .filter { Locale.commonISOCurrencyCodes.contains($0) })
+  }
+
   var empty: Bool { cards.isEmpty && money.isEmpty && sources.isEmpty }
 
   init(

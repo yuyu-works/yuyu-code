@@ -3,6 +3,36 @@ import Testing
 import YuyuKit
 
 @Suite struct UsageCurrencyTests {
+  @Test func usageSummariesDisambiguatePageCurrencies() throws {
+    let root = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+    for name in ["UsageBoard", "UsageTrend", "StatsView", "QuotaView"] {
+      let file = root.appendingPathComponent("YuyuCode/Usage/\(name).swift")
+      let source = try String(contentsOf: file, encoding: .utf8)
+      #expect(source.contains("currencySymbols"))
+    }
+  }
+
+  @Test func onlyAmbiguousSymbolsAreQualifiedAcrossThePage() {
+    let both = UsageCurrencySymbols(["USD", "CAD", "JPY", "CNY", "EUR"])
+    for language in ["zh_CN", "en_US"] {
+      let locale = Locale(identifier: language)
+      for (code, sign) in ["USD": "US$", "CAD": "CA$", "CNY": "CN¥", "JPY": "JP¥"] {
+        #expect(both.symbol(code, locale: locale) == sign)
+        #expect(both.amount(12.5, code, digits: 2, locale: locale).contains(sign + "12.50"))
+      }
+      #expect(both.qualifiedSymbol("EUR") == nil)
+      let separate = UsageCurrencySymbols(["CNY", "CNY", "USD"])
+      for code in ["CNY", "USD"] {
+        let original = 12.5.formatted(
+          .currency(code: code).presentation(.narrow).precision(.fractionLength(2)).locale(locale))
+        #expect(separate.amount(12.5, code, digits: 2, locale: locale) == original)
+        #expect(UsageCurrencySymbols([code]).qualifiedSymbol(code) == nil)
+      }
+    }
+  }
+
   @Test func preservesCurrencyBreakdownInFlattenedUsageRows() throws {
     let raw = """
       {"day":0,"agentId":"codex","input":30,"cost":2,

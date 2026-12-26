@@ -88,6 +88,7 @@ struct UsageBoard {
   var parts: TokenParts
   var allParts: TokenParts
   var currencies: [String]
+  let currencySymbols: UsageCurrencySymbols
   var currency: String
   var figures: [UsageMetric: Figure]
   /// Active days, or the hours so far of one day.
@@ -145,6 +146,7 @@ struct UsageBoard {
     parts = inRange.reduce(into: TokenParts()) { $0.add($1.parts) }
     allParts = computedAllParts
     self.currencies = resolvedCurrencies
+    self.currencySymbols = UsageCurrencySymbols(resolvedCurrencies)
     self.currency = currency
     activeDays = inRange.count { $0.total > 0 }
     dayCount = inRange.count
@@ -433,38 +435,50 @@ enum UsageWords {
   }
 
   /// An amount in the metric, compact.
-  static func value(_ value: Double, _ kind: UsageMetric.Kind, currency: String = "USD") -> String {
-    kind == .cost ? UsageFormat.cost(value, currency) : UsageFormat.figure(value)
+  static func value(_ value: Double, _ kind: UsageMetric.Kind, currency: String = "USD", symbols: UsageCurrencySymbols)
+    -> String
+  {
+    kind == .cost ? UsageFormat.cost(value, currency, symbols: symbols) : UsageFormat.figure(value)
   }
 
   /// Formats one or more per-currency totals without adding distinct currencies together.
-  static func costSummary(_ currencies: [UsageCurrencyParts], fallback: Double? = nil) -> String? {
-    let items = currencies.compactMap { entry in entry.parts.cost.map { UsageFormat.cost($0, entry.currency) } }
+  static func costSummary(_ currencies: [UsageCurrencyParts], fallback: Double? = nil, symbols: UsageCurrencySymbols)
+    -> String?
+  {
+    let items = currencies.compactMap { entry in
+      entry.parts.cost.map { UsageFormat.cost($0, entry.currency, symbols: symbols) }
+    }
     if !items.isEmpty { return items.joined(separator: " · ") }
-    return fallback.map(UsageFormat.usd)
+    return fallback.map { UsageFormat.usd($0, symbols: symbols) }
   }
 
   /// Compact single-currency cost for table cells.
-  static func costShort(_ amount: Double, _ currency: String) -> String {
-    if currency == "USD" { return UsageFormat.usdShort(amount) }
-    return UsageFormat.cost(amount, currency)
+  static func costShort(_ amount: Double, _ currency: String, symbols: UsageCurrencySymbols) -> String {
+    if currency == "USD" { return UsageFormat.compactCost(amount, currency, symbols: symbols) }
+    return UsageFormat.cost(amount, currency, symbols: symbols)
   }
 
   /// Compact per-currency costs for table cells.
-  static func costShortSummary(_ currencies: [UsageCurrencyParts], fallback: Double? = nil) -> String? {
-    let items = currencies.compactMap { entry in entry.parts.cost.map { costShort($0, entry.currency) } }
+  static func costShortSummary(
+    _ currencies: [UsageCurrencyParts], fallback: Double? = nil, symbols: UsageCurrencySymbols
+  ) -> String? {
+    let items = currencies.compactMap { entry in
+      entry.parts.cost.map { costShort($0, entry.currency, symbols: symbols) }
+    }
     if !items.isEmpty { return items.joined(separator: " · ") }
-    return fallback.map(UsageFormat.usdShort)
+    return fallback.map { costShort($0, "USD", symbols: symbols) }
   }
 
   /// Formats cache savings per currency without collapsing distinct currencies.
-  static func savedSummary(_ currencies: [UsageCurrencyParts], fallback: Double = 0) -> String? {
+  static func savedSummary(_ currencies: [UsageCurrencyParts], fallback: Double = 0, symbols: UsageCurrencySymbols)
+    -> String?
+  {
     let items = currencies.compactMap { entry -> String? in
       guard entry.parts.cacheSaved >= 0.01 else { return nil }
-      return costShort(entry.parts.cacheSaved, entry.currency)
+      return costShort(entry.parts.cacheSaved, entry.currency, symbols: symbols)
     }
     if !items.isEmpty { return items.joined(separator: " · ") }
-    return fallback >= 0.01 ? UsageFormat.usdShort(fallback) : nil
+    return fallback >= 0.01 ? costShort(fallback, "USD", symbols: symbols) : nil
   }
 
   /// Sums multiple per-currency cost lists by currency code without mixing currencies.
