@@ -6,7 +6,7 @@ import {
   HARNESS_SUPPORTED_PROTOCOLS,
   PROTOCOL_CONVERSION_PREFERENCE,
 } from './agent-providers'
-import { PROVIDER_PROTOCOLS } from './providers'
+import { PROVIDER_PROTOCOLS, type ProviderProtocol } from './providers'
 
 interface Tables {
   supported: string[]
@@ -106,7 +106,7 @@ const parseHarmony = (source: string): Tables => {
 const DESKTOP: Tables = {
   supported: formatRows(
     Object.entries(HARNESS_SUPPORTED_PROTOCOLS).filter(
-      (entry): entry is [string, readonly string[]] => entry[1] !== undefined,
+      (entry): entry is [string, readonly ProviderProtocol[]] => entry[1] !== undefined,
     ),
   ),
   conversion: formatRows(Object.entries(PROTOCOL_CONVERSION_PREFERENCE)),
