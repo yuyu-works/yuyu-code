@@ -145,7 +145,7 @@ const CHECK_TOLD_EVERY_MS = 60_000
 export const REMOTE_MODELS_FRESH_MS = 60_000
 
 /** Persisted provider record; never contains API keys. */
-interface StoredProvider {
+export interface StoredProvider {
   id: string
   name: string
   icon: string
@@ -2018,9 +2018,10 @@ export class ProviderLibrary implements ProviderLibraryService {
         replaces: item.replaces,
         modelEdits: item.modelEdits ?? wholeModelMarks(models, item.editedModels),
       }
-      // yuyu: what this computer found by itself never uploads, so the item says nothing about it.
+      // A listing is local to the addresses that supplied it. User edits still merge below.
+      const endpointsChanged = current !== undefined && !sameEndpoints(current.endpoints, endpoints)
       let foundModels: string[] | undefined
-      if (current && !item.original) {
+      if (current && !item.original && !endpointsChanged) {
         const listed = new Set(models.map(({ id }) => id))
         const found = foundIn(current)
         const own = current.models
@@ -2036,7 +2037,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       // yuyu: earlier versions do not say whose addresses these are, so new ones are compared.
       // The same ones keep what is known here, such as that the user removed one of the preset's.
       const origin =
-        current && current.presetId === presetId && sameEndpoints(current.endpoints, endpoints)
+        current && current.presetId === presetId && !endpointsChanged
           ? {
               ...(item.endpointsModified === true ? { endpointsModified: true } : {}),
               ...(sentRoute ? { routeId: sentRoute } : {}),
@@ -2060,7 +2061,7 @@ export class ProviderLibrary implements ProviderLibraryService {
               : current.kind
 
         const connectionConfigChanged =
-          !sameEndpoints(current.endpoints, endpoints) ||
+          endpointsChanged ||
           current.authKind !== authKind ||
           !sameStringMap(current.headers, headers)
 
@@ -2095,6 +2096,22 @@ export class ProviderLibrary implements ProviderLibraryService {
               ),
           balance: isLocal || connectionConfigChanged ? null : current.balance,
           updatedAt: now,
+        }
+        if (endpointsChanged) {
+          if (updated.quotaSpec?.url) {
+            const { mode } = updated.quotaSpec
+            updated.quotaSpec = mode === 'kettu-v1' ? null : { mode }
+          }
+          // An older peer can leave a locally edited model in the merge, including its old flags.
+          updated.models = updated.models.map((model) => {
+            const kept = { ...model }
+            delete kept.reported
+            delete kept.isNew
+            delete kept.newSince
+            delete kept.missingUpstream
+            delete kept.missingSince
+            return kept
+          })
         }
         clearChangedProbes(updated.status, current.endpoints, endpoints)
         maskProviderSecretsInLogs(updated)
