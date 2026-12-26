@@ -1061,3 +1061,39 @@ test('a host forbidding the video stream over a node ends the entire dial', asyn
   await assert.rejects(f.result, { code: 'forbidden', dataReason: 'rd_owner_disconnected' });
   assert.deepEqual(f.picked, []);
 });
+
+for (const reason of ['remote_off', 'removed', 'rejected']) {
+  test('a host refusal on a waiting punch stops all paths immediately: ' + reason, async t => {
+    const f = await openingPaths(t, true, true);
+    await f.startVideo();
+    await f.peer.send({ type: 'closing', reason });
+    await until(() => f.peer.closed);
+    assert.ok(f.first.closed, 'stop the video open without waiting for the direct path to break');
+    assert.ok(f.relay.closed);
+    await assert.rejects(f.result, e => e instanceof DataLaneForbidden && e.message === reason);
+    assert.equal(onChannel(f.relay, 'control'), undefined);
+    assert.deepEqual(f.picked, []);
+  });
+}
+
+test('a lost waiting punch still leaves the owner route available', async t => {
+  const f = await openingPaths(t, true, true);
+  await f.startVideo();
+  f.peer.disconnect(1006);
+  await until(() => f.peer.closed);
+  assert.equal(f.first.closed, false);
+  f.first.disconnect(1006);
+  await acceptStream(f.relay, 'control');
+  await acceptStream(f.relay, 'video');
+  const session = await f.result;
+  assert.deepEqual(f.picked, ['ownRelay']);
+  session.close();
+});
+
+test('the computer can refuse a desktop before welcome even through a node', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: vectors.now });
+  const { options, state, opened } = await nodeFixture(t);
+  state.reply = { type: 'closing', reason: 'removed' };
+  await assert.rejects(ClientDataLane.dial(options, rdRequest), DataLaneForbidden);
+  assert.equal(opened[0].closed, true);
+});

@@ -25,7 +25,7 @@ export interface ViewerAttempt {
   trace?: ViewerTrace;
   signal: CancelSignal;
   retry: boolean;
-  ended(error: Error): void;
+  ended(error: Error, refused: boolean): void;
   turn(): Promise<void>;
   asking(active: boolean): void;
 }
@@ -123,19 +123,22 @@ export function raceViewer(options: DataLaneOptions, ways: DataLaneRoute[],
           race.asking = active;
           advance();
         },
-        ended: error => {
+        ended: (error, refused) => {
           if (taken === path) {
             unsubscribe();
             options.onEnded?.(error);
-          } else if (opening === path) {
-            // The stream reader may have a more specific reason than the transport.
+          } else if (!done && running.get(way) === path) {
             path.ended = error;
-          } else if (path.lane) failed(way, path, error);
+            // While opening, the stream reader may have a more specific reason.
+            if (opening === path) return;
+            if (refused) finish(error);
+            else if (path.lane) failed(way, path, error);
+          }
         },
       };
       void open(attempt).then(lane => {
         if (done || running.get(way) !== path) { lane.close(); return; }
-        if (lane.closed) { failed(way, path, failure()); return; }
+        if (lane.closed) { failed(way, path, path.ended ?? failure()); return; }
         options.trace?.mark('welcome');
         path.lane = lane;
         if (way === 'p2p') options.notePunch?.(true);

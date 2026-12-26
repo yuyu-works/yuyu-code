@@ -395,7 +395,7 @@ export class ClientDataLane {
         } catch (error) {
           rd.close();
           checkCancelled(options.signal);
-          if (error instanceof DataLaneUnsupported) throw error;
+          if (error instanceof DataLaneUnsupported || (path && error instanceof DataLaneForbidden)) throw error;
           nodeError = failure(rd.failure ?? (error instanceof RdDenied ? error.reason :
             error instanceof DataLaneForbidden ? 'forbidden' : 'node-failed'));
           options.trace?.failed(way, rd.nodeEnd ?? nodeError.relay);
@@ -422,7 +422,8 @@ export class ClientDataLane {
         host: options.host, deviceKey: options.deviceKey, dialer: options.dialer,
         appVersion: options.appVersion, osVersion: options.osVersion, compression: options.compression,
         controlFeatures: options.controlFeatures, signal: path.signal, rd: options.rd, trace: options.trace,
-        bypassPeerBackoff: path.retry || options.bypassPeerBackoff, onStage: show, onEnded: path.ended,
+        bypassPeerBackoff: path.retry || options.bypassPeerBackoff, onStage: show,
+        onEnded: error => path.ended(error, error instanceof DataLaneForbidden),
         dialTimeoutMs: options.dialTimeoutMs, welcomeTimeoutMs: path.way === 'rdRelay'
           ? options.welcomeTimeoutMs ?? 8000 : options.welcomeTimeoutMs, idleTimeoutMs: options.idleTimeoutMs,
       };
@@ -514,9 +515,10 @@ export class ClientDataLane {
     if (this.ended) return;
     const value = message.kind === 'json' ? message.value as Record<string, unknown> : undefined;
     if (value?.type === 'closing') {
-      const forbidden = typeof value.reason === 'string' && ['removed', 'otherAccount', 'other_account',
-        'remote_off', 'rejected', 'update_host', 'update_client', 'invalid'].includes(value.reason);
-      this.close(forbidden ? new DataLaneForbidden() : new AuthenticationFailed());
+      const reason = value.reason;
+      const forbidden = typeof reason === 'string' && ['removed', 'otherAccount', 'other_account',
+        'remote_off', 'rejected', 'update_host', 'update_client', 'invalid'].includes(reason);
+      this.close(forbidden ? new DataLaneForbidden(reason) : new AuthenticationFailed());
       return;
     }
     if (value?.type === 'ping') {
@@ -534,7 +536,7 @@ export class ClientDataLane {
       return;
     }
     if (this.rd && (value.account !== this.rd.account || !value.features.includes(RD_RELAY_FEATURE))) {
-      this.close(value.account !== this.rd.account ? new DataLaneForbidden() : new AuthenticationFailed());
+      this.close(value.account !== this.rd.account ? new RdDenied('forbidden') : new AuthenticationFailed());
       return;
     }
     if (this.computerLiveViewerId !== undefined && !value.features.includes(COMPUTER_LIVE_FEATURE)) {
@@ -620,7 +622,8 @@ export class ClientDataLane {
     clearTimeout(this.idle);
     clearTimeout(this.heartbeat);
     this.rejectGreeting?.(
-      error instanceof DataLaneForbidden || error instanceof DataLaneCancelled || error instanceof DataLaneUnsupported
+      error instanceof DataLaneForbidden || error instanceof DataLaneCancelled ||
+      error instanceof DataLaneUnsupported || error instanceof RdDenied
         ? error
         : new AuthenticationFailed(),
     );
