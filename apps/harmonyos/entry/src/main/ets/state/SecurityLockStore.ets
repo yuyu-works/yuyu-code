@@ -30,6 +30,7 @@ import {
   selectAuthMethods,
   shouldLockOnForeground,
   shouldLockOnLaunch,
+  USER_AUTH_CANCELED,
   USER_AUTH_GENERAL_ERROR,
   USER_AUTH_NOT_ENROLLED,
   USER_AUTH_PIN_EXPIRED,
@@ -66,7 +67,8 @@ function errorCodeOf(err: Object | null | undefined): number {
 class SecurityLockStore {
   private prefs: preferences.Preferences | undefined;
   private mainWindow: window.Window | undefined;
-  private activeAuth: userAuth.UserAuthInstance | null = null;
+  private cancelActive?: () => void;
+  private authEpoch: number = 0;
   private backgroundedAt: number | null = null;
   private config: SecurityLockPrefs = defaultSecurityPrefs();
   private capability: BiometricCapability = emptyCapability();
@@ -77,7 +79,6 @@ class SecurityLockStore {
   private loaded: boolean = false;
   private locked: boolean = false;
   private authenticating: boolean = false;
-  private lockedDuringAuth: boolean = false;
   private lastErrorCode: number = 0;
   private rev: number = 0;
 
@@ -87,6 +88,7 @@ class SecurityLockStore {
     } catch {
       this.prefs = undefined;
     }
+    this.invalidateAuth();
     this.config = this.readPrefs();
     this.confirmFullAccess = this.readBoolean(KEY_CONFIRM_FULL_ACCESS, false);
     this.probeCapabilities();
@@ -165,9 +167,7 @@ class SecurityLockStore {
     }
     this.backgroundedAt = null;
     this.locked = true;
-    if (this.authenticating) {
-      this.lockedDuringAuth = true;
-    }
+    this.invalidateAuth();
     this.lastErrorCode = 0;
     this.publish();
     this.applyWindowPrivacy();
@@ -195,7 +195,7 @@ class SecurityLockStore {
     }
     this.backgroundedAt = null;
     this.locked = true;
-    this.lockedDuringAuth = false;
+    this.invalidateAuth();
     this.lastErrorCode = 0;
     this.publish();
     this.applyWindowPrivacy();
@@ -203,15 +203,13 @@ class SecurityLockStore {
 
   cancelAuthentication(): void {
     this.downgradePendingNotificationAllow();
-    const active = this.activeAuth;
-    if (active === null) {
-      return;
-    }
-    try {
-      active.cancel();
-    } catch {
-      // Ignore cancellation errors if the system widget already dismissed.
-    }
+    this.invalidateAuth();
+  }
+
+  // Check the epoch again after awaiting: a lock can arrive between the result and its consumer.
+  private invalidateAuth(): void {
+    this.authEpoch++;
+    this.cancelActive?.();
   }
 
   async unlock(promptTitle: string): Promise<AuthAttemptOutcome> {
@@ -226,14 +224,17 @@ class SecurityLockStore {
       this.applyWindowPrivacy();
       return 'success';
     }
+    if (this.authenticating) return 'busy';
+    const epoch = this.authEpoch;
     const outcome = await this.authenticate(promptTitle, this.config.allowPinFallback);
+    if (epoch !== this.authEpoch) return 'canceled';
     if (outcome === 'success') {
       this.locked = false;
       this.backgroundedAt = null;
       this.lastErrorCode = 0;
       this.publish();
       this.applyWindowPrivacy();
-    } else if (outcome !== 'busy') {
+    } else {
       this.downgradePendingNotificationAllow();
     }
     return outcome;
@@ -246,6 +247,7 @@ class SecurityLockStore {
    */
   async confirmIdentity(promptTitle: string, allowUnavailable: boolean = true): Promise<AuthAttemptOutcome> {
     this.probeCapabilities();
+    if (this.locked) return 'canceled';
     const decision = approvalAuthDecision(this.capability);
     if (decision === 'fallback_unavailable') {
       if (!allowUnavailable) return 'unsupported';
@@ -257,19 +259,24 @@ class SecurityLockStore {
       this.publish();
       return 'notEnrolled';
     }
-    return this.authenticate(promptTitle, true);
+    const epoch = this.authEpoch;
+    const result = await this.authenticate(promptTitle, true);
+    return epoch === this.authEpoch && !this.locked ? result : 'canceled';
   }
 
   async verifySensitiveAction(promptTitle: string): Promise<AuthAttemptOutcome> {
     this.probeCapabilities();
     if (!this.loaded || this.locked || this.authenticating) return 'busy';
     if (!hasAnyEnrolledAuth(this.capability)) return 'notEnrolled';
+    const epoch = this.authEpoch;
     const result = await this.authenticate(promptTitle, this.config.allowPinFallback);
-    return this.locked ? 'lockedOut' : result;
+    return epoch === this.authEpoch && !this.locked ? result : 'canceled';
   }
 
   async setConfirmFullAccess(next: boolean, promptTitle: string): Promise<AuthAttemptOutcome> {
+    const epoch = this.authEpoch;
     const result = await this.verifySensitiveAction(promptTitle);
+    if (epoch !== this.authEpoch || this.locked) return 'canceled';
     if (result === 'success') {
       this.confirmFullAccess = next;
       this.writePref(KEY_CONFIRM_FULL_ACCESS, next);
@@ -279,16 +286,19 @@ class SecurityLockStore {
   }
 
   async mayChooseFullAccess(promptTitle: string): Promise<boolean> {
-    return !this.confirmFullAccess || (await this.verifySensitiveAction(promptTitle)) === 'success';
+    if (this.locked) return false;
+    if (!this.confirmFullAccess) return true;
+    return (await this.verifySensitiveAction(promptTitle)) === 'success' && !this.locked;
   }
 
   async confirmRoutineFullAccess(promptTitle: string): Promise<boolean> {
     if (!this.config.enabled && !this.confirmFullAccess) return true;
-    return (await this.verifySensitiveAction(promptTitle)) === 'success';
+    return (await this.verifySensitiveAction(promptTitle)) === 'success' && !this.locked;
   }
 
   async setEnabled(next: boolean, promptTitle: string): Promise<AuthAttemptOutcome> {
     this.probeCapabilities();
+    if (this.locked) return 'canceled';
     if (next === this.config.enabled) {
       this.publish();
       return 'success';
@@ -314,7 +324,9 @@ class SecurityLockStore {
       this.applyWindowPrivacy();
       return 'success';
     }
+    const epoch = this.authEpoch;
     const outcome = await this.authenticate(promptTitle, true);
+    if (epoch !== this.authEpoch || this.locked) return 'canceled';
     if (outcome === 'success') {
       this.config = {
         enabled: next,
@@ -339,6 +351,7 @@ class SecurityLockStore {
 
   async setTimeoutMs(ms: number, promptTitle: string): Promise<AuthAttemptOutcome> {
     this.probeCapabilities();
+    const epoch = this.authEpoch;
     const result = await applyGuardedTimeoutChange(
       this.config,
       ms,
@@ -346,6 +359,7 @@ class SecurityLockStore {
       this.capability,
       (allowPin: boolean): Promise<AuthAttemptOutcome> => this.authenticate(promptTitle, allowPin),
     );
+    if (epoch !== this.authEpoch || this.locked) return 'canceled';
     if (result.changed) {
       this.config = result.prefs;
       this.lastErrorCode = 0;
@@ -362,6 +376,7 @@ class SecurityLockStore {
 
   async setAllowPinFallback(allow: boolean, promptTitle: string): Promise<AuthAttemptOutcome> {
     this.probeCapabilities();
+    const epoch = this.authEpoch;
     const result = await applyGuardedPinFallbackChange(
       this.config,
       allow,
@@ -369,6 +384,7 @@ class SecurityLockStore {
       this.capability,
       (allowPin: boolean): Promise<AuthAttemptOutcome> => this.authenticate(promptTitle, allowPin),
     );
+    if (epoch !== this.authEpoch || this.locked) return 'canceled';
     if (result.changed) {
       this.config = result.prefs;
       this.lastErrorCode = 0;
@@ -385,7 +401,7 @@ class SecurityLockStore {
   }
 
   setHideInRecents(hide: boolean): void {
-    if (this.config.hideInRecents === hide) {
+    if (this.locked || this.config.hideInRecents === hide) {
       return;
     }
     this.config = {
@@ -429,10 +445,8 @@ class SecurityLockStore {
           return;
         }
         settled = true;
-        this.activeAuth = null;
+        this.cancelActive = undefined;
         this.authenticating = false;
-        const lockedByBackground = this.lockedDuringAuth;
-        this.lockedDuringAuth = false;
         const mayUnlockAppLock = authResultMayUnlockAppLock(
           allowPinFallback,
           this.config.allowPinFallback,
@@ -441,10 +455,6 @@ class SecurityLockStore {
         const outcome = mapUserAuthResultCode(code);
         if (outcome === 'success' && mayUnlockAppLock) {
           this.backgroundedAt = null;
-          if (lockedByBackground) {
-            this.locked = false;
-            this.applyWindowPrivacy();
-          }
         }
         this.lastErrorCode = outcome === 'success' || outcome === 'canceled' ? 0 : code;
         this.publish();
@@ -453,12 +463,6 @@ class SecurityLockStore {
 
       try {
         instance = userAuth.getUserAuthInstance(authParam, widgetParam);
-        this.activeAuth = instance;
-        this.lockedDuringAuth = false;
-        this.authenticating = true;
-        this.lastErrorCode = 0;
-        this.publish();
-
         const callback: userAuth.IAuthCallback = {
           onResult: (result: userAuth.UserAuthResult): void => {
             try {
@@ -474,7 +478,18 @@ class SecurityLockStore {
           },
         };
         instance.on('result', callback);
-        instance.start();
+        this.cancelActive = (): void => {
+          finish(USER_AUTH_CANCELED);
+          try {
+            instance?.cancel();
+          } catch {
+            // The system may already have closed its prompt.
+          }
+        };
+        this.authenticating = true;
+        this.lastErrorCode = 0;
+        this.publish();
+        if (!settled) instance.start();
       } catch (err) {
         const code = errorCodeOf(err as Object);
         hilog.warn(LOG_DOMAIN, LOG_TAG, 'userAuth start failed code %{public}d', code);

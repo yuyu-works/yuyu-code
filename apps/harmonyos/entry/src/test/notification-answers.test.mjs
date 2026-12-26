@@ -910,3 +910,12 @@ test('locked notification Allow expires after 30s, or on cancel or background, d
     assert.deepEqual(app.done, ANSWER);
   }
 });
+
+test('The lock screen covers every page (26)', async () => {
+  const app = await inUse(0);
+  await app.back(100, app.on.button('notifActionAllowOnce'));
+  assert.equal(await app.unlock(lockRules.USER_AUTH_BUSY), 'busy');
+  assert.equal(app.page.security.locked, true);
+  assert.equal(await app.unlock(), 'success');
+  assert.deepEqual(app.done, [['open', 'mac/s1', 'entry-req-1']]);
+});

@@ -139,13 +139,7 @@ export function approvalAuthDecision(cap: BiometricCapability): ApprovalAuthDeci
   return 'not_enrolled';
 }
 
-/**
- * Whether a successful auth result may also unlock App Lock when the app locked during the prompt:
- * - If the prompt did not relax to PIN, or App Lock itself allows PIN, any success unlocks.
- * - If the prompt allowed PIN while App Lock forbids PIN (e.g. pairing confirmIdentity),
- *   unlock only when the system explicitly reports biometric verification (face or fingerprint).
- *   PIN completion or an omitted/unknown authType stays locked (fail closed).
- */
+/** Whether a completed prompt met the app lock policy before the app returned to the foreground. */
 export function authResultMayUnlockAppLock(
   promptAllowedPin: boolean,
   appLockAllowsPin: boolean,
