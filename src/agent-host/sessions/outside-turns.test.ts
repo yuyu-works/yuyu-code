@@ -357,7 +357,6 @@ async function setup(
     inside,
     connection,
     agent,
-    connection,
     tell,
     hear,
     type,
