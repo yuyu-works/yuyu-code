@@ -193,8 +193,12 @@ import { HostAgentsPage } from './HostAgentsPage';
 import { HostDiagnosticsPage } from './HostDiagnosticsPage';
 import { HostGeneralSettingsPage } from './HostGeneralSettingsPage';
 import { HostHarnessesPage } from './HostHarnessesPage';
+import { HostStoragePage } from './HostStoragePage';
+import { HostImportSessionsPage } from './HostImportSessionsPage';
+import { HostFilesPage } from './HostFilesPage';
 import { HostLoadPage } from './HostLoadPage';
 import { HostMemoryPage } from './HostMemoryPage';
+import { HostRolesPage } from './HostRolesPage';
 import { HostNotificationsSettingsPage } from './HostNotificationsSettingsPage';
 import { HostPluginsSettingsPage } from './HostPluginsSettingsPage';
 import { HostReportPage } from './HostReportPage';
@@ -278,6 +282,9 @@ type NavRouteKind =
   | 'worktreeSettings'
   | 'hosts'
   | 'host_view'
+  | 'host_storage'
+  | 'host_import_sessions'
+  | 'host_files'
   | 'host_load'
   | 'host_desktop'
   | 'host_diagnostics'
@@ -285,6 +292,7 @@ type NavRouteKind =
   | 'host_computer_use'
   | 'host_updates'
   | 'host_memory'
+  | 'host_roles'
   | 'host_agents'
   | 'host_agent_detail'
   | 'host_harnesses'
@@ -1290,6 +1298,10 @@ struct Index {
     });
   }
 
+  private roleConnection(hostId: string): number {
+    return this.store.hostOnline(hostId) ? this.store.hostConnectionGeneration(hostId) : -1;
+  }
+
   private openHostManage(hostId: string, dest: HostManageDestination, span?: RecordedSpan): void {
     if (dest === 'archived') {
       this.openArchived(hostId, null);
@@ -1306,14 +1318,18 @@ struct Index {
       return;
     }
     let kind: NavRouteKind = 'host_general';
-    if (dest === 'load') kind = 'host_load';
+    if (dest === 'files') kind = 'host_files';
+    else if (dest === 'load') kind = 'host_load';
     else if (dest === 'remoteDesktop') kind = 'host_desktop';
     else if (dest === 'diagnostics') kind = 'host_diagnostics';
     else if (dest === 'computerUse') kind = 'host_computer_use';
+    else if (dest === 'storage') kind = 'host_storage';
+    else if (dest === 'importSessions') kind = 'host_import_sessions';
     else if (dest === 'updates') kind = 'host_updates';
     else if (dest === 'memory') kind = 'host_memory';
     else if (dest === 'agents') kind = 'host_agents';
     else if (dest === 'harnesses') kind = 'host_harnesses';
+    else if (dest === 'roles') kind = 'host_roles';
     else if (dest === 'sharing') kind = 'host_sharing';
     else if (dest === 'plugins') kind = 'host_plugins';
     else if (dest === 'notifications') kind = 'host_notifications';
@@ -2705,6 +2721,7 @@ struct Index {
     } else if (route.kind === 'host_view') {
       HostViewPage({
         store: this.store,
+        roleConnection: this.roleConnection(route.hostId ?? ''),
         hostId: route.hostId ?? '',
         palette: this.palette(),
         isDark: this.isDark(),
@@ -2713,6 +2730,34 @@ struct Index {
         onNavigate: (dest: HostManageDestination, span?: RecordedSpan): void =>
           this.openHostManage(route.hostId ?? '', dest, span),
         onOpenAgent: (agentId: string): void => this.openHostAgentDetail(route.hostId ?? '', agentId),
+      });
+    } else if (route.kind === 'host_storage') {
+      HostStoragePage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        palette: this.palette(),
+        isDark: this.isDark(),
+        strings: this.strings(),
+        onBack: (): void => { this.popRoute(); },
+        onImport: (): void => this.openHostManage(route.hostId ?? '', 'importSessions'),
+      });
+    } else if (route.kind === 'host_import_sessions') {
+      HostImportSessionsPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        palette: this.palette(),
+        isDark: this.isDark(),
+        strings: this.strings(),
+        onBack: (): void => { this.popRoute(); },
+      });
+    } else if (route.kind === 'host_files') {
+      HostFilesPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        palette: this.palette(),
+        isDark: this.isDark(),
+        strings: this.strings(),
+        onBack: (): void => { this.popRoute(); },
       });
     } else if (route.kind === 'host_load') {
       HostLoadPage({
@@ -2762,6 +2807,16 @@ struct Index {
         palette: this.palette(),
         isDark: this.isDark(),
         strings: this.strings(),
+        onBack: (): void => { this.popRoute(); },
+      });
+    } else if (route.kind === 'host_roles') {
+      HostRolesPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        roleConnection: this.roleConnection(route.hostId ?? ''),
+        palette: this.palette(),
+        strings: this.strings(),
+        isDark: this.isDark(),
         onBack: (): void => { this.popRoute(); },
       });
     } else if (route.kind === 'host_memory') {
@@ -4592,7 +4647,7 @@ struct Index {
             gradientMask: { maskColor: this.palette().app },
             systemMaterialEffect: GLASS_MATERIAL,
             miniBar: {
-              miniBarBuilder: () => this.ComposeButton(),
+              miniBarBuilder: (): void => this.ComposeButton(),
               miniBarWidth: { smallWidth: `${DOCK_HEIGHT}vp`, mediumWidth: `${DOCK_HEIGHT}vp`, largeWidth: `${DOCK_HEIGHT}vp` },
               onBarStyleChange: (_miniStyle: HdsBarStyle, tabStyle: HdsBarStyle) => {
                 this.dockExpanded = tabStyle === HdsBarStyle.EXPAND;
