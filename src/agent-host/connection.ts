@@ -1029,6 +1029,11 @@ export interface AgentConnection {
   /** Whether this live connection currently supports Full access mode. */
   offersFullAccess?(): boolean
   /**
+   * The mode a session goes to by itself, for an agent that takes some only between its turns, as
+   * Antigravity restarts for full access; null when it stays in the one it is in.
+   */
+  nextModeOf?(sessionId: string): string | null
+  /**
    * How an open session titles itself, when a specific session differs from the connection-wide
    * `capabilities.ownTitles` (for example, a Claude Code session on a custom gateway whose model
    * cannot run `generate_session_title`). Returns `undefined` when the session is not open.

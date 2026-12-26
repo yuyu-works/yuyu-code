@@ -62,6 +62,18 @@ func (l *fairRate) set(perSecond int64) {
 	l.dispatch(now)
 }
 
+// charge takes time from the line without joining the queue. The next
+// dispatch checks free again, even if its timer was already running.
+func (l *fairRate) charge(n int, now time.Time) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.perSecond <= 0 {
+		return
+	}
+	l.rest(now)
+	l.free = l.free.Add(transferTime(n, l.perSecond))
+}
+
 // wait holds a message of n bytes back until its turn; false when the socket died first.
 func (l *fairRate) wait(s *socket, n int) bool {
 	l.mu.Lock()

@@ -239,8 +239,12 @@ function brandTable(source) {
     ['Off · Free relay', '已关闭 · 免费中继'],
     ['Relay video via %@?', '通过 %@ 转发画面？'],
     [
-      'If direct and P2P connections fail, two signed-in devices can send end-to-end encrypted video through a sponsored node marked for Remote Desktop. The node sees connection addresses, timing and traffic volume. It cannot see the video. Turn on “Official nodes only” to disable this.',
-      '直连和 P2P 不通时，已登录的两端可通过标有「远程桌面」的赞助节点转发端到端加密的画面。节点能看到连接地址、时间和流量，看不到画面。打开「只用官方节点」即可停用。',
+      'When neither a direct nor a P2P connection gets through, this sponsored node forwards your end-to-end encrypted video. Once allowed, every connection prepares this route as well. It sees connection addresses, times and traffic volume, but cannot see your screen.',
+      '直连和 P2P 没接通时，由这个赞助节点转发端到端加密的画面。允许后，每次连接都会同时准备好这条线路。节点能看到连接地址、时间和流量，看不到画面。',
+    ],
+    [
+      'To stop using sponsored nodes, turn on “Official nodes only” in Settings › Connection.',
+      '如需停用赞助节点，请在「设置」的「连接」中打开「只用官方节点」。',
     ],
     ['Video via %@', '画面经 %@'],
     ['Session connection · %@', '会话连接 · %@'],
@@ -1105,6 +1109,7 @@ function brandTable(source) {
     }
   }
   for (const key of [
+    'If direct and P2P connections fail, two signed-in devices can send end-to-end encrypted video through a sponsored node marked for Remote Desktop. The node sees connection addresses, timing and traffic volume. It cannot see the video. Turn on “Official nodes only” to disable this.',
     'View only. On the Mac, allow Yuyu Code in System Settings → Privacy & Security → Accessibility to take over.',
     'Check Screen Recording and Accessibility permissions on the computer, then try again.',
     'Official models are turned off and no Model API is enabled. Enable one in Agent Settings on your computer.',
