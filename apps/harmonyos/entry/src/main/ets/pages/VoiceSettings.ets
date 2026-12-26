@@ -214,7 +214,7 @@ export struct VoiceSettings {
     }, (): boolean => id === this.attempt && this.current(), (): void => this.confirmClear());
   }
 
-  private get feedback(): string {
+  private feedback(): string {
     const copy = voiceText(this.language);
     switch (this.notice) {
       case '': return '';
@@ -356,7 +356,7 @@ export struct VoiceSettings {
         });
       }
       if (this.notice) {
-        Text(this.feedback).width('100%').fontSize(scaledFont(14, this.textSizeIndex))
+        Text(this.feedback()).width('100%').fontSize(scaledFont(14, this.textSizeIndex))
           .fontColor(this.palette.ink).padding(12).backgroundColor(this.palette.subtle).borderRadius(12);
       }
     }.width('100%');
