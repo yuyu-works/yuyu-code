@@ -370,6 +370,17 @@ struct NewBotFormPolicyTests {
     #expect(source.components(separatedBy: "host.createBot(draft)").count == 2)
   }
 
+  @Test func creationChecksThePageAfterRefreshing() throws {
+    let source = try read("YuyuCode/Bots/NewBotPage.swift")
+    let refresh = try #require(source.range(of: "let action = await originAction(refresh: true)"))
+    let send = try #require(source.range(of: "host.createBot(draft)"))
+    let gate = source[refresh.upperBound..<send.lowerBound]
+    #expect(gate.contains("isVisible"))
+    #expect(gate.contains("!Task.isCancelled"))
+    #expect(gate.contains("app.stackPath.wrappedValue.last"))
+    #expect(source.contains("preparing?.cancel()"))
+  }
+
   @Test func creationRefreshesUnwatchedProposalsAfterAuthorization() throws {
     let source = try read("YuyuCode/Bots/NewBotPage.swift")
     let auth = try #require(source.range(of: "guard await AppLock.mayAuthorize("))
@@ -441,7 +452,10 @@ struct NewBotFormPolicyTests {
     let navigate = try #require(source[open.upperBound...].range(of: "app.goBack()"))
     let guardCode = source[open.upperBound..<navigate.lowerBound]
     #expect(guardCode.contains("guard isVisible, app.stackPath.wrappedValue.last == .newBot("))
-    #expect(source.contains(".onDisappear { isVisible = false }"))
+    let disappear = try #require(source.range(of: ".onDisappear {"))
+    let body = source[disappear.upperBound...].prefix { $0 != "}" }
+    #expect(body.contains("isVisible = false"))
+    #expect(body.contains("preparing?.cancel()"))
     #expect(source.contains("isVisible = true"))
   }
 

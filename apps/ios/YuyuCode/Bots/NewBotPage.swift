@@ -29,6 +29,7 @@ struct NewBotPage: View {
   @State private var verifiedFullGrantIds: Set<String> = []
   @State private var isVisible = false
   @State private var creating = false
+  @State private var preparing: Task<Void, Never>?
   @State private var failure: String?
   @FocusState private var naming: Bool
 
@@ -153,7 +154,10 @@ struct NewBotPage: View {
     .navigationBarBackButtonHidden()
     .toolbar {
       ToolbarItem(placement: .cancellationAction) {
-        Button("Close", image: .close) { app.goBack() }.labelStyle(.iconOnly)
+        Button("Close", image: .close) {
+          preparing?.cancel()
+          app.goBack()
+        }.labelStyle(.iconOnly)
       }
       ToolbarItem(placement: .confirmationAction) {
         Button(creating ? "Creating…" : "Create", action: create)
@@ -180,7 +184,10 @@ struct NewBotPage: View {
         }
       }
     }
-    .onDisappear { isVisible = false }
+    .onDisappear {
+      isVisible = false
+      preparing?.cancel()
+    }
     .onAppear {
       isVisible = true
       reconcileHome(initial: true)
@@ -585,9 +592,10 @@ struct NewBotPage: View {
       name: trimmedName, handle: handle.isEmpty ? nil : handle, description: summary, avatar: namedLook(avatar),
       agentId: agent, model: model, effort: effort, grants: grants,
       limits: prefill?.limits ?? example?.limits ?? .standard, roleMarkdown: role)
-    Task {
+    preparing = Task {
       defer {
         creating = false
+        preparing = nil
         if isVisible {
           reconcileHome(initial: false)
           reconcileAgent()
@@ -624,8 +632,14 @@ struct NewBotPage: View {
           return
         }
       }
+      guard !Task.isCancelled else { return }
       let action = await originAction(refresh: true)
+      guard isVisible, !Task.isCancelled, host.state.isConnected,
+        app.stackPath.wrappedValue.last == .newBot(NewBotRoute(hostId: hostId, prefill: prefill))
+      else { return }
       guard self.host === host, grants == draft.grants else { return }
+      // Once submitted, the result and the reply to the proposal outlive this page.
+      preparing = nil
       do {
         let created = try await NewBotFormPolicy.createAndOpen(
           action: action,
