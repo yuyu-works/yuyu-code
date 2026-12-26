@@ -651,3 +651,37 @@ test('a drain or late heartbeat skips the trial without restarting a handshake',
     assert.equal(f.pads.length, 0);
   });
 });
+
+const SH = 'https://sh.yuyu-code-relay.anzhiyu.com';
+
+test('a backlog on direct tries a faster relay beside a slow standby', async t => {
+  const f = await session(t, { [DIRECT]: 140, [RELAY_URL]: 250, [HK]: 520 }, { trials: true });
+  await f.until(() => f.link.standby?.isStandby);
+  assert.equal(f.standby.path, RELAY_URL);
+  f.behind.set(DIRECT, 25000);
+  f.rate.set(RELAY_URL, 5800);
+  f.rate.set(HK, 286000);
+  f.every(4000, () => f.current.send({ type: 'event', event: { type: 'text', text: 'a'.repeat(20000) } }));
+  await f.pass(90000);
+  assert.deepEqual([...new Set(f.pads.filter(p => p.pad === 16384).map(p => p.path))].sort(), [HK, RELAY_URL].sort());
+  assert.deepEqual(f.trail, [DIRECT, HK]);
+  assert.ok(f.pads.some(p => p.pad === 16384 && p.round === f.standby));
+});
+
+test('a backlog on a relay compares two separate candidates even when the slower link joins first', async t => {
+  const origins = [RELAY_URL, HK, SH];
+  const f = await session(t, { [RELAY_URL]: 140, [HK]: 250, [SH]: 520 }, {
+    trials: true, linkOptions: {
+      getRelayToken: async () => 'token',
+      resolveRelayTargets: (_relay, { excluding }) => origins.filter(origin => origin !== excluding)
+        .map(origin => ({ origin, pin: null, sendsToken: true, penaltyMs: 0 })),
+    },
+  });
+  f.behind.set(RELAY_URL, 25000);
+  f.rate.set(HK, 5800);
+  f.rate.set(SH, 286000);
+  f.every(4000, () => f.current.send({ type: 'event', event: { type: 'text', text: 'a'.repeat(20000) } }));
+  await f.pass(90000);
+  assert.deepEqual([...new Set(f.pads.filter(p => p.pad === 16384).map(p => p.path))].sort(), [HK, SH].sort());
+  assert.deepEqual(f.trail, [RELAY_URL, SH]);
+});

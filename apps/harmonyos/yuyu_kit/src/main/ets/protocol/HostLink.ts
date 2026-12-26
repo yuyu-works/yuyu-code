@@ -25,7 +25,7 @@ import {
 import type { HostRoute, LiveHostOptions, PairedHost, PrepareRelayOptions } from './HostConnection';
 import { AWAY_COMPARE_MS, CompareTimer, PathPings, PathTimes, PROBE_TIMEOUT_MS, rankPaths,
   shouldCarry, shouldMove, UNTRIED_MS } from './PathTimes';
-import { timePaths, tryPaths } from './PathTrial';
+import { carriers, timePaths, tryPaths } from './PathTrial';
 import type { TimedPath } from './PathTrial';
 import type { PathRef } from './PathTimes';
 import { FAILBACK_COOLDOWN_MS, hostOwnRelays, isOwnRelay, parseHostRelay, RELAY_URL } from './Relay';
@@ -1669,12 +1669,10 @@ export class HostLink {
       }
       let onlyOrigins: Set<string> | undefined = undefined;
       let skipRelayProbe = false;
-      if (!suspect && !hasScopedPreference && host.route === 'relay' && effective.mode === 'priority' && currentTier !== null) {
-        // In priority mode while healthy:
-        // - If on a fallback tier (currentTier > 0) and 60s anti-flap cooldown passed, probe higher-priority healthy tiers.
-        // - Otherwise only probe same-tier endpoints (never downgrade to a lower priority tier while healthy).
-        const allowedProbe: Set<string> = new Set();
-        const candidateOrigins: string[] = [];
+      const priorityProbe = !suspect && !hasScopedPreference && host.route === 'relay' &&
+        effective.mode === 'priority' && currentTier !== null;
+      const candidateOrigins: string[] = [];
+      if (priorityProbe || (backlogMs > 0 && effective.mode !== 'priority')) {
         if (this.options.resolveRelayTargets !== undefined) {
           const resolved = this.options.resolveRelayTargets(host.relay, {
             includeOfficial: officialAvailable,
@@ -1695,6 +1693,12 @@ export class HostLink {
             }
           }
         }
+      }
+      if (priorityProbe && currentTier !== null) {
+        // In priority mode while healthy:
+        // - If on a fallback tier (currentTier > 0) and 60s anti-flap cooldown passed, probe higher-priority healthy tiers.
+        // - Otherwise only probe same-tier endpoints (never downgrade to a lower priority tier while healthy).
+        const allowedProbe: Set<string> = new Set();
         for (let i = 0; i < candidateOrigins.length; i++) {
           const orig = candidateOrigins[i];
           if (orig === currentOrigin || excludeOrigins.has(orig)) continue;
@@ -1716,7 +1720,15 @@ export class HostLink {
           skipRelayProbe = true;
         }
       }
-      if (!skipRelayProbe) {
+      if (backlogMs > 0 && effective.mode !== 'priority') {
+        // A staggered dial only authenticates its first winner. Compare each carrier separately.
+        const allowed = candidateOrigins.filter((origin: string): boolean => !excludeOrigins.has(origin));
+        for (const origin of carriers(this.times, allowed, current.pathKey, this.standby?.pathKey)) {
+          probes.push(this.probeRelay(host, {
+            excluding: currentOrigin, onlyOrigins: new Set<string>([origin]), timeoutMs: PROBE_TIMEOUT_MS,
+          }, cut));
+        }
+      } else if (!skipRelayProbe && backlogMs === 0) {
         const preferredOnly = host.route === 'relay' && !suspect && hasScopedPreference;
         probes.push(this.probeRelay(host, {
           excluding: currentOrigin,

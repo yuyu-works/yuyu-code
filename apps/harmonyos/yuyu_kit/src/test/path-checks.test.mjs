@@ -549,3 +549,15 @@ test('backlog trials only pad the best two eligible paths and respect recent mea
   await active;
   assert.equal(times.pace('1'), null);
 });
+
+test('carrier candidates skip the current path and standby, rank by rate and keep ties in host order', async () => {
+  const { carriers } = await import('../main/ets/protocol/PathTrial.ts');
+  const times = new PathTimes(() => 0);
+  const origins = ['here', 'near', 'slow', 'new', 'enough', 'fast', 'fast'];
+  for (const [key, rate] of [['here', 20], ['near', 90], ['slow', 29], ['enough', 30], ['fast', 60]]) {
+    times.carries('relay ' + key, rate);
+  }
+  assert.deepEqual(carriers(times, origins, 'relay here', 'relay near'), ['fast', 'enough']);
+  assert.deepEqual(carriers(times, origins.slice(0, 4), 'relay here', 'relay near'), ['new']);
+  assert.deepEqual(carriers(times, ['b', 'b', 'a', 'c'], 'relay here'), ['b', 'a']);
+});
