@@ -247,7 +247,8 @@ test('skip requires confirmation for this failure and waits for the ready event'
   await f.reply({ log: '' });
   f.press('Skip');
   assert.ok(f.dialog, 'Skip must ask for confirmation');
-  assert.match(f.dialog.message, /waiting.*sent/i);
+  assert.match(f.dialog.message, /queued messages may be sent immediately/i);
+  assert.match(f.dialog.message, /first message.*no reply.*send it again/i);
   f.dialog.primaryButton.action();
   assert.equal(f.sent.length, 1);
   f.press('Skip');
@@ -259,6 +260,15 @@ test('skip requires confirmation for this failure and waits for the ready event'
   assert.doesNotMatch(textOn(card), /Couldn't prepare|Skip/);
   await f.refuse('restricted');
   assert.equal(textOn(card), '');
+});
+
+test('the Chinese skip dialog covers queued messages and an unanswered first message', async t => {
+  const f = phone(t);
+  f.show().lang = 'zh-CN';
+  await f.reply({ log: '' });
+  f.press('跳过');
+  assert.match(f.dialog.message, /排队.*可能.*立即发出/);
+  assert.match(f.dialog.message, /第一条消息.*没有回应.*再发一次/);
 });
 
 for (const reason of ['offline', 'timeout', 'refused', 'no state change']) {
