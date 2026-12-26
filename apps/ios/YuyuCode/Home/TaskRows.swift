@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// A task row on Home: a tap opens the task's page, a long press its menu, and the swipes archive
 /// or delete an ended task from the right, pin it or mark it unread from the left.
@@ -9,6 +9,7 @@ struct HomeTaskRow<Label: View>: View {
   var swipes = true
   /// The row holds buttons of its own, so it is tapped as a whole instead of being one button.
   var holdsButtons = false
+  var ownsButtons = false
   @ViewBuilder let label: () -> Label
   @Environment(AppModel.self) private var app
   @State private var deleting = false
@@ -17,7 +18,9 @@ struct HomeTaskRow<Label: View>: View {
 
   var body: some View {
     Group {
-      if holdsButtons {
+      if ownsButtons {
+        label()
+      } else if holdsButtons {
         label()
           .onTapGesture(perform: open)
           .accessibilityAction(named: "Open the task", open)

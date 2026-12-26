@@ -80,56 +80,43 @@ struct BotWorkMark: View {
   }
 }
 
-/// A Bot's work sessions in a project as one row of Home: the Bot, how many there are and, while
-/// it is folded, the state that matters most. A tap shows them under it.
+/// The stack opens a list, even if some sessions are already running.
 struct HomeBotWorkRow: View {
   let row: HomeRow
-  let open: Bool
-  /// It is folded and one of its sessions is open beside the list.
   var selected = false
-  let toggle: () -> Void
+  let open: () -> Void
   @Environment(AppModel.self) private var app
 
   var body: some View {
     if let host = row.host, let ref = row.botRef {
-      Button(action: toggle) {
-        HStack(spacing: 9) {
-          BotWorkMark(ref: ref, host: host).frame(width: 18)
-          HStack(spacing: 6) {
-            row.botName(in: app).font(Typography.scaled(16, relativeTo: .callout)).foregroundStyle(Palette.ink)
-            Text(row.nodes.count, format: .number)
-              .font(Typography.scaled(15, relativeTo: .subheadline)).foregroundStyle(Palette.ink3).monospacedDigit()
-              .accessibilityLabel(Text("^[\(row.nodes.count) session](inflect: true)"))
-          }
-          .lineLimit(1)
-          Spacer(minLength: 8)
-          if !open {
-            let waiting = row.nodes.contains(where: \.needsYou)
-            let running = row.nodes.count { HomeGroup($0) == .running }
-            if waiting || running > 0 {
-              HomeRowEndView(.counts(waiting: waiting, running: running, live: host.state.isConnected))
-            } else {
-              HomeRowEndView(row.end)
-            }
-          }
-          Image(icon: .chevronRight)
-            .font(Typography.icon(13)).foregroundStyle(Palette.faint)
-            .rotationEffect(.degrees(open ? 90 : 0))
-            .frame(width: 18)
-        }
-        .homeRow(leading: HomeSize.session, dim: host.isOffline, selected: selected)
-      }
-      .buttonStyle(RowPressStyle())
-      .botWorkActions(row, on: host, open: open)
+      let bot = app.resolveBot(for: ref, fallbackHost: host)?.bot
+      let waiting = row.nodes.count(where: \.needsYou)
+      let running = row.homeItem.running
+      let end: HomeCardEnd =
+        waiting > 0
+        ? .waiting(waiting)
+        : running > 0
+          ? .running(live: host.state.isConnected) : row.unread.isEmpty ? .none : .unread
+      HomeCardStack(
+        mark: bot.map { .avatar($0.avatar) } ?? .agent(row.nodes.first?.session?.agentId), title: row.botName(in: app),
+        detail: HomeCardStatus.counts(
+          running: running, waiting: waiting,
+          total: Text("\(row.nodes.count) sessions total", tableName: "Yuyu")),
+        end: end, dim: host.isOffline, selected: selected, open: open
+      )
+      .botWorkActions(row, on: host, open: nil)
+      .homeCardInsets(bottom: 13)
     }
   }
 }
 
 extension View {
   /// The long press and the swipe of a Bot's folded row, on Home and on the project's page.
-  func botWorkActions(_ row: HomeRow, on host: HostModel, open: Bool) -> some View {
+  func botWorkActions(_ row: HomeRow, on host: HostModel, open: Bool?) -> some View {
     accessibilityElement(children: .combine)
-      .accessibilityHint(open ? Text("Double-tap to collapse") : Text("Double-tap to expand"))
+      .accessibilityHint(
+        open.map { $0 ? Text("Double-tap to collapse") : Text("Double-tap to expand") } ?? Text("All sessions")
+      )
       .contextMenu { BotWorkMenu(row: row, host: host) }
       .swipeActions(edge: .leading) {
         if !row.unread.isEmpty {

@@ -17,7 +17,8 @@
   /// Release build.
   enum HomeGallery {
     private static let modes: Set<String> = [
-      "home", "home-new", "home-one", "home-ready", "home-bots", "home-gaps", "home-offline", "overview", "inbox",
+      "home", "home-new", "home-cards", "home-one", "home-ready", "home-bots", "home-gaps", "home-offline", "overview",
+      "inbox",
       "inbox-sheet",
       "inbox-pick",
       "inbox-handoff", "remote-desktop",
@@ -49,10 +50,11 @@
         app.open(.host(hostId))
       }
       switch page {
-      case "home-new":
+      case "home-new", "home-cards":
         app.folds.setMany([
           (homeHostFoldKey("home-mac"), true), (homeHostFoldKey("home-studio"), true),
-          ("bot:home-mac/release", true), ("bot:home-studio/assistant", false),
+          ("bot:home-mac/release", true), ("bot:home-studio/assistant", page == "home-cards"),
+          ("bot:home-studio/weekly", false),
           (homeProjectFoldKey(hostId: "home-mac", projectPath: "/官网"), true),
           (homeProjectFoldKey(hostId: "home-mac", projectPath: "/小程序"), false),
           (homeProjectFoldKey(hostId: "home-mac", projectPath: "/数据看板"), false),
@@ -102,7 +104,9 @@
       if NewSessionGallery.isOn { return NewSessionGallery.hosts() }
       if page == "home-offline" { return awayHosts() }
       let now = Date.now.timeIntervalSince1970 * 1000
-      if page == "home-new" { return [homeHost(mac: true, now: now), homeHost(mac: false, now: now)] }
+      if page == "home-new" || page == "home-cards" {
+        return [homeHost(mac: true, now: now), homeHost(mac: false, now: now)]
+      }
       let base = ComputersGallery.answers()
       var mac = base
       var box = base
@@ -180,13 +184,15 @@
         kind: mac ? .laptop : .desktop, system: "macOS", version: "0.2.4")
       let botId = mac ? "release" : "assistant"
       let agent = mac ? "codex" : "claude-code"
-      let titles =
+      let cards = page == "home-cards"
+      var titles =
         mac
         ? [
           "合并今天的修复", "修复导出乱码", "登录页改版方案", "每周进展汇总", "支付回调偶尔重单", "图片压缩后发灰",
           "整理客服常见问题", "安卓推送收不到", "首页加载慢的原因", "发票抬头校验规则", "夜间模式配色", "老用户迁移脚本",
           "活动页倒计时", "整理发布清单", "搜索结果排序", "注册页文案", "备份恢复演练", "本周反馈",
         ] : ["把会议记录整理成了文档", "本周安排", "整理需求"]
+      if cards && mac { titles += (1...28).map { "整理第 \($0) 周的更新" } }
       var sessions: [Session] = []
       var chats: [BotChat] = []
       for (index, title) in titles.enumerated() {
@@ -198,7 +204,8 @@
           BotChat(id: id, kind: index == 0 ? .main : .user, sessionId: id, title: title, createdAt: at, updatedAt: at))
         sessions.append(
           Session(
-            id: id, title: title, agent: agent, project: nil, minutes: minutes, running: mac && index < 2,
+            id: id, title: title, agent: cards && index % 3 == 1 ? "claude-code" : agent, project: nil,
+            minutes: minutes, running: mac && index < (cards ? 8 : 2),
             seen: !mac || index != 2, bot: ["botId": .string(botId), "role": "main", "homeHostId": .string(info.id)]))
       }
       let bot = BotView(
@@ -206,7 +213,7 @@
         avatar: .preset(preset: mac ? .fox : .owl, palette: .fox), agentId: agent,
         mainSessionId: chats.first?.sessionId, defaultChatId: chats.first?.id, chats: chats,
         createdAt: now - 7 * 86_400_000, updatedAt: now, status: mac ? .running : .idle,
-        activeCount: mac ? 2 : 0, lastActivityAt: chats.first?.updatedAt)
+        activeCount: mac ? (cards ? 8 : 2) : 0, lastActivityAt: chats.first?.updatedAt)
       let paths = mac ? ["/官网", "/小程序", "/数据看板"] : ["/客服知识库", "/产品文档"]
       if mac {
         sessions += [
@@ -224,15 +231,48 @@
         ]
         sessions += macSessions.filter { $0.id == "g-command" || $0.id == "g-question" }
       }
+      var bots = [bot]
+      if cards {
+        if mac {
+          sessions += cardSessions(home: info.id, bot: bot, path: paths[0])
+        } else {
+          var weekly = bot
+          weekly.id = "weekly"
+          weekly.handle = weekly.id
+          weekly.name = "每周简报"
+          weekly.avatar = .preset(preset: .fox, palette: .fox)
+          var reports: [BotChat] = []
+          for index in 1...8 {
+            let id = "weekly-\(index)"
+            let title = "第 \(index) 周的简报"
+            let at = now - Double(9 - index) * 86_400_000
+            reports.append(
+              BotChat(
+                id: id, kind: index == 1 ? .main : .user, sessionId: id, title: title, createdAt: at, updatedAt: at))
+            sessions.append(
+              Session(
+                id: id, title: title, project: nil, minutes: Double(9 - index) * 1440, seen: true,
+                bot: ["botId": "weekly", "role": "main", "homeHostId": .string(info.id)]))
+          }
+          weekly.mainSessionId = reports.first?.id
+          weekly.defaultChatId = reports.first?.id
+          weekly.chats = reports
+          bots.append(weekly)
+        }
+      }
       var answers = ComputersGallery.answers()
       answers["projects.list"] = projects(paths.map { ($0, .null) })
       answers["projects.noProject"] = ["pinnedAt": nil, "sessionSort": "activity", "sessionOrder": []]
       answers["sessions.list"] = .array(sessions.map { $0.summary(now) })
-      answers["bots.list"] = ["bots": (try? JSONValue(encoding: [bot])) ?? [], "requests": [], "channels": []]
+      answers["bots.list"] = ["bots": (try? JSONValue(encoding: bots)) ?? [], "requests": [], "channels": []]
       var withNewChat = bot
       withNewChat.chats = chats + [BotChat(id: "new", kind: .user, createdAt: now, updatedAt: now)]
       answers["bots.newChat"] = try? JSONValue(encoding: BotNewChatResult(chatId: "new", bot: withNewChat))
       answers["tasks.list"] = []
+      if cards && mac {
+        answers["tasks.list"] = .array([.object(taskSummary(now))])
+        answers["tasks.get#\(taskId)"] = taskView(now)
+      }
       answers["routines.list"] = ["routines": [], "problem": nil]
       for method in answerMethods { answers[method] = .null }
       for session in sessions {
@@ -244,6 +284,31 @@
         ? .direct(DirectAddress(host: "192.0.2.1", port: 51760)) : .relay(origin: "https://relay.example", region: nil)
       return HostModel(
         info: info, channel: HomeChannel(fixture: FixtureChannel(answers: answers, offline: false), reach: reach))
+    }
+
+    /// -KettuGallery home-cards: a large active Bot, an idle one, all three chats of a small
+    /// one, a workflow, a batch, a pinned row and a tree whose idle parent has a running child.
+    private static func cardSessions(home: String, bot: BotView, path: String) -> [Session] {
+      var rows = [
+        Session(id: "report", title: "每周进展汇总", project: "/数据看板", pinned: true, minutes: 120, seen: true),
+        Session(id: "product", title: "商品页整页重做", agent: "codex", project: path, minutes: 10, seen: true),
+        Session(id: "banner", title: "顶部大图", project: path, parent: "product", minutes: 12, seen: true),
+        Session(id: "size", title: "规格选择", agent: "codex", project: path, parent: "product", minutes: 5, running: true),
+        Session(id: "popup", title: "规格弹窗的动画", project: path, parent: "size", minutes: 3, seen: true),
+        Session(id: "reviews", title: "评价列表", project: path, parent: "product", minutes: 2, running: true),
+        Session(id: "idea", title: "帮我想几个活动名字", agent: "codex", project: nil, minutes: 4, running: true),
+      ]
+      for index in 1...8 {
+        rows.append(
+          Session(
+            id: "work-\(index)", title: "检查第 \(index) 个版本", project: path, minutes: Double(index * 5),
+            running: index <= 3, seen: true,
+            bot: [
+              "botId": .string(bot.id), "role": "work", "homeHostId": .string(home), "botName": .string(bot.name),
+              "botHandle": .string(bot.handle), "visibility": "project",
+            ]))
+      }
+      return rows
     }
 
     private struct HomeChannel: HostChannel {
@@ -851,10 +916,17 @@
 
     private static let taskId = "t-export-shortcut"
 
-    private static let stepNames = [
-      ("spec", "Spec"), ("design", "Design"), ("build", "Build"), ("review", "Code review"), ("test", "Test"),
-      ("ship", "Ship"),
-    ]
+    private static var stepNames: [(String, String)] {
+      if page == "home-cards" {
+        return [
+          ("spec", "定方案"), ("design", "设计界面"), ("build", "写代码"), ("review", "检查代码"), ("test", "写测试"), ("ship", "合并"),
+        ]
+      }
+      return [
+        ("spec", "Spec"), ("design", "Design"), ("build", "Build"), ("review", "Code review"), ("test", "Test"),
+        ("ship", "Ship"),
+      ]
+    }
 
     /// Spec ran from 22 to 16 minutes ago, Design from 16 until it handed in 8 minutes ago.
     private static func taskSummary(_ now: Double) -> JSONObject {
@@ -870,7 +942,8 @@
         ]
       }
       return [
-        "id": .string(taskId), "projectPath": .string(tracker), "title": "Export shortcut",
+        "id": .string(taskId), "projectPath": .string(page == "home-cards" ? "/官网" : tracker),
+        "title": page == "home-cards" ? "导出支持两种格式" : "Export shortcut",
         "workflowId": "feature-development", "workflowName": "Feature development", "status": "running",
         "end": nil, "steps": .array(steps), "at": 2, "needsYou": true, "error": false, "running": true,
         "branch": "kettu/export-shortcut", "worktreePath": nil, "agents": ["claude-code"], "pinnedAt": nil,

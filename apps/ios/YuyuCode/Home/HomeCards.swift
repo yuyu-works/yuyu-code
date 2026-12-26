@@ -42,7 +42,7 @@ enum HomeCardMark: View {
       case .grid(let ids):
         ForEach(0..<min(4, ids.count), id: \.self) { i in
           logo(ids[i], size: 15)
-            .offset(x: i.isMultiple(of: 2) ? -9.5 : 9.5, y: i < 2 ? -9.5 : 9.5)
+            .offset(x: i.isMultiple(of: 2) ? -9.5 : 9.5, y: ids.count <= 2 ? 0 : i < 2 ? -9.5 : 9.5)
         }
       }
     }
@@ -112,21 +112,22 @@ struct HomeCardLabel: View {
   var unread = false
   var tag: HomeCardTag?
   var link = false
+  var open: (() -> Void)?
   @Environment(\.dynamicTypeSize) private var size
 
   var body: some View {
     HStack(spacing: 0) {
-      mark.padding(.trailing, 12)
+      mark.padding(.trailing, 12).allowsHitTesting(false)
       VStack(alignment: .leading, spacing: 2) {
         title.font(Typography.scaled(16, unread ? .semibold : .regular, relativeTo: .callout))
-          .foregroundStyle(Palette.ink).lineLimit(1)
+          .foregroundStyle(Palette.ink).lineLimit(1).allowsHitTesting(false).accessibilityHidden(open != nil)
         if let tag {
           ViewThatFits(in: .horizontal) {
             HStack(spacing: 5) {
-              HomeCardDetail(text: detail); tag
+              HomeCardDetail(text: detail).allowsHitTesting(false).accessibilityHidden(open != nil); tag
             }
             VStack(alignment: .leading, spacing: 5) {
-              HomeCardDetail(text: detail); tag
+              HomeCardDetail(text: detail).allowsHitTesting(false).accessibilityHidden(open != nil); tag
             }
           }
         } else {
@@ -138,11 +139,21 @@ struct HomeCardLabel: View {
       }
       .frame(maxWidth: .infinity, alignment: .leading)
       .padding(.vertical, 10)
-      end.padding(.leading, 8)
+      end.padding(.leading, 8).allowsHitTesting(false)
     }
     .padding(.leading, 13).padding(.trailing, 16)
     .frame(minHeight: 66)
-    .contentShape(Rectangle())
+    .background {
+      if let open {
+        // A sibling of the tag, so opening the children never also opens the parent.
+        Button(action: open) { Color.clear.contentShape(Rectangle()) }
+          .buttonStyle(.plain)
+          .accessibilityLabel(Text("\(title), \(detail)"))
+          .accessibilitySortPriority(1)
+      } else {
+        Color.clear.contentShape(Rectangle())
+      }
+    }
   }
 }
 
@@ -207,6 +218,7 @@ struct HomeCardStack: View {
   let detail: Text
   var end: HomeCardEnd = .none
   var dim = false
+  var selected = false
   var shortened = false
   var toggle: (() -> Void)?
   let open: () -> Void
@@ -227,7 +239,7 @@ struct HomeCardStack: View {
         .accessibilityLabel(shortened ? Text("Show more", tableName: "Yuyu") : Text("Show fewer", tableName: "Yuyu"))
       }
     }
-    .homeCardSurface(dim: dim)
+    .homeCardSurface(selected: selected, dim: dim)
     .homeCardPile()
   }
 }
@@ -330,10 +342,10 @@ struct HomeBotTitle<Avatar: View>: View {
         HStack(spacing: 6) {
           Text(verbatim: name).font(Typography.scaled(17, .semibold, relativeTo: .body)).lineLimit(1)
           AgentMark(agentId, size: 15)
-          if let computer { Text(verbatim: computer).font(Typography.facts).foregroundStyle(Palette.ink3) }
         }.foregroundStyle(Palette.ink)
         HStack(spacing: 5) {
-          detail.font(Typography.scaled(14, relativeTo: .subheadline)).foregroundStyle(Palette.ink3)
+          (computer.map { Text("\(detail) · \($0)") } ?? detail).font(Typography.scaled(14, relativeTo: .subheadline))
+            .foregroundStyle(Palette.ink3)
             .fixedSize(horizontal: false, vertical: true)
           HomeDisclosure(open: open)
         }
@@ -364,9 +376,12 @@ struct HomeFolderTitle<Icon: View>: View {
           }
           Text(verbatim: String(count)).font(Typography.scaled(15, relativeTo: .subheadline))
             .foregroundStyle(Palette.ink3).fixedSize()
+          if let computer {
+            Text(verbatim: computer).font(Typography.facts).foregroundStyle(Palette.ink3)
+              .fixedSize(horizontal: false, vertical: true)
+          }
           HomeDisclosure(open: open)
         }
-        if let computer { Text(verbatim: computer).font(Typography.facts).foregroundStyle(Palette.ink3) }
       }.multilineTextAlignment(.leading)
       Spacer(minLength: 0)
       counts

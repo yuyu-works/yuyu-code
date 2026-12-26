@@ -1,0 +1,236 @@
+import SwiftUI
+import YuyuKit
+
+/// One list row owns the whole tree, including the swipe, context menu and selected background.
+struct HomeFamilyCard: View {
+  let node: HomeNode
+  let run: RunLine?
+  let pinned: Bool
+  let computer: String?
+  let selected: Bool
+  @Environment(AppModel.self) private var app
+  @Environment(\.splitCanDockColumns) private var regular
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @AppStorage(SubagentList.showFinishedKey) private var showFinished = false
+  @State private var expanded = false
+  @State private var listing = false
+
+  private var host: HostModel { node.host }
+
+  var body: some View {
+    let members = node.session.map { host.swarmSidebarMembers(for: $0) } ?? []
+    let agents = SubagentList.listed(node.subagents, showFinished: showFinished)
+    let tag = disclosure(members: members.count, agents: agents.count)
+    let status = HomeCardStatus(node: node, run: run)
+    let detail = HomeCardStatus.joined([
+      childStatus ?? status.detail,
+      pinned ? (node.scratch ? Text("No project") : Text(verbatim: host.projectName(node.projectPath))) : nil,
+      computer.map { Text(verbatim: $0) },
+    ])
+    let muted =
+      node.session.map { NotificationsModel.shared.states[host.id]?.choices.muted.contains($0.id) == true } ?? false
+    let name = Text(verbatim: node.title)
+    let title = muted ? Text("\(name) \(Image(icon: .bellOff))") : name
+    VStack(spacing: 0) {
+      if let tag {
+        HomeCardLabel(
+          mark: node.cardMark(in: app), title: title, detail: detail, end: status.end,
+          unread: status.unread, tag: tag, open: open
+        )
+        .popover(isPresented: $listing) {
+          SubagentList(host: host, subagents: node.subagents) { listing = false }
+            .presentationCompactAdaptation(.popover)
+        }
+      } else {
+        Button(action: open) {
+          HomeCardLabel(
+            mark: node.cardMark(in: app), title: title, detail: detail, end: status.end, unread: status.unread)
+        }
+        .buttonStyle(RowPressStyle()).accessibilityElement(children: .combine)
+      }
+      if expanded {
+        VStack(spacing: 0) {
+          if let task = node.task {
+            workflow(task)
+          } else {
+            ForEach(node.children) { child in childRow(child) }
+          }
+          if let session = node.session {
+            ForEach(members) { member in
+              HomeBranchRow(
+                name: Text(verbatim: member.name), selected: isSelected(member.sessionId),
+                action: { app.openSwarmSidebarMember(host: host, coordinator: session, member: member) }
+              ) {
+                SwarmMemberMark(name: member.name, colorKey: member.colorKey, size: 20)
+              } end: {
+                if member.needsYou {
+                  HomeCardEnd.waiting(1)
+                } else if member.working {
+                  HomeCardEnd.running(live: host.state.isConnected)
+                } else {
+                  done
+                }
+              }
+            }
+          }
+          if !agents.isEmpty { SubagentBadge(host: host, subagents: node.subagents) }
+        }.padding(.bottom, 9).transition(.identity)
+      }
+    }
+    .homeCardSurface(selected: selected, dim: host.isOffline)
+  }
+
+  private func open() {
+    if let task = node.task { app.open(TaskRef(hostId: host.id, taskId: task.id)) } else { open(node.parentId) }
+  }
+
+  private func open(_ id: String) {
+    app.open(SessionRef(hostId: host.id, sessionId: id), regular: regular)
+  }
+
+  private func isSelected(_ id: String?) -> Bool {
+    id.map { app.selection == SessionRef(hostId: host.id, sessionId: $0) } ?? false
+  }
+
+  private var childStatus: Text? {
+    guard node.task == nil, !node.ownWaits else { return nil }
+    let waiting = node.children.count(where: \.waits)
+    if waiting > 0 {
+      return Text("\(waiting) sub-sessions need you", tableName: "Yuyu").foregroundStyle(Palette.att)
+    }
+    let running = node.children.count(where: \.running)
+    if !node.ownRuns && running > 0 {
+      return Text("\(running) sub-sessions running", tableName: "Yuyu").foregroundStyle(Palette.ink)
+    }
+    return nil
+  }
+
+  private func disclosure(members: Int, agents: Int) -> HomeCardTag? {
+    let title: Text
+    if let task = node.task, !task.steps.isEmpty {
+      if let at = task.at, task.running || task.needsYou || task.error {
+        title = Text("Step \(at) of \(task.steps.count)")
+      } else {
+        title = Text("\(task.steps.count) steps")
+      }
+    } else if members > 0 {
+      title = Text("\(members) members")
+    } else if !node.children.isEmpty {
+      title = Text("\(node.children.count) sub-sessions")
+    } else if agents > 0 {
+      return HomeCardTag(title: Text("\(agents) sub-agents", tableName: "Yuyu"), expanded: listing) {
+        listing = true
+      }
+    } else {
+      return nil
+    }
+    return HomeCardTag(title: title, expanded: expanded) {
+      withAnimation(reduceMotion ? nil : .spring(response: 0.29, dampingFraction: 0.96)) { expanded.toggle() }
+    }
+  }
+
+  @ViewBuilder private func workflow(_ task: TaskSummary) -> some View {
+    // The tree only includes started steps. Fill in future and human steps from the workflow.
+    let branches = Dictionary(grouping: node.children.indices.filter { node.children[$0].level > 1 }) { index in
+      node.children[..<index].last(where: { $0.level == 1 })?.id
+    }
+    ForEach(node.children.filter(\.startedHere)) { child in
+      childRow(child)
+      ForEach(branches[child.id] ?? [], id: \.self) { index in childRow(node.children[index]) }
+    }
+    ForEach(task.steps) { step in
+      let child = node.children.first { $0.id == "step/\(step.id)" }
+      childRow(child ?? HomeChild(kind: .step(step, session: step.sessionId.flatMap { host.summary($0) }), level: 1))
+      ForEach(branches["step/\(step.id)"] ?? [], id: \.self) { index in childRow(node.children[index]) }
+    }
+  }
+
+  private func childRow(_ child: HomeChild) -> some View {
+    let step: TaskStepSummary? = if case .step(let value, _) = child.kind { value } else { nil }
+    let name = child.startedHere ? Text("Started here") : Text(verbatim: step?.name ?? child.session?.shownTitle ?? "")
+    let note = child.session?.activity?.shownText.map { Text(verbatim: $0) }
+    let round = step.flatMap { $0.rounds > 1 ? Text("Round \($0.rounds)") : nil }
+    return HomeBranchRow(
+      name: name, note: round ?? note, deep: child.level > 1, selected: isSelected(child.sessionId),
+      action: child.sessionId.map { id in { open(id) } }
+    ) {
+      if child.startedHere {
+        Image(icon: .chat)
+      } else if let id = child.session?.agentId ?? child.agentId {
+        AgentMark(id, size: 16)
+      } else if step != nil {
+        Image(systemName: "person")
+      } else {
+        Image(icon: .chat)
+      }
+    } end: {
+      if !child.subagents.isEmpty { SubagentBadge(host: host, subagents: child.subagents) }
+      if child.waits || step?.state == .needsYou {
+        HomeCardEnd.waiting(max(1, child.asking?.permissionCount ?? 0))
+      } else if child.running {
+        HomeCardEnd.running(live: host.state.isConnected)
+      } else if step?.state == .done {
+        done
+      } else if step?.state == .error {
+        Image(systemName: "exclamationmark.triangle").foregroundStyle(Palette.dangerStrong).accessibilityLabel("Error")
+      } else if let session = child.session {
+        HomeCardStatus.time(session.updatedAt)
+      } else {
+        Text("Not reached", tableName: "Yuyu")
+      }
+    }
+  }
+
+  private var done: some View {
+    Image(icon: .check).font(Typography.icon(13)).foregroundStyle(Palette.ok).frame(width: 20).accessibilityLabel(
+      "Done")
+  }
+}
+
+private struct HomeBranchRow<Mark: View, End: View>: View {
+  let name: Text
+  var note: Text?
+  var deep = false
+  var selected = false
+  let action: (() -> Void)?
+  @ViewBuilder let mark: () -> Mark
+  @ViewBuilder let end: () -> End
+
+  var body: some View {
+    HStack(spacing: 0) {
+      Group {
+        if let action {
+          Button(action: action) { label }.buttonStyle(RowPressStyle())
+        } else {
+          label
+        }
+      }
+      HStack(spacing: 5) { end() }
+        .font(Typography.scaled(13, relativeTo: .footnote)).foregroundStyle(Palette.ink3)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+    .padding(.trailing, 16).frame(minHeight: 42)
+    .background(alignment: .leading) {
+      Rectangle().fill(Palette.lineSubtle).frame(width: 1.5).padding(.leading, 32.25)
+    }
+    .background(selected ? Palette.selected : .clear, in: RoundedRectangle(cornerRadius: 9))
+  }
+
+  private var label: some View {
+    HStack(spacing: 0) {
+      if deep {
+        Rectangle().fill(Palette.lineSubtle).frame(width: 28, height: 1.5).padding(.leading, 33)
+      }
+      mark().font(Typography.icon(15)).foregroundStyle(Palette.ink3)
+        .frame(width: 24, height: 24).background(selected ? Palette.selected : Palette.card)
+        .padding(.leading, deep ? 0 : 21).padding(.trailing, deep ? 8 : 20)
+      name.font(Typography.scaled(15, relativeTo: .subheadline)).lineLimit(1)
+        .foregroundStyle(action == nil ? Palette.ink3 : Palette.ink)
+      if let note {
+        note.font(Typography.scaled(13, relativeTo: .footnote)).foregroundStyle(Palette.ink3)
+          .padding(.leading, 7)
+      }
+      Spacer(minLength: 5)
+    }.frame(minHeight: 42).contentShape(Rectangle())
+  }
+}
