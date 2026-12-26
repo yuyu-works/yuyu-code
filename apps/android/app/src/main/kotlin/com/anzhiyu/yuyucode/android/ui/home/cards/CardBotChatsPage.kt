@@ -40,8 +40,10 @@ import com.anzhiyu.yuyucode.kit.model.*
 import java.util.UUID
 import kotlinx.coroutines.launch
 
-private enum class ChatTab(val label: String) {
-    Chats("Chats"), Dispatched("Dispatched (Home)"), Archived("Archived"),
+internal enum class ChatTab(val label: String) {
+    Chats("Chats"), Dispatched("Dispatched (Home)"), Archived("Archived");
+
+    fun showsSearch(totalChats: Int): Boolean = this != Archived || totalChats > 0
 }
 
 private enum class BotDetail { Bot, Record }
@@ -191,6 +193,7 @@ private fun BotLists(
     var rename by remember { mutableStateOf<BotChat?>(null) }
     var deleting by remember { mutableStateOf(listOf<BotChat>()) }
     val current = if (tab == ChatTab.Archived) archived else active
+    val showSearch = tab.showsSearch(current.size)
     val shown = remember(current, byId, nodes, query, bot, language) {
         val needle = query.trim()
         current.filter { chat ->
@@ -307,7 +310,7 @@ private fun BotLists(
             contentPadding = PaddingValues(vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            cardInsetItem("search") {
+            if (showSearch) cardInsetItem("search") {
                 CardSearch(
                     query,
                     if (workTab) YuyuStrings.tf("Search ^[%lld session](inflect: true)", work.size)
@@ -347,7 +350,7 @@ private fun BotLists(
                 }
             } else {
                 if (chatSections.isEmpty()) cardInsetItem("empty") {
-                    ListMessage(YuyuStrings.t(if (query.isBlank()) "Nothing here yet" else "No matching chats"))
+                    ListMessage(YuyuStrings.t(if (!showSearch || query.isBlank()) "Nothing here yet" else "No matching chats"))
                 }
                 cardSections(chatSections, expanded, { expanded = it }, query.isNotBlank(), { it.id }) { chat ->
                     BotListChatRow(
