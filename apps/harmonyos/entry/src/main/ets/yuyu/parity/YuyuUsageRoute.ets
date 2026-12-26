@@ -5,7 +5,7 @@ import type { AccountViewState } from '@yuyu/kit';
 import { showAppToast } from '../../components/ToastOverlay';
 import { UsageLimitsResetSheet } from '../../components/UsageLimitsResetSheet';
 import type { UsageFile } from '../../components/UsageExport';
-import { ACCOUNT_STATE_KEY, accountSession } from '../../state/AccountState';
+import { ACCOUNT_STATE_KEY, accountScopeKey, accountSession } from '../../state/AccountState';
 import type { AppStore } from '../../state/AppStore';
 import type { HostWireEvent } from '../../state/LiveSessions';
 import { UsageCalendar } from '../../state/UsageCalendar';
@@ -54,7 +54,7 @@ export struct YuyuUsageRoute {
   @State private input: UsageInput | null = null;
   private feed?: UsageFeed;
   private limits?: UsageLimitsFeed;
-  private owner: number = -1;
+  private owner: string = '';
   private epoch: number = 0;
   private query: number = 0;
   private hosts: UsageHost[] = [];
@@ -111,7 +111,7 @@ export struct YuyuUsageRoute {
     if (!this.stopConnections) return;
     if (id !== this.selected) this.dismiss();
     this.selected = id;
-    if (this.owner !== accountSession.sessionGeneration || this.focus) {
+    if (this.owner !== this.ownerKey() || this.focus) {
       this.focus = null;
       this.start();
     } else {
@@ -119,8 +119,12 @@ export struct YuyuUsageRoute {
     }
   }
 
+  private ownerKey(): string {
+    return JSON.stringify([accountScopeKey(), accountSession.sessionGeneration, this.store.workflowOwner()]);
+  }
+
   private current(id: string, epoch: number): boolean {
-    return epoch === this.epoch && this.owner === accountSession.sessionGeneration &&
+    return epoch === this.epoch && this.owner === this.ownerKey() &&
       this.connections.get(id) === this.store.hostConnectionGeneration(id) && this.store.hostOnline(id);
   }
 
@@ -163,7 +167,7 @@ export struct YuyuUsageRoute {
 
   private syncHosts(): void {
     if (!this.stopConnections) return;
-    if (this.owner !== accountSession.sessionGeneration) {
+    if (this.owner !== this.ownerKey()) {
       this.select(this.hostId);
       return;
     }
@@ -215,12 +219,12 @@ export struct YuyuUsageRoute {
 
   private start(): void {
     this.stop();
-    this.owner = accountSession.sessionGeneration;
+    this.owner = this.ownerKey();
     const epoch = this.epoch;
     const call = (id: string, method: string, params: Object | null): Promise<Object | null> =>
       this.read(id, method, params, epoch);
     this.limits = new UsageLimitsFeed(call, (state: UsageLimitsFeedState): void => {
-      if (!this.input || epoch !== this.epoch || this.owner !== accountSession.sessionGeneration) return;
+      if (!this.input || epoch !== this.epoch || this.owner !== this.ownerKey()) return;
       const failures = this.hosts.filter(h => this.failed.has(h.id)).map(h => h.name);
       this.input = { hosts: this.hosts, usage: this.input.usage, unsupported: this.input.unsupported,
         actions: this.input.actions, limits: state.limits, limitHosts: state.hosts, busy: state.busy,
@@ -243,7 +247,7 @@ export struct YuyuUsageRoute {
     };
     this.feed = new UsageFeed(call, (state: UsageState): void => {
       if (query !== this.query) return;
-      if (!this.input || epoch !== this.epoch || this.owner !== accountSession.sessionGeneration) return;
+      if (!this.input || epoch !== this.epoch || this.owner !== this.ownerKey()) return;
       const actions: UsageRecordActions[] = [];
       for (const host of state.hosts) {
         if (!host.online || !host.status || host.status.unavailable || host.error) continue;
@@ -272,7 +276,7 @@ export struct YuyuUsageRoute {
   }
 
   private active(): boolean {
-    return this.stopConnections !== undefined && this.owner === accountSession.sessionGeneration;
+    return this.stopConnections !== undefined && this.owner === this.ownerKey();
   }
 
   private display(mode: PlanLimitDisplayMode): void {

@@ -15,7 +15,7 @@ import { openApp } from './app-store.mjs';
 
 function route(t, id = '', plans = new Map()) {
   const calls = [], events = new Set(), connections = new Set();
-  const accountSession = { sessionGeneration: 0 };
+  const accountSession = { sessionGeneration: 0, scope: 'official' };
   const generations = { a: 1, b: 1 };
   const gates = new Map(), failed = new Set(['b']);
   let child, reset;
@@ -25,7 +25,7 @@ function route(t, id = '', plans = new Map()) {
   const store = {
     hosts: ['a', 'b', 'c', 'old'].map(id => ({ id, name: id.toUpperCase() })),
     hostOnline: id => id !== 'c', hostConnectionGeneration: id => generations[id] ?? 0, selectedHostId: 'b',
-    planLimitDisplayMode: 'used',
+    workflowOwner: () => 'first', planLimitDisplayMode: 'used',
     setPlanLimitDisplayMode(mode) { modes.push(mode); this.planLimitDisplayMode = mode; },
     spendUsageReset(host, agent, credit, request, feed) {
       return feed.spendReset(host, agent, credit, request);
@@ -55,7 +55,7 @@ function route(t, id = '', plans = new Map()) {
     shareUsage: async (context, file) => { exports.push([context, file]); return share.run(); },
     i18n: { getCalendar: () => ({ getFirstDayOfWeek: () => 1 }), getTimeZone: () => ({ getID: () => 'UTC' }) },
     ...model, ...limits, UsageFeed, UsageCalendar, accountSession, initialAccountState: () => ({}),
-    accountScopeKey: () => 'official', YuyuUsagePage: props => { child = props; },
+    accountScopeKey: () => accountSession.scope, YuyuUsagePage: props => { child = props; },
   };
   Object.assign(parts, load('yuyu/parity/YuyuUsageActions.ets', parts));
   const { YuyuUsageRoute } = load('yuyu/parity/YuyuUsageRoute.ets', parts);
@@ -502,5 +502,24 @@ test('the store dispatches confirmed usage changes only once and rechecks the ta
     assert.equal(queue[0].valid(), false, action);
     gate.reject(new Error('offline'));
     await settle();
+  }
+});
+
+test('a new storage owner or account scope invalidates cached readings and queued confirmations immediately', async t => {
+  for (const change of ['storage', 'scope']) {
+    const f = route(t, 'a', new Map([['a', plan()]]));
+    await settle();
+    const sheet = f.openReset();
+    const gate = Promise.withResolvers();
+    intercept(f, 'agents.list', () => gate.promise);
+    const pending = sheet.confirm();
+    if (change === 'storage') f.store.workflowOwner = () => 'second';
+    else f.accountSession.scope = 'other';
+    gate.resolve(plan());
+    await pending;
+    assert.equal(writes(f).length, 0, change);
+    f.store.hostOnline = () => false;
+    f.page.syncHosts();
+    assert.equal(f.board().page, null);
   }
 });
