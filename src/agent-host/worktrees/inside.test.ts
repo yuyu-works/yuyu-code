@@ -620,6 +620,7 @@ describe.each(REPOSITORIES)('confirmed removal of %s', (_name, names) => {
       const error = await remove().catch((e: unknown) => e)
       expect(error).toMatchObject({
         code: 'restricted',
+        found: { path: work.at, reason: 'uncommitted' },
         data: { reason: expect.stringMatching(/^worktree\./), params: expect.any(Object) },
       })
       expect(error).not.toHaveProperty('data.hiddenWork')

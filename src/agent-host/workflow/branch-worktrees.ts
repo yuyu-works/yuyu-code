@@ -125,7 +125,7 @@ export function taskWorktreeRemoval(
           branch,
           expected: expected ?? state,
           checkHiddenWork: true,
-          ...(expected ? { confirmed: true as const } : {}),
+          ...(expected ? { confirmed: true as const, fromClient: true as const } : {}),
           ...(stillWanted ? { stillWanted } : {}),
         })
         const told = result.saved ? { saved: result.saved } : {}

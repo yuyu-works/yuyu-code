@@ -75,6 +75,8 @@ export interface RemoveWorktreeOptions {
    * anything not kept elsewhere is refused, so a cleanup nobody was asked about never takes work.
    */
   confirmed?: true
+  /** The inspection came back from a client, rather than directly from the worktree service. */
+  fromClient?: true
   /**
    * Refuses a branch that is pushed but not merged too, and checks again before deleting that
    * nothing in it would be lost where an inspection does not look; `HiddenWorkError` when so.
@@ -104,6 +106,27 @@ export interface HiddenWork {
   cause?: string
 }
 
+/** Clients without the second confirmation treat every conflict as an outdated inspection. */
+function desktopReview(found: HiddenWork, details: readonly HiddenWork[]) {
+  const paths = (why: WorktreeUnsettled) =>
+    details
+      .filter((item) => item.reason === why)
+      .map((item) => item.path)
+      .join('\n')
+  const changes = paths('uncommitted')
+  const commits = paths('unpushed')
+  const reason =
+    changes && commits
+      ? 'worktree.desktopReview.both'
+      : changes
+        ? 'worktree.desktopReview.changes'
+        : commits
+          ? 'worktree.desktopReview.commits'
+          : 'worktree.desktopReview.unknown'
+  const params = { changes, commits, path: found.path }
+  return { reason, params } as const
+}
+
 /** A manual removal may be retried with the exact work the user saw. */
 export class HiddenWorkError extends HostError {
   constructor(
@@ -111,37 +134,19 @@ export class HiddenWorkError extends HostError {
     review: { details: readonly HiddenWork[]; needsDesktop: boolean; token: string | undefined },
   ) {
     const { details, needsDesktop, token } = review
-    // Clients without the second confirmation treat every conflict as an outdated inspection.
-    if (needsDesktop) {
-      const paths = (why: WorktreeUnsettled) =>
-        details
-          .filter((item) => item.reason === why)
-          .map((item) => item.path)
+    const desktop = needsDesktop ? desktopReview(found, details) : null
+    const message = desktop
+      ? t(desktop.reason, desktop.params)
+      : details
+          .map(({ path, reason }) =>
+            reason === 'unknown'
+              ? t('worktree.filesUnknown', { path })
+              : reason === 'unpushed'
+                ? t('worktree.hiddenCommits', { path })
+                : t('worktree.hiddenChanges', { path }),
+          )
           .join('\n')
-      const changes = paths('uncommitted')
-      const commits = paths('unpushed')
-      const reason =
-        changes && commits
-          ? 'worktree.desktopReview.both'
-          : changes
-            ? 'worktree.desktopReview.changes'
-            : commits
-              ? 'worktree.desktopReview.commits'
-              : 'worktree.desktopReview.unknown'
-      const params = { changes, commits, path: found.path }
-      super('restricted', t(reason, params), { reason, params })
-      return
-    }
-    const message = details
-      .map(({ path, reason }) =>
-        reason === 'unknown'
-          ? t('worktree.filesUnknown', { path })
-          : reason === 'unpushed'
-            ? t('worktree.hiddenCommits', { path })
-            : t('worktree.hiddenChanges', { path }),
-      )
-      .join('\n')
-    super('conflict', message, { hiddenWork: token ?? null })
+    super(desktop ? 'restricted' : 'conflict', message, desktop ?? { hiddenWork: token ?? null })
   }
 }
 

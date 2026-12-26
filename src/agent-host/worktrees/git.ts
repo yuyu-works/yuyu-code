@@ -2569,7 +2569,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     deps.log?.('info', `Kept ${record.path} for ${found.path} (${why})`)
     throw new HiddenWorkError(found, {
       details: token && review ? review.details : [found],
-      needsDesktop: review !== null && options.expected.hiddenWork === undefined,
+      needsDesktop: options.fromClient === true && options.expected.hiddenWork === undefined,
       token,
     })
   }

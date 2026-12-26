@@ -787,7 +787,7 @@ export class SessionWorktrees {
           ...(settled
             ? { onlySettled: true as const }
             : confirmed
-              ? { confirmed: true as const }
+              ? { confirmed: true as const, fromClient: true as const }
               : {}),
           ...(settled && finishLeftover ? { finishLeftover: true as const } : {}),
           ...(deliveredInto !== undefined ? { deliveredInto } : {}),
