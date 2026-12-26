@@ -343,6 +343,8 @@ export struct MarketplaceImportAllSheet {
         store: this.store,
         hostId: this.hostId,
         rows: this.mcpRows,
+        initialSelectedIds: this.mcpDrafts.filter((d: McpImportDraftRow): boolean => d.selected)
+          .map((d: McpImportDraftRow): string => d.id),
         palette: this.palette,
         lang: this.strings.language,
         textSizeIndex: this.textSizeIndex,

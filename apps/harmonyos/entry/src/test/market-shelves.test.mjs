@@ -138,20 +138,39 @@ test('pulling either shelf refreshes its data without changing the search', asyn
   }
 });
 
-test('custom import uses the selected MCP source and edited server name', async () => {
+function importServers(mcpRows) {
   const parts = { ...kit, ...copy, ...load('theme/McpStrings.ets'), ...load('theme/MarketplaceStrings.ets'),
     scaledFont: n => n, DARK_PALETTE: {} };
   const { McpImportSheet } = load('components/McpImportSheet.ets', parts);
   const { MarketplaceImportAllSheet } = load('components/MarketplaceAddSheets.ets', { ...parts, McpImportSheet });
   const calls = [];
   const page = open(MarketplaceImportAllSheet, {
-    store: { importMcp: async (...args) => calls.push(args) }, hostId: 'A', hostName: 'Work',
-    mcpRows: [{ id: 'one', name: 'local', existing: [], spec: { type: 'stdio', command: 'example', args: [] },
-      sources: [{ id: 'a', app: 'First' }, { id: 'b', app: 'Second' }] }],
-    strings: { language: 'en' }, palette: {},
+    store: { importMcp: async (...args) => calls.push(args), hostWriteGuard: () => () => true, showToast() {} },
+    hostId: 'A', hostName: 'Work', mcpRows, strings: { language: 'en' }, palette: {},
   });
-  controls(page).find(c => c.label.includes('Customize')).press();
-  controls(page).find(c => c.label === 'Second').press();
+  const press = label => controls(page).find(c => c.label.includes(label)).press();
+  return { page, calls, press };
+}
+
+function server(id) {
+  return { id, name: id, existing: [], spec: { type: 'stdio', command: 'example', args: [] },
+    differentKeys: [], sources: [{ id: 'a', app: 'First' }, { id: 'b', app: 'Second' }] };
+}
+
+test('customizing an import keeps unchecked servers out of the request', () => {
+  const { page, calls, press } = importServers([server('docs'), server('private')]);
+  press('private');
+  assert.equal(page.totalSelected(), 1);
+  press('Customize');
+  press('Second');
+  press('Import selected');
+  assert.deepEqual(calls, [['A', [{ id: 'docs', name: 'docs', sourceId: 'b', agents: 'all', another: undefined }]]]);
+});
+
+test('custom import uses the selected MCP source and edited server name', () => {
+  const { page, calls, press } = importServers([{ ...server('one'), name: 'local' }]);
+  press('Customize');
+  press('Second');
   all(page, 'TextInput')[0].onChange[0]('renamed');
   assert.deepEqual(calls, []);
   controls(page).find(c => c.label.startsWith('Import selected')).press();

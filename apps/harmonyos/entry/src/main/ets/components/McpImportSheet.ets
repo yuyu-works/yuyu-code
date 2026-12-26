@@ -52,6 +52,7 @@ export struct McpImportSheet {
   @ObjectLink store: AppStore;
   @Prop hostId: string = '';
   @Prop rows: McpDiscoveryRowFull[] = [];
+  @Prop initialSelectedIds: string[] = [];
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
@@ -68,7 +69,7 @@ export struct McpImportSheet {
       const defaultSource = row.sources.find((s: McpDiscoverySourceFull): boolean => !s.imported) ?? row.sources[0];
       next.push({
         id: row.id,
-        selected: row.existing.length === 0,
+        selected: this.initialSelectedIds.includes(row.id),
         name: row.name,
         sourceId: defaultSource?.id ?? '',
         another: row.nameConflict,
