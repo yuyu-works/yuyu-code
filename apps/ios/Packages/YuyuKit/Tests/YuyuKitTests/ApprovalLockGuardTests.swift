@@ -118,7 +118,7 @@ struct ApprovalLockGuardTests {
     let newBot = try read("YuyuCode/Bots/NewBotPage.swift")
     let createFn = try slice(newBot, from: "private func create()")
     #expect(createFn.contains("AppLock.mayAllow()") || createFn.contains("AppLock.mayAuthorize("))
-    #expect(createFn.contains("originHost?.loadedThread(session)"))
+    #expect(createFn.contains("originHost.loadedThread(session)"))
 
     // 5. TaskPageModel review & answer
     let taskModel = try read("YuyuCode/Tasks/TaskModel.swift")

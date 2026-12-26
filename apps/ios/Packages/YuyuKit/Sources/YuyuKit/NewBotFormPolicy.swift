@@ -208,15 +208,20 @@ public enum NewBotFormPolicy {
     return nil
   }
 
+  /// Returns false only for a proposal that has already been handled.
+  @discardableResult
   @MainActor public static func createAndOpen(
+    action: OriginAction = .createAndAnswer,
     create: () async throws -> String,
     open: (String) -> Void,
     answerOrigin: @escaping @MainActor (String) async -> Void
-  ) async rethrows {
+  ) async rethrows -> Bool {
+    guard action != .block else { return false }
     let id = try await create()
     open(id)
     // The proposal host may be asleep. Its reply must outlive the form.
-    Task { await answerOrigin(id) }
+    if action == .createAndAnswer { Task { await answerOrigin(id) } }
+    return true
   }
 
   public struct OriginCardAnswer: Hashable, Sendable {
@@ -324,6 +329,18 @@ public enum NewBotFormPolicy {
 
   public enum OriginAction: Sendable {
     case createAndAnswer, createOnly, block
+  }
+
+  /// A cached conversation can outlive its subscription. Ask the origin once before relying on it.
+  @MainActor public static func originAction(
+    entries: [ThreadEntry]?, entryId: String, isWatched: Bool, hostNow: @autoclosure () -> Double,
+    fetch: () async -> ThreadEntry?
+  ) async -> OriginAction {
+    if !isWatched || entries == nil, let fresh = await fetch() {
+      return originAction(entries: [fresh], entryId: entryId, hostNow: hostNow())
+    }
+    guard let entries else { return .createAndAnswer }
+    return originAction(entries: entries, entryId: entryId, hostNow: hostNow())
   }
 
   /// Expiry ends the proposal, not the draft. A decision elsewhere still takes precedence.

@@ -576,14 +576,21 @@ struct NewBotPage: View {
         sourceEntryId: prefill?.sourceEntryId
       )
       let app = self.app
-      @MainActor func originAction() -> NewBotFormPolicy.OriginAction {
+      @MainActor func originAction(refresh: Bool = false) async -> NewBotFormPolicy.OriginAction {
         let originHost = originHostId.flatMap { app.host($0) }
         guard let session = prefill?.sourceSessionId, let entry = prefill?.sourceEntryId,
-          let thread = originHost?.loadedThread(session), let originHost
+          let originHost
         else { return .createAndAnswer }
-        return NewBotFormPolicy.originAction(
-          entries: thread.entries, entryId: entry,
-          hostNow: originHost.clock.hostTime(Date()).timeIntervalSince1970 * 1000)
+        return await NewBotFormPolicy.originAction(
+          entries: originHost.loadedThread(session)?.entries, entryId: entry,
+          isWatched: originHost.screens.isWatched(session),
+          hostNow: originHost.clock.hostTime(Date()).timeIntervalSince1970 * 1000,
+          fetch: {
+            guard refresh, originHost.state.isConnected,
+              let json = try? await originHost.client.entry(session, entryId: entry)
+            else { return nil }
+            return ThreadEntry(json: json)
+          })
       }
       let fromProposal = prefill?.sourceSessionId != nil && prefill?.sourceEntryId != nil
       let hasUnverifiedFullGrant = grants.contains { $0.isFullAccess && !verifiedFullGrantIds.contains($0.id) }
@@ -592,20 +599,17 @@ struct NewBotPage: View {
           return
         }
       }
-      let action = originAction()
-      guard action != .block else {
-        failure = String(localized: "This card was already handled.", table: "Yuyu")
-        return
-      }
+      let action = await originAction(refresh: true)
       do {
-        try await NewBotFormPolicy.createAndOpen(
+        let created = try await NewBotFormPolicy.createAndOpen(
+          action: action,
           create: { try await host.createBot(draft).id },
           open: { id in
             app.goBack()
             app.open(BotRef(hostId: host.id, botId: id))
           },
           answerOrigin: { [prefill, hostId] id in
-            guard action == .createAndAnswer, originAction() == .createAndAnswer,
+            guard await originAction() == .createAndAnswer,
               let answer = NewBotFormPolicy.originCardAnswer(
                 sourceHostId: prefill?.sourceHostId,
                 initialHostId: hostId,
@@ -619,6 +623,7 @@ struct NewBotPage: View {
               answer.sessionId, entryId: answer.entryId, decision: answer.decision,
               createdBotId: answer.createdBotId, shown: [])
           })
+        if !created { failure = String(localized: "This card was already handled.", table: "Yuyu") }
       } catch {
         failure = host.words(for: error)
       }

@@ -350,6 +350,71 @@ struct NewBotFormPolicyTests {
     #expect(source.components(separatedBy: "host.createBot(draft)").count == 2)
   }
 
+  @Test func creationRefreshesUnwatchedProposalsAfterAuthorization() throws {
+    let source = try read("YuyuCode/Bots/NewBotPage.swift")
+    let auth = try #require(source.range(of: "guard await AppLock.mayAuthorize("))
+    let check = try #require(source.range(of: "let action = await originAction(refresh: true)"))
+    let create = try #require(source.range(of: "host.createBot(draft)"))
+    #expect(auth.upperBound < check.lowerBound && check.upperBound < create.lowerBound)
+    #expect(source.contains("originHost.screens.isWatched(session)"))
+    #expect(source.contains("originHost.client.entry(session, entryId: entry)"))
+  }
+
+  @Test @MainActor func staleProposalChecksDecisionsBeforeCreatingOrReplying() async {
+    func proposal(_ outcome: JSONValue = .null, expires: Int = 100) -> ThreadEntry {
+      ThreadEntry(json: [
+        "id": "proposal", "kind": "bot_change", "action": "create", "expiresAt": .int(expires),
+        "bot": ["name": "Helper"], "outcome": outcome,
+      ])
+    }
+    let declined = proposal(["kind": "declined"])
+    let created = proposal(["kind": "done", "botId": "other"])
+    let expired = proposal(["kind": "expired"])
+    let waiting = proposal(expires: 200)
+    func check(
+      _ cached: [ThreadEntry]?, _ fresh: ThreadEntry?, watched: Bool = false,
+      reads: Int = 1, creates: Int, replies: Int
+    ) async {
+      var fetched = 0
+      var made = 0
+      var answered = 0
+      let action = await NewBotFormPolicy.originAction(
+        entries: cached, entryId: "proposal", isWatched: watched, hostNow: 110,
+        fetch: {
+          fetched += 1
+          return fresh
+        })
+      let (stream, reply) = AsyncStream<Void>.makeStream()
+      let started = await NewBotFormPolicy.createAndOpen(
+        action: action,
+        create: {
+          made += 1
+          return "new"
+        },
+        open: { _ in },
+        answerOrigin: { _ in
+          answered += 1
+          reply.finish()
+        })
+      if action == .createAndAnswer { for await _ in stream {} }
+      #expect(fetched == reads)
+      #expect(started == (creates > 0))
+      #expect(made == creates)
+      #expect(answered == replies)
+    }
+
+    await check([proposal()], declined, creates: 0, replies: 0)
+    await check([proposal()], created, creates: 0, replies: 0)
+    await check([proposal()], expired, creates: 1, replies: 0)
+    await check([proposal()], proposal(), creates: 1, replies: 0)
+    await check(nil, created, watched: true, creates: 0, replies: 0)
+    await check(nil, expired, creates: 1, replies: 0)
+    await check(nil, waiting, creates: 1, replies: 1)
+    await check([waiting], nil, watched: true, reads: 0, creates: 1, replies: 1)
+    await check([proposal()], nil, creates: 1, replies: 0)
+    await check(nil, nil, creates: 1, replies: 1)
+  }
+
   @Test func expiredProposalAllowsCreationWithoutReply() {
     let expired = ThreadEntry(json: [
       "id": "expired", "kind": "bot_change", "action": "create",
