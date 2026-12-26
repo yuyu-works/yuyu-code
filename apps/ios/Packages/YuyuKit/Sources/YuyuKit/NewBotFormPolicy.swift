@@ -322,14 +322,21 @@ public enum NewBotFormPolicy {
     )
   }
 
-  /// Returns true when the originating `bot_change` card in `entries` is still awaiting an answer.
-  public static func isOriginCardStillOpen(entries: [ThreadEntry], entryId: String) -> Bool {
-    entries.contains {
-      if case .botChange(let change) = $0 {
-        return change.id == entryId && change.outcome == nil
+  public enum OriginAction: Sendable {
+    case createAndAnswer, createOnly, block
+  }
+
+  /// Expiry ends the proposal, not the draft. A decision elsewhere still takes precedence.
+  public static func originAction(entries: [ThreadEntry], entryId: String, hostNow: Double) -> OriginAction {
+    for case .botChange(let change) in entries where change.id == entryId && change.action == .create {
+      switch change.outcome {
+      case .expired: return .createOnly
+      case nil:
+        return change.expiresAt > 0 && change.expiresAt <= hostNow ? .createOnly : .createAndAnswer
+      default: return .block
       }
-      return false
     }
+    return .block
   }
 
   /// Pops the next queued full-access confirmation that still matches `currentHomeId`, skipping

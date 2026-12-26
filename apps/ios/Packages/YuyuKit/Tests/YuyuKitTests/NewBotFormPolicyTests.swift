@@ -350,6 +350,28 @@ struct NewBotFormPolicyTests {
     #expect(source.components(separatedBy: "host.createBot(draft)").count == 2)
   }
 
+  @Test func expiredProposalAllowsCreationWithoutReply() {
+    let expired = ThreadEntry(json: [
+      "id": "expired", "kind": "bot_change", "action": "create",
+      "bot": ["name": "Helper"], "outcome": ["kind": "expired"],
+    ])
+    #expect(NewBotFormPolicy.originAction(entries: [expired], entryId: "expired", hostNow: 100) == .createOnly)
+    let waiting = ThreadEntry(json: [
+      "id": "pending", "kind": "bot_change", "action": "create", "expiresAt": 100,
+      "bot": ["name": "Helper"],
+    ])
+    #expect(NewBotFormPolicy.originAction(entries: [waiting], entryId: "pending", hostNow: 99) == .createAndAnswer)
+    #expect(NewBotFormPolicy.originAction(entries: [waiting], entryId: "pending", hostNow: 100) == .createOnly)
+  }
+
+  @Test func answeredProposalBlocksCreation() {
+    let done = ThreadEntry(json: [
+      "id": "done", "kind": "bot_change", "action": "create", "expiresAt": 50,
+      "bot": ["name": "Helper"], "outcome": ["kind": "done", "botId": "other"],
+    ])
+    #expect(NewBotFormPolicy.originAction(entries: [done], entryId: "done", hostNow: 100) == .block)
+  }
+
   @Test func alreadyHandledOriginCardReportsMessageInsteadOfFailingSilently() throws {
     let openEntry = ThreadEntry(json: [
       "id": .string("entry-open"),
@@ -373,13 +395,13 @@ struct NewBotFormPolicyTests {
     ])
 
     let entries = [openEntry, answeredEntry, declinedEntry]
-    #expect(NewBotFormPolicy.isOriginCardStillOpen(entries: entries, entryId: "entry-open"))
-    #expect(!NewBotFormPolicy.isOriginCardStillOpen(entries: entries, entryId: "entry-done"))
-    #expect(!NewBotFormPolicy.isOriginCardStillOpen(entries: entries, entryId: "entry-declined"))
-    #expect(!NewBotFormPolicy.isOriginCardStillOpen(entries: entries, entryId: "entry-missing"))
+    #expect(NewBotFormPolicy.originAction(entries: entries, entryId: "entry-open", hostNow: 100) == .createAndAnswer)
+    #expect(NewBotFormPolicy.originAction(entries: entries, entryId: "entry-done", hostNow: 100) == .block)
+    #expect(NewBotFormPolicy.originAction(entries: entries, entryId: "entry-declined", hostNow: 100) == .block)
+    #expect(NewBotFormPolicy.originAction(entries: entries, entryId: "entry-missing", hostNow: 100) == .block)
 
     let newBot = try read("YuyuCode/Bots/NewBotPage.swift")
-    #expect(newBot.contains("NewBotFormPolicy.isOriginCardStillOpen("))
+    #expect(newBot.contains("NewBotFormPolicy.originAction("))
     #expect(newBot.contains("This card was already handled."))
     #expect(!newBot.contains("guard stillOpen else { return }"))
 

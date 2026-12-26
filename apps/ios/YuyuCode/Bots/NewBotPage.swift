@@ -575,21 +575,27 @@ struct NewBotPage: View {
         sourceSessionId: prefill?.sourceSessionId,
         sourceEntryId: prefill?.sourceEntryId
       )
-      let originHost = originHostId.flatMap { app.host($0) }
+      let app = self.app
+      @MainActor func originAction() -> NewBotFormPolicy.OriginAction {
+        let originHost = originHostId.flatMap { app.host($0) }
+        guard let session = prefill?.sourceSessionId, let entry = prefill?.sourceEntryId,
+          let thread = originHost?.loadedThread(session), let originHost
+        else { return .createAndAnswer }
+        return NewBotFormPolicy.originAction(
+          entries: thread.entries, entryId: entry,
+          hostNow: originHost.clock.hostTime(Date()).timeIntervalSince1970 * 1000)
+      }
       let fromProposal = prefill?.sourceSessionId != nil && prefill?.sourceEntryId != nil
       let hasUnverifiedFullGrant = grants.contains { $0.isFullAccess && !verifiedFullGrantIds.contains($0.id) }
       if fromProposal || hasUnverifiedFullGrant {
         guard await AppLock.mayAuthorize(allows: fromProposal, choosesFullAccess: hasUnverifiedFullGrant) else {
           return
         }
-        if let session = prefill?.sourceSessionId, let entry = prefill?.sourceEntryId,
-          let thread = originHost?.loadedThread(session)
-        {
-          guard NewBotFormPolicy.isOriginCardStillOpen(entries: thread.entries, entryId: entry) else {
-            failure = String(localized: "This card was already handled.", table: "Yuyu")
-            return
-          }
-        }
+      }
+      let action = originAction()
+      guard action != .block else {
+        failure = String(localized: "This card was already handled.", table: "Yuyu")
+        return
       }
       do {
         try await NewBotFormPolicy.createAndOpen(
@@ -598,8 +604,8 @@ struct NewBotPage: View {
             app.goBack()
             app.open(BotRef(hostId: host.id, botId: id))
           },
-          answerOrigin: { [app, prefill, hostId] id in
-            guard
+          answerOrigin: { [prefill, hostId] id in
+            guard action == .createAndAnswer, originAction() == .createAndAnswer,
               let answer = NewBotFormPolicy.originCardAnswer(
                 sourceHostId: prefill?.sourceHostId,
                 initialHostId: hostId,
