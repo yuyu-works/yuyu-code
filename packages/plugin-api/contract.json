@@ -466,172 +466,172 @@
       "risk": "caution"
     },
     "sessions.control": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "risk": "high"
     },
     "prompt.rewrite": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "risk": "high"
     },
     "requests.decide": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "risk": "high"
     },
     "files.read": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "risk": "high"
     },
     "files.write": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "risk": "high"
     },
     "files.anywhere": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "risk": "high"
     },
     "process.run": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "risk": "high"
     },
     "native": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "risk": "high"
     },
     "terminal": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "risk": "high"
     },
     "git.read": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "risk": "caution"
     },
     "git.write": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "risk": "high"
     },
     "system.notify": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "risk": "normal"
     },
     "system.open": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "risk": "normal"
     },
     "system.clipboard": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "risk": "caution"
     },
     "system.shortcuts": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "risk": "caution"
     },
     "background": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "risk": "caution"
     },
     "network:*": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "risk": "high"
     },
     "network.listen": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "risk": "high"
     },
     "models.ask": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "risk": "caution"
     },
     "providers.register": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "risk": "high"
     },
     "agents.register": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "risk": "high"
     },
     "extensions.register": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "risk": "high"
     },
     "plugins.call": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "risk": "caution"
     },
     "workspace.read": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "risk": "normal"
     },
     "projects.paths": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "risk": "caution"
     },
     "artifacts": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "risk": "caution"
     },
     "memory": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "risk": "high"
     },
     "automation": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "risk": "high"
     },
     "bots.manage": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "risk": "high"
     },
     "settings.write": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "risk": "high"
     },
     "browser.control": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "risk": "high"
     },
     "devices.control": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "risk": "high"
     },
     "computer.control": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "risk": "high"
     },
     "ssh": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "risk": "high"
     }
@@ -935,317 +935,317 @@
       "result": "PluginMediaReleaseResult"
     },
     "agents.register": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "agents.register"
     },
     "agents.unregister": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "agents.register"
     },
     "background.cancel": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "background"
     },
     "background.list": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "background"
     },
     "background.schedule": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "background"
     },
     "extensions.addCommand": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "extensions.register"
     },
     "extensions.addMcpServer": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "extensions.register"
     },
     "extensions.addSkill": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "extensions.register"
     },
     "extensions.list": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "extensions.register"
     },
     "extensions.remove": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "extensions.register"
     },
     "files.copy": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "files.write"
     },
     "files.delete": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "files.write"
     },
     "files.list": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "files.read"
     },
     "files.mkdir": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "files.write"
     },
     "files.move": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "files.write"
     },
     "files.read": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "files.read"
     },
     "files.search": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "files.read"
     },
     "files.stat": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "files.read"
     },
     "files.unwatch": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "files.read"
     },
     "files.watch": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "files.read"
     },
     "files.write": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "files.write"
     },
     "git.branches": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "git.read"
     },
     "git.changes": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "git.read"
     },
     "git.commit": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "git.write"
     },
     "git.createBranch": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "git.write"
     },
     "git.createPullRequest": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "git.write"
     },
     "git.diff": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "git.read"
     },
     "git.discard": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "git.write"
     },
     "git.fetch": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "git.write"
     },
     "git.log": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "git.read"
     },
     "git.mergePullRequest": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "git.write"
     },
     "git.pull": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "git.write"
     },
     "git.pullRequest": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "git.read"
     },
     "git.push": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "git.write"
     },
     "git.stash": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "git.write"
     },
     "git.status": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "git.read"
     },
     "git.switch": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "git.write"
     },
     "models.ask": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "models.ask"
     },
     "native.send": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "native"
     },
     "native.start": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "native"
     },
     "native.stop": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "native"
     },
     "network.close": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": null
     },
     "network.finish": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": null
     },
     "network.listen": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "network.listen"
     },
     "network.open": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "network"
     },
     "network.read": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": null
     },
     "network.start": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "network"
     },
     "network.upload": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "network"
     },
     "network.write": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": null
     },
     "plugins.call": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "plugins.call"
     },
     "process.kill": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "process.run"
     },
     "process.list": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "process.run"
     },
     "process.run": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "process.run"
     },
     "process.start": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "process.run"
     },
     "process.write": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "process.run"
     },
     "providers.register": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "providers.register"
     },
     "providers.unregister": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "providers.register"
     },
     "providers.update": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "providers.register"
     },
     "sessions.archive": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "sessions.control"
     },
     "sessions.clearQueue": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "sessions.control"
     },
     "sessions.fork": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "sessions.control"
     },
     "sessions.get": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "sessions.summary"
     },
     "sessions.limits": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": [
         "sessions.start",
@@ -1256,187 +1256,187 @@
       ]
     },
     "sessions.pin": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "sessions.control"
     },
     "sessions.queue": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "sessions.control"
     },
     "sessions.rename": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "sessions.control"
     },
     "sessions.resume": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "sessions.control"
     },
     "sessions.search": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "sessions.content"
     },
     "sessions.setAgent": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "sessions.control"
     },
     "sessions.stop": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "sessions.control"
     },
     "sessions.unarchive": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "sessions.control"
     },
     "system.available": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": null
     },
     "system.clipboard.read": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "system.clipboard"
     },
     "system.clipboard.write": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "system.clipboard"
     },
     "system.notify": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "system.notify"
     },
     "system.open": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "system.open"
     },
     "system.shortcuts.register": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "system.shortcuts"
     },
     "system.shortcuts.unregister": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "system.shortcuts"
     },
     "tools.call": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": null
     },
     "tools.list": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": null
     },
     "tools.read": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": null
     },
     "ui.focusSession": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": null
     },
     "ui.openArtifact": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": null
     },
     "ui.openView": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": null
     },
     "ui.postMessage": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": null
     },
     "ui.setBadge": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": null
     },
     "ui.setItem": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": null
     },
     "ui.toast": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": null
     },
     "usage.buckets.list": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "usage.read"
     },
     "views.refresh": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": null
     },
     "workspace.agents": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "workspace.read"
     },
     "workspace.artifacts": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "workspace.read"
     },
     "workspace.bots": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "workspace.read"
     },
     "workspace.commands": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "workspace.read"
     },
     "workspace.mcpServers": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "workspace.read"
     },
     "workspace.projects": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "workspace.read"
     },
     "workspace.roles": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "workspace.read"
     },
     "workspace.routines": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "workspace.read"
     },
     "workspace.tasks": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "workspace.read"
     },
     "workspace.workflows": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "workspace.read"
     }
@@ -1688,122 +1688,122 @@
       "permission": "yuyu.jobs.submit"
     },
     "ui.message": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": null
     },
     "slot.run": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": null
     },
     "slot.item": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": null
     },
     "slot.search": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": null
     },
     "slot.export": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": null
     },
     "network.request": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "network.listen"
     },
     "models.delta": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "models.ask"
     },
     "background.wake": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "background"
     },
     "system.notificationClicked": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "system.notify"
     },
     "system.shortcut": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "system.shortcuts"
     },
     "session.created": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "sessions.summary"
     },
     "session.renamed": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "sessions.summary"
     },
     "session.archived": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "sessions.summary"
     },
     "session.unarchived": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "sessions.summary"
     },
     "session.activityChanged": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "sessions.summary"
     },
     "session.output": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "sessions.content"
     },
     "session.beforeTool": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "requests.check"
     },
     "workspace.changed": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "workspace.read"
     },
     "files.changed": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "files.read"
     },
     "process.output": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "process.run"
     },
     "process.exit": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "process.run"
     },
     "git.changed": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "git.read"
     },
     "native.message": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "native"
     },
     "native.exited": {
-      "since": "unreleased",
+      "since": "0.2.14",
       "stability": "trial",
       "permission": "native"
     }
@@ -1961,19 +1961,19 @@
         "stability": "trial"
       },
       "slots": {
-        "since": "unreleased",
+        "since": "0.2.14",
         "stability": "trial"
       },
       "background": {
-        "since": "unreleased",
+        "since": "0.2.14",
         "stability": "trial"
       },
       "provides": {
-        "since": "unreleased",
+        "since": "0.2.14",
         "stability": "trial"
       },
       "requires": {
-        "since": "unreleased",
+        "since": "0.2.14",
         "stability": "trial"
       }
     },
@@ -2223,23 +2223,23 @@
         "stability": "stable"
       },
       "min": {
-        "since": "unreleased",
+        "since": "0.2.14",
         "stability": "trial"
       },
       "max": {
-        "since": "unreleased",
+        "since": "0.2.14",
         "stability": "trial"
       },
       "step": {
-        "since": "unreleased",
+        "since": "0.2.14",
         "stability": "trial"
       },
       "unit": {
-        "since": "unreleased",
+        "since": "0.2.14",
         "stability": "trial"
       },
       "showWhen": {
-        "since": "unreleased",
+        "since": "0.2.14",
         "stability": "trial"
       }
     },
@@ -2363,11 +2363,11 @@
         "stability": "stable"
       },
       "roles": {
-        "since": "unreleased",
+        "since": "0.2.14",
         "stability": "trial"
       },
       "replyReview": {
-        "since": "unreleased",
+        "since": "0.2.14",
         "stability": "trial"
       }
     },
