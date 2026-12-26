@@ -505,7 +505,7 @@ describe('Apple service outages', () => {
     [timestamp, 'timestamp'],
     ['The timestamp service is not available.', 'timestamp'],
     [timeout, 'notary'],
-    ...[-1003, -1004, -1005, -1009].map((code) => [
+    ...[-1003, -1004, -1005, -1009].map((code): [string, string] => [
       `xcrun notarytool info: Error Domain=NSURLErrorDomain Code=${code}`,
       'notary',
     ]),
@@ -526,7 +526,7 @@ describe('Apple service outages', () => {
     [timeout + '\nHTTP status code: 401', 'refused'],
     [timeout + '\nHTTPError(statusCode: Optional(403))', 'refused'],
   ])('classifies %s', (message, expected) => {
-    expect(appleFailure(message!)).toBe(expected)
+    expect(appleFailure(message)).toBe(expected)
   })
 
   function clock() {
