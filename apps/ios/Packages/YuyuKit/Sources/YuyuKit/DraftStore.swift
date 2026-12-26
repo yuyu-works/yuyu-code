@@ -13,7 +13,11 @@ public struct SessionDraft: Codable, Hashable, Sendable {
     public var attachment: Attachment
     public var mention: String?
 
-    public init(attachment: Attachment, mention: String? = nil) {
+    /// Keep the local original while the uploaded record is still part of an unsent draft.
+    public var sharedFile: SharedFile?
+
+    public init(attachment: Attachment, mention: String? = nil, sharedFile: SharedFile? = nil) {
+      self.sharedFile = sharedFile
       self.attachment = attachment
       self.mention = mention
     }
@@ -127,6 +131,12 @@ public struct SessionDraft: Codable, Hashable, Sendable {
     pending = try container.decodeIfPresent(PendingSend.self, forKey: .pending)
   }
 
+  public var hasSharedFiles: Bool { !localFiles.isEmpty }
+
+  var localFiles: [SharedFile] {
+    sharedFiles + items.compactMap(\.sharedFile) + held.flatMap { $0.items.compactMap(\.sharedFile) }
+  }
+
   public var isEmpty: Bool { text.isEmpty && items.isEmpty && sharedFiles.isEmpty && surfaces.isEmpty && held.isEmpty }
 }
 
@@ -142,10 +152,13 @@ public final class DraftStore: Sendable {
     /// Nil removes the file.
     var draft: SessionDraft?
     var moving = false
+    var consuming: UUID?
   }
 
   private struct State {
     var pending: [URL: Pending] = [:]
+    /// Reads must still see a draft while the serial writer stages its files.
+    var writing: [URL: Pending] = [:]
     var scheduled = false
     var generations: [String: Int] = [:]
     var cleared = 0
@@ -205,7 +218,7 @@ public final class DraftStore: Sendable {
   /// The session's draft as last saved, nil when it has none.
   public func draft(_ sessionId: String, on hostId: String) -> SessionDraft? {
     let file = draftFile(sessionId, on: hostId)
-    if let pending = state.withLock({ $0.pending[file] }) { return pending.draft }
+    if let pending = state.withLock({ $0.pending[file] ?? $0.writing[file] }) { return pending.draft }
     // Missing, or unreadable while the phone is locked.
     guard let data = try? Data(contentsOf: file) else { return nil }
     do {
@@ -242,10 +255,31 @@ public final class DraftStore: Sendable {
   /// New session's draft as last saved, with the host its attachments were added on; nil when it
   /// has none.
   public func newSessionDraft() -> (draft: SessionDraft, hostId: String?)? {
-    if let pending = state.withLock({ $0.pending[newSessionFile] }) {
+    if let pending = state.withLock({ $0.pending[newSessionFile] ?? $0.writing[newSessionFile] }) {
       return pending.draft.map { ($0, pending.hostId) }
     }
     return readNewSession()
+  }
+
+  /// Claim the one New session slot before navigation. A second share stays in the inbox,
+  /// including during a failed write or while a protected draft cannot be decoded.
+  public func acceptNewSessionShare(_ share: PendingShare) -> Bool {
+    guard case .newSession(let hostId, _, _) = share.destination, inbox?.contains(share.id) == true else {
+      return false
+    }
+    let file = newSessionFile
+    let draft = SessionDraft(text: share.text, sharedFiles: share.draftFiles)
+    guard !draft.isEmpty else { return false }
+    let accepted = state.withLock { state -> Bool in
+      guard !state.discarded, state.pending[file] == nil, state.writing[file] == nil,
+        !FileManager.default.fileExists(atPath: file.path)
+      else { return false }
+      state.pending[file] = Pending(
+        hostId: hostId, generation: state.generations[hostId, default: 0], draft: draft, consuming: share.id)
+      return true
+    }
+    if accepted { flush() }
+    return accepted
   }
 
   /// Keeps New session's draft, its attachments added on `hostId`; an empty one removes it.
@@ -264,12 +298,14 @@ public final class DraftStore: Sendable {
   private func put(_ draft: SessionDraft?, in file: URL, hostId: String?, immediate: Bool = false, moving: Bool = false)
   {
     // A draft that went must not wait: an app closed before the write would open with it again.
-    let immediate = immediate || draft == nil || draft?.sharedFiles.isEmpty == false
+    let immediate = immediate || draft == nil || draft?.localFiles.isEmpty == false
     enum Action { case none, immediate, delayed }
     let action = state.withLock { state -> Action in
       guard !state.discarded else { return .none }
+      let consuming = state.pending[file]?.consuming
       state.pending[file] = Pending(
-        hostId: hostId, generation: hostId.map { state.generations[$0, default: 0] } ?? 0, draft: draft, moving: moving)
+        hostId: hostId, generation: hostId.map { state.generations[$0, default: 0] } ?? 0, draft: draft, moving: moving,
+        consuming: consuming)
       if immediate { return .immediate }
       guard !state.scheduled else { return .none }
       state.scheduled = true
@@ -315,6 +351,7 @@ public final class DraftStore: Sendable {
     let active = state.withLock { state -> Bool in
       guard !state.discarded else { return false }
       state.generations[hostId, default: 0] += 1
+      state.writing = state.writing.filter { $0.key == newSession || $0.value.hostId != hostId }
       state.pending = state.pending.filter { $0.key == newSession || $0.value.hostId != hostId }
       if let pending = state.pending[newSession], pending.hostId == hostId {
         state.pending[newSession] = Self.leaving(pending)
@@ -351,6 +388,7 @@ public final class DraftStore: Sendable {
     state.withLock { state in
       state.discarded = true
       state.cleared += 1
+      state.writing = [:]
       state.pending = [:]
       state.scheduled = false
     }
@@ -388,9 +426,11 @@ public final class DraftStore: Sendable {
         state.pending = [:]
         return ([:], state.cleared)
       }
+      state.writing = state.pending
       defer { state.pending = [:] }
       return (state.pending, state.cleared)
     }
+    defer { state.withLock { $0.writing = [:] } }
     for (file, item) in work {
       guard state.withLock({ !$0.discarded && $0.cleared == cleared }) else { break }
       do {
@@ -445,7 +485,7 @@ public final class DraftStore: Sendable {
   private func write(_ item: Pending, to file: URL) throws {
     if item.moving { return try writeContent(item, to: file) }
     let manager = FileManager.default
-    let files = item.draft?.sharedFiles ?? []
+    let files = item.draft?.localFiles ?? []
     if let hostId = item.hostId, !files.isEmpty { try stageFiles(files, on: hostId) }
     let previous: (draft: SessionDraft, hostId: String?)?
     if file == newSessionFile {
@@ -459,12 +499,14 @@ public final class DraftStore: Sendable {
     }
     try writeContent(item, to: file)
     if let inbox {
-      for id in Set(files.map(\.shareId)) where inbox.contains(id) {
+      var consumed = Set(files.map(\.shareId))
+      if let id = item.consuming { consumed.insert(id) }
+      for id in consumed where inbox.contains(id) {
         try? manager.removeItem(at: inbox.folder.appending(path: id.uuidString))
       }
     }
     if let previous, let hostId = previous.hostId {
-      for ref in previous.draft.sharedFiles where !files.contains(ref) {
+      for ref in previous.draft.localFiles where !files.contains(ref) {
         let url = sharedURL(ref, on: hostId)
         try? manager.removeItem(at: url)
         let directory = url.deletingLastPathComponent()

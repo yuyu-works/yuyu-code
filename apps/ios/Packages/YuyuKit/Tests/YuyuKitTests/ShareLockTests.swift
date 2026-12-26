@@ -5,6 +5,117 @@ import Testing
 
 @Suite("App Lock covers sharing")
 struct ShareLockTests {
+  @Test @MainActor func sharedUploadsBoundConcurrencyAndRetryTheSameFile() async throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let source = root.appending(path: "photo")
+    let bytes = Data([0, 7, 1])
+    try bytes.write(to: source)
+    let queue = SharedUploadQueue()
+    var active = 0
+    var maximum = 0
+    var attempts = 0
+    var finished = 0
+    await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+      for index in 0..<20 {
+        queue.enqueue {
+          active += 1
+          maximum = max(maximum, active)
+          await Task.yield()
+          active -= 1
+          if index == 0 {
+            attempts += 1
+            // The first attempt met a busy host. Retry from the same original.
+            queue.enqueue {
+              attempts += 1
+              #expect((try? Data(contentsOf: source)) == bytes)
+              finished += 1
+              if finished == 20 { done.resume() }
+            }
+          } else {
+            finished += 1
+            if finished == 20 { done.resume() }
+          }
+        }
+      }
+    }
+    #expect(maximum <= 4)
+    #expect(attempts == 2)
+  }
+
+  @Test(arguments: ["desk", "laptop"])
+  func newSessionSharesWaitForTheUnsentDraft(secondHost: String) throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let inbox = PendingShareStore(folder: root.appending(path: "inbox"))
+    let folder = root.appending(path: "drafts")
+    func reopen() -> DraftStore { DraftStore(folder: folder, inbox: inbox) }
+    func share(_ text: String, on host: String) throws -> PendingShare {
+      let source = root.appending(path: "same.jpg")
+      try Data(text.utf8).write(to: source)
+      let share = PendingShare(
+        destination: .newSession(hostId: host, projectPath: "/project", agentId: nil),
+        text: text, files: [.init(name: "same.jpg", kind: .image)])
+      try inbox.add(share, copying: [source])
+      try FileManager.default.removeItem(at: source)
+      return share
+    }
+
+    let first = try share("A", on: "desk")
+    let second = try share("B", on: secondHost)
+    let store = reopen()
+    #expect(store.acceptNewSessionShare(first))
+    #expect(!store.acceptNewSessionShare(second))
+    store.flushNow()
+    let cold = reopen()
+    #expect(!cold.acceptNewSessionShare(second))
+    #expect(inbox.pending() == [second])
+    let saved = try #require(cold.newSessionDraft())
+    #expect(saved.hostId == "desk")
+    #expect(saved.draft.text == "A")
+    let file = try #require(saved.draft.sharedFiles.first)
+    let url = cold.sharedURL(file, on: "desk")
+    #expect(try Data(contentsOf: url) == Data("A".utf8))
+    #expect(try Data(contentsOf: inbox.fileURLs(for: second)[0]) == Data("B".utf8))
+    if secondHost != "desk" {
+      #expect(!FileManager.default.fileExists(atPath: cold.sharedURL(file, on: secondHost).path))
+    }
+
+    // A busy upload keeps the original. A successful retry keeps it beside the host record until sent.
+    cold.saveNewSession(saved.draft, on: "desk")
+    cold.flushNow()
+    let retry = reopen()
+    let original = try #require(retry.newSessionDraft()?.draft.sharedFiles.first)
+    #expect(try Data(contentsOf: retry.sharedURL(original, on: "desk")) == Data("A".utf8))
+    let uploaded = SessionDraft.Item(
+      attachment: Attachment(id: "a", type: "image", name: "same.jpg"), sharedFile: original)
+    retry.saveNewSession(SessionDraft(text: "A", items: [uploaded]), on: "desk")
+    retry.flushNow()
+    let ready = reopen()
+    #expect(ready.newSessionDraft()?.draft.items.first?.sharedFile == original)
+    #expect(try Data(contentsOf: url) == Data("A".utf8))
+    #expect(!ready.acceptNewSessionShare(second))
+    ready.saveNewSession(SessionDraft(text: ""), on: nil)
+    ready.flushNow()
+    #expect(!FileManager.default.fileExists(atPath: url.path))
+
+    #expect(ready.acceptNewSessionShare(second))
+    ready.flushNow()
+    let last = reopen()
+    let restored = try #require(last.newSessionDraft())
+    #expect(restored.hostId == secondHost)
+    #expect(restored.draft.text == "B")
+    #expect(inbox.pending().isEmpty)
+    let copy = last.sharedURL(try #require(restored.draft.sharedFiles.first), on: secondHost)
+    #expect(try Data(contentsOf: copy) == Data("B".utf8))
+    last.saveNewSession(SessionDraft(text: "B"), on: nil)
+    last.flushNow()
+    #expect(!FileManager.default.fileExists(atPath: copy.path))
+    #expect(reopen().newSessionDraft()?.draft.text == "B")
+  }
+
   @Test func sharedPhotoSurvivesRelaunchBeforeUpload() throws {
     let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }

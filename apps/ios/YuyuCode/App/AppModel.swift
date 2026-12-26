@@ -216,6 +216,8 @@ final class AppModel {
   var pendingOfflineBotShares: [PendingShare] = []
   /// Still in the inbox until the corresponding Bot composer opens.
   var pendingBotDrafts: [PendingShare] = []
+  /// Check the inbox again when the current composer releases the New session slot.
+  @ObservationIgnored var waitingForNewSession = false
   /// A second scan may finish before the composer has written its draft.
   @ObservationIgnored var placedDraftIds: Set<UUID> = []
   /// Bot shares actively reading attachments or calling `bots.sendMain`/`bots.sendChat`.

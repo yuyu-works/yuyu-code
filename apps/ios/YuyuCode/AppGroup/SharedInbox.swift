@@ -20,9 +20,6 @@ struct SharedNewSession: Identifiable {
   let projectPath: String
   /// The agent picked in the share, else New session's own choice.
   let agentId: String?
-  let draft: String
-  /// The pictures and files, for the composer to add as it adds its own.
-  let files: [SharedFile]
 }
 
 /// Navigation only. A Bot draft stays with its destination until its composer takes it.
@@ -37,7 +34,7 @@ typealias SharedFile = SessionDraft.SharedFile
 
 extension AppModel {
   /// Puts what was shared to Kettu in place, at launch and on each return to the foreground: a
-  /// session's share into its draft, the latest share for New session into `shared`, Bot shares
+  /// session's share into its draft, the first available share for New session into `shared`, Bot shares
   /// either handed off right away, queued locally while offline, or loaded into the Bot's draft.
   func receiveShares() {
     guard lock.canProcessShares else { return }
@@ -70,9 +67,8 @@ extension AppModel {
         uncertainMessage: Self.uncertainDeliveryMessage
       )
       : pending
-    // One New session at a time; the others wait for the next return to the foreground.
-    let newSession = pending.last { if case .newSession = $0.destination { true } else { false } }
     var remainingOffline: [PendingShare] = []
+    waitingForNewSession = false
 
     let activeAccountId = account.signedInId.value
     let awaitingCloudHosts = account.isSignedIn || account.status == .signingIn
@@ -152,22 +148,25 @@ extension AppModel {
         continue
       }
 
-      if case .newSession = share.destination, share.id != newSession?.id || isOpeningNewSession { continue }
-      let room: Int
-      if case .session(_, let id) = share.destination {
-        room = host.session(id).attachments.room
-      } else {
-        room = AttachmentLimits.count
-      }
-      guard let files = takeDraftFiles(share, from: store, room: room) else { continue }
       switch share.destination {
       case .session(let hostId, let sessionId):
-        host.session(sessionId).addShared(share.text, files: files)
+        let session = host.session(sessionId)
+        guard let files = takeDraftFiles(share, from: store, room: session.attachments.room) else { continue }
+        session.addShared(share.text, files: files)
         if !isOpeningNewSession { shared = .session(SessionRef(hostId: hostId, sessionId: sessionId)) }
       case .newSession(let hostId, let projectPath, let agentId):
+        // A waiting share must neither take over a composer nor stop other destinations.
+        guard !isOpeningNewSession, share.files.count <= AttachmentLimits.count,
+          !paths.values.contains(where: { routes in
+            routes.contains { if case .newSession = $0 { true } else { false } }
+          }), draftStore.acceptNewSessionShare(share)
+        else {
+          waitingForNewSession = true
+          continue
+        }
+        placedDraftIds.insert(share.id)
         shared = .newSession(
-          SharedNewSession(
-            id: share.id, hostId: hostId, projectPath: projectPath, agentId: agentId, draft: share.text, files: files))
+          SharedNewSession(id: share.id, hostId: hostId, projectPath: projectPath, agentId: agentId))
       case .bot:
         break
       }
@@ -554,7 +553,7 @@ extension SessionModel {
   /// Adds a share to the draft through the composer's own paths, its files once the host is
   /// connected; nothing is sent.
   func addShared(_ text: String, files: [SharedFile]) {
-    if let id = files.first?.shareId, attachments.sharedFiles.contains(where: { $0.shareId == id }) { return }
+    if let id = files.first?.shareId, attachments.items.contains(where: { $0.sharedFile?.shareId == id }) { return }
     if !text.isEmpty { draft = draft.isEmpty ? text : draft + "\n\n" + text }
     attachments.addShared(files)
   }

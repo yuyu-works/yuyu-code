@@ -260,7 +260,9 @@ final class DraftAttachments {
     items: [SessionDraft.Item], surfaces: [SessionDraft.Surface]
   ) {
     (
-      items.compactMap { item in item.record.map { SessionDraft.Item(attachment: $0, mention: item.mention) } },
+      items.compactMap { item in
+        item.record.map { SessionDraft.Item(attachment: $0, mention: item.mention, sharedFile: item.sharedFile) }
+      },
       surfaces.map { SessionDraft.Surface(token: $0.token, ref: $0.ref) }
     )
   }
@@ -287,7 +289,12 @@ final class DraftAttachments {
     do {
       let held = Set(try await host.client.heldAttachments(ids))
       for tile in asked where tile.record.map({ !held.contains($0.id) }) == true {
-        fail(tile.id, message: String(localized: "It's no longer on \(host.displayName). Remove it and add it again."))
+        if tile.sharedFile != nil {
+          fail(tile.id, message: String(localized: "The file is gone."))
+        } else {
+          fail(
+            tile.id, message: String(localized: "It's no longer on \(host.displayName). Remove it and add it again."))
+        }
       }
     } catch {
       // Asked again the next time the session is shown.
@@ -453,13 +460,20 @@ final class DraftAttachments {
     return true
   }
 
-  var sharedFiles: [SharedFile] { items.compactMap(\.sharedFile) }
+  /// Ready records keep their original in the saved item. Only pending files need a new upload.
+  var sharedFiles: [SharedFile] { items.compactMap { $0.record == nil ? $0.sharedFile : nil } }
+
+  func retryShared(_ id: UUID) {
+    guard let tile = items.first(where: { $0.id == id }), tile.sharedFile != nil, tile.failure != nil else { return }
+    update(id) { $0.status = .adding }
+    resumeShared(id)
+  }
 
   /// Show and save the tiles now, including an image-only share to an offline host.
   func addShared(_ files: [SharedFile]) {
     guard !files.isEmpty else { return }
     var added: [DraftAttachment] = []
-    for ref in files where !sharedFiles.contains(ref) {
+    for ref in files where !items.contains(where: { $0.sharedFile == ref }) {
       let name = ref.file.name
       let image =
         ref.file.kind == .image
@@ -475,7 +489,7 @@ final class DraftAttachments {
 
   private func resumeShared(_ id: UUID) {
     guard let host, let app = host.app, !host.wasRemoved,
-      let tile = items.first(where: { $0.id == id }), let ref = tile.sharedFile, tile.failure == nil
+      let tile = items.first(where: { $0.id == id }), let ref = tile.sharedFile, tile.failure == nil, !tile.isReady
     else { return }
     guard host.state.isConnected && app.lock.canProcessShares else {
       withObservationTracking {
@@ -487,12 +501,12 @@ final class DraftAttachments {
     }
     guard uploadingShares.insert(id).inserted else { return }
     let drafts = app.draftStore
-    Task { [weak self] in
+    host.sharedUploads.enqueue { [weak self] in
       await drafts.flushAndWait()
       guard let self, app.draftStore === drafts else { return }
       defer {
         self.uploadingShares.remove(id)
-        if self.items.contains(where: { $0.id == id && $0.sharedFile != nil && $0.failure == nil }) {
+        if self.items.contains(where: { $0.id == id && $0.sharedFile != nil && $0.failure == nil && !$0.isReady }) {
           self.resumeShared(id)
         }
       }
@@ -657,14 +671,15 @@ final class DraftAttachments {
       if let client = host?.client { Task { try? await client.removeAttachment(record.id) } }
       return
     }
-    update(id) {
-      $0.sharedFile = nil
-      $0.status = .ready(record)
-    }
+    update(id) { $0.status = .ready(record) }
   }
 
   private func fail(_ id: UUID, _ error: any Error) {
-    fail(id, message: DraftAttachment.message(for: error))
+    if (error as? HostRequestError)?.code == "busy", items.contains(where: { $0.id == id && $0.sharedFile != nil }) {
+      fail(id, message: String(localized: "The computer is busy with this right now. Try again in a moment."))
+    } else {
+      fail(id, message: DraftAttachment.message(for: error))
+    }
   }
 
   private func fail(_ id: UUID, message: String) {
@@ -737,6 +752,7 @@ struct DraftAttachment: Identifiable {
   init(saved item: SessionDraft.Item) {
     self.init(record: item.attachment)
     mention = item.mention
+    sharedFile = item.sharedFile
   }
 
   /// A ready tile restored from a host attachment record (for example after Edit from here or Put back).
