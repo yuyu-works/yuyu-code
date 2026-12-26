@@ -304,7 +304,7 @@ class RemoteDesktopSessionControllerTest {
 
     @Test
     fun `a pending node choice ends with the control connection or the live picture`() = runTest {
-        for (change in listOf("offline", "resumed", "asking", "ending", "unchanged")) {
+        for (change in listOf("offline", "resumed", "queued", "asking", "ending", "unchanged")) {
             val answer = CompletableDeferred<Boolean>()
             var showing = false
             val h = createHarness(confirm = {
@@ -337,13 +337,18 @@ class RemoteDesktopSessionControllerTest {
                         transport.sessions.value = null
                         transport.sessions.value = 2
                     }
+                    "queued" -> {
+                        // Dispatch the answer ahead of the connection collector on the same scheduler.
+                        answer.complete(true)
+                        transport.sessions.value = 2
+                    }
                     "asking" -> viewer.emit(RemoteDesktopBinaryInbound.Asking)
                     "ending" -> viewer.deciding = true
                 }
                 runCurrent()
                 if (change in listOf("offline", "resumed", "asking")) assertFalse(showing, change)
                 if (change == "offline") transport.sessions.value = 2
-                answer.complete(true)
+                if (!answer.isCompleted) answer.complete(true)
                 runCurrent()
                 assertEquals(change == "unchanged", saved, change)
                 assertEquals(change == "unchanged", switched, change)

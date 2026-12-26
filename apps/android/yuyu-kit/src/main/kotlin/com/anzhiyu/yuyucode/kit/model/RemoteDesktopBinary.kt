@@ -974,6 +974,10 @@ class RemoteDesktopBinarySession internal constructor(
     val isClosed: Boolean
         get() = synchronized(lock) { _closed }
 
+    /** A stream can be waiting for the host's decision before the UI receives Asking. */
+    val canSwitchNode: Boolean
+        get() = synchronized(lock) { !_closed && !deciding && videoStream != null }
+
     /** Queues a fire-and-forget `rd/control` message to be written in strict FIFO order. */
     fun send(message: RemoteDesktopViewerToHostControl) {
         synchronized(lock) {

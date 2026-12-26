@@ -234,7 +234,9 @@ class RemoteChannelReconnectTest {
                         val current = checkNotNull(channel.dataLaneContext().rdSession)
                         assertNull(channel.prepareRdRelay(binding, current) {})
                     }
-                    if (pending.await()) prepare()
+                    val approved = pending.await()
+                    if (approved) prepare()
+                    assertFalse(approved)
                     assertEquals(previous, saved)
                     assertEquals(0, prepared.get())
                     val fresh = RdNodeSwitch(sessions)
