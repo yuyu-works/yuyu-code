@@ -3227,11 +3227,12 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
   }
 
-  async removeProject(hostId: string, projectPath: string): Promise<boolean> {
+  async removeProject(hostId: string, projectPath: string, current?: () => boolean): Promise<boolean> {
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) return false;
     try {
-      await client.call(client.wire.removeProject(projectPath));
+      await client.call(client.wire.removeProject(projectPath), undefined, current, current ? 'noReplay' : undefined);
+      if (current && (this.clients.get(hostId) !== client || !current())) return true;
       const nextList = (this.hostProjectsByHost[hostId] ?? []).filter((p: Project): boolean => p.path !== projectPath);
       this.hostProjectsByHost = recordSet(this.hostProjectsByHost, hostId, nextList);
       this.onSessionCardChange?.();
