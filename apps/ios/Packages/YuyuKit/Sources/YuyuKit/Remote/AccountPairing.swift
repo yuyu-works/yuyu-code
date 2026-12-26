@@ -550,6 +550,7 @@ public enum AccountPairingFailure: String, Hashable, Sendable {
   case otherAccount = "other_account"
   /// The request expired, was closed on the computer, or the codes did not match.
   case void
+  case storage
 }
 
 /// One pairing with a computer of the account: the relay joins this device to it, the discovery
@@ -670,6 +671,7 @@ public actor AccountPairing {
 
   private func start(_ review: PairingLinks.ComputerReview?) {
     guard task == nil, !done else { return }
+    guard store?.open() != false else { return fail(.storage) }
     self.review = review
     continuation.yield(.connecting)
     task = Task { await run() }
@@ -819,9 +821,10 @@ public actor AccountPairing {
     known.lastRelay = origin
     known.account = welcome.account
     do {
-      try store?.save(known)
+      // A reviewed pairing is committed only by ComputerReview.accept.
+      if review == nil { try store?.save(known) }
     } catch {
-      return fail(.void)
+      return fail(.storage)
     }
     done = true
     transport?.close()
