@@ -31,7 +31,7 @@ import type {
 } from './YuyuNeedModel';
 import { needWords } from './YuyuNeedText';
 
-type LegacyOverview = OverviewTab | 'sources' | 'runs';
+export type LegacyOverview = OverviewTab | 'sources' | 'runs';
 
 @Component
 export struct YuyuNeedPage {
@@ -46,10 +46,11 @@ export struct YuyuNeedPage {
   @Prop topInset: number = 0;
   @Prop bottomInset: number = 0;
   @Prop reduceMotion: boolean = false;
-  @BuilderParam requestCard: (item: NeedItem) => void = this.RequestPreview;
+  @BuilderParam requestCard?: (item: NeedItem) => void;
 
   onLeave: () => void = () => {};
   onRefresh: () => void = () => {};
+  onRetry: (hostId: string) => void = () => {};
   onOpenTeam: (teamId: string, requestId: string) => void = () => {};
   // RequestSheet.initialItemId takes the complete NeedItem id, including the session.
   onOpenRequest: (hostId: string, requestId: string) => void = () => {};
@@ -266,7 +267,11 @@ export struct YuyuNeedPage {
     ForEach(messages ? this.view.messages : this.view.waiting, (row: NeedReview) => {
       if (this.isWide && row.need) {
         Column() {
-          this.requestCard(row.need);
+          if (this.requestCard) {
+            this.requestCard(row.need);
+          } else {
+            this.RequestPreview(row.need);
+          }
         }
         .width('100%').constraintSize({ minHeight: BarSize.button })
         .backgroundColor(this.palette.card).borderRadius(DrawerSize.groupRadius)
@@ -332,7 +337,8 @@ export struct YuyuNeedPage {
           }
           ForEach(this.view.notes, (note: NeedNotice) => {
             Text(this.note(note)).fontSize(scaledFont(TypeSize.detail, this.textSizeIndex))
-              .fontColor(this.palette.ink2).padding(10).backgroundColor(this.palette.controlTint).borderRadius(12);
+              .fontColor(this.palette.ink2).padding(10).backgroundColor(this.palette.controlTint).borderRadius(12)
+              .enabled(note.state === 'failed').onClick((): void => this.onRetry(note.host.id));
           }, (note: NeedNotice): string => JSON.stringify([note.host.id, this.note(note)]));
           if (this.view.empty) {
             Column({ space: 10 }) {
