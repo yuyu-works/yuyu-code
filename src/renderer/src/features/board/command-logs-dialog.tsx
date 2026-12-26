@@ -815,8 +815,7 @@ export function CommandLogsDialog({
                         data-active={onlyIssues || undefined}
                         onClick={() => setOnlyIssues((prev) => !prev)}
                       >
-                        <span className="kl-fpill-dot" />
-                        <span>
+                        <span className="text-danger">
                           {t('logs.levelIssues')} ({issueCount})
                         </span>
                       </button>

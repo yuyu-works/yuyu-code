@@ -608,6 +608,51 @@ it('opens the file of an earlier removed session after a restart and deleting an
   expect(await after.read(id)).toEqual(['shared'])
 })
 
+it('keeps the original attachment when switching back starts a new session', async () => {
+  const { host, window, create, send, settled, read } = await start({ fakeAs: ['pi'] })
+  await window.request('projects.add', { path: host.project })
+  const sessionId = await send('original', await create(host.project))
+  const original = window.thread(sessionId).session.acpSessionId
+  if (!original) throw new Error('Missing original session')
+
+  // Deletion can keep the same file again. Check which upstream session still owns it at each keep.
+  const kept: (string | null)[] = []
+  const sent = host.host.attachments.sent
+  const keep = sent.keepSession.bind(sent)
+  vi.spyOn(sent, 'keepSession').mockImplementation((id, hashes = []) => {
+    if (id === sessionId && [...hashes].includes(digest('original'))) {
+      kept.push(host.host.sessions.summary(id).acpSessionId)
+    }
+    keep(id, hashes)
+  })
+
+  const switchTo = async (agentId: 'pi' | 'fake-agent') => {
+    await window.request('sessions.switchAgent', {
+      sessionId,
+      agentId,
+      content: [{ type: 'text', text: 'Continue' }],
+    })
+    await window.untilStatus(sessionId, 'ready')
+    return window.thread(sessionId).session.acpSessionId
+  }
+  const other = await switchTo('pi')
+  const { connection } = await host.host.agents.ensureReady('fake-agent')
+  vi.spyOn(connection, 'resumeSession').mockRejectedValueOnce(new Error('Resume failed'))
+  const replacement = await switchTo('fake-agent')
+  expect(replacement).toBeTruthy()
+  expect(replacement).not.toBe(original)
+  expect(kept).toEqual([original, other, original])
+
+  await window.request('sessions.delete', { sessionId })
+  await settled()
+  const { id } = await window.request('sessions.import', {
+    agentId: 'fake-agent',
+    acpSessionId: original,
+    projectPath: host.project,
+  })
+  expect(await read(id)).toEqual(['original'])
+})
+
 it('opens the file of the replaced Claude session after editing a sent message and deleting the session', async () => {
   const claude = await claudeAgent()
   const { host, window, create, send, settled, read } = await start(claude.options)

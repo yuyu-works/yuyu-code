@@ -98,7 +98,6 @@ export function parseHostFsRoots(raw: unknown): HostFsRootsResult {
       const path = str(r.path);
       if (path.length === 0) continue;
       roots.push({
-        id: str(r.id) || path,
         label: str(r.label) || path,
         path,
         kind: str(r.kind) || 'folder',
@@ -107,33 +106,35 @@ export function parseHostFsRoots(raw: unknown): HostFsRootsResult {
   }
   return {
     roots,
-    platform: str(o.platform),
-    separator: str(o.separator) || '/',
+    home: str(o.home),
+    sep: str(o.sep),
   };
 }
 
 export function parseHostFsListDir(raw: unknown): HostFsListDirResult {
   const o = obj(raw) ?? {};
+  if (!Array.isArray(o.entries) || !optStr(o.path)) throw new Error('Invalid directory listing');
   const entries: HostFsEntry[] = [];
-  if (Array.isArray(o.entries)) {
-    for (let i = 0; i < o.entries.length; i++) {
-      const e = obj(o.entries[i]);
-      if (e === undefined) continue;
-      const path = str(e.path);
-      if (path.length === 0) continue;
-      entries.push({
-        name: str(e.name) || path,
-        path,
-        kind: str(e.kind) || 'file',
-        size: Math.max(0, Math.round(num(e.size, 0))),
-        mtimeMs: num(e.mtimeMs, 0),
-        hidden: bool(e.hidden, false),
-      });
-    }
+  for (let i = 0; i < o.entries.length; i++) {
+    const e = obj(o.entries[i]);
+    if (e === undefined) continue;
+    const path = str(e.path);
+    if (path.length === 0) continue;
+    entries.push({
+      name: str(e.name) || path,
+      path,
+      kind: str(e.kind) || 'file',
+      size: Math.max(0, Math.round(num(e.size, 0))),
+      mtimeMs: num(e.mtimeMs, 0),
+      hidden: bool(e.hidden, false),
+      targetKind: optStr(e.targetKind),
+      readable: bool(e.readable),
+      writable: bool(e.writable),
+    });
   }
   return {
     path: str(o.path),
-    parent: optStr(o.parent),
+    parent: optStr(o.parent) ?? null,
     entries,
     truncated: bool(o.truncated, false),
   };
@@ -142,13 +143,10 @@ export function parseHostFsListDir(raw: unknown): HostFsListDirResult {
 export function parseHostFsWrite(raw: unknown): HostFsWriteResult | undefined {
   const o = obj(raw);
   if (o === undefined) return undefined;
-  const path = str(o.path);
-  if (path.length === 0) return undefined;
-  return {
-    path,
-    size: Math.max(0, Math.round(num(o.size, 0))),
-    version: optStr(o.version),
-  };
+  const version = optStr(o.version);
+  const size = optNum(o.size);
+  if (version === undefined || size === undefined || !Number.isSafeInteger(size) || size < 0) return undefined;
+  return { version, size };
 }
 
 export function parseUserForwardsStatus(raw: unknown): UserForwardsStatus {

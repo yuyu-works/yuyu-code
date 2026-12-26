@@ -20,7 +20,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { brand, MAC_CONTROL, MAC_SCREEN } from './ios-strings.mjs'
+import { brand, DEVICE_LIMIT_RETRY, MAC_CONTROL, MAC_SCREEN } from './ios-strings.mjs'
 import { renamedTree } from './rename-upstream.mjs'
 
 export const HARMONYOS = fileURLToPath(new URL('../../apps/harmonyos/', import.meta.url))
@@ -249,6 +249,8 @@ for (const [key, en, zh] of [
 }
 
 for (const [table, key, en, zh] of [
+  ['Strings', 'accountPlanHeader', 'Account limits', '账号额度'],
+  ['SystemTabletStrings', 'onbDeviceLimitLead', DEVICE_LIMIT_RETRY.en, DEVICE_LIMIT_RETRY.zh],
   ['RoutineStrings', 'runNow', 'Run now', '现在跑'],
   ['RoutineStrings', 'sectionOff', 'Off', '关着'],
   [

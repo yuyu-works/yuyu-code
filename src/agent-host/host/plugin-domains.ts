@@ -94,6 +94,8 @@ export interface PluginHostParts {
   pluginFrames: PluginFrames
   pluginTools: PluginTools
   projects: Projects
+  /** Resolves a verified Windows mapped drive path for spawning plugin processes, or returns `folder`. */
+  resolveLaunchPath?(folder: string, projectPath?: string): Promise<string>
   /** The key and name a plugin gets for a folder in place of its path. */
   projectRefs: PluginProjectRefs
   providers: ProviderLibrary

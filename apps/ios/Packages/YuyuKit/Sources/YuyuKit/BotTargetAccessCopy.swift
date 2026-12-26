@@ -6,6 +6,7 @@ import Foundation
 public enum BotTargetAccessCopy {
   /// True when the request targets the entire computer rather than a single project or folder.
   public static func isEntireComputer(_ entry: BotTargetAccessEntry) -> Bool {
+    if entry.unregisterProjectOnly { return false }
     guard let path = entry.requestedProjectPath?.trimmingCharacters(in: .whitespacesAndNewlines) else {
       return true
     }
@@ -16,7 +17,24 @@ public enum BotTargetAccessCopy {
   /// computers or the Tasks board). Only requests scoped to a specific project/folder — neither
   /// the entire computer nor a register-as-project ask — allow inline approval there.
   public static func allowsInlineApproval(_ entry: BotTargetAccessEntry) -> Bool {
-    !isEntireComputer(entry) && !entry.registerProjectOnly && entry.handoff == nil
+    !entry.unregisterProjectOnly && !isEntireComputer(entry) && !entry.registerProjectOnly && entry.handoff == nil
+  }
+
+  public static var removalTitle: String { ty("Remove projects from the sidebar?") }
+
+  public static var removalNotice: String {
+    ty("Files on disk and session history will be kept. Review on the computer.")
+  }
+
+  private static func removalDetails(_ entry: BotTargetAccessEntry) -> String {
+    var projects = entry.availableProjects
+    if let path = entry.requestedProjectPath, !projects.contains(where: { $0.path == path }) {
+      projects.insert(.init(path: path, name: entry.requestedProjectName ?? ""), at: 0)
+    }
+    let targets = projects.map { project in
+      [project.name, project.path].filter { !$0.isEmpty }.map { VisibleText.singleLine($0) }.joined(separator: " · ")
+    }
+    return ([VisibleText.singleLine(entry.hostName)] + targets + [removalNotice]).joined(separator: "\n")
   }
 
   /// Single-line visible display name for a Bot in approval titles and buttons.
@@ -60,6 +78,7 @@ public enum BotTargetAccessCopy {
   /// Full unshortened location line: `<host> · Entire computer` for computer-wide requests, or
   /// `<host> · <full path>` with no parent-directory abbreviation.
   public static func placeLine(for entry: BotTargetAccessEntry) -> String {
+    if entry.unregisterProjectOnly { return removalDetails(entry) }
     if let handoff = entry.handoff {
       let name = handoffBotLabel(handoff)
       return handoff.handle.isEmpty ? name : "\(name) (@\(VisibleText.marked(handoff.handle)))"
@@ -75,6 +94,7 @@ public enum BotTargetAccessCopy {
 
   /// Inline card title (`BotTargetAccessCard`) distinguishing all four grant levels.
   public static func cardTitle(for entry: BotTargetAccessEntry, level: BotGrantLevel) -> String {
+    if entry.unregisterProjectOnly { return removalTitle }
     if let handoff = entry.handoff {
       return ty("Hand this job to \(handoffBotLabel(handoff))?")
     }
@@ -97,6 +117,7 @@ public enum BotTargetAccessCopy {
 
   /// Request card title (`RequestAsk`) distinguishing all four grant levels.
   public static func askTitle(for entry: BotTargetAccessEntry, level: BotGrantLevel) -> String {
+    if entry.unregisterProjectOnly { return removalTitle }
     if let handoff = entry.handoff {
       return ty("Hand off to \(handoffBotLabel(handoff))")
     }

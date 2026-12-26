@@ -1,6 +1,7 @@
 // Shown where the paired computers are listed as long as a stored pairing is damaged, or none of
 // them could be read.
 
+import { showAppAlert } from '../state/AppAlert';
 import type { AppStore } from '../state/AppStore';
 import { damagedPairingsStrings, DamagedPairingsStrings } from '../theme/DamagedPairingsStrings';
 import type { ThemePalette } from '../theme/Palette';
@@ -10,6 +11,7 @@ import { YuyuIcon } from './YuyuIcon';
 
 @Component
 export struct DamagedPairingsCard {
+  private closed: boolean = false;
   @ObjectLink store: AppStore;
   @Prop palette: ThemePalette;
   @Prop strings: YuyuStrings;
@@ -26,6 +28,7 @@ export struct DamagedPairingsCard {
   }
 
   aboutToDisappear(): void {
+    this.closed = true;
     clearInterval(this.rereading);
   }
 
@@ -68,7 +71,8 @@ export struct DamagedPairingsCard {
   }
 
   private confirmDiscard(): void {
-    this.getUIContext().showAlertDialog({
+    const ids = this.store.removableHostIds.slice();
+    showAppAlert(this.getUIContext(), {
       title: this.words().removeQuestion,
       message: this.words().removeExplained,
       primaryButton: { value: this.strings.actionCancel, action: (): void => {} },
@@ -77,7 +81,10 @@ export struct DamagedPairingsCard {
         fontColor: this.palette.dangerStrong,
         action: (): void => { void this.discard(); },
       },
-    });
+    }, (): boolean => !this.closed && !this.readsAgain() &&
+      ids.length === this.store.removableHostIds.length &&
+      ids.every((id: string): boolean => this.store.removableHostIds.includes(id)),
+      (): void => this.confirmDiscard());
   }
 
   build() {

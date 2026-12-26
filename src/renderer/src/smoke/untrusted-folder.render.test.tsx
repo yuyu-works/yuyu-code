@@ -1,13 +1,14 @@
 // A session on Kiro CLI whose folder the user did not trust: when its requests offer to trust it,
 // and that doing so leaves other agents' sessions there as they are.
 
-import { cleanup, render } from '@testing-library/react'
+import { cleanup, fireEvent, render } from '@testing-library/react'
 import { MotionGlobalConfig } from 'motion/react'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import type { ProjectConfigSkippedView } from '@shared/project-config-consent'
 import type { AgentId, ToolEntry } from '@shared/thread'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { PermissionEntry } from '@renderer/features/session/entries/permission-card'
+import { ProjectConfigSkippedBanner } from '@renderer/features/session/project-config-banner'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { getProtectedOverlayRoots } from '@renderer/lib/protected-surface'
 import { notifyProjectConfigConsentsChanged } from '@renderer/stores/project-config-events'
@@ -55,7 +56,7 @@ const replica = (id: string, agentId: string, skipped: ProjectConfigSkippedView 
   },
 })
 
-async function requestText(skipped: ProjectConfigSkippedView | null): Promise<string> {
+async function renderRequest(skipped: ProjectConfigSkippedView | null): Promise<void> {
   useThreadsStore.setState({
     replicas: { [SESSION]: replica(SESSION, 'kiro', skipped) } as never,
   })
@@ -73,10 +74,18 @@ async function requestText(skipped: ProjectConfigSkippedView | null): Promise<st
     </TooltipProvider>,
   )
   await settle()
-  // The card waits for an answer in a layer of its own, over the page.
-  const text = getProtectedOverlayRoots()
+}
+
+// The card waits for an answer in a layer of its own, over the page.
+function cardText(): string {
+  return getProtectedOverlayRoots()
     .map((root) => root.textContent)
     .join('\n')
+}
+
+async function requestText(skipped: ProjectConfigSkippedView | null): Promise<string> {
+  await renderRequest(skipped)
+  const text = cardText()
   expect(text).toContain('ls -la')
   cleanup()
   return text
@@ -116,6 +125,27 @@ it('offers to trust the folder after a no to that, and not after a no to a serve
   expect(await offersTrust({ ...skipped, folderTrust: true, mcpCount: 1 })).toBe(true)
   expect(await offersTrust({ ...skipped, settings: false, mcpCount: 1 })).toBe(false)
   expect(await offersTrust(null)).toBe(false)
+})
+
+it('summarizes long Kiro lists and stops pointing to a dismissed banner', async () => {
+  const names = Array.from({ length: 200 }, (_, i) => 'docs-' + i)
+  const skipped = { folder: FOLDER, settings: false, mcpCount: 200, kiroSkippedServers: names }
+  const banner = render(<ProjectConfigSkippedBanner sessionId={SESSION} skipped={skipped} />)
+  await renderRequest(skipped)
+  expect(cardText()).toContain('docs-0')
+  expect(cardText()).toContain('200')
+  expect(cardText()).not.toContain('docs-199')
+  expect(cardText()).toContain('Allow & reload')
+  fireEvent.click(banner.container.querySelector('.ks-project-config-banner__close')!)
+  await settle()
+  expect(cardText()).toContain('docs-0')
+  expect(cardText()).not.toContain('Allow & reload')
+  expect(cardText()).not.toContain('Trust folder')
+  await applyLanguage('zh-CN')
+  await settle()
+  expect(cardText()).toContain('共 200 个')
+  expect(cardText()).not.toContain('允许并重新加载')
+  banner.rerender(<ProjectConfigSkippedBanner sessionId={SESSION} skipped={null} />)
 })
 
 it("keeps the notice of other agents' sessions once the folder is trusted for Kiro CLI", () => {

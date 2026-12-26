@@ -2,17 +2,20 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
-import { computerLiveUiStrings } from '../main/ets/yuyu/YuyuComputerLiveText.ts';
+import { computerLiveDiagnosticsLines, computerLiveUiStrings } from '../main/ets/yuyu/YuyuComputerLiveText.ts';
 import * as gestures from '../main/ets/state/RemoteDesktopGestures.ts';
 import * as layout from '../main/ets/state/RemoteDesktopLayout.ts';
 import * as toolbar from '../main/ets/state/RemoteDesktopToolbarInput.ts';
-import { DesktopChoices, DesktopViewState } from '../main/ets/state/RemoteDesktopViewer.ts';
+import { BackSteps } from '../main/ets/state/BackSteps.ts';
+import { VoiceInputController } from '../main/ets/state/VoiceInputController.ts';
+import { voiceFailure, voiceText } from '../main/ets/yuyu/YuyuVoiceText.ts';
+import { DesktopChoices, DesktopReconnect, DesktopViewState } from '../main/ets/state/RemoteDesktopViewer.ts';
 
-const parts = { ...kit, ...gestures, ...layout, ...toolbar, desktopHaptic() {} };
+const parts = { ...kit, ...gestures, ...layout, ...toolbar, desktopHaptic() {}, supportsVoiceInput: () => true, $r: s => s };
 const { RemoteDesktopCanvas } = load('components/RemoteDesktopCanvas.ets', parts);
 
 // Opens the desktop of a computer on a phone, which finds in `kept` what it stored before.
-function desktop(kept = {}, firstFrame = true) {
+function desktop(kept = {}, firstFrame = true, system = {}) {
   const starts = [];
   let notify;
   const drawn = {};
@@ -26,13 +29,16 @@ function desktop(kept = {}, firstFrame = true) {
   prefs.initializeAppearancePrefs({});
   const draws = name => props => { drawn[name] = props; };
   const { DesktopStage } = load('pages/RemoteDesktopPage.ets', {
-    ...parts, ...prefs, ...load('yuyu/RemoteDesktopStrings.ets'), DesktopChoices, DesktopViewState,
+    emptyRelaySnapshot: () => ({ relayOn: true, rdNodes: [], preference: 'auto' }),
+    relayRegions: { async refreshDesktopNodes() {} },
+    ...parts, ...prefs, ...system, ...load('yuyu/RemoteDesktopStrings.ets'), DesktopChoices, DesktopViewState,
     emptySecuritySnapshot: () => ({ locked: false }), resolveProtectedPalette: () => ({}),
     TransitionEffect: { translate: () => ({ animation() {} }) },
     RemoteDesktopVideoController: class { close() { this.closed = true; } holdPicture() { this.held = true; } },
     RemoteDesktopViewer: class {
       constructor(to) { output = this.output = to; }
       start(binding, choices, retry) { starts.push(retry); }
+      allowsNodes() { return false; }
       close(issue) {
         if (!this.closed) this.output.update({ ...new DesktopViewState(), phase: 'stopped', issue });
         this.closed = true;
@@ -53,7 +59,7 @@ function desktop(kept = {}, firstFrame = true) {
     return drawn;
   };
   return {
-    stage, sent, see, live, starts, connected: () => notify?.(false),
+    stage, sent, see, live, starts, output, connected: () => notify?.(false),
     ended: issue => output.update({ ...new DesktopViewState(), phase: 'stopped', issue }),
     stop: () => output.update({ ...new DesktopViewState(), phase: 'stopped', lost: true }),
     choose(way, value) {
@@ -245,6 +251,34 @@ function returning(t, firstFrame = true) {
   return f;
 }
 
+test('a declined node on reconnect shows the reason and Retry', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { stage, output } = desktop({}, false);
+  stage.reconnect = new DesktopReconnect(assert.fail, assert.fail, active => { stage.reconnecting = active; }, () => 0);
+  stage.reconnect.pictureCame();
+  let retries = 0;
+  stage.onRetry = () => { retries++; };
+  output.update({ ...new DesktopViewState(), phase: 'stopped', issue: 'restricted',
+    failure: new kit.DataLaneFailure('unreachable', { kind: 'unsupported' }, 'declined') });
+  assert.match(textOn(stage), /You declined the sponsor route/);
+  controls(stage).find(action => action.label === 'Retry').press();
+  assert.equal(retries, 1);
+});
+
+test('a switch interrupted in the background cannot resume on a different route', t => {
+  const f = returning(t, false);
+  f.stage.choices.lastRoute = 'rdRelay';
+  f.stage.viewer.close = issue => f.output.update({
+    ...new DesktopViewState(), phase: 'stopped', issue, previousNode: { id: 'old' },
+  });
+  f.allowed = true;
+  f.show(false);
+  f.show(true);
+  t.mock.timers.tick(0);
+  assert.equal(f.resumes, 0, 'a failed switch must wait for a decision');
+  assert.equal(f.stage.info.previousNode.id, 'old');
+});
+
 test('the foreground watch can run before the node store is in the foreground', t => {
   const f = returning(t);
   const old = f.stage.video;
@@ -313,4 +347,666 @@ test('denial, lock, leaving and unmounting cancel automatic foreground recovery'
     t.mock.timers.tick(0);
     assert.equal(f.resumes, 0);
   }
+});
+
+test('the desktop only writes plain text and waits for the system pasteboard result', async () => {
+  const writes = [], notices = [];
+  const pending = Promise.withResolvers();
+  const f = desktop({}, true, {
+    pasteboard: {
+      MIMETYPE_TEXT_PLAIN: 'text/plain',
+      createData: (type, text) => ({ type, text }),
+      getSystemPasteboard: () => ({ setData(data) { writes.push(data); return pending.promise; } }),
+    },
+    showAppToast: message => notices.push(message),
+  });
+  const result = f.output.writeClipboard('from desktop');
+  pending.reject(new Error('unavailable'));
+  await assert.rejects(result, /unavailable/);
+  assert.deepEqual(writes, [{ type: 'text/plain', text: 'from desktop' }]);
+  f.output.clipboardNotice('writeFailed');
+  f.stage.language = 'zh-CN';
+  f.output.clipboardNotice('tooLong');
+  assert.match(notices[0], /clipboard/i);
+  assert.match(notices[1], /太长|过长/);
+});
+
+function switching(route = 'rdRelay', system = {}) {
+  const old = { id: 'a', name: 'North', names: {}, ordinary: 'n', pin: 'p' };
+  const next = { id: 'b', name: 'South', names: {}, ordinary: 's', pin: 'q' };
+  const notices = [], starts = [], saved = [];
+  const relayRegions = {
+    nodes: [next, old],
+    desktopNodes() { return this.nodes; },
+    async refreshDesktopNodes() {},
+    preference: { kind: 'auto' },
+    setPreference(choice) { saved.push(choice); this.preference = choice; },
+    rttForOrigin(origin) { return origin === 'n' ? 52 : null; },
+    async confirmDesktopSwitch(node, allowed, ask) {
+      if (allowed() && await ask() && allowed()) return { node, authorization: {} };
+    },
+  };
+  const f = desktop({}, true, { ...system, relayRegions, showAppToast: text => notices.push(text) });
+  const stage = f.stage;
+  stage.store.desktopReachable = () => true;
+  stage.store.hostConnectionGeneration = () => 1;
+  stage.viewer.allowsNodes = () => true;
+  stage.viewer.switchNode = (target, save, sameSession) => { starts.push({ target, save, sameSession }); return true; };
+  stage.choices.node = route === 'rdRelay' ? old : undefined;
+  stage.regions = { relayOn: true, officialOnly: false, rdNodes: relayRegions.nodes, preference: 'auto' };
+  stage.onRetry = user => { assert.equal(user, false); };
+  f.live({ route });
+  f.see().controls.onPanel();
+  const { RemoteDesktopPanel } = load('components/RemoteDesktopPanel.ets', {
+    ...parts, ...load('yuyu/RemoteDesktopStrings.ets'),
+  });
+  const panel = open(RemoteDesktopPanel, f.see().panel);
+  const press = (page, label) => {
+    const action = controls(page).find(item => item.label.includes(label));
+    assert.ok(action, 'missing action ' + label);
+    action.press();
+  };
+  return { ...f, old, next, relayRegions, saved, starts, notices, panel, press };
+}
+
+test('the voice tile is only available on a supported, live, controlled picture', () => {
+  const { panel, live, see, stage } = switching();
+  assert.match(textOn(panel), /Voice input/);
+  stage.language = 'zh-CN';
+  Object.assign(panel, see().panel);
+  assert.match(textOn(panel), /说话/);
+  for (const next of [{ control: false }, { phase: 'opening' }, { askingHost: true }, { screenLocked: true }]) {
+    live(next);
+    Object.assign(panel, see().panel);
+    assert.doesNotMatch(textOn(panel), /说话/);
+  }
+  assert.doesNotMatch(textOn(switching('direct', { supportsVoiceInput: () => false }).panel), /Voice input/);
+});
+
+test('view-only and locked pictures allow switching nodes without enabling voice input', async () => {
+  for (const state of [{ control: false }, { screenLocked: true }]) {
+    const { live, see, panel, press, stage, starts, next } = switching();
+    live({ route: 'rdRelay', ...state });
+    Object.assign(panel, see().panel);
+    assert.doesNotMatch(textOn(panel), /Voice input/);
+    press(panel, 'Switch node');
+    press(panel, 'South');
+    press(stage, 'Use node');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(starts[0].target.node, next);
+  }
+});
+
+async function dictating(t, { cloud = false, offline = true } = {}) {
+  const backSteps = new BackSteps();
+  const events = [], heard = [], writes = [], logs = [], engines = [];
+  const storage = { foreground: true, inactive: false, security: { locked: false }, cloud };
+  const watchers = new Set();
+  const voiceVault = {
+    revision: 1, load: () => ({ selected: storage.cloud }),
+    watch(stop) { watchers.add(stop); return () => watchers.delete(stop); },
+    invalidate() { this.revision++; watchers.forEach(stop => stop()); storage.cloud = false; },
+  };
+  class Engine {
+    start(listener) { engines.push(this.constructor.name); heard.push(listener); listener.started(); }
+    finish() { events.push('finish'); }
+    cancel() { events.push('cancel'); }
+    shutdown() { events.push('shutdown'); }
+  }
+  class Volcengine extends Engine {}
+  class System extends Engine {}
+  let callChanged;
+  const system = {
+    backSteps, VoiceInputController, voiceText, voiceFailure, supportsVoiceInput: () => offline,
+    VOLCENGINE_SELECTED: 'cloud', voiceVault, VolcengineVoiceInput: Volcengine,
+    emptySecuritySnapshot: () => ({ locked: false }), requestMicrophone: async () => true,
+    HOST_FOREGROUND_KEY: 'foreground', APP_INACTIVE_PRIVACY_KEY: 'inactive', SECURITY_LOCK_STATE_KEY: 'security',
+    AppStorage: { get: key => storage[key] },
+    commonEventManager: { Support: {}, createSubscriberSync: () => ({}), subscribe() {}, unsubscribe() {} },
+    canIUse: () => true, call: { TelCallState: { TEL_CALL_STATE_IDLE: 0 }, hasCallSync: () => false },
+    observer: {
+      on(name, cb) { assert.equal(name, 'callStateChangeEx'); callChanged = cb; },
+      off(name, cb) { assert.equal(cb, callChanged); callChanged = undefined; },
+    },
+    hilog: { info: (...args) => logs.push(args) },
+    createVoiceEngine: async () => new System(),
+  };
+  const f = switching('rdRelay', { ...system, ...load('components/VoiceRecordingBar.ets', system) });
+  const { stage, press, panel } = f;
+  stage.cloudVoice = cloud;
+  Object.assign(panel, f.see().panel);
+  stage.getUIContext = () => ({ getHostContext: () => ({}) });
+  stage.viewer.sendLiteralText = async (text, current) => {
+    assert.equal(current(), true);
+    writes.push(text);
+    return f.write ?? true;
+  };
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  const preview = () => {
+    heard.at(-1).result('private words', cloud);
+    heard.at(-1).complete();
+    assert.match(textOn(stage), /Preview before sending to computer/);
+  };
+  t.after(() => {
+    stage.aboutToDisappear();
+    assert.doesNotMatch(JSON.stringify([logs, f.notices, stage.info]), /private words/);
+    assert.equal(callChanged, undefined);
+    assert.equal(watchers.size, 0);
+    assert.equal(backSteps.back(), false);
+  });
+  press(panel, 'Voice input');
+  textOn(stage);
+  await settle();
+  assert.equal(heard.length, 1);
+  assert.deepEqual(engines, [cloud ? 'Volcengine' : 'System']);
+  return Object.assign(f, { events, heard, writes, preview, settle, backSteps, ring: () => callChanged(1),
+    voiceVault, engines, storage });
+}
+
+test('desktop dictation uses the selected cloud engine even without offline recognition', async t => {
+  const f = await dictating(t, { cloud: true, offline: false });
+  f.heard[0].result('first guess', true);
+  f.preview();
+  assert.equal(f.stage.preview, 'private words');
+  assert.deepEqual(f.writes, []);
+});
+
+test('switching recognition or revoking the grant stops desktop dictation and discards previews', async t => {
+  for (const cloud of [false, true]) {
+    for (const revoke of [false, true]) {
+      const f = await dictating(t, { cloud });
+      const g = await dictating(t, { cloud });
+      f.heard[0].result('partial');
+      g.preview();
+      const send = controls(g.stage).find(item => item.label === 'Send').press;
+      for (const page of [f, g]) {
+        if (revoke) page.voiceVault.invalidate();
+        else {
+          page.storage.cloud = page.stage.cloudVoice = !cloud;
+          textOn(page.stage);
+        }
+      }
+      assert.deepEqual(f.events, ['cancel', 'shutdown']);
+      f.heard[0].complete();
+      send();
+      assert.equal(f.stage.voiceStep, 0);
+      assert.equal(g.stage.voiceStep, 0);
+      assert.deepEqual([...f.writes, ...g.writes], []);
+    }
+  }
+});
+
+test('a desktop cloud error stays visible with retry, with or without partial words', async t => {
+  const f = await dictating(t, { cloud: true });
+  f.heard[0].failed('quota');
+  assert.match(textOn(f.stage), /Volcengine quota/);
+  assert.ok(!controls(f.stage).some(item => item.label === 'Send'));
+  f.press(f.stage, 'Retry');
+  assert.doesNotMatch(textOn(f.stage), /Volcengine quota/);
+  await f.settle();
+  assert.deepEqual(f.engines, ['Volcengine', 'Volcengine']);
+  f.heard[1].result('private words', true);
+  f.heard[1].failed('network');
+  assert.match(textOn(f.stage), /reach Volcengine/);
+  assert.equal(f.stage.preview, 'private words');
+  assert.equal(all(f.stage, 'TextArea').length, 1);
+  assert.deepEqual(f.writes, []);
+  f.press(f.stage, 'Cancel');
+  assert.equal(f.stage.voiceStep, 0);
+});
+
+test('unavailable cloud credentials allow retry without silently starting system recognition', async t => {
+  const f = await dictating(t, { cloud: true });
+  f.preview();
+  const load = f.voiceVault.load;
+  for (const unavailable of [() => { throw new Error('locked'); }, () => null]) {
+    f.voiceVault.load = unavailable;
+    f.press(f.stage, 'Retry');
+    textOn(f.stage);
+    assert.match(textOn(f.stage), /read voice credentials/);
+    assert.deepEqual(f.engines, ['Volcengine']);
+    assert.equal(f.stage.preview, null);
+  }
+  f.voiceVault.load = load;
+  f.press(f.stage, 'Retry');
+  textOn(f.stage);
+  await f.settle();
+  assert.deepEqual(f.engines, ['Volcengine', 'Volcengine']);
+  assert.deepEqual(f.writes, []);
+});
+
+test('recording, editing and retry are local, and a double tap sends just the reviewed text', async t => {
+  const { stage, press, see, preview, writes, settle, heard, events, sent } = await dictating(t);
+  assert.equal(see().canvas.canControl, false);
+  press(stage, 'Done');
+  preview();
+  assert.deepEqual(events, ['finish', 'shutdown']);
+  press(stage, 'Retry');
+  textOn(stage);
+  await settle();
+  assert.equal(heard.length, 2);
+  preview();
+  const edit = all(stage, 'TextArea')[0].onChange[0];
+  edit('   ');
+  assert.ok(!controls(stage).some(item => item.label === 'Send'));
+  edit('  x\n字  ');
+  assert.deepEqual([...sent, ...writes], []);
+  const send = controls(stage).find(item => item.label === 'Send').press;
+  send();
+  send();
+  await settle();
+  assert.deepEqual(writes, ['x\n字']);
+  assert.equal(all(stage, 'TextArea').length, 0);
+  assert.equal(see().canvas.canControl, true);
+});
+
+test('an unconfirmed write leaves the preview editable and never retries by itself', async t => {
+  const f = await dictating(t);
+  f.preview();
+  f.write = false;
+  f.press(f.stage, 'Send');
+  await f.settle();
+  assert.match(textOn(f.stage), /Check the computer/);
+  assert.equal(all(f.stage, 'TextArea').length, 1);
+  f.stage.language = 'zh';
+  assert.match(textOn(f.stage), /请先查看电脑/);
+  f.press(f.stage, '取消');
+  assert.equal(all(f.stage, 'TextArea').length, 0);
+  assert.deepEqual(f.writes, ['private words']);
+});
+
+test('a replaced host, session, viewer or revoked account cannot accept a preview before redraw', async t => {
+  for (const change of [s => { s.viewer = { ...s.viewer, close() {} }; }, s => { s.choices.allowed = () => false; },
+    s => { s.hostId = 'h2'; }, s => { s.store.hostConnectionGeneration = () => 2; }]) {
+    const f = await dictating(t);
+    f.preview();
+    const send = controls(f.stage).find(item => item.label === 'Send').press;
+    change(f.stage);
+    await send();
+    assert.equal(f.stage.voiceStep, 0);
+    assert.deepEqual(f.writes, []);
+  }
+});
+
+test('a late write cannot close a new recording or revive its old send button', async t => {
+  const f = await dictating(t);
+  f.preview();
+  const gate = Promise.withResolvers();
+  f.write = gate.promise;
+  const send = controls(f.stage).find(item => item.label === 'Send').press;
+  send();
+  assert.ok(!controls(f.stage).some(item => ['Retry', 'Send'].includes(item.label)));
+  f.backSteps.back();
+  f.see().controls.onPanel();
+  f.see().panel.onVoice();
+  textOn(f.stage);
+  await f.settle();
+  f.preview();
+  gate.resolve(true);
+  await f.settle();
+  send();
+  assert.deepEqual(f.writes, ['private words']);
+  assert.equal(all(f.stage, 'TextArea').length, 1);
+});
+
+for (const [name, interrupt] of [
+  ['control loss', f => f.live({ route: 'rdRelay', control: false })],
+  ['computer lock', f => f.live({ route: 'rdRelay', screenLocked: true })],
+  ['permission loss', f => f.ended('permission')],
+  ['display switch', f => f.live({ route: 'rdRelay', screen: 1 })],
+  ['opening controls', f => f.see().controls.onPanel()],
+  ['opening controls from latency', f => {
+    f.live({ route: 'rdRelay', rtt: 45 });
+    f.press(f.stage, '45 ms');
+  }],
+  ['node switch', f => f.stage.selectNode(f.next)],
+  ['reconnect', f => { f.stop(); f.stage.reopen(); f.live({ route: 'rdRelay' }); }],
+  ['other host', f => { f.stage.hostId = 'h2'; textOn(f.stage); }],
+  ['call', f => f.ring()],
+  ['cover', f => f.backSteps.notifyCover()],
+  ['app lock', f => { f.stage.security.locked = true; f.stage.checkVisibility(); }],
+  ['background', f => { f.stage.foreground = false; f.stage.checkVisibility(); }],
+  ['back', f => assert.equal(f.backSteps.back(), true)],
+  ['leave', f => f.stage.aboutToDisappear()],
+]) {
+  for (const cloud of [false, true]) {
+    test(name + ' stops ' + (cloud ? 'cloud' : 'system') + ' capture and invalidates late words and send', async t => {
+      const f = await dictating(t, { cloud });
+      const g = await dictating(t, { cloud });
+      f.heard[0].result('partial');
+      g.preview();
+      const send = controls(g.stage).find(item => item.label === 'Send').press;
+      interrupt(f);
+      interrupt(g);
+      assert.deepEqual(f.events, ['cancel', 'shutdown']);
+      f.heard[0].complete();
+      send();
+      assert.deepEqual([...f.sent, ...g.sent, ...f.writes, ...g.writes], []);
+      assert.equal(f.stage.voiceStep, 0);
+      assert.equal(g.stage.voiceStep, 0);
+    });
+  }
+}
+
+test('switching, failure and return leave no voice overlay or back step', async t => {
+  const { stage, preview, backSteps, panel, press, next, old, output, writes, settle } = await dictating(t);
+  preview();
+  const send = controls(stage).find(item => item.label === 'Send').press;
+  const check = expected => {
+    panel.onVoice();
+    send();
+    assert.match(textOn(stage), expected);
+    assert.equal(stage.voiceStep, 0);
+    assert.equal(backSteps.back(), false);
+    assert.deepEqual(writes, []);
+  };
+  const pending = stage.selectNode(next);
+  check(/Use South for Remote Desktop/);
+  press(stage, 'Use node');
+  await pending;
+  output.update({ ...new DesktopViewState(), phase: 'opening' });
+  check(/Connecting/);
+  output.update({ ...new DesktopViewState(), phase: 'stopped', issue: 'timeout', previousNode: old });
+  check(/Return to North/);
+  press(stage, 'Return to North');
+  check(/Use North for Remote Desktop/);
+  press(stage, 'Cancel');
+  await settle();
+  check(/Return to North/);
+});
+
+test('the voice card leaves the toolbar and safe edges clear with and without a keyboard', async t => {
+  const { stage, preview } = await dictating(t);
+  preview();
+  for (const [width, height, side] of [[320, 640, 0], [844, 390, 38], [1024, 768, 0]]) {
+    for (const areaHeight of [height, height - 220]) {
+      Object.assign(stage, { windowWidth: width, areaWidth: width, windowHeight: height, areaHeight, side, bottom: 24 });
+      stage.arrange();
+      const card = all(stage, 'Scroll').find(node => node.markAnchor);
+      const { x, y } = card.position[0];
+      const w = card.width[0], h = card.constraintSize[0].maxHeight;
+      assert.ok(w <= 480 && x >= side && x + w <= width - side && y <= areaHeight && y >= h);
+      assert.ok(!layout.overlaps({ x, y: y - h, width: w, height: h }, stage.plan.bar));
+    }
+  }
+});
+
+test('the node tile lists ranked nodes, latency and the actual route and follows eligibility', () => {
+  const { stage, panel, see, relayRegions, press } = switching();
+  press(panel, 'Switch node');
+  assert.match(textOn(panel), /Automatic.*South.*—.*North.*52 ms · In use/s);
+  stage.language = 'zh-CN';
+  stage.choices.node = relayRegions.nodes[0];
+  Object.assign(panel, see().panel);
+  assert.match(textOn(panel), /切换节点.*自动.*South.*— · 使用中.*North.*52 ms/s);
+  for (const settings of [{ officialOnly: true }, { relayOn: false }, { rdNodes: [] }]) {
+    const original = stage.regions;
+    stage.regions = { ...original, ...settings };
+    Object.assign(panel, see().panel);
+    assert.doesNotMatch(textOn(panel), /切换节点|South/);
+    stage.regions = original;
+  }
+  stage.viewer.allowsNodes = () => false;
+  Object.assign(panel, see().panel);
+  assert.doesNotMatch(textOn(panel), /切换节点|South/);
+});
+
+test('direct and P2P pictures keep running when choosing a preference', () => {
+  for (const route of ['direct', 'p2p']) {
+    const { panel, press, notices, saved, starts, stage } = switching(route);
+    press(panel, 'Switch node');
+    press(panel, 'South');
+    assert.deepEqual(saved, [{ kind: 'official', id: 'b' }]);
+    assert.deepEqual(notices, ['Connected directly. No node is needed.']);
+    assert.deepEqual(starts, []);
+    assert.equal(stage.info.phase, 'live');
+  }
+});
+
+test('a direct picture refreshes node grants on opening controls and rejects a stale row', () => {
+  const { stage, relayRegions, panel, press, see, saved } = switching('direct');
+  let refreshes = 0;
+  relayRegions.refreshDesktopNodes = async () => { refreshes++; };
+  relayRegions.nodes = [];
+  press(panel, 'Switch node');
+  press(panel, 'South');
+  assert.deepEqual(saved, []);
+  assert.equal(stage.info.phase, 'live');
+  see().controls.onPanel();
+  assert.equal(refreshes, 1, 'a fast direct connection may never have requested a grant');
+  assert.deepEqual(see().panel.nodes, []);
+});
+
+test('foreground refreshes the previous node before offering a switch back', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const renewed of [true, false]) {
+    const { stage, relayRegions, output, old, next, starts, press, saved } = switching();
+    const requests = [];
+    const wait = Promise.withResolvers();
+    relayRegions.refreshDesktopNodes = async previous => {
+      requests.push(previous);
+      await wait.promise;
+      relayRegions.nodes = renewed ? [old, next] : [{ ...old, pin: 'changed' }, next];
+    };
+    stage.viewer.close = issue => output.update({
+      ...new DesktopViewState(), phase: 'stopped', issue, previousNode: old,
+    });
+    stage.foreground = false;
+    stage.checkVisibility();
+    relayRegions.nodes = [];
+    stage.foreground = true;
+    stage.checkVisibility();
+    assert.deepEqual(requests, [], 'wait for the store to return to the foreground');
+    t.mock.timers.tick(0);
+    assert.deepEqual(requests, [old], 'refresh the interrupted desktop without dialing');
+    assert.doesNotMatch(textOn(stage), /Return to/);
+    wait.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(starts, []);
+    if (renewed) {
+      press(stage, 'Return to North');
+      assert.deepEqual(starts, []);
+      press(stage, 'Use node');
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(starts[0].target.node.id, old.id);
+      assert.deepEqual(saved, []);
+    } else assert.doesNotMatch(textOn(stage), /Return to/);
+  }
+});
+
+test('a switch keeps the old picture until consent and return does not overwrite the preference', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { stage, panel, press, saved, starts, old, next, ended } = switching();
+  press(panel, 'Switch node');
+  press(panel, 'Automatic');
+  assert.match(textOn(stage), /Use South for Remote Desktop/);
+  assert.equal(stage.canSendInput(), false, 'the consent prompt blocks input to the old picture');
+  assert.deepEqual(starts, []);
+  assert.equal(stage.info.phase, 'live');
+  press(stage, 'Cancel');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(stage.info.phase, 'live');
+  assert.deepEqual(starts, []);
+  assert.equal(stage.canSendInput(), true);
+  const switchNow = stage.selectNode(next);
+  press(stage, 'Use node');
+  await switchNow;
+  assert.equal(starts[0].target.node.id, 'b');
+  assert.deepEqual(saved, []);
+  ended('timeout');
+  stage.info.previousNode = old;
+  assert.match(textOn(stage), /Couldn’t switch nodes\./);
+  press(stage, 'Return to North');
+  assert.equal(starts.length, 1);
+  press(stage, 'Use node');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(starts[1].target.node.id, 'a');
+  starts[1].save();
+  assert.deepEqual(saved, []);
+});
+
+test('shared failure details omit routes without a diagnosis', () => {
+  const failure = new kit.DataLaneFailure(undefined, undefined, 'busy', 'South');
+  const lines = computerLiveDiagnosticsLines(failure, 'en');
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /South is at capacity/);
+});
+
+test('a busy switch shows only the node failure and the way back', () => {
+  const { stage, old, output } = switching();
+  const failure = new kit.DataLaneFailure('cellular', { kind: 'unsupported' }, 'busy', 'South');
+  const stopped = { ...new DesktopViewState(), phase: 'stopped', issue: 'restricted', failure };
+  output.update({ ...stopped, previousNode: old });
+  const page = textOn(stage);
+  assert.match(page, /South has no video bandwidth/);
+  assert.match(page, /Return to North/);
+  assert.doesNotMatch(page, /cellular|Peer to peer|Update|same Wi-Fi|Direct/);
+  stage.language = 'zh-CN';
+  assert.match(textOn(stage), /South 的画面带宽已满/);
+  assert.doesNotMatch(textOn(stage), /蜂窝|更新电脑|同一无线局域网/);
+  stage.language = 'en';
+  output.update(stopped);
+  assert.match(textOn(stage), /cellular.*Peer to peer.*South has no video bandwidth/s);
+});
+
+test('a new computer session invalidates both the switch and return prompts', async () => {
+  for (const returning of [true, false]) {
+    const { stage, next, old, starts, saved, press, ended } = switching();
+    let generation = 1;
+    stage.store.hostConnectionGeneration = id => {
+      assert.equal(id, 'h1');
+      return generation;
+    };
+    if (returning) {
+      ended('restricted');
+      stage.info.previousNode = old;
+    }
+    const choose = () => stage.selectNode(returning ? old : next, returning);
+    const pending = choose();
+    generation++;
+    press(stage, 'Use node');
+    await pending;
+    assert.equal(starts.length, 0, 'a previous session cannot approve this connection');
+    assert.deepEqual(saved, []);
+    const fresh = choose();
+    assert.match(textOn(stage), /Use (North|South) for Remote Desktop/);
+    press(stage, 'Use node');
+    await fresh;
+    assert.equal(starts.length, 1);
+    assert.equal(starts[0].sameSession(), true);
+    generation++;
+    assert.equal(starts[0].sameSession(), false);
+  }
+});
+
+test('the same node saves immediately and withdrawal during a switch leaves the old picture', async () => {
+  const { stage, next, old, starts, saved, relayRegions, press, notices } = switching();
+  await stage.selectNode(old);
+  assert.deepEqual(saved, [{ kind: 'official', id: 'a' }]);
+  const pending = stage.selectNode(next);
+  relayRegions.nodes = [old];
+  press(stage, 'Use node');
+  await pending;
+  assert.equal(stage.info.phase, 'live');
+  assert.deepEqual(starts, []);
+  assert.deepEqual(notices, ['Couldn’t switch nodes.']);
+  assert.equal(saved.length, 1);
+  await stage.selectNode();
+  assert.deepEqual(saved.at(-1), { kind: 'auto' });
+});
+
+test('a late answer or frame never changes a newer choice', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { stage, next, notices, starts, saved, relayRegions, press } = switching();
+  const prompt = stage.selectNode(next);
+  t.mock.timers.tick(120000);
+  await prompt;
+  assert.deepEqual(starts, []);
+  assert.deepEqual(notices, ['Couldn’t switch nodes.']);
+  const again = stage.selectNode(next);
+  press(stage, 'Use node');
+  await again;
+  relayRegions.preference = { kind: 'official', id: 'a' };
+  starts[0].save();
+  assert.deepEqual(saved, []);
+});
+
+function pastePanel() {
+  const pastes = [], notices = [];
+  const phone = { reads: 0, shareOption: 2, text: 'one\ntwo' };
+  const system = {
+    PasteButtonOnClickResult: { SUCCESS: 1 },
+    pasteboard: {
+      MIMETYPE_TEXT_PLAIN: 'text/plain',
+      ShareOption: { INAPP: 0, LOCALDEVICE: 1, CROSSDEVICE: 2 },
+      getSystemPasteboard: () => ({
+        async getData() {
+          phone.reads++;
+          if (phone.blocked) throw new Error('unavailable');
+          return {
+            hasType: type => type === 'text/plain' && !!phone.text,
+            getPrimaryText: () => phone.text,
+            getProperty: () => ({ shareOption: phone.shareOption }),
+          };
+        },
+      }),
+    },
+    showAppToast: message => notices.push(message),
+  };
+  const f = desktop({}, true, system);
+  f.stage.viewer.paste = (platform, read) => pastes.push({ platform, held: read(() => true) });
+  const { RemoteDesktopPanel } = load('components/RemoteDesktopPanel.ets', {
+    ...parts, ...system, ...load('yuyu/RemoteDesktopStrings.ets'),
+  });
+  f.see().controls.onPanel();
+  const panel = open(RemoteDesktopPanel, f.see().panel);
+  const tap = result => all(panel, 'PasteButton')[0].onClick[0]({}, result);
+  return { f, panel, phone, pastes, notices, tap };
+}
+
+test('only an authorized PasteButton tap reads text and passes the device sharing policy to the viewer', async () => {
+  const { f, panel, phone, pastes, tap } = pastePanel();
+  textOn(panel);
+  tap(0);
+  assert.equal(phone.reads, 0);
+  for (const option of [2, 1, 0, undefined]) {
+    phone.shareOption = option;
+    tap(1);
+    assert.equal(pastes.length, phone.reads);
+    const paste = pastes.at(-1);
+    assert.equal(paste.platform, 'darwin');
+    assert.deepEqual(await paste.held, { text: 'one\ntwo', shareable: option === 2 });
+  }
+  assert.equal(phone.reads, 4);
+  assert.deepEqual(f.sent, []);
+  f.live({ control: false });
+  tap(1);
+  assert.equal(phone.reads, 4);
+});
+
+test('an empty, failed or dismissed paste never hands text to the desktop', async () => {
+  const { panel, phone, pastes, notices, tap } = pastePanel();
+  phone.text = '';
+  tap(1);
+  assert.equal(pastes.length, 1);
+  assert.equal(await pastes[0].held, undefined);
+  phone.blocked = true;
+  tap(1);
+  assert.equal(await pastes[1].held, undefined);
+  assert.equal(notices.length, 2);
+  phone.blocked = false;
+  phone.text = 'late';
+  tap(1);
+  panel.aboutToDisappear();
+  assert.equal(await pastes[2].held, undefined);
+});
+
+test('a timed-out paste uses the existing paste failure message in the current language', () => {
+  const notices = [];
+  const f = desktop({}, true, { showAppToast: message => notices.push(message) });
+  f.output.clipboardNotice('readFailed');
+  f.stage.language = 'zh-CN';
+  f.output.clipboardNotice('readFailed');
+  const { desktopControlsStrings } = load('yuyu/RemoteDesktopStrings.ets');
+  assert.deepEqual(notices, ['en', 'zh-CN'].map(lang => desktopControlsStrings(lang).pasteFailed));
 });

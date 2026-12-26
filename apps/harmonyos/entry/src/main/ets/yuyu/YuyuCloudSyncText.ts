@@ -121,7 +121,7 @@ export function syncDetail(state: HostConfigSyncState, language: string): string
       : 'The cloud content has a new recovery code. Enter it on the computer.';
   }
   if (state.status === 'pro_required') {
-    return zh ? '现在的账号套餐不能使用云同步。' : 'The current account plan does not include cloud sync.';
+    return zh ? '当前账号不支持云同步。' : 'The current account plan does not include cloud sync.';
   }
   return state.error ?? '';
 }

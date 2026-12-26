@@ -1,5 +1,5 @@
 import { createHmac, generateKeyPairSync, randomBytes } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { utils as sshUtils } from 'ssh2'
@@ -142,6 +142,44 @@ describe('ssh-known-hosts', () => {
       expectedInUserFile: true,
     })
   })
+
+  it('requires readable host files and accepts missing files', async () => {
+    const kettuFile = sshKnownHostsFile(dir)
+    const hostPattern = 'example.test'
+    const key = makeTestPublicKey()
+    const userFiles = [path.join(dir, 'known_hosts')]
+    const options = { hostPattern, userFiles, kettuFile }
+    await expect(evaluateKnownHostsTrust(options)).resolves.toMatchObject({ status: 'unknown' })
+    await writeFile(kettuFile, `${hostPattern} ${key.algorithm} ${key.base64}\n`)
+    await expect(evaluateKnownHostsTrust(options)).resolves.toMatchObject({ status: 'trusted' })
+    await mkdir(userFiles[0]!)
+    await expect(evaluateKnownHostsTrust(options)).rejects.toThrow(/known_hosts/)
+    await expect(buildEffectiveKnownHostsFiles({ ...options, runtimeDir: dir })).rejects.toThrow(
+      /known_hosts/,
+    )
+  })
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'preserves the saved host file on a read error',
+    async () => {
+      const file = sshKnownHostsFile(dir)
+      const key = makeTestPublicKey()
+      const original = `example.test ${key.algorithm} ${key.base64}\n`
+      await writeFile(file, original, { mode: 0o200 })
+      try {
+        await expect(
+          upsertYuyuKnownHost(file, {
+            hostPattern: 'other.test',
+            algorithm: key.algorithm,
+            publicKeyBase64: key.base64,
+          }),
+        ).rejects.toThrow(/EACCES/)
+      } finally {
+        await chmod(file, 0o600)
+      }
+      expect(await readFile(file, 'utf8')).toBe(original)
+    },
+  )
 
   it('writes and replaces entries in Kettu known_hosts with 0600 permissions without touching user known_hosts', async () => {
     const key1 = makeTestPublicKey()

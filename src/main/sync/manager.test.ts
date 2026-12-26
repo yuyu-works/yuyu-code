@@ -1091,7 +1091,7 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
 
     const githubSkillId = 'github:GaryLee271/agent-skills/skills/project-orchestration'
     const longGithubUrl = `https://github.com/KettuAI/${'very-long-plugin-repository-name-'.repeat(4)}end`
-    const longPluginLogicalId = `github:${longGithubUrl}`
+    const longPluginLogicalId = `github:${longGithubUrl.toLowerCase()}`
     const unicodeCmdLogicalId = 'command:中文 空格'
     const dotdotWfId = 'release..v2'
     const safeThemeId = 'nord'
@@ -1212,7 +1212,7 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
     expect(adapterB.skillRefs.get(`ref:${githubSkillId}`)?.id).toBe(githubSkillId)
     expect(adapterB.plugins.get(longPluginLogicalId)?.source).toEqual({
       kind: 'github',
-      url: longGithubUrl,
+      url: longGithubUrl.toLowerCase(),
     })
     expect(adapterB.commandsRoles.get(unicodeCmdLogicalId)?.content).toBe('# Unicode command')
     expect(adapterB.workflows.get(dotdotWfId)?.id).toBe(dotdotWfId)

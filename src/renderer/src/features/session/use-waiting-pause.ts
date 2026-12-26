@@ -26,6 +26,27 @@ export function answerKeyOf(sessionId: string, entry: ThreadEntry): string {
   return suggestion ? suggestionKey(suggestion) : entryKey(sessionId, entry.id)
 }
 
+/**
+ * Content fingerprint for waiting cards that can mutate in place under the same entry id when
+ * folder configuration changes (`project_mcp` / `project_hooks`).
+ */
+export function waitingEntryRevision(entry: ThreadEntry): string | null {
+  if (entry.kind === 'project_mcp') {
+    return JSON.stringify({
+      servers: entry.servers,
+      items: entry.items ?? [],
+      files: entry.files ?? [],
+      selfRun: entry.selfRun ?? [],
+      folderTrust: entry.folderTrust === true,
+      instructions: entry.instructions === true,
+    })
+  }
+  if (entry.kind === 'project_hooks') {
+    return JSON.stringify(entry.hooks)
+  }
+  return null
+}
+
 function titleOf(sessionId: string, entry: ThreadEntry): string {
   const suggestion = entry.kind === 'tool' ? cardIdOf(entry) : null
   if (suggestion) {
@@ -48,17 +69,38 @@ export function useWaitingPause(sessionId: string, root: RefObject<HTMLElement |
   useLayoutEffect(() => {
     const stateOf = () => useThreadsStore.getState().replicas[sessionId]?.state
     const keysOf = (entries: ThreadEntry[]) => entries.map((entry) => answerKeyOf(sessionId, entry))
+    const revisionsOf = (entries: ThreadEntry[]) => {
+      const map = new Map<string, string>()
+      for (const entry of entries) {
+        const rev = waitingEntryRevision(entry)
+        if (rev !== null) map.set(answerKeyOf(sessionId, entry), rev)
+      }
+      return map
+    }
     let state = stateOf()
-    let before = keysOf(waitingEntries(sessionId))
+    const initial = waitingEntries(sessionId)
+    let before = keysOf(initial)
+    let beforeRevs = revisionsOf(initial)
     const check = () => {
       state = stateOf()
       const entries = waitingEntries(sessionId)
       if (entries.length === 0 && before.length === 0) return
       const after = keysOf(entries)
+      const afterRevs = revisionsOf(entries)
       const moved = movedElsewhere(before, after, isOwnAnswer)
+      const mutatedClicks = [...afterRevs].some(
+        ([key, rev]) => beforeRevs.has(key) && beforeRevs.get(key) !== rev,
+      )
+      const firstKey = after[0]
+      const mutatedKeys =
+        firstKey !== undefined &&
+        beforeRevs.has(firstKey) &&
+        afterRevs.has(firstKey) &&
+        beforeRevs.get(firstKey) !== afterRevs.get(firstKey)
       before = after
-      if (moved.clicks) clicks.start(root.current)
-      if (!moved.keys) return
+      beforeRevs = afterRevs
+      if (moved.clicks || mutatedClicks) clicks.start(root.current)
+      if (!moved.keys && !mutatedKeys) return
       keys.start(null)
       keys.say(titleOf(sessionId, entries[0]!))
     }

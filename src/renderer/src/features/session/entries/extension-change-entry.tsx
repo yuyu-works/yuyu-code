@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   ArrowDown01Icon,
   ArrowRight01Icon,
@@ -12,7 +12,10 @@ import {
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
+import { ConsentText, ServerInputNotes } from '@renderer/features/marketplace/plugin-allowances'
+import { RequestFoldsContext, useCardRequestFolds } from './request-folds'
 import { Trans } from '@renderer/components/trans'
+import { markHidden } from '@shared/hidden-text'
 import { describePermission } from '@shared/plugins'
 import { partsOf } from '@shared/yuyu/shown-parts'
 import type {
@@ -39,7 +42,9 @@ import { hostScope, LOCAL_SCOPE } from '@renderer/stores/host-scope'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
 import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { useEntry, useEntryAnimation } from '../use-thread'
+import { hasMarkedHidden } from './approval-text'
 import { revealWaiting } from './helpers'
+import { HiddenTextNotice } from './tool-parts'
 import { useSessionHost } from './session-host'
 import { useAnswering } from './use-answering'
 
@@ -194,14 +199,14 @@ function InstallRows({
   hostId: string | null
 }) {
   const { t } = useTranslation(['session', 'marketplace'])
-  const rows: { label: string; value: string; mono?: boolean }[] = [
+  const rows: { label: string; value: ReactNode; mono?: boolean }[] = [
     {
       label: t('session:extensionChange.name'),
-      value: `${install.title} · ${t(`session:extensionChange.kind_${install.kind}`)}`,
+      value: `${markHidden(install.title)} · ${t(`session:extensionChange.kind_${install.kind}`)}`,
     },
     {
       label: t('session:extensionChange.source'),
-      value: `${install.sourceLabel} · ${t(`session:extensionChange.trust_${install.trust}`)}`,
+      value: `${markHidden(install.sourceLabel)} · ${t(`session:extensionChange.trust_${install.trust}`)}`,
       mono: install.sourceKind === 'github' || install.sourceKind === 'local',
     },
   ]
@@ -221,14 +226,14 @@ function InstallRows({
     if (added && install.title !== install.name) {
       rows.push({
         label: t('session:extensionChange.installsAs'),
-        value: install.name,
+        value: markHidden(install.name),
         mono: true,
       })
     }
     rows.push({
       label: t('session:extensionChange.agents'),
       value: bot
-        ? bot.name
+        ? markHidden(bot.name)
         : !install.agents || install.agents === 'all'
           ? t('session:mcpChange.everyAgent')
           : install.agents.map((id) => agentName(id, hostId)).join(', '),
@@ -269,8 +274,13 @@ function InstallRows({
     if (install.servers && install.servers.length > 0) {
       for (const server of install.servers) {
         rows.push({
-          label: t('session:extensionChange.mcpServer', { name: server.name }),
-          value: server.runs,
+          label: t('session:extensionChange.mcpServer', { name: markHidden(server.name) }),
+          value: (
+            <span className="min-w-0">
+              <ConsentText text={server.runs} />
+              <ServerInputNotes server={server} />
+            </span>
+          ),
           mono: true,
         })
       }
@@ -293,7 +303,7 @@ function InstallRows({
   if (install.allowedTools && install.allowedTools.length > 0) {
     rows.push({
       label: t('session:extensionChange.allowedTools'),
-      value: install.allowedTools.join(', '),
+      value: install.allowedTools.map(markHidden).join(', '),
       mono: true,
     })
   }
@@ -341,7 +351,11 @@ function InstallRows({
 function SwitchRows({ items }: { items: ExtensionSwitchItem[] }) {
   const { t } = useTranslation('session')
   const formatValue = (value: string | boolean) =>
-    typeof value === 'boolean' ? (value ? t('mcpChange.on') : t('mcpChange.off')) : value
+    typeof value === 'boolean'
+      ? value
+        ? t('mcpChange.on')
+        : t('mcpChange.off')
+      : markHidden(value)
   return (
     <ul className="ks-settings-rows" aria-label={t('extensionChange.rows')} data-selectable="">
       {items.map((item, index) => (
@@ -352,8 +366,8 @@ function SwitchRows({ items }: { items: ExtensionSwitchItem[] }) {
                 {t(`extensionChange.kind_${item.kind}`)} ›{' '}
               </span>
               {item.field === 'agents'
-                ? t('extensionChange.itemAgents', { name: item.title })
-                : item.title}
+                ? t('extensionChange.itemAgents', { name: markHidden(item.title) })
+                : markHidden(item.title)}
             </span>
             <span className="ks-settings-rows__value">
               <del>{formatValue(item.from)}</del>
@@ -385,6 +399,7 @@ function ExtensionCard({
   const { hostId, name } = useSessionHost(sessionId)
   const card = useRef<HTMLDivElement>(null)
   const [doing, setDoing] = useState(false)
+  const folds = useCardRequestFolds()
 
   useEffect(() => {
     revealWaiting(card.current)
@@ -392,6 +407,7 @@ function ExtensionCard({
 
   const answer = async (decision: 'confirm' | 'decline'): Promise<void> => {
     if (away || answering !== null || doing) return
+    if (decision === 'confirm' && folds.interceptAllow(true)) return
     const focused = containsActiveElement(card.current)
     const shown = decision === 'confirm' ? partsOf(entry) : []
     const sent = await send(decision, () =>
@@ -422,8 +438,22 @@ function ExtensionCard({
   const where = name !== null ? 'Other' : isMac ? 'Mac' : 'Computer'
   const who = t(`extensionChange.who${where}_${isInstall ? 'install' : 'switch'}`, {
     agent: asker,
-    ...(name !== null ? { computer: name } : {}),
+    ...(name !== null ? { computer: markHidden(name) } : {}),
   })
+  const hiddenDetected = hasMarkedHidden(
+    name,
+    entry.bot?.name,
+    install?.title,
+    install?.name,
+    install?.sourceLabel,
+    ...(install?.servers?.flatMap((server) => [server.name, server.runs]) ?? []),
+    ...(install?.allowedTools ?? []),
+    ...entry.items.flatMap((item) => [
+      item.title,
+      typeof item.from === 'string' ? item.from : null,
+      typeof item.to === 'string' ? item.to : null,
+    ]),
+  )
   const title = isInstall
     ? t(`extensionChange.title_install_${install?.kind ?? 'plugin'}`)
     : t('extensionChange.title_switch')
@@ -443,6 +473,7 @@ function ExtensionCard({
           risk="risky"
           scopes={['once']}
           decision={null}
+          onAllowIntercept={() => folds.interceptAllow(true)}
           onDecisionChange={(next) => {
             if (next) void answer(next.allow ? 'confirm' : 'decline')
           }}
@@ -479,8 +510,11 @@ function ExtensionCard({
             ),
           }}
         >
+          {hiddenDetected && <HiddenTextNotice />}
           {isInstall && install ? (
-            <InstallRows install={install} bot={entry.bot} hostId={hostId} />
+            <RequestFoldsContext value={folds}>
+              <InstallRows install={install} bot={entry.bot} hostId={hostId} />
+            </RequestFoldsContext>
           ) : (
             <SwitchRows items={entry.items} />
           )}
@@ -499,8 +533,8 @@ function useNotes(entry: Entry, computer: string | null): string[] {
   const { t } = useTranslation('session')
   const outcome = entry.outcome!
   return [
-    computer,
-    entry.device ? t('settingsChange.answeredOn', { device: entry.device.name }) : null,
+    computer && markHidden(computer),
+    entry.device ? t('settingsChange.answeredOn', { device: markHidden(entry.device.name) }) : null,
     outcome.kind === 'done' && outcome.needsSetup && outcome.needsSetup.length > 0
       ? t('extensionChange.needsSetup')
       : null,

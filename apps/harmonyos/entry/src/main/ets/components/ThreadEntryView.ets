@@ -165,7 +165,6 @@ export struct ThreadEntryView {
   threadRefs?: ThreadRefDirectory;
   onOpenMedia?: (item: MediaItem) => void;
   onOpenSession?: (fullSessionId: string) => void;
-  onOpenPullRequestUrl?: (url: string) => void;
   onRetryNotice: () => void = () => {};
   onResumeNotice: () => void = () => {};
   onSwitchAgentNotice: () => void = () => {};
@@ -306,6 +305,7 @@ export struct ThreadEntryView {
           MarkdownText({
             blocks: this.row.markdown,
             user: true,
+            threadRefs: this.threadRefs,
             palette: this.palette,
             language: this.strings.language,
             textSizeIndex: this.textSizeIndex,
@@ -423,7 +423,7 @@ export struct ThreadEntryView {
           palette: this.palette,
           language: this.strings.language,
           textSizeIndex: this.textSizeIndex,
-          onOpenPullRequestUrl: this.onOpenPullRequestUrl,
+          threadRefs: this.threadRefs,
         });
       } else if (this.row.entries[0].kind === 'control_note' && this.row.entries[0].controlNote !== undefined) {
         ControlNoteDivider({
@@ -780,6 +780,8 @@ export struct StoreThreadEntryView {
       } else if (this.row.entries[0].kind === 'extension_change' && this.row.entries[0].extensionChange !== undefined) {
         ExtensionChangeCard({
           entry: this.row.entries[0].extensionChange,
+          undoState: this.store.extensionUndoState(this.sessionId, this.row.entries[0].extensionChange.id),
+          onUndo: (entryId: string): Promise<void> => this.store.undoExtensionChange(this.sessionId, entryId),
           online: this.online,
           answersInDock: this.answersInDock,
           dismissed: this.store.isExtensionChangeDismissed(this.sessionId, this.row.entries[0].extensionChange.id),

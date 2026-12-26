@@ -4,6 +4,46 @@ import Foundation
 // days, the chosen range, and the figures, trend, heatmap and breakdowns summed from the host's
 // per-day rows. Times are milliseconds since 1970.
 
+/// Resolve the symbols once for the whole page, including rows showing just one currency.
+public struct UsageCurrencySymbols: Hashable, Sendable {
+  private var qualified: [String: String] = [:]
+
+  public init(_ currencies: [String] = []) {
+    let codes = Set(currencies.map { $0.isEmpty ? "USD" : $0.uppercased() })
+    guard codes.count > 1 else { return }
+    let groups = Dictionary(grouping: codes) { code in
+      switch code {
+      case "CNY", "JPY": "¥"
+      case "USD", "CAD": "$"
+      default: Self.narrow(code, locale: Locale(identifier: "en_US"))
+      }
+    }
+    for (symbol, group) in groups where group.count > 1 {
+      for code in group {
+        qualified[code] = String(code.prefix(2)) + symbol
+      }
+    }
+  }
+
+  private static func narrow(_ code: String, locale: Locale) -> String {
+    0.formatted(.currency(code: code).presentation(.narrow).precision(.fractionLength(0)).locale(locale))
+      .replacing("0", with: "").trimmingCharacters(in: .whitespaces)
+  }
+
+  public func qualifiedSymbol(_ code: String) -> String? { qualified[code.uppercased()] }
+
+  public func symbol(_ code: String, locale: Locale = .current) -> String {
+    qualifiedSymbol(code) ?? Self.narrow(code, locale: locale)
+  }
+
+  public func amount(_ value: Double, _ code: String, digits: Int, locale: Locale = .current) -> String {
+    let text = value.formatted(
+      .currency(code: code).presentation(.narrow).precision(.fractionLength(digits)).locale(locale))
+    guard let sign = qualifiedSymbol(code) else { return text }
+    return text.replacing(Self.narrow(code, locale: locale), with: sign)
+  }
+}
+
 /// Which numbers the page counts: the logs where they are on, or Kettu's record alone.
 public enum UsageScope: String, Codable, Sendable {
   case computer, kettu

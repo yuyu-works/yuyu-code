@@ -14,6 +14,7 @@ import {
   shouldBlurFieldOnEscape,
   type ImeCompositionGuard,
 } from '@shared/ime-guard'
+import { markHidden } from '@shared/hidden-text'
 import type { FormField, FormValues, PendingElicitation, ToolEntry } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -32,6 +33,8 @@ import { useFindRevealNonce } from '@renderer/stores/find'
 import { SettingSelect } from '@renderer/features/settings/controls'
 import { openLinkIn } from '../open-link'
 import { respondToPermission, respondWithValues } from './helpers'
+import { hasMarkedHidden, hasMarkedHiddenLines, markHiddenLines } from './approval-text'
+import { HiddenTextNotice } from './tool-parts'
 import { useAnswering } from './use-answering'
 
 /** Up to this many choices sit side by side as segments; more go in a list. */
@@ -213,7 +216,10 @@ function FieldControl({
             aria-label={field.title}
             value={typeof value === 'string' ? value : ''}
             onChange={(next) => onChange(next)}
-            segments={field.choices.map((choice) => ({ value: choice.value, label: choice.label }))}
+            segments={field.choices.map((choice) => ({
+              value: choice.value,
+              label: markHidden(choice.label),
+            }))}
             className="self-start"
           />
         )
@@ -222,7 +228,10 @@ function FieldControl({
         <SettingSelect
           label={field.title}
           value={typeof value === 'string' ? value : ''}
-          options={field.choices.map((choice) => ({ value: choice.value, label: choice.label }))}
+          options={field.choices.map((choice) => ({
+            value: choice.value,
+            label: markHidden(choice.label),
+          }))}
           disabled={disabled}
           onChange={(next) => onChange(next)}
           className="w-56"
@@ -243,7 +252,7 @@ function FieldControl({
                   )
                 }
               />
-              {choice.label}
+              {markHidden(choice.label)}
             </label>
           ))}
         </div>
@@ -396,7 +405,7 @@ function FormCard({
         >
           <ApprovalCard
             className="ks-plan"
-            title={request.server}
+            title={markHidden(request.server)}
             description={t('elicitation.inAgent', { agent: agentName })}
             icon={<Icon icon={Plug01Icon} size={15} />}
             label={t('question.asksYou')}
@@ -414,9 +423,22 @@ function FormCard({
             onDeny={declineIt}
             preview={
               <div className="ks-plan__preview" data-search-body="">
+                {(hasMarkedHidden(
+                  request.server,
+                  ...request.fields.flatMap((field) => [
+                    field.title,
+                    ...(field.type === 'choice' || field.type === 'choices'
+                      ? field.choices.map((choice) => choice.label)
+                      : []),
+                  ]),
+                ) ||
+                  hasMarkedHiddenLines(
+                    request.message,
+                    ...request.fields.map((field) => field.description),
+                  )) && <HiddenTextNotice />}
                 {request.message && (
                   <p data-selectable="" className="ks-form__message">
-                    {request.message}
+                    {markHiddenLines(request.message)}
                   </p>
                 )}
                 <div className="ks-form">
@@ -425,7 +447,7 @@ function FormCard({
                     return (
                       <div key={field.key} className="contents">
                         <span className="ks-form__label">
-                          {field.title}
+                          {markHidden(field.title)}
                           {!field.required && field.type !== 'boolean' && (
                             <span>{t('elicitation.optional')}</span>
                           )}
@@ -439,7 +461,9 @@ function FormCard({
                             onChange={(value) => setDraft((d) => ({ ...d, [field.key]: value }))}
                           />
                           {field.description && (
-                            <span className="ks-form__hint">{field.description}</span>
+                            <span className="ks-form__hint">
+                              {markHiddenLines(field.description)}
+                            </span>
                           )}
                           {shown && <span className="ks-form__error">{shown}</span>}
                         </div>
@@ -448,7 +472,7 @@ function FormCard({
                   })}
                 </div>
                 <span className="ks-plan__label">
-                  {t('elicitation.sentTo', { server: request.server })}
+                  {t('elicitation.sentTo', { server: markHidden(request.server) })}
                 </span>
               </div>
             }
@@ -504,11 +528,11 @@ function LinkCard({
       <ProtectedSurface surface="permission" scope="thread" elevated>
         <ApprovalCard
           className="ks-plan"
-          title={request.server}
+          title={markHidden(request.server)}
           description={t('elicitation.inAgent', { agent: agentName })}
           icon={<Icon icon={Plug01Icon} size={15} />}
           label={t('question.asksYou')}
-          approveLabel={t('elicitation.open', { site })}
+          approveLabel={t('elicitation.open', { site: markHidden(site) })}
           denyLabel={t('elicitation.decline')}
           allowAlways={false}
           actionsDisabled={busy}
@@ -526,16 +550,18 @@ function LinkCard({
           }}
           preview={
             <div className="ks-plan__preview" data-search-body="">
+              {(hasMarkedHidden(request.server, request.url, site) ||
+                hasMarkedHiddenLines(request.message)) && <HiddenTextNotice />}
               {request.message && (
                 <p data-selectable="" className="ks-form__message">
-                  {request.message}
+                  {markHiddenLines(request.message)}
                 </p>
               )}
               <div className="ks-link">
                 <Icon icon={Globe02Icon} size={16} />
                 <span className="ks-link__text">
-                  <b>{site}</b>
-                  <span data-selectable="">{request.url}</span>
+                  <b>{markHidden(site)}</b>
+                  <span data-selectable="">{markHidden(request.url)}</span>
                 </span>
               </div>
               <span className="ks-plan__label">{t('elicitation.opensInBrowser')}</span>

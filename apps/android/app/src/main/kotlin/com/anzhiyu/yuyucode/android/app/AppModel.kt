@@ -529,6 +529,12 @@ class AppModel(val context: Context) {
     val accountService: AccountService get() = activeScope.accountService
     val account: YuyuAccount get() = activeScope.account
     val regions: RelayRegionService get() = activeScope.regions
+    @Volatile
+    private var lastCellularOnly: Boolean? = null
+        set(value) {
+            field = value
+            regions.cellularOnly = value
+        }
     private val peerSystem: P2PPeerSystem = WebRtcPeerSystem(context.applicationContext) {
         if (currentInstancePolicy().allowPublicStun) regions.stunServers() else emptyList()
     }
@@ -670,9 +676,9 @@ class AppModel(val context: Context) {
         notifications.ensureChannels()
         wireNotificationQuickAnswer()
         wireLiveUpdatesHooks()
+        observeNetworkChanges()
         attachScopeObservers(activeScope)
         followActiveServer(hasJustAnswered = false)
-        observeNetworkChanges()
         observeManagedSettings()
         // 冷启动后延迟 2.5 秒静默检查 Android 新版本（6 小时内自动节流，不拖慢首屏绘制；私有实例严禁发官方更新请求）
         scope.launch {
@@ -1377,6 +1383,7 @@ class AppModel(val context: Context) {
 
         val nextScope = prepared ?: instanceManager.createScope(target)
         activeScope = nextScope
+        nextScope.regions.cellularOnly = lastCellularOnly
         nextScope.account.setForeground(foregroundState.isInForeground())
         pendingBotShareDispatcher = shareDispatcherFor(nextScope)
         // Leaving a company server also signs out of it, unseen here, so another account may be the one back on it.
@@ -1548,7 +1555,7 @@ class AppModel(val context: Context) {
                     // Use elapsedRealtime() so Doze sleep counts toward host silence detection.
                     nowMonotonicMs = { SystemClock.elapsedRealtime() },
                     peers = peerSystem,
-                ).apply { setCellularOnly(lastCellularOnly) }
+                )
                 hostModels[known.id] = HostModel(known, ch, deviceCache, this, drafts = drafts, pictures = activeScope.pictures.of(known.id))
                 // After the model listens: a computer on the same network is online within milliseconds.
                 ch.start()
@@ -1574,9 +1581,6 @@ class AppModel(val context: Context) {
 
     fun buildRelayAccess(): RemoteChannel.RelayAccess =
         activeScope.relayAccess { !_state.value.localMode && _state.value.relayEnabled }
-
-    @Volatile
-    private var lastCellularOnly: Boolean = false
 
     /** 根据当前默认网络能力判断是否处于仅蜂窝移动网络（无 Wi-Fi / 以太网 / VPN）。 */
     private fun isCellularOnlyCapabilities(caps: NetworkCapabilities?): Boolean {
@@ -1631,14 +1635,28 @@ class AppModel(val context: Context) {
     private fun handleNetworkTransition(
         decision: NetworkTransitionFilter.Decision,
         nextReadAheadNetwork: ThreadReadAhead.Network?,
+        capabilitiesKnown: Boolean = true,
     ) {
+        val previous = lastCellularOnly
+        lastCellularOnly = when {
+            decision.transition == NetworkTransitionFilter.Transition.LOST -> null
+            capabilitiesKnown -> decision.cellularOnly
+            decision.transition == NetworkTransitionFilter.Transition.NONE -> previous
+            else -> null
+        }
+        if (previous != lastCellularOnly) scope.launch {
+            val cellular = lastCellularOnly ?: return@launch
+            pairingOwners.values.forEach { it.setCellularOnly(cellular) }
+            if (decision.transition == NetworkTransitionFilter.Transition.NONE) {
+                hostModels.values.forEach { it.remote?.setCellularOnly(cellular) }
+            }
+        }
         when (readAheadNetworkTracker.onNetworkTransition(nextReadAheadNetwork, decision.transition)) {
             ReadAheadNetworkTracker.Action.NONE -> Unit
             ReadAheadNetworkTracker.Action.UPDATE_ELIGIBILITY -> scope.launch { updateReadAheadEligibility() }
             ReadAheadNetworkTracker.Action.NETWORK_CHANGED -> scope.launch { notifyReadAheadNetworkChanged() }
         }
         if (decision.transition == NetworkTransitionFilter.Transition.NONE) return
-        lastCellularOnly = decision.cellularOnly
         val recoveredOrChanged = decision.transition == NetworkTransitionFilter.Transition.RECOVERED ||
             decision.transition == NetworkTransitionFilter.Transition.CHANGED
         // ConnectivityManager 回调运行在 binder 线程，需切回主线程读取 hostModels，并在 IO 线程清理旧连接池
@@ -1656,7 +1674,7 @@ class AppModel(val context: Context) {
         }
         scope.launch {
             companyServerMonitor.checkNow()
-            hostModels.values.toList().forEach { it.remote?.networkChanged(cellularOnly = decision.cellularOnly) }
+            hostModels.values.toList().forEach { it.remote?.networkChanged(cellularOnly = lastCellularOnly) }
             if (recoveredOrChanged) {
                 if (foregroundState.isInForeground()) scope.launch { account.wake() }
                 lastAutoHealAtMs = 0L
@@ -1675,7 +1693,7 @@ class AppModel(val context: Context) {
         val initialCellular = runCatching {
             initialCapabilities?.let { isCellularOnlyCapabilities(it) } ?: false
         }.getOrDefault(false)
-        lastCellularOnly = initialCellular
+        lastCellularOnly = initialCellular.takeIf { initialCapabilities != null }
         readAheadNetworkTracker.onNetworkTransition(
             next = snapshotReadAheadNetwork(cm, initialNetwork, initialCapabilities),
             transition = NetworkTransitionFilter.Transition.NONE,
@@ -1714,8 +1732,7 @@ class AppModel(val context: Context) {
                             cellularOnly = cellular,
                             nowMs = SystemClock.elapsedRealtime(),
                         )
-                        lastCellularOnly = decision.cellularOnly
-                        handleNetworkTransition(decision, snapshotReadAheadNetwork(cm, network, caps))
+                        handleNetworkTransition(decision, snapshotReadAheadNetwork(cm, network, caps), caps != null)
                     }
 
                     override fun onLost(network: Network) {
@@ -1725,7 +1742,6 @@ class AppModel(val context: Context) {
                             cellularOnly = cellular,
                             nowMs = SystemClock.elapsedRealtime(),
                         )
-                        lastCellularOnly = decision.cellularOnly
                         val nextReadAhead = if (decision.transition == NetworkTransitionFilter.Transition.LOST) {
                             null
                         } else {
@@ -1741,7 +1757,7 @@ class AppModel(val context: Context) {
                                 readAheadNetworkTracker.current
                             }
                         }
-                        handleNetworkTransition(decision, nextReadAhead)
+                        handleNetworkTransition(decision, nextReadAhead, capabilitiesKnown = false)
                     }
 
                     override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
@@ -1752,7 +1768,6 @@ class AppModel(val context: Context) {
                             cellularOnly = cellular,
                             nowMs = SystemClock.elapsedRealtime(),
                         )
-                        lastCellularOnly = decision.cellularOnly
                         handleNetworkTransition(decision, snapshotReadAheadNetwork(cm, network, networkCapabilities))
                     }
 
@@ -1768,8 +1783,7 @@ class AppModel(val context: Context) {
                             cellularOnly = cellular,
                             nowMs = SystemClock.elapsedRealtime(),
                         )
-                        lastCellularOnly = decision.cellularOnly
-                        handleNetworkTransition(decision, snapshotReadAheadNetwork(cm, network, caps))
+                        handleNetworkTransition(decision, snapshotReadAheadNetwork(cm, network, caps), caps != null)
                     }
                 },
             )

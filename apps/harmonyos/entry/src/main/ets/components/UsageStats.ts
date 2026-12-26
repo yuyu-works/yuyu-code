@@ -1,7 +1,7 @@
 // Calendar arithmetic and aggregation shared by the native usage cards and their tests.
 
 import { emptyParts, partsTotal } from '../state/UsageTypes';
-import type { DayRange, DayUsage, HourUsage, TokenParts, UsageMetric, UsageScope, UsageSummary } from '../state/UsageTypes';
+import type { DayRange, DayUsage, HourUsage, TokenParts, UsageCurrency, UsageMetric, UsageScope, UsageSummary } from '../state/UsageTypes';
 import type { UsageCalendar } from '../state/UsageCalendar';
 
 export type UsageKind = UsageMetric | 'turns';
@@ -67,7 +67,26 @@ function safeFloatAdd(a: number, b: number): number {
   return Number.isFinite(next) ? next : left;
 }
 
+export function usageCurrencies(parts: TokenParts): UsageCurrency[] {
+  if (parts.currencies !== undefined) return parts.currencies;
+  if (!partsTotal(parts) && parts.cost === null && !parts.cacheSaved) return [];
+  return [{ currency: 'USD', cost: parts.cost, cacheSaved: parts.cacheSaved }];
+}
+
 export function addUsageParts(sum: TokenParts, parts: TokenParts): void {
+  if (sum.currencies !== undefined || parts.currencies !== undefined) {
+    const buckets = usageCurrencies(sum);
+    for (const item of usageCurrencies(parts)) {
+      const bucket = buckets.find((b: UsageCurrency): boolean => b.currency === item.currency);
+      if (bucket === undefined) {
+        buckets.push({ currency: item.currency, cost: item.cost, cacheSaved: item.cacheSaved });
+      } else {
+        if (item.cost !== null) bucket.cost = safeFloatAdd(bucket.cost ?? 0, item.cost);
+        bucket.cacheSaved = safeFloatAdd(bucket.cacheSaved, item.cacheSaved);
+      }
+    }
+    sum.currencies = buckets;
+  }
   sum.input = safeIntAdd(sum.input, parts.input);
   sum.output = safeIntAdd(sum.output, parts.output);
   sum.reasoning = safeIntAdd(sum.reasoning, parts.reasoning);

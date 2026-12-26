@@ -22,6 +22,7 @@ import {
   defaultUserKnownHostsFiles,
   evaluateKnownHostsTrust,
   formatKnownHostsHostPattern,
+  KnownHostsReadError,
   sshKnownHostsFile,
 } from '../../main/ssh-known-hosts'
 import { probeManagedSshServer } from './client-pool'
@@ -102,6 +103,7 @@ function toDraftResult(result: SshTestResult, keepTrustSource: boolean): SshDraf
     ...(result.unreachableCause ? { unreachableCause: result.unreachableCause } : {}),
     ...(result.authReason ? { authReason: result.authReason } : {}),
     ...(result.errorCode ? { errorCode: result.errorCode } : {}),
+    ...(result.jumpKey ? { jumpKey: result.jumpKey } : {}),
     ...(result.error ? { error: sanitizeSshRawError(result.error) } : {}),
     ...(result.latencyMs !== undefined ? { latencyMs: result.latencyMs } : {}),
   }
@@ -267,6 +269,13 @@ export async function probeSshDraft(
     }
   } catch (error) {
     if (signal?.aborted) return cancelled()
+    if (error instanceof KnownHostsReadError) {
+      return {
+        status: 'error',
+        errorCode: 'known_hosts_unreadable',
+        error: sanitizeSshRawError(error.detail),
+      }
+    }
     return {
       status: 'error',
       errorCode: 'unknown',

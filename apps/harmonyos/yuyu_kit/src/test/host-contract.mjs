@@ -56,7 +56,7 @@ export function closing(source, start) {
 }
 
 /** Splits at any of `separators` outside brackets and strings. Generic arguments count as brackets in types. */
-function split(source, separators, types = false) {
+export function split(source, separators, types = false) {
   const parts = [];
   let from = 0;
   for (let i = 0, angle = 0; i < source.length; i++) {

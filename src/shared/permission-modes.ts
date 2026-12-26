@@ -24,6 +24,16 @@ export const KETTU_ALLOW_SESSION_OPTION_ID = '__kettu_allow_session__'
 /** Kettu-synthesized option id for Bot-scoped persistent MCP tool authorization ("Always allow for this Bot"). */
 export const KETTU_ALLOW_BOT_MCP_OPTION_ID = '__kettu_allow_bot_mcp__'
 
+/** Removes Yuyu-reserved synthetic option IDs that an external agent must never supply. */
+export function stripReservedPermissionOptions<T extends { id: string }>(
+  options: readonly T[],
+): T[] {
+  return options.filter(
+    (option) =>
+      option.id !== KETTU_ALLOW_SESSION_OPTION_ID && option.id !== KETTU_ALLOW_BOT_MCP_OPTION_ID,
+  )
+}
+
 /** Cross-harness workflow permission tiers ordered narrow to wide (matching ModeRank 1..4). */
 export const WORKFLOW_PERMISSION_MODES = ['ask', 'accept-edits', 'auto', 'full-access'] as const
 export type WorkflowPermissionMode = (typeof WORKFLOW_PERMISSION_MODES)[number]

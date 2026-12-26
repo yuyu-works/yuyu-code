@@ -1967,7 +1967,7 @@ async function start(): Promise<void> {
     },
     onBadge: (count) => setBadgeCount(count),
     onBusy: (counts) => tray.setBusy(counts),
-    onProjects: (paths) => terminalHost.setProjects(paths),
+    onProjects: (paths, mappedRoots) => terminalHost.setProjects(paths, mappedRoots),
     onArtifactsChanged: () => sharingArtifactsChanged?.(),
     onSessionsEnded: (sessionIds) => {
       externalBrowser.endSessions(sessionIds)
@@ -2031,11 +2031,13 @@ async function start(): Promise<void> {
             undefined,
             request.allowTab,
             request.allowTarget ||
+              request.allowTabOnce ||
               request.allowUpload ||
               request.isolated ||
               request.strictOrigins !== undefined
               ? {
                   allowTarget: request.allowTarget,
+                  allowTabOnce: request.allowTabOnce,
                   allowUpload: request.allowUpload,
                   isolated: request.isolated,
                   ...(request.strictOrigins !== undefined

@@ -1,6 +1,7 @@
 // Neutral embedded Beta verification well for Settings > Updates (single-host and multi-host
 // local computer rows) plus quiet channel micro-pills for Settings and sidebar update cards.
 
+import { Badge } from '@renderer/components/ui/badge'
 import { BETA_VERIFICATION, ACCOUNT_POINTS } from '@shared/yuyu/features'
 import { useState } from 'react'
 import { Tick02Icon } from '@hugeicons/core-free-icons'
@@ -74,8 +75,9 @@ export function BetaVerificationWell() {
         <div className="k-beta-well__top">
           <div className="k-beta-well__body">
             <div className="k-beta-well__title">
-              <span className="k-dot" data-tone="new" aria-hidden="true" />
-              <span>{t('updates:beta.signedOutTitle')}</span>
+              <Badge variant="info" className="h-auto whitespace-normal">
+                {t('updates:beta.signedOutTitle')}
+              </Badge>
             </div>
             <div className="k-beta-well__meta">
               <span>{t('updates:beta.signedOutDesc')}</span>
@@ -122,12 +124,11 @@ export function BetaVerificationWell() {
         <div className="k-beta-well__top">
           <div className="k-beta-well__body">
             <div className="k-beta-well__title">
-              <span className="k-dot" data-tone={hasError ? 'warn' : 'new'} aria-hidden="true" />
-              <span>
+              <Badge variant={hasError ? 'warning' : 'info'} className="h-auto whitespace-normal">
                 {hasError
                   ? t('updates:beta.wellErrorTitle')
                   : t('updates:beta.wellInactiveTitle', { version })}
-              </span>
+              </Badge>
             </div>
             <div className="k-beta-well__meta">
               <span>
@@ -165,18 +166,16 @@ export function BetaVerificationWell() {
         <div className="k-beta-well__top">
           <div className="k-beta-well__body">
             <div className="k-beta-well__title">
-              <span
-                className="k-dot"
-                data-tone={promoted ? 'ok' : closed ? 'warn' : 'new'}
-                aria-hidden="true"
-              />
-              <span>
+              <Badge
+                variant={promoted ? 'success' : closed ? 'warning' : 'info'}
+                className="h-auto whitespace-normal"
+              >
                 {promoted
                   ? t('updates:beta.wellPromotedTitle', { version })
                   : closed
                     ? t('updates:beta.wellClosedTitle', { version })
                     : t('updates:beta.wellInactiveTitle', { version })}
-              </span>
+              </Badge>
             </div>
             <div className="k-beta-well__meta">
               <span>
@@ -354,8 +353,9 @@ export function BetaVerificationWell() {
           {myVote?.verdict === 'approve' ? (
             <>
               <div className="k-beta-well__title">
-                <span className="k-dot" data-tone="ok" aria-hidden="true" />
-                <span>{t('updates:beta.wellApprovedTitle', { version })}</span>
+                <Badge variant="success" className="h-auto whitespace-normal">
+                  {t('updates:beta.wellApprovedTitle', { version })}
+                </Badge>
                 {settlementPill}
               </div>
               <div className="k-beta-well__meta">
@@ -375,8 +375,9 @@ export function BetaVerificationWell() {
           ) : myVote?.verdict === 'block' ? (
             <>
               <div className="k-beta-well__title">
-                <span className="k-dot" data-tone="bad" aria-hidden="true" />
-                <span>{t('updates:beta.wellBlockedTitle', { version })}</span>
+                <Badge variant="error" className="h-auto whitespace-normal">
+                  {t('updates:beta.wellBlockedTitle', { version })}
+                </Badge>
                 {settlementPill}
               </div>
               <div className="k-beta-well__meta">
@@ -402,8 +403,9 @@ export function BetaVerificationWell() {
           ) : (
             <>
               <div className="k-beta-well__title">
-                <span className="k-dot" data-tone="new" aria-hidden="true" />
-                <span>{t('updates:beta.wellTitle', { version })}</span>
+                <Badge variant="info" className="h-auto whitespace-normal">
+                  {t('updates:beta.wellTitle', { version })}
+                </Badge>
                 {ACCOUNT_POINTS && maxPoints > 0 && (
                   <Pill className="k-beta-points-pill">
                     {t('updates:beta.maxPointsPill', { points: maxPoints })}

@@ -165,6 +165,8 @@ export interface RouterDeps {
   publicFetch?: typeof fetch
   /** How command servers are started and stopped, their trees recorded with the agents'. */
   processes: Omit<CommandDeps, 'quitting'>
+  /** Resolves a verified Windows mapped drive path before spawning a stdio server. */
+  resolveLaunchPath?(folder: string): Promise<string>
 }
 
 type Sdk = Awaited<ReturnType<typeof loadSdk>>
@@ -772,10 +774,14 @@ export class McpRouter {
       const maskText = mask ?? ((text: string) => text)
       let tail = ''
       if (!this.logs.includes(log)) this.logs.push(log)
+      const launchFolder = this.deps.resolveLaunchPath
+        ? await this.deps.resolveLaunchPath(folder)
+        : folder
+      if (this.closing || signal?.aborted) throw new Error('The server stopped')
       const transport = await startCommand(
         server.name,
         command,
-        folder,
+        launchFolder,
         { ...this.deps.processes, quitting: () => this.closing },
         (text) => {
           tail = (tail + text).slice(-MCP_STDERR_BYTES)

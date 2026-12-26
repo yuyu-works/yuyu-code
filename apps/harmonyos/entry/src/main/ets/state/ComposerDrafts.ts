@@ -31,6 +31,8 @@ export interface DraftOptions {
   model?: string;
   effort?: string;
   mode?: string;
+  /** Server and sign-in that chose the workflow, pace and step overrides. */
+  workflowOwner?: string;
   workflowId?: string;
   pace?: WorkflowPace;
   /** The workflow's steps that run with another agent than it says. */
@@ -44,6 +46,10 @@ export interface SessionDraft {
   held: HeldMessage[];
   attachments?: AttachmentRecord[];
   attachmentHost?: string;
+  /** Index in the private share, even after a tile is removed. Empty entries stay removed on a move. */
+  sharedFileIds?: string[];
+  /** A shared session may already exist on the computer. */
+  shareUnconfirmed?: boolean;
   refs?: ContentRefItem[];
   options?: DraftOptions;
   /** The send of what is in the box, when no answer came to it. Dropped once the box is empty. */
@@ -79,7 +85,7 @@ export function withRefs(current: ContentRefItem[], added: ContentRefItem[]): Co
 
 /** Options alone are not a draft: nothing was written that could be lost. */
 export function draftHasContent(draft: SessionDraft): boolean {
-  return !boxIsEmpty(draft) || draft.held.length > 0 || (draft.outgoing?.length ?? 0) > 0 || draft.switchTo !== undefined;
+  return draft.sharedFileIds !== undefined || !boxIsEmpty(draft) || draft.held.length > 0 || (draft.outgoing?.length ?? 0) > 0 || draft.switchTo !== undefined;
 }
 
 export function boxIsEmpty(draft: SessionDraft): boolean {
@@ -145,6 +151,7 @@ function savedOptions(value: unknown): DraftOptions | undefined {
     model: savedString(value.model),
     effort: savedString(value.effort),
     mode: savedString(value.mode),
+    workflowOwner: savedString(value.workflowOwner),
     workflowId: savedString(value.workflowId),
   };
   if (value.pace === 'quick' || value.pace === 'balanced' || value.pace === 'thorough') options.pace = value.pace;
@@ -191,6 +198,8 @@ export function decodeDraft(encoded: string): SessionDraft {
   const value = JSON.parse(encoded) as SessionDraft;
   if (!isObject(value) || typeof value.text !== 'string' || !Array.isArray(value.held) ||
     !validRecords(value.attachments) ||
+    (value.sharedFileIds !== undefined && (!Array.isArray(value.sharedFileIds) ||
+      value.sharedFileIds.some((id: string): boolean => typeof id !== 'string'))) ||
     (value.attachmentHost !== undefined && typeof value.attachmentHost !== 'string') ||
     (value.outgoing !== undefined && !Array.isArray(value.outgoing)) ||
     value.held.concat(value.outgoing ?? []).some((message: HeldMessage): boolean => !isObject(message) ||

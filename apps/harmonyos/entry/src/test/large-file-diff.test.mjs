@@ -4,6 +4,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as kit from '@yuyu/kit';
+import { blankComments, closing } from '../../../yuyu_kit/src/test/host-contract.mjs';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import { gitFileDiffNoticeText, yuyuUiCopy } from '../main/ets/yuyu/YuyuUiCopy.ts';
 
@@ -339,13 +340,17 @@ test('DiffBlock and diff pages cache gutter width, current batch, and resolved G
       1,
       `${rel} should call resolveGitFileDiffView exactly once in its diff setter, found ${calls.length}`,
     );
-    const pageBuildIdx = pageSrc.lastIndexOf('build()');
-    assert.ok(pageBuildIdx > 0, `${rel} must define build()`);
-    assert.doesNotMatch(
-      pageSrc.slice(pageBuildIdx),
-      /\bresolveGitFileDiffView\s*\(/,
-      `${rel} must not call resolveGitFileDiffView inside build()`,
-    );
+    const source = blankComments(pageSrc);
+    const builds = [...source.matchAll(/^  build\(\)\s*\{/gm)];
+    assert.ok(builds.length > 0, `${rel} must define build()`);
+    for (const build of builds) {
+      const start = build.index + build[0].length - 1;
+      assert.doesNotMatch(
+        source.slice(start, closing(source, start)),
+        /\bresolveGitFileDiffView\s*\(/,
+        `${rel} must not call resolveGitFileDiffView inside build()`,
+      );
+    }
     assert.doesNotMatch(
       pageSrc,
       /private\s+(?:selectedDiffView|resolvedDiffView)\s*\(\s*\)\s*:\s*GitFileDiffView\s*\|\s*null\s*\{[\s\S]*?resolveGitFileDiffView\s*\(/,

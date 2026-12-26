@@ -55,6 +55,10 @@ export function offlineCachedPage(cached: UsagePage, range: UsageRange): UsagePa
     }
   }
   return {
+    hostNames: cached.hostNames, hostIds: cached.hostIds,
+    cached: true,
+    // Model, project and clock rows have no day index to re-slice.
+    dailyOnly: cached.dailyOnly || targetRange.from !== cached.range.from || targetRange.to !== cached.range.to,
     calendar: cached.calendar,
     today: cached.today,
     starts: cached.starts,
@@ -456,6 +460,7 @@ export class UsageFeed {
     if (!this.active) return;
     const query = this.query();
     const found: UsagePage[] = [];
+    const contributors = new Map<UsagePage, UsageHostState>();
     let fresh: UsagePage | undefined;
     const statuses: UsageStatus[] = [];
     const hosts: UsageHostState[] = [];
@@ -490,6 +495,7 @@ export class UsageFeed {
       if (status !== null) statuses.push(status);
       hosts.push({ id: host.id, name: host.name, online: host.online, readAt: match?.readAt ?? null,
         error: this.failures.get(host.id) ?? null, status });
+      if (match !== undefined) contributors.set(match.page, hosts[hosts.length - 1]);
       used[host.id] = last?.page.summary.agents ?? [];
     }
     for (const host of this.availableHosts) {
@@ -501,6 +507,11 @@ export class UsageFeed {
       const first = fresh ?? found[0];
       const compatible = found.filter((item: UsagePage): boolean => samePage(item, first));
       page = { ...first, summary: mergeUsageSummaries(compatible.map((item: UsagePage): UsageSummary => item.summary)), hours: null };
+      const included = compatible.map((item: UsagePage): UsageHostState => contributors.get(item) as UsageHostState);
+      page.hostIds = included.map((host: UsageHostState): string => host.id);
+      page.hostNames = included.map((host: UsageHostState): string => host.name);
+      page.cached = included.some((host: UsageHostState): boolean => !host.online || host.error !== null);
+      page.dailyOnly = compatible.some((item: UsagePage): boolean => item.dailyOnly === true);
       if (first.hours !== null && compatible.every((item: UsagePage): boolean => item.hours !== null && sameNumbers(item.hours.starts, first.hours!.starts))) {
         page.hours = { starts: first.hours.starts, summary: mergeUsageSummaries(compatible.map((item: UsagePage): UsageSummary => item.hours!.summary)) };
       }

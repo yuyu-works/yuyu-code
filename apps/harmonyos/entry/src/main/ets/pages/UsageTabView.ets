@@ -1,4 +1,9 @@
+import { common } from '@kit.AbilityKit';
+import { usageExport } from '../components/UsageExport';
+import type { UsageFileFormat } from '../components/UsageExport';
+import { shareUsage } from '../components/UsageShare';
 import type { HostSummary } from '@yuyu/kit';
+import { HostCallError, isUnsentHostRequest } from '../state/HostSessions';
 import type { AppStore } from '../state/AppStore';
 import type { UsageHostState, UsagePage, UsageState } from '../state/UsageTypes';
 import type { PlanLimitDisplayMode, UsageLimitsCard, UsageLimitsFullest } from '../state/UsageLimitsModel';
@@ -23,6 +28,9 @@ import { UsageFormat, usageText } from '../components/UsageFormat';
 import { UsageDashboard } from '../components/UsageDashboard';
 import { UsageFilters } from '../components/UsageFilters';
 import { UsageLimitsSection } from '../components/UsageLimitsSection';
+import { SUBSCRIPTION_DATES } from '../state/UsageSubscriptions';
+import type { SubscriptionChange } from '../state/UsageSubscriptions';
+import type { UsageLimitsPlace } from '../state/UsageLimitsModel';
 import { keepUsageFilterSelection, loadUsageFilterSelection, sameUsageRange } from '../components/UsageFilterState';
 import type { UsageFilterSelection, UsageFilterOption } from '../components/UsageFilterState';
 import { usageKind, usageValue } from '../components/UsageStats';
@@ -32,6 +40,12 @@ export struct UsageTabView {
   @ObjectLink store: AppStore;
   @Prop palette: ThemePalette;
   @Prop strings: YuyuStrings;
+  @Prop originHost: string = '';
+  @Prop originAgent: string = '';
+  onBack: () => void = () => {};
+  onShowUsage: (hostId: string) => void = () => {};
+  @State private finding: boolean = false;
+  @State private lookupFailed: boolean = false;
   @Prop bottomSpace: number = 96;
   @Prop @Watch('refresh') refreshRequest: number = 0;
   @State selection: UsageFilterSelection = loadUsageFilterSelection();
@@ -46,6 +60,7 @@ export struct UsageTabView {
   @State private resetBusy: boolean = false;
   @State private accountRefreshFailed: boolean = false;
   @State private accountBusy: boolean = false;
+  @State private exporting: boolean = false;
   @State private recordsOpen: boolean = false;
   @State private recordsBusy: boolean = false;
   @State private confirmClearHostId: string = '';
@@ -55,13 +70,49 @@ export struct UsageTabView {
 
   aboutToAppear(): void {
     this.mounted = true;
-    this.store.openUsage();
+    if (this.fromAgent()) {
+      this.store.openUsage(this.originHost);
+      void this.findAccount();
+    } else {
+      this.store.openUsage();
+    }
   }
 
   aboutToDisappear(): void {
     this.mounted = false;
     this.store.closeUsage();
     this.onBusy(false);
+  }
+
+  private fromAgent(): boolean {
+    return SUBSCRIPTION_DATES && this.originHost.length > 0 && this.originAgent.length > 0;
+  }
+
+  private fromOriginalPlace(card: UsageLimitsCard): boolean {
+    return !card.provider && card.places.some(place =>
+      place.hostId === this.originHost && place.agentId === this.originAgent);
+  }
+
+  private async findAccount(): Promise<void> {
+    if (this.finding) return;
+    this.finding = true;
+    this.lookupFailed = false;
+    try {
+      await this.store.waitForUsageAgents(this.originHost);
+      if (!this.mounted) return;
+      const found = this.store.usageLimits.cards.find(card => this.fromOriginalPlace(card));
+      this.accountKey = found?.key ?? '';
+      this.accountOpen = true;
+    } catch {
+      if (this.mounted) this.lookupFailed = true;
+    } finally {
+      if (this.mounted) this.finding = false;
+    }
+  }
+
+  private closeAccount(): void {
+    this.accountOpen = false;
+    if (this.fromAgent()) this.onBack();
   }
 
   private async refresh(): Promise<void> {
@@ -92,7 +143,8 @@ export struct UsageTabView {
   }
 
   private card(key: string): UsageLimitsCard | null {
-    return this.store.usageLimits.cards.find((card: UsageLimitsCard): boolean => card.key === key) ?? null;
+    return this.store.usageLimits.cards.find((card: UsageLimitsCard): boolean =>
+      card.key === key && (!this.fromAgent() || this.fromOriginalPlace(card))) ?? null;
   }
 
   private cardTitle(key: string): string {
@@ -276,6 +328,54 @@ export struct UsageTabView {
     }).margin({ top: 22, bottom: 12 });
   }
 
+  private async exportUsage(format: UsageFileFormat): Promise<void> {
+    const page = this.store.usage?.page;
+    if (!page || this.exporting) return;
+    this.exporting = true;
+    try {
+      const names = new Map<string, string>();
+      for (const host of this.store.usageLimitHosts) {
+        if (!page.hostIds?.includes(host.id)) continue;
+        for (const agent of host.agents) if (!names.has(agent.id)) names.set(agent.id, agent.name);
+      }
+      const file = usageExport(page, this.selection.metric, this.selection.agentId || null, names, format);
+      if (!file) {
+        showAppToast(this.t('No usage to export for these filters.', '当前筛选范围内没有可导出的用量。'));
+        return;
+      }
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      if (!await shareUsage(context, file) && this.mounted) {
+        showAppToast(this.t('File not shared. Try again.', '文件未分享，可重试。'));
+      }
+    } catch {
+      if (this.mounted) showAppToast(this.t('Could not export usage. Try again.', '无法导出用量，请重试。'));
+    } finally {
+      this.exporting = false;
+    }
+  }
+
+  @Builder
+  private Exports() {
+    Column({ space: 8 }) {
+      if (this.store.usage?.page?.cached) {
+        Text(this.t('Cached usage · ', '缓存用量 · ') +
+          UsageFormat.range(this.store.usage.page.range, this.strings.language) +
+          (this.store.usage.page.dailyOnly ? this.t(' · daily and agent totals only', ' · 仅含逐日和智能体汇总') : ''))
+          .fontSize(this.font(12.5)).fontColor(this.palette.ink3).width('100%')
+      }
+      Row({ space: 8 }) {
+        Text(this.t('Export details CSV', '导出明细 CSV'))
+          .fontSize(this.font(13)).fontColor(this.palette.ink).textAlign(TextAlign.Center)
+          .layoutWeight(1).padding(12).backgroundColor(this.palette.subtle).borderRadius(12)
+          .onClick(() => { void this.exportUsage('csv'); })
+        Text(this.t('Export full JSON', '导出完整 JSON'))
+          .fontSize(this.font(13)).fontColor(this.palette.ink).textAlign(TextAlign.Center)
+          .layoutWeight(1).padding(12).backgroundColor(this.palette.subtle).borderRadius(12)
+          .onClick(() => { void this.exportUsage('json'); })
+      }.width('100%').enabled(!this.exporting).opacity(this.exporting ? 0.5 : 1)
+    }.width('100%').margin({ top: 14 })
+  }
+
   @Builder
   private Dashboard() {
     UsageDashboard({ page: this.store.usage!.page!, metric: this.selection.metric, agentId: this.selection.agentId || null,
@@ -285,7 +385,10 @@ export struct UsageTabView {
 
   @Builder
   private Limits() {
-    UsageLimitsSection({ cards: this.store.usageLimits.cards, unreported: this.store.usageLimits.unreported,
+    UsageLimitsSection({ external: this.store.usageLimits.external ?? [],
+      cards: this.store.usageLimits.cards, unreported: this.store.usageLimits.unreported,
+      subscriptionDates: SUBSCRIPTION_DATES, phase: this.store.usageLimitsPhase, busy: this.store.usageLimitsBusy,
+      failedHosts: this.store.usageLimitsFailedHosts, onRetry: () => { void this.store.refreshUsageLimits(); },
       palette: this.palette, language: this.strings.language, textSizeIndex: this.store.textSizeIndex,
       isDark: this.palette.app === '#141416', now: Date.now(),
       displayMode: this.store.planLimitDisplayMode,
@@ -304,15 +407,23 @@ export struct UsageTabView {
     UsageLimitsAccountPage({ card: this.card(this.accountKey), title: this.cardTitle(this.accountKey), palette: this.palette,
       language: this.strings.language, textSizeIndex: this.store.textSizeIndex, isDark: this.palette.app === '#141416',
       displayMode: this.store.planLimitDisplayMode,
-      hostsCount: this.store.hosts.length,
+      hostsCount: this.store.hosts.length, subscriptionDates: SUBSCRIPTION_DATES,
+      onSaveSubscription: (key: string, change: SubscriptionChange, retry?: UsageLimitsPlace[]) =>
+        this.store.saveUsageSubscription(key, change, retry),
       onDisplayModeChange: (mode: PlanLimitDisplayMode): void => this.store.setPlanLimitDisplayMode(mode),
       today: this.cardToday(), refreshing: this.accountBusy, refreshFailed: this.accountRefreshFailed,
-      onBack: () => { this.accountOpen = false; }, onRefresh: () => { void this.refreshAccount(); },
+      onBack: () => this.closeAccount(), onRefresh: () => { void this.refreshAccount(); },
       onOpenUsage: (host: string, agent: string) => {
-        this.selectHost(host); this.change(this.selection.range, this.selection.scope, this.selection.metric, agent);
+        if (!this.fromAgent()) this.selectHost(host);
+        this.change(this.selection.range, this.selection.scope, this.selection.metric, this.fromAgent() ? this.originAgent : agent);
         this.accountOpen = false;
+        if (this.fromAgent()) this.onShowUsage(this.originHost);
       },
       onOpenAgent: (host: string, agent: string) => {
+        if (this.fromAgent() && host === this.originHost && agent === this.originAgent) {
+          this.closeAccount();
+          return;
+        }
         this.accountOpen = false;
         this.onOpenAgent(host, agent);
       },
@@ -343,8 +454,10 @@ export struct UsageTabView {
     try {
       await this.store.clearUsageRecord(hostId);
       showAppToast(this.t("Cleared Yuyu Code's usage record.", '已清除鱼鱼 Code 的用量记录。'), '', undefined, 'check');
-    } catch {
-      showAppToast(this.t("Couldn't clear usage record.", '无法清除用量记录。'));
+    } catch (error) {
+      showAppToast(error instanceof HostCallError || isUnsentHostRequest(error as Error)
+        ? this.t("Couldn't clear usage record.", '无法清除用量记录。')
+        : this.t("Couldn't confirm whether the usage record was cleared.", '无法确认用量记录是否已清除。'));
     } finally {
       this.recordsBusy = false;
       this.confirmClearHostId = '';
@@ -639,6 +752,7 @@ export struct UsageTabView {
                 '要纳入终端会话的用量，请在电脑的鱼鱼 Code 设置中打开本机用量。'));
           } else {
             this.Dashboard();
+            this.Exports();
           }
           if (this.selection.metric === 'cost' && this.store.usage!.page!.summary.pricesAsOf) {
             Text(this.t('Costs are estimates at API prices of ', '费用按以下日期的 API 价格估算：') + (this.store.usage!.page?.summary.pricesAsOf ?? '') +
@@ -667,7 +781,36 @@ export struct UsageTabView {
     }
   }
 
+  @Builder
+  private LinkedAccount() {
+    if (this.finding || this.lookupFailed) {
+      Column({ space: 16 }) {
+        Button(this.t('Back', '返回')).fontColor(this.palette.control).backgroundColor(this.palette.card)
+          .constraintSize({ minHeight: 44 }).onClick((): void => this.onBack());
+        if (this.lookupFailed) {
+          Text(this.t('Couldn’t read plan limits from this computer.', '无法从这台电脑读取套餐限额。'))
+            .fontColor(this.palette.ink).fontSize(this.font(15));
+          Button(this.t('Try again', '重试')).fontColor(this.palette.control).backgroundColor(this.palette.card)
+            .constraintSize({ minHeight: 44 }).onClick((): void => { void this.findAccount(); });
+        } else {
+          Text(this.t('Reading…', '正在读取…')).fontColor(this.palette.ink).fontSize(this.font(15));
+        }
+      }.width('100%').height('100%').padding(16).backgroundColor(this.palette.app);
+    } else {
+      this.Account();
+    }
+  }
+
   build() {
+    if (this.fromAgent()) {
+      this.LinkedAccount();
+    } else {
+      this.DashboardScroll();
+    }
+  }
+
+  @Builder
+  private DashboardScroll() {
     Scroll(this.scroller) {
       Column() {
         if (this.store.usage) {

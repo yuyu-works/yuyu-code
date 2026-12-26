@@ -2,6 +2,7 @@
 // Uses the protected built-in palette. Switching never shows an ephemeral toast; status lives on
 // each server's second line instead of badge clutter. Removal confirmation states clear impact.
 
+import { showAppAlert } from '../state/AppAlert';
 import {
   AccountViewState,
   formatCertificateDate,
@@ -39,6 +40,7 @@ import { teamCountOn } from '../yuyu/YuyuTeamViewText';
 
 @Component
 export struct InstanceServerPage {
+  private closed: boolean = false;
   @StorageLink(INSTANCE_STATE_KEY) instanceState: InstanceViewSnapshot = emptyInstanceSnapshot();
   @StorageLink(ACCOUNT_STATE_KEY) account: AccountViewState = initialAccountState();
   @StorageLink(TEAM_STATE_KEY) teamState: TeamDeskState | null = null;
@@ -50,6 +52,10 @@ export struct InstanceServerPage {
   onOpenAddServer: () => void = () => {};
   onOpenVerifyCert: (origin: string, isReverify: boolean) => void = () => {};
   onSwitched: () => void = () => {};
+
+  aboutToDisappear(): void {
+    this.closed = true;
+  }
 
   private palette(): ThemePalette {
     return resolveProtectedPalette(this.isDark);
@@ -116,7 +122,9 @@ export struct InstanceServerPage {
   private confirmRemove(record: SavedInstanceRecord): void {
     const c = this.copy();
     try {
-      this.getUIContext().showAlertDialog({
+      const id = record.id;
+      const current = (): SavedInstanceRecord | undefined => this.companyInstances().find((item: SavedInstanceRecord): boolean => item.id === id);
+      showAppAlert(this.getUIContext(), {
         title: formatInstanceTemplate(c.serverRemoveDialogTitle, 'server', record.name),
         message: c.serverRemoveDialogMessage,
         autoCancel: true,
@@ -128,10 +136,14 @@ export struct InstanceServerPage {
           value: c.serverRemoveConfirm,
           fontColor: this.palette().danger,
           action: (): void => {
-            void instanceStore.removeCompanyServer(record.id);
+            void instanceStore.removeCompanyServer(id);
           },
         },
-      });
+      }, (): boolean => !this.closed && !this.instanceState.managedLocked && current() !== undefined,
+        (): void => {
+          const next = current();
+          if (next !== undefined) this.confirmRemove(next);
+        });
     } catch {
       // Never remove a server if the confirmation dialog could not be presented.
     }

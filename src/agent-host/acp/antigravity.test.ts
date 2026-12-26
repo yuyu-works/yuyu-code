@@ -1324,7 +1324,7 @@ describe("agy 1.5.26's call_mcp_tool lazy wrapper", () => {
       'mcp__kettu_suggest__workflow',
       'mcp__kettu_call_kettu__tool',
       'mcp__github__list_sessions',
-      'Run call_mcp_tool',
+      'MCP (?) set_plan',
     ])
     expect(entries).toHaveLength(6)
   })

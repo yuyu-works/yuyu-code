@@ -967,6 +967,10 @@
       "connects": "Where it connects",
       "server": "MCP server {{name}}",
       "connectsTo": "Connects to {{host}}",
+      "sendsVariables": "Sends the values of these environment variables to {{host}}: {{variables}}.",
+      "localVariables": "Passes the values of these environment variables to the local program: {{variables}}.",
+      "sendsSecrets": "Sends the plugin’s saved secrets to {{host}}.",
+      "localSecrets": "Passes the plugin’s saved secrets to the local program.",
       "runs": "Runs {{command}}"
     },
     "script": {
@@ -5918,6 +5922,7 @@
     "takenDown": "It was taken down from the Yuyu Code Marketplace. If you already installed it, it keeps working.",
     "goneTitle": "Listing not found",
     "gone": "The link may be incomplete, or its author no longer shares it.",
+    "invalidLink": "Invalid Marketplace link. Check the author and listing name.",
     "waitsForDialog": "The Marketplace listing opens once you close this dialog"
   }
 }

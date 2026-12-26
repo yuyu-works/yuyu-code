@@ -18,33 +18,30 @@ nonisolated enum UsageFormat {
   }
 
   /// US dollars, with cents under $100.
-  static func usd(_ amount: Double) -> String {
+  static func usd(_ amount: Double, symbols: UsageCurrencySymbols = .init()) -> String {
     let safe = GeometrySafety.finite(amount)
-    return safe.formatted(.currency(code: "USD").presentation(.narrow).precision(.fractionLength(safe < 100 ? 2 : 0)))
+    return symbols.amount(safe, "USD", digits: safe < 100 ? 2 : 0)
   }
 
-  /// US dollars where there is little room: "$18.8K" from ten thousand on.
-  static func usdShort(_ amount: Double) -> String {
+  static func compactCost(_ amount: Double, _ currency: String, symbols: UsageCurrencySymbols) -> String {
     let safe = GeometrySafety.finite(amount)
+    let code = currency.isEmpty ? "USD" : currency
     guard abs(safe) >= 10_000 else {
       return safe == safe.rounded() && safe < 100
-        ? safe.formatted(.currency(code: "USD").presentation(.narrow).precision(.fractionLength(0))) : usd(safe)
+        ? symbols.amount(safe, code, digits: 0) : cost(safe, code, symbols: symbols)
     }
-    let sign = 0.formatted(.currency(code: "USD").presentation(.narrow).precision(.fractionLength(0))).replacing(
-      "0", with: "")
-    return sign.trimmingCharacters(in: .whitespaces) + figure(safe)
+    return symbols.symbol(code) + figure(safe)
   }
 
-  static func cost(_ amount: Double, _ currency: String) -> String {
-    if currency == "USD" { return usd(amount) }
-    if amount > 0, amount < 0.01 { return "<" + money(0.01, currency) }
-    return money(amount, currency)
+  static func cost(_ amount: Double, _ currency: String, symbols: UsageCurrencySymbols = .init()) -> String {
+    if currency == "USD" { return usd(amount, symbols: symbols) }
+    if amount > 0, amount < 0.01 { return "<" + money(0.01, currency, symbols: symbols) }
+    return money(amount, currency, symbols: symbols)
   }
 
   /// A balance in its own currency, with cents.
-  static func money(_ amount: Double, _ currency: String) -> String {
-    GeometrySafety.finite(amount).formatted(
-      .currency(code: currency.isEmpty ? "USD" : currency).presentation(.narrow).precision(.fractionLength(2)))
+  static func money(_ amount: Double, _ currency: String, symbols: UsageCurrencySymbols = .init()) -> String {
+    symbols.amount(GeometrySafety.finite(amount), currency.isEmpty ? "USD" : currency, digits: 2)
   }
 
   /// A share with at most one decimal: "84.4%".
@@ -352,8 +349,12 @@ extension PlanLimit {
 
 extension UsageFormat {
   /// A balance: money in its currency, or an amount of something else, such as credits.
-  static func balance(_ amount: Double, _ currency: String) -> String {
-    ProviderBalance.formattedAmount(amount, currency: currency)
+  static func balance(_ amount: Double, _ currency: String, symbols: UsageCurrencySymbols) -> String {
+    let code = currency.trimmingCharacters(in: .whitespaces).uppercased()
+    if symbols.qualifiedSymbol(code) != nil {
+      return symbols.amount(GeometrySafety.finite(amount), code, digits: 2, locale: ShownLanguage.locale)
+    }
+    return ProviderBalance.formattedAmount(amount, currency: currency)
   }
 }
 

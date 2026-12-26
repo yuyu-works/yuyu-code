@@ -9,6 +9,7 @@ import {
   parseKnownHost,
   type DeviceKeyPrompt,
 } from '@shared/remote/hosts'
+import type { Caller, IpcDeps, IpcHandle } from './ipc'
 import { readJsonFile } from './json-file'
 import { isDecision, pairingPage } from './pairing-approvals'
 import type { RemoteHost } from './remote-host'
@@ -42,7 +43,7 @@ interface PendingReset {
   active: () => boolean
 }
 
-export class DeviceKeyApprovals {
+class DeviceKeyApprovals {
   private readonly pending = new WeakMap<WebContents, PendingReset>()
 
   constructor(
@@ -91,4 +92,23 @@ export class DeviceKeyApprovals {
     const result = await this.host.recoverDeviceKey(pending.active, pending.failure)
     return result instanceof DeviceKeyDecryptionError ? 'failed' : result
   }
+}
+
+export function registerDeviceKeyIpc(
+  handle: IpcHandle,
+  localOwner: (caller: Caller, message: string) => () => boolean,
+  { remoteHost, settings, account }: Pick<IpcDeps, 'remoteHost' | 'settings' | 'account'>,
+): void {
+  const keyApprovals = new DeviceKeyApprovals(
+    remoteHost,
+    () => settings.dataPath,
+    () => account.signedIn()?.id ?? null,
+  )
+  handle('hosts:retry-device-key', 1, (caller, prepare) =>
+    keyApprovals.retry(caller.event.sender, localOwner(caller, 'Recovery unavailable'), prepare),
+  )
+  handle('hosts:answer-device-key-reset', 1, (caller, answer) => {
+    localOwner(caller, 'Recovery unavailable')
+    return keyApprovals.answer(caller.event.sender, answer)
+  })
 }

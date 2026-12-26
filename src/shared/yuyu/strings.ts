@@ -91,6 +91,7 @@ export const YUYU_STRINGS: Strings = {
       'avatar.subtitle': 'A character, a monogram, or your own square image',
       'avatar.tabPresets': 'Characters',
       'avatar.browsePacks': 'Find more in Marketplace',
+      'manage.webhookKeyOther': 'Or ?{{keyParam}}= in the URL, or sessionKey in the body',
       'manage.webhookSignInHint':
         "Webhook calls reach this computer through Yuyu Code's servers or your self-hosted relay with webhooks on.",
       'manage.webhookRelayUpgradeHint':
@@ -210,7 +211,7 @@ export const YUYU_STRINGS: Strings = {
       ...(!CLOUD_SYNC && {
         'pages.account': 'Your Yuyu Code account, devices and cloud services.',
         'account.plan.description':
-          'Your plan determines how many devices can be signed in at once.',
+          'Your account tier determines how many devices can be signed in at once.',
         'memory.providers.syncBoundaryNote': 'Managed by {{provider}}.',
         'memory.providers.syncBoundaryShort': 'Managed by {{provider}}.',
         'roles.custom.description': 'Stored locally as Markdown files in marketplace/roles/*.md.',
@@ -244,11 +245,16 @@ export const YUYU_STRINGS: Strings = {
       ...(!(BETA_VERIFICATION && ACCOUNT_POINTS) && {
         'about.channel.keywords': 'release channel stable beta preview prerelease updates testing',
       }),
-      ...(!PAID_PLANS && {
-        'hosts.add.device_limit': DEVICE_LIMIT_MESSAGE.en,
-        'account.failures.device-limit': DEVICE_LIMIT_MESSAGE.en,
-        'account.plan.keywords': 'plan free limit',
-      }),
+      'hosts.add.device_limit': DEVICE_LIMIT_MESSAGE.en,
+      'account.failures.device-limit': DEVICE_LIMIT_MESSAGE.en,
+      'account.plan.name': 'Account tier',
+      'account.plan.keywords': 'tier free pro limit',
+      'account.subscription.name': 'Account benefits',
+      'account.subscription.keywords': 'benefits status',
+      'account.subscription.none': 'Inactive',
+      'account.subscription.trialing': 'Temporary access',
+      'account.subscription.active': 'Active',
+      'account.subscription.pastDue': 'Needs attention',
       ...(CLOUD_SYNC &&
         !PAID_PLANS && {
           'sync.backend.description':
@@ -432,6 +438,7 @@ export const YUYU_STRINGS: Strings = {
       'avatar.subtitle': '角色、双色字标，或自己的方形图片',
       'avatar.tabPresets': '角色',
       'avatar.browsePacks': '去市场找更多头像包',
+      'manage.webhookKeyOther': '也可以写成网址里的 ?{{keyParam}}=，或请求体里的 sessionKey',
       'manage.webhookSignInHint':
         'Webhook 调用经鱼鱼 Code 官方中继或开启了 Webhook 的自建中继转到本机。',
       'manage.webhookRelayUpgradeHint':
@@ -524,11 +531,16 @@ export const YUYU_STRINGS: Strings = {
         'about.channel.keywords':
           '更新通道 正式更新 测试更新 测试版 beta stable channel preview prerelease',
       }),
-      ...(!PAID_PLANS && {
-        'hosts.add.device_limit': DEVICE_LIMIT_MESSAGE.zh,
-        'account.failures.device-limit': DEVICE_LIMIT_MESSAGE.zh,
-        'account.plan.keywords': '档位 套餐 免费 上限',
-      }),
+      'hosts.add.device_limit': DEVICE_LIMIT_MESSAGE.zh,
+      'account.failures.device-limit': DEVICE_LIMIT_MESSAGE.zh,
+      'account.plan.name': '账号档位',
+      'account.plan.keywords': '档位 免费 专业版 上限',
+      'account.subscription.name': '账号权益',
+      'account.subscription.keywords': '权益 状态',
+      'account.subscription.none': '未启用',
+      'account.subscription.trialing': '临时可用',
+      'account.subscription.active': '已启用',
+      'account.subscription.pastDue': '需处理',
       'hosts.via.officialRelay': '官方中继',
       'sync.onboarding.description':
         '设置、主题、Skill、记忆、MCP 服务器、Workflow、斜杠命令、角色和插件清单，在你的每台电脑上保持一致。密钥和令牌默认不同步，需要时自己打开。',

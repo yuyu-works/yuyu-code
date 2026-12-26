@@ -1,0 +1,175 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
+import { UsageCalendar } from '../main/ets/state/UsageCalendar.ts';
+import { mergeUsageSummaries, offlineCachedPage } from '../main/ets/state/UsageFeed.ts';
+import { parseUsageSummary } from '../main/ets/state/UsageProtocol.ts';
+import { usageDayTotals, usageFigures } from '../main/ets/components/UsageStats.ts';
+
+const calendar = new UsageCalendar(1, 'Local');
+const from = new Date(2026, 4, 2).getTime();
+const agentId = 'codex';
+const names = new Map([[agentId, 'Codex'], ['other', 'hidden']]);
+const projects = ['=中文,"一"\r\n二', '+x', '-x', '@x', '\tx', '\rx', '  =x'];
+function summary(start, end) {
+  const models = projects.slice(start, end).map((project, i) => {
+    const index = start + i;
+    const cost = index === 6 ? null : 1;
+    const row = { model: 'm' + index, agentId, input: index + 1, cost, cacheSaved: cost === null ? 0 : 0.01,
+      requests: index + 2, turns: 1, unpricedTokens: cost === null ? 7 : 0 };
+    if (index === 0) row.currencies = [{ currency: 'CNY', cost: 7.25, cacheSaved: 0.5 }];
+    return row;
+  });
+  const other = { agentId: 'other', model: 'hidden', input: 1000, day: 1, hour: 4 };
+  return parseUsageSummary({ days: [...models.map((row) => ({ ...row, day: row.input < 4 ? 1 : 2 })),
+    other, { day: 0, agentId, input: 500 }], models: [...models, other],
+    projects: models.map((row, i) => ({ ...row, project: projects[start + i] })),
+    clock: [...models.map((row) => ({ ...row, hour: 4 })), other], sources: { secret: 'hidden' },
+    agents: [agentId, 'other'], first: from, pricesAsOf: '2026-05-01' });
+}
+function page() {
+  const range = { from, to: calendar.add(2, from) };
+  return { range, starts: calendar.dayStarts({ from: calendar.add(-1, from), to: range.to }),
+    calendar, today: calendar.add(1, from), scope: 'kettu', hours: null, clock: range,
+    summary: mergeUsageSummaries([summary(0, 3), summary(3, 7)]),
+    hostNames: ['One', 'Two'], cached: true, error: 'hidden', accountIdentityHash: 'a'.repeat(64) };
+}
+async function exported(p, metric = 'tokens', agent = agentId) {
+  const { usageExport } = await import('../main/ets/components/UsageExport.ts');
+  return (format) => usageExport(p, metric, agent, names, format, from);
+}
+
+function csv(text) {
+  assert.equal(text[0], '\uFEFF');
+  const rows = [];
+  let quoted = false, field = '', row = [];
+  for (let i = 1; i < text.length; i++) {
+    const c = text[i];
+    if (c === '"') {
+      if (quoted && text[i + 1] === '"') { field += '"'; i++; }
+      else quoted = !quoted;
+    } else if (!quoted && c === ',') { row.push(field); field = ''; }
+    else if (!quoted && c === '\r') {
+      assert.equal(text[++i], '\n');
+      rows.push([...row, field]); row = []; field = '';
+    } else field += c;
+  }
+  assert.deepEqual([quoted, row, field], [false, [], '']);
+  const [columns, ...values] = rows;
+  return values.map((line) => {
+    assert.equal(line.length, columns.length);
+    return Object.fromEntries(columns.map((key, i) => [key, line[i]]));
+  });
+}
+
+test('money buckets survive decoding and summing without adding the USD estimate again', () => {
+  const p = page();
+  const facts = usageFigures(usageDayTotals(p.summary.days, p.starts, agentId), p.range);
+  assert.equal(facts.parts.cost, 6);
+  assert.equal(facts.parts.currencies?.find((item) => item.currency === 'CNY')?.cost, 7.25);
+  assert.equal(facts.parts.currencies.find((item) => item.currency === 'USD').cost, 5);
+});
+
+test('daily CSV and JSON keep all rows, currency buckets, shares and literal spreadsheet cells', async () => {
+  const p = page();
+  const run = await exported(p);
+  const json = run('json');
+  const file = run('csv');
+  assert.equal(file.name, 'yuyu-usage-2026-05-02-to-2026-05-03.csv');
+  const data = JSON.parse(json.text);
+  assert.equal(data.schemaVersion, 1);
+  assert.equal(data.timezone, 'Local');
+  assert.equal(data.pricesAsOf, '2026-05-01');
+  assert.equal(data.exportedAt, new Date(from).toISOString());
+  assert.deepEqual(data.filters.range, { from: '2026-05-02', to: '2026-05-03' });
+  assert.equal(data.filters.agent, agentId);
+  assert.equal(data.filters.host, 'One, Two');
+  assert.equal(data.filters.cached, true);
+  assert.equal(data.totals.tokens, 28);
+  assert.equal(data.totals.unpricedTokens, 7);
+  assert.deepEqual(data.totals.estimatedCost, { CNY: 7.25, USD: 5 });
+  assert.equal(data.breakdowns.models.find((r) => r.key === 'm6').estimatedCost.USD, null);
+  assert.equal(data.timeOfDay.length, 24);
+  assert.equal(data.timeOfDay[4].tokens, 28);
+  assert.deepEqual(data.series.points.map((r) => r.tokens), [6, 22]);
+  const rows = csv(file.text);
+  assert.equal(rows[0].estimated_cost_cny, '7.25');
+  assert.equal(rows[0].cache_saved_usd, '0.05');
+  assert.equal(rows.find((r) => r.key === 'm6').estimated_cost_usd, '');
+  for (const [section, count] of [['summary', 1], ['model', 7], ['project', 7], ['agent', 1], ['daily', 2]]) {
+    const group = rows.filter((r) => r.section === section);
+    assert.equal(group.length, count);
+    assert.equal(group.reduce((n, r) => n + Number(r.total_tokens), 0), 28);
+    assert.ok(Math.abs(group.reduce((n, r) => n + Number(r.share_percent), 0) - 100) < 0.05);
+    if (section !== 'summary' && section !== 'daily') {
+      const items = data.breakdowns[section + 's'];
+      assert.equal(items.length, count);
+      assert.equal(items.reduce((n, r) => n + r.tokens, 0), 28);
+      assert.ok(Math.abs(items.reduce((n, r) => n + r.share, 0) - 1) < 0.001);
+    }
+  }
+  for (const project of projects) {
+    assert.ok(rows.some((r) => r.key === "'" + project && r.name === "'" + project));
+    assert.ok(data.breakdowns.projects.some((r) => r.key === project));
+  }
+  p.hostNames = ['a@example.org', 'a'.repeat(64)];
+  p.summary.projects[0].project = '/path/sk-abcdef123456789012345';
+  assert.doesNotMatch(run('json').text + run('csv').text, /hidden|a@example|a{64}|sk-abcdef|secret/);
+});
+
+test('hourly points use the selected day and turns, and an empty selection produces no file', async () => {
+  const p = page();
+  p.range.to = calendar.add(1, from);
+  p.summary = summary(0, 3);
+  p.hours = { starts: calendar.hourStarts(p.range), summary: summary(0, 3) };
+  p.hours.summary.days = p.hours.summary.days.slice(0, 3).map((row, i) => ({ ...row, day: i }));
+  const run = await exported(p, 'requests');
+  const file = run('json');
+  const rows = csv(run('csv').text).filter((r) => r.section === 'hourly');
+  const data = JSON.parse(file.text);
+  assert.equal(file.name, 'yuyu-usage-2026-05-02.json');
+  assert.equal(rows.length, 24);
+  assert.equal(rows[1].share_percent, '33.33');
+  assert.equal(data.series.unit, 'hour');
+  assert.equal(data.series.points[0].timestamp, from);
+  assert.match(data.series.points[0].at, /^2026-05-02 00:00[+-]\d\d:\d\d$/);
+  assert.equal(data.totals.tokens, 6);
+  assert.equal((await exported(p, 'tokens', 'absent'))('csv'), null);
+});
+
+test('a re-sliced offline range cannot leak totals from its original breakdowns', async () => {
+  const cached = offlineCachedPage(page(), { kind: 'custom', from, to: from });
+  const data = JSON.parse((await exported(cached))('json').text);
+  assert.equal(data.totals.tokens, 6);
+  assert.equal(data.filters.cached, true);
+  assert.equal(data.filters.dailyOnly, true);
+  assert.deepEqual(data.breakdowns.projects, []);
+  assert.deepEqual(data.timeOfDay, []);
+  assert.equal(data.breakdowns.agents[0].tokens, 6);
+});
+
+test('share closes unique files first, survives short writes, cancellation and rejection, then retries', async () => {
+  const source = readFileSync(new URL('../main/ets/components/UsageShare.ets', import.meta.url), 'utf8');
+  const body = stripTypeScriptTypes(source.replace(/^import .*$/gm, '').replace('export async', 'async'));
+  const opened = new Set(), paths = new Set(), shared = [];
+  let mode = 'full';
+  const io = {
+    OpenMode: {}, mkdir() {}, open(path) {
+      assert.ok(!paths.has(path)); paths.add(path); opened.add(path); return { fd: path };
+    },
+    write(fd, buffer) { if (mode === 'full') throw Error('disk full'); return mode === 'short' ? 0 : buffer.byteLength; },
+    fsync() {}, close(file) { opened.delete(file.fd); }, unlink() {}, rmdir() {},
+  };
+  const share = new Function('fileIo', 'util', 'utf8Encode', 'shareLocalDeliverables', body + '\nreturn shareUsage;')(
+    io, { generateRandomUUID: () => paths.size }, (s) => Buffer.from(s), async (_, [file]) => {
+      assert.equal(opened.size, 0); shared.push(file.name);
+      if (mode === 'denied') throw Error('denied');
+      return mode !== 'cancel';
+    });
+  for (mode of ['full', 'short', 'cancel', 'denied', 'ok', 'ok']) {
+    assert.equal(await share({ cacheDir: '/cache' }, { name: 'day.csv', text: '中文' }), mode === 'ok');
+    assert.equal(opened.size, 0);
+  }
+  assert.equal(shared.length, 4);
+});

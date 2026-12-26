@@ -1,7 +1,7 @@
-import YuyuKit
 import SwiftUI
 import UserNotifications
 import WidgetKit
+import YuyuKit
 import os
 
 private nonisolated struct InlineApprovalRejected: Error, Sendable {}
@@ -78,6 +78,7 @@ extension NotificationsModel {
               throw InlineApprovalRejected()
             }
           }
+          try await AppLock.checkExternal()
         }
         try await client.respondToPermission(sessionId, requestId: requestId, optionId: optionId)
       }
@@ -88,7 +89,7 @@ extension NotificationsModel {
         pill: String(localized: "Sent"))
       await finishAnswered(
         notice, sessionId: sessionId, feedbackShownAt: feedbackShownAt, previousWaitingCount: previousCount)
-    } catch is InlineApprovalRejected {
+    } catch is InlineApprovalRejected, is AppLock.ExternalActionLocked {
       syncLiveActivitiesNow(force: true)
       await couldNotAnswer(notice, because: String(localized: "Open Kettu to allow this request."))
     } catch let error as HostRequestError where error.code == "not_found" {
@@ -139,6 +140,7 @@ extension NotificationsModel {
       try await BackgroundResponder.withHostClient(
         signingHostId: notice.host, app: app, timeout: Self.answerLimit
       ) { client, _ in
+        if isQuestion || allows { try await AppLock.checkExternal(questionOption: isQuestion) }
         if let choiceIndex {
           try await client.respondToQuestions(
             sessionId, requestId: requestId, answers: [QuestionAnswer(question: 0, choices: [choiceIndex])])
@@ -150,6 +152,9 @@ extension NotificationsModel {
         notice: notice, tone: tone, heading: heading, pill: String(localized: "Sent"))
       await finishAnswered(
         notice, sessionId: sessionId, feedbackShownAt: feedbackShownAt, previousWaitingCount: previousCount)
+    } catch is AppLock.ExternalActionLocked {
+      syncLiveActivitiesNow(force: true)
+      await couldNotAnswer(notice, because: String(localized: "Open Kettu to allow this request."))
     } catch let error as HostRequestError where error.code == "not_found" {
       await finishAnswered(
         notice, sessionId: sessionId, feedbackShownAt: feedbackShownAt, previousWaitingCount: previousCount)
@@ -185,12 +190,16 @@ extension NotificationsModel {
       try await BackgroundResponder.withHostClient(
         signingHostId: notice.host, app: app, timeout: Self.answerLimit
       ) { client, _ in
+        try await AppLock.checkExternal()
         try await client.respondToQuestions(sessionId, requestId: requestId, answers: [answer])
       }
       await showFeedbackIfActive(
         notice: notice, tone: "option", heading: heading, pill: String(localized: "Sent"))
       await finishAnswered(
         notice, sessionId: sessionId, feedbackShownAt: feedbackShownAt, previousWaitingCount: previousCount)
+    } catch is AppLock.ExternalActionLocked {
+      syncLiveActivitiesNow(force: true)
+      await couldNotAnswer(notice, because: String(localized: "Open Kettu to allow this request."))
     } catch let error as HostRequestError where error.code == "not_found" {
       await finishAnswered(
         notice, sessionId: sessionId, feedbackShownAt: feedbackShownAt, previousWaitingCount: previousCount)
@@ -220,6 +229,10 @@ extension NotificationsModel {
         _ = try await client.queue(sessionId, content: [.text(text)], requestId: requestId)
       }
       await removeDelivered(tag: notice.tag)
+    } catch is AppLock.ExternalActionLocked {
+      await couldNotAnswer(
+        notice, title: String(localized: "Your reply wasn't sent"),
+        because: String(localized: "Open Kettu to allow this request."))
     } catch {
       Logger.notifications.error("Could not send a reply to a Bot: \(error.localizedDescription)")
       if PendingSend.mayHaveArrived(error) {

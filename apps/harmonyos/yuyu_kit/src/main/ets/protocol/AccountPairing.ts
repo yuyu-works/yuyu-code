@@ -11,18 +11,33 @@ import type { X25519KeyPair } from '../crypto/Primitives';
 import { currentCryptoPrimitives } from '../crypto/Primitives';
 import { EncryptedChannel } from './Channel';
 import type { ChannelMessage } from './Channel';
-import { DISCOVER_PROLOGUE, pairCode, pairCommit } from './Discovery';
+import type { DiscoveryPairGroup, DiscoveryTranscript, GroupTranscriptInput } from './Discovery';
+import { DISCOVER_PROLOGUE, groupCodeOf, pairCode, pairCommit } from './Discovery';
 import { isOwnRelayDiscoveredHost } from './AccountDevices';
 import type { AccountHost, AccountHostRelay } from './AccountDevices';
-import { HostClosedError, dialRelays } from './RelayDial';
-import type { RelayAttempt, RelayEndpoint } from './RelayDial';
+import { HostClosedError, dialRelays, RelayDialCancelledError, waitForRelayToken } from './RelayDial';
+import type { RelayAttempt, RelayCredentialCheck, RelayEndpoint } from './RelayDial';
 import { parseHostWelcome } from './HostConnection';
-import { parseHttpOrigin, RELAY_STAGGER_MS, RELAY_URL, trustedRelay } from './Relay';
+import { isRelayHostId, parseHttpOrigin, RELAY_STAGGER_MS, RELAY_URL, trustedRelay } from './Relay';
 import { isValidPin, pinnedTarget } from './RelayPin';
 import type { PairedHost } from './HostConnection';
 import type { HelloMessage, OwnRelayEndpoint } from './ProtocolTypes';
+import { CancelController } from '../transport/Transport';
 import type { CancelSignal, FrameTransport, TransportDialer } from '../transport/Transport';
 import { isForbiddenOwnRelayHost } from '../yuyu/YuyuBrand';
+
+export function createPairGroup(ids: string[]): DiscoveryPairGroup | undefined {
+  if (ids.length < 2 || ids.length > 16 || !ids.every(isRelayHostId) ||
+    new Set<string>(ids).size !== ids.length) return undefined;
+  return { id: encodeBase64Url(currentCryptoPrimitives().randomBytes(16)), hosts: ids.slice().sort() };
+}
+
+export async function outgoingGroupCode(group: DiscoveryPairGroup, parts: GroupTranscriptInput[]): Promise<string | null> {
+  if (parts.length !== group.hosts.length || new Set<string>(parts.map(part => part.relayId)).size !== parts.length) {
+    return null;
+  }
+  return groupCodeOf(parts, group.hosts);
+}
 
 /** Why pairing with a computer of the account ended without it. */
 export type AccountPairingFailure =
@@ -44,7 +59,7 @@ export type AccountPairingFailure =
 export type AccountPairingStep =
   | { kind: 'connecting' }
   /** The code both screens show; `matched` once this device's user said so. */
-  | { kind: 'compare'; code: string; matched: boolean }
+  | { kind: 'compare'; code: string; matched: boolean; transcript?: DiscoveryTranscript }
   | { kind: 'added'; host: PairedHost }
   | { kind: 'failed'; failure: AccountPairingFailure };
 
@@ -77,7 +92,7 @@ export class AccountPairingUnreached extends Error {
 }
 
 /** Opens a connection to the computer, resolving the relay origin it went through. */
-export type AccountPairingConnect = () => Promise<{ transport: FrameTransport; origin: string }>;
+export type AccountPairingConnect = (signal: CancelSignal) => Promise<{ transport: FrameTransport; origin: string }>;
 
 function objectOf(value: unknown): Record<string, unknown> | null {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -105,10 +120,12 @@ export function parsePairNonce(value: unknown): Uint8Array | null {
  * handed back as a paired host and the connection closes.
  */
 export class AccountPairing {
+  private readonly group?: DiscoveryPairGroup;
   private readonly host: AccountHost;
   private readonly deviceKey: X25519KeyPair;
   private readonly hello: () => HelloMessage;
   private readonly connect: AccountPairingConnect;
+  private readonly controller = new CancelController();
   private readonly onStep: (step: AccountPairingStep) => void;
   private transport: FrameTransport | null = null;
   private channel: EncryptedChannel | null = null;
@@ -123,8 +140,13 @@ export class AccountPairing {
     deviceKey: X25519KeyPair,
     hello: () => HelloMessage,
     connect: AccountPairingConnect,
-    onStep: (step: AccountPairingStep) => void
+    onStep: (step: AccountPairingStep) => void,
+    group?: DiscoveryPairGroup,
   ) {
+    if (group !== undefined) {
+      if (!group.hosts.includes(host.relayId) || isOwnRelayDiscoveredHost(host)) throw new Error('Invalid group');
+      this.group = { id: group.id, hosts: group.hosts.slice() };
+    }
     this.host = host;
     this.deviceKey = deviceKey;
     this.hello = hello;
@@ -141,7 +163,7 @@ export class AccountPairing {
     this.step({ kind: 'connecting' });
     let opened: { transport: FrameTransport; origin: string };
     try {
-      opened = await this.connect();
+      opened = await this.connect(this.controller.signal);
     } catch (error) {
       if (error instanceof AccountPairingUnreached) {
         return this.fail(error.failure);
@@ -219,7 +241,8 @@ export class AccountPairing {
       })();
       const nonce = currentCryptoPrimitives().randomBytes(32);
       const commit = await pairCommit(nonce);
-      await channel.send({ kind: 'json', value: { type: 'pair-commit', commit } });
+      if (this.done) return;
+      await channel.send({ kind: 'json', value: { type: 'pair-commit', commit, group: this.group } });
       let hostNonce: Uint8Array | null = null;
       while (hostNonce === null) {
         const message = await reader.next();
@@ -243,12 +266,16 @@ export class AccountPairing {
       }
       await channel.send({ kind: 'json', value: { type: 'pair-reveal', nonce: encodeBase64Url(nonce) } });
       const code = await pairCode(hash, hostNonce, nonce);
+      if (this.done) return;
       await channel.send({ kind: 'json', value: this.hello() });
       if (this.done) {
         return;
       }
       this.code = code;
-      this.step({ kind: 'compare', code, matched: false });
+      const transcript: DiscoveryTranscript = {
+        hash: encodeBase64Url(hash), hostNonce: encodeBase64Url(hostNonce), deviceNonce: encodeBase64Url(nonce),
+      };
+      this.step({ kind: 'compare', code, matched: false, transcript });
       while (!this.done) {
         const message = await reader.next();
         if (this.done) {
@@ -263,6 +290,7 @@ export class AccountPairing {
           continue;
         }
         if (value?.['type'] !== 'welcome') continue;
+        if (!this.matched || this.lastClosing !== null) return this.fail('confirmation_incomplete');
         let endpoint: PairedHost;
         if (isOwnRelayDiscoveredHost(this.host)) {
           let ownPin: string | undefined = undefined;
@@ -302,7 +330,9 @@ export class AccountPairing {
             lastRelayOwn: false,
           };
         }
-        return this.added(parseHostWelcome(message.value, endpoint));
+        const paired = parseHostWelcome(message.value, endpoint);
+        if (paired.relay?.id !== this.host.relayId) return this.fail('confirmation_incomplete');
+        return this.added(paired);
       }
     } catch (error) {
       if (this.done) {
@@ -339,7 +369,7 @@ export class AccountPairing {
     this.matched = true;
     try {
       await this.channel.send({ kind: 'json', value: { type: 'pair-confirm' } });
-      this.step({ kind: 'compare', code: this.code, matched: true });
+      if (!this.done) this.step({ kind: 'compare', code: this.code, matched: true });
     } catch {
       this.fail('confirmation_incomplete');
     }
@@ -347,29 +377,25 @@ export class AccountPairing {
 
   /** The sheet closed: a pairing the computer has not added ends, and its request with it. */
   cancel(): void {
-    if (this.done) {
-      return;
-    }
-    this.done = true;
-    this.transport?.close();
+    this.finish();
   }
 
   private added(paired: PairedHost): void {
-    if (this.done) {
-      return;
-    }
-    this.done = true;
-    this.transport?.close();
-    this.step({ kind: 'added', host: paired });
+    this.finish({ kind: 'added', host: paired });
   }
 
   private fail(failure: AccountPairingFailure): void {
+    this.finish({ kind: 'failed', failure });
+  }
+
+  private finish(step?: AccountPairingStep): void {
     if (this.done) {
       return;
     }
     this.done = true;
+    this.controller.abort();
     this.transport?.close();
-    this.step({ kind: 'failed', failure });
+    if (step !== undefined) this.step(step);
   }
 }
 
@@ -473,6 +499,8 @@ export interface DialOwnRelayHostOptions {
 }
 
 export interface DialAccountHostOptions extends DialOwnRelayHostOptions {
+  isSignedIn?: () => boolean;
+  relayCredentialCheck: (token: string) => RelayCredentialCheck;
   /** Asks the account for a relay token; `refused` forces a fresh one for the retry. */
   getRelayToken?: (refused: string) => Promise<string | null>;
   getMainRelayToken?: (refused: string) => Promise<string | null>;
@@ -593,25 +621,37 @@ export async function dialAccountHost(
   if (endpoints.length === 0) throw new AccountPairingUnreached('unreachable');
   const getToken = endpoints.every((ep: RelayEndpoint): boolean => ep.origin === RELAY_URL)
     ? options.getMainRelayToken ?? options.getRelayToken : options.getRelayToken;
-  if (getToken === undefined) {
-    throw new AccountPairingUnreached('signed_out');
-  }
-  const token = await getToken('');
-  if (token === null) {
-    throw new AccountPairingUnreached('signed_out');
-  }
+  const deadline = Date.now() + timeout;
+  const remaining = (): number => Math.max(0, deadline - Date.now());
+  const credential = async (refused: string): Promise<string> => {
+    if (options.signal?.aborted) throw new AccountPairingUnreached('unreachable');
+    const value = getToken ? await waitForRelayToken(getToken(refused), remaining(), options.signal) : null;
+    if (remaining() === 0 || options.signal?.aborted) throw new AccountPairingUnreached('unreachable');
+    if (value === null) {
+      throw new AccountPairingUnreached(options.isSignedIn?.() ? 'unreachable' : 'signed_out');
+    }
+    return value;
+  };
+  const token = await credential('');
   const attempt = async (usedToken: string): Promise<{ transport: FrameTransport; origin: string }> => {
+    const check = options.relayCredentialCheck?.(usedToken);
     const result = await dialRelays({
       endpoints,
-      timeoutMs: timeout,
+      timeoutMs: remaining(),
       staggerMs: stagger,
       signal: options.signal,
-      open: (endpoint: RelayEndpoint, signal: CancelSignal): Promise<FrameTransport> =>
-        dialer.dialRelay(endpoint.origin, host.relayId, usedToken, undefined, undefined, {
-          timeoutMs: timeout,
+      credentialRefused: check?.refused,
+      open: (endpoint: RelayEndpoint, signal: CancelSignal): Promise<FrameTransport> => {
+        const canSend = (): boolean => check?.canSend(endpoint.origin) !== false &&
+          (!endpoint.pin || !options.getRelayPin || options.getRelayPin(endpoint.origin) === endpoint.pin);
+        if (!canSend()) throw new RelayDialCancelledError();
+        return dialer.dialRelay(endpoint.origin, host.relayId, usedToken, undefined, undefined, {
+          timeoutMs: remaining(),
           signal,
+          canSend,
           officialPin: endpoint.pin ?? undefined,
-        }),
+        });
+      },
       attempted: options.onRelayAttempted,
     });
     if (result.kind === 'joined') {
@@ -639,10 +679,7 @@ export async function dialAccountHost(
     firstFailure = error.failure;
   }
   // Every relay refused the token (4401 unauthorized or 4403 forbidden): one retry with a fresh one.
-  const fresh = await getToken(token);
-  if (fresh === null) {
-    throw new AccountPairingUnreached('signed_out');
-  }
+  const fresh = await credential(token);
   if (fresh === token) {
     throw new AccountPairingUnreached(firstFailure);
   }

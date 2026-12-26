@@ -566,6 +566,28 @@ test('leaves no key and no token behind when it signs out', () => withPhone(asyn
   assert.equal(phone.leases, 0);
 }));
 
+for (const renews of [true, false]) {
+  test(`tells a server that failed once more that it signed out, ${renews ? 'renewed' : 'not renewed'}`, () =>
+    withPhone(async ({ clock, server, phone }) => {
+      server.renews = renews;
+      await phone.signIn();
+      const revokes = () => server.seen.filter(({ path }) => path === '/api/oauth/revoke');
+      server.answer = ({ path }) =>
+        path === '/api/oauth/revoke' && revokes().length === 1 ? reply(503, { error: 'server_error' }) : null;
+      assert.equal(await phone.session.signOut(), true);
+      assert.deepEqual([phone.state.status, phone.state.error, phone.secrets.size], ['signedOut', '', 0]);
+      assert.equal(server.sessions[0].over, null);
+      await clock.pass(1499);
+      assert.equal(revokes().length, 1);
+      await clock.pass(1);
+      assert.equal(server.sessions[0].over, 'signed_out');
+      await clock.pass(MINUTE);
+      assert.equal(new Set(revokes().map(({ form }) => form.token)).size, 1);
+      assert.equal(revokes().length, 2);
+      assert.equal(phone.state.error, '');
+    }));
+}
+
 test('stays signed in when a secret could not be deleted', () => withPhone(async ({ server, phone }) => {
   await phone.signIn();
   phone.broken.add('remove');

@@ -1,0 +1,199 @@
+import { commonEventManager } from '@kit.BasicServicesKit';
+import { APP_INACTIVE_PRIVACY_KEY, HOST_FOREGROUND_KEY } from '../entryability/EntryAbility';
+import { backSteps } from '../state/BackSteps';
+import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, SecurityLockSnapshot } from '../state/SecurityLockStore';
+import { createVoiceEngine, requestMicrophone, supportsVoiceInput } from '../state/SystemVoiceInput';
+import { VoiceDraft, VoiceInputController, VoicePhase } from '../state/VoiceInputController';
+import type { ThemePalette } from '../theme/Palette';
+import { VOLCENGINE_SELECTED, voiceVault } from '../state/VoiceVault';
+import { VolcengineVoiceInput } from '../state/VolcengineVoiceInput';
+import { voiceFailure, voiceText } from '../yuyu/YuyuVoiceText';
+
+@Component
+export struct VoiceRecordingBar {
+  @Prop palette: ThemePalette;
+  @Prop language: string;
+  @Prop @Watch('cancel') target: string;
+  @Prop original: VoiceDraft;
+  onReady: (cancel: () => void) => void = () => {};
+  onCloudFailure?: (message: string) => void;
+  onClose: () => void = () => {};
+  @StorageProp(HOST_FOREGROUND_KEY) @Watch('visibilityChanged') foreground: boolean = true;
+  @StorageProp(APP_INACTIVE_PRIVACY_KEY) @Watch('visibilityChanged') inactive: boolean = false;
+  @StorageProp(SECURITY_LOCK_STATE_KEY) @Watch('visibilityChanged') security: SecurityLockSnapshot = emptySecuritySnapshot();
+  @State private phase: VoicePhase = 'idle';
+  @State private seconds: number = 0;
+  draft: () => VoiceDraft = (): VoiceDraft => ({ target: '', text: '', caret: -1 });
+  insert: (text: string, caret: number) => void = () => {};
+  editor: TextAreaController = new TextAreaController();
+  private screens?: commonEventManager.CommonEventSubscriber;
+  private screenLocked: boolean = false;
+  private unwatchCover?: () => void;
+  private cloud?: VolcengineVoiceInput;
+  private backStep: number = 0;
+  private controller: VoiceInputController = new VoiceInputController({
+    supported: supportsVoiceInput() || AppStorage.get<boolean>(VOLCENGINE_SELECTED) === true,
+    request: async (): Promise<boolean> => {
+      const context = this.getUIContext().getHostContext();
+      return context !== undefined && await requestMicrophone(context);
+    },
+    create: () => this.cloud ? Promise.resolve(this.cloud) : createVoiceEngine(),
+    canCapture: (): boolean => !this.screenLocked && !backSteps.covered &&
+      (this.cloud !== undefined) === (AppStorage.get<boolean>(VOLCENGINE_SELECTED) === true) &&
+      AppStorage.get<boolean>(HOST_FOREGROUND_KEY) === true &&
+      AppStorage.get<boolean>(APP_INACTIVE_PRIVACY_KEY) === false &&
+      AppStorage.get<SecurityLockSnapshot>(SECURITY_LOCK_STATE_KEY)?.locked === false,
+    draft: (): VoiceDraft => this.draft(),
+    insert: (text: string, caret: number): void => {
+      this.insert(text, caret);
+      const target = this.original.target;
+      const editor = this.editor;
+      const read = this.draft;
+      setTimeout((): void => {
+        const draft = read();
+        if (draft.target === target && draft.text === text) editor.caretPosition(caret);
+      }, 0);
+    },
+    changed: (): void => this.sync(),
+  });
+
+  private sync(): void {
+    this.phase = this.controller.phase;
+    this.seconds = this.controller.seconds;
+    if (this.controller.active) return;
+    this.stopWatching();
+    if (this.phase === 'denied' || this.phase === 'failed' || this.phase === 'empty') {
+      const copy = voiceText(this.language);
+      const message = this.phase === 'denied' ? copy.denied : this.phase === 'empty' ? copy.empty :
+        voiceFailure(this.language, this.controller.failure);
+      this.showFailure(message, this.cloud !== undefined && this.phase === 'failed');
+    }
+    this.onClose();
+  }
+
+  private showFailure(message: string, cloud: boolean): void {
+    if (cloud && this.onCloudFailure) {
+      this.onCloudFailure(message);
+      return;
+    }
+    try { this.getUIContext().getPromptAction().showToast({ message, duration: 5000 }); } catch { /* Window closed. */ }
+  }
+
+  aboutToAppear(): void {
+    if (!this.foreground || this.inactive || this.security.locked || !this.controller.showMicrophone) {
+      this.onClose();
+      return;
+    }
+    // Freeze the backend before the system permission window takes focus.
+    if (AppStorage.get<boolean>(VOLCENGINE_SELECTED)) {
+      try {
+        const record = voiceVault.load();
+        if (!record?.selected) {
+          if (!record) this.onCloudFailure?.(voiceText(this.language).readError);
+          this.onClose();
+          return;
+        }
+        this.cloud = new VolcengineVoiceInput(record, voiceVault.revision);
+      } catch {
+        this.showFailure(voiceText(this.language).readError, true);
+        this.onClose();
+        return;
+      }
+    }
+    try {
+      this.screens = commonEventManager.createSubscriberSync({
+        events: [commonEventManager.Support.COMMON_EVENT_SCREEN_OFF, commonEventManager.Support.COMMON_EVENT_SCREEN_LOCKED],
+      });
+      commonEventManager.subscribe(this.screens, (): void => {
+        this.screenLocked = true;
+        this.controller.interrupt('locked');
+      });
+    } catch {
+      this.stopWatching();
+      this.onClose();
+      return;
+    }
+    this.unwatchCover = backSteps.watchCover((): void => this.cancel());
+    this.backStep = backSteps.open((): void => this.cancel(), false, false);
+    this.onReady((): void => this.cancel());
+    void this.controller.start(this.original);
+  }
+
+  private stopWatching(): void {
+    if (this.backStep !== 0) {
+      backSteps.close(this.backStep);
+      this.backStep = 0;
+    }
+    this.unwatchCover?.();
+    this.unwatchCover = undefined;
+    const screens = this.screens;
+    this.screens = undefined;
+    if (screens) {
+      try { commonEventManager.unsubscribe(screens); } catch { /* Already removed. */ }
+    }
+  }
+
+  visibilityChanged(): void {
+    if (this.security.locked) this.controller.interrupt('locked');
+    else if (!this.foreground) this.controller.interrupt('background');
+    else if (this.inactive) this.controller.interrupt('inactive');
+  }
+
+  cancel(): void {
+    this.controller.cancel();
+  }
+
+  aboutToDisappear(): void {
+    this.stopWatching();
+    this.cancel();
+  }
+
+  private status(): string {
+    const copy = voiceText(this.language);
+    if (this.phase === 'recording') return '0:' + this.seconds.toString().padStart(2, '0');
+    return this.phase === 'finishing' ? copy.finishing : copy.preparing;
+  }
+
+  build() {
+    Row({ space: 8 }) {
+      Button(voiceText(this.language).cancel)
+        .height(34).fontSize(14).fontColor(this.palette.ink)
+        .backgroundColor(this.palette.subtle)
+        .onClick((): void => this.cancel());
+      Text(this.status())
+        .layoutWeight(1).textAlign(TextAlign.Center)
+        .fontSize(15).fontColor(this.palette.ink).maxLines(1);
+      Button(voiceText(this.language).finish)
+        .height(34).fontSize(14).fontColor(this.palette.primaryInk)
+        .backgroundColor(this.palette.primaryBg)
+        .enabled(this.phase === 'recording')
+        .opacity(this.phase === 'recording' ? 1 : 0.55)
+        .onClick((): void => this.controller.finish());
+    }
+    .width('100%')
+    .padding({ left: 8, right: 8, bottom: 8 })
+    .onVisibleAreaChange([0], (visible: boolean): void => {
+      if (!visible) this.cancel();
+    });
+  }
+}
+
+@Component
+export struct VoiceButton {
+  @Prop palette: ThemePalette;
+  @Prop language: string;
+  @StorageProp(VOLCENGINE_SELECTED) cloud: boolean = false;
+  onStart: () => void = () => {};
+
+  build() {
+    if (this.cloud || supportsVoiceInput()) {
+      Button({ type: ButtonType.Circle }) {
+        SymbolGlyph($r('sys.symbol.mic')).fontSize(19).fontColor([this.palette.ink2]);
+      }
+      .width(34).height(34)
+      .backgroundColor(this.palette.subtle)
+      .accessibilityText(voiceText(this.language).title)
+      .onClick((): void => this.onStart());
+    }
+  }
+}

@@ -170,6 +170,34 @@ extension HostClient {
     onProgress: (@Sendable (_ received: Int, _ total: Int) -> Void)? = nil
   ) async throws -> (url: URL, name: String, size: Int) {
     let first = try await readRawFile(path: path, projectPath: projectPath, offset: 0, length: chunkSize)
+    return try await downloadFileToTemp(
+      first: first, path: path, projectPath: projectPath, chunkSize: chunkSize, onProgress: onProgress)
+  }
+
+  /// Older hosts may need media.read. Only fall back before file.read has started a download.
+  public func downloadFileIfAvailable(
+    path: String, projectPath: String?, onProgress: (@Sendable (Int, Int) -> Void)? = nil
+  ) async throws -> URL? {
+    let chunkSize = 2 * 1024 * 1024
+    let first: RawFileRead
+    do {
+      first = try await readRawFile(path: path, projectPath: projectPath, offset: 0, length: chunkSize)
+    } catch is CancellationError {
+      throw CancellationError()
+    } catch {
+      try Task.checkCancellation()
+      return nil
+    }
+    guard case .granted = first else { return nil }
+    return try await downloadFileToTemp(
+      first: first, path: path, projectPath: projectPath, chunkSize: chunkSize, onProgress: onProgress
+    ).url
+  }
+
+  private func downloadFileToTemp(
+    first: RawFileRead, path: String, projectPath: String?, chunkSize: Int,
+    onProgress: (@Sendable (Int, Int) -> Void)?
+  ) async throws -> (url: URL, name: String, size: Int) {
     guard case .granted(let name, let totalSize, _, _, let firstBytes) = first else {
       switch first {
       case .notFound: throw HostRequestError(code: "not_found", message: t("File not found on the host."))
@@ -181,25 +209,35 @@ extension HostClient {
       }
     }
     let safeName = name.isEmpty ? FilePath.name(path) : name
-    let folder = FileManager.default.temporaryDirectory.appending(
-      path: "kettu-dl-\(UUID().uuidString)", directoryHint: .isDirectory)
-    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-    let fileURL = folder.appending(path: safeName)
-    FileManager.default.createFile(atPath: fileURL.path, contents: nil)
-    let handle = try FileHandle(forWritingTo: fileURL)
-    defer { try? handle.close() }
-    if !firstBytes.isEmpty { try handle.write(contentsOf: firstBytes) }
-    var received = firstBytes.count
-    onProgress?(received, totalSize)
-    while received < totalSize {
-      try Task.checkCancellation()
-      let next = try await readRawFile(path: path, projectPath: projectPath, offset: received, length: chunkSize)
-      guard case .granted(_, _, _, let got, let bytes) = next, got > 0 else { break }
-      try handle.write(contentsOf: bytes)
-      received += got
-      onProgress?(received, totalSize)
+    let url = try await saveDownload(
+      name: safeName, prefix: "kettu-dl-", size: totalSize, chunkSize: chunkSize, first: firstBytes,
+      onProgress: onProgress
+    ) { offset, length in
+      let next = try await readRawFile(path: path, projectPath: projectPath, offset: offset, length: length)
+      guard case .granted(_, _, _, _, let bytes) = next else { return nil }
+      return bytes
     }
-    return (fileURL, safeName, totalSize)
+    return (url, safeName, totalSize)
+  }
+
+  public func downloadMediaToTemp(
+    name: String, projectPath: String, path: String, sessionId: String?,
+    onProgress: @Sendable @escaping (Int, Int) -> Void
+  ) async throws -> URL {
+    let chunkSize = 2 * 1024 * 1024
+    let first = try await readMediaResolvingFallback(
+      projectPath: projectPath, path: path, sessionId: sessionId, offset: 0, length: chunkSize)
+    guard case .granted(let info, _, _, let bytes) = first.read else { throw incompleteDownload() }
+    return try await saveDownload(
+      name: name, prefix: "kettu-vid-", size: info.size, chunkSize: chunkSize, first: bytes,
+      onProgress: onProgress
+    ) { offset, length in
+      let next = try await readMedia(
+        projectPath: projectPath, path: first.resolvedPath ?? path, sessionId: sessionId,
+        offset: offset, length: length)
+      guard case .granted(_, _, _, let bytes) = next else { return nil }
+      return bytes
+    }
   }
 
   /// Requests a live-streamed ZIP archive of one or more host paths via `file.archive`.
@@ -263,5 +301,75 @@ extension HostClient {
         "projectPath": .string(project), "path": .string(path), "source": ["bytes": .bytes(bytes)],
         "replace": .bool(replace),
       ])
+  }
+}
+
+extension MediaRangeReader {
+  public func readContents(size: Int, chunkSize: Int) async throws -> Data {
+    var data = Data()
+    try await readDownload(size: size, chunkSize: chunkSize) { offset, length in
+      guard case .granted(_, _, _, let bytes) = try await read(offset: offset, length: length) else { return nil }
+      return bytes
+    } write: { bytes, _ in
+      data.append(bytes)
+    }
+    return data
+  }
+}
+
+private func incompleteDownload() -> HostRequestError {
+  HostRequestError(code: "incomplete_download", message: ty("The download didn't finish. Please try again."))
+}
+
+private func readDownload(
+  size: Int, chunkSize: Int, first: Data? = nil,
+  read: (Int, Int) async throws -> Data?, write: (Data, Int) throws -> Void
+) async throws {
+  var received = 0
+  if let first {
+    guard first.count <= size, size == 0 || !first.isEmpty else { throw incompleteDownload() }
+    try Task.checkCancellation()
+    received = first.count
+    try write(first, received)
+  }
+  while received < size {
+    try Task.checkCancellation()
+    let length = min(chunkSize, size - received)
+    guard let bytes = try await read(received, length), !bytes.isEmpty, bytes.count <= length else {
+      throw incompleteDownload()
+    }
+    try Task.checkCancellation()
+    received += bytes.count
+    try write(bytes, received)
+  }
+  try Task.checkCancellation()
+  guard received == size else { throw incompleteDownload() }
+}
+
+private func saveDownload(
+  name: String, prefix: String, size: Int, chunkSize: Int, first: Data,
+  onProgress: (@Sendable (Int, Int) -> Void)?, read: (Int, Int) async throws -> Data?
+) async throws -> URL {
+  let files = FileManager.default
+  let folder = files.temporaryDirectory.appending(path: prefix + UUID().uuidString, directoryHint: .isDirectory)
+  try files.createDirectory(at: folder, withIntermediateDirectories: false)
+  do {
+    let url = folder.appending(path: name)
+    try Data().write(to: url, options: .withoutOverwriting)
+    let handle = try FileHandle(forWritingTo: url)
+    do {
+      try await readDownload(size: size, chunkSize: chunkSize, first: first, read: read) { bytes, received in
+        try handle.write(contentsOf: bytes)
+        onProgress?(received, size)
+      }
+    } catch {
+      try? handle.close()
+      throw error
+    }
+    try handle.close()
+    return url
+  } catch {
+    try? files.removeItem(at: folder)
+    throw error
   }
 }

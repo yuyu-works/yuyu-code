@@ -450,19 +450,18 @@ struct FilePreview: View {
   /// Auto-downloads a document or audio file up to 64 MiB for instant native QuickLook preview.
   private func fetchDocumentForQuickLook(media: MediaFile) async -> URL? {
     guard media.size <= 64 * 1024 * 1024 else { return nil }
-    if let url = await fetchRawToTemp() { return url }
+    do {
+      if let url = try await host.client.downloadFileIfAvailable(path: target.path, projectPath: projectPath) {
+        return url
+      }
+    } catch {
+      return nil
+    }
     // Fallback to `media.read` for hosts prior to `file.read`.
     let reader = MediaRangeReader(client: host.client, projectPath: projectPath, path: target.path)
-    var data = Data()
-    while data.count < media.size {
-      guard
-        case .granted(_, _, let got, let bytes) = try? await reader.read(
-          offset: data.count, length: 2 * 1024 * 1024),
-        got > 0
-      else { break }
-      data.append(bytes)
-    }
-    guard !data.isEmpty else { return nil }
+    guard let data = try? await reader.readContents(size: media.size, chunkSize: 2 * 1024 * 1024),
+      !data.isEmpty
+    else { return nil }
     let folder = FileManager.default.temporaryDirectory.appending(
       path: "kettu-ql-\(UUID().uuidString)", directoryHint: .isDirectory)
     guard (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)) != nil else {

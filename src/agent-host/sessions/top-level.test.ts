@@ -493,7 +493,7 @@ describe('what a session moved to the top level may do', () => {
 
 describe('moving a sub-session to the top level', () => {
   it('only takes sub-sessions of the user, not what belongs to an agent, a workflow or a Bot', async () => {
-    const task = { taskId: 't1', stepId: 's1' } as unknown as NonNullable<SessionRecord['task']>
+    const task = { taskId: 't1', stepId: 's1', roundId: 'r1' }
     const app = await start({
       records: [
         record('parent'),

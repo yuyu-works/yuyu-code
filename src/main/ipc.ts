@@ -218,7 +218,8 @@ import {
 import { parseScreenHandover, screenHostId } from '@shared/screen-window'
 import { registerPageClipboardIpc } from './remote-desktop/clipboard'
 import type { ScreenWindows } from './remote-desktop/screen-windows'
-import { DeviceKeyApprovals } from './device-key-approval'
+import { launchSystemKeys, SystemKeyCapture } from './remote-desktop/system-keys'
+import { registerDeviceKeyIpc } from './device-key-approval'
 import type { HostPairingListener, RemoteHost } from './remote-host'
 import { listenChoices } from '../remote-host/addresses'
 import type { RemoteOffers } from './remote-offer'
@@ -253,7 +254,12 @@ import type { PluginProfiles } from './plugin-profiles'
 import { isUrlProxyRestricted } from './plugin-job-network'
 import { managedProxy, type PluginJobRunnerDeps } from './plugin-job-runner'
 import type { MarketKeys } from './market-keys'
-import { computerAppIcon, computerUseStatus, requestComputerPermission } from './computer-use'
+import {
+  computerAppIcon,
+  computerUseStatus,
+  openAccessibilitySettings,
+  requestComputerPermission,
+} from './computer-use'
 import {
   fullDiskAccessStatus,
   openFullDiskAccessSettings,
@@ -381,7 +387,7 @@ export interface IpcDeps {
   onRetryRelay?: () => void
 }
 
-interface Caller {
+export interface Caller {
   deferred: boolean
   window: BrowserWindow | null
   event: IpcMainInvokeEvent | IpcMainEvent
@@ -493,6 +499,8 @@ const SCREEN_CHANNELS = new Set<string>([
   'remote-desktop:open-viewer',
   'remote-desktop:read-clipboard',
   'remote-desktop:write-clipboard',
+  'remote-desktop:system-keys',
+  'remote-desktop:open-accessibility',
   'screen-window:target',
   'screen-window:taken',
   'screen-window:give-back',
@@ -517,6 +525,8 @@ export function mayUse(event: IpcMainInvokeEvent | IpcMainEvent, channel: string
   if (isScreenContents(event.sender) || page === 'screen') return SCREEN_CHANNELS.has(channel)
   return !fromPanel(event) || PANEL_CHANNELS.has(channel)
 }
+
+export type IpcHandle = typeof handle
 
 function handle<C extends IpcInvokeChannel>(
   channel: C,
@@ -2649,18 +2659,7 @@ export function registerIpcHandlers({
   if (configSync) registerConfigSyncIpc(handle, configSync)
 
   handle('hosts:status', 0, () => hostsStatus())
-  const keyApprovals = new DeviceKeyApprovals(
-    remoteHost,
-    () => settings.dataPath,
-    () => account.signedIn()?.id ?? null,
-  )
-  handle('hosts:retry-device-key', 1, (caller, prepare) =>
-    keyApprovals.retry(caller.event.sender, localOwner(caller, 'Recovery unavailable'), prepare),
-  )
-  handle('hosts:answer-device-key-reset', 1, (caller, answer) => {
-    localOwner(caller, 'Recovery unavailable')
-    return keyApprovals.answer(caller.event.sender, answer)
-  })
+  registerDeviceKeyIpc(handle, localOwner, { remoteHost, settings, account })
   handle('session-pages:list', 1, (_, hostId) => sessionPages.list(pageHostId(hostId)))
   handle('session-pages:read', 2, (_, hostId, sessionId) =>
     sessionPages.read(pageHostId(hostId), pageSessionId(sessionId)),
@@ -3232,6 +3231,16 @@ export function registerIpcHandlers({
     )
   })
   registerPageClipboardIpc(handle, clipboard)
+  const keys = new SystemKeyCapture(
+    process.platform,
+    () => launchSystemKeys(app),
+    (window, id, event) =>
+      sendEvent(liveContents(window), 'remote-desktop:system-key', { id, event }),
+  )
+  handle('remote-desktop:system-keys', 2, ({ window }, id, enabled) =>
+    keys.update(window, id, enabled),
+  )
+  handle('remote-desktop:open-accessibility', 0, () => openAccessibilitySettings())
   handle('screen-windows:list', 0, () => screenWindows.list())
   handle('screen-window:target', 0, ({ event }) => screenWindows.targetOf(event.sender))
   on('screen-window:open', (_, value) => {

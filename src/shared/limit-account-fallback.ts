@@ -173,6 +173,7 @@ export interface LimitBackupAccountCandidate {
   uninstalled?: boolean
   signIn?: AgentStatus['signIn']
   credentialExpired?: boolean
+  subscription?: AgentStatus['subscription']
   /** Optional surface-specific startability check (e.g. `canStart` in renderer). */
   startable?: boolean
   /** Cached config options for this candidate account (including its supported models). */
@@ -221,6 +222,7 @@ export function isCandidateAccountReady(candidate: LimitBackupAccountCandidate):
   if (candidate.startable === false) return false
   if (candidate.state !== 'ready' && candidate.state !== 'available') return false
   if (candidate.signIn === 'required' || candidate.credentialExpired === true) return false
+  if (candidate.subscription?.stopped) return false
   return true
 }
 

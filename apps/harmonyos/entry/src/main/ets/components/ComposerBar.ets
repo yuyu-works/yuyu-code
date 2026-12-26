@@ -10,6 +10,8 @@
 // - Device-local input preferences (Return-to-send & RunningSendMode Queue vs Send now / steer)
 // - Used / Left plan-limit display mode & keyboard-aware tray folding
 
+import { VoiceButton, VoiceRecordingBar } from './VoiceRecordingBar';
+import type { VoiceDraft } from '../state/VoiceInputController';
 import { LengthMetrics } from '@kit.ArkUI';
 import {
   acceptedSuggestionText,
@@ -69,6 +71,7 @@ import {
   handingOverToText,
   modePendingBannerText,
   sendingStatusText,
+  restoreDraftText,
   slowConnectionWaitingText,
 } from '../yuyu/YuyuSessionText';
 import {
@@ -77,6 +80,7 @@ import {
   formatCacheCountdown,
   resolvePromptCacheSnapshot,
 } from '../state/PromptCacheModel';
+import { APPEARANCE_KEY_CACHE_DROP_NOTICE, APPEARANCE_KEY_CACHE_EXPIRY_NOTICE } from '../state/AppearancePrefs';
 import type { CacheExpiryPhase, PromptCacheSnapshot } from '../state/PromptCacheModel';
 import { formattedPlanPercent } from '../state/UsageLimitsModel';
 import type { PlanLimitDisplayMode } from '../state/UsageLimitsModel';
@@ -84,8 +88,11 @@ import type { ThemePalette } from '../theme/Palette';
 import type { YuyuStrings } from '../theme/Strings';
 import { sessionStrings } from '../theme/SessionStrings';
 import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
+import type { ThreadRefDirectory } from '../state/ThreadRefDirectory';
+import { GitHubReferenceChip } from './GitHubReferenceChip';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { AgentBubble } from './AgentMark';
+import type { DraftImageReader } from '../state/AttachmentPreview';
 import { AttachmentTray } from './AttachmentTray';
 import type { ProjectIcon } from '@yuyu/kit';
 import { OnlineMark } from './ComposerParts';
@@ -184,11 +191,18 @@ struct HandoverBanner {
 export struct ComposerBar {
   @Prop cardInset: number = 0;
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
+  @State private voice: VoiceDraft | null = null;
   editor: TextAreaController = new TextAreaController();
-  @Prop session: SessionSummary;
+  currentSession: () => string = (): string => this.session.id;
+  currentPrompt: () => string = (): string => this.draftText();
+  @Prop @Watch('bindReferences') session: SessionSummary;
+  threadRefs?: ThreadRefDirectory;
   @Prop thread: SessionThread;
+  @Prop commands: SessionCommand[] = [];
+  @Prop @Watch('draftChanged') recalledText: string = '';
+  onLeaveHistory: () => void = () => {};
   @Prop host: HostSummary | undefined = undefined;
-  @ObjectLink draft: ActiveDraft;
+  @ObjectLink @Watch('draftChanged') draft: ActiveDraft;
   @Prop queuedSend: string = '';
   @Prop palette: ThemePalette;
   @Prop strings: YuyuStrings;
@@ -196,6 +210,10 @@ export struct ComposerBar {
   @Prop online: boolean = false;
   @Prop canSend: boolean = false;
   @Prop items: DraftTile[] = [];
+  @Prop draftHost: string = '';
+  @Prop draftOwner: string = '';
+  @Prop readUnsupported: boolean = false;
+  readDraftImage?: DraftImageReader;
   @Prop canAttach: boolean = false;
   @Prop isDark: boolean = false;
   @Prop openCard: ComposerCardKind = 'none';
@@ -228,8 +246,11 @@ export struct ComposerBar {
   @State submitting: boolean = false;
   @State editorFocused: boolean = false;
   @State suggestionRevision: number = 0;
+  @StorageProp(APPEARANCE_KEY_CACHE_EXPIRY_NOTICE) cacheExpiryNotice: boolean = true;
+  @StorageProp(APPEARANCE_KEY_CACHE_DROP_NOTICE) cacheDropNotice: boolean = false;
+  @State dismissedDrop: string = '';
   @State cacheNow: number = Date.now();
-  @State dismissedCacheExpiry: number = -1;
+  @State dismissedCacheExpiry: string = '';
   @State activeMentionQuery: MentionQuery | null = null;
   @State private pendingRev: number = 0;
 
@@ -237,7 +258,8 @@ export struct ComposerBar {
   /** The text area changed. It also does when the page shown changes, so this is not always typing. */
   onTyped: (text: string) => void = () => {};
   onRefs: (refs: ContentRefItem[]) => void = () => {};
-  onSend: (text: string, action: 'send' | 'now' | 'deny', refs: ContentRefItem[], fromDraft?: boolean) => Promise<boolean> = async () => false;
+  onSend: (text: string, action: 'send' | 'now' | 'deny', refs: ContentRefItem[], fromDraft?: boolean,
+    compact?: boolean) => Promise<boolean> = async () => false;
   onSwitchAgentSend: (text: string, refs: ContentRefItem[]) => Promise<boolean> = async () => false;
   onCancelSwitchAgent: () => void = () => {};
   onToggleSwitchSummarize: () => void = () => {};
@@ -247,6 +269,7 @@ export struct ComposerBar {
   onQueue: (item: QueuedMessage, action: 'sendNow' | 'edit' | 'remove') => Promise<boolean> = async () => false;
   onMoveQueued: (itemId: string, beforeItemId: string | null) => Promise<QueueMoveOutcome> = async () => 'unchanged';
   onRemoveHeld: (id: string) => void = () => {};
+  onRestoreHeld: (id: string) => void = () => {};
   onRemoveAttachment: (key: string) => void = () => {};
   onAttachProjectFile: (path: string) => Promise<void> = async () => {};
   onMentionQueryChange: (query: string | null) => void = () => {};
@@ -257,7 +280,6 @@ export struct ComposerBar {
   onOpenInfo: () => void = () => {};
   @Prop suppressLimitTab: boolean = false;
   @State private summarizeBeforeColdSend: boolean = false;
-  onCompactBeforeSend: () => Promise<void> = async () => {};
   onGeometry: (geometry: ComposerGeometry) => void = () => {};
 
   private suggestionState: PromptSuggestionState = new PromptSuggestionState();
@@ -273,6 +295,7 @@ export struct ComposerBar {
   });
 
   aboutToAppear(): void {
+    this.bindReferences();
     this.lastSessionId = this.session.id;
     this.cacheNow = Date.now();
     this.cacheTimer = setInterval((): void => {
@@ -281,6 +304,8 @@ export struct ComposerBar {
   }
 
   aboutToDisappear(): void {
+    clearTimeout(this.chipTimer);
+    this.stopRepository?.();
     clearInterval(this.cacheTimer);
     this.cacheTimer = -1;
     this.pending.dispose();
@@ -326,13 +351,17 @@ export struct ComposerBar {
     return this.pending.isShowingSpinner('primary') || this.pending.isShowingSpinner('primary-stop');
   }
 
+  private voiceDraft(): VoiceDraft {
+    return { target: this.currentSession(), text: this.currentPrompt(), caret: this.caret };
+  }
+
   private syncSessionReset(): void {
     if (this.lastSessionId !== this.session.id) {
       this.lastSessionId = this.session.id;
+      this.caret = 0;
       this.suggestionState.reset();
       this.pending.reset();
       this.activeMentionQuery = null;
-      this.dismissedCacheExpiry = -1;
       this.summarizeBeforeColdSend = false;
     }
   }
@@ -347,7 +376,7 @@ export struct ComposerBar {
   }
 
   private hasContent(): boolean {
-    return this.draft.text.trim().length > 0 || this.items.length > 0 || this.draft.refs.length > 0;
+    return this.draftText().trim().length > 0 || this.items.length > 0 || this.draft.refs.length > 0;
   }
 
   private switchAgentId(): string {
@@ -395,7 +424,7 @@ export struct ComposerBar {
       hasLimitReached: this.limitReached,
       isSwitchingAgent: this.switchAgentId().length > 0,
       isRewound: this.thread.rewound !== undefined,
-      hasDraftText: this.draft.text.length > 0,
+      hasDraftText: this.draftText().length > 0,
       hasAttachments: this.items.length > 0 || this.draft.refs.length > 0,
       isPickerOpen: this.openCard !== 'none',
     };
@@ -514,7 +543,7 @@ export struct ComposerBar {
   private handleMentionPick(payload: MentionPickPayload): void {
     const mq = this.activeMentionQuery;
     if (mq !== null) {
-      const result = replaceMentionQuery(this.draft.text, mq, payload.replacement);
+      const result = replaceMentionQuery(this.draftText(), mq, payload.replacement);
       this.onDraft(result.text);
       this.caret = result.caret;
       setTimeout((): void => this.editor.caretPosition(result.caret), 0);
@@ -536,13 +565,41 @@ export struct ComposerBar {
 
   private matchingSlashCommands(): SessionCommand[] {
     if (this.activeMentionQuery !== null) return [];
-    const commands = this.thread.commands ?? [];
+    const commands = this.commands;
     if (commands.length === 0) return [];
-    return filterSlashCommands(this.draft.text, commands).slice(0, 6);
+    return filterSlashCommands(this.draftText(), commands).slice(0, 6);
   }
 
-  private composerLinkChips(): ComposerLinkChip[] {
-    return extractComposerLinkChips(this.draft.text);
+  @State private chips: ComposerLinkChip[] = [];
+  private chipTimer: number = -1;
+  private chipSession: string = '';
+  private chipText: string = '';
+  private stopRepository?: () => void;
+
+  private bindReferences(): void {
+    if (this.chipSession === this.session.id) return;
+    this.stopRepository?.();
+    this.chipSession = this.session.id;
+    this.stopRepository = this.threadRefs?.github?.onRepository((): void => this.refreshChips());
+    this.refreshChips();
+  }
+
+  private draftText(): string {
+    return this.recalledText || this.draft.text;
+  }
+
+  private draftChanged(): void {
+    if (this.draftText() === this.chipText) return;
+    clearTimeout(this.chipTimer);
+    this.chipText = this.draftText();
+    if (!this.chipText.includes('#') && !this.chipText.includes('github.com/')) this.chips = [];
+    else this.chipTimer = setTimeout((): void => this.refreshChips(), 200);
+  }
+
+  private refreshChips(): void {
+    clearTimeout(this.chipTimer);
+    this.chipText = this.draftText();
+    this.chips = extractComposerLinkChips(this.chipText, this.threadRefs?.github?.repository);
   }
 
   // MARK: Prompt Cache
@@ -563,12 +620,52 @@ export struct ComposerBar {
   }
 
   private shouldShowExpiredCachePop(): boolean {
-    if (this.draft.text.trim().length === 0) return false;
+    if (this.draftText().trim().length === 0) return false;
     const snap = this.cacheSnapshot();
     const expiry = snap.expiry;
     if (expiry === null || expiry.expiresAt === null) return false;
     if (cachePhase(expiry, this.cacheNow) !== 'expired') return false;
-    return this.dismissedCacheExpiry !== expiry.expiresAt;
+    return this.cacheExpiryNotice && this.session.id === this.thread.sessionId &&
+      this.dismissedCacheExpiry !== this.session.id + ':' + expiry.lastRequestAt;
+  }
+
+  private cacheNotice(): 'ending' | 'expired' | 'drop' | null {
+    if ((!this.cacheExpiryNotice && !this.cacheDropNotice) || this.session.id !== this.thread.sessionId) return null;
+    const snap = this.cacheSnapshot();
+    const expiry = snap.expiry;
+    if (this.cacheExpiryNotice && expiry !== null &&
+      this.dismissedCacheExpiry !== this.session.id + ':' + expiry.lastRequestAt) {
+      const phase = cachePhase(expiry, this.cacheNow);
+      if (phase === 'expired' && this.shouldShowExpiredCachePop()) return 'expired';
+      if (phase === 'ending' && this.hasContent()) return 'ending';
+    }
+    if (this.cacheDropNotice && snap.drop !== null && snap.drop.at > 0 &&
+      this.dismissedDrop !== this.session.id + ':' + snap.drop.at) return 'drop';
+    return null;
+  }
+
+  private dismissCacheNotice(): void {
+    const notice = this.cacheNotice();
+    const snap = this.cacheSnapshot();
+    if (notice === 'drop' && snap.drop !== null) {
+      this.dismissedDrop = this.session.id + ':' + snap.drop.at;
+    } else if ((notice === 'ending' || notice === 'expired') && snap.expiry !== null) {
+      this.dismissedCacheExpiry = this.session.id + ':' + snap.expiry.lastRequestAt;
+      this.summarizeBeforeColdSend = false;
+    }
+  }
+
+  private cacheNoticeText(): string {
+    const zh = this.strings.language === 'zh-CN';
+    if (this.cacheNotice() === 'ending') {
+      const remaining = this.cacheCountdownText();
+      return zh ? `提示词缓存即将到期，剩余 ${remaining}` : `Prompt cache expires in ${remaining}`;
+    }
+    const drop = this.cacheSnapshot().drop;
+    if (drop === null) return '';
+    const before = Math.min(100, Math.max(0, Math.round(drop.baselineShare * 100)));
+    const after = Math.min(100, Math.max(0, Math.round(drop.currentShare * 100)));
+    return zh ? `缓存命中率从 ${before}% 降至 ${after}%` : `Cache hit rate dropped from ${before}% to ${after}%`;
   }
 
   // MARK: Paste & Submission
@@ -582,8 +679,8 @@ export struct ComposerBar {
   private pasteAsText(key: string): void {
     const tile = this.items.find((item: DraftTile): boolean => item.key === key);
     if (tile?.pasted === undefined) return;
-    const at = Math.max(0, Math.min(this.caret, this.draft.text.length));
-    this.onDraft(this.draft.text.slice(0, at) + tile.pasted + this.draft.text.slice(at));
+    const at = Math.max(0, Math.min(this.caret, this.draftText().length));
+    this.onDraft(this.draftText().slice(0, at) + tile.pasted + this.draftText().slice(at));
     this.onRemoveAttachment(key);
     const nextCaret = at + tile.pasted.length;
     setTimeout((): void => this.editor.caretPosition(nextCaret), 0);
@@ -688,19 +785,19 @@ export struct ComposerBar {
   }
 
   private async sendTrackedDraft(action: 'send' | 'now' | 'deny' | 'switch', compact: boolean = false): Promise<void> {
+    const text = this.draftText();
     const refsToSend = this.draft.refs.slice();
     await this.pending.run(
       'primary',
       async (): Promise<void> => {
-        if (compact) {
-          this.summarizeBeforeColdSend = false;
-          try {
-            await this.onCompactBeforeSend();
-          } catch { /* Continue sending the prompt if compaction fails. */ }
+        if (this.recalledText.length > 0) {
+          if (this.currentSession() !== this.session.id) return;
+          this.onDraft(text);
         }
+        if (compact) this.summarizeBeforeColdSend = false;
         const ok = action === 'switch'
-          ? await this.onSwitchAgentSend(this.draft.text, refsToSend)
-          : await this.onSend(this.draft.text, action, refsToSend, true);
+          ? await this.onSwitchAgentSend(text, refsToSend)
+          : await this.onSend(text, action, refsToSend, true, compact);
         if (!ok) {
           throw new Error('action_failed');
         }
@@ -911,6 +1008,7 @@ export struct ComposerBar {
       ForEach(this.matchingSlashCommands(), (cmd: SessionCommand) => {
         Row({ space: 8 }) {
           Text(`/${cmd.name}`)
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: '75%' })
             .fontSize(scaledFont(13.5, this.textSizeIndex))
             .fontWeight(FontWeight.Medium)
             .fontFamily(MONO_FONT_FAMILY)
@@ -933,7 +1031,7 @@ export struct ComposerBar {
           this.caret = filled.length;
           setTimeout((): void => this.editor.caretPosition(filled.length), 0);
         });
-      }, (cmd: SessionCommand): string => cmd.name);
+      }, (cmd: SessionCommand): string => JSON.stringify([cmd.name, cmd.description]));
     }
     .width('100%')
     .padding(4)
@@ -941,6 +1039,29 @@ export struct ComposerBar {
     .backgroundColor(this.palette.card)
     .border({ width: 0.5, color: this.palette.line })
     .shadow({ radius: 14, color: '#20000000', offsetY: -3 });
+  }
+
+  @Builder
+  private CloseCacheNotice() {
+    Stack() {
+      YuyuIcon({ icon: 'close', iconSize: 13, tint: this.palette.ink3 });
+    }
+    .width(32).height(32)
+    .accessibilityText(this.strings.language === 'zh-CN' ? '关闭本次提醒' : 'Dismiss this notice')
+    .onClick((): void => this.dismissCacheNotice());
+  }
+
+  @Builder
+  private CacheInfoPop() {
+    Row({ space: 10 }) {
+      YuyuIcon({ icon: this.cacheNotice() === 'ending' ? 'timer' : 'info', iconSize: 15, tint: this.palette.warning });
+      Text(this.cacheNoticeText())
+        .layoutWeight(1).fontSize(scaledFont(12.5, this.textSizeIndex)).fontColor(this.palette.ink);
+      this.CloseCacheNotice();
+    }
+    .width('100%').padding({ left: 12, right: 6, top: 4, bottom: 4 })
+    .borderRadius(14).backgroundColor(this.palette.warningTint)
+    .border({ width: 0.5, color: this.palette.line });
   }
 
   @Builder
@@ -963,16 +1084,7 @@ export struct ComposerBar {
         }
         .alignItems(HorizontalAlign.Start)
         .layoutWeight(1);
-        Stack() {
-          YuyuIcon({ icon: 'close', iconSize: 13, tint: this.palette.ink3 });
-        }
-        .width(24)
-        .height(24)
-        .onClick((): void => {
-          const exp = this.cacheSnapshot().expiry?.expiresAt;
-          if (exp !== undefined && exp !== null) this.dismissedCacheExpiry = exp;
-          this.summarizeBeforeColdSend = false;
-        });
+        this.CloseCacheNotice();
       }
       .width('100%')
       .alignItems(VerticalAlign.Top);
@@ -1138,10 +1250,23 @@ export struct ComposerBar {
         .padding({ left: 10, right: 10, bottom: 6 });
       }
 
+      if (this.recalledText.length > 0) {
+        Text(restoreDraftText(this.strings.language))
+          .fontSize(scaledFont(14, this.textSizeIndex)).fontColor(this.palette.control)
+          .constraintSize({ minHeight: 36 }).padding({ left: 12, right: 12 })
+          .onClick((): void => this.onLeaveHistory());
+      }
+
       // Dismissible expired-cache notice while typing
       if (this.shouldShowExpiredCachePop()) {
         Column() {
           this.CacheExpiredPop();
+        }
+        .width('100%')
+        .padding({ left: 10, right: 10, bottom: 6 });
+      } else if (this.cacheNotice() !== null) {
+        Column() {
+          this.CacheInfoPop();
         }
         .width('100%')
         .padding({ left: 10, right: 10, bottom: 6 });
@@ -1164,6 +1289,7 @@ export struct ComposerBar {
         onQueue: this.onQueue,
         onMoveQueued: this.onMoveQueued,
         onRemoveHeld: this.onRemoveHeld,
+        onRestoreHeld: this.onRestoreHeld,
         onResume: this.onResume,
         agentNameFor: this.agentNameFor,
       });
@@ -1244,6 +1370,8 @@ export struct ComposerBar {
 
           if (this.items.length > 0) {
             AttachmentTray({
+              draftHost: this.draftHost, draftOwner: this.draftOwner, readUnsupported: this.readUnsupported,
+              readDraftImage: this.readDraftImage,
               items: this.items,
               palette: this.palette,
               strings: this.strings,
@@ -1254,7 +1382,7 @@ export struct ComposerBar {
           }
 
           // Pending ContentRef chips (@page:, @terminal, @device, @plugin) & inline GitHub PR/Issue chips
-          if (this.draft.refs.length > 0 || this.composerLinkChips().length > 0) {
+          if (this.draft.refs.length > 0 || this.chips.length > 0) {
             Scroll() {
               Row({ space: 6 }) {
                 ForEach(this.draft.refs, (ref: ContentRefItem) => {
@@ -1279,24 +1407,12 @@ export struct ComposerBar {
                   .backgroundColor(this.palette.controlTint);
                 }, (ref: ContentRefItem): string => refKey(ref));
 
-                ForEach(this.composerLinkChips(), (chip: ComposerLinkChip) => {
-                  Row({ space: 4 }) {
-                    YuyuIcon({
-                      icon: chip.kind === 'pr' ? 'pr' : 'github',
-                      iconSize: 12,
-                      tint: this.palette.ink2,
-                    });
-                    Text(chip.label)
-                      .fontSize(scaledFont(11.5, this.textSizeIndex))
-                      .fontFamily(MONO_FONT_FAMILY)
-                      .fontColor(this.palette.ink2)
-                      .maxLines(1);
-                  }
-                  .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-                  .borderRadius(9)
-                  .backgroundColor(this.palette.subtle)
-                  .border({ width: 0.5, color: this.palette.line });
-                }, (chip: ComposerLinkChip): string => chip.url);
+                ForEach(this.chips, (chip: ComposerLinkChip) => {
+                  GitHubReferenceChip({
+                    reference: chip, references: this.threadRefs?.github, fallback: true,
+                    palette: this.palette, language: this.strings.language, textSizeIndex: this.textSizeIndex,
+                  });
+                }, (chip: ComposerLinkChip): string => this.session.id + ':' + chip.href);
               }
               .padding({ left: 12, right: 12, top: 4, bottom: 4 });
             }
@@ -1307,8 +1423,9 @@ export struct ComposerBar {
 
           // TextArea + Plan B1 inline suggestion overlay (`→|` bordered pill, zero "Tab" text)
           Stack({ alignContent: Alignment.TopStart }) {
-            TextArea({ placeholder: this.placeholder(), text: this.draft.text, controller: this.editor })
+            TextArea({ placeholder: this.placeholder(), text: this.draftText(), controller: this.editor })
               .id('session-reply')
+              .enabled(this.voice === null)
               .fontSize(scaledFont(16, this.textSizeIndex))
               .fontColor(this.palette.ink)
               .placeholderColor(this.palette.faint)
@@ -1328,7 +1445,7 @@ export struct ComposerBar {
               })
               .onTextSelectionChange((_start: number, end: number): void => {
                 this.caret = end;
-                const mq = mentionQueryAt(this.draft.text, Math.min(end, this.draft.text.length));
+                const mq = mentionQueryAt(this.draftText(), Math.min(end, this.draftText().length));
                 const prevQuery = this.activeMentionQuery?.query ?? null;
                 const nextQuery = mq !== null ? mq.query : null;
                 this.activeMentionQuery = mq;
@@ -1371,6 +1488,18 @@ export struct ComposerBar {
           .width('100%');
 
           // Bottom controls row inside composer card
+          if (this.voice !== null) {
+            VoiceRecordingBar({
+              original: this.voice, target: this.session.id,
+              palette: this.palette, language: this.strings.language, editor: this.editor,
+              draft: (): VoiceDraft => this.voiceDraft(),
+              insert: (text: string, caret: number): void => {
+                this.caret = caret;
+                this.updateDraft(text);
+              },
+              onClose: (): void => { this.voice = null; },
+            });
+          }
           Row({ space: 4 }) {
             this.AttachButton();
             this.ModeChip();
@@ -1379,6 +1508,12 @@ export struct ComposerBar {
             }
             .layoutWeight(1)
             .justifyContent(FlexAlign.End);
+            if (!this.isPrimaryBusy()) {
+              VoiceButton({
+                palette: this.palette, language: this.strings.language,
+                onStart: (): void => { this.voice = this.voiceDraft(); },
+              });
+            }
             if (this.controls().separateStop) {
               Row() {
                 if (this.isStopSpinning()) {
@@ -1433,6 +1568,7 @@ export struct ComposerBar {
             .accessibilityText(this.actionLabel())
             .bindContextMenu(this.SendActions, ResponseType.LongPress);
           }
+          .visibility(this.voice === null ? Visibility.Visible : Visibility.None)
           .width('100%')
           .padding({ left: 8, right: 8, bottom: 8 })
           .onAreaChange((_old: Area, next: Area): void => {

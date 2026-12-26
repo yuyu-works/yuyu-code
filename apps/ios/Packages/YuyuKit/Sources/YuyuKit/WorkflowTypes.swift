@@ -61,6 +61,15 @@ public struct WorkflowStep: Codable, Hashable, Sendable, Identifiable {
   public var by: StepBy
   public var handIn: HandIn
   public var outcomes: [WorkflowOutcome]
+  /// First nonblank line of the actual instruction, independent of the agent selection hint.
+  public var promptPreview: String? {
+    for line in prompt.split(whereSeparator: \.isNewline) {
+      let text = line.trimmingCharacters(in: .whitespaces)
+      if !text.isEmpty { return VisibleText.singleLine(text) }
+    }
+    return nil
+  }
+
   /// The person approves what it hands in before its arrow is followed.
   public var youReview: Bool
   /// Free text for whoever picks the step's agent.

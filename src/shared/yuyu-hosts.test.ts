@@ -146,6 +146,7 @@ describe('the fetch guard', () => {
         'https://code.anzhiyu.com/api/v1/marketplace/share/@alex/weekly-report',
         { method: 'GET', headers: { accept: 'application/json' } },
       ],
+      ['https://code.anzhiyu.com/api/v1/marketplace/by-name/alex/report', { method: 'GET' }],
       ['https://code.anzhiyu.com/api/v1/marketplace/share/s/8hQ2mK7xLpRt', { method: 'GET' }],
     ]
 
@@ -195,6 +196,9 @@ describe('the fetch guard', () => {
         { method: 'GET', headers: { authorization: 'Bearer tok' } },
       ],
       ['https://code.anzhiyu.com/api/v1/marketplace/listings/standings', { method: 'GET' }],
+      ['https://code.anzhiyu.com/api/v1/marketplace/by-name/alex/report', { method: 'POST' }],
+      ['https://code.anzhiyu.com/api/v1/marketplace/by-name/alex/report/x', { method: 'GET' }],
+      ['https://code.anzhiyu.com/api/v1/marketplace/by-name/alex%2Freport', { method: 'GET' }],
       ['https://code.anzhiyu.com/api/v1/marketplace/share/s/8hQ2mK7xLpRt', { method: 'POST' }],
       ['https://code.anzhiyu.com/api/v1/marketplace/share/s/8hQ2mK7xLpRt?v=1', { method: 'GET' }],
       ['https://code.anzhiyu.com/api/v1/marketplace/share/s/short', { method: 'GET' }],

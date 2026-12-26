@@ -971,6 +971,10 @@ for (const [name, input] of Object.entries({
   'a nested move': { changes: { 'a.ts': { kind: { move_path: 'b.ts' } } } },
   'file objects': { files: [{ file: 'b.ts' }] },
   'a changes list': { changes: ['a.ts', 'b.ts'] },
+  'a whitespace-only changes entry': { changes: ['a.ts', ' '] },
+  'a whitespace-only changes key': { changes: { 'a.ts': {}, '  ': {} } },
+  'a relative whitespace-only filename': { changes: ['a.ts', './ '] },
+  'a nested relative whitespace-only filename': { changes: { '././  ': {} } },
   'a filename with trailing whitespace': { source: 'a.ts', destination: 'a.ts ' },
   'a filename with leading whitespace': { source: 'a.ts', destination: ' a.ts' },
 })) {

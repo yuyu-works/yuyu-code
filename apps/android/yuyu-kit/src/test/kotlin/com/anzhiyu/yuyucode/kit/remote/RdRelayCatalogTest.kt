@@ -169,6 +169,28 @@ class RdRelayCatalogTest {
     }
 
     @Test
+    fun prefersAnEligibleNodeOnlyForNewPictures() = runBlocking {
+        fixture.secondLoad = 50
+        service.setActive(true)
+        val fastest = checkNotNull(service.rdGrant())
+        service.setPreference(RelayPreference.Official(fixture.secondId))
+        val chosen = checkNotNull(service.rdGrant())
+        assertEquals(fixture.secondId, chosen.id)
+        assertEquals(fastest.id, service.rdGrant(last = RdNodeRef(fastest))?.id)
+        assertEquals(fastest.id, service.rdGrant(fastest)?.id)
+        assertEquals(fastest.id, service.snapshot().rdRegionIds.first())
+        service.setPreference(RelayPreference.Official("missing"))
+        assertEquals(fastest.id, service.rdGrant()?.id)
+        service.setPreference(RelayPreference.Automatic)
+        assertEquals(fastest.id, service.rdGrant()?.id)
+        service.setPreference(RelayPreference.Official(fixture.id))
+        fixture.marked = false
+        fixture.serial++
+        assertEquals(fixture.secondId, service.rdGrant()?.id)
+        service.close()
+    }
+
+    @Test
     fun reorderingAndWithdrawalDoNotTransferAuthorization() = runBlocking {
         var clock = now
         val cloud = RdTestCatalog("reader", { clock })
@@ -181,6 +203,7 @@ class RdRelayCatalogTest {
         val second = checkNotNull(service.rdGrant())
         assertEquals(cloud.secondId, second.id)
         assertTrue(service.isRdGrantCurrent(first))
+        service.setPreference(RelayPreference.Official(second.id))
         clock += 60_000L
         val renewed = checkNotNull(service.renewRdGrant(first))
         assertTrue(first.sameRoute(renewed))

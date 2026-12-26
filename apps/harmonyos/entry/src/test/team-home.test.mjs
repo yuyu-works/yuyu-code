@@ -375,6 +375,9 @@ test('an owner whose server no longer has the team may keep it, and is asked bef
     await soon();
     assert.deepEqual([asked, app.safe.keys.size], [[], 1]);
     secondaryButton.action();
+    assert.deepEqual(asked, []);
+    press(stopped, remove);
+    dialogs[1].secondaryButton.action();
     assert.deepEqual(asked, [[world.teamId, 'remove']]);
     // Without a dialog there is no answer, and nothing goes.
     stopped.getUIContext = () => ({ showAlertDialog: () => { throw new Error('No window'); } });

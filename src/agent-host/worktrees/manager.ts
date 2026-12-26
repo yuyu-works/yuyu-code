@@ -46,6 +46,8 @@ export interface WorktreeManagerDeps {
   } | null>
   /** The environment agents run with, resolved. */
   env(): Promise<NodeJS.ProcessEnv>
+  /** Resolves a verified Windows mapped drive path for spawning setup commands, or returns `folder`. */
+  resolveLaunchPath?(folder: string, projectPath?: string): Promise<string>
   takenByPullRequest?(projectPath: string, branch: string): boolean
   log(level: 'info' | 'warn' | 'error', message: string): void
 }
@@ -471,13 +473,23 @@ export class WorktreeManager {
     const isTaskFolder = Boolean(record.repositories && record.repositories.length > 0)
     const setupCwd = isTaskFolder ? record.path : (record.cwd ?? record.path)
     const repoPaths = isTaskFolder ? record.repositories!.map((entry) => entry.path) : [record.path]
+    const resolveLaunch = this.deps.resolveLaunchPath
+    const launchProjectPath = resolveLaunch
+      ? await resolveLaunch(projectPath, projectPath)
+      : projectPath
+    const launchRepoPaths = resolveLaunch
+      ? await Promise.all(repoPaths.map((entry) => resolveLaunch(entry, projectPath)))
+      : repoPaths
+    if (signal.aborted) return stopped()
+    const launchCwd = resolveLaunch ? await resolveLaunch(setupCwd, projectPath) : setupCwd
+    if (signal.aborted) return stopped()
     const minutes = settings.setupMinutes ?? DEFAULT_SETUP_MINUTES
     const run = await this.deps.git.runSetup(settings.setup, {
-      cwd: setupCwd,
-      projectPath,
+      cwd: launchCwd,
+      projectPath: launchProjectPath,
       env,
       branch: record.branch,
-      repositories: repoPaths,
+      repositories: launchRepoPaths,
       timeoutMs: minutes * 60_000,
       signal,
       onOutput: (chunk) => {

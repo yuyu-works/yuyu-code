@@ -24,6 +24,20 @@ struct ApprovalLockGuardTests {
     return String(source[start...])
   }
 
+  @Test func workflowReviewIncludesLimitsEndingsAndPrompts() throws {
+    let source = try read("YuyuCode/Marketplace/WorkflowPage.swift")
+    #expect(source.contains("workflow.sendBackLimit"))
+    #expect(source.contains("step.outcomes"))
+    #expect(source.contains("step.promptPreview"))
+  }
+
+  @Test func pluginUpdateRequiresSupportedConsent() throws {
+    let consent = try read("YuyuCode/Marketplace/PluginInstall.swift")
+    let actions = try read("YuyuCode/Marketplace/PluginActions.swift")
+    #expect(consent.contains("requiresDesktopUpdate"))
+    #expect(actions.contains("requiresDesktopUpdate"))
+  }
+
   @Test func sessionAllowUsesBothApprovalSettings() throws {
     let source = try read("YuyuCode/Requests/RequestAnswerer.swift")
     let permission = try slice(source, from: "func permission(", to: "func questions(")
@@ -351,5 +365,57 @@ struct ApprovalLockGuardTests {
     let addAuthIdx = try #require(addServers.range(of: "AppLock.mayChooseFullAccess()"))
     let addExecIdx = try #require(addServers.range(of: "level: .exec"))
     #expect(addAuthIdx.lowerBound < addExecIdx.lowerBound)
+  }
+
+  @Test("App Lock covers sharing")
+  func appLockCoversShareSheet() throws {
+    let view = try read("YuyuShare/ShareView.swift")
+    #expect(view.contains(".NSExtensionHostDidEnterBackground"))
+    #expect(!view.contains(".NSExtensionHostWillResignActive"))
+    #expect(view.contains("model?.enterBackground("))
+    #expect(view.contains("model?.enterForeground("))
+    #expect(view.contains("model.renewAccess("))
+    let app = try read("YuyuCode/App/AppLock.swift")
+    #expect(try slice(app, from: "ShareSheetAccess.publish(", to: "catch").contains("delaySeconds:"))
+  }
+
+  @Test("App Lock covers sharing", arguments: ["receiveShares", "flushOfflineBotShares", "performBotShareSend"])
+  func appLockCoversSharing(_ entry: String) throws {
+    let source = try read("YuyuCode/AppGroup/SharedInbox.swift")
+    let body = try slice(source, from: "func \(entry)(", to: "PendingShareStore.appGroup")
+    #expect(body.contains("guard lock.canProcessShares"))
+  }
+
+  @Test("App Lock covers sharing")
+  func appLockCoversSharing() throws {
+    let root = try read("YuyuCode/YuyuCodeApp.swift")
+    let foreground = try slice(root, from: ".onChange(of: scenePhase,", to: "app.setForeground(")
+    #expect(foreground.contains("app.lock.sceneChanged("))
+    let controller = try read("YuyuShare/ShareViewController.swift")
+    let view = try read("YuyuShare/ShareView.swift")
+    let beforeReading = try slice(controller + view, from: "import ", to: "AppGroupFile.shareChoices(")
+    #expect(beforeReading.contains("ShareSheetAccess.authorize("))
+    let save = try slice(try read("YuyuShare/ShareModel.swift"), from: "func save(", to: "store.add(")
+    #expect(save.contains("access.isValid"))
+
+    let inbox = try read("YuyuCode/AppGroup/SharedInbox.swift")
+    let readBack = try slice(inbox, from: "store.pending() }.value", to: "place(pending")
+    #expect(readBack.contains("lock.canProcessShares"))
+    let upload = try slice(inbox, from: "Data(contentsOf: url) }.value", to: "host.client.addAttachment(")
+    #expect(upload.contains("lock.canProcessShares"))
+    let send = try slice(inbox, from: "host.client.addAttachment(", to: "sendDispatched = true")
+    #expect(send.contains("lock.canProcessShares"))
+
+    let responder = try read("YuyuCode/Notifications/BackgroundResponder.swift")
+    let message = try slice(responder, from: "client.checkSend(", to: "went.mark()")
+    #expect(message.contains("AppLock.checkExternal"))
+    let answers = try read("YuyuCode/Notifications/RequestAnswers.swift")
+    let allow = try slice(answers, from: "PushNotice.checkNotificationAllow(", to: "client.respondToPermission(")
+    #expect(allow.contains("AppLock.checkExternal"))
+    for entry in ["func answerOption(", "func answerQuestionText("] {
+      let answer = try slice(answers, from: entry, to: "client.respondToQuestions(")
+      let dispatch = try slice(answer, from: "BackgroundResponder.withHostClient(")
+      #expect(dispatch.contains("AppLock.checkExternal"))
+    }
   }
 }

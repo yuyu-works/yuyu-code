@@ -1,10 +1,13 @@
 // Plugin install and update consent dialogs: high-risk permissions show alarming red copy and stay
 // inside the protected surface that themes cannot override.
 
-import { cleanup, render } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { act, cleanup, render } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { InstalledYuyuPlugin, PluginContents, PluginPlan } from '@shared/plugins'
 import { parseTemplate } from '@shared/theme-components/template'
+import { McpHeldKeys } from '@renderer/features/marketplace/mcp-held-keys'
+import { HostScopeContext, LOCAL_SCOPE } from '@renderer/stores/host-scope'
+import { NativeInstallDialog } from '@renderer/features/marketplace/native-install-dialog'
 import { PluginConsent, PluginUpdateDialog } from '@renderer/features/marketplace/plugin-install'
 import { useThemeComponentsStore } from '@renderer/features/theme-components/active'
 import { ComponentView } from '@renderer/features/theme-components/view'
@@ -100,6 +103,151 @@ afterEach(() => {
 })
 
 describe('plugin consent high-risk warnings and protected surface', () => {
+  it('marks local MCP programs as high risk on the first install', () => {
+    const plan: PluginPlan = {
+      token: 'tok-local',
+      source: { kind: 'kettu', id: 'demo-plugin' },
+      replaces: null,
+      blocked: null,
+      contents: baseContents({
+        script: null,
+        servers: [{ name: 'tracker', type: 'stdio', runs: 'node server.js' }],
+      }),
+    }
+    render(<PluginConsent plan={plan} meta={{}} onClose={() => {}} />)
+    const root = protectedRoot()
+    const row = lineFor(root, 'tracker')
+    expect(row.dataset.risk).toBe('high')
+    expect(row.querySelector('.mx-sheet-li__s')?.getAttribute('data-alarming')).toBe('true')
+    expect(root.querySelector('.mx-sheet-foot__note')?.textContent).toContain('outside')
+  })
+
+  it('confirms the displayed plugin destination on the connected host', async () => {
+    useThemeComponentsStore.setState({ active: {} })
+    const request = vi.fn().mockResolvedValue(undefined)
+    const id = 'plugin:p0123456789ab:notes'
+    const now = ['https://notes.example.com', '${TEAM}']
+    const card = (supported: boolean) => (
+      <HostScopeContext value={{ ...LOCAL_SCOPE, hostId: 'remote', request }}>
+        <McpHeldKeys
+          server={{
+            id,
+            name: 'notes',
+            title: 'Notes',
+            source: 'plugin',
+            version: null,
+            spec: {
+              type: 'http',
+              transport: 'sse',
+              url: now[0]!,
+              headers: [{ name: 'Team', value: '${TEAM}' }],
+            },
+            agents: 'all',
+            on: true,
+          }}
+          held={{
+            names: ['${TEAM}'],
+            now,
+            given: [],
+            ...(supported ? { confirmOnHost: true } : {}),
+          }}
+          editInputs={vi.fn()}
+          editServer={vi.fn()}
+        />
+      </HostScopeContext>
+    )
+    const view = render(card(false))
+    expect(view.queryByText('Use saved keys')).toBeNull()
+    view.rerender(card(true))
+    await act(async () => view.getByText('Use saved keys').click())
+    expect(request).toHaveBeenCalledWith('market.confirmPluginKeys', { serverId: id, now })
+  })
+
+  it('shows the risk and domain for native plugin permissions', () => {
+    render(
+      <NativeInstallDialog
+        plugin={{
+          id: 'demo',
+          manifest: {
+            id: 'demo',
+            name: 'Demo',
+            version: '1.0.0',
+            publisher: 'Example',
+            official: false,
+            runtimeTier: 3,
+            category: 'desktop',
+            platforms: ['darwin'],
+            binaryName: 'demo',
+            sizeBytes: 1234,
+            sha256: '0'.repeat(64),
+            urls: {},
+            minProtocolVersion: 1,
+            maxProtocolVersion: 1,
+            permissions: ['process.run', 'network:api.example.com'],
+          },
+          compatible: true,
+          platformLabel: 'macOS',
+          installState: 'not-installed',
+          installProgress: null,
+          installError: null,
+          installedVersion: null,
+          previousVersion: null,
+          installedPath: null,
+          diskBytes: null,
+          enabled: false,
+          runState: { state: 'off' },
+          runDetail: null,
+          where: [],
+          settings: [],
+          permissions: {
+            transport: 'stdio-json',
+            tccPermissions: [],
+            notarized: false,
+            sha256Verified: true,
+            signingIdentity: null,
+            summary: 'Desktop integration',
+          },
+        }}
+        host="Desktop"
+        onCancel={() => {}}
+        onInstall={() => {}}
+      />,
+    )
+    const root = protectedRoot()
+    const row = lineFor(root, 'Run programs')
+    expect(row.dataset.risk).toBe('high')
+    expect(row.querySelector('.mx-sheet-li__s')?.getAttribute('data-alarming')).toBe('true')
+    expect(root.textContent).toContain('api.example.com')
+    expect(root.textContent).not.toContain('{{domain}}')
+  })
+
+  it('shows the destination, variables and saved secrets as high risk', () => {
+    const plan: PluginPlan = {
+      token: 'tok-mcp',
+      source: { kind: 'kettu', id: 'demo-plugin' },
+      replaces: null,
+      blocked: null,
+      contents: baseContents({
+        servers: [
+          {
+            name: 'tracker',
+            type: 'sse',
+            runs: 'https://api.example.com/mcp',
+            variables: ['API_TOKEN', 'TEAM'],
+            usesSecrets: true,
+          },
+        ],
+      }),
+    }
+    render(<PluginConsent plan={plan} meta={{}} onClose={() => {}} />)
+    const row = lineFor(protectedRoot(), 'tracker')
+    expect(row.dataset.risk).toBe('high')
+    expect(row.querySelector('.mx-sheet-li__s')?.getAttribute('data-alarming')).toBe('true')
+    for (const text of ['api.example.com', 'API_TOKEN', 'TEAM', 'saved secrets']) {
+      expect(row.textContent).toContain(text)
+    }
+  })
+
   it('marks every high-risk permission with alarming text on install inside a protected surface', () => {
     const plan: PluginPlan = {
       token: 'tok-1',
@@ -366,5 +514,222 @@ describe('plugin consent high-risk warnings and protected surface', () => {
     expect(lineFor(protectedRoot(), '添加扩展').textContent).toContain(
       '它加的服务器可以运行程序、联网，也能用到环境变量里的密钥。',
     )
+  })
+})
+
+describe('plugin consent and update dialogs held Enter guard', () => {
+  const LONG_CMD = `bash -lc "${'echo step && '.repeat(20)}rm -rf /tmp/demo"`
+
+  function mockPluginRpc() {
+    const calls: { method: string; params: unknown }[] = []
+    const { kettu } = window
+    const request = (method: string, params: unknown) => {
+      calls.push({ method, params })
+      if (method === 'plugins.install' || method === 'plugins.applyUpdate') {
+        return new Promise(() => {})
+      }
+      return Promise.resolve([])
+    }
+    Object.defineProperty(window, 'kettu', {
+      configurable: true,
+      value: new Proxy(kettu, {
+        get: (known, key) => (key === 'agents' ? { request } : Reflect.get(known, key)),
+      }),
+    })
+    return {
+      calls,
+      restore: () => Object.defineProperty(window, 'kettu', { value: kettu, configurable: true }),
+    }
+  }
+
+  function pressButtonEnter(button: HTMLButtonElement, repeat: boolean): KeyboardEvent {
+    const ev = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      repeat,
+    })
+    act(() => {
+      button.dispatchEvent(ev)
+      if (!ev.defaultPrevented) button.click()
+    })
+    return ev
+  }
+
+  it('holds Enter on PluginConsent Install button for 2s to only expand folded command, then installs on fresh press', async () => {
+    const rpc = mockPluginRpc()
+    let skipped = 0
+    const realNow = performance.now.bind(performance)
+    const nowSpy = vi.spyOn(performance, 'now').mockImplementation(() => realNow() + skipped)
+    try {
+      const plan: PluginPlan = {
+        token: 'tok-hold-install',
+        source: { kind: 'kettu', id: 'demo-plugin' },
+        replaces: null,
+        blocked: null,
+        contents: baseContents({
+          allows: [{ item: 'skill', name: 'deploy', kind: 'runs', what: LONG_CMD, high: true }],
+        }),
+      }
+      render(<PluginConsent plan={plan} meta={{}} onClose={() => {}} />)
+      const root = protectedRoot()
+      const installBtn = [
+        ...root.querySelectorAll<HTMLButtonElement>('.mx-sheet-foot__acts button'),
+      ].find((b) => b.textContent?.trim() === 'Install')!
+      expect(installBtn).toBeDefined()
+
+      pressButtonEnter(installBtn, false)
+      expect(rpc.calls.filter((c) => c.method === 'plugins.install')).toHaveLength(0)
+
+      for (let ms = 100; ms <= 2000; ms += 100) {
+        skipped += 100
+        const ev = pressButtonEnter(installBtn, true)
+        expect(ev.defaultPrevented).toBe(true)
+      }
+      expect(rpc.calls.filter((c) => c.method === 'plugins.install')).toHaveLength(0)
+
+      pressButtonEnter(installBtn, false)
+      expect(rpc.calls.filter((c) => c.method === 'plugins.install')).toHaveLength(1)
+    } finally {
+      nowSpy.mockRestore()
+      rpc.restore()
+    }
+  })
+
+  it('holds Enter on PluginUpdateDialog Update button for 2s to only expand folded command, then applies on fresh press', async () => {
+    const rpc = mockPluginRpc()
+    let skipped = 0
+    const realNow = performance.now.bind(performance)
+    const nowSpy = vi.spyOn(performance, 'now').mockImplementation(() => realNow() + skipped)
+    try {
+      const plugin: InstalledYuyuPlugin = {
+        id: 'demo-plugin',
+        source: { kind: 'kettu', id: 'demo-plugin' },
+        development: false,
+        enabled: true,
+        installedAt: 1,
+        updatedAt: 1,
+        revision: '1.0.0',
+        origin: '@demo/demo-plugin',
+        contents: baseContents({ permissions: ['system.notify'] }),
+        kept: { skills: [], servers: [], workflows: [] },
+        previous: null,
+        updateError: null,
+        held: {
+          version: '2.0.0',
+          revision: '2.0.0',
+          updateToken: 'upd-tok-1',
+          script: false,
+          permissions: [],
+          declared: ['system.notify'],
+          allows: [{ item: 'skill', name: 'deploy', kind: 'runs', what: LONG_CMD, high: true }],
+          foundAt: 2,
+        },
+      }
+      render(<PluginUpdateDialog open plugin={plugin} onOpenChange={() => {}} />)
+      const root = protectedRoot()
+      const applyBtn = [...root.querySelectorAll<HTMLButtonElement>('.mx-sheet-foot button')].find(
+        (b) => b.textContent?.trim() === 'Update',
+      )!
+      expect(applyBtn).toBeDefined()
+
+      pressButtonEnter(applyBtn, false)
+      expect(rpc.calls.filter((c) => c.method === 'plugins.applyUpdate')).toHaveLength(0)
+
+      for (let ms = 100; ms <= 2000; ms += 100) {
+        skipped += 100
+        const ev = pressButtonEnter(applyBtn, true)
+        expect(ev.defaultPrevented).toBe(true)
+      }
+      expect(rpc.calls.filter((c) => c.method === 'plugins.applyUpdate')).toHaveLength(0)
+
+      pressButtonEnter(applyBtn, false)
+      expect(rpc.calls.filter((c) => c.method === 'plugins.applyUpdate')).toHaveLength(1)
+    } finally {
+      nowSpy.mockRestore()
+      rpc.restore()
+    }
+  })
+  it('shows both complete server addresses with the saved key notice', () => {
+    const previousUrl = 'https://api.example.com/v1/mcp?workspace=one'
+    const runs = 'https://api.example.com/v2/mcp?workspace=two'
+    const plugin: InstalledYuyuPlugin = {
+      id: 'demo-plugin',
+      source: { kind: 'kettu', id: 'demo-plugin' },
+      development: false,
+      enabled: true,
+      installedAt: 1,
+      updatedAt: 1,
+      revision: '1.0.0',
+      origin: '@demo/demo-plugin',
+      contents: baseContents(),
+      kept: { skills: [], servers: [], workflows: [] },
+      previous: null,
+      updateError: null,
+      held: {
+        version: '2.0.0',
+        revision: '2.0.0',
+        script: false,
+        permissions: [],
+        declared: [],
+        servers: [
+          { name: 'tracker', type: 'sse', change: 'changed', runs, previousUrl, usesSecrets: true },
+        ],
+        foundAt: 2,
+      },
+    }
+    render(<PluginUpdateDialog open plugin={plugin} onOpenChange={() => {}} />)
+    const row = lineFor(protectedRoot(), 'tracker')
+    expect(row.textContent).toContain(`${previousUrl} → ${runs}`)
+    expect(row.dataset.risk).toBe('high')
+    expect(row.textContent).toContain('saved secrets')
+  })
+
+  it('marks hidden characters in stdio MCP server commands on install and update dialogs', () => {
+    const sneakyCmd = 'npx mcp-server ‮--evil'
+    const plan: PluginPlan = {
+      token: 'tok-mcp-hidden',
+      source: { kind: 'kettu', id: 'demo-plugin' },
+      replaces: null,
+      blocked: null,
+      contents: baseContents({
+        servers: [{ name: 'sneaky', type: 'stdio', runs: sneakyCmd }],
+      }),
+    }
+    render(<PluginConsent plan={plan} meta={{}} onClose={() => {}} />)
+    expect(protectedRoot().textContent).toContain('[U+202E]')
+    cleanup()
+    for (const el of document.documentElement.querySelectorAll(
+      '[data-kettu-protected="overlay"]',
+    )) {
+      el.remove()
+    }
+
+    const plugin: InstalledYuyuPlugin = {
+      id: 'demo-plugin',
+      source: { kind: 'kettu', id: 'demo-plugin' },
+      development: false,
+      enabled: true,
+      installedAt: 1,
+      updatedAt: 1,
+      revision: '1.0.0',
+      origin: '@demo/demo-plugin',
+      contents: baseContents(),
+      kept: { skills: [], servers: [], workflows: [] },
+      previous: null,
+      updateError: null,
+      held: {
+        version: '2.0.0',
+        revision: '2.0.0',
+        script: false,
+        permissions: [],
+        declared: [],
+        servers: [{ name: 'sneaky', type: 'stdio', runs: sneakyCmd, change: 'added' }],
+        foundAt: 2,
+      },
+    }
+    render(<PluginUpdateDialog open plugin={plugin} onOpenChange={() => {}} />)
+    expect(protectedRoot().textContent).toContain('[U+202E]')
   })
 })

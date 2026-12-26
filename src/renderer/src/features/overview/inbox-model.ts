@@ -7,13 +7,20 @@ import {
   formatHomeBadgeCount,
   hasOwnBlockingTaskNeed,
 } from '@shared/home-inbox'
-import { mcpToolSummaryOf, parseJsonToolInput } from '@shared/mcp-call'
+import { commandOf, filesOf, howShown } from '@shared/asked-text'
+import { approvalInputOf } from '@shared/command-input'
+import { hidesText } from '@shared/hidden-text'
+import { isMcpToolDisplay, mcpToolSummaryOf, parseJsonToolInput } from '@shared/mcp-call'
+import { textWidth } from '@shared/text-width'
 import {
   askedAccessOf,
+  ONE_LINE_CELLS,
+  previewsCommand,
   type AgentId,
   type PendingPermission,
   type ThreadEntry,
   type ThreadState,
+  type ToolContent,
   type ToolEntry,
   type ToolKind,
 } from '@shared/thread'
@@ -21,6 +28,8 @@ import { modelWaitKind } from '@shared/turn-phase'
 import type { TaskSummary, WorkflowSuggestion } from '@shared/workflow'
 import { relativePath } from '@renderer/lib/format'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import { isRealCommandInput, unshownRawParams } from '@renderer/features/session/entries/raw-params'
+import { isCommandEcho } from '@renderer/features/session/entries/shell'
 import { toolTitle } from '@renderer/lib/host-words'
 import { replyLine, type OverviewRow, type OverviewRowsOptions } from './model'
 
@@ -58,6 +67,7 @@ export interface InboxEntryItem extends InboxItemBase {
   entryId: string
   entry: ThreadEntry
   summary: SessionSummary
+  workSummary?: SessionSummary
   agentId: AgentId
   agentHostId: string | null
   projectPath: string
@@ -155,24 +165,95 @@ export function isEntryWaiting(entry: ThreadEntry): boolean {
   }
 }
 
-/** Extracts batch allow-once and deny option ids when a plain permission is unflagged (`safe`). */
+export interface BatchEntryDetails {
+  title?: string
+  displayTitle?: string
+  locations?: { path: string; line?: number }[]
+  content?: ToolContent[]
+  rawInput?: string
+  projectPath?: string
+}
+
+/** Whether host-side `rawInputText` truncated the input at 64 KiB (`\n…`). */
+export function isTruncatedRawInput(rawInput: string | null | undefined): boolean {
+  return typeof rawInput === 'string' && rawInput.endsWith('\n…')
+}
+
+function fitsOneLine(text: string): boolean {
+  return !/[\r\n]/.test(text) && textWidth(text) <= ONE_LINE_CELLS
+}
+
+/**
+ * Extracts batch allow-once and deny option ids strictly for unflagged (`safe`) single-file reads
+ * with no unshown rawInput, or non-MCP single-step shell commands that fit on one line with no
+ * hidden characters or truncated input.
+ */
 export function batchOptionsOf(
   toolKind: ToolKind,
   permission: PendingPermission | null | undefined,
   isPlainPermission: boolean,
+  details?: BatchEntryDetails,
 ): BatchPermissionOptions | null {
-  if (!isPlainPermission || !permission) return null
+  if (!isPlainPermission || !permission || !details) return null
   if (permissionRiskOf(toolKind, permission) !== 'safe') return null
+  if (toolKind !== 'read' && toolKind !== 'execute') return null
+
   const allowOnce = permission.options.find((option) => option.kind === 'allow_once')
   const deny =
     permission.options.find((option) => option.kind === 'reject_once') ??
     permission.options.find((option) => option.kind === 'reject_always')
   if (!allowOnce || !deny) return null
-  return {
+
+  const out: BatchPermissionOptions = {
     requestId: permission.requestId,
     allowOnceId: allowOnce.id,
     denyId: deny.id,
   }
+
+  const locations = details.locations ?? []
+  const content = details.content ?? []
+  const rawInput = details.rawInput
+  const title = details.title ?? ''
+  const shownTitle = details.displayTitle ?? title
+
+  if (isTruncatedRawInput(rawInput)) return null
+  if (rawInput && rawInput.split('\n').some(hidesText)) return null
+  if (content.some((item) => item.type === 'diff')) return null
+  if (title && isMcpToolDisplay({ title, rawInput })) return null
+
+  const files = filesOf({ locations, content })
+  if (files.length > 1) return null
+  if (files.some((file) => /[\r\n]/.test(file) || file.split('\n').some(hidesText))) return null
+  if (shownTitle && howShown(shownTitle, fitsOneLine(shownTitle)) !== 'whole') return null
+
+  if (toolKind === 'execute') {
+    if (!isRealCommandInput({ toolKind, title, rawInput, content })) return null
+    const command = commandOf(rawInput)
+    if (command === null) return null
+    if (howShown(command, !previewsCommand(command) && !/\r/.test(command)) !== 'whole') {
+      return null
+    }
+    if (content.some((item) => !isCommandEcho(item, command))) return null
+    return out
+  }
+
+  // Only single-file reads with nothing hidden in rawInput qualify for batch allow.
+  if (content.length > 0) return null
+  if (files.length !== 1) return null
+  if (
+    unshownRawParams({
+      toolKind,
+      title,
+      rawInput,
+      locations,
+      content,
+      projectPath: details.projectPath,
+    }) !== null
+  ) {
+    return null
+  }
+  const target = shownTitle || files[0]!
+  return howShown(target, fitsOneLine(target)) === 'whole' ? out : null
 }
 
 /** Whether an Inbox item is eligible for batch Allow once / Deny. */
@@ -339,8 +420,15 @@ export function entryToInboxItem(
     const risk = permissionRiskOf(entry.toolKind, permission)
     // A row has no room for the access a request asks for, so only its card allows it.
     const plain = askedAccessOf(entry) === null
-    const batchOptions = batchOptionsOf(entry.toolKind, permission, plain)
     const display = toolDisplayTitle(entry, summary.projectPath)
+    const batchOptions = batchOptionsOf(entry.toolKind, permission, plain, {
+      title: entry.title,
+      displayTitle: display.title,
+      locations: entry.locations,
+      content: entry.content,
+      rawInput: approvalInputOf(entry),
+      projectPath: summary.projectPath,
+    })
     return {
       source: 'entry',
       key: `${summary.id}:${entry.id}`,
@@ -445,7 +533,6 @@ export function entryToInboxItem(
     const risk = permissionRiskOf(entry.toolKind, permission)
     // A row has no room for the access a request asks for, so only its card allows it.
     const plain = askedAccessOf(entry) === null
-    const batchOptions = batchOptionsOf(entry.toolKind, permission, plain)
     const display = toolDisplayTitle(
       {
         toolKind: entry.toolKind,
@@ -456,6 +543,14 @@ export function entryToInboxItem(
       },
       workPath,
     )
+    const batchOptions = batchOptionsOf(entry.toolKind, permission, plain, {
+      title: entry.toolTitle,
+      displayTitle: display.title,
+      locations: entry.locations,
+      content: entry.content,
+      rawInput: approvalInputOf(entry),
+      projectPath: workPath,
+    })
     return {
       source: 'entry',
       key: `${summary.id}:${entry.id}`,
@@ -463,6 +558,7 @@ export function entryToInboxItem(
       entryId: entry.id,
       entry,
       summary,
+      ...(workSummary ? { workSummary } : {}),
       hostId: entry.workHostId ?? hostId,
       agentId: entry.workAgentId,
       agentHostId: entry.workHostId,

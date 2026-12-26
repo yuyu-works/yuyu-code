@@ -82,10 +82,10 @@ extension BotWorkRequestEntry {
 
   /// That it asks, and about which job.
   @MainActor
-  func asksYou(on host: HostModel) -> Text? {
+  func asksYou(on host: HostModel, showJob: Bool = true) -> Text? {
     guard let asker = askerName(on: host) else { return nil }
     let name = Text(verbatim: asker).fontWeight(.semibold)
-    guard !workSessionTitle.isEmpty else { return Text("\(name) asks you", tableName: "Yuyu") }
+    guard showJob, !workSessionTitle.isEmpty else { return Text("\(name) asks you", tableName: "Yuyu") }
     let job = Text(verbatim: workSessionTitle).foregroundStyle(Palette.ink2)
     return Text("\(name) asks you: \(job)", tableName: "Yuyu")
   }
@@ -115,28 +115,41 @@ struct AskingBotLine: View {
   @Environment(AppModel.self) private var app
   @Environment(\.splitCanDockColumns) private var splitCanDockColumns
 
+  private var workHost: HostModel? {
+    entry.workSessionHost(local: host, paired: app.pairedBotHomeHost)
+  }
+
   var body: some View {
-    Button {
-      let workHost = entry.workHostId.flatMap { app.host($0) } ?? host
-      app.open(SessionRef(hostId: workHost.id, sessionId: entry.workSessionId), regular: splitCanDockColumns)
-    } label: {
-      HStack(spacing: 8) {
-        AskingBotAvatar(entry: entry, host: host)
-        HStack(spacing: 4) {
-          entry.asksYou(on: host)
-            .font(Typography.scaled(14, relativeTo: .callout))
-            .foregroundStyle(Palette.ink)
-            .lineLimit(2)
-            .multilineTextAlignment(.leading)
+    if workHost != nil {
+      Button {
+        guard let workHost else { return }
+        app.open(SessionRef(hostId: workHost.id, sessionId: entry.workSessionId), regular: splitCanDockColumns)
+      } label: {
+        label(linked: true).contentShape(Rectangle().inset(by: -8))
+      }
+      .buttonStyle(.plain)
+    } else {
+      label(linked: false)
+    }
+  }
+
+  private func label(linked: Bool) -> some View {
+    HStack(spacing: 8) {
+      AskingBotAvatar(entry: entry, host: host)
+      HStack(spacing: 4) {
+        entry.asksYou(on: host, showJob: linked)
+          .font(Typography.scaled(14, relativeTo: .callout))
+          .foregroundStyle(Palette.ink)
+          .lineLimit(2)
+          .multilineTextAlignment(.leading)
+        if linked {
           Image(icon: .chevronRight)
             .font(Typography.icon(12, .semibold))
             .foregroundStyle(Palette.ink3)
             .accessibilityHidden(true)
         }
       }
-      .contentShape(Rectangle().inset(by: -8))
     }
-    .buttonStyle(.plain)
   }
 }
 

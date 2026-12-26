@@ -79,7 +79,7 @@ export function startTerminalHost(
   function init(message: Extract<MainToTerminalHost, { type: 'terminal-host:init' }>): void {
     if (isLocale(message.locale)) setLocale(message.locale)
     projects = new ProjectRegistry(message.platform, options.canonicalizeProject)
-    projects.set(message.projects)
+    projects.set(message.projects, message.mappedRoots ?? [])
     const terminals = new TerminalManager({
       platform: message.platform,
       appVersion: message.appVersion,
@@ -192,7 +192,7 @@ export function startTerminalHost(
         manager?.setProxy(message.proxy)
         break
       case 'terminal-host:projects':
-        projects?.set(message.paths)
+        projects?.set(message.paths, message.mappedRoots ?? [])
         break
       case 'terminal-host:project-moves':
         manager?.projectsMoved(message.moves)

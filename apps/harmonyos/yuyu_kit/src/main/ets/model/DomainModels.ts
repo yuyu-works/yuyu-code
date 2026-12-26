@@ -1,5 +1,6 @@
 // Core domain models mirroring Kettu for iOS (Hosts, Sessions, Threads, Approvals, Questions, Diffs, Usage, Bots).
 
+import type { GitHubRepoSlug } from './GitFilesModels';
 import type { SessionComputerUseState } from './ComputerUseState';
 import type { EmptyReply } from './EmptyReply';
 import type { HostSignal } from '../protocol/HostLink';
@@ -261,6 +262,7 @@ export interface SessionPullRequest {
 export interface WorktreeFailure {
   stage: string;
   exitCode?: number;
+  timedOut?: boolean;
   message: string;
 }
 
@@ -271,6 +273,7 @@ export interface SessionWorktree {
   baseOid: string;
   state: string;
   failure?: WorktreeFailure;
+  externalWorktree?: boolean;
   /** The repositories the last removal left on disk, and why. */
   kept?: WorktreeKeptRepository[];
   /** The commits its removal left no branch for, until the host restarts; absent from older hosts. */
@@ -353,6 +356,7 @@ export interface GitPanelChanges {
 }
 
 export interface GitPanelStatus {
+  github?: GitHubRepoSlug;
   projectPath: string;
   hasRepo: boolean;
   branch?: string;

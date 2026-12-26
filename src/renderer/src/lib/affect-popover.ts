@@ -3,6 +3,9 @@
 // chooses the side with the most vertical room when content exceeds both sides, and reports
 // the maximum available height so menus scroll smoothly instead of overflowing.
 
+import type { KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { isImeComposingKeyEvent } from '@shared/ime-guard'
+
 export interface PopoverRect {
   top: number
   right: number
@@ -907,4 +910,27 @@ export function deepActiveElement(
     active = active.shadowRoot.activeElement
   }
   return active
+}
+
+/**
+ * Returns true when `event` is a bare Enter keydown (no Cmd/Ctrl, not IME composition) targeting
+ * a button marked `data-confirm-key="mod-enter"` (piercing Shadow DOM via `composedPath()`).
+ */
+export function isBareEnterOnModEnterButton(
+  event: KeyboardEvent | ReactKeyboardEvent<HTMLElement>,
+): boolean {
+  if (event.defaultPrevented || isImeComposingKeyEvent(event)) return false
+  if (event.key !== 'Enter') return false
+  if (event.metaKey || event.ctrlKey) return false
+  const native = 'nativeEvent' in event ? event.nativeEvent : event
+  const origin = eventOriginTarget(native)
+  const el =
+    origin instanceof Element ? origin : origin instanceof Node ? origin.parentElement : null
+  const button = el?.closest('button, [role="button"]')
+  return button?.getAttribute('data-confirm-key') === 'mod-enter'
+}
+
+/** Prevents native bare-Enter activation on `data-confirm-key="mod-enter"` buttons. */
+export function guardModEnterButton(event: KeyboardEvent | ReactKeyboardEvent<HTMLElement>): void {
+  if (isBareEnterOnModEnterButton(event)) event.preventDefault()
 }

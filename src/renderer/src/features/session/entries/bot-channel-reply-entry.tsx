@@ -8,6 +8,7 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
 import { BOT_CHANNEL_REPLY_CHARS } from '@shared/bots'
+import { markHidden } from '@shared/hidden-text'
 import type { BotReplyFile } from '@shared/bot-reply-files'
 import type { BotChannelReplyEntry as Entry } from '@shared/thread'
 import { ApprovalCard } from '@renderer/components/affect/approval-card'
@@ -27,7 +28,9 @@ import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { Markdown } from '../markdown'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { observeOverviewAnswer, useOverviewAnswerObserver } from './answer-observer'
+import { hasMarkedHidden, hasMarkedHiddenLines, markHiddenLines } from './approval-text'
 import { revealWaiting } from './helpers'
+import { HiddenTextNotice } from './tool-parts'
 import type { EntryProps } from './basic'
 
 export const BotChannelReplyEntry = memo(function BotChannelReplyEntry({
@@ -57,24 +60,37 @@ function placeOf(entry: Entry, channelName: string): string {
 }
 
 /** The files a reply carries, each with why it does not go when it does not. */
-function ReplyFiles({ files }: { files: readonly BotReplyFile[] }) {
+function ReplyFiles({
+  files,
+  markHiddenText = false,
+}: {
+  files: readonly BotReplyFile[]
+  markHiddenText?: boolean
+}) {
   const { t } = useTranslation('session')
   return (
     <ul className="ks-bot-reply__files">
-      {files.map((file, index) => (
-        <li key={`${index}:${file.name}`} className="ks-bot-reply__file">
-          <FileTypeIcon path={file.name} className="mt-0.5 size-4 shrink-0" />
-          <span className="min-w-0 whitespace-normal wrap-anywhere" dir="auto" title={file.name}>
-            {file.name}
-          </span>
-          <span className="ks-bot-reply__size">{bytes(file.size)}</span>
-          {file.problem && (
-            <span className="ks-bot-reply__problem">
-              {t(`channelReply.fileProblem.${file.problem}`)}
+      {files.map((file, index) => {
+        const displayName = markHiddenText ? markHidden(file.name) : file.name
+        return (
+          <li key={`${index}:${file.name}`} className="ks-bot-reply__file">
+            <FileTypeIcon path={file.name} className="mt-0.5 size-4 shrink-0" />
+            <span
+              className="min-w-0 whitespace-normal wrap-anywhere"
+              dir="auto"
+              title={displayName}
+            >
+              {displayName}
             </span>
-          )}
-        </li>
-      ))}
+            <span className="ks-bot-reply__size">{bytes(file.size)}</span>
+            {file.problem && (
+              <span className="ks-bot-reply__problem">
+                {t(`channelReply.fileProblem.${file.problem}`)}
+              </span>
+            )}
+          </li>
+        )
+      })}
     </ul>
   )
 }
@@ -176,13 +192,21 @@ function ReplyCard({
   }, [])
 
   const place = placeOf(entry, channelName)
-  const title = t('channelReply.title', { place })
+  const title = t('channelReply.title', { place: markHidden(place) })
   const descParts: string[] = []
-  if (entry.chatTitle && channelName) descParts.push(channelName)
-  if (entry.sendAs) descParts.push(t('channelReply.sendAs', { name: entry.sendAs }))
+  if (entry.chatTitle && channelName) descParts.push(markHidden(channelName))
+  if (entry.sendAs) descParts.push(t('channelReply.sendAs', { name: markHidden(entry.sendAs) }))
   if (entry.tookMs !== undefined) descParts.push(shortDuration(entry.tookMs))
   const description =
     descParts.length > 0 ? descParts.join(' · ') : t('channelReply.audienceNoName')
+  const hiddenDetected =
+    hasMarkedHidden(
+      place,
+      channelName,
+      entry.sendAs,
+      entry.ask?.senderLabel,
+      ...(entry.files?.map((file) => file.name) ?? []),
+    ) || hasMarkedHiddenLines(entry.ask?.text, entry.body)
 
   const run = async (action: 'send' | 'keep') => {
     if (pageIsKept(sessionId) || busy) return
@@ -232,11 +256,15 @@ function ReplyCard({
           onDeny={() => void run('keep').catch(() => undefined)}
           preview={
             <div className="ks-bot-reply__preview">
+              {hiddenDetected && <HiddenTextNotice />}
               {entry.ask && (
                 <div className="ks-bot-reply__ask">
                   {entry.ask.senderLabel
-                    ? t('channelReply.ask', { sender: entry.ask.senderLabel, text: entry.ask.text })
-                    : entry.ask.text}
+                    ? t('channelReply.ask', {
+                        sender: markHidden(entry.ask.senderLabel),
+                        text: markHiddenLines(entry.ask.text),
+                      })
+                    : markHiddenLines(entry.ask.text)}
                 </div>
               )}
               {editing ? (
@@ -268,11 +296,11 @@ function ReplyCard({
                 </>
               ) : (
                 <Markdown
-                  markdown={entry.body}
+                  markdown={markHiddenLines(entry.body)}
                   className="text-ui [&>:first-child]:mt-0 [&>:last-child]:mb-0"
                 />
               )}
-              {entry.files && <ReplyFiles files={entry.files} />}
+              {entry.files && <ReplyFiles files={entry.files} markHiddenText />}
               {entry.error && (
                 <p role="alert" className="ks-card-error">
                   {entry.error}

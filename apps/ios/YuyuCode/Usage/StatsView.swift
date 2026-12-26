@@ -7,11 +7,14 @@ struct StatsView: View {
   let model: UsagePageModel
   let hosts: [HostModel]
   @Environment(AppModel.self) private var app
+  @Environment(\.quotaCurrencySymbols) private var currencySymbols
 
   var body: some View {
-    LazyVStack(alignment: .leading, spacing: 0) {
+    var board = model.board
+    board?.currencySymbols = currencySymbols
+    return LazyVStack(alignment: .leading, spacing: 0) {
       if model.isImporting { UsageReadingRow(model: model) }
-      if let board = model.board, !(model.isImporting && model.neverCounted) {
+      if let board, !(model.isImporting && model.neverCounted) {
         if board.empty {
           empty
         } else {
@@ -189,9 +192,11 @@ struct UsageRangeBar: View {
         selection: Binding(
           get: { model.window == nil ? model.range : .custom(from: 0, to: 0) }, set: { model.choose(range: $0) }),
         options: UsageRange.segments, height: 34
-      ) { Text(verbatim: UsageWords.segment($0)) }
-      // Six ranges share one line, so they stop growing before the words are cut.
-      .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+      ) { range in
+        // All six labels must fit. Cap the font where UIKit scales it, before each label shrinks independently.
+        Text(verbatim: UsageWords.segment(range))
+          .yuyuFont(.scaled(14, .medium, relativeTo: .subheadline, largest: 1))
+      }
       Button(action: dates) {
         Image(icon: .calendar).font(Typography.icon(19))
           .foregroundStyle(custom ? Palette.primaryInk : Palette.ink2)
@@ -434,11 +439,13 @@ struct UsageFigureGrid: View {
     let kind = its.kind(board.ask.scope)
     let shownValue: String =
       if let bar {
-        UsageWords.value(bar.value, kind, currency: board.currency)
+        UsageWords.value(bar.value, kind, currency: board.currency, symbols: board.currencySymbols)
       } else if its == .cost {
-        UsageWords.costSummary(board.allParts.pricedCurrencies, fallback: figure?.value) ?? "–"
+        UsageWords.costSummary(board.allParts.pricedCurrencies, fallback: figure?.value, symbols: board.currencySymbols)
+          ?? "–"
       } else {
-        figure?.value.map { UsageWords.value($0, kind, currency: board.currency) } ?? "–"
+        figure?.value.map { UsageWords.value($0, kind, currency: board.currency, symbols: board.currencySymbols) }
+          ?? "–"
       }
     return Button {
       // Lifting the finger that read a bar is not a tap on the card.
@@ -506,11 +513,11 @@ struct UsageFigureGrid: View {
         let count = Double(board.ask.scope == .kettu ? single.parts.turns : single.parts.requests)
         let denom = count > 0 ? count : requests
         guard denom > 0 else { return Text("No prices known") }
-        let each = Text.figure(UsageFormat.cost(cost / denom, single.currency))
+        let each = Text.figure(UsageFormat.cost(cost / denom, single.currency, symbols: board.currencySymbols))
         return board.ask.scope == .kettu ? Text("\(each) a turn") : Text("\(each) a request")
       }
       guard let cost = board.parts.cost, requests > 0 else { return Text("No prices known") }
-      let each = Text.figure(UsageFormat.cost(cost / requests, board.currency))
+      let each = Text.figure(UsageFormat.cost(cost / requests, board.currency, symbols: board.currencySymbols))
       return board.ask.scope == .kettu ? Text("\(each) a turn") : Text("\(each) a request")
     }
   }
@@ -525,7 +532,9 @@ struct UsageFigureGrid: View {
       HStack(alignment: .lastTextBaseline, spacing: 6) {
         value(UsageFormat.percent(share))
         Spacer(minLength: 0)
-        if let saved = UsageWords.savedSummary(parts.pricedCurrencies, fallback: parts.cacheSaved) {
+        if let saved = UsageWords.savedSummary(
+          parts.pricedCurrencies, fallback: parts.cacheSaved, symbols: board.currencySymbols)
+        {
           // It stands on the number's line without pushing it down.
           Text("\(saved)\nsaved")
             .font(Typography.scaled(12.5, .medium, relativeTo: .caption)).tracking(-0.25)

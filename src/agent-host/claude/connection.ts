@@ -50,6 +50,7 @@ import {
   type SteerReceipt,
 } from '../connection'
 import type { HostedContext } from '../driver'
+import { recheckLaunchCwd } from '../mapped-paths'
 import { formFields, isWebUrl } from '../elicitation'
 import { deleteEnv, getEnv, type Env } from '../find-command'
 import { t, titled } from '../i18n'
@@ -161,6 +162,7 @@ import {
 import { titleGivenByUser } from './title-source'
 import { TerminalCommands } from './terminal-commands'
 import { askedQuestions, toolView } from './tools'
+import { WakeCause } from './wake-cause'
 import type {
   AccountInfo,
   AssistantMessage,
@@ -506,9 +508,11 @@ interface Turn {
 interface Session {
   id: string
   cwd: string
+  launchCwd: string
   options: SessionOptions
   query: Query | null
   input: Input | null
+  wake: WakeCause
   mapper: ClaudeMapper
   models: ModelInfo[]
   modes: PermissionMode[]
@@ -1679,7 +1683,7 @@ export class ClaudeConnection implements AgentConnection {
 
   private async open(
     sessionId: string,
-    cwd: string,
+    launchCwd: string,
     options: SessionOptions,
     how: { resume: boolean; from?: string; at?: string; quiet?: boolean },
   ): Promise<Session> {
@@ -1689,6 +1693,7 @@ export class ClaudeConnection implements AgentConnection {
     const hidden = options.hidden
     const bare = hidden === 'sample' || hidden === 'titles'
     const sources = hidden === 'titles' || hidden === 'limits' || bare ? [] : USER_SOURCES
+    const cwd = options.canonicalCwd ?? launchCwd
     const settings = await this.settings(cwd, sources)
     const cliPlatform: Platform =
       this.context.platform ??
@@ -1705,9 +1710,11 @@ export class ClaudeConnection implements AgentConnection {
     const session: Session = {
       id: sessionId,
       cwd,
+      launchCwd,
       options,
       query: null,
       input,
+      wake: new WakeCause((effect) => this.tellTurn(session, effect)),
       mapper: new ClaudeMapper(sessionId, cwd, windowOf, this.plansFolder()),
       models: [],
       modes,
@@ -2167,6 +2174,11 @@ export class ClaudeConnection implements AgentConnection {
     }
     let query: Query
     try {
+      if (options.canonicalCwd) {
+        session.cwd = await recheckLaunchCwd(launchCwd, options.canonicalCwd)
+        options.signal?.throwIfAborted()
+        queryOptions.cwd = session.cwd
+      }
       query = sdk.query({ prompt: input, options: queryOptions })
     } catch (error) {
       if (!spawned) for (const file of launchFiles) this.removeFlags(file)
@@ -2384,6 +2396,7 @@ export class ClaudeConnection implements AgentConnection {
 
   private handle(session: Session, message: SdkMessage): void {
     if (session.quiet) return
+    if (!session.options.hidden) session.wake.observe(message)
     let turn = session.turn
     if (message.type === 'system') {
       const system = message as SystemMessage
@@ -3007,7 +3020,7 @@ export class ClaudeConnection implements AgentConnection {
    */
   private goesOnByItself(session: Session, turn: Turn): void {
     turn.answered = false
-    if (!turn.byAgent) this.tellTurn(session, { kind: 'agentTurn', phase: 'joined' })
+    session.wake.resume(turn.byAgent)
   }
 
   private armResultIdleTimer(session: Session, turn: Turn): void {
@@ -3111,6 +3124,7 @@ export class ClaudeConnection implements AgentConnection {
     const turn = session.turn
     if (!turn) return
     session.turn = null
+    session.wake.endRequest()
     this.clearTurnTimers(turn)
     turn.resultSettling = false
     turn.awaitingSteer = false
@@ -3378,7 +3392,7 @@ export class ClaudeConnection implements AgentConnection {
     }
     let reopened: Session
     try {
-      reopened = await this.open(sessionId, session.cwd, session.options, { resume: true })
+      reopened = await this.open(sessionId, session.launchCwd, session.options, { resume: true })
     } catch (error) {
       if (!startsAsNew(error, session.options)) throw error
       if (this.done) throw this.closedError()
@@ -3389,7 +3403,7 @@ export class ClaudeConnection implements AgentConnection {
           RESOURCE_NOT_FOUND,
         )
       }
-      reopened = await this.open(sessionId, session.cwd, session.options, { resume: false })
+      reopened = await this.open(sessionId, session.launchCwd, session.options, { resume: false })
     }
     if (this.done || !isCurrent()) {
       if (this.sessions.get(sessionId) === reopened) this.sessions.delete(sessionId)
@@ -3449,7 +3463,8 @@ export class ClaudeConnection implements AgentConnection {
   private async released(session: Session): Promise<boolean> {
     const hooks = session.options.projectHooks
     if (session.hooksHeld && session.hooks && hooks) {
-      if (!(await hooks.held(session.cwd, session.hooks))) return true
+      if (!(await hooks.held(session.options.canonicalCwd ?? session.cwd, session.hooks)))
+        return true
     }
     return false
   }
@@ -3488,6 +3503,7 @@ export class ClaudeConnection implements AgentConnection {
     this.noteTitle(session, `\n${text}\n`)
     // Claude Code keeps it as the message's uuid in the transcript, where a rewind finds it.
     const uuid = randomUUID()
+    session.wake.sent(uuid)
     session.input!.push({
       type: 'user',
       message: { role: 'user', content },
@@ -3511,7 +3527,7 @@ export class ClaudeConnection implements AgentConnection {
       current.byAgent = false
       current.resultSettling = false
       this.clearTurnTimers(current)
-      this.tellTurn(session, { kind: 'agentTurn', phase: 'joined' })
+      session.wake.join()
       const promise = new Promise<PromptResult>((resolve, reject) => {
         current.resolve = resolve
         current.reject = reject
@@ -3541,7 +3557,7 @@ export class ClaudeConnection implements AgentConnection {
     turn.running = true
     turn.byAgent = true
     session.turn = turn
-    this.tellTurn(session, { kind: 'agentTurn', phase: 'started' })
+    session.wake.start()
     this.flushWakeupHandoff(session)
     return turn
   }
@@ -3892,6 +3908,7 @@ export class ClaudeConnection implements AgentConnection {
     }
     this.context.hooks.traffic('out', { method: 'stopTask', sessionId, taskId })
     session.stoppedTasks.add(taskId)
+    session.wake.stop(taskId)
     try {
       await query.stopTask(taskId)
     } catch (error) {
@@ -4223,7 +4240,7 @@ export class ClaudeConnection implements AgentConnection {
       (process.platform === 'win32' ? 'win32' : process.platform === 'linux' ? 'linux' : 'darwin')
     return isOutsideStepAllowedPaths({
       allowedPaths,
-      projectPath: session.cwd,
+      projectPath: session.options.canonicalCwd ?? session.cwd,
       toolKind: view.toolKind,
       locations: view.locations,
       platform,

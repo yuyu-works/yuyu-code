@@ -2,7 +2,9 @@
 // relay tokens, and the account's device list. Pure ArkTS: the platform injects
 // the HTTP transport, the credential vault, and the PKCE randomness.
 
-import { decodeBase64, encodeBase64 } from '../crypto/BaseEncoding';
+import { concatBytes, decodeBase64, encodeBase64, utf8Encode } from '../crypto/BaseEncoding';
+import { REPORT_MAX_BYTES, safeReportText, validReportId } from '../yuyu/PhoneReport';
+import type { PhoneReport } from '../yuyu/PhoneReport';
 import { currentCryptoPrimitives } from '../crypto/Primitives';
 import type { Ed25519KeyPair } from '../crypto/Primitives';
 import { SESSION_PROOF_HEADER, sessionKeyHash, signSessionProof } from '../crypto/SessionProof';
@@ -34,6 +36,8 @@ export const ACCOUNT_ORIGIN: string = YUYU_SITE;
 export const ACCOUNT_CLIENT_ID: string = YUYU_ACCOUNT_CLIENT_ID;
 export const ACCOUNT_DAEMON_CLIENT_ID: string = YUYU_DAEMON_CLIENT_ID;
 export const ACCOUNT_REDIRECT_URI: string = YUYU_REDIRECT_URI;
+/** How long a sign-out waits before it asks a service that was away once more. */
+export const REVOKE_RETRY_DELAY_MS = 1500;
 export const RELAY_TOKEN_RENEW_MS = 10 * 60 * 1000;
 export const SELF_HOSTED_MAX_TOKEN_LIFETIME_S = 15 * 60;
 
@@ -283,12 +287,18 @@ export interface AccountResponse {
   headers?: Record<string, string>;
 }
 
+export const REPORT_PATH = '/api/v1/reports';
+
+interface ReportReceipt {
+  id?: string;
+}
+
 export interface AccountTransport {
   /**
    * `quiet` marks a request the app repeats by itself, whose failure no page may show yet. `maxAnswerBytes` is for
    * what can answer at more length than a sign-in does.
    */
-  request(path: string, method: string, headers: Record<string, string>, body: string,
+  request(path: string, method: string, headers: Record<string, string>, body: string | ArrayBuffer,
     quiet?: boolean, maxAnswerBytes?: number): Promise<AccountResponse>;
 }
 
@@ -296,8 +306,9 @@ export interface AccountTransport {
 export interface AccountRequest {
   method: string;
   path: string;
-  /** JSON, or nothing. */
-  body?: string;
+  /** JSON, or a binary form for the problem report endpoint only. */
+  body?: string | ArrayBuffer;
+  canSend?: () => boolean;
   headers?: Record<string, string>;
   quiet?: boolean;
   maxAnswerBytes?: number;
@@ -670,7 +681,11 @@ export class AccountService {
     }
     headers['Authorization'] = `Bearer ${accessToken}`;
     const body = asked.body !== undefined ? asked.body : '';
-    if (body.length > 0) {
+    if (typeof body !== 'string') {
+      if (asked.path !== REPORT_PATH || asked.method !== 'POST' || this.instance.mode !== 'hosted' ||
+        this.instance.instanceId !== OFFICIAL_INSTANCE_ID || this.instance.origin !== ACCOUNT_ORIGIN ||
+        asked.canSend?.() !== true) throw new AccountError('policy_blocked');
+    } else if (body.length > 0) {
       headers['Content-Type'] = 'application/json';
     }
     return this.request(asked.path, asked.method, headers, body, asked.quiet, asked.maxAnswerBytes);
@@ -1012,12 +1027,17 @@ export class AccountService {
     }
   }
 
-  private async request(path: string, method: string, headers: Record<string, string>, body: string,
+  private async request(path: string, method: string, headers: Record<string, string>, body: string | ArrayBuffer,
     quiet: boolean = false, maxAnswerBytes?: number): Promise<AccountResponse> {
     headers['Accept'] = 'application/json';
     try {
       return await this.transport.request(path, method, headers, body, quiet, maxAnswerBytes);
     } catch (error) {
+      // A transport timeout can follow a successful upload. Token renewal uses a different path.
+      if (path === REPORT_PATH && typeof body !== 'string' &&
+        (!(error instanceof AccountError) || error.code === 'network')) {
+        throw new AccountError('report_unconfirmed');
+      }
       if (error instanceof AccountError) {
         throw error;
       }
@@ -1041,6 +1061,13 @@ export class AccountService {
 export interface AccountVault {
   read(): string | null;
   write(value: string): void;
+}
+
+/** Synchronous like AccountVault. The binding is authenticated data, not part of the record. */
+export interface RelayVault {
+  read(binding: string): string | null;
+  write(binding: string, value: string): void;
+  remove(): void;
 }
 
 export interface AccountCrypto {
@@ -1196,11 +1223,16 @@ export class AccountSession {
   private now: () => number;
   private readonly renewal: SessionRenewal | null;
   private readonly log: (line: string) => void;
+  private readonly after: (delayMs: number, run: () => void) => void;
   /** The secrets of the active company server's sign-in. Null where none may be kept. */
   private secrets: SessionVault | null = null;
   private saved: SavedAccount = emptyAccount();
   private access: AccountTokens | null = null;
   private relay: AccountRelayToken | null = null;
+  relayVault?: RelayVault;
+  private refusedCredentials: Map<string, number> = new Map();
+  relayTokenAllowed?: () => boolean;
+  onRelayTokenChanged?: () => void;
   private initialized: boolean = false;
   private dirty: boolean = false;
   private generation: number = 0;
@@ -1215,7 +1247,10 @@ export class AccountSession {
 
   constructor(service: AccountService, vault: AccountVault, crypto: AccountCrypto,
     changed: (state: AccountViewState) => void, now: () => number = Date.now,
-    renewal: SessionRenewal | null = null, log: (line: string) => void = (): void => {}) {
+    renewal: SessionRenewal | null = null, log: (line: string) => void = (): void => {},
+    after: (delayMs: number, run: () => void) => void = (delayMs: number, run: () => void): void => {
+      setTimeout(run, delayMs);
+    }) {
     this.service = service;
     this.vault = vault;
     this.crypto = crypto;
@@ -1223,6 +1258,7 @@ export class AccountSession {
     this.now = now;
     this.renewal = renewal;
     this.log = log;
+    this.after = after;
     if (renewal !== null) {
       renewal.listener = {
         changed: (scope: string): void => this.renewalChanged(scope),
@@ -1238,8 +1274,9 @@ export class AccountSession {
    * with the service and the vault they started with.
    */
   reconfigure(service: AccountService, vault: AccountVault, secrets: SessionVault | null = null): boolean {
-    if (!sameServer(this.service.instanceConfig(), service.instanceConfig()) ||
-      this.secrets?.scope !== secrets?.scope) {
+    const same = sameServer(this.service.instanceConfig(), service.instanceConfig()) &&
+      this.secrets?.scope === secrets?.scope;
+    if (!same) {
       // Leaving a company server signs out there. An official sign-in finishes on its own.
       if (this.isSelfHosted()) {
         this.dropSignIn();
@@ -1247,7 +1284,7 @@ export class AccountSession {
       this.signInAttempt = null;
     }
     this.renewal?.leave();
-    this.advanceGeneration();
+    this.advanceGeneration(same);
     this.service = service;
     this.vault = vault;
     this.secrets = secrets;
@@ -1331,6 +1368,7 @@ export class AccountSession {
           throw new AccountError('storage');
         }
         this.saved = saved;
+        this.restoreRelay();
       }
       this.initialized = true;
       this.publish();
@@ -1651,6 +1689,10 @@ export class AccountSession {
     }
   }
 
+  /**
+   * Forgets the sign-in here, then ends it at the service. One that is away or fails is asked once more, which
+   * nobody waits for.
+   */
   async signOut(): Promise<boolean> {
     if (!this.initialized) {
       this.initialize();
@@ -1682,15 +1724,38 @@ export class AccountSession {
     this.initialized = true;
     this.publish();
     if (token.length > 0) {
-      try {
-        await service.revoke(token);
-      } catch {
-        if (generation === this.generation) {
-          this.publish('revocation');
-        }
+      const failure = await this.revokeFailure(service, token);
+      if (failure !== null && (failure.code === 'network' || failure.status >= 500)) {
+        this.after(REVOKE_RETRY_DELAY_MS, (): void => {
+          void this.revokeFailure(service, token).then((again: AccountError | null): void =>
+            this.revocationEnded(again, generation));
+        });
+      } else {
+        this.revocationEnded(failure, generation);
       }
     }
     return true;
+  }
+
+  /** Why `service`, the one that issued the token, did not end the sign-in, or null once it did. */
+  private async revokeFailure(service: AccountService, token: string): Promise<AccountError | null> {
+    try {
+      await service.revoke(token);
+      return null;
+    } catch (error) {
+      return error instanceof AccountError ? error : new AccountError('service');
+    }
+  }
+
+  /** The page hears of a failure only while nothing has begun since the sign-out. */
+  private revocationEnded(failure: AccountError | null, generation: number): void {
+    if (failure === null) {
+      return;
+    }
+    this.log(`Signed out here, but not at the account service: ${failure.status} ${failure.code}`);
+    if (generation === this.generation) {
+      this.publish('revocation');
+    }
   }
 
   async confirmSignOut(confirm: () => Promise<boolean>): Promise<boolean> {
@@ -1836,22 +1901,140 @@ export class AccountSession {
     return this.authorized((token: string): Promise<RdCredentialSet> => this.service.rdRelayToken(token));
   }
 
+  private relayBinding(): string {
+    const cfg = this.service.instanceConfig();
+    return JSON.stringify([cfg.origin, cfg.instanceId, this.saved.reading?.account.id, this.saved.refreshToken]);
+  }
+
+  private restoreRelay(): void {
+    if (!this.relayVault) return;
+    if (!this.saved.reading) {
+      this.removeKeptRelay();
+      return;
+    }
+    try {
+      const value = this.relayVault.read(this.relayBinding());
+      if (value === null) return;
+      const raw = JSON.parse(value) as RelayTokenResponse;
+      const cutoff = this.now() + 30000;
+      const groups = parseRelayGroups(raw.relayGroups);
+      if (nonempty(raw.token) && raw.token.startsWith('kr1.') && raw.token.length <= 4096 &&
+        count(raw.expiresAt) && raw.expiresAt > cutoff && groups !== undefined &&
+        groups.length === (raw.relayGroups as RelayGroup[]).length) {
+        const nodes = readNodeTokens(raw.nodeTokens, cutoff);
+        for (const id of Array.from(nodes.keys())) {
+          if (relayTokenNode(nodes.get(id)?.token) !== id) nodes.delete(id);
+        }
+        this.relay = { token: raw.token, expiresAt: raw.expiresAt, relayGroups: groups, nodeTokens: nodes };
+        if (raw.nodeTokens && Object.keys(raw.nodeTokens).length !== nodes.size) this.keepRelay();
+        return;
+      }
+    } catch {
+      // Unreadable or sealed for a different sign-in.
+    }
+    this.removeKeptRelay();
+  }
+
+  private keepRelay(): void {
+    if (!this.relayVault) return;
+    const held = this.relay;
+    if (held !== null && held.token.startsWith('kr1.') && this.saved.reading && !this.isSelfHosted() &&
+      held.expiresAt > this.now() + 30000) {
+      try {
+        const nodes: Record<string, NodeTokenResponse> = {};
+        held.nodeTokens?.forEach((node: RdCredential, id: string): void => {
+          if (node.expiresAtMs > this.now() + 30000) {
+            nodes[id] = { token: node.token, expiresAt: node.expiresAtMs };
+          }
+        });
+        const record: RelayTokenResponse = {
+          token: held.token, expiresAt: held.expiresAt, relayGroups: held.relayGroups, nodeTokens: nodes,
+        };
+        this.relayVault.write(this.relayBinding(), JSON.stringify(record));
+        return;
+      } catch {
+        // A failed replacement must not leave the previous grant available on disk.
+      }
+    }
+    this.removeKeptRelay();
+  }
+
+  private removeKeptRelay(): void {
+    try {
+      this.relayVault?.remove();
+    } catch {
+      try {
+        this.relayVault?.write(this.relayBinding(), '');
+      } catch {
+        // The active session never reads the cache again.
+      }
+    }
+  }
+
   get hasRelayToken(): boolean {
-    return this.relay !== null && this.relay.expiresAt > this.now();
+    if (this.relay !== null && this.relay.expiresAt <= this.now()) this.forgetRelay();
+    return this.relay !== null;
+  }
+
+  private forgetRelay(): void {
+    this.relay = null;
+    this.removeKeptRelay();
+  }
+
+  discardRelayToken(): void {
+    this.exchanging = null;
+    this.forgetRelay();
+  }
+
+  get usableRelayToken(): AccountRelayToken | null {
+    if (this.relay !== null && this.relay.expiresAt <= this.now() + 30000) this.forgetRelay();
+    return this.relay !== null && this.relayTokenUsable(this.relay) ? this.relay : null;
+  }
+
+  relayTokenUsable(held: AccountRelayToken): boolean {
+    return held.expiresAt - 30000 > this.now() && !this.refusedCredentials.has(held.token) &&
+      this.relayTokenAllowed?.() !== false;
+  }
+
+  isCurrentAccess(token: string): boolean {
+    return this.access !== null && this.access.accessToken === token &&
+      this.access.expiresAt > this.now() && !this.refusedCredentials.has(token);
+  }
+
+  /** A refusal applies to every dial, including those sharing an exchange already in flight. */
+  refuseRelayCredential(token: string, expiresAt?: number): void {
+    if (!token) return;
+    if (expiresAt !== undefined) this.refusedCredentials.set(token, expiresAt);
+    if (this.relay !== null && this.relay.token === token) {
+      this.refusedCredentials.set(token, this.relay.expiresAt);
+      this.forgetRelay();
+      this.onRelayTokenChanged?.();
+    } else if (this.access?.accessToken === token) {
+      this.refusedCredentials.set(token, this.access.expiresAt);
+      this.access = null;
+    }
   }
 
   /** The token made for the node `id` alone, or null; no other token may stand in for it. */
   nodeToken(id: string): string | null {
-    if (this.saved.reading === null) {
+    return this.nodeCredential(id)?.token ?? null;
+  }
+
+  nodeCredential(id: string): RdCredential | null {
+    if (this.saved.reading === null || this.relayTokenAllowed?.() === false) {
       return null;
     }
     const held = this.relay?.nodeTokens?.get(id);
-    return held !== undefined && held.expiresAtMs > this.now() ? held.token : null;
+    return held !== undefined && held.expiresAtMs - 30000 > this.now() ? held : null;
   }
 
-  /** Forgets the token of a node that did not take it. */
-  dropNodeToken(id: string): void {
-    this.relay?.nodeTokens?.delete(id);
+  /** A refusal can arrive after a renewal replaced the token used for this dial. */
+  dropNodeToken(id: string, sent: RdCredential): boolean {
+    this.refusedCredentials.set(sent.token, sent.expiresAtMs);
+    if (this.relay?.nodeTokens?.get(id)?.token !== sent.token) return false;
+    this.relay.nodeTokens.delete(id);
+    this.keepRelay();
+    return true;
   }
 
   /** Exchanges for new relay tokens, keeping those in hand until then and when it fails. */
@@ -1887,28 +2070,21 @@ export class AccountSession {
       return null;
     }
     const generation = this.generation;
-    const refusedRelay = this.relay !== null && this.relay.token === refused;
-    if (refusedRelay) {
-      this.relay = null;
-    }
+    this.refuseRelayCredential(refused);
     try {
-      const access = await this.accessToken(refusedRelay ? '' : refused);
-      if (generation !== this.generation) {
+      if (useRelayToken) {
+        const relay = await this.relayToken(refused);
+        if (generation !== this.generation || this.relayTokenAllowed?.() === false) return null;
+        if (relay !== null && relay === this.usableRelayToken) return relay.token;
+      }
+      // Only the fixed main relay can fall back to the current access credential.
+      const current = await this.accessToken(refused);
+      if (generation !== this.generation) return null;
+      if (this.refusedCredentials.has(current)) {
+        this.refuseRelayCredential(current);
         return null;
       }
-      if (!useRelayToken) {
-        return access;
-      }
-      const relay = await this.relayToken(refused);
-      if (generation !== this.generation) {
-        return null;
-      }
-      if (relay !== null) {
-        return relay.token;
-      }
-      // The exchange may have refreshed a refused access token before failing.
-      const current = await this.accessToken();
-      return generation === this.generation ? current : null;
+      return current !== refused ? current : null;
     } catch (error) {
       this.handleError(error as Error, generation);
       return null;
@@ -1925,31 +2101,43 @@ export class AccountSession {
       return null;
     }
     const generation = this.generation;
-    if (this.relay !== null && this.relay.token === refused) {
-      this.relay = null;
-    }
+    this.refuseRelayCredential(refused);
+    if (this.relayTokenAllowed?.() === false) return null;
     try {
-      if (!renew && this.relay !== null && this.relay.token !== refused &&
-        this.relay.expiresAt - RELAY_TOKEN_RENEW_MS > this.now()) {
-        return this.relay;
+      const held = this.usableRelayToken;
+      if (!renew && held !== null) {
+        if (held.expiresAt - RELAY_TOKEN_RENEW_MS <= this.now() && this.exchanging === null) {
+          void this.renewRelayToken();
+        }
+        return held;
       }
       if (this.exchanging !== null) {
-        const shared = await this.exchanging;
-        return generation === this.generation ? shared : null;
+        await this.exchanging;
+        return generation === this.generation ? this.usableRelayToken : null;
       }
       const exchanging = this.authorized(async (token: string): Promise<AccountRelayToken> =>
         this.service.relayToken(token));
       this.exchanging = exchanging;
       try {
         const result = await exchanging;
-        if (generation === this.generation) {
-          if (result !== null) {
-            this.relay = result;
-          } else if (this.relay !== null && this.relay.expiresAt - 30000 <= this.now()) {
-            this.relay = null;
-          }
+        if (generation !== this.generation || this.exchanging !== exchanging ||
+          this.relayTokenAllowed?.() === false) return null;
+        const now = this.now();
+        for (const [token, expiry] of this.refusedCredentials) {
+          if (expiry <= now) this.refusedCredentials.delete(token);
         }
-        return generation === this.generation ? this.relay : null;
+        const previous = this.relay;
+        if (result !== null && this.relayTokenUsable(result)) {
+          result.nodeTokens?.forEach((node: RdCredential, id: string): void => {
+            if (this.refusedCredentials.has(node.token)) result.nodeTokens?.delete(id);
+          });
+          this.relay = result;
+          this.keepRelay();
+        } else if (this.usableRelayToken === null) {
+          if (this.relay !== null) this.forgetRelay();
+        }
+        if (previous?.token !== this.relay?.token) this.onRelayTokenChanged?.();
+        return generation === this.generation ? this.usableRelayToken : null;
       } finally {
         if (this.exchanging === exchanging) {
           this.exchanging = null;
@@ -1959,6 +2147,48 @@ export class AccountSession {
       this.handleError(error as Error, generation);
       return null;
     }
+  }
+
+  async submitReport(report: PhoneReport, version: string, computerId: string, canSend: () => boolean): Promise<string> {
+    const config = this.service.instanceConfig();
+    if (!canSend() || config.mode !== 'hosted' || config.origin !== ACCOUNT_ORIGIN ||
+      config.instanceId !== OFFICIAL_INSTANCE_ID) throw new AccountError('policy_blocked');
+    if (computerId.length > 0 && !validReportId(computerId)) throw new AccountError('invalid_request');
+    const description = report.description + (computerId.length > 0 ? '\n\nComputer: ' + computerId : '');
+    if (!/^[a-zA-Z0-9.+_-]{1,40}$/.test(version) || report.description.length === 0 ||
+      safeReportText(report.description) !== report.description || report.bytes.length === 0) {
+      throw new AccountError('invalid_request');
+    }
+    if (description.length > 10000 || report.bytes.length > REPORT_MAX_BYTES) throw new AccountError('report_too_large');
+    const boundary = 'YuyuReport-' + this.crypto.randomToken(24);
+    const field = (name: string, value: string): string =>
+      '--' + boundary + '\r\nContent-Disposition: form-data; name="' + name + '"\r\n\r\n' + value + '\r\n';
+    const head = field('description', description) + field('version', version) + field('platform', 'harmonyos') +
+      '--' + boundary + '\r\nContent-Disposition: form-data; name="bundle"; filename="report.zip"\r\n' +
+      'Content-Type: application/zip\r\n\r\n';
+    const body = concatBytes([utf8Encode(head), report.bytes, utf8Encode('\r\n--' + boundary + '--\r\n')]);
+    const headers: Record<string, string> = { 'Content-Type': 'multipart/form-data; boundary=' + boundary };
+    const response = await this.request({
+      method: 'POST', path: REPORT_PATH, body: body.buffer as ArrayBuffer, headers, canSend,
+    });
+    if (response.status === 408 || response.status === 504) throw new AccountError('report_unconfirmed');
+    if (response.status < 200 || response.status >= 300) {
+      const code = readServiceFailure(response)?.error ?? '';
+      if (['report_quota_exceeded', 'report_too_large', 'reports_full', 'rate_limited', 'invalid_request'].includes(code)) {
+        throw new AccountError(code);
+      }
+      if (response.status === 429) throw new AccountError('rate_limited');
+      if (response.status === 413) throw new AccountError('report_too_large');
+      throw new AccountError('service');
+    }
+    let receipt: ReportReceipt | null = null;
+    try {
+      receipt = JSON.parse(response.body) as ReportReceipt | null;
+    } catch {
+      throw new AccountError('report_unconfirmed');
+    }
+    if (typeof receipt?.id !== 'string' || !validReportId(receipt.id)) throw new AccountError('report_unconfirmed');
+    return receipt.id;
   }
 
   /**
@@ -1973,6 +2203,7 @@ export class AccountSession {
     const generation = this.generation;
     const service = this.service;
     const forward = async (refused: string): Promise<AccountResponse> => {
+      if (asked.canSend !== undefined && !asked.canSend()) throw new AccountError('policy_blocked');
       const access = await this.accessToken(refused);
       this.checkStillCurrent(generation, service);
       const answer = await service.forward(access, asked);
@@ -2046,7 +2277,7 @@ export class AccountSession {
   }
 
   private async checkAccount(): Promise<void> {
-    const generation = this.generation;
+    let generation = this.generation;
     this.publish('', true);
     try {
       if (this.saved.renews === true) {
@@ -2055,6 +2286,7 @@ export class AccountSession {
       const reading = await this.authorized(async (token: string): Promise<AccountReading> =>
         this.service.me(token, this.language));
       if (reading !== null && generation === this.generation) {
+        if (reading.account.id !== this.saved.reading?.account.id) generation = this.advanceGeneration();
         this.saved.reading = reading;
         this.persist();
         this.publish();
@@ -2119,6 +2351,7 @@ export class AccountSession {
         this.saved.refreshToken = tokens.refreshToken;
         this.access = tokens;
         this.persist();
+        if (this.relay !== null) this.keepRelay();
       } else if (!replaceRefreshToken(vault, spent, tokens.refreshToken)) {
         await this.revokeUnused(service, tokens.refreshToken);
       }
@@ -2318,7 +2551,10 @@ export class AccountSession {
     }
   }
 
-  private advanceGeneration(): number {
+  private advanceGeneration(keepStoredRelay: boolean = false): number {
+    if (!keepStoredRelay) this.removeKeptRelay();
+    this.relay = null;
+    this.refusedCredentials.clear();
     this.refreshing = null;
     this.exchanging = null;
     this.checking = null;

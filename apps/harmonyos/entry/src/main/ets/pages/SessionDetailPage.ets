@@ -1,3 +1,4 @@
+import { showAppAlert } from '../state/AppAlert';
 import type {
   ArtifactSummary,
   BotGrantLevel,
@@ -54,6 +55,7 @@ import {
   filterSessionDockRequests,
   findInLoadedEntries,
   goneWorktreeHidesComposer,
+  parseGitHubReference,
   hasRetryableFailureForSwitch,
   isBooleanOption,
   isBotWorkHostRestrictedRequest,
@@ -81,6 +83,8 @@ import { pasteboard } from '@kit.BasicServicesKit';
 import type { AttachmentSource } from '../state/AttachmentPicker';
 import { ATTACHMENT_COUNT } from '../state/AttachmentDraft';
 import type { AppStore } from '../state/AppStore';
+import { inputHistory, mergeComposerCommands } from '../state/ComposerInput';
+import type { SentText } from '../state/ComposerInput';
 import { ThreadPlace } from '../state/ThreadPlace';
 import { sessionWorktreeQuestion } from '../state/WorktreeQuestions';
 import { resolveThreadRefBotChat, ThreadRefDirectory } from '../state/ThreadRefDirectory';
@@ -115,6 +119,7 @@ import { botV2Strings } from '../theme/BotV2Strings';
 import type { NewBotPrefill } from '../theme/BotV2Strings';
 import { connectionDroppedUnansweredText } from '../yuyu/YuyuSessionText';
 import { ArchivedBar } from '../components/ArchivedBar';
+import { PanelCover } from '../components/BackStep';
 import { EmptyReplyNotice } from '../components/EmptyReplyNotice';
 import { BotWorkReadOnlyBar } from '../components/BotThreadCardsV2';
 import { CodexDeviceSignInSheet } from '../components/CodexDeviceSignInSheet';
@@ -127,6 +132,7 @@ import { agentAccountLabel } from '../components/LimitReachedNotice';
 import { NoticeCard } from '../components/NoticeCard';
 import { SwitchAgentRetrySheet } from '../components/SwitchAgentRetrySheet';
 import { WorktreeGoneBar, WorktreeGoneNote } from '../components/WorktreeGoneBar';
+import { WorktreeSetupCard } from '../components/WorktreeSetupCard';
 import { flattenPluginSources } from '../components/MentionList';
 import type { PluginMentionGroupResult } from '../components/MentionList';
 import { OutlineScrubber } from '../components/OutlineScrubber';
@@ -144,7 +150,10 @@ import { SessionBarMenuLayer } from '../components/SessionBarMenus';
 import type { SessionBarMenuKind, SessionPanelKind, SessionSheetPanelKind } from '../components/SessionBarMenus';
 import { SessionFindBar, SessionHeader } from '../components/SessionHeader';
 import { ThemeBackgroundLayer } from '../components/ThemeBackgroundLayer';
-import { PullRequestPreviewSheet, SessionPanelSheet } from '../components/SessionPanelSheets';
+import { GitHubReferenceSheet } from '../components/GitSheets';
+import { PluginLinkSheet } from '../components/PluginLinkSheet';
+import type { PluginLinkResult, PluginLinkTarget } from '../state/PluginPanelProtocol';
+import { SessionPanelSheet } from '../components/SessionPanelSheets';
 import {
   ForkChoiceSheet,
   RateLimitCard,
@@ -182,6 +191,7 @@ type ActiveSheetKind =
   | 'sideChat'
   | 'panel'
   | 'pr'
+  | 'pluginLink'
   | 'editFromHere'
   | 'media'
   | 'audio'
@@ -197,6 +207,7 @@ type ActiveSheetKind =
 
 @Component
 export struct SessionDetailPage {
+  private closed: boolean = false;
   private editor: TextAreaController = new TextAreaController();
   @ObjectLink @Watch('syncThreadRefs') store: AppStore;
   @Prop @Watch('resetScroll') sessionId: string;
@@ -225,6 +236,10 @@ export struct SessionDetailPage {
   @State searchRowId: string = '';
   @State expandedKeys: string[] = [];
   @State card: ComposerCardKind = 'none';
+  @State private modelRefreshFailed: boolean = false;
+  private modelRequest: number = 0;
+  @State private recalled: SentText | undefined = undefined;
+  private recalledSession: string = '';
   @State geometry: ComposerGeometry = { controlsY: 0, trayItemY: 0, composerY: 0 };
 
   // Session bar dropdown menus, inline rename, find bar, and interactive sheets.
@@ -241,6 +256,9 @@ export struct SessionDetailPage {
   @State activeSheetKind: ActiveSheetKind = 'none';
   @State activePanel: SessionSheetPanelKind = 'files';
   @State activePrUrl: string = '';
+  @State private pluginLink: PluginLinkTarget | undefined = undefined;
+  @State private pluginLinkResult: PluginLinkResult = {};
+  private pluginLinkGeneration: number = 0;
   @State mediaViewerItems: MediaItem[] = [];
   @State mediaViewerInitialKey: string = '';
   @State audioPreviewPath: string = '';
@@ -356,6 +374,8 @@ export struct SessionDetailPage {
   }
 
   aboutToAppear(): void {
+    this.threadRefs.onPluginLink = (url: string): boolean => this.openPluginLink(url);
+    this.threadRefs.onGitHub = (url: string): void => this.openGitHub(url);
     this.threadRefs.onOpen = (target: ThreadRefTarget): void => this.openThreadRef(target);
     this.threadRefs.onDetails = (target: ThreadRefTarget): void => {
       if (this.threadRefs.find(target) === null) return;
@@ -368,8 +388,39 @@ export struct SessionDetailPage {
     this.store.refreshSwarmMemberAsks(this.sessionId);
   }
 
+  private openGitHub(url: string): void {
+    const ref = parseGitHubReference(url);
+    if (!ref) return;
+    this.activePrUrl = ref.href;
+    this.openSheet('pr');
+  }
+
+  private openPluginLink(url: string): boolean {
+    const target = this.store.pluginLinkFor(this.sessionId, this.resolvedHostId(), url);
+    if (!target) return false;
+    this.pluginLink = target;
+    this.openSheet('pluginLink');
+    void this.loadPluginLink();
+    return true;
+  }
+
+  private async loadPluginLink(): Promise<void> {
+    const target = this.pluginLink;
+    if (!target) return;
+    const hostId = this.resolvedHostId();
+    const sessionId = this.sessionId;
+    const generation = ++this.pluginLinkGeneration;
+    const current = (): boolean => this.pluginLinkGeneration === generation && this.sheetOpen &&
+      this.activeSheetKind === 'pluginLink' && this.sessionId === sessionId && this.resolvedHostId() === hostId &&
+      this.store.activeSessionId === sessionId;
+    this.pluginLinkResult = {};
+    const result = await this.store.readPluginLink(sessionId, hostId, target, this.strings.language, current);
+    if (current()) this.pluginLinkResult = result;
+  }
+
   private syncThreadRefs(): void {
-    this.threadRefs.sync(this.store, this.sessionId.split('/')[0], this.strings.language);
+    this.syncGitWatch();
+    this.threadRefs.sync(this.store, this.sessionId.split('/')[0], this.strings.language, this.sessionId, this.resolvedFolder());
     // The message that switched it arrived though its answer did not.
     const pendingSwitch = this.store.activeDraft.switchAgentId;
     if (pendingSwitch.length > 0 &&
@@ -404,6 +455,14 @@ export struct SessionDetailPage {
   }
 
   resetScroll(): void {
+    this.recalled = undefined;
+    this.card = 'none';
+    this.modelRequest++;
+    this.modelRefreshFailed = false;
+    this.pluginLinkGeneration++;
+    this.pluginLink = undefined;
+    const hostId = this.resolvedHostId();
+    if (this.sessionId.startsWith(hostId + '/')) void this.store.refreshPluginRefs?.(hostId);
     this.syncThreadRefs();
     this.expandedKeys = [];
     this.barMenu = 'none';
@@ -456,7 +515,9 @@ export struct SessionDetailPage {
   }
 
   aboutToDisappear(): void {
+    this.closed = true;
     setTargetSightViewportHeight(0, this.sightViewportOwner);
+    this.pluginLinkGeneration++;
     this.threadRefs.dispose();
     this.cancelSearch();
     this.stopRevealing();
@@ -552,7 +613,7 @@ export struct SessionDetailPage {
     );
   }
 
-  private syncPanelWatch(): void {
+  private syncGitWatch(): void {
     const nextHost = this.resolvedHostId();
     const nextFolder = this.resolvedFolder();
     if (this.watchedGitHost !== nextHost || this.watchedGitFolder !== nextFolder) {
@@ -570,6 +631,11 @@ export struct SessionDetailPage {
         }
       }
     }
+  }
+
+  private syncPanelWatch(): void {
+    this.syncGitWatch();
+    const nextHost = this.resolvedHostId();
     if (nextHost.length > 0) {
       if (this.store.hostRichAgents(nextHost).length === 0 && this.store.isHostConnected(nextHost)) {
         void this.store.refreshHostAgents(nextHost);
@@ -889,6 +955,7 @@ export struct SessionDetailPage {
         hidden: a.hidden,
         signIn: a.signIn,
         credentialExpired: a.credentialExpired,
+        subscriptionStopped: a.subscriptionStopped,
         cliTooOld: a.cliTooOld,
         accountEmail: a.accountEmail,
       });
@@ -1310,9 +1377,69 @@ export struct SessionDetailPage {
       : this.expandedKeys.concat([id]);
   }
 
+  private composerCommands(): SessionCommand[] {
+    const thread = this.store.activeThread;
+    if (this.store.activeSessionId !== this.sessionId || thread.sessionId !== this.sessionId) return [];
+    const host = this.resolvedHostId();
+    if (!host || !this.sessionId.startsWith(host + '/')) return [];
+    return mergeComposerCommands(thread.commands ?? [], this.store.commandsByHost[host] ?? []);
+  }
+
+  private historyRows(): SentText[] {
+    const thread = this.store.activeThread;
+    return this.store.activeSessionId === this.sessionId && thread.sessionId === this.sessionId
+      ? inputHistory(thread.entries) : [];
+  }
+
+  // Browsing is temporary. The original stays in the draft store until the user edits or sends.
+  private recalledText(): string {
+    return this.recalled !== undefined && this.recalledSession === this.sessionId &&
+      this.store.activeSessionId === this.sessionId && this.store.activeThread.sessionId === this.sessionId
+      ? this.recalled.text : '';
+  }
+
+  private composerText(): string {
+    return this.recalledText() || this.store.activeDraft.text;
+  }
+
+  private pickHistory(row: SentText): void {
+    if (!this.historyRows().some((item: SentText): boolean => item.id === row.id && item.text === row.text)) return;
+    this.recalledSession = this.sessionId;
+    this.recalled = row;
+    this.closeCard();
+    setTimeout((): void => {
+      if (this.recalled?.id === row.id && this.recalledText() === row.text) this.editor.caretPosition(row.text.length);
+    }, 0);
+  }
+
+  private leaveHistory(): void {
+    this.recalled = undefined;
+    const id = this.sessionId;
+    setTimeout((): void => {
+      if (this.sessionId === id && this.store.activeSessionId === id) this.editor.caretPosition(this.store.activeDraft.text.length);
+    }, 0);
+  }
+
+  private editComposer(text: string, typed: boolean): void {
+    if (this.store.activeSessionId !== this.sessionId) return;
+    if (typed && this.recalled !== undefined && text === this.recalled.text) return;
+    this.recalled = undefined;
+    if (typed) this.store.typeDraft(this.sessionId, text);
+    else this.store.setDraft(this.sessionId, text);
+  }
+
+  private async refreshModels(): Promise<void> {
+    const id = this.sessionId;
+    const request = ++this.modelRequest;
+    this.modelRefreshFailed = false;
+    const ok = await this.store.refreshModels(id);
+    if (request === this.modelRequest && id === this.sessionId && this.card === 'model') this.modelRefreshFailed = !ok;
+  }
+
   private toggleCard(kind: ComposerCardKind): void {
     this.barMenu = 'none';
     if (this.card !== kind && kind === 'model') {
+      void this.refreshModels();
       // The room above the card cuts it short: the keyboard goes away while the menu is open.
       this.getUIContext().getFocusController().clearFocus();
     }
@@ -1448,7 +1575,10 @@ export struct SessionDetailPage {
         // Ignore focus errors when composer is hidden or unmounted.
       }
     } else if (action === 'commands') {
-      this.toggleCard('commands');
+      if (this.card !== 'commands') this.toggleCard('commands');
+    } else if (action === 'addFiles' && this.store.activeSessionId === this.sessionId && this.canAttach()) {
+      this.closeCard();
+      void this.pickAttachment('files');
     }
   }
 
@@ -1710,10 +1840,14 @@ export struct SessionDetailPage {
   }
 
   private confirmDeleteSession(): void {
+    const sessionId = this.sessionId;
+    const summary = this.store.findSession(sessionId);
+    if (this.closed || summary === undefined) return;
+    const hostId = summary.hostId;
     const copy = sessionStrings(this.strings.language);
-    const title = this.store.activeSummary?.title ?? copy.session;
-    const hostName = this.store.activeHost?.name ?? this.store.activeSummary?.hostName ?? '';
-    this.getUIContext().showAlertDialog({
+    const title = summary.title ?? copy.session;
+    const hostName = this.store.hostById(hostId)?.name ?? summary.hostName ?? '';
+    showAppAlert(this.getUIContext(), {
       title: copy.deleteConfirmTitle,
       message: copy.deleteConfirmBody.replace('{title}', title).replace('{host}', hostName),
       autoCancel: true,
@@ -1727,12 +1861,13 @@ export struct SessionDetailPage {
         value: copy.deleteButton,
         fontColor: this.palette.dangerStrong,
         action: (): void => {
-          void this.store.deleteSession(this.sessionId).then((ok: boolean): void => {
-            if (ok) this.onBack();
+          if (this.sessionId !== sessionId || this.store.findSession(sessionId)?.hostId !== hostId) return;
+          void this.store.deleteSession(sessionId).then((ok: boolean): void => {
+            if (ok && !this.closed && this.sessionId === sessionId) this.onBack();
           });
         },
       },
-    });
+    }, (): boolean => !this.closed, (): void => this.confirmDeleteSession());
   }
 
   private async handleFork(): Promise<void> {
@@ -2233,8 +2368,13 @@ export struct SessionDetailPage {
     }
     return out;
   }
+  private coversVoiceInput(): boolean {
+    return this.sheetOpen || this.jobSheetOpen || this.compareDecision !== null;
+  }
+
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
+      PanelCover({ covered: this.coversVoiceInput(), current: (): boolean => this.coversVoiceInput() });
       ThemeBackgroundLayer({
         region: 'thread',
         fallbackRegion: 'window',
@@ -2521,10 +2661,6 @@ export struct SessionDetailPage {
                     onOpenArtifactLink: (rawUrl: string): void => { void this.openArtifactLink(rawUrl); },
                     threadRefs: this.threadRefs,
                     onOpenMedia: (item: MediaItem): void => this.openMediaItem(item),
-                    onOpenPullRequestUrl: (url: string): void => {
-                      this.activePrUrl = url;
-                      this.openSheet('pr');
-                    },
                     anchorId: `transcript:${encodeURIComponent(this.sessionId)}:${encodeURIComponent(row.id)}`,
                     searchTarget: this.searchRowId === row.id,
                   });
@@ -2549,13 +2685,22 @@ export struct SessionDetailPage {
                     .alignItems(row.entries[0].kind === 'user' ? HorizontalAlign.End : HorizontalAlign.Start);
                   }
                 }
-              }, (row: ConversationRow): string => `${row.id}:${row.revision}`);
+              }, (row: ConversationRow): string => `${this.sessionId}:${row.id}:${row.revision}`);
               if (this.store.activeThread.status === 'running' || this.store.activeThread.status === 'awaiting_permission') {
                 RunStatusLine({
                   status: this.store.activeThread.status, entries: this.store.activeThread.entries,
                   startedAt: this.store.activeThread.startedAt ?? 0, tokens: this.store.activeThread.tokensUsed ?? 0,
                   palette: this.palette, language: this.strings.language, textSizeIndex: this.store.textSizeIndex,
                   reduceMotion: this.store.reduceMotion,
+                });
+              }
+              if (!this.hideComposer && !this.isBotWorkSession() && !this.isSubAgentSession() &&
+                this.store.activeSummary?.id === this.sessionId && this.store.activeSummary.archivedAt === undefined &&
+                (this.store.activeSummary.worktree?.state === 'creating' || this.store.activeSummary.worktree?.state === 'setup' ||
+                  this.store.activeSummary.worktree?.state === 'setup-failed')) {
+                WorktreeSetupCard({
+                  store: this.store, sessionId: this.sessionId, palette: this.palette,
+                  lang: this.strings.language, textSizeIndex: this.store.textSizeIndex,
                 });
               }
               if (this.swarmThreadMemberApprovals().length > 0) {
@@ -2943,6 +3088,9 @@ export struct SessionDetailPage {
             .border({ width: { top: 0.5 }, color: this.palette.attRing });
           }
           ComposerBar({
+            currentSession: (): string => this.store.activeSessionId ?? '',
+            currentPrompt: (): string => this.composerText(),
+            threadRefs: this.threadRefs,
             cardInset: this.splitDetail ? THREAD_HORIZONTAL_INSET_VP : 0,
             editor: this.editor,
             session: this.store.activeSummary, thread: this.store.activeThread, host: this.store.activeHost,
@@ -2959,10 +3107,17 @@ export struct SessionDetailPage {
             officialDisabled: this.sessionOfficialDisabled(),
             hasUsableProvider: this.sessionBoundProviders().length > 0,
             items: this.store.activeTiles,
+            draftHost: this.resolvedHostId(), draftOwner: this.sessionId,
+            readUnsupported: this.store.draftImageUnsupported[this.resolvedHostId()] === true,
+            readDraftImage: (host: string, id: string, open: () => boolean): Promise<string | undefined> =>
+              this.store.readDraftImage(this.sessionId, host, id, open),
             canAttach: this.canAttach(),
             onRemoveAttachment: (key: string): void => this.store.removeAttachment(this.sessionId, key),
             onPasteAttachment: (text: string): boolean => this.store.attachPaste(this.sessionId,
               this.store.activeSummary?.hostId ?? '', text, this.strings.language),
+            commands: this.composerCommands(),
+            recalledText: this.recalledText(),
+            onLeaveHistory: (): void => this.leaveHistory(),
             draft: this.store.activeDraft, queuedSend: this.store.queuedSend,
             palette: this.palette, strings: this.strings, textSizeIndex: this.store.textSizeIndex,
             isDark: this.isDark,
@@ -2988,12 +3143,13 @@ export struct SessionDetailPage {
             sessionDevices: this.store.sessionDevicesByHost[this.resolvedHostId()] ?? [],
             pluginMentionGroups: this.pluginMentionGroups,
             mentionSearching: this.mentionSearching,
-            onDraft: (text: string): void => this.store.setDraft(this.sessionId, text),
-            onTyped: (text: string): void => this.store.typeDraft(this.sessionId, text),
+            onDraft: (text: string): void => this.editComposer(text, false),
+            onTyped: (text: string): void => this.editComposer(text, true),
             onRefs: (refs: ContentRefItem[]): void => this.store.setDraftRefs(this.sessionId, refs),
-            onSend: (text: string, action: 'send' | 'now' | 'deny', refs: ContentRefItem[], fromDraft: boolean = true): Promise<boolean> => {
+            onSend: (text: string, action: 'send' | 'now' | 'deny', refs: ContentRefItem[], fromDraft: boolean = true,
+              compact: boolean = false): Promise<boolean> => {
               this.followToEnd();
-              return this.store.sendMessage(this.sessionId, text, action, refs, fromDraft);
+              return this.store.sendMessage(this.sessionId, text, action, refs, fromDraft, compact);
             },
             onSwitchAgentSend: (text: string, refs: ContentRefItem[]): Promise<boolean> =>
               this.handleSwitchAgentSend(text, refs),
@@ -3017,6 +3173,7 @@ export struct SessionDetailPage {
             onMoveQueued: (itemId: string, beforeItemId: string | null): Promise<QueueMoveOutcome> =>
               this.store.moveQueued(this.sessionId, itemId, beforeItemId),
             onRemoveHeld: (id: string): void => { void this.store.removeHeld(this.sessionId, id); },
+            onRestoreHeld: (id: string): void => this.store.restoreHeld(this.sessionId, id),
             onResume: (): Promise<boolean> => this.store.sessionAction(this.sessionId, 'resumeQueue'),
             onCancelModeSwitch: (optionId: string): void => {
               void this.store.cancelPendingConfig(this.sessionId, optionId);
@@ -3024,10 +3181,6 @@ export struct SessionDetailPage {
             onCardToggle: (kind: ComposerCardKind): void => this.toggleCard(kind),
             onOpenInfo: (): void => this.openSheet('info'),
             suppressLimitTab: this.reachedPlanLimit() !== null,
-            onCompactBeforeSend: async (): Promise<void> => {
-              this.followToEnd();
-              await this.store.sendMessage(this.sessionId, '/compact', 'send');
-            },
             onGeometry: (geometry: ComposerGeometry): void => {
               this.geometry = geometry;
             },
@@ -3096,10 +3249,7 @@ export struct SessionDetailPage {
             const nextMuted = !this.store.isSessionMuted(this.sessionId);
             void this.store.setSessionMuted(this.sessionId, nextMuted);
           },
-          onOpenPullRequest: (url: string): void => {
-            this.activePrUrl = url;
-            this.openSheet('pr');
-          },
+          onOpenPullRequest: (url: string): void => this.openGitHub(url),
           onStop: (): void => this.runSessionAction('cancel'),
           onRetry: (): void => { void this.handleRetryNotice(); },
           onCopyResumeCommand: (cmd: string): void => {
@@ -3158,7 +3308,14 @@ export struct SessionDetailPage {
         baseProvider: this.baseSessionProvider(),
         officialDisabled: this.sessionOfficialDisabled(),
         hasTurns: this.sessionHasTurns(),
-        commands: this.store.activeThread.commands ?? [],
+        commands: this.composerCommands(),
+        modelRefreshFailed: this.modelRefreshFailed,
+        onHistory: (): void => this.toggleCard('history'),
+        historyRows: this.card === 'history' ? this.historyRows() : [],
+        hasOlder: this.store.activeThread.older !== undefined && this.store.isLive(this.sessionId),
+        loadingOlder: this.store.pageLoading,
+        onOlder: (): void => { void this.older(); },
+        onRecall: (item: SentText): void => this.pickHistory(item),
         onPick: (id: string, value: string | boolean): void => {
           void this.store.setConfig(this.sessionId, id, value);
         },
@@ -3166,7 +3323,7 @@ export struct SessionDetailPage {
           void this.store.setSessionProvider(this.sessionId, provider, officialModelId);
         },
         onPickCommand: (command: SessionCommand): void => {
-          this.store.setDraft(this.sessionId, `/${command.name} ${this.store.activeDraft.text}`);
+          this.editComposer(`/${command.name} ${this.composerText()}`, false);
         },
         onClose: (): void => this.closeCard(),
       });
@@ -3267,6 +3424,8 @@ export struct SessionDetailPage {
       showClose: false,
       backgroundColor: this.palette.card,
       onDisappear: (): void => {
+        this.pluginLink = undefined;
+        this.pluginLinkResult = {};
         this.sheetOpen = false;
         this.activeSheetKind = 'none';
       },
@@ -3347,16 +3506,22 @@ export struct SessionDetailPage {
           this.activeSheetKind = 'none';
         },
       });
-    } else if (this.activeSheetKind === 'pr') {
-      PullRequestPreviewSheet({
-        store: this.store,
-        hostId: this.resolvedHostId(),
-        prUrl: this.activePrUrl,
+    } else if (this.activeSheetKind === 'pluginLink' && this.pluginLink) {
+      PluginLinkSheet({
+        target: this.pluginLink,
+        result: this.pluginLinkResult,
         palette: this.palette,
-        strings: this.strings,
-        isDark: this.isDark,
+        language: this.strings.language,
+        onRetry: (): void => { void this.loadPluginLink(); },
         onClose: (): void => { this.sheetOpen = false; },
-        onCopied: (): void => this.showToast(sessionStrings(this.strings.language).sideChatCopied),
+      });
+    } else if (this.activeSheetKind === 'pr') {
+      GitHubReferenceSheet({
+        references: this.threadRefs.github,
+        url: this.activePrUrl,
+        palette: this.palette,
+        language: this.strings.language,
+        onClose: (): void => { this.sheetOpen = false; },
       });
     } else if (this.activeSheetKind === 'media') {
       MediaViewerSheet({

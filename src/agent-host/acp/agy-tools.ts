@@ -8,7 +8,7 @@
 import type * as acp from '@agentclientprotocol/sdk/unstable'
 import { compactDiffItem } from '@shared/diff-hunks'
 import { kettuTool } from '@shared/locales/en/session.json'
-import { mcpCallOf } from '@shared/mcp-call'
+import { mcpCallOf, UNRESOLVED_MCP_TITLE } from '@shared/mcp-call'
 import { isBinaryMediaPlaceholder, mediaKindOfName } from '@shared/media'
 import { fenced } from '../codex/mapper'
 import { unsafeCommand, type Shell } from '../command-safety'
@@ -474,6 +474,14 @@ export function throughGateway<T extends acp.ToolCallUpdate>(update: T): T {
   )
 }
 
+function lazyToolName(input: Record<string, unknown> | null): string | null {
+  return (
+    nonEmptyString(input?.ToolName) ??
+    nonEmptyString(input?.toolName) ??
+    nonEmptyString(input?.tool_name)
+  )
+}
+
 /**
  * 解包 agy 1.5.26+ 的懒加载 MCP 包装层 `call_mcp_tool`（兼容 `ServerName`/`serverName`、
  * `ToolName`/`toolName`、`Arguments`/`arguments`），映射为 `mcp_<server>_<tool>` 并附着精确
@@ -486,10 +494,7 @@ function unwrapLazyWrapper<T extends acp.ToolCallUpdate>(update: T, scope?: Turn
     nonEmptyString(input?.ServerName) ??
     nonEmptyString(input?.serverName) ??
     nonEmptyString(input?.server_name)
-  const tool =
-    nonEmptyString(input?.ToolName) ??
-    nonEmptyString(input?.toolName) ??
-    nonEmptyString(input?.tool_name)
+  const tool = lazyToolName(input)
   if (!input || !server || !tool) return null
   const rawArgs = 'Arguments' in input ? input.Arguments : input.arguments
   const args = parseLazyArguments(rawArgs)
@@ -525,41 +530,34 @@ function unwrapLazyWrapper<T extends acp.ToolCallUpdate>(update: T, scope?: Turn
 
 export function unwrapAgyMcpTool<T extends acp.ToolCallUpdate>(update: T, scope?: TurnScope): T {
   const currentName = toolName(update)
-  if (currentName === null) {
-    if (isLazyWrapperTitle(update.title)) {
-      const unwrapped = unwrapLazyWrapper(update, scope)
-      if (unwrapped) return unwrapped
-    }
-    const remembered = scope ? unwrappedCalls.get(scope)?.get(update.toolCallId) : undefined
-    if (remembered) return restoreRemembered(update, remembered)
-    const fallbackName = readAgyMetaToolName(update) ?? titleMcpName(update.title)
-    // Remembering an origin makes later updates trust it, which a claim to be Kettu's must not gain.
-    const claimed = readAgyMetaMcpOrigin(update)
-    const metaOrigin = claimed?.server === SERVICE_NAME ? null : claimed
-    if (scope && !unwrappedCalls.get(scope)?.has(update.toolCallId)) {
-      if (fallbackName && fallbackName.startsWith('mcp_')) {
-        rememberUnwrapped(scope, update.toolCallId, {
-          name: fallbackName,
-          title: update.title ?? `Run ${fallbackName}`,
-          origin: metaOrigin,
-        })
-      } else if (metaOrigin) {
-        const synthesized = `mcp_${metaOrigin.server}_${metaOrigin.tool}`
-        rememberUnwrapped(scope, update.toolCallId, {
-          name: synthesized,
-          title: update.title ?? `Run ${synthesized}`,
-          origin: metaOrigin,
-        })
-      }
-    }
-    return update
-  }
-  if (currentName === LAZY_MCP_TOOL) {
+  const calls = scope ? unwrappedCalls.get(scope) : undefined
+  const remembered = calls?.get(update.toolCallId)
+  if (currentName === LAZY_MCP_TOOL || (currentName === null && isLazyWrapperTitle(update.title))) {
     const unwrapped = unwrapLazyWrapper(update, scope)
     if (unwrapped) return unwrapped
-    const remembered = scope ? unwrappedCalls.get(scope)?.get(update.toolCallId) : undefined
-    if (remembered) return restoreRemembered(update, remembered)
-    return update
+  }
+  if (currentName === null || currentName === LAZY_MCP_TOOL) {
+    if (!scope || (currentName === LAZY_MCP_TOOL && !remembered)) return update
+    // Match the frame's own identity in the same order as resolveAgyMcpIdentity.
+    const metaName = readAgyMetaToolName(update)
+    const claimed = readAgyMetaMcpOrigin(update)
+    const flat = metaName?.startsWith('mcp_') ? metaName : null
+    const name =
+      flat ??
+      (claimed ? `mcp_${claimed.server}_${claimed.tool}` : (metaName ?? titleMcpName(update.title)))
+    if (!name || name === LAZY_MCP_TOOL) {
+      return remembered ? restoreRemembered(update, remembered) : update
+    }
+    // Only an unwrapped call can establish Kettu as a trusted origin.
+    if (!name.startsWith('mcp_') || (!flat && claimed?.server === SERVICE_NAME)) {
+      calls?.delete(update.toolCallId)
+      return update
+    }
+    const origin = flat ? null : claimed
+    if (remembered?.name === name && !origin) return restoreRemembered(update, remembered)
+    const current = { name, title: update.title ?? `Run ${name}`, origin }
+    rememberUnwrapped(scope, update.toolCallId, current)
+    return currentName === LAZY_MCP_TOOL ? restoreRemembered(update, current) : update
   }
 
   const resolved = throughGateway(update)
@@ -575,20 +573,19 @@ export function unwrapAgyMcpTool<T extends acp.ToolCallUpdate>(update: T, scope?
     }
     return resolved
   }
-  if (currentName === GATEWAY_NAME && scope) {
-    const remembered = unwrappedCalls.get(scope)?.get(update.toolCallId)
-    if (remembered && !toolInput(update)) return restoreRemembered(update, remembered)
+  if (currentName === GATEWAY_NAME && remembered && !toolInput(update)) {
+    return restoreRemembered(update, remembered)
   }
-  if (
-    currentName.startsWith('mcp_') &&
-    scope &&
-    !unwrappedCalls.get(scope)?.has(update.toolCallId)
-  ) {
-    rememberUnwrapped(scope, update.toolCallId, {
-      name: currentName,
-      title: update.title ?? `Run ${currentName}`,
-      origin: agyMcpOrigin(update),
-    })
+  if (scope && currentName.startsWith('mcp_')) {
+    if (currentName !== remembered?.name || resolvedOrigin) {
+      rememberUnwrapped(scope, update.toolCallId, {
+        name: currentName,
+        title: update.title ?? `Run ${currentName}`,
+        origin: resolvedOrigin,
+      })
+    }
+  } else {
+    calls?.delete(update.toolCallId)
   }
   return resolved
 }
@@ -665,11 +662,15 @@ export function commandEnding(update: acp.ToolCallUpdate): string | null {
 }
 
 /** A command's call: its command line with what it says it does, and what it printed. */
-function command(update: acp.ToolCallUpdate, line: string, summary: unknown): acp.ToolCallUpdate {
+function command(update: acp.ToolCallUpdate, input: Record<string, unknown>): acp.ToolCallUpdate {
+  const { CommandLine, toolSummary, ...args } = input
   const shaped: acp.ToolCallUpdate = {
     ...update,
-    rawInput:
-      typeof summary === 'string' ? { command: line, description: summary } : { command: line },
+    rawInput: {
+      ...args,
+      command: CommandLine,
+      ...(typeof toolSummary === 'string' ? { description: toolSummary } : {}),
+    },
   }
   const text = resultText(update)
   const result = text === null ? null : commandResult(text)
@@ -729,6 +730,13 @@ function readsMediaFile(
   return typeof input?.Path === 'string' && mediaKindOfName(input.Path) !== null
 }
 
+// A bare double-underscore name would be mistaken for a verified server and tool.
+function unresolvedMcpTitle(name: string | null): string {
+  if (!name) return UNRESOLVED_MCP_TITLE
+  if (titleMcpName(name) === name && !mcpCallOf(name)) return name
+  return `${UNRESOLVED_MCP_TITLE} ${name}`
+}
+
 /**
  * An agy tool call in the shape the mapper reads every agent's. `hasContent` says the call keeps
  * content from earlier updates, which its raw output must not replace.
@@ -741,15 +749,18 @@ export function fromAgy<T extends acp.ToolCallUpdate>(
   const origin = agyMcpOrigin(update)
   const rawName = toolName(update) ?? readAgyMetaToolName(update)
   const mcp = resolveAgyMcpIdentity(update, knownServers)
+  const metaMcp = record(update._meta?.mcp)
+  const lazy = rawName === LAZY_MCP_TOOL || (rawName === null && isLazyWrapperTitle(update.title))
   const isMcp =
+    metaMcp !== null ||
     origin !== null ||
     mcp !== null ||
-    rawName === LAZY_MCP_TOOL ||
+    lazy ||
     rawName?.startsWith('mcp_') === true ||
-    (rawName === null && (isLazyWrapperTitle(update.title) || titleMcpName(update.title) !== null))
+    (rawName === null && titleMcpName(update.title) !== null)
   const input = record(update.rawInput)
   if (!isMcp && origin === null && typeof input?.CommandLine === 'string') {
-    return command(update, input.CommandLine, input.toolSummary) as T
+    return command(update, input) as T
   }
   if (
     !isMcp &&
@@ -782,15 +793,25 @@ export function fromAgy<T extends acp.ToolCallUpdate>(
       const canonical = formatAgyMcpTitle(mcp.server, mcp.tool)
       if (next.title !== canonical) next = { ...next, title: canonical }
     } else {
-      const flatName = rawName ?? titleMcpName(next.title)
+      const name =
+        (lazy ? lazyToolName(toolInput(update)) : rawName) ??
+        nonEmptyString(metaMcp?.tool) ??
+        nonEmptyString(metaMcp?.toolName) ??
+        titleMcpName(update.title)
+      const title = unresolvedMcpTitle(name)
+      // A friendly label can name several different calls. Keep it only as a summary.
+      const summary = nonEmptyString(update.title)
+      next = { ...next, title }
       if (
-        flatName?.startsWith('mcp_') &&
-        (isWrapperOrEmptyTitle(next.title) ||
-          mcpCallOf(next.title ?? '') !== null ||
-          next.title?.trim().toLowerCase() === `run ${flatName.toLowerCase()}`)
+        input &&
+        !('toolSummary' in input) &&
+        summary &&
+        summary !== title &&
+        !isWrapperOrEmptyTitle(summary) &&
+        !titleMcpName(summary) &&
+        !mcpCallOf(summary)
       ) {
-        // `mcp__a__b` reads as tool `b` of a server `a`, which is not known here.
-        next = { ...next, title: flatName.replace(/^mcp__/, '') }
+        next = { ...next, rawInput: { ...input, toolSummary: summary } }
       }
     }
     // MCP tool calls are never shell commands; avoid terminal icons and `Run {}` command cards.

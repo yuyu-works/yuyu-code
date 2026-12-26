@@ -1,3 +1,4 @@
+import { Badge } from '@renderer/components/ui/badge'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { RefreshIcon, Copy01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -437,8 +438,7 @@ function ErrorChip({
         className="avs-dock__btn aps-errchip"
         data-text=""
       >
-        <span className="aps-errchip__dot" aria-hidden />
-        {t('sheet.errors.chip', { count })}
+        <Badge variant="error">{t('sheet.errors.chip', { count })}</Badge>
       </button>
       <Popover open={open} onClose={close} side="top" align="end" className="aps-errpop">
         {sent && agent ? (

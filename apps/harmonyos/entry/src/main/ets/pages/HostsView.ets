@@ -11,7 +11,7 @@ import type {
   HostRemoteDesktopPath,
   HostSignal,
   HostSummary,
-  PendingPairingCard,
+  DeviceJoinNotice, PendingPairingCard,
   SessionSummary,
 } from '@yuyu/kit';
 import {
@@ -48,6 +48,7 @@ import { showAppToast } from '../components/ToastOverlay';
 import { hostRenamedText } from '../yuyu/YuyuHostText';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
+import { accountUnreachableText } from '../yuyu/YuyuRemoteText';
 import type { YuyuStrings } from '../theme/Strings';
 import { sessionStrings } from '../theme/SessionStrings';
 import { YuyuType, MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
@@ -57,6 +58,7 @@ import { FleetUpdateBanner, FleetUpdateSheet } from '../components/FleetUpdateSh
 import { HostMarkTile, platformDisplayName } from '../components/HostIcon';
 import { HostLoadLine } from '../components/HostLoadParts';
 import { YuyuIcon } from '../components/YuyuIcon';
+import { pairingText } from '../yuyu/YuyuPairingText';
 import { DamagedPairingsCard } from '../components/DamagedPairingsCard';
 import { PageTitleBar } from '../components/PageTitleBar';
 import { RemoteAccessPage } from './RemoteAccessPage';
@@ -700,7 +702,8 @@ export struct HostsView {
       connecting: copy.connecting,
       reconnecting: copy.reconnecting,
       offline: this.strings.connectionOffline,
-      unreachable: this.strings.connStatusUnreachable,
+      unreachable: host.connectionReason === 'account_unreachable'
+        ? accountUnreachableText(this.strings.language) : this.strings.connStatusUnreachable,
       removed: copy.removed,
       updateClient: copy.updateClient,
       updateHost: copy.updateHost,
@@ -1454,6 +1457,8 @@ export struct HostsView {
           return copy.updateHost;
         case 'other_account':
           return copy.otherAccount;
+        case 'account_unreachable':
+          return accountUnreachableText(this.strings.language);
         default:
           return host.signal === 'unreachable' ? this.strings.connStatusUnreachable : this.strings.connectionOffline;
       }
@@ -1505,6 +1510,23 @@ export struct HostsView {
 
         Scroll() {
           Column({ space: 20 }) {
+            ForEach(this.store.deviceJoins, (notice: DeviceJoinNotice) => {
+              Column({ space: 6 }) {
+                Text(pairingText(this.strings.language).joined.replace('%t', new Date(notice.receivedAt).toLocaleTimeString())
+                  .replace('%d', () => notice.name).replace('%h', () => notice.hosts.join(this.strings.language === 'zh-CN' ? '、' : ', ')))
+                  .fontSize(scaledFont(15, this.store.textSizeIndex))
+                  .fontColor(this.palette.ink);
+                Text(pairingText(this.strings.language).manage)
+                  .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                  .fontColor(this.palette.ink2);
+              }
+              .alignItems(HorizontalAlign.Start)
+              .width('100%')
+              .padding(14)
+              .backgroundColor(this.palette.subtle)
+              .borderRadius(16);
+            }, (notice: DeviceJoinNotice) => JSON.stringify(notice) + this.strings.language);
+
             // Top pending pairing approval banner (reopens PairingRequestSheet when tapped)
             if (this.store.frontPairingRequest !== null) {
               Row({ space: 12 }) {

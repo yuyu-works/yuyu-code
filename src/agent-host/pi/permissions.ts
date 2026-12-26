@@ -8,6 +8,12 @@ import type { PendingPermission, ToolEntry, ToolKind } from '@shared/thread'
 import { realpathWithMissingTail } from '../canonical-path'
 import type { Shell } from '../command-safety'
 import { t } from '../i18n'
+import {
+  deriveMappedDriveRoot,
+  hasWindowsParentSegment,
+  shareRootHasSubdir,
+  targetsMappedDrive,
+} from '../mapped-paths'
 import { resolvePiPath, toolFacts, writesFile } from './mapper'
 
 export { resolvePiPath } from './mapper'
@@ -142,15 +148,25 @@ function rawSearchToolPaths(input: Record<string, unknown>, cwd: string): string
 async function resolveLocations(
   rawPaths: readonly string[] | null,
   cwd: string,
-  options: { homeDir?: string; platform?: Platform },
+  options: { homeDir?: string; platform?: Platform; canonicalCwd?: string },
 ): Promise<ToolEntry['locations']> {
   if (!rawPaths || rawPaths.length === 0) return []
   const platform = options.platform ?? (process.platform as Platform)
+  const rootCwd = options.canonicalCwd ?? cwd
   const resolved: ToolEntry['locations'] = []
   for (const raw of rawPaths) {
     const lexical = resolvePiPath(raw, cwd, options)
     if (!lexical) return []
-    const canonical = await resolveCanonicalPiPath(lexical, cwd, platform)
+    if (
+      platform === 'win32' &&
+      options.canonicalCwd &&
+      hasWindowsParentSegment(raw.replace(/^@/, ''))
+    ) {
+      const mapping = deriveMappedDriveRoot(cwd, rootCwd)
+      if (mapping && targetsMappedDrive(lexical, mapping) && shareRootHasSubdir(mapping.shareRoot))
+        return []
+    }
+    const canonical = await resolveCanonicalPiPath(lexical, rootCwd, platform)
     if (!canonical) return []
     resolved.push({ path: canonical })
   }
@@ -172,7 +188,7 @@ async function resolveLocations(
 export async function buildPiPermission(
   payload: Pick<PiPermissionGatePayload, 'toolName' | 'input'>,
   cwd: string,
-  options: { homeDir?: string; platform?: Platform } = {},
+  options: { homeDir?: string; platform?: Platform; canonicalCwd?: string } = {},
 ): Promise<PiPermissionRequestDetails> {
   const { toolName, input } = payload
   const base = toolFacts(toolName, input, cwd)

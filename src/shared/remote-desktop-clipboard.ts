@@ -157,7 +157,8 @@ export class ClipboardAssembler {
 
 /** Whether something may be copied by it: a shortcut, a click on a button or in a menu, Enter. */
 export function mayCopy(event: RemoteDesktopInputEvent): boolean {
-  if (event.kind === 'mouseButton') return event.action !== 'down'
+  if (event.kind === 'mouseButton')
+    return event.button !== 'back' && event.button !== 'forward' && event.action !== 'down'
   if (event.kind !== 'key' || event.action === 'up') return false
   if (event.code === 'Enter' || event.code === 'NumpadEnter') return true
   // Not asked for its modifier, which may have come as a key of its own.

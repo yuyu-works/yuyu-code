@@ -2,6 +2,7 @@
 // avatars, cross-computer targets, plugin-provided external channels, Routines,
 // 6-step dispatch ledger, confirmation cards and starter templates.
 
+import type { MemoryAction } from './memory'
 import type { ErrorTemplate, MessageTemplate } from './message-templates'
 import { harnessOf, isAgentId, isFullAccessMode, type AgentId } from './agents'
 import type { SheetResults } from './artifact-sheet'
@@ -2449,6 +2450,11 @@ export interface BotGrantAsk {
   level: BotGrantLevel
   /** When the card stops waiting. */
   expiresAt: number
+  requestedFolder?: boolean
+  /** The host checked both path and computer grants, including when neither exists. */
+  grantsChecked?: true
+  /** Revision of the grant preview, present after the host refreshes it. */
+  grantRevision?: number
   /** True when this card asks to register an unregistered local folder as a sidebar project. */
   registerProjectOnly?: true
   /** True when this card asks to unregister one or more registered local sidebar projects. */
@@ -2457,6 +2463,8 @@ export interface BotGrantAsk {
   unregisterProjectCount?: number
   /** Existing exact same-path permanent folder grant level when migrating to a project grant. */
   existingFolderGrantLevel?: BotGrantLevel
+  /** Existing local whole-computer grant level when registering a local folder as a project. */
+  existingComputerGrantLevel?: BotGrantLevel
   /** An ask to hand work to another Bot instead, `hostName` being its handle. */
   handoff?: BotHandoffAsk
   /** An ask for an SSH server instead, `hostName` being its endpoint. */
@@ -3316,6 +3324,13 @@ export interface BotMemoryProposal {
   entryId: string
   title: string
   description: string
+  /** The session draft, absent on older hosts and when it cannot be shown in full. */
+  body?: string
+  bodyIncomplete?: boolean
+  action?: MemoryAction
+  targetTitle?: string
+  /** The draft and target revision presented for this answer. */
+  digest?: string
   createdAt: number
 }
 
@@ -3450,6 +3465,8 @@ export type BotRemoteCall =
       tools?: BotToolSet
     }
   | { kind: 'check_folder'; hostId: string; path: string }
+  /** Ask about an earlier send without authorizing a new one. */
+  | { kind: 'check_send'; hostId: string; sessionId: string; requestId: string }
   | ({
       kind: 'send_session'
       hostId: string
@@ -3500,6 +3517,7 @@ export type BotRemoteCall =
     }
   | { kind: 'count_bot_requests'; hostId: string }
   | { kind: 'move_bot'; hostId: string; bundle: BotMoveBundle }
+  | { kind: 'confirm_full_access'; hostId: string; sessionId: string; id: string; holds: boolean }
   | ({ kind: 'work_delivery'; hostId: string; sessionId: string } & BotWorkDeliveryOp)
 
 /**
@@ -3658,6 +3676,8 @@ export type BotRemoteEvent =
       resumedAt?: number
       /** The least trusted of all the work session ever received; absent when unknown. */
       received?: TurnOrigin
+      /** The work session is waiting for its home computer to check the grant. */
+      grantCheck?: string
       /** Set once the user looked at the work session there after its last change. */
       seen?: true
       /** Webhook calls the work session took but never ran, by delivery id. */

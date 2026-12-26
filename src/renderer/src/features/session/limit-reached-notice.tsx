@@ -257,6 +257,7 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
           uninstalled: status.uninstalled,
           signIn: status.signIn,
           credentialExpired: status.credentialExpired,
+          subscription: status.subscription,
           startable: canStart(status),
           config: hostOptions[status.id]?.config,
           levels: hostOptions[status.id]?.levels,

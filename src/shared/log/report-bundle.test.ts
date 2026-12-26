@@ -393,6 +393,25 @@ describe('buildReportFiles and personal details', () => {
     }
   })
 
+  it('tells nothing of the subscription of an account (#1484)', async () => {
+    const base = await personalParts([])
+    for (const { status } of base.host!.agents) {
+      status.subscription = {
+        date: { day: '2031-05-17', source: 'exact', asOf: '2031-04-02' },
+        renews: true,
+        renewsSet: true,
+        stopped: { at: 1_936_000_000_000 },
+        routines: 3,
+        bots: 1,
+      }
+    }
+    const files = await buildReportFiles(base)
+    expect(files.get('agents.json')).toContain('"Claude Max"')
+    for (const leaked of ['subscription', '2031-', '1936000000000']) {
+      expect(holding(files, leaked), leaked).toEqual([])
+    }
+  })
+
   it('keeps what a maintainer needs to tell what happened', async () => {
     const files = await buildReportFiles(await personalParts([]))
     const agents = JSON.parse(files.get('agents.json') as string)

@@ -6,6 +6,7 @@ import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { controls, load } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { fullAccessVerifyPrompt } from '../main/ets/yuyu/YuyuNewBotText.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
+import { isSessionPending, pendingAskReadKey } from '../main/ets/state/RequestStore.ts';
 import {
   cancelModeSwitchText,
   modePendingBannerText,
@@ -620,7 +621,7 @@ for (const name of ['NewSessionPage', 'NewSubSessionPage', 'BotChatPage']) {
     const config = () => [mode];
     const store = {
       setPreparedConfig: (...args) => sent.push(args), providersForHost: () => [],
-      hostAgentsByHost: {}, projectFor: () => undefined,
+      hostAgentsByHost: {}, draftImageUnsupported: {}, projectFor: () => undefined,
     };
     let pick;
     const page = modePage(name, lock, {
@@ -858,6 +859,7 @@ function sessionApproval(confirmAllow, confirmFullAccess, description) {
   const prompts = [];
   const auth = { outcome: 'success' };
   const app = openApp(new Map(), {
+    isSessionPending, pendingAskReadKey,
     swarmFullSnapshotOf: () => undefined,
     swarmBadgeSummaryOf: () => undefined,
     swarmMemberInfoOf: () => undefined,
@@ -913,6 +915,76 @@ test('session approval waits for successful verification in overview and Bot con
     assert.equal(app.prompts.length, 2);
     assert.deepEqual(app.calls, []);
   }
+});
+
+function escalatedApproval() {
+  const app = sessionApproval(true, false);
+  const { store } = app;
+  const sent = [];
+  const link = { connectionGeneration: 1 };
+  store.hosts.push({ ...store.hosts[0], id: 'home' });
+  store.connections.set('home', link);
+  store.clients.set('home', {
+    wire: store.clients.get('h1').wire,
+    async call(req) { sent.push(req.params); return {}; },
+  });
+  store.sessions = [{ id: app.id, hostId: 'h1', origin: 'bot_work', bot: { role: 'work', requestId: 'job' } }];
+  store.resolveBotHomeHost = () => 'home';
+  const job = { hostId: 'home', id: 'job', sessionId: 's', escalatedSessionId: 'review' };
+  store.botRequests = [job];
+  assert.equal(store.botWorkApprovalRouteFor(app.id, 'permission').targetHostId, 'home');
+  return { ...app, sent, link, job };
+}
+
+test('verified Bot approvals stay with the receiving computer, session and connection', async () => {
+  const stable = escalatedApproval();
+  await stable.answer('once');
+  assert.equal(stable.sent[0].sessionId, 'review');
+  assert.equal(stable.prompts.length, 1);
+  for (const change of [
+    (app) => { app.link.connectionGeneration++; },
+    (app) => { app.job.escalatedSessionId = 'another'; },
+    (app) => { app.job.escalatedSessionId = ''; },
+    (app) => { app.store.clients.delete('home'); },
+  ]) {
+    const app = escalatedApproval();
+    const pending = app.answer('once');
+    change(app);
+    await assert.rejects(pending);
+    assert.deepEqual([...app.calls, ...app.sent], []);
+  }
+});
+
+test('an older host can forward the approval only to the original fallback connection', async () => {
+  for (const reconnect of [false, true]) {
+    const app = escalatedApproval();
+    app.store.botWorkApprovalRouteFor = () => ({
+      kind: 'direct', targetHostId: 'h1', targetSessionId: 's',
+      fallbackHostId: 'home', fallbackSessionId: 'review',
+    });
+    app.store.clients.get('h1').call = async () => {
+      if (reconnect) app.link.connectionGeneration++;
+      throw Object.assign(new Error('restricted'), { code: 'restricted' });
+    };
+    const outcome = await app.store.resolvePermissionOutcome(app.id, 'p', 'once');
+    assert.equal(outcome.status, reconnect ? 'failed' : 'answered');
+    assert.equal(app.sent.length, reconnect ? 0 : 1);
+    assert.equal(app.prompts.length, 1);
+  }
+});
+
+test('a queued Bot approval rechecks the receiving connection before the first write', async () => {
+  const app = escalatedApproval();
+  let checked = false;
+  app.store.clients.get('home').call = async (_request, _upload, canSend) => {
+    assert.equal(canSend(), true);
+    app.link.connectionGeneration++;
+    assert.equal(canSend(), false);
+    checked = true;
+    throw new Error('Request cancelled');
+  };
+  await assert.rejects(app.answer('once'));
+  assert.equal(checked, true);
 });
 
 test('a verified session approval still requires the original pending option', async () => {
@@ -1007,3 +1079,107 @@ for (const kind of ['mode', 'permission', 'bot_change', 'bot_target_access']) {
     assert.deepEqual(app.calls, []);
   });
 }
+
+async function appWithTrackedRequests() {
+  const securityLock = { isLocked: false };
+  const { store, calls } = openApp(new Map(), {
+    securityLock, shownHostName: (host) => host.name,
+    swarmFullSnapshotOf: () => undefined,
+    swarmBadgeSummaryOf: () => undefined,
+    swarmMemberInfoOf: () => undefined,
+  });
+  store.savedHosts.set('h1', store.hosts[0]);
+  store.connections.clear();
+  store.newLink = () => ({
+    carriesBytes: true, setDesktopLocked() {}, async connect() {},
+    async send(raw) { calls.push(JSON.parse(raw).method); throw new Error('offline'); },
+  });
+  await store.reconnect('h1');
+  const client = store.clients.get('h1');
+  return { store, client, calls, securityLock };
+}
+
+for (const [index, act] of [
+  (store) => store.resolvePermission('h1/s', 'p', 'one'),
+  (store) => store.deleteRoutine('h1', 'r'),
+  (store) => store.approveWorkflow('h1', 'flow', 'v1'),
+].entries()) {
+  test(`The lock screen covers every page (${index + 20})`, async () => {
+    const app = await appWithTrackedRequests();
+    await act(app.store).catch(() => {});
+    assert.equal(app.calls.length, 1);
+    app.calls.length = 0;
+    app.store.setDesktopLocked(true);
+    await act(app.store).catch(() => {});
+    assert.deepEqual(app.calls, []);
+  });
+}
+
+test('The lock screen covers every page (23)', () => {
+  const dialogs = [];
+  let sent = 0;
+  const securityLock = { lockCount: 0, snapshot: () => ({ locked: false }) };
+  const { confirmBotDiscard } = load('yuyu/YuyuBotDiscard.ets', {
+    securityLock, botV2Strings: () => ({}), yuyuUiCopy: () => ({}),
+  });
+  confirmBotDiscard({ showAlertDialog(options) { dialogs.push(options); } }, {}, 'en', () => { sent++; });
+  securityLock.lockCount++;
+  dialogs[0].secondaryButton.action();
+  assert.equal(sent, 0);
+  assert.equal(dialogs.length, 2);
+  dialogs[0].secondaryButton.action();
+  assert.equal(dialogs.length, 2);
+  dialogs[1].secondaryButton.action();
+  assert.equal(sent, 1);
+});
+
+test('The lock screen covers every page (27)', async () => {
+  const { store, client, calls } = await appWithTrackedRequests();
+  const prepared = client.wire.respond('s', 'p', 'one');
+  store.setDesktopLocked(true);
+  await assert.rejects(client.call(prepared));
+  await assert.rejects(client.call(client.wire.listRoutines()));
+  assert.deepEqual(calls, ['routines.list']);
+  store.setDesktopLocked(false);
+  await assert.rejects(client.call(client.wire.respond('s', 'p', 'one')));
+  assert.deepEqual(calls, ['routines.list', 'permissions.respond']);
+});
+
+test('The lock screen covers every page (34)', async () => {
+  const { store, client, calls } = await appWithTrackedRequests();
+  store.setDesktopLocked(true);
+  for (const method of ['host.submitReport', 'diagnostics.clearVerbose', 'bots.channelOwnerUnbind',
+    'artifacts.consent', 'remote.answerDiscovery', 'bots.channelGroupRemove', 'files.delete']) {
+    await assert.rejects(client.call(client.wire.request(method, null)));
+  }
+  assert.deepEqual(calls, []);
+});
+
+test('The lock screen covers every page (36)', async () => {
+  const { client, securityLock, calls } = await appWithTrackedRequests();
+  const prepared = client.wire.respond('s', 'p', 'one');
+  securityLock.isLocked = true;
+  await assert.rejects(client.call(prepared));
+  assert.deepEqual(calls, []);
+});
+
+test('an unread answer can resume on the same client only while its choice is current', async () => {
+  const app = sessionApproval(true, false);
+  const link = app.store.connections.get('h1');
+  let guard;
+  app.store.clients.get('h1').call = async (_request, _upload, canSend) => {
+    guard = canSend;
+    return {};
+  };
+  await app.answer('once');
+  assert.equal(guard(false), true);
+  link.connectionGeneration = 2;
+  assert.equal(guard(false), false);
+  assert.equal(guard(true), true);
+  app.store.accountConnectionEpoch++;
+  assert.equal(guard(true), false);
+  app.store.accountConnectionEpoch--;
+  app.permission.resolvedOptionId = 'deny';
+  assert.equal(guard(true), false);
+  assert.equal(app.prompts.length, 1);
+});

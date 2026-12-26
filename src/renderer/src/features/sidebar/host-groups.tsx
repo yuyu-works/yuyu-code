@@ -1,6 +1,7 @@
 // The sidebar with other hosts added: each host's heading over its Bots, pins and projects, which
 // says whether it is online.
 
+import { Badge } from '@renderer/components/ui/badge'
 import { memo, useRef, useState, type ReactNode } from 'react'
 import {
   Add01Icon,
@@ -321,8 +322,14 @@ export function HostStateText({ host, compact = false }: { host: OtherHost; comp
   if (connection.state === 'online') {
     return (
       <span className="inline-flex shrink-0 items-center gap-[5px]">
-        <OnlineDot />
-        <span className={compact ? 'sr-only' : undefined}>{label}</span>
+        {compact ? (
+          <>
+            <OnlineDot />
+            <span className="sr-only">{label}</span>
+          </>
+        ) : (
+          <Badge variant="success">{label}</Badge>
+        )}
         <span className="sr-only">{t('hosts.state.online')}</span>
       </span>
     )
@@ -335,18 +342,17 @@ export function HostStateText({ host, compact = false }: { host: OtherHost; comp
       )}
     >
       {connection.state === 'connecting' && <Spinner className="size-3 shrink-0" />}
-      {connection.state === 'offline' && (
-        <span
-          aria-hidden
-          data-kettu-slot="status-dot"
-          data-status="idle"
-          className="size-1.75 shrink-0 rounded-(--status-dot-radius) bg-(--status-dot-idle)"
-        />
-      )}
+
       {connection.state === 'stopped' && (
         <Glyph icon={Alert02Icon} size={14} className="shrink-0" />
       )}
-      <span className="truncate">{label}</span>
+      {connection.state === 'offline' ? (
+        <Badge variant="neutral" className="min-w-0 shrink">
+          <span className="truncate">{label}</span>
+        </Badge>
+      ) : (
+        <span className="truncate">{label}</span>
+      )}
     </span>
   )
 }

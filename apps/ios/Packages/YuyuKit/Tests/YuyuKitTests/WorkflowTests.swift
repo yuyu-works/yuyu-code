@@ -135,6 +135,15 @@ private func session(origin: String, task: JSONValue? = nil) -> JSONValue {
 private enum WorkflowFixtureError: Error { case missingRound }
 
 @Suite struct WorkflowDecoding {
+  @Test func previewUsesInstructionInsteadOfAgentHint() throws {
+    let raw =
+      #"{"id":"a","name":"Review","prompt":" \n Check changes\nMore text","hint":"Choose an agent","by":"agent","handIn":"note","outcomes":[],"youReview":false,"reviewOf":[],"tools":{"mcp":[],"skills":[]}}"#
+    var step = try JSONDecoder().decode(WorkflowStep.self, from: Data(raw.utf8))
+    #expect(step.promptPreview == "Check changes")
+    step.prompt = "  \n  "
+    #expect(step.promptPreview == nil)
+  }
+
   @Test func readsSuggestionsWithoutLegacyPace() async throws {
     let fixtures = try JSONDecoder().decode(JSONObject.self, from: resource("workflow-fixtures"))
     let list = try #require(fixtures["suggestions"])

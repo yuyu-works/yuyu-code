@@ -1,6 +1,6 @@
-import YuyuKit
 import SwiftUI
 import UIKit
+import YuyuKit
 
 /// The share sheet's page, which the extension's Info.plist names as its principal class.
 final class ShareViewController: UIViewController {
@@ -8,11 +8,8 @@ final class ShareViewController: UIViewController {
     super.viewDidLoad()
     let locale = ShownLanguage.syncFromAppGroup()
     let items = extensionContext?.inputItems as? [NSExtensionItem] ?? []
-    let choices = AppGroup.container.flatMap { AppGroupFile.shareChoices(in: $0).read() }
-    let model = ShareModel(choices: choices ?? ShareChoices(hosts: [], sessions: []))
     let hosting = UIHostingController(
-      rootView: ShareView(model: model) { [weak self] saved in
-        model.discard()
+      rootView: ShareView(items: items) { [weak self] saved in
         self?.close(saved)
       }
       .environment(\.locale, locale)
@@ -22,7 +19,6 @@ final class ShareViewController: UIViewController {
     hosting.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
     view.addSubview(hosting.view)
     hosting.didMove(toParent: self)
-    Task { await model.load(items) }
   }
 
   private func close(_ saved: Bool) {

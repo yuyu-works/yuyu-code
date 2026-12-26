@@ -1,6 +1,7 @@
 // Inline tool permission approval card and collapsed AnsweredLine,
 // ported from Kettu for iOS RequestCards.swift.
 
+import { backSteps } from '../state/BackSteps';
 import {
   ASKED_ACCESS_FOLD_LIMIT,
   askedAccess,
@@ -57,6 +58,7 @@ interface DiffLineTotals {
 
 @Component
 export struct ApprovalCard {
+  private closed: boolean = false;
   @Prop @Watch('syncSight') request: PermissionRequest;
   @Prop agentId: string = '';
   @Prop agentName: string = '';
@@ -86,6 +88,7 @@ export struct ApprovalCard {
   }
 
   aboutToDisappear(): void {
+    this.closed = true;
     this.pending.dispose();
     this.sight.forget();
   }
@@ -317,12 +320,11 @@ export struct ApprovalCard {
       const step = this.allowStep();
       if (step === 'warn') {
         const key = permissionOpenKey(this.request);
+        const respond = this.onRespond;
         confirmAllowUnseen(this.getUIContext(), this.request, this.strings.language, (): void => {
-          // The request may be answered or changed while the question stands.
-          if (this.request.resolvedOptionId === undefined && permissionOpenKey(this.request) === key) {
-            this.send(option);
-          }
-        });
+          this.send(option);
+        }, (): boolean => !this.closed && this.onRespond === respond &&
+          this.request.resolvedOptionId === undefined && permissionOpenKey(this.request) === key);
         return;
       }
       if (step !== 'now') return;
@@ -694,6 +696,7 @@ export struct ApprovalCard {
       .borderRadius(16)
       .border({ width: 1, color: this.isDestructive() ? this.approvalPalette().dangerBorder : this.approvalPalette().attRing })
       .bindSheet($$this.fullDiffOpen, this.FullDiffSheet, {
+        onWillAppear: (): void => backSteps.notifyCover(),
         height: SheetSize.LARGE,
         dragBar: true,
         showClose: false,

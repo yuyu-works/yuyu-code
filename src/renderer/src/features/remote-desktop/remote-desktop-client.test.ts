@@ -2,9 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ReactElement, ReactNode } from 'react'
 import type { StateCreator } from 'zustand/vanilla'
 import { PortRequestError, type PortErrorCode } from '@shared/port-rpc'
+import type { Platform } from '@shared/platform'
 import type { HostConnection } from '@shared/remote/hosts'
 import {
   REMOTE_DESKTOP_ERROR_REASONS,
+  type SystemKeyEvent,
   type RemoteDesktopBinaryViewerHandle,
   type RemoteDesktopBinaryViewerOpenParams,
   type RemoteDesktopEvent,
@@ -19,6 +21,7 @@ import { applyLanguage, currentLocale, i18n } from '@renderer/lib/i18n'
 import { formatRemoteDesktopRequestError, formatRemoteDesktopViewerError } from './viewer-error'
 import {
   attachRemoteDesktopViewer,
+  attachRemoteDesktopWheel,
   detachRemoteDesktopViewer,
   disconnectAllRemoteDesktopSessions,
   disconnectRemoteDesktopSession,
@@ -41,6 +44,7 @@ import {
   type RemoteDesktopCanvasSink,
 } from '@renderer/stores/remote-desktop-sessions'
 import { RemoteDesktopMousePresses, type RemoteDesktopPress } from './mouse-presses'
+import { watchSystemKeys } from './use-system-keys'
 import { computeRemoteDesktopAvailability } from './remote-desktop-availability'
 
 interface EffectSlot {
@@ -1753,7 +1757,8 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     }
     const snapshot = () =>
       useRemoteDesktopSessionsStore.getState().byKey[remoteDesktopSessionKey('pointer')]!
-    return { fake, control, ready, state, snapshot, open, style, frame }
+    const inputs = () => fake.sent.flatMap((m) => (m.type === 'input' ? [m.event] : []))
+    return { fake, control, ready, state, snapshot, open, style, frame, inputs }
   }
 
   it('sets the native cursor for all six shapes without showing a second pointer', async () => {
@@ -1969,6 +1974,401 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     await flushMicrotasks()
     expect(input).toHaveBeenCalledTimes(2)
   })
+
+  function mouseButton(button: number) {
+    return {
+      currentTarget: {
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 100 }),
+        setPointerCapture: vi.fn(),
+        hasPointerCapture: () => false,
+      },
+      pointerType: 'mouse',
+      pointerId: 1,
+      button,
+      detail: 2,
+      stopPropagation: vi.fn(),
+      clientX: 50,
+      clientY: 50,
+      preventDefault: vi.fn(),
+    } as unknown as import('react').PointerEvent<HTMLCanvasElement>
+  }
+
+  it('drops raw side buttons and zoom independently at the viewer boundary', () => {
+    const t = cursorSession()
+    const press = { kind: 'mouseButton', button: 'forward', action: 'down' } as const
+    const zoom = { kind: 'zoom', phase: 'begin', amount: 0 } as const
+    const send = () => {
+      sendRemoteDesktopInput('pointer', press)
+      sendRemoteDesktopInput('pointer', zoom)
+    }
+    send()
+    expect(t.inputs()).toEqual([])
+    t.ready(['input.sideButtons'])
+    send()
+    expect(t.inputs()).toEqual([press])
+    t.ready(['input.zoom'])
+    send()
+    expect(t.inputs()).toEqual([press, zoom])
+  })
+
+  it('never turns mouse button 3 into a left click', async () => {
+    const t = cursorSession()
+    const { createRemotePointer } = await import('./remote-pointer')
+    const pointer = createRemotePointer('pointer')
+    const event = mouseButton(3)
+    pointer.onPointerDown(event)
+    pointer.onPointerUp(event)
+    expect(t.inputs()).toEqual([])
+  })
+
+  it.each([
+    [3, 'back'],
+    [4, 'forward'],
+  ] as const)(
+    'keeps %s out of local navigation and out of the click count',
+    async (button, name) => {
+      const t = cursorSession()
+      t.ready(['input.clicks', 'input.sideButtons'])
+      const { createRemotePointer } = await import('./remote-pointer')
+      const pointer = createRemotePointer('pointer')
+      const event = mouseButton(button)
+      pointer.onPointerDown(event)
+      pointer.onMouseDown(event)
+      pointer.onPointerUp(event)
+      const up = mouseButton(button)
+      pointer.onMouseUp(up)
+      expect(up.preventDefault).toHaveBeenCalled()
+      expect(up.stopPropagation).toHaveBeenCalled()
+      pointer.onDoubleClick(event)
+      pointer.onPointerDown(mouseButton(5))
+      pointer.onPointerUp(mouseButton(5))
+      const press = { kind: 'mouseButton', button: name, x: 0.5, y: 0.5, modifiers: [] }
+      expect(t.inputs()).toEqual([
+        { ...press, action: 'down' },
+        { ...press, action: 'up' },
+      ])
+    },
+  )
+
+  function wheelCanvas(local: Platform = 'darwin', remote: Platform = 'darwin', zoom = 1) {
+    vi.stubGlobal('window', new EventTarget())
+    const canvas = Object.assign(new EventTarget(), {
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 300, height: 100 }),
+    }) as unknown as HTMLCanvasElement
+    vi.stubGlobal('requestAnimationFrame', (fn: () => void) => setTimeout(fn, 16))
+    vi.stubGlobal('cancelAnimationFrame', clearTimeout)
+    attachRemoteDesktopWheel('pointer', canvas, { local, remote, zoom: () => zoom })
+    return (
+      deltaY: number,
+      flags: Partial<WheelEvent> & { wheelDeltaY?: number; momentum?: boolean } = {},
+    ) => {
+      const event = Object.assign(new Event('wheel', { cancelable: true }), {
+        deltaX: 0,
+        deltaY,
+        clientX: 100,
+        clientY: 50,
+        ...flags,
+      })
+      canvas.dispatchEvent(event)
+      expect(event.defaultPrevented).toBe(true)
+    }
+  }
+
+  it('never scrolls on a pinch without a physical Ctrl key', () => {
+    const t = cursorSession()
+    const wheel = wheelCanvas()
+    wheel(-6, { ctrlKey: true })
+    vi.advanceTimersByTime(16)
+    expect(t.inputs()).toEqual([])
+  })
+
+  const ctrl = { ctrlKey: true, metaKey: false, shiftKey: false, altKey: false }
+  const frame = () => vi.advanceTimersByTime(16)
+
+  it('sends one zoom change per frame around the latest point and ends after 150 ms', () => {
+    const t = cursorSession()
+    t.ready(['input.zoom'])
+    const wheel = wheelCanvas()
+    wheel(-4, ctrl)
+    wheel(-6, { ...ctrl, clientX: 200 })
+    frame()
+    wheel(5, ctrl)
+    vi.advanceTimersByTime(149)
+    const point = { kind: 'zoom', x: 0.33333, y: 0.5 }
+    expect(t.inputs()).toMatchObject([
+      { ...point, phase: 'begin', amount: 0 },
+      { ...point, phase: 'change', amount: expect.closeTo(Math.exp(0.1) - 1), x: 0.66667 },
+      { ...point, phase: 'change', amount: expect.closeTo(Math.exp(-0.05) - 1) },
+    ])
+    vi.advanceTimersByTime(1)
+    expect(t.inputs().at(-1)).toMatchObject({ kind: 'zoom', phase: 'end', amount: 0 })
+  })
+
+  it.each(['blur', 'disconnect', 'view'])('ends a pinch once on %s', async (end) => {
+    const t = cursorSession()
+    t.ready(['input.zoom'])
+    const wheel = wheelCanvas()
+    wheel(-4, ctrl)
+    frame()
+    if (end === 'blur') window.dispatchEvent(new Event('blur'))
+    if (end === 'disconnect') disconnectRemoteDesktopSession('pointer')
+    if (end === 'view') await setRemoteDesktopMode('pointer', 'view')
+    expect(t.inputs().at(-1)).toMatchObject({ kind: 'zoom', phase: 'end', amount: 0 })
+    vi.advanceTimersByTime(500)
+    expect(t.inputs()).toHaveLength(3)
+  })
+
+  it('turns a pinch into whole Ctrl-wheel steps on Windows', () => {
+    const t = cursorSession()
+    const wheel = wheelCanvas('darwin', 'win32')
+    wheel(-6, ctrl)
+    frame()
+    expect(t.inputs()).toEqual([])
+    wheel(-4, ctrl)
+    frame()
+    wheel(20, ctrl)
+    frame()
+    vi.advanceTimersByTime(200)
+    expect(t.inputs()).toMatchObject([
+      { kind: 'key', code: 'ControlLeft', action: 'down' },
+      { kind: 'wheel', deltaY: -40 },
+      { kind: 'wheel', deltaY: 80 },
+      { kind: 'key', code: 'ControlLeft', action: 'up' },
+    ])
+  })
+
+  const command = { ...ctrl, ctrlKey: false, metaKey: true }
+  const physicalCtrl = () => window.dispatchEvent(Object.assign(new Event('keydown'), ctrl))
+
+  it('keeps a plain glide scrolling when Command goes down', () => {
+    const t = cursorSession()
+    const wheel = wheelCanvas('darwin', 'win32')
+    wheel(12)
+    frame()
+    wheel(8, { momentum: true })
+    frame()
+    const key = { ...command, code: 'MetaLeft' }
+    window.dispatchEvent(Object.assign(new Event('keydown'), key))
+    sendRemoteDesktopKeyEvent('pointer', 'down', key)
+    wheel(4, { ...command, momentum: true })
+    vi.advanceTimersByTime(300)
+    expect(t.inputs()).toMatchObject([
+      { kind: 'wheel', deltaY: 12 },
+      { kind: 'wheel', deltaY: 8 },
+      { kind: 'wheel', deltaY: 4 },
+    ])
+  })
+
+  it('drops the rest of a modified glide after Command goes up', () => {
+    const t = cursorSession()
+    const wheel = wheelCanvas('darwin', 'win32')
+    wheel(-8, command)
+    frame()
+    wheel(-6, { ...command, momentum: true })
+    frame()
+    window.dispatchEvent(new Event('keyup'))
+    wheel(-4, { momentum: true })
+    vi.advanceTimersByTime(300)
+    wheel(-2, { momentum: true })
+    frame()
+    wheel(7)
+    frame()
+    expect(t.inputs()).toMatchObject([
+      { kind: 'key', action: 'down', code: 'ControlLeft' },
+      { kind: 'wheel', deltaY: -8 },
+      { kind: 'wheel', deltaY: -6 },
+      { kind: 'key', action: 'up', code: 'ControlLeft' },
+      { kind: 'wheel', deltaY: 7 },
+    ])
+  })
+
+  it.each(['win32', 'linux'] as const)(
+    'keeps one gesture through repeated Ctrl downs from %s',
+    (local) => {
+      for (const remote of ['darwin', 'win32'] as const) {
+        const t = cursorSession()
+        if (remote === 'darwin') t.ready(['input.zoom'])
+        const wheel = wheelCanvas(local, remote)
+        for (let n = 0; n <= 10; n++) {
+          const key = { ...ctrl, code: 'ControlLeft', repeat: n !== 0 }
+          window.dispatchEvent(Object.assign(new Event('keydown'), key))
+          sendRemoteDesktopKeyEvent('pointer', 'down', key)
+          wheel(-100, { ...ctrl, wheelDeltaY: 120 })
+          vi.advanceTimersByTime(33)
+        }
+        vi.advanceTimersByTime(200)
+        const inputs = t.inputs()
+        if (remote === 'darwin') {
+          expect(inputs.map((e) => (e.kind === 'zoom' ? e.phase : e.kind))).toEqual([
+            'begin',
+            ...Array(11).fill('change'),
+            'end',
+          ])
+        } else {
+          expect(inputs).toMatchObject([
+            { kind: 'key', action: 'down', code: 'ControlLeft' },
+            ...Array(11).fill({ kind: 'wheel', deltaY: -40 }),
+            { kind: 'key', action: 'up', code: 'ControlLeft' },
+          ])
+        }
+      }
+    },
+  )
+
+  it('uses zoom for physical Windows Ctrl-wheel on a Mac that announced it', () => {
+    const t = cursorSession()
+    t.ready(['input.zoom'])
+    const wheel = wheelCanvas('win32', 'darwin')
+    physicalCtrl()
+    wheel(-100, { ...ctrl, wheelDeltaY: 120 })
+    frame()
+    wheel(100, { ...ctrl, wheelDeltaY: -120 })
+    vi.advanceTimersByTime(150)
+    expect(t.inputs()).toMatchObject([
+      { kind: 'zoom', phase: 'begin' },
+      { kind: 'zoom', phase: 'change', amount: 0.1 },
+      { kind: 'zoom', phase: 'change', amount: -0.1 },
+      { kind: 'zoom', phase: 'end' },
+    ])
+  })
+
+  it.each([
+    ['darwin', 'darwin', command, 'MetaLeft'],
+    ['darwin', 'darwin', ctrl, 'ControlLeft'],
+    ['darwin', 'win32', command, 'ControlLeft'],
+    ['win32', 'darwin', ctrl, 'ControlLeft'],
+  ] as const)(
+    'holds a single modifier from %s to %s across frames',
+    (local, remote, flags, code) => {
+      const t = cursorSession()
+      const wheel = wheelCanvas(local, remote)
+      if (flags.ctrlKey) physicalCtrl()
+      wheel(5, flags)
+      frame()
+      wheel(10, flags)
+      vi.advanceTimersByTime(199)
+      expect(t.inputs()).toMatchObject([
+        { kind: 'key', action: 'down', code },
+        { kind: 'wheel', deltaY: 5 },
+        { kind: 'wheel', deltaY: 10 },
+      ])
+      vi.advanceTimersByTime(1)
+      expect(t.inputs().at(-1)).toMatchObject({ kind: 'key', action: 'up', code })
+    },
+  )
+
+  it('keeps a short Ctrl-wheel ahead of the key release that beat its frame', () => {
+    const t = cursorSession()
+    const wheel = wheelCanvas()
+    window.dispatchEvent(Object.assign(new Event('pointermove'), ctrl))
+    wheel(4, ctrl)
+    window.dispatchEvent(new Event('keyup'))
+    frame()
+    expect(t.inputs()).toMatchObject([
+      { kind: 'key', code: 'ControlLeft', action: 'down' },
+      { kind: 'wheel', deltaY: 4 },
+      { kind: 'key', code: 'ControlLeft', action: 'up' },
+    ])
+  })
+
+  it.each([
+    'blur',
+    'view',
+    'display',
+    'host display',
+    'host view',
+    'disconnect',
+    'click',
+    'key',
+    'local key',
+    'flags',
+    'keyup',
+  ])('releases a borrowed modifier before %s and never releases it twice', async (end) => {
+    const t = cursorSession()
+    const wheel = wheelCanvas('darwin', 'win32')
+    wheel(5, command)
+    frame()
+    if (end === 'blur') window.dispatchEvent(new Event('blur'))
+    if (end === 'view') await toggleRemoteDesktopReadOnly('pointer')
+    if (end === 'display') await selectRemoteDesktopDisplay('pointer', 1)
+    if (end === 'host display')
+      t.control({ type: 'displays.changed', displays: [], activeDisplayIndex: 1 })
+    if (end === 'host view')
+      t.control({ type: 'mode.changed', viewerId: 'v', mode: 'view', activeController: null })
+    if (end === 'local key')
+      window.dispatchEvent(Object.assign(new Event('keydown'), command, { code: 'KeyC' }))
+    if (end === 'disconnect') disconnectRemoteDesktopSession('pointer')
+    if (end === 'click')
+      sendRemoteDesktopInput('pointer', { kind: 'mouseButton', button: 'left', action: 'down' })
+    if (end === 'key')
+      sendRemoteDesktopKeyEvent('pointer', 'down', { ...command, code: 'KeyC', repeat: true })
+    if (end === 'flags') wheel(10)
+    if (end === 'keyup') window.dispatchEvent(new Event('keyup'))
+    expect(t.inputs()[2]).toMatchObject({ kind: 'key', action: 'up', code: 'ControlLeft' })
+    vi.advanceTimersByTime(500)
+    expect(t.inputs().filter((e) => e.kind === 'key' && e.action === 'up')).toHaveLength(1)
+  })
+
+  it('cancels the frame before switching displays', async () => {
+    const t = cursorSession()
+    const wheel = wheelCanvas()
+    wheel(-80, command)
+    await selectRemoteDesktopDisplay('pointer', 1)
+    vi.advanceTimersByTime(500)
+    expect(t.inputs()).toEqual([])
+  })
+
+  it('leaves captured Ctrl held and never borrows Windows or Alt', () => {
+    const t = cursorSession()
+    const wheel = wheelCanvas('win32', 'win32')
+    physicalCtrl()
+    const key = { ...ctrl, code: 'ControlRight' }
+    sendRemoteDesktopKeyEvent('pointer', 'down', key, { captureShortcuts: true })
+    wheel(5, ctrl)
+    vi.advanceTimersByTime(201)
+    expect(t.inputs()).toHaveLength(2)
+    sendRemoteDesktopKeyEvent('pointer', 'up', { ...key, ctrlKey: false })
+    wheel(8, { metaKey: true, altKey: true })
+    vi.advanceTimersByTime(201)
+    expect(t.inputs()).toMatchObject([
+      { kind: 'key', code: 'ControlRight', action: 'down' },
+      { kind: 'wheel', deltaY: 5 },
+      { kind: 'key', code: 'ControlRight', action: 'up' },
+      { kind: 'wheel', deltaY: 8 },
+    ])
+  })
+
+  it('keeps fractional pixels across frames but forgets them after 200 ms', () => {
+    const t = cursorSession()
+    const wheel = wheelCanvas()
+    wheel(-0.75, { deltaX: 0.8 })
+    frame()
+    wheel(-0.75, { deltaX: 0.8 })
+    frame()
+    expect(t.inputs()).toMatchObject([{ kind: 'wheel', deltaX: 1, deltaY: -1 }])
+    vi.advanceTimersByTime(200)
+    wheel(-0.6, { deltaX: 0.6 })
+    frame()
+    expect(t.inputs()).toHaveLength(1)
+  })
+
+  it.each([
+    ['win32', 'win32', -40],
+    ['linux', 'win32', -40],
+    ['win32', 'darwin', -80],
+    ['darwin', 'win32', -80],
+  ] as const)(
+    'scales a non-Mac notch only for Windows from %s to %s',
+    (local, remote, expected) => {
+      const t = cursorSession()
+      const wheel = wheelCanvas(local, remote, 1.25)
+      wheel(-80, { wheelDeltaY: 96 })
+      frame()
+      wheel(4, { wheelDeltaY: -12 })
+      frame()
+      expect(t.inputs()).toMatchObject([{ deltaY: expected }, { deltaY: 4 }])
+    },
+  )
 
   it('captures the pointer before waiting for the mouse click count', () => {
     const presses = new RemoteDesktopMousePresses()
@@ -2373,6 +2773,144 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       expect(t.opens).toHaveLength(1)
       expect(t.session()).toMatchObject({ phase: 'live', notice: { code: 'display_asleep' } })
     })
+  })
+
+  it('follows keyboard focus within the viewer stage only in windowed mode', () => {
+    const stop = vi.fn()
+    const capture = vi.fn(() => stop)
+    const page = Object.assign(new EventTarget(), {
+      kettu: { remoteDesktop: { systemKeys: { capture } } },
+    })
+    const sidebar = new EventTarget()
+    const input = new EventTarget()
+    const stage = Object.assign(new EventTarget(), {
+      contains: (target: EventTarget | null): boolean => target === input || target === stage,
+    })
+    const doc = Object.assign(new EventTarget(), {
+      hidden: false,
+      hasFocus: () => true,
+      activeElement: sidebar,
+    })
+    vi.stubGlobal('window', page)
+    vi.stubGlobal('document', doc)
+    const windowed = watchSystemKeys(
+      'host',
+      true,
+      'live',
+      'control',
+      vi.fn(),
+      stage as unknown as HTMLElement,
+    )
+    expect(capture).not.toHaveBeenCalled()
+    doc.activeElement = input
+    stage.dispatchEvent(new Event('focusin'))
+    expect(capture).toHaveBeenCalledOnce()
+    stage.dispatchEvent(Object.assign(new Event('focusout'), { relatedTarget: stage }))
+    doc.activeElement = stage
+    stage.dispatchEvent(new Event('focusin'))
+    expect(stop).not.toHaveBeenCalled()
+    expect(capture).toHaveBeenCalledOnce()
+    doc.activeElement = sidebar
+    stage.dispatchEvent(Object.assign(new Event('focusout'), { relatedTarget: sidebar }))
+    expect(stop).toHaveBeenCalledOnce()
+    windowed?.()
+
+    const fullscreen = watchSystemKeys('host', true, 'live', 'control', vi.fn(), 'fullscreen')
+    expect(capture).toHaveBeenCalledTimes(2)
+    doc.activeElement = input
+    stage.dispatchEvent(new Event('focusin'))
+    doc.activeElement = sidebar
+    stage.dispatchEvent(Object.assign(new Event('focusout'), { relatedTarget: sidebar }))
+    expect(capture).toHaveBeenCalledTimes(2)
+    expect(stop).toHaveBeenCalledOnce()
+    fullscreen?.()
+    expect(stop).toHaveBeenCalledTimes(2)
+  })
+
+  it('captures system shortcuts only during focused live control and releases held keys', () => {
+    const stop = vi.fn()
+    const capture = vi.fn<(listener: (event: SystemKeyEvent) => void) => () => void>(() => stop)
+    const access = vi.fn()
+    const page = Object.assign(new EventTarget(), {
+      kettu: { remoteDesktop: { systemKeys: { capture } } },
+    })
+    let focused = false
+    const doc = Object.assign(new EventTarget(), { hidden: false, hasFocus: () => focused })
+    vi.stubGlobal('window', page)
+    vi.stubGlobal('document', doc)
+    const fake = createFakeBinaryHandle()
+    resetRemoteDesktopSessionsForTest({
+      openBinaryViewer: () => fake.handle,
+      request: vi.fn().mockResolvedValue(makeStatus()),
+      subscribe: () => () => {},
+      supportsWebCodecs: () => true,
+      now: () => fakeNow,
+      monotonicMs: () => fakeNow,
+      idleSuspendMs: 5 * 60_000,
+    })
+    attachRemoteDesktopViewer('host', 'Mac', noopCanvasSink)
+    fake.emit({ type: 'phase', phase: 'live', routeKind: 'p2p' })
+    fake.emit({
+      type: 'control',
+      message: { type: 'mode.changed', viewerId: 'v-1', mode: 'control', activeController: null },
+    })
+    focused = true
+    watchSystemKeys('host', false, 'live', 'control', access, 'fullscreen')?.()
+    watchSystemKeys('host', true, 'paused', 'control', access, 'fullscreen')?.()
+    watchSystemKeys('host', true, 'live', 'view', access, 'fullscreen')?.()
+    focused = false
+    const cleanup = watchSystemKeys('host', true, 'live', 'control', access, 'fullscreen')
+    expect(capture).not.toHaveBeenCalled()
+    focused = true
+    page.dispatchEvent(new Event('focus'))
+    page.dispatchEvent(new Event('focus'))
+    expect(capture).toHaveBeenCalledOnce()
+    const receive = capture.mock.calls[0]![0]
+    const tab = {
+      type: 'key',
+      code: 'Tab',
+      action: 'down',
+      repeat: false,
+      metaKey: true,
+      ctrlKey: false,
+      shiftKey: false,
+      altKey: false,
+    } as const
+    fake.sent.length = 0
+    receive(tab)
+    expect(fake.sent).toEqual([
+      { type: 'input', event: { kind: 'key', code: 'Tab', action: 'down', modifiers: ['meta'] } },
+    ])
+    focused = false
+    page.dispatchEvent(new Event('blur'))
+    expect(stop).toHaveBeenCalledOnce()
+    expect(fake.sent.slice(1)).toEqual([
+      { type: 'input', event: { kind: 'key', code: 'Tab', action: 'up', modifiers: [] } },
+      { type: 'input.releaseAll' },
+    ])
+    focused = true
+    page.dispatchEvent(new Event('focus'))
+    fake.sent.length = 0
+    receive(tab)
+    expect(fake.sent).toEqual([])
+    capture.mock.calls[1]![0]({ type: 'accessibility' })
+    expect(access).toHaveBeenLastCalledWith(true)
+    doc.hidden = true
+    doc.dispatchEvent(new Event('visibilitychange'))
+    expect(stop).toHaveBeenCalledTimes(2)
+    doc.hidden = false
+    doc.dispatchEvent(new Event('visibilitychange'))
+    const next = capture.mock.calls[2]![0]
+    next({ type: 'ready' })
+    expect(access).toHaveBeenLastCalledWith(false)
+    next(tab)
+    next({ type: 'stopped' })
+    expect(fake.sent.at(-1)).toEqual({ type: 'input.releaseAll' })
+    expect(capture).toHaveBeenCalledTimes(3)
+    cleanup?.()
+    page.dispatchEvent(new Event('focus'))
+    expect(stop).toHaveBeenCalledTimes(3)
+    expect(capture).toHaveBeenCalledTimes(3)
   })
 
   it('tracks viewer keys and emits key-ups plus input.releaseAll on blur, visibility hide, display switch, mode switch, and disconnect', async () => {

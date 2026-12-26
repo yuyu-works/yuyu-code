@@ -23,6 +23,7 @@ export type ProcessDomainParts = Pick<
   | 'homeDir'
   | 'userDataPath'
   | 'projects'
+  | 'resolveLaunchPath'
   | 'sessions'
   | 'agents'
   | 'env'
@@ -80,7 +81,11 @@ export function processDomain(
     const place = await engine().base.places.named(o)
     // Anywhere, as for the program itself, which may go where it likes.
     if (cwd !== undefined && isAbsolutePath(cwd, platform)) return cwd
-    if (place) return p.join(place.root, ...segments(cwd ?? '', platform))
+    if (place) {
+      const target = p.join(place.root, ...segments(cwd ?? '', platform))
+      const resolveLaunch = parts().resolveLaunchPath
+      return resolveLaunch ? await resolveLaunch(target, place.root) : target
+    }
     if (cwd !== undefined) {
       throw new Error('A relative cwd needs the project or the session it is in')
     }

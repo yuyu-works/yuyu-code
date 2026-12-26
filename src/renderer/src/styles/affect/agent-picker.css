@@ -382,20 +382,14 @@
   color: var(--tone-amber);
 }
 .kettu-agent-picker__head-detail[data-warn] {
-  display: inline-flex;
-  align-items: center;
-  align-self: center;
-  gap: calc(5px * var(--spacing-scale));
+  flex: 0 1 auto;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--tone-amber-fill);
   color: var(--tone-amber);
 }
 .kettu-agent-picker__head-detail[data-warn]::before {
-  content: '';
-  flex: none;
-  width: 6px;
-  height: 6px;
-  margin-right: 0;
-  border-radius: 50%;
-  background: currentColor;
+  content: none;
 }
 .kettu-agent-picker__tag[data-tone] {
   flex: none;

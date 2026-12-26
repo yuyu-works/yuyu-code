@@ -1,22 +1,26 @@
-// Live Mobile Device Streaming Viewer matching Kettu for iOS DeviceScreenView.swift + DeviceStream.swift + DeviceControls.swift:
-// - All 15 devices.* RPCs (`open`, `close`, `watch`, `unwatch`, `frame`, `ack`, `input`,
-//   `screenshot`, `handBack`, `stopAgent`, `appearance`, `setAppearance`, `environment`, `allowed`, `forget`)
-// - Live `device.frame` / `device.screen` / `device.stream` / `devices.changed` / `devices.restarted` event handling
-// - MobileDeviceFrameGate + 4ms coalesced MobileDeviceAckCoalescer + serialized MobileDeviceInputQueue
-// - Normalized [0, 1] touch & drag forwarding, soft-keyboard text/key input, Hardware Keys sheet,
-//   Agent Takeover / Stop Agent / Hand Back controls, Light/Dark appearance toggle, and Screenshot capture!
-
+import { deviceMovieIO } from '../yuyu/DeviceMovie';
+import { devicePreviewText } from '../yuyu/YuyuDeviceText';
+import { systemDateTime } from '@kit.BasicServicesKit';
+import { util } from '@kit.ArkTS';
+import { createDeviceDecoder, VideoDecoder } from 'libyuyu_rd_native.so';
+import { DeviceVideoController } from '../components/DeviceVideoController';
+import { HostCallError } from '../state/HostSessions';
+import { APP_INACTIVE_PRIVACY_KEY, HOST_FOREGROUND_KEY } from '../entryability/EntryAbility';
+import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, SecurityLockSnapshot } from '../state/SecurityLockStore';
 import {
   clampNormalizedCoord,
+  deviceVideoRotation,
+  DeviceRecording,
   MobileDeviceAckCoalescer,
-  MobileDeviceFrameGate,
+  MobileDevicePreview,
   MobileDeviceInputQueue,
   prepareMobileDeviceTextChunks,
 } from '@yuyu/kit';
 import type {
+  DevicePicture,
+  MovieResult,
   MobileDeviceAppearance,
   MobileDeviceButtonKind,
-  MobileDeviceChrome,
   MobileDeviceEnvironment,
   MobileDeviceInfo,
   MobileDeviceInput,
@@ -41,15 +45,19 @@ import {
   SurfaceTapGuardBubble,
 } from '../components/LiveSurfaceParts';
 import { TurnDots } from '../components/TurnDots';
+import { backSteps } from '../state/BackSteps';
 import { BackArrow } from '../components/BackStep';
 
 let deviceViewerWatchSeq: number = 0;
 
 @Component
 export struct DeviceViewerPage {
-  @ObjectLink store: AppStore;
+  @ObjectLink @Watch('syncVisibility') store: AppStore;
+  @StorageProp(HOST_FOREGROUND_KEY) @Watch('syncVisibility') foreground: boolean = true;
+  @StorageProp(APP_INACTIVE_PRIVACY_KEY) @Watch('syncVisibility') inactive: boolean = false;
+  @StorageProp(SECURITY_LOCK_STATE_KEY) @Watch('syncVisibility') security: SecurityLockSnapshot = emptySecuritySnapshot();
   @Prop @Watch('onHostChanged') hostId: string = '';
-  @Prop sessionId: string = '';
+  @Prop @Watch('onHostChanged') sessionId: string = '';
   @Prop @Watch('onDevicePropChanged') initialDevice: MobileDeviceInfo;
   @Prop palette: ThemePalette;
   @Prop language: AppLanguage = 'en';
@@ -70,7 +78,8 @@ export struct DeviceViewerPage {
     bootedByHost: false,
   };
   @State private screen: MobileDeviceScreen | null = null;
-  @State private chrome: MobileDeviceChrome | null = null;
+  @State private liveVideo: boolean = false;
+  @State private fallbackReason: string = '';
   @State private streamState: 'starting' | 'live' | 'stopped' | 'error' = 'starting';
   @State private streamError: string = '';
   @State private frameDataUrl: string = '';
@@ -82,10 +91,33 @@ export struct DeviceViewerPage {
   @State private controlBusy: boolean = false;
   @State private tapGuardOpen: boolean = false;
   private savingScreenshot: boolean = false;
+  @State private recording: boolean = false;
+  @State private savingMovie: boolean = false;
+  @State private elapsed: number = 0;
+  private movie?: DeviceRecording;
+  private elapsedTimer: number = -1;
+
   @State private showSetupChecklist: boolean = false;
-  private stageWidth: number = 280;
-  private stageHeight: number = 580;
-  private frameGate: MobileDeviceFrameGate = new MobileDeviceFrameGate();
+  @State private stageWidth: number = 280;
+  @State private stageHeight: number = 580;
+  @State private availableWidth: number = 320;
+  @State private availableHeight: number = 620;
+  private controller: DeviceVideoController = new DeviceVideoController();
+  private decoder?: VideoDecoder;
+  private preview: MobileDevicePreview | null = null;
+  private unwatch?: () => void;
+  private generation: number = 0;
+  private route: string = '';
+  private blocked: boolean = false;
+  private watching: boolean = false;
+  private pendingSeed: string = '';
+  private pendingAck: number = 0;
+  private decoding: number = 0;
+  private lastWatch: number = -1000;
+  private keyTimer: number = -1;
+  private decodeTimer: number = -1;
+  private retryTimer: number = -1;
+  private snapshotPending: boolean = false;
   private ackCoalescer: MobileDeviceAckCoalescer = new MobileDeviceAckCoalescer();
   private ackTimer: number = -1;
   private pollTimer: number = -1;
@@ -95,6 +127,7 @@ export struct DeviceViewerPage {
   private isOnScreen: boolean = false;
   private unsub: HostEventUnsubscribe | null = null;
   onClose: () => void = () => {};
+  onStart?: (device: MobileDeviceInfo) => void;
   onDeviceChange?: (next: MobileDeviceInfo) => void;
 
   aboutToAppear(): void {
@@ -104,21 +137,22 @@ export struct DeviceViewerPage {
     this.syncDeviceListWatch();
     this.device = this.initialDevice;
     this.showSetupChecklist = this.device.kind === 'physical' && this.device.problems.length > 0;
-    this.inputQueue = new MobileDeviceInputQueue(async (input: MobileDeviceInput): Promise<void> => {
-      await this.store.deviceSendInput(this.hostId, this.device.id, this.sessionId, input);
-    });
+    this.controller.changed = (): void => this.syncVisibility();
     this.unsub = this.store.onHostEvent((hId: string, ev: HostWireEvent): void => {
-      if (hId !== this.hostId) return;
-      this.handleHostEvent(ev);
+      if (hId === this.hostId) this.handleHostEvent(ev);
     });
-    if (!this.showSetupChecklist) {
-      void this.startStream();
-    }
+    this.syncVisibility();
   }
 
   onHostChanged(): void {
     if (!this.isOnScreen) return;
     this.syncDeviceListWatch();
+    this.stopStream();
+    this.route = '';
+    this.blocked = false;
+    this.device = this.initialDevice;
+    this.showSetupChecklist = this.device.kind === 'physical' && this.device.problems.length > 0;
+    this.syncVisibility();
   }
 
   private releaseDeviceListWatch(): void {
@@ -143,32 +177,23 @@ export struct DeviceViewerPage {
   }
 
   onDevicePropChanged(): void {
-    if (this.initialDevice.id === this.device.id) return;
-    if (this.device.id.length > 0) {
-      void this.store.deviceUnwatch(this.hostId, this.device.id, this.sessionId);
+    if (this.initialDevice.id !== this.device.id) {
+      this.onHostChanged();
+      return;
     }
     this.device = this.initialDevice;
-    this.frameDataUrl = '';
-    this.tapGuardOpen = false;
-    this.showSetupChecklist = this.device.kind === 'physical' && this.device.problems.length > 0;
-    if (!this.showSetupChecklist) {
-      void this.startStream();
-    }
+    if (this.device.sessionId !== this.sessionId) this.fail(devicePreviewText(this.language).previewReleased);
+    else this.syncVisibility();
   }
 
   aboutToDisappear(): void {
     this.isOnScreen = false;
+    this.controller.changed = undefined;
+    this.route = '';
+    this.stopStream();
     this.releaseDeviceListWatch();
-    clearTimeout(this.ackTimer);
-    clearInterval(this.pollTimer);
-    this.inputQueue?.clear();
-    if (this.unsub !== null) {
-      this.unsub();
-      this.unsub = null;
-    }
-    if (this.device.id.length > 0) {
-      void this.store.deviceUnwatch(this.hostId, this.device.id, this.sessionId);
-    }
+    this.unsub?.();
+    this.unsub = null;
   }
 
   private resolvedAgentName(): string {
@@ -238,97 +263,315 @@ export struct DeviceViewerPage {
     return this.device.operator !== undefined && this.device.operator.user;
   }
 
+  private pictureRotation(): number {
+    return this.screen ? deviceVideoRotation(this.screen) : 0;
+  }
+
+  private sideways(): boolean {
+    return Math.abs(this.pictureRotation()) === 90;
+  }
+
   private deviceAspectRatio(): number {
     if (this.screen !== null && this.screen.height > 0) {
-      return this.screen.width / this.screen.height;
+      return this.sideways() ? this.screen.height / this.screen.width : this.screen.width / this.screen.height;
     }
     return this.device.platform === 'android' ? 1080 / 2400 : 1179 / 2556;
   }
 
+  private active(): boolean {
+    return this.isOnScreen && this.foreground && !this.inactive && !this.security.locked &&
+      this.store.desktopReachable(this.hostId) && !this.showSetupChecklist &&
+      this.device.state !== 'shutdown' && this.device.state !== 'unavailable' && !!this.controller.surfaceId;
+  }
+
+  syncVisibility(): void {
+    if (!this.isOnScreen) return;
+    const host = this.store.hostById(this.hostId);
+    const route = this.active()
+      ? `${this.hostId}|${host?.connection}|${host?.relayOrigin}|${host?.restoredAt}|${this.controller.surfaceId}` : '';
+    if (route === this.route) return;
+    this.route = route;
+    this.stopStream();
+    if (route && !this.blocked) void this.startStream();
+  }
+
+  private stopStream(): void {
+    this.generation++;
+    this.watching = false;
+    this.pendingSeed = '';
+    this.pendingAck = 0;
+    clearTimeout(this.retryTimer);
+    clearTimeout(this.ackTimer);
+    clearTimeout(this.pollTimer);
+    clearTimeout(this.keyTimer);
+    this.keyTimer = -1;
+    this.ackCoalescer.reset();
+    this.inputQueue?.clear();
+    this.inputQueue = null;
+    this.preview = null;
+    this.releaseDecoder();
+    this.unwatch?.();
+    this.unwatch = undefined;
+    this.frameDataUrl = '';
+    this.fallbackReason = '';
+    this.liveVideo = false;
+    this.screen = null;
+    this.appearance = null;
+    this.keyboardOpen = false;
+    this.keysSheetOpen = false;
+    this.textDraft = '';
+    this.tapGuardOpen = false;
+    this.streamState = this.blocked ? 'error' : 'stopped';
+  }
+
+  private releaseDecoder(): void {
+    this.stopRecording();
+    this.decoding = 0;
+    clearInterval(this.decodeTimer);
+    this.decoder?.close();
+    this.decoder = undefined;
+    this.liveVideo = false;
+  }
+
+  private fail(message: string): void {
+    this.blocked = true;
+    this.stopStream();
+    this.streamState = 'error';
+    this.streamError = message;
+  }
+
+  private recover(): void {
+    if (this.blocked || !this.active()) return;
+    this.stopStream();
+    const token = this.generation;
+    this.retryTimer = setTimeout((): void => {
+      if (token === this.generation && this.active()) void this.startStream();
+    }, Math.max(0, 1000 - (this.now() - this.lastWatch)));
+  }
+
+  private now(): number {
+    return systemDateTime.getUptime(systemDateTime.TimeType.STARTUP);
+  }
+
   private handleHostEvent(ev: HostWireEvent): void {
+    if (!this.isOnScreen || this.blocked) return;
     const parsed = parseMobileDeviceWireEvent(ev.type, ev.raw);
     if (parsed === null) return;
     if (parsed.kind === 'devices.changed' && parsed.devices !== undefined) {
       const updated = parsed.devices.find((d: MobileDeviceInfo): boolean => d.id === this.device.id);
-      if (updated !== undefined) {
-        this.device = updated;
-        if (!this.agentOperating()) this.tapGuardOpen = false;
-        if (updated.problems.length === 0 && this.showSetupChecklist) {
-          this.showSetupChecklist = false;
-          void this.startStream();
-        }
-        this.onDeviceChange?.(updated);
+      if (!updated || updated.sessionId !== this.sessionId || updated.state === 'unavailable') {
+        this.fail(devicePreviewText(this.language).previewReleased);
+        return;
       }
+      this.device = updated;
+      if (!this.agentOperating()) this.tapGuardOpen = false;
+      if (updated.problems.length === 0) this.showSetupChecklist = false;
+      this.syncVisibility();
+      this.onDeviceChange?.(updated);
       return;
     }
     if (parsed.kind === 'devices.restarted') {
-      void this.startStream();
+      this.recover();
       return;
     }
     if (parsed.deviceId !== this.device.id) return;
-    if (parsed.kind === 'device.screen' && parsed.screen !== undefined) {
+    if (parsed.kind === 'device.opened' && parsed.sessionId !== this.sessionId) {
+      this.fail(devicePreviewText(this.language).previewReleased);
+      return;
+    }
+    const preview = this.preview;
+    if (!preview || !this.active()) return;
+    if (parsed.kind === 'device.screen' && parsed.screen) {
       this.screen = parsed.screen;
-    } else if (parsed.kind === 'device.stream' && parsed.streamState !== undefined) {
-      this.streamState = parsed.streamState;
-      this.streamError = parsed.streamError ?? '';
-    } else if (parsed.kind === 'device.frame' && parsed.frameKind !== undefined && parsed.seq !== undefined) {
-      const action = this.frameGate.decide(parsed.frameKind);
-      if (action === 'seed' && (parsed.frameData ?? '').length > 0) {
-        this.frameDataUrl = mediaBytesToDataUrl(parsed.frameData ?? '', 'image/jpeg');
-        this.streamState = 'live';
-      } else if (action === 'decode' && parsed.frameKind === 'key') {
-        this.streamState = 'live';
+      if (this.watching) {
+        preview.screen(parsed.screen);
+        if (!this.liveVideo && this.preview) this.waitForKey();
       }
-      this.scheduleAck(parsed.seq);
+    } else if (parsed.kind === 'device.stream') {
+      if (parsed.streamState === 'error' || parsed.streamState === 'stopped') {
+        this.fail(parsed.streamError || this.copy().streamStopped);
+      }
+    } else if (parsed.kind === 'device.frame' && parsed.frameKind && parsed.seq !== undefined) {
+      const encoded = parsed.frameData ?? '';
+      let data = new Uint8Array(0);
+      if (encoded.length <= 5592408) {
+        try { data = new util.Base64Helper().decodeSync(encoded); } catch { /* invalid packet */ }
+      }
+      if (preview.frame(parsed.seq, parsed.frameKind, data)) {
+        if (this.watching) this.frameDataUrl = mediaBytesToDataUrl(encoded, 'image/jpeg');
+        else this.pendingSeed = encoded;
+      }
+      if (parsed.frameKind === 'description' && this.watching && this.preview) this.waitForKey();
     }
   }
 
   private scheduleAck(seq: number): void {
-    if (this.ackCoalescer.done(seq)) {
-      this.ackTimer = setTimeout((): void => {
-        const nextSeq = this.ackCoalescer.take();
-        if (nextSeq !== null) {
-          void this.store.deviceAck(this.hostId, this.device.id, this.sessionId, nextSeq);
-        }
-      }, 4);
+    if (!this.watching) {
+      this.pendingAck = seq;
+      return;
     }
+    if (!this.ackCoalescer.done(seq)) return;
+    const token = this.generation;
+    this.ackTimer = setTimeout((): void => {
+      if (token !== this.generation || !this.active() || !this.preview) return;
+      const next = this.ackCoalescer.take();
+      if (next === null) return;
+      this.store.deviceAck(this.hostId, this.device.id, this.sessionId, next).catch((error: Error): void => {
+        if (token === this.generation) this.requestFailed(error);
+      });
+    }, 4);
+  }
+
+  private requestFailed(error: Error): void {
+    if (error instanceof HostCallError && error.code === 'unavailable') this.recover();
+    else if (error instanceof HostCallError && error.code === 'restricted') this.fail(devicePreviewText(this.language).previewRestricted);
+    else this.fail(error.message || this.copy().streamStopped);
+  }
+
+  private unsupported(error: Error): boolean {
+    return error instanceof HostCallError && (error.code === 'unknown_method' || error.code === 'method_not_found');
   }
 
   private async startStream(): Promise<void> {
+    if (!this.active()) return;
+    this.stopStream();
+    this.blocked = false;
     this.streamState = 'starting';
     this.streamError = '';
-    this.frameGate.lost();
+    const token = this.generation;
+    const host = this.hostId;
+    const id = this.device.id;
+    const session = this.sessionId;
+    this.lastWatch = this.now();
     try {
-      if (this.device.state === 'shutdown' || this.device.sessionId !== this.sessionId) {
-        const opened = await this.store.deviceOpen(this.hostId, this.device.id, this.sessionId);
-        if (opened !== null) this.device = opened;
+      const devices = await this.store.listMobileDevicesFull(host);
+      if (token !== this.generation || !this.active()) return;
+      const current = devices.find((d: MobileDeviceInfo): boolean => d.id === id);
+      if (!session || !current || current.sessionId !== session || current.state === 'unavailable' ||
+        current.state === 'shutdown') {
+        this.fail(devicePreviewText(this.language).previewReleased);
+        return;
       }
-      const screen = await this.store.deviceWatch(this.hostId, this.device.id, this.sessionId);
-      if (screen !== null) this.screen = screen;
-      const chrome = await this.store.deviceFrame(this.hostId, this.device.id, this.sessionId).catch((): MobileDeviceChrome | null => null);
-      if (chrome !== null) this.chrome = chrome;
-      const app = await this.store.deviceAppearance(this.hostId, this.device.id, this.sessionId).catch((): MobileDeviceAppearance | null => null);
-      this.appearance = app;
-      await this.refreshSnapshotFrame();
-      // Periodic crisp frame refresh fallback when hardware H.264/HEVC surface isn't attached
-      clearInterval(this.pollTimer);
-      this.pollTimer = setInterval((): void => {
-        if (this.streamState === 'live') void this.refreshSnapshotFrame();
-      }, 1500);
-    } catch (err) {
-      this.streamState = 'error';
-      this.streamError = err instanceof Error ? err.message : String(err);
+      this.device = current;
+      this.inputQueue = new MobileDeviceInputQueue(async (input: MobileDeviceInput): Promise<void> => {
+        if (token !== this.generation || !this.active() || (!this.watching && !this.fallbackReason)) return;
+        try { await this.store.deviceSendInput(host, id, session, input); }
+        catch (error) { if (token === this.generation) this.requestFailed(error as Error); }
+      });
+      this.preview = new MobileDevicePreview({
+        configure: (screen: MobileDeviceScreen, codec: 'avc' | 'hevc', sets: Uint8Array): boolean =>
+          this.configureDecoder(screen, codec, sets),
+        submit: (key: boolean, data: Uint8Array): boolean => {
+          if (!this.decoder?.submit(key ? 2 : 3, 0, 0, this.now() * 1000, data)) return false;
+          this.decoding++;
+          return true;
+        },
+        reset: (): void => this.releaseDecoder(),
+        done: (seq: number): void => this.scheduleAck(seq),
+        shown: (picture: DevicePicture, screen: MobileDeviceScreen, description: Uint8Array): void => {
+          clearTimeout(this.keyTimer);
+          this.keyTimer = -1;
+          this.liveVideo = true;
+          this.frameDataUrl = '';
+          this.streamState = 'live';
+          if (this.movie && !this.movie.append(screen, description, picture)) this.stopRecording();
+        },
+        lost: (reason: 'lost' | 'unsupported'): void => {
+          if (reason === 'unsupported') this.fallback(devicePreviewText(this.language).previewCodec);
+          else if (this.watching) this.waitForKey();
+        },
+      });
+
+      this.unwatch = (): void => {
+        this.store.deviceUnwatch(host, id, session).catch((): void => {});
+      };
+      const screen = await this.store.deviceWatch(host, id, session);
+      if (token !== this.generation || !this.active()) return;
+      // Replay may arrive during watch. Do not show, acknowledge or fall back until it succeeds.
+      this.watching = true;
+      if (this.pendingSeed) this.frameDataUrl = mediaBytesToDataUrl(this.pendingSeed, 'image/jpeg');
+      this.pendingSeed = '';
+      if (this.pendingAck) this.scheduleAck(this.pendingAck);
+      this.screen = this.screen ?? screen;
+      if (this.screen) this.preview?.screen(this.screen);
+      if (!this.liveVideo && this.preview) this.waitForKey();
+      const appearance = await this.store.deviceAppearance(host, id, session).catch((): null => null);
+      if (token === this.generation) this.appearance = appearance;
+    } catch (error) {
+      if (token !== this.generation) return;
+      if (this.unwatch && this.unsupported(error as Error)) this.fallback(devicePreviewText(this.language).previewLegacy);
+      else this.requestFailed(error as Error);
     }
   }
 
-  private async refreshSnapshotFrame(): Promise<void> {
+  private waitForKey(): void {
+    if (this.keyTimer !== -1) return;
+    this.keyTimer = setTimeout((): void => this.recover(), 2500);
+  }
+
+  private configureDecoder(screen: MobileDeviceScreen, codec: 'avc' | 'hevc', sets: Uint8Array): boolean {
     try {
-      const b64 = await this.store.deviceScreenshot(this.hostId, this.device.id, this.sessionId);
-      if (b64 !== null && b64.length > 0) {
+      const decoder = createDeviceDecoder(this.controller.surfaceId, codec === 'hevc');
+      this.decoder = decoder;
+      if (!decoder.submit(1, screen.width, screen.height, 0, sets)) return false;
+      let completed = 0;
+      this.decodeTimer = setInterval((): void => {
+        if (this.decoding === 0 || this.decoder !== decoder || !this.active()) return;
+        const status = decoder.poll();
+        if (status.unavailable) this.fallback(devicePreviewText(this.language).previewCodec);
+        else if (status.needsKeyframe) this.preview?.fail();
+        else if (status.completed > completed) {
+          this.decoding -= status.completed - completed;
+          this.preview?.completed(status.completed - completed);
+          completed = status.completed;
+        }
+      }, 8);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private fallback(reason: string): void {
+    clearTimeout(this.keyTimer);
+    this.keyTimer = -1;
+    clearTimeout(this.ackTimer);
+    this.preview = null;
+    this.releaseDecoder();
+    this.unwatch?.();
+    this.unwatch = undefined;
+    this.fallbackReason = reason;
+    void this.refreshSnapshotFrame();
+  }
+
+  private async refreshSnapshotFrame(): Promise<void> {
+    if (!this.fallbackReason || !this.active()) return;
+    const token = this.generation;
+    try {
+      if (this.savingScreenshot || this.snapshotPending) return;
+      this.snapshotPending = true;
+      let b64: string | null = null;
+      try {
+        b64 = await this.store.deviceScreenshot(this.hostId, this.device.id, this.sessionId);
+      } finally {
+        this.snapshotPending = false;
+      }
+      if (token !== this.generation || !this.active()) return;
+      if (!b64) this.fail(devicePreviewText(this.language).previewUnavailable);
+      else {
         this.frameDataUrl = mediaBytesToDataUrl(b64, 'image/png');
         this.streamState = 'live';
       }
-    } catch { /* ignore transient screenshot error */ }
+    } catch (error) {
+      if (token === this.generation) {
+        if (this.unsupported(error as Error)) this.fail(devicePreviewText(this.language).previewUnavailable);
+        else this.requestFailed(error as Error);
+      }
+    } finally {
+      if (token === this.generation && this.fallbackReason) {
+        this.pollTimer = setTimeout((): void => { void this.refreshSnapshotFrame(); }, 1500);
+      }
+    }
   }
 
   private handleTouchEvent(event: TouchEvent): void {
@@ -347,9 +590,6 @@ export struct DeviceViewerPage {
     if (event.type === TouchType.Down) phase = 'begin';
     else if (event.type === TouchType.Up || event.type === TouchType.Cancel) phase = 'end';
     this.inputQueue?.enqueue({ type: 'touch', phase, x, y, finger: 0 });
-    if (phase === 'end') {
-      setTimeout((): void => { void this.refreshSnapshotFrame(); }, 250);
-    }
   }
 
   private sendText(): void {
@@ -358,31 +598,31 @@ export struct DeviceViewerPage {
     for (let i = 0; i < chunks.length; i++) {
       this.inputQueue?.enqueue({ type: 'text', text: chunks[i] });
     }
-    setTimeout((): void => { void this.refreshSnapshotFrame(); }, 300);
   }
 
   private sendHardwareButton(btn: MobileDeviceButtonKind): void {
     this.inputQueue?.enqueue({ type: 'button', button: btn });
-    setTimeout((): void => { void this.refreshSnapshotFrame(); }, 300);
   }
 
   private async toggleAppearance(next: MobileDeviceAppearance): Promise<void> {
     try {
       await this.store.deviceSetAppearance(this.hostId, this.device.id, this.sessionId, next);
       this.appearance = next;
-      setTimeout((): void => { void this.refreshSnapshotFrame(); }, 300);
     } catch (err) {
       this.store.showToast(err instanceof Error ? err.message : String(err));
     }
   }
 
   private async captureScreenshot(): Promise<void> {
-    if (this.savingScreenshot) return;
+    if (this.savingScreenshot || this.snapshotPending || this.blocked ||
+      (this.isOnScreen && (!this.active() || (!this.watching && !this.fallbackReason)))) return;
+    const token = this.generation;
     this.savingScreenshot = true;
     const deviceName = this.device.name;
     try {
       const png = await this.store.deviceScreenshot(this.hostId, this.device.id, this.sessionId)
         .catch((): null => null);
+      if (token !== this.generation) return;
       if (!png) {
         this.store.showToast(yuyuUiCopy(this.language).screenshotUnavailable);
         return;
@@ -397,6 +637,44 @@ export struct DeviceViewerPage {
     } finally {
       this.savingScreenshot = false;
     }
+  }
+
+  private startRecording(): void {
+    if (!this.liveVideo || this.movie || this.savingMovie || !this.active() || !this.watching) return;
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const movie = new DeviceRecording(deviceMovieIO(context));
+      this.movie = movie;
+      this.recording = true;
+      this.elapsed = 0;
+      this.elapsedTimer = setInterval((): void => {
+        if (movie.failed()) this.stopRecording();
+        else this.elapsed = Math.floor(movie.elapsed() / 1000);
+      }, 500);
+    } catch {
+      this.store.showToast(devicePreviewText(this.language).movieFailed);
+    }
+  }
+
+  private stopRecording(): void {
+    const movie = this.movie;
+    if (!movie) return;
+    this.movie = undefined;
+    clearInterval(this.elapsedTimer);
+    this.recording = false;
+    this.savingMovie = true;
+    void movie.save().then((result: MovieResult): void => {
+      const text = devicePreviewText(this.language);
+      this.store.showToast(result === 'saved' ? this.copy().recordingSaved :
+        result === 'empty' ? text.movieEmpty : result === 'disk' ? text.movieDisk :
+        result === 'short' ? text.movieShort : result === 'denied' ? text.movieDenied :
+        result === 'cancel' ? text.movieCancelled : text.movieFailed);
+    }).finally((): void => { this.savingMovie = false; });
+  }
+
+  private elapsedLabel(): string {
+    const minutes = Math.floor(this.elapsed / 60).toString().padStart(2, '0');
+    return minutes + ':' + (this.elapsed % 60).toString().padStart(2, '0');
   }
 
   private async closeDevice(shutdown: boolean): Promise<void> {
@@ -417,6 +695,11 @@ export struct DeviceViewerPage {
       { value: this.copy().screenshot, action: (): void => { void this.captureScreenshot(); } },
       { value: this.copy().hardwareKeys, action: (): void => { this.keysSheetOpen = true; } },
     ];
+    if (this.recording) {
+      items.push({ value: this.copy().stopRecording, action: (): void => this.stopRecording() });
+    } else if (this.liveVideo && !this.savingMovie) {
+      items.push({ value: this.copy().record, action: (): void => this.startRecording() });
+    }
     if (this.device.input) {
       items.push({
         value: this.keyboardOpen ? this.copy().hideKeyboard : this.copy().typeOnDevice,
@@ -438,7 +721,7 @@ export struct DeviceViewerPage {
         value: this.showSetupChecklist ? this.copy().waitingForScreen : this.copy().beforeUsingDevice,
         action: (): void => {
           this.showSetupChecklist = !this.showSetupChecklist;
-          if (!this.showSetupChecklist) void this.startStream();
+          this.syncVisibility();
         },
       });
     }
@@ -504,6 +787,15 @@ export struct DeviceViewerPage {
         .alignItems(VerticalAlign.Center);
       }
 
+      if (this.recording) {
+        Row({ space: 8 }) {
+          Text(this.copy().recording + ' ' + this.elapsedLabel())
+            .fontSize(14).fontColor(this.palette.ink).layoutWeight(1);
+          Button(this.copy().stopRecording).height(36).fontSize(13).fontColor(this.palette.onFill)
+            .backgroundColor(this.palette.control).onClick((): void => this.stopRecording());
+        }.width('100%').padding({ left: 14, right: 14, top: 6, bottom: 6 }).backgroundColor(this.palette.subtle);
+      }
+
       if (this.showSetupChecklist && this.device.kind === 'physical' && this.device.problems.length > 0) {
         Column() {
           DeviceSetupChecklistView({
@@ -514,16 +806,18 @@ export struct DeviceViewerPage {
             palette: this.palette,
             language: this.language,
             onRefresh: (): void => {
+              const token = this.generation;
               void this.store.listMobileDevicesFull(this.hostId).then((list: MobileDeviceInfo[]): void => {
+                if (token !== this.generation) return;
                 const hit = list.find((d: MobileDeviceInfo): boolean => d.id === this.device.id);
                 if (hit !== undefined) {
                   this.device = hit;
                   if (hit.problems.length === 0) {
                     this.showSetupChecklist = false;
-                    void this.startStream();
+                    this.syncVisibility();
                   }
                 }
-              });
+              }).catch((): void => {});
             },
           });
         }.layoutWeight(1).width('100%');
@@ -537,16 +831,24 @@ export struct DeviceViewerPage {
                 Text(this.copy().deviceBootingHint).fontSize(12.5).fontColor(this.palette.ink3).textAlign(TextAlign.Center);
                 Button(this.copy().startDevice)
                   .height(38).fontColor(this.palette.onFill).backgroundColor(this.palette.control).borderRadius(12)
-                  .onClick((): void => { void this.startStream(); });
+                  .onClick((): void => this.onStart?.(this.device));
               }.justifyContent(FlexAlign.Center).layoutWeight(1).padding(24);
             } else if (this.device.state === 'unavailable') {
               Text(this.copy().deviceUnavailable).fontSize(15).fontColor(this.palette.ink3);
             } else {
               Stack({ alignContent: Alignment.Center }) {
+                XComponent({ type: XComponentType.TEXTURE, controller: this.controller })
+                  .width(this.sideways() ? this.stageHeight : '100%')
+                  .height(this.sideways() ? this.stageWidth : '100%')
+                  .rotate({ angle: this.pictureRotation() }).backgroundColor(Color.Black)
+                  .opacity(this.liveVideo ? 1 : 0).hitTestBehavior(HitTestMode.None);
                 if (this.frameDataUrl.length > 0) {
                   Image(this.frameDataUrl)
-                    .width('100%').height('100%').objectFit(ImageFit.Contain);
-                } else {
+                    .width(this.sideways() && !this.fallbackReason ? this.stageHeight : '100%')
+                    .height(this.sideways() && !this.fallbackReason ? this.stageWidth : '100%')
+                    .rotate({ angle: this.fallbackReason ? 0 : this.pictureRotation() })
+                    .objectFit(ImageFit.Contain).hitTestBehavior(HitTestMode.None);
+                } else if (!this.liveVideo) {
                   Column({ space: 8 }) {
                     TurnDots({ phase: 'read', color: '#ABABAD', dotGridSize: 22 });
                     Text(this.streamState === 'error' ? (this.streamError || this.copy().streamStopped) : this.copy().waitingForScreen)
@@ -557,8 +859,8 @@ export struct DeviceViewerPage {
                   }
                 }
               }
+              .width(Math.max(1, Math.min(this.availableWidth - 32, (this.availableHeight - 32) * this.deviceAspectRatio())))
               .aspectRatio(this.deviceAspectRatio())
-              .constraintSize({ maxHeight: '94%', maxWidth: '92%' })
               .borderRadius(26)
               .clip(true)
               .backgroundColor('#000000')
@@ -574,7 +876,11 @@ export struct DeviceViewerPage {
             }
           }
           .width('100%').height('100%').justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
-          .padding(12).backgroundColor(this.palette.desk);
+          .padding(12).backgroundColor(this.palette.desk)
+          .onAreaChange((_old: Area, next: Area): void => {
+            this.availableWidth = Number(next.width);
+            this.availableHeight = Number(next.height);
+          });
 
           // Tap-guard popover when touching live phone while agent operates
           if (this.tapGuardOpen && this.agentOperating()) {
@@ -628,6 +934,11 @@ export struct DeviceViewerPage {
         .layoutWeight(1).width('100%');
       }
 
+      if (this.fallbackReason.length > 0) {
+        Text(this.fallbackReason).fontSize(12).fontColor(this.palette.ink2)
+          .width('100%').padding(10).backgroundColor(this.palette.subtle);
+      }
+
       // Soft keyboard text bar
       if (this.keyboardOpen && this.device.input) {
         Row({ space: 8 }) {
@@ -653,6 +964,9 @@ export struct DeviceViewerPage {
       }
     }
     .width('100%').height('100%').backgroundColor(this.palette.app)
-    .bindSheet($$this.keysSheetOpen, this.HardwareKeysSheet, { height: SheetSize.MEDIUM, showClose: false });
+    .bindSheet($$this.keysSheetOpen, this.HardwareKeysSheet, {
+      onWillAppear: (): void => backSteps.notifyCover(),
+      height: SheetSize.MEDIUM, showClose: false,
+    });
   }
 }

@@ -404,7 +404,11 @@ struct PluginUpdateSheet: View {
     NavigationStack {
       Form {
         if let plugin, let held = plugin.held {
-          content(plugin, held)
+          if held.requiresDesktopUpdate {
+            Section { MarketNote(text: Text(verbatim: yuyuText("Update on your computer."))) }
+          } else {
+            content(plugin, held)
+          }
         } else {
           Section {
             Banner(tone: .neutral, icon: .info) { Text("This update is no longer waiting.") }.formBareRow()
@@ -432,7 +436,7 @@ struct PluginUpdateSheet: View {
         ToolbarItem(placement: .confirmationAction) {
           if busy {
             DotMatrix(phase: .chase, size: 16, tint: Palette.ink3)
-          } else {
+          } else if plugin?.held?.requiresDesktopUpdate != true {
             Button {
               Task { await apply() }
             } label: {
@@ -503,7 +507,7 @@ struct PluginUpdateSheet: View {
   }
 
   private func apply() async {
-    guard let plugin, let held = plugin.held else { return }
+    guard let plugin, let held = plugin.held, !held.requiresDesktopUpdate else { return }
     busy = true
     failure = nil
     defer { busy = false }

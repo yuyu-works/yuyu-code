@@ -148,6 +148,7 @@ function dockBlurOptions(dark: boolean, fallback: string): BackgroundBlurStyleOp
 
 @Component
 export struct OverviewDetailPage {
+  private closed: boolean = false;
   @ObjectLink @Watch('onQueueChanged') store: AppStore;
   /** Before `rowId`, which is looked up in it, since ArkUI hands changed props over in this order. */
   @Prop @Watch('onQueueChanged') hostScope: string | null = null;
@@ -213,6 +214,7 @@ export struct OverviewDetailPage {
   }
 
   aboutToDisappear(): void {
+    this.closed = true;
     clearTimeout(this.refreshTimer);
   }
 
@@ -798,7 +800,8 @@ export struct OverviewDetailPage {
           return;
         }
         confirmBotDiscard(this.getUIContext(), this.approvalPalette(), this.lang,
-          (): void => { void this.sendBotDeliveryAction(item, req, 'discard'); });
+          (): void => { void this.sendBotDeliveryAction(item, req, 'discard'); },
+          (): boolean => !this.closed && this.mayAnswer(item));
         return;
       }
       await this.store.botDeliveryAction(req.hostId, req.id, action, undefined, this.checkFor(item));

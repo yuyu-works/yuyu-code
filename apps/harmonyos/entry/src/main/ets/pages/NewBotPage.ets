@@ -6,6 +6,7 @@
 // - Supports NewBotPrefill (from bot_change "Edit first"): after creating, confirms the pending
 //   bot_change entry via answerBotChange(..., 'confirm', undefined, created.id) and navigates to BotPage.
 
+import { showAppAlert } from '../state/AppAlert';
 import {
   BOT_DEFAULT_CHAT_LEVEL,
   BOT_EXAMPLE_SPECS,
@@ -42,8 +43,6 @@ import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage, YuyuStrings } from '../theme/Strings';
 import { botStrings } from '../theme/BotStrings';
 import {
-  botExampleDescription,
-  botExampleRoleMarkdown,
   botExampleTitle,
   botV2Strings,
   deriveBotHandle,
@@ -51,6 +50,7 @@ import {
 } from '../theme/BotV2Strings';
 import type { NewBotPrefill } from '../theme/BotV2Strings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
+import { yuyuBotExampleDescription, yuyuBotExampleRoleMarkdown } from '../yuyu/YuyuBotExamples';
 import { botActionErrorWords } from '../yuyu/YuyuBotRefusalText';
 import { personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
 import {
@@ -113,6 +113,7 @@ export struct NewBotPage {
   private verifiedFullChatLevel: boolean = false;
   private pendingFullGrants: BotGrant[] = [];
   private pendingFullChatLevel: boolean = false;
+  private closed: boolean = false;
   private fullConfirmDialogOpen: boolean = false;
 
   aboutToAppear(): void {
@@ -143,6 +144,11 @@ export struct NewBotPage {
       void this.store.refreshAgentOptions(this.hostId);
       void this.store.refreshBotTargets(this.hostId);
     }
+  }
+
+  aboutToDisappear(): void {
+    this.closed = true;
+    this.fullConfirmDialogOpen = false;
   }
 
   private onStoreChanged(): void {
@@ -226,52 +232,53 @@ export struct NewBotPage {
 
   private dismissPendingFullChatLevel(): void {
     this.pendingFullChatLevel = false;
-    this.fullConfirmDialogOpen = false;
-    this.presentNextFullAccessConfirm();
+    this.finishFullAccessConfirm();
   }
 
   private async confirmPendingFullChatLevel(expectedHostId: string): Promise<void> {
     this.pendingFullChatLevel = false;
     try {
       const ok = await securityLock.confirmRoutineFullAccess(fullAccessVerifyPrompt(this.lang()));
-      if (ok && this.hostId === expectedHostId) {
+      if (ok && !this.closed && this.hostId === expectedHostId) {
         this.chatLevel = 'full';
         this.verifiedFullChatLevel = true;
       }
     } finally {
-      this.fullConfirmDialogOpen = false;
-      this.presentNextFullAccessConfirm();
+      this.finishFullAccessConfirm();
     }
   }
 
   private dismissPendingFullGrant(): void {
     this.pendingFullGrants = this.pendingFullGrants.slice(1);
-    this.fullConfirmDialogOpen = false;
-    this.presentNextFullAccessConfirm();
+    this.finishFullAccessConfirm();
   }
 
   private async confirmPendingFullGrant(target: BotGrant, expectedHostId: string): Promise<void> {
     this.pendingFullGrants = this.pendingFullGrants.slice(1);
     try {
       const ok = await securityLock.confirmRoutineFullAccess(fullAccessVerifyPrompt(this.lang()));
-      if (ok && this.hostId === expectedHostId) {
+      if (ok && !this.closed && this.hostId === expectedHostId) {
         this.grants = mergeBotGrants(this.grants, [target]);
         this.verifiedFullGrantIds.add(botGrantId(target));
       }
     } finally {
-      this.fullConfirmDialogOpen = false;
-      this.presentNextFullAccessConfirm();
+      this.finishFullAccessConfirm();
     }
   }
 
+  private finishFullAccessConfirm(): void {
+    this.fullConfirmDialogOpen = false;
+    this.presentNextFullAccessConfirm();
+  }
+
   private presentNextFullAccessConfirm(): void {
-    if (this.fullConfirmDialogOpen) return;
+    if (this.closed || this.fullConfirmDialogOpen) return;
     const s = botV2Strings(this.lang());
     const expectedHostId = this.hostId;
     if (this.pendingFullChatLevel) {
       this.fullConfirmDialogOpen = true;
       const computerName = this.store.hostById(this.hostId)?.name ?? this.hostId;
-      this.getUIContext().showAlertDialog({
+      showAppAlert(this.getUIContext(), {
         title: s.fullAccessConfirmTitle,
         message: reconfirmFullChatLevelMessage(this.lang(), this.name, computerName),
         cancel: (): void => this.dismissPendingFullChatLevel(),
@@ -282,16 +289,19 @@ export struct NewBotPage {
         secondaryButton: {
           value: s.grantFullAccessAction,
           fontColor: this.palette.dangerStrong,
-          action: (): void => { void this.confirmPendingFullChatLevel(expectedHostId); },
+          action: (): void => {
+            if (this.hostId !== expectedHostId) this.finishFullAccessConfirm();
+            else void this.confirmPendingFullChatLevel(expectedHostId);
+          },
         },
-      });
+      }, (): boolean => !this.closed && this.pendingFullChatLevel, (): void => this.finishFullAccessConfirm());
       return;
     }
     if (this.pendingFullGrants.length === 0) return;
     const target = this.pendingFullGrants[0];
     this.fullConfirmDialogOpen = true;
     const targetLabel = this.grantLabel(target);
-    this.getUIContext().showAlertDialog({
+    showAppAlert(this.getUIContext(), {
       title: s.fullAccessConfirmTitle,
       message: reconfirmFullAccessGrantMessage(this.lang(), this.name, targetLabel),
       cancel: (): void => this.dismissPendingFullGrant(),
@@ -302,9 +312,13 @@ export struct NewBotPage {
       secondaryButton: {
         value: s.grantFullAccessAction,
         fontColor: this.palette.dangerStrong,
-        action: (): void => { void this.confirmPendingFullGrant(target, expectedHostId); },
+        action: (): void => {
+          if (this.hostId !== expectedHostId) this.finishFullAccessConfirm();
+          else void this.confirmPendingFullGrant(target, expectedHostId);
+        },
       },
-    });
+    }, (): boolean => !this.closed && this.pendingFullGrants[0] === target,
+      (): void => this.finishFullAccessConfirm());
   }
 
   private lang(): AppLanguage {
@@ -323,7 +337,7 @@ export struct NewBotPage {
     this.name = botExampleTitle(spec.id, this.lang());
     this.handle = spec.defaultHandle;
     this.handleEditedManually = true;
-    this.description = botExampleDescription(spec.id, this.lang());
+    this.description = yuyuBotExampleDescription(spec.id, this.lang());
     this.avatar = spec.avatar;
     this.chatLevel = spec.defaultChatLevel;
     this.limits = {
@@ -332,7 +346,7 @@ export struct NewBotPage {
       timeLimitMinutes: spec.limits.timeLimitMinutes,
       maxUnattendedRounds: spec.limits.maxUnattendedRounds,
     };
-    this.roleMarkdown = botExampleRoleMarkdown(spec.id, this.lang());
+    this.roleMarkdown = yuyuBotExampleRoleMarkdown(spec.id, this.lang());
     this.step = 'form';
   }
 
@@ -709,7 +723,7 @@ export struct NewBotPage {
                       .fontSize(scaledFont(15, this.store.textSizeIndex))
                       .fontWeight(FontWeight.Medium)
                       .fontColor(this.palette.ink);
-                    Text(botExampleDescription(spec.id, this.lang()))
+                    Text(yuyuBotExampleDescription(spec.id, this.lang()))
                       .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                       .fontColor(this.palette.ink3)
                       .maxLines(2)

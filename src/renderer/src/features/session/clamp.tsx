@@ -3,7 +3,9 @@ import { useTranslation } from 'react-i18next'
 import { shouldUseInstantDisclosure } from '@shared/thought-disclosure'
 import { Button } from '@renderer/components/ui/button'
 import { isShellResizing, observeShellResize } from '@renderer/features/shell/shell-resize'
+import { onProtectedSurfaceReveal } from '@renderer/lib/protected-surface'
 import { cn } from '@renderer/lib/utils'
+import { useRegisterRequestFold } from './entries/request-folds'
 
 interface Measured {
   el: HTMLElement
@@ -39,7 +41,7 @@ function flushMeasured(changed: Iterable<Measured>): void {
     const box = m.el.getBoundingClientRect()
     // Ignore collapsed/hidden ancestors (e.g. `content-visibility: hidden`) so hiding a parent
     // disclosure never overwrites the remembered natural height with 0.
-    if (box.width === 0 && box.height === 0) continue
+    if (box.width === 0 && box.height === 0 && m.el.scrollHeight === 0) continue
     const height = m.el.scrollHeight
     if (height === m.height) continue
     m.height = height
@@ -93,8 +95,10 @@ export function Clamp({
   less,
   defaultOpen = false,
   resetKey,
+  contentKey,
   forceOpenNonce = 0,
   hasMore = false,
+  countInFolds = true,
   onOpenChange,
   children,
   className,
@@ -110,10 +114,14 @@ export function Clamp({
   defaultOpen?: boolean
   /** Resets open state to `defaultOpen` when changed (e.g. a setting preference). */
   resetKey?: string
+  /** Resets fold `opened` state when the clamped content changes in place. */
+  contentKey?: unknown
   /** Positive nonce that forces the clamp open when search jumps into this entry. */
   forceOpenNonce?: number
   /** True when the caller sliced off trailing content while collapsed, guaranteeing overflow. */
   hasMore?: boolean
+  /** Set false for folds that should not block approval (e.g. in-project code diffs). */
+  countInFolds?: boolean
   /** Called whenever the user toggles between clamped and expanded states. */
   onOpenChange?: (open: boolean) => void
   children: ReactNode
@@ -153,19 +161,39 @@ export function Clamp({
   useLayoutEffect(() => {
     const el = ref.current
     const inner = innerRef.current
-    if (!el || !inner || typeof ResizeObserver === 'undefined') return
+    if (!el || !inner) return
     const measured: Measured = {
       el,
       setHeight,
       height: 0,
     }
     measuredRef.current = measured
+    const syncMeasure = () => {
+      if (!el.isConnected) return
+      const box = el.getBoundingClientRect()
+      if (box.width === 0 && box.height === 0 && el.scrollHeight === 0) return
+      const h = el.scrollHeight
+      if (h <= 0 || h === measured.height) return
+      measured.height = h
+      setHeight(h)
+    }
+    syncMeasure()
+    const stopReveal = onProtectedSurfaceReveal(syncMeasure)
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', syncMeasure)
+      return () => {
+        measuredRef.current = null
+        stopReveal()
+        window.removeEventListener('resize', syncMeasure)
+      }
+    }
     // Observe only the stable inner wrapper so animating `max-height` on the outer box never
     // re-triggers ResizeObserver on every frame, while Suspense swaps stay tracked.
     measuredBy.set(inner, measured)
     observer().observe(inner)
     return () => {
       measuredRef.current = null
+      stopReveal()
       later.delete(measured)
       deferredDuringResize.delete(measured)
       if (later.size === 0 && laterFrame !== 0) {
@@ -186,6 +214,25 @@ export function Clamp({
 
   const tall = height > maxHeight + 24 || (hasMore && !open)
   const clamped = tall && !open
+
+  useRegisterRequestFold(
+    countInFolds && !open,
+    () => {
+      const m = measuredRef.current
+      if (m && later.has(m)) {
+        const pending = later.get(m)!
+        later.delete(m)
+        setHeight(pending)
+      }
+      setOpen(true)
+      onOpenChange?.(true)
+    },
+    {
+      element: () => ref.current,
+      isFolded: () => tall || (ref.current !== null && ref.current.scrollHeight > maxHeight + 24),
+      contentKey: contentKey ?? resetKey,
+    },
+  )
   const hasFooterExtra = footerExtra != null && footerExtra !== false
   const toggleButton = tall ? (
     <Button

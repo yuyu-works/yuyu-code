@@ -60,10 +60,15 @@ struct RequestAnswerer {
 
   private func isStillOpen(_ check: OpenCheck?) -> Bool {
     switch check {
-    case .request(let requestId): isOpenRequest?(requestId) ?? true
-    case .entry(let openId): currentRequest == nil || currentRequest?(openId) != nil
-    case .permission(let tool): currentKey(for: .permission(tool)) == tool.permissionReviewKey
-    case nil: true
+    case .request(let requestId): return isOpenRequest?(requestId) ?? true
+    case .entry(let openId):
+      if let currentRequest {
+        guard let entry = currentRequest(openId) else { return false }
+        if case .botTargetAccess(let target) = entry { return !target.unregisterProjectOnly }
+      }
+      return true
+    case .permission(let tool): return currentKey(for: .permission(tool)) == tool.permissionReviewKey
+    case nil: return true
     }
   }
 

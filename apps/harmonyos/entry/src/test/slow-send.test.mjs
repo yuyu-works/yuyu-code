@@ -19,6 +19,7 @@ import {
   visibleHeldCards,
 } from '../main/ets/state/DraftTypes.ts';
 import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
+import { effectiveAppLanguageTag } from '../main/ets/state/LanguagePreferenceSync.ts';
 import {
   checkSentDelivery,
   createSentMark,
@@ -33,6 +34,7 @@ import {
   SessionSendCoordinator,
 } from '../main/ets/state/SessionSendCoordinator.ts';
 import { withSessionChanges, withThread } from '../main/ets/state/SessionUpdates.ts';
+import { rpcFailureWords } from '../main/ets/yuyu/YuyuServerCopy.ts';
 import {
   connectionDroppedUnansweredText,
   goesToWhenBackText,
@@ -119,6 +121,7 @@ function createAppStoreHarness({ deviceId = 'dev-harmony', initialDrafts = {}, o
   }
   const deps = {
     ...kit,
+    securityLock: { isLocked: false },
     ...drafts,
     ...sends,
     ...botHelpers,
@@ -133,11 +136,14 @@ function createAppStoreHarness({ deviceId = 'dev-harmony', initialDrafts = {}, o
     withThread,
     HostCallError,
     HostSessions,
+    effectiveAppLanguageTag,
+    rpcFailureWords,
     LiveHost: { forgetHost: async () => {} },
     normalizeLoadedDraft,
     SessionSendCoordinator,
     showAppToast: () => {},
     askLinkConfirmation: () => true,
+    deleteAppearancePref: key => persisted.delete(key),
     writeAppearancePref: () => {},
     writeStoredStringListPref: () => {},
     HOME_DISPLAY_STORAGE_KEYS: { hostOrder: 'hostOrder', flatProjectOrder: 'flatProjectOrder', folds: 'folds' },
@@ -380,7 +386,7 @@ test('AppStore: in-flight switchAgent disconnects when host ALREADY received it 
   assert.equal(h.store.sessionIssue, '');
 });
 
-test('AppStore: in-flight switchAgent disconnects when host did NOT receive it -> holds on disconnect and automatically resends switchAgent on reconnect', async (t) => {
+async function disconnectDuringSwitch(t) {
   const h = createAppStoreHarness();
   t.after(() => h.store.closeConnections());
 
@@ -417,10 +423,18 @@ test('AppStore: in-flight switchAgent disconnects when host did NOT receive it -
   assert.equal(h.store.activeDraft.held[0].sending, false);
   assert.equal(h.store.activeDraft.held[0].switchTo?.agentId, 'codex');
   assert.equal(h.store.activeDraft.held[0].switchTo?.summarize, true);
+  return h;
+}
 
-  // Reconnect: host snapshot still only has u:1 on claude (message never arrived).
+test('AppStore: reconnect resends switchAgent once when checkSend confirms it did not arrive', async (t) => {
+  const h = await disconnectDuringSwitch(t);
+  const { requestId } = h.store.activeDraft.held[0].send;
   const resentRequests = [];
   h.setRpcHandler((req, client) => {
+    if (req.method === 'sessions.checkSend') {
+      client.receive({ type: 'response', id: req.id, result: { sent: false } });
+      return true;
+    }
     if (req.method === 'sessions.switchAgent') {
       resentRequests.push(req.params);
       client.receive({ type: 'response', id: req.id, result: { ok: true } });
@@ -437,8 +451,10 @@ test('AppStore: in-flight switchAgent disconnects when host did NOT receive it -
     }),
   });
 
-  // Coordinator verified 'missing' and resent via sessions.switchAgent with original switchTo!
+  const check = h.rpcCalls.find((c) => c.method === 'sessions.checkSend');
+  assert.deepEqual(check?.params, { scope: h.rawSessionId, requestId });
   assert.equal(resentRequests.length, 1);
+  assert.equal(resentRequests[0].requestId, requestId);
   assert.equal(resentRequests[0].agentId, 'codex');
   assert.equal(resentRequests[0].summarize, true);
   assert.deepEqual(resentRequests[0].content, [{ type: 'text', text: 'Please rerun the suite' }]);
@@ -464,6 +480,44 @@ test('AppStore: in-flight switchAgent disconnects when host did NOT receive it -
   await new Promise((r) => setTimeout(r, 30));
   assert.equal(h.store.activeDraft.switchAgentId, '');
   assert.equal(h.store.activeDraft.switched, false);
+});
+
+async function checkSwitchReview(h, nextSnapshot, text, summarize) {
+  const before = h.rpcCalls.length;
+  h.setRpcHandler((req, client) => {
+    if (req.method !== 'sessions.checkSend') return false;
+    client.receive({ type: 'error', id: req.id, error: { code: 'unknown_method', message: 'Unknown method' } });
+    return true;
+  });
+  await h.reconnect({ nextSnapshot });
+
+  const calls = h.rpcCalls.slice(before);
+  assert.ok(calls.some((c) => c.method === 'sessions.checkSend'));
+  const sendMethods = ['sessions.switchAgent', 'sessions.queue', 'sessions.prompt'];
+  assert.deepEqual(calls.filter((c) => sendMethods.includes(c.method)), []);
+  assert.equal(h.store.activeDraft.text, '');
+  assert.equal(h.store.activeDraft.held.length, 1);
+  const [held] = h.store.activeDraft.held;
+  assert.equal(held.send.needsReview, true);
+  assert.equal(held.text, text);
+  assert.equal(held.switchTo.agentId, 'codex');
+  assert.equal(held.switchTo.summarize, summarize);
+
+  h.store.restoreHeld(h.fullSessionId, held.id);
+  assert.equal(h.store.activeDraft.held.length, 0);
+  assert.equal(h.store.activeDraft.text, text);
+  assert.equal(h.store.activeDraft.switchAgentId, 'codex');
+  assert.equal(h.store.activeDraft.switchSummarize, summarize);
+  assert.equal(h.store.activeDraft.switchTaken, false);
+  assert.equal(h.store.sessionIssue, 'delivery');
+}
+
+test('AppStore: an old computer with no matching snapshot entry keeps switchAgent for manual review', async (t) => {
+  const h = await disconnectDuringSwitch(t);
+  const snapshot = makeSnapshot(h.rawSessionId, {
+    entries: [makeUserEntry('u:1', 'Initial question', 1_700_000_000_000)],
+  });
+  await checkSwitchReview(h, snapshot, 'Please rerun the suite', true);
 });
 
 test('AppStore: clicking Send twice in a row after reconnect sends only once (switchAgent and normal send)', async (t) => {
@@ -594,7 +648,7 @@ test('AppStore: resumed reconnect with unverified held message forces snapshot a
   assert.equal(h.store.activeDraft.text, '');
 });
 
-test('AppStore: explicit HostCallError refusal restores draft and switchTo with send issue; unknown delivery sets unanswered issue', async (t) => {
+test('AppStore: refusal restores the switch draft while an unmatched handover on an old computer needs review', async (t) => {
   const h = createAppStoreHarness();
   t.after(() => h.store.closeConnections());
 
@@ -625,7 +679,7 @@ test('AppStore: explicit HostCallError refusal restores draft and switchTo with 
   assert.equal(h.store.activeDraft.switchTaken, false);
   assert.equal(h.store.sessionIssue, 'send');
 
-  // Part 2: Lost connection followed by snapshot moved past older window -> 'unknown' -> restores draft + 'unanswered'.
+  // Part 2: The old computer's snapshot starts after the missing handover.
   const dropGate = deferred();
   h.setRpcHandler((req) => {
     if (req.method === 'sessions.switchAgent') {
@@ -642,21 +696,12 @@ test('AppStore: explicit HostCallError refusal restores draft and switchTo with 
   assert.equal(h.store.activeDraft.text, '');
   assert.equal(h.store.activeDraft.held.length, 1);
 
-  h.setRpcHandler(null);
   const futureAt = Date.now() + 120_000;
-  await h.reconnect({
-    nextSnapshot: makeSnapshot(h.rawSessionId, {
-      agentId: 'claude',
-      status: 'idle',
-      older: 25,
-      entries: [makeUserEntry('u:99', 'Much later message from desktop', futureAt, 'dev-desktop')],
-    }),
+  const snapshot = makeSnapshot(h.rawSessionId, {
+    older: 25,
+    entries: [makeUserEntry('u:99', 'Much later message from desktop', futureAt, 'dev-desktop')],
   });
-
-  assert.equal(h.store.activeDraft.held.length, 0);
-  assert.equal(h.store.activeDraft.text, 'Refused handover');
-  assert.equal(h.store.activeDraft.switchAgentId, 'codex');
-  assert.equal(h.store.sessionIssue, 'unanswered');
+  await checkSwitchReview(h, snapshot, 'Refused handover', false);
 });
 
 // ---------------------------------------------------------------------------
@@ -1122,7 +1167,7 @@ test('ComposerBar/SessionDetailPage prompt suggestion Send now passes fromDraft=
   assert.match(suggestionFn[0], /this\.onSend\(accepted,\s*'send',\s*\[\],\s*false\)/, 'sendSuggestionNow must pass fromDraft=false');
   assert.match(
     pageSource,
-    /onSend:\s*\(text:\s*string,\s*action:\s*'send' \| 'now' \| 'deny',\s*refs:\s*ContentRefItem\[\],\s*fromDraft:\s*boolean\s*=\s*true\):\s*Promise<boolean>\s*=>\s*(?:\{\s*this\.followToEnd\(\);\s*return )?this\.store\.sendMessage\(this\.sessionId,\s*text,\s*action,\s*refs,\s*fromDraft\)/,
+    /onSend:\s*\(text:\s*string,\s*action:\s*'send' \| 'now' \| 'deny',\s*refs:\s*ContentRefItem\[\],\s*fromDraft:\s*boolean\s*=\s*true,\s*compact:\s*boolean\s*=\s*false\):\s*Promise<boolean>\s*=>\s*\{\s*this\.followToEnd\(\);\s*return this\.store\.sendMessage\(this\.sessionId,\s*text,\s*action,\s*refs,\s*fromDraft,\s*compact\)/,
     'SessionDetailPage must forward fromDraft to store.sendMessage',
   );
 
@@ -1196,7 +1241,9 @@ test('AppStore: deleting a session or removing a host clears persisted switchTo,
     assert.equal(h.persisted.get(h.fullSessionId)?.switchTo?.agentId, 'codex');
     assert.equal(h.persisted.get(otherSessionId)?.switchTo?.agentId, 'codex');
 
+    h.persisted.set(`nf.official.${h.hostId}`, ['permission']);
     await h.store.removeHost(h.hostId);
+    assert.equal(h.persisted.has(`nf.official.${h.hostId}`), false);
     await flushMicrotasks(15);
 
     assert.equal(drafts.draftHasContent(h.store.loadDraft(h.fullSessionId)), false);
@@ -1205,3 +1252,83 @@ test('AppStore: deleting a session or removing a host clears persisted switchTo,
     assert.equal(h.persisted.get(otherSessionId), undefined);
   }
 });
+
+for (const outcome of ['sent', 'refused', 'other session', 'same text', 'discarded', 'summary unavailable']) {
+  test('Keep the submitted message together through compaction: ' + outcome, async (t) => {
+    const { load } = await import('../../../yuyu_kit/src/test/ets-page.mjs');
+    const { PendingActionTracker } = await import('../main/ets/yuyu/YuyuPendingActions.ts');
+    const { ComposerBar } = load('components/ComposerBar.ets', { ...kit, PendingActionTracker });
+    const h = createAppStoreHarness();
+    const { store, fullSessionId } = h;
+    t.after(() => store.closeConnections());
+    await store.openSession(fullSessionId);
+    const box = store.attachmentBox(fullSessionId, h.hostId);
+    const image = { id: 'a', type: 'image', name: 'a.png', mimeType: 'image/png', size: 10 };
+    const page = { kind: 'page', id: 'a', name: 'A', token: '@page:A' };
+    box.addRecord(image);
+    store.setDraft(fullSessionId, 'First');
+    store.setDraftRefs(fullSessionId, [page]);
+    const gate = deferred();
+    const requests = [];
+    h.setRpcHandler(async (req, client) => {
+      if (req.method !== 'sessions.queue') return false;
+      requests.push(req.params);
+      if (requests.length === 1) await gate.promise;
+      if ((requests.length === 1 && outcome === 'summary unavailable') ||
+          (requests.length === 2 && outcome === 'refused')) {
+        client.receive({ type: 'error', id: req.id, error: { code: 'busy', message: 'Busy' } });
+        return true;
+      }
+      return false;
+    });
+    const source = readFileSync(new URL('../main/ets/pages/SessionDetailPage.ets', import.meta.url), 'utf8');
+    const binding = /onSend: ([\s\S]*?),\n\s*onSwitchAgentSend/.exec(source)[1];
+    const detail = { store, sessionId: fullSessionId, followToEnd() {} };
+    const onSend = new Function(`return ${stripTypeScriptTypes(binding)};`).call(detail);
+    const composer = Object.assign(new ComposerBar.struct(), {
+      draft: store.activeDraft, session: store.activeSummary, strings: { language: 'en' },
+      onSend,
+    });
+    const notices = [];
+    store.showToast = message => notices.push(message);
+    const sending = composer.sendTrackedDraft('send', true);
+    await flushMicrotasks();
+    assert.equal(requests.length, 1);
+    const waiting = store.loadDraft(fullSessionId).held;
+    assert.equal(waiting.length, 1);
+    assert.equal(waiting[0].text, 'First');
+    assert.equal(waiting[0].sent, undefined);
+    const later = outcome === 'same text' ? 'First' : 'Second';
+    store.setDraft(fullSessionId, later);
+    store.setDraftRefs(fullSessionId, [{ ...page, id: 'b', name: 'B', token: '@page:B' }]);
+    box.addRecord({ ...image, id: 'b', name: 'b.png' });
+    if (outcome === 'other session') {
+      const active = 'h1/other';
+      detail.sessionId = active;
+      store.sessions.push({ ...store.activeSummary, id: active });
+      store.setDraft(active, 'Other');
+      h.setSnapshot(makeSnapshot('other'));
+      await store.openSession(active);
+    }
+    if (outcome === 'discarded') store.discardSessionDraft(fullSessionId);
+    if (outcome === 'sent') store.setDesktopLocked(true);
+    gate.resolve();
+    await sending;
+    if (outcome === 'discarded') {
+      assert.equal(requests.length, 1);
+      assert.equal(store.loadDraft(fullSessionId).text, '');
+      return;
+    }
+    assert.equal(requests.length, 2);
+    assert.equal(requests[1].sessionId, h.rawSessionId);
+    assert.deepEqual(requests[1].content, messageContent('First', [image], [page]));
+    assert.deepEqual(requests[0].content, messageContent('/compact'));
+    assert.equal(notices.length, outcome === 'summary unavailable' ? 1 : 0);
+    const draft = store.loadDraft(fullSessionId);
+    const refused = outcome === 'refused';
+    assert.equal(draft.text, refused ? 'First\n\nSecond' : later);
+    assert.deepEqual(draft.refs.map((ref) => ref.id), refused ? ['a', 'b'] : ['b']);
+    assert.deepEqual(box.records().map((record) => record.id), refused ? ['a', 'b'] : ['b']);
+    if (outcome === 'other session') assert.equal(store.activeDraft.text, 'Other');
+  });
+}

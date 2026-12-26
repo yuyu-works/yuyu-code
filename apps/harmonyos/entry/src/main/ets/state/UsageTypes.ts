@@ -10,7 +10,9 @@ export interface UsageRange {
   to?: number;
 }
 export interface DayRange { from: number; to: number; }
+export interface UsageCurrency { currency: string; cost: number | null; cacheSaved: number; }
 export interface TokenParts {
+  currencies?: UsageCurrency[];
   input: number;
   output: number;
   reasoning: number;
@@ -67,6 +69,10 @@ export interface UsageStatus {
 }
 export interface UsageHours { starts: number[]; summary: UsageSummary; }
 export interface UsagePage {
+  hostNames?: string[];
+  hostIds?: string[];
+  cached?: boolean;
+  dailyOnly?: boolean;
   calendar: UsageCalendar;
   today: number;
   starts: number[];

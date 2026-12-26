@@ -603,3 +603,286 @@ test('an MCP server whose saved keys wait to be confirmed is told from one that 
   assert.equal(summary.attentionCounts.mcpKeys, 1);
   assert.equal(summary.attentionCounts.mcpError, 1);
 });
+
+const avcDescription = [1, 100, 0, 31, 255, 225, 0, 2, 103, 66, 1, 0, 2, 104, 206];
+const keyPicture = [0, 0, 0, 2, 101, 136];
+const deltaPicture = [0, 0, 0, 2, 65, 154];
+const portrait = { width: 540, height: 960, orientation: 'portrait', codec: 'avc1.64001f' };
+
+async function preview() {
+  const { MobileDevicePreview } = await import('../main/ets/index.ts');
+  const sent = [], done = [], shown = [], resets = [];
+  const port = {
+    configure(screen, codec, sets) { sent.push([codec, ...sets.slice(0, 5)]); return true; },
+    submit(key, data) { sent.push([key, ...data]); return true; },
+    reset() { resets.push('closed'); },
+    done(seq) { done.push(seq); },
+    shown(frame) { shown.push(frame.seq); },
+    lost(reason) { resets.push(reason); },
+  };
+  const stream = new MobileDevicePreview(port);
+  function frame(seq, kind, data) {
+    const event = parseMobileDeviceWireEvent('device.frame', {
+      deviceId: 'sim', seq, kind, data: Buffer.from(data).toString('base64'),
+    });
+    return stream.frame(event.seq, event.frameKind, new Uint8Array(Buffer.from(event.frameData, 'base64')));
+  }
+  return { stream, frame, sent, done, shown, resets };
+}
+
+test('device replay waits for screen and cumulatively acknowledges only completed pictures', async () => {
+  const { stream, frame, sent, done, shown } = await preview();
+  frame(1, 'description', avcDescription);
+  assert.equal(frame(2, 'seed', [255, 216, 255, 217]), true);
+  frame(3, 'delta', deltaPicture);
+  frame(4, 'key', keyPicture);
+  frame(5, 'delta', deltaPicture);
+  stream.screen(portrait);
+  frame(6, 'delta', deltaPicture);
+  frame(7, 'seed', [255, 216, 255, 217]);
+  assert.deepEqual(sent, [['avc',0,0,0,1,103], [true,0,0,0,1,101,136],
+    [false,0,0,0,1,65,154], [false,0,0,0,1,65,154]]);
+  assert.equal(done.at(-1), 3);
+  stream.completed(1);
+  assert.equal(done.at(-1), 4);
+  stream.completed(2);
+  assert.deepEqual(shown, [4,5,6]);
+  assert.equal(done.at(-1), 7);
+  assert.equal(frame(8, 'seed', [255, 216, 255, 217]), false);
+});
+
+test('rotation, invalid NALs and decoder loss all require a fresh key', async () => {
+  const { stream, frame, sent, shown, resets } = await preview();
+  stream.screen(portrait);
+  frame(1, 'description', avcDescription);
+  frame(2, 'key', keyPicture);
+  stream.screen({ ...portrait, width: 960, height: 540, orientation: 'landscape_left' });
+  stream.completed(1);
+  frame(3, 'delta', deltaPicture);
+  frame(4, 'key', [0,0,0,7,101]);
+  frame(5, 'delta', deltaPicture);
+  assert.deepEqual(shown, []);
+  assert.equal(sent.filter(([key]) => typeof key === 'boolean').length, 1);
+  frame(6, 'key', keyPicture);
+  stream.fail();
+  frame(7, 'delta', deltaPicture);
+  frame(8, 'key', keyPicture);
+  stream.completed(1);
+  assert.deepEqual(shown, [8]);
+  assert.ok(resets.includes('lost'));
+  stream.screen({ ...portrait, width: 9000 });
+  assert.equal(resets.at(-1), 'unsupported');
+});
+
+test('device HEVC uses VPS/SPS/PPS and rejects a mislabeled AVC picture', async () => {
+  const { stream, frame, sent } = await preview();
+  stream.screen({ ...portrait, codec: 'hvc1.1.6.L153.B0' });
+  frame(1, 'description', [1,...Array(20).fill(0),255,3,...[32,33,34].flatMap(n => [n,0,1,0,2,n*2,1])]);
+  frame(2, 'key', [0,0,0,3,38,1,12]);
+  frame(3, 'key', keyPicture);
+  assert.deepEqual(sent, [['hevc',0,0,0,1,64], [true,0,0,0,1,38,1,12]]);
+});
+
+test('watch returns the screen inside its response envelope', async () => {
+  const { parseMobileDeviceScreen } = await import('../../../entry/src/main/ets/state/MobileDeviceProtocol.ts');
+  assert.deepEqual(parseMobileDeviceScreen({ screen: portrait }), portrait);
+});
+
+test('device replay acknowledges delivered sequence numbers across gaps', async () => {
+  const { stream, frame, done } = await preview();
+  stream.screen(portrait);
+  frame(1, 'description', avcDescription);
+  frame(17, 'key', keyPicture);
+  frame(19, 'delta', deltaPicture);
+  assert.deepEqual(done, [1]);
+  stream.completed(1);
+  assert.deepEqual(done, [1, 17]);
+});
+
+async function devicePage(t, options = {}) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 10000 });
+  const kit = await import('../main/ets/index.ts');
+  const { load } = await import('./ets-page.mjs');
+  const { parseMobileDeviceWireEvent } = await import('../../../entry/src/main/ets/state/MobileDeviceProtocol.ts');
+  const { mediaBytesToDataUrl } = await import('../../../entry/src/main/ets/state/MediaProtocol.ts');
+  const { HostCallError } = await import('../../../entry/src/main/ets/state/HostSessions.ts');
+  const calls = [];
+  const device = { id: 'sim', state: 'booted', kind: 'simulator', sessionId: 's', problems: [] };
+  let online = true;
+  const store = {
+    desktopReachable: () => online, isHostConnected: () => online, hostById: () => ({}),
+    onHostEvent: () => () => {}, retainDeviceListWatch() {}, releaseDeviceListWatch() {},
+    listMobileDevicesFull: async () => [device],
+    deviceWatch: async (...args) => {
+      calls.push(['watch', ...args]);
+      if (options.pending) return options.pending;
+      if (options.watch) throw new HostCallError(options.watch, options.watch);
+      return portrait;
+    },
+    deviceUnwatch: async (...args) => { calls.push(['unwatch', ...args]); },
+    deviceFrame: async () => null, deviceAppearance: async () => null,
+    deviceScreenshot: async () => {
+      calls.push(['shot']);
+      if (options.noShot) throw new HostCallError('unknown_method', 'unknown_method');
+      return options.shot ? options.shot() : 'AA==';
+    },
+    deviceSendInput: async (...args) => { calls.push(['input', ...args]); },
+    deviceAck: async (...args) => { calls.push(['ack', ...args]); },
+  };
+  const { DeviceViewerPage } = load('pages/DeviceViewerPage.ets', {
+    ...kit, ...load('theme/TerminalDevicesStrings.ets'), HostCallError, parseMobileDeviceWireEvent,
+    ...await import('../../../entry/src/main/ets/yuyu/YuyuDeviceText.ts'),
+    mediaBytesToDataUrl, emptySecuritySnapshot: () => ({ locked: false }),
+    systemDateTime: { getUptime: Date.now, TimeType: {} },
+    util: { Base64Helper: class { decodeSync(s) { return new Uint8Array(Buffer.from(s, 'base64')); } } },
+    DeviceVideoController: class { surfaceId = '1'; },
+    createDeviceDecoder: () => ({
+      submit: () => true, poll: () => ({ completed: 1, width: 540, height: 960 }), close() {},
+    }),
+  });
+  const page = Object.assign(new DeviceViewerPage.struct(), { store, hostId: 'h', sessionId: 's', initialDevice: device });
+  const tick = async ms => { t.mock.timers.tick(ms); await new Promise(resolve => setImmediate(resolve)); };
+  page.aboutToAppear();
+  t.after(() => page.aboutToDisappear());
+  await tick(0);
+  function event(type, raw) { page.handleHostEvent({ type, raw: { deviceId: 'sim', ...raw } }); }
+  function frame(seq, kind, bytes) { event('device.frame', { seq, kind, data: Buffer.from(bytes).toString('base64') }); }
+  return { calls, page, frame, tick, event, online: value => { online = value; page.syncVisibility(); } };
+}
+
+test('ten seconds live never poll screenshots and a late seed cannot replace decoded video', async t => {
+  const { calls, page, frame, tick } = await devicePage(t);
+  frame(1, 'description', avcDescription);
+  frame(2, 'key', keyPicture);
+  await tick(4);
+  assert.deepEqual(calls.filter(c => c[0] === 'ack').map(c => c.at(-1)), [1]);
+  await tick(20);
+  frame(3, 'seed', [255,216,255,217]);
+  await tick(10000);
+  assert.equal(page.frameDataUrl, '');
+  assert.equal(page.liveVideo, true);
+  assert.equal(calls.filter(c => c[0] === 'shot').length, 0);
+});
+
+test('device reconnect, lock and restart each retire the old watch before reconnecting', async t => {
+  const { calls, page, tick, event, online, frame } = await devicePage(t);
+  frame(1, 'description', avcDescription);
+  online(false);
+  await tick(1000);
+  online(true);
+  await tick(1100);
+  page.security = { locked: true };
+  page.syncVisibility();
+  page.security.locked = false;
+  page.syncVisibility();
+  await tick(1100);
+  event('devices.restarted');
+  event('devices.restarted');
+  await tick(1100);
+  assert.deepEqual(calls.map(c => c[0]), ['watch','unwatch','watch','unwatch','watch','unwatch','watch']);
+  page.hostId = 'other';
+  page.onHostChanged();
+  assert.deepEqual(calls.at(-1), ['unwatch','h','sim','s']);
+});
+
+test('a restricted watch or changed owner stops requests, including screenshots', async t => {
+  const { calls, page, tick, event } = await devicePage(t, { watch: 'restricted' });
+  await tick(10000);
+  assert.equal(page.streamState, 'error');
+  assert.equal(calls.filter(c => c[0] === 'shot').length, 0);
+  const before = calls.length;
+  event('devices.restarted');
+  event('devices.changed', { devices: [{ id: 'sim', sessionId: 'other', state: 'booted' }] });
+  await tick(10000);
+  assert.equal(calls.length, before);
+});
+
+test('fallback has a reason, a single flight and ignores old screenshots on ownership loss', async t => {
+  let resolve;
+  const pending = new Promise(r => { resolve = r; });
+  const { calls, page, event, tick } = await devicePage(t, { watch: 'unknown_method', shot: () => pending });
+  await tick(10000);
+  assert.ok(page.fallbackReason);
+  assert.equal(calls.filter(c => c[0] === 'shot').length, 1);
+  event('devices.changed', { devices: [] });
+  resolve('AA==');
+  await tick(3000);
+  assert.equal(page.frameDataUrl, '');
+  assert.equal(calls.filter(c => c[0] === 'shot').length, 1);
+});
+
+test('an older computer without watch or screenshots stops with an explanation', async t => {
+  const { calls, page, tick } = await devicePage(t, { watch: 'method_not_found', noShot: true });
+  await tick(5000);
+  assert.equal(calls.filter(c => c[0] === 'shot').length, 1);
+  assert.equal(page.streamState, 'error');
+  assert.equal(page.streamError, 'This computer cannot preview this device.');
+});
+
+test('a pending watch cannot trigger snapshot fallback before a rejection', async t => {
+  let reject;
+  const pending = new Promise((_, r) => { reject = r; });
+  const { calls, event, frame, page, tick } = await devicePage(t, { pending });
+  event('device.screen', { screen: { ...portrait, codec: 'vp9' } });
+  frame(1, 'seed', [255,216,255,217]);
+  await tick(20);
+  reject(new Error('restricted'));
+  await tick(1000);
+  assert.equal(page.streamState, 'error');
+  assert.deepEqual(calls.map(c => c[0]), ['watch','unwatch']);
+});
+
+test('owner loss clears the live watch and an unsent acknowledgement', async t => {
+  const { calls, event, frame, page, tick } = await devicePage(t);
+  frame(1, 'description', avcDescription);
+  event('devices.changed', { devices: [{ id: 'sim', state: 'booted', sessionId: 'another' }] });
+  await tick(3000);
+  assert.equal(page.streamState, 'error');
+  assert.deepEqual(calls.map(c => c[0]), ['watch','unwatch']);
+});
+
+test('simulator turns once and touch coordinates stay in the displayed orientation', async t => {
+  const { page, event } = await devicePage(t);
+  event('device.screen', { screen: { ...portrait, orientation: 'landscape_left' } });
+  assert.equal(page.deviceAspectRatio(), 960 / 540);
+  assert.equal(page.pictureRotation(), 90);
+  page.stageWidth = 480;
+  page.stageHeight = 270;
+  page.device.input = true;
+  const inputs = [];
+  page.inputQueue = { enqueue: input => inputs.push(input), clear() {} };
+  page.handleTouchEvent({ type: 'TouchType.Down', touches: [{ x: 120, y: 216 }] });
+  assert.deepEqual(inputs, [{ type: 'touch', phase: 'begin', x: 0.25, y: 0.8, finger: 0 }]);
+  event('device.screen', { screen: { ...portrait, orientation: 'landscape_right' } });
+  assert.equal(page.pictureRotation(), -90);
+  event('device.screen', { screen: { ...portrait, orientation: 'portrait_upside_down' } });
+  assert.equal(page.pictureRotation(), 180);
+  event('device.screen', { screen: { ...portrait, width: 960, height: 540, orientation: 'landscape_left' } });
+  assert.equal(page.deviceAspectRatio(), 960 / 540);
+  assert.equal(page.pictureRotation(), 0);
+});
+
+test('snapshot mode retains ordered input only while the session holds the device', async t => {
+  const { page, event, calls, tick } = await devicePage(t, { watch: 'unknown_method' });
+  page.sendHardwareButton('home');
+  await tick(1);
+  event('device.opened', { sessionId: 'other' });
+  page.sendHardwareButton('back');
+  await tick(1);
+  assert.deepEqual(calls.filter(([key]) => key === 'input'), [
+    ['input','h','sim','s',{ type: 'button', button: 'home' }],
+  ]);
+});
+
+test('a missing key after reconfiguration recovers once without opening the device', async t => {
+  const { calls, frame, tick } = await devicePage(t);
+  frame(1, 'description', avcDescription);
+  frame(2, 'key', keyPicture);
+  await tick(40);
+  frame(3, 'description', [...avcDescription.slice(0,-1), 207]);
+  frame(4, 'delta', deltaPicture);
+  await tick(3000);
+  await tick(1);
+  assert.equal(calls.filter(([key]) => key === 'watch').length, 2);
+  assert.equal(calls.filter(([key]) => key === 'unwatch').length, 1);
+});

@@ -26,7 +26,7 @@ function fitNotice(el: HTMLElement): void {
 
 /**
  * The notice at the content's top, only while something goes on: what shows instead of the latest version, or what happens to the
- * whole artifact, who writes it, and what to do. `mark` takes the dot's place; a quiet action is a ghost button.
+ * whole artifact, who writes it, and what to do. A quiet action is a ghost button.
  */
 export function Notice({
   lead,
@@ -74,9 +74,9 @@ export function Notice({
       className="avs-pill__in"
       data-actions={actions.length > 0 || !!onClose || undefined}
     >
-      {mark ?? <span className="avs-pill__dot" aria-hidden />}
+      {mark}
       <span className="avs-pill__text">
-        <b>{lead}</b>
+        <b className="rounded-md bg-info-tint px-1.5">{lead}</b>
         <span className="avs-pill__rest" data-keep={keepRest || undefined}>
           {rest}
         </span>

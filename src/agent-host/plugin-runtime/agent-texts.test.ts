@@ -13,6 +13,13 @@ const COMMAND = 'commands/ship.md'
 const ROLE = 'agents/reviewer.md'
 const header = (...lines: string[]): string => ['---', ...lines, '---', '', 'Do it.'].join('\n')
 
+it('recognizes multiline shell blocks in Claude skills', () => {
+  expect(
+    grant('.claude/skills/pdf/skill.md', '```!\r\nnode --version\r\ngit status\r\n```'),
+  ).not.toBeNull()
+  expect(grant('.claude/skills/pdf/skill.md', '```sh\nnode --version\n```')).toBeNull()
+})
+
 describe('which files are texts of an agent', () => {
   it.each([
     ['.claude/skills/pdf/skill.md', 'skill'],

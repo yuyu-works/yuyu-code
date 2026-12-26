@@ -188,19 +188,10 @@
   color: var(--shell-muted);
   background: var(--bg-subtle);
 }
-.kettu-host-card__state[data-tone='wait'] {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  color: var(--shell-ink);
-}
-/* The accent orange marks waiting as a dot only; it is too light for text. */
-.kettu-host-card__state[data-tone='wait']::before {
-  content: '';
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--attention-dot);
+.kettu-host-card__state[data-tone='wait'],
+.kettu-host-menu__act[data-tone='wait'] {
+  background: var(--warning-tint);
+  color: var(--warning);
 }
 .kettu-host-card__state[data-tone='run'] {
   color: var(--success);
@@ -418,7 +409,6 @@
   color: var(--text-tertiary);
   white-space: nowrap;
 }
-.kettu-host-menu__route,
 .kettu-host-menu__acts,
 .kettu-host-menu__act {
   display: inline-flex;
@@ -428,18 +418,9 @@
 .kettu-host-menu__acts {
   gap: 8px;
 }
-.kettu-host-menu__act[data-tone='wait']::before {
-  content: '';
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--attention-dot);
-}
-.kettu-host-menu__conn {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--text-tertiary);
+.kettu-host-menu__act[data-tone='wait'] {
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
 }
 .kettu-host-menu__sep {
   flex: none;

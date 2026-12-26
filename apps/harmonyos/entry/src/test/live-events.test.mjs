@@ -47,6 +47,7 @@ const EVENTS = {
   'updates.changed': { status: {} },
   'host.load': { load: { cpu: { percent: 10 }, memory: { used: 1, total: 2, state: 'plenty' } } },
   'plugins.changed': {},
+  'agent.options': { options: { agentId: 'codex', config: [] } },
   'agent.status': { status: { id: 'codex', name: 'Codex', state: 'ready' } },
   'agents.signInLink': { agentId: 'codex', url: 'https://auth.openai.com/codex/device', signInId: 's1', deviceCode: 'ABCD-1234' },
   'environment.changed': { environment: {} },
@@ -54,6 +55,7 @@ const EVENTS = {
   'providers.changed': {},
   'agentProviders.changed': { agentId: 'codex' },
   'remote.changed': { status: {} },
+  'remote.deviceJoined': { device: { id: 'a'.repeat(32), name: 'Phone' }, via: 'account' },
   'forwards.changed': { status: { enabled: false, active: [] } },
   'inbox.changed': { status: { enabled: false, items: [] } },
   'settings.changed': { settings: {} },
@@ -171,6 +173,7 @@ function storeClass() {
     APPEARANCE_KEY_STAR_RECORD: 'star', util: { generateRandomUUID: randomUUID },
     ...drafts, ...sends, normalizeLoadedDraft, SessionSendCoordinator,
     currentHostStorageScope: () => 'official',
+    securityLock: { isLocked: false },
     PreferencesDraftStorage: class { read() { return ''; } async write() {} },
   };
   return new Function(...Object.keys(deps), source + '\nreturn AppStore;')(...Object.values(deps));
@@ -201,6 +204,24 @@ function connect(...ids) {
   return { store, hosts };
 }
 const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+test('switch targets follow subscription stops and recoveries without another list', async () => {
+  const { store, hosts } = connect('h1');
+  const agent = { id: 'claude-code~a', name: 'Other', state: 'ready' };
+  hosts.h1.answers['agents.list'] = [agent];
+  const liveAgents = await store.availableAgents('h1');
+  const targets = () => kit.resolveSwitchAgentTargets({
+    currentAgentId: 'claude-code', allAgents: store.allAgentsByHost.h1, liveAgents,
+    agentOptions: [], agentProviders: {}, providers: [], language: 'en',
+  }).targets.map((target) => target.agentId);
+  assert.deepEqual(targets(), [agent.id]);
+  hosts.h1.event({ type: 'agent.status', status: { ...agent, subscription: { stopped: { at: AT } } } });
+  assert.deepEqual(targets(), []);
+  hosts.h1.event({ type: 'agent.status', status: agent });
+  assert.deepEqual(targets(), [agent.id]);
+  hosts.h1.event({ type: 'agent.status', status: { ...agent, id: 'unlisted' } });
+  assert.deepEqual(store.allAgentsByHost.h1.map((item) => item.id), [agent.id]);
+});
 
 test('a task started, answered and removed on one computer shows at once, and only there', () => {
   const { store, hosts } = connect('h1', 'h2');

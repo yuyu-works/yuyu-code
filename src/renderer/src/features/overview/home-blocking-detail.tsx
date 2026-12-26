@@ -2,6 +2,7 @@
 // native Permission / Plan confirmations (wrapped in ProtectedSurface, zero card-in-card),
 // Bot worktree pending deliveries, and safe-permission batch approval.
 
+import { Badge } from '@renderer/components/ui/badge'
 import { useEffect, useMemo, useState, type ReactNode, type RefObject } from 'react'
 import {
   Alert02Icon,
@@ -18,17 +19,33 @@ import { useTranslation } from 'react-i18next'
 import type { BotDeliveryAction } from '@shared/bot-delivery'
 import { botDeliveryHasSteps, botDeliveryStuck, botDeliveryWaits } from '@shared/bot-delivery'
 import type { BotRequest } from '@shared/bots'
+import { approvalInputOf } from '@shared/command-input'
 import type { OverviewUndoableHold } from '@shared/home-inbox'
 import {
   createImeCompositionGuard,
+  isRepeatedApprovalEnter,
   resolveOverviewBlockingCardCaptureKey,
   shouldSubmitOnEnterKeyDown,
 } from '@shared/ime-guard'
+import { harnessOf } from '@shared/agents'
+import { markHidden } from '@shared/hidden-text'
+import { markHiddenLines } from '@renderer/features/session/entries/approval-text'
 import {
+  FULL_ACCESS_RANK,
+  isRankedHarness,
   KETTU_ALLOW_BOT_MCP_OPTION_ID,
   KETTU_ALLOW_SESSION_OPTION_ID,
+  modeOptionIdFor,
+  permissionModeRank,
 } from '@shared/permission-modes'
-import { askedAccessOf, previewsCommand, type PermissionOption } from '@shared/thread'
+import {
+  askedAccessOf,
+  previewsCommand,
+  type AgentId,
+  type ConfigOption,
+  type PermissionOption,
+  type ToolContent,
+} from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { SegmentedControl } from '@renderer/components/segmented-control'
@@ -48,9 +65,13 @@ import {
   toolLabel,
 } from '@renderer/features/session/entries/helpers'
 import { planDiff } from '@renderer/features/session/entries/plan-diff'
+import { isRealCommandInput, unshownRawParams } from '@renderer/features/session/entries/raw-params'
 import { isCommandEcho } from '@renderer/features/session/entries/shell'
 import { WorkflowSuggestionCard } from '@renderer/features/session/entries/suggestion-card'
+import { Clamp } from '@renderer/features/session/clamp'
 import { ContentBlock, UnlistedAccess } from '@renderer/features/session/entries/tool-parts'
+import { WorkChangesNotice } from '@renderer/features/session/entries/work-changes-notice'
+import { hasOmittedWorkChanges } from '@renderer/features/session/entries/work-changes-state'
 import { Markdown } from '@renderer/features/session/markdown'
 import { basename, shortDuration } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
@@ -66,7 +87,8 @@ import {
   reloadSession,
   useThreadsStore,
 } from '@renderer/stores/threads'
-import { openTask } from '@renderer/stores/view'
+import { useSessionsStore } from '@renderer/stores/sessions'
+import { openSession, openTask } from '@renderer/stores/view'
 import { useHostName } from '@renderer/stores/window-host'
 import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import { answerDelivery } from '@renderer/features/bots/discard-work'
@@ -74,6 +96,7 @@ import { HomeFacts } from './home-agent-message'
 import { answerOverviewPermission, createOverviewNoteSender } from './session-note-delivery'
 import { blockingFactsOf } from './home-helpers'
 import {
+  isTruncatedRawInput,
   lastAgentMessageBefore,
   type InboxEntryItem,
   type InboxRequestItem,
@@ -81,6 +104,10 @@ import {
   type InboxTaskItem,
   type SettledOutcome,
 } from './inbox-model'
+import {
+  RequestFoldsContext,
+  useCardRequestFolds,
+} from '@renderer/features/session/entries/request-folds'
 import { useRowFacts } from './use-row-facts'
 
 export interface AnsweredHold extends OverviewUndoableHold {
@@ -97,6 +124,34 @@ const BUILD_MODES: Readonly<Record<string, boolean>> = {
   'exit-plan-auto': true,
   'exit-plan-accept-edits': true,
   'exit-plan-default': true,
+}
+
+/** Whether Kettu's synthesized session-allow option switches this session to Full Access. */
+function sessionAllowSwitchesToFullAccess(
+  option: PermissionOption,
+  agentId: AgentId,
+  config: readonly ConfigOption[] | undefined,
+): boolean {
+  const harness = harnessOf(agentId)
+  if (harness === 'antigravity') return false
+  const desc = descriptionWords(option) ?? ''
+  if (
+    desc &&
+    /(auto|accept[\s-]?edits|workspace[\s-]?write|自动|仅编辑|工作区)/i.test(desc) &&
+    !/(full[\s-]?access|bypass|完全访问|全部访问)/i.test(desc)
+  ) {
+    return false
+  }
+  const modeId = modeOptionIdFor(agentId)
+  const modeOpt = config?.find((o) => o.id === modeId && o.type === 'select')
+  if (modeOpt && isRankedHarness(harness)) {
+    return Boolean(
+      modeOpt.choices?.some(
+        (choice) => permissionModeRank(harness, choice.value) === FULL_ACCESS_RANK,
+      ),
+    )
+  }
+  return true
 }
 
 function plainOptionName(name: string): string {
@@ -119,6 +174,7 @@ export function StageActionDock({
   noteValue,
   notePlaceholder,
   noteDisabled,
+  noteRequireModEnter = false,
   onNoteChange,
   onNoteEnter,
   leftSlot,
@@ -128,6 +184,7 @@ export function StageActionDock({
   noteValue?: string
   notePlaceholder?: string
   noteDisabled?: boolean
+  noteRequireModEnter?: boolean
   onNoteChange?: (value: string) => void
   onNoteEnter?: () => void
   leftSlot?: ReactNode
@@ -156,11 +213,16 @@ export function StageActionDock({
               onCompositionStart={() => noteIme.onCompositionStart()}
               onCompositionEnd={() => noteIme.onCompositionEnd()}
               onKeyDown={(e) => {
-                if (onNoteEnter && shouldSubmitOnEnterKeyDown(e, { imeGuard: noteIme })) {
+                if (isRepeatedApprovalEnter(e)) {
                   e.preventDefault()
                   e.stopPropagation()
-                  onNoteEnter()
+                  return
                 }
+                if (!onNoteEnter || !shouldSubmitOnEnterKeyDown(e, { imeGuard: noteIme })) return
+                if (noteRequireModEnter && (!(e.metaKey || e.ctrlKey) || e.altKey)) return
+                e.preventDefault()
+                e.stopPropagation()
+                onNoteEnter()
               }}
             />
             <kbd className="k-ov-kbd k-ov-note-kbd" aria-hidden="true">
@@ -172,6 +234,50 @@ export function StageActionDock({
         )}
         <div className="k-ov-dock__buttons">{children}</div>
       </div>
+    </div>
+  )
+}
+
+/** Renders a ContentBlock with hidden-text marking and Clamp-owned outside-diff fold gating. */
+function FoldableContentBlock({
+  sessionId,
+  entryId,
+  index,
+  content,
+  projectPath,
+  scratch,
+}: {
+  sessionId: string
+  entryId: string
+  index: number
+  content: ToolContent
+  projectPath: string
+  scratch: boolean
+}) {
+  return (
+    <div className="min-w-0">
+      <ContentBlock
+        sessionId={sessionId}
+        entryId={entryId}
+        index={index}
+        content={content}
+        projectPath={projectPath}
+        markHiddenText
+        scratch={scratch}
+        gateOutsideDiffs
+      />
+    </div>
+  )
+}
+
+/** Shows structured tool arguments (e.g. MCP/fetch rawInput) inside a fold-gated Clamp box. */
+function FoldableRawInput({ text, danger }: { text: string; danger: boolean }) {
+  const { t: ts } = useTranslation('session')
+  return (
+    <div className={danger ? 'k-ov-cmd k-ov-cmd--danger' : 'k-ov-cmd'} data-selectable="">
+      <Clamp maxHeight={320} more={ts('tool.showAll')} contentKey={text}>
+        <pre className="k-ov-mono">{text}</pre>
+      </Clamp>
     </div>
   )
 }
@@ -209,6 +315,7 @@ export function HomeBlockingEntryBody({
   const [actionError, setActionError] = useState<string | null>(null)
   const [cardIme] = useState(createImeCompositionGuard)
   const overviewAnswer = useOverviewAnswerObserver()
+  const folds = useCardRequestFolds()
 
   const workSessionId = item.entry.kind === 'bot_work_request' ? item.entry.workSessionId : null
   useEffect(() => {
@@ -281,28 +388,21 @@ export function HomeBlockingEntryBody({
   if (isNativePermission && toolLike && permission) {
     const options = permission.options
     const isDestructive = item.risk === 'destructive'
-    const allowOnce =
-      options.find((o) => o.kind === 'allow_once') ??
-      options.find((o) => o.kind === 'allow_always' && !isDestructive) ??
-      options[0] ??
-      null
+    const toolKind = toolLike.toolKind
+    const rawInput = approvalInputOf(toolLike)
+    const rawContent = toolLike.content ?? []
+    const truncatedInput =
+      isTruncatedRawInput(rawInput) ||
+      rawContent.some((c) => c.type === 'markdown' && isTruncatedRawInput(c.markdown))
+    const allowOnce = options.find((o) => o.kind === 'allow_once') ?? null
     const denyOption =
       options.find((o) => o.kind === 'reject_once') ??
       options.find((o) => o.kind === 'reject_always') ??
       null
-    const extraAllow = !isDestructive
-      ? (options.find(
-          (o) =>
-            o !== allowOnce &&
-            o !== denyOption &&
-            (o.id === KETTU_ALLOW_SESSION_OPTION_ID ||
-              o.id === KETTU_ALLOW_BOT_MCP_OPTION_ID ||
-              o.kind === 'allow_always'),
-        ) ?? null)
-      : null
-
-    const toolKind = toolLike.toolKind
-    const rawInput = toolLike.rawInput
+    const extraAllows =
+      !isDestructive && !truncatedInput
+        ? options.filter((o) => o !== allowOnce && o !== denyOption && o.kind === 'allow_always')
+        : []
     const toolTitle = toolLike.kind === 'tool' ? toolLike.title : toolLike.toolTitle
     const syntheticTool: Parameters<typeof toolLabel>[0] = {
       toolKind,
@@ -312,7 +412,10 @@ export function HomeBlockingEntryBody({
       rawInput,
     }
     const label = toolLabel(syntheticTool, item.projectPath)
-    const command = label.kind === 'command' ? label.target : null
+    const command =
+      label.kind === 'command' && isRealCommandInput({ toolKind, title: toolTitle, rawInput })
+        ? label.target
+        : null
     const reason =
       permission.reason ?? (toolLike.kind === 'tool' ? toolLike.description : toolLike.reason)
     const extraContent =
@@ -320,8 +423,19 @@ export function HomeBlockingEntryBody({
         ? toolLike.content.filter((c) => !(command && isCommandEcho(c, command)))
         : (toolLike.content ?? [])
 
+    const rawParams = unshownRawParams({
+      toolKind,
+      title: toolTitle,
+      rawInput,
+      locations: toolLike.locations,
+      content: toolLike.content,
+      projectPath: item.projectPath,
+      commandShown: command !== null,
+    })
+
     const respond = async (option: PermissionOption | null, hint: 'allowed' | 'denied') => {
       if (!option || busy) return
+      if (folds.interceptAllow(hint === 'allowed')) return
       setBusy(true)
       setActionError(null)
       const note = noteText.trim()
@@ -365,167 +479,213 @@ export function HomeBlockingEntryBody({
       }
     }
 
-    const extraAllowLabel = extraAllow
-      ? extraAllow.id === KETTU_ALLOW_SESSION_OPTION_ID
-        ? t('workbench.stage.allowSession')
-        : extraAllow.id === KETTU_ALLOW_BOT_MCP_OPTION_ID
-          ? ts('permission.card.allowBotMcp')
-          : extraAllow.kind === 'allow_always'
-            ? t('workbench.stage.allowAlways')
-            : plainOptionName(optionName(extraAllow))
-      : null
+    const sessionConfig = replica?.state?.session.config
+    const isSessionFullAccess = (option: PermissionOption): boolean =>
+      option.kind === 'allow_always' &&
+      option.id === KETTU_ALLOW_SESSION_OPTION_ID &&
+      sessionAllowSwitchesToFullAccess(option, item.agentId, sessionConfig)
 
-    const primaryLabel =
-      allowOnce?.kind === 'allow_once'
-        ? t('workbench.stage.allowOnce')
-        : allowOnce
-          ? plainOptionName(optionName(allowOnce))
-          : t('workbench.stage.allowOnce')
+    const extraAllowLabelOf = (option: PermissionOption): string => {
+      if (option.kind === 'allow_always') {
+        if (option.id === KETTU_ALLOW_SESSION_OPTION_ID) {
+          return isSessionFullAccess(option)
+            ? t('workbench.stage.allowSessionFullAccess')
+            : t('workbench.stage.allowSession')
+        }
+        if (option.id === KETTU_ALLOW_BOT_MCP_OPTION_ID) {
+          return ts('permission.card.allowBotMcp')
+        }
+        return extraAllows.length === 1
+          ? t('workbench.stage.allowAlways')
+          : plainOptionName(optionName(option))
+      }
+      return plainOptionName(optionName(option))
+    }
+
+    const primaryLabel = t('workbench.stage.allowOnce')
 
     return (
-      <div className="k-ov-stage-shell" data-entry-id={item.entryId}>
-        <div className="k-ov-stage-scroll">
-          <div className="k-ov-stage-inner">
-            {header}
+      <RequestFoldsContext value={folds}>
+        <div className="k-ov-stage-shell" data-entry-id={item.entryId}>
+          <div className="k-ov-stage-scroll">
+            <div className="k-ov-stage-inner">
+              {header}
 
-            <ProtectedSurface surface="permission" scope="plain" elevated>
-              {isDestructive && (
-                <div className="k-ov-callout-danger" role="alert">
-                  <Icon icon={Alert02Icon} size={16} />
-                  <div>
-                    <strong>{t('workbench.stage.destructiveTitle')}</strong>
-                    <span>{t('workbench.stage.destructiveBody')}</span>
+              <ProtectedSurface surface="permission" scope="plain" elevated>
+                {isDestructive && (
+                  <div className="k-ov-callout-danger" role="alert">
+                    <Icon icon={Alert02Icon} size={16} />
+                    <div>
+                      <strong>{t('workbench.stage.destructiveTitle')}</strong>
+                      <span>{t('workbench.stage.destructiveBody')}</span>
+                    </div>
                   </div>
+                )}
+
+                {truncatedInput && (
+                  <div className="k-ov-callout-warn" role="status">
+                    <Icon icon={Alert02Icon} size={16} />
+                    <span>{t('workbench.stage.truncatedInput')}</span>
+                  </div>
+                )}
+
+                {reason && (
+                  <p className="k-ov-detail-lead" dir="auto">
+                    {markHiddenLines(reason)}
+                  </p>
+                )}
+
+                {askedAccessOf(toolLike)?.length === 0 && (
+                  <div className="mb-4">
+                    <UnlistedAccess />
+                  </div>
+                )}
+
+                {hasOmittedWorkChanges(toolLike) && (
+                  <div className="mb-4">
+                    <WorkChangesNotice
+                      onOpen={() => {
+                        if (toolLike.kind !== 'bot_work_request') return
+                        const workPath =
+                          useSessionsStore.getState().byId[toolLike.workSessionId]?.projectPath ??
+                          item.projectPath
+                        openSession(toolLike.workSessionId, workPath)
+                      }}
+                    />
+                  </div>
+                )}
+
+                {command && previewsCommand(command) && (
+                  <div
+                    className={isDestructive ? 'k-ov-cmd k-ov-cmd--danger' : 'k-ov-cmd'}
+                    data-selectable=""
+                  >
+                    <pre className="k-ov-mono">
+                      <span className="k-ov-cmd__prompt" aria-hidden="true">
+                        $
+                      </span>
+                      {markHiddenLines(command)}
+                    </pre>
+                  </div>
+                )}
+
+                {rawParams && (
+                  <FoldableRawInput text={markHiddenLines(rawParams)} danger={isDestructive} />
+                )}
+
+                {facts.length > 0 && <HomeFacts facts={facts} markHiddenText />}
+
+                {extraContent.length > 0 && (
+                  <div className="k-ov-extra-content">
+                    {extraContent.map((content, idx) => (
+                      <FoldableContentBlock
+                        key={`content:${idx}`}
+                        sessionId={item.sessionId}
+                        entryId={item.entryId}
+                        index={idx}
+                        content={content}
+                        projectPath={item.projectPath}
+                        scratch={item.summary.scratch}
+                      />
+                    ))}
+                  </div>
+                )}
+
+                {extraAllows.length > 0 && (
+                  <div className="k-ov-inline-extra">
+                    {extraAllows.map((option) => {
+                      const escalatesFull = isSessionFullAccess(option)
+                      return (
+                        <Button
+                          key={option.id}
+                          variant="ghost"
+                          size="xs"
+                          className={escalatesFull ? 'k-ov-inline-extra__danger' : undefined}
+                          data-danger={escalatesFull || undefined}
+                          disabled={busy}
+                          title={descriptionWords(option)}
+                          onClick={() => void respond(option, 'allowed')}
+                        >
+                          <Icon icon={Tick02Icon} size={13} />
+                          <span>{extraAllowLabelOf(option)}</span>
+                        </Button>
+                      )
+                    })}
+                  </div>
+                )}
+
+                {actionError && (
+                  <p role="alert" className="k-ov-inline-error">
+                    {actionError}
+                  </p>
+                )}
+              </ProtectedSurface>
+
+              {lastMessage && (
+                <div className="k-ov-quote">
+                  <div className="k-ov-quote__label">{t('inbox.itJustSaid')}</div>
+                  <p className="k-ov-quote__body" dir="auto">
+                    {lastMessage}
+                  </p>
                 </div>
               )}
 
-              {reason && (
-                <p className="k-ov-detail-lead" dir="auto">
-                  {reason}
-                </p>
-              )}
+              {contextChips}
+            </div>
+          </div>
 
-              {askedAccessOf(toolLike)?.length === 0 && (
-                <div className="mb-4">
-                  <UnlistedAccess />
-                </div>
-              )}
-
-              {command && previewsCommand(command) && (
-                <div
-                  className={isDestructive ? 'k-ov-cmd k-ov-cmd--danger' : 'k-ov-cmd'}
-                  data-selectable=""
-                >
-                  <pre className="k-ov-mono">
-                    <span className="k-ov-cmd__prompt" aria-hidden="true">
-                      $
-                    </span>
-                    {command}
-                  </pre>
-                </div>
-              )}
-
-              {facts.length > 0 && <HomeFacts facts={facts} />}
-            </ProtectedSurface>
-
-            {lastMessage && (
-              <div className="k-ov-quote">
-                <div className="k-ov-quote__label">{t('inbox.itJustSaid')}</div>
-                <p className="k-ov-quote__body" dir="auto">
-                  {lastMessage}
-                </p>
-              </div>
-            )}
-
-            {extraContent.length > 0 && (
-              <div className="k-ov-extra-content">
-                {extraContent.map((content, idx) => (
-                  <ContentBlock
-                    key={`content:${idx}`}
-                    sessionId={item.sessionId}
-                    entryId={item.entryId}
-                    index={idx}
-                    content={content}
-                    projectPath={item.projectPath}
-                  />
-                ))}
-              </div>
-            )}
-
-            {extraAllow && extraAllowLabel && (
-              <div className="k-ov-inline-extra">
+          <div className="k-ov-dock-host">
+            <ProtectedSurface surface="permission" scope="plain" elevated>
+              <StageActionDock
+                noteRef={replyRef}
+                noteValue={noteText}
+                notePlaceholder={t('workbench.stage.notePlaceholder')}
+                noteDisabled={busy}
+                noteRequireModEnter={isDestructive}
+                onNoteChange={setNoteText}
+                onNoteEnter={() => void respond(allowOnce, 'allowed')}
+              >
                 <Button
                   variant="ghost"
-                  size="xs"
+                  size="sm"
+                  aria-keyshortcuts="L"
                   disabled={busy}
-                  title={extraAllow.description}
-                  onClick={() => void respond(extraAllow, 'allowed')}
+                  onClick={onLater}
                 >
-                  <Icon icon={Tick02Icon} size={13} />
-                  <span>{extraAllowLabel}</span>
+                  <span>{t('home.actions.later')}</span>
+                  <kbd className="k-ov-kbd">L</kbd>
                 </Button>
-              </div>
-            )}
-
-            {actionError && (
-              <p role="alert" className="k-ov-inline-error">
-                {actionError}
-              </p>
-            )}
-
-            {contextChips}
+                {denyOption && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    data-ov-secondary=""
+                    disabled={busy}
+                    onClick={() => void respond(denyOption, 'denied')}
+                  >
+                    <span>
+                      {isGenericRejectAlwaysOption(denyOption)
+                        ? ts('permission.card.denyAlways')
+                        : t('workbench.stage.deny')}
+                    </span>
+                  </Button>
+                )}
+                <Button
+                  variant={isDestructive ? 'destructive-outline' : 'default'}
+                  size="sm"
+                  data-ov-primary=""
+                  data-confirm-key={isDestructive ? 'mod-enter' : undefined}
+                  disabled={busy || !allowOnce}
+                  onClick={() => void respond(allowOnce, 'allowed')}
+                >
+                  <span>{primaryLabel}</span>
+                  <kbd className="k-ov-kbd">{isDestructive ? shortcut : '↵'}</kbd>
+                </Button>
+              </StageActionDock>
+            </ProtectedSurface>
           </div>
         </div>
-
-        <div className="k-ov-dock-host">
-          <ProtectedSurface surface="permission" scope="plain" elevated>
-            <StageActionDock
-              noteRef={replyRef}
-              noteValue={noteText}
-              notePlaceholder={t('workbench.stage.notePlaceholder')}
-              noteDisabled={busy}
-              onNoteChange={setNoteText}
-              onNoteEnter={() => void respond(allowOnce, 'allowed')}
-            >
-              <Button
-                variant="ghost"
-                size="sm"
-                aria-keyshortcuts="L"
-                disabled={busy}
-                onClick={onLater}
-              >
-                <span>{t('home.actions.later')}</span>
-                <kbd className="k-ov-kbd">L</kbd>
-              </Button>
-              {denyOption && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  data-ov-secondary=""
-                  disabled={busy}
-                  onClick={() => void respond(denyOption, 'denied')}
-                >
-                  <span>
-                    {isGenericRejectAlwaysOption(denyOption)
-                      ? ts('permission.card.denyAlways')
-                      : t('workbench.stage.deny')}
-                  </span>
-                </Button>
-              )}
-              <Button
-                variant={isDestructive ? 'destructive-outline' : 'default'}
-                size="sm"
-                data-ov-primary=""
-                disabled={busy || !allowOnce}
-                onClick={() => void respond(allowOnce, 'allowed')}
-              >
-                <span>{primaryLabel}</span>
-                <kbd className="k-ov-kbd">{shortcut}</kbd>
-              </Button>
-            </StageActionDock>
-          </ProtectedSurface>
-        </div>
-      </div>
+      </RequestFoldsContext>
     )
   }
 
@@ -588,59 +748,61 @@ export function HomeBlockingEntryBody({
           <div className="k-ov-stage-inner">
             {header}
 
-            {diffLines && diffLines.length > 0 && (
-              <div className="k-ov-plan-diff">
-                <div className="k-ov-plan-diff__head">
-                  <span>{ts('planCard.changesSince')}</span>
+            <ProtectedSurface surface="permission" scope="plain" elevated>
+              {diffLines && diffLines.length > 0 && (
+                <div className="k-ov-plan-diff">
+                  <div className="k-ov-plan-diff__head">
+                    <span>{ts('planCard.changesSince')}</span>
+                  </div>
+                  <div className="k-ov-plan-diff__list" data-selectable="">
+                    {diffLines.map((line, idx) =>
+                      line.kind === 'same' ? (
+                        <div key={idx} className="k-ov-plan-step k-ov-plan-step--same">
+                          <span className="k-ov-plan-step__sign" aria-hidden="true">
+                            ·
+                          </span>
+                          <span>{ts('planCard.unchanged', { count: line.count })}</span>
+                        </div>
+                      ) : (
+                        <div key={idx} className="k-ov-plan-step" data-kind={line.kind}>
+                          <span className="k-ov-plan-step__sign" aria-hidden="true">
+                            {line.kind === 'added' ? '+' : '−'}
+                          </span>
+                          <span dir="auto">{line.text}</span>
+                        </div>
+                      ),
+                    )}
+                  </div>
                 </div>
-                <div className="k-ov-plan-diff__list" data-selectable="">
-                  {diffLines.map((line, idx) =>
-                    line.kind === 'same' ? (
-                      <div key={idx} className="k-ov-plan-step k-ov-plan-step--same">
-                        <span className="k-ov-plan-step__sign" aria-hidden="true">
-                          ·
-                        </span>
-                        <span>{ts('planCard.unchanged', { count: line.count })}</span>
-                      </div>
-                    ) : (
-                      <div key={idx} className="k-ov-plan-step" data-kind={line.kind}>
-                        <span className="k-ov-plan-step__sign" aria-hidden="true">
-                          {line.kind === 'added' ? '+' : '−'}
-                        </span>
-                        <span dir="auto">{line.text}</span>
-                      </div>
-                    ),
-                  )}
+              )}
+
+              <div className="k-ov-plan-body" data-selectable="">
+                <Markdown markdown={plan.markdown} className="markdown-compact" />
+              </div>
+
+              {planOptions.choices.length > 1 && (
+                <div className="k-ov-plan-modes">
+                  <SegmentedControl
+                    size="small"
+                    value={effectivePlanChoice}
+                    onChange={setPlanChoiceId}
+                    segments={planOptions.choices.map((opt) => ({
+                      value: opt.id,
+                      label: isGenericRejectAlwaysOption(opt)
+                        ? ts('permission.card.denyAlways')
+                        : plainOptionName(optionName(opt)),
+                      tooltip: descriptionWords(opt),
+                    }))}
+                  />
                 </div>
-              </div>
-            )}
+              )}
 
-            <div className="k-ov-plan-body" data-selectable="">
-              <Markdown markdown={plan.markdown} className="markdown-compact" />
-            </div>
-
-            {planOptions.choices.length > 1 && (
-              <div className="k-ov-plan-modes">
-                <SegmentedControl
-                  size="small"
-                  value={effectivePlanChoice}
-                  onChange={setPlanChoiceId}
-                  segments={planOptions.choices.map((opt) => ({
-                    value: opt.id,
-                    label: isGenericRejectAlwaysOption(opt)
-                      ? ts('permission.card.denyAlways')
-                      : plainOptionName(optionName(opt)),
-                    tooltip: descriptionWords(opt),
-                  }))}
-                />
-              </div>
-            )}
-
-            {actionError && (
-              <p role="alert" className="k-ov-inline-error">
-                {actionError}
-              </p>
-            )}
+              {actionError && (
+                <p role="alert" className="k-ov-inline-error">
+                  {actionError}
+                </p>
+              )}
+            </ProtectedSurface>
 
             {contextChips}
           </div>
@@ -690,7 +852,7 @@ export function HomeBlockingEntryBody({
                 onClick={() => void submitPlan(chosenOption, 'allowed')}
               >
                 <span>{t('workbench.stage.approvePlan')}</span>
-                <kbd className="k-ov-kbd">{shortcut}</kbd>
+                <kbd className="k-ov-kbd">↵</kbd>
               </Button>
             </StageActionDock>
           </ProtectedSurface>
@@ -713,15 +875,6 @@ export function HomeBlockingEntryBody({
       <div className="k-ov-stage-scroll">
         <div className="k-ov-stage-inner">
           {header}
-
-          {lastMessage && (
-            <div className="k-ov-quote">
-              <div className="k-ov-quote__label">{t('inbox.itJustSaid')}</div>
-              <p className="k-ov-quote__body" dir="auto">
-                {lastMessage}
-              </p>
-            </div>
-          )}
 
           <div
             data-kettu-slot="overview-card"
@@ -786,6 +939,15 @@ export function HomeBlockingEntryBody({
               </div>
             )}
           </div>
+
+          {lastMessage && (
+            <div className="k-ov-quote">
+              <div className="k-ov-quote__label">{t('inbox.itJustSaid')}</div>
+              <p className="k-ov-quote__body" dir="auto">
+                {lastMessage}
+              </p>
+            </div>
+          )}
 
           {contextChips}
         </div>
@@ -914,7 +1076,6 @@ export function HomeBlockingTaskBody({
   const { t } = useTranslation('overview')
   const facts = useRowFacts(item.row)
   const question = item.task.steps.find((step) => step.question)?.question
-  const shortcut = formatShortcut('Mod+Enter')
 
   return (
     <div className="k-ov-stage-shell">
@@ -946,7 +1107,7 @@ export function HomeBlockingTaskBody({
           onClick={() => openTask(item.task.id)}
         >
           <span>{t('detail.openTask')}</span>
-          <kbd className="k-ov-kbd">{shortcut}</kbd>
+          <kbd className="k-ov-kbd">↵</kbd>
         </Button>
       </StageActionDock>
     </div>
@@ -978,7 +1139,6 @@ export function NativeBotDeliveryDetail({
   const delivery = request.delivery!
   const stuck = botDeliveryStuck(delivery)
   const waits = botDeliveryWaits(delivery)
-  const shortcut = formatShortcut('Mod+Enter')
 
   const runAction = async (action: BotDeliveryAction) => {
     if (busy) return
@@ -1051,116 +1211,126 @@ export function NativeBotDeliveryDetail({
         <div className="k-ov-stage-inner">
           {header}
 
-          {stuck && (
-            <div className="k-ov-callout-danger" role="alert">
-              <Icon icon={Alert02Icon} size={16} />
-              <div>
-                <strong>
-                  {t('workbench.stage.botDeliveryStuck', { project: request.projectName })}
-                </strong>
+          <ProtectedSurface surface="permission" scope="plain" elevated>
+            {stuck && (
+              <div className="k-ov-callout-danger" role="alert">
+                <Icon icon={Alert02Icon} size={16} />
+                <div>
+                  <strong>
+                    {t('workbench.stage.botDeliveryStuck', {
+                      project: markHidden(request.projectName),
+                    })}
+                  </strong>
+                </div>
               </div>
-            </div>
-          )}
+            )}
 
-          <p className="k-ov-detail-lead" dir="auto">
-            {delivery.summary}
-          </p>
+            <p className="k-ov-detail-lead" dir="auto">
+              {markHiddenLines(delivery.summary)}
+            </p>
 
-          {delivery.held && !waits ? (
-            <p className="k-ov-nonblocking-hint">{t('workbench.stage.botDeliveryHeld')}</p>
-          ) : !delivery.rule || !botDeliveryHasSteps(delivery) ? (
-            <p className="k-ov-nonblocking-hint">{t('workbench.stage.botDeliveryNoRule')}</p>
-          ) : null}
+            {delivery.held && !waits ? (
+              <p className="k-ov-nonblocking-hint">{t('workbench.stage.botDeliveryHeld')}</p>
+            ) : !delivery.rule || !botDeliveryHasSteps(delivery) ? (
+              <p className="k-ov-nonblocking-hint">{t('workbench.stage.botDeliveryNoRule')}</p>
+            ) : null}
 
-          {delivery.checks.length > 0 && (
-            <div className="k-ov-checks-strip">
-              {delivery.checks.map((check) => (
-                <span key={check.name} className="k-ov-check-item">
-                  <span
-                    className="k-ov-dot"
-                    data-tone={check.ok ? 'ok' : 'danger'}
-                    aria-hidden="true"
-                  />
-                  <span>
+            {delivery.checks.length > 0 && (
+              <div className="k-ov-checks-strip">
+                {delivery.checks.map((check) => (
+                  <Badge
+                    key={check.name}
+                    variant={check.ok ? 'success' : 'error'}
+                    className="h-auto max-w-full whitespace-normal wrap-anywhere"
+                  >
                     {check.count !== undefined ? `${check.name} (${check.count})` : check.name}
+                  </Badge>
+                ))}
+                {(delivery.checksMs ?? 0) > 0 && (
+                  <span className="k-ov-check-item k-ov-mono">
+                    {shortDuration(delivery.checksMs ?? 0)}
                   </span>
-                </span>
-              ))}
-              {(delivery.checksMs ?? 0) > 0 && (
-                <span className="k-ov-check-item k-ov-mono">
-                  {shortDuration(delivery.checksMs ?? 0)}
-                </span>
-              )}
-            </div>
-          )}
+                )}
+              </div>
+            )}
 
-          {facts.length > 0 && <HomeFacts facts={facts} />}
+            {facts.length > 0 && <HomeFacts facts={facts} markHiddenText />}
 
-          {waits && delivery.base && (
-            <div className="k-ov-inline-extra">
-              <Button
-                variant="outline"
-                size="xs"
-                disabled={busy}
-                onClick={() => void runAction('push_pr')}
-              >
-                <Icon icon={GitPullRequestIcon} size={13} />
-                <span>{t('workbench.stage.botDeliveryPushPr')}</span>
-              </Button>
-            </div>
-          )}
+            {waits && delivery.base && (
+              <div className="k-ov-inline-extra">
+                <Button
+                  variant="outline"
+                  size="xs"
+                  disabled={busy}
+                  onClick={() => void runAction('push_pr')}
+                >
+                  <Icon icon={GitPullRequestIcon} size={13} />
+                  <span>{t('workbench.stage.botDeliveryPushPr')}</span>
+                </Button>
+              </div>
+            )}
+          </ProtectedSurface>
 
           {contextChips}
         </div>
       </div>
 
-      <StageActionDock
-        noteRef={replyRef}
-        noteValue={noteText}
-        notePlaceholder={t('workbench.stage.notePlaceholder')}
-        noteDisabled={busy}
-        onNoteChange={setNoteText}
-        onNoteEnter={() => void runAction(primaryAction)}
-      >
-        <Button variant="ghost" size="sm" aria-keyshortcuts="L" disabled={busy} onClick={onLater}>
-          <span>{t('home.actions.later')}</span>
-          <kbd className="k-ov-kbd">L</kbd>
-        </Button>
-        <Button
-          variant="outline"
-          size="sm"
-          data-ov-secondary=""
-          disabled={busy}
-          onClick={() => void runAction('discard')}
-        >
-          <Icon icon={Delete02Icon} size={13} />
-          <span>{t('workbench.stage.botDeliveryDiscard')}</span>
-        </Button>
-        <DeliveryMergeButton
-          variant="default"
-          size="sm"
-          data-ov-primary=""
-          className="max-w-60"
-          disabled={busy}
-          onClick={() => void runAction(primaryAction)}
-          base={primaryAction === 'merge' ? delivery.base : null}
-          icon={
-            <Icon
+      <div className="k-ov-dock-host">
+        <ProtectedSurface surface="permission" scope="plain" elevated>
+          <StageActionDock
+            noteRef={replyRef}
+            noteValue={noteText}
+            notePlaceholder={t('workbench.stage.notePlaceholder')}
+            noteDisabled={busy}
+            onNoteChange={setNoteText}
+            onNoteEnter={() => void runAction(primaryAction)}
+          >
+            <Button
+              variant="ghost"
+              size="sm"
+              aria-keyshortcuts="L"
+              disabled={busy}
+              onClick={onLater}
+            >
+              <span>{t('home.actions.later')}</span>
+              <kbd className="k-ov-kbd">L</kbd>
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              data-ov-secondary=""
+              disabled={busy}
+              onClick={() => void runAction('discard')}
+            >
+              <Icon icon={Delete02Icon} size={13} />
+              <span>{t('workbench.stage.botDeliveryDiscard')}</span>
+            </Button>
+            <DeliveryMergeButton
+              variant="default"
+              size="sm"
+              data-ov-primary=""
+              disabled={busy}
+              onClick={() => void runAction(primaryAction)}
+              base={primaryAction === 'merge' ? delivery.base : null}
               icon={
-                primaryAction === 'continue'
-                  ? PlayIcon
-                  : primaryAction === 'merge'
-                    ? GitMergeIcon
-                    : GitPullRequestIcon
+                <Icon
+                  icon={
+                    primaryAction === 'continue'
+                      ? PlayIcon
+                      : primaryAction === 'merge'
+                        ? GitMergeIcon
+                        : GitPullRequestIcon
+                  }
+                  size={13}
+                />
               }
-              size={13}
-            />
-          }
-          label={primaryLabel}
-        >
-          <kbd className="k-ov-kbd">{shortcut}</kbd>
-        </DeliveryMergeButton>
-      </StageActionDock>
+              label={primaryLabel}
+            >
+              <kbd className="k-ov-kbd">↵</kbd>
+            </DeliveryMergeButton>
+          </StageActionDock>
+        </ProtectedSurface>
+      </div>
     </div>
   )
 }
@@ -1190,99 +1360,106 @@ export function HomeBatchDetail({
     (item) => item.requestKind === 'permission' && item.risk === 'destructive',
   )
   const hasSkipped = allBlocking.some((item) => !item.batchEligible)
-  const shortcut = formatShortcut('Mod+Enter')
 
   return (
     <div className="k-ov-stage-shell" aria-label={t('inbox.batch.title', { count: picked.length })}>
       <div className="k-ov-stage-scroll">
         <div className="k-ov-stage-inner">
-          <div className="k-ov-detail-kicker">
-            <span className="k-ov-pill" data-tone="wait">
-              {t('inbox.batch.label')}
-            </span>
-          </div>
-          <h2 className="k-ov-detail-title">{t('inbox.batch.title', { count: picked.length })}</h2>
-          <p className="k-ov-detail-lead">{t('inbox.batch.why')}</p>
-
-          <div className="k-ov-batch-list">
-            {picked.map((item) => {
-              const project = item.summary.scratch
-                ? ts('project.noProject')
-                : basename(hostPath(item.projectPath))
-              const remoteHost = item.hostId !== null ? hostName(item.hostId) : null
-              return (
-                <div key={item.key} className="k-ov-batch-item">
-                  <AgentMark agent={item.agentId} size={15} hostId={item.agentHostId} />
-                  <div className="k-ov-batch-item__text">
-                    <code className="k-ov-mono">{item.title}</code>
-                    <div className="k-ov-batch-item__meta">
-                      <span>
-                        {item.subtitleSession}
-                        {project ? `${t('separator')}${project}` : ''}
-                      </span>
-                      {remoteHost && (
-                        <span className="k-ov-host-tag">
-                          <Icon icon={ComputerIcon} size={10} />
-                          <span>{remoteHost}</span>
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                  <Button
-                    variant="ghost"
-                    size="icon-xs"
-                    title={t('inbox.batch.remove')}
-                    aria-label={t('inbox.batch.remove')}
-                    disabled={busy}
-                    onClick={() => onRemove(item.key)}
-                  >
-                    <Icon icon={Cancel01Icon} size={12} />
-                  </Button>
-                </div>
-              )
-            })}
-          </div>
-
-          {hasSkipped && (
-            <p className="k-ov-batch-skip">
-              <Icon icon={InformationCircleIcon} size={14} />
-              <span>
-                {destructive
-                  ? t('inbox.batch.skipDestructive', { command: destructive.title })
-                  : t('inbox.batch.skipOther')}
+          <ProtectedSurface surface="permission" scope="plain" elevated>
+            <div className="k-ov-detail-kicker">
+              <span className="k-ov-pill" data-tone="wait">
+                {t('inbox.batch.label')}
               </span>
-            </p>
-          )}
+            </div>
+            <h2 className="k-ov-detail-title">
+              {t('inbox.batch.title', { count: picked.length })}
+            </h2>
+            <p className="k-ov-detail-lead">{t('inbox.batch.why')}</p>
 
-          {error && (
-            <p role="alert" className="k-ov-inline-error">
-              {error}
-            </p>
-          )}
+            <div className="k-ov-batch-list">
+              {picked.map((item) => {
+                const project = item.summary.scratch
+                  ? ts('project.noProject')
+                  : basename(hostPath(item.projectPath))
+                const remoteHost = item.hostId !== null ? hostName(item.hostId) : null
+                return (
+                  <div key={item.key} className="k-ov-batch-item">
+                    <AgentMark agent={item.agentId} size={15} hostId={item.agentHostId} />
+                    <div className="k-ov-batch-item__text">
+                      <code className="k-ov-mono">{markHidden(item.title)}</code>
+                      <div className="k-ov-batch-item__meta">
+                        <span>
+                          {markHidden(item.subtitleSession)}
+                          {project ? `${t('separator')}${markHidden(project)}` : ''}
+                        </span>
+                        {remoteHost && (
+                          <span className="k-ov-host-tag">
+                            <Icon icon={ComputerIcon} size={10} />
+                            <span>{markHidden(remoteHost)}</span>
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <Button
+                      variant="ghost"
+                      size="icon-xs"
+                      title={t('inbox.batch.remove')}
+                      aria-label={t('inbox.batch.remove')}
+                      disabled={busy}
+                      onClick={() => onRemove(item.key)}
+                    >
+                      <Icon icon={Cancel01Icon} size={12} />
+                    </Button>
+                  </div>
+                )
+              })}
+            </div>
+
+            {hasSkipped && (
+              <p className="k-ov-batch-skip">
+                <Icon icon={InformationCircleIcon} size={14} />
+                <span>
+                  {destructive
+                    ? t('inbox.batch.skipDestructive', { command: markHidden(destructive.title) })
+                    : t('inbox.batch.skipOther')}
+                </span>
+              </p>
+            )}
+
+            {error && (
+              <p role="alert" className="k-ov-inline-error">
+                {error}
+              </p>
+            )}
+          </ProtectedSurface>
         </div>
       </div>
 
-      <StageActionDock
-        leftSlot={
-          <Button variant="ghost" size="sm" disabled={busy} onClick={onClear}>
-            <span>{t('inbox.batch.clearSelection')}</span>
-          </Button>
-        }
-      >
-        <Button variant="outline" size="sm" disabled={busy} onClick={() => onRespond('deny')}>
-          <span>{t('inbox.batch.denyAll')}</span>
-        </Button>
-        <Button
-          variant="default"
-          size="sm"
-          data-ov-primary=""
-          disabled={busy}
-          onClick={() => onRespond('allow')}
-        >
-          <span>{t('inbox.batch.allowAllOnce')}</span>
-          <kbd className="k-ov-kbd">{shortcut}</kbd>
-        </Button>
-      </StageActionDock>
+      <div className="k-ov-dock-host">
+        <ProtectedSurface surface="permission" scope="plain" elevated>
+          <StageActionDock
+            leftSlot={
+              <Button variant="ghost" size="sm" disabled={busy} onClick={onClear}>
+                <span>{t('inbox.batch.clearSelection')}</span>
+              </Button>
+            }
+          >
+            <Button variant="outline" size="sm" disabled={busy} onClick={() => onRespond('deny')}>
+              <span>{t('inbox.batch.denyAll')}</span>
+            </Button>
+            <Button
+              variant="default"
+              size="sm"
+              data-ov-primary=""
+              disabled={busy}
+              onClick={() => onRespond('allow')}
+            >
+              <span>{t('inbox.batch.allowAllOnce')}</span>
+              <kbd className="k-ov-kbd">↵</kbd>
+            </Button>
+          </StageActionDock>
+        </ProtectedSurface>
+      </div>
     </div>
   )
 }

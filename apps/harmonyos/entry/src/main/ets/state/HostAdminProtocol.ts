@@ -2,6 +2,7 @@
 // host.info, settings.*, diagnostics.*, host.report, computer.*, updates.*, host.load.*,
 // sharing.*, plugins.*, remote.*, notifications.*, sessions.idleRelease.
 
+import { PLUGIN_NOTICE_KINDS } from '../../../../../yuyu_kit/src/main/ets/model/HostAdminModels';
 import type {
   CloudflareAccountChoice,
   CloudflareConnectionResult,
@@ -38,6 +39,7 @@ import type {
   OwnRelayConfig,
   PluginAllowanceItem,
   PluginContents,
+  PluginChannelDecl,
   PluginHeldUpdate,
   PluginItem,
   PluginServer,
@@ -76,6 +78,7 @@ import {
   normalizeRelayOrder,
   parseComputerPermission,
   parseHttpOrigin,
+  validAutoFixLimit,
   RELAY_URL,
   safeOfficialRegionName,
   sanitizePowerLoad,
@@ -165,6 +168,8 @@ export function parseHostDetails(raw: unknown): HostDetails | undefined {
     deviceId: str(o.deviceId),
     cloudEnabled: optBool(o.cloudEnabled),
     computerUse: optBool(o.computerUse),
+    storage: optBool(o.storage),
+    sessionImportV2: optBool(o.sessionImportV2),
     account: email !== undefined ? { email } : undefined,
     sharing: optBool(o.sharing),
     remoteDataControl: optBool(o.remoteDataControl),
@@ -189,6 +194,7 @@ export function parseHostSettings(raw: unknown): HostSettings | undefined {
   const proxy = obj(o.proxy) ?? {};
   const term = obj(o.terminal) ?? {};
   const git = obj(o.git) ?? {};
+  const limit = optNum(git.autoFixMaxFailures);
   const mcp = obj(o.mcp) ?? {};
   const upd = obj(o.updates) ?? {};
   const usage = obj(o.usage) ?? {};
@@ -230,6 +236,8 @@ export function parseHostSettings(raw: unknown): HostSettings | undefined {
       lightModel: lightObj !== undefined
         ? { agent: optStr(lightObj.agent), model: optStr(lightObj.model) }
         : undefined,
+      strictPermissions: optBool(gen.strictPermissions),
+      agentPasswords: optBool(gen.agentPasswords),
       promptSuggestions: optBool(gen.promptSuggestions),
       sessionTitles: optBool(gen.sessionTitles),
       routinePausePercent: optNum(gen.routinePausePercent),
@@ -261,6 +269,8 @@ export function parseHostSettings(raw: unknown): HostSettings | undefined {
       commitStyle: str(git.commitStyle),
       prStyle: str(git.prStyle),
       worktreeDirectory: str(git.worktreeDirectory),
+      backgroundFetch: optBool(git.backgroundFetch),
+      autoFixMaxFailures: validAutoFixLimit(limit) ? limit : undefined,
       defaultBranch: str(git.defaultBranch),
     },
     mcp: {
@@ -334,6 +344,8 @@ export function encodeHostSettingsPatch(patch: HostSettingsPatch): WireObject {
     if (patch.general.sessionSort !== undefined) g.sessionSort = patch.general.sessionSort;
     if (patch.general.showAgentInList !== undefined) g.showAgentInList = patch.general.showAgentInList;
     if (patch.general.lightModel !== undefined) g.lightModel = patch.general.lightModel;
+    if (patch.general.strictPermissions !== undefined) g.strictPermissions = patch.general.strictPermissions;
+    if (patch.general.agentPasswords !== undefined) g.agentPasswords = patch.general.agentPasswords;
     if (patch.general.promptSuggestions !== undefined) g.promptSuggestions = patch.general.promptSuggestions;
     if (patch.general.sessionTitles !== undefined) g.sessionTitles = patch.general.sessionTitles;
     out.general = g;
@@ -364,6 +376,8 @@ export function encodeHostSettingsPatch(patch: HostSettingsPatch): WireObject {
     if (patch.git.commitStyle !== undefined) g.commitStyle = patch.git.commitStyle;
     if (patch.git.prStyle !== undefined) g.prStyle = patch.git.prStyle;
     if (patch.git.worktreeDirectory !== undefined) g.worktreeDirectory = patch.git.worktreeDirectory;
+    if (patch.git.backgroundFetch !== undefined) g.backgroundFetch = patch.git.backgroundFetch;
+    if (validAutoFixLimit(patch.git.autoFixMaxFailures)) g.autoFixMaxFailures = patch.git.autoFixMaxFailures;
     if (patch.git.defaultBranch !== undefined) g.defaultBranch = patch.git.defaultBranch;
     out.git = g;
   }
@@ -915,7 +929,21 @@ export function parseInstalledPlugin(raw: unknown): InstalledYuyuPlugin | undefi
     }
   }
   const scriptObj = obj(cObj.script);
+  const channels: PluginChannelDecl[] = [];
+  const channelKinds: Record<string, string[]> = {};
+  const choices = obj(o.channelKinds);
+  if (Array.isArray(cObj.channels)) {
+    for (const rawChannel of cObj.channels) {
+      const channel = obj(rawChannel);
+      const key = optStr(channel?.id);
+      if (!channel || !key || key === '__proto__' || channels.some((c: PluginChannelDecl): boolean => c.id === key)) continue;
+      channels.push({ id: key, title: strMap(channel.title), description: strMap(channel.description) });
+      const selected = strArray(choices?.[key]);
+      channelKinds[key] = PLUGIN_NOTICE_KINDS.filter((kind: string): boolean => selected.includes(kind));
+    }
+  }
   const contents: PluginContents = {
+    channels,
     name: str(cObj.name) || id,
     title: str(cObj.title) || str(cObj.name) || id,
     description: str(cObj.description),
@@ -944,6 +972,7 @@ export function parseInstalledPlugin(raw: unknown): InstalledYuyuPlugin | undefi
 
   const prevObj = obj(o.previous);
   const heldObj = obj(o.held);
+  const available = obj(o.availableUpdate);
   let heldAllows: PluginAllowanceItem[] | undefined = undefined;
   if (heldObj !== undefined && Array.isArray(heldObj.allows)) {
     const parsedAllows: PluginAllowanceItem[] = [];
@@ -969,6 +998,9 @@ export function parseInstalledPlugin(raw: unknown): InstalledYuyuPlugin | undefi
   const held: PluginHeldUpdate | undefined = heldObj !== undefined ? {
     version: optStr(heldObj.version),
     revision: str(heldObj.revision),
+    updateToken: optStr(heldObj.updateToken),
+    hasContents: heldObj.contents !== undefined,
+    hasServerChanges: Array.isArray(heldObj.servers) && heldObj.servers.length > 0,
     script: bool(heldObj.script, false),
     permissions: strArray(heldObj.permissions),
     declared: Array.isArray(heldObj.declared) ? strArray(heldObj.declared) : undefined,
@@ -994,6 +1026,7 @@ export function parseInstalledPlugin(raw: unknown): InstalledYuyuPlugin | undefi
 
   const plugin: InstalledYuyuPlugin = {
     id,
+    channelKinds,
     source,
     development: bool(o.development, false),
     enabled: bool(o.enabled, true),
@@ -1005,6 +1038,10 @@ export function parseInstalledPlugin(raw: unknown): InstalledYuyuPlugin | undefi
     previousVersion: optStr(prevObj?.version),
     previousRevision: optStr(prevObj?.revision),
     held,
+    availableUpdate: available !== undefined ? {
+      revision: str(available.revision),
+      version: optStr(available.version),
+    } : undefined,
     updateError: optStr(o.updateError),
     values,
     secretsSet: strArray(o.secretsSet),
@@ -1147,15 +1184,16 @@ export function parseHostNotificationsState(raw: unknown): HostNotificationsStat
   const hostObj = obj(o.host);
 
   const choices: HostNotificationChoices = {
-    permission: bool(c.permission, true),
-    turnEnded: bool(c.turnEnded, true),
-    errors: bool(c.errors, true),
-    routines: bool(c.routines, false),
+    permission: optBool(c.permission),
+    turnEnded: optBool(c.turnEnded),
+    errors: optBool(c.errors),
+    routines: optBool(c.routines),
     onlyAway: bool(c.onlyAway, true),
     details: bool(c.details, true),
     muted: strArray(c.muted),
     updates: optBool(c.updates),
     planLimits: optBool(c.planLimits),
+    subscriptionExpiry: optBool(c.subscriptionExpiry),
     liveActivityProgress: optBool(c.liveActivityProgress),
     tasks: optBool(c.tasks),
     device: optBool(c.device),
@@ -1180,6 +1218,7 @@ export function encodeNotificationsPatch(patch: HostNotificationsPatch): WireObj
   if (patch.muted !== undefined) choices.muted = patch.muted;
   if (patch.updates !== undefined) choices.updates = patch.updates;
   if (patch.planLimits !== undefined) choices.planLimits = patch.planLimits;
+  if (patch.subscriptionExpiry !== undefined) choices.subscriptionExpiry = patch.subscriptionExpiry;
   if (patch.liveActivityProgress !== undefined) choices.liveActivityProgress = patch.liveActivityProgress;
   if (patch.tasks !== undefined) choices.tasks = patch.tasks;
   if (patch.device !== undefined) choices.device = patch.device;

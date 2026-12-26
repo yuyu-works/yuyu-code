@@ -187,8 +187,9 @@ extension Workflow {
 
   /// "Code review sends back to Build, up to 3 times."
   func backLine(_ arrow: (from: String, outcome: String, to: [String], limit: Int)) -> String {
-    let to = arrow.to.map(shownName).formatted(.list(type: .and))
-    return String(localized: "\(shownName(arrow.from)) sends back to \(to), up to \(arrow.limit) times")
+    let to = arrow.to.map { VisibleText.singleLine(shownName($0)) }.formatted(.list(type: .and))
+    return String(
+      localized: "\(VisibleText.singleLine(shownName(arrow.from))) sends back to \(to), up to \(arrow.limit) times")
   }
 
   /// The steps the person answers or reviews, which stop the task until they do.

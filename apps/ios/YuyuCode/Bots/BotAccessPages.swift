@@ -277,6 +277,7 @@ private struct BotPlaceAsk: View {
 
   private var icon: ImageResource {
     if entry.handoff != nil { return .bot }
+    if entry.unregisterProjectOnly { return .trash }
     if entry.registerProjectOnly { return .folderAdd }
     return BotTargetAccessCopy.isEntireComputer(entry) ? .computer : .folder
   }
@@ -364,16 +365,18 @@ private struct BotPlaceAsk: View {
           }
           .buttonStyle(.secondary(.regular, fill: true))
           .disabled(disabled)
-          Button {
-            openChat()
-          } label: {
-            Label {
-              Text("Review in chat", tableName: "Yuyu")
-            } icon: {
-              Image(icon: .external)
+          if !entry.unregisterProjectOnly {
+            Button {
+              openChat()
+            } label: {
+              Label {
+                Text("Review in chat", tableName: "Yuyu")
+              } icon: {
+                Image(icon: .external)
+              }
             }
+            .buttonStyle(.secondary(.regular, fill: true))
           }
-          .buttonStyle(.secondary(.regular, fill: true))
         }
       }
     }

@@ -344,6 +344,61 @@ describe('webhook calls with a key', () => {
     }
   })
 
+  it('skips only the stored secret when selecting a key', () => {
+    const incoming = {
+      headers: { 'x-kettu-key': 'credential' },
+      query: 'kettu_key=credential',
+      body: Buffer.from('{"sessionKey":"body"}'),
+    }
+    expect(webhookKeyOf(incoming, 'credential')).toEqual({ kind: 'key', key: 'body' })
+    expect(webhookKeyOf(incoming)).toEqual({ kind: 'key', key: 'credential' })
+  })
+
+  it.each(['X-Kettu-Key', 'X-Kettu-Delivery', 'X-GitHub-Delivery'])(
+    'uses %s again after switching from token to signature auth',
+    async (authHeader) => {
+      const { botId, hookId } = await botWith({ authMode: 'token', authHeader })
+      await manager.updateWebhook(botId, hookId, { authMode: 'signature' })
+      const delivery = authHeader === 'X-GitHub-Delivery' ? 'x-github-delivery' : 'x-kettu-delivery'
+      const headers = { 'x-kettu-key': 'thread', [delivery]: 'first' }
+      expect(await send(hookId, {}, headers)).toEqual(ACCEPTED)
+      await finish(created[0]!.sessionId)
+      // finish advances the clock, so the retry has a fresh signature.
+      expect(await send(hookId, {}, headers)).toEqual(ACCEPTED)
+      expect(sent).toHaveLength(0)
+      clock += 1_000
+      expect(await send(hookId, {}, { ...headers, [delivery]: 'next' })).toEqual(ACCEPTED)
+      expect(created).toHaveLength(1)
+      expect(sent).toHaveLength(1)
+    },
+  )
+
+  it('omits the bearer secret from a late not-run callback', async () => {
+    const { hookId } = await botWith({
+      authMode: 'token',
+      callbackUrl: 'https://shop.example.test/reply',
+    })
+    const secret = secrets.get(hookId)!
+    const incoming = call(hookId, {})
+    incoming.headers = { authorization: `Bearer ${secret}`, 'x-kettu-key': secret }
+    const internal = manager as unknown as { routeWebhookCall(): Promise<never> }
+    vi.spyOn(internal, 'routeWebhookCall').mockImplementationOnce(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 8_000))
+      throw new HostError('restricted', 'Grant removed', { reason: 'grant_gone' })
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const answer = manager.handleWebhookCall(incoming)
+      await vi.advanceTimersByTimeAsync(7_001)
+      expect(await answer).toEqual(ACCEPTED)
+      await vi.advanceTimersByTimeAsync(1_000)
+    } finally {
+      vi.useRealTimers()
+    }
+    await vi.waitFor(() => expect(posted).toHaveLength(1))
+    expect(posted[0]).not.toContain(secret)
+  })
+
   it('leads to one session whichever way the key came, and names it in every callback', async () => {
     const { hookId } = await botWith({ callbackUrl: 'https://shop.example.test/reply' })
     await send(hookId, { n: 1 }, { 'x-kettu-key': 'c1' })

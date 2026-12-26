@@ -206,7 +206,9 @@ struct UsageHoursCard: View {
     UsageCard(title: Text("Time of day")) {
       if let picked {
         UsageRead(
-          name: span(picked, 1), value: UsageWords.value(hours.values[picked], board.kind, currency: board.currency))
+          name: span(picked, 1),
+          value: UsageWords.value(
+            hours.values[picked], board.kind, currency: board.currency, symbols: board.currencySymbols))
       } else {
         UsageMeta(text: Text(verbatim: rangeText))
       }
@@ -229,7 +231,7 @@ struct UsageHoursCard: View {
         .accessibilityValue(
           Text(
             verbatim: picked.map {
-              "\(span($0, 1)), \(UsageWords.value(hours.values[$0], board.kind, currency: board.currency))"
+              "\(span($0, 1)), \(UsageWords.value(hours.values[$0], board.kind, currency: board.currency, symbols: board.currencySymbols))"
             } ?? String(localized: "Busiest \(UsageFormat.axisHour(hours.peak))"))
         )
         .accessibilityAdjustableAction { direction in

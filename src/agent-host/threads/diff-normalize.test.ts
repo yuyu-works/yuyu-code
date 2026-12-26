@@ -10,6 +10,7 @@ import {
 } from '@shared/diff-hunks'
 import {
   isToolContent,
+  type BotWorkRequestEntry,
   type DiffContent,
   type Patch,
   type SessionView,
@@ -231,5 +232,80 @@ describe('legacy structured-diff expansion helpers', () => {
       { type: 'diff', path: '/repo/two.ts', oldText: 'a\n', newText: 'A\n' },
       { type: 'diff', path: '/repo/two.ts', oldText: 'b\n', newText: 'B\n' },
     ])
+  })
+
+  it('downgrades structured diffs on bot_work_request entries and entry.add patches while tolerating missing content', () => {
+    const access: ToolContent = {
+      type: 'markdown',
+      markdown: '- Network access',
+      permissionLines: [{ key: 'codex.approval.network' }],
+    }
+    const baseWorkReq: BotWorkRequestEntry = {
+      kind: 'bot_work_request',
+      id: 'w:1',
+      workSessionId: 'work-1',
+      workSessionTitle: 'Patch files',
+      workAgentId: 'claude-code',
+      workHostId: null,
+      workHostName: null,
+      toolTitle: 'Edit files',
+      toolKind: 'edit',
+      locations: [{ path: '/repo/two.ts' }],
+      permission: { requestId: 'req-1', options: [] },
+      permissionResult: null,
+      after: null,
+    }
+    expect(downgradeEntryDiffs(baseWorkReq)).toBe(baseWorkReq)
+    const noContentBatch = {
+      sessionId: 's1',
+      seq: 1,
+      patches: [{ op: 'entry.add', entry: baseWorkReq }] as Patch[],
+    }
+    expect(downgradePatchBatchDiffs(noContentBatch)).toBe(noContentBatch)
+
+    const structuredWorkReq: BotWorkRequestEntry = {
+      ...baseWorkReq,
+      content: [
+        access,
+        {
+          type: 'diff',
+          path: '/repo/one.ts',
+          oldText: 'old\n',
+          newText: 'new\n',
+          oldStart: 10,
+          newStart: 10,
+        },
+        {
+          type: 'diff',
+          path: '/repo/two.ts',
+          oldText: '',
+          newText: '',
+          hunks: [
+            { oldStart: 5, newStart: 5, oldText: 'a\n', newText: 'A\n' },
+            { oldStart: 30, newStart: 30, oldText: 'b\n', newText: 'B\n', atEnd: true },
+          ],
+        },
+      ],
+    }
+    const expectedContent: ToolContent[] = [
+      access,
+      { type: 'diff', path: '/repo/one.ts', oldText: 'old\n', newText: 'new\n' },
+      { type: 'diff', path: '/repo/two.ts', oldText: 'a\n', newText: 'A\n' },
+      { type: 'diff', path: '/repo/two.ts', oldText: 'b\n', newText: 'B\n' },
+    ]
+    expect(downgradeEntryDiffs(structuredWorkReq).content).toEqual(expectedContent)
+    expect(downgradeEntriesDiffs([structuredWorkReq])[0]).toMatchObject({
+      id: 'w:1',
+      content: expectedContent,
+    })
+    const batch = downgradePatchBatchDiffs({
+      sessionId: 's1',
+      seq: 2,
+      patches: [{ op: 'entry.add', entry: structuredWorkReq }],
+    })
+    expect(batch.patches[0]).toEqual({
+      op: 'entry.add',
+      entry: { ...structuredWorkReq, content: expectedContent },
+    })
   })
 })

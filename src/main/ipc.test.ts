@@ -1010,6 +1010,8 @@ describe('mayUse', () => {
       'remote-desktop:open-viewer',
       'remote-desktop:read-clipboard',
       'remote-desktop:write-clipboard',
+      'remote-desktop:system-keys',
+      'remote-desktop:open-accessibility',
       'screen-window:target',
       'screen-window:taken',
       'screen-window:give-back',

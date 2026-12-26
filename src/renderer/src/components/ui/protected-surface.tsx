@@ -6,9 +6,12 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from 'react'
 import { createPortal } from 'react-dom'
+import { isRepeatedApprovalEnter } from '@shared/ime-guard'
+import { isBareEnterOnModEnterButton } from '@renderer/lib/affect-popover'
 import {
   attachProtectedShadowMirror,
   collectAncestorClipRects,
@@ -17,6 +20,7 @@ import {
   findScrollableAncestor,
   hideTopLayer,
   isPlaceholderSuppressed,
+  notifyProtectedSurfaceReveal,
   registerProtectedSurface,
   showTopLayer,
 } from '@renderer/lib/protected-surface'
@@ -156,6 +160,7 @@ function createOverlayHostRecord(surface: ProtectedSurfaceKind): OverlayHostReco
   topLayer.setAttribute('popover', 'manual')
   topLayer.className = PROTECTED_TOP_LAYER_CLASS
   const rootEl = createProtectedRootElement()
+  rootEl.addEventListener('keydown', guardRepeatedTrustEnter, { capture: true })
   topLayer.appendChild(rootEl)
   shadowRoot.appendChild(topLayer)
   // Mount as a sibling of <body> so body-level theme CSS (opacity/display/color) cannot touch it.
@@ -171,7 +176,14 @@ function createOverlayHostRecord(surface: ProtectedSurfaceKind): OverlayHostReco
   return { layerId, host, shadowRoot, topLayer, rootEl, cleanupMirror, cleanupRegistry }
 }
 
+function guardRepeatedTrustEnter(event: KeyboardEvent | ReactKeyboardEvent<HTMLElement>): void {
+  if (isRepeatedApprovalEnter(event) || isBareEnterOnModEnterButton(event)) {
+    event.preventDefault()
+  }
+}
+
 function destroyOverlayHostRecord(record: OverlayHostRecord): void {
+  record.rootEl.removeEventListener('keydown', guardRepeatedTrustEnter, { capture: true })
   deactivateTopLayer(record.layerId)
   hideTopLayer(record.topLayer)
   record.cleanupRegistry()
@@ -318,7 +330,7 @@ export function TrustSurface({
   return (
     <TrustSurfaceContext value={of}>
       {of ? (
-        <div data-kettu-trust={of} className="contents">
+        <div data-kettu-trust={of} className="contents" onKeyDownCapture={guardRepeatedTrustEnter}>
           {children}
         </div>
       ) : (
@@ -346,7 +358,11 @@ export function ProtectedSurface({
   if (!isolates) {
     return (
       <TrustSurfaceContext value={surface}>
-        <div data-kettu-trust={surface} className={`kettu-trust ${className ?? ''}`.trim()}>
+        <div
+          data-kettu-trust={surface}
+          className={`kettu-trust ${className ?? ''}`.trim()}
+          onKeyDownCapture={guardRepeatedTrustEnter}
+        >
           {wrapWithScope(scope, children)}
         </div>
       </TrustSurfaceContext>
@@ -389,6 +405,7 @@ function InlineShadowSurface({
       root = createProtectedRootElement()
       shadowRoot.appendChild(root)
     }
+    root.addEventListener('keydown', guardRepeatedTrustEnter, { capture: true })
     const cleanupMirror = attachProtectedShadowMirror(shadowRoot, 'inline', root)
     const cleanupRegistry = registerProtectedSurface({
       shadowRoot,
@@ -399,6 +416,7 @@ function InlineShadowSurface({
     })
     setRootEl(root)
     return () => {
+      root.removeEventListener('keydown', guardRepeatedTrustEnter, { capture: true })
       cleanupRegistry()
       cleanupMirror()
       setRootEl(null)
@@ -545,23 +563,32 @@ function ElevatedInlineSurface({
     document.documentElement.appendChild(topHost)
 
     const cleanupTopMirror = attachProtectedShadowMirror(topShadow, 'overlay', root)
-    const cleanupRegistry = registerProtectedSurface({
-      shadowRoot: topShadow,
-      rootElement: root,
-      placeholder: slotHost,
-      kind: surface,
-      mode: 'inline',
-    })
-
     let visibleRect: RectBox | null = null
     let layerActive = false
     let topLayerShown = false
+    let offscreenHidden = false
+    let hasBeenVisible = false
     let lastFrameWidth = ''
     let lastSpacerHeight = spacer.style.height
     let lastTransform = ''
     let lastClipPath = ''
     let docked = false
     let replayed = false
+
+    const setOffscreenHidden = (hidden: boolean): void => {
+      if (offscreenHidden === hidden) return
+      offscreenHidden = hidden
+      if (!hidden) notifyProtectedSurfaceReveal()
+    }
+
+    const cleanupRegistry = registerProtectedSurface({
+      shadowRoot: topShadow,
+      rootElement: root,
+      placeholder: slotHost,
+      kind: surface,
+      mode: 'inline',
+      isHidden: () => offscreenHidden,
+    })
 
     const readVisibleRect = (): RectBox | null => visibleRect
     const setVisibleRect = (next: RectBox | null): void => {
@@ -627,6 +654,7 @@ function ElevatedInlineSurface({
       if (isPlaceholderSuppressed(slotHost, ownerModalId)) {
         hideElevated()
         dock()
+        setOffscreenHidden(false)
         return
       }
       undock()
@@ -634,6 +662,7 @@ function ElevatedInlineSurface({
       const rect = slotHost.getBoundingClientRect()
       if (rect.width <= 0) {
         hideElevated()
+        if (hasBeenVisible) setOffscreenHidden(true)
         return
       }
       const clips = collectAncestorClipRects(slotHost)
@@ -690,8 +719,10 @@ function ElevatedInlineSurface({
       lastSpacerHeight = reconciled.spacerHeight
       if (!reconciled.geometry.visible) {
         hideElevated()
+        setOffscreenHidden(true)
         return
       }
+      hasBeenVisible = true
       setVisibleRect(reconciled.visibleRect)
 
       // Phase 2: apply DOM writes only when values changed.
@@ -715,6 +746,7 @@ function ElevatedInlineSurface({
         lastClipPath = reconciled.geometry.clipPath
         frame.style.clipPath = reconciled.geometry.clipPath
       }
+      setOffscreenHidden(false)
     }
 
     const onWheel = (event: WheelEvent): void => {
@@ -781,6 +813,7 @@ function ElevatedInlineSurface({
       syncGeometry()
     }
 
+    root.addEventListener('keydown', guardRepeatedTrustEnter, { capture: true })
     frame.addEventListener('wheel', onWheel, { passive: true })
     window.addEventListener('scroll', onScroll, { capture: true, passive: true })
     window.addEventListener('resize', syncGeometry, { passive: true })
@@ -795,13 +828,16 @@ function ElevatedInlineSurface({
 
     // The slot can move without changing size, when something beside it mounts or grows. That
     // resizes a box around it, so its ancestors are watched too.
-    const slotObserver = new ResizeObserver(syncGeometry)
-    for (
-      let box: HTMLElement | null = slotHost;
-      box && box !== document.body;
-      box = box.parentElement
-    ) {
-      slotObserver.observe(box)
+    const slotObserver =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncGeometry) : null
+    if (slotObserver) {
+      for (
+        let box: HTMLElement | null = slotHost;
+        box && box !== document.body;
+        box = box.parentElement
+      ) {
+        slotObserver.observe(box)
+      }
     }
 
     nodesRef.current = { topHost, topLayer, root, frame, spacer, syncGeometry }
@@ -810,6 +846,7 @@ function ElevatedInlineSurface({
 
     return () => {
       if (settleRaf) cancelAnimationFrame(settleRaf)
+      root.removeEventListener('keydown', guardRepeatedTrustEnter, { capture: true })
       frame.removeEventListener('wheel', onWheel)
       window.removeEventListener('scroll', onScroll, { capture: true })
       window.removeEventListener('resize', syncGeometry)
@@ -818,7 +855,7 @@ function ElevatedInlineSurface({
       window.removeEventListener('animationstart', onAnimationStart, { capture: true })
       window.removeEventListener('animationend', onAnimationEnd, { capture: true })
       unsubscribeSuppression()
-      slotObserver.disconnect()
+      slotObserver?.disconnect()
       nodesRef.current = null
       hideElevated()
       if (docked) {
@@ -849,10 +886,12 @@ function ElevatedInlineSurface({
     const content = contentRef.current
     const nodes = nodesRef.current
     if (!portalTarget || !content || !nodes) return
-    const observer = new ResizeObserver(nodes.syncGeometry)
-    observer.observe(content)
+    const observer =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(nodes.syncGeometry) : null
+    observer?.observe(content)
     nodes.syncGeometry()
-    return () => observer.disconnect()
+    notifyProtectedSurfaceReveal()
+    return () => observer?.disconnect()
   }, [portalTarget])
 
   const content = (

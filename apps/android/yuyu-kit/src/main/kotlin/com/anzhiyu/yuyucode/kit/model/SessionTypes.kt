@@ -1353,8 +1353,44 @@ data class AgentStatus(
     val officialDisabled: Boolean? = null,
     /** At least one bound model provider can be used; null when none can or on older hosts. */
     val hasUsableProvider: Boolean? = null,
+    /**
+     * When the account's subscription renews or ends, and whether it has stopped; null for an agent
+     * on no such account and on older hosts. A host that sends it takes `agents.setSubscription`.
+     */
+    val subscription: Subscription? = null,
 ) {
     val shownDetail: String? get() = detailTemplate?.text ?: detail
+
+    @Serializable
+    data class Subscription(
+        /** Null while nothing tells the day and the user set none. */
+        val date: Day? = null,
+        /** Whether it renews by itself on that day. */
+        val renews: Boolean = false,
+        /** [renews] is what the user chose. */
+        val renewsSet: Boolean? = null,
+        /** The vendor refuses requests since the plan ended or a payment is due. */
+        val stopped: Stopped? = null,
+        /** The agent's routines that are on and its Bots, which stop with it; null until counted. */
+        val routines: Int? = null,
+        val bots: Int? = null,
+    ) {
+        @Serializable
+        data class Day(
+            /** `YYYY-MM-DD` where the agent runs. */
+            val day: String,
+            /** `exact` from the vendor's sign-in, `estimated` from when it began, `user` as the user set it. */
+            val source: String,
+            /** When the vendor last checked an exact day, or when the user set theirs, in ms. */
+            val checkedAt: Double? = null,
+            /** The day the vendor last checked, set once that is too long ago to show the day without it. */
+            val asOf: String? = null,
+        )
+
+        /** [at] is when the vendor began to refuse requests, in ms. */
+        @Serializable
+        data class Stopped(val at: Double)
+    }
 
     @Serializable
     data class AuthMethod(val id: String, val type: String, val delegated: Boolean = false)

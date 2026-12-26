@@ -205,6 +205,7 @@ export interface MemoryProject {
 
 export interface MemoryOverview {
   enabled: boolean;
+  botEnabled?: boolean;
   global: MemoryEntry[];
   projects: MemoryProject[];
   importable: number;

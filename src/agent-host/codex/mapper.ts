@@ -38,6 +38,7 @@ import {
   findToolEntryId,
   firstUserMessage,
   messageEntryId,
+  commandInputOf,
   rawInputText,
   repeatsFirstMessage,
   sanitizeModelRetryError,
@@ -1153,8 +1154,15 @@ export class ThreadMapper {
     done: boolean,
   ): void {
     const facts = commandFacts(item.command, item.cwd, item.commandActions)
+    const commandInput = commandInputOf(
+      { command: item.command, cwd: item.cwd },
+      ctx.cwd ?? ctx.thread.session.projectPath,
+      ctx.platform,
+      facts.rawInput ?? null,
+    )
     const changes: ToolChanges = {
       ...facts,
+      ...(commandInput ? { commandInput } : {}),
       status: done ? toolStatus(item.status) : 'in_progress',
     }
     if (done) {
@@ -1218,6 +1226,7 @@ export class ThreadMapper {
       permission: null,
       permissionResult: null,
       ...(changes.rawInput !== undefined ? { rawInput: changes.rawInput } : {}),
+      ...(changes.commandInput ? { commandInput: changes.commandInput } : {}),
       ...(changes.description !== undefined ? { description: changes.description } : {}),
       ...(changes.question !== undefined ? { question: changes.question } : {}),
       ...(changes.planVersion !== undefined ? { planVersion: changes.planVersion } : {}),

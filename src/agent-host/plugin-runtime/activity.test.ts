@@ -2,6 +2,7 @@ import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createRedactor } from '@shared/log/redact'
+import { observeStorageWrites } from '../storage'
 import { tempFolder } from '../testing/temp'
 import {
   ACTIVITY_FILE,
@@ -72,22 +73,26 @@ describe('what a plugin did', () => {
   })
 
   it('is written once for a busy plugin, not at each call', async () => {
-    // Its own timers only: other tests of the same worker may leave some behind.
+    const written = vi.fn()
+    const stop = observeStorageWrites(root, written)
     const set = vi.spyOn(globalThis, 'setTimeout')
     const cleared = vi.spyOn(globalThis, 'clearTimeout')
-    const timers = () =>
-      set.mock.calls.flatMap(([, ms], i) =>
-        ms === ACTIVITY_WRITE_MS ? [set.mock.results[i]?.value as unknown] : [],
-      )
     try {
       const activity = store()
       for (let i = 0; i < 10_000; i++) activity.record(PLUGIN, network('api.example.com'))
-      expect(timers()).toHaveLength(1)
+      // Capture the store's timer before other work in this worker can schedule one.
+      const timers = set.mock.calls.flatMap(([, ms], i) =>
+        ms === ACTIVITY_WRITE_MS ? [set.mock.results[i]!.value as unknown] : [],
+      )
+      expect(timers).toHaveLength(1)
       await expect(stat(file())).rejects.toMatchObject({ code: 'ENOENT' })
       await activity.flush()
-      expect(timers()).toHaveLength(1)
-      expect(cleared).toHaveBeenCalledWith(timers()[0])
+      expect(cleared.mock.calls.map(([timer]) => timer)).toContain(timers[0])
+      expect(written).toHaveBeenCalledExactlyOnceWith({ file: file(), ok: true })
+      await activity.flush()
+      expect(written).toHaveBeenCalledTimes(1)
     } finally {
+      stop()
       set.mockRestore()
       cleared.mockRestore()
     }

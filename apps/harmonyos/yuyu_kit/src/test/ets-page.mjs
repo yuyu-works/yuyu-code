@@ -112,7 +112,7 @@ function plain(source) {
   const code = blankComments(source);
   const edits = [];
   // A builder's own declaration has the same shape, so it is left out.
-  for (const found of code.matchAll(/(?<!@Builder\s+(?:private\s+|function\s+)?)\b[A-Z]\w*\(/g)) {
+  for (const found of code.matchAll(/(?<!@Builder\s+(?:private\s+|(?:export\s+)?function\s+)?)\b[A-Z]\w*\(/g)) {
     const end = closing(code, found.index + found[0].length - 1);
     const open = end + 1 + /^\s*/.exec(code.slice(end + 1))[0].length;
     if (code[open] === '{') edits.push([open, open, '.$(() => '], [closing(code, open) + 1, closing(code, open) + 1, ')']);
@@ -161,6 +161,11 @@ export function load(path, parts = {}, stored = {}) {
   const missing = [...new Set(code.match(/(?<![.\w])[A-Z]\w*/g))]
     .filter((name) => !declared.includes(name) && !(name in parts) && !(name in globalThis));
   const scope = { ...parts, component: component(stored), builder, forEach, ...Object.fromEntries(missing.map((name) => [name, builtIn(name)])) };
+  if (code.includes('showAppAlert(') && !declared.includes('showAppAlert') && !scope.showAppAlert) {
+    const securityLock = parts.securityLock?.snapshot ? parts.securityLock : { snapshot: () => ({ locked: false }) };
+    const backSteps = parts.backSteps ?? { notifyCover() {} };
+    scope.showAppAlert = load('state/AppAlert.ets', { securityLock, backSteps }).showAppAlert;
+  }
   for (const name of declared) delete scope[name];
   return new Function(...Object.keys(scope), `${code}\nreturn { ${declared.join(', ')} };`)(...Object.values(scope));
 }
@@ -278,3 +283,9 @@ export const sheetsIn = () => readdirSync(ets, { recursive: true }).filter((file
     return { file, content: /,\s*this\.(\w+)/.exec(sheet)[1], options: sheet };
   });
 });
+
+/** The live child, including state initialized by its actual parent and aboutToAppear. */
+export function mountedComponent(page, component) {
+  draw(page);
+  return [...mounted.get(page).values()].find(child => child instanceof component.struct);
+}

@@ -4,11 +4,13 @@
 // - ThreadSessionMessageCard (`session_message` / `FromSession`: SubagentInstructions, ReportLine, QuotedMessage)
 // - ThreadCarriedRefsView (`ref` / carried `audio`, `video`, `link` with SiteIconBadge, `image`, surface pills)
 
+import { GitHubReferenceChip } from './GitHubReferenceChip';
 import { pasteboard } from '@kit.BasicServicesKit';
 import {
   canonicalMediaFileKey,
   mediaCarriedSourceKey,
   mediaDisplayName,
+  parseGitHubReference,
 } from '@yuyu/kit';
 import type {
   ArtifactSummary,
@@ -364,7 +366,7 @@ export struct ThreadGitLine {
   @Prop palette: ThemePalette;
   @Prop language: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
-  onOpenPullRequestUrl?: (url: string) => void;
+  threadRefs?: ThreadRefDirectory;
 
   private zh(): boolean {
     return this.language === 'zh-CN';
@@ -374,11 +376,6 @@ export struct ThreadGitLine {
     const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, oid);
     void pasteboard.getSystemPasteboard().setData(data);
     showAppToast(this.zh() ? '已复制提交 ID' : 'Commit ID copied', 'copy');
-  }
-
-  private prNumberFromUrl(url: string): string {
-    const match = /\/pull\/(\d+)/.exec(url);
-    return match !== null ? `#${match[1]}` : url;
   }
 
   build() {
@@ -455,33 +452,14 @@ export struct ThreadGitLine {
               .fontColor(this.palette.threadMuted);
           }
           .alignItems(VerticalAlign.Center);
-          if ((this.entry.url ?? '').length > 0) {
-            Row({ space: 6 }) {
-              YuyuIcon({ icon: 'pr', iconSize: 14, tint: this.palette.success });
-              Text(this.prNumberFromUrl(this.entry.url ?? ''))
-                .fontSize(scaledFont(13, this.textSizeIndex))
-                .fontWeight(600)
-                .fontColor(this.palette.control)
-                .decoration({ type: TextDecorationType.Underline, color: this.palette.control });
-              Text(this.entry.url ?? '')
-                .fontSize(scaledFont(12, this.textSizeIndex))
-                .fontColor(this.palette.ink3)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .layoutWeight(1);
-            }
-            .padding({ left: 18, top: 4, bottom: 4, right: 10 })
-            .borderRadius(10)
-            .backgroundColor(this.palette.subtle)
-            .onClick((): void => {
-              const targetUrl = this.entry.url ?? '';
-              if (this.onOpenPullRequestUrl !== undefined) {
-                this.onOpenPullRequestUrl(targetUrl);
-              } else if (targetUrl.length > 0) {
-                askLinkConfirmation(targetUrl);
-              }
-            });
-          }
+          GitHubReferenceChip({
+            references: this.threadRefs?.github,
+            reference: parseGitHubReference(this.entry.url ?? ''),
+            palette: this.palette,
+            language: this.language,
+            textSizeIndex: this.textSizeIndex,
+            fallback: true,
+          });
         }
         .alignItems(HorizontalAlign.Start)
         .width('100%');

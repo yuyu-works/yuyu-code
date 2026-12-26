@@ -5,20 +5,27 @@ import { image } from '@kit.ImageKit';
 import {
   basenameOfPath,
   hasUnnamedArtifact,
+  gitHubReferencesIn,
+  linkGitHubMentions,
+  parseGitHubReference,
   placeThreadRefs,
   splitFileLineSuffix,
   splitMathErrorSource,
+  threadRefRanges,
   threadRefTargetOf,
   tokenizeCodeLine,
   unnamedArtifactId,
 } from '@yuyu/kit';
 import type {
+  GitHubReference,
+  InlineMathForm,
   MarkdownAlertKind,
   MarkdownBlock,
   MarkdownSpan,
   SyntaxToken,
   TableAlign,
   ThreadRefPart,
+  ThreadRefRange,
 } from '@yuyu/kit';
 import { ARTIFACT_TITLES_REVISION_KEY, artifactTitles } from '../state/ArtifactTitles';
 import {
@@ -42,11 +49,12 @@ import {
 } from '../theme/Typography';
 import type { AppLanguage } from '../theme/Strings';
 import { sessionStrings } from '../theme/SessionStrings';
+import { GitHubReferenceChip } from './GitHubReferenceChip';
 import { YuyuIcon } from './YuyuIcon';
 import { askLinkConfirmation } from './LinkConfirmationSheet';
 import { RichBlockWebView } from './RichBlockWebView';
+import { RunningThreadRefs, runningMarkPlaceholder } from './RunningThreadRefs';
 import { NO_THREAD_REF_PRESS, ThreadRefPress, threadRefMarkImage } from './ThreadRefViews';
-import type { ThreadRefRange } from './ThreadRefViews';
 
 const CODE_COLLAPSE_THRESHOLD = 20;
 const CODE_PREVIEW_LINES = 7;
@@ -221,9 +229,6 @@ struct MarkdownCode {
   }
 }
 
-// How many characters ArkUI counts for a symbol in a text.
-const SYMBOL_SPAN_LENGTH = 2;
-
 @Component
 export struct MarkdownText {
   @Prop @Watch('onBlocks') blocks: MarkdownBlock[] = [];
@@ -246,6 +251,10 @@ export struct MarkdownText {
   /** Finds the sessions and Bot requests a reply names; absent where the text is in no thread. */
   threadRefs?: ThreadRefDirectory;
   @State private threadRefTick: number = 0;
+  @State private githubRefs: GitHubReference[] = [];
+  @State private githubVisible: boolean = false;
+  private stopRepository?: () => void;
+  private linkedSpans = new WeakMap<MarkdownSpan[], MarkdownSpan[]>();
   private namesThreadRefs: boolean = false;
   private threadRefToken: string = '';
   private threadRefPresses: Map<string, ThreadRefPress> = new Map();
@@ -298,16 +307,27 @@ export struct MarkdownText {
 
   private refPartKey(part: ThreadRefPart, text: string): string {
     const view = part.view;
-    return `|${part.role}:${part.target.id}:${view?.mark ?? ''}:${view?.spoken ?? ''}:${view?.dim === true ? 'd' : ''}:${view?.title ?? ''}:${text}`;
+    const layout = part.role === 'mark' && view?.mark === 'running'
+      ? `|${this.textSizeIndex}:${this.artifactTitlesRev}:${this.threadRefs?.reduceMotion}` : '';
+    return `${layout}|${part.role}:${part.target.id}:${view?.mark ?? ''}:${view?.spoken ?? ''}:${view?.dim === true ? 'd' : ''}:${view?.title ?? ''}:${text}`;
   }
 
   private placed(spans: MarkdownSpan[]): MarkdownSpan[] {
-    return placeThreadRefs(spans, this.threadRefs);
+    const github = this.threadRefs?.github;
+    if (!github) return placeThreadRefs(spans, this.threadRefs);
+    let linked = this.linkedSpans.get(spans);
+    if (linked === undefined) {
+      linked = linkGitHubMentions(spans, github.repository);
+      this.linkedSpans.set(spans, linked);
+    }
+    return placeThreadRefs(linked, this.threadRefs);
   }
 
-  private namesListedRef(spans: MarkdownSpan[]): boolean {
+  private namesListedRef(spans: MarkdownSpan[], runningOnly: boolean = false): boolean {
     return this.threadRefs !== undefined &&
-      this.placed(spans).some((span: MarkdownSpan): boolean => span.threadRef?.view !== undefined);
+      this.placed(spans).some((span: MarkdownSpan): boolean => runningOnly
+        ? span.threadRef?.role === 'mark' && span.threadRef.view?.mark === 'running'
+        : span.threadRef?.view !== undefined);
   }
 
   /** A paragraph's words with each reference's status before its title, in reading order. */
@@ -331,25 +351,11 @@ export struct MarkdownText {
 
   /** Where the references are in the text `Inline` draws, counted as it draws each span. */
   private refRanges(spans: MarkdownSpan[], font: number, bold: boolean, muted: boolean): ThreadRefRange[] {
-    const ranges: ThreadRefRange[] = [];
-    let at = 0;
-    for (const span of this.placed(spans)) {
-      const part = span.threadRef;
-      let length = span.style === 'link' ? this.linkText(span).length : span.text.length;
-      if (part?.role === 'mark') length = 1; // The image.
-      else if (span.style === 'code' && span.inlineMath === true) {
-        if (this.inlineMathPixelMap(span, font, bold, muted) !== undefined) length = 1;
-        else if (!this.inlineMathIsParseError(span, font, bold, muted)) length += 2;
-      } else if (span.style === 'code') length += 2;
-      else if (span.style === 'link') length += SYMBOL_SPAN_LENGTH + 1;
-      if (part?.view !== undefined) {
-        const last = ranges[ranges.length - 1];
-        if (part.role !== 'mark' && last !== undefined && last.end === at) last.end = at + length;
-        else ranges.push({ start: at, end: at + length, target: part.target });
-      }
-      at += length;
-    }
-    return ranges;
+    return threadRefRanges(this.placed(spans), (span: MarkdownSpan): string => this.linkText(span),
+      (span: MarkdownSpan): InlineMathForm => {
+        if (this.inlineMathPixelMap(span, font, bold, muted) !== undefined) return 'image';
+        return this.inlineMathIsParseError(span, font, bold, muted) ? 'error' : 'padded';
+      });
   }
 
   private refMarkSize(font: number): number {
@@ -378,6 +384,7 @@ export struct MarkdownText {
   }
 
   aboutToDisappear(): void {
+    this.stopRepository?.();
     this.setNeedsArtifactTitles(false);
     if (this.namesThreadRefs) this.threadRefs?.unsubscribe(this.onThreadRefsChanged);
     if (this.retainedMathKeys.length > 0) {
@@ -389,7 +396,20 @@ export struct MarkdownText {
   private onBlocks(): void {
     this.syncInlineMath();
     this.setNeedsArtifactTitles(hasUnnamedArtifact(this.blocks));
+    this.stopRepository?.();
+    const github = this.threadRefs?.github;
+    if (!github) {
+      this.syncThreadRefs();
+      return;
+    }
+    const refresh = (): void => {
+      this.linkedSpans = new WeakMap<MarkdownSpan[], MarkdownSpan[]>();
+      this.githubRefs = gitHubReferencesIn(this.blocks, github.repository);
+      this.threadRefTick++;
+    };
+    refresh();
     this.syncThreadRefs();
+    this.stopRepository = github.onRepository(refresh);
   }
 
   private setNeedsArtifactTitles(needed: boolean): void {
@@ -570,6 +590,13 @@ export struct MarkdownText {
       }
       return;
     }
+    const github = this.threadRefs?.github;
+    const ref = parseGitHubReference(span.url ?? '');
+    if (github && ref && github.lookup(ref)) {
+      github.onOpen(ref.href);
+      return;
+    }
+    if (!ref && this.threadRefs?.onPluginLink?.(span.url ?? '')) return;
     this.openExternalUrl(span.url ?? '');
   }
 
@@ -654,7 +681,9 @@ export struct MarkdownText {
   private blockRenderKey(block: MarkdownBlock, index: number): string {
     const prevKind = index > 0 ? this.blocks[index - 1].kind : 'none';
     const base = block.renderKey ?? `${index}:${block.kind}`;
-    const mathTok = this.blockMathStatusToken(block) + this.blockRefToken(block);
+    const repo = this.threadRefs?.github?.repository;
+    const mathTok = this.blockMathStatusToken(block) + this.blockRefToken(block) +
+      (repo ? '|' + repo.owner + '/' + repo.repo : '');
     return `${prevKind}|${this.user ? 'u' : this.readingFont}|${base}${mathTok}`;
   }
 
@@ -736,12 +765,29 @@ export struct MarkdownText {
     maxMathWidthVp: number = 300,
     textKey: string = '',
   ) {
+    if (this.namesThreadRefs && this.namesListedRef(spans, true)) {
+      RunningThreadRefs({
+        press: this.refPress(textKey, spans, font, bold, muted),
+        color: this.palette.fox,
+        sizeFp: this.refMarkSize(font),
+        reduceMotion: this.threadRefs?.reduceMotion ?? false,
+      }) {
+        this.InlineText(spans, font, bold, muted, struck, maxMathWidthVp, textKey);
+      }
+    } else {
+      this.InlineText(spans, font, bold, muted, struck, maxMathWidthVp, textKey);
+    }
+  }
+
+  @Builder
+  private InlineText(spans: MarkdownSpan[], font: number, bold: boolean, muted: boolean,
+    struck: boolean, maxMathWidthVp: number, textKey: string) {
     Text(undefined, this.namesListedRef(spans)
       ? { controller: this.refPress(textKey, spans, font, bold, muted).controller } : undefined) {
       ForEach(this.placed(spans), (span: MarkdownSpan) => {
         if (span.threadRef?.role === 'mark') {
-          ImageSpan(threadRefMarkImage(span.threadRef.view?.mark ?? 'idle',
-            this.getUIContext().fp2px(this.refMarkSize(font)), this.palette))
+          ImageSpan(span.threadRef.view?.mark === 'running' ? runningMarkPlaceholder() :
+            threadRefMarkImage(span.threadRef.view?.mark ?? 'idle', this.getUIContext().fp2px(this.refMarkSize(font)), this.palette))
             .width(`${this.refMarkSize(font)}fp`)
             .height(`${this.refMarkSize(font)}fp`)
             .objectFit(ImageFit.Contain)
@@ -1086,8 +1132,15 @@ export struct MarkdownText {
           }
         });
       }, (block: MarkdownBlock, index: number): string => this.blockRenderKey(block, index));
+      ForEach(this.githubRefs, (ref: GitHubReference) => {
+        GitHubReferenceChip({
+          reference: ref, references: this.threadRefs?.github, visible: this.githubVisible,
+          language: this.language, palette: this.palette, textSizeIndex: this.textSizeIndex,
+        });
+      }, (ref: GitHubReference): string => ref.href);
     }
     .alignItems(HorizontalAlign.Start)
-    .width(this.user ? 'auto' : '100%');
+    .width(this.user ? 'auto' : '100%')
+    .onVisibleAreaChange([0], (visible: boolean): void => { this.githubVisible = visible; });
   }
 }

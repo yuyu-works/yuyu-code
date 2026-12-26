@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { mergeComposerCommands } from '../main/ets/state/ComposerInput.ts';
 import * as botHelpers from '../main/ets/state/BotHelpers.ts';
 import * as swarmProtocol from '../main/ets/state/SwarmProtocol.ts';
 import { firstMessageDraftId } from '../main/ets/state/ComposerDrafts.ts';
@@ -146,7 +147,7 @@ function loadHarness() {
   ]) {
     Object.assign(parts, load(path, parts));
   }
-  const detailParts = { ...parts };
+  const detailParts = { ...parts, mergeComposerCommands };
   const { SessionDetailPage: RealSessionDetailPage } = load('pages/SessionDetailPage.ets', detailParts);
   return { parts, RealSessionDetailPage, getLastSessionProps: () => lastSessionProps };
 }

@@ -634,6 +634,7 @@ suspend fun HostClient.answerBotMemoryProposal(
     sessionId: String,
     entryId: String,
     remember: Boolean,
+    digest: String? = null,
 ) {
     send(
         "bots.answerMemoryProposal",
@@ -642,6 +643,7 @@ suspend fun HostClient.answerBotMemoryProposal(
             put("sessionId", sessionId)
             put("entryId", entryId)
             put("decision", if (remember) "remember" else "skip")
+            if (remember && digest != null) put("digest", digest)
         },
     )
 }

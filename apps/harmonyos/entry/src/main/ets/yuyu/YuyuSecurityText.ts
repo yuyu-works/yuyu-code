@@ -2,6 +2,7 @@
 // Upstream's Strings.ets is replaced verbatim on sync, so Yuyu-only keys live here.
 
 export interface YuyuSecurityStrings {
+  statusUnknown: string;
   sensitiveActions: string;
   confirmApprovals: string;
   confirmFullAccess: string;
@@ -9,11 +10,13 @@ export interface YuyuSecurityStrings {
   promptChangeSecurity: string;
   promptAllow: string;
   verificationRequired: string;
+  unlockFirst: string;
   promptChangeAutoLock: string;
   promptChangePinFallback: string;
 }
 
 const EN: YuyuSecurityStrings = {
+  statusUnknown: 'Temporarily unavailable',
   sensitiveActions: 'Sensitive actions',
   confirmApprovals: 'Require verification to allow a request',
   confirmFullAccess: 'Require verification for Full access',
@@ -21,11 +24,13 @@ const EN: YuyuSecurityStrings = {
   promptChangeSecurity: 'Confirm security change',
   promptAllow: "Allow the agent's request",
   verificationRequired: 'Verify your identity to allow this request.',
+  unlockFirst: 'Unlock the app to continue.',
   promptChangeAutoLock: 'Verify to change auto-lock delay',
   promptChangePinFallback: 'Verify to change device passcode fallback',
 };
 
 const ZH: YuyuSecurityStrings = {
+  statusUnknown: '暂时无法查询',
   sensitiveActions: '敏感授权确认',
   confirmApprovals: '允许权限请求前需要验证',
   confirmFullAccess: '切换至「完全访问」前需要验证',
@@ -33,6 +38,7 @@ const ZH: YuyuSecurityStrings = {
   promptChangeSecurity: '确认安全设置变更',
   promptAllow: '允许智能体的请求',
   verificationRequired: '请验证身份以允许此请求。',
+  unlockFirst: '请先解锁应用。',
   promptChangeAutoLock: '验证身份以更改自动锁定延迟',
   promptChangePinFallback: '验证身份以更改锁屏密码回退设置',
 };

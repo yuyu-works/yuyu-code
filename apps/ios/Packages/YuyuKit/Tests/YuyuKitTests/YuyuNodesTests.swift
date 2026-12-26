@@ -250,6 +250,33 @@ private func hostRelay(_ main: String) -> HostRelay { HostRelay(id: "aaaaaaaaaaa
     #expect(cloud.state.withLock { $0.exchanges } == 2)
   }
 
+  @Test func dialsAColdRegionOnlyWithItsNewNodeToken() async throws {
+    let cloud = FakeCloud()
+    let service = try await cloud.running()
+    await service.setForeground(false)
+    let setup = await Setup(addresses: [])
+    var known = setup.known
+    let relay = hostRelay(cloud.main)
+    known.relay = relay
+    await service.hostRegions(known.id, message: message("relay.regions", file.lists.response, ["jp-1"]))
+    let node = try #require(await service.snapshot.regions.first { $0.id == "jp-1" })
+    cloud.clock.withLock { $0 += 7200 }
+
+    let relays = FakeRelays()
+    relays.online(relay.id, host: setup.host)
+    relays.set(.down, for: cloud.main)
+    let access = RemoteChannel.RelayAccess(
+      main: cloud.main, token: { await service.token(refused: $0) }, regions: service, open: relays.open)
+    let channel = RemoteChannel(
+      host: known, client: ClientInfo(version: "1.0.0", platform: "ios"), deviceKey: { setup.device },
+      relay: access, account: { "account-a" }, timing: fastTiming)
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+    #expect(relays.connects.map(\.origin) == [node.origin])
+    #expect(relays.connects.map(\.token) == [nodeToken("jp-1")])
+    await channel.stop()
+  }
+
   @Test func leavesSponsorNodesOutWhenOnlyOfficialOnesMayBeUsed() async throws {
     let cloud = FakeCloud()
     let service = try await cloud.running()
@@ -347,7 +374,7 @@ private func hostRelay(_ main: String) -> HostRelay { HostRelay(id: "aaaaaaaaaaa
     #expect(desktop.endpoints.isEmpty)
     // The ordinary node is asked along with the others of its tier, not once they have failed.
     let result = try await Relay.dial(
-      relays: priority, id: relay.id, token: "kr1.1", timeout: .seconds(5), mode: .priority,
+      relays: priority, id: relay.id, token: { "kr1.1" }, timeout: .seconds(5), mode: .priority,
       tierStagger: .seconds(4),
       open: { url, _ in AnsweringSocket(after: url.host() == "192.0.2.1" ? .zero : .seconds(3), refusing: nil) })
     guard case .joined(_, let winner) = result else {
@@ -578,6 +605,40 @@ private func hostRelay(_ main: String) -> HostRelay { HostRelay(id: "aaaaaaaaaaa
     #expect(first(60) == "s-1")
   }
 
+  @Test(arguments: [80, 60])
+  func ranksASponsorWhileWaitingForANewRelayToken(rtt: Int) async throws {
+    let cloud = FakeCloud()
+    let sponsor = "https://192.0.2.1:24443"
+    let sponsors = try cloud.sponsors(pro: true, otherPool: "sponsor")
+    var response = try #require(file.lists.response.objectValue)
+    response["sponsors"] = sponsors
+    cloud.state.withLock {
+      $0.answer = .object(response)
+      $0.pings = [sponsor: rtt, cloud.main: 100]
+    }
+    let service = try await cloud.running()
+    await service.hostRegions(host, message: message("relay.regions", file.lists.response, ["main"]))
+    await service.hostSponsors(host, message: message("relay.sponsors", sponsors, ["s-1a2b3c4d"]))
+    try await waitFor {
+      let times = await service.snapshot.roundTrips
+      return times[cloud.main] == 100 && times[sponsor] == rtt
+    }
+    await service.setForeground(false)
+    cloud.clock.withLock { $0 += 7200 }
+
+    let plan = await service.rankedPlan(
+      for: host, hostRelay: hostRelay(cloud.main), includeOfficial: true, awaitingToken: true)
+    let expected = rtt == 80 ? [cloud.main, sponsor] : [sponsor, cloud.main]
+    #expect(plan.endpoints.map(\.origin) == expected)
+    let node = try #require(plan.endpoints.first { $0.origin == sponsor })
+    #expect(node.isSponsor)
+    #expect(node.proPool == .sponsor)
+    #expect(node.token == nil)
+    #expect(await service.authorizedForDial(node) == nil)
+    _ = await service.token(refused: nil)
+    #expect(await service.authorizedForDial(node)?.token == nodeToken("s-1a2b3c4d"))
+  }
+
   @Test func anOfficialNodeOfTheSameTierIsAskedBeforeASponsor() async throws {
     let relays = FakeRelays()
     let opened = Mutex<[String]>([])
@@ -589,12 +650,52 @@ private func hostRelay(_ main: String) -> HostRelay { HostRelay(id: "aaaaaaaaaaa
       return endpoint
     }
     _ = try await Relay.dial(
-      relays: endpoints, id: "aaaaaaaaaaaaaaaaaaaaaaaaaa", token: "kr1.1", timeout: .seconds(2), mode: .priority,
+      relays: endpoints, id: "aaaaaaaaaaaaaaaaaaaaaaaaaa", token: { "kr1.1" }, timeout: .seconds(2), mode: .priority,
       open: { url, pin in
         opened.withLock { $0.append(url.host() ?? "") }
         return try relays.open(url, pin)
       })
     #expect(opened.withLock { $0 } == ["jp-1.example.com", "s-1.example.com"])
+  }
+
+  @Test func anOfficialNodeOpensBeforeASponsorWhenBothWaitForTheToken() async throws {
+    let service = Latch()
+    service.shut()
+    defer { service.open() }
+    let starts = Mutex(0)
+    let opened = Mutex<[(host: String, at: ContinuousClock.Instant)]>([])
+    let relays = FakeRelays()
+    let endpoints = ["https://s-1.example.com", "https://jp-1.example.com"].enumerated().map { index, origin in
+      relays.set(.refusing(4404), for: origin)
+      var endpoint = RelayEndpoint(origin: origin)
+      endpoint.isSponsor = index == 0
+      return endpoint
+    }
+    let dial = Task {
+      try await Relay.dial(
+        relays: endpoints, id: "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+        token: {
+          await service.pass()
+          return "kr1.1"
+        }, timeout: .seconds(2), stagger: .zero, mode: .auto,
+        allowed: {
+          starts.withLock { $0 += 1 }
+          return true
+        },
+        open: { url, pin in
+          opened.withLock { $0.append((url.host() ?? "", .now)) }
+          return try relays.open(url, pin)
+        })
+    }
+    // Each attempt checks permission once before awaiting the shared lookup.
+    try await waitFor { service.held == 1 && starts.withLock { $0 } == 2 }
+    let released = ContinuousClock.now
+    service.open()
+    _ = try await dial.value
+    let attempts = opened.withLock { $0 }
+    #expect(attempts.map(\.host) == ["jp-1.example.com", "s-1.example.com"])
+    let sponsor = try #require(attempts.first { $0.host == "s-1.example.com" })
+    #expect(sponsor.at - released >= Relay.sponsorStartDelay)
   }
 
   @Test(arguments: [false, true])
@@ -610,7 +711,7 @@ private func hostRelay(_ main: String) -> HostRelay { HostRelay(id: "aaaaaaaaaaa
       return endpoint
     }
     _ = try await Relay.dial(
-      relays: endpoints, id: "aaaaaaaaaaaaaaaaaaaaaaaaaa", token: "kr1.1", timeout: .seconds(2), mode: .priority,
+      relays: endpoints, id: "aaaaaaaaaaaaaaaaaaaaaaaaaa", token: { "kr1.1" }, timeout: .seconds(2), mode: .priority,
       open: { url, pin in
         opened.withLock { $0.append(url.host() ?? "") }
         return try relays.open(url, pin)
@@ -701,7 +802,7 @@ private func hostRelay(_ main: String) -> HostRelay { HostRelay(id: "aaaaaaaaaaa
       #expect(relays.count > 2)
       let joined = { (refuses: Bool) async throws -> String? in
         let result = try await Relay.dial(
-          relays: relays, id: relay.id, token: "kr1.1", timeout: .seconds(5), mode: .priority,
+          relays: relays, id: relay.id, token: { "kr1.1" }, timeout: .seconds(5), mode: .priority,
           tierStagger: .seconds(4),
           open: { url, _ in
             let slow = URL(string: picked.origin)?.host() == url.host()
@@ -727,7 +828,7 @@ private func hostRelay(_ main: String) -> HostRelay { HostRelay(id: "aaaaaaaaaaa
       endpoint.token = nodeToken("jp-1")
       let seen = Mutex<[RelayAttempt]>([])
       let result = try await Relay.dial(
-        relays: [endpoint], id: "aaaaaaaaaaaaaaaaaaaaaaaaaa", token: "kr1.1", timeout: .seconds(2),
+        relays: [endpoint], id: "aaaaaaaaaaaaaaaaaaaaaaaaaa", token: { "kr1.1" }, timeout: .seconds(2),
         stagger: .milliseconds(20), open: relays.open, attempted: { _, attempt in seen.withLock { $0.append(attempt) } }
       )
       guard case .offline = result else {

@@ -17,6 +17,7 @@ function isCards(event: SyntheticEvent<HTMLElement>): boolean {
 export function opensOnPress(
   open: (event: MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>) => void,
   role = 'button',
+  options?: { ignoreEnter?: boolean },
 ) {
   return {
     role,
@@ -27,6 +28,7 @@ export function opensOnPress(
     onKeyDown: (event: KeyboardEvent<HTMLElement>) => {
       if (event.target !== event.currentTarget) return
       if (event.key !== 'Enter' && event.key !== ' ') return
+      if (event.key === 'Enter' && options?.ignoreEnter) return
       event.preventDefault()
       open(event)
     },

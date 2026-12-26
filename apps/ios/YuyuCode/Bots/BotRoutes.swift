@@ -387,7 +387,7 @@ enum BotV2Labels {
     case "pr-reviewer":
       """
       # Role
-      Inspect diffs and pull requests with read-only discipline. Flag correctness bugs, concurrency issues, and missing tests concisely.
+      Review diffs and pull requests without editing files. Include this constraint in review prompts and omit mode unless the user specifies one. Flag correctness bugs, concurrency issues, and missing tests concisely.
       """
     case "ci-oncall":
       """

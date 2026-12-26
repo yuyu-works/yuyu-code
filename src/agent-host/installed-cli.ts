@@ -13,6 +13,7 @@ import {
 } from '@shared/agent-host'
 import type { Platform } from '@shared/platform'
 import { programFailure, runProgram, type ProgramOptions, type ProgramRun } from './adapter-install'
+import { wingetPackageFolder } from './binary-install'
 import { failureDetails } from './failure-output'
 import { codexBinary, npmCodexEnv } from './codex-binary'
 import { isDesktopAppBinary } from './desktop-app-binary'
@@ -487,8 +488,7 @@ function isWindowsProgram(file: string): boolean {
  */
 function wingetProgram(env: Env, id: string, name: string): string[] {
   const local = getEnv(env, 'LOCALAPPDATA', 'win32')
-  const folder = `${id}_Microsoft.Winget.Source_8wekyb3d8bbwe`
-  return local ? [path.win32.join(local, 'Microsoft', 'WinGet', 'Packages', folder, name)] : []
+  return local ? [path.win32.join(wingetPackageFolder(local, id), name)] : []
 }
 
 /** `~/.local/bin/<command>` off Windows, from the home folder the environment names. */

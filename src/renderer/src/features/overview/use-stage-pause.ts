@@ -8,12 +8,12 @@ import {
   reminderKey,
   suggestionKey,
 } from '@renderer/lib/own-answers'
-import { answerKeyOf } from '@renderer/features/session/use-waiting-pause'
+import { answerKeyOf, waitingEntryRevision } from '@renderer/features/session/use-waiting-pause'
 import type { InboxRequestItem } from './inbox-model'
 
 /** What the reading stage shows; only `item` holds a request to answer. */
 export type StageShown =
-  | { kind: 'item'; key: string; answerKey: string | null; title: string }
+  | { kind: 'item'; key: string; answerKey: string | null; title: string; revision?: string | null }
   /** A session whose requests are still being read. */
   | { kind: 'loading'; key: string }
   /** The requests picked to answer together. */
@@ -45,7 +45,8 @@ export function stageItem(entry: StageItem): StageShown {
     case 'blocking': {
       const { item } = entry
       if (item.source === 'loading') return { kind: 'loading', key }
-      return { kind: 'item', key, answerKey: blockingAnswerKey(item), title: item.title }
+      const revision = item.source === 'entry' ? waitingEntryRevision(item.entry) : null
+      return { kind: 'item', key, answerKey: blockingAnswerKey(item), title: item.title, revision }
     }
     case 'bot_delivery': {
       const { id, title, delivery } = entry.request
@@ -66,7 +67,7 @@ const idOf = (shown: StageShown | null): string | null =>
     : shown.kind === 'batch'
       ? 'batch'
       : shown.kind === 'item'
-        ? `item:${shown.key}:${shown.answerKey}`
+        ? `item:${shown.key}:${shown.answerKey}:${shown.revision ?? ''}`
         : `${shown.kind}:${shown.key}`
 
 /**
@@ -110,8 +111,12 @@ export function useStagePause({
       return
     }
     if (from.shown.kind === 'item') {
+      const mutated =
+        shown.kind === 'item' &&
+        from.shown.key === shown.key &&
+        from.shown.revision !== shown.revision
       const { answerKey } = from.shown
-      left.current = !busy && (answerKey === null || !isOwnAnswer(answerKey))
+      left.current = mutated || (!busy && (answerKey === null || !isOwnAnswer(answerKey)))
     } else if (from.shown.kind === 'batch') {
       left.current = !busy
     }

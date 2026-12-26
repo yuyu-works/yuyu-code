@@ -1135,6 +1135,162 @@ describe('BotManager & BotTools', () => {
     expect(settled.at(-1)).toMatchObject({ kind: 'failed', reason: 'handle_taken', handle: 'late' })
   })
 
+  it('computes widerGrantIndices on update_bot via BotManager.enrichCreateProposal', async () => {
+    const proposer = await manager.create({
+      name: 'Reader',
+      handle: 'reader',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/repo-a', level: 'read' }],
+    })
+    const target = await manager.create({
+      name: 'Worker',
+      handle: 'worker',
+      agentId: 'claude-code',
+      grants: [],
+    })
+    const mainSessionId = await manager.ensureMainSession(proposer.id)
+    const asks: BotAsk[] = []
+    let resolveCard: ((answer: BotAnswer) => void) | null = null
+    const tools = new BotTools({
+      list: () => manager.list(),
+      get: (id) => manager.get(id),
+      findByHandle: () => null,
+      create: (d) => manager.create(d),
+      update: (id, c) => manager.update(id, c),
+      delete: (id) => manager.delete(id),
+      workOf: (id) => manager.workOf(id),
+      handoff: (p) => manager.handoff(p),
+      countSessions: (id) => manager.countSessions(id),
+      allowAgentHandoff: () => true,
+      createProposer: (sessionId, grants) => manager.enrichCreateProposal({ sessionId, grants }),
+      botIdOfSession: (sid) => manager.botIdOfMainSession(sid),
+      sessionAgent: () => 'claude-code',
+      agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+      ask: (_sid, ask) => {
+        asks.push(ask)
+        return {
+          entryId: `card-${asks.length}`,
+          answer: new Promise<BotAnswer>((resolve) => {
+            resolveCard = resolve
+          }),
+        }
+      },
+      settle: () => {},
+    })
+
+    // Proposing one covered grant (repo-a:read) and one wider grant (repo-b:write) marks index 1.
+    const caller = { sessionId: mainSessionId, project: '/Users/dev' }
+    const updatePromise = tools.call(caller, UPDATE_BOT, {
+      bot: target.id,
+      grants: [
+        { kind: 'project', hostId: null, path: '/Users/dev/repo-a', level: 'read' },
+        { kind: 'project', hostId: null, path: '/Users/dev/repo-b', level: 'write' },
+      ],
+    })
+    await vi.waitFor(() => expect(asks).toHaveLength(1))
+    expect(asks[0]!.proposer).toMatchObject({
+      botId: proposer.id,
+      botName: 'Reader',
+      widerGrantIndices: [1],
+    })
+    expect(asks[0]!.proposer).not.toHaveProperty('createdBy')
+    resolveCard!({ decision: 'decline' })
+    await updatePromise
+
+    // Proposing only grants already held by the proposer omits widerGrantIndices.
+    const narrowPromise = tools.call(caller, UPDATE_BOT, {
+      bot: target.id,
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/repo-a', level: 'read' }],
+    })
+    await vi.waitFor(() => expect(asks).toHaveLength(2))
+    expect(asks[1]!.proposer?.widerGrantIndices).toBeUndefined()
+    resolveCard!({ decision: 'decline' })
+    await narrowPromise
+  })
+
+  it('excludes unchanged and downgraded existing grants from widerGrantIndices on update_bot', async () => {
+    const proposer = await manager.create({
+      name: 'Reader',
+      handle: 'reader-narrow',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/docs', level: 'read' }],
+    })
+    const target = await manager.create({
+      name: 'Worker',
+      handle: 'worker-existing',
+      agentId: 'claude-code',
+      grants: [
+        { kind: 'project', hostId: null, path: '/Users/dev/prod', level: 'full' },
+        { kind: 'project', hostId: null, path: '/Users/dev/app', level: 'write' },
+        { kind: 'project', hostId: null, path: '/Users/dev/raise', level: 'read' },
+        { kind: 'ssh', serverId: 'srv-1', level: 'exec' },
+        { kind: 'mcp_tool', server: 'github', tool: 'list_issues' },
+      ],
+    })
+    const mainSessionId = await manager.ensureMainSession(proposer.id)
+    const asks: BotAsk[] = []
+    let resolveCard: ((answer: BotAnswer) => void) | null = null
+    const tools = new BotTools({
+      list: () => manager.list(),
+      get: (id) => manager.get(id),
+      findByHandle: () => null,
+      create: (d) => manager.create(d),
+      update: (id, c) => manager.update(id, c),
+      delete: (id) => manager.delete(id),
+      workOf: (id) => manager.workOf(id),
+      handoff: (p) => manager.handoff(p),
+      countSessions: (id) => manager.countSessions(id),
+      allowAgentHandoff: () => true,
+      createProposer: (sessionId, grants, existingGrants) =>
+        manager.enrichCreateProposal({ sessionId, grants, existingGrants }),
+      botIdOfSession: (sid) => manager.botIdOfMainSession(sid),
+      sessionAgent: () => 'claude-code',
+      agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+      ask: (_sid, ask) => {
+        asks.push(ask)
+        return {
+          entryId: `card-${asks.length}`,
+          answer: new Promise<BotAnswer>((resolve) => {
+            resolveCard = resolve
+          }),
+        }
+      },
+      settle: () => {},
+    })
+
+    const caller = { sessionId: mainSessionId, project: '/Users/dev' }
+    const mixedPromise = tools.call(caller, UPDATE_BOT, {
+      bot: target.id,
+      grants: [
+        { kind: 'project', hostId: null, path: '/Users/dev/prod', level: 'full' },
+        { kind: 'project', hostId: null, path: '/Users/dev/app', level: 'read' },
+        { kind: 'project', hostId: null, path: '/Users/dev/raise', level: 'commands' },
+        { kind: 'project', hostId: null, path: '/Users/dev/docs', level: 'read' },
+        { kind: 'project', hostId: null, path: '/Users/dev/new', level: 'write' },
+        { kind: 'ssh', serverId: 'srv-1', level: 'read' },
+      ],
+    })
+    await vi.waitFor(() => expect(asks).toHaveLength(1))
+    expect(asks[0]!.proposer?.widerGrantIndices).toEqual([2, 4])
+    expect(asks[0]!.bot.grants?.[2]).toMatchObject({ path: '/Users/dev/raise', level: 'commands' })
+    expect(asks[0]!.bot.grants?.[4]).toMatchObject({ path: '/Users/dev/new', level: 'write' })
+    resolveCard!({ decision: 'decline' })
+    await mixedPromise
+
+    const downgradeOnlyPromise = tools.call(caller, UPDATE_BOT, {
+      bot: target.id,
+      grants: [
+        { kind: 'project', hostId: null, path: '/Users/dev/prod', level: 'full' },
+        { kind: 'project', hostId: null, path: '/Users/dev/app', level: 'read' },
+        { kind: 'project', hostId: null, path: '/Users/dev/docs', level: 'read' },
+      ],
+    })
+    await vi.waitFor(() => expect(asks).toHaveLength(2))
+    expect(asks[1]!.proposer?.widerGrantIndices).toBeUndefined()
+    resolveCard!({ decision: 'decline' })
+    await downgradeOnlyPromise
+  })
+
   it('rejects duplicate Bot handles on create and update with structured handle_taken metadata (#7380)', async () => {
     const first = await manager.create({ name: 'First', handle: 'bot', agentId: 'claude-code' })
     const second = await manager.create({ name: 'Second', handle: 'dev', agentId: 'claude-code' })
@@ -2587,6 +2743,97 @@ describe('BotManager & BotTools', () => {
     expect(card()).toMatchObject({ status: 'completed', summary: 'Answer of the old chat' })
     expect(manager.isMainServingHandoff(botSessionId)).toBe(false)
   })
+
+  it('keeps the handoff reply and its origin together when another turn ends first', async () => {
+    let origin: TurnOrigin = 'owner'
+    sessions.bridge.workOrigin = () => origin
+    const bot = await manager.create({ name: 'Sum Bot', handle: 'sum', agentId: 'claude-code' })
+    const { botSessionId } = await manager.handoff({
+      byUser: true,
+      botId: bot.id,
+      sessionId: 'caller',
+      text: 'Check the tests',
+    })
+    const work = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Tests',
+      prompt: 'Run the tests',
+      turnOrigin: manager.originOf(botSessionId),
+      source: { kind: 'main', sessionId: botSessionId, hostId: null },
+    })
+    const end = (sessionId: string, reply: string) => {
+      sessions.repliesBySession.set(sessionId, reply)
+      return manager.onLocalSessionUpdate({ sessionId, status: 'ready', permissionCount: 0 })
+    }
+    await end(botSessionId, 'Running the tests.')
+    const before = sessions.sent.length
+    await end(work.sessionId!, 'Passed.')
+    await vi.waitFor(() => expect(sessions.sent.length).toBeGreaterThan(before))
+
+    const changed = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    const inside = manager as unknown as { emitBotChanged(): Promise<void> }
+    vi.spyOn(inside, 'emitBotChanged').mockImplementationOnce(() => {
+      changed.resolve()
+      return resume.promise
+    })
+    const first = end(botSessionId, 'All tests passed.')
+    await changed.promise
+    origin = 'unattended'
+    await manager.onLocalSessionUpdate({
+      sessionId: botSessionId,
+      status: 'running',
+      permissionCount: 0,
+    })
+    await end(botSessionId, 'Another reply.')
+    resume.resolve()
+    await first
+    const back = sessions.reports.find((report) => report.sessionId === 'caller')
+    expect(back?.from.handoff?.result).toBe('All tests passed.')
+    expect(back?.from.turnOrigin).toBe('owner')
+  })
+
+  it.each(['outside', undefined] as const)(
+    'hands back a summary written in a turn of %s no more trusted than that turn',
+    async (left) => {
+      const origins = new Map<string, TurnOrigin | undefined>()
+      sessions.bridge.workOrigin = (id) => origins.get(id)
+      const bot = await manager.create({ name: 'Sum Bot', handle: 'sum', agentId: 'claude-code' })
+      const { botSessionId, entryId } = await manager.handoff({
+        byUser: true,
+        botId: bot.id,
+        sessionId: 'user-sess-sum',
+        text: 'Fix flaky auth tests in app',
+      })
+      const ends = (sessionId: string, reply: string) => {
+        sessions.repliesBySession.set(sessionId, reply)
+        return manager.onLocalSessionUpdate({ sessionId, status: 'ready', permissionCount: 0 })
+      }
+      origins.set(botSessionId, 'owner')
+      const work = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/app',
+        title: 'Fix flaky auth tests',
+        prompt: 'Investigate and fix flaky auth tests',
+        turnOrigin: manager.originOf(botSessionId),
+        source: { kind: 'main', sessionId: botSessionId, hostId: null },
+      })
+      await ends(botSessionId, 'Dispatched a work session.')
+      const sentBefore = sessions.sent.length
+      await ends(work.sessionId!, 'Fixed.')
+      await vi.waitFor(() => expect(sessions.sent.length).toBeGreaterThan(sentBefore))
+      // Something else joins the turn that writes the summary.
+      origins.set(botSessionId, left)
+      await ends(botSessionId, 'All of it is done.')
+      expect(sessions.handoffs.find((h) => h.entryId === entryId)?.status).toBe('completed')
+      const back = sessions.reports.find((report) => report.sessionId === 'user-sess-sum')
+      expect(back?.from.handoff?.result).toBe('All of it is done.')
+      expect(back?.from.turnOrigin).toBe(left)
+    },
+  )
 
   it('waits for all dispatched requests in a multi-dispatch handoff before settling (#3214)', async () => {
     const bot = await manager.create({
@@ -9381,6 +9628,7 @@ describe('Bot main-chat work report metadata (#3904)', () => {
         completedAt: clock,
       },
       ceiling: null,
+      turnOrigin: 'owner',
     })
 
     // 2. Single remote failed work session includes host attribution and null stopReason.
@@ -9481,6 +9729,7 @@ describe('Bot main-chat work report metadata (#3904)', () => {
         completedAt: clock,
       },
       ceiling: null,
+      turnOrigin: 'owner',
     })
   })
 })
@@ -10073,7 +10322,7 @@ describe('Bot worktree allocation by permission level (#3902)', () => {
     expect(blockedDaily.reason).toContain('daily dispatch limit (2)')
   })
 
-  it('caps Bot routine access against target grants, requires explicit botFullAccess opt-in, and keeps workspace scope-gated (#6948)', async () => {
+  it('caps Bot routine access against target grants and requires explicit botFullAccess opt-in (#6948)', async () => {
     const sessions = makeFakeSessionBridge()
     const userDataDir = path.join(tmpDir, 'userdata-rt-6948')
     const homeDir = path.join(tmpDir, 'home-rt-6948')
@@ -10140,7 +10389,7 @@ describe('Bot worktree allocation by permission level (#3902)', () => {
         keptRunSessions: 50 as const,
       }) as unknown as Parameters<BotManager['prepareRoutineRun']>[1]
 
-    // 1. Bot workspace (projectPath: null) stays scope-gated without a project worktree.
+    // 1. A Bot workspace needs an explicit opt-in and never gets a project worktree.
     expect(await manager.routineGrantLevel(bot.id, null)).toBe('full')
     const workspaceRun = await manager.prepareRoutineRun(
       bot.id,
@@ -10153,6 +10402,18 @@ describe('Bot worktree allocation by permission level (#3902)', () => {
       }),
     )
     expect(workspaceRun).toMatchObject({
+      ok: true,
+      fullAccess: true,
+      permissionMode: 'full-access',
+      level: 'commands',
+      workspace: true,
+      worktree: false,
+    })
+    const workspaceDefault = await manager.prepareRoutineRun(
+      bot.id,
+      makeRoutine({ id: 'r-default', projectPath: null, permissionMode: 'full-access' }),
+    )
+    expect(workspaceDefault).toMatchObject({
       ok: true,
       fullAccess: false,
       permissionMode: null,
@@ -14727,6 +14988,13 @@ describe('Bot worktree workContext ROLE.md isolation (#6363)', () => {
       expect(mainPreamble).toContain('rules/triage.md')
       expect(mainPreamble).toContain('统筹调度')
       expect(mainPreamble).toContain('do not inherit your ROLE.md orchestration instructions')
+      expect(mainPreamble).toMatch(/omit mode.*inherit.*effective permissions/i)
+      expect(mainPreamble).toMatch(/mode only when the user explicitly/i)
+      expect(mainPreamble).toMatch(/owner.*higher of.*chat level.*target grant/i)
+      expect(mainPreamble).toMatch(/explicit.*read-only/i)
+      expect(mainPreamble).not.toContain('within the target grant')
+      expect(mainPreamble).toMatch(/prompt.*review.*do not edit/i)
+      expect(mainPreamble).not.toContain('pass mode: "read-only" for read-only inspection tasks')
 
       // 2. Local writable worktree session dispatched for a prompt-level read-only inspection task
       //    must NOT inherit coordinator ROLE.md, and must tell the worker not to edit/dispatch.

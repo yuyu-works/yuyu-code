@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { Shield01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { markHidden } from '@shared/hidden-text'
 import { hostDisplayName } from '@shared/remote/hosts'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Checkbox } from '@renderer/components/ui/checkbox'
@@ -68,7 +69,7 @@ export function HostAccessChoice({
   const { t } = useTranslation('settings')
   const { host, checked, setChoice, result } = access
   const self = useComputerName()
-  const target = hostDisplayName(host)
+  const target = markHidden(hostDisplayName(host))
   if (result === 'waiting') {
     return (
       <p role="status" className="kettu-sd__status">

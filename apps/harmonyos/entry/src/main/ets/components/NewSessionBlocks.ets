@@ -31,7 +31,9 @@ import type {
   RemoteBranchInfo,
   RichAgentStatus,
   SessionSummary,
+  YuyuRole,
 } from '@yuyu/kit';
+import { roleText } from '../yuyu/YuyuRoleText';
 import type { AppStore } from '../state/AppStore';
 import type { LiveAgent, LiveAgentStatus, LiveProject } from '../state/LiveSessions';
 import { homeNewSessionStrings } from '../theme/HomeNewSessionStrings';
@@ -1453,6 +1455,7 @@ export struct NewSessionWorktreeBlockSheet {
 
 @Component
 export struct NewSessionAgentBlock {
+  @Prop roleLabel: string = '';
   @Prop rows: AgentDisplayRow[] = [];
   @Prop selectedAgentId: string = '';
   @Prop switchNote: string = '';
@@ -1554,6 +1557,17 @@ export struct NewSessionAgentBlock {
           .fontColor(this.palette.ink3)
           .layoutWeight(1);
 
+        if (this.roleLabel.length > 0) {
+          Row({ space: 4 }) {
+            YuyuIcon({ icon: 'user', iconSize: 14, tint: this.palette.control });
+            Text(this.roleLabel).fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.control)
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1);
+            YuyuIcon({ icon: 'chevron-down', iconSize: 12, tint: this.palette.control });
+          }.constraintSize({ maxWidth: '54%' }).padding({ left: 10, right: 10, top: 7, bottom: 7 })
+            .backgroundColor(this.palette.controlTint).borderRadius(14).margin({ right: 8 })
+            .onClick((): void => this.onOpenAllSheet());
+        }
+
         if (this.hasMoreOrHidden()) {
           Row({ space: 2 }) {
             Text(homeNewSessionStrings(this.lang).allCountAction.replace('{n}', String(this.rows.length)))
@@ -1622,6 +1636,11 @@ export struct NewSessionAgentBlock {
 
 @Component
 export struct NewSessionAgentSheet {
+  @Prop roles: YuyuRole[] = [];
+  @Prop roleRef: string = '';
+  @Prop roleFailed: boolean = false;
+  onRole: (role: YuyuRole | null) => void = () => {};
+  onRetryRoles: () => void = () => {};
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   @ObjectLink store: AppStore;
   @Prop hostId: string = '';
@@ -1739,6 +1758,41 @@ export struct NewSessionAgentSheet {
 
         Scroll() {
           Column({ space: 8 }) {
+            if (this.roleFailed) {
+              Button(roleText(this.lang).retry).fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
+                .onClick((): void => this.onRetryRoles());
+            }
+            if (this.roles.length > 0 && this.query.trim().length === 0) {
+              Row() {
+                Text(roleText(this.lang).roles).fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink3)
+                  .layoutWeight(1);
+                if (this.roleRef.length > 0) {
+                  Text(roleText(this.lang).clear).fontColor(this.palette.control).padding(8)
+                    .onClick((): void => this.onRole(null));
+                }
+              }.width('100%');
+              ForEach(this.roles, (role: YuyuRole) => {
+                Row({ space: 10 }) {
+                  YuyuIcon({ icon: 'user', iconSize: 16, tint: this.palette.ink2 });
+                  Column({ space: 3 }) {
+                    Text(role.title).fontSize(scaledFont(15, this.textSizeIndex)).fontColor(this.palette.ink)
+                      .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
+                    if (role.description || role.origin.kind === 'plugin') {
+                      Text(role.description || role.origin.title || role.ref)
+                        .fontSize(scaledFont(12, this.textSizeIndex)).fontColor(this.palette.ink3)
+                        .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis });
+                    }
+                  }.layoutWeight(1).alignItems(HorizontalAlign.Start);
+                  if (this.roleRef === role.ref) {
+                    YuyuIcon({ icon: 'check', iconSize: 16, tint: this.palette.control });
+                  }
+                }.width('100%').padding(12).borderRadius(14)
+                  .backgroundColor(this.roleRef === role.ref ? this.palette.selected : this.palette.subtle)
+                  .onClick((): void => this.onRole(role));
+              }, (role: YuyuRole): string => JSON.stringify(role));
+              Text(homeNewSessionStrings(this.lang).agentHeading)
+                .fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink3).width('100%');
+            }
             // Available / enabled agents
             ForEach(this.readyRows(), (row: AgentDisplayRow) => {
               Row({ space: 10 }) {

@@ -1,0 +1,178 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { hostFilesCopy } from '../main/ets/yuyu/YuyuHostFilesText.ts';
+import { readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
+import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import { load, open, textOn, controls } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
+import { HostFilesState } from '../main/ets/state/HostFilesState.ts';
+
+const settle = () => new Promise(resolve => setImmediate(resolve));
+
+test('only a missing fs.roots method hides Files in the computer hub', async () => {
+  const source = stripTypeScriptTypes(readFileSync(new URL('../main/ets/state/AppStore.ets', import.meta.url), 'utf8')
+    .replace(/^@Observed\r?\n/gm, '')).replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
+  const Store = new Function('HostCallError', source + '\nreturn AppStore;')(HostCallError);
+  const { HostViewPage } = load('pages/HostViewPage.ets', { emptyRelaySnapshot: () => ({}) });
+  for (const code of ['unknown_method', 'method_not_found', 'timeout', 'forbidden', 'offline', 'ok']) {
+    const sent = [];
+    const client = new HostSessions('host', 'Host', async raw => {
+      const { method, id } = JSON.parse(raw);
+      sent.push(method);
+      client.receive(code === 'ok' ? { type: 'response', id, result: {} } :
+        { type: 'error', id, error: { code, message: code } });
+    }, () => {});
+    const store = Object.assign(Object.create(Store.prototype), {
+      clients: new Map([['host', client]]), hostOnline: () => code !== 'offline',
+      loadHostAdminCore: async () => {}, isHostLoadSupported: () => false,
+    });
+    const page = open(HostViewPage, { store, hostId: 'host' });
+    await settle();
+    assert.deepEqual(sent, code === 'offline' ? [] : ['fs.roots']);
+    assert.equal(page.showFiles, !['unknown_method', 'method_not_found'].includes(code), code);
+    page.aboutToDisappear();
+  }
+});
+
+test('a 5000 item listing draws one window and updates the menu, breadcrumbs and truncation', async t => {
+  let first = 0;
+  let drawn = 0;
+  const { HostFilesPage } = load('pages/HostFilesPage.ets', {
+    ...kit, HostFilesState, hostFilesCopy, scaledFont: n => n, ...load('theme/GitFilesStrings.ets'), ...load('theme/HostAdminStrings.ets'),
+    LazyForEach(source, draw) {
+      for (let i = first; i < Math.min(source.totalCount(), first + 12); i++) {
+        draw(source.getData(i));
+        drawn++;
+      }
+    },
+  });
+  const entries = Array.from({ length: 5000 }, (_, i) => ({
+    path: '/p/file-' + i, name: 'file-' + i, kind: 'file', readable: true, writable: true, size: i,
+  }));
+  const client = new HostSessions('mac', 'Mac', async raw => {
+    const { id, method, params } = JSON.parse(raw);
+    const result = method === 'fs.roots' ? { home: '/p', sep: '/', roots: [{ path: '/', kind: 'root', label: '/' }] } :
+      { path: params.path, entries: params.path === '/p' ? entries : [], truncated: params.path === '/p' };
+    client.receive({ type: 'response', id, result });
+  }, () => {});
+  const store = {
+    requireHostClient: () => client, hostConnectionGeneration: () => 1, hostOnline: () => true,
+    onHostConnectionChange: () => () => {}, hostById: () => ({ platform: 'darwin' }),
+    projectsForHost: () => [{ path: '/p' }], textSizeIndex: 2,
+  };
+  const page = open(HostFilesPage, { hostId: 'mac', store, palette: {}, strings: { language: 'en' } });
+  await settle();
+  const start = performance.now();
+  const top = textOn(page);
+  assert.match(top, /first 5000/);
+  assert.match(top, /file-11/);
+  assert.doesNotMatch(top, /file-4999/);
+  assert.equal(drawn, 12);
+  first = 4988;
+  page.strings = { language: 'zh-CN' };
+  const end = textOn(page);
+  assert.match(end, /只列了前 5000 项/);
+  assert.match(end, /file-4999/);
+  assert.equal(drawn, 24);
+  t.diagnostic('two 12-row windows in ' + (performance.now() - start).toFixed(2) + ' ms, excluding native layout');
+  const buttons = controls(page);
+  assert.ok(buttons.some(b => b.label === '上传'));
+  buttons.find(b => b.label === '/').press();
+  await settle();
+  assert.ok(!controls(page).some(b => b.label === '上传'));
+  assert.match(textOn(page), /空的/);
+  page.aboutToDisappear();
+});
+
+test('a late share failure stays out of the next folder', async () => {
+  const shared = Promise.withResolvers();
+  const { HostFilesPage } = load('pages/HostFilesPage.ets', {
+    openHostDownload: async () => ({ file: {} }), shareLocalDeliverables: () => shared.promise,
+  });
+  const entry = { name: 'notes' };
+  const page = new HostFilesPage.struct();
+  page.getUIContext = () => ({ getHostContext: () => ({}) });
+  page.files = { entries: [entry], download: async () => true };
+  const saving = page.download(entry, 'share');
+  await settle();
+  page.files.entries = [];
+  shared.resolve(false);
+  await saving;
+  assert.equal(page.localError, '');
+});
+
+test('local download checks the size on disk and removes a failed temporary file', async () => {
+  const ops = [];
+  const fileIo = {
+    OpenMode: { CREATE: 1, WRITE_ONLY: 2 },
+    mkdir: async () => {}, open: async () => ({ fd: 3 }),
+    write: async (_, data) => { ops.push([...new Uint8Array(data)]); return data.byteLength; },
+    fsync: async () => ops.push('sync'), close: async () => ops.push('close'),
+    stat: async () => ({ size: 2 }), unlink: async () => ops.push('unlink'), rmdir: async () => ops.push('rmdir'),
+  };
+  const { openHostDownload } = load('state/HostFileTransfer.ets', { fileIo, util: { generateRandomUUID: () => 'id' } });
+  const context = { tempDir: '/temp' };
+  await assert.rejects(openHostDownload(context, '../other'));
+  const sink = await openHostDownload(context, '鱼 #1.txt');
+  assert.equal(await sink.write(Uint8Array.of(0, 1, 2, 3, 4).subarray(1, 4)), 3);
+  assert.equal(await sink.finish(), 2);
+  await sink.discard();
+  assert.deepEqual(ops, [[1, 2, 3], 'sync', 'close', 'unlink', 'rmdir']);
+});
+
+test('upload picks one original file, rejects oversized inputs before reading and closes both', async () => {
+  const ops = [];
+  let size = kit.MAX_UPLOAD_BYTES + 1;
+  const fileIo = {
+    OpenMode: { READ_ONLY: 0 },
+    open: async () => ({ fd: 2 }), stat: async () => ({ size }), close: async () => ops.push('close'),
+  };
+  const { pickHostUpload } = load('state/HostFileTransfer.ets', {
+    fileIo, MAX_UPLOAD_BYTES: kit.MAX_UPLOAD_BYTES, attachmentName: uri => uri,
+    pickAttachments: async (mode, n) => { ops.push([mode, n]); return ['鱼 #.jpg']; },
+    readBytes: async (fd, length, limit) => { ops.push([fd, length, limit]); return Uint8Array.of(1, 2); },
+  });
+  await assert.rejects(pickHostUpload({}), /tooLarge/);
+  size = 2;
+  assert.deepEqual(await pickHostUpload({}), { name: '鱼 #.jpg', bytes: Uint8Array.of(1, 2) });
+  assert.deepEqual(ops, [['files', 1], 'close', ['files', 1], [2, 2, kit.MAX_UPLOAD_BYTES], 'close']);
+});
+
+test('trash failure quotes the computer before offering permanent deletion', async () => {
+  const { HostFilesPage } = load('pages/HostFilesPage.ets', {
+    ...kit, HostFilesState, hostFilesCopy, ...load('theme/GitFilesStrings.ets'),
+  });
+  for (const language of ['zh-CN', 'en']) {
+    const dialogs = [];
+    const sent = [];
+    const reason = 'Volume is read-only ($&).';
+    const client = new HostSessions('mac', 'Mac', async raw => {
+      const { id, method, params } = JSON.parse(raw);
+      if (method === 'fs.delete') {
+        sent.push(params);
+        client.receive({ type: 'error', id, error: { code: 'unavailable', message: reason } });
+        return;
+      }
+      const result = method === 'fs.roots' ? { home: '/c', sep: '/', roots: [] } :
+        { path: '/c', entries: [{ path: '/c/a', name: 'a', kind: 'file', readable: true }] };
+      client.receive({ type: 'response', id, result });
+    }, () => {});
+    const store = {
+      requireHostClient: () => client, hostConnectionGeneration: () => 1, hostOnline: () => true,
+      onHostConnectionChange: () => () => {}, hostById: () => ({ platform: 'darwin' }),
+    };
+    const page = open(HostFilesPage, { store, hostId: 'mac', palette: {}, strings: { language } });
+    page.getUIContext = () => ({ getPromptAction: () => ({
+      showDialog: async dialog => { dialogs.push(dialog); return { index: dialogs.length === 1 ? 1 : 0 }; },
+    }) });
+    await settle();
+    page.menu(page.files.entries[0]).at(-1).action();
+    await settle();
+    assert.equal(dialogs.length, 2);
+    assert.ok(dialogs[1].message.includes(reason), dialogs[1].message);
+    assert.match(dialogs[1].message, language === 'zh-CN' ? /没能放进废纸篓.*找不回来/s : /move.*Trash.*get it back/is);
+    assert.deepEqual(sent, [{ paths: ['/c/a'] }]);
+    page.aboutToDisappear();
+  }
+});

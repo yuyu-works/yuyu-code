@@ -1,3 +1,4 @@
+import { Badge } from '@renderer/components/ui/badge'
 import {
   memo,
   useCallback,
@@ -2912,10 +2913,9 @@ function PickupStatus({ session, now }: { session: SessionSummary; now: number }
   switch (state) {
     case 'waiting':
       return (
-        <span className="kettu-pickup__status" data-status="waiting">
-          <span aria-hidden className="kettu-pickup__dot" />
+        <Badge variant="attention" className="kettu-pickup__status" data-status="waiting">
           {t('newSession.pickup.waiting')}
-        </span>
+        </Badge>
       )
     case 'working':
       return (
