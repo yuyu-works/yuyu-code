@@ -6,6 +6,8 @@ import { ThreadPlace } from '../main/ets/state/ThreadPlace.ts';
 
 const source = readFileSync(new URL('../main/ets/pages/SessionDetailPage.ets', import.meta.url), 'utf8');
 const method = name => source.match(new RegExp(`^  private ${name}\\([\\s\\S]*?^  }$`, 'm'))[0];
+const onSend = /onSend: ([\s\S]*?),\n\s*onSwitchAgentSend/.exec(source)[1];
+const compactBeforeSend = /onCompactBeforeSend: ([\s\S]*?),\n\s*onGeometry/.exec(source)[1];
 const ScrollState = { Idle: 0, Scroll: 1, Fling: 2 };
 const PORTRAIT = [340, 560];
 const LANDSCAPE = [680, 120];
@@ -18,7 +20,13 @@ function openThread([width, view]) {
   let nextTimer = 1;
   const Page = new Function('ThreadPlace', 'ScrollState', 'Edge', 'setTimeout', 'clearTimeout',
     `${stripTypeScriptTypes(`class Page {
-      ${['cancelSearch', 'toBottom', 'toPlace', 'listLaidOut', 'contentLaidOut', 'didScroll'].map(method).join('\n')}
+      ${['cancelSearch', 'toBottom', 'toPlace', 'listLaidOut', 'contentLaidOut', 'didScroll',
+        'compactNow', 'async handleSwitchAgentSend', 'jumpToOutlineEntry', 'resolvedJumpEntryId'].map(method).join('\n')}
+      ${source.includes('private followToEnd(') ? method('followToEnd') : ''}
+      ${source.match(/^  searchChanged\([\s\S]*?^  }$/m)[0]}
+      scheduleSearch() {}
+      composerSend() { return ${onSend}; }
+      compactBeforeSend() { return ${compactBeforeSend}; }
     }`)}\nreturn Page;`,
   )(ThreadPlace, ScrollState, { Bottom: 'bottom' },
     run => { timers.set(nextTimer, run); return nextTimer++; }, id => timers.delete(id));
@@ -62,7 +70,11 @@ function openThread([width, view]) {
   return {
     page, list, layout, end,
     drag: offset => move(offset, ScrollState.Scroll),
-    jump: offset => move(offset, ScrollState.Idle),
+    jump: offset => {
+      page.jumpToOutlineEntry('earlier');
+      move(offset, ScrollState.Idle);
+      page.cancelSearch();
+    },
     reply: () => { list.text += 200_000; layout(list.width, list.view); },
   };
 }
@@ -137,4 +149,60 @@ test('a jump to an earlier entry stops the thread from following', () => {
   thread.reply();
   assert.equal(thread.list.offset, 1000);
   assert.equal(thread.page.hasNewBelow, true);
+});
+
+test('an idle keyboard adjustment before the new end is measured keeps following', () => {
+  const thread = openThread([PORTRAIT[0], 260]);
+  thread.page.didScroll(-100, ScrollState.Idle);
+  thread.list.offset -= 200;
+  thread.page.didScroll(-200, ScrollState.Idle);
+  thread.layout(...PORTRAIT);
+  thread.reply();
+  assert.equal(thread.page.followReplies, true);
+  assert.equal(thread.list.offset, thread.end());
+});
+
+test('a fling toward a growing reply keeps following until the reader scrolls up', () => {
+  const thread = openThread(PORTRAIT);
+  thread.list.height += 200;
+  thread.page.didScroll(10, ScrollState.Fling);
+  assert.equal(thread.page.followReplies, true);
+  thread.page.didScroll(-10, ScrollState.Fling);
+  assert.equal(thread.page.followReplies, false);
+  thread.drag(thread.end() - 10);
+  assert.equal(thread.page.followReplies, false);
+  thread.drag(thread.end());
+  assert.equal(thread.page.followReplies, true);
+});
+
+test('sending resumes following and preserves the source of the message', async () => {
+  const ways = [
+    [page => page.composerSend()('draft', 'send', []), 'draft', true],
+    [page => page.composerSend()('suggestion', 'now', [], false), 'suggestion', false],
+    [page => page.handleSwitchAgentSend('switch', []), 'switch', true],
+    [page => page.compactNow(), '/compact', undefined],
+    [page => page.compactBeforeSend()(), '/compact', undefined],
+  ];
+  for (const [send, text, fromDraft] of ways) {
+    const thread = openThread(PORTRAIT);
+    const sent = [];
+    thread.page.store = {
+      activeDraft: { switchAgentId: 'agent' },
+      sendMessage: async (...args) => { sent.push([args[1], args[4]]); return true; },
+      switchSessionAgent: async (...args) => { sent.push([args[2], args[7]]); return true; },
+    };
+    thread.drag(1000);
+    thread.reply();
+    assert.equal(thread.page.hasNewBelow, true);
+    await send(thread.page);
+    assert.deepEqual(sent, [[text, fromDraft]]);
+    assert.equal(thread.page.hasNewBelow, false);
+    thread.layout(...PORTRAIT);
+    assert.equal(thread.list.offset, thread.end());
+    thread.reply();
+    assert.equal(thread.list.offset, thread.end());
+    thread.drag(2000);
+    thread.reply();
+    assert.equal(thread.list.offset, 2000);
+  }
 });

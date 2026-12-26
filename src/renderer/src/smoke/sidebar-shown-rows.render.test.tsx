@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { SidebarList } from '@renderer/features/sidebar/app-sidebar'
+import { listedSubagents } from '@renderer/features/sidebar/subagents'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
@@ -155,4 +156,22 @@ describe('opening a read parent in Activity', () => {
       expect(attention()).toEqual(left)
     },
   )
+})
+
+it('lists waiting sub-agents first and keeps finished ones last by completion time', () => {
+  const active = { ...template, ...running, permissionCount: 0 }
+  const waiting = { ...active, status: 'awaiting_permission' as const, permissionCount: 1 }
+  const children = [
+    { ...active, id: 'working', createdAt: 4 },
+    { ...template, id: 'done', updatedAt: 5 },
+    { ...waiting, id: 'older', createdAt: 1, permissionCount: 2 },
+    { ...template, id: 'latest', updatedAt: 6 },
+    { ...active, id: 'started', createdAt: 2 },
+    { ...waiting, id: 'newer', createdAt: 3 },
+  ]
+  const ids = (showFinished: boolean) =>
+    listedSubagents(children, showFinished).map((child) => child.id)
+  const runningIds = ['newer', 'older', 'working', 'started']
+  expect(ids(false)).toEqual(runningIds)
+  expect(ids(true)).toEqual([...runningIds, 'latest', 'done'])
 })

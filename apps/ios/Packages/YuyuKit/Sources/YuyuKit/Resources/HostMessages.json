@@ -327,6 +327,8 @@
   "notice.fullAccessNotCarried.title": {"en":"Full access was not carried over","zh":"没有带上完全访问"},
   "notice.historyUnavailable.description": {"en":"{{agent}} cannot replay sessions, so this one continues without its history.","zh":"{{agent}} 无法回放会话，这个会话将在没有历史记录的情况下继续。"},
   "notice.historyUnavailable.title": {"en":"Earlier history is not available","zh":"更早的历史记录不可用"},
+  "notice.levelAfterTurn.description": {"en":"{{agent}} did not change its mode while it works. Stop the turn if it should not go on as before.","zh":"{{agent}} 在这一轮里没能换到更严的模式。不想让它照原来的继续，就停下这一轮。"},
+  "notice.levelAfterTurn.title": {"en":"The stricter level starts after this turn","zh":"更严的级别在这一轮结束后才生效"},
   "notice.listSeparator": {"en":", ","zh":"、"},
   "notice.lostValues.differs": {"en":"{{option}} is {{actual}} instead of {{wanted}}.","zh":"{{option}} 为 {{actual}}，而不是 {{wanted}}。"},
   "notice.lostValues.fork.cannotTurnOn": {"en":"This fork has no {{option}} option, so it cannot be turned on.","zh":"这个副本没有 {{option}} 选项，无法开启。"},

@@ -1,6 +1,50 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "A terminal opens in a project’s folder, and %@ has no project to use.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "终端要开在项目文件夹里，%@ 上没有可用的项目。"
+          }
+        }
+      }
+    },
+    "The home folder is not a project, so this terminal started in %@.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主目录不是项目，这个终端开在了 %@。"
+          }
+        }
+      }
+    },
+    "One task record couldn’t be read. Check the computer for pending items.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有一条任务记录读不出。请到电脑上查看待办事项。"
+          }
+        }
+      }
+    },
+    "%lld task records couldn’t be read. Check the computer for pending items.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有 %lld 条任务记录读不出。请到电脑上查看待办事项。"
+          }
+        }
+      }
+    },
     "%@ (Home)": {
       "extractionState": "manual",
       "localizations": {

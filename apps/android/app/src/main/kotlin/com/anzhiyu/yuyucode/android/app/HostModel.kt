@@ -397,6 +397,7 @@ data class HostUiState(
     val defaultAgentId: String? = null,
     /** Host `disabledAgents` IDs from `settings.get` / `settings.changed`. */
     val disabledAgentIds: Set<String> = emptySet(),
+    val agentOrder: List<String> = emptyList(),
     /** Whether host settings have been loaded via `settings.get`, `settings.update`, or `settings.changed`. */
     val hostSettingsLoaded: Boolean = false,
     /** Latest host diagnostics & debug status from `diagnostics.status` / `diagnostics.changed`. */
@@ -4364,7 +4365,7 @@ class HostModel(
         }
     }
 
-    /** Updates cached host settings (`cloud.enabled`, `general.defaultAgent`, `disabledAgents`) in [HostUiState]. */
+    /** Updates cached host settings (`cloud.enabled`, `general.defaultAgent`, `disabledAgents`, `agentOrder`) in [HostUiState]. */
     fun applyHostSettings(settings: HostSettings) {
         val normalizedDefault = settings.general.defaultAgent?.trim()?.takeIf { it.isNotEmpty() }
         val normalizedDisabled = settings.disabledAgents
@@ -4374,6 +4375,7 @@ class HostModel(
             if (cur.cloudEnabled == settings.cloudEnabled &&
                 cur.defaultAgentId == normalizedDefault &&
                 cur.disabledAgentIds == normalizedDisabled &&
+                cur.agentOrder == settings.agentOrder &&
                 cur.hostSettingsLoaded
             ) {
                 cur
@@ -4382,6 +4384,7 @@ class HostModel(
                     cloudEnabled = settings.cloudEnabled,
                     defaultAgentId = normalizedDefault,
                     disabledAgentIds = normalizedDisabled,
+                    agentOrder = settings.agentOrder,
                     hostSettingsLoaded = true,
                 )
             }
@@ -4393,7 +4396,7 @@ class HostModel(
         _state.update { cur -> cur.copy(diagnosticsStatus = status) }
     }
 
-    /** Refreshes cached host settings (`cloud.enabled`, `general.defaultAgent`, `disabledAgents`) from `settings.get`. */
+    /** Refreshes cached host settings (`cloud.enabled`, `general.defaultAgent`, `disabledAgents`, `agentOrder`) from `settings.get`. */
     suspend fun refreshHostSettings(): HostSettings? {
         if (!isOnline) return null
         val settings = runCatching { client.hostSettings() }.getOrNull() ?: return null
