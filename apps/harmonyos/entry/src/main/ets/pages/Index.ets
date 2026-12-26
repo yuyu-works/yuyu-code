@@ -1778,11 +1778,13 @@ struct Index {
     };
     this.themeEventUnsub = this.store.onHostEvent((hostId: string, ev: HostWireEvent): void => {
       themeStore.handleHostWireEvent(this.store, hostId, ev.type, ev.raw);
-      notificationController.handleHostSoundEvent(ev.type, ev.raw, SUBSCRIPTION_DATES && ev.type === 'host:attention' ? {
-        hostId, hostName: this.store.hostById(hostId)?.name ?? '', agents: this.store.hostRichAgents(hostId),
-        choices: this.store.hostNotificationsByHost[hostId]?.choices,
-        language: this.strings().language,
-      } : undefined);
+      if (this.store.allowsHostSound(hostId, ev)) {
+        notificationController.handleHostSoundEvent(ev.type, ev.raw, SUBSCRIPTION_DATES && ev.type === 'host:attention' ? {
+          hostId, hostName: this.store.hostById(hostId)?.name ?? '', agents: this.store.hostRichAgents(hostId),
+          choices: this.store.hostNotificationsByHost[hostId]?.choices,
+          language: this.strings().language,
+        } : undefined);
+      }
     });
     this.store.onNotificationStateChanged = (
       items: NeedItem[],

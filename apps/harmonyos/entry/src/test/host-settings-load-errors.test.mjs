@@ -142,8 +142,9 @@ const PROVIDER = {
   models: [{ id: 'm1', name: 'Model One', enabled: true }],
 };
 
-function paired(handlers = {}, { online = true } = {}) {
+function paired(handlers = {}, { online = true, subscriptionDates = false } = {}) {
   const { store } = openApp(new Map(), {
+    SUBSCRIPTION_DATES: subscriptionDates,
     rpcFailureWords: serverCopy.rpcFailureWords,
     ...artifactsProtocol,
     ...mobileDeviceProtocol,
@@ -1758,9 +1759,9 @@ test('subscription expiry is gated, follows the host and rolls back on disconnec
   const Page = load('pages/HostNotificationsSettingsPage.ets', { ...parts, SUBSCRIPTION_DATES: true })
     .HostNotificationsSettingsPage;
   const state = { ...NOTIF_STATE, choices: { ...NOTIF_STATE.choices, subscriptionExpiry: false } };
-  const mac = paired({ 'notifications.get': state });
+  const mac = paired({ 'notifications.get': state }, { subscriptionDates: true });
   assert.doesNotMatch(textOn(await openPage(HostNotificationsSettingsPage, mac)), /Subscription expiry/);
-  const older = paired({ 'notifications.get': NOTIF_STATE });
+  const older = paired({ 'notifications.get': NOTIF_STATE }, { subscriptionDates: true });
   assert.doesNotMatch(textOn(await openPage(Page, older)), /Subscription expiry/);
   const page = await openPage(Page, mac);
   assert.match(textOn(page), /Plan limits Subscription expiry/);

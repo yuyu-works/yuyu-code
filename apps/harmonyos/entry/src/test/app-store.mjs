@@ -9,8 +9,9 @@ import * as agentSettings from '../main/ets/state/AgentSettingsModel.ts';
 import { ATTACHMENT_COUNT, AttachmentDraft, restoredTile } from '../main/ets/state/AttachmentDraft.ts';
 import * as drafts from '../main/ets/state/ComposerDrafts.ts';
 import { joinDraftText, normalizeLoadedDraft, serializeDraftForStorage } from '../main/ets/state/DraftTypes.ts';
-import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
+import { HostCallError, HostSessions, isUnsentHostRequest } from '../main/ets/state/HostSessions.ts';
 import * as sends from '../main/ets/state/PendingSend.ts';
+import { SUBSCRIPTION_DATES } from '../main/ets/state/UsageSubscriptions.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import { SessionSendCoordinator } from '../main/ets/state/SessionSendCoordinator.ts';
 import { ThreadReadAhead } from '../main/ets/state/ThreadReadAhead.ts';
@@ -38,7 +39,7 @@ export function openApp(disk = new Map(), system = {}) {
     }
   }
   const deps = {
-    ...kit, ...agentSettings, ...drafts, ...sends, ATTACHMENT_COUNT, AttachmentDraft, HostCallError, HostSessions,
+    ...kit, SUBSCRIPTION_DATES, ...agentSettings, ...drafts, ...sends, ATTACHMENT_COUNT, AttachmentDraft, HostCallError, HostSessions, isUnsentHostRequest,
     joinDraftText, normalizeLoadedDraft, PreferencesDraftStorage,
     personalAgentCopy, restoredTile, SessionSendCoordinator, ThreadReadAhead, withSessionChanges, withThread,
     currentHostStorageScope: () => 'official',

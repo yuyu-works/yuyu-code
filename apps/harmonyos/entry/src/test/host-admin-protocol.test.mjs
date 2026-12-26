@@ -930,6 +930,11 @@ function notifications(disk, computers, account = 'a', subscriptionDates = false
       if (method === 'notifications.set') {
         sent.push({ hostId, params });
         Object.assign(choices, params.choices);
+        if (disk.disconnect) {
+          store.hosts.find(h => h.id === hostId).signal = 'offline';
+          store.notifyHostConnectionChanged(hostId);
+          throw new Error('Request cancelled');
+        }
         if (disk.drop) throw new Error('Request cancelled');
       }
       client.receive({ id, type: 'response', result: { choices: structuredClone(choices) } });
@@ -1235,4 +1240,130 @@ test('subscription expiry is optional per computer and only a deliberate edit se
     assert.equal(reply(two, update, update.params.choices).subscriptionExpiry, value);
   }
   assert.equal(first.subscriptionExpiry, false);
+});
+
+test('local replies, errors and routine notices follow the sending computer, even when the active host differs', async () => {
+  const choices = { permission: true, turnEnded: false, errors: true, routines: false, tasks: false };
+  const { store, read } = notifications(new Map(), { h1: choices, h2: { ...choices, turnEnded: true, errors: false }, old: {} });
+  store.selectedHostId = 'h2';
+  const events = [];
+  store.onTurnCompleted = event => events.push([event.hostId, event.sessionOrigin, event.isError]);
+  function finish(hostId, phase = 'idle', origin = 'session') {
+    const s = { hostId, id: hostId + '/s', phase: 'running', status: 'running', origin, updatedAt: 10 };
+    store.emitTurnCompletions(hostId, [s], [{ ...s, phase, status: 'ready', updatedAt: 20 }]);
+  }
+  finish('h1');
+  await read();
+  finish('old');
+  finish('h1');
+  finish('h1', 'error');
+  finish('h2');
+  finish('h2', 'error');
+  finish('h2', 'idle', 'task');
+  store.emitRoutineRunCompletion('h2', { routineId: 'r', status: 'succeeded' });
+  await store.setHostNotificationsEnabled('h1', false);
+  finish('h1', 'error');
+  finish('h2');
+  assert.deepEqual(events, [
+    ['h1', 'session', false], ['old', 'session', false], ['h1', 'session', true],
+    ['h2', 'session', false], ['h2', 'session', false],
+  ]);
+});
+
+test('local waiting alerts resync on choices without removing approvals and questions from the inbox', async () => {
+  const choices = { permission: true, turnEnded: false, errors: false, routines: false, tasks: false };
+  const { store, read } = notifications(new Map(), { h1: choices, h2: { ...choices, permission: false, tasks: true } });
+  const inbox = [
+    { hostId: 'h1', kind: 'session', id: 'approve', request: { kind: 'permission' } },
+    { hostId: 'h1', kind: 'bot_work', id: 'ask', request: { kind: 'question' } },
+    { hostId: 'h2', kind: 'session', id: 'second' },
+    { hostId: 'h2', kind: 'task', id: 'task' },
+    { hostId: 'h1', kind: 'routine_run', id: 'routine' },
+  ];
+  store.globalNeedItems = () => inbox;
+  let alerts;
+  store.onNotificationStateChanged = items => { alerts = items.map(item => item.id); };
+  store.syncNotificationsNow();
+  assert.equal(alerts.length, 5);
+  await read();
+  store.syncNotificationsNow();
+  assert.deepEqual(alerts, ['approve', 'ask', 'task']);
+  await store.setHostNotificationsEnabled('h1', false);
+  assert.notEqual(store.notifSyncTimer, -1);
+  store.syncNotificationsNow();
+  assert.deepEqual(alerts, ['task']);
+  assert.equal(store.overviewBlockingBadgeCount(), 5);
+});
+
+test('expiry alerts respect the feature flag without changing local alerts for older computers', async () => {
+  const expiry = { type: 'host:attention', raw: { kind: 'subscription-expiry' } };
+  const routine = { type: 'host:attention', raw: { kind: 'routine-ended' } };
+  for (const enabled of [false, true]) {
+    const { store, read } = notifications(new Map(), {
+      on: { subscriptionExpiry: true, turnEnded: false },
+      off: { subscriptionExpiry: false, turnEnded: true },
+      old: { turnEnded: true },
+    }, 'a', enabled);
+    await read();
+    assert.equal(store.allowsHostSound('on', expiry), enabled);
+    assert.equal(store.allowsHostSound('on', routine), enabled);
+    assert.equal(store.allowsHostSound('off', { ...expiry, raw: { ...expiry.raw, soundScenario: 'turnEnded' } }), false);
+    assert.equal(store.allowsHostSound('old', expiry), false);
+    assert.equal(store.allowsHostSound('old', routine), true);
+  }
+});
+
+test('only enabled computers contribute pairing alerts and live attention sounds', async () => {
+  const { store, read } = notifications(new Map(), {
+    h1: { permission: false, turnEnded: true, device: false, routines: false },
+    h2: { permission: true, turnEnded: false, device: true, routines: true },
+  });
+  const now = Date.now();
+  for (const [index, hostId] of ['h1', 'h2'].entries()) {
+    await store.pairingQueue.applyEvent({ hostId, hostName: hostId, platform: 'linux' }, {
+      requestId: 1, request: { state: 'confirm', startedAt: now + index, expiresAt: now + 60000,
+        device: { name: 'Phone', model: 'Phone', kind: 'harmonyos', known: false },
+        code: '123456', deviceConfirmed: false },
+    });
+  }
+  assert.equal(store.pairingNotificationSummary().totalPendingCards, 2);
+  await read();
+  const summary = store.pairingNotificationSummary();
+  assert.equal(summary.totalPendingCards, 1);
+  assert.equal(summary.primaryHostName, 'h2');
+  assert.equal(store.pairingQueue.size, 2);
+  assert.equal(store.allowsHostSound('h1', { type: 'host:attention', raw: { kind: 'permission' } }), false);
+  assert.equal(store.allowsHostSound('h1', { type: 'host:attention', raw: { kind: 'routine-ended' } }), false);
+  assert.equal(store.allowsHostSound('h2', { type: 'host:sound', raw: { scenario: 'turnEnded' } }), false);
+  assert.equal(store.allowsHostSound('h2', { type: 'host:attention', raw: { kind: 'permission' } }), true);
+});
+
+test('a lost notification receipt blocks both the source switch and category writes until reconnect reads choices', async () => {
+  const kit = await import('../../../yuyu_kit/src/main/ets/index.ts');
+  const copy = await import('../main/ets/yuyu/YuyuServerCopy.ts');
+  const disk = new Map();
+  disk.disconnect = true;
+  const { store, sent } = notifications(disk, { h1: { permission: true, turnEnded: true } });
+  const { NotificationSource } = load('components/HostNotificationSources.ets', { ...kit, ...copy });
+  const parts = { ...kit, ...copy, SUBSCRIPTION_DATES: false, scaledFont: n => n };
+  Object.assign(parts, load('theme/HostAdminStrings.ets', parts));
+  const { HostNotificationsSettingsPage } = load('pages/HostNotificationsSettingsPage.ets', parts);
+  const props = { store, hostId: 'h1', palette: {}, strings: { language: 'en', connectionOffline: 'Offline' } };
+  const source = open(NotificationSource, props);
+  const details = open(HostNotificationsSettingsPage, props);
+  await new Promise(setImmediate);
+  await source.change(false);
+  assert.match(source.status(), /check.*reconnect/i);
+  assert.match(textOn(details), /check.*reconnect/i);
+  store.hosts[0].signal = 'connected';
+  await store.updateHostNotifications('h1', { permission: false });
+  assert.equal(sent.length, 1);
+  store.notifyHostConnectionChanged('h1');
+  await new Promise(setImmediate);
+  assert.equal(store.hostNotificationsEnabled('h1'), false);
+  assert.equal(store.hostSwitchStatus('h1', 'notifications'), '');
+  assert.equal(source.reading, 'ready');
+  assert.equal(sent.length, 1);
+  source.aboutToDisappear();
+  details.aboutToDisappear();
 });

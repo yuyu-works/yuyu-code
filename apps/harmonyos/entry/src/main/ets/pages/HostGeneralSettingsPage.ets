@@ -104,8 +104,16 @@ export struct HostGeneralSettingsPage {
     return st?.git.autoFixMaxFailures;
   }
 
+  private checking(field?: GeneralSetting): string {
+    return this.store.hostSwitchStatus(this.hostId, 'settings', field);
+  }
+
+  private offered(field: GeneralSetting): boolean {
+    return this.setting(field) !== undefined || this.checking(field) !== '';
+  }
+
   private canChange(): boolean {
-    return this.fresh && !this.changing && this.store.hostOnline(this.hostId);
+    return this.fresh && !this.changing && this.checking() === '' && this.store.hostOnline(this.hostId);
   }
 
   private async changeSetting(field: GeneralSetting, next: boolean | number): Promise<void> {
@@ -127,7 +135,7 @@ export struct HostGeneralSettingsPage {
     this.changing = true;
     try {
       await this.store.updateHostSettingsPatch(id, patch, active);
-      if (visit === this.visit && this.setting(field) !== next) {
+      if (visit === this.visit && this.checking() === '' && this.setting(field) !== next) {
         throw new Error(yuyuUiCopy(this.strings.language).saveFailed);
       }
     } finally {
@@ -173,6 +181,14 @@ export struct HostGeneralSettingsPage {
   }
 
   @Builder
+  private CheckResult(field: GeneralSetting) {
+    Text(this.checking(field))
+      .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2)
+      .constraintSize({ maxWidth: '45%' })
+      .onClick((): void => { if (this.store.hostOnline(this.hostId)) void this.load(false); });
+  }
+
+  @Builder
   private SwitchRow(field: GeneralSwitch) {
     Row({ space: 10 }) {
       Column({ space: 2 }) {
@@ -181,14 +197,18 @@ export struct HostGeneralSettingsPage {
         Text(this.switchNote(field))
           .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
       }.alignItems(HorizontalAlign.Start).layoutWeight(1);
-      HostSwitch({
-        label: this.switchTitle(field),
-        usable: this.canChange(),
-        on: this.setting(field) === true,
-        current: (): boolean => this.setting(field) === true,
-        change: (on: boolean): Promise<void> => this.changeSetting(field, on),
-        palette: this.palette, language: this.strings.language,
-      });
+      if (this.checking(field) !== '') {
+        this.CheckResult(field);
+      } else {
+        HostSwitch({
+          label: this.switchTitle(field),
+          usable: this.canChange(),
+          on: this.setting(field) === true,
+          current: (): boolean => this.setting(field) === true,
+          change: (on: boolean): Promise<void> => this.changeSetting(field, on),
+          palette: this.palette, language: this.strings.language,
+        });
+      }
     }.width('100%').padding({ left: 14, right: 14, top: 10, bottom: 10 });
   }
 
@@ -201,8 +221,12 @@ export struct HostGeneralSettingsPage {
 
   private switchNote(field: GeneralSwitch): string {
     const zh = this.strings.language === 'zh-CN';
-    if (field === 'strictPermissions') return zh ? '执行只读以外的操作前先询问。' : 'Ask before any action beyond reading.';
-    if (field === 'agentPasswords') return zh ? '每次输入前仍会询问你。' : 'Agents still ask each time.';
+    if (field === 'strictPermissions') return zh ?
+      '开启后，智能体或 Bot 创建或修改 Bot、访问未授权项目、打开新网址、修改设置，或使用标签页、终端与定时任务前，都会先弹出确认卡片。关闭时仅拦截特别危险或不可逆的操作。' :
+      'Ask for confirmation before agents or Bots create or edit Bots, access unassigned projects, open new websites, change settings, or use tabs, terminals, or Routines. When off, only high-risk or irreversible actions ask.';
+    if (field === 'agentPasswords') return zh ?
+      '智能体可以输入你给它的或项目里写着的密码和验证码，比如测试账号的。它输入的内容会经过它的模型服务商。' :
+      'Agents type passwords and codes you gave them or the project holds, such as a test account’s. What they type goes through their model provider.';
     return zh ? '定期从远程仓库获取更新。' : 'Check remote repositories periodically for changes.';
   }
 
@@ -220,12 +244,12 @@ export struct HostGeneralSettingsPage {
       Scroll() {
         Column({ space: 16 }) {
           if (this.settings() !== undefined) {
-            if (this.setting('strictPermissions') !== undefined || this.setting('agentPasswords') !== undefined) {
+            if (this.offered('strictPermissions') || this.offered('agentPasswords')) {
               Column() {
-                if (this.setting('strictPermissions') !== undefined) {
+                if (this.offered('strictPermissions')) {
                   this.SwitchRow('strictPermissions');
                 }
-                if (this.setting('agentPasswords') !== undefined) {
+                if (this.offered('agentPasswords')) {
                   this.SwitchRow('agentPasswords');
                 }
               }.borderRadius(14).backgroundColor(this.palette.card).width('100%');
@@ -430,24 +454,28 @@ export struct HostGeneralSettingsPage {
               .border({ width: 0.5, color: this.palette.line }).width('100%');
             }
 
-            if (this.setting('backgroundFetch') !== undefined || this.setting('autoFixMaxFailures') !== undefined) {
+            if (this.offered('backgroundFetch') || this.offered('autoFixMaxFailures')) {
               Column() {
-                if (this.setting('backgroundFetch') !== undefined) {
+                if (this.offered('backgroundFetch')) {
                   this.SwitchRow('backgroundFetch');
                 }
-                if (this.setting('autoFixMaxFailures') !== undefined) {
+                if (this.offered('autoFixMaxFailures')) {
                   Row({ space: 10 }) {
                     Text(this.strings.language === 'zh-CN' ? '自动修复连续失败上限' : 'Consecutive AutoFix failure limit')
                       .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink).layoutWeight(1);
-                    Button(String(this.setting('autoFixMaxFailures')))
-                      .fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
-                      .enabled(this.canChange())
-                      .bindMenu([1, 2, 3, 5, 10, 20].map((n: number): MenuElement => {
-                        return {
-                          value: String(n),
-                          action: (): void => toastFailure(this.changeSetting('autoFixMaxFailures', n), this.strings.language),
-                        };
-                      }));
+                    if (this.checking('autoFixMaxFailures') !== '') {
+                      this.CheckResult('autoFixMaxFailures');
+                    } else {
+                      Button(String(this.setting('autoFixMaxFailures')))
+                        .fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
+                        .enabled(this.canChange())
+                        .bindMenu([1, 2, 3, 5, 10, 20].map((n: number): MenuElement => {
+                          return {
+                            value: String(n),
+                            action: (): void => toastFailure(this.changeSetting('autoFixMaxFailures', n), this.strings.language),
+                          };
+                        }));
+                    }
                   }.padding(14).width('100%');
                 }
               }.borderRadius(14).backgroundColor(this.palette.card).width('100%');
