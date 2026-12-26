@@ -2293,7 +2293,14 @@ export interface SettingChangeItem {
   from: { value: SettingScalar; text: string }
   to: { value: SettingScalar; text: string }
   /** A local workflow pin, tied to the version shown on the card for apply and undo. */
-  workflowStep?: { workflowId: string; stepId: string; hash: string }
+  workflowStep?: {
+    workflowId: string
+    stepId: string
+    hash: string
+    /** Older cards without these fingerprints remain readable but cannot be applied or undone. */
+    fromHash?: string
+    toHash?: string
+  }
   /** What an always-asking row opens up, or a note for the whole workflow batch. */
   warning?: string
   /**
@@ -5385,7 +5392,11 @@ function isSettingChangeItem(value: unknown): value is SettingChangeItem {
       (isRecord(value.workflowStep) &&
         typeof value.workflowStep.workflowId === 'string' &&
         typeof value.workflowStep.stepId === 'string' &&
-        typeof value.workflowStep.hash === 'string')) &&
+        typeof value.workflowStep.hash === 'string' &&
+        (value.workflowStep.fromHash === undefined ||
+          typeof value.workflowStep.fromHash === 'string') &&
+        (value.workflowStep.toHash === undefined ||
+          typeof value.workflowStep.toHash === 'string'))) &&
     (value.warning === undefined || typeof value.warning === 'string') &&
     // Lines written before name `plugins`, which is no section now.
     typeof value.section === 'string' &&

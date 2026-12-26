@@ -5379,6 +5379,8 @@
       "model": "The agent for {{label}} does not list the model {{model}}.",
       "effort": "The model for {{label}} does not offer the reasoning effort {{effort}}.",
       "review": "{{label}} cannot review {{step}} with the same agent and model.",
+      "reviewModels": "{{label}} and {{step}} use the same agent. Specify different models for both steps.",
+      "remote": "{{label}} runs on another computer. Change it on the workflow page.",
       "override": "Switching {{label}} to Auto would clear its permission, computer or project override. Review it on the workflow page.",
       "stale": "The workflow or selection for {{label}} has changed. Nothing was saved."
     },

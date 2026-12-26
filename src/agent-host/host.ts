@@ -1848,6 +1848,7 @@ export class AgentHost {
       workflowSteps: {
         library: () => this.workflowLibrary,
         agents: () => this.workflowStepAgents(),
+        selfHost: () => ({ id: os.hostname(), name: this.localHostName() }),
         owner: (id) =>
           this.artifactService.workflowAssignmentsEnabled() && this.sessions.ownerConfigTurn(id),
         recheck: () => this.tasks.recheck(),

@@ -86,6 +86,7 @@ async function setup() {
     mcp: new Set(),
   }
   const access = { owner: true, direct: false, full: false, botWork: false }
+  const host = { id: 'this-id', name: 'My computer' }
   const recheck = vi.fn()
   const cards: SettingChangeItem[][] = []
   const lines: SettingChangeItem[][] = []
@@ -103,6 +104,7 @@ async function setup() {
       library: () => library,
       owner: () => access.owner,
       agents: () => [agent],
+      selfHost: () => host,
       recheck,
     },
     directAccess: () => access.direct,
@@ -125,6 +127,7 @@ async function setup() {
   const run = (...changes: unknown[]) => tools.call(caller, name, { changes })
   return {
     tools,
+    host,
     deps,
     run,
     library,
@@ -354,4 +357,114 @@ it('does not expose uncommitted pins to a running task while the save can still 
   })
   expect((await h.run(web)).isError).toBe(true)
   expect(seen).toEqual({})
+})
+
+it('rejects the whole batch when a permission, host or project changes before apply or undo', async () => {
+  const h = await setup()
+  await h.library.setPin('one', 'web', other)
+  h.deps.ask = (_, ask) => ({
+    entryId: 'ask',
+    answer: (async () => {
+      expect(JSON.stringify(ask.items)).not.toContain('private-project')
+      await h.library.setPin('one', 'web', { ...other, project: 'private-project' })
+      return { decision: 'change' as const }
+    })(),
+  })
+  const result = await h.run(api, web)
+  expect(h.library.pins('one').web).toEqual({ ...other, project: 'private-project' })
+  expect(JSON.stringify(result.content)).toContain('one/web has changed')
+  expect(h.library.pins('one').api).toBeUndefined()
+
+  h.access.direct = true
+  await h.run(api, web)
+  const items = h.lines[0] ?? []
+  expect(items).toHaveLength(2)
+  expect(JSON.stringify(items)).not.toContain('private-project')
+  for (const override of [{ permissionMode: 'full-access' as const }, { host: 'local' }]) {
+    const updated = { ...saved, project: 'private-project', ...override }
+    await h.library.setPin('one', 'web', updated)
+    await expect(h.tools.undo(items)).rejects.toThrow(StaleUndo)
+    expect(h.library.pins('one')).toEqual({ web: updated, api: other })
+  }
+})
+
+it('requires explicit distinct models on both sides of a same-agent review', async () => {
+  const h = await setup()
+  const implicit = { agent: 'codex', model: null, effort: null }
+  for (const pair of [
+    [{ ...web, pin: implicit }, review],
+    [
+      { ...web, pin: api.pin },
+      { ...review, pin: implicit },
+    ],
+  ]) {
+    const result = await h.run(...pair)
+    expect(result.isError).toBe(true)
+    expect(JSON.stringify(result.content)).toMatch(/one\/review.*one\/web.*different models/i)
+    expect(h.library.pins('one')).toEqual({})
+  }
+  expect(h.cards).toHaveLength(0)
+})
+
+it('refuses remote targets from the workflow and pins, including a change after preview', async () => {
+  const h = await setup()
+  const text = yaml.replace(
+    'name: Frontend',
+    'name: Frontend\n    options:\n      host: build-host',
+  )
+  await writeFile(path.join(h.dir, 'one.yaml'), text)
+  await h.library.approve('one', (await h.library.read('one')).entry.hash)
+  const remote = /one\/web.*another computer/i
+  const result = await h.run(api, web)
+  expect(h.cards).toHaveLength(0)
+  expect(JSON.stringify(result.content)).toMatch(remote)
+  await h.library.setPin('one', 'web', { ...other, host: 'elsewhere' })
+  expect(JSON.stringify((await h.run(api, web)).content)).toMatch(remote)
+  expect(h.cards).toHaveLength(0)
+  await h.library.setPin('one', 'web', { ...other, host: 'My computer' })
+  h.deps.ask = () => {
+    h.host.name = 'Renamed'
+    return { entryId: 'ask', answer: Promise.resolve({ decision: 'change' }) }
+  }
+  expect(JSON.stringify((await h.run(api, web)).content)).toMatch(remote)
+  expect(h.library.pins('one')).toEqual({ web: { ...other, host: 'My computer' } })
+  expect(h.settle).toHaveBeenCalledTimes(1)
+})
+
+it('restores the exact original pins without requiring current models, reviews or an enabled workflow', async () => {
+  const h = await setup()
+  const original = { ...other, permissionMode: 'ask' as const, project: 'private-project' }
+  await h.library.setPin('one', 'web', original)
+  await h.library.setPin('one', 'review', other)
+  await h.run(web, { ...api, workflow_id: 'two' })
+  const items = h.cards[0] ?? []
+  expect(items).toHaveLength(2)
+  h.agent.models = null
+  await h.library.setEnabled('two', false)
+  await h.tools.undo(structuredClone(items))
+  await h.library.load()
+  expect(h.library.pins('one')).toEqual({ web: original, review: other })
+  expect(h.library.pins('two')).toEqual({})
+})
+
+it('does not restore the pins of a workflow deleted by sync during another batch write', async () => {
+  const h = await setup()
+  await h.library.setPin('two', 'web', other)
+  await h.library.flush()
+  const flush = h.file.flushWritten.bind(h.file)
+  let deletion: Promise<void> | undefined
+  vi.spyOn(h.file, 'flushWritten').mockImplementationOnce(async () => {
+    await rm(path.join(h.dir, 'two.yaml'))
+    deletion = h.library.syncRefresh(['two'])
+    // Give an unqueued refresh time to finish, without waiting on our own write queue.
+    await Promise.race([deletion, new Promise((resolve) => setTimeout(resolve, 200))])
+    return flush()
+  })
+  await h.run(web)
+  expect(deletion).toBeDefined()
+  await deletion
+  await h.library.flush()
+  await h.library.load()
+  expect(h.library.pins('one')).toEqual({ web: saved })
+  expect(h.library.pins('two')).toEqual({})
 })

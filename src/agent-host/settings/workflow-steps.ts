@@ -1,15 +1,18 @@
 import type { Tool } from '@modelcontextprotocol/sdk/types.js'
 import type { SettingChangeItem } from '@shared/thread'
 import {
+  isStepPick,
   MAX_WORKFLOW_STEPS,
   stepName,
   usableWorkflow,
   workflowText,
   type StepPick,
   type WorkflowEntry,
+  type WorkflowStep,
 } from '@shared/workflow'
 import { currentLocale, tSettings } from '../i18n'
 import { stepId, stepPickOf, workflowId } from '../validate/workflows'
+import { workflowHash } from '../workflow/format'
 import type { WorkflowLibrary } from '../workflow/library'
 import {
   effortsOf,
@@ -17,6 +20,7 @@ import {
   STEP_HARNESSES,
   type WorkflowAgent,
 } from '../workflow/picks'
+import { isSelfHostRef, stepTargetSpecs } from '../workflow/remote'
 import { fields, Refusal, StaleUndo } from './changes'
 
 export const ASSIGN_WORKFLOW_STEPS = 'assign_workflow_steps'
@@ -77,6 +81,7 @@ export interface WorkflowStepsDeps {
   library(): WorkflowLibrary
   owner(sessionId: string): boolean
   agents(): WorkflowAgent[]
+  selfHost(): { id: string; name: string }
   recheck(): void
 }
 
@@ -127,7 +132,7 @@ function checkPick(pick: StepPick, agents: WorkflowAgent[], label: string): void
 }
 
 /** Check both ends after all edits, including unchanged reviewers of a newly assigned step. */
-function checkReviews(entry: WorkflowEntry, changed: Set<string>, agents: WorkflowAgent[]): void {
+function checkReviews(entry: WorkflowEntry, changed: Set<string>): void {
   for (const step of entry.workflow?.steps ?? []) {
     const review = entry.pins[step.id]
     if (!review) continue
@@ -135,20 +140,21 @@ function checkReviews(entry: WorkflowEntry, changed: Set<string>, agents: Workfl
       if (!changed.has(id) && !changed.has(step.id)) continue
       const work = entry.pins[id]
       if (!work || work.agentId !== review.agentId) continue
-      const agent = agents.find((a) => a.id === work.agentId)
-      if (
-        resolveConcretePick(review, null, agent).model ===
-        resolveConcretePick(work, null, agent).model
-      ) {
-        throw new Refusal(
-          tSettings('agentSettings.workflow.review', {
-            label: `${entry.id}/${step.id}`,
-            step: id,
-          }),
-        )
+      const pair = { label: `${entry.id}/${step.id}`, step: `${entry.id}/${id}` }
+      // An omitted model can inherit the starting session's model at run time.
+      if (work.model === null || review.model === null) {
+        throw new Refusal(tSettings('agentSettings.workflow.reviewModels', pair))
+      }
+      if (work.model === review.model) {
+        throw new Refusal(tSettings('agentSettings.workflow.review', pair))
       }
     }
   }
+}
+
+// Include private overrides in the comparison without putting their contents on the card.
+function pinHash(pick: StepPick | null): string {
+  return workflowHash(JSON.stringify(pick, Object.keys(pick ?? {}).sort()))
 }
 
 // Keep the card's values scalar for older clients. Never take a permission or target from a card.
@@ -171,23 +177,31 @@ function cardValue(pick: StepPick | null) {
   }
 }
 
+function writePin(entry: WorkflowEntry, id: string, pick: StepPick | null): void {
+  if (pick) entry.pins[id] = { ...entry.pins[id], ...pick }
+  else delete entry.pins[id]
+}
+
 function changePin(
   entry: WorkflowEntry,
-  id: string,
+  step: WorkflowStep,
   pick: StepPick | null,
   agents: WorkflowAgent[],
+  self: { id: string; name: string },
 ) {
+  const { id } = step
   const label = `${entry.id}/${id}`
+  const { host } = stepTargetSpecs({ pins: {} }, step, entry.pins)
+  if (!isSelfHostRef(host, self.id, self.name)) {
+    throw new Refusal(tSettings('agentSettings.workflow.remote', { label }))
+  }
   const old = entry.pins[id]
   if (pick) {
     checkPick(pick, agents, label)
-    entry.pins[id] = { ...old, ...pick }
-  } else {
-    if (old?.permissionMode || old?.host !== undefined || old?.project !== undefined) {
-      throw new Refusal(tSettings('agentSettings.workflow.override', { label }))
-    }
-    delete entry.pins[id]
+  } else if (old?.permissionMode || old?.host !== undefined || old?.project !== undefined) {
+    throw new Refusal(tSettings('agentSettings.workflow.override', { label }))
   }
+  writePin(entry, id, pick)
 }
 
 export async function previewSteps(deps: WorkflowStepsDeps, changes: Assignment[]) {
@@ -213,13 +227,15 @@ export async function previewSteps(deps: WorkflowStepsDeps, changes: Assignment[
         continue
       }
       const before = entry.pins[stepId] ?? null
-      changePin(entry, stepId, pick, agents)
+      changePin(entry, step, pick, agents, deps.selfHost())
       const after = entry.pins[stepId] ?? null
-      if (valueOf(before) === valueOf(after)) continue
+      const fromHash = pinHash(before)
+      const toHash = pinHash(after)
+      if (fromHash === toHash) continue
       changed.add(stepId)
       items.push({
         id: `workflow-step:${label}`,
-        workflowStep: { workflowId, stepId, hash: entry.hash },
+        workflowStep: { workflowId, stepId, hash: entry.hash, fromHash, toHash },
         place: workflowText(workflow, currentLocale()).name,
         name: `${stepName(workflow, stepId, currentLocale())} (${label})`,
         from: cardValue(before),
@@ -229,7 +245,7 @@ export async function previewSteps(deps: WorkflowStepsDeps, changes: Assignment[
         row: 'workflow-auto',
       })
     }
-    checkReviews(entry, changed, agents)
+    checkReviews(entry, changed)
   }
   if (items[0]) items[0].warning = tSettings('agentSettings.workflow.running')
   return { items, skipped }
@@ -245,34 +261,41 @@ export async function applySteps(
     if (!meta) throw new Refusal('Expected a workflow step.')
     const id = workflowId(meta)
     const step = stepId(meta)
-    const before = authorize === 'undo' ? item.to : item.from
+    const beforeHash = authorize === 'undo' ? meta.toHash : meta.fromHash
     const after = authorize === 'undo' ? item.from : item.to
-    const pick = stepPickOf(typeof after.value === 'string' ? JSON.parse(after.value) : after.value)
-    if (valueOf(pick) !== after.value) throw new Refusal('Invalid workflow pin.')
-    return { id, step, hash: meta.hash, before: before.value, pick }
+    const pick: unknown = typeof after.value === 'string' ? JSON.parse(after.value) : after.value
+    if ((pick !== null && !isStepPick(pick)) || valueOf(pick) !== after.value) {
+      throw new Refusal('Invalid workflow pin.')
+    }
+    return { id, step, hash: meta.hash, beforeHash, pick }
   })
   await deps.library().editPins([...new Set(rows.map((row) => row.id))], (entries) => {
     if (authorize !== 'undo') authorize()
-    const agents = deps.agents()
+    const agents = authorize === 'undo' ? [] : deps.agents()
     for (const entry of entries) {
       const changed = new Set<string>()
       for (const row of rows) {
         if (row.id !== entry.id) continue
         const label = `${entry.id}/${row.step}`
+        const step = entry.workflow?.steps.find((s) => s.id === row.step)
         if (
           entry.hash !== row.hash ||
-          !entry.workflow?.steps.some((s) => s.id === row.step && s.by === 'agent') ||
-          valueOf(entry.pins[row.step] ?? null) !== row.before
+          step?.by !== 'agent' ||
+          pinHash(entry.pins[row.step] ?? null) !== row.beforeHash
         ) {
           const message = tSettings('agentSettings.workflow.stale', { label })
           throw authorize === 'undo' ? new StaleUndo(message) : new Refusal(message)
         }
+        if (authorize === 'undo') {
+          writePin(entry, row.step, row.pick)
+          continue
+        }
         if (!usableWorkflow(entry))
           throw new Refusal(tSettings('agentSettings.workflow.invalid', { label }))
-        changePin(entry, row.step, row.pick, agents)
+        changePin(entry, step, row.pick, agents, deps.selfHost())
         changed.add(row.step)
       }
-      checkReviews(entry, changed, agents)
+      if (authorize !== 'undo') checkReviews(entry, changed)
     }
   })
   deps.recheck()

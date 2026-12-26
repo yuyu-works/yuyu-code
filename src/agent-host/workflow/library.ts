@@ -716,15 +716,17 @@ export class WorkflowLibrary {
       for (const entry of entries) this.keepPins(entry, pins)
       // Running tasks keep seeing the committed choices until this write succeeds.
       this.pinWrite = { dirty: false }
+      let written = false
       try {
         file.save({ ...this.data, pins })
         if (file.flushWritten) {
           if (!(await file.flushWritten())) throw new Error(t('workflow.pinsWriteFailed'))
         } else await file.flush()
-        this.data.pins = pins
+        for (const entry of entries) this.keepPins(entry)
+        written = true
       } finally {
         // Replace any failed snapshot queued for retry and keep concurrent settings edits.
-        const save = this.pinWrite.dirty || this.data.pins !== pins
+        const save = this.pinWrite.dirty || !written
         this.pinWrite = null
         if (save) this.save()
       }
@@ -923,7 +925,11 @@ export class WorkflowLibrary {
    * Refreshes the library after cloud sync writes or removes user workflow files on disk,
    * cleaning up stale metadata/approved snapshots for deleted non-plugin workflows and notifying UI.
    */
-  async syncRefresh(deletedIds: readonly string[] = []): Promise<void> {
+  syncRefresh(deletedIds: readonly string[] = []): Promise<void> {
+    return this.queued(() => this.syncRefreshNow(deletedIds))
+  }
+
+  private async syncRefreshNow(deletedIds: readonly string[]): Promise<void> {
     let dirty = false
     for (const rawId of deletedIds) {
       const id = rawId.toLowerCase()
