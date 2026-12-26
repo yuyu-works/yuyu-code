@@ -203,6 +203,26 @@ async function commandPasses(target: SessionTarget, id: string): Promise<boolean
 }
 
 describe('the live mode before the policy a session started with (#9133)', () => {
+  it('blocks a live MCP server check in read-only mode', async () => {
+    const { sessions } = await setup(['read-only'])
+    const { id } = await sessions.create({ agentId: 'codex', projectPath: repo })
+    await sessions.open(id)
+    expect(sessions.canCheckMcpServer(id)).toBe(false)
+  })
+
+  it('follows changes between plan, accept edits and Full access for MCP server checks', async () => {
+    const { sessions } = await setup(['plan', 'acceptEdits', 'bypassPermissions'])
+    const { id } = await sessions.create({ agentId: 'claude-code', projectPath: repo })
+    await sessions.open(id)
+    expect(sessions.canCheckMcpServer(id)).toBe(false)
+    for (const mode of ['acceptEdits', 'bypassPermissions']) {
+      await sessions.setConfigOption(id, 'mode', mode)
+      expect(sessions.canCheckMcpServer(id), mode).toBe(true)
+    }
+    await sessions.setConfigOption(id, 'mode', 'plan')
+    expect(sessions.canCheckMcpServer(id)).toBe(false)
+  })
+
   it('asks in a live mode below Full access of a harness that offers Full access', async () => {
     const { sessions, startFull } = await setup(['default', 'read-only', 'autoEdit', 'yolo'])
     const id = await startFull('gemini')

@@ -43303,6 +43303,31 @@ export class SessionManager {
     return this.starterRankFromConfig(record.agentId, config)
   }
 
+  /** A library check can start a process or use saved credentials, even through the gateway. */
+  canCheckMcpServer(sessionId: string): boolean {
+    const live = this.live.get(sessionId)
+    const record = live?.record ?? this.records.get(sessionId)
+    if (!record || this.isReadOnlyOrPlanMode(sessionId)) return false
+    const root = this.rootRecordOf(record)
+    if (root !== record && !this.canCheckMcpServer(root.id)) return false
+    if (
+      this.turnLevel(sessionId) === 'read' ||
+      live?.routineScope?.level === 'read' ||
+      (live?.taskPermission ?? record.permissionPolicy)?.readOnly ||
+      this.toolPermission(sessionId)?.level === 'read'
+    ) {
+      return false
+    }
+    if (record.origin === 'bot_main' && record.bot) {
+      const { botId } = record.bot
+      if (this.deps.botChatCeiling?.(botId, sessionId) === 'read') return false
+      if (!record.botModeChosen && this.deps.botChatLevel?.(botId, sessionId) === 'read') {
+        return false
+      }
+    }
+    return true
+  }
+
   /** Whether the session's current effective permission mode is read-only or plan. */
   private isReadOnlyOrPlanMode(sessionId: string): boolean {
     const live = this.live.get(sessionId)
