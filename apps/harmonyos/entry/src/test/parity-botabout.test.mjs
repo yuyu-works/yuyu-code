@@ -10,6 +10,7 @@ import * as place from '../main/ets/theme/PopPlace.ts';
 import { BackSteps } from '../main/ets/state/BackSteps.ts';
 import { partsWords } from '../main/ets/yuyu/YuyuParityText.ts';
 import { personalAgentCopy } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
+import { homeWaitingCount } from '../main/ets/yuyu/YuyuWaitingText.ts';
 
 const hosts = [{ id: 'a', name: 'Desk' }, { id: 'b', name: 'Laptop' }];
 const bot = {
@@ -84,7 +85,8 @@ test('authorization counts separate SSH, exclude tools and distinguish unread fr
 });
 
 const scope = {
-  ...kit, ...model, ...words, ...motion, ...place, partsWords, personalAgentCopy, backSteps: new BackSteps(),
+  ...kit, ...model, ...words, ...motion, ...place, partsWords, personalAgentCopy, homeWaitingCount,
+  backSteps: new BackSteps(),
   scaledFont: (n, index) => index > 2 ? n * 2 : n,
   ...load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }),
 };

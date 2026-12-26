@@ -93,7 +93,6 @@ interface SessionStrings {
   subSessionsEmpty: string;
   subSessionsEmptyDetail: string;
   subSessionsCount: string;
-  subSessionsNeedsYouOne: string;
   subSessionsNeedsYou: string;
   subSessionsRunning: string;
   subSessionsDone: string;
@@ -423,7 +422,7 @@ const EN: SessionStrings = {
   startedPrefix: 'Started', startedSessionFallback: 'Started a session',
   subSessionsTitle: 'Sub-sessions', subSessionsEmpty: 'No sub-sessions',
   subSessionsEmptyDetail: 'Sessions its agent starts, the ones you start from it and its sub-agents show here.',
-  subSessionsCount: 'Sub-sessions ({count})', subSessionsNeedsYouOne: '1 needs you', subSessionsNeedsYou: '{count} need you',
+  subSessionsCount: 'Sub-sessions ({count})', subSessionsNeedsYou: '{count} needs you',
   subSessionsRunning: '{count} running', subSessionsDone: '{count} done',
   newSessionFallback: 'New session',
   stopped: 'Stopped', failed: 'Failed', steered: 'Sent into the current turn', turnEnd: 'Worked for',
@@ -698,7 +697,7 @@ const ZH: SessionStrings = {
   startedPrefix: '已启动', startedSessionFallback: '启动了会话',
   subSessionsTitle: '子会话', subSessionsEmpty: '没有子会话',
   subSessionsEmptyDetail: '它的智能体开的会话、你从它开的子会话和它的子智能体都在这里。',
-  subSessionsCount: '子会话 ({count})', subSessionsNeedsYouOne: '1 个待处理', subSessionsNeedsYou: '{count} 个待处理',
+  subSessionsCount: '子会话 ({count})', subSessionsNeedsYou: '{count} 个待处理',
   subSessionsRunning: '{count} 个运行中', subSessionsDone: '{count} 个已完成',
   newSessionFallback: '新会话',
   stopped: '已停止', failed: '失败', steered: '已插入当前对话', turnEnd: '用时',

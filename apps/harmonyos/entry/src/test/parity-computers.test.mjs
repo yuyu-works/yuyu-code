@@ -125,12 +125,13 @@ import { pairingText } from '../main/ets/yuyu/YuyuPairingText.ts';
 import { partsWords } from '../main/ets/yuyu/YuyuParityText.ts';
 import { terminalPageText } from '../main/ets/yuyu/YuyuProjectToolsText.ts';
 import { roleText } from '../main/ets/yuyu/YuyuRoleText.ts';
+import { computerWaitingCount } from '../main/ets/yuyu/YuyuWaitingText.ts';
 
 const { stringsFor } = load('theme/Strings.ets');
 const metrics = load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } });
 const parts = {
   ...kit, ...model, ...metrics, computersWords, devicePreviewText, hostFilesCopy, yuyuInstanceCopy, pairingText,
-  partsWords, terminalPageText, roleText, scaledFont: (n, index) => n * index / 2,
+  partsWords, terminalPageText, roleText, computerWaitingCount, scaledFont: (n, index) => n * index / 2,
   emptyAccountComputers: () => ({ status: 'signedOut', computers: [] }),
   emptyOwnRelayComputers: () => ({ status: 'idle', computers: [] }),
   emptyRelaySnapshot: () => ({ sponsorRows: [] }), emptyInstanceSnapshot: () => ({ policy, instances: [] }),

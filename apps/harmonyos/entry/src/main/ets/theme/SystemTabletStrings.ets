@@ -152,7 +152,6 @@ export interface SystemTabletStrings {
   notifActionMute: string;
   notifActionOpenUsage: string;
   notifActionViewAll: string;
-  notifNeedYouCountOne: string;
   notifNeedYouCount: string;
   notifHiddenBody: string;
   notifHiddenSummary: string;
@@ -378,10 +377,9 @@ const EN_SYSTEM_TABLET: SystemTabletStrings = {
   notifActionMute: 'Mute session',
   notifActionOpenUsage: 'Open Usage',
   notifActionViewAll: 'View all requests',
-  notifNeedYouCountOne: '1 needs you',
   notifNeedYouCount: '{n} need you',
   notifHiddenBody: 'Waiting for your answer',
-  notifHiddenSummary: '{title} · Tap to answer in Yuyu Code',
+  notifHiddenSummary: '{n} need you · Tap to answer in Yuyu Code',
   notifAsksPrefix: 'Asks: {q}',
   notifReplyPlaceholder: 'Type an answer…',
   notifPairingBody: '{device} wants to connect · Code {code}',
@@ -600,10 +598,9 @@ const ZH_SYSTEM_TABLET: SystemTabletStrings = {
   notifActionMute: '静音此会话',
   notifActionOpenUsage: '查看用量',
   notifActionViewAll: '查看全部请求',
-  notifNeedYouCountOne: '1 项等你处理',
   notifNeedYouCount: '{n} 项等你处理',
   notifHiddenBody: '正在等待你的回复',
-  notifHiddenSummary: '{title} · 点击进入鱼鱼 Code 回复',
+  notifHiddenSummary: '{n} 项等你处理 · 点击进入鱼鱼 Code 回复',
   notifAsksPrefix: '提问：{q}',
   notifReplyPlaceholder: '输入回复内容…',
   notifPairingBody: '{device} 请求连接 · 验证码 {code}',

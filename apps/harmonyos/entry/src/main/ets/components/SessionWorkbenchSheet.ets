@@ -42,6 +42,7 @@ import type { YuyuStrings } from '../theme/Strings';
 import { MONO_FONT_FAMILY } from '../theme/Typography';
 import { workbenchSwarmCopy } from '../theme/WorkbenchSwarmStrings';
 import type { WorkbenchSwarmCopy } from '../theme/WorkbenchSwarmStrings';
+import { projectWaitingCount } from '../yuyu/YuyuWaitingText';
 import { BrowserLivePage } from '../pages/BrowserLivePage';
 import { ComputerLiveView } from '../pages/ComputerUsePage';
 import { AddPluginPanelSheet, PluginPanelPage } from '../pages/PluginPanelPage';
@@ -450,7 +451,7 @@ export struct SessionWorkbenchGrid {
         icon: 'subsession',
         title: c.tileSubSessions,
         subtitle: waiting > 0
-          ? (waiting === 1 ? c.subNeedsYouOne : c.subNeedsYou.replace('{count}', String(waiting)))
+          ? projectWaitingCount(this.strings.language, waiting)
           : (subs.length > 0 ? `${subs.length}` : c.subNone),
         agentRunning: runningSubs,
         highlight: false,
