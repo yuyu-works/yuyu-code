@@ -20,7 +20,7 @@ import type {
 import type { HostWireEvent } from '../state/LiveSessions';
 import { parseArtifactVersionEvent } from '../state/ArtifactsProtocol';
 import { documentVersionChanged, passageAnchor, postDocumentComment, readDocumentHead, taskDocumentOwner, threadStamp,
-  writeDocumentThread, documentFailure } from '../yuyu/YuyuDocumentComments';
+  writeDocumentThread, documentFailure, unmarkedComments } from '../yuyu/YuyuDocumentComments';
 import type { DocumentAction, DocumentHead, DocumentWrite } from '../yuyu/YuyuDocumentComments';
 import { documentWords } from '../yuyu/YuyuDocumentText';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
@@ -204,6 +204,7 @@ export struct TaskDocumentScreen {
         this.commentError = documentWords(this.lang).session;
       } else {
         this.head = head;
+        this.markPending = unmarkedComments(this.store, this.hostId, head, rows);
       }
     } catch (err) {
       if (this.sameDocument(page)) this.commentError = rpcFailureWords(err, this.lang);
@@ -247,7 +248,7 @@ export struct TaskDocumentScreen {
     const stamp = threadStamp(thread);
     if (!this.comments.some(t => t.id === thread.id && threadStamp(t) === stamp)) return;
     const sending = action === 'send' || action === 'mark';
-    if (sending && (this.reviewing() || thread.sentAt !== null || this.markPending.includes(stamp) !== (action === 'mark'))) return;
+    if (sending && (this.reviewing() || thread.sentAt !== null || this.markPending.includes(thread.id) !== (action === 'mark'))) return;
     const text = this.replyText;
     if (action === 'reply' && (this.replying !== thread.id || !text.trim())) return;
     const page = this.pageId;
@@ -256,7 +257,7 @@ export struct TaskDocumentScreen {
     try {
       const target = this.writeTarget(page, sending);
       await writeDocumentThread(this.store, target, thread, action, text.trim(), (): void => {
-        if (this.sameDocument(page)) this.markPending = this.markPending.concat([stamp]);
+        if (this.sameDocument(page)) this.markPending = this.markPending.concat([thread.id]);
       });
       if (!this.sameDocument(page)) return;
       if (this.replying === thread.id && this.replyText === text && (action === 'reply' || action === 'resolve')) {
@@ -268,7 +269,7 @@ export struct TaskDocumentScreen {
       if (!this.sameDocument(page)) return;
       this.comments = rows;
       this.commentsRevision++;
-      if (sending) this.markPending = this.markPending.filter(key => key !== stamp);
+      this.markPending = unmarkedComments(this.store, target.hostId, target.head, rows);
     } catch (err) {
       if (this.sameDocument(page)) this.commentError = documentFailure(err as Error, this.lang, sending);
     } finally {
@@ -656,7 +657,7 @@ export struct TaskDocumentScreen {
             }
 
             if (!this.reviewing() && thr.resolvedAt === null && thr.sentAt === null && this.head?.sessionId) {
-              if (this.markPending.length > 0 && this.markPending.includes(threadStamp(thr))) {
+              if (this.markPending.includes(thr.id)) {
                 Button(documentWords(this.lang).retryMark)
                   .height(36).fontSize(13).fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
                   .enabled(this.canComment()).onClick((): void => { void this.threadAction(thr, 'mark'); });
