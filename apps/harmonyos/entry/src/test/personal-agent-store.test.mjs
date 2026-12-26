@@ -402,7 +402,7 @@ test('a share still waiting for the first write uses its uploaded file when acce
   const { client, calls, store, lock, hand } = app;
   const call = client.call;
   let waiting = true;
-  client.call = async (request, bytes, current, mode) => {
+  client.call = async (request, bytes, current) => {
     if (request.method === 'bots.sendMain' && waiting) {
       waiting = false;
       lock(true);
