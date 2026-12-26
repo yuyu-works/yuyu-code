@@ -13155,7 +13155,7 @@ object YuyuStrings {
         m["Bot private"] = "仅 Bot 可见"
         m["%lld a day"] = "每天 %lld"
         m["%lld min idle"] = "空闲 %lld 分钟停"
-        m["Some changes cannot be fully shown on this phone. Review and apply on your computer."] = "部分改动在手机上显示不全，请在电脑上查看并确认。"
+        m["Some changes cannot be fully shown on this phone. Review and apply on your computer."] = "还有这台手机看不懂的内容，请到电脑上看"
         m["Trust"] = "信任"
         m["Trust this folder?"] = "信任这个文件夹？"
         m["Trust this folder for %@?"] = "让 %@ 信任这个文件夹？"

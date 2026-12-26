@@ -423,6 +423,22 @@ class BotChangePresentationTest {
     }
 
     @Test
+    fun unknownGrantFieldBlocksAnOtherwiseVisibleEdit() {
+        for (value in listOf("true", "null")) {
+            val changed = decodeBotChange(
+                """
+                {
+                  "kind":"bot_change", "id":"grant-edit", "action":"update", "botId":"bot",
+                  "before":{"name":"Demo","handle":"demo","grants":[{"kind":"computer","level":"read"}]},
+                  "bot":{"name":"Edited","handle":"demo","grants":[{"kind":"computer","level":"read","extra":$value}]}
+                }
+                """.trimIndent(),
+            )
+            assertTrue(buildBotChangePresentation(changed).incompleteOnPhone, value)
+        }
+    }
+
+    @Test
     fun `unknown field diff with grants still blocks, inactivityLimitMinutes and clearing role are shown, and empty update blocks`() {
         YuyuStrings.currentLocale = "zh-CN"
 
