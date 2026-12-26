@@ -180,3 +180,18 @@ test('the workflow picker hides old entries until retry succeeds and closes only
   store.hostOnline = () => false;
   assert.ok(textOn(sheet).includes('offline'));
 });
+
+test('an unreadable row does not erase the saved workflow for this project', () => {
+  const { page, store } = workflowPage();
+  store.workflows = [];
+  store.unreadableWorkflows = [{ hostId: 'h1', id: 'one', name: 'First', index: 0 }];
+  const changes = [];
+  store.projectWorkflow = (host, path, choice) => {
+    if (choice !== undefined) changes.push(choice);
+    return 'one';
+  };
+  page.reconcileWorkflowChoice();
+  assert.deepEqual(changes, []);
+  assert.equal(page.selectedWorkflowId, 'one');
+  assert.equal(page.canStartWorkflow(), false);
+});

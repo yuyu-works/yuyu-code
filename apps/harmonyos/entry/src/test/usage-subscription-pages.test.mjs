@@ -197,3 +197,38 @@ test('clearing a usage record distinguishes an unsent call from an unconfirmed w
   assert.match(messages[0], /Couldn't clear/);
   assert.match(messages[1], /confirm/);
 });
+
+test('balances qualify only symbols shared across the page and reset when an account leaves', async () => {
+  const { UsageLimitsSection, UsageLimitsAccountPage } = pages();
+  const money = currency => ({ label: 'Wallet', currency, amount: 12.5 });
+  const { UsageLimitsFeed } = await import('../main/ets/state/UsageLimitsFeed.ts');
+  let cards = [];
+  const codes = ['CNY', 'JPY', 'USD', 'CAD', 'EUR'];
+  const hosts = codes.map(id => ({ id, name: id, online: true }));
+  const feed = new UsageLimitsFeed(async (id, method) => method === 'agents.list' ? [{
+    id: 'claude-code~a', harnessId: 'claude-code', name: id, state: 'ready', signIn: 'signed-in',
+    account: { kind: 'account', label: 'Pro', email: id + '@example.invalid' }, balances: [money(id)],
+  }] : null, state => { cards = state.limits.cards; }, () => now, true);
+  feed.open(hosts);
+  await feed.refresh();
+  assert.equal(cards.length, 5);
+  const list = open(UsageLimitsSection, { ...props, cards });
+  const detail = open(UsageLimitsAccountPage, { ...props, card: card({
+    state: 'ready', balances: cards.flatMap(c => c.balances),
+  }) });
+  for (const page of [list, detail]) {
+    for (const language of ['en', 'zh-CN']) {
+      page.language = language;
+      const words = textOn(page);
+      for (const sign of ['CN¥', 'JP¥', 'US$', 'CA$', '€']) assert.ok(words.includes(sign), words);
+      assert.doesNotMatch(words, /EU€/);
+    }
+  }
+  feed.updateHosts(hosts, ['CNY', 'USD']);
+  list.cards = cards;
+  assert.equal(cards.length, 2);
+  assert.ok(textOn(list).includes(format.usageLimitsMoney(money('CNY'), 'zh-CN')));
+  assert.doesNotMatch(textOn(list), /CN¥/);
+  feed.close();
+  assert.equal(format.usageLimitsMoney(money('credits'), 'zh-CN'), '12.5 积分');
+});

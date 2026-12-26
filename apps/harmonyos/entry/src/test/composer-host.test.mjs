@@ -151,7 +151,7 @@ test('only a confirmed current workflow list can forget a project choice', async
   const { store, a } = computers();
   const old = store.refreshWorkflows('a');
   const current = store.refreshWorkflows('a');
-  a.answer(1, [{ id: 'chosen' }]);
+  a.answer(1, [libraryEntry('chosen')]);
   await current;
   a.answer(0, []);
   await old;
@@ -169,4 +169,89 @@ test('only a confirmed current workflow list can forget a project choice', async
   await final;
   assert.equal(store.workflowsLoadedByHost.a, true);
   assert.equal(store.workflowFor('a', 'chosen'), undefined);
+});
+
+function libraryEntry(id) {
+  return {
+    id, source: 'user', name: id, approval: 'approved', hash: 'current', pins: {}, problems: [],
+    workflow: {
+      format: 2, name: id, description: '', locales: {}, sendBackLimit: 3,
+      steps: [{ id: 'one', name: 'One', prompt: 'Go', by: 'agent', handIn: 'note', youReview: false,
+        reviewOf: [], tools: { mcp: [], skills: [] }, outcomes: [{ name: 'OK', to: [], end: 'done' }] }],
+    },
+  };
+}
+
+test('a malformed workflow is never actionable and cannot hide its neighbors', async () => {
+  const { store, a } = computers();
+  for (const key of ['prompt', 'outcomes', 'sendBackLimit', 'to']) {
+    const broken = libraryEntry('broken');
+    const step = broken.workflow.steps[0];
+    if (key === 'sendBackLimit') delete broken.workflow[key];
+    else if (key === 'to') delete step.outcomes[0].to;
+    else delete step[key];
+    const index = a.calls.length;
+    const pending = store.refreshWorkflows('a');
+    a.answer(index, [libraryEntry('before'), broken, libraryEntry('after'), null]);
+    await pending;
+    assert.deepEqual(store.startableWorkflows('a').map(w => w.id), ['before', 'after'], key);
+    assert.equal(store.workflowFor('a', 'broken'), undefined);
+    assert.deepEqual(store.unreadableWorkflows.map(w => [w.index, w.name]), [[1, 'broken'], [3, '']]);
+  }
+});
+
+test('only retry reads a broken workflow, and a later list wins over its reply', async () => {
+  const { store, a, b } = computers();
+  const broken = libraryEntry('broken');
+  broken.name = 'Damaged\nitem';
+  broken.workflow.steps[0].outcomes = false;
+  const list = [libraryEntry('before'), broken, libraryEntry('after')];
+  const initial = store.refreshWorkflows('a');
+  a.answer(0, list);
+  await initial;
+  const { load, controls, textOn } = await import('../../../yuyu_kit/src/test/ets-page.mjs');
+  const kit = await import('@yuyu/kit');
+  const copy = await import('../main/ets/yuyu/YuyuWorkflowText.ts');
+  const { WorkflowLibraryPage } = load('pages/WorkflowLibraryPage.ets', {
+    ...kit, ...copy, ...load('theme/WorkflowStrings.ets', kit),
+  });
+  const opened = [];
+  const page = Object.assign(new WorkflowLibraryPage.struct(), {
+    hostId: 'a', store, palette: {}, lang: 'en', onOpenWorkflow: (...args) => opened.push(args),
+  });
+  const before = store.workflowFor('a', 'before');
+  assert.match(String(textOn(page)), /before.*Damaged↵item.*couldn.t be read.*after/s);
+  assert.ok(!controls(page).some(c => c.label.includes('Damaged')));
+  controls(page).find(c => c.label.includes('after')).press();
+  assert.deepEqual(opened, [['a', 'after']]);
+  const retry = () => controls(page).find(c => c.label === 'Retry').press();
+  retry();
+  assert.deepEqual(a.calls[1].params, { workflowId: 'broken' });
+  assert.equal(a.calls[1].method, 'workflows.read');
+  a.answer(1, { entry: libraryEntry('wrong') });
+  await tick();
+  assert.equal(store.workflowFor('a', 'wrong'), undefined);
+  retry();
+  a.answer(2, { entry: broken });
+  await tick();
+  assert.equal(store.workflowFor('a', 'broken'), undefined);
+  retry();
+  a.answer(3, { entry: libraryEntry('broken') });
+  await tick();
+  assert.equal(store.workflowFor('a', 'before'), before);
+  assert.deepEqual(store.startableWorkflows('a').map(w => w.id), ['before', 'broken', 'after']);
+  assert.doesNotMatch(String(textOn(page)), /couldn.t be read/);
+  assert.equal(b.calls.length, 0);
+
+  const again = store.refreshWorkflows('a');
+  a.answer(4, list);
+  await again;
+  retry();
+  const latest = store.refreshWorkflows('a');
+  a.answer(6, []);
+  await latest;
+  a.answer(5, { entry: libraryEntry('broken') });
+  await tick();
+  assert.deepEqual(store.workflowsForHost('a'), []);
+  assert.deepEqual(store.unreadableWorkflows, []);
 });

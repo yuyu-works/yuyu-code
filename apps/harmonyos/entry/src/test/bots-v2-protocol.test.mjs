@@ -7,7 +7,7 @@ import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import * as drafts from '../main/ets/state/ComposerDrafts.ts';
-import { HostSessions } from '../main/ets/state/HostSessions.ts';
+import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
 import { normalizeLoadedDraft } from '../main/ets/state/DraftTypes.ts';
 import { SessionSendCoordinator } from '../main/ets/state/SessionSendCoordinator.ts';
 import {
@@ -1426,4 +1426,120 @@ test('AppStore botWorkApprovalRouteFor ignores stale Bot and running request on 
   assert.equal(restrictedRoute?.targetSessionId, '');
   store.botWorkRestrictedSessions = {};
 
+});
+
+test('checking a Bot proposal reads the requested entry without replacing a newer thread', () => {
+  const wire = new LiveSessions('h1', 'Mac');
+  const current = { kind: 'bot_change', id: 'card', at: 1000, action: 'create', bot: { name: 'Draft' }, outcome: { kind: 'done' } };
+  const [, openReq] = wire.openSession('s');
+  const thread = { session: { id: 's', agentId: 'codex', status: 'ready', projectPath: '/repo' }, entries: [current], seq: 1 };
+  wire.receive({ type: 'response', id: openReq.id, result: thread });
+  const req = wire.getSessionEntry('s', 'card', true);
+  assert.deepEqual(req.params, { sessionId: 's', entryId: 'card' });
+  const fresh = wire.receive({ type: 'response', id: req.id, result: { ...current, outcome: undefined } });
+  assert.equal(fresh.hydratedEntry.botChange.action, 'create');
+  assert.equal(fresh.thread, undefined);
+  assert.equal(wire.threads.get('s').entries[0], current);
+});
+
+test('Bot creation never replays and only retries an explicit unsupported avatar', async () => {
+  for (const code of ['internal', 'timeout', 'invalid_params']) {
+    const { store } = openApp();
+    const client = store.clients.get('h1');
+    const attempts = [];
+    store.hostSupportsOrigamiAvatars = () => true;
+    store.upsertBot = () => {};
+    client.call = async (request, _upload, current, mode) => {
+      attempts.push({ method: request.method, current, mode });
+      if (attempts.length === 1) throw new HostCallError(code, 'Invalid Bot avatar.');
+      return { botChanged: { id: 'new' } };
+    };
+    const current = () => true;
+    const result = store.createBot('h1', {
+      name: 'Helper', agentId: 'codex', avatar: kit.defaultBotAvatar(), grants: [],
+    }, current);
+    if (code === 'invalid_params') {
+      assert.equal((await result).id, 'new');
+      assert.equal(attempts.length, 2);
+    } else {
+      await assert.rejects(result, /Invalid Bot avatar/);
+      assert.equal(attempts.length, 1);
+    }
+    for (const call of attempts) {
+      assert.equal(call.method, 'bots.create');
+      assert.equal(call.mode, 'noReplay');
+      assert.equal(call.current(), true);
+    }
+  }
+});
+
+test('a late vault response cannot replace a newer SSH address or authorize the old one', async () => {
+  for (const change of ['event', 'read', 'connection']) {
+    const { store } = openApp();
+    const snapshot = host => ({ enabled: true, servers: [{ id: 'ops', alias: 'box', host, port: 22, username: 'bot' }] });
+    const requests = [];
+    const client = new HostSessions('h1', 'Home', async raw => requests.push(JSON.parse(raw)),
+      update => store.receiveUpdate('h1', update));
+    store.clients.set('h1', client);
+    store.hostOnline = () => true;
+    const old = store.getSshVault('h1');
+    const reply = (index, host) => client.receive({ type: 'response', id: requests[index].id, result: snapshot(host) });
+    if (change === 'event') {
+      client.receive({ type: 'event', event: { type: 'sshVault.changed', snapshot: snapshot('new.test') } });
+    } else if (change === 'read') {
+      const recent = store.getSshVault('h1');
+      reply(1, 'new.test');
+      await recent;
+    } else {
+      store.connections.get('h1').connectionGeneration = 2;
+    }
+    reply(0, 'old.test');
+    assert.deepEqual((await old).servers, [], change);
+    assert.equal(store.sshServersForHost('h1')[0]?.host, change === 'connection' ? undefined : 'new.test', change);
+    client.close();
+  }
+});
+
+test('personal setup checks the captured owner at the first send and cannot replay', async () => {
+  const { store } = openApp();
+  let valid = true;
+  let sent;
+  store.clients.get('h1').call = async (request, _upload, current, mode) => {
+    sent = { request, current, mode };
+    return { botPersonalState: { personalBotId: 'made', routingMode: 'auto' } };
+  };
+  await store.setPersonalBot('h1', 'made', undefined, () => valid);
+  assert.equal(sent.mode, 'noReplay');
+  assert.equal(sent.current(), true);
+  valid = false;
+  assert.equal(sent.current(), false);
+});
+
+test('session snapshots and opens calibrate only this computer and connection', () => {
+  const { store } = openApp();
+  const wire = store.clients.get('h1').wire;
+  wire.connectionGeneration = () => store.hostConnectionGeneration('h1');
+  const session = { id: 's', agentId: 'codex', title: 'Chat', status: 'ready', updatedAt: 10 };
+  const read = (request, skew) => {
+    const result = { session, entries: [], seq: 1, hostNow: Date.now() + skew };
+    wire.receive({ type: 'response', id: request.id, result });
+  };
+  const check = (skew) => {
+    assert.ok(Math.abs(store.hostClockNow('h1') - Date.now() - skew) < 1000);
+    assert.ok(Math.abs(store.hostClockNow('h2') - Date.now()) < 1000);
+  };
+  read(wire.openSession('s')[1], -120000);
+  check(-120000);
+  const old = wire.snapshotSession('s');
+  store.connections.get('h1').connectionGeneration = 2;
+  check(0);
+  read(old, -120000);
+  check(0);
+  const delayed = wire.snapshotSession('s');
+  read(wire.snapshotSession('s'), 120000);
+  check(120000);
+  read(delayed, -120000);
+  check(120000);
+  read(wire.snapshotSession('s'), 100);
+  check(0);
 });

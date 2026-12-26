@@ -54,3 +54,29 @@ for (const language of ['en', 'zh-CN']) {
     });
   }
 }
+
+test('a selected day and the chart axis use currency symbols resolved for the whole range', async () => {
+  const types = await import('../main/ets/state/UsageTypes.ts');
+  const { UsageCalendar } = await import('../main/ets/state/UsageCalendar.ts');
+  const { UsageDashboard } = load('components/UsageDashboard.ets', { ...types, ...format, ...stats });
+  const calendar = new UsageCalendar(1, 'Local');
+  const from = new Date(2026, 1, 10).getTime();
+  const range = { from, to: calendar.add(4, from) };
+  const days = ['CNY', 'JPY', 'CAD', 'USD'].map((currency, day) => ({
+    day, agentId: 'a', parts: { ...types.emptyParts(), input: 1, cost: 2,
+      currencies: [{ currency, cost: 12.5, cacheSaved: 0 }] },
+  }));
+  const page = { calendar, starts: calendar.dayStarts(range), today: from, range, scope: 'computer', hours: null,
+    summary: { agents: ['a'], days, clock: [], projects: [], models: [] } };
+  const board = open(UsageDashboard, { page, language: 'en', metric: 'cost', palette: {} });
+  for (const [index, sign] of ['CN¥', 'JP¥', 'CA$', 'US$'].entries()) {
+    board.selected = board.trend.bars[index].from;
+    assert.ok(board.pickedLabel().includes(sign + '12.50'), board.pickedLabel());
+  }
+  assert.equal(board.amount(2), 'US$2.00');
+  assert.equal(format.UsageFormat.axisValue(2, 'cost', 'en', board.dollarSign()), 'US$2');
+  assert.equal(format.UsageFormat.usd(2), '$2.00');
+  board.page = { ...page, summary: { ...page.summary, days: days.slice(3) } };
+  board.refresh();
+  assert.equal(board.amount(2), '$2.00');
+});
