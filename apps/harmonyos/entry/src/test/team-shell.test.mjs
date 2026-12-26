@@ -437,10 +437,12 @@ test('the keys of a team that its server lacks go once the user has said so, and
   await calm();
   assert.equal(app.safe.keys.size, 1);
   page.security = { locked: false };
-  // The server is asked once more before they go, and one tap is enough for that.
+  // The new confirmation asks the server once more.
+  press(page, '从列表中移除');
+  assert.equal(dialogs.length, 2);
   const answer = Promise.withResolvers();
   app.delay = () => answer.promise;
-  dialogs[0].secondaryButton.action();
+  dialogs[1].secondaryButton.action();
   await calm();
   has(says(), '从列表中移除');
   assert.ok(!labels(page).includes('从列表中移除'));
@@ -465,4 +467,23 @@ test('what a team has open goes away with the lock and is back as soon as the ap
   assert.equal(page.teamStep, null);
   lock(false);
   assert.equal(page.teamStep?.id, `device ${requestId}`);
+});
+
+test('The lock screen covers every page (28)', async () => {
+  const { page, app, pages, says } = await mainPage();
+  const text = `${pages.official.activeInstance.origin}/team/invite#${'A'.repeat(43)}`;
+  page.openTeamInvite(null);
+  has(says(), '粘贴团队邀请');
+  all(page, 'TextInput').at(-1).onChange[0](text);
+  page.security = { locked: true };
+  page.onSecurityChange();
+  assert.equal(page.teamStep, null);
+  says();
+  page.security = { locked: false };
+  page.onSecurityChange();
+  app.now += 600;
+  const pressed = [];
+  page.teamFlows.press = (...args) => pressed.push(args);
+  press(page, '查看邀请');
+  assert.deepEqual(pressed, [['preview-input', text]]);
 });
