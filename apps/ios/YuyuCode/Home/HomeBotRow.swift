@@ -110,12 +110,13 @@ struct HomeBotRow: View {
     .accessibilityValue(Text("Assistant", tableName: "Yuyu"), isEnabled: item.isPersonal)
     .accessibilityHint(open ? Text("Double-tap to collapse") : Text("Double-tap to expand"))
     .accessibilityAction(named: Text("Main chat")) { app.open(BotRef(hostId: host.id, botId: bot.id)) }
-    .contextMenu { HomeBotMenu(item: item, starting: starting, newChat: startChat) }
     .homeRowAdd(
       Text("Start a new chat in \(bot.name)", tableName: "Yuyu"),
       enabled: host.state.isConnected && !starting, action: startChat
     )
     .homeCardSurface(selected: selected, dim: host.isOffline, open: open)
+    .homeCardPreview(enabled: !open)
+    .contextMenu { HomeBotMenu(item: item, starting: starting, newChat: startChat) }
     .homeCardInsets(bottom: open ? 0 : 8)
     .swipeActions(edge: .leading) {
       if host.state.isConnected && bot.unread {

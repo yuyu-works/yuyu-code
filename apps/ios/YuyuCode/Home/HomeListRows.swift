@@ -35,11 +35,6 @@ struct HomeProjectRow: View {
     .buttonStyle(RowPressStyle())
     .accessibilityElement(children: .combine)
     .accessibilityHint(empty ? Text("") : open ? Text("Double-tap to collapse") : Text("Double-tap to expand"))
-    .contextMenu {
-      HomeProjectContextMenu(
-        item: item, includeOpenProject: true, onEditProject: { editing = true },
-        onRequestArchive: { archiving = true }, onRequestRemove: { removing = true })
-    }
     .homeRowAdd(
       Text("Start a new session in \(item.project?.name ?? String(localized: "No project"))", tableName: "Yuyu"),
       enabled: item.canStartSession
@@ -47,6 +42,12 @@ struct HomeProjectRow: View {
       item.startNewSession(in: app)
     }
     .homeCardSurface(dim: host.isOffline, open: open, joinedAbove: joinedAbove, joinedBelow: joinedBelow)
+    .contentShape(open ? [] : .contextMenuPreview, homeCardOutline(joinedAbove: joinedAbove, joinedBelow: joinedBelow))
+    .contextMenu {
+      HomeProjectContextMenu(
+        item: item, includeOpenProject: true, onEditProject: { editing = true },
+        onRequestArchive: { archiving = true }, onRequestRemove: { removing = true })
+    }
     .homeCardInsets(bottom: open || joinedBelow ? 0 : 8)
     .opacity(dragging ? 0.6 : 1)
     .swipeActions(edge: .leading) {
