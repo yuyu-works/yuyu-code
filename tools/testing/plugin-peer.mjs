@@ -8,7 +8,15 @@ const release = 'bebae28de5fd6065d23bc0a9c415d78d95336357' // v0.2.13
 const root = 'out/plugin-0.2.13'
 const archive = execFileSync(
   'git',
-  ['archive', release, 'src/main', 'src/agent-host', 'src/shared'],
+  [
+    'archive',
+    release,
+    'src/main',
+    'src/agent-host',
+    'src/shared',
+    'src/remote-host/sync-relay.ts',
+    'apps/ios/Packages/YuyuKit/Sources/YuyuKit/Resources/BotPromptTags.json',
+  ],
   { maxBuffer: 128 << 20 },
 )
 mkdirSync(root, { recursive: true })

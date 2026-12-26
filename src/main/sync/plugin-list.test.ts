@@ -512,7 +512,7 @@ it(`settles three computers with a 0.2.13 ${withRelease ? 'peer' : 'snapshot'}`,
       expect(await each.sync.sync()).toMatchObject({ status: 'ok', conflicts: [] })
     }
   }
-  const settled = async (first: Computer, expected: { team?: string; enabled: boolean } | null) => {
+  const settled = async (first: Computer, expected: { team: string; enabled: boolean } | null) => {
     await round(first)
     const writes = gateway.writes('acc', 'plugins')
     const downloads = repos.downloads
@@ -527,7 +527,7 @@ it(`settles three computers with a 0.2.13 ${withRelease ? 'peer' : 'snapshot'}`,
         if (expected) {
           expect(plugins[0]!.contents.name).toBe('review-kit')
           expect(plugins[0]!.enabled).toBe(expected.enabled)
-          expect(plugins[0]!.values).toEqual(expected.team ? { team: expected.team } : {})
+          expect(plugins[0]!.values).toEqual({ team: expected.team })
         }
       }
     }
@@ -544,7 +544,7 @@ it(`settles three computers with a 0.2.13 ${withRelease ? 'peer' : 'snapshot'}`,
   await a.host().plugins.uninstall(await id(a))
   await settled(a, null)
   await c.host().install(MIXED)
-  await settled(c, { enabled: true })
+  await settled(c, { team: '', enabled: true })
   await c.host().plugins.uninstall(await id(c))
   await settled(c, null)
 })
