@@ -27,6 +27,7 @@ import {
   type SignInClient,
 } from '../connection'
 import type { HostedContext } from '../driver'
+import { recheckLaunchCwd } from '../mapped-paths'
 import { deleteEnv, getEnv, type Env } from '../find-command'
 import { named, t } from '../i18n'
 import { createPrivateRun, PRIVATE_DIR_TOKEN, type PrivateRun } from '../providers/private-run'
@@ -91,6 +92,7 @@ interface SessionState {
   /** ZCode 后端持久化的真实 sessionId，供后续回合通过 `--resume` 续聊。 */
   remoteSessionId: string | null
   cwd: string
+  canonicalCwd?: string
   mode: ZCodeMode
   activeTurn: AbortController | null
   activeMapper: ZCodeTurnMapper | null
@@ -437,7 +439,7 @@ export class ZCodeConnection implements AgentConnection {
           ...(session.stepAllowedPaths.length > 0
             ? {
                 stepAllowedPaths: session.stepAllowedPaths,
-                cwd: session.cwd,
+                cwd: session.canonicalCwd ?? session.cwd,
                 platform: this.platform,
               }
             : {}),
@@ -694,6 +696,7 @@ export class ZCodeConnection implements AgentConnection {
       id,
       remoteSessionId: null,
       cwd,
+      ...(options?.canonicalCwd ? { canonicalCwd: options.canonicalCwd } : {}),
       mode,
       activeTurn: null,
       activeMapper: null,
@@ -754,6 +757,7 @@ export class ZCodeConnection implements AgentConnection {
       id: sessionId,
       remoteSessionId: resolvedRemoteId,
       cwd,
+      ...(options?.canonicalCwd ? { canonicalCwd: options.canonicalCwd } : {}),
       mode,
       activeTurn: null,
       activeMapper: null,
@@ -771,6 +775,7 @@ export class ZCodeConnection implements AgentConnection {
       permissionHook: null,
     }
     session.cwd = cwd
+    session.canonicalCwd = options?.canonicalCwd
     if (options?.mcpServers !== undefined) session.mcpServers = [...options.mcpServers]
     if (options?.projectServers !== undefined) session.projectServers = [...options.projectServers]
     if (options?.skillRoots !== undefined) session.skillRoots = [...options.skillRoots]
@@ -921,6 +926,13 @@ export class ZCodeConnection implements AgentConnection {
       }
 
       const { command, baseArgs } = programResult
+      const cwd = session.canonicalCwd
+        ? await raceAbort(recheckLaunchCwd(session.cwd, session.canonicalCwd))
+        : session.cwd
+      if (cwd === ABORTED || abort.signal.aborted) {
+        this.assertOpen()
+        return { stopReason: 'cancelled', tokens: null, models: [] }
+      }
       const env = this.launchEnv(session)
       // Without a PreToolUse permission hook (e.g. legacy CLI < 0.16.9), fail closed by clamping
       // auto-allowing modes to `build` when workflow `allowed_paths` is active.
@@ -935,7 +947,7 @@ export class ZCodeConnection implements AgentConnection {
         '--prompt',
         materialized.text,
         '--cwd',
-        session.cwd,
+        cwd,
         '--mode',
         effectiveMode,
         '--output-format',
@@ -1006,7 +1018,7 @@ export class ZCodeConnection implements AgentConnection {
         const child = this.context.spawn({
           command,
           args,
-          cwd: session.cwd,
+          cwd,
           env,
           signal: childSignal,
           serves: () => session.id,
@@ -1172,6 +1184,9 @@ export class ZCodeConnection implements AgentConnection {
       materialized = await materializePrompt(blocks)
       if (!materialized.text) return []
       const { command, baseArgs } = await this.resolveProgram()
+      const cwd = session.canonicalCwd
+        ? await recheckLaunchCwd(session.cwd, session.canonicalCwd)
+        : session.cwd
       this.assertOpen()
       if (abort.signal.aborted) return []
       const env = this.launchEnv(session)
@@ -1180,7 +1195,7 @@ export class ZCodeConnection implements AgentConnection {
         '--prompt',
         materialized.text,
         '--cwd',
-        session.cwd,
+        cwd,
         '--mode',
         'plan',
         '--json',
@@ -1202,7 +1217,7 @@ export class ZCodeConnection implements AgentConnection {
         const child = this.context.spawn({
           command,
           args,
-          cwd: session.cwd,
+          cwd,
           env,
           signal: AbortSignal.any([abort.signal, childAbort.signal]),
         })
