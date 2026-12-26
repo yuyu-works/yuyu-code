@@ -1178,3 +1178,59 @@ test('NewBotPage and BotSettingsPage grant rows wrap without maxLines or ellipsi
     }
   }
 });
+
+for (const [name, menu, binding] of [
+  ['BotChannelEntryPage', 'ProjectPickerMenu', 'binding'],
+  ['BotWebhookDetailPage', 'ProjectMenu', 'webhook'],
+]) {
+  test(name + ' project menu selects by computer and path and saves the chosen computer', () => {
+    const Page = load('pages/' + name + '.ets', parts)[name];
+    const page = new Page.struct();
+    const saved = [];
+    const project = { name: 'app', path: '/work/app' };
+    page.hostId = 'home';
+    page.strings = { language: 'en' };
+    page.store = {
+      botTargetsByHost: { home: [
+        { hostId: 'home', name: 'Home', isSelf: true, projects: [project] },
+        { hostId: 'peer', name: 'Peer', isSelf: false, projects: [project] },
+      ] },
+      updateBotWebhook: async (_host, _bot, _hook, patch) => saved.push(patch.project),
+    };
+    page.patchBinding = async (patch) => saved.push(patch.project);
+    page[binding] = () => ({ project: { ...project, hostId: 'peer' } });
+    page.build = page[menu];
+    const options = controls(page).filter((c) => c.label.includes('app ('));
+    assert.deepEqual(options.map((c) => c.label), ['app (Home)', '✓ app (Peer)']);
+    for (const option of options) option.press();
+    assert.deepEqual(saved.map((p) => [p.hostId, p.path]), [[null, project.path], ['peer', project.path]]);
+  });
+}
+
+test('single-line approval titles mark hidden characters in MCP, routine and marketplace names', () => {
+  const { openRequestHeadline } = load('components/RequestCopy.ets', parts);
+  const { PublishCard } = load('components/PublishReportCards.ets', parts);
+  const dock = new RequestDock.struct();
+  dock.lang = 'en';
+  dock.hostName = 'Host';
+  const name = 'A\u202E\nB\u200B';
+  const expected = 'A[U+202E]↵B[U+200B]';
+  const cases = [
+    { kind: 'mcp_change', entry: { mcpChange: { action: 'add', server: { title: name } } } },
+    { kind: 'mcp_change', entry: { mcpChange: { action: 'switch', items: [{ title: name, enabled: true }] } } },
+    { kind: 'routine_change', entry: { routineChange: { action: 'create', routine: { name } } } },
+    ...['publish', 'unlist', 'delete'].map((action) => ({ kind: 'publish', entry: { marketPublish: { action, item: { name } } } })),
+  ];
+  for (const req of cases) {
+    const titles = [openRequestHeadline(req, '', 'Host', 'en'), dock.headlineFor(req)];
+    if (req.kind === 'mcp_change') {
+      const card = Object.assign(new parts.McpChangeCard.struct(), { entry: req.entry.mcpChange, lang: 'en' });
+      titles.push(card.titleText());
+    }
+    if (req.kind === 'publish') {
+      const card = Object.assign(new PublishCard.struct(), { entry: req.entry.marketPublish, lang: 'en' });
+      titles.push(card.headingText());
+    }
+    for (const title of titles) assert.ok(title.includes(expected), JSON.stringify(title));
+  }
+});

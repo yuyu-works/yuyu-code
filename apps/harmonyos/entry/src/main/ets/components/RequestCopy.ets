@@ -15,6 +15,7 @@ import {
   isDestructivePermission,
   mcpChangeTurnsOn,
   permissionHeadline,
+  visibleInlineText,
   permissionTitle,
   projectMcpIsWhole,
 } from '@yuyu/kit';
@@ -115,9 +116,9 @@ export function openRequestHeadline(
       const e = req.entry?.mcpChange;
       if (e === undefined) return '';
       if (e.action === 'add' && e.server !== undefined) {
-        return s.mcpAddTitle.replace('{name}', e.server.title).replace('{host}', hostName);
+        return s.mcpAddTitle.replace('{name}', visibleInlineText(e.server.title)).replace('{host}', hostName);
       }
-      const what = e.items.length === 1 ? e.items[0].title : String(e.items.length);
+      const what = e.items.length === 1 ? visibleInlineText(e.items[0].title) : String(e.items.length);
       return (mcpChangeTurnsOn(e) ? s.mcpSwitchOnTitle : s.mcpSwitchOffTitle).replace('{what}', what);
     }
     case 'bot_change': {
@@ -205,9 +206,9 @@ export function openRequestHeadline(
     case 'publish': {
       const e = req.entry?.marketPublish;
       if (e === undefined) return '';
-      if (e.action === 'unlist') return s.unlistTitle.replace('{name}', e.item.name);
-      if (e.action === 'delete') return s.publishDeleteTitle.replace('{name}', e.item.name);
-      return s.publishNewTitle.replace('{name}', e.item.name);
+      if (e.action === 'unlist') return s.unlistTitle.replace('{name}', visibleInlineText(e.item.name));
+      if (e.action === 'delete') return s.publishDeleteTitle.replace('{name}', visibleInlineText(e.item.name));
+      return s.publishNewTitle.replace('{name}', visibleInlineText(e.item.name));
     }
     case 'report': {
       const e = req.entry?.problemReport;
@@ -229,7 +230,7 @@ export function openRequestHeadline(
       const e = req.entry?.routineChange;
       if (e === undefined) return '';
       const verb = routineChangeActionHeading(e.action, lang);
-      return e.routine.name.length > 0 ? `${verb} · ${e.routine.name}` : verb;
+      return e.routine.name.length > 0 ? `${verb} · ${visibleInlineText(e.routine.name)}` : verb;
     }
     default: return '';
   }

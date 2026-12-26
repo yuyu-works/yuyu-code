@@ -326,8 +326,10 @@ const FILE_ARGUMENTS = new Set<string>([
   'target_file', 'targetfile', 'target_path', 'targetpath', 'filename', 'file_name', 'paths', 'files', 'targets',
 ]);
 
+type FileArgumentValue = string | number | boolean | object | null;
+
 interface FileArgument {
-  value: Object | null;
+  value: FileArgumentValue;
   namesFiles: boolean;
   changes: boolean;
 }
@@ -335,11 +337,12 @@ interface FileArgument {
 /** A diff only accounts for the files it names. Walk nested tool arguments without using the call stack. */
 function hasUnlistedFilePaths(raw: string, paths: string[], folder?: string): boolean {
   if (!raw.trim()) return false;
-  let root: Object | null;
+  let root: FileArgumentValue;
   try {
     root = JSON.parse(raw);
   } catch {
-    return /^[\s]*[\[{]/.test(raw);
+    const start = raw.trimStart();
+    return start.startsWith('[') || start.startsWith('{');
   }
   const windows = /^[a-z]:[\\/]|^\\\\/i.test(folder ?? '') || paths.some((p: string): boolean => p.includes('\\'));
   const normalize = (path: string): string => {
@@ -363,7 +366,7 @@ function hasUnlistedFilePaths(raw: string, paths: string[], folder?: string): bo
         pending.push({ value: item, namesFiles: arg.namesFiles, changes: false });
       }
     } else if (value !== null && typeof value === 'object') {
-      for (const pair of Object.entries(value as Record<string, Object | null>)) {
+      for (const pair of Object.entries(value as Record<string, FileArgumentValue>)) {
         const key = pair[0];
         if ((arg.changes || /[\\/]/.test(key)) && unlisted(key)) return true;
         const lower = key.toLowerCase();

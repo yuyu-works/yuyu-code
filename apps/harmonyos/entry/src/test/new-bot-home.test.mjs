@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { setImmediate } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import * as kit from '@yuyu/kit';
 import { controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
@@ -883,7 +884,7 @@ test('an unanswered origin card cannot delay opening the Bot or cause a second c
     await reply.promise;
   };
   const creating = page.submitCreate();
-  await new Promise((resolve) => setImmediate(resolve));
+  await setImmediate();
   assert.deepEqual(opened, [['a', 'bot-1']]);
   assert.ok(background instanceof Promise);
   assert.deepEqual(replies, [['a/source', 'card', 'confirm', undefined, 'bot-1']]);
@@ -917,7 +918,7 @@ test('an undelivered decline after creating elsewhere does not fail creation', a
     throw new Error('Offline');
   };
   await page.submitCreate();
-  await new Promise((resolve) => setImmediate(resolve));
+  await setImmediate();
   assert.deepEqual(replies, [['a/source', 'card', 'decline', undefined, undefined]]);
   assert.deepEqual(opened, [['b', 'bot']]);
   assert.equal(page.createError, '');

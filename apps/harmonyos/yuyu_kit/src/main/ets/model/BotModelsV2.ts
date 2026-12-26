@@ -876,6 +876,10 @@ export interface BotChannelProject {
   name: string;
 }
 
+export function sameBotChannelProject(selected: BotChannelProject | undefined, choice: BotChannelProject): boolean {
+  return selected !== undefined && selected.hostId === choice.hostId && selected.path === choice.path;
+}
+
 export interface BotChannelIdentity {
   id: string;
   label: string;

@@ -232,7 +232,15 @@ test('every answer given on the detail page is checked where it is sent', () => 
   }
   const approval = store.slice(store.indexOf('private async callSessionApprovalWithBotWorkFallback('));
   assert.match(approval, /sendAnswer\(requestId, check, \(\): Promise<LiveSessionUpdate> =>\s*primaryTarget\.client\.call\(/);
-  assert.equal(store.match(/=> wire\.(respond|answer|respondWithValues)\(rawSid, requestId, [^\n]*\n\s*requestId,\n\s*check,\n/g).length, 4);
+  // Both permission entry points share one sender. Each must forward the check that guards the wire call.
+  for (const method of ['resolvePermission', 'resolvePermissionOutcome']) {
+    const start = store.indexOf('async ' + method + '(');
+    const body = store.slice(start, store.indexOf('\n  }', start));
+    assert.ok(body.includes('this.sendPermissionChoice(sessionId, requestId, optionId, note, check)'), method);
+  }
+  const checkedCalls = store.match(/=> wire\.(respond|answer|respondWithValues)\(rawSid, requestId, [^\n]*\n\s*requestId,\n\s*check,\n/g);
+  assert.deepEqual(checkedCalls.map((call) => call.split('(')[0]).sort(),
+    ['=> wire.answer', '=> wire.respond', '=> wire.respondWithValues']);
 
   const page = source('pages/OverviewDetailPage.ets');
   for (const send of ['resolvePermissionOutcome', 'archiveAgentInbox', 'answerAgentInbox', 'botDeliveryAction']) {
