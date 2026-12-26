@@ -82,6 +82,16 @@ class VisibleRequestTextTest {
     }
 
     @Test
+    fun displayOnlyEmojiDoNotUnlockQuickApproval() {
+        for (emoji in listOf("ℹ️", "‼️", "↔️", "↔‍💻", "👩‍ℹ")) {
+            val text = "echo $emoji"
+            assertEquals(text, command(text).line)
+            assertFalse(saysRequestWhole(text), text)
+            assertFalse(command(text).offersAllowOnce, text)
+        }
+    }
+
+    @Test
     fun selectorsBelongOnlyToEmoji() {
         val emoji = "ℹ️ ‼️ ↔️ ⁉️ 1️⃣ #️⃣ *️⃣ 👩‍💻"
         assertEquals(emoji, visibleRequestText(emoji))
