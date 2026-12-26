@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -19,15 +20,18 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.text
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -415,6 +419,29 @@ private fun HomeHostLabel(name: String) {
     )
 }
 
+internal fun botDetailText(full: AnnotatedString, measuredWidth: Int, availableWidth: Int): AnnotatedString {
+    val total = full.text.lastIndexOf(" · ")
+    return if (measuredWidth > availableWidth && total > 0) full.subSequence(0, total) else full
+}
+
+@Composable
+private fun BotDetailLine(detail: AnnotatedString, expanded: Boolean) {
+    val measurer = rememberTextMeasurer()
+    val style = LocalTextStyle.current.copy(fontSize = 14.sp)
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val space = constraints.maxWidth - with(LocalDensity.current) { 12.dp.roundToPx() + 6.dp.roundToPx() }
+        val width = measurer.measure(detail, style, softWrap = false, maxLines = 1).size.width
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                botDetailText(detail, width, space),
+                Modifier.weight(1f, fill = false).clearAndSetSemantics { text = detail },
+                style = style, color = Palette.colors.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            Disclosure(expanded)
+        }
+    }
+}
+
 @Composable
 internal fun HomeBotHeader(
     name: String,
@@ -448,10 +475,7 @@ internal fun HomeBotHeader(
                     AgentMark(agentId, size = 14.dp)
                     if (hostName != null) HomeHostLabel(hostName)
                 }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(detail, Modifier.weight(1f, false), fontSize = 14.sp, color = colors.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Disclosure(expanded)
-                }
+                BotDetailLine(detail, expanded)
             }
         }
         HeaderEnd(0, 0, YuyuStrings.t("New chat"), onAdd)
