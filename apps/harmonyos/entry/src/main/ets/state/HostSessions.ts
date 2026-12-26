@@ -181,8 +181,9 @@ export class HostSessions {
 
   async call(request: LiveSessionRequest, upload?: Uint8Array, canSend?: HostSendCheck,
     mode?: 'noReplay', uploadGate?: UploadGate,
-    verified?: 'bots.answerChange' | 'sessions.answerBotTargetAccess' | 'permissions.respond'): Promise<LiveSessionUpdate> {
-    // Some answers must authenticate before choosing a recipient or creating a Bot.
+    verified?: 'bots.answerChange' | 'sessions.answerBotTargetAccess' | 'permissions.respond' |
+      'plugins.install' | 'plugins.applyUpdate'): Promise<LiveSessionUpdate> {
+    // A recipient, Bot or plugin batch can require authentication before the first request.
     const guarded = verified === request.method && canSend !== undefined && mode === 'noReplay';
     if (!guarded && this.approvalCheck && grantsApproval(request.method, request.params)) {
       try {

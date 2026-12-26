@@ -16102,17 +16102,35 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return result.installedPlugins ?? await this.refreshHostPlugins(hostId, true);
   }
 
-  async applyHostPluginUpdate(hostId: string, shown: InstalledYuyuPlugin, canSend?: () => boolean): Promise<void> {
+  // One click can install on several computers or apply several reviewed updates.
+  // Capture ownership before the prompt and keep the resulting checks local to this submission.
+  async verifyPluginBatch(hostIds: string[]): Promise<((hostId: string) => boolean) | undefined> {
+    if (!this.requiresApprovalVerification() || !hostIds.length) return undefined;
+    const checks = new Map<string, () => boolean>();
+    for (const id of hostIds) checks.set(id, this.botWriteGuard(id));
+    const current = (id: string): boolean => checks.get(id)?.() === true;
+    const copy = yuyuSecurityText(this.effectiveAppLanguage());
+    if (!hostIds.every(current) || await securityLock.verifySensitiveAction(copy.promptAllow) !== 'success' ||
+      !hostIds.every(current)) {
+      throw new HostRequestNotStarted(copy.verificationRequired);
+    }
+    return current;
+  }
+
+  async applyHostPluginUpdate(hostId: string, shown: InstalledYuyuPlugin, canSend?: () => boolean,
+    verified?: (hostId: string) => boolean): Promise<void> {
     const client = this.requireHostClient(hostId);
-    const held = shown.held;
+    const heldRevision = shown.held?.revision;
+    const updateToken = shown.held?.updateToken;
+    const held = shown.held !== undefined;
     const availableRevision = shown.availableUpdate?.revision;
     const currentOffer = (): InstalledYuyuPlugin | undefined => {
       const plugin = this.hostPlugins(hostId).find((item: InstalledYuyuPlugin): boolean => item.id === shown.id);
       if (plugin === undefined) return undefined;
-      if (held === undefined) {
+      if (!held) {
         if (plugin.held !== undefined || availableRevision === undefined ||
           plugin.availableUpdate?.revision !== availableRevision) return undefined;
-      } else if (plugin.held?.revision !== held.revision || plugin.held?.updateToken !== held.updateToken) {
+      } else if (!plugin.held || plugin.held.revision !== heldRevision || plugin.held.updateToken !== updateToken) {
         return undefined;
       }
       return plugin;
@@ -16125,10 +16143,14 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       throw new Error(yuyuPluginUpdateOnComputer(this.effectiveAppLanguage()));
     }
     try {
-      await client.call(client.wire.applyPluginUpdate(shown.id, held?.updateToken), undefined, (): boolean => {
+      const current = (resending?: boolean): boolean => {
         const latest = currentOffer();
-        return latest !== undefined && !pluginUpdateNeedsComputer(latest) && (!canSend || canSend());
-      }, canSend ? 'noReplay' : undefined);
+        return latest !== undefined && !pluginUpdateNeedsComputer(latest) && (!canSend || canSend()) &&
+          (!verified || (!resending && verified(hostId)));
+      };
+      if (verified && !current()) throw new HostRequestNotStarted(yuyuSecurityText(this.effectiveAppLanguage()).verificationRequired);
+      await client.call(client.wire.applyPluginUpdate(shown.id, updateToken), undefined, current,
+        canSend || verified ? 'noReplay' : undefined, undefined, verified ? 'plugins.applyUpdate' : undefined);
     } catch (error) {
       if (error instanceof HostCallError && (error.code === 'conflict' || error.code === 'restricted')) {
         await this.refreshHostPlugins(hostId).catch((): void => {});
@@ -17748,8 +17770,15 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return parseInspectedPluginPlan(raw);
   }
 
-  async installInspectedPlugin(hostId: string, token: string): Promise<void> {
-    await this.requestHost(hostId, 'plugins.install', buildPluginTokenParams(token));
+  async installInspectedPlugin(hostId: string, token: string, verified?: () => boolean): Promise<void> {
+    const client = this.requireHostClient(hostId);
+    if (verified && !verified()) {
+      throw new HostRequestNotStarted(yuyuSecurityText(this.effectiveAppLanguage()).verificationRequired);
+    }
+    const current = (resending?: boolean): boolean => !resending && verified?.() === true;
+    await client.call(client.wire.request('plugins.install', buildPluginTokenParams(token)),
+      undefined, verified ? current : undefined, verified ? 'noReplay' : undefined, undefined,
+      verified ? 'plugins.install' : undefined);
     void this.refreshHostPlugins(hostId);
   }
 

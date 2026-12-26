@@ -9,7 +9,8 @@ interface PluginComputers {
   hosts: HostSummary[];
   refreshHostPlugins(hostId: string, requireFresh?: boolean): Promise<InstalledYuyuPlugin[]>;
   inspectPluginSource(hostId: string, kind: RemoteSource, value: string): Promise<InspectedPluginPlan | null>;
-  installInspectedPlugin(hostId: string, token: string): Promise<void>;
+  verifyPluginBatch(hostIds: string[]): Promise<((hostId: string) => boolean) | undefined>;
+  installInspectedPlugin(hostId: string, token: string, verified?: () => boolean): Promise<void>;
   discardInspectedPlugin(hostId: string, token: string): Promise<void>;
 }
 
@@ -137,9 +138,17 @@ export class PluginInstallBatch {
     const targets = this.targets.filter((t: PluginTarget): boolean =>
       checking ? t.status === 'unconfirmed' : t.selected && t.status !== 'done');
     try {
+      const token = accepted.token;
+      const consent = accepted.consent;
+      const replaces = accepted.replaces;
+      const verified = checking ? undefined : await this.store.verifyPluginBatch(targets.map(target => target.id));
+      const current = (): boolean => !this.cancelled && this.primaryPlan?.token === token &&
+        !this.primaryPlan.blocked && this.primaryPlan.consent === consent && this.primaryPlan.replaces === replaces;
+      if (!current()) return;
       await Promise.all(targets.map(async (target: PluginTarget): Promise<void> => {
         target.status = 'checking';
-        let result = checking ? 'unconfirmed' : await this.installOne(target, accepted);
+        const allowed = (): boolean => current() && target.selected && verified?.(target.id) === true;
+        let result = checking ? 'unconfirmed' : await this.installOne(target, accepted, verified ? allowed : undefined);
         if (result === 'unconfirmed' && !this.cancelled) {
           target.status = result;
           changed();
@@ -175,7 +184,7 @@ export class PluginInstallBatch {
     }
   }
 
-  private async installOne(target: PluginTarget, accepted: InspectedPluginPlan): Promise<string> {
+  private async installOne(target: PluginTarget, accepted: InspectedPluginPlan, verified?: () => boolean): Promise<string> {
     const id = target.id;
     const primary = id === this.primary;
     let token = primary ? this.unused : '';
@@ -199,9 +208,10 @@ export class PluginInstallBatch {
         this.previous = list.find((p: InstalledYuyuPlugin): boolean => p.id === accepted.replaces);
         if (this.cancelled || !target.selected || !this.online(id)) return 'offline';
       }
+      if (verified && !verified()) return 'changed';
       submitted = true;
       // The store refreshes this computer's plugins after a successful install.
-      await this.store.installInspectedPlugin(id, token);
+      await this.store.installInspectedPlugin(id, token, verified);
       token = '';
       return 'done';
     } catch (err) {
@@ -213,7 +223,7 @@ export class PluginInstallBatch {
       if (!this.online(id) || (err instanceof Error && err.message === 'offline')) return 'offline';
       return err instanceof HostCallError && err.code === 'forbidden' ? 'denied' : 'failed';
     } finally {
-      if (token) this.release(id, token);
+      if (token && (!verified || verified())) this.release(id, token);
     }
   }
 }

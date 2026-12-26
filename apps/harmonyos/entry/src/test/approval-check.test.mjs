@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { shownLanguage } from '../../../yuyu_kit/src/main/ets/index.ts';
 import { buildArtifactConsentAnswerParams } from '../main/ets/state/ArtifactsProtocol.ts';
+import { buildPluginTokenParams } from '../main/ets/state/MarketplaceProtocol.ts';
 import { HostRequestNotStarted } from '../main/ets/state/HostSessions.ts';
 import { yuyuSecurityText } from '../main/ets/yuyu/YuyuSecurityText.ts';
 import { openApp } from './app-store.mjs';
@@ -39,6 +40,9 @@ choices.push(
   ['tasks.review', { approve: true }, { approve: false }],
   ['tasks.answer', { outcome: 'done' }],
   ['artifacts.consent', { allow: true }, { allow: false }],
+  ['plugins.install', { token: 'plan' }],
+  ['plugins.applyUpdate', { pluginId: 'plugin', updateToken: 'update' }],
+  ['plugins.applyUpdate', { pluginId: 'plugin' }],
   ['genui.submit', { values: {} }],
 );
 
@@ -52,7 +56,7 @@ async function connected(enabled = true) {
     mayChooseFullAccess: async (prompt) => { prompts.push(prompt); return true; },
   };
   const { store } = openApp(new Map(), {
-    accountSession, securityLock, buildArtifactConsentAnswerParams, shownHostName: host => host.name,
+    accountSession, securityLock, buildArtifactConsentAnswerParams, buildPluginTokenParams, shownHostName: host => host.name,
     notificationController: { snapshot: () => ({ prefs: { requireAuthBeforeAllow: enabled } }) },
     swarmFullSnapshotOf: () => undefined, swarmBadgeSummaryOf: () => undefined, swarmMemberInfoOf: () => undefined,
   });
@@ -63,10 +67,12 @@ async function connected(enabled = true) {
     async send(raw, upload, onRaw, canSend, mode) {
       const request = JSON.parse(raw);
       sent.push({ request, canSend, mode });
-      client.receive({ type: 'response', id: request.id, result: null });
+      const result = request.method.startsWith('plugins.') ? { plugins: [] } : null;
+      client.receive({ type: 'response', id: request.id, result });
     },
   });
   await store.reconnect('h1');
+  store.refreshHostPlugins = async () => [];
   const client = store.clients.get('h1');
   const entry = { id: 'e', kind: 'device_access', deviceAccess: { id: 'e' } };
   store.threads['h1/s'] = { sessionId: 'h1/s', entries: [entry] };
@@ -121,6 +127,16 @@ for (const [reason, invalidate] of [
     await assert.rejects(answer, HostRequestNotStarted);
     assert.equal(app.sent.length, 0);
   });
+  if (!['answer from another device', 'card removed'].includes(reason)) {
+    test('a plugin batch is invalidated during verification by ' + reason, async () => {
+      const app = await connected();
+      const batch = app.store.verifyPluginBatch(['h1']);
+      assert.equal(app.prompts.length, 1);
+      invalidate(app);
+      await assert.rejects(batch, HostRequestNotStarted);
+      assert.equal(app.sent.length, 0);
+    });
+  }
 }
 
 test('the queued approval still needs a current request and cannot be replayed', async () => {
@@ -141,7 +157,9 @@ test('background reads and refusals do not require verification', async () => {
   store.foreground = false;
   await client.call(client.wire.request('settings.get'));
   await client.call(client.wire.answerDeviceAccess('s', 'e', 'deny'));
-  assert.equal(sent.length, 2);
+  await client.call(client.wire.request('plugins.declineUpdate', { pluginId: 'p' }));
+  await client.call(client.wire.request('plugins.discard', { token: 'unused' }));
+  assert.equal(sent.length, 4);
   assert.deepEqual(prompts, []);
 });
 
@@ -211,4 +229,47 @@ test('forwarding a verified form to the original Bot session does not prompt aga
   await store.submitElicitationForm('h1/s', 'form', {});
   assert.equal(prompts.length, 1);
   assert.deepEqual(attempts, [['s', 'noReplay', true, false], ['review', 'noReplay', true, false]]);
+});
+
+test('a plugin batch verifies once and cannot authorize another computer or connection', async () => {
+  const { store, sent, prompts, client } = await connected();
+  const verified = await store.verifyPluginBatch(['h1']);
+  assert.equal(verified('other'), false);
+  await store.installInspectedPlugin('h1', 'plan', () => verified('h1'));
+  const plugin = { id: 'p', availableUpdate: { revision: 'v2' } };
+  store.hostPluginsByHost.h1 = [plugin];
+  await store.applyHostPluginUpdate('h1', plugin, undefined, verified);
+  assert.equal(prompts.length, 1);
+  assert.deepEqual(sent.map(item => item.mode), ['noReplay', 'noReplay']);
+  client.setConnected(false);
+  client.setConnected(true);
+  await assert.rejects(store.applyHostPluginUpdate('h1', plugin, undefined, verified));
+  assert.equal(sent.length, 2);
+});
+
+test('a held update is rechecked against the offer after verification', async () => {
+  const { store, sent, prompts } = await connected();
+  const plugin = { id: 'p', source: { kind: 'kettu' }, contents: { permissions: [] },
+    held: { permissions: [], revision: 'r', updateToken: 'first' } };
+  store.hostPluginsByHost.h1 = [plugin];
+  const sending = store.applyHostPluginUpdate('h1', plugin);
+  plugin.held.updateToken = 'different';
+  await assert.rejects(sending, HostRequestNotStarted);
+  assert.equal(prompts.length, 1);
+  assert.deepEqual(sent, []);
+});
+
+test('declining verification leaves a held update available for retry', async () => {
+  const { store, securityLock, sent } = await connected();
+  const plugin = { id: 'p', source: { kind: 'kettu' }, contents: { permissions: [] },
+    held: { permissions: [], revision: 'r', updateToken: 'first' } };
+  store.hostPluginsByHost.h1 = [plugin];
+  securityLock.verifySensitiveAction = async () => 'canceled';
+  await assert.rejects(store.applyHostPluginUpdate('h1', plugin), HostRequestNotStarted);
+  assert.deepEqual(sent, []);
+  securityLock.verifySensitiveAction = async () => 'success';
+  await store.applyHostPluginUpdate('h1', plugin);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].mode, 'noReplay');
+  assert.deepEqual(sent[0].request.params, { pluginId: 'p', updateToken: 'first' });
 });

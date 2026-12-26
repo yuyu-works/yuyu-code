@@ -33,6 +33,8 @@ export function grantsApproval(method: string, params: Record<string, unknown> |
   const decision = params.decision;
   switch (method) {
     case 'permissions.respond': return params.values !== undefined;
+    case 'plugins.install':
+    case 'plugins.applyUpdate': return true;
     case 'artifacts.consent': return params.allow === true;
     case 'workflows.approve': return true;
     case 'tasks.review': return params.approve === true;
