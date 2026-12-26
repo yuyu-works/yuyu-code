@@ -96,7 +96,7 @@ struct AgentsPage: View {
     return SetLink(.manage(host.id, .agent(agent.id)), chevron: !needsSignIn) {
       SetRow(
         Text(verbatim: agent.name), note: note(group, needsSignIn: needsSignIn),
-        tag: host.isDefaultAgent(agent) ? Text("Default") : nil,
+        tag: host.isDefaultAgent(agent) ? Text("New session default", tableName: "Yuyu") : nil,
         lead: .view(
           AgentMark(agent.id, size: 21).agentDot(host.agentColor(agent), size: 8).opacity(agent.isOff ? 0.45 : 1))
       ) {
@@ -150,8 +150,8 @@ struct AgentsPage: View {
       if index < groups.count - 1 {
         Button("Move down", image: .arrowDown) { _ = move(group.id, to: groups[index + 1].id, in: groups) }
       }
-      if !group.current.isOff && !host.isDefaultAgent(group.current) {
-        Button("Use for new sessions", image: .star) { change(HostSettingsPatch().defaultAgent(group.current.id)) }
+      if host.canManageAccounts && host.canUseForSessions(group.current) && !host.isDefaultAgent(group.current) {
+        Button(String(localized: "Set as default for new sessions", table: "Yuyu")) { setDefault(group.current.id) }
       }
     }
   }
@@ -173,20 +173,21 @@ struct AgentsPage: View {
     Section {
       SetMenu(
         Text("Default agent"),
-        value: settings.general.defaultAgent.map { Text(verbatim: host.agentName($0)) } ?? Text("Ask each time")
+        value: host.sessionDefault.map { Text(verbatim: host.agentName($0)) } ?? Text("Ask each time")
       ) {
-        let chosen = settings.general.defaultAgent
-        return host.setUpAgents.filter { !$0.isOff }.map { agent in
+        let chosen = host.sessionDefault
+        return host.setUpAgents.filter { host.canUseForSessions($0) }.map { agent in
           PopItem.row(agent.name, art: AgentMark(agent.id, size: 19), on: chosen == agent.id) {
-            change(HostSettingsPatch().defaultAgent(agent.id))
+            setDefault(agent.id)
           }
         } + [
           .line,
           .row(String(localized: "Ask each time"), icon: .help, on: chosen == nil) {
-            change(HostSettingsPatch().defaultAgent(nil))
+            setDefault(nil)
           },
         ]
       }
+      .disabled(!host.canManageAccounts || !settings.general.supportsDefaultAgent)
       if let model = settings.general.lightModel {
         SetMenu(
           Text("Model for lightweight tasks"), note: Text("Titles, summaries, commit messages"),
@@ -257,6 +258,12 @@ struct AgentsPage: View {
     }
   }
 
+  private func setDefault(_ id: String?) {
+    Task {
+      do { try await host.changeAccount(.use(id)) } catch { failure = error.localizedDescription }
+    }
+  }
+
   private func change(_ patch: HostSettingsPatch) {
     Task {
       do { try await admin.update(patch) } catch {
@@ -288,19 +295,18 @@ extension HostModel {
     for agent in agents where !order.contains(AgentMark.harness(agent.id)) { order.append(AgentMark.harness(agent.id)) }
     let groups = order.compactMap { harness -> AgentGroup? in
       let accounts = agents.filter { AgentMark.harness($0.id) == harness }
-      return accountInUse(accounts).map { AgentGroup(accounts: accounts, current: $0) }
+      return representative(accounts).map { AgentGroup(accounts: accounts, current: $0) }
     }
     return groups.filter { !$0.current.isOff } + groups.filter(\.current.isOff)
   }
 
-  /// The account new sessions of an agent use: the default agent when it is one of them, else the
-  /// first that is on.
-  func accountInUse(_ accounts: [AgentStatus]) -> AgentStatus? {
-    accounts.first { isDefaultAgent($0) && !$0.isOff } ?? accounts.first { !$0.isOff } ?? accounts.first
+  /// A representative for navigation only. A group need not have a default.
+  private func representative(_ accounts: [AgentStatus]) -> AgentStatus? {
+    accounts.first { isDefaultAgent($0) } ?? accounts.first { !$0.isOff } ?? accounts.first
   }
 
   /// New sessions start with this agent.
-  func isDefaultAgent(_ agent: AgentStatus) -> Bool { admin.settings?.general.defaultAgent == agent.id }
+  func isDefaultAgent(_ agent: AgentStatus) -> Bool { sessionDefault == agent.id }
 }
 
 extension [String] {

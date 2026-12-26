@@ -15,7 +15,7 @@ struct GeneralSettingsPage: View {
       if let settings = admin.settings {
         Section {
           if !host.setUpAgents.isEmpty {
-            PopButton(items: { agentItems(settings.general.defaultAgent) }) {
+            PopButton(items: { agentItems(host.sessionDefault) }) {
               HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 1) {
                   Text("Default agent").foregroundStyle(Palette.ink)
@@ -26,12 +26,13 @@ struct GeneralSettingsPage: View {
                 }
                 Spacer(minLength: 0)
                 MenuValue(
-                  text: settings.general.defaultAgent.map { Text(verbatim: host.agentName($0)) }
+                  text: host.sessionDefault.map { Text(verbatim: host.agentName($0)) }
                     ?? Text("Ask each time"))
               }
               .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .disabled(!host.canManageAccounts || !settings.general.supportsDefaultAgent)
           }
           HostSettingSwitch(
             host: host, title: String(localized: "Write titles for new sessions"),
@@ -151,7 +152,7 @@ struct GeneralSettingsPage: View {
 
   private func agentItems(_ chosen: String?) -> [PopItem] {
     [.row(String(localized: "Ask each time"), on: chosen == nil) { setDefaultAgent(nil) }]
-      + host.setUpAgents.map { agent in
+      + host.setUpAgents.filter { host.canUseForSessions($0) }.map { agent in
         .row(agent.name, art: AgentMark(agent.id, size: 19), on: agent.id == chosen) { setDefaultAgent(agent.id) }
       }
   }
@@ -171,7 +172,7 @@ struct GeneralSettingsPage: View {
 
   private func setDefaultAgent(_ agentId: String?) {
     Task {
-      do { try await admin.update(HostSettingsPatch().defaultAgent(agentId)) } catch {
+      do { try await host.changeAccount(.use(agentId)) } catch {
         failure = error.localizedDescription
       }
     }

@@ -7,11 +7,7 @@ import SwiftUI
 /// host's events, so a change made on any device of the owner's shows here at once.
 @Observable
 final class HostAdminModel {
-  private(set) var settings: HostSettings? {
-    didSet {
-      if let settings { host?.setCloudEnabled(settings.cloudEnabled) }
-    }
-  }
+  var settings: HostSettings? { host?.hostSettings }
   private(set) var remote: RemoteAccessStatus? {
     didSet {
       if let remote { host?.applyRemoteStatus(remote) }
@@ -132,11 +128,12 @@ final class HostAdminModel {
     reading?.cancel()
     reading = Task {
       do {
+        let asked = host?.settingsRevision
         async let settings = client.hostSettings()
         async let remote = client.remoteStatus()
         async let details = client.hostDetails()
         let (readSettings, readRemote, readDetails) = try await (settings, remote, details)
-        self.settings = readSettings
+        host?.acceptSettings(readSettings, askedAt: asked)
         self.remote = readRemote
         self.details = readDetails
         readError = nil
@@ -262,10 +259,11 @@ final class HostAdminModel {
   func refreshComputerUse() async {
     guard let client, host?.state.isConnected == true else { return }
     do {
+      let asked = host?.settingsRevision
       async let readSettings = client.hostSettings()
       async let readDetails = client.hostDetails()
       let (nextSettings, nextDetails) = try await (readSettings, readDetails)
-      settings = nextSettings
+      host?.acceptSettings(nextSettings, askedAt: asked)
       details = nextDetails
       readError = nil
       if nextDetails.computerUse == true {
@@ -298,8 +296,7 @@ final class HostAdminModel {
   }
   private func apply(_ event: HostAdminEvent) {
     switch event {
-    case .settingsChanged(let settings):
-      self.settings = settings
+    case .settingsChanged:
       refreshComputerStatusIfNeeded()
     case .remoteChanged(let status): remote = status
     case .sharingChanged(let status): sharing = status.available()
@@ -527,7 +524,9 @@ final class HostAdminModel {
   /// Writes the host's settings; the host's answer is what is shown.
   func update(_ patch: HostSettingsPatch) async throws {
     guard let client else { return }
-    settings = try await client.updateHostSettings(patch)
+    let asked = host?.settingsRevision
+    let result = try await client.updateHostSettings(patch)
+    host?.acceptSettings(result, askedAt: asked)
   }
 
   /// Hands the owner's own relay to the host, which checks it and switches to it once it passes;
@@ -543,18 +542,23 @@ final class HostAdminModel {
 
   private func refreshRemoteAndSettings() async {
     guard let client else { return }
-    if let read = try? await client.hostSettings() { settings = read }
+    let asked = host?.settingsRevision
+    if let read = try? await client.hostSettings() { host?.acceptSettings(read, askedAt: asked) }
     if let status = try? await client.remoteStatus() { remote = status }
   }
 
   func setAgentBinary(harnessId: String, path: String) async throws {
     guard let client else { return }
-    settings = try await client.setAgentBinary(harnessId: harnessId, path: path)
+    let asked = host?.settingsRevision
+    let result = try await client.setAgentBinary(harnessId: harnessId, path: path)
+    host?.acceptSettings(result, askedAt: asked)
   }
 
   func setShellPath(_ path: String) async throws {
     guard let client else { return }
-    settings = try await client.setShellPath(path)
+    let asked = host?.settingsRevision
+    let result = try await client.setShellPath(path)
+    host?.acceptSettings(result, askedAt: asked)
   }
 
   func setAutoPublish(_ enabled: Bool) async throws {

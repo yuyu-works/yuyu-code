@@ -63,6 +63,11 @@ struct AgentPage: View {
         ToolbarItem(placement: .topBarTrailing) { SetMore { more(agent) } }
       }
     }
+    .onChange(of: host.id) { confirm = nil; picked = nil }
+    .onChange(of: host.welcomeGeneration) { confirm = nil }
+    .onChange(of: host.state.isConnected) { confirm = nil }
+    .onChange(of: app.stackPath.wrappedValue.last) { confirm = nil }
+    .onDisappear { confirm = nil }
     .confirmation($confirm)
     .failureAlert($failure)
     .drawer(item: $signingIn) { AgentSignInDrawer(host: host, agent: $0.agent, adding: $0.adding) }
@@ -90,15 +95,17 @@ struct AgentPage: View {
     .animation(.snappy, value: toast)
     .task(id: agent?.id) {
       guard let id = agent?.id else { return }
-      claude = nil
-      compact = nil
       try? await host.client.refreshAccount(id)
     }
     .task(id: "\(agent?.id ?? "")|\(host.state.isConnected)") {
       guard host.state.isConnected, let id = agent?.id else { return }
+      claude = nil
+      compact = nil
+      compactOld = false
       await readCompact(id)
-      guard harness == "claude-code" else { return }
-      claude = try? await host.client.claudeSettings(id)
+      guard harness == "claude-code", !Task.isCancelled else { return }
+      let latest = try? await host.client.claudeSettings(id)
+      if !Task.isCancelled { claude = latest }
     }
   }
 
@@ -112,15 +119,21 @@ struct AgentPage: View {
       Section {
         SetHero(
           title: Text(verbatim: shownName(agent)),
-          tag: host.isDefaultAgent(agent) ? Text("Default") : nil,
+          tag: host.isDefaultAgent(agent) ? Text("New session default", tableName: "Yuyu") : nil,
           line: agent.programVersion.map { Text(verbatim: $0) }, host: host
         ) {
           AgentMark(agent.id, size: 30).agentDot(accounts.count > 1 ? nil : host.agentColor(agent), size: 10)
             .opacity(isOn ? 1 : 0.45)
         } end: {
-          Toggle(isOn: Binding(get: { isOn }, set: { turn($0) })) { Text("On") }
-            .labelsHidden()
-            .disabled(admin.settings == nil || busy || !host.state.isConnected)
+          if accounts.count == 1 && agent.registered != false {
+            Toggle(isOn: Binding(get: { !off(agent) }, set: { setOff(agent, off: !$0) })) { Text("On") }
+              .labelsHidden()
+              .disabled(!host.canManageAccounts || busy)
+          }
+        }
+        if accounts.count > 1 && isOn {
+          Button(String(localized: "Turn off all accounts…", table: "Yuyu")) { askTurnOffAll() }
+            .disabled(!host.canManageAccounts || busy)
         }
       }
       if installed {
@@ -130,22 +143,18 @@ struct AgentPage: View {
         } else {
           accountsSection(agent)
         }
+        if accounts.count > 1 {
+          Section {
+            Text("Settings for \(identity(agent))", tableName: "Yuyu")
+              .font(.headline).fixedSize(horizontal: false, vertical: true)
+          }
+        }
         newSessions(agent)
         context(agent)
         moreModels(agent)
         runsOn(agent)
       } else {
         HarnessInstallSection(host: host, agent: agent, busy: busy) { askInstall(agent) }
-      }
-      if agent.registered != false {
-        Section {
-          SetDanger(title: accounts.count > 1 ? Text("Remove this account…") : Text("Remove agent…")) {
-            askRemove(agent)
-          }
-        } footer: {
-          FormFootnoteMark { Text(verbatim: removeNote(agent)) }
-        }
-        .disabled(!host.state.isConnected || busy)
       }
     }
   }
@@ -182,12 +191,16 @@ struct AgentPage: View {
         }
       },
     ]
-    if !host.isDefaultAgent(agent), !agent.isOff {
-      items.append(
-        .row(String(localized: "Make it the default agent"), icon: .star, disabled: !online) {
-          run { try await admin.update(HostSettingsPatch().defaultAgent(agent.id)) }
-        })
+    if !host.isDefaultAgent(agent), host.canUseForSessions(agent) {
+      items.append(.row(String(localized: "Set as default for new sessions", table: "Yuyu"), icon: .star,
+                        disabled: !host.canManageAccounts || busy) {
+        run { try await host.changeAccount(.use(agent.id), confirmed: [agent]) }
+      })
     }
+    items.append(.row(off(agent) ? String(localized: "Turn on") : String(localized: "Turn off"), icon: .power,
+                      disabled: !host.canManageAccounts || busy) { setOff(agent, off: !off(agent)) })
+    items.append(.row(String(localized: "Remove from this computer…", table: "Yuyu"), icon: .unlink,
+                      danger: true, disabled: !host.canManageAccounts || busy) { askRemove(agent) })
     if let color = host.agentColor(agent) {
       var row = PopItem.more(
         String(localized: "Color"), icon: .paint,
@@ -234,15 +247,10 @@ struct AgentPage: View {
   // MARK: Accounts
 
   private func accountsSection(_ agent: AgentStatus) -> some View {
-    let inUse = host.accountInUse(accounts)
     let several = accounts.count > 1
     return Section {
       ForEach(accounts) { account in
-        accountRow(account, inUse: account.id == inUse?.id, several: several)
-          .contextMenu { accountMenu(account) }
-        if host.offersCodexDeviceSignIn(account) {
-          CodexDeviceSignInButton(host: host, agent: account).disabled(busy)
-        }
+        accountRow(account, several: several)
         if account.id == agent.id { AgentLimits(host: host, agent: account) }
       }
     } header: {
@@ -257,49 +265,65 @@ struct AgentPage: View {
     }
   }
 
-  @ViewBuilder private func accountRow(_ account: AgentStatus, inUse: Bool, several: Bool) -> some View {
-    let expired = account.credentialExpired == true || (account.account != nil && account.signIn == "required")
-    let needsSignIn = account.signIn == "required" && !account.isOff && host.requiresOfficialSignIn(account)
-    let row = SetRow(
-      Text(verbatim: account.account?.email ?? (several ? account.name : account.account?.label ?? account.name)),
-      note: accountNote(account, inUse: inUse, several: several, expired: expired, needsSignIn: needsSignIn),
-      lead: .none, noteTone: expired ? Palette.att : nil
-    ) {
-      if needsSignIn || expired {
-        Button("Sign in") { signingIn = SignInTarget(agent: account) }.buttonStyle(.primary(.small))
-          .disabled(!host.state.isConnected)
-      } else if several {
-        SetRadio(on: inUse)
-      } else if account.account == nil, account.apiKey != nil {
+  private func identity(_ account: AgentStatus) -> String {
+    let name = account.account?.email ?? account.name
+    return "\(name) (\(account.id))"
+  }
+
+  private func accountRow(_ account: AgentStatus, several: Bool) -> some View {
+    let expired = account.credentialExpired == true || account.signIn == "expired"
+      || (account.account != nil && account.signIn == "required")
+    let needsSignIn = host.requiresOfficialSignIn(account)
+    let selected = account.id == agent?.id
+    return VStack(alignment: .leading, spacing: 6) {
+      HStack {
+        Button {
+          withAnimation(.snappy) { picked = account.id }
+        } label: {
+          VStack(alignment: .leading, spacing: 4) {
+            Text(verbatim: account.account?.email ?? account.name)
+              .foregroundStyle(Palette.ink).fixedSize(horizontal: false, vertical: true)
+            if several {
+              Text(verbatim: account.id).font(.caption).foregroundStyle(Palette.ink3)
+            }
+            if host.isDefaultAgent(account) {
+              Text("New session default", tableName: "Yuyu").font(.caption).foregroundStyle(Palette.ink)
+            }
+            if off(account) { Text("Turned off").font(.caption).foregroundStyle(Palette.ink3) }
+            if let note = accountNote(account, several: several, expired: expired, needsSignIn: needsSignIn) {
+              note.font(Typography.facts).foregroundStyle(expired ? Palette.att : Palette.ink3)
+            }
+          }
+          .multilineTextAlignment(.leading).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).accessibilityHint("Show its settings")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        Menu { accountMenu(account) } label: {
+          Image(icon: .more).frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel(Text("Manage \(identity(account))", tableName: "Yuyu"))
+      }
+      if needsSignIn || expired || (account.account == nil && account.apiKey != nil) {
         Button("Sign in") { signingIn = SignInTarget(agent: account) }.buttonStyle(.secondary(.small))
-          .disabled(!host.state.isConnected)
+          .disabled(!host.state.isConnected || busy)
+      }
+      if host.offersCodexDeviceSignIn(account) {
+        CodexDeviceSignInButton(host: host, agent: account).buttonStyle(.borderless).disabled(busy)
       }
     }
-    if several {
-      Button {
-        withAnimation(.snappy) { picked = account.id }
-        if !inUse, !account.isOff, !needsSignIn { use(account) }
-      } label: {
-        row
-      }
-      .sensoryFeedback(.selection, trigger: inUse)
-      .accessibilityAddTraits(inUse ? .isSelected : [])
-      .disabled(busy)
-    } else {
-      row
-    }
+    .listRowBackground(selected && several ? Palette.subtle : nil)
   }
 
   private func accountNote(
-    _ account: AgentStatus, inUse: Bool, several: Bool, expired: Bool, needsSignIn: Bool
+    _ account: AgentStatus, several: Bool, expired: Bool, needsSignIn: Bool
   ) -> Text? {
     if expired { return Text("Its sign-in has expired") }
     if needsSignIn { return Text("Not signed in") }
-    if account.isOff && several { return Text("Turned off") }
     let plan = account.account.map { $0.plan ?? $0.label }
     // The first row already says the kind of a sign-in without an email.
     let shown = account.account?.email == nil && !several ? nil : plan
-    if several && inUse { return shown.map { Text("\(Text(verbatim: $0)) · in use") } ?? Text("In use") }
     guard several, account.id != agent?.id,
       let window = host.planLimits(of: account).tightest(now: Date.now.timeIntervalSince1970 * 1000)
     else { return shown.map { Text(verbatim: $0) } ?? (account.account == nil ? Text("Account not reported") : nil) }
@@ -316,30 +340,20 @@ struct AgentPage: View {
         show(String(localized: "Copied"))
       }
     }
-    if accounts.count > 1 {
-      Button("Show its settings", image: .settings) { withAnimation(.snappy) { picked = account.id } }
-      Button("Rename", image: .edit) { renaming = account }
-      Button(account.isOff ? "Turn on" : "Turn off", image: .power) { setOff([account], off: !account.isOff) }
+    if host.canUseForSessions(account), !host.isDefaultAgent(account) {
+      Button(String(localized: "Set as default for new sessions", table: "Yuyu")) {
+        run { try await host.changeAccount(.use(account.id), confirmed: [account]) }
+      }.disabled(!host.canManageAccounts || busy)
     }
+    Button("Rename", image: .edit) { renaming = account }.disabled(!host.state.isConnected || busy)
+    Button(off(account) ? "Turn on" : "Turn off", image: .power) { setOff(account, off: !off(account)) }
+      .disabled(!host.canManageAccounts || busy)
+    Button(String(localized: "Remove from this computer…", table: "Yuyu"), role: .destructive) {
+      askRemove(account)
+    }.disabled(!host.canManageAccounts || busy)
     if account.canLogout == true && account.signIn == "signed-in" && !account.isOff {
       Button("Sign out…", image: .logout, role: .destructive) { askSignOut(account) }
     }
-  }
-
-  /// Has the agent's new sessions use this account: it goes first among its agent's, and takes the
-  /// default with it when another of them held it.
-  private func use(_ account: AgentStatus) {
-    let ids = host.orderedAgents.map(\.id)
-    var next = ids.filter { $0 != account.id }
-    let first = next.firstIndex { AgentMark.harness($0) == harness } ?? next.endIndex
-    next.insert(account.id, at: first)
-    var patch = HostSettingsPatch()
-    if admin.settings?.agentOrder != nil { patch = patch.agentOrder(next) }
-    if let chosen = admin.settings?.general.defaultAgent, AgentMark.harness(chosen) == harness {
-      patch = patch.defaultAgent(account.id)
-    }
-    guard !patch.json.isEmpty else { return }
-    run { try await admin.update(patch) }
   }
 
   private func askSignOut(_ agent: AgentStatus) {
@@ -504,12 +518,13 @@ struct AgentPage: View {
 
   private func readCompact(_ id: String) async {
     do {
-      compact = try await host.client.autoCompact(id)
+      let latest = try await host.client.autoCompact(id)
+      if !Task.isCancelled { compact = latest }
     } catch let error as HostRequestError where error.unknownMethod {
-      compactOld = true
+      if !Task.isCancelled { compactOld = true }
     } catch {
       // A harness with no such setting shows no row for it.
-      compact = nil
+      if !Task.isCancelled { compact = nil }
     }
   }
 
@@ -612,51 +627,48 @@ struct AgentPage: View {
 
   // MARK: On and off
 
-  /// On while any of its accounts is.
-  private var isOn: Bool { accounts.contains { !$0.isOff } }
-
-  private func turn(_ on: Bool) { setOff(accounts, off: !on) }
-
-  private func setOff(_ agents: [AgentStatus], off: Bool) {
-    guard let settings = admin.settings else { return }
-    let ids = Set(agents.map(\.id))
-    let patch = HostSettingsPatch().disabledAgents(
-      settings.disabledAgents.filter { !ids.contains($0) } + (off ? agents.map(\.id) : []))
-    let running = host.visibleSessions.count { ids.contains($0.agentId) && $0.status.isRunning }
-    guard off && running > 0, let name = agents.first?.name else {
-      return run { try await admin.update(patch) }
-    }
-    confirm = Confirmation(
-      title: String(localized: "Turn off \(name)?"),
-      message: Inflected.text(
-        "^[\(running) session](inflect: true) running on it will stop. Its sessions, sign-in and settings stay."),
-      action: String(localized: "Turn off")
-    ) { run { try await admin.update(patch) } }
+  private func off(_ account: AgentStatus) -> Bool {
+    admin.settings?.disabledAgents.contains(account.id) ?? account.isOff
   }
 
-  private func askRemove(_ agent: AgentStatus) {
+  private var isOn: Bool { accounts.contains { !off($0) } }
+
+  private func askTurnOffAll() {
+    let targets = accounts.filter { !off($0) }
+    let ids = targets.map(\.id)
     confirm = Confirmation(
-      title: String(localized: "Remove \(agent.name)?"), message: removeNote(agent),
+      title: String(localized: "Turn off all accounts…", table: "Yuyu"),
+      message: String(localized: "Running sessions on \(host.displayName) for these accounts will stop. Sign-ins and settings stay.", table: "Yuyu"),
+      action: String(localized: "Turn off")
+    ) { run { try await host.changeAccount(.disableGroup(ids), confirmed: targets) } }
+  }
+
+  private func setOff(_ account: AgentStatus, off: Bool) {
+    if !off { return run { try await host.changeAccount(.disabled(account.id, false), confirmed: [account]) } }
+    confirm = Confirmation(
+      title: String(localized: "Turn off \(identity(account))?"),
+      message: String(localized: "Running sessions on \(host.displayName) for this account will stop. Sign-in and settings stay.", table: "Yuyu"),
+      action: String(localized: "Turn off")
+    ) { run { try await host.changeAccount(.disabled(account.id, true), confirmed: [account]) } }
+  }
+
+  private func askRemove(_ account: AgentStatus) {
+    confirm = Confirmation(
+      title: String(localized: "Remove \(identity(account)) from \(host.displayName)?", table: "Yuyu"),
+      message: String(localized: "Running sessions will stop. History, files and the program stay. This does not sign you out.", table: "Yuyu"),
       action: String(localized: "Remove")
     ) {
-      let last = accounts.count <= 1
       run {
-        try await host.client.removeAgent(agent.id, trash: false)
-        picked = nil
-        if last || agent.id == agentId { dismiss() }
+        try await host.changeAccount(.remove(account.id), confirmed: [account])
+        if picked == account.id { picked = nil }
+        if !accounts.contains(where: { $0.registered != false }) { dismiss() }
       }
     }
   }
 
-  private func removeNote(_ agent: AgentStatus) -> String {
-    guard let full = agent.configDir?.runs else { return String(localized: "Its sessions stay.") }
-    return String(
-      localized:
-        "Its sessions stay. \(agent.harnessName ?? agent.name) and \(NewSessionView.shortPath(full)) stay on \(host.displayName)."
-    )
-  }
-
   private func run(_ action: @escaping () async throws -> Void) {
+    guard !busy, host.state.isConnected, app.host(host.id) === host,
+      app.stackPath.wrappedValue.last == .manage(host.id, .agent(agentId)) else { return }
     busy = true
     Task {
       defer { busy = false }

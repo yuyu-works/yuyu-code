@@ -142,10 +142,10 @@ extension HostClient {
     try await cloudAndAgentOrder().cloudEnabled
   }
 
-  public func cloudAndAgentOrder() async throws -> (cloudEnabled: Bool, agentOrder: [String]) {
+  public func cloudAndAgentOrder() async throws -> (cloudEnabled: Bool, agentOrder: [String], settings: HostSettings?) {
     let settings = try await channel.request("settings.get", .null)
     let order = try? settings["agentOrder"]?.decode(as: [String].self)
-    return (settings["cloud"]?["enabled"] != .bool(false), order ?? [])
+    return (settings["cloud"]?["enabled"] != .bool(false), order ?? [], try? settings.decode(as: HostSettings.self))
   }
 
   /// Answers a Bot just-in-time target authorization request (`sessions.answerBotTargetAccess`).

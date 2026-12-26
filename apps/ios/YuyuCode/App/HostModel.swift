@@ -37,7 +37,11 @@ final class HostModel: Identifiable {
   /// current by `settings.changed`; defaults to `true` until a host reports otherwise.
   private(set) var cloudEnabled = true
   private(set) var agentOrder: [String] = []
-  @ObservationIgnored private var settingsRevision = 0
+  @ObservationIgnored private(set) var settingsRevision = 0
+  private(set) var hostSettings: HostSettings?
+  private(set) var waitingForSettings = true
+  private(set) var changingAccount = false
+  @ObservationIgnored private var accountRevision = 0
   /// Shared by the Marketplace, task deliveries and pending publish cards on this computer.
   private(set) var marketAccount: MarketAccount?
   @ObservationIgnored private var marketAccountRead: Task<Void, Never>?
@@ -1437,7 +1441,8 @@ final class HostModel: Identifiable {
 
   /// 主动拉取主机最新智能体列表并写入缓存，作为重命名等管理操作后事件广播的兜底同步。
   func refreshAgents() async {
-    guard state.isConnected, let latest = try? await client.agents() else { return }
+    let revision = accountRevision
+    guard state.isConnected, let latest = try? await client.agents(), revision == accountRevision else { return }
     for item in latest { cache.apply(.agentStatus(item)) }
     saveLists()
   }
@@ -2218,6 +2223,9 @@ final class HostModel: Identifiable {
       }
       let reloadGeneration = connectionRecovery.channelStateChanged(state, resuming: resuming)
       if state != .connected {
+        settingsRevision += 1
+        hostSettings = nil
+        waitingForSettings = true
         reloadTask?.cancel()
         reloadTask = nil
         cancelSessionsRefresh()
@@ -2413,9 +2421,7 @@ final class HostModel: Identifiable {
         if let event = HostAdminEvent(json: json) {
           switch event {
           case .settingsChanged(let settings):
-            settingsRevision += 1
-            setCloudEnabled(settings.cloudEnabled)
-            agentOrder = settings.agentOrder ?? []
+            acceptSettings(settings)
           case .remoteChanged(let status): applyRemoteStatus(status)
           default: break
           }
@@ -2499,6 +2505,93 @@ final class HostModel: Identifiable {
   func applyRemoteStatus(_ status: RemoteAccessStatus) {
     let links = BotHomeHost.pairedDeviceHostIds(from: status.devices)
     if pairedDeviceHostIds != links { pairedDeviceHostIds = links }
+  }
+
+  func acceptSettings(_ settings: HostSettings, askedAt: Int? = nil) {
+    guard state.isConnected, askedAt == nil || askedAt == settingsRevision else { return }
+    settingsRevision += 1
+    hostSettings = settings
+    waitingForSettings = false
+    setCloudEnabled(settings.cloudEnabled)
+    agentOrder = settings.agentOrder ?? []
+  }
+
+  var sessionDefault: String? { hostSettings?.sessionDefault(in: agents) }
+
+  func canUseForSessions(_ status: AgentStatus) -> Bool {
+    hostSettings?.general.supportsDefaultAgent == true && status.eligibleForDefault && hostSettings?.disabledAgents.contains(status.id) == false
+  }
+
+  var canManageAccounts: Bool {
+    state.isConnected && !wasRemoved && hostSettings != nil && !changingAccount && info.sharedBy == nil
+  }
+
+  func changeAccount(_ change: AccountChange, confirmed: [AgentStatus] = []) async throws {
+    let failed = HostRequestError(code: "unavailable", message: String(localized: "Couldn't change it"))
+    guard canManageAccounts else { throw failed }
+    changingAccount = true
+    defer { changingAccount = false }
+    let generation = welcomeGeneration
+    let page = app?.stackPath.wrappedValue.last
+    let section = app?.section
+    func current() -> Bool {
+      state.isConnected && !wasRemoved && generation == welcomeGeneration && app?.host(id) === self
+        && page == app?.stackPath.wrappedValue.last && section == app?.section
+    }
+    if !confirmed.isEmpty {
+      let fresh = try await client.agents()
+      if case .use(let id) = change, let id, !fresh.contains(where: { $0.id == id && $0.eligibleForDefault }) {
+        throw failed
+      }
+      guard current(), confirmed.allSatisfy({ account in
+        fresh.contains { account.sameRegistration(as: $0) } && agents.contains { account.sameRegistration(as: $0) }
+      }) else { throw failed }
+    }
+    let revision = settingsRevision
+    let latest = try await client.hostSettings()
+    guard current(), revision == settingsRevision, confirmed.allSatisfy({ account in
+      agents.contains { account.sameRegistration(as: $0) }
+    }) else { throw failed }
+    acceptSettings(latest)
+    switch change {
+    case .use(let id):
+      if let id, !agents.contains(where: { $0.id == id && canUseForSessions($0) }) { throw failed }
+    case .disableGroup(let ids):
+      guard Set(confirmed.map(\.id)) == Set(ids) else { throw failed }
+      let registered = agents.filter { $0.registered != false }.map(\.id)
+      guard !ids.isEmpty, ids.allSatisfy(registered.contains) else { throw failed }
+    case .disabled(let id, _), .remove(let id):
+      guard confirmed.count == 1, confirmed.first?.id == id else { throw failed }
+    }
+    let asked = settingsRevision
+    let reply: HostSettings
+    do {
+      reply = try await client.changeAccount(change, from: latest)
+    } catch {
+      if current(), let read = try? await client.hostSettings(), current() {
+        acceptSettings(read, askedAt: asked)
+        if let fresh = try? await client.agents(), current() {
+          accountRevision += 1
+          cache.loadMetadata(projects: cache.projects, agents: fresh, agentOptions: cache.agentOptions)
+          saveLists()
+        }
+      }
+      throw error
+    }
+    guard current() else { throw failed }
+    acceptSettings(reply, askedAt: asked)
+    guard let actual = hostSettings, change.matches(actual) else { throw failed }
+    if case .use(let id) = change {
+      guard sessionDefault == id else { throw failed }
+      return
+    }
+    let list = try await client.agents()
+    guard current(), let confirmed = hostSettings, change.matches(confirmed) else { throw failed }
+    if case .remove(let removed) = change,
+      list.contains(where: { $0.id == removed && $0.registered != false }) { throw failed }
+    accountRevision += 1
+    cache.loadMetadata(projects: cache.projects, agents: list, agentOptions: cache.agentOptions)
+    saveLists()
   }
 
   /// Updates cached host cloud availability from a settings read or live `settings.changed` event.
@@ -2813,6 +2906,7 @@ final class HostModel: Identifiable {
       supportsDelta: supportsDelta,
       forceFull: !hasLiveSessionSync || !cache.loaded
     )
+    let accountsAt = accountRevision
     let lists = await client.lists(since: syncToken.since)
     guard !Task.isCancelled, connectionRecovery.isCurrentReload(generation) else {
       cache.cancelSessionsSync(syncToken)
@@ -2844,6 +2938,7 @@ final class HostModel: Identifiable {
     }
     var metadataLists = lists
     metadataLists.sessions = .failure(CancellationError())
+    if accountsAt != accountRevision { metadataLists.agents = .failure(CancellationError()) }
     cache.load(metadataLists)
     // Read again once the connection is back.
     guard !lists.isInterrupted else { return }
@@ -2879,9 +2974,14 @@ final class HostModel: Identifiable {
       app?.prunePendingSharesForMissingBots(hostId: id, validBotIds: Set(bots.bots.map(\.id)))
     }
     if let targets { botTargets = targets }
-    if let settings, settingsAskedAt == settingsRevision {
-      setCloudEnabled(settings.cloudEnabled)
-      agentOrder = settings.agentOrder
+    if settingsAskedAt == settingsRevision {
+      waitingForSettings = false
+      if let full = settings?.settings {
+        acceptSettings(full)
+      } else if let settings {
+        setCloudEnabled(settings.cloudEnabled)
+        agentOrder = settings.agentOrder
+      }
     }
     if let noProject { cache.load(noProject: noProject) }
     if let inbox { app?.agentInbox.applyList(hostId: id, items: inbox) }

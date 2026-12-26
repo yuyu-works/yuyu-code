@@ -93,6 +93,7 @@ public struct SessionDraft: Codable, Hashable, Sendable {
   public var surfaces: [Surface]
   /// Oldest first.
   public var held: [Held]
+  public var newSessionAgent: String?
   /// The send of this draft that got no answer, kept as long as the draft holds something.
   public var pending: PendingSend?
 
@@ -112,6 +113,7 @@ public struct SessionDraft: Codable, Hashable, Sendable {
     text = try container.decode(String.self, forKey: .text)
     items = try container.decode([Item].self, forKey: .items)
     surfaces = try container.decode([Surface].self, forKey: .surfaces)
+    newSessionAgent = try container.decodeIfPresent(String.self, forKey: .newSessionAgent)
     held = try container.decodeIfPresent([Held].self, forKey: .held) ?? []
     pending = try container.decodeIfPresent(PendingSend.self, forKey: .pending)
   }

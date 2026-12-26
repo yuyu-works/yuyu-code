@@ -1,6 +1,116 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "New session default": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新会话默认"
+          }
+        }
+      }
+    },
+    "Set as default for new sessions": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设为新会话默认"
+          }
+        }
+      }
+    },
+    "Turn off all accounts…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停用全部账号…"
+          }
+        }
+      }
+    },
+    "Remove from this computer…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从这台电脑移除…"
+          }
+        }
+      }
+    },
+    "Settings for %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以下设置属于 %@"
+          }
+        }
+      }
+    },
+    "Manage %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "管理 %@"
+          }
+        }
+      }
+    },
+    "Running sessions on %@ for these accounts will stop. Sign-ins and settings stay.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这些账号在 %@ 上运行的会话将停止。保留登录状态和设置。"
+          }
+        }
+      }
+    },
+    "Running sessions on %@ for this account will stop. Sign-in and settings stay.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个账号在 %@ 上运行的会话将停止。保留登录状态和设置。"
+          }
+        }
+      }
+    },
+    "Remove %@ from %@?": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从 %2$@ 移除 %1$@？"
+          }
+        }
+      }
+    },
+    "Running sessions will stop. History, files and the program stay. This does not sign you out.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "运行中的会话将停止。保留会话历史、文件和程序，不会退出登录。"
+          }
+        }
+      }
+    },
     "Update on your computer.": {
       "extractionState": "manual",
       "localizations": {

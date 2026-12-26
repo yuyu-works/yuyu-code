@@ -84,7 +84,35 @@
       let id = params["providerId"]?.stringValue ?? params["id"]?.stringValue
       switch method {
       case "settings.update":
-        return change("settings.get") { Self.merged($0, params["patch"] ?? [:]) }
+        let next = change("settings.get") { Self.merged($0, params["patch"] ?? [:]) }
+        let disabled = Self.list(next["disabledAgents"])
+        _ = change("agents.list") { list in
+          .array(Self.list(list).map { Self.merged($0, ["disabled": .bool(disabled.contains($0["id"] ?? .null))]) })
+        }
+        return next
+      case "settings.removeAgent":
+        guard let agent = params["agentId"]?.stringValue, params["trash"] == false else {
+          throw HostRequestError(code: "invalid_params", message: method)
+        }
+        drop("agents.list", [agent])
+        _ = change("settings.get") { value in
+          let kept = Self.list(value["disabledAgents"]).filter { $0.stringValue != agent }
+          var patch: JSONObject = ["disabledAgents": .array(kept)]
+          if value["general"]?["defaultAgent"]?.stringValue == agent { patch["general"] = ["defaultAgent": nil] }
+          return Self.merged(value, .object(patch))
+        }
+        return .null
+      case "sessions.prepare", "sessions.create":
+        guard let agent = params["agentId"]?.stringValue else {
+          throw HostRequestError(code: "invalid_params", message: method)
+        }
+        return [
+          "id": .string("gallery-" + agent), "agentId": .string(agent), "status": "ready",
+          "projectPath": params["projectPath"]?.stringValue.map(JSONValue.string) ?? "/sample",
+          "scratch": false, "attention": "none", "permissionCount": 0, "createdAt": 1, "updatedAt": 1,
+          "origin": "user", "missing": false,
+        ]
+      case "sessions.discard": return .null
       case "providers.update":
         return edit("providers.list", id) { Self.merged($0, params["patch"] ?? [:]) }
       case "providers.setKey":
@@ -190,7 +218,7 @@
     private static func merged(_ base: JSONValue, _ patch: JSONValue) -> JSONValue {
       guard case .object(var object) = base, case .object(let changes) = patch else { return patch }
       for (key, value) in changes {
-        if value == .null {
+        if value == .null && key != "defaultAgent" {
           object[key] = nil
         } else {
           object[key] = merged(object[key] ?? .null, value)

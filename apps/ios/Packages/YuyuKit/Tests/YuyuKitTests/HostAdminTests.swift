@@ -886,3 +886,117 @@ private final class FakeAdminChannel: HostChannel, @unchecked Sendable {
     AsyncStream { $0.finish() }
   }
 }
+
+@Suite struct NewSessionAccountTests {
+  private func account(_ id: String) throws -> AgentStatus {
+    let value: JSONValue = [
+      "id": .string(id), "name": "Work", "state": "available", "registered": true, "signIn": "signed-in", "limits": [],
+    ]
+    return try value.decode(as: AgentStatus.self)
+  }
+
+  @MainActor @Test func changedDefaultReachesPreparationAndCreation() async throws {
+    let a = try account("codex~a")
+    let b = try account("codex~b")
+    var initial = try settings.decode(as: HostSettings.self)
+    let general: JSONValue = ["sessionTitles": true, "defaultAgent": "codex~a"]
+    initial.general = try general.decode(as: HostSettings.General.self)
+    initial.agentOrder = [a.id, b.id]
+    var updated = initial
+    updated.general.defaultAgent = b.id
+    func summary(_ id: String) -> JSONValue {
+      [
+        "id": .string("held-" + id), "agentId": .string(id), "status": "ready", "projectPath": "/test",
+        "scratch": false, "attention": "none", "permissionCount": 0, "createdAt": 1, "updatedAt": 1,
+        "origin": "user", "missing": false,
+      ]
+    }
+    let channel = RecordingChannel([
+      "settings.get": try JSONValue(encoding: initial), "settings.update": try JSONValue(encoding: updated),
+      "sessions.prepare": summary(b.id), "sessions.create": summary(b.id),
+    ])
+    let client = HostClient(channel: channel)
+    let before = try await client.hostSettings()
+    #expect(before.sessionDefault(in: [b, a]) == a.id)
+    #expect(channel.requests.map(\.method) == ["settings.get"])
+    let after = try await client.changeAccount(.use(b.id), from: before)
+    #expect(channel.requests.last?.params == ["patch": ["general": ["defaultAgent": "codex~b"]]])
+    #expect(after.agentOrder == initial.agentOrder)
+    let choice = try #require(NewSessionAccount(agents: [a, b], settings: after, last: a.id))
+    let held = try await choice.prepare(on: client, project: nil, options: [:], provider: nil)
+    let stale = try summary(a.id).decode(as: SessionSummary.self)
+    #expect(choice.preparedID(stale) == nil)
+    _ = try await SendOnce().startSession(
+      SessionStart(agentId: choice.id, projectPath: nil, prompt: [.text("Test")], preparedId: choice.preparedID(held),
+                   picks: .init()), on: "test", client: client)
+    let calls = channel.requests.suffix(2)
+    #expect(calls.map(\.method) == ["sessions.prepare", "sessions.create"])
+    #expect(calls.allSatisfy { $0.params["agentId"] == "codex~b" })
+    #expect(calls.last?.params["preparedId"] == "held-codex~b")
+    #expect(NewSessionAccount(agents: [b, a], settings: after, last: b.id, explicit: a.id)?.id == a.id)
+  }
+
+  @Test func unsupportedDefaultIsNotAnExplicitNull() async throws {
+    var current = try settings.decode(as: HostSettings.self)
+    let channel = RecordingChannel()
+    let client = HostClient(channel: channel)
+    let old = current
+    await #expect(throws: HostRequestError.self) { _ = try await client.changeAccount(.use(nil), from: old) }
+    #expect(channel.requests.isEmpty)
+    let general: JSONValue = ["sessionTitles": true, "defaultAgent": nil]
+    current.general = try general.decode(as: HostSettings.General.self)
+    #expect(AccountChange.use(nil).matches(current))
+    #expect(!AccountChange.use(nil).matches(old))
+    let a = try account("a")
+    let b = try account("b")
+    #expect(NewSessionAccount(agents: [a, b], settings: current, last: b.id)?.id == b.id)
+    var draft = SessionDraft(text: "Test")
+    draft.newSessionAgent = a.id
+    let restored = try JSONValue(encoding: draft).decode(as: SessionDraft.self)
+    current.general.defaultAgent = b.id
+    #expect(NewSessionAccount(agents: [b, a], settings: current, last: b.id, explicit: restored.newSessionAgent)?.id == a.id)
+    var other = a
+    other.account = .init(kind: "account", label: "Work", id: "other")
+    #expect(!a.sameRegistration(as: other))
+  }
+
+  @Test func unavailableDefaultsAndLateSettings() throws {
+    let a = try account("a")
+    var b = try account("b")
+    var current = try settings.decode(as: HostSettings.self)
+    let general: JSONValue = ["sessionTitles": true, "defaultAgent": "b"]
+    current.general = try general.decode(as: HostSettings.General.self)
+    #expect(NewSessionAccount(agents: [a, b], settings: nil, last: a.id, waiting: true) == nil)
+    #expect(NewSessionAccount(agents: [a, b], settings: nil, last: b.id)?.id == b.id)
+    let edits: [(inout AgentStatus) -> Void] = [
+      { $0.disabled = true }, { $0.credentialExpired = true }, { $0.registered = false }, { $0.hidden = true },
+      { $0.signIn = "required" }, { $0.signIn = "expired" }, { $0.state = "failed" },
+      { $0.subscription = .init(renews: false, stopped: .init(at: 2)) },
+    ]
+    for edit in edits {
+      b = try account("b")
+      edit(&b)
+      #expect(current.sessionDefault(in: [b, a]) == nil)
+      #expect(NewSessionAccount(agents: [b, a], settings: current, last: a.id)?.id == a.id)
+    }
+    current.disabledAgents = ["a", "b"]
+    #expect(NewSessionAccount(agents: [a, b], settings: current, last: a.id) == nil)
+  }
+
+  @Test func changesOnlyOneRegistrationAndChecksTheReply() async throws {
+    let initial = try settings.decode(as: HostSettings.self)
+    var off = initial
+    off.disabledAgents.append("codex~c")
+    let channel = RecordingChannel(["settings.update": try JSONValue(encoding: off), "settings.get": settings])
+    let client = HostClient(channel: channel)
+    _ = try await client.changeAccount(.disabled("codex~c", true), from: initial)
+    #expect(channel.requests.last?.params == ["patch": ["disabledAgents": ["codex", "codex~c"]]])
+    await #expect(throws: HostRequestError.self) {
+      _ = try await client.changeAccount(.disabled("codex~c", false), from: off)
+    }
+    #expect(channel.requests.last?.params == ["patch": ["disabledAgents": ["codex"]]])
+    _ = try await client.changeAccount(.remove("codex~c"), from: off)
+    #expect(channel.requests.suffix(2).map(\.method) == ["settings.removeAgent", "settings.get"])
+    #expect(channel.requests[2].params == ["agentId": "codex~c", "trash": false])
+  }
+}
