@@ -44,12 +44,13 @@ function chatRow(input: BotChatsInput, bot: BotView, chat: BotChat,
   const title = chat.channel?.chatTitle || chat.title || (main ? words.main : session?.title || words.chat);
   const channel = chat.channel ? input.home.channels?.find(c => c.hostId === input.hostId &&
     c.channelKey === chat.channel?.channelKey) : undefined;
+  const waiting = chat.archived ? 0 : Math.max(session?.pendingRequestCount ?? 0, session?.phase === 'needs_you' ? 1 : 0);
   return {
     key: chat.id, id: chat.id, kind: 'chat', hostId: input.hostId, session, chatBotId: bot.id, chat, title, main, channel,
     activity: session ? input.home.detailBySession?.[session.id] : undefined,
     agentId: session?.agentId || bot.agentId, updatedAt: session?.updatedAt ?? chat.updatedAt,
-    waiting: chat.archived ? 0 : Math.max(session?.pendingRequestCount ?? 0, session?.phase === 'needs_you' ? 1 : 0),
-    running: !chat.archived && session?.phase === 'running' ? 1 : 0, fresh: !!session?.unread,
+    waiting, running: !chat.archived && !waiting && session?.phase === 'running' ? 1 : 0,
+    fresh: !!session?.unread,
     failed: session?.phase === 'error',
   };
 }

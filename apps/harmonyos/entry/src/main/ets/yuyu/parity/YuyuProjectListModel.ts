@@ -103,7 +103,7 @@ function nodeRow(node: HomeNode, home: HomeInput): ListRow {
     members: session ? home.swarmBySession?.[session.id] : undefined,
     title: homeNodeTitle(node), updatedAt: node.updatedAt, agentId: session?.agentId ?? node.task?.agents[0] ?? '',
     fresh: homeNodeUnseen(node), failed: node.failed, waiting: node.needsYou ? Math.max(1, node.requests) : 0,
-    running: node.running ? 1 : 0,
+    running: !node.needsYou && node.running ? 1 : 0,
   };
 }
 
@@ -141,17 +141,18 @@ export function attachListChildren(rows: ListRow[], home: HomeInput): void {
     row.node = node;
     row.members = home.swarmBySession?.[node.id];
     row.waiting = Math.max(row.waiting, node.requests);
-    if (node.running) row.running = 1;
+    row.running = !row.waiting && (node.running || row.running) ? 1 : 0;
   }
 }
 
 export function workRow(session: SessionSummary, home: HomeInput): ListRow {
+  const waiting = Math.max(session.pendingRequestCount, session.phase === 'needs_you' ? 1 : 0);
   return {
     key: session.id, hostId: session.hostId, id: session.id, kind: 'session', title: session.title,
     updatedAt: session.updatedAt, agentId: session.agentId, session, fresh: session.unread,
     activity: home.detailBySession?.[session.id],
-    failed: session.phase === 'error', waiting: Math.max(session.pendingRequestCount, session.phase === 'needs_you' ? 1 : 0),
-    running: session.phase === 'running' ? 1 : 0,
+    failed: session.phase === 'error', waiting,
+    running: !waiting && session.phase === 'running' ? 1 : 0,
   };
 }
 
@@ -183,10 +184,14 @@ function workRows(input: ProjectListInput, sessions: SessionSummary[], query: st
   for (const bot of input.home.bots) bots.set(JSON.stringify([bot.hostId, bot.id]), bot);
   const result: ListRow[] = [];
   const batches = new Map<string, ListRow>();
-  for (const session of sessions) {
+  // Resolve descendant activity while each dispatched session still has its own row.
+  const rows = sessions.map(session => workRow(session, input.home));
+  attachListChildren(rows, input.home);
+  for (const row of rows) {
+    const session = row.session;
+    if (!session) continue;
     const key = JSON.stringify([session.bot?.homeHostId || input.hostId, session.bot?.botId]);
     const bot = bots.get(key);
-    const row = workRow(session, input.home);
     row.dispatchedBy = bot;
     // A search opens the individual match, even if it normally sits inside a batch.
     if (!bot || query.trim()) {
@@ -205,6 +210,8 @@ function workRows(input: ProjectListInput, sessions: SessionSummary[], query: st
       batch.id = bot.id;
       batch.title = bot.name;
       batch.session = undefined;
+      batch.node = undefined;
+      batch.members = undefined;
       batch.activity = undefined;
       batch.agentId = bot.agentId;
       batch.waiting = batch.waiting > 0 ? 1 : 0;
@@ -282,7 +289,6 @@ export function projectListView(input: ProjectListInput, query: string, nowMs: n
     .map(node => nodeRow(node, home));
   const sent = input.path === null ? [] : projectWork(home, input.hostId, input.path);
   const work = workRows(input, sent, query);
-  attachListChildren(work, home);
   const total = nodes.length + sent.length;
   const shown = rows.filter(row => listMatches(row, query)).concat(work);
   if (work.length && sort === 'activity') shown.sort((a, b) => b.updatedAt - a.updatedAt);

@@ -410,6 +410,7 @@ test('workflow progress expands in the same card, and only steps with sessions c
     assert.doesNotMatch(textOn(page), /Review by hand/);
     press(page, label);
     assert.match(textOn(page), /Outline.*Publish.*(Round 2|第 2 轮).*Review by hand/);
+    assert.equal(all(page, 'Circle').filter(c => c.width?.[0] === 14).length, 1);
     assert.equal(controls(page).some(c => c.label.includes('Review by hand')), false);
     press(page, 'Outline');
     press(page, display.language === 'en' ? 'Round 2' : '第 2 轮');
@@ -465,4 +466,38 @@ test('Bot and dispatched session children open by full id without making private
   press(projectPage, '1 sub-session');
   press(projectPage, 'Active child');
   assert.deepEqual(picked, [['a', 'a/Follow up'], ['a', 'a/Active child']]);
+});
+
+test('folded sections join only their folded neighbors and split around an open month', () => {
+  const input = full();
+  input.home.sessions.push(session('February item', { updatedAt: new Date(2026, 1, 1).getTime() }));
+  const page = open(scope.YuyuProjectListPage, { input, palette: LIGHT_PALETTE, nowMs: now });
+  const lines = () => all(page, 'Divider').filter(d => d.margin?.[0]?.left === 17);
+  const corners = () => all(page, 'Column').filter(c => c.backgroundColor?.[0] === LIGHT_PALETTE.card &&
+    c.borderRadius?.[0]?.topLeft !== undefined).map(c => [c.borderRadius[0].topLeft, c.borderRadius[0].bottomLeft]);
+  assert.equal(lines().length, 2);
+  assert.deepEqual(corners(), [[18, 0], [0, 0], [0, 18]]);
+  press(page, 'March 1');
+  assert.equal(lines().length, 0);
+  assert.deepEqual(corners(), [[18, 18], [18, 18]]);
+});
+
+test('waiting takes precedence over running for individual sessions, chats, descendants and batches', () => {
+  const pending = { phase: 'running', pendingRequestCount: 2 };
+  const data = snapshot([session('Root', { phase: 'running' }), session('Child', { parentId: 'Root', phase: 'needs_you' })],
+    [work('Pending', pending), work('Busy', { phase: 'running' }), session('Primary', { origin: 'bot_main', ...pending })],
+    { bots: [chatsBot] });
+  const input = projectInput({ home: data });
+  const chats = chatInput({ home: data });
+  const group = project.projectListView(input, '', now).groups[0];
+  assert.equal(group.count, 2);
+  const batch = group.rows.find(r => r.kind === 'batch');
+  assert.deepEqual([batch.waiting, batch.running], [1, 1]);
+  assert.equal(group.rows.find(r => r.id === 'a/Root').running, 0);
+  assert.equal(rowsOf(botView(chats)).find(r => r.main).running, 0);
+  assert.equal(rowsOf(botView(chats, 'sent')).find(r => r.id === 'a/Pending').running, 0);
+  data.subSessions = [session('Approval', { parentId: 'Busy', phase: 'needs_you' })];
+  assert.equal(rowsOf(botView(chats, 'sent')).find(r => r.id === 'a/Busy').running, 0);
+  const updated = project.projectListView(input, '', now).groups[0].rows.find(r => r.kind === 'batch');
+  assert.deepEqual([updated.waiting, updated.running], [2, 0]);
 });

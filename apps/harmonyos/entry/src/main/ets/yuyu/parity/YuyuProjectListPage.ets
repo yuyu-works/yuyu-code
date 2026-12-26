@@ -39,6 +39,10 @@ interface CardArgs {
   row: ListRow;
 }
 
+interface ChildArgs extends CardArgs {
+  children: HomeNested[];
+}
+
 interface ListSection {
   id: string;
   title: string;
@@ -168,8 +172,8 @@ export struct YuyuSessionList {
     this.sources = next;
   }
 
-  private folded(section: ListSection): boolean {
-    return section.foldable && !this.query.trim() && !this.expanded.includes(section.id);
+  private folded(section?: ListSection): boolean {
+    return !!section?.foldable && !this.query.trim() && !this.expanded.includes(section.id);
   }
 
   private toggle(id: string): void {
@@ -186,7 +190,27 @@ export struct YuyuSessionList {
   }
 
   @Builder
-  private Heading(section: ListSection) {
+  private Heading(section: ListSection, index: number) {
+    if (this.folded(section)) {
+      Column() {
+        if (this.folded(this.sections[index - 1])) {
+          Divider().strokeWidth(0.5).color(this.palette.line).margin({ left: 17 });
+        }
+        this.HeadingRow(section);
+      }.width('100%').backgroundColor(this.palette.card)
+        .borderRadius({
+          topLeft: this.folded(this.sections[index - 1]) ? 0 : 18,
+          topRight: this.folded(this.sections[index - 1]) ? 0 : 18,
+          bottomLeft: this.folded(this.sections[index + 1]) ? 0 : 18,
+          bottomRight: this.folded(this.sections[index + 1]) ? 0 : 18,
+        });
+    } else {
+      this.HeadingRow(section);
+    }
+  }
+
+  @Builder
+  private HeadingRow(section: ListSection) {
     if (section.title) {
       Row({ space: 8 }) {
         Text(section.title).fontSize(scaledFont(this.folded(section) ? 16 : 15, this.textSizeIndex))
@@ -197,10 +221,10 @@ export struct YuyuSessionList {
         if (section.foldable && !this.query.trim()) {
           YuyuIcon({ icon: this.folded(section) ? 'chevron-right' : 'chevron-down', iconSize: 14, tint: this.palette.ink3 });
         }
-      }.padding({ left: this.folded(section) ? 16 : 8, right: 16, top: 8, bottom: 8 })
+      }.padding({ left: this.folded(section) ? 17 : 8, right: 16, top: 8, bottom: 8 })
         .constraintSize({ minHeight: this.folded(section) ? 54 : section.foldable ? 44 : 36 })
-        .width('100%').backgroundColor(this.folded(section) ? this.palette.card : this.palette.desk)
-        .borderRadius(this.folded(section) ? 18 : 0).accessibilityText(section.title + ' ' + section.count)
+        .width('100%').backgroundColor(this.folded(section) ? Color.Transparent : this.palette.desk)
+        .accessibilityText(section.title + ' ' + section.count)
         .enabled(section.foldable && !this.query.trim()).onClick((): void => this.toggle(section.id));
     }
   }
@@ -344,12 +368,13 @@ export struct YuyuSessionList {
   }
 
   @Builder
-  private Children($$: CardArgs) {
+  private Children($$: ChildArgs) {
     Column() {
-      ForEach(homeNested($$.row), (child: HomeNested) => {
+      ForEach($$.children, (child: HomeNested, index: number) => {
         Row({ space: 8 }) {
           Stack({ alignContent: Alignment.Start }) {
-            Column().width(1.5).height(42).margin({ left: 12 }).backgroundColor(this.palette.lineStrong);
+            Column().width(1.5).height(index + 1 === $$.children.length ? 21 : 42)
+              .margin({ left: 12, bottom: index + 1 === $$.children.length ? 21 : 0 }).backgroundColor(this.palette.lineStrong);
             if (child.level > 1) {
               Row().width(34).height(20).margin({ left: 12, bottom: 20 })
                 .border({ width: { left: 1.5, bottom: 1.5 }, radius: { bottomLeft: 10 }, color: this.palette.lineStrong });
@@ -359,6 +384,9 @@ export struct YuyuSessionList {
                 SwarmMemberMark({ name: child.title, colorKey: child.member.colorKey, markSize: 20, isDark: this.isDark });
               } else if (child.agentId) {
                 YuyuHomeSmallMark({ agentId: child.agentId, markSize: 17, palette: this.palette, isDark: this.isDark });
+              } else if (child.step?.state === 'not_reached' || child.step?.state === 'waiting' ||
+                child.step?.state === 'running') {
+                Circle().width(14).height(14).fill(Color.Transparent).stroke(this.palette.lineStrong).strokeWidth(1.5);
               } else {
                 YuyuIcon({ icon: child.startedHere ? 'message' : 'user', iconSize: 16, tint: this.palette.ink3 });
               }
@@ -383,7 +411,7 @@ export struct YuyuSessionList {
         }.padding({ left: 20, right: 16 }).constraintSize({ minHeight: 42 }).width('100%')
           .accessibilityText(child.title + ' ' + this.childStatus(child))
           .enabled(!!child.member || !!child.sessionId).onClick((): void => this.openChild($$.row, child));
-      }, (child: HomeNested): string => JSON.stringify(child))
+      }, (child: HomeNested, index: number): string => JSON.stringify([child, index + 1 === $$.children.length]))
     }.width('100%').padding({ bottom: 8 });
   }
 
@@ -397,7 +425,8 @@ export struct YuyuSessionList {
       Column() {
         YuyuHomeCard({ data: this.data($$.row), palette: this.palette,
           language: this.language, textSizeIndex: this.textSizeIndex, isDark: this.isDark, reduceMotion: this.reduceMotion,
-          childrenContent: (): void => { this.Children({ row: $$.row }); }, onTag: (): void => this.toggleCard($$.row),
+          childrenContent: (): void => { this.Children({ row: $$.row, children: homeNested($$.row) }); },
+          onTag: (): void => this.toggleCard($$.row),
           onTap: (): void => this.onOpen($$.row), onLongPress: (): void => this.onMenu($$.row) });
       }.layoutWeight(1);
     }.width('100%').id(listRowAnchor($$.row)).accessibilitySelected(this.selected.includes($$.row.id));
@@ -416,13 +445,13 @@ export struct YuyuSessionList {
           }
         }.width('100%');
       }
-      ForEach(this.sections, (section: ListSection) => {
+      ForEach(this.sections, (section: ListSection, index: number) => {
         if (this.folded(section)) {
           ListItem() {
-            this.Heading(section);
-          }.margin({ bottom: 1 });
+            this.Heading(section, index);
+          }
         } else {
-          ListItemGroup({ header: this.Heading(section) }) {
+          ListItemGroup({ header: this.Heading(section, index) }) {
             LazyForEach(section.rows, (row: ListRow) => {
               ListItem() {
                 this.Card({ row: row });
@@ -430,7 +459,8 @@ export struct YuyuSessionList {
             }, (row: ListRow): string => JSON.stringify([this.identity, row]))
           }
         }
-      }, (section: ListSection): string => JSON.stringify([this.identity, section.id, section.title, section.count]))
+      }, (section: ListSection, index: number): string =>
+        JSON.stringify([this.identity, index, section.id, section.title, section.count]))
       if (this.archivedCount && !this.query.trim()) {
         ListItem() {
           this.Archived();
