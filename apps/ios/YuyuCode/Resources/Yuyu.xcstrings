@@ -1,6 +1,50 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "account needs attention": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "个账号要你处理"
+          }
+        }
+      }
+    },
+    "accounts need attention": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "个账号要你处理"
+          }
+        }
+      }
+    },
+    "Ended %lld · Sign in %lld · Soon %lld": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已停 %lld · 要登录 %lld · 快到期 %lld"
+          }
+        }
+      }
+    },
+    "Ended": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已停"
+          }
+        }
+      }
+    },
     "Earliest expiry": {
       "extractionState": "manual",
       "localizations": {
