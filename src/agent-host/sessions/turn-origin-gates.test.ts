@@ -463,6 +463,38 @@ describe('the Full access tier of delegated work', () => {
     await h.finish('part')
   })
 
+  it.each(['outside message', 'pending mode', 'turn change'])(
+    'discards a remote reply after a %s',
+    async (change) => {
+      const bot = { ...botRef('main'), homeHostId: 'home', requestId: 'job' }
+      const work = record('work', FULL, { origin: 'bot_work', bot, received: 'owner' })
+      const h = await setup([work], {}, { botHomeConnected: () => true })
+      await h.say('work')
+      await h.started('work')
+      const { sessions } = h
+      const waiting = sessions.withHomeGrant('work', true, async () => sessions.accessTier('work'))
+      const id = sessions.summary('work').botGrantCheck
+      expect(id).toBeTruthy()
+      if (change === 'outside message') {
+        const from = { sessionId: 'chat', title: 'Other', outside: true }
+        await h.say('work', { kettu: true, source: 'report', from })
+        await vi.waitFor(() => expect(sessions.workReceived('work')).toBe('outside'))
+      } else if (change === 'pending mode') {
+        const { live } = sessions as unknown as { live: Map<string, Live> }
+        const mode = live.get('work')!.thread.session.config.find((o) => o.category === 'mode')!
+        mode.pending = { value: AUTO, wait: 'restarting' }
+      } else {
+        await h.finish('work')
+        await h.say('work')
+        await h.started('work')
+      }
+      sessions.botWorkFullAccess('work', id!, true, 'home')
+      expect(await waiting).toBe('ask')
+      expect(sessions.summary('work').botGrantCheck).toBeUndefined()
+      await h.finish('work')
+    },
+  )
+
   it('requires a local Bot grant, a full turn and trusted history on every call', async () => {
     const bot = botRef('main')
     const work = record('work', FULL, { origin: 'bot_work', bot, received: 'owner' })

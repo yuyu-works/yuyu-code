@@ -1539,6 +1539,109 @@ describe('the grant for app confirmations on another computer', () => {
     )
   })
 
+  it.each(['lowered', 'revoked', 'paused'])('asks when the grant is %s before the reply', async (change) => {
+    const h = await remoteWork()
+    const { botId } = h
+    const send = h.home.host.botRemoteEvent.bind(h.home.host)
+    const check = Promise.withResolvers<Parameters<typeof send>[0]>()
+    vi.spyOn(h.home.host, 'botRemoteEvent').mockImplementation((event) => {
+      if (event.kind === 'session_update' && event.grantCheck) check.resolve(event)
+      else send(event)
+    })
+    const writing = h.write('One')
+    const event = await check.promise
+    if (change === 'paused') await h.window.request('bots.setPaused', { botId, paused: true })
+    else {
+      const grant = { kind: 'computer', hostId: FAR, level: 'commands' } as const
+      const changes = { grants: change === 'lowered' ? [grant] : [] }
+      await h.window.request('bots.update', { botId, changes })
+    }
+    send(event)
+    expect(await writing).toMatchObject({ status: 'proposed' })
+    expect(h.answer).toHaveBeenCalledExactlyOnceWith(h.id, expect.any(String), false, HOME)
+  })
+
+  it('accepts only the paired home and its pending check id', async () => {
+    const h = await remoteWork()
+    vi.spyOn(h.home.host, 'botRemoteEvent').mockImplementation(() => {})
+    const writing = h.write('One')
+    const id = await vi.waitFor(() => {
+      const check = h.sessions.summary(h.id).botGrantCheck
+      if (!check) throw new Error('Waiting for the check')
+      return check
+    }, PATIENT)
+    const payload = { sessionId: h.id, id, holds: true }
+    const other = h.far.connect({ id: 'c'.repeat(32), name: 'Other' })
+    for (const port of [h.farWindow, other]) {
+      await expect(port.request('sessions.botWorkFullAccess', payload)).rejects.toMatchObject({
+        code: 'forbidden',
+      })
+    }
+    const invalid = { ...payload, holds: 1 as unknown as boolean }
+    await expect(h.ports.far.request('sessions.botWorkFullAccess', invalid)).rejects.toMatchObject({
+      code: 'invalid_params',
+    })
+    await h.ports.far.request('sessions.botWorkFullAccess', { ...payload, id: 'different' })
+    expect(h.sessions.summary(h.id).botGrantCheck).toBe(id)
+    await h.ports.far.request('sessions.botWorkFullAccess', { ...payload, holds: false })
+    expect(await writing).toMatchObject({ status: 'proposed' })
+  })
+
+  it('joins the least trusted origin before answering each distinct check once', async () => {
+    const h = await remoteWork()
+    const event = botRemoteSessionUpdateEvent(FAR, h.sessions.summary(h.id))
+    const first = { ...event, received: 'outside' as const, grantCheck: 'first' }
+    const second = { ...event, grantCheck: 'second' }
+    const send = (update: typeof event) => h.home.host.bots.onRemoteEvent(update)
+    await Promise.all([send(first), send(first), send(second), send(second)])
+    await vi.waitFor(() => expect(h.answer).toHaveBeenCalledTimes(2), PATIENT)
+    expect(h.answer).toHaveBeenCalledWith(h.id, 'first', false, HOME)
+    expect(h.answer).toHaveBeenCalledWith(h.id, 'second', false, HOME)
+  })
+
+  it('does not answer yes when another caller has asked for this work', async () => {
+    const h = await remoteWork()
+    const { requests } = h.home.host.bots as unknown as { requests: Map<string, BotRequest> }
+    const request = [...requests.values()].find((item) => item.sessionId === h.id)!
+    request.askedByOthers = true
+    expect(await h.write('One')).toMatchObject({ status: 'proposed' })
+    expect(h.answer).toHaveBeenCalledWith(h.id, expect.any(String), false, HOME)
+  })
+
+  it('keeps the usual card when an older worker sends no check', async () => {
+    const h = await remoteWork()
+    const { deps } = h.host.artifactService as unknown as { deps: ArtifactServiceDeps }
+    delete deps.withHomeGrant
+    expect(await h.write('Legacy')).toMatchObject({ status: 'proposed' })
+    expect(h.answer).not.toHaveBeenCalled()
+  })
+
+  it('asks once per turn when an older home ignores the check', async () => {
+    const h = await remoteWork()
+    const send = h.home.host.botRemoteEvent.bind(h.home.host)
+    const checks = new Set<string>()
+    vi.spyOn(h.home.host, 'botRemoteEvent').mockImplementation((event) => {
+      if (event.kind === 'session_update' && event.grantCheck) {
+        checks.add(event.grantCheck)
+        delete event.grantCheck
+      }
+      send(event)
+    })
+    expect(await h.write('One')).toMatchObject({ status: 'proposed' })
+    expect(await h.write('Two')).toMatchObject({ status: 'proposed' })
+    expect(checks.size).toBe(1)
+    expect(h.answer).not.toHaveBeenCalled()
+  })
+
+  it('does not send a check while the home is disconnected', async () => {
+    const h = await remoteWork()
+    h.ports.far.disconnect()
+    const send = vi.spyOn(h.sessions, 'summary')
+    expect(await h.write('Offline')).toMatchObject({ status: 'proposed' })
+    expect(send.mock.results.some((result) => result.value?.botGrantCheck)).toBe(false)
+    expect(h.answer).not.toHaveBeenCalled()
+  })
+
   // These tools require a different role or a local Bot before they reach the app gate.
   it.each(['settings.change', 'extension.install', 'project.register'] as const)(
     'checks the current grant for %s without widening other gates',
