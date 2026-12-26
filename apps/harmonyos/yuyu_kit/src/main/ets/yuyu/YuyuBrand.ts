@@ -3,7 +3,7 @@
 // constants take their values from here, keeping each file a line or two away from upstream on
 // sync, as src/shared/yuyu/brand.ts does for the desktop and YuyuBrand does for iOS and Android.
 
-import type { PermissionRequest } from '../model/DomainModels';
+import type { PermissionRequest, SessionActivity } from '../model/DomainModels';
 import { approvalToolLabel } from '../model/SessionMenuModel';
 import type { ApprovalToolLabel } from '../model/SessionMenuModel';
 
@@ -130,13 +130,14 @@ const CLAUDE_MCP_RE: RegExp = /^mcp__(\S+?)__(\S+)$/;
 const COLON_KETTU_RE: RegExp = /^kettu\s*[:：]\s*([a-z0-9_]+)$/;
 const JOINED_KETTU_RE: RegExp = /^kettu([_./])([a-z0-9_]+)$/;
 const WRAPPED_KETTU_RE: RegExp = /^mcp__?kettu_/;
+const APPROVAL_TOOL_RE: RegExp = /^(?:kettu[:：][ \t]*|mcp__kettu__)([a-z0-9_]+)$/;
 
 /** Only an unambiguous server/tool pair may replace an approval title. A flat name alone
  * can belong to another server, and the title of a thinking step is a task description. */
 export function yuyuApprovalLabel(permission: PermissionRequest): ApprovalToolLabel | undefined {
   if (permission.toolKind !== 'other' && permission.toolKind !== 'execute') return undefined;
   const title = permission.title.replace(/^[ \t]+|[ \t]+$/g, '');
-  const explicit = /^(?:kettu[:：][ \t]*|mcp__kettu__)([a-z0-9_]+)$/.exec(title);
+  const explicit = APPROVAL_TOOL_RE.exec(title);
   const message = permission.titleMessage;
   const ref = permission.mcpTool;
   const tool = message?.params.tool ?? ref?.tool ?? explicit?.[1];
@@ -150,6 +151,46 @@ export function yuyuApprovalLabel(permission: PermissionRequest): ApprovalToolLa
     return undefined;
   }
   return approvalToolLabel(tool);
+}
+
+/** Swarm names external MCP calls by both parts, preferring the server the host resolved. */
+export function externalApprovalTitle(permission: PermissionRequest): string | undefined {
+  if (permission.toolKind !== 'other') return undefined;
+  const match = CLAUDE_MCP_RE.exec(permission.title);
+  if (match === null) return undefined;
+  const server = permission.mcpTool?.server ?? match[1];
+  const tool = permission.mcpTool?.tool ?? match[2];
+  return server === KETTU_SERVER ? undefined : `${server}: ${tool}`;
+}
+
+/** An activity can describe a script with several calls. Only this read-only summary
+ * accepts a list of dotted calls, never a permission or its input. */
+export function yuyuActivityTitle(activity: SessionActivity | undefined, zh: boolean): string {
+  if (activity === undefined) return '';
+  const detail = activity.detail?.trim() ?? '';
+  if (detail.length > 0) return detail;
+  const title = activity.title;
+  if ((activity.toolKind !== 'other' && activity.toolKind !== 'execute') || /[\r\n\u2028\u2029]/.test(title)) return title;
+  const parts = title.split(',').map((part: string): string => part.trim());
+  const script = parts.some((part: string): boolean => part.startsWith('kettu.')) &&
+    parts.every((part: string): boolean => /^[A-Za-z_$][\w$]*\.[A-Za-z_$][\w$]*$/.test(part));
+  const names: string[] = [];
+  for (const part of parts) {
+    const call = script ? part.replace('.', ': ') : part;
+    const tool = APPROVAL_TOOL_RE.exec(call)?.[1];
+    if (tool !== undefined) {
+      const label = approvalToolLabel(tool);
+      if (label === undefined) return title;
+      names.push(zh ? label.zh : label.en);
+    } else if (script) {
+      names.push(call);
+    } else {
+      const external = CLAUDE_MCP_RE.exec(call);
+      if (external === null || external[1] === KETTU_SERVER) return title;
+      names.push(`${external[1]}: ${external[2]}`);
+    }
+  }
+  return names.join(', ');
 }
 
 interface ParsedMcpCall {

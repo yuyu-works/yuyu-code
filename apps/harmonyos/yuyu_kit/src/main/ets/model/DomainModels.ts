@@ -367,6 +367,13 @@ export interface GitPanelStatus {
 
 export type SessionOrigin = 'user' | 'subagent' | 'routine' | 'task' | 'bot_main' | 'bot_work' | 'unknown';
 
+/** The current call, when a computer reports activity before the request arrives. */
+export interface SessionActivity {
+  title: string;
+  detail: string;
+  toolKind: string;
+}
+
 export interface SessionSummary {
   id: string;
   hostId: string;
@@ -387,6 +394,7 @@ export interface SessionSummary {
   attention?: string;
   needsYouReason?: string;
   pendingRequestCount: number;
+  activity?: SessionActivity;
   contextPercent: number;
   cache?: SessionPromptCache;
   diffStat?: DiffStat;

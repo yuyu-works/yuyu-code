@@ -6399,6 +6399,7 @@ export class LiveSessions {
     const projectPath = text(raw.projectPath);
     const projectName = scratch === true ? '' : (projectPath.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || '');
     const pendingRequestCount = number(raw.permissionCount);
+    const activity = optionalObject(raw.activity);
     const status = text(raw.status);
     const validStatus: SessionStatus | undefined =
       status === 'starting' || status === 'auth_required' || status === 'ready' ||
@@ -6516,6 +6517,9 @@ export class LiveSessions {
       status: validStatus, attention,
       phase: needsYou ? 'needs_you' : status === 'failed' || raw.attention === 'error' ? 'error' : sessionWorkPhase(work),
       needsYouReason: needsYou ? status : undefined, pendingRequestCount,
+      activity: activity === undefined ? undefined : {
+        title: text(activity.title), detail: text(activity.detail), toolKind: text(activity.toolKind),
+      },
       contextPercent: limit > 0 ? Math.min(100, Math.max(0, number(usage.used) * 100 / limit)) : 0,
       cache,
       createdAt, updatedAt: number(raw.updatedAt), startedAt: number(raw.turnStartedAt) || undefined,
