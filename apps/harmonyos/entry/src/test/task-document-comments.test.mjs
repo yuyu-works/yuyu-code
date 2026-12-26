@@ -126,6 +126,32 @@ test('document replies keep the text on refusal and publish only the reply the u
   assert.match(textOn(page), /A reply/);
 });
 
+test('switching and collapsing document replies preserves each unsent draft only in its document', async () => {
+  const f = await fixture();
+  const page = await comments(f);
+  await draft(page, 'First draft');
+  await press(page, 'Reply', 1);
+  assert.equal(page.replyText, '');
+  typeComment(page, 'Second draft');
+  await press(page, 'Reply', 1);
+  await press(page, 'Reply', 1);
+  assert.equal(page.replyText, 'Second draft');
+  await press(page, 'Reply');
+  await press(page, 'Send reply');
+  assert.deepEqual(f.writes.map(w => w.p), [{ id: 'doc', threadId: 'first', body: 'First draft' }]);
+  await press(page, 'Reply');
+  assert.equal(page.replyText, '');
+  await press(page, 'Reply', 1);
+  assert.equal(page.replyText, 'Second draft');
+  await press(page, 'Reply', 1);
+  f.doc.id = 'another';
+  page.artifactId = f.doc.id;
+  assert.doesNotMatch(textOn(page), /First note/);
+  await tick();
+  await press(page, 'Reply', 1);
+  assert.equal(page.replyText, '');
+});
+
 test('document threads resolve and reopen by id, with no manual forwarding during review', async () => {
   const f = await fixture(true);
   const page = await comments(f);

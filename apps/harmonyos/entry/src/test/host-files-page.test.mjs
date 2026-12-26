@@ -582,3 +582,42 @@ test('text sharing uses the preview snapshot and never fetches a newer file or s
   await settle();
   assert.deepEqual(f.ops.slice(-2), ['unlink', 'rmdir']);
 });
+
+test('saving checks the open source and page before replacing an existing destination', async () => {
+  for (const scenario of ['source gone', 'page closed', 'ready']) {
+    const ops = [];
+    let active = true;
+    const picker = {
+      DocumentSaveOptions: class {},
+      DocumentViewPicker: class { async save() { return ['file://report']; } },
+    };
+    const fileIo = {
+      OpenMode: { READ_ONLY: 0, WRITE_ONLY: 1, TRUNC: 2 },
+      async open(path, mode) {
+        if (mode === 0) {
+          ops.push('source');
+          if (scenario === 'source gone') throw new Error('missing');
+          if (scenario === 'page closed') active = false;
+        } else {
+          ops.push('replace');
+        }
+        return { fd: path };
+      },
+      async copyFile(from, to) { ops.push([from, to]); },
+      async close(file) { ops.push('close ' + file.fd); },
+    };
+    const { saveLocalDeliverables } = load('components/ArtifactExportHelper.ets', { picker, fileIo });
+    const result = saveLocalDeliverables({}, [{ name: 'report', path: '/tmp/report' }], () => active);
+    if (scenario === 'source gone') {
+      await assert.rejects(result, /missing/);
+      assert.deepEqual(ops, ['source']);
+    } else if (scenario === 'page closed') {
+      assert.equal(await result, false);
+      assert.deepEqual(ops, ['source', 'close /tmp/report']);
+    } else {
+      assert.equal(await result, true);
+      assert.deepEqual(ops, ['source', 'replace', ['/tmp/report', 'file://report'],
+        'close file://report', 'close /tmp/report']);
+    }
+  }
+});
