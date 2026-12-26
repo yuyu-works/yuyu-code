@@ -926,6 +926,16 @@ describe('createValidators', () => {
     )
   })
 
+  it('requires the plugin server and the displayed destination for key confirmation', () => {
+    const confirm = posix['market.confirmPluginKeys']
+    const serverId = 'plugin:p0123456789ab:tracker'
+    const now = ['https://tracker.example.com', '${TEAM}']
+    expect(confirm({ serverId, now })).toEqual({ serverId, now })
+    rejects(() => confirm({ serverId, now: [] }))
+    rejects(() => confirm({ serverId, now: [1] }))
+    rejects(() => confirm({ serverId: 'manual:0f8fad5b-d9cb-469f-a165-70867728950e', now }))
+  })
+
   it('checks where a plugin comes from, and what names an installed or inspected one', () => {
     const inspect = (source: unknown) => posix['plugins.inspect']({ source })
     expect(inspect({ kind: 'local', path: '/home/me/plugin' })).toEqual({
@@ -944,6 +954,10 @@ describe('createValidators', () => {
     rejects(() => inspect('https://github.com/a/b'))
     const token = '00000000-0000-4000-8000-000000000000'
     expect(posix['plugins.install']({ token })).toEqual({ token })
+    expect(posix['plugins.install']({ token, shown: ['serverInputs', 'unknown'] })).toEqual({
+      token,
+      shown: ['serverInputs'],
+    })
     rejects(() => posix['plugins.install']({ token: '../x' }))
     rejects(() => posix['plugins.discard']({}))
     const pluginId = 'p0123456789ab'

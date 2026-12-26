@@ -1163,6 +1163,11 @@ describe('timeout recovery and call isolation', () => {
     expect(asked[0]!.app.id).toBe('com.apple.notes')
     service.turnEnded('b')
     expect(code(await pending)).toBe('not_allowed')
+
+    const again = service.call('a', 'computer_list_windows', { pid: 10 })
+    await vi.waitFor(() => expect(asked).toHaveLength(2))
+    service.turnEnded('a')
+    expect(code(await again)).toBe('not_allowed')
   })
 
   it('runs pause-on-use frontmost checks with bounded non-resetting timeouts', async () => {
