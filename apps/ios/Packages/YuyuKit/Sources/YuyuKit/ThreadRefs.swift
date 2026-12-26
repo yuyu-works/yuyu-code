@@ -75,6 +75,10 @@ public struct ThreadRefRecord: Hashable, Sendable {
 }
 
 public enum ThreadRefs {
+  public static let markKey = NSAttributedString.Key("KettuThreadRefMark")
+
+  public static func runningOffsets(in text: NSAttributedString) -> [Int] { [] }
+
   /// Schemes recognized on session and request reference links (`kettu` and this app's own).
   public static let schemes = ["kettu", YuyuBrand.urlScheme]
 
