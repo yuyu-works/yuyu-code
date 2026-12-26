@@ -235,9 +235,8 @@ extension AppModel {
   }
 
   /// Sends locally queued Bot shares waiting for `hostId` once it reconnects.
-  /// Automatic flushes only retry `.queued` shares; pass `includeFailed: true` only when the
-  /// user explicitly taps Retry after inspecting the error or conversation.
-  func flushOfflineBotShares(for hostId: String, includeFailed: Bool = false) {
+  /// Only a manual retry may send a failed share.
+  func flushOfflineBotShares(for hostId: String, retrying selected: PendingShare? = nil) {
     guard lock.canProcessShares else { return }
     guard let store = PendingShareStore.appGroup,
       let host = host(hostId),
@@ -264,7 +263,7 @@ extension AppModel {
         !inFlightBotShareIds.contains(share.id),
         !scheduledBotShareIds.contains(share.id)
       else { return false }
-      return includeFailed ? (share.isAutoRetryable || share.isFailed) : share.isAutoRetryable
+      return share.shouldSend(retrying: selected)
     }
     for share in queued {
       guard case .bot(_, let botId, let botName) = share.destination else { continue }

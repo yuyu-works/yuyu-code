@@ -288,7 +288,8 @@ struct BotChatView: View {
               OfflineBotSharesBanner(
                 shares: queued,
                 host: host,
-                onRetry: { app.flushOfflineBotShares(for: host.id, includeFailed: true) },
+                canSendNow: { _ in host.state.isConnected },
+                onRetry: { app.flushOfflineBotShares(for: host.id, retrying: $0) },
                 onCancel: { app.cancelOfflineBotShare($0) }
               )
               .padding(.horizontal, 14)
@@ -1223,7 +1224,8 @@ struct BotChatView: View {
     let activeProviderName = decodedActiveModel.flatMap {
       host.provider(id: $0.providerId)?.name
     }
-    let activeModelOverride = decodedActiveModel != nil
+    let activeModelOverride =
+      decodedActiveModel != nil
       ? host.formatModelChoiceLabel(
         agentId: agentId,
         model: activeModelValue,

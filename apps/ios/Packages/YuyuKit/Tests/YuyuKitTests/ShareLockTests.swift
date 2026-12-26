@@ -5,6 +5,28 @@ import Testing
 
 @Suite("App Lock covers sharing")
 struct ShareLockTests {
+  @Test func retriesOnlyTheReviewedShare() {
+    let selected = PendingShare(
+      destination: .bot(hostId: "desk", botId: "a"), text: "first", files: [], action: .sendNow,
+      deliveryStatus: .failed, uncertainDelivery: true)
+    var another = selected
+    another.id = UUID()
+    var otherBot = another
+    otherBot.destination = .bot(hostId: "desk", botId: "b")
+    var queued = selected
+    queued.id = UUID()
+    queued.deliveryStatus = .queued
+    let shares = [selected, another, otherBot, queued]
+    #expect(shares.filter { $0.shouldSend(retrying: selected) } == [selected])
+    #expect(shares.filter { $0.shouldSend(retrying: nil) } == [queued])
+    var sending = selected
+    sending.deliveryStatus = .sending
+    #expect(!sending.shouldSend(retrying: selected))
+    var changed = selected
+    changed.uncertainDelivery = false
+    #expect(!selected.shouldSend(retrying: changed))
+  }
+
   @Test("App Lock covers sharing")
   func appLockCoversSharing() throws {
     let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
