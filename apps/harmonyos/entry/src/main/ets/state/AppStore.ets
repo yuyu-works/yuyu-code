@@ -859,7 +859,6 @@ import type {
   SwarmSidebarMember,
   SwarmSnapshot,
 } from './SwarmProtocol';
-import { tabComputers } from '../yuyu/parity/YuyuComputersModel';
 import {
   acceptedUpdate, batchAnswer, canStartUpdate, continuesUpdate, sameUpdateBatch, sameUpdateTarget, UpdateBatchItem,
 } from '../yuyu/YuyuUpdateBatch';
