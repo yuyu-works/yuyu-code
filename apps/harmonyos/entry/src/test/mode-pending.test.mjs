@@ -1162,3 +1162,24 @@ test('The lock screen covers every page (36)', async () => {
   await assert.rejects(client.call(prepared));
   assert.deepEqual(calls, []);
 });
+
+test('an unread answer can resume on the same client only while its choice is current', async () => {
+  const app = sessionApproval(true, false);
+  const link = app.store.connections.get('h1');
+  let guard;
+  app.store.clients.get('h1').call = async (_request, _upload, canSend) => {
+    guard = canSend;
+    return {};
+  };
+  await app.answer('once');
+  assert.equal(guard(false), true);
+  link.connectionGeneration = 2;
+  assert.equal(guard(false), false);
+  assert.equal(guard(true), true);
+  app.store.accountConnectionEpoch++;
+  assert.equal(guard(true), false);
+  app.store.accountConnectionEpoch--;
+  app.permission.resolvedOptionId = 'deny';
+  assert.equal(guard(true), false);
+  assert.equal(app.prompts.length, 1);
+});
