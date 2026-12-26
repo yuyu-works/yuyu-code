@@ -107,6 +107,7 @@ import {
 } from '@shared/routines'
 import { repairCutText } from '@shared/whole-text'
 import { inWriteTurn, replaceFile, writeTemporary } from '../main/atomic-write'
+import { parseKeptSubscription, type KeptSubscription } from './agent-manager/kept-subscription'
 import type { LimitsOwner } from './agent-manager/limits-owner'
 import type { AgentInit, ForkPoint, RewindPoint } from './connection'
 import { corruptName, DamagedOriginal, renameWithRetry, type DamagedFile } from './damaged-original'
@@ -1103,7 +1104,8 @@ export interface AgentsFile {
    * `acceptedEmail`: the account the user knows a sign-in shared with the vendor's apps is on.
    * `limitsOwner`: hashes of the account the limits are for.
    * `usageRefusedAt`: when the harness's own usage command last refused the account for its
-   * region, which leaves `limits` to its sessions.
+   * region, which leaves `limits` to its sessions. `subscription`: when the account's ends, and
+   * whether it has stopped.
    */
   agents: Partial<
     Record<
@@ -1118,6 +1120,7 @@ export interface AgentsFile {
         acceptedEmail?: string
         limitsOwner?: LimitsOwner
         usageRefusedAt?: number
+        subscription?: KeptSubscription
       }
     >
   >
@@ -2728,6 +2731,7 @@ export function parseAgentsFile(data: Record<string, unknown>): AgentsFile | str
         ? entry.acceptedEmail
         : null
     const limitsOwner = limitsOwnerOf(entry.limitsOwner)
+    const subscription = parseKeptSubscription(entry.subscription, limitsOwnerOf)
     if (
       account ||
       limits.length > 0 ||
@@ -2735,7 +2739,8 @@ export function parseAgentsFile(data: Record<string, unknown>): AgentsFile | str
       init ||
       apiKey ||
       signIn ||
-      acceptedEmail
+      acceptedEmail ||
+      subscription
     ) {
       agents[id] = {
         account,
@@ -2749,6 +2754,7 @@ export function parseAgentsFile(data: Record<string, unknown>): AgentsFile | str
         ...(limits.length > 0 && isTime(entry.usageRefusedAt)
           ? { usageRefusedAt: entry.usageRefusedAt }
           : {}),
+        ...(subscription ? { subscription } : {}),
       }
     }
   }

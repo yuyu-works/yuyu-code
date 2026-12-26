@@ -207,6 +207,7 @@ import { shouldSuppressBotWorkAttention } from './attention'
 import { formatHistoryTurn } from './carried-context'
 import { SessionDispatcher } from './session-dispatcher'
 import { dispatchOnce } from './sessions/dispatch-once'
+import { subscriptionNotice } from './session-tools/agent-list'
 import { toolAgentStatus } from './session-tools/status'
 import {
   FULL_ACCESS_RANK,
@@ -746,6 +747,7 @@ import { sessionChangeRequests } from './host/session-changes'
 import { BridgeCalls } from './host/bridge-calls'
 import { McpProblems } from './host/mcp-problems'
 import { sessionOwnMcp } from './host/session-own-mcp'
+import { SubscriptionUses } from './host/subscription-use'
 import { IdleArchivePause, jsonFileSource } from './host/idle-archive-pause'
 import { type HostOptions, harnessesFolder, moveHarnessInstalls } from './host/options'
 import {
@@ -913,6 +915,15 @@ export class AgentHost {
   })
   /** What cloud sync covers and changed here; a quit has it told at once. */
   readonly syncedChanges: SyncedChanges
+  private readonly subscriptionUses = new SubscriptionUses({
+    routines: () => this.routines.list(),
+    bots: async () => (await this.bots.list()).bots,
+    resolveRoutine: (botId, routine) => this.bots.resolveRoutineAgent(botId, routine),
+    counted: (use) => {
+      this.agents.subscriptions.setUse(use)
+      this.agents.refreshProviderStates()
+    },
+  })
   /** 插件远程数据原语调用挂起表（`host:plugin-remote-call` ↔ `plugin-remote-result`）。 */
   private readonly pluginRemoteCalls = new Map<number, (answer: PluginRemoteAnswer) => void>()
   private nextPluginRemoteCall = 1
@@ -5727,6 +5738,7 @@ export class AgentHost {
       broadcasted: (event) => {
         this.syncedChanges.saw(event)
         this.pluginWorkspace.saw(event)
+        this.subscriptionUses.saw(event)
       },
       log,
     })
@@ -6084,6 +6096,9 @@ export class AgentHost {
     await host.writeConnect()
     options.send({ type: 'host:ready' })
     host.reminders.start()
+    void host.subscriptionUses.start().catch((error: unknown) => {
+      writeLog('warn', 'host', `Could not count what each agent runs: ${(error as Error).message}`)
+    })
     // Re-sync Bot channel plugins now that pluginScripts.sync() has registered every script.
     void host.bots.syncChannels()
     host.tasks.startRemote()
@@ -11940,6 +11955,8 @@ export class AgentHost {
       'agents.setCodebuddySite': ({ agentId, change }) => agents.setCodebuddySite(agentId, change),
       'agents.refreshAccount': ({ agentId, force, afterSignIn }) =>
         agents.refreshAccount(agentId, { force, afterSignIn }),
+      'agents.setSubscription': ({ agentId, ...change }) =>
+        agents.subscriptions.set(agentId, change),
       'agents.options': () => {
         void agents.refreshStaleConfigOptions()
         const kept = this.agentOptions.list().map((entry) => entry.agentId)
@@ -12844,6 +12861,7 @@ export class AgentHost {
             harnessId: status.harnessId,
             harnessName: status.harnessName,
             status: state,
+            ...subscriptionNotice(status),
             offersFullAccess: this.agents.offersFullAccess(status.id),
             ...(status.harnessId === 'pi'
               ? { permissionModes: piPermissionModesEnabled(this.settings) }

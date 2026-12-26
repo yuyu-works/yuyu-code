@@ -217,6 +217,24 @@ test('app notices follow their host and ignore resource readings', () => {
   assert.equal(store.appIssues.h2, undefined);
 });
 
+test('switch targets follow subscription stops and recoveries without another list', async () => {
+  const { store, hosts } = connect('h1');
+  const agent = { id: 'claude-code~a', name: 'Other', state: 'ready' };
+  hosts.h1.answers['agents.list'] = [agent];
+  const liveAgents = await store.availableAgents('h1');
+  const targets = () => kit.resolveSwitchAgentTargets({
+    currentAgentId: 'claude-code', allAgents: store.allAgentsByHost.h1, liveAgents,
+    agentOptions: [], agentProviders: {}, providers: [], language: 'en',
+  }).targets.map((target) => target.agentId);
+  assert.deepEqual(targets(), [agent.id]);
+  hosts.h1.event({ type: 'agent.status', status: { ...agent, subscription: { stopped: { at: AT } } } });
+  assert.deepEqual(targets(), []);
+  hosts.h1.event({ type: 'agent.status', status: agent });
+  assert.deepEqual(targets(), [agent.id]);
+  hosts.h1.event({ type: 'agent.status', status: { ...agent, id: 'unlisted' } });
+  assert.deepEqual(store.allAgentsByHost.h1.map((item) => item.id), [agent.id]);
+});
+
 test('a task started, answered and removed on one computer shows at once, and only there', () => {
   const { store, hosts } = connect('h1', 'h2');
   hosts.h1.event({ type: 'task.changed', task: task('t1') });

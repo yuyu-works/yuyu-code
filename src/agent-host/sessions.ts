@@ -618,7 +618,7 @@ import {
   supportsCompactCommand,
 } from './context-overflow'
 import { isOutOfCredit } from './out-of-credit'
-import { isProviderKeyError } from './claude/request-errors'
+import { isProviderKeyError, isSubscriptionStoppedError } from './claude/request-errors'
 import { planRevision, reachesApprovedPlan, type PlanRevision } from './plan-revision'
 import { watchSettings } from './prepared'
 import { readLastRequest, type LastRequest } from './outside-sessions'
@@ -33407,6 +33407,11 @@ export class SessionManager {
         turn.providerTurnId = result.turnId ?? null
         if (!live.record.provider) {
           this.deps.agents.signedIn(live.record.agentId, { verified: true })
+          this.deps.agents.subscriptions?.answered(
+            live.record.agentId,
+            turn.startedAt,
+            result.tokens?.output ?? 0,
+          )
         }
         if (result.stopReason !== 'cancelled') delete live.record.folderMoved
         this.endTurn(live, turn, result.stopReason, result.tokens, result.models)
@@ -35147,6 +35152,7 @@ export class SessionManager {
         uninstalled: status.uninstalled,
         signIn: status.signIn,
         credentialExpired: status.credentialExpired,
+        subscription: status.subscription,
         startable:
           status.cli?.installed?.problem?.kind !== 'too-old' &&
           (record.origin !== 'bot_work' ||
@@ -36528,6 +36534,10 @@ export class SessionManager {
       data: mapped.data ?? (error instanceof AgentRequestError ? error.data : undefined),
       rawMessage: rawError,
     })
+    const subscriptionStopped = isSubscriptionStoppedError(error)
+    if (subscriptionStopped) {
+      this.deps.agents.subscriptions?.refused(live.record.agentId, turn.startedAt)
+    }
     const allowLimit =
       !rateLimited &&
       !conversionFailure &&
@@ -36535,6 +36545,7 @@ export class SessionManager {
       !contextOverflow &&
       !processExited &&
       !isOutOfCredit(mapped) &&
+      !subscriptionStopped &&
       !(error instanceof BotReportStallError) &&
       errorClass.kind !== 'content_restricted' &&
       errorClass.kind !== 'concurrency_limit' &&

@@ -981,6 +981,7 @@
       "out_of_credit": "额度已用尽",
       "rate_limit": "触发速率限制",
       "auth_required": "需要重新登录",
+      "subscription_stopped": "订阅停了",
       "context_overflow": "上下文已满",
       "service_unavailable": "服务暂时不可用",
       "agent_stopped": "智能体意外退出",
