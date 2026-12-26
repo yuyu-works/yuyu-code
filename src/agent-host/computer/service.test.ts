@@ -28,6 +28,7 @@ import {
   type DriverTransportLike,
 } from './driver'
 import type { FromComputerLive } from '@shared/remote/computer-live-port'
+import { HomeGrant } from '../sessions/home-grant'
 import { ComputerLive } from './live'
 import { ComputerToolsRouter } from './remote-router'
 import {
@@ -126,7 +127,9 @@ interface Harness {
 }
 
 function harness(
-  overrides?: Partial<Pick<ComputerUseDeps, 'platform' | 'osRelease' | 'turnRefusal'>>,
+  overrides?: Partial<
+    Pick<ComputerUseDeps, 'platform' | 'osRelease' | 'turnRefusal' | 'allowAppsDirectly'>
+  >,
 ): Harness {
   const driver = new FakeDriver()
   const h: Omit<Harness, 'service'> = {
@@ -150,6 +153,7 @@ function harness(
     driver,
     self: { pids: [13], ids: ['sh.kettu.app'] },
     settings: () => h.settings,
+    allowAppsDirectly: overrides?.allowAppsDirectly,
     turnRefusal: overrides?.turnRefusal ?? (() => null),
     sessionTitle: (sessionId) => `Title of ${sessionId}`,
     asked: (sessionId, requestId, app) => h.asked.push({ sessionId, requestId, app }),
@@ -196,6 +200,32 @@ afterEach(() => {
 })
 
 describe('approval', () => {
+  it('keeps a temporary app grant separate from a session approval', async () => {
+    let now = 0
+    const grant = new HomeGrant(
+      () => 'work',
+      () => {},
+      () => now,
+    )
+    const h = harness({ allowAppsDirectly: (id) => grant.forCurrentCall(id) })
+    const click = () => h.service.call('a', 'computer_click', { ...READ, x: 1, y: 1 })
+    const first = grant.forTool('a', true, () => true, click)
+    grant.answer('a', grant.summary('a').botGrantCheck!, true)
+    expect((await first).isError).toBeUndefined()
+    expect(h.asked).toHaveLength(0)
+    expect(h.service.liveTarget('a')).toBe('forbidden')
+
+    now = 15_000
+    const second = grant.forTool('a', true, () => true, click)
+    grant.answer('a', grant.summary('a').botGrantCheck!, false)
+    await vi.waitFor(() => expect(h.asked).toHaveLength(1))
+    expect(h.driver.acted()).toEqual(['click'])
+    expect(h.service.answer(h.asked[0]!.requestId, 'session')).toBe(true)
+    expect((await second).isError).toBeUndefined()
+    expect((await click()).isError).toBeUndefined()
+    expect(h.asked).toHaveLength(1)
+  })
+
   it('asks on the first use of an app in a session, then not again', async () => {
     const h = harness()
     const first = await answered(h, 'a', 'computer_get_window_state', READ, 'session')

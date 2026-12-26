@@ -7,9 +7,17 @@ const VALID_MS = 15_000
 // Only a call that started with permission can refresh it after asynchronous preparation.
 // Another tool (including one running concurrently in the same session) cannot borrow it.
 const active = new AsyncLocalStorage<{
-  current: (id: string) => boolean
+  sessionId: string
+  holds: () => boolean
+  owner: HomeGrant
   refresh: () => Promise<void>
 } | null>()
+
+/** A temporary decision is valid only during this call, never as a user's session approval. */
+export function homeGrantForCall(sessionId: string): (() => boolean) | undefined {
+  const call = active.getStore()
+  return call?.sessionId === sessionId ? call.holds : undefined
+}
 
 /** Resume the caller only after rechecking an expired decision. The gate itself stays synchronous. */
 export function afterPreflight<T>(result: Promise<T>): Promise<T> {
@@ -58,14 +66,15 @@ export class HomeGrant {
       if (current(id) && !this.holds(id) && !(await this.ask(id))) allowed = false
     }
     try {
-      return await active.run({ current, refresh }, run)
+      const holds = () => current(id) && this.holds(id)
+      return await active.run({ sessionId: id, holds, owner: this, refresh }, run)
     } finally {
       allowed = false
     }
   }
 
   forCurrentCall(id: string): boolean {
-    return active.getStore()?.current(id) === true && this.holds(id)
+    return active.getStore()?.owner === this && homeGrantForCall(id)?.() === true
   }
 
   summary(sessionId: string): { botGrantCheck?: string } {

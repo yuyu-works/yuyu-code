@@ -35,6 +35,7 @@ import type { ComputerUseView } from '@shared/thread'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { macControlPermission } from '@shared/yuyu/mac-permissions'
 import { t } from '../i18n'
+import { homeGrantForCall } from '../sessions/home-grant'
 import type { LogFn } from '../storage'
 import {
   isDriverCrashError,
@@ -928,7 +929,7 @@ export class ComputerUse {
     if (call.acts && this.appCrashCount(sessionId, app.id) >= APP_ACT_CRASH_LIMIT) {
       throw new ComputerToolError('failed', this.appCrashPausedMessage(app.name))
     }
-    await this.approve(sessionId, app)
+    const temporary = await this.approve(sessionId, app)
     // The user may have pressed Stop, or another session taken over, while the card waited.
     if (this.stopped.has(sessionId) || hold !== this.hold) throw stoppedError()
     // While the user holds the app, the call waits in segments under the harnesses' time limits.
@@ -949,7 +950,7 @@ export class ComputerUse {
       if (hold.control === 'you') return stillTheirs(hold.app ?? app.name)
       if (!this.deps.settings().enabled) throw disabledError()
       if (this.deps.turnRefusal(sessionId)) throw stoppedError()
-      if (!this.allowed(sessionId, app.id) && !this.persisting(hold, app.id)) {
+      if (!this.allowed(sessionId, app.id) && !this.persisting(hold, app.id) && !temporary?.()) {
         throw notAllowed(app, 'deny')
       }
       if (call.acts && this.appCrashCount(sessionId, app.id) >= APP_ACT_CRASH_LIMIT) {
@@ -1551,10 +1552,12 @@ export class ComputerUse {
   }
 
   /** The user's leave to use the app in the session, asking them on its first use. */
-  private async approve(sessionId: string, app: ComputerApp): Promise<void> {
+  private async approve(sessionId: string, app: ComputerApp): Promise<(() => boolean) | undefined> {
     if (this.allowed(sessionId, app.id)) return
     if (this.denied.get(sessionId)?.has(app.id)) throw notAllowed(app, 'deny')
     if (this.deps.allowAppsDirectly?.(sessionId)) {
+      const temporary = homeGrantForCall(sessionId)
+      if (temporary) return temporary
       const apps = this.granted.get(sessionId) ?? new Set<string>()
       apps.add(app.id)
       this.granted.set(sessionId, apps)

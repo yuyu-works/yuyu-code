@@ -18,6 +18,7 @@ import {
 import type { DeviceInfo, DeviceKind } from '@shared/device-host'
 import type { Caller } from '../artifacts/tools'
 import { imageType } from '../media'
+import { homeGrantForCall } from '../sessions/home-grant'
 
 type Schema = Record<string, unknown>
 
@@ -675,6 +676,8 @@ export class DeviceTools {
       return Promise.resolve(this.allow(sessionId, deviceId))
     }
     const key = `${sessionId}\0${deviceId}`
+    // A concurrent call must not share a temporary decision from this one.
+    if (homeGrantForCall(sessionId)) return this.resolveAccess(sessionId, deviceId, opening)
     const existing = this.asking.get(key)
     if (existing) return existing
     const pending = this.resolveAccess(sessionId, deviceId, opening).finally(() => {
@@ -704,7 +707,7 @@ export class DeviceTools {
       (device.kind !== 'physical' && this.deps.fullAccess?.(sessionId))
     ) {
       this.deps.used?.(sessionId, device.name)
-      return this.allow(sessionId, deviceId)
+      return homeGrantForCall(sessionId) ? null : this.allow(sessionId, deviceId)
     }
     const answer = await this.deps.ask(sessionId, deviceId, device.name)
     if (answer === 'always') this.deps.allowAlways(deviceId)
