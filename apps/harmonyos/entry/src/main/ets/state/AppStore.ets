@@ -72,6 +72,7 @@ import {
   picksFullAccess,
   permissionToVerify,
   PermissionRequest,
+  waitingPermissionRequest,
   SessionProviderView,
   appendLiveLoad,
   BotAvatarCrop,
@@ -5845,7 +5846,14 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       const ids = draft.sharedFileIds?.slice() ?? [];
       if (ids[index] !== fileId) throw new Error('stale');
       ids[index] = records[0].id;
-      this.drafts.replace(key, withSessionChanges(draft, { sharedFileIds: ids }));
+      // A fresh upload of the same staged file still belongs to the unanswered session request.
+      let shareSend = draft.shareSend;
+      if (draft.shareUnconfirmed && shareSend && shareSend.message === sentMessage(draft.text, draft.attachments)) {
+        const attachments = draft.attachments?.map((record: AttachmentRecord): AttachmentRecord =>
+          record.id === fileId ? records[0] : record);
+        shareSend = withSessionChanges(shareSend, { message: sentMessage(draft.text, attachments) });
+      }
+      this.drafts.replace(key, withSessionChanges(draft, { sharedFileIds: ids, shareSend }));
       box.replaceExpired(fileId, records[0]);
       if (!await this.persistDraft(key)) throw new Error('share_draft_write');
     } finally {
@@ -8863,26 +8871,36 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         if (target === undefined) throw new Error('offline');
         await this.sendNow(sessionId, target, itemId);
       },
-      respondDeny: async (
+      prepareDeny: (
         sessionId: string,
+        requestId: string,
         text: string,
         attachments: AttachmentRecord[],
-      ): Promise<boolean> => {
+        refs: ContentRefItem[],
+      ): (() => Promise<boolean>) | undefined => {
         const target = this.target(sessionId);
-        if (target === undefined) throw new Error('offline');
-        const current = target.client.wire.thread(target.id) ?? this.getThread(sessionId);
-        const reject = current.entries.find((entry) => entry.permission !== undefined &&
-          entry.permission.resolvedOptionId === undefined &&
-          entry.permission.options.some((opt) => opt.tone === 'danger'))?.permission;
-        const option = reject?.options.find((opt) => opt.kind === 'reject_once') ??
-          reject?.options.find((opt) => opt.kind === 'reject_always') ??
-          reject?.options.find((opt) => opt.tone === 'danger');
-        if (reject === undefined || option === undefined) return false;
-        const takesNote: boolean = option.takesNote === true && attachments.length === 0;
-        await target.client.call(
-          target.client.wire.respond(target.id, reject.requestId, option.optionId, takesNote ? text : undefined),
-        );
-        return takesNote;
+        if (target === undefined || !requestId) return undefined;
+        const current = (): PermissionRequest | undefined =>
+          waitingPermissionRequest(target.client.wire.thread(target.id)?.entries ?? []);
+        const reject = current();
+        if (reject === undefined || reject.requestId !== requestId) return undefined;
+        const option = reject.options.find((opt) => opt.kind === 'reject_once') ??
+          reject.options.find((opt) => opt.kind === 'reject_always') ??
+          reject.options.find((opt) => opt.tone === 'danger');
+        if (option === undefined) return undefined;
+        const takesNote: boolean = option.takesNote === true && attachments.length === 0 && refs.length === 0;
+        const before = permissionToVerify(reject, option.optionId);
+        const stillOpen = (): boolean => this.isLive(sessionId) && this.sameSessionConnection(sessionId, target) &&
+          before !== undefined && permissionToVerify(current(), option.optionId) === before;
+        return async (): Promise<boolean> => {
+          // A summary or an upload ahead of this response may outlive the request.
+          if (!stillOpen()) throw new Error('Permission changed');
+          await target.client.call(
+            target.client.wire.respond(target.id, requestId, option.optionId, takesNote ? text : undefined),
+            undefined, stillOpen, 'noReplay',
+          );
+          return takesNote;
+        };
       },
       resyncSession: (sessionId: string): void => {
         if (this.activeSessionId !== sessionId) return;
@@ -8927,6 +8945,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         const restoredHeld: AppHeldMessage[] = normalized.draft.held.map((item: HeldMessage): AppHeldMessage => {
           const mapped: AppHeldMessage = { id: item.id, text: item.text };
           if (item.sending === true) mapped.sending = true;
+          if (item.sendNow === true) mapped.sendNow = true;
           if (item.compactBeforeSend === true) mapped.compactBeforeSend = true;
           if (item.attachments !== undefined) mapped.attachments = item.attachments;
           if (item.refs !== undefined) mapped.refs = item.refs;
@@ -8951,6 +8970,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const meta = this.coordHeldMeta.get(item.id);
     const out: AppHeldMessage = { id: item.id, text: item.text };
     if (item.sending !== undefined) out.sending = item.sending;
+    if (item.sendNow === true) out.sendNow = true;
     if (item.compactBeforeSend === true) out.compactBeforeSend = true;
     if (item.attachments !== undefined) out.attachments = item.attachments;
     if (item.refs !== undefined) out.refs = item.refs;
@@ -8967,6 +8987,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       const meta = this.coordHeldMeta.get(item.id);
       const out: HeldMessage = { id: item.id, text: item.text };
       if (item.sending !== undefined) out.sending = item.sending;
+      if (item.sendNow === true) out.sendNow = true;
       if (item.compactBeforeSend === true) out.compactBeforeSend = true;
       if (item.attachments !== undefined) out.attachments = item.attachments;
       if (item.refs !== undefined) out.refs = item.refs;
@@ -9004,6 +9025,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       }
       const out: AppHeldMessage = { id: item.id, text: item.text };
       if (item.sending !== undefined) out.sending = item.sending;
+      if (item.sendNow === true) out.sendNow = true;
       if (item.compactBeforeSend === true) out.compactBeforeSend = true;
       if (item.attachments !== undefined) out.attachments = item.attachments;
       if (item.refs !== undefined) out.refs = item.refs;
@@ -9586,6 +9608,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     refs: ContentRefItem[] = [],
     fromDraft: boolean = false,
     compactBeforeSend: boolean = false,
+    denyRequestId?: string,
   ): Promise<boolean> {
     const box = this.attachmentDrafts.get(sessionId);
     if (box?.ready === false) return false;
@@ -9596,6 +9619,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       attachments,
       refs,
       action,
+      denyRequestId,
       fromDraft,
       compactBeforeSend,
       onTaken: (): void => {
@@ -15553,9 +15577,17 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   async updateHostNotifications(
     hostId: string, patch: HostNotificationsPatch, valid?: () => boolean,
+    source: 'settings' | 'pairing' = 'settings',
   ): Promise<HostNotificationsState | undefined> {
     const client = this.requireHostClient(hostId);
     const current = this.hostWriteGuard(hostId);
+    const key = hostId + '/notifications';
+    if (source === 'pairing' && this.pendingHostSwitches[key] !== undefined) {
+      const answer = await this.readHostSwitch(hostId, 'notifications', client, client.wire.getNotifications(), current);
+      const state = answer.notificationsState;
+      if (!current() || this.pendingHostSwitches[key] !== undefined || !state) return undefined;
+      if (notificationPatchMatches(state.choices, patch)) return state;
+    }
     const fields = Object.keys(patch);
     const check: PendingHostSwitch = {
       field: 'choices',
@@ -15570,7 +15602,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     };
     await this.writeHostSwitch(hostId, 'notifications', check, (): Promise<LiveSessionUpdate> =>
       client.call(client.wire.setNotifications(patch), undefined, valid ?? current));
-    if (this.pendingHostSwitches[hostId + '/notifications'] !== undefined) return undefined;
+    if (this.pendingHostSwitches[key] !== undefined) return undefined;
     const state = this.hostNotificationsByHost[hostId];
     if (state === undefined || !notificationPatchMatches(state.choices, patch)) {
       throw new Error(this.effectiveAppLanguage() === 'zh-CN' ?

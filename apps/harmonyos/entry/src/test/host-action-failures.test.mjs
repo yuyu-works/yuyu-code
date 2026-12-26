@@ -447,10 +447,17 @@ function lightChoices() {
   };
 }
 
+test('lightweight task model choices use the same English and Chinese labels as on iPhone', async () => {
+  const { page } = await computerSettings(lightChoices());
+  assert.match(textOn(page), /Model for lightweight tasks Pick a small model Same as the session A specific model/);
+  page.strings = { language: 'zh-CN' };
+  assert.match(textOn(page), /轻量任务的模型 选一个小模型 和会话一样 指定一个模型/);
+});
+
 test('lightweight models save all three modes and only pin the chosen agent and model', async () => {
   const { page, sent } = await computerSettings(lightChoices());
   assert.deepEqual(page.settings().general.lightModel, { mode: 'small' });
-  await press(page, 'Pinned model');
+  await press(page, 'A specific model');
   await press(page, 'Claude');
   assert.ok(controls(page).some(c => c.label === 'A'));
   await press(page, 'Codex');
@@ -459,9 +466,9 @@ test('lightweight models save all three modes and only pin the chosen agent and 
   await press(page, 'C');
   const pinned = { mode: 'pinned', agentId: 'codex', model: 'c' };
   assert.deepEqual(page.settings().general.lightModel, pinned);
-  await press(page, 'Same as session');
+  await press(page, 'Same as the session');
   assert.deepEqual(page.settings().general.lightModel, { mode: 'session' });
-  await press(page, 'Small model');
+  await press(page, 'Pick a small model');
   assert.deepEqual(sent, [pinned, { mode: 'session' }, { mode: 'small' }]
     .map(lightModel => ({ patch: { general: { lightModel } } })));
 });
@@ -477,7 +484,7 @@ test('lightweight models restore the pinned agent and distinguish a failed read 
     assert.deepEqual(sent, []);
   }
   const { page } = await computerSettings({ ...lightChoices(), options: [] });
-  await press(page, 'Pinned model');
+  await press(page, 'A specific model');
   await press(page, 'Codex');
   assert.match(textOn(page), /No models/);
 });
@@ -493,6 +500,28 @@ test('asking each time clears the default agent explicitly and other changes omi
   await store.updateHostSettingsPatch('h1', { general: { promptSuggestions: true } });
   assert.deepEqual(sent, [{ patch: { general: { promptSuggestions: true } } }]);
 });
+
+for (const [index, draft, edited, refreshed] of [
+  [0, 'shellPathDraft', 'shellEdited', '/bin/sh'],
+  [1, 'worktreeDirDraft', 'worktreeEdited', '/new'],
+]) {
+  test(`a ${draft} refill does not count as an edit until the user changes it`, async () => {
+    const { page, settings } = await computerSettings();
+    const change = all(page, 'TextInput')[index].onChange[0];
+    change(page[draft]);
+    assert.equal(page[edited], false);
+    settings.terminal.shellPath = '/bin/sh';
+    settings.git.worktreeRoot = '/new';
+    await page.load(false);
+    assert.equal(page[draft], refreshed);
+    assert.equal(page.canSavePaths(), false);
+    change('/edited');
+    assert.equal(page[edited], true);
+    await page.load(false);
+    assert.equal(page[draft], '/edited');
+    assert.equal(page.canSavePaths(), true);
+  });
+}
 
 test('computer paths read the host fields, save only edits and clear with null', async () => {
   const { page, sent, settings } = await computerSettings();
