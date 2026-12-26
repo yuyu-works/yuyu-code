@@ -290,6 +290,8 @@ export type { SessionBrowserTab } from './browser'
 import type { ComputerAppDecision } from './computer-use'
 import type { ControlOutcome, SurfaceAccessDecision } from './control'
 import type { ContextBreakdown, ContextEstimates } from './context'
+import type { DamagedRecordsNotice } from './damaged-records'
+export { DAMAGED_LISTS, type DamagedRecordsNotice } from './damaged-records'
 import type { TextEncoding } from './text-encoding'
 import type {
   DeviceFileContent,
@@ -1835,15 +1837,6 @@ export function isRecordDamaged(data: unknown): boolean {
 export interface ReturnedMessage {
   sessionId: string | null
   content: UserContent[]
-}
-
-/** yuyu: a file of the host that did not all read, and where it is kept as it was. */
-export interface DamagedRecordsNotice {
-  kind: 'sessions' | 'bot-requests' | 'bot-handoffs'
-  /** How many records did not read, or null when the file gave nothing at all. */
-  count: number | null
-  /** The copy's path on the host's computer. */
-  backup: string
 }
 
 /** One of a session's pull requests for its sidebar row; `state` null until gh has answered. */
@@ -4103,7 +4096,10 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
     result: ShortageStopResult
   }
   // yuyu: the files that did not all read since the last time anyone asked, each told once
-  'host.takeDamagedRecords': { params: void; result: DamagedRecordsNotice[] }
+  'host.takeDamagedRecords': {
+    params: void | { kinds: readonly string[] }
+    result: DamagedRecordsNotice[]
+  }
   // yuyu: unreadable records or backup copies currently pausing auto-archive on this host
   'sessions.idleArchivePause': { params: void; result: IdleArchivePause }
   // Stops one background task of the session, as the session board's Stop does.
