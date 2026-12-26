@@ -832,11 +832,20 @@ describe('webhook calls with a key', () => {
     }
     const host = manager as unknown as { readWorkStateProbe(request: BotRequest): Promise<unknown> }
     const probe = host.readWorkStateProbe.bind(host)
+    const gate = Promise.withResolvers<void>()
+    const pause = vi.fn(() => gate.promise)
     vi.spyOn(host, 'readWorkStateProbe').mockImplementation(async (request) => {
-      if (request.sessionId === slow) await new Promise((resolve) => setTimeout(resolve, 35))
+      if (request.sessionId === slow) await pause()
       return probe(request)
     })
-    await finish(busy)
+    const finishing = finish(busy)
+    try {
+      await vi.waitFor(() => expect(pause).toHaveBeenCalled())
+      expect(sent).toEqual([])
+    } finally {
+      gate.resolve()
+      await finishing
+    }
     expect(sent.map((item) => item.sessionId)).toEqual([slow])
     await finish(slow)
     expect(sent.map((item) => item.sessionId)).toEqual([slow, busy])
