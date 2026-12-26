@@ -73,6 +73,7 @@ import {
   type BotTargetAccessAnswer,
   type BotTargetAccessAsk,
 } from './tools'
+import { BotWorkUserSends } from './user-send'
 
 // Each BotManager test persists atomic JSON files with fsync; allow headroom under parallel CI I/O.
 vi.setConfig({ testTimeout: 20_000 })
@@ -7704,10 +7705,12 @@ describe('Bot terminal and archived request guard (#3681)', () => {
   let sessions: ReturnType<typeof makeFakeSessionBridge>
   let manager: BotManager
   let clock: number
+  let published: BotRequest[]
   let remoteHandler: (call: BotRemoteCall) => Promise<BotRemoteAnswer>
 
   beforeEach(async () => {
     tmpDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-3681-'))
+    published = []
     sessions = makeFakeSessionBridge()
     clock = 1_700_000_000_000
     remoteHandler = async (call): Promise<BotRemoteAnswer> => {
@@ -7748,7 +7751,9 @@ describe('Bot terminal and archived request guard (#3681)', () => {
       agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
       sessions: sessions.bridge,
       remote: (call) => remoteHandler(call),
-      emit: () => {},
+      emit: (event) => {
+        if (event.type === 'bot.request') published.push({ ...event.request })
+      },
       log: () => {},
       now: () => clock,
       reportDebounceMs: 5,
@@ -8050,15 +8055,18 @@ describe('Bot terminal and archived request guard (#3681)', () => {
         statusDuringSend = current.status
         endedAtDuringSend = current.endedAt
         errorDuringSend = current.error
+        clock -= 500
         await origSend(sessionId, content, opts)
       },
     )
     clock += 1_000
+    const startedAt = clock
     const rearmed = await manager.sendToWorkSession(req.id, 'Step 2')
     expect(statusDuringSend).toBe('running')
     expect(endedAtDuringSend).toBeNull()
     expect(errorDuringSend).toBeNull()
     expect(rearmed.status).toBe('running')
+    expect(rearmed.updatedAt).toBe(startedAt)
     expect(rearmed.endedAt).toBeNull()
     expect(rearmed.error).toBeNull()
 
@@ -8147,6 +8155,73 @@ describe('Bot terminal and archived request guard (#3681)', () => {
     expect(remoteAfterFail.updatedAt).toBe(remoteBefore.updatedAt)
   })
 
+  it.each([
+    { start: 200, failure: 200, runningAt: 200, restoredAt: 200 },
+    { start: 200, failure: 150, runningAt: 200, restoredAt: 200 },
+    { start: 90, failure: 80, runningAt: 100, restoredAt: 100 },
+    { start: 200, failure: 250, runningAt: 200, restoredAt: 250 },
+  ])(
+    'keeps published work times in order when a user send at $start fails at $failure',
+    async ({ start, failure, runningAt, restoredAt }) => {
+      clock = 1
+      const bot = await makeBot()
+      await manager.sendMain({ botId: bot.id, text: 'Run a task' })
+      const { id, sessionId } = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/app',
+        title: 'Rework task',
+        prompt: 'Turn 1',
+      })
+      clock = 100
+      sessions.repliesBySession.set(sessionId!, 'Original result')
+      await manager.onLocalSessionUpdate({
+        sessionId: sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+        lastTurnEndedAt: clock,
+      })
+      const reports = () =>
+        sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report'))
+      await vi.waitFor(() => expect(reports()).toHaveLength(1), { timeout: 10_000 })
+      const delivered = { id, status: 'delivered', summary: 'Original result', endedAt: 100 }
+      const updates = () => published.filter((request) => request.id === id)
+      expect(updates().at(-1)).toMatchObject({ ...delivered, updatedAt: 100 })
+
+      const sends = new BotWorkUserSends(
+        {
+          isBotWork: () => true,
+          turnMark: () => null,
+          wentOnSince: () => false,
+          noteUserResumed: () => {},
+        },
+        manager,
+        () => clock,
+      )
+      clock = start
+      await expect(
+        sends.run(sessionId!, () => {
+          clock = failure
+          throw new Error('Session closed')
+        }),
+      ).rejects.toThrow('Session closed')
+
+      const restored = { ...delivered, updatedAt: restoredAt }
+      expect(updates().slice(-2)).toMatchObject([
+        { status: 'running', updatedAt: runningAt, summary: null, endedAt: null },
+        restored,
+      ])
+      expect(await manager.workOf(bot.id)).toMatchObject([restored])
+      const storage = new BotStorage(tmpDir, () => {})
+      try {
+        expect(await storage.loadRequests()).toMatchObject([restored])
+      } finally {
+        await storage.close()
+      }
+      expect(reports()).toHaveLength(1)
+    },
+  )
+
   it('ignores stale prior-turn ready updates after rework rearm until the new turn runs or ends after rearm (#5801)', async () => {
     const bot = await makeBot()
     await manager.sendMain({ botId: bot.id, text: 'Run rework guard flow' })
@@ -8222,6 +8297,9 @@ describe('Bot terminal and archived request guard (#3681)', () => {
 
     // Rollback must still work cleanly if delivery fails after stale ready updates arrived.
     await rearm!.rollback()
+    const eventCount = published.length
+    await rearm!.rollback()
+    expect(published).toHaveLength(eventCount)
     const rolledBack = (await manager.workOf(bot.id)).find((r) => r.id === req.id)!
     expect(rolledBack.status).toBe('delivered')
     expect(rolledBack.summary).toBe('Turn 1 complete')
@@ -8267,6 +8345,7 @@ describe('Bot terminal and archived request guard (#3681)', () => {
       },
       { timeout: 10_000 },
     )
+    await secondRearm!.rollback()
     const deliveredTurn2 = (await manager.workOf(bot.id)).find((r) => r.id === req.id)!
     expect(deliveredTurn2.status).toBe('delivered')
     expect(deliveredTurn2.summary).toBe('Turn 2 real summary')
