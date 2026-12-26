@@ -377,6 +377,27 @@ describe('libraryServers', () => {
     })
   })
 
+  it('skips missing header values until the session has them', () => {
+    const notes = remote('notes', { headers: [{ name: 'X-Team', value: '${TEAM}' }] })
+    const input = remote('input', {
+      headers: [{ name: 'X-Key', input: true, required: true, secret: true }],
+    })
+    const skipped: string[] = []
+    const options = {
+      platform: 'linux' as const,
+      env: {},
+      router,
+      skipped: (server: MarketServer, why: string) => skipped.push(`${server.name}: ${why}`),
+    }
+    const keys = new Map()
+    expect(serverHeaders(input, keys, options)).toBe('input is missing a required value')
+    expect(libraryServers([notes, input], keys, 'pi', ALL_TRANSPORTS, options)).toEqual([])
+    expect(skipped).toEqual(['notes: key', 'input: key'])
+    const ready = { ...options, env: { TEAM: 'one' } }
+    expect(libraryServers([notes], keys, 'pi', ALL_TRANSPORTS, ready)).toHaveLength(1)
+    expect(serverHeaders(notes, keys, ready)).toEqual({ 'X-Team': 'one' })
+  })
+
   it('says which servers a session is not handed, and why (#10025)', () => {
     const skipped: string[] = []
     const servers = [
