@@ -67,6 +67,7 @@ let botHubScreenSeq: number = 0;
 
 @Component
 export struct BotPage {
+  private closed: boolean = false;
   @ObjectLink store: AppStore;
   @Prop hostId: string;
   @Prop @Watch('onBotTargetChanged') botId: string;
@@ -113,6 +114,7 @@ export struct BotPage {
   }
 
   aboutToDisappear(): void {
+    this.closed = true;
     this.pendingActions.dispose();
     if (this.screenId.length > 0) {
       this.store.botDisappear(this.hostId, this.screenId);
@@ -427,6 +429,10 @@ export struct BotPage {
   private confirmDeleteChat(bot: BotView, chat: BotChat): void {
     const s = botV2Strings(this.lang());
     const title = botChatDisplayTitle(chat, this.sessionForChat(chat)?.title, this.lang());
+    const hostId = this.hostId;
+    const botId = bot.id;
+    const chatId = chat.id;
+    const find = (current: BotView): BotChat | undefined => allBotChats(current).find((item: BotChat): boolean => item.id === chatId);
     showAppAlert(this.getUIContext(), {
       title: s.deleteChatTitle.replace('{title}', title),
       message: s.deleteChatBody.replace('{name}', bot.name),
@@ -434,19 +440,26 @@ export struct BotPage {
       secondaryButton: {
         value: s.deletePermanently,
         fontColor: this.palette.dangerStrong,
-        action: (): void => { void this.performDeleteChat(bot, chat); },
+        action: (): void => { void this.performDeleteChat(hostId, bot, chat); },
       },
-    });
+    }, (): boolean => !this.closed && this.hostId === hostId && this.botId === botId &&
+      this.liveBot() !== undefined && find(this.liveBot()!) !== undefined,
+      (): void => {
+        const current = this.liveBot();
+        if (current === undefined) return;
+        const next = find(current);
+        if (next !== undefined) this.confirmDeleteChat(current, next);
+      });
   }
 
-  private async performDeleteChat(bot: BotView, chat: BotChat): Promise<void> {
+  private async performDeleteChat(hostId: string, bot: BotView, chat: BotChat): Promise<void> {
     if (!this.hostOnline()) return;
     const wasDefault = isBotDefaultChat(bot, chat);
     const title = botChatDisplayTitle(chat, this.sessionForChat(chat)?.title, this.lang());
     await this.pendingActions.run(
       `delete:${chat.id}`,
       async (): Promise<void> => {
-        const updated = await this.store.deleteBotChat(this.hostId, this.botId, chat.id);
+        const updated = await this.store.deleteBotChat(hostId, bot.id, chat.id);
         const s = botV2Strings(this.lang());
         const nextDefault = defaultBotChat(updated);
         const msg = (wasDefault && nextDefault !== undefined && nextDefault.id !== chat.id)

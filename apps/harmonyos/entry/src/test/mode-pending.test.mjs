@@ -1044,20 +1044,20 @@ for (const [index, act] of [
 }
 
 test('The lock screen covers every page (23)', () => {
-  let locked = false;
+  const dialogs = [];
   let sent = 0;
-  let dialog;
-  const parts = {
-    securityLock: { snapshot: () => ({ locked }) },
-    botV2Strings: () => ({}), yuyuUiCopy: () => ({}),
-  };
-  const { confirmBotDiscard } = load('yuyu/YuyuBotDiscard.ets', parts);
-  confirmBotDiscard({ showAlertDialog(options) { dialog = options; } }, {}, 'en', () => { sent++; });
-  locked = true;
-  dialog.secondaryButton.action();
+  const securityLock = { lockCount: 0, snapshot: () => ({ locked: false }) };
+  const { confirmBotDiscard } = load('yuyu/YuyuBotDiscard.ets', {
+    securityLock, botV2Strings: () => ({}), yuyuUiCopy: () => ({}),
+  });
+  confirmBotDiscard({ showAlertDialog(options) { dialogs.push(options); } }, {}, 'en', () => { sent++; });
+  securityLock.lockCount++;
+  dialogs[0].secondaryButton.action();
   assert.equal(sent, 0);
-  locked = false;
-  dialog.secondaryButton.action();
+  assert.equal(dialogs.length, 2);
+  dialogs[0].secondaryButton.action();
+  assert.equal(dialogs.length, 2);
+  dialogs[1].secondaryButton.action();
   assert.equal(sent, 1);
 });
 

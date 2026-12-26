@@ -60,6 +60,7 @@ interface ManagedComputerRow {
 
 @Component
 export struct BotWorkbenchSheet {
+  private closed: boolean = false;
   @ObjectLink store: AppStore;
   @Prop hostId: string;
   @Prop bot: BotView;
@@ -103,6 +104,10 @@ export struct BotWorkbenchSheet {
   onOpenHostPlugins?: (hostId: string) => void;
   onDeleted: () => void = () => {};
   onResetMain: (updated: BotView) => void = () => {};
+
+  aboutToDisappear(): void {
+    this.closed = true;
+  }
 
   aboutToAppear(): void {
     this.tab = this.initialTab;
@@ -257,6 +262,12 @@ export struct BotWorkbenchSheet {
 
   private confirmDetach(req: BotRequest): void {
     const s = botStrings(this.strings.language);
+    const hostId = this.hostId;
+    const botId = this.liveBot().id;
+    const sessionId = req.sessionId;
+    const id = req.id;
+    const current = (): BotRequest | undefined => this.requests().find((item: BotRequest): boolean =>
+      item.id === id && item.sessionId === sessionId && this.isDetachEligible(item));
     showAppAlert(this.getUIContext(), {
       title: `${s.moveToRegularSession}?`,
       message: s.moveToRegularConfirmBody,
@@ -264,17 +275,22 @@ export struct BotWorkbenchSheet {
       secondaryButton: {
         value: s.moveToRegularSession,
         fontColor: this.palette.control,
-        action: () => { void this.performDetach(req); },
+        action: () => { void this.performDetach(hostId, req); },
       },
-    });
+    }, (): boolean => !this.closed && this.hostId === hostId && this.bot.id === botId &&
+      this.store.botById(hostId, botId) !== undefined && current() !== undefined,
+      (): void => {
+        const next = current();
+        if (next !== undefined) this.confirmDetach(next);
+      });
   }
 
-  private async performDetach(req: BotRequest): Promise<void> {
+  private async performDetach(hostId: string, req: BotRequest): Promise<void> {
     if (req.sessionId === undefined) return;
     this.setBusy(req.id, true);
     this.setRowError(req.id, '');
     try {
-      const ok = await this.store.detachBotSession(this.hostId, req.sessionId);
+      const ok = await this.store.detachBotSession(hostId, req.sessionId);
       if (ok) {
         this.detachedSessionIds = this.detachedSessionIds.concat([req.sessionId]);
         this.getUIContext().getPromptAction().showToast({ message: botStrings(this.strings.language).movedToRegularSessions });
@@ -366,6 +382,9 @@ export struct BotWorkbenchSheet {
 
   private confirmCleanWorkspace(): void {
     const s = botStrings(this.strings.language);
+    const hostId = this.hostId;
+    const botId = this.liveBot().id;
+    const path = this.workspacePath;
     showAppAlert(this.getUIContext(), {
       title: s.cleanTempTitle,
       message: s.cleanTempBody,
@@ -373,20 +392,18 @@ export struct BotWorkbenchSheet {
       secondaryButton: {
         value: s.cleanTemp,
         fontColor: this.palette.dangerStrong,
-        action: () => { void this.performCleanWorkspace(); },
+        action: () => { void this.performCleanWorkspace(hostId, botId, path); },
       },
-    });
+    }, (): boolean => !this.closed && this.hostId === hostId && this.bot.id === botId &&
+      this.store.botById(hostId, botId) !== undefined && this.workspacePath === path,
+      (): void => this.confirmCleanWorkspace());
   }
 
-  private async performCleanWorkspace(): Promise<void> {
+  private async performCleanWorkspace(hostId: string, botId: string, path: string): Promise<void> {
     this.cleaning = true;
     this.bannerMessage = '';
     try {
-      const removed = await this.store.botWorkspaceClean(
-        this.hostId,
-        this.liveBot().id,
-        this.workspacePath.length > 0 ? this.workspacePath : undefined,
-      );
+      const removed = await this.store.botWorkspaceClean(hostId, botId, path.length > 0 ? path : undefined);
       if (removed > 0) {
         const removedText = botPlural(removed, 'file', 'files', this.strings.language, '个文件');
         this.bannerMessage = this.strings.language === 'zh-CN' ? `已清理 ${removedText}` : `Removed ${removedText}`;
@@ -424,6 +441,8 @@ export struct BotWorkbenchSheet {
 
   private confirmResetMain(): void {
     const s = botStrings(this.strings.language);
+    const hostId = this.hostId;
+    const botId = this.liveBot().id;
     showAppAlert(this.getUIContext(), {
       title: s.startFreshConfirmTitle,
       message: s.startFreshConfirmBody.replace('{name}', this.liveBot().name),
@@ -431,15 +450,17 @@ export struct BotWorkbenchSheet {
       secondaryButton: {
         value: s.startFreshMainThread,
         fontColor: this.palette.dangerStrong,
-        action: () => { void this.performResetMain(); },
+        action: () => { void this.performResetMain(hostId, botId); },
       },
-    });
+    }, (): boolean => !this.closed && this.hostId === hostId && this.bot.id === botId &&
+      this.store.botById(hostId, botId) !== undefined,
+      (): void => this.confirmResetMain());
   }
 
-  private async performResetMain(): Promise<void> {
+  private async performResetMain(hostId: string, botId: string): Promise<void> {
     this.maintenanceBusy = true;
     try {
-      const updated = await this.store.resetBotMain(this.hostId, this.liveBot().id);
+      const updated = await this.store.resetBotMain(hostId, botId);
       this.onResetMain(updated);
       this.onClose();
     } catch { /* ignore */ }

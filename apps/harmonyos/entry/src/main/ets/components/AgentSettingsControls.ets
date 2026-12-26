@@ -22,6 +22,7 @@ import { YuyuIcon } from './YuyuIcon';
 
 @Component
 export struct AgentSwitch {
+  private closed: boolean = false;
   @ObjectLink store: AppStore;
   @Prop hostId: string = '';
   @Prop agentId: string = '';
@@ -33,6 +34,10 @@ export struct AgentSwitch {
   // What the switch shows: `on` until the user moves it, and `on` again when the host refuses.
   @State shown: boolean = true;
   @State saving: boolean = false;
+
+  aboutToDisappear(): void {
+    this.closed = true;
+  }
 
   aboutToAppear(): void {
     this.reset();
@@ -55,6 +60,8 @@ export struct AgentSwitch {
       return;
     }
     const copy = yuyuAgentText(this.language);
+    const hostId = this.hostId;
+    const agentId = this.agentId;
     showAppAlert(this.getUIContext(), {
       title: copy.turnOffTitle.replace('{name}', this.agentName),
       message: copy.turnOffMessage.replace('{count}', `${running}`),
@@ -63,15 +70,19 @@ export struct AgentSwitch {
       secondaryButton: {
         value: copy.turnOff,
         fontColor: this.palette.dangerStrong,
-        action: (): void => { void this.save(false); },
+        action: (): void => { void this.save(false, hostId, agentId); },
       },
-    });
+    }, (): boolean => !this.closed && this.hostId === hostId && this.agentId === agentId && this.on,
+      (): void => {
+        this.reset();
+        if (this.runningCount() > 0) this.choose(false);
+      });
   }
 
-  private async save(on: boolean): Promise<void> {
+  private async save(on: boolean, hostId: string = this.hostId, agentId: string = this.agentId): Promise<void> {
     this.saving = true;
     try {
-      await this.store.setHostAgentEnabled(this.hostId, this.agentId, on);
+      await this.store.setHostAgentEnabled(hostId, agentId, on);
     } catch (err) {
       showAppToast(rpcFailureWords(err, this.language, yuyuAgentText(this.language).changeFailed));
     } finally {

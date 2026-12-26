@@ -274,3 +274,52 @@ test('The lock screen covers every page (35)', async () => {
     await lock.unlock('Unlock');
   }
 });
+
+test('Confirm the session and computer shown in the current dialog', async () => {
+  const { lock } = await application();
+  await lock.unlock('Unlock');
+  const dialogs = [];
+  const calls = [];
+  const { SessionDetailPage } = load('pages/SessionDetailPage.ets', {
+    securityLock: lock, allocTargetSightViewportOwner: () => 1,
+    sessionStrings: () => ({ deleteConfirmBody: '{title} on {host}' }),
+  });
+  const first = { id: 'one/s', hostId: 'one', title: 'First', hostName: 'One' };
+  const second = { id: 'two/s', hostId: 'two', title: 'Second', hostName: 'Two' };
+  const sessions = new Map([[first.id, first], [second.id, second]]);
+  const store = {
+    activeSummary: first, findSession: (id) => sessions.get(id),
+    hostById: (id) => ({ id, name: id === 'one' ? 'One' : 'Two' }),
+    async deleteSession(id) { calls.push(id); return false; },
+  };
+  const page = Object.assign(new SessionDetailPage.struct(), {
+    store, sessionId: first.id, strings: { language: 'en' }, palette: {},
+    getUIContext: () => ({ showAlertDialog: (options) => dialogs.push(options) }),
+  });
+  page.confirmDeleteSession();
+  assert.equal(dialogs[0].message, 'First on One');
+  lock.lockNow();
+  store.activeSummary = second;
+  page.sessionId = second.id;
+  await lock.unlock('Unlock');
+  dialogs[0].secondaryButton.action();
+  assert.deepEqual(calls, []);
+  assert.equal(dialogs[1].message, 'Second on Two');
+  dialogs[1].secondaryButton.action();
+  assert.deepEqual(calls, [second.id]);
+  page.confirmDeleteSession();
+  page.sessionId = first.id;
+  store.activeSummary = first;
+  dialogs[2].secondaryButton.action();
+  assert.deepEqual(calls, [second.id]);
+  const count = calls.length;
+  page.confirmDeleteSession();
+  const original = dialogs.at(-1);
+  lock.onBackground();
+  lock.onForeground();
+  await lock.unlock('Unlock');
+  sessions.delete(first.id);
+  original.secondaryButton.action();
+  assert.equal(dialogs.at(-1), original);
+  assert.equal(calls.length, count);
+});

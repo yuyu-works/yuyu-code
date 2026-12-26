@@ -40,6 +40,7 @@ const SKELETONS: number[] = [0, 1, 2, 3, 4, 5];
 
 @Component
 export struct TeamHomePage {
+  private closed: boolean = false;
   @StorageLink(TEAM_STATE_KEY) teamState: TeamDeskState | null = null;
   @StorageLink(INSTANCE_STATE_KEY) instanceState: InstanceViewSnapshot = emptyInstanceSnapshot();
   @StorageLink(ACCOUNT_STATE_KEY) account: AccountViewState = initialAccountState();
@@ -77,6 +78,7 @@ export struct TeamHomePage {
   }
 
   aboutToDisappear(): void {
+    this.closed = true;
     clearInterval(this.clock);
     clearTimeout(this.patience);
   }
@@ -295,7 +297,8 @@ export struct TeamHomePage {
           fontColor: this.palette.danger,
           action: (): void => this.onJoinAction(teamId, 'remove'),
         },
-      });
+      }, (): boolean => !this.closed && this.team()?.teamId === teamId && this.isGoneFromServer() && this.isApproved(),
+        (): void => this.askToRemove());
     } catch {
       // Nobody was asked, so nothing goes.
     }

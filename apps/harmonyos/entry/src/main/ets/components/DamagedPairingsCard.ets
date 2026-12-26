@@ -11,6 +11,7 @@ import { YuyuIcon } from './YuyuIcon';
 
 @Component
 export struct DamagedPairingsCard {
+  private closed: boolean = false;
   @ObjectLink store: AppStore;
   @Prop palette: ThemePalette;
   @Prop strings: YuyuStrings;
@@ -27,6 +28,7 @@ export struct DamagedPairingsCard {
   }
 
   aboutToDisappear(): void {
+    this.closed = true;
     clearInterval(this.rereading);
   }
 
@@ -69,6 +71,7 @@ export struct DamagedPairingsCard {
   }
 
   private confirmDiscard(): void {
+    const ids = this.store.removableHostIds.slice();
     showAppAlert(this.getUIContext(), {
       title: this.words().removeQuestion,
       message: this.words().removeExplained,
@@ -78,7 +81,10 @@ export struct DamagedPairingsCard {
         fontColor: this.palette.dangerStrong,
         action: (): void => { void this.discard(); },
       },
-    });
+    }, (): boolean => !this.closed && !this.readsAgain() &&
+      ids.length === this.store.removableHostIds.length &&
+      ids.every((id: string): boolean => this.store.removableHostIds.includes(id)),
+      (): void => this.confirmDiscard());
   }
 
   build() {

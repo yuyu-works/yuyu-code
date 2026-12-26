@@ -114,6 +114,7 @@ export struct NewBotPage {
   private verifiedFullChatLevel: boolean = false;
   private pendingFullGrants: BotGrant[] = [];
   private pendingFullChatLevel: boolean = false;
+  private closed: boolean = false;
   private fullConfirmDialogOpen: boolean = false;
 
   aboutToAppear(): void {
@@ -144,6 +145,11 @@ export struct NewBotPage {
       void this.store.refreshAgentOptions(this.hostId);
       void this.store.refreshBotTargets(this.hostId);
     }
+  }
+
+  aboutToDisappear(): void {
+    this.closed = true;
+    this.fullConfirmDialogOpen = false;
   }
 
   private onStoreChanged(): void {
@@ -227,46 +233,47 @@ export struct NewBotPage {
 
   private dismissPendingFullChatLevel(): void {
     this.pendingFullChatLevel = false;
-    this.fullConfirmDialogOpen = false;
-    this.presentNextFullAccessConfirm();
+    this.finishFullAccessConfirm();
   }
 
   private async confirmPendingFullChatLevel(expectedHostId: string): Promise<void> {
     this.pendingFullChatLevel = false;
     try {
       const ok = await securityLock.confirmRoutineFullAccess(fullAccessVerifyPrompt(this.lang()));
-      if (ok && this.hostId === expectedHostId) {
+      if (ok && !this.closed && this.hostId === expectedHostId) {
         this.chatLevel = 'full';
         this.verifiedFullChatLevel = true;
       }
     } finally {
-      this.fullConfirmDialogOpen = false;
-      this.presentNextFullAccessConfirm();
+      this.finishFullAccessConfirm();
     }
   }
 
   private dismissPendingFullGrant(): void {
     this.pendingFullGrants = this.pendingFullGrants.slice(1);
-    this.fullConfirmDialogOpen = false;
-    this.presentNextFullAccessConfirm();
+    this.finishFullAccessConfirm();
   }
 
   private async confirmPendingFullGrant(target: BotGrant, expectedHostId: string): Promise<void> {
     this.pendingFullGrants = this.pendingFullGrants.slice(1);
     try {
       const ok = await securityLock.confirmRoutineFullAccess(fullAccessVerifyPrompt(this.lang()));
-      if (ok && this.hostId === expectedHostId) {
+      if (ok && !this.closed && this.hostId === expectedHostId) {
         this.grants = mergeBotGrants(this.grants, [target]);
         this.verifiedFullGrantIds.add(botGrantId(target));
       }
     } finally {
-      this.fullConfirmDialogOpen = false;
-      this.presentNextFullAccessConfirm();
+      this.finishFullAccessConfirm();
     }
   }
 
+  private finishFullAccessConfirm(): void {
+    this.fullConfirmDialogOpen = false;
+    this.presentNextFullAccessConfirm();
+  }
+
   private presentNextFullAccessConfirm(): void {
-    if (this.fullConfirmDialogOpen) return;
+    if (this.closed || this.fullConfirmDialogOpen) return;
     const s = botV2Strings(this.lang());
     const expectedHostId = this.hostId;
     if (this.pendingFullChatLevel) {
@@ -283,9 +290,12 @@ export struct NewBotPage {
         secondaryButton: {
           value: s.grantFullAccessAction,
           fontColor: this.palette.dangerStrong,
-          action: (): void => { void this.confirmPendingFullChatLevel(expectedHostId); },
+          action: (): void => {
+            if (this.hostId !== expectedHostId) this.finishFullAccessConfirm();
+            else void this.confirmPendingFullChatLevel(expectedHostId);
+          },
         },
-      });
+      }, (): boolean => !this.closed && this.pendingFullChatLevel, (): void => this.finishFullAccessConfirm());
       return;
     }
     if (this.pendingFullGrants.length === 0) return;
@@ -303,9 +313,13 @@ export struct NewBotPage {
       secondaryButton: {
         value: s.grantFullAccessAction,
         fontColor: this.palette.dangerStrong,
-        action: (): void => { void this.confirmPendingFullGrant(target, expectedHostId); },
+        action: (): void => {
+          if (this.hostId !== expectedHostId) this.finishFullAccessConfirm();
+          else void this.confirmPendingFullGrant(target, expectedHostId);
+        },
       },
-    });
+    }, (): boolean => !this.closed && this.pendingFullGrants[0] === target,
+      (): void => this.finishFullAccessConfirm());
   }
 
   private lang(): AppLanguage {

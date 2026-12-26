@@ -454,6 +454,7 @@ export struct BotNewWebhookSheet {
 
 @Component
 export struct BotWebhookDetailPage {
+  private closed: boolean = false;
   @ObjectLink store: AppStore;
   @Prop hostId: string;
   @Prop botId: string;
@@ -475,6 +476,10 @@ export struct BotWebhookDetailPage {
   @State saving: boolean = false;
   @State rotating: boolean = false;
   @State rotatedSecret: BotWebhookSecretResult | null = null;
+
+  aboutToDisappear(): void {
+    this.closed = true;
+  }
 
   aboutToAppear(): void {
     this.syncFromWebhook();
@@ -578,6 +583,9 @@ export struct BotWebhookDetailPage {
 
   private confirmDelete(): void {
     const s = botV2Strings(this.lang());
+    const hostId = this.hostId;
+    const botId = this.botId;
+    const webhookId = this.webhookId;
     showAppAlert(this.getUIContext(), {
       title: s.deleteWebhookTitle,
       message: s.deleteWebhookBody,
@@ -586,12 +594,14 @@ export struct BotWebhookDetailPage {
         value: s.deletePermanently,
         fontColor: this.palette.dangerStrong,
         action: (): void => {
-          void this.store.removeBotWebhook(this.hostId, this.botId, this.webhookId).then((): void => {
+          void this.store.removeBotWebhook(hostId, botId, webhookId).then((): void => {
             this.onBack();
           }).catch(() => {});
         },
       },
-    });
+    }, (): boolean => !this.closed && this.hostId === hostId && this.botId === botId &&
+      this.webhook()?.id === webhookId,
+      (): void => this.confirmDelete());
   }
 
   @Builder

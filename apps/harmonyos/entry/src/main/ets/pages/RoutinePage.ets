@@ -280,6 +280,7 @@ export struct RoutinePage {
       !this.supportsFullAccess(rt) || rt.scope.level !== 'commands') return;
     const copy = routineCopy(this.lang);
     const fullCopy = yuyuRoutineText(this.lang);
+    const hostId = this.hostId;
     showAppAlert(this.getUIContext(), {
       title: fullCopy.fullAccessQuestion,
       message: fullCopy.fullAccessConfirmMessage,
@@ -289,7 +290,8 @@ export struct RoutinePage {
         fontColor: this.palette.dangerStrong,
         action: (): void => { void this.saveScope(rt, rt.scope, true); },
       },
-    });
+    }, (): boolean => this.unsubEvents !== null && this.hostId === hostId && this.routine()?.id === rt.id,
+      (): void => this.requestFullAccess());
   }
 
   private async saveScope(target: Routine, scope: PermissionScope, full?: boolean): Promise<void> {

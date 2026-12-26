@@ -64,6 +64,7 @@ import { personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
 
 @Component
 export struct BotDispatchCard {
+  private closed: boolean = false;
   @ObjectLink store: AppStore;
   @Prop hostId: string;
   @Prop entry: BotDispatchEntry;
@@ -80,6 +81,7 @@ export struct BotDispatchCard {
   onOpenArtifactLink?: (rawUrl: string) => void;
 
   aboutToDisappear(): void {
+    this.closed = true;
     this.pendingActions.dispose();
   }
 
@@ -246,6 +248,7 @@ export struct BotDispatchCard {
     const sid = this.rawSessionId();
     if (sid === undefined || sid.length === 0) return;
     const s = botStrings(this.lang);
+    const hostId = this.hostId;
     showAppAlert(this.getUIContext(), {
       title: `${s.moveToRegularSession}?`,
       message: s.moveToRegularConfirmBody,
@@ -257,18 +260,19 @@ export struct BotDispatchCard {
         value: s.moveToRegularSession,
         fontColor: this.palette.control,
         action: () => {
-          void this.performDetach(sid);
+          void this.performDetach(hostId, sid);
         },
       },
-    });
+    }, (): boolean => !this.closed && this.hostId === hostId && this.rawSessionId() === sid,
+      (): void => this.confirmDetach());
   }
 
-  private async performDetach(sid: string): Promise<void> {
+  private async performDetach(hostId: string, sid: string): Promise<void> {
     this.actionError = '';
     await this.pendingActions.run(
       'disp:detach',
       async (): Promise<void> => {
-        const ok = await this.store.detachBotSession(this.hostId, sid);
+        const ok = await this.store.detachBotSession(hostId, sid);
         if (ok) {
           this.detachedLocally = true;
           this.getUIContext().getPromptAction().showToast({ message: botStrings(this.lang).movedToRegularSessions });

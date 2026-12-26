@@ -180,6 +180,10 @@ export struct AccountPage {
   private confirmSignOutDevice(client: ListedClient): void {
     const copy = providersThemesStrings(this.strings.language);
     try {
+      const accountId = this.profile()?.id;
+      const instanceId = this.instanceState.activeId;
+      const clientId = client.id;
+      const current = (): ListedClient | undefined => this.clients?.find((item: ListedClient): boolean => item.id === clientId);
       showAppAlert(this.getUIContext(), {
         title: copy.accountSignOutDevice,
         message: copy.accountSignOutDeviceConfirm.replace('{name}', client.name),
@@ -195,9 +199,14 @@ export struct AccountPage {
             void this.signOutRemoteClient(client);
           },
         },
-      });
+      }, (): boolean => this.alive && this.profile()?.id === accountId && this.instanceState.activeId === instanceId &&
+        current() !== undefined,
+        (): void => {
+          const next = current();
+          if (next !== undefined) this.confirmSignOutDevice(next);
+        });
     } catch {
-      void this.signOutRemoteClient(client);
+      // The device stays signed in until the dialog is confirmed.
     }
   }
 
@@ -205,6 +214,8 @@ export struct AccountPage {
     const copy = providersThemesStrings(this.strings.language);
     const email = this.profile()?.email ?? '';
     try {
+      const accountId = this.profile()?.id;
+      const instanceId = this.instanceState.activeId;
       showAppAlert(this.getUIContext(), {
         title: copy.accountSwitchConfirmTitle,
         message: copy.accountSwitchConfirmBody.replace('{email}', email.length > 0 ? email : this.strings.accountTitle),
@@ -223,7 +234,9 @@ export struct AccountPage {
             });
           },
         },
-      });
+      }, (): boolean => this.alive && this.profile()?.id === accountId && this.instanceState.activeId === instanceId &&
+        (this.profile()?.email ?? '') === email,
+        (): void => this.confirmSwitchAccount());
     } catch {
       // Dialog unavailable.
     }

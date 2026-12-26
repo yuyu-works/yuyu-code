@@ -30,6 +30,7 @@ export function confirmAllowUnseen(
   permission: PermissionRequest,
   lang: AppLanguage,
   onAllow: () => void,
+  current: () => boolean = (): boolean => true,
 ): void {
   const s = requestStrings(lang);
   showAppAlert(context, {
@@ -43,7 +44,7 @@ export function confirmAllowUnseen(
       value: s.allowAnyway,
       action: onAllow,
     },
-  });
+  }, current, (): void => confirmAllowUnseen(context, permission, lang, onAllow, current));
 }
 
 /**

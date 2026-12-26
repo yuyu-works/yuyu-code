@@ -198,6 +198,7 @@ type ActiveSheetKind =
 
 @Component
 export struct SessionDetailPage {
+  private closed: boolean = false;
   private editor: TextAreaController = new TextAreaController();
   @ObjectLink @Watch('syncThreadRefs') store: AppStore;
   @Prop @Watch('resetScroll') sessionId: string;
@@ -457,6 +458,7 @@ export struct SessionDetailPage {
   }
 
   aboutToDisappear(): void {
+    this.closed = true;
     setTargetSightViewportHeight(0, this.sightViewportOwner);
     this.threadRefs.dispose();
     this.cancelSearch();
@@ -1699,9 +1701,13 @@ export struct SessionDetailPage {
   }
 
   private confirmDeleteSession(): void {
+    const sessionId = this.sessionId;
+    const summary = this.store.findSession(sessionId);
+    if (this.closed || summary === undefined) return;
+    const hostId = summary.hostId;
     const copy = sessionStrings(this.strings.language);
-    const title = this.store.activeSummary?.title ?? copy.session;
-    const hostName = this.store.activeHost?.name ?? this.store.activeSummary?.hostName ?? '';
+    const title = summary.title ?? copy.session;
+    const hostName = this.store.hostById(hostId)?.name ?? summary.hostName ?? '';
     showAppAlert(this.getUIContext(), {
       title: copy.deleteConfirmTitle,
       message: copy.deleteConfirmBody.replace('{title}', title).replace('{host}', hostName),
@@ -1716,12 +1722,13 @@ export struct SessionDetailPage {
         value: copy.deleteButton,
         fontColor: this.palette.dangerStrong,
         action: (): void => {
-          void this.store.deleteSession(this.sessionId).then((ok: boolean): void => {
-            if (ok) this.onBack();
+          if (this.sessionId !== sessionId || this.store.findSession(sessionId)?.hostId !== hostId) return;
+          void this.store.deleteSession(sessionId).then((ok: boolean): void => {
+            if (ok && !this.closed && this.sessionId === sessionId) this.onBack();
           });
         },
       },
-    });
+    }, (): boolean => !this.closed, (): void => this.confirmDeleteSession());
   }
 
   private async handleFork(): Promise<void> {

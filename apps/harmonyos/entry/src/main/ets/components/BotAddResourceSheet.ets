@@ -46,6 +46,7 @@ type ResourcePickerTab = 'local' | 'ssh';
 
 @Component
 export struct BotAddResourceSheet {
+  private closed: boolean = false;
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   @ObjectLink store: AppStore;
   @Prop hostId: string;
@@ -65,6 +66,10 @@ export struct BotAddResourceSheet {
 
   onDismiss: () => void = () => {};
   onAddGrants: (grants: BotGrant[]) => void = () => {};
+
+  aboutToDisappear(): void {
+    this.closed = true;
+  }
 
   aboutToAppear(): void {
     void this.store.refreshBotTargets(this.hostId);
@@ -194,6 +199,9 @@ export struct BotAddResourceSheet {
     const hasFull = this.selectedGrants.some((g: BotGrant): boolean => botGrantIsFullAccess(g));
     if (hasFull) {
       const s = botV2Strings(this.lang);
+      const hostId = this.hostId;
+      const grants = this.selectedGrants.slice();
+      const add = this.onAddGrants;
       showAppAlert(this.getUIContext(), {
         title: s.fullAccessConfirmTitle,
         message: s.fullAccessConfirmBody,
@@ -202,11 +210,14 @@ export struct BotAddResourceSheet {
           value: s.grantFullAccessAction,
           fontColor: this.palette.dangerStrong,
           action: (): void => {
-            this.onAddGrants(this.selectedGrants);
+            add(grants);
             this.onDismiss();
           },
         },
-      });
+      }, (): boolean => !this.closed && this.hostId === hostId &&
+        this.selectedGrants.length === grants.length &&
+        grants.every((grant: BotGrant, i: number): boolean => grant === this.selectedGrants[i]),
+        (): void => this.commitSelection());
       return;
     }
     this.onAddGrants(this.selectedGrants);

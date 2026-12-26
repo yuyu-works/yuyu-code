@@ -437,10 +437,12 @@ test('the keys of a team that its server lacks go once the user has said so, and
   await calm();
   assert.equal(app.safe.keys.size, 1);
   page.security = { locked: false };
-  // The server is asked once more before they go, and one tap is enough for that.
+  // The new confirmation asks the server once more.
+  press(page, '从列表中移除');
+  assert.equal(dialogs.length, 2);
   const answer = Promise.withResolvers();
   app.delay = () => answer.promise;
-  dialogs[0].secondaryButton.action();
+  dialogs[1].secondaryButton.action();
   await calm();
   has(says(), '从列表中移除');
   assert.ok(!labels(page).includes('从列表中移除'));

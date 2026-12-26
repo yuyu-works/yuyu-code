@@ -71,6 +71,7 @@ class SecurityLockStore {
   private lockWindow?: AppLockWindow;
   private inactive: boolean = false;
   private cancelActive?: () => void;
+  private locks: number = 0;
   private authEpoch: number = 0;
   private backgroundedAt: number | null = null;
   private config: SecurityLockPrefs = defaultSecurityPrefs();
@@ -97,6 +98,7 @@ class SecurityLockStore {
     this.probeCapabilities();
     this.loaded = true;
     this.locked = shouldLockOnLaunch(this.config, this.capability);
+    if (this.locked) this.locks++;
     this.lastErrorCode = 0;
     this.publish();
     this.applyWindowPrivacy();
@@ -123,6 +125,10 @@ class SecurityLockStore {
 
   syncCover(): void {
     this.lockWindow?.update(this.locked, this.config.enabled && this.inactive);
+  }
+
+  get lockCount(): number {
+    return this.locks;
   }
 
   get isLocked(): boolean {
@@ -192,6 +198,7 @@ class SecurityLockStore {
       return;
     }
     this.backgroundedAt = null;
+    this.locks++;
     this.locked = true;
     this.invalidateAuth();
     this.lastErrorCode = 0;
@@ -221,6 +228,7 @@ class SecurityLockStore {
       return;
     }
     this.backgroundedAt = null;
+    this.locks++;
     this.locked = true;
     this.invalidateAuth();
     this.lastErrorCode = 0;

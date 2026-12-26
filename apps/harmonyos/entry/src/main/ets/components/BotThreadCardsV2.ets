@@ -346,6 +346,7 @@ export struct BotDeliveryCard {
     if (!this.online) return;
     this.actionError = '';
     const reqId = this.entry.requestId;
+    const hostId = this.hostId;
     const uiContext = this.getUIContext();
     await this.pendingActions.run(
       `del:${action}`,
@@ -368,7 +369,7 @@ export struct BotDeliveryCard {
           if (this.alive && this.entry.requestId === reqId) {
             confirmBotDiscard(uiContext, this.cardPalette(), this.lang, (): void => {
               void this.runConfirmedDiscard(reqId);
-            });
+            }, (): boolean => this.alive && this.hostId === hostId && this.entry.requestId === reqId);
           }
           return;
         }
@@ -1808,6 +1809,7 @@ export struct BotChannelReplyCard {
 
 @Component
 export struct BotWorkRequestCard {
+  private closed: boolean = false;
   @ObjectLink store: AppStore;
   @Prop hostId: string;
   /** The chat that asks. Its computer takes the answer to the work, wherever that runs. */
@@ -1840,6 +1842,7 @@ export struct BotWorkRequestCard {
   }
 
   aboutToDisappear(): void {
+    this.closed = true;
     this.pendingActions.dispose();
   }
 
@@ -1900,12 +1903,14 @@ export struct BotWorkRequestCard {
     if (permissionAllows(option.kind)) {
       const step = this.allowStep();
       if (step === 'warn') {
+        const hostId = this.hostId;
+        const sessionId = this.sessionId;
         confirmAllowUnseen(this.getUIContext(), permission, this.lang, (): void => {
-          // The request may be answered or changed while the question stands.
+          void this.respond(permission.requestId, option.optionId);
+        }, (): boolean => {
           const now = this.entry.permission;
-          if (now !== undefined && botWorkRequestWaits(this.entry) && permissionOpenKey(now) === key) {
-            void this.respond(now.requestId, option.optionId);
-          }
+          return !this.closed && this.hostId === hostId && this.sessionId === sessionId &&
+            now !== undefined && botWorkRequestWaits(this.entry) && permissionOpenKey(now) === key;
         });
         return;
       }
@@ -2370,6 +2375,7 @@ export struct BotWorkRequestCard {
 
 @Component
 export struct BotWorkReadOnlyBar {
+  private closed: boolean = false;
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   @ObjectLink store: AppStore;
   @Prop sessionId: string;
@@ -2389,6 +2395,7 @@ export struct BotWorkReadOnlyBar {
   onOpenSession: (fullSessionId: string) => void = () => {};
 
   aboutToDisappear(): void {
+    this.closed = true;
     this.pendingActions.dispose();
   }
 
@@ -2505,6 +2512,8 @@ export struct BotWorkReadOnlyBar {
     const s = botV2Strings(this.lang);
     const body = (this.isRunning() ? s.copyAsMineBodyRunning : s.copyAsMineBodyIdle)
       .replace('{name}', botName);
+    const hostId = this.sessionHostId();
+    const sessionId = this.rawSessionId();
     showAppAlert(this.getUIContext(), {
       title: s.copyAsMineTitle,
       message: body,
@@ -2515,19 +2524,20 @@ export struct BotWorkReadOnlyBar {
       secondaryButton: {
         value: s.copyAsMine,
         fontColor: this.palette.control,
-        action: (): void => { void this.performCopyAsMine(); },
+        action: (): void => { void this.performCopyAsMine(hostId, sessionId); },
       },
-    });
+    }, (): boolean => !this.closed && this.sessionHostId() === hostId && this.rawSessionId() === sessionId,
+      (): void => this.confirmCopyAsMine(this.botName()));
   }
 
-  private async performCopyAsMine(): Promise<void> {
+  private async performCopyAsMine(hostId: string, sessionId: string): Promise<void> {
     if (!this.online) return;
     this.actionError = '';
     await this.pendingActions.run(
       'copy',
       async (): Promise<void> => {
-        const result = await this.store.copyBotWorkAsMySession(this.sessionHostId(), this.rawSessionId());
-        const destHostId = (result.hostId !== null && result.hostId.length > 0) ? result.hostId : this.sessionHostId();
+        const result = await this.store.copyBotWorkAsMySession(hostId, sessionId);
+        const destHostId = (result.hostId !== null && result.hostId.length > 0) ? result.hostId : hostId;
         const targetFullId = result.session.id.includes('/')
           ? result.session.id
           : `${destHostId}/${result.session.id}`;
