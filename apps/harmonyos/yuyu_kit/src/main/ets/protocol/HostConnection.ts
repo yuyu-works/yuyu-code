@@ -17,7 +17,8 @@ import type {
   RelayGroup, RelayRoutingMode, ResumeRequest,
 } from './ProtocolTypes';
 import { normalizeHostRelayRoute, parseHostRelayRoutePreference } from './ProtocolTypes';
-import { failurePenalty, PathPings, PathTimes } from './PathTimes';
+import { PaddedPings, PATH_TRIAL_FEATURE } from './PathTrial';
+import { failurePenalty, LOAD_BYTES, PathPings, PathTimes } from './PathTimes';
 import type { PathRef } from './PathTimes';
 import {
   hostOwnRelays, isOwnRelay, parseHostRelay, PRIORITY_TIER_STAGGER_MS, RELAY_STAGGER_MS, RELAY_URL,
@@ -230,6 +231,7 @@ export interface LiveHostCallbacks {
   onVerificationCode: (code: string) => void;
   /** Reports a round trip measured while no PathPings times the path, as on a standby. */
   onRoundTrip?: (ms: number) => void;
+  trialAllowed?: () => boolean;
   /** Called once per waiting-request relay ping after relayWaitingEarlyCompareMs without dropping the socket. */
   onEarlyCompare?: () => void;
   /** Whether this device left after `time`. How a dial begun before that ends says nothing of its relay. */
@@ -486,6 +488,19 @@ export class HostConnection {
    */
   private pingAnsweredAt: number = 0;
   private framePingAt: number = 0;
+  private pingFrom: number = 0;
+  private incomingBytes: number = 0;
+  private beforeHello: boolean = false;
+  readonly padded: PaddedPings = new PaddedPings(async (pad: number, cut: CancelSignal): Promise<void> => {
+    if (cut.aborted || this.ended !== null || this.channel === null || (!this.beforeHello && !this.isStandby)) {
+      throw new Error('Path trial ended');
+    }
+    await this.channel.send({ kind: 'json', value: { type: 'ping', pad } }, {
+      priority: 'high',
+      canSend: (): boolean => !cut.aborted && (this.beforeHello || this.isStandby) &&
+        this.callbacks.trialAllowed?.() === true,
+    });
+  });
   private pingSending: boolean = false;
   private pingEarlyCompared: boolean = false;
   /** Times the path by this connection's pings, once the session is here. */
@@ -638,6 +653,12 @@ export class HostConnection {
     return this.resumeToken === undefined ? undefined : { token: this.resumeToken, received: this.received };
   }
 
+  get supportsPathTrial(): boolean { return this.hostFeatures.includes(PATH_TRIAL_FEATURE); }
+  get receivedBytes(): number { return this.incomingBytes; }
+  get trialClosed(): CancelSignal { return this.dialCancel.signal; }
+  get backlogMs(): number { return this.pings?.backlogMs ?? 0; }
+  countMore(): () => number { return this.pings?.countMore() ?? ((): number => 0); }
+
   get supportsStandby(): boolean { return this.standbySupported; }
   get isStandby(): boolean { return this.standing && this.ended === null; }
   get isDirect(): boolean { return this.online && this.routeKind === 'direct'; }
@@ -767,6 +788,10 @@ export class HostConnection {
       void this.control(pace);
     }
     this.scheduleHeartbeat();
+  }
+
+  networkChanged(): void {
+    this.pings?.networkChanged();
   }
 
   probe(): void {
@@ -1635,43 +1660,62 @@ export class HostConnection {
     }
   }
 
+  /** Only authenticated candidates can enter this phase. The same reader continues after hello. */
+  async openTrial(): Promise<void> {
+    if (this.prepared === null || this.endpoint === null || this.channel !== null) {
+      throw new Error('Path is not prepared');
+    }
+    const channel = await this.attach(this.endpoint, this.prepared);
+    this.beforeHello = true;
+    void this.serve(this.prepared.reader, channel);
+  }
+
+  private async attach(endpoint: PairedHost, selected: AuthenticatedRoute): Promise<EncryptedChannel> {
+    if (this.ended !== null) throw this.ended;
+    this.pathKey = selected.key;
+    this.address = selected.address;
+    this.origin = selected.origin;
+    this.routeKind = selected.kind;
+    this.routeSendsToken = selected.sendsToken;
+    this.roundTrip = selected.rtt;
+    const reader = selected.reader;
+    const handshake = selected.handshake;
+    const reached: PairedHost = {
+      id: endpoint.id, hostKey: endpoint.hostKey, name: endpoint.name, platform: endpoint.platform,
+      version: endpoint.version, route: selected.kind, addresses: endpoint.addresses, relay: endpoint.relay,
+    };
+    if (selected.kind === 'relay' && selected.origin !== undefined) {
+      reached.lastRelay = selected.origin;
+      reached.lastRelayOwn = selected.sendsToken === false;
+    }
+    if (endpoint.relayPreference !== undefined && endpoint.relayPreference !== 'follow') {
+      reached.relayPreference = endpoint.relayPreference;
+    }
+    if (endpoint.localName !== undefined) {
+      reached.localName = endpoint.localName;
+    }
+    this.endpoint = reached;
+    const ciphers = await handshake.split();
+    if (this.ended !== null) throw this.ended;
+    const channel = new EncryptedChannel(ciphers, {
+      write: (frame: Uint8Array): Promise<void> => {
+        if (this.ended !== null) return Promise.reject(this.ended);
+        return reader.transport.send(frame);
+      },
+      message: (message: ChannelMessage): void | Promise<void> => this.receive(message, reached),
+      part: (): void => { this.heard(); this.pings?.hold(); },
+      end: (error: Error): void => this.disconnect(error),
+    }, { compression: this.compression });
+    this.channel = channel;
+    return channel;
+  }
+
   private async greet(endpoint: PairedHost, selected: AuthenticatedRoute,
     standby?: 'keep' | 'join'): Promise<PairedHost> {
     try {
-      if (this.ended !== null) throw this.ended;
-      this.pathKey = selected.key;
-      this.address = selected.address;
-      this.origin = selected.origin;
-      this.routeKind = selected.kind;
-      this.routeSendsToken = selected.sendsToken;
-      this.roundTrip = selected.rtt;
-      const reader = selected.reader;
+      const fromTrial = this.beforeHello;
+      const channel = this.channel ?? await this.attach(endpoint, selected);
       const handshake = selected.handshake;
-      const reached: PairedHost = {
-        id: endpoint.id, hostKey: endpoint.hostKey, name: endpoint.name, platform: endpoint.platform,
-        version: endpoint.version, route: selected.kind, addresses: endpoint.addresses, relay: endpoint.relay,
-      };
-      if (selected.kind === 'relay' && selected.origin !== undefined) {
-        reached.lastRelay = selected.origin;
-        reached.lastRelayOwn = selected.sendsToken === false;
-      }
-      if (endpoint.relayPreference !== undefined && endpoint.relayPreference !== 'follow') {
-        reached.relayPreference = endpoint.relayPreference;
-      }
-      if (endpoint.localName !== undefined) {
-        reached.localName = endpoint.localName;
-      }
-      this.endpoint = reached;
-      const channel = new EncryptedChannel(await handshake.split(), {
-        write: (frame: Uint8Array): Promise<void> => {
-          if (this.ended !== null) return Promise.reject(this.ended);
-          return reader.transport.send(frame);
-        },
-        message: (message: ChannelMessage): void | Promise<void> => this.receive(message, reached),
-        part: (): void => this.pings?.hold(),
-        end: (error: Error): void => this.disconnect(error),
-      }, { compression: this.compression });
-      this.channel = channel;
       const account = this.options.getAccount === undefined ? this.options.account : this.options.getAccount();
       this.sentLogin = account;
       const hello = buildHarmonyHello(this.options.appVersion, this.options.osVersion,
@@ -1685,7 +1729,8 @@ export class HostConnection {
       const code = this.pairing ? await linkPairingCode(handshake.handshakeHash) : null;
       if (this.ended !== null) throw this.ended;
       const ready = this.waitForWelcome();
-      void this.serve(reader, channel);
+      this.beforeHello = false;
+      if (!fromTrial) void this.serve(selected.reader, channel);
       void channel.send({ kind: 'json', value: hello }).then((): void => {
         if (code !== null && this.ended === null) {
           this.codeShown = true;
@@ -1852,7 +1897,9 @@ export class HostConnection {
         staticKey: key, remoteStaticKey: publicKey, psk: secret,
       });
       const started = Date.now();
-      await transport.send(await handshake.writeMessage());
+      const first = await handshake.writeMessage();
+      if (this.ended !== null || signal?.aborted) throw new RelayDialCancelledError();
+      await transport.send(first);
       await handshake.readMessage(await reader.receive(10000));
       if (signal?.aborted) throw new RelayDialCancelledError();
       return { key: route.key, rtt: Date.now() - started, kind: route.kind, address: route.address,
@@ -1879,16 +1926,7 @@ export class HostConnection {
         const frame = await reader.receive(this.online ? undefined : this.pairing ? 300000 : 10000);
         if (this.held) await new Promise<void>((resolve): void => { this.resumeRead = resolve; });
         if (this.ended !== null) break;
-        this.lastRead = Date.now();
-        if (this.pingAnsweredAt === 0) {
-          this.pingAnsweredAt = this.lastRead;
-        }
-        // A fragment proves liveness even if the pong is queued behind a long event.
-        // Keep the send time only for a pong decoded from this frame.
-        this.framePingAt = this.pingAt;
-        this.pingAt = 0;
-        this.pingEarlyCompared = false;
-        this.scheduleHeartbeat();
+        this.incomingBytes += frame.byteLength;
         await channel.receive(frame);
       }
     } catch (error) {
@@ -1896,7 +1934,21 @@ export class HostConnection {
     }
   }
 
+  /** Ordinary traffic and fragments prove liveness. A trial never acknowledges a heartbeat. */
+  private heard(): void {
+    this.lastRead = Date.now();
+    if (this.pingAnsweredAt === 0) this.pingAnsweredAt = this.lastRead;
+    this.framePingAt = this.pingAt;
+    this.pingAt = 0;
+    this.pingEarlyCompared = false;
+    this.scheduleHeartbeat();
+  }
+
   private receive(message: ChannelMessage, endpoint: PairedHost): void | Promise<void> {
+    const value = message.kind === 'json' ? objectValue(message.value) : null;
+    if (value?.type === 'pong' && typeof value.pad === 'string' && this.padded.receive(value.pad)) return;
+    if (this.beforeHello && value?.type !== 'closing') throw new Error('Unexpected message before hello');
+    this.heard();
     if (this.held) { this.heldMessage = message; return; }
     if (message.kind === 'bytes') {
       this.pings?.hold();
@@ -1905,7 +1957,6 @@ export class HostConnection {
       this.countReceived();
       return;
     }
-    const value = objectValue(message.value);
     if (value === null || typeof value.type !== 'string') throw new Error('Invalid host message');
     if (value.type === 'closing') {
       const reason = typeof value.reason === 'string' ? value.reason : 'unknown';
@@ -1919,8 +1970,12 @@ export class HostConnection {
     }
     if (value.type === 'pong') {
       this.answeredAt = this.lastRead;
-      if (this.pings !== null) this.pings.pong(this.lastRead);
-      else if (this.framePingAt !== 0) this.callbacks.onRoundTrip?.(this.lastRead - this.framePingAt);
+      const behind = typeof value.behind === 'number' && Number.isFinite(value.behind) && value.behind >= 0
+        ? value.behind : undefined;
+      if (this.pings !== null) this.pings.pong(this.lastRead, behind);
+      else if (this.framePingAt !== 0 && this.incomingBytes - this.pingFrom < LOAD_BYTES) {
+        this.callbacks.onRoundTrip?.(this.lastRead - this.framePingAt);
+      }
       return;
     }
     if (this.aside) {
@@ -2125,6 +2180,7 @@ export class HostConnection {
     this.earlyCompareTimer = undefined;
     this.pingEarlyCompared = false;
     this.pingSending = true;
+    this.pingFrom = this.incomingBytes;
     this.pingAt = Date.now();
     this.pingAnsweredAt = 0;
     try {
