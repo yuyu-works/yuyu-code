@@ -175,9 +175,11 @@ export struct HostStoragePage {
           } else if (this.data().loading) {
             Text(this.copy().scanning).fontColor(this.palette.ink2);
           } else {
-            if (this.data().loadFailed || this.data().cleanFailed) {
-              Text(this.data().loadFailed ? this.copy().scanFailed : this.copy().unconfirmed)
-                .fontColor(this.palette.warning).width('100%');
+            if (this.data().loadFailed) {
+              Text(this.copy().scanFailed).fontColor(this.palette.warning).width('100%');
+            }
+            if (this.data().cleanFailed) {
+              Text(this.copy().unconfirmed).fontColor(this.palette.warning).width('100%');
             }
             if (this.data().result !== undefined) {
               Text(this.copy().freed.replace('{size}', formatDiskBytes(this.data().result?.freedBytes ?? 0)))

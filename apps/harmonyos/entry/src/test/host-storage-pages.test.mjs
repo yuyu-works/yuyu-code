@@ -265,3 +265,37 @@ test('an unreadable first listing does not claim there are no sessions', async (
   assert.match(textOn(page), /list may be incomplete/i);
   page.aboutToDisappear();
 });
+
+test('a failed reconnect scan still shows the uncertain cleanup result', async () => {
+  const { HostStoragePage } = load('pages/HostStoragePage.ets', parts());
+  const reply = Promise.withResolvers();
+  const category = { id: 'caches', bytes: 10, fileCount: 1, cleanable: true, protected: false };
+  let online = true;
+  let changed;
+  let dialog;
+  let scans = 0;
+  const props = computer(async (id, method) => {
+    if (method === 'storage.clean') return reply.promise;
+    if (++scans > 1) throw new Error('scan failed');
+    return { scannedAt: 5, totalBytes: 10, cleanableBytes: 10, categories: [category] };
+  });
+  props.store.hostOnline = () => online;
+  props.store.onHostConnectionChange = listener => { changed = listener; return () => {}; };
+  const page = open(HostStoragePage, { ...props, getUIContext: () => ({ showAlertDialog(d) { dialog = d; } }) });
+  await setImmediate();
+  button(page, 'HTTP').press();
+  button(page, 'Clean selected').press();
+  dialog.secondaryButton.action();
+  online = false;
+  changed('a');
+  reply.reject(new Error('offline'));
+  online = true;
+  changed('a');
+  await setImmediate();
+  assert.match(textOn(page), /Couldn’t scan storage/);
+  assert.match(textOn(page), /Cleanup couldn’t be confirmed/, 'failed scan hid the uncertain cleanup result');
+  page.strings = { language: 'zh-CN' };
+  assert.match(textOn(page), /扫描存储空间失败/);
+  assert.match(textOn(page), /未收到完整的清理结果/);
+  page.aboutToDisappear();
+});
