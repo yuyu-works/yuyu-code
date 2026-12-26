@@ -28,3 +28,19 @@ test('the embedded panel offers reload and settings even when no content came ba
   page.acting = true;
   assert.ok(!controls(page).some(c => c.label === 'Plugin settings'));
 });
+
+test('long-pressing a panel row keeps disabled actions inert and asks before destructive ones', () => {
+  const page = panel({ kind: 'list', scope: [], actions: [], rows: [{
+    id: '123', title: 'Note', badges: [], actions: [
+      { id: 'locked', label: 'Locked', disabled: true },
+      { id: 'remove', label: 'Remove', destructive: true },
+    ],
+  }] });
+  const actions = offered(page);
+  actions.find(c => c.label === 'Locked').press();
+  assert.equal(page.acting, false);
+  actions.find(c => c.label === 'Remove').press();
+  assert.equal(page.confirmOpen, true);
+  assert.equal(page.pendingConfirm.rowId, '123');
+  assert.equal(page.pendingConfirm.action.id, 'remove');
+});

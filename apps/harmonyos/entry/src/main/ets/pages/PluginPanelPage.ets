@@ -332,16 +332,15 @@ export struct PluginPanelPage {
     return err.detail ?? c.pluginCouldNotLoad;
   }
 
-  private rowMenuItems(row: PluginViewRow): MenuElement[] {
-    const items: MenuElement[] = [];
-    for (let i = 0; i < row.actions.length; i++) {
-      const act = row.actions[i];
-      items.push({
-        value: act.label,
-        action: (): void => this.triggerAction(act, row.id),
-      });
+  @Builder
+  private RowActions(row: PluginViewRow) {
+    Menu() {
+      ForEach(row.actions, (action: PluginViewAction) => {
+        MenuItem({ content: action.label })
+          .enabled(!action.disabled && !this.acting)
+          .onClick((): void => this.triggerAction(action, row.id));
+      }, (action: PluginViewAction): string => action.id);
     }
-    return items;
   }
 
   @Builder
@@ -454,7 +453,7 @@ export struct PluginPanelPage {
                 } else if (row.actions.length > 0) {
                   Text('•••')
                     .fontSize(13).fontColor(this.palette.ink3).padding(6)
-                    .bindMenu(this.rowMenuItems(row));
+                    .bindMenu((): void => { this.RowActions(row); });
                 }
               }
               .width('100%')
@@ -463,6 +462,11 @@ export struct PluginPanelPage {
               .backgroundColor(this.palette.card)
               .border({ width: 0.5, color: this.palette.lineSubtle })
               .alignItems(VerticalAlign.Center)
+              .bindContextMenu((): void => {
+                if (row.actions.length > 0) {
+                  this.RowActions(row);
+                }
+              }, ResponseType.LongPress)
               .onClick((): void => {
                 const openAct = row.actions.find((a: PluginViewAction): boolean => a.open !== undefined);
                 if (openAct !== undefined) {
@@ -471,7 +475,7 @@ export struct PluginPanelPage {
                   this.triggerAction(row.actions[0], row.id);
                 }
               });
-            }, (row: PluginViewRow): string => `${row.id}:${row.title}:${row.end ?? ''}`);
+            }, (row: PluginViewRow): string => JSON.stringify(row));
 
             if (list.truncated) {
               Text(fmtTemplate(this.copy().pluginShowingFirst, 'count', `${list.rows.length}`))
