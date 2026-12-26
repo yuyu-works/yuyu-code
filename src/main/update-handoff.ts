@@ -1,7 +1,8 @@
 // Update handoff marker and stale running-marker suppression.
 // Kept Electron-free so startup/exit logic can be verified directly in fast unit tests.
 
-import { execFile as nodeExecFile } from 'node:child_process'
+import { execFile as nodeExecFile, spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -299,7 +300,7 @@ export async function isShipItRunning(
     readState(path: string): Promise<string>
     commands(): Promise<string>
   },
-): Promise<boolean> {
+): Promise<number | null> {
   const label = `${APP_ID}.ShipIt`
   const statePath = posix.join(
     probe?.home ?? homedir(),
@@ -317,27 +318,61 @@ export async function isShipItRunning(
     typeof state.targetBundleURL !== 'string' ||
     posix.resolve(fileURLToPath(state.targetBundleURL, { windows: false })) !== bundle
   ) {
-    return false
+    return null
   }
 
   const commands = probe
     ? await probe.commands()
     : (
-        await execFileAsync('/bin/ps', ['-axww', '-o', 'command='], {
+        await execFileAsync('/bin/ps', ['-axww', '-o', 'pid=', '-o', 'command='], {
           timeout: 500,
           maxBuffer: 8 * 1024 * 1024,
         })
       ).stdout
   const framework = posix.join(bundle, 'Contents', 'Frameworks', 'Squirrel.framework')
   const suffix = `/Resources/ShipIt ${label} ${statePath}`
-  return commands.split('\n').some((line) => {
-    const command = line.trim()
-    return (
+  for (const line of commands.split('\n')) {
+    const match = /^(\d+)\s+(.+)$/.exec(line.trim())
+    if (!match) continue
+    const pid = Number(match[1])
+    const command = match[2]
+    if (
+      Number.isSafeInteger(pid) &&
+      pid > 0 &&
+      command &&
       command.startsWith(framework + '/') &&
       command.endsWith(suffix) &&
       /^(?:\/Versions\/[^/]+)?$/.test(command.slice(framework.length, -suffix.length))
-    )
-  })
+    ) {
+      return pid
+    }
+  }
+  return null
+}
+
+// ShipIt can see this instance and cancel without launching anything. Wait for both
+// processes so Launch Services cannot send the reopen to the instance that is quitting.
+const MAC_REOPEN_SCRIPT = `
+deadline=$(( $(/bin/date +%s) + 120 ))
+while /bin/ps -p "$1,$2" >/dev/null 2>&1 && [ "$(/bin/date +%s)" -lt "$deadline" ]; do
+  /bin/sleep 0.2
+done
+exec "$3" "$4"
+`
+
+export async function startMacReopen(
+  shipItPid: number,
+  bundle: string,
+  { shell = '/bin/sh', open = '/usr/bin/open', appPid = process.pid } = {},
+): Promise<void> {
+  const child = spawn(
+    shell,
+    ['-c', MAC_REOPEN_SCRIPT, 'reopen', String(shipItPid), String(appPid), open, bundle],
+    { detached: true, stdio: 'ignore' },
+  )
+  // once rejects on an asynchronous spawn error (e.g. ENOENT).
+  await once(child, 'spawn')
+  child.unref()
 }
 
 /** Only defer when the installer for this app is positively confirmed alive. */
@@ -350,7 +385,8 @@ export async function evaluatePriorVersionRelaunchGuard(options: {
   isImageRunning?: WindowsImageRunningProbe
   userDataDir?: string
   macBundle?: string | null
-  isShipItRunning?: (bundle: string) => Promise<boolean>
+  isShipItRunning?: (bundle: string) => Promise<number | null>
+  startMacReopen?: (pid: number, bundle: string) => Promise<void>
 }): Promise<PriorVersionRelaunchDecision> {
   const { platform, currentVersion, handoff } = options
   if (platform === 'darwin' && handoff?.macRelaunch) {
@@ -373,17 +409,19 @@ export async function evaluatePriorVersionRelaunchGuard(options: {
 
     if (!macRelaunch.deferred && age <= ACTIVE_INSTALL_GUARD_WINDOW_MS && options.userDataDir) {
       try {
-        if (await (options.isShipItRunning ?? isShipItRunning)(macRelaunch.bundle)) {
+        const pid = await (options.isShipItRunning ?? isShipItRunning)(macRelaunch.bundle)
+        if (pid !== null) {
           // The single-instance lock is held. Leave the receipt for a failed install, but never
           // exit a second time, even if ShipIt is stuck or launches the old copy itself.
           await writeUpdateHandoff(options.userDataDir, {
             ...handoff,
             macRelaunch: { ...macRelaunch, deferred: true },
           })
+          await (options.startMacReopen ?? startMacReopen)(pid, macRelaunch.bundle)
           return { action: 'defer-exit', toVersion, reason: 'shipit-running' }
         }
       } catch {
-        // An unreadable request, failed probe or failed receipt write must allow startup.
+        // If the probe, receipt write or helper launch fails, keep this instance open.
       }
     }
     return { action: 'continue', clearHandoff: true, missedUpdate: toVersion }

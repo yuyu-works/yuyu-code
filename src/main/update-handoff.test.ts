@@ -1,4 +1,6 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -14,6 +16,7 @@ import {
   parseUpdateHandoff,
   readUpdateHandoff,
   shouldSuppressStaleRunningMarker,
+  startMacReopen,
   updateHandoffPath,
   UPDATE_HANDOFF_TTL_MS,
   writeUpdateHandoff,
@@ -268,7 +271,8 @@ describe('macOS update restart', () => {
   const bundle = '/Applications/Yuyu Code.app'
   const statePath = `/home/test/Library/Caches/${APP_ID}.ShipIt/ShipItState.plist`
   const shipIt = `${bundle}/Contents/Frameworks/Squirrel.framework/Versions/A/Resources/ShipIt`
-  const command = `${shipIt} ${APP_ID}.ShipIt ${statePath}`
+  const pid = 4321
+  const command = `  ${pid} ${shipIt} ${APP_ID}.ShipIt ${statePath}`
   const request = {
     bundleIdentifier: APP_ID,
     targetBundleURL: 'file:///Applications/Yuyu%20Code.app/',
@@ -282,14 +286,16 @@ describe('macOS update restart', () => {
         readState: async () => JSON.stringify(state),
         commands: async () => line,
       })
-    expect(await probe(command)).toBe(true)
-    expect(await probe(command.replace('/Versions/A', ''))).toBe(true)
-    expect(await probe(command.replace(bundle, '/Other.app'))).toBe(false)
-    expect(await probe(command.replace(APP_ID, 'other.app'))).toBe(false)
-    expect(await probe(command.replace(statePath, '/tmp/ShipItState.plist'))).toBe(false)
-    expect(await probe(`${shipIt} ___launch___ ${bundle}`)).toBe(false)
-    expect(await probe(command, { ...request, launchAfterInstallation: false })).toBe(false)
-    expect(await probe(command, { ...request, targetBundleURL: 'file:///Other.app' })).toBe(false)
+    expect(await probe(`  500 /bin/sh\n${command}`)).toBe(pid)
+    expect(await probe(command.replace('4321', '0'))).toBeNull()
+    expect(await probe(command.replace('4321', ''))).toBeNull()
+    expect(await probe(command.replace('/Versions/A', ''))).toBe(pid)
+    expect(await probe(command.replace(bundle, '/Other.app'))).toBeNull()
+    expect(await probe(command.replace(APP_ID, 'other.app'))).toBeNull()
+    expect(await probe(command.replace(statePath, '/tmp/ShipItState.plist'))).toBeNull()
+    expect(await probe(`${pid} ${shipIt} ___launch___ ${bundle}`)).toBeNull()
+    expect(await probe(command, { ...request, launchAfterInstallation: false })).toBeNull()
+    expect(await probe(command, { ...request, targetBundleURL: 'file:///Other.app' })).toBeNull()
   })
 
   const marker: UpdateHandoffMarker = {
@@ -304,7 +310,8 @@ describe('macOS update restart', () => {
 
   async function launch(
     userDataDir: string,
-    isShipItRunning: () => Promise<boolean>,
+    isShipItRunning: () => Promise<number | null>,
+    reopen: (pid: number, bundle: string) => Promise<void> = vi.fn(),
     currentVersion = marker.fromVersion,
   ) {
     return evaluatePriorVersionRelaunchGuard({
@@ -315,26 +322,80 @@ describe('macOS update restart', () => {
       userDataDir,
       macBundle: bundle,
       isShipItRunning,
+      startMacReopen: reopen,
     })
   }
 
   it('steps aside only once for a live ShipIt install, then offers another restart', async () => {
     const dir = await makeTempDir()
     await writeUpdateHandoff(dir, marker)
-    const running = vi.fn(async () => true)
-    expect((await launch(dir, running)).action).toBe('defer-exit')
-    expect(await launch(dir, running)).toEqual({
+    const running = vi.fn(async () => pid)
+    const reopen = vi.fn()
+    expect((await launch(dir, running, reopen)).action).toBe('defer-exit')
+    expect(reopen).toHaveBeenCalledWith(pid, bundle)
+    expect(await launch(dir, running, reopen)).toEqual({
       action: 'continue',
       clearHandoff: true,
       missedUpdate: marker.toVersion,
     })
     expect(running).toHaveBeenCalledTimes(1)
+    expect(reopen).toHaveBeenCalledOnce()
   })
+
+  it.skipIf(process.platform === 'win32').each(['ShipIt', 'the old app'])(
+    'waits for both processes before reopening when %s exits last',
+    async (last) => {
+      const dir = await makeTempDir()
+      const open = join(dir, 'fake open')
+      const log = open + '.log'
+      await writeFile(open, '#!/bin/sh\nprintf "%s\\n" "$1" >> "$0.log"\n', { mode: 0o755 })
+      await writeUpdateHandoff(dir, marker)
+      const first = spawn('/bin/sh', ['-c', 'exit'])
+      await once(first, 'exit')
+      const second = spawn('/bin/sh', ['-c', 'sleep 1; echo finished >> "$1"', 'last', log])
+      const exited = once(second, 'exit')
+      if (!first.pid || !second.pid) throw new Error('Failed to start test processes')
+      const installerPid = last === 'ShipIt' ? second.pid : first.pid
+      const appPid = last === 'ShipIt' ? first.pid : second.pid
+      const decision = await launch(
+        dir,
+        async () => installerPid,
+        (pid, target) => startMacReopen(pid, target, { open, appPid }),
+      )
+      expect(decision.action).toBe('defer-exit')
+      await exited
+      await vi.waitFor(
+        async () => {
+          expect(await readFile(log, 'utf8')).toBe(`finished\n${bundle}\n`)
+        },
+        { timeout: 3000 },
+      )
+    },
+  )
+
+  it.each(['missing', 'invalid'])(
+    'keeps opening when the helper executable is %s',
+    async (kind) => {
+      const dir = await makeTempDir()
+      await writeUpdateHandoff(dir, marker)
+      const shell = kind === 'missing' ? join(dir, 'missing') : '\0'
+      const decision = await launch(
+        dir,
+        async () => pid,
+        (pid, target) => startMacReopen(pid, target, { shell, open: join(dir, 'unused') }),
+      )
+      expect(decision).toEqual({
+        action: 'continue',
+        clearHandoff: true,
+        missedUpdate: marker.toVersion,
+      })
+    },
+  )
 
   it('opens and offers a retry when ShipIt has stopped', async () => {
     const dir = await makeTempDir()
     await writeUpdateHandoff(dir, marker)
-    expect(await launch(dir, async () => false)).toEqual({
+    expect(await launch(dir, async () => null)).toEqual({
       action: 'continue',
       clearHandoff: true,
       missedUpdate: marker.toVersion,
@@ -347,7 +408,7 @@ describe('macOS update restart', () => {
       ...marker,
       startedAt: now - ACTIVE_INSTALL_GUARD_WINDOW_MS - 1,
     })
-    const running = vi.fn(async () => true)
+    const running = vi.fn(async () => pid)
     expect((await launch(dir, running)).action).toBe('continue')
     expect(running).not.toHaveBeenCalled()
   })
@@ -366,14 +427,14 @@ describe('macOS update restart', () => {
     const probe = async () => {
       await rm(updateHandoffPath(dir))
       await mkdir(updateHandoffPath(dir))
-      return true
+      return pid
     }
     expect((await launch(dir, probe)).action).toBe('continue')
   })
 
   it('opens without probing when the marker is missing or unreadable', async () => {
     const dir = await makeTempDir()
-    const running = vi.fn(async () => true)
+    const running = vi.fn(async () => pid)
     expect((await launch(dir, running)).action).toBe('continue')
     await writeFile(updateHandoffPath(dir), '{')
     expect((await launch(dir, running)).action).toBe('continue')
@@ -390,7 +451,7 @@ describe('macOS update restart', () => {
   ] as const)('opens without probing when the marker is %s', async (_, change) => {
     const dir = await makeTempDir()
     await writeUpdateHandoff(dir, { ...marker, ...change })
-    const running = vi.fn(async () => true)
+    const running = vi.fn(async () => pid)
     expect(await launch(dir, running)).toEqual({ action: 'continue', clearHandoff: true })
     expect(running).not.toHaveBeenCalled()
   })
@@ -398,8 +459,9 @@ describe('macOS update restart', () => {
   it.each(['0.2.9', '0.2.10'])('opens %s without a retry notice', async (version) => {
     const dir = await makeTempDir()
     await writeUpdateHandoff(dir, marker)
-    const running = vi.fn(async () => true)
-    expect(await launch(dir, running, version)).toEqual({ action: 'continue', clearHandoff: false })
+    const running = vi.fn(async () => pid)
+    const decision = await launch(dir, running, undefined, version)
+    expect(decision).toEqual({ action: 'continue', clearHandoff: false })
     expect(running).not.toHaveBeenCalled()
   })
 })
