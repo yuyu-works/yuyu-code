@@ -12,7 +12,7 @@ const parts = { ...kit, ...gestures, ...layout, ...toolbar, desktopHaptic() {} }
 const { RemoteDesktopCanvas } = load('components/RemoteDesktopCanvas.ets', parts);
 
 // Opens the desktop of a computer on a phone, which finds in `kept` what it stored before.
-function desktop(kept = {}, firstFrame = true) {
+function desktop(kept = {}, firstFrame = true, system = {}) {
   const starts = [];
   let notify;
   const drawn = {};
@@ -26,7 +26,7 @@ function desktop(kept = {}, firstFrame = true) {
   prefs.initializeAppearancePrefs({});
   const draws = name => props => { drawn[name] = props; };
   const { DesktopStage } = load('pages/RemoteDesktopPage.ets', {
-    ...parts, ...prefs, ...load('yuyu/RemoteDesktopStrings.ets'), DesktopChoices, DesktopViewState,
+    ...parts, ...prefs, ...system, ...load('yuyu/RemoteDesktopStrings.ets'), DesktopChoices, DesktopViewState,
     emptySecuritySnapshot: () => ({ locked: false }), resolveProtectedPalette: () => ({}),
     TransitionEffect: { translate: () => ({ animation() {} }) },
     RemoteDesktopVideoController: class { close() { this.closed = true; } holdPicture() { this.held = true; } },
@@ -53,7 +53,7 @@ function desktop(kept = {}, firstFrame = true) {
     return drawn;
   };
   return {
-    stage, sent, see, live, starts, connected: () => notify?.(false),
+    stage, sent, see, live, starts, output, connected: () => notify?.(false),
     ended: issue => output.update({ ...new DesktopViewState(), phase: 'stopped', issue }),
     stop: () => output.update({ ...new DesktopViewState(), phase: 'stopped', lost: true }),
     choose(way, value) {
@@ -313,4 +313,106 @@ test('denial, lock, leaving and unmounting cancel automatic foreground recovery'
     t.mock.timers.tick(0);
     assert.equal(f.resumes, 0);
   }
+});
+
+test('the desktop only writes plain text and waits for the system pasteboard result', async () => {
+  const writes = [], notices = [];
+  const pending = Promise.withResolvers();
+  const f = desktop({}, true, {
+    pasteboard: {
+      MIMETYPE_TEXT_PLAIN: 'text/plain',
+      createData: (type, text) => ({ type, text }),
+      getSystemPasteboard: () => ({ setData(data) { writes.push(data); return pending.promise; } }),
+    },
+    showAppToast: message => notices.push(message),
+  });
+  const result = f.output.writeClipboard('from desktop');
+  pending.reject(new Error('unavailable'));
+  await assert.rejects(result, /unavailable/);
+  assert.deepEqual(writes, [{ type: 'text/plain', text: 'from desktop' }]);
+  f.output.clipboardNotice('writeFailed');
+  f.stage.language = 'zh-CN';
+  f.output.clipboardNotice('tooLong');
+  assert.match(notices[0], /clipboard/i);
+  assert.match(notices[1], /太长|过长/);
+});
+
+function pastePanel() {
+  const pastes = [], notices = [];
+  const phone = { reads: 0, shareOption: 2, text: 'one\ntwo' };
+  const system = {
+    PasteButtonOnClickResult: { SUCCESS: 1 },
+    pasteboard: {
+      MIMETYPE_TEXT_PLAIN: 'text/plain',
+      ShareOption: { INAPP: 0, LOCALDEVICE: 1, CROSSDEVICE: 2 },
+      getSystemPasteboard: () => ({
+        async getData() {
+          phone.reads++;
+          if (phone.blocked) throw new Error('unavailable');
+          return {
+            hasType: type => type === 'text/plain' && !!phone.text,
+            getPrimaryText: () => phone.text,
+            getProperty: () => ({ shareOption: phone.shareOption }),
+          };
+        },
+      }),
+    },
+    showAppToast: message => notices.push(message),
+  };
+  const f = desktop({}, true, system);
+  f.stage.viewer.paste = (platform, read) => pastes.push({ platform, held: read(() => true) });
+  const { RemoteDesktopPanel } = load('components/RemoteDesktopPanel.ets', {
+    ...parts, ...system, ...load('yuyu/RemoteDesktopStrings.ets'),
+  });
+  f.see().controls.onPanel();
+  const panel = open(RemoteDesktopPanel, f.see().panel);
+  const tap = result => all(panel, 'PasteButton')[0].onClick[0]({}, result);
+  return { f, panel, phone, pastes, notices, tap };
+}
+
+test('only an authorized PasteButton tap reads text and passes the device sharing policy to the viewer', async () => {
+  const { f, panel, phone, pastes, tap } = pastePanel();
+  textOn(panel);
+  tap(0);
+  assert.equal(phone.reads, 0);
+  for (const option of [2, 1, 0, undefined]) {
+    phone.shareOption = option;
+    tap(1);
+    assert.equal(pastes.length, phone.reads);
+    const paste = pastes.at(-1);
+    assert.equal(paste.platform, 'darwin');
+    assert.deepEqual(await paste.held, { text: 'one\ntwo', shareable: option === 2 });
+  }
+  assert.equal(phone.reads, 4);
+  assert.deepEqual(f.sent, []);
+  f.live({ control: false });
+  tap(1);
+  assert.equal(phone.reads, 4);
+});
+
+test('an empty, failed or dismissed paste never hands text to the desktop', async () => {
+  const { panel, phone, pastes, notices, tap } = pastePanel();
+  phone.text = '';
+  tap(1);
+  assert.equal(pastes.length, 1);
+  assert.equal(await pastes[0].held, undefined);
+  phone.blocked = true;
+  tap(1);
+  assert.equal(await pastes[1].held, undefined);
+  assert.equal(notices.length, 2);
+  phone.blocked = false;
+  phone.text = 'late';
+  tap(1);
+  panel.aboutToDisappear();
+  assert.equal(await pastes[2].held, undefined);
+});
+
+test('a timed-out paste uses the existing paste failure message in the current language', () => {
+  const notices = [];
+  const f = desktop({}, true, { showAppToast: message => notices.push(message) });
+  f.output.clipboardNotice('readFailed');
+  f.stage.language = 'zh-CN';
+  f.output.clipboardNotice('readFailed');
+  const { desktopControlsStrings } = load('yuyu/RemoteDesktopStrings.ets');
+  assert.deepEqual(notices, ['en', 'zh-CN'].map(lang => desktopControlsStrings(lang).pasteFailed));
 });
