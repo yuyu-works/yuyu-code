@@ -207,6 +207,19 @@ function makeHarness(options: { later?: boolean; sendError?: Error } = {}) {
 }
 
 describe('ChannelInbound follow-up refusal handling', () => {
+  it('keeps the time published by a follow-up when recording its receipt', async () => {
+    const h = makeHarness()
+    const saved: number[] = []
+    h.host.persistRequests = async () => {
+      saved.push(h.existing.updatedAt)
+    }
+    h.sendToWork.mockImplementationOnce(async () => {
+      h.existing.updatedAt = 2_000
+    })
+    expect(await h.inbound.take(makeMessage())).toMatchObject({ accepted: true })
+    expect(saved.at(-1)).toBe(2_000)
+  })
+
   it.each([true, false])(
     'falls back to dispatching new work when goOn is refused with forbidden (answersLater=%s)',
     async (later) => {

@@ -660,7 +660,7 @@ export class ChannelInbound {
       await host.sendToWork(request.id, `${turn.sender}\n\n${message.text}`, from)
       // It leaves the line only once its session has it for good.
       if (request.targetHostId === null) await host.sessions.messagesKept?.()
-      request.updatedAt = host.now()
+      request.updatedAt = Math.max(request.updatedAt, host.now())
       await host.persistRequests()
       return { accepted: true }
     } catch (error) {

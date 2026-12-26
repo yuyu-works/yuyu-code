@@ -78,6 +78,15 @@ import { BotWorkUserSends } from './user-send'
 // Each BotManager test persists atomic JSON files with fsync; allow headroom under parallel CI I/O.
 vi.setConfig({ testTimeout: 20_000 })
 
+async function storedRequests(tmpDir: string): Promise<BotRequest[]> {
+  const storage = new BotStorage(tmpDir, () => {})
+  try {
+    return await storage.loadRequests()
+  } finally {
+    await storage.close()
+  }
+}
+
 function makeHostSettings(overrides: Partial<HostSettings> = {}): HostSettings {
   return {
     locale: 'en',
@@ -456,7 +465,10 @@ describe('BotManager & BotTools', () => {
         if (call.kind === 'read_session_reply') return { ok: true, data: 'Remote build green' }
         return { ok: true, data: null }
       },
-      emit: (event) => events.push(event),
+      emit: (event) =>
+        events.push(
+          event.type === 'bot.request' ? { ...event, request: { ...event.request } } : event,
+        ),
       revealPath: async (targetPath, isDirectory) => {
         revealed.push({ targetPath, isDirectory })
         return true
@@ -2491,6 +2503,7 @@ describe('BotManager & BotTools', () => {
     })
     remoteCalls.length = 0
     syncCount = 0
+    const beforeContinue = events.length
     const pendingContinue = manager.deliveryAction(work.id, 'continue')
     await vi.waitFor(() => expect(remoteCalls.some((c) => c.kind === 'send_session')).toBe(true))
     await expect(manager.deliveryAction(work.id, 'discard')).rejects.toMatchObject({
@@ -2503,6 +2516,18 @@ describe('BotManager & BotTools', () => {
     expect(finalWork.delivery?.choice).toBeUndefined()
     expect(finalWork.delivery?.held).toBe(true)
     expect(syncCalls().map((c) => c.delivery.choice)).toEqual([undefined, undefined])
+    const updates = events
+      .slice(beforeContinue)
+      .flatMap((event) =>
+        event.type === 'bot.request' && event.request.id === work.id ? [event.request] : [],
+      )
+    expect(updates).toHaveLength(2)
+    expect(updates[0]?.status).toBe('running')
+    expect(updates[0]?.delivery?.held).toBeUndefined()
+    expect(updates[1]?.updatedAt).toBeGreaterThanOrEqual(updates[0]!.updatedAt)
+    const restored = { id: work.id, updatedAt: finalWork.updatedAt, delivery: { held: true } }
+    expect(updates[1]).toMatchObject(restored)
+    expect(await storedRequests(tmpDir)).toMatchObject([restored])
   })
 
   it('settles direct-reply handoffs on first main turn and cleans up persisted tracking (#3214)', async () => {
@@ -8033,6 +8058,7 @@ describe('Bot terminal and archived request guard (#3681)', () => {
     expect(failedBefore.endedAt).toBe(clock)
 
     // 1. Send failure rolls back status, endedAt, error, and updatedAt cleanly.
+    const beforeLocalFailure = published.length
     vi.mocked(sessions.bridge.sendMessage).mockRejectedValueOnce(new Error('Session closed'))
     clock += 500
     await expect(manager.sendToWorkSession(req.id, 'Retry please')).rejects.toThrow(
@@ -8043,6 +8069,7 @@ describe('Bot terminal and archived request guard (#3681)', () => {
     expect(afterFailedSend.error).toBe('Transient failure')
     expect(afterFailedSend.endedAt).toBe(failedBefore.endedAt)
     expect(afterFailedSend.updatedAt).toBe(failedBefore.updatedAt)
+    expect(published).toHaveLength(beforeLocalFailure)
 
     // 2. Normal follow-up re-arms before sendMessage and delivers a fresh report on completion.
     let statusDuringSend: string | null = null
@@ -8139,6 +8166,7 @@ describe('Bot terminal and archived request guard (#3681)', () => {
     })
     const remoteBefore = { ...(await manager.workOf(bot.id)).find((r) => r.id === remoteReq.id)! }
     expect(remoteBefore.status).toBe('delivered')
+    const beforeRemoteFailure = published.length
     const prevRemoteHandler = remoteHandler
     remoteHandler = async (call) =>
       call.kind === 'send_session'
@@ -8153,6 +8181,7 @@ describe('Bot terminal and archived request guard (#3681)', () => {
     expect(remoteAfterFail.endedAt).toBe(remoteBefore.endedAt)
     expect(remoteAfterFail.error).toBe(remoteBefore.error)
     expect(remoteAfterFail.updatedAt).toBe(remoteBefore.updatedAt)
+    expect(published).toHaveLength(beforeRemoteFailure)
   })
 
   it.each([
@@ -8212,15 +8241,165 @@ describe('Bot terminal and archived request guard (#3681)', () => {
         restored,
       ])
       expect(await manager.workOf(bot.id)).toMatchObject([restored])
-      const storage = new BotStorage(tmpDir, () => {})
-      try {
-        expect(await storage.loadRequests()).toMatchObject([restored])
-      } finally {
-        await storage.close()
-      }
+      expect(await storedRequests(tmpDir)).toMatchObject([restored])
       expect(reports()).toHaveLength(1)
     },
   )
+
+  async function localWork() {
+    clock = 1
+    const bot = await makeBot()
+    const { id, sessionId } = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Rework task',
+      prompt: 'Turn 1',
+    })
+    return { id, sessionId: sessionId!, botId: bot.id }
+  }
+
+  async function finishWork(sessionId: string) {
+    sessions.repliesBySession.set(sessionId, 'Original result')
+    await manager.onLocalSessionUpdate({
+      sessionId,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: clock,
+    })
+  }
+
+  it.each([200, 150])(
+    'ignores a late rollback after rearming at %i and retrying at 200',
+    async (at) => {
+      const { id, sessionId, botId } = await localWork()
+      clock = 200
+      await finishWork(sessionId)
+      clock = at
+      const rearm = await manager.rearmForRework(null, sessionId)
+      expect(rearm).not.toBeNull()
+      await manager.cancelRequest(id)
+      clock = 200
+      const retry = await manager.retryPending(id)
+      expect(retry.sessionId).not.toBe(sessionId)
+      const running = { id, sessionId: retry.sessionId, status: 'running', updatedAt: 200 }
+      expect(retry).toMatchObject(running)
+      const count = published.length
+      await rearm!.rollback()
+      expect(published).toHaveLength(count)
+      expect(await manager.workOf(botId)).toMatchObject([running])
+      expect(await storedRequests(tmpDir)).toMatchObject([running])
+    },
+  )
+
+  it('keeps work replies, pushes and saved times in order when the clock goes back', async () => {
+    const { id, sessionId, botId } = await localWork()
+    clock = 200
+    await finishWork(sessionId)
+    const check = async (reply: BotRequest, fields: Partial<BotRequest>) => {
+      const expected = { id, updatedAt: 200, ...fields }
+      expect.soft(reply).toMatchObject(expected)
+      expect.soft(published.at(-1)).toMatchObject(expected)
+      expect.soft(await storedRequests(tmpDir)).toMatchObject([expected])
+    }
+    clock = 180
+    await check((await manager.archiveRequests([id])).requests[0]!, { archivedAt: 180 })
+    clock = 170
+    await check((await manager.unarchiveRequests([id])).requests[0]!, {
+      archivedAt: null,
+      restoredAt: 170,
+    })
+    await manager.rearmForRework(null, sessionId)
+    clock = 160
+    await check(await manager.cancelRequest(id), { status: 'cancelled', endedAt: 160 })
+    clock = 150
+    const retry = await manager.retryPending(id)
+    await check(retry, { status: 'running', startedAt: 150, endedAt: null })
+    clock = 155
+    await finishWork(retry.sessionId!)
+    await check((await manager.workOf(botId))[0]!, { status: 'delivered', endedAt: 155 })
+    clock = 140
+    await check((await manager.cleanupRequests([id])).requests[0]!, { archivedAt: 140 })
+  })
+
+  it('keeps the time published by a delivery send when the action returns', async () => {
+    const { id, sessionId } = await localWork()
+    clock = 100
+    await manager.reportDelivery(sessionId, {
+      summary: 'Ready',
+      checks: [{ name: 'Tests', ok: true }],
+      checksMs: 1,
+      rule: null,
+      steps: [],
+    })
+    await finishWork(sessionId)
+    vi.mocked(sessions.bridge.sendMessage).mockImplementationOnce(async () => {
+      clock = 150
+    })
+    clock = 200
+    const answer = await manager.deliveryAction(id, 'hold')
+    const expected = { id, status: 'running', updatedAt: 200, delivery: { held: true } }
+    expect(published.slice(-2)).toMatchObject([expected, expected])
+    expect(answer).toMatchObject(expected)
+    expect(await storedRequests(tmpDir)).toMatchObject([expected])
+  })
+
+  it('restores an unpublished send saved along with other work without advancing its time', async () => {
+    const { id, sessionId, botId } = await localWork()
+    clock = 100
+    await finishWork(sessionId)
+    const other = await manager.dispatch({
+      botId,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Other work',
+      prompt: 'Turn 2',
+    })
+    const saved = async () => (await storedRequests(tmpDir)).find((r) => r.id === id)
+    const count = published.filter((r) => r.id === id).length
+    vi.mocked(sessions.bridge.sendMessage).mockImplementationOnce(async () => {
+      await manager.cancelRequest(other.id)
+      expect(await saved()).toMatchObject({ status: 'running', updatedAt: 200 })
+      throw new Error('Session closed')
+    })
+    clock = 200
+    await expect(manager.sendToWorkSession(id, 'Continue')).rejects.toThrow('Session closed')
+    expect(published.filter((r) => r.id === id)).toHaveLength(count)
+    expect(await saved()).toMatchObject({ status: 'delivered', updatedAt: 100 })
+  })
+
+  it('republishes a failed send after a concurrent archive made running visible', async () => {
+    const { id, sessionId, botId } = await localWork()
+    clock = 100
+    await finishWork(sessionId)
+    vi.mocked(sessions.bridge.sendMessage).mockImplementationOnce(async () => {
+      clock = 250
+      await manager.onLocalSessionUpdate({
+        sessionId,
+        status: 'closed',
+        permissionCount: 0,
+        archivedAt: clock,
+      })
+      clock = 150
+      throw new Error('Session closed')
+    })
+    clock = 200
+    await expect(manager.sendToWorkSession(id, 'Continue')).rejects.toThrow('Session closed')
+    const restored = {
+      id,
+      status: 'delivered',
+      endedAt: 100,
+      summary: 'Original result',
+      archivedAt: 250,
+      updatedAt: 250,
+    }
+    expect(published.slice(-2)).toMatchObject([
+      { id, status: 'running', archivedAt: 250, updatedAt: 250 },
+      restored,
+    ])
+    expect(await manager.workOf(botId)).toMatchObject([restored])
+    expect(await storedRequests(tmpDir)).toMatchObject([restored])
+  })
 
   it('ignores stale prior-turn ready updates after rework rearm until the new turn runs or ends after rearm (#5801)', async () => {
     const bot = await makeBot()

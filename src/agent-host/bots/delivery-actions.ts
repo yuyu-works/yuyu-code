@@ -17,7 +17,6 @@ import {
   type BotDeliveryAction,
 } from '@shared/bot-delivery'
 import type { WorktreeInspection } from '@shared/git'
-import type { FromSession } from '@shared/thread'
 import { normalizeWorktreeBaseBranch } from '@shared/branch-name'
 import { HostError, isHostError, notFound } from '../errors'
 import { pathKey } from '../paths'
@@ -78,11 +77,11 @@ export interface DeliveryActionsHost {
   persistRequests(): Promise<void>
   callRemote(call: BotRemoteCall): Promise<BotRemoteAnswer>
   isStoppingSession(hostId: string | null, sessionId: string): boolean
-  sendToWorkSession(
+  sendDeliveryAction(
     requestId: string,
     text: string,
-    options?: { from?: FromSession; now?: boolean },
-  ): Promise<BotRequest>
+    undoDelivery: () => Promise<void>,
+  ): Promise<void>
   syncDeliveryCard(bot: Bot, request: BotRequest): void
   requestHasWorktree(request: BotRequest): boolean
   removeWorkWorktree(
@@ -205,7 +204,7 @@ export class DeliveryActions {
 
   /** Stores a delivery that changed and shows it everywhere. */
   private async settleDelivery(request: BotRequest): Promise<void> {
-    request.updatedAt = this.host.now()
+    request.updatedAt = Math.max(request.updatedAt, this.host.now())
     await this.host.persistRequests()
     await this.host.syncRemoteDelivery(request)
     const bot = this.host.bots.get(request.botId)
@@ -356,18 +355,22 @@ export class DeliveryActions {
       // The session there answers its next report with what the user chose here.
       await this.host.syncRemoteDelivery(request)
       if (text) {
-        try {
-          await this.host.sendToWorkSession(request.id, text)
-        } catch (error) {
+        // Undo the choice before a visible send rollback is saved and shown.
+        const undoDelivery = async () => {
           if (this.host.requests.get(request.id) === request && request.delivery === next) {
             request.delivery = delivery
             await this.host.syncRemoteDelivery(request).catch(() => {})
           }
+        }
+        try {
+          await this.host.sendDeliveryAction(request.id, text, undoDelivery)
+        } catch (error) {
+          await undoDelivery()
           throw error
         }
       }
     }
-    request.updatedAt = this.host.now()
+    request.updatedAt = Math.max(request.updatedAt, this.host.now())
     await this.host.persistRequests()
     this.host.syncDeliveryCard(bot, request)
     this.host.emitRequest(request)
@@ -805,7 +808,7 @@ export class DeliveryActions {
     ) {
       const now = this.host.now()
       latest.archivedAt = now
-      latest.updatedAt = now
+      latest.updatedAt = Math.max(latest.updatedAt, now)
       await this.host.persistRequests()
       this.host.emitRequest(latest)
       const bot = this.host.bots.get(latest.botId)
