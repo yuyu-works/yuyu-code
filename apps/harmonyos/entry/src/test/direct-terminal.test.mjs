@@ -757,3 +757,33 @@ test('a terminal write rejected before sending is described as unsent without a 
   assert.equal(view.listed.length, 1);
   assert.equal(view.created.length, 1);
 });
+
+test('terminal mode changes and interrupts invalidate pending bytes at both write boundaries', async () => {
+  const { TerminalPage } = load('pages/TerminalPage.ets', { ...kit, ...protocol });
+  for (const change of ['enter', 'leave', 'interrupt', 'round-trip']) {
+    const sent = [];
+    const first = Promise.withResolvers();
+    const page = Object.assign(new TerminalPage.struct(), {
+      hostId: 'h', terminalId: 't', locked: false, info: info('t'),
+      store: { terminalInput: async (_h, _t, data, current) => {
+        if (data === 'key') await first.promise;
+        if (current()) sent.push(data);
+      } },
+    });
+    const mode = password => page.handleHostEvent({ type: 'terminal.info',
+      raw: { info: { ...info('t'), waiting: password ? 'password' : undefined } } });
+    if (change === 'leave') mode(true);
+    page.sendInput('key');
+    await tick();
+    page.inputDraft = 'sample';
+    page.submitDraft(true);
+    if (change === 'interrupt') page.sendInterrupt();
+    else mode(change !== 'leave');
+    if (change === 'round-trip') mode(false);
+    first.resolve();
+    await page.inputChain;
+    assert.deepEqual(sent, change === 'interrupt' ? ['\x03'] : [], change);
+    assert.equal(page.inputDraft, '');
+    assert.equal(page.pausedDraft, undefined);
+  }
+});
