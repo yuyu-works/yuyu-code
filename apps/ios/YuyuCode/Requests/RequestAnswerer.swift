@@ -106,7 +106,7 @@ struct RequestAnswerer {
   }
 
   func permission(_ requestId: String, _ option: PendingPermission.Option, note: String? = nil) {
-    send(allows: option.kind.allows, check: .request(requestId)) {
+    send(allows: option.kind.allows, choosesFullAccess: option.choosesFullAccess, check: .request(requestId)) {
       try await $0.respondToPermission($1, requestId: requestId, optionId: option.id, note: note)
     }
   }

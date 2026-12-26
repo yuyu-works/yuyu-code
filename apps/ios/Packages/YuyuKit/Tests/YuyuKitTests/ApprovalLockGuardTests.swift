@@ -24,6 +24,15 @@ struct ApprovalLockGuardTests {
     return String(source[start...])
   }
 
+  @Test func sessionAllowUsesBothApprovalSettings() throws {
+    let source = try read("YuyuCode/Requests/RequestAnswerer.swift")
+    let permission = try slice(source, from: "func permission(", to: "func questions(")
+    #expect(permission.contains("choosesFullAccess: option.choosesFullAccess"))
+    let send = try slice(source, from: "private func send(", to: "func permission(")
+    #expect(send.contains("guard await AppLock.mayAuthorize("))
+    #expect(send.contains("else { return }"))
+  }
+
   /// Any file calling an approval RPC directly (via `client.`, `$0.`, or a `HostModel` forwarding
   /// method) must verify `AppLock` instead of sending the RPC unchecked.
   @Test func everyFileSendingApprovalRPCChecksAppLock() throws {
