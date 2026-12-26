@@ -1,4 +1,4 @@
-import { isUnsentHostRequest } from './HostSessions';
+import { HostRequestNotStarted, isUnsentHostRequest } from './HostSessions';
 import { HostStorageClient } from './HostStorageProtocol';
 import type { StorageCategory, StorageClean, StorageCleanItem, StorageHost, StorageScan } from './HostStorageProtocol';
 
@@ -137,7 +137,7 @@ export class HostStorageState {
       }
     } catch (error) {
       if (attempt !== this.attempt) return;
-      if (isUnsentHostRequest(error as Error)) {
+      if (error instanceof HostRequestNotStarted || isUnsentHostRequest(error as Error)) {
         this.cleanNotSent = true;
         this.cleanFailed = false;
         if (epoch !== this.epoch) {

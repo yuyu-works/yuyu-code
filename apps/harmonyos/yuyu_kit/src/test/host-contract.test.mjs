@@ -12,6 +12,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import * as kit from '../main/ets/index.ts';
 import { DEMO_MAC_HOST_ID, DemoHostResponder } from '../../../entry/src/main/ets/state/DemoHostResponder.ts';
+import { needsUnlockedApp } from '../../../entry/src/main/ets/state/AppLockActions.ts';
 import { HostCallError } from '../../../entry/src/main/ets/state/HostSessions.ts';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
 import { mediaBytesToDataUrl } from '../../../entry/src/main/ets/state/MediaProtocol.ts';
@@ -21,7 +22,7 @@ import * as syncText from '../../../entry/src/main/ets/yuyu/YuyuCloudSyncText.ts
 import { yuyuInstanceCopy } from '../../../entry/src/main/ets/yuyu/YuyuInstanceText.ts';
 import { yuyuUiCopy } from '../../../entry/src/main/ets/yuyu/YuyuUiCopy.ts';
 import { controls, load, open, textOn } from './ets-page.mjs';
-import { choicesOf, mismatch, readClientRequests, readHostContract, sampleOf } from './host-contract.mjs';
+import { choicesOf, clientMethodNames, mismatch, readClientRequests, readHostContract, sampleOf } from './host-contract.mjs';
 
 const root = fileURLToPath(new URL('../../../../../', import.meta.url));
 
@@ -44,8 +45,10 @@ const answeredThere = new Set([
   'notifications.set',
 ]);
 
-const requests = ['apps/harmonyos/entry/src/main/ets', 'apps/harmonyos/yuyu_kit/src/main/ets']
-  .flatMap((folder) => readClientRequests(sources(folder, /\.e?ts$/)));
+const mobile = ['apps/harmonyos/entry/src/main/ets', 'apps/harmonyos/yuyu_kit/src/main/ets']
+  .flatMap((folder) => sources(folder, /\.e?ts$/))
+  .filter(({ file }) => !file.endsWith('AppLockActions.ts'));
+const requests = readClientRequests(mobile);
 
 // Requests that differ from the table on purpose.
 const ALLOWED = new Map([
@@ -75,6 +78,112 @@ const NOT_FROM_PHONES = 'browser.handedBack';
 const features = Object.keys(BEHIND_FEATURE);
 const announced = features.filter((feature) => [remoteHost, ...shared].some((source) => source.includes(`'${feature}'`)));
 const waiting = new Set(features.filter((feature) => !announced.includes(feature)).flatMap((feature) => BEHIND_FEATURE[feature]));
+
+// Classify background reads separately from the app's list of actions that need an unlock.
+const READ_ONLY = new Set([
+  'agentInbox.list',
+  'agentProviders.get', 'agentProviders.listAll',
+  'agents.autoCompact', 'agents.check', 'agents.checkUpdates', 'agents.claudeSettings',
+  'agents.detectedPrograms', 'agents.environment', 'agents.lightAgents', 'agents.list',
+  'agents.listSessions', 'agents.options', 'agents.refreshAccount', 'agents.refreshLimits',
+  'artifacts.closeFrame', 'artifacts.comments', 'artifacts.consents', 'artifacts.export', 'artifacts.file',
+  'artifacts.list', 'artifacts.openFrame', 'artifacts.printPdf', 'artifacts.read', 'artifacts.unwatch',
+  'artifacts.versions', 'artifacts.watch',
+  'attachments.held', 'attachments.read',
+  'bots.channelsList', 'bots.checkFolder', 'bots.export', 'bots.get', 'bots.list', 'bots.listTargets',
+  'bots.memoryProposals', 'bots.readAvatar', 'bots.show', 'bots.spaceList', 'bots.workspaceList',
+  'bots.workspaceRead',
+  'browser.screenshot', 'browser.tabs',
+  'commands.list',
+  'computer.status',
+  'devices.ack', 'devices.allowed', 'devices.appearance', 'devices.environment', 'devices.frame',
+  'devices.list', 'devices.screenshot', 'devices.unwatch', 'devices.unwatchList', 'devices.watch',
+  'devices.watchList',
+  'diagnostics.status',
+  'file.archive', 'file.read',
+  'files.list', 'files.listFolder', 'files.read', 'files.search', 'files.unwatch', 'files.watch',
+  'forwards.listPorts', 'forwards.status',
+  'fs.listDir', 'fs.read', 'fs.roots', 'fs.stat',
+  'git.avatarUrl', 'git.branches', 'git.changes', 'git.commit', 'git.currentPullRequest', 'git.fileDiff',
+  'git.issue', 'git.pullRequest', 'git.status', 'git.tools', 'git.unwatch', 'git.watchReferences',
+  'host.info', 'host.load.unwatch', 'host.load.watch', 'host.report',
+  'inbox.status',
+  'market.account', 'market.builtinSkills', 'market.catalog', 'market.checkSkillUpdates',
+  'market.community', 'market.communityInstalled', 'market.communityListing', 'market.communityWorkflow',
+  'market.connections', 'market.detectSignIn', 'market.discoverMcp', 'market.heldKeys', 'market.keys',
+  'market.mcpCalls', 'market.mcpChecks', 'market.mcpInsight', 'market.mcpInstances', 'market.mcpLogs',
+  'market.mcpTerminal', 'market.mcpTerminalBackups', 'market.mcpTerminalDrift', 'market.mcpTerminalOffPlan',
+  'market.mcpTerminalPlan', 'market.mcpToolChanges', 'market.mcpToolDiff', 'market.ownPlugins',
+  'market.previewMcp', 'market.published', 'market.search', 'market.sharedListing', 'market.skillFiles',
+  'market.skillRepository', 'market.skillTerminal', 'market.skills', 'market.versionFiles',
+  'mcp.status',
+  'media.read',
+  'memory.backendStatus', 'memory.get', 'memory.importScan', 'memory.list', 'memory.overview',
+  'memory.query',
+  'notifications.get',
+  'paths.complete', 'paths.drives',
+  'plugins.inspect', 'plugins.linkCard', 'plugins.list', 'plugins.mentionSearch', 'plugins.refs',
+  'plugins.viewData',
+  'projects.list', 'projects.noProject', 'projects.worktreeSettings',
+  'providers.discover', 'providers.get', 'providers.list', 'providers.presets', 'providers.refreshBalance',
+  'providers.syncModels',
+  'remote.activity', 'remote.measureRelays', 'remote.pendingDiscovery', 'remote.status',
+  'remoteDesktop.ack', 'remoteDesktop.close', 'remoteDesktop.pause', 'remoteDesktop.releaseAll',
+  'remoteDesktop.requestKeyframe', 'remoteDesktop.status',
+  'roles.list', 'roles.listEditable',
+  'routines.list', 'routines.runs',
+  'sessions.blob', 'sessions.branches', 'sessions.checkSend', 'sessions.context',
+  'sessions.contextEstimates', 'sessions.delegateAgents', 'sessions.discoverImportable', 'sessions.entry',
+  'sessions.find', 'sessions.idleRelease', 'sessions.list', 'sessions.mcpServers',
+  'sessions.modelRequestRaw', 'sessions.modelRequests', 'sessions.modelRequestsOverview', 'sessions.open',
+  'sessions.outline', 'sessions.outputs', 'sessions.page', 'sessions.refreshModels', 'sessions.requests',
+  'sessions.runningWork', 'sessions.search', 'sessions.show', 'sessions.sideAgents', 'sessions.snapshot',
+  'sessions.summary', 'sessions.taskOutput', 'sessions.unwatch', 'sessions.watch',
+  'settings.get',
+  'sharing.openLink', 'sharing.refresh', 'sharing.status', 'sharing.visitors',
+  'ssh.listForwards', 'ssh.listLeases',
+  'sshVault.discoverConfig', 'sshVault.exportAudit', 'sshVault.get', 'sshVault.queryAudit',
+  'star.state',
+  'storage.scan',
+  'sync.status',
+  'tasks.get', 'tasks.inspectWorktree', 'tasks.list', 'tasks.sessions',
+  'terminals.ack', 'terminals.attach', 'terminals.list',
+  'themes.asset', 'themes.get',
+  'updates.check', 'updates.runningWork', 'updates.status',
+  'usage.externalQuotas', 'usage.refreshExternalQuotas', 'usage.status', 'usage.summary', 'usage.total',
+  'workflows.list', 'workflows.read', 'workflows.settings', 'workflows.suggestionFile',
+  'workflows.suggestions',
+  'worktrees.inspect', 'worktrees.setupLog',
+]);
+
+test('every phone request is either a background read or requires an unlocked app', () => {
+  const known = new Set([...contract.keys(), ...answeredThere, ...Object.values(BEHIND_FEATURE).flat(), 'pairing.rollback']);
+  const methods = clientMethodNames(mobile, known, requests);
+  assert.deepEqual([...methods].filter(method => !READ_ONLY.has(method) && !needsUnlockedApp(method)).sort(), [],
+    'Classify each new host method in READ_ONLY or AppLockActions');
+  assert.deepEqual([...READ_ONLY].filter(needsUnlockedApp), []);
+});
+
+test('the lock inventory includes calls through constants, wrappers and action unions', () => {
+  const source = [
+    "export const SAVE_METHOD = 'tasks.save';",
+    "client.call(wire.request(SAVE_METHOD, {}));",
+    'store.requestHost(id, "host.load.change", params);',
+    "const name = active ? 'projects.hide' : 'projects.show';",
+    "invokeAction(name); // 'projects.ignored'",
+    "  change(method: 'first' | 'second') {",
+    "    return this.request('artifacts.' + method, {});",
+    "  }",
+    "  act(method: 'retry' | 'cancel') {",
+    "    return this.request(`sessions.${method}`, {});",
+    "  }",
+  ].join('\n');
+  const known = new Set(['projects.hide', 'projects.show', 'projects.ignored']);
+  assert.deepEqual([...clientMethodNames([{ file: 'client.ts', source }], known)].sort(), [
+    'artifacts.first', 'artifacts.second', 'host.load.change', 'projects.hide', 'projects.show',
+    'sessions.cancel', 'sessions.retry', 'tasks.save',
+  ]);
+});
 
 const problems = requests.flatMap(({ file, line, method, shapes }) => {
   const at = `${file}:${line} ${method}`;

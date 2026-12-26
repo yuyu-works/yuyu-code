@@ -9,7 +9,7 @@ import { load as loadPluginPage } from '../../../yuyu_kit/src/test/ets-page.mjs'
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { tabComputers } from '../main/ets/yuyu/parity/YuyuComputersModel.ts';
 import * as admin from '../main/ets/state/HostAdminProtocol.ts';
-import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
+import { HostCallError, HostRequestNotStarted, HostSessions } from '../main/ets/state/HostSessions.ts';
 import { parseHostSettings, parseInstalledPlugin, parseRelayRegionSamples } from '../main/ets/state/HostAdminProtocol.ts';
 import { parsePluginSetting } from '../main/ets/state/BotProtocol.ts';
 import { parsePluginSettingsList } from '../main/ets/state/MarketplaceProtocol.ts';
@@ -768,6 +768,37 @@ test('held plugin updates retain desktop review requirements', () => {
   const previous = { ...ordinary, contents: { ...plugin.contents, permissions: ['yuyu.agents.delegate'] } };
   assert.equal(pluginUpdateNeedsComputer(previous), true);
   assert.equal(pluginUpdateNeedsComputer({ ...previous, held: undefined }), false);
+});
+
+test('the app lock stops new host changes and allows background reads', async t => {
+  const sent = [];
+  const reachedTransport = new Error('sent');
+  const client = new HostSessions('mac', 'Mac', async (raw, upload, reply, canSend) => {
+    const { method } = JSON.parse(raw);
+    assert.ok(canSend());
+    sent.push(method);
+    throw reachedTransport;
+  }, () => {});
+  t.after(() => client.close());
+  client.isAppLocked = () => true;
+  for (const method of [
+    'tasks.retry', 'market.addSkill', 'marketplace.setKeys', 'market.connect',
+    'files.copy', 'files.create', 'files.rename', 'files.delete', 'files.upload', 'files.write',
+    'fs.write', 'fs.mkdir', 'fs.rename', 'fs.delete', 'git.push', 'git.commitChanges', 'providers.setKey',
+    'sshVault.setEnabled', 'sshVault.importServers', 'sshVault.upsertServer', 'sshVault.deleteServers',
+    'sshVault.trustHostKeys', 'sshVault.upsertCredential', 'sshVault.deleteCredential',
+    'updates.download', 'updates.restart', 'sessions.prompt', 'sessions.queue', 'terminals.input',
+  ]) {
+    await assert.rejects(client.call(client.wire.request(method)), HostRequestNotStarted, method);
+    assert.equal(client.isAwaited, false, method);
+  }
+  assert.deepEqual(sent, []);
+  const reads = ['notifications.get', 'sessions.list', 'sessions.snapshot', 'files.read', 'git.commit',
+    'sshVault.queryAudit', 'updates.status'];
+  for (const method of reads) {
+    await assert.rejects(client.call(client.wire.request(method)), error => error === reachedTransport, method);
+  }
+  assert.deepEqual(sent, reads);
 });
 
 test('the app lock allows listing plugins but refuses plugin changes and bulk updates', async t => {

@@ -231,7 +231,7 @@ test('AppStore tracks prepared session config updates and cleans up on discard/r
     ...kit, ...requestStore, AttachmentDraft, withSessionChanges, HostCallError, HostSessions,
     ...drafts, PreferencesDraftStorage: class { read() { return ''; } async write() {} },
     normalizeLoadedDraft, SessionSendCoordinator,
-    currentHostStorageScope: () => 'official',
+    currentHostStorageScope: () => 'official', LiveHost: { pairingKey: id => id },
     accountSession: { state: { status: 'signedOut' } }, relayRegions: { setHostRoutePreference() {} },
     deviceInfo: { marketName: 'MatePad Pro', osFullName: 'HarmonyOS' },
     i18n: { System: { getSystemLanguage: () => 'zh-Hans-CN' } },

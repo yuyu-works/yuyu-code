@@ -403,7 +403,7 @@ function transfers() {
     onHostConnectionChange: () => () => {}, hostById: () => ({ platform: 'darwin' }), projectsForHost: () => [],
     hostWriteGuard: () => () => store.allowed, allowed: true, textSizeIndex: 2,
     listProjectFiles: async () => ({ paths: ['sub/file.bin'], truncated: false }),
-    gitChangesDetailed: async () => [],
+    gitChangesDetailed: async () => [], canReadProjectFiles: () => true, watchProjectFiles: () => () => {},
     readProjectFile: async (_, __, path) => ({ path, kind: 'media', mediaSize: 5 }),
     gitFileDiff: async () => null,
   };
@@ -423,7 +423,7 @@ function transfers() {
   const parts = {
     ...kit, ...state, ...drafts, fileExportError, hostFilesCopy, ...load('theme/GitFilesStrings.ets'), ...load('theme/HostAdminStrings.ets'),
     ...load('state/HostFileTransfer.ets', { ...kit, ...state, ...platform, hostFilesCopy }),
-    scaledFont: n => n, LazyForEach() {}, MONO_FONT_FAMILY: 'mono',
+    scaledFont: n => n, LazyForEach() {}, MONO_FONT_FAMILY: 'mono', emptySecuritySnapshot: () => ({ locked: false }),
   };
   const { HostFilesPage } = load('pages/HostFilesPage.ets', parts);
   const { FilePreviewPage } = load('pages/FileEditorPage.ets', parts);

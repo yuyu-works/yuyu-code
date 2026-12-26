@@ -341,6 +341,80 @@ test('a late response cannot send twice or clear a different report while the pa
   assert.equal(calls.length, 1);
 });
 
+test('a reopened preview follows the in-flight report through its receipt', async t => {
+  for (const outcome of ['received', 'refused', 'unknown']) {
+    const { show, env, calls, crashReports } = review(t);
+    const pending = Promise.withResolvers();
+    env.submit = () => pending.promise;
+    const first = show();
+    tap(first, /Script error/);
+    tap(first, /Send report/);
+    first.aboutToDisappear();
+    const next = show();
+    tap(next, /Script error/);
+    assert.match(textOn(next), /Sending report/);
+    assert.doesNotMatch(textOn(next), /may have arrived|I checked my feedback list|Send report/);
+    if (outcome === 'received') pending.resolve('KR-123ABC');
+    else pending.reject(new kit.AccountError(outcome === 'refused' ? 'rate_limited' : 'service'));
+    await settle();
+    assert.equal(calls.length, 1);
+    assert.doesNotMatch(textOn(next), /Sending report|Could not update/);
+    if (outcome === 'received') {
+      assert.match(textOn(next), /App freeze/);
+      assert.doesNotMatch(textOn(next), /Script error|TypeError|may have arrived/);
+      assert.equal(crashReports.list().length, 1);
+    } else if (outcome === 'refused') {
+      assert.match(textOn(next), /Send report/);
+      assert.doesNotMatch(textOn(next), /may have arrived/);
+    } else {
+      assert.match(textOn(next), /I checked my feedback list/);
+      assert.doesNotMatch(textOn(next), /Send report/);
+    }
+  }
+});
+
+test('switching accounts keeps the receipt with the original draft', async t => {
+  const { show, env, crashReports } = review(t);
+  const pending = Promise.withResolvers();
+  env.submit = () => pending.promise;
+  const page = show();
+  tap(page, /Script error/);
+  tap(page, /Send report/);
+  const account = env.accountSession.state;
+  env.accountSession.state = { status: 'signedIn', reading: { account: { id: 'other' } } };
+  env.accountSession.sessionGeneration++;
+  page.contextChanged();
+  pending.reject(new kit.AccountError('rate_limited'));
+  await settle();
+  assert.deepEqual(crashReports.list(), []);
+  assert.doesNotMatch(textOn(page), /Script error|TypeError|Too many reports/);
+  env.accountSession.state = account;
+  env.accountSession.sessionGeneration++;
+  assert.equal(crashReports.list()[0].checkFeedback, false);
+});
+
+test('a refusal while locked updates only the report that was submitted', async t => {
+  const { show, env, crashReports } = review(t);
+  const pending = Promise.withResolvers();
+  env.submit = () => pending.promise;
+  const first = show();
+  tap(first, /Script error/);
+  tap(first, /Send report/);
+  env.securityLock.isLocked = true;
+  env.securityLock.lockCount++;
+  first.contextChanged();
+  pending.reject(new kit.AccountError('rate_limited'));
+  await settle();
+  assert.deepEqual(crashReports.list(), []);
+  assert.doesNotMatch(textOn(first), /Script error|TypeError|feedback/);
+  env.securityLock.isLocked = false;
+  assert.deepEqual(crashReports.list().map(d => [d.kind, d.checkFeedback]), [['script', false], ['freeze', false]]);
+  const next = show();
+  tap(next, /Script error/);
+  assert.match(textOn(next), /Send report/);
+  assert.doesNotMatch(textOn(next), /may have arrived/);
+});
+
 test('internal errors and transport failures never make a draft safe to retry on their own', async t => {
   for (const code of ['service', 'report_unconfirmed']) {
     const { show, env, calls, crashReports } = review(t);

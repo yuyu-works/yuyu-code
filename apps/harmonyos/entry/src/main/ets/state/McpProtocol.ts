@@ -427,8 +427,9 @@ export function buildMcpPreviewParams(text: string): Object {
   return { text };
 }
 
-export function buildMcpStopInstanceParams(instanceId: string, serverId: string): Object {
-  return { serverId, instance: instanceId };
+export function buildMcpStopInstanceParams(instanceId: string, serverId: string, startedAt?: number): Object {
+  if (startedAt === undefined) return { serverId, instance: instanceId };
+  return { serverId, instance: instanceId, startedAt };
 }
 
 export function parseMcpCheck(raw: unknown): McpCheck | null {
