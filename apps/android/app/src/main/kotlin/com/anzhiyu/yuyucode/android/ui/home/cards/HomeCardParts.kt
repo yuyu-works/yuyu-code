@@ -286,8 +286,12 @@ internal fun HomeStackCard(
 }
 
 @Composable
-private fun ShortenArrow(shortened: Boolean) {
-    Box(Modifier.size(30.dp).background(Palette.colors.subtle, CircleShape), contentAlignment = Alignment.Center) {
+private fun ShortenArrow(shortened: Boolean, standalone: Boolean = false) {
+    val colors = Palette.colors
+    val surface = if (standalone) {
+        Modifier.background(colors.card, CircleShape).border(0.5.dp, colors.lineSubtle, CircleShape)
+    } else Modifier.background(colors.subtle, CircleShape)
+    Box(Modifier.size(30.dp).then(surface), contentAlignment = Alignment.Center) {
         YuyuIconView(
             if (shortened) YuyuIcon.ChevronDown else YuyuIcon.ChevronUp,
             size = 15.dp, tint = Palette.colors.ink2,
@@ -303,7 +307,7 @@ internal fun HomeShortenRow(onClick: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(YuyuStrings.t("Show fewer (Home)"), color = Palette.colors.ink3, fontSize = 14.sp)
-        ShortenArrow(false)
+        ShortenArrow(false, standalone = true)
     }
 }
 
