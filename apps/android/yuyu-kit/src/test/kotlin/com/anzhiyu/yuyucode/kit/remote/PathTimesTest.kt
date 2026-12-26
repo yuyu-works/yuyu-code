@@ -104,7 +104,7 @@ class PathTimesTest {
         assertEquals(near, times.shouldCarry(current, listOf(near), pings.backlogMs))
         assertEquals(300.0, times.rtt(current.key))
         pings.ping()
-        now += 700
+        now += 300
         pings.pong(0L)
         assertEquals(0L, pings.backlogMs)
         repeat(4) {
@@ -114,6 +114,26 @@ class PathTimesTest {
             pings.pong(5_000L)
         }
         assertEquals(90.0, times.rtt(current.key))
+    }
+
+    @Test
+    fun `a burst cannot overwrite a trial and a failed capacity estimate expires sooner`() {
+        var now = 0L
+        val times = PathTimes { now }
+        times.answers(near.key, List(20) { if (it % 5 == 0) 630.0 else 230.0 })
+        assertEquals(80.0, times.extraWait(near.key))
+        times.disturbed(near.key)
+        assertEquals(80.0, times.extraWait(near.key))
+        times.carries(near.key, 9_000.0, 8_000.0)
+        times.carries(current.key, 18_000.0)
+        assertFalse(times.mayTry(near.key))
+        now += 600_000
+        assertTrue(times.mayTry(near.key))
+        assertFalse(times.mayTry(current.key))
+        now += 1_200_000
+        assertTrue(times.unsure(near.key))
+        now += 1_800_000
+        assertTrue(times.mayTry(current.key))
     }
 
     @Test

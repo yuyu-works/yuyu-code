@@ -51,6 +51,7 @@ class PathMovesTest {
         var capacity = 0
         var loss = 0
         var trialDelay: Long? = null
+        var loseEvery = 0
 
         /** The computer's end of its last connection. */
         lateinit var end: MemoryTransport
@@ -144,6 +145,40 @@ class PathMovesTest {
         assertTrue(here.pads.size in 1..40)
         assertTrue(there.pads.size in 1..40)
         assertEquals(here.name, path())
+    }
+
+    @Test
+    fun `leaves the shorter path when its separate connection also loses packets`() = onTestClock {
+        trials = true
+        here.ms = 230
+        there.ms = 300
+        here.loseEvery = 7
+        connect()
+        delay(6_000)
+        here.heldUp += 660L
+        delay(12_000)
+        assertEquals(there.name, path())
+        assertTrue(here.pads.size in 1..40)
+        assertTrue(there.pads.size in 1..40)
+    }
+
+    @Test
+    fun `stops asking in the background and uses just the handshake on cellular`() = onTestClock {
+        trials = true
+        here.ms = 250
+        there.ms = 40
+        connect()
+        until { there.pads.isNotEmpty() }
+        channel.setForeground(false)
+        val sent = there.pads.size
+        delay(10_000)
+        assertEquals(sent, there.pads.size)
+        assertEquals(here.name, path())
+        channel.setCellularOnly(true)
+        channel.setForeground(true)
+        delay(1_000)
+        assertEquals(there.name, path())
+        assertEquals(sent, there.pads.size)
     }
 
     @Test
@@ -402,7 +437,8 @@ class PathMovesTest {
                 delay(30_000)
             }
             assertEquals(0, here.heldUp.size)
-            assertEquals(tries, there.dials)
+            // One delay every three pings warrants a comparison, but no move without a clear gain.
+            assertTrue(there.dials > tries)
             assertEquals(here.name, path())
         }
     }
@@ -444,7 +480,10 @@ class PathMovesTest {
             }
             here.ms = 60
             delay(60_000)
-            assertEquals(tries, there.dials, "$traffic after $second s")
+            // Sustained multi-frame messages look like a backlog at an older host. It may check
+            // once during the gap, but cannot move for a delayed ping.
+            if (traffic == Traffic.MESSAGES) assertTrue(there.dials in tries..(tries + 1))
+            else assertEquals(tries, there.dials, "$traffic after $second s")
             assertEquals(here.name, path(), "$traffic after $second s")
         }
     }
@@ -822,7 +861,8 @@ class PathMovesTest {
                     val pad = hello.int("pad") ?: error("Expected a trial")
                     line.pads.add(pad)
                     val cost = if (pad == 1 || line.capacity == 0) 0L else 16_000L / line.capacity
-                    free = maxOf(free, currentTime + line.ms) + cost
+                    val lost = line.loseEvery > 0 && line.pads.size % line.loseEvery == 0
+                    free = maxOf(free, currentTime + line.ms) + cost + (if (lost) line.ms + 200 else 0L)
                     val wait = line.trialDelay ?: (free - currentTime)
                     val text = Base64Url.encode(random.nextBytes(pad)).take(pad)
                     launch {
