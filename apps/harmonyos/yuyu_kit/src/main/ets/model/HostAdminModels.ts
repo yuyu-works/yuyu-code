@@ -1336,6 +1336,7 @@ export interface HostNotificationChoices {
   muted: string[];
   updates?: boolean;
   planLimits?: boolean;
+  subscriptionExpiry?: boolean;
   liveActivityProgress?: boolean;
   tasks?: boolean;
   device?: boolean;
@@ -1358,6 +1359,7 @@ export interface HostNotificationsPatch {
   muted?: string[];
   updates?: boolean;
   planLimits?: boolean;
+  subscriptionExpiry?: boolean;
   liveActivityProgress?: boolean;
   tasks?: boolean;
   device?: boolean;
@@ -1370,6 +1372,7 @@ export type NotificationKindKey =
   | 'routines'
   | 'tasks'
   | 'planLimits'
+  | 'subscriptionExpiry'
   | 'updates'
   | 'device';
 
@@ -1377,6 +1380,7 @@ export function offeredNotificationKinds(choices: HostNotificationChoices): Noti
   const list: NotificationKindKey[] = ['permission', 'turnEnded', 'errors', 'routines'];
   if (choices.tasks !== undefined) list.push('tasks');
   if (choices.planLimits !== undefined) list.push('planLimits');
+  if (choices.subscriptionExpiry !== undefined) list.push('subscriptionExpiry');
   if (choices.updates !== undefined) list.push('updates');
   if (choices.device !== undefined) list.push('device');
   return list;
@@ -1390,6 +1394,7 @@ export function isNotificationKindEnabled(choices: HostNotificationChoices, kind
     case 'routines': return choices.routines;
     case 'tasks': return choices.tasks === true;
     case 'planLimits': return choices.planLimits === true;
+    case 'subscriptionExpiry': return choices.subscriptionExpiry === true;
     case 'updates': return choices.updates === true;
     case 'device': return choices.device === true;
     default: return false;
@@ -1407,6 +1412,7 @@ export function cloneNotificationChoices(src: HostNotificationChoices): HostNoti
     muted: src.muted.slice(),
     updates: src.updates,
     planLimits: src.planLimits,
+    subscriptionExpiry: src.subscriptionExpiry,
     liveActivityProgress: src.liveActivityProgress,
     tasks: src.tasks,
     device: src.device,

@@ -34,6 +34,8 @@ import {
   groupPluginAllowances,
   listPluginPermissions,
   normalizeHostFolderForComparison,
+  cloneNotificationChoices,
+  isNotificationKindEnabled,
   offeredNotificationKinds,
   ownRelayKeyTail,
   ownRelayUrlProblem,
@@ -390,4 +392,15 @@ test('parseInspectedPluginPlan decodes allows and native programs and UI renders
   );
   assert.doesNotMatch(marketProto, /platform:\s*2/);
   assert.doesNotMatch(marketProto, /['"]access['"]/);
+});
+
+test('expiry follows plan limits even when turned off, but is absent on older computers', () => {
+  const base = { muted: [], tasks: true, planLimits: true, updates: true };
+  assert.equal(offeredNotificationKinds(cloneNotificationChoices(base)).includes('subscriptionExpiry'), false);
+  for (const value of [false, true]) {
+    const copy = cloneNotificationChoices({ ...base, subscriptionExpiry: value });
+    assert.deepEqual(offeredNotificationKinds(copy).slice(-3), ['planLimits', 'subscriptionExpiry', 'updates']);
+    assert.equal(isNotificationKindEnabled(copy, 'subscriptionExpiry'), value);
+    assert.equal(isNotificationKindEnabled(copy, 'planLimits'), true);
+  }
 });

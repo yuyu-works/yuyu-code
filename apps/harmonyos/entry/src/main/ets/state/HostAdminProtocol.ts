@@ -1160,6 +1160,7 @@ export function parseHostNotificationsState(raw: unknown): HostNotificationsStat
     muted: strArray(c.muted),
     updates: optBool(c.updates),
     planLimits: optBool(c.planLimits),
+    subscriptionExpiry: optBool(c.subscriptionExpiry),
     liveActivityProgress: optBool(c.liveActivityProgress),
     tasks: optBool(c.tasks),
     device: optBool(c.device),
@@ -1184,6 +1185,7 @@ export function encodeNotificationsPatch(patch: HostNotificationsPatch): WireObj
   if (patch.muted !== undefined) choices.muted = patch.muted;
   if (patch.updates !== undefined) choices.updates = patch.updates;
   if (patch.planLimits !== undefined) choices.planLimits = patch.planLimits;
+  if (patch.subscriptionExpiry !== undefined) choices.subscriptionExpiry = patch.subscriptionExpiry;
   if (patch.liveActivityProgress !== undefined) choices.liveActivityProgress = patch.liveActivityProgress;
   if (patch.tasks !== undefined) choices.tasks = patch.tasks;
   if (patch.device !== undefined) choices.device = patch.device;

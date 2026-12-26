@@ -776,3 +776,25 @@ test('the app lock allows listing plugins but refuses plugin changes and bulk up
   await client.call(wire.applyPluginUpdate('example'));
   assert.deepEqual(sent, ['plugins.list', 'plugins.applyUpdate']);
 });
+
+test('subscription expiry is optional per computer and only a deliberate edit sends it', () => {
+  const one = new LiveSessions('one', 'Mac');
+  const two = new LiveSessions('two', 'Mac');
+  const reply = (wire, request, choices) => wire.receive({ type: 'response', id: request.id, ok: true,
+    result: { choices } }).notificationsState.choices;
+  for (const value of [undefined, null, 'false', 0]) {
+    assert.equal(reply(two, two.getNotifications(), { subscriptionExpiry: value }).subscriptionExpiry, undefined);
+  }
+  const first = reply(one, one.getNotifications(), { planLimits: true, subscriptionExpiry: false });
+  assert.equal(first.subscriptionExpiry, false);
+  assert.equal(reply(two, two.getNotifications(), { subscriptionExpiry: true }).subscriptionExpiry, true);
+  const limit = one.setNotifications({ planLimits: false });
+  assert.deepEqual(limit.params, { choices: { planLimits: false } });
+  assert.equal(reply(one, limit, { planLimits: false, subscriptionExpiry: false }).subscriptionExpiry, false);
+  for (const value of [true, false]) {
+    const update = two.setNotifications({ subscriptionExpiry: value });
+    assert.deepEqual(update.params, { choices: { subscriptionExpiry: value } });
+    assert.equal(reply(two, update, update.params.choices).subscriptionExpiry, value);
+  }
+  assert.equal(first.subscriptionExpiry, false);
+});
