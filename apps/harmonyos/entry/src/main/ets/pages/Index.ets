@@ -232,7 +232,7 @@ import { NewRoutinePage } from './NewRoutinePage';
 import { SubSessionsPage } from '../components/SubagentViews';
 import { NewSubSessionPage } from './NewSubSessionPage';
 import { NewSessionPage } from './NewSessionPage';
-import type { SessionRoleDraft } from '../state/SessionRoles';
+import type { SessionRoleDraft, SessionTrial } from '../state/SessionRoles';
 import { OverviewDetailPage } from './OverviewDetailPage';
 import { OverviewPage } from './OverviewPage';
 import { PairingSheet } from './PairingSheet';
@@ -392,7 +392,6 @@ interface NavRoute extends ReportRoute {
   marketCategory?: MarketplaceCategory;
   marketQuery?: string;
   marketplaceAddress?: string;
-  initialPrompt?: string;
   shareId?: string;
   teamId?: string;
   teamPage?: TeamPageKind;
@@ -455,7 +454,8 @@ struct Index {
   @State computerPickerOpen: boolean = false;
   @State usageRefresh: number = 0;
   @State usageBusy: boolean = false;
-  @State @Watch('cancelWaitingCard') navStack: NavRoute[] = [];
+  @State @Watch('newSessionRoutesChanged') navStack: NavRoute[] = [];
+  private trialRoutes: Map<number, SessionTrial> = new Map();
   @State activeBotHostId: string = '';
   @State activeBotId: string = '';
   @State botCreateTrigger: number = 0;
@@ -1049,6 +1049,21 @@ struct Index {
     });
   }
 
+  newSessionRoutesChanged(): void {
+    this.cancelWaitingCard();
+    // Covering a page or changing panes keeps its route. Only a removed route releases its files.
+    this.trialRoutes.forEach((trial: SessionTrial, id: number): void => {
+      if (this.navStack.some((route: NavRoute): boolean => route.id === id)) return;
+      this.trialRoutes.delete(id);
+      trial.closed = true;
+      trial.changed = undefined;
+      trial.text = '';
+      const box = trial.box;
+      trial.box = undefined;
+      if (box) for (const item of box.items) box.remove(item.key);
+    });
+  }
+
   private openNewSession(
     hostId?: string,
     projectPath?: string | null,
@@ -1060,15 +1075,20 @@ struct Index {
       this.store.openPairingSheet();
       return;
     }
+    const id = this.nextRouteId();
+    const roleDraft: SessionRoleDraft = { owner: this.store.workflowOwner(), revision: this.store.newDraftRevision };
+    if (initialPrompt && !shareId) {
+      roleDraft.trial = { id, text: initialPrompt };
+      this.trialRoutes.set(id, roleDraft.trial);
+    }
     this.pushRoute({
-      id: this.nextRouteId(),
+      id,
       kind: 'create',
-      roleDraft: { owner: this.store.workflowOwner() },
+      roleDraft,
       hostId,
       projectPath: projectPath ?? undefined,
       noProject: projectPath === null,
       workflowId,
-      initialPrompt,
       shareId,
     });
   }
@@ -3030,7 +3050,6 @@ struct Index {
         initialProjectPath: route.projectPath ?? '',
         initialNoProject: route.noProject === true,
         initialWorkflowId: route.workflowId ?? '',
-        initialPrompt: route.initialPrompt ?? '',
         shareId: route.shareId ?? '',
         inbox: this.shareInbox,
         onResumeShare: (id: string, hId?: string, path?: string): void => this.resumeShare(id, hId, path),

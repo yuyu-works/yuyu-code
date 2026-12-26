@@ -108,6 +108,9 @@ function createAppStoreHarness({ deviceId = 'dev-harmony', initialDrafts = {}, o
 
   const persisted = new Map(Object.entries(initialDrafts));
   class PreferencesDraftStorage {
+    async removePrefix(prefix) {
+      for (const key of persisted.keys()) if (key.startsWith(prefix)) persisted.delete(key);
+    }
     read(id) {
       const saved = persisted.get(id);
       return saved === undefined ? '' : (typeof saved === 'string' ? saved : JSON.stringify(saved));
