@@ -41,6 +41,7 @@ import { mebibytes } from './chat-text'
 import { blankMainChat, withReturnedChats } from './moved-chats'
 import type { BotGroups } from './bot-groups'
 import type { RequestLedger } from './request-ledger'
+import { OLDER_REQUESTS } from './request-store'
 import type { BotTargets } from './bot-targets'
 
 // Earlier versions leave out work of an agent whose id they cannot parse, even if the
@@ -240,6 +241,12 @@ export class BotMoves {
     if (!older) throw new HostError('unavailable', 'The work record could not be read. Try again.')
     const requests = new Map(older.requests.map((request) => [request.id, request]))
     for (const r of this.host.requests.values()) if (r.botId === botId) requests.set(r.id, r)
+    if (requests.size > OLDER_REQUESTS && !hostKnownSince(target.version, SINCE_KETTU_0_1_107)) {
+      throw new HostError(
+        'conflict',
+        tYuyu('botMoveHistoryLimit', { host: target.name, limit: OLDER_REQUESTS }),
+      )
+    }
     const unsupported = [...requests.values()].filter(({ agentId }) => {
       const since = READS_AGENT_SINCE[harnessOf(agentId)]
       return (

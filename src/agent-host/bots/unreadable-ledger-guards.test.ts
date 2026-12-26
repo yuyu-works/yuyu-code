@@ -913,6 +913,41 @@ describe('unreadable Bot ledger guards', () => {
       expect(await readFile(notice!.copy, 'utf8')).toContain('bad-b')
     })
 
+    it.each([
+      ['0.2.13', 500, true],
+      ['0.2.13', 501, false],
+      ['0.2.14', 501, true],
+    ] as const)(
+      'checks the history limit on %s before moving %i records',
+      async (version, count, allowed) => {
+        const ids = ['done-job', 'left-worktree']
+        inDatabase((db) => {
+          const insert = db.prepare(
+            `INSERT INTO requests
+            (id, bot_id, task_id, open, archived, created_at, updated_at, outside, json)
+           VALUES (?, ?, ?, 0, 0, ?, ?, 0, ?)`,
+          )
+          db.exec('BEGIN')
+          while (ids.length < count) {
+            const id = 'history-' + ids.length
+            insert.run(id, bot.id, id, clock, clock, JSON.stringify(job(id)))
+            ids.push(id)
+          }
+          db.exec('COMMIT')
+        })
+        destinationVersion = version
+        const m = await start()
+        if (!allowed) {
+          await expect(m.moveHome(bot.id, 'laptop')).rejects.toThrow(/Update .*Laptop.*500/)
+          expect(movedAway).toEqual([])
+          expect(rowText('history-500')).toBeTruthy()
+          return
+        }
+        await m.moveHome(bot.id, 'laptop')
+        expect(movedAway[0]!.requests.map((r) => r.id).sort()).toEqual(ids.sort())
+      },
+    )
+
     it('names work an older destination would leave out before sending the Bot', async () => {
       putRow(
         'plugin-work',

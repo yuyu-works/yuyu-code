@@ -4,6 +4,7 @@
   "routineDispatchCancelled": "Full access was revoked. No work was sent to the other computer.",
   "botMoveBusy": "This Bot is already moving. Try again later.",
   "botMovePending": "“{{name}}” still has pending webhook calls ({{count}}). Let them finish before moving the Bot.",
+  "botMoveHistoryLimit": "Update Kettu on {{host}} before moving. This version keeps only the latest {{limit}} work records across all Bots.",
   "botMoveUpdate": "Update Kettu on {{host}} before moving. It may leave out these work records: {{ids}}.",
   "botMoveUnread": "Kettu can’t read part of {{name}}’s work record, and moving it would lose that part, so it stays on this computer. If a newer version of Kettu wrote it, update Kettu here, then try again.",
   "providers": {
