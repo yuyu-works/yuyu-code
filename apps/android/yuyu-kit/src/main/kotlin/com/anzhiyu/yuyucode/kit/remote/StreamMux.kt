@@ -108,6 +108,7 @@ class MuxStream internal constructor(
     private var _remoteEnded: Boolean = false
     private var _closed: Boolean = false
     private var closeError: HostRpcException? = null
+    internal val finalError: HostRpcException? get() = synchronized(lock) { closeError }
     private val creditWaiters = ArrayList<Continuation<Unit>>()
 
     private val eventChannel = Channel<MuxStreamEvent>(Channel.UNLIMITED)

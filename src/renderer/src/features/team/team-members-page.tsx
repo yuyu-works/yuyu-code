@@ -15,6 +15,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import type {
   TeamEnrollmentRequestView,
+  TeamErrorCode,
   TeamInviteRecord,
   TeamPostRemovalChecklist,
 } from '@shared/teams'
@@ -138,6 +139,31 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
     }
   }
 
+  const approvalError = (req: TeamEnrollmentRequestView, code: TeamErrorCode) => {
+    if (code !== 'member_has_device') return formatTeamError(t, code)
+    const name = personName(
+      t,
+      detail,
+      req.accountId,
+      req.accountName,
+      'teamWorkspace.common.personNew',
+    )
+    const devices = detail.devices.filter(
+      (d) =>
+        !d.revoked &&
+        d.accountId === req.accountId &&
+        (d.kind === 'computer' || d.kind === 'phone'),
+    )
+    const fingerprints = devices
+      .map((d) => d.fingerprint)
+      .filter(Boolean)
+      .join(', ')
+    return t('teamWorkspace.members.memberHasDevice', {
+      name,
+      devices: fingerprints ? ` (${fingerprints})` : '',
+    })
+  }
+
   const handleStartSas = async (req: TeamEnrollmentRequestView) => {
     const api = window.kettu?.teams
     if (!api) return
@@ -145,7 +171,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
     clearNotices()
     try {
       const res = await api.startSasChallenge(teamId, req.requestId)
-      if (!res.ok) setError(formatTeamError(t, res.code))
+      if (!res.ok) setError(approvalError(req, res.code))
     } finally {
       setBusyKey(null)
     }
@@ -194,7 +220,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
       if (!other) {
         setError(
           res.code !== 'sas_mismatch'
-            ? formatTeamError(t, res.code)
+            ? approvalError(req, res.code)
             : method === 'own-sas'
               ? t('teamWorkspace.members.sasMismatchOwn')
               : t('teamWorkspace.members.sasMismatch', { name }),

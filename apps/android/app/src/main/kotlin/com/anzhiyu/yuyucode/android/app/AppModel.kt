@@ -3878,6 +3878,7 @@ class AppModel(val context: Context) {
         newSessionDrafts.store.flush()
         // ProcessLifecycleOwner.onStop 约延迟 700ms 才回调，此时已处深后台：仅维持/更新已启动的保活，不再新起服务
         syncWidgetsAndLiveNotifications(allowKeepAliveStart = false)
+        AppIconSwitcher.onLeftScreen(context)
     }
 
     /** Invoked when the user taps Stop on the background keep-alive notification. */

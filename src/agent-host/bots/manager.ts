@@ -5982,7 +5982,11 @@ export class BotManager {
     if (incomplete) works.push(undefined)
     const kept = {
       turnOrigin: this.workOrigins.originOfWorks(works),
-      keptCeiling: lowestGrantLevel(...works.map((work) => work && this.outsideCeiling(work))),
+      // Whoever asked for it may do less by now than when it began.
+      keptCeiling: lowestGrantLevel(
+        ...works.map((work) => work && this.outsideCeiling(work)),
+        ...works.map((work) => work && this.workLevels.entryCeilingNow(work)),
+      ),
     }
 
     const now = this.now()
