@@ -1553,7 +1553,8 @@ public actor RelayRegionService {
         cloudCandidates.append(region.endpoint)
       }
       if forPairing {
-        let allowRegions = pending || hasRelayToken || (features != nil && !features!.contains(Relay.relayTokensFeature))
+        let allowRegions =
+          pending || hasRelayToken || (features != nil && !features!.contains(Relay.relayTokensFeature))
         if allowRegions {
           let pairingRegions = activeRegionsOrdered(excluding: excluding)
             .filter { ($0.pin == nil || pending || hasRelayToken) && cloudGroupPermitted($0.origin) }
@@ -1818,21 +1819,24 @@ public actor RelayRegionService {
     return (filtered, plan.mode)
   }
 
-  /// Resolves the preferred relay origin scoped to a specific host, returning `nil` whenever the
-  /// active global or per-host preference does not match a healthy available route on THAT host,
-  /// or when following a host's explicit priority policy (which uses tiered priority failover +
-  /// 60s failback instead of single-URL locking).
+  /// Under a host's priority policy a manual pick applies only when comparing a relay of
+  /// the same or lower priority. Initial dialing still follows the host's tier order.
   public func preferredOrigin(
     for hostId: String,
     hostRelay: HostRelay?,
     includeOfficial: Bool,
-    routePreference: RelayRoutePreference = .follow
+    routePreference: RelayRoutePreference = .follow,
+    comparing current: String? = nil
   ) -> String? {
     guard let hostRelay else { return nil }
     let at = now()
     let effective = resolveEffectivePolicy(for: hostId, hostRelay: hostRelay, routePreference: routePreference)
     if routePreference == .follow && effective.hasHostPolicy && effective.mode == .priority {
-      return nil
+      guard let current, case .official = preference,
+        let tier = relayTier(for: current, hostId: hostId, hostRelay: hostRelay, routePreference: routePreference)
+      else { return nil }
+      return rankedEndpoints(for: hostId, hostRelay: hostRelay, includeOfficial: includeOfficial)
+        .first { $0.isPicked && !$0.coolingDown && ($0.tier ?? Int.max) <= tier }?.origin
     }
     let owns = effectiveOwnEndpoints(for: hostId, hostRelay: hostRelay)
     if case .preferOwn(let targetOrigin) = routePreference {
