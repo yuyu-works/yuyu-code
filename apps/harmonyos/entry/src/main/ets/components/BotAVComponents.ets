@@ -470,7 +470,7 @@ export struct BotAVSegmentPreview {
   private HandoffRow(ho: BotHandoffView, group: 'needsYou' | 'running' | 'todayDone') {
     Row({ space: 8 }) {
       if (group === 'needsYou') {
-        Column().width(7).height(7).borderRadius(3.5).backgroundColor(this.palette.attDot);
+        YuyuIcon({ icon: 'alert-circle', iconSize: 13, tint: this.palette.att });
       } else if (group === 'running') {
         TurnDots({
           phase: 'chase',
@@ -538,7 +538,7 @@ export struct BotAVSegmentPreview {
 
         ForEach(this.grantAsks().slice(0, 2), (ask: BotGrantAsk) => {
           Row({ space: 8 }) {
-            Column().width(7).height(7).borderRadius(3.5).backgroundColor(this.palette.attDot);
+            YuyuIcon({ icon: ask.ssh !== undefined ? 'server' : 'shield', iconSize: 13, tint: this.palette.att });
             Text(ask.ssh !== undefined
               ? `${botV2Strings(this.lang).sshAccessAskTitle}: ${ask.ssh.alias}`
               : (ask.projectName ?? ask.hostName))
@@ -559,7 +559,7 @@ export struct BotAVSegmentPreview {
 
         ForEach(this.channelReplies().slice(0, 2), (rep: BotChannelReplyWait) => {
           Row({ space: 8 }) {
-            Column().width(7).height(7).borderRadius(3.5).backgroundColor(this.palette.attDot);
+            YuyuIcon({ icon: 'reply', iconSize: 13, tint: this.palette.att });
             Text(rep.chatTitle.length > 0 ? rep.chatTitle : botV2Strings(this.lang).replyAwaitingReview)
               .fontSize(scaledFont(13.5, this.store.textSizeIndex))
               .fontWeight(FontWeight.Medium)
@@ -578,7 +578,7 @@ export struct BotAVSegmentPreview {
 
         ForEach(this.taskSections().needsYou.slice(0, 2), (req: BotRequest) => {
           Row({ space: 8 }) {
-            Column().width(7).height(7).borderRadius(3.5).backgroundColor(this.palette.attDot);
+            YuyuIcon({ icon: 'alert-circle', iconSize: 13, tint: this.palette.att });
             Column({ space: 1 }) {
               Text(req.title.length > 0 ? req.title : req.projectName)
                 .fontSize(scaledFont(13.5, this.store.textSizeIndex))
@@ -1007,11 +1007,13 @@ export struct BotStatusCapsuleButton {
           .fontColor(this.palette.warning)
           .maxLines(1);
       } else if (this.waitingCount > 0) {
-        Column().width(7).height(7).borderRadius(3.5).backgroundColor(this.palette.attDot);
         Text(String(this.waitingCount))
-          .fontSize(scaledFont(12.5, this.textSizeIndex))
+          .fontSize(scaledFont(12, this.textSizeIndex))
           .fontWeight(FontWeight.Bold)
-          .fontColor(this.palette.att);
+          .fontColor(this.palette.att)
+          .padding({ left: 6.5, right: 6.5, top: 1.5, bottom: 1.5 })
+          .backgroundColor(this.palette.attTint)
+          .borderRadius(999);
         YuyuIcon({ icon: 'more', iconSize: 15, tint: this.palette.ink });
       } else if (this.activeCount > 0) {
         TurnDots({
@@ -1325,7 +1327,7 @@ export struct BotChatSwitcherSheet {
         } else if (this.sessionFor(chat)?.phase === 'background') {
           BackgroundDots({ palette: this.palette });
         } else if (this.sessionFor(chat)?.phase === 'needs_you' || (this.sessionFor(chat)?.pendingRequestCount ?? 0) > 0) {
-          Column().width(8).height(8).borderRadius(4).backgroundColor(this.palette.attDot);
+          YuyuIcon({ icon: 'alert-circle', iconSize: 14, tint: this.palette.att });
         } else if (chat.kind === 'channel') {
           YuyuIcon({ icon: chat.channel?.direct === true ? 'user' : 'users', iconSize: 14, tint: this.palette.ink2 });
         } else if (isBotDefaultChat(this.bot, chat)) {

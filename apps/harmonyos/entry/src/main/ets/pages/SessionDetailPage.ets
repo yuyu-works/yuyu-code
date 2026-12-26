@@ -2814,6 +2814,7 @@ export struct SessionDetailPage {
               textSizeIndex: this.store.textSizeIndex,
               isDark: this.isDark,
               hideReplyInstead: this.isBotWorkSession(),
+              inBotWorkSession: this.isBotWorkSession(),
               onReplyInstead: (): void => { this.suppressedDockSignature = this.dockSignature(); },
               onAnswered: (): void => { this.suppressedDockSignature = ''; },
               onOpenArtifactLink: (rawUrl: string): void => { void this.openArtifactLink(rawUrl); },

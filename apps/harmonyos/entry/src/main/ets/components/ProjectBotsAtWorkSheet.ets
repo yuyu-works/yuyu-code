@@ -135,7 +135,14 @@ export struct ProjectBotsAtWorkSheet {
                       if (item.session.phase === 'running') {
                         TurnDots({ phase: 'chase', color: this.palette.online, dotGridSize: 10, reduceMotion: this.store.reduceMotion });
                       } else if (item.session.phase === 'needs_you') {
-                        Column().width(7).height(7).borderRadius(3.5).backgroundColor(this.palette.attDot);
+                        Text(botV2Strings(this.lang).waitingForYou)
+                          .fontSize(scaledFont(10.5, this.store.textSizeIndex))
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(this.palette.att)
+                          .padding({ left: 6, right: 6, top: 1.5, bottom: 1.5 })
+                          .backgroundColor(this.palette.attTint)
+                          .borderRadius(999)
+                          .maxLines(1);
                       }
                       Blank();
                       Text(relativeTimeText(item.session.updatedAt, this.lang))

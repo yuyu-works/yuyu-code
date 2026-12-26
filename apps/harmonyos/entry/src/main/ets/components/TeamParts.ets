@@ -19,12 +19,19 @@ export struct TeamGroupTitle {
   build() {
     Row({ space: 6 }) {
       if (this.hasDot) {
-        Circle().width(7).height(7).fill(this.palette.attDot);
+        Text(this.title)
+          .fontSize(scaledFont(12.5, this.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.att)
+          .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+          .backgroundColor(this.palette.attTint)
+          .borderRadius(999);
+      } else {
+        Text(this.title)
+          .fontSize(scaledFont(13.5, this.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.ink3);
       }
-      Text(this.title)
-        .fontSize(scaledFont(13.5, this.textSizeIndex))
-        .fontWeight(FontWeight.Medium)
-        .fontColor(this.palette.ink3);
       if (this.count > 0) {
         Text(String(this.count))
           .fontSize(scaledFont(13, this.textSizeIndex))

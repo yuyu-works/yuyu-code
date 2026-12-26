@@ -629,13 +629,6 @@ export struct RemoteAccessPage {
     }
   }
 
-  private entryDotColor(entry: RelayChainEntry): string {
-    if (!entry.enabled || entry.lockedReason !== null) return this.palette.faint;
-    if (entry.connected) return this.palette.online;
-    if (entry.failed) return this.palette.danger;
-    return this.palette.warning;
-  }
-
   private entryDisplayTitle(entry: RelayChainEntry): string {
     const c = relayComboStrings(this.strings.language);
     if (entry.kind === 'official') return c.officialTitle;
@@ -673,6 +666,10 @@ export struct RemoteAccessPage {
         const onlineText = c.officialRegionsOnline.replace('%d', String(entry.connectedRegionCount));
         return entry.bestRtt !== null ? `${onlineText} · ${entry.bestRtt} ms` : onlineText;
       }
+      if (entry.enabled) {
+        const stateLabel = entry.connected ? c.ownConnected : (entry.connecting ? c.ownConnecting : c.ownDisconnected);
+        return `${c.officialDescPro} · ${stateLabel}`;
+      }
       return c.officialDescPro;
     }
     if (entry.kind === 'community') {
@@ -681,6 +678,10 @@ export struct RemoteAccessPage {
       if (entry.connected && entry.connectedRegionCount > 0) {
         const onlineText = c.communityRegionsOnline.replace('%d', String(entry.connectedRegionCount));
         return entry.bestRtt !== null ? `${onlineText} · ${entry.bestRtt} ms` : onlineText;
+      }
+      if (entry.enabled) {
+        const stateLabel = entry.connected ? c.ownConnected : (entry.connecting ? c.ownConnecting : c.ownDisconnected);
+        return `${c.communityDesc} · ${stateLabel}`;
       }
       return c.communityDesc;
     }
@@ -1113,26 +1114,82 @@ export struct RemoteAccessPage {
     return this.strings.raNoRelayWarnBody.replace('{count}', String(warning.deviceCount));
   }
 
-  private officialStatusDotColor(): string {
+  private relayStateLabel(enabled: boolean, state: string, hasError: boolean = false): string {
+    const c = relayComboStrings(this.strings.language);
+    if (!enabled) return c.ownDisconnected;
+    if (state === 'connected' || state === 'ready' || state === 'running') {
+      return this.strings.connStatusConnected;
+    }
+    if (hasError || state === 'error' || state === 'unreachable' || state === 'failed' ||
+      state === 'refused' || state === 'retrying') {
+      return this.strings.connStatusUnreachable;
+    }
+    if (state === 'connecting' || state === 'starting' || state === 'conflict') {
+      return this.strings.connReconnecting;
+    }
+    return c.ownDisconnected;
+  }
+
+  private officialStatusLabel(): string {
+    return this.relayStateLabel(this.isOfficialEnabled(), this.status()?.officialState ?? 'off');
+  }
+
+  private officialStatusInk(): string {
     const st = this.status()?.officialState ?? 'off';
-    if (!this.isOfficialEnabled()) return this.palette.faint;
-    if (st === 'connected' || st === 'ready' || st === 'running') return this.palette.online;
+    if (!this.isOfficialEnabled()) return this.palette.ink3;
+    if (st === 'connected' || st === 'ready' || st === 'running') return this.palette.success;
     if (st === 'error' || st === 'unreachable' || st === 'failed' || st === 'refused' || st === 'retrying') {
       return this.palette.danger;
     }
-    return this.palette.warning;
+    if (st === 'connecting' || st === 'starting' || st === 'conflict') return this.palette.warning;
+    return this.palette.ink3;
   }
 
-  private ownStatusDotColor(): string {
+  private officialStatusTint(): string {
+    const st = this.status()?.officialState ?? 'off';
+    if (!this.isOfficialEnabled()) return this.palette.subtle;
+    if (st === 'connected' || st === 'ready' || st === 'running') return this.palette.successTint;
+    if (st === 'error' || st === 'unreachable' || st === 'failed' || st === 'refused' || st === 'retrying') {
+      return this.palette.dangerTint;
+    }
+    if (st === 'connecting' || st === 'starting' || st === 'conflict') return this.palette.warningTint;
+    return this.palette.subtle;
+  }
+
+  private ownStatusLabel(): string {
     const own = this.status()?.ownRelay;
-    if (!this.isOwnConfigured() || !this.isOwnEnabled()) return this.palette.faint;
-    if (own?.state === 'connected' || own?.state === 'ready' || own?.state === 'running') return this.palette.online;
+    const hasError = own?.error !== undefined && own.error.length > 0;
+    return this.relayStateLabel(this.isOwnConfigured() && this.isOwnEnabled(), own?.state ?? 'off', hasError);
+  }
+
+  private ownStatusInk(): string {
+    const own = this.status()?.ownRelay;
+    if (!this.isOwnConfigured() || !this.isOwnEnabled()) return this.palette.ink3;
+    if (own?.state === 'connected' || own?.state === 'ready' || own?.state === 'running') return this.palette.success;
     if (own?.state === 'error' || own?.state === 'unreachable' || own?.state === 'failed' ||
       own?.state === 'refused' || own?.state === 'retrying' ||
       (own?.error !== undefined && own.error.length > 0)) {
       return this.palette.danger;
     }
-    return this.palette.warning;
+    if (own?.state === 'connecting' || own?.state === 'starting' || own?.state === 'conflict') {
+      return this.palette.warning;
+    }
+    return this.palette.ink3;
+  }
+
+  private ownStatusTint(): string {
+    const own = this.status()?.ownRelay;
+    if (!this.isOwnConfigured() || !this.isOwnEnabled()) return this.palette.subtle;
+    if (own?.state === 'connected' || own?.state === 'ready' || own?.state === 'running') return this.palette.successTint;
+    if (own?.state === 'error' || own?.state === 'unreachable' || own?.state === 'failed' ||
+      own?.state === 'refused' || own?.state === 'retrying' ||
+      (own?.error !== undefined && own.error.length > 0)) {
+      return this.palette.dangerTint;
+    }
+    if (own?.state === 'connecting' || own?.state === 'starting' || own?.state === 'conflict') {
+      return this.palette.warningTint;
+    }
+    return this.palette.subtle;
   }
 
   private regionStatusInk(region: RemoteOfficialRegionItem): string {
@@ -1371,17 +1428,19 @@ export struct RemoteAccessPage {
                 } else {
                 // Official relay row
                 Row({ space: 12 }) {
-                  Column()
-                    .width(8)
-                    .height(8)
-                    .borderRadius(4)
-                    .backgroundColor(this.officialStatusDotColor());
                   Column({ space: 2 }) {
                     Row({ space: 6 }) {
                       Text(this.strings.raOfficialRelayTitle)
                         .fontSize(scaledFont(15.5, this.store.textSizeIndex))
                         .fontWeight(FontWeight.Medium)
                         .fontColor(this.palette.ink);
+                      Text(this.officialStatusLabel())
+                        .fontSize(scaledFont(11, this.store.textSizeIndex))
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(this.officialStatusInk())
+                        .padding({ left: 6.5, right: 6.5, top: 1.5, bottom: 1.5 })
+                        .backgroundColor(this.officialStatusTint())
+                        .borderRadius(999);
                       if (this.activeRouteKind() === 'relay') {
                         Text(providersThemesStrings(this.strings.language).remoteUsedByThisDevice)
                           .fontSize(scaledFont(10.5, this.store.textSizeIndex))
@@ -1509,17 +1568,21 @@ export struct RemoteAccessPage {
                 // Own relay row
                 Column({ space: 8 }) {
                   Row({ space: 12 }) {
-                    Column()
-                      .width(8)
-                      .height(8)
-                      .borderRadius(4)
-                      .backgroundColor(this.ownStatusDotColor());
                     Column({ space: 2 }) {
                       Row({ space: 6 }) {
                         Text(this.strings.raOwnRelayTitle)
                           .fontSize(scaledFont(15.5, this.store.textSizeIndex))
                           .fontWeight(FontWeight.Medium)
                           .fontColor(this.palette.ink);
+                        if (this.isOwnConfigured()) {
+                          Text(this.ownStatusLabel())
+                            .fontSize(scaledFont(11, this.store.textSizeIndex))
+                            .fontWeight(FontWeight.Medium)
+                            .fontColor(this.ownStatusInk())
+                            .padding({ left: 6.5, right: 6.5, top: 1.5, bottom: 1.5 })
+                            .backgroundColor(this.ownStatusTint())
+                            .borderRadius(999);
+                        }
                         if (this.activeRouteKind() === 'own-relay') {
                           Text(providersThemesStrings(this.strings.language).remoteUsedByThisDevice)
                             .fontSize(scaledFont(10.5, this.store.textSizeIndex))
@@ -1620,24 +1683,22 @@ export struct RemoteAccessPage {
                 // Read-only discoverable indicator (can only be changed locally on the host computer)
                 Column({ space: 4 }) {
                   Row({ space: 12 }) {
-                    Column()
-                      .width(8)
-                      .height(8)
-                      .borderRadius(4)
-                      .backgroundColor(
-                        this.discoverableStatus().active && this.discoverableStatus().enabled
-                          ? this.palette.online
-                          : this.palette.faint,
-                      );
                     Text(this.strings.raDiscoverableLabel)
                       .fontSize(scaledFont(15.5, this.store.textSizeIndex))
                       .fontWeight(FontWeight.Medium)
                       .fontColor(this.palette.ink)
                       .layoutWeight(1);
                     Text(this.discoverableValueLabel())
-                      .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                      .fontSize(scaledFont(12, this.store.textSizeIndex))
                       .fontWeight(FontWeight.Medium)
-                      .fontColor(this.discoverableValueColor());
+                      .fontColor(this.discoverableValueColor())
+                      .padding({ left: 8, right: 8, top: 2.5, bottom: 2.5 })
+                      .backgroundColor(
+                        this.discoverableStatus().active && this.discoverableStatus().enabled
+                          ? this.palette.successTint
+                          : this.palette.subtle,
+                      )
+                      .borderRadius(999);
                   }
                   .width('100%')
                   .alignItems(VerticalAlign.Center);
@@ -1646,7 +1707,6 @@ export struct RemoteAccessPage {
                     .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                     .lineHeight(scaledFont(18, this.store.textSizeIndex))
                     .fontColor(this.palette.ink3)
-                    .padding({ left: 20 })
                     .width('100%');
                 }
                 .width('100%')
@@ -2498,9 +2558,9 @@ export struct RemoteAccessPage {
   private MultiRelaySlotRow(entry: RelayChainEntry, index: number, total: number) {
     Column({ space: 6 }) {
       Row({ space: 10 }) {
-        // Priority rank badge + status dot
-        Column({ space: 4 }) {
-          if (entry.rank !== null) {
+        // Priority rank badge (enabled slots show rank; disabled/unranked slots show no dot)
+        if (entry.rank !== null) {
+          Column({ space: 4 }) {
             Text(`#${entry.rank}`)
               .fontSize(scaledFont(11, this.store.textSizeIndex))
               .fontWeight(FontWeight.Bold)
@@ -2509,16 +2569,10 @@ export struct RemoteAccessPage {
               .padding({ left: 5, right: 5, top: 1, bottom: 1 })
               .backgroundColor(this.palette.controlTint)
               .borderRadius(6);
-          } else {
-            Column()
-              .width(8)
-              .height(8)
-              .borderRadius(4)
-              .backgroundColor(this.entryDotColor(entry));
           }
+          .alignItems(HorizontalAlign.Center)
+          .width(26);
         }
-        .alignItems(HorizontalAlign.Center)
-        .width(26);
 
         // Title, tier badge, and subtitle
         Column({ space: 3 }) {

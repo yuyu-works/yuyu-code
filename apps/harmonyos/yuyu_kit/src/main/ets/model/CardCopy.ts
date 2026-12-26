@@ -28,6 +28,7 @@ export const BOT_TOOLS_FOLD_LIMIT: number = 6;
 
 export interface ApprovalCardCopy {
   workEditContentMissing: string;
+  workEditContentMissingInSession: string;
   botChangeUnlistedWarning: string;
   botChangeBefore: string;
   botChangeNow: string;
@@ -64,6 +65,7 @@ export interface ApprovalCardCopy {
 
 const EN_COPY: ApprovalCardCopy = {
   workEditContentMissing: 'The computer did not send the edit details. Open the session to review.',
+  workEditContentMissingInSession: 'Edit details are not shown.',
   botChangeUnlistedWarning: 'Some changes cannot be fully shown on this phone. Review on your computer.',
   botChangeBefore: 'Before',
   botChangeNow: 'Now',
@@ -100,6 +102,7 @@ const EN_COPY: ApprovalCardCopy = {
 
 const ZH_COPY: ApprovalCardCopy = {
   workEditContentMissing: '电脑没有把改动内容发过来，打开会话看。',
+  workEditContentMissingInSession: '看不到改动内容。',
   botChangeUnlistedWarning: '部分改动在手机上显示不全，请在电脑上查看。',
   botChangeBefore: '原来',
   botChangeNow: '现在',
