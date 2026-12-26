@@ -19,7 +19,7 @@ import type { Live } from '../sessions/live'
 import type { InstalledBotChannel } from '../plugins/service'
 import type { RoutinesManager } from '../routines/manager'
 import type { RoutineClock } from '../routines/scheduler'
-import { FakeAppServer, turn } from '../testing/fake-app-server'
+import { FakeAppServer, threadResponse, turn } from '../testing/fake-app-server'
 import { startTestHost, type TestHost } from '../testing/harness'
 
 vi.setConfig({ testTimeout: 60_000 })
@@ -1073,7 +1073,7 @@ describe('Bot Routine permissions after an Overview answer (#1361)', () => {
         sessionId,
         content: [{ type: 'text', text: 'I will take this' }],
       })
-      await h.sandboxOf('I will take this', sessionId)
+      expect(await h.sandboxOf('I will take this', sessionId)).toBe('dangerFullAccess')
       h.server.notify('turn/completed', {
         threadId,
         turn: turn(h.turns.get(threadId)!, 'completed'),
@@ -1082,7 +1082,11 @@ describe('Bot Routine permissions after an Overview answer (#1361)', () => {
     }
     const next = await reopen()
     const options = await answer(next)
-    if (how === 'mode') expect(options.mode).toBe('workspace-write')
+    expect(options).toEqual(
+      how === 'mode'
+        ? { sandbox: 'workspaceWrite', mode: 'workspace-write' }
+        : { sandbox: 'dangerFullAccess', mode: 'agent-full-access' },
+    )
     expect(await approval(next)).toBe('asked')
   })
 
@@ -1091,6 +1095,66 @@ describe('Bot Routine permissions after an Overview answer (#1361)', () => {
     const next = await reopen()
     await answer(next)
     expect(await approval(next, 'rm -rf build')).toBe('asked')
+  })
+
+  it.each(['commands', 'lowered'])('keeps command confirmations after reopening (%s)', async (state) => {
+    const { h, routineId, reopen, answer, approval } = await scheduled(state === 'lowered')
+    if (state === 'lowered') {
+      await h.window.request('routines.update', { routineId, changes: { botFullAccess: false } })
+    }
+    const next = await reopen()
+    expect(await answer(next)).toEqual({ sandbox: 'workspaceWrite', mode: 'workspace-write' })
+    expect(await approval(next, 'rm -rf build')).toBe('asked')
+  })
+
+  it.each(['disabled', 'lowered', 'project'])('stops a running continuation when access changes (%s)', async (change) => {
+    const { botId, sessionId, threadId, routineId, reopen, answer, approval } = await scheduled(true, change !== 'project')
+    const next = await reopen()
+    expect(await answer(next)).toEqual({ sandbox: 'dangerFullAccess', mode: 'agent-full-access' })
+    const turnId = next.turns.get(threadId)
+    if (change === 'project') {
+      await next.bots.update(botId, { grants: [] })
+    } else {
+      await next.window.request('routines.update', {
+        routineId,
+        changes: change === 'disabled' ? { enabled: false } : { botFullAccess: false },
+      })
+    }
+    expect(next.server.sent('turn/interrupt')).toContainEqual(expect.objectContaining({ threadId, turnId }))
+    await vi.waitFor(() => expect(next.sessions.summary(sessionId).status).toBe('ready'))
+    await next.sessions.sendFromKettu(sessionId, 'Next report', undefined, { source: 'agent' })
+    expect(await next.sandboxOf('Next report', sessionId)).toBe(change === 'lowered' ? 'workspaceWrite' : 'readOnly')
+    expect(await approval(next, change === 'lowered' ? 'rm -rf build' : 'git fetch')).toBe('asked')
+  })
+
+  it.each(['live', 'reopened'])('checks the mode delivered to a workflow follow-up (%s)', async (state) => {
+    const { h, sessionId, reopen, approval } = await scheduled()
+    const next = state === 'live' ? h : await reopen()
+    // A fresh server starts numbering at one again. Keep the resumed run's thread distinct.
+    let threads = 0
+    if (state === 'reopened') next.server.on('thread/start', () => threadResponse(`step-${++threads}`))
+    const step = await next.sessions.createStep({
+      agentId: 'codex',
+      projectPath: next.host.project,
+      worktree: null,
+      prepare: false,
+      options: {},
+      prompt: 'Check the latest report',
+      title: 'Review',
+      task: { taskId: 'workflow', stepId: 'review', roundId: 'round' },
+    })
+    await next.sandboxOf('Check the latest report', step.id)
+    expect(next.sessions.turnOrigin(step.id)).toBe('unattended')
+    const sent = await next.inside.artifactService.sessionTools.call(
+      { sessionId: step.id, project: next.host.project },
+      'send_message',
+      { id: sessionId, text: 'Refresh the report' },
+    )
+    expect(sent.isError, sent.content[0]?.text).toBeFalsy()
+    const sandbox = await next.sandboxOf('Refresh the report', sessionId)
+    expect(next.inside.sessions.live.get(sessionId)!.record.received).toBe('unattended')
+    expect(sandbox).toBe('readOnly')
+    expect(await approval(next)).toBe('asked')
   })
 
   it('checks the current permission even if the host has kept the run open', async () => {
@@ -1157,7 +1221,7 @@ describe('Bot Routine permissions after an Overview answer (#1361)', () => {
     delete h.inside.sessions.live.get(sessionId)!.record.routineRunHold
     await h.window.request('sessions.pin', { sessionId, pinned: true })
     const next = await reopen()
-    await answer(next)
+    expect(await answer(next)).toEqual({ sandbox: 'dangerFullAccess', mode: 'agent-full-access' })
     expect(await approval(next)).toBe('asked')
   })
 
