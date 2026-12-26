@@ -1403,7 +1403,7 @@ for (const [scenario, controller, demoted, modern, expected] of [
 // Replace only the system pasteboard. The lane still encodes and decodes each control message.
 async function clipboardLane(t, choices, clipboard = true) {
   const f = await binary(t, choices);
-  f.control('session.ready', { mode: 'control', activeDisplayIndex: 0, clipboard });
+  f.control('session.ready', { mode: 'control', activeDisplayIndex: 0, displays, clipboard });
   f.video(1);
   f.presented();
   f.paste = (text, shareable = true, platform = 'darwin') =>
@@ -1593,4 +1593,72 @@ test('an unfinished phone write cannot turn a paste into a shortcut', async t =>
   f.paste('new');
   await setImmediate();
   assert.equal(f.actions().at(-1).event?.code, 'KeyV');
+});
+
+const enterKey = { kind: 'key', action: 'press', code: 'Enter' };
+const keyEvent = (code, action) => ({ kind: 'key', action, code });
+const buttonEvent = action => ({ kind: 'mouseButton', action, button: 'left' });
+
+async function heldPaste(t, size = 50000) {
+  const f = await clipboardLane(t);
+  const sent = Promise.withResolvers();
+  f.hold = sent.promise;
+  f.paste('a'.repeat(size));
+  await setImmediate();
+  assert.deepEqual(f.actions().map(m => m.part), [0]);
+  f.resume = async () => { sent.resolve(); await setImmediate(); };
+  return f;
+}
+
+test('releasing the keyboard preserves a paste and keeps Enter behind all five parts', async t => {
+  const f = await heldPaste(t);
+  f.viewer.release();
+  f.viewer.input(enterKey);
+  await f.resume();
+  assert.deepEqual(f.actions().map(m => m.part ?? m.event.code), [0, 1, 2, 3, 4, 'Enter']);
+});
+
+test('release drops waiting key and mouse downs without dropping the paste or a press', async t => {
+  const f = await heldPaste(t);
+  f.viewer.input(keyEvent('KeyA', 'down'));
+  f.viewer.input(buttonEvent('down'));
+  f.viewer.input(enterKey);
+  f.viewer.release();
+  await f.resume();
+  assert.deepEqual(f.actions().filter(m => m.event).map(m => m.event), [enterKey]);
+  assert.equal(f.actions().filter(m => m.type === 'clipboard').length, 5);
+});
+
+for (const end of ['view', 'local display change', 'remote display change', 'close']) {
+  test('a paste stops at the first part on ' + end, async t => {
+    const f = await heldPaste(t);
+    f.viewer.input(enterKey);
+    if (end === 'view') f.viewer.setMode('view');
+    else if (end === 'close') f.viewer.close('paused');
+    else {
+      if (end === 'local display change') f.viewer.selectDisplay(1);
+      f.control('displays.changed', { activeDisplayIndex: 1, displays });
+      f.video(2, 1);
+      f.presented();
+      assert.equal(f.state.phase, 'live');
+    }
+    await f.resume();
+    assert.deepEqual(f.actions().map(m => m.part), [0]);
+  });
+}
+
+test('a display change preserves an incoming copy and the shared text', async t => {
+  const f = await clipboardLane(t);
+  f.receive(1, 0, 2, 'first');
+  f.viewer.selectDisplay(1);
+  f.control('displays.changed', { activeDisplayIndex: 1, displays });
+  f.receive(1, 1, 2, 'second');
+  await setImmediate();
+  assert.deepEqual(f.writes, ['firstsecond']);
+  f.control('displays.changed', { activeDisplayIndex: 0, displays });
+  f.video(2);
+  f.presented();
+  f.paste('firstsecond');
+  await setImmediate();
+  assert.equal(f.actions()[0].event?.code, 'KeyV');
 });

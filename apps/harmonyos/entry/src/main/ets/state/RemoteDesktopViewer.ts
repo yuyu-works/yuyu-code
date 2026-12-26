@@ -8,6 +8,7 @@ import type {
   ViewerNetwork, DataLaneRoute, RdNode, DesktopEnd, DesktopConnection, DesktopEvent, RemoteDesktopBinarySession, RemoteDesktopInputEvent,
   RemoteDesktopMode, RemoteDesktopOpenParams, RemoteDesktopQuality, RemoteDesktopVideoPacket,
 } from '../../../../../yuyu_kit/src/main/ets/index';
+import { RemoteDesktopPasteQueue } from './RemoteDesktopPasteQueue';
 import { toolbarMacro, toolbarText } from './RemoteDesktopToolbarInput';
 
 // All times come from the same monotonic clock, including replies to earlier heartbeats.
@@ -206,8 +207,7 @@ export class RemoteDesktopViewer {
   private clipboardRevision = 0;
   private waitingText?: string;
   private writing = false;
-  private inputGeneration = 0;
-  private pasting?: Promise<void>;
+  private pasting?: RemoteDesktopPasteQueue;
   private legacy = false;
   private modern = false;
   private replacing = false;
@@ -706,7 +706,7 @@ export class RemoteDesktopViewer {
   }
 
   private cancelPaste(): void {
-    this.inputGeneration++;
+    this.pasting?.clear();
     this.pasting = undefined;
   }
 
@@ -742,50 +742,58 @@ export class RemoteDesktopViewer {
   // Start the read in the button tap, even if another paste still has parts to send.
   paste(platform: string, read: DesktopPasteReader): void {
     if (!this.canInput()) return;
-    const held = read();
-    const before = this.pasting;
-    const generation = this.inputGeneration;
-    const current = (): boolean => generation === this.inputGeneration && this.canInput();
-    const run = async (): Promise<void> => {
-      if (before) await before;
-      const data = await held;
-      if (!data || !current()) return;
-      const session = this.binary;
-      const paste = this.clipboard.paste(data.text, !!session && this.sharesClipboard && data.shareable);
-      if (paste === 'long') {
-        this.output.clipboardNotice('tooLong');
-      } else if (paste === 'shortcut') {
-        await this.writeInput(toolbarMacro(platform, 'KeyV'));
-      } else if (paste === 'type') {
-        for (const event of toolbarText(data.text)) {
-          if (!current()) return;
-          await this.writeInput(event);
+    const queue = this.pasting ?? new RemoteDesktopPasteQueue();
+    queue.paste(platform, read());
+    if (this.pasting) return;
+    this.pasting = queue;
+    this.send(this.drainPaste(queue));
+  }
+
+  private async drainPaste(queue: RemoteDesktopPasteQueue): Promise<void> {
+    const current = (): boolean => this.pasting === queue && this.canInput();
+    try {
+      while (current()) {
+        const next = queue.next();
+        if (!next) break;
+        if (next.kind !== 'paste') {
+          await this.writeInput(next);
+          continue;
         }
-      } else if (session) {
-        this.resetClipboard();
-        const revision = this.clipboardRevision;
-        for (const part of paste) {
-          if (!current()) return;
-          await session.clipboard(part);
-        }
-        if (current() && revision === this.clipboardRevision) this.clipboard.took(data.text);
+        const data = await next.held;
+        if (data && current()) await this.sendPaste(next.platform, data, current);
       }
-    };
-    const work = run();
-    this.pasting = work;
-    this.send(work.finally(() => { if (this.pasting === work) this.pasting = undefined; }));
+    } finally {
+      if (this.pasting === queue) this.pasting = undefined;
+    }
+  }
+
+  private async sendPaste(platform: string, data: DesktopPaste, current: () => boolean): Promise<void> {
+    const session = this.binary;
+    const paste = this.clipboard.paste(data.text, !!session && this.sharesClipboard && data.shareable);
+    if (paste === 'long') {
+      this.output.clipboardNotice('tooLong');
+    } else if (paste === 'shortcut') {
+      await this.writeInput(toolbarMacro(platform, 'KeyV'));
+    } else if (paste === 'type') {
+      for (const event of toolbarText(data.text)) {
+        if (!current()) return;
+        await this.writeInput(event);
+      }
+    } else if (session) {
+      this.resetClipboard();
+      const revision = this.clipboardRevision;
+      for (const part of paste) {
+        if (!current()) return;
+        await session.clipboard(part);
+      }
+      if (current() && revision === this.clipboardRevision) this.clipboard.took(data.text);
+    }
   }
 
   input(event: RemoteDesktopInputEvent): void {
     if (!this.canInput()) return;
-    if (!this.pasting) {
-      this.send(this.writeInput(event));
-      return;
-    }
-    const generation = this.inputGeneration;
-    this.send(this.pasting.then(async () => {
-      if (generation === this.inputGeneration && this.canInput()) await this.writeInput(event);
-    }));
+    if (this.pasting) this.pasting.input(event);
+    else this.send(this.writeInput(event));
   }
 
   private async writeInput(event: RemoteDesktopInputEvent): Promise<void> {
@@ -797,7 +805,7 @@ export class RemoteDesktopViewer {
   }
 
   release(): void {
-    this.cancelPaste();
+    this.pasting?.release();
     if (this.closed || !this.state.control) return;
     if (this.binary) this.send(this.binary.releaseAll());
     else if (this.legacy && this.id) {
@@ -839,6 +847,7 @@ export class RemoteDesktopViewer {
 
   // A packet is not proof of presentation. Only the new decoder or JPEG surface can resume input.
   private changeDisplay(index: number): void {
+    this.cancelPaste();
     this.selecting = undefined;
     this.choices.screen = index;
     this.state.screen = index;
@@ -890,6 +899,7 @@ export class RemoteDesktopViewer {
 
   close(reason: DesktopIssue): void {
     if (this.closed) return;
+    this.cancelPaste();
     this.release();
     this.closed = true;
     this.resetClipboard();
