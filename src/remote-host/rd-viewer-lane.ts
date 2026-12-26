@@ -14,10 +14,12 @@ import {
   type RemoteDesktopVideoPacket,
   type RemoteDesktopViewerToHostControl,
 } from '@shared/remote-desktop'
+import { CursorGate, InputCopies } from '@shared/remote-desktop-copies'
+import type { CursorState } from '@shared/remote-desktop-cursor'
 import { MoveWriter } from '@shared/remote-desktop-moves'
 import { remoteDesktopClosedFor } from '@shared/remote-desktop-comeback'
 import type { MuxStream } from '@shared/remote/stream-mux'
-import { MEDIA_CHANNEL, type MediaConnection, type BackReason } from './rd-media/line'
+import { MEDIA_CHANNEL, systemClock, type MediaConnection, type BackReason } from './rd-media/line'
 import { MediaViewer } from './rd-media/viewer'
 import { mediaRoute } from './rd-media-route'
 import type { ClientDataLane } from './data-lane'
@@ -45,6 +47,8 @@ export class HostViewer {
   private over = false
   private readonly ending = new AbortController()
   private readonly media?: MediaViewer
+  private readonly inputs?: InputCopies
+  private readonly cursors?: CursorGate
   private readingVideo = false
   private switched?: () => void
   private back?: (reason: BackReason) => void
@@ -65,7 +69,14 @@ export class HostViewer {
       mediaRoute(lane.routeKind) &&
       lane.welcome?.features.includes(REMOTE_DESKTOP_MEDIA_FEATURE)
     ) {
+      this.inputs = new InputCopies(systemClock, (data) => this.media?.sendSide(data))
+      this.cursors = new CursorGate()
       this.media = new MediaViewer({
+        open: () => this.inputs?.setOpen(true),
+        side: (data) => {
+          const cursor = this.cursors?.copy(data)
+          if (cursor && !this.over) this.showCursor(cursor)
+        },
         show: (packet) => {
           // MediaViewer.video delivers synchronously. Only the track can show a picture outside it.
           if (!this.readingVideo && this.switched) {
@@ -75,7 +86,10 @@ export class HostViewer {
           }
           this.events.packet(packet)
         },
-        back: (reason) => this.back?.(reason),
+        back: (reason) => {
+          this.inputs?.setOpen(false)
+          this.back?.(reason)
+        },
       })
     }
   }
@@ -196,7 +210,7 @@ export class HostViewer {
       return
     }
     if (this.control.closed) return
-    this.moves.control(this.control, message)
+    this.moves.control(this.control, this.inputs?.take(message) ?? message)
   }
 
   /** Whether the host has read all that was written here before, asked `within` milliseconds. */
@@ -219,6 +233,7 @@ export class HostViewer {
     if (this.over) return
     this.over = true
     this.ending.abort()
+    this.inputs?.setOpen(false)
     this.media?.close()
     this.back?.('closed')
     this.moves.clear()
@@ -232,7 +247,23 @@ export class HostViewer {
     if (message.type === 'session.pong' && message.id <= FIRST_BARRIER) {
       return this.barriers.get(message.id)?.()
     }
+    if (message.type === 'cursor.image') this.cursors?.image(message.id)
+    if (message.type === 'cursor.state' && this.cursors) {
+      if (this.cursors.reliable(message)) this.showCursor(message)
+      return
+    }
     this.events.control(message)
+  }
+
+  private showCursor({ x, y, visible, shape, image }: CursorState): void {
+    this.events.control({
+      type: 'cursor.state',
+      x,
+      y,
+      visible,
+      shape,
+      ...(image !== undefined ? { image } : {}),
+    })
   }
 
   private end(error?: PortError): void {

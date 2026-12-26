@@ -7,10 +7,9 @@ import {
 } from '@shared/remote-desktop'
 import { MediaHost } from './host'
 import { decodeFeedback, type Feedback } from './feedback'
-import { decodeShard, MTU, PING, SIDE } from './packet'
+import { decodeShard, MTU, SIDE } from './packet'
 import { MediaViewer } from './viewer'
-import type { MediaConnection, MediaClock } from './line'
-import { clock, signals } from './testing'
+import { clock, path, signals } from './testing'
 
 function packet(
   kind: RemoteDesktopFrameKind,
@@ -29,99 +28,6 @@ function packet(
     timestampUs: 0,
     payload: new Uint8Array(size).fill(seq),
   }
-}
-
-function path(timer: MediaClock) {
-  const sdp =
-    'v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:v\r\na=rtpmap:96 H264/90000\r\n'
-  let seed = 77
-  const link = {
-    loss: 0.1,
-    dropPictures: false,
-    dropReports: false,
-    sent: 0,
-    pictures: 0,
-    reports: 0,
-    closed: 0,
-  }
-  const tracks: Track[] = []
-  class Track {
-    open = () => {}
-    closed = () => {}
-    message: (p: Buffer) => void = () => {}
-    onOpen(fn: () => void) {
-      this.open = fn
-    }
-    onClosed(fn: () => void) {
-      this.closed = fn
-    }
-    onMessage(fn: (p: Buffer) => void) {
-      this.message = fn
-    }
-    onError() {}
-    isOpen() {
-      return false
-    }
-    close() {
-      link.closed++
-    }
-    sendMessageBinary(p: Buffer) {
-      const feedback = this === tracks[0]
-      link.sent++
-      if (feedback) link.reports++
-      else if (p[12] !== PING) link.pictures++
-      seed = (Math.imul(1664525, seed) + 1013904223) >>> 0
-      if (
-        seed / 2 ** 32 >= link.loss &&
-        !(feedback ? link.dropReports : link.dropPictures && p[12] !== PING)
-      ) {
-        timer.after(115, () => {
-          // A full outage also cuts packets still in flight.
-          if (link.loss < 1) tracks[feedback ? 1 : 0].message(p)
-        })
-      }
-      return true
-    }
-  }
-  class Peer {
-    track = new Track()
-    description: (sdp: string, kind: string) => void = () => {}
-    incoming: (t: Track) => void = () => {}
-    constructor() {
-      tracks.push(this.track)
-    }
-    onLocalCandidate() {}
-    onStateChange() {}
-    onIceStateChange() {}
-    onLocalDescription(fn: typeof this.description) {
-      this.description = fn
-    }
-    onTrack(fn: typeof this.incoming) {
-      this.incoming = fn
-    }
-    addTrack() {
-      return this.track
-    }
-    setLocalDescription() {
-      this.description(sdp, 'offer')
-    }
-    setRemoteDescription(_: string, kind: string) {
-      if (kind === 'offer') {
-        this.incoming(this.track)
-        this.description(sdp, 'answer')
-        this.track.open()
-      } else this.track.open()
-    }
-    close() {}
-  }
-  const peers = {
-    Video: class {
-      addH264Codec() {}
-      addSSRC() {}
-    },
-    PeerConnection: Peer,
-  } as unknown as MediaConnection['peers']
-  return { link, tracks, peers }
 }
 
 function setup(initial = 0) {

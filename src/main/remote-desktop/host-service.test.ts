@@ -4,7 +4,7 @@ import { mkdtemp, rm, stat } from 'node:fs/promises'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { ComputerHold } from '@shared/computer-use'
 import { portError } from '@shared/hosts-text'
 import { type NativePluginRunState } from '@shared/native-plugins'
@@ -49,6 +49,10 @@ import {
 import { remoteDesktopClosedFor } from '@shared/remote-desktop-comeback'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import { DataLaneRouter } from '../../remote-host/data-lane'
+import { bridgeRemoteDesktopDataLane } from '../../remote-host/device-remote-desktop'
+import { MEDIA_CHANNEL } from '../../remote-host/rd-media/line'
+import { clock, path, signals } from '../../remote-host/rd-media/testing'
+import { HostViewer, type ViewerLane } from '../../remote-host/rd-viewer-lane'
 import { spawnManagedNativeProcess, type ManagedNativeProcess } from '../native-plugins/host'
 import {
   RemoteDesktopHostService,
@@ -7155,4 +7159,210 @@ describe('media controls on the video port', () => {
       }
     },
   )
+})
+
+describe('input and cursor copies across the desktop bridge', () => {
+  const key = { type: 'input', event: { kind: 'key', action: 'press', code: 'Enter' } } as const
+  const down = {
+    type: 'input',
+    event: { kind: 'mouseButton', action: 'down', button: 'left' },
+  } as const
+  const up = { type: 'input', event: { ...down.event, action: 'up' } } as const
+  const cursor = { type: 'cursor.state', x: 0.1, y: 0.2, visible: true, shape: 'arrow' } as const
+  const encode = encodeRemoteDesktopControlMessage
+
+  async function setup(mode: 'control' | 'view' = 'control', rpc = false) {
+    const bridge = new MockPluginBridge()
+    bridge.state.capabilities = ['video.rate', 'cursor.image']
+    const paste = Promise.withResolvers<void>()
+    const writing = Promise.withResolvers<void>()
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'win32',
+      program: '/mock/bin',
+      bridge,
+      getSettings: () => ({
+        ...DEFAULT_REMOTE_DESKTOP_SETTINGS,
+        enabled: true,
+        shareClipboard: true,
+        autoLockOnDisconnect: false,
+      }),
+      clipboard: {
+        read: async () => ({ kind: 'none' }),
+        write: () => {
+          writing.resolve()
+          return paste.promise
+        },
+      },
+    })
+    const caller = { deviceId: 'paired', deviceName: 'Viewer', via: 'p2p', role: 'owner' } as const
+    const params = { mode, clipboard: true, cursorImages: true }
+    let id = 'rd_copies'
+    if (rpc) {
+      const port = createMemoryPortPair()
+      service.connectRemotePort(caller, port.host)
+      const result = await port.rpc('remoteDesktop.open', params)
+      id = (result as { viewerId: string }).viewerId
+    }
+    const { timer, advance } = clock()
+    const connection = { peers: path(timer).peers, stun: [] }
+    const router = new DataLaneRouter()
+    const off = bridgeRemoteDesktopDataLane(
+      router,
+      async ({ channel, meta }) => {
+        const { client, host } = createMemoryPortPair()
+        return {
+          ...client,
+          onMessage(listener) {
+            client.onMessage(listener)
+            service.connectDataLanePort(caller, channel, meta, host)
+          },
+        }
+      },
+      () => {},
+      undefined,
+      () => connection,
+    )
+    const control = signals()
+    const video = signals()
+    let media = signals()
+    const lane: ViewerLane = {
+      routeKind: 'p2p',
+      closed: false,
+      welcome: { features: ['remote-desktop-media'] },
+      answers: async () => true,
+      async openStream(target, meta) {
+        if (target.kind !== 'plugin') throw new Error('Unexpected target')
+        const pair =
+          target.channel === MEDIA_CHANNEL
+            ? media
+            : target.channel === 'rd/control'
+              ? control
+              : video
+        await router.dispatch({
+          streamId: 1,
+          initWindow: 262_144,
+          device: { id: caller.deviceId, name: caller.deviceName, kind: 'desktop' } as PairedDevice,
+          via: 'direct',
+          acceptVia: 'p2p',
+          target,
+          meta,
+          accept: () => pair.host as unknown as MuxStream,
+          reject: (error) => {
+            throw new Error(error?.message)
+          },
+        })
+        return pair.viewer as unknown as MuxStream
+      },
+    }
+    const shown: RemoteDesktopHostToViewerControl[] = []
+    const viewer = new HostViewer(
+      id,
+      lane,
+      {
+        control: (m) => shown.push(m),
+        warn: (message) => {
+          throw new Error(message)
+        },
+        packet() {},
+        closed() {},
+      },
+      connection,
+    )
+    onTestFinished(async () => {
+      paste.resolve()
+      viewer.close()
+      off()
+      await service.dispose()
+    })
+
+    let stalled = true
+    const pending: (() => void)[] = []
+    const outbound: Uint8Array[] = []
+    const inbound: Uint8Array[] = []
+    function write(to: typeof control.host, log: Uint8Array[], data: Uint8Array) {
+      log.push(data)
+      if (!stalled) {
+        to.push(data)
+        return Promise.resolve()
+      }
+      return new Promise<void>((resolve) =>
+        pending.push(() => {
+          to.push(data)
+          resolve()
+        }),
+      )
+    }
+    control.viewer.write = (data) => write(control.host, outbound, data)
+    control.host.write = (data) => write(control.viewer, inbound, data)
+    function resume() {
+      stalled = false
+      for (const deliver of pending.splice(0)) deliver()
+    }
+    await viewer.openControl(params, viewer.signal)
+    await viewer.openVideo(viewer.signal)
+    resume()
+    const capture = bridge.viewerHandles.get(id)!
+    inbound.length = 0
+    shown.length = 0
+
+    async function connect() {
+      const network = path(timer)
+      network.link.loss = 0
+      connection.peers = network.peers
+      media = signals()
+      const from = capture.sentControls.length
+      const back = viewer.openMedia(() => {})
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      expect(network.tracks).toHaveLength(2)
+      advance(115)
+      expect(capture.sentControls.slice(from)).toContainEqual(
+        expect.objectContaining({ type: 'video.rate', bitrateBps: expect.any(Number) }),
+      )
+      return async () => {
+        await media.host.cancel()
+        expect(await back).toBe('closed')
+      }
+    }
+    return {
+      viewer,
+      service,
+      capture,
+      control,
+      connect,
+      inbound,
+      outbound,
+      shown,
+      resume,
+      paste,
+      writing,
+      stall: () => {
+        stalled = true
+      },
+      deliver: () => advance(115),
+      inputs: () => capture.sentControls.filter((m) => m.type === 'input'),
+    }
+  }
+
+  it('keeps both control directions byte-identical until the first media open', async () => {
+    const s = await setup()
+    const messages = [
+      { type: 'input', event: { kind: 'mouseMove', x: 0.3, y: 0.7 } },
+      down,
+      up,
+      key,
+      { type: 'input', event: { kind: 'wheel', deltaX: 1, deltaY: 2 } },
+      { type: 'input', event: { kind: 'text', text: 'abc' } },
+      { type: 'input.releaseAll' },
+      { type: 'video.ack', seq: 12 },
+    ] as const
+    for (const m of messages) s.viewer.write(m)
+    s.capture.emitControl(cursor)
+    expect(s.outbound).toEqual(messages.map((m) => encode(m)))
+    expect(s.inbound).toEqual([encode(cursor)])
+    expect(s.shown).toEqual([cursor])
+    await s.connect()
+    s.viewer.write(key)
+    expect(s.outbound.at(-1)).toEqual(encode({ ...key, n: 1 }))
+  })
 })
