@@ -6,7 +6,7 @@ import { attachmentsReady } from '../main/ets/state/AttachmentDraft.ts';
 import { openApp } from './app-store.mjs';
 
 const { NewSessionPage } = load('pages/NewSessionPage.ets', {
-  ...kit, NEW_SESSION_DRAFT: 'new-session', attachmentsReady,
+  ...kit, NEW_SESSION_DRAFT: 'new-session', attachmentsReady, ATTACHMENT_COUNT: 10,
 });
 
 function workflowPage() {
@@ -44,4 +44,30 @@ test('a workflow receipt only clears its own version of the draft', async () => 
     assert.equal(store.draftText(key), edit === 'unchanged' ? '' : edit === 'typed again' ? 'first' : 'later', edit);
     store.flushDraft(key);
   }
+});
+
+test('a workflow requires a current project and leaves existing attachments for the user to remove', async () => {
+  for (const change of ['attachment', 'none', 'unselected', 'missing', 'stale']) {
+    const { page, store, requests, finish } = workflowPage();
+    if (change === 'attachment') store.newTiles = [{ key: 'file', record: { id: 'f' } }];
+    if (change === 'none') page.noProject = true;
+    if (change === 'unselected') page.projectPath = null;
+    if (change === 'missing') page.projectMissingOnSwitch = true;
+    if (change === 'stale') page.projectPath = '/gone';
+    finish();
+    await page.start();
+    assert.equal(requests.length, 0, change);
+    assert.equal(page.canStartWorkflow(), false);
+    if (change === 'attachment') assert.equal(store.newTiles[0].key, 'file');
+  }
+});
+
+test('switching to workflows blocks even a late file picker tap', async () => {
+  const { page, store } = workflowPage();
+  store.canUpload = () => true;
+  page.modeTab = 'session';
+  assert.equal(page.canAttach(), true);
+  page.modeTab = 'workflow';
+  assert.equal(page.canAttach(), false);
+  await page.pickAttachment('files');
 });

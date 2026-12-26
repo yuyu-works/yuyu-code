@@ -542,7 +542,7 @@ export struct NewSessionPage {
   }
 
   private canAttach(): boolean {
-    return !this.starting && this.host() !== undefined &&
+    return this.modeTab !== 'workflow' && !this.starting && this.host() !== undefined &&
       this.tiles().length < ATTACHMENT_COUNT && this.store.canUpload(this.hostId);
   }
 
@@ -564,6 +564,7 @@ export struct NewSessionPage {
   }
 
   private async pickAttachment(source: AttachmentSource): Promise<void> {
+    if (!this.canAttach()) return;
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
     try {
       await this.store.pickFiles(this.draftId(), this.hostId, source, context, this.strings.language);
@@ -1075,6 +1076,12 @@ export struct NewSessionPage {
 
   // MARK: - Start Session / Workflow Task
 
+  private canStartWorkflow(): boolean {
+    const project = this.project();
+    return project !== undefined && project.path.trim().length > 0 && project.path === this.projectPath &&
+      this.tiles().length === 0 && this.prompt.trim().length > 0 && this.selectedWorkflow() !== undefined;
+  }
+
   private async start(): Promise<void> {
     if (this.shareId && (!this.visible || !this.optionsReady || !this.shareCurrent() || !this.project() ||
       this.modeTab !== 'session' || this.hostId !== this.initialHostId || this.projectPath !== this.initialProjectPath)) return;
@@ -1082,7 +1089,7 @@ export struct NewSessionPage {
       (!this.prompt.trim() && this.tiles().length === 0)) return;
     const host = this.host();
     if (host === undefined || this.agentId.length === 0) return;
-    if (this.modeTab === 'workflow' ? this.selectedWorkflow() === undefined || !this.prompt.trim() : this.hasNoModelSources()) return;
+    if (this.modeTab === 'workflow' ? !this.canStartWorkflow() : this.hasNoModelSources()) return;
     this.starting = true;
     this.failed = false;
     this.shareWriteFailed = false;
@@ -1564,7 +1571,7 @@ export struct NewSessionPage {
           editor: this.editor,
           text: this.prompt,
           enabledState: (!this.shareId || (this.optionsReady && !!this.project())) && this.host() !== undefined && this.agentId.length > 0 &&
-            (this.modeTab === 'workflow' ? this.selectedWorkflow() !== undefined && this.prompt.trim().length > 0
+            (this.modeTab === 'workflow' ? this.canStartWorkflow()
               : !this.hasNoModelSources()) &&
             (this.prompt.trim().length > 0 || this.tiles().length > 0),
           items: this.tiles(),
@@ -1572,6 +1579,7 @@ export struct NewSessionPage {
           readUnsupported: this.store.draftImageUnsupported[this.hostId] === true,
           readDraftImage: (host: string, id: string, open: () => boolean): Promise<string | undefined> =>
             this.store.readDraftImage(this.draftId(), host, id, open),
+          workflowMode: this.modeTab === 'workflow',
           canAttach: this.canAttach(),
           onRemoveAttachment: (key: string): void => {
             this.failed = false;
@@ -1643,7 +1651,7 @@ export struct NewSessionPage {
         onPickAttachment: (source: AttachmentSource): void => { void this.pickAttachment(source); },
         onInsertMention: (): void => this.insertMentionTrigger(),
         onInsertSlash: (): void => this.insertSlashTrigger(),
-        card: this.card,
+        card: this.modeTab === 'workflow' && this.card === 'commands' ? 'none' : this.card,
         geometry: this.geometry,
         palette: this.palette,
         strings: this.strings,
