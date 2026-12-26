@@ -513,7 +513,7 @@ import {
 } from './remote-resume'
 import { projectRequestForClient } from './client-requests'
 import { botChangeError, assertBotAgentUsable, highPlanUsage } from './agent-checks'
-import { remoteToolEntryToSnapshot, parseRemoteToolDelivery } from './remote-work'
+import { remoteToolEntryToSnapshot, sendRemoteWork } from './remote-work'
 import { ChatCards } from './chat-cards'
 import { MainTurns } from './main-turns'
 import {
@@ -521,7 +521,6 @@ import {
   webhookFields,
   withWebhookFields,
   type RoutedWebhookCall,
-  hostOutdated,
   isHostOutdated,
   inTurn,
   webhookRefusal,
@@ -15692,22 +15691,13 @@ export class BotManager {
             : { delivered: 'queued' }
         }
       } else {
-        const res = await this.callRemote({
-          kind: 'send_session',
-          hostId: request.targetHostId,
-          sessionId: request.sessionId,
+        delivery = await sendRemoteWork(
+          (call) => this.callRemote(call),
+          request.targetHostId,
+          request.sessionId,
           text,
-          ...(options.from ? { from: options.from } : {}),
-          ...(options.now ? { now: true } : {}),
-        })
-        if (!res.ok) {
-          // Not a conflict: trying again changes nothing until that computer is updated.
-          if (res.code === 'outdated') throw hostOutdated(res.message)
-          if (res.code === 'forbidden') throw new HostError('forbidden', res.message)
-          const data = res.code === 'offline' ? { reason: 'host_offline' } : undefined
-          throw new HostError('conflict', res.message, data)
-        }
-        delivery = parseRemoteToolDelivery(res.data, options.now === true)
+          options,
+        )
       }
     } catch (error) {
       if (this.canRollbackReworkRearm(request, snapshot, { clearArchived: false })) {
