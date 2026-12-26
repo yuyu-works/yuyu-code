@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// Plan quota: how the shares read and in which order, a card an account with a row a window, and
 /// the sources the computers read beside their agents.
@@ -375,6 +375,7 @@ final class QuotaFrames {
 }
 
 extension EnvironmentValues {
+  @Entry var quotaCurrencySymbols = UsageCurrencySymbols()
   @Entry var quotaFrames = QuotaFrames()
 }
 
@@ -444,6 +445,7 @@ private struct QuotaHead<Mark: View>: View {
 }
 
 private struct QuotaCardView: View {
+  @Environment(\.quotaCurrencySymbols) private var currencySymbols
   let card: QuotaCard
   let now: Double
   let displayMode: PlanLimitDisplayMode
@@ -565,7 +567,7 @@ private struct QuotaCardView: View {
     let showLabel = !label.isEmpty && (card.card.balances.count > 1 || credits.label != "Balance")
     let noteParts = [showLabel ? label : nil, credits.expiryNote(now: now)].compactMap { $0 }
     return QuotaLine(
-      title: Text(verbatim: UsageFormat.balance(credits.amount, credits.currency)),
+      title: Text(verbatim: UsageFormat.balance(credits.amount, credits.currency, symbols: currencySymbols)),
       note: noteParts.isEmpty
         ? Text("Used-up windows draw from credits first")
         : Text(verbatim: noteParts.joined(separator: " · "))
@@ -624,6 +626,7 @@ private struct QuotaButton: View {
 /// A window: its length, what it does next and its share over a bar as wide as the card, with
 /// where its time stands marked on it. A tap says when it resets and where it heads.
 struct QuotaWindowRow: View {
+  @Environment(\.quotaCurrencySymbols) private var currencySymbols
   let window: QuotaWindow
   let scope: String?
   let now: Double
@@ -659,7 +662,7 @@ struct QuotaWindowRow: View {
   }
 
   private var spoken: String {
-    var parts = [displayMode.spokenPercent(share), Self.status(window, now: now)]
+    var parts = [displayMode.spokenPercent(share), Self.status(window, now: now, symbols: currencySymbols)]
     if open {
       if let pace { parts.append(pace) }
       if let resetsAt = window.resetsAt { parts.append(String(localized: "resets \(Self.moment(resetsAt, now: now))")) }
@@ -668,7 +671,7 @@ struct QuotaWindowRow: View {
   }
 
   @ViewBuilder private var head: some View {
-    let status = Text(verbatim: Self.status(window, now: now))
+    let status = Text(verbatim: Self.status(window, now: now, symbols: currencySymbols))
       .font(Typography.scaled(13.5, relativeTo: .footnote)).foregroundStyle(statusInk)
     let name = Text(verbatim: Self.name(window.limit))
     let percent = Text(verbatim: "\(share)%").fontWeight(idle ? .regular : .semibold)
@@ -776,11 +779,11 @@ struct QuotaWindowRow: View {
     }
   }
 
-  static func status(_ window: QuotaWindow, now: Double) -> String {
+  static func status(_ window: QuotaWindow, now: Double, symbols: UsageCurrencySymbols) -> String {
     switch window.status {
     case .idle: String(localized: "Not started")
     case .covered(let credits): credits ? String(localized: "Using credits") : String(localized: "Using extra usage")
-    case .amount(let amount): Self.amount(amount)
+    case .amount(let amount): Self.amount(amount, symbols: symbols)
     case .back(let at?): String(localized: "Back in \(UsageFormat.left(at - now))")
     case .back: String(localized: "Used up")
     case .runsOut(let at): String(localized: "Est. runs out in \(UsageFormat.left(at - now))")
@@ -790,13 +793,12 @@ struct QuotaWindowRow: View {
   }
 
   /// "$12.40 / $50", "120 / 500 credits".
-  private static func amount(_ amount: PlanLimit.Amount) -> String {
+  private static func amount(_ amount: PlanLimit.Amount, symbols: UsageCurrencySymbols) -> String {
     let unit = amount.unit.trimmingCharacters(in: .whitespaces)
     let code = unit.uppercased()
     if code.count == 3, Locale.commonISOCurrencyCodes.contains(code) {
       func money(_ value: Double) -> String {
-        value.formatted(
-          .currency(code: code).presentation(.narrow).precision(.fractionLength(value == value.rounded() ? 0 : 2)))
+        symbols.amount(value, code, digits: value == value.rounded() ? 0 : 2)
       }
       return "\(money(amount.used)) / \(money(amount.total))"
     }
@@ -896,6 +898,7 @@ struct QuotaWaiting: View {
 
 /// A provider or a plugin with plan windows or money of its own.
 private struct QuotaSourceView: View {
+  @Environment(\.quotaCurrencySymbols) private var currencySymbols
   let source: QuotaSource
   let now: Double
   let displayMode: PlanLimitDisplayMode
@@ -939,7 +942,7 @@ private struct QuotaSourceView: View {
         let base = label.isEmpty ? ProviderBalance.localizedLabel("Prepaid balance") : label
         let note = balance.expiryNote(now: now).map { "\(base) · \($0)" } ?? base
         QuotaLine(
-          title: Text("\(UsageFormat.balance(balance.amount, balance.currency)) left"),
+          title: Text("\(UsageFormat.balance(balance.amount, balance.currency, symbols: currencySymbols)) left"),
           note: Text(verbatim: note),
           bare: groups.isEmpty && index == 0
         ) { EmptyView() }
@@ -990,6 +993,7 @@ private struct QuotaSourceView: View {
 
 /// An account or a provider that reports only the money left with it.
 private struct QuotaMoneyView: View {
+  @Environment(\.quotaCurrencySymbols) private var currencySymbols
   let card: QuotaCard
   let now: Double
   let open: () -> Void
@@ -1005,7 +1009,7 @@ private struct QuotaMoneyView: View {
         let base = label.isEmpty ? ProviderBalance.localizedLabel("Prepaid balance") : label
         let note = balance.expiryNote(now: now).map { "\(base) · \($0)" } ?? base
         QuotaLine(
-          title: Text("\(UsageFormat.balance(balance.amount, balance.currency)) left"),
+          title: Text("\(UsageFormat.balance(balance.amount, balance.currency, symbols: currencySymbols)) left"),
           note: Text(verbatim: note), bare: index == 0
         ) { EmptyView() }
       }

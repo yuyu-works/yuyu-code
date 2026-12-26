@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// What a Bot does now, as its row says it: a word in front when there is one to say, then the
 /// thing it is about.
@@ -109,6 +109,7 @@ struct HomeBotRow: View {
     }
     .buttonStyle(RowPressStyle())
     .accessibilityElement(children: .combine)
+    .accessibilityValue(Text("Assistant", tableName: "Yuyu"), isEnabled: item.isPersonal)
     .overlay(alignment: .bottomTrailing) {
       if chats > 1 {
         Button {
@@ -149,18 +150,6 @@ struct HomeBotRow: View {
       fallbackName: bot.name, showStatusDot: false
     )
     .faceRow(FaceFlight.key(host, bot.id))
-    .overlay(alignment: .topLeading) {
-      if item.isPersonal {
-        Image(icon: .sparkles)
-          .font(Typography.icon(10, .semibold))
-          .foregroundStyle(.white)
-          .frame(width: 18, height: 18)
-          .background(Palette.control, in: Circle())
-          .overlay(Circle().stroke(Palette.app, lineWidth: 1.5))
-          .offset(x: -4, y: -4)
-          .accessibilityLabel(Text("Assistant", tableName: "Yuyu"))
-      }
-    }
   }
 
   private func word(_ state: HomeBotLine.State) -> Text? {

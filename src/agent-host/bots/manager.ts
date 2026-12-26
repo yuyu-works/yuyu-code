@@ -148,7 +148,6 @@ import {
   type BotChannelView,
   type BotChanges,
   type BotCheckFolderResult,
-  type BotCreatedBy,
   type BotDeliverable,
   type BotDeliverableArtifactType,
   type BotDraft,
@@ -157,7 +156,6 @@ import {
   type BotGrant,
   type BotGrantLevel,
   type BotGrantRef,
-  type BotHostProjectMode,
   type BotPersonalState,
   type BotReassignParams,
   type BotReassignRef,
@@ -234,7 +232,6 @@ import {
   scopeLevelOf,
   scopeOfLevel,
   sshGrantsAt,
-  widerGrantIndices,
   workflowPermissionOfGrantLevel,
   workLevelNow,
   type BotEntry,
@@ -416,6 +413,7 @@ import {
   type TrackedWorkPermission,
   SETTLED_WORK_PERMISSIONS_KEPT,
   workPermissionKey,
+  workRequestInput,
   isWorkPermissionAlreadySettledError,
   titleMcpToolTarget,
   formatWorkPermissionWakeup,
@@ -485,6 +483,7 @@ import {
   withoutGrantHold,
   botAuthorizesRemoteHost,
   describeGrants,
+  enrichBotCreateProposal,
   resolveBotGrantDisplayNames,
 } from './grants'
 import { assertNotReplaced, assertReplaceable, couldStillStart, isInLine } from './replaced-work'
@@ -3144,61 +3143,32 @@ export class BotManager {
     })
   }
 
-  /** Enriches create_bot grants with canonical names, wider-grant markers, and createdBy. */
+  /**
+   * Enriches proposed Bot grants (on create or update) with canonical display names, marks grants
+   * the proposing Bot does not itself hold, and records creation provenance (`createdBy`).
+   */
   async enrichCreateProposal(params: {
     sessionId: string
     grants: readonly BotGrant[]
+    existingGrants?: readonly BotGrant[]
     sessionTitle?: string | null
     requestSnippet?: string | null
     sshServerName?: (serverId: string) => string | undefined
   }): Promise<{ grants: BotGrant[]; proposer: BotProposerInfo }> {
     await this.load()
     const targets = await this.targets.discoverAllTargets({ allowCached: true })
-    const hostById = new Map(targets.map((t) => [t.hostId, t]))
-    const platformOf = (hostId: string | null): Platform =>
-      hostById.get(hostId)?.platform ?? (hostId === null ? this.deps.platform : 'linux')
-    const grants = resolveBotGrantDisplayNames(params.grants, {
+    const proposerBotId =
+      this.botIdOfChat(params.sessionId) ??
+      this.deps.sessions.botRefOf?.(params.sessionId)?.botId ??
+      null
+    return enrichBotCreateProposal({
+      ...params,
       targets,
       localHostName: this.deps.hostName().trim() || os.hostname(),
       localPlatform: this.deps.platform,
-      sshServerName: params.sshServerName,
+      proposerBot: proposerBotId ? this.bots.get(proposerBotId) : undefined,
+      now: this.now(),
     })
-
-    const now = this.now()
-    const request = cutText(params.requestSnippet?.trim() ?? '', BOT_DESCRIPTION_CHARS) || undefined
-    const proposerBotId = this.botIdOfChat(params.sessionId)
-    const proposerBot = proposerBotId ? this.bots.get(proposerBotId) : undefined
-    if (proposerBot) {
-      const wider = widerGrantIndices(grants, activeBotGrants(proposerBot), platformOf)
-      const createdBy: BotCreatedBy = {
-        kind: 'bot',
-        at: now,
-        botId: proposerBot.id,
-        botName: proposerBot.name,
-        sessionId: params.sessionId,
-        ...(request ? { request } : {}),
-      }
-      return {
-        grants,
-        proposer: {
-          botId: proposerBot.id,
-          botName: proposerBot.name,
-          avatar: proposerBot.avatar,
-          ...(wider.length > 0 ? { widerGrantIndices: wider } : {}),
-          createdBy,
-        },
-      }
-    }
-
-    const sessionTitle = cutText(params.sessionTitle?.trim() ?? '', 160) || undefined
-    const createdBy: BotCreatedBy = {
-      kind: 'session',
-      at: now,
-      sessionId: params.sessionId,
-      ...(sessionTitle ? { sessionTitle } : {}),
-      ...(request ? { request } : {}),
-    }
-    return { grants, proposer: { createdBy } }
   }
 
   /** Whether work a regular session handed to a Bot is unfinished or its change still waits. */
@@ -8361,8 +8331,7 @@ export class BotManager {
         toolTitle: snapshot.toolTitle,
         ...(snapshot.toolTitleTemplate ? { toolTitleTemplate: snapshot.toolTitleTemplate } : {}),
         toolKind: snapshot.toolKind,
-        locations: snapshot.locations,
-        ...(snapshot.rawInput !== undefined ? { rawInput: snapshot.rawInput } : {}),
+        ...workRequestInput(snapshot),
         ...(snapshot.content ? { content: snapshot.content } : {}),
         permission: snapshot.permission,
         permissionResult: null,
@@ -9298,28 +9267,7 @@ export class BotManager {
   }
 
   /** Applies an approved "allow_once" (ephemeral) or "allow_permanent" (persisted) target grant. */
-  applyTargetAccessGrant(params: {
-    botId: string
-    sessionId: string
-    hostId: string | null
-    decision: 'allow_once' | 'allow_permanent'
-    projectMode: BotHostProjectMode
-    projectPaths: string[]
-    /** Level the user allowed; read-only when absent. */
-    level?: BotGrantLevel
-    /** "Just this once" for one dispatch the caller makes next, so nothing is kept. */
-    oneDispatch?: boolean
-    /** The plain folder the card asked for; the grant is that folder alone. */
-    folder?: { path: string; name: string }
-    /** True when the user explicitly chose "Add as project & allow" on an unregistered local folder. */
-    registerProject?: boolean
-  }): Promise<{
-    host: BotHostTarget
-    projectMode: BotHostProjectMode
-    unlockedProjects: { path: string; name: string }[]
-    level: BotGrantLevel
-    promotedProject?: boolean
-  }> {
+  applyTargetAccessGrant(params: Parameters<BotTargets['applyTargetAccessGrant']>[0]) {
     return this.targets.applyTargetAccessGrant(params)
   }
 

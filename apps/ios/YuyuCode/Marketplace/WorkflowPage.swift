@@ -256,6 +256,13 @@ struct WorkflowPage: View {
 
   private func steps(_ entry: WorkflowEntry, _ workflow: Workflow) -> some View {
     Section {
+      if entry.awaitsApproval, !workflow.backArrows.isEmpty {
+        LabeledContent {
+          Text(workflow.sendBackLimit, format: .number)
+        } label: {
+          Text("Default send-back limit", tableName: "Yuyu")
+        }
+      }
       ForEach(Array(workflow.steps.enumerated()), id: \.element.id) { index, step in
         if step.by == .agent && !entry.awaitsApproval && entry.problems.isEmpty {
           Button {
@@ -303,6 +310,9 @@ struct WorkflowPage: View {
           .fixedSize(horizontal: false, vertical: true)
         Text(verbatim: who(entry, workflow, step))
           .font(Typography.scaled(13.5, relativeTo: .footnote)).foregroundStyle(Palette.ink3).lineLimit(2)
+        if entry.awaitsApproval {
+          WorkflowStepReview(workflow: workflow, step: step)
+        }
       }
       .frame(maxWidth: .infinity, alignment: .leading)
       .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
@@ -316,7 +326,7 @@ struct WorkflowPage: View {
   private func who(_ entry: WorkflowEntry, _ workflow: Workflow, _ step: WorkflowStep) -> String {
     var parts: [String] = []
     if step.by == .you {
-      let ask = step.hint ?? step.prompt.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+      let ask = step.hint ?? (entry.awaitsApproval ? nil : step.promptPreview) ?? ""
       parts.append(ask.isEmpty ? String(localized: "You") : ask)
     } else if let pin = entry.pins[step.id] {
       parts.append(host.agentName(pin.agentId))
@@ -327,7 +337,9 @@ struct WorkflowPage: View {
     } else {
       parts.append(String(localized: "Auto"))
     }
-    if let back = step.outcomes.first(where: { workflow.isBack(from: step.id, $0) }), let to = back.to.first {
+    if !entry.awaitsApproval, let back = step.outcomes.first(where: { workflow.isBack(from: step.id, $0) }),
+      let to = back.to.first
+    {
       parts.append(
         to == step.id
           ? String(localized: "can go again")
@@ -756,5 +768,38 @@ struct WorkflowFileSheet: View {
       failure = error.localizedDescription
     }
     read = true
+  }
+}
+
+/// Approval details shared by the workflow page and the in-session proposal.
+struct WorkflowStepReview: View {
+  let workflow: Workflow
+  let step: WorkflowStep
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 3) {
+      if let prompt = step.promptPreview {
+        Text(verbatim: prompt)
+      }
+      ForEach(Array(step.outcomes.enumerated()), id: \.offset) { _, outcome in
+        let label = VisibleText.singleLine(workflow.shownOutcome(step.id, outcome.name))
+        if let end = outcome.end {
+          let result =
+            switch end {
+            case .done: String(localized: "Ends the task as Done")
+            case .dropped: String(localized: "Ends the task as Not worth doing")
+            case .unknown: String(localized: "Ends the task early")
+            }
+          Text(verbatim: label.isEmpty ? result : "\(label) · \(result)")
+        } else if workflow.isBack(from: step.id, outcome) {
+          let limit = outcome.limit ?? workflow.sendBackLimit
+          let back = workflow.backLine((step.id, outcome.name, outcome.to, limit))
+          Text(verbatim: label.isEmpty ? back : "\(label) · \(back)")
+        }
+      }
+    }
+    .yuyuFont(.facts)
+    .foregroundStyle(Palette.ink2)
+    .fixedSize(horizontal: false, vertical: true)
   }
 }

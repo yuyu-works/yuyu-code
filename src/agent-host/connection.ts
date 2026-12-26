@@ -109,6 +109,17 @@ export class UnsupportedQuestionError extends Error {
   }
 }
 
+/** Only the grant target may be used to remember a Bot approval. Never forward its raw input. */
+export function permissionToolIdentity(
+  request: PermissionRequest,
+  grant: PendingPermission['mcpTool'] | null,
+): Pick<PendingPermission, 'displayMcpTool' | 'mcpTool'> {
+  if (grant) return { mcpTool: { server: grant.server, tool: grant.tool } }
+  if (!request.mcpTool) return {}
+  const { server, tool } = request.mcpTool
+  return server.trim() && tool.trim() ? { displayMcpTool: { server, tool } } : {}
+}
+
 /** An answer that picks an option, which is all a request without questions or a form gets. */
 export type OptionAnswer = { optionId: string; note?: string } | 'cancelled'
 
@@ -1050,6 +1061,13 @@ export interface AgentConnection {
   newSession(cwd: string, options?: SessionOptions): Promise<OpenedSession>
   /** Opens a session again, replaying its history to its target. */
   loadSession(sessionId: string, cwd: string, options?: SessionOptions): Promise<SessionSetup>
+  /** Reads only the native history into a separate target, without opening or resuming a session. */
+  replayHistory?(
+    sessionId: string,
+    cwd: string,
+    target: Pick<SessionTarget, 'context' | 'apply'>,
+    options: Pick<SessionOptions, 'searchAllProjects' | 'branchLeafId'>,
+  ): Promise<void>
   /**
    * 在独立临时子进程中按需单条回放已结束的历史子代理（不挂入父会话进程、不级联加载其下级子代理）；
    * 调用方完成回放并落盘后应立即调用 `closeSession(sessionId)` 回收临时进程。

@@ -513,4 +513,39 @@ describe('notification focus detection against auxiliary panel windows (#7516)',
     expect(mockNotificationShow).toHaveBeenCalledTimes(1)
     expect(mockPlay).toHaveBeenCalledWith('pop')
   })
+
+  it('omits Allow once action when notification body contains hidden chars or empty IDs', () => {
+    FakeBrowserWindow.focused = null
+
+    notifyAttention(
+      {
+        kind: 'permission',
+        sessionId: 'sess-hidden',
+        title: 'Approval required',
+        body: 'Wants to run ls \u202e/tmp',
+        allowOnce: { requestId: 'req-1', optionId: 'opt-allow' },
+      },
+      settingsWith({ permission: true, sound: false }),
+      () => true,
+    )
+    expect(mockNotificationShow).toHaveBeenCalledTimes(1)
+    expect(mockNotificationOptions[0]).not.toHaveProperty('actions')
+
+    mockNotificationShow.mockClear()
+    mockNotificationOptions.length = 0
+
+    notifyAttention(
+      {
+        kind: 'permission',
+        sessionId: 'sess-empty-id',
+        title: 'Approval required',
+        body: 'Wants to run pnpm test',
+        allowOnce: { requestId: '', optionId: 'opt-allow' },
+      },
+      settingsWith({ permission: true, sound: false }),
+      () => true,
+    )
+    expect(mockNotificationShow).toHaveBeenCalledTimes(1)
+    expect(mockNotificationOptions[0]).not.toHaveProperty('actions')
+  })
 })

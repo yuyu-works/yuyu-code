@@ -2,7 +2,8 @@
 
 import type { BotRequest } from '@shared/bots'
 import { effectiveBotRequestLevel } from '@shared/bot-grants'
-import { askedAccessOf, type BotReceiptJob, type ToolEntry } from '@shared/thread'
+import type { BotReceiptJob, ToolEntry } from '@shared/thread'
+import { workRequestContent, workRequestInput } from './work-permissions'
 import type { BotWorkPermissionReason, BotWorkPermissionSnapshot } from '../sessions/deps'
 import type { ToolDelivery } from '../session-tools/types'
 
@@ -30,7 +31,7 @@ export function remoteToolEntryToSnapshot(
     reason = 'above_grant'
     requiresUser = true
   }
-  const access = askedAccessOf(entry)
+  const content = workRequestContent(permission, entry.content)
   return {
     workSessionId: request.sessionId!,
     botId: request.botId,
@@ -45,9 +46,8 @@ export function remoteToolEntryToSnapshot(
     hostId: request.targetHostId,
     hostName: request.targetHostName,
     projectPath: request.projectPath,
-    locations: entry.locations,
-    ...(entry.rawInput !== undefined ? { rawInput: entry.rawInput } : {}),
-    ...(access?.length ? { content: access } : {}),
+    ...workRequestInput(entry),
+    ...(content.length > 0 ? { content } : {}),
     permission: { ...permission, requestId },
     reason,
     requiresUser,

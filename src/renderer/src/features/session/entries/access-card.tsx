@@ -3,6 +3,7 @@ import { Cancel01Icon, Tick02Icon, TickDouble02Icon } from '@hugeicons/core-free
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
+import { markHidden } from '@shared/hidden-text'
 import type { FromDevice } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import {
@@ -23,9 +24,22 @@ import { useSessionsStore } from '@renderer/stores/sessions'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { useOverviewAnswerObserver } from './answer-observer'
 import { answeredBy, revealWaiting } from './helpers'
+import { hasMarkedHidden, hasMarkedHiddenLines, isHostClippedText } from './approval-text'
+import { RequestFoldsContext, useCardRequestFolds, useRegisterRequestFold } from './request-folds'
+import { HiddenTextNotice, TruncatedInputNotice } from './tool-parts'
 
 /** How long an access the user allows holds: this session, or always. */
 export type AccessDecision = 'session' | 'always' | 'deny'
+
+const PREVIEW_LIMIT = 3
+const LONG_PREVIEW_LABEL = 160
+
+function foldLabel(label: string): string {
+  const chars = Array.from(label)
+  return chars.length > LONG_PREVIEW_LABEL
+    ? `${chars.slice(0, LONG_PREVIEW_LABEL).join('')}…`
+    : label
+}
 
 /**
  * A request to open a site, use a device or use an app, on Permission Request like an agent's
@@ -50,6 +64,8 @@ export function AccessCard({
   trailing,
   title,
   confirmKey,
+  hiddenCheck,
+  hiddenCheckLines,
 }: {
   sessionId: string
   entryId: string
@@ -84,6 +100,10 @@ export function AccessCard({
   /** The card's title in place of "wants to", from the agent's name and the action. */
   title?: (agent: string, action: string) => ReactNode
   confirmKey?: PermissionConfirmKey
+  /** Extra raw strings shown in reason that should trigger the hidden-character banner. */
+  hiddenCheck?: readonly (string | null | undefined)[]
+  /** Extra raw multiline strings shown in reason that should trigger the hidden-character banner. */
+  hiddenCheckLines?: readonly (string | null | undefined)[]
 }) {
   const { t } = useTranslation('session')
   const kept = useKeptPage(sessionId)
@@ -93,7 +113,10 @@ export function AccessCard({
   const served = useWebHostStore((s) => s.host?.name ?? null)
   const [answering, setAnswering] = useState<AccessDecision | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [previewOpenKey, setPreviewOpenKey] = useState<string | null>(null)
   const card = useRef<HTMLDivElement>(null)
+  const previewRef = useRef<HTMLElement>(null)
+  const folds = useCardRequestFolds()
   const overviewAnswer = useOverviewAnswerObserver()
   const waiting = answer === null
 
@@ -126,6 +149,42 @@ export function AccessCard({
     }
   }
 
+  const stripCut = (value: string) => (isHostClippedText(value) ? value.slice(0, -2) : value)
+  const formatText = (value: string) =>
+    isHostClippedText(value) ? `${markHidden(value.slice(0, -2))}…` : markHidden(value)
+  const displayTarget = formatText(target)
+  const displayPreview = preview?.map((item) => ({ ...item, label: formatText(item.label) }))
+  const previewKey = displayPreview
+    ? `${entryId}:${displayPreview.map((item) => `${item.id}=${item.label}`).join('\0')}`
+    : entryId
+  const previewOpen = previewOpenKey === previewKey
+  const setPreviewOpen = (open: boolean) => setPreviewOpenKey(open ? previewKey : null)
+  const hasHiddenRows = (displayPreview?.length ?? 0) > PREVIEW_LIMIT
+  const hasLongItem =
+    displayPreview?.some((item) => Array.from(item.label).length > LONG_PREVIEW_LABEL) ?? false
+  const hasFoldablePreview = hasHiddenRows || hasLongItem
+  const shownPreview =
+    displayPreview && !previewOpen && hasLongItem
+      ? displayPreview.map((item) => ({ ...item, label: foldLabel(item.label) }))
+      : displayPreview
+  const truncated =
+    waiting &&
+    (isHostClippedText(target) || (preview?.some((item) => isHostClippedText(item.label)) ?? false))
+  const hiddenDetected =
+    waiting &&
+    (hasMarkedHidden(
+      stripCut(target),
+      ...(preview?.map((item) => stripCut(item.label)) ?? []),
+      ...(hiddenCheck ?? []),
+    ) ||
+      hasMarkedHiddenLines(...(hiddenCheckLines ?? [])))
+
+  useRegisterRequestFold(
+    waiting && hasFoldablePreview && !previewOpen,
+    () => setPreviewOpen(true),
+    { folds, element: () => previewRef.current, contentKey: previewKey },
+  )
+
   const allowed = answer === 'session' || answer === 'always'
   const decision: PermissionDecision | null =
     answer === null
@@ -135,86 +194,115 @@ export function AccessCard({
   return (
     <div ref={card} data-entry-id={entryId} className={cn('min-w-0', className)}>
       <ProtectedSurface surface="permission" scope="thread" elevated={waiting}>
-        <PermissionRequest
-          className="ks-permission"
-          agent={{
-            name: agentName,
-            avatar: agentId ? <AgentMark agent={agentId} size={14} hostId={hostId} /> : undefined,
-          }}
-          action={action}
-          target={target}
-          toolIcon={<Icon icon={glyph} size={12} />}
-          risk="safe"
-          confirmKey={confirmKey}
-          reason={reason}
-          {...(preview ? { preview, previewTitle, previewLimit: preview.length } : {})}
-          scopes={['once']}
-          decision={decision}
-          onDecisionChange={(next) => {
-            if (next) void send(next.allow ? 'session' : 'deny')
-          }}
-          revocable={false}
-          disabled={answering !== null || kept}
-          trailingActions={
-            trailing === null ? undefined : trailing ? (
-              <button
-                type="button"
-                className="ui-prc__btn"
-                disabled={answering !== null || kept}
-                onClick={() => {
-                  if (!pageIsKept(sessionId)) trailing.onClick()
-                }}
-              >
-                {trailing.glyph ? <Icon icon={trailing.glyph} size={14} /> : trailing.mark}
-                {trailing.label}
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="ui-prc__btn ks-permission__always"
-                disabled={answering !== null || kept}
-                onClick={() => void send('always')}
-              >
-                <Icon icon={TickDouble02Icon} size={14} />
-                {words.allow.always}
-              </button>
-            )
-          }
-          labels={{
-            title: (name, what) =>
-              title ? (
-                title(name, what)
-              ) : (
-                <Trans
-                  t={t}
-                  i18nKey="permission.card.title"
-                  values={{ agent: name, action: what }}
-                  components={{ b: <b dir="auto" /> }}
-                />
+        <RequestFoldsContext value={folds}>
+          <PermissionRequest
+            className="ks-permission ks-access-card"
+            agent={{
+              name: agentName,
+              avatar: agentId ? <AgentMark agent={agentId} size={14} hostId={hostId} /> : undefined,
+            }}
+            action={action}
+            target={displayTarget}
+            toolIcon={<Icon icon={glyph} size={12} />}
+            risk="safe"
+            confirmKey={confirmKey}
+            reason={reason}
+            {...(shownPreview
+              ? {
+                  preview: shownPreview,
+                  previewTitle,
+                  previewLimit: PREVIEW_LIMIT,
+                  previewOpen,
+                  onPreviewOpenChange: setPreviewOpen,
+                  previewHasClipped: hasLongItem,
+                  previewRef,
+                }
+              : {})}
+            scopes={['once']}
+            decision={decision}
+            onAllowIntercept={() => folds.interceptAllow(true)}
+            onDecisionChange={(next) => {
+              if (next) void send(next.allow ? 'session' : 'deny')
+            }}
+            revocable={false}
+            disabled={answering !== null || kept}
+            trailingActions={
+              trailing === null ? undefined : trailing ? (
+                <button
+                  type="button"
+                  className="ui-prc__btn"
+                  disabled={answering !== null || kept}
+                  onClick={() => {
+                    if (!pageIsKept(sessionId)) trailing.onClick()
+                  }}
+                >
+                  {trailing.glyph ? <Icon icon={trailing.glyph} size={14} /> : trailing.mark}
+                  {trailing.label}
+                </button>
+              ) : truncated ? undefined : (
+                <button
+                  type="button"
+                  className="ui-prc__btn ks-permission__always"
+                  disabled={answering !== null || kept}
+                  onClick={() => {
+                    if (folds.interceptAllow(true)) return
+                    void send('always')
+                  }}
+                >
+                  <Icon icon={TickDouble02Icon} size={14} />
+                  {words.allow.always}
+                </button>
+              )
+            }
+            labels={{
+              title: (name, what) =>
+                title ? (
+                  title(name, what)
+                ) : (
+                  <Trans
+                    t={t}
+                    i18nKey="permission.card.title"
+                    values={{ agent: name, action: what }}
+                    components={{ b: <b dir="auto" /> }}
+                  />
+                ),
+              allow: () => (
+                <>
+                  <Icon icon={Tick02Icon} size={14} />
+                  {words.allow.session}
+                </>
               ),
-            allow: () => (
+              deny: (
+                <>
+                  <Icon icon={Cancel01Icon} size={14} />
+                  {words.deny}
+                </>
+              ),
+              more: (count) => t('permission.card.more', { count }),
+              showMore: t('tool.showAll'),
+              showLess: t('permission.card.showLess'),
+              result: () => {
+                const headline = words.answer(answer ?? '')
+                return {
+                  headline,
+                  note: device
+                    ? t('permission.answer.onDevice', {
+                        answer: displayTarget,
+                        device: device.name,
+                      })
+                    : displayTarget,
+                }
+              },
+            }}
+          >
+            {truncated || hiddenDetected ? (
               <>
-                <Icon icon={Tick02Icon} size={14} />
-                {words.allow.session}
+                {truncated && <TruncatedInputNotice />}
+                {hiddenDetected && <HiddenTextNotice />}
               </>
-            ),
-            deny: (
-              <>
-                <Icon icon={Cancel01Icon} size={14} />
-                {words.deny}
-              </>
-            ),
-            result: () => {
-              const headline = words.answer(answer ?? '')
-              return {
-                headline,
-                note: device
-                  ? t('permission.answer.onDevice', { answer: target, device: device.name })
-                  : target,
-              }
-            },
-          }}
-        />
+            ) : undefined}
+          </PermissionRequest>
+        </RequestFoldsContext>
         {error && (
           <p role="alert" className="ks-card-error">
             {error}
