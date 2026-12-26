@@ -747,6 +747,29 @@ test('in-flight card picks cannot outlive cancellation or overwrite the last tap
   assert.equal(page.editCard, null);
 });
 
+test('a failed newer project read still lets the first successful list reach the widget', async () => {
+  for (const failBeforeSuccess of [false, true]) {
+    const { store, client, notifications } = await listApp();
+    const first = Promise.withResolvers();
+    const second = Promise.withResolvers();
+    const reads = [first, second];
+    client.call = async method => method === 'projects' ? reads.shift().promise : {};
+    const earlier = store.refreshHostProjects('h1');
+    const later = store.refreshHostProjects('h1');
+    const fail = async () => {
+      second.reject(new Error('Request timed out'));
+      await later;
+    };
+    if (failBeforeSuccess) await fail();
+    first.resolve({ projects });
+    await earlier;
+    assert.deepEqual(store.projectsForHost('h1'), projects);
+    if (!failBeforeSuccess) await fail();
+    assert.deepEqual(store.projectsForHost('h1'), projects);
+    assert.deepEqual(notifications, ['projects/h1']);
+  }
+});
+
 test('stale project replies never reach the cache or widgets and project events still win', async () => {
   const { openApp } = await import('./app-store.mjs');
   const { HostSessions } = await import('../main/ets/state/HostSessions.ts');
@@ -778,15 +801,15 @@ test('stale project replies never reach the cache or widgets and project events 
   assert.ok(seen.includes('New') && !seen.includes('Old'));
   const third = store.refreshHostProjects('h1');
   const fourth = store.refreshHostProjects('h1');
-  reply(2, 'Old');
+  reply(2, 'Interim');
   await third;
-  assert.equal(name(), 'New');
+  assert.equal(name(), 'Interim');
   client.receive({ type: 'event', event: { type: 'projects.changed', projects: list('Renamed') } });
   reply(3, 'Old');
   await fourth;
   assert.equal(name(), 'Renamed');
   assert.ok(seen.includes('Renamed') && !seen.includes('Old'));
-  assert.deepEqual(live, [['h1', 'New'], ['h1', 'Renamed']]);
+  assert.deepEqual(live, [['h1', 'New'], ['h1', 'Interim'], ['h1', 'Renamed']]);
   const lookup = store.readHostProject('h1', projects[0].path);
   const fresh = store.listProjects('h1');
   reply(5, 'Current');

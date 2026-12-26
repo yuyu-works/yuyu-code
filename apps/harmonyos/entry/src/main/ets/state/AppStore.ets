@@ -3082,15 +3082,16 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return list.length > 0 ? list[0] : undefined;
   }
 
-  // Every caller gets its reply, but only the latest read can replace the shared list.
+  // Only a successful write supersedes earlier reads. A newer request may still fail.
   private async readProjectList(hostId: string, client: HostSessions): Promise<LiveProject[] | undefined> {
     const owner = this.cardOwner?.();
     const request = ++this.listReadSequence;
-    this.lastProjectList.set(client, request);
     const res = await client.call(client.wire.listProjects());
-    if (res.projects !== undefined && this.clients.get(hostId) === client && this.lastProjectList.get(client) === request) {
+    if (res.projects !== undefined && this.clients.get(hostId) === client &&
+      request >= (this.lastProjectList.get(client) ?? 0)) {
       this.projectsLoadedHosts = recordSet(this.projectsLoadedHosts, hostId, true);
       this.hostProjectsByHost = recordSet(this.hostProjectsByHost, hostId, res.projects);
+      this.lastProjectList.set(client, request);
       this.saveListsToCache(hostId);
       if (owner === this.cardOwner?.()) this.onCardProjects?.(hostId);
     }
@@ -10818,8 +10819,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     // HostSessions publishes before the awaiting caller resumes. Only readProjectList applies list replies.
     if (update.projects !== undefined && update.ack?.method !== 'projects.list') {
       const client = this.clients.get(hostId);
-      if (client) this.lastProjectList.delete(client);
       this.hostProjectsByHost = recordSet(this.hostProjectsByHost, hostId, update.projects);
+      if (client) this.lastProjectList.set(client, ++this.listReadSequence);
       if (update.ack === undefined && this.onCardProjects) this.onCardProjects(hostId);
       else this.onSessionCardChange?.();
       this.projectsLoadedHosts = recordSet(this.projectsLoadedHosts, hostId, true);
