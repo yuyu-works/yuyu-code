@@ -97,6 +97,9 @@ function makeStore(hosts, agentsByHost) {
   };
 }
 
+const botText = load('theme/BotV2Strings.ets', kit);
+const examples = { ...botText, ...load('yuyu/YuyuBotExamples.ets', botText) };
+
 function loadNewBotPage(extraParts = {}) {
   const botV2 = {
     agentDefault: 'Agent default',
@@ -135,9 +138,7 @@ function loadNewBotPage(extraParts = {}) {
     fullAccessVerifyPrompt,
     securityLock: { async confirmRoutineFullAccess() { return true; } },
     botStrings: () => botS,
-    botExampleDescription: (id) => `desc-${id}`,
-    botExampleRoleMarkdown: (id) => `role-${id}`,
-    botExampleTitle: (id) => `title-${id}`,
+    ...examples,
     botV2Strings: () => botV2,
     deriveBotHandle: (s) => s.toLowerCase(),
     grantLevelShort: (lvl) => lvl,
@@ -844,6 +845,47 @@ function newBotForm(parts = {}, props = {}) {
   page.name = 'Assistant';
   return page;
 }
+
+test('reviewer drafts inherit permissions by default and tell reviewers to leave files untouched', async () => {
+  const parts = { ...kit, ...examples };
+  Object.assign(parts, load('components/BotBadges.ets', parts));
+  const { BotsTabView } = load('pages/BotsTabView.ets', {
+    ...parts, loadStoredStringListPref: () => [], loadStoredStringPref: () => 'status',
+  });
+  const { BotEditorSheet } = load('components/BotEditorSheet.ets', parts);
+  const spec = kit.BOT_EXAMPLE_SPECS.find((item) => item.id === 'pr-reviewer');
+  for (const language of ['en', 'zh-CN']) {
+    const strings = { language };
+    const page = newBotForm({}, { strings });
+    const { store } = page;
+    let draft;
+    store.createBot = async (_, value) => { draft = value; return { id: 'reviewer' }; };
+    page.applyExample(spec);
+    await page.submitCreate();
+
+    let prefill;
+    store.bots = [];
+    store.waitingBotWorkItems = () => [];
+    store.hostSupportsOrigamiAvatars = () => true;
+    const tab = open(BotsTabView, { store, strings, onNewBot: (_, value) => { prefill = value; } });
+    tab.openNewBot(spec.id);
+    const sheet = open(BotEditorSheet, { store, lang: language, initialHostId: 'a', initialTemplateId: spec.id });
+
+    const zh = language === 'zh-CN';
+    assert.match(draft.description, zh ? /不修改文件/ : /without editing files/i);
+    assert.match(draft.roleMarkdown, zh ? /不要修改文件/ : /do not edit files/i);
+    assert.match(draft.roleMarkdown, zh ? /省略 mode.*继承/ : /omit mode.*inherit/i);
+    assert.match(draft.roleMarkdown, zh ? /用户明确指定模式/ : /if the user specifies a mode/i);
+    assert.doesNotMatch(draft.roleMarkdown + draft.description, /只读|read-only/i);
+    assert.equal(prefill.description, draft.description);
+    assert.equal(prefill.roleMarkdown, draft.roleMarkdown);
+    assert.equal(sheet.descriptionText, draft.description);
+    assert.equal(sheet.roleMarkdown, draft.roleMarkdown);
+    assert.equal(draft.chatLevel, spec.defaultChatLevel);
+    assert.equal(prefill.chatLevel, spec.defaultChatLevel);
+    assert.equal(sheet.permissionLevel, spec.defaultChatLevel);
+  }
+});
 
 test('a late resource grant from the previous computer cannot enter the new draft', () => {
   let sheet;

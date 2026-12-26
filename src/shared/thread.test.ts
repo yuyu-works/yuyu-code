@@ -1177,6 +1177,8 @@ describe('isThreadEntry', () => {
 
   it('refuses unknown kinds and missing fields the renderer reads', () => {
     const botTargetAccess = valid.find((entry) => entry.kind === 'bot_target_access')!
+    expect(isThreadEntry({ ...botTargetAccess, grantRevision: 1 })).toBe(true)
+    expect(isThreadEntry({ ...botTargetAccess, grantRevision: 0 })).toBe(false)
     expect(isThreadEntry({ ...botTargetAccess, grantsChecked: true })).toBe(true)
     expect(isThreadEntry({ ...botTargetAccess, grantsChecked: 'true' })).toBe(false)
     expect(isThreadEntry({ ...botTargetAccess, existingFolderGrantLevel: 'admin' })).toBe(false)

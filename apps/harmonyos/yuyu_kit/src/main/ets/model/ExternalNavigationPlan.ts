@@ -2,6 +2,7 @@
 // ported 1:1 from Kettu for iOS ExternalNavigationPlan.swift.
 
 import { ARTIFACT_LINK_PREFIX, formatArtifactPlace, parseArtifactLink } from './ArtifactLink';
+import { isMarketplaceUri, parseMarketplaceLink } from './MarketplaceLink';
 import type { SessionOrigin } from './DomainModels';
 import { homeProjectFoldKey } from './HomeDisplay';
 import type { HomeProjectStyle } from './HomeDisplay';
@@ -377,6 +378,7 @@ export type TeamUnsupportedTarget = 'team' | 'invite' | 'project';
 
 export type ExternalDeepLinkKind =
   | 'pairing_link'
+  | 'marketplace'
   | 'pairing_requests'
   | 'artifact'
   | 'session'
@@ -390,8 +392,10 @@ export type ExternalDeepLinkKind =
   | 'team_unsupported';
 
 export interface ExternalDeepLink {
+  agentId?: string;
   kind: ExternalDeepLinkKind;
   rawUri?: string;
+  marketplaceAddress?: string;
   hostId?: string;
   artifactId?: string;
   artifactPlace?: string;
@@ -414,7 +418,8 @@ export interface ExternalDeepLink {
 }
 
 export interface NotificationDeepLinkParams {
-  kind: Exclude<ExternalDeepLinkKind, 'pairing_link' | 'team_unsupported'>;
+  agentId?: string;
+  kind: Exclude<ExternalDeepLinkKind, 'pairing_link' | 'team_unsupported' | 'marketplace'>;
   hostId?: string;
   sessionId?: string;
   entryId?: string;
@@ -507,6 +512,7 @@ export function buildNotificationDeepLinkUri(params: NotificationDeepLinkParams)
   }
   const queryParts: string[] = [];
   appendQueryPart(queryParts, 'hostId', params.hostId);
+  if (params.kind === 'usage') appendQueryPart(queryParts, 'agentId', params.agentId);
   appendQueryPart(queryParts, 'sessionId', params.sessionId);
   appendQueryPart(queryParts, 'entryId', params.entryId);
   appendQueryPart(queryParts, 'taskId', params.taskId);
@@ -602,6 +608,11 @@ export function parseExternalDeepLink(
   rawUri: string | undefined,
   _extraParams?: Record<string, string>,
 ): ExternalDeepLink | null {
+  if (rawUri !== undefined && isMarketplaceUri(rawUri)) {
+    const address = parseMarketplaceLink(rawUri);
+    if (address.length === 0) return { kind: 'marketplace' };
+    return { kind: 'marketplace', marketplaceAddress: address };
+  }
   const uri = (rawUri ?? '').trim();
 
   const httpTeamTarget = classifyHttpTeamInvite(uri);
@@ -729,6 +740,7 @@ export function parseExternalDeepLink(
   }
   if (routeHost === 'usage') {
     const link: ExternalDeepLink = { kind: 'usage' };
+    if (hostId && query['agentId']) link.agentId = query['agentId'];
     if (hostId !== undefined) link.hostId = hostId;
     if (uri.length > 0) link.rawUri = uri;
     return link;

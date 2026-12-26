@@ -622,7 +622,7 @@ function createAppStoreSignInHarness() {
   store.showHost(host, 'connected');
   store.scheduleNotificationSync = () => {};
   for (const method of [
-    'refreshHostAgents', 'refreshHostProjects', 'refreshHostModelProviders', 'syncRelayPrefer',
+    'refreshCommands', 'refreshAgentOptions', 'refreshHostAgents', 'refreshHostProjects', 'refreshHostModelProviders', 'syncRelayPrefer',
     'loadHostList', 'refreshTasks', 'refreshRoutines', 'refreshWorkflows', 'refreshBots',
     'refreshSshServers', 'refreshAgentInbox', 'refreshPendingDiscovery', 'refreshHostSettings',
     'refreshHostRemoteStatus', 'refreshStarState', 'reconcileHostUpdateOnConnect', 'refreshDevices',

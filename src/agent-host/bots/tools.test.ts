@@ -2853,6 +2853,80 @@ describe('get_bot read-only inspection and list_bots model/effort summary (#5527
     expect(grant).toHaveBeenCalledTimes(grants ? 0 : 1)
   })
 
+  it.each(['grant', 'inherited', 'cleanup', 'revoked', 'sidebar revoked', 'failed'])(
+    'reviews direct project registration through commit (%s)',
+    async (phase) => {
+      const h = createHarness()
+      const sidebarOnly = phase === 'inherited' || phase === 'sidebar revoked'
+      const inherited = sidebarOnly || phase === 'cleanup'
+      let forUser = !inherited
+      let full = true
+      const asked = vi.fn(() => ({
+        entryId: 'card',
+        answer: Promise.resolve({ decision: 'decline' as const }),
+      }))
+      const recorded = vi.fn()
+      const prepared = vi.fn()
+      const publish = vi.fn(async () => {
+        if (phase === 'failed') throw new Error('write failed')
+      })
+      const path = OTHER_FOLDER.requestedProjectPath!
+      const tools = new BotTools({
+        ...h.deps,
+        botIdOfSession: () => OTHER_FOLDER.botId,
+        gate: (_id, action) => gateFor(full ? 'full' : 'ask', action, forUser),
+        inspectRegisterProject: async () => ({
+          kind: 'ask',
+          grants: !inherited,
+          card: OTHER_FOLDER,
+        }),
+        askTargetAccess: asked,
+        recordTargetAccessApplied: recorded,
+        applyTargetAccessGrant: async ({ review }) => {
+          if (!review) throw new Error('Expected a registration review')
+          review.check({
+            inheritedByComputer: inherited,
+            effectiveLevel: 'full',
+            snapshot: {
+              grantsChecked: true,
+              ...(inherited ? { existingComputerGrantLevel: 'full' as const } : {}),
+              ...(phase === 'cleanup' ? { existingFolderGrantLevel: 'read' as const } : {}),
+            },
+          })
+          prepared()
+          const applied = {
+            host: {
+              hostId: null,
+              name: 'This Mac',
+              platform: 'darwin' as const,
+              self: true,
+              online: true,
+              agents: [],
+              projects: [],
+              load: { cpuPct: null, memPct: null, workingSessions: 0 },
+            },
+            projectMode: 'selected_projects' as const,
+            unlockedProjects: [{ path, name: 'other' }],
+            level: 'full' as const,
+          }
+          if (phase === 'revoked') forUser = false
+          if (phase === 'sidebar revoked') full = false
+          await review.commit(applied, sidebarOnly ? undefined : publish)
+          return applied
+        },
+      })
+      const result = await tools.call(h.caller, REGISTER_PROJECT, { path, reason: 'Check it' })
+      const needsCard = phase === 'revoked' || phase === 'sidebar revoked' || phase === 'cleanup'
+      expect(prepared).toHaveBeenCalledTimes(phase === 'cleanup' ? 0 : 1)
+      expect(asked).toHaveBeenCalledTimes(needsCard ? 1 : 0)
+      expect(publish).toHaveBeenCalledTimes(phase === 'grant' || phase === 'failed' ? 1 : 0)
+      expect(recorded).toHaveBeenCalledTimes(needsCard || phase === 'failed' ? 0 : 1)
+      if (phase === 'failed') expect(result.isError).toBe(true)
+      else if (needsCard) expect(result.structuredContent).toMatchObject({ outcome: 'decline' })
+      else expect(result.structuredContent).toMatchObject({ appliedDirectly: true })
+    },
+  )
+
   it.each(['full', 'ask'] as const)(
     'always shows a create_bot confirmation card when mustConfirmCreateBot is true in %s, even with Strict permissions off (#5226)',
     async (tier) => {

@@ -245,8 +245,10 @@ import { copyPlainText } from '../components/BotV2Parts';
 import { yuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
 import { TeamPage } from './TeamPage';
 import { TeamUnsupportedPage } from './TeamUnsupportedPage';
+import { SUBSCRIPTION_DATES } from '../state/UsageSubscriptions';
 import { UsageTabView } from './UsageTabView';
 import { GlobalSearchPage } from './GlobalSearchPage';
+import { marketLinkNotice } from '../yuyu/YuyuMarketText';
 import { SearchMarketplace } from './SearchMarketplace';
 import { WelcomeView } from './WelcomeView';
 import { WorkflowDetailPage } from './WorkflowDetailPage';
@@ -260,6 +262,7 @@ type NavRouteKind =
   | 'project'
   | 'noProject'
   | 'project_panel'
+  | 'terminal'
   | 'artifact_viewer'
   | 'session'
   | 'subSessions'
@@ -298,6 +301,7 @@ type NavRouteKind =
   | 'host_roles'
   | 'host_agents'
   | 'host_agent_detail'
+  | 'host_agent_limits'
   | 'host_harnesses'
   | 'host_general'
   | 'host_sharing'
@@ -368,6 +372,7 @@ interface NavRoute {
   marketSpace?: MarketplaceSpace;
   marketCategory?: MarketplaceCategory;
   marketQuery?: string;
+  marketplaceAddress?: string;
   initialPrompt?: string;
   teamId?: string;
   teamPage?: TeamPageKind;
@@ -417,6 +422,7 @@ struct Index {
   // Animated launch splash covering the live app beneath until it flies out.
   @State @Watch('syncActiveMainTab') splashActive: boolean = true;
   @State shellReady: boolean = false;
+  private linkHostsReady: boolean = false;
   @State @Watch('syncActiveMainTab') currentTab: number = 0;
   @State tabScrolled: boolean = false;
   @State computerPickerOpen: boolean = false;
@@ -701,7 +707,7 @@ struct Index {
     this.openSessionWorkbenchTarget({ kind: 'swarm' });
   }
 
-  private triggerSessionAction(action: WorkbenchSessionAction | 'focusComposer' | 'commands'): void {
+  private triggerSessionAction(action: WorkbenchSessionAction | 'focusComposer' | 'commands' | 'addFiles'): void {
     this.sessionActionSeq += 1;
     this.sessionActionSignal = `${this.sessionActionSeq}:${action}`;
   }
@@ -1325,6 +1331,7 @@ struct Index {
     }
     let kind: NavRouteKind = 'host_general';
     if (dest === 'files') kind = 'host_files';
+    else if (dest === 'terminal') kind = 'terminal';
     else if (dest === 'load') kind = 'host_load';
     else if (dest === 'remoteDesktop') kind = 'host_desktop';
     else if (dest === 'diagnostics') kind = 'host_diagnostics';
@@ -1538,7 +1545,7 @@ struct Index {
     this.sidebarOpenCompact = false;
     this.phoneWorkbenchOpen = false;
     void this.store.openSession(fullSessionId);
-    if (this.isSplitLayout() && this.topRoute()?.kind !== 'subSessions') {
+    if (!entryId && this.isSplitLayout() && this.topRoute()?.kind !== 'subSessions') {
       this.showBesideList();
     } else {
       this.pushRoute({ id: this.nextRouteId(), kind: 'session', sessionId: fullSessionId, entryId });
@@ -1672,7 +1679,11 @@ struct Index {
     }
   }
 
-  private openProjectPanel(hostId: string, projectPath: string, panel: 'files' | 'changes' | 'artifacts'): void {
+  private openProjectPanel(hostId: string, projectPath: string, panel: 'files' | 'terminal' | 'changes' | 'artifacts'): void {
+    if (panel === 'terminal') {
+      this.pushRoute({ id: this.nextRouteId(), kind: 'terminal', hostId, projectPath });
+      return;
+    }
     const project = this.store.projectFor(hostId, projectPath);
     const projectName = project?.name ?? (projectPath.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? projectPath);
     this.pushRoute({
@@ -1767,7 +1778,13 @@ struct Index {
     };
     this.themeEventUnsub = this.store.onHostEvent((hostId: string, ev: HostWireEvent): void => {
       themeStore.handleHostWireEvent(this.store, hostId, ev.type, ev.raw);
-      notificationController.handleHostSoundEvent(ev.type, ev.raw);
+      if (this.store.allowsHostSound(hostId, ev)) {
+        notificationController.handleHostSoundEvent(ev.type, ev.raw, SUBSCRIPTION_DATES && ev.type === 'host:attention' ? {
+          hostId, hostName: this.store.hostById(hostId)?.name ?? '', agents: this.store.hostRichAgents(hostId),
+          choices: this.store.hostNotificationsByHost[hostId]?.choices,
+          language: this.strings().language,
+        } : undefined);
+      }
     });
     this.store.onNotificationStateChanged = (
       items: NeedItem[],
@@ -1864,7 +1881,7 @@ struct Index {
     this.syncHostAccount();
     // Before the computers connect, or the first to come online would find nothing to send.
     this.store.loadOfflineBotShares();
-    this.store.restoreHosts();
+    void this.restoreHostsForLinks();
     this.applyDemoLaunch();
     this.consumePairingLink();
     this.consumeDeepLink();
@@ -1897,6 +1914,12 @@ struct Index {
     this.store.closeConnections();
   }
 
+  private async restoreHostsForLinks(): Promise<void> {
+    await this.store.restoreHosts();
+    this.linkHostsReady = true;
+    this.consumeDeepLink();
+  }
+
   syncHostForeground(): void {
     this.store.setForeground(this.hostForeground);
     this.teamFlows?.setInFront(this.hostForeground);
@@ -1919,6 +1942,7 @@ struct Index {
 
   syncHostAccount(): void {
     this.store.accountChanged();
+    if (this.linkHostsReady) this.consumeDeepLink();
     const accountId = accountSession.state.reading?.account.id ?? '';
     if (this.teamFlowAccountId.length > 0 && accountId.length > 0 && this.teamFlowAccountId !== accountId) {
       this.teamFlows?.close();
@@ -1965,6 +1989,7 @@ struct Index {
       // Whatever server comes next, the first run is not what this device was in.
       this.store.finishOnboarding();
     }
+    if (!this.isGated() && this.linkHostsReady) this.consumeDeepLink();
     const alert = this.instanceState.certAlert;
     if (alert === null) {
       this.dismissedCertAlertAtMs = 0;
@@ -2187,9 +2212,10 @@ struct Index {
 
   consumeDeepLink(): void {
     if (this.security.locked || this.pendingDeepLink.length === 0) return;
-    const raw = this.pendingDeepLink;
+    const link = this.parsePendingEnvelope(this.pendingDeepLink);
+    if (link?.kind === 'marketplace' && (!this.linkHostsReady || this.account.status === 'loading' ||
+      this.splashActive || this.isGated())) return;
     this.pendingDeepLink = '';
-    const link = this.parsePendingEnvelope(raw);
     if (link === null) return;
     this.routeExternalDeepLink(link);
   }
@@ -2262,6 +2288,25 @@ struct Index {
 
   private routeExternalDeepLink(link: ExternalDeepLink): void {
     if (this.security.locked) return;
+    if (link.kind === 'marketplace') {
+      if (!link.marketplaceAddress) {
+        this.store.showToast(marketLinkNotice('invalid', this.strings().language));
+        return;
+      }
+      const top = this.topRoute();
+      if (top?.kind === 'market' && top.marketplaceAddress === link.marketplaceAddress) return;
+      this.store.dropArtifactLink();
+      const route: NavRoute = {
+        id: this.nextRouteId(),
+        kind: 'market',
+        hostId: (top?.kind === 'market' ? top.hostId : undefined) ?? this.store.selectedHostId ?? '',
+        marketplaceAddress: link.marketplaceAddress,
+      };
+      if (top?.kind === 'market') this.navStack = this.navStack.slice(0, -1).concat([route]);
+      else this.pushRoute(route);
+      if (this.store.showsOnboarding) this.store.showToast(marketLinkNotice('offline', this.strings().language));
+      return;
+    }
     this.store.dropArtifactLink();
     if (link.kind === 'notification_action') {
       const fullId = this.qualifyDeepLinkSessionId(link.hostId, link.sessionId);
@@ -2313,6 +2358,10 @@ struct Index {
       return;
     }
     if (link.kind === 'usage') {
+      if (SUBSCRIPTION_DATES && link.hostId && link.agentId && this.store.hostById(link.hostId)) {
+        this.openHostAgentDetail(link.hostId, link.agentId);
+        return;
+      }
       if (link.hostId !== undefined && link.hostId.length > 0) {
         this.switchToUsageForHost(link.hostId);
       } else {
@@ -2461,7 +2510,7 @@ struct Index {
         if (this.store.activeSessionId !== null) this.triggerSessionAction('sideChat');
       },
       onAddFiles: (): void => {
-        if (this.store.activeSessionId !== null) this.openSessionWorkbenchTarget({ kind: 'files' });
+        if (this.store.activeSessionId !== null) this.triggerSessionAction('addFiles');
       },
       onOpenAttachMenu: (): void => {
         if (this.store.activeSessionId !== null) this.triggerSessionAction('commands');
@@ -2494,7 +2543,7 @@ struct Index {
         onBack: (): void => { this.popRoute(); },
         onSelectSession: (sid: string): void => this.openSessionInStack(sid),
         onNewSession: (hId: string, pPath: string | null): void => this.openNewSession(hId, pPath),
-        onOpenPanel: (hId: string, pPath: string, panel: 'files' | 'changes' | 'artifacts'): void =>
+        onOpenPanel: (hId: string, pPath: string, panel: 'files' | 'terminal' | 'changes' | 'artifacts'): void =>
           this.openProjectPanel(hId, pPath, panel),
         onOpenWorktreeSettings: (hId: string, pPath: string, pName: string): void => {
           this.pushRoute({
@@ -2509,6 +2558,19 @@ struct Index {
         onOpenBot: (hId: string, bId: string): void => this.openBot(hId, bId),
         onOpenTask: (hId: string, tId: string): void => this.openTask(hId, tId),
         onOpenNewSubSession: (parentId: string): void => this.openSubSessionPage(parentId, 'newSubSession'),
+      });
+    } else if (route.kind === 'terminal') {
+      SurfacesPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        projectPath: route.projectPath ?? '',
+        terminalOnly: true,
+        initialFocus: 'terminal',
+        palette: this.palette(),
+        language: this.strings().language,
+        isDark: this.isDark(),
+        onClose: (): void => { this.popRoute(); },
+        onRemoteAccess: (): void => this.openHostManage(route.hostId ?? '', 'remoteAccess'),
       });
     } else if (route.kind === 'project_panel') {
       Column() {
@@ -2613,6 +2675,12 @@ struct Index {
         initialSpace: route.marketSpace ?? 'discover',
         initialCategory: route.marketCategory ?? 'all',
         initialQuery: route.marketQuery ?? '',
+        initialAddress: route.marketplaceAddress ?? '',
+        locked: this.security.locked,
+        onLinkState: (address: string, hostId: string): void => {
+          route.marketplaceAddress = address;
+          route.hostId = hostId;
+        },
         onBack: (): void => { this.popRoute(); },
         onOpenMcpServer: (hId: string, srvId: string): void => this.openMcpServer(hId, srvId),
         onOpenWorkflow: (hId: string, wfId: string): void => this.openWorkflowDetail(hId, wfId),
@@ -2851,6 +2919,9 @@ struct Index {
       });
     } else if (route.kind === 'host_agent_detail') {
       HostAgentDetailPage({
+        onOpenLimits: (hostId: string, agentId: string): void =>
+          this.pushRoute({ id: this.nextRouteId(), kind: 'host_agent_limits', hostId, agentId }),
+        onOpenAgent: (agentId: string): void => this.openHostAgentDetail(route.hostId ?? '', agentId),
         store: this.store,
         hostId: route.hostId ?? '',
         agentId: route.agentId ?? '',
@@ -2858,6 +2929,14 @@ struct Index {
         isDark: this.isDark(),
         strings: this.strings(),
         onBack: (): void => { this.popRoute(); },
+      });
+    } else if (route.kind === 'host_agent_limits') {
+      UsageTabView({
+        store: this.store, palette: this.palette(), strings: this.strings(),
+        originHost: route.hostId ?? '', originAgent: route.agentId ?? '',
+        onBack: (): void => { this.popRoute(); },
+        onOpenAgent: (hostId: string, agentId: string): void => this.openHostAgentDetail(hostId, agentId),
+        onShowUsage: (hostId: string): void => this.switchToUsageForHost(hostId),
       });
     } else if (route.kind === 'host_harnesses') {
       HostHarnessesPage({
@@ -3287,7 +3366,7 @@ struct Index {
         isDark: this.isDark(),
         topInset: 0,
         onBack: (): void => { this.popRoute(); },
-        onOpenSession: (fid: string): void => this.openSessionInStack(fid),
+        onOpenSession: (fid: string, entryId?: string): void => this.openSessionInStack(fid, entryId),
         onOpenBot: (hId: string, bId: string): void => this.openBot(hId, bId),
         onOpenChat: (hId: string, bId: string, cId: string): void => this.openBotChat(hId, bId, cId),
         onOpenWorkRecord: (hId: string, bId: string): void => this.openBotWorkRecord(hId, bId),
@@ -3853,6 +3932,7 @@ struct Index {
           reduceMotion: this.store.reduceMotion,
           onDone: () => {
             this.splashActive = false;
+            this.consumeDeepLink();
           },
         });
       }
@@ -4459,6 +4539,7 @@ struct Index {
           palette: this.palette(),
           lang: this.strings().language,
           isDark: this.isDark(),
+          onOpenSession: (fid: string, entryId: string): void => this.openSessionInStack(fid, entryId),
           onOpenHostMemory: (hId: string): void => this.openHostManage(hId, 'memory'),
           onOpenPlugin: (hId: string, pId: string): void => this.openPluginHome(hId, pId),
           onBrowseMemoryPlugins: (hId: string): void => this.openMemoryPluginsMarketplace(hId),

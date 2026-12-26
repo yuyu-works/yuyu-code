@@ -1890,9 +1890,25 @@ public struct BotMemoryProposal: Codable, Hashable, Sendable, Identifiable {
   public var entryId: String
   public var title: String
   public var description: String
+  public var body: String?
+  public var bodyIncomplete: Bool?
+  public var action: String?
+  public var targetTitle: String?
+  public var digest: String?
   public var createdAt: Double
 
   public var id: String { "\(sessionId):\(entryId)" }
+
+  public var reviewBody: String? {
+    let hasTarget = targetTitle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+    guard action == "remember" || (action == "update" && hasTarget),
+      digest?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false,
+      bodyIncomplete != true, let body, !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    else {
+      return nil
+    }
+    return body
+  }
 
   public init(sessionId: String, entryId: String, title: String, description: String = "", createdAt: Double = 0) {
     self.sessionId = sessionId
@@ -1908,6 +1924,11 @@ public struct BotMemoryProposal: Codable, Hashable, Sendable, Identifiable {
     entryId = try c.decode(String.self, forKey: .entryId)
     title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
     description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
+    body = try c.decodeIfPresent(String.self, forKey: .body)
+    bodyIncomplete = try c.decodeIfPresent(Bool.self, forKey: .bodyIncomplete)
+    action = try c.decodeIfPresent(String.self, forKey: .action)
+    targetTitle = try c.decodeIfPresent(String.self, forKey: .targetTitle)
+    digest = try c.decodeIfPresent(String.self, forKey: .digest)
     createdAt = try c.decodeIfPresent(Double.self, forKey: .createdAt) ?? 0
   }
 }

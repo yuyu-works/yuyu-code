@@ -11,10 +11,10 @@ export const BOT_SHARE_QUEUE_MAX: number = 20;
 export type QueuedBotShareStatus = 'waiting_host' | 'sending' | 'failed';
 
 /**
- * Why a share stopped: `uncertain` was cut off after it may have arrived, `refused` was answered
+ * An upload can be uncertain before the message itself leaves. `refused` was answered
  * with an error, `file_missing` lost a file on this device, `not_saved` could not be written down.
  */
-export type ShareFailureKind = 'uncertain' | 'refused' | 'file_missing' | 'not_saved';
+export type ShareFailureKind = 'uncertain' | 'attachment_uncertain' | 'refused' | 'file_missing' | 'not_saved';
 
 export interface ShareFailure {
   kind: ShareFailureKind;
@@ -49,6 +49,7 @@ export interface ShareAttemptError {
   message?: string;
   words?: HostMessage;
   fileMissing?: boolean;
+  mayHaveArrived?: boolean;
 }
 
 /** `known` is false while the sign-in is still being read, which is not the same as signed out. */
@@ -119,6 +120,9 @@ export function shareAfterFailure(
   dispatched: boolean,
 ): QueuedBotShare {
   if (error.fileMissing === true) return withStatus(item, 'failed', { kind: 'file_missing' });
+  if (!dispatched && error.mayHaveArrived === true) {
+    return withStatus(item, 'failed', { kind: 'attachment_uncertain' });
+  }
   if (error.code !== undefined && (!dispatched || SEND_REFUSALS.has(error.code))) {
     const refused: ShareFailure = { kind: 'refused', code: error.code };
     if (error.reason !== undefined) refused.reason = error.reason;

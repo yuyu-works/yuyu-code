@@ -519,6 +519,7 @@ export function parseMemoryOverview(value: unknown): MemoryOverview {
   }
   const overview: MemoryOverview = {
     enabled: bool(raw['enabled'], false),
+    botEnabled: typeof raw.botEnabled === 'boolean' ? raw.botEnabled : undefined,
     global: parseMemoryEntries(raw['global']),
     projects,
     importable: Math.max(0, Math.round(num(raw['importable'], 0))),

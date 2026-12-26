@@ -60,6 +60,7 @@ function paired({ signal = 'connected', personal = 'bot-assist', bots = [ASSISTA
     personal: { personalBotId: personal, routingMode: 'auto' },
   };
   const answers = {
+    'bots.list': () => ({ bots: [...mac.bots.values()] }),
     'bots.update': ({ botId, changes }) => {
       const bot = mac.bots.get(botId);
       for (const [key, value] of Object.entries(changes)) {
@@ -76,7 +77,9 @@ function paired({ signal = 'connected', personal = 'bot-assist', bots = [ASSISTA
     'bots.sendChat': ({ botId }) => ({ bot: mac.bots.get(botId), sessionId: 's-1' }),
     'notifications.get': () => ({ choices: { muted: mac.muted } }),
     'notifications.set': ({ choices }) => ({ choices: { muted: mac.muted = choices.muted } }),
-    'attachments.add': ({ source }) => ({ id: `up-${mac.asked.length}`, name: source.name, type: 'text/plain' }),
+    'attachments.add': ({ source }) => ({
+      id: mac.missingUploadId ? undefined : `up-${mac.asked.length}`, name: source.name, type: 'text/plain',
+    }),
   };
   const client = new HostSessions('h1', 'Mac', async (raw, upload) => {
     if (store.hosts[0].signal !== 'connected') throw new Error('Not connected');
@@ -159,6 +162,30 @@ test('a share goes to the assistant while its computer is there', async () => {
   assert.deepEqual(sent.content.map((part) => part.text ?? part.ref.kind).sort(),
     ['Use the old template\n\nQuote for Li', 'attachment']);
   assert.deepEqual(mac.store.offlineBotShares, []);
+});
+
+test('a shared file with an unreadable receipt waits for a manual retry', async () => {
+  const mac = paired();
+  mac.missingUploadId = true;
+  const { page } = sharing(mac, shared([note, ...pdfs(1)]));
+  await press(page, HAND);
+  await mac.store.refreshBots('h1');
+  await settled();
+  const writes = () => mac.asked.filter(([method]) => ['attachments.add', 'bots.sendChat'].includes(method));
+  assert.deepEqual(writes().map(([method, params]) => [method, params.source?.bytes.byteLength]),
+    [['attachments.add', 3]]);
+  const [item] = kit.parseStoredBotShares(JSON.stringify(mac.store.offlineBotShares));
+  assert.equal(item.status, 'failed');
+  assert.equal(item.failure.kind, 'attachment_uncertain');
+  assert.deepEqual(item.fileUris, [pdfs(1)[0].uri]);
+  assert.deepEqual(mac.removed, []);
+  assert.match(mac.told.at(-1), /attachment.*check/i);
+  assert.match(shareFailureText(item, ASSISTANT.name, 'zh'), /附件.*核实/);
+
+  mac.missingUploadId = false;
+  await mac.store.retryOfflineBotShare(item.id);
+  assert.deepEqual(writes().map(([method]) => method), ['attachments.add', 'attachments.add', 'bots.sendChat']);
+  assert.deepEqual(mac.removed, item.fileUris);
 });
 
 test('a share goes to the Bot that was picked, also one without a chat, and into its draft', async () => {

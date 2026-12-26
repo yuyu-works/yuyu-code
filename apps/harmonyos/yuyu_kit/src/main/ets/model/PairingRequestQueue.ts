@@ -262,13 +262,17 @@ export class PairingRequestQueue {
    * Builds a compact notification summary for the front pending pairing card so the local
    * notification controller can alert the user about an incoming device pairing request.
    */
-  summaryForNotification(nowMs: number = Date.now()): PairingQueueNotificationSummary | null {
+  summaryForNotification(
+    nowMs: number = Date.now(),
+    allowed: (hostId: string) => boolean = (): boolean => true,
+  ): PairingQueueNotificationSummary | null {
     this.pruneExpired(nowMs);
-    const current = this.front();
-    if (current === null) {
-      return null;
-    }
-    const primaryHostName = current.targets.length > 0 ? current.targets[0].hostName : '';
+    const cards = this.orderedCards().filter((card: InternalCard): boolean =>
+      card.targets.some((target: PairingRequestTarget): boolean => allowed(target.hostId)));
+    if (cards.length === 0) return null;
+    // A group is still approved as a whole. Keep its full target count and verification code.
+    const current = cards[0];
+    const primaryHostName = current.targets.find((target: PairingRequestTarget): boolean => allowed(target.hostId))?.hostName ?? '';
     return {
       cardKey: current.key,
       deviceName: current.device.name,
@@ -277,7 +281,7 @@ export class PairingRequestQueue {
       ready: current.ready,
       hostCount: current.targets.length,
       primaryHostName,
-      totalPendingCards: this.cards.size,
+      totalPendingCards: cards.length,
       expiresAt: current.expiresAt,
     };
   }

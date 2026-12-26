@@ -49,6 +49,9 @@ export class SshConfigImport {
   // Keep cancellation outside the observed fields. ArkUI forbids state changes in onWillDisappear.
   private requests: ImportRequests = { sequence: 0 };
   private receipt: ImportReceipt | null = null;
+  // This importer belongs to one computer. A reconnect can outlive a submission's local refusal.
+  private submission: SshImportCandidate[] | null = null;
+  private submissionId: number = 0;
 
   busy(): boolean {
     return this.phase === 'checking' || this.phase === 'sending' || this.phase === 'refreshing';
@@ -70,6 +73,7 @@ export class SshConfigImport {
     this.candidates = [];
     this.nonAsciiHosts = [];
     this.receipt = null;
+    this.submission = null;
     this.phase = 'idle';
   }
 
@@ -77,8 +81,10 @@ export class SshConfigImport {
     this.requests.sequence++;
     if (this.phase === 'sending') this.uncertain = true;
     this.importUnsupported = false;
+    if (this.notSent && this.phase === 'ready') {
+      this.submission = this.candidates.filter((item, i) => this.selected.includes(i));
+    }
     this.phase = 'offline';
-    this.notSent = false;
     this.selected = [];
   }
 
@@ -87,7 +93,10 @@ export class SshConfigImport {
     if (this.receipt && snapshot && this.finish(snapshot)) return true;
     const seq = ++this.requests.sequence;
     this.phase = 'loading';
-    this.notSent = false;
+    if (!snapshot) {
+      this.submission = null;
+      this.notSent = false;
+    }
     this.failure = '';
     this.selected = [];
     try {
@@ -102,6 +111,7 @@ export class SshConfigImport {
         this.nonAsciiHosts = result.nonAsciiHosts;
         this.saved = snapshot ? aliases(snapshot) : [];
         this.phase = 'ready';
+        this.restoreSelection();
       }
     } catch (error) {
       if (seq === this.requests.sequence) {
@@ -110,6 +120,19 @@ export class SshConfigImport {
       }
     }
     return false;
+  }
+
+  private restoreSelection(): void {
+    const submitted = this.submission;
+    if (!this.notSent || !submitted || this.phase !== 'ready') return;
+    this.candidates.forEach((item: SshImportCandidate, index: number) => {
+      if (this.added(index) || this.selected.includes(index)) return;
+      if (submitted.some((old: SshImportCandidate): boolean =>
+        old.alias === item.alias && old.username === item.username && old.host === item.host &&
+        old.port === item.port && old.jumpAlias === item.jumpAlias && old.gitOnly === item.gitOnly)) {
+        this.selected = this.selected.concat(index);
+      }
+    });
   }
 
   visible(query: string): number[] {
@@ -149,6 +172,8 @@ export class SshConfigImport {
     if (this.phase !== 'ready' || this.selected.length === 0) return false;
     const seq = ++this.requests.sequence;
     const submitted = this.candidates.filter((item, i) => this.selected.includes(i) && !this.added(i));
+    this.submissionId = seq;
+    this.submission = submitted;
     this.phase = 'checking';
     this.uncertain = false;
     this.notSent = false;
@@ -161,12 +186,15 @@ export class SshConfigImport {
       if (seq !== this.requests.sequence) return false;
       this.receipt = { before, submitted, skipped: result.skipped };
     } catch (error) {
-      if (seq !== this.requests.sequence) return false;
+      if (this.submissionId !== seq || this.submission === null) return false;
       if (isUnsentHostRequest(error as Error)) {
         this.notSent = true;
-        this.phase = 'ready';
+        this.uncertain = false;
+        if (seq === this.requests.sequence) this.phase = 'ready';
+        else this.restoreSelection();
         return false;
       }
+      if (seq !== this.requests.sequence) return false;
       this.available = !isUnknownMethodError(error);
       this.importUnsupported = !this.available && this.phase === 'sending';
       this.uncertain = this.available && this.phase === 'sending';

@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// Whether the header over a Bot's chat is drawn in: once a finger moves the thread up, until one
 /// moves it down again, and while the user types. A class of its own, so a flip redraws the header
@@ -184,7 +184,6 @@ struct BotChatHeader: View {
     return Button(action: open) {
       ZStack(alignment: .top) {
         picture
-          .faceHead(FaceFlight.key(host, bot.id), picture)
           .modifier(
             BotPictureMove(
               drawnIn: tight ? 1 : 0, scale: small / Self.picture, top: rowMiddle - small / 2,
@@ -345,7 +344,10 @@ struct BotNavTrailingActions: View {
   let context: BotChatHeaderContext
 
   var body: some View {
-    PopButton(items: context.chats) {
+    PopButton(itemsOnOpen: {
+      let list = BotChatList(context.bot, on: context.host, recentFirst: true)
+      return { context.chats(list) }
+    }) {
       Image(icon: .chat)
         .overlay(alignment: .topTrailing) {
           if context.hasNewElsewhere {

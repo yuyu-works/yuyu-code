@@ -31,6 +31,8 @@ export interface DraftOptions {
   model?: string;
   effort?: string;
   mode?: string;
+  /** Server and sign-in that chose the workflow, pace and step overrides. */
+  workflowOwner?: string;
   workflowId?: string;
   pace?: WorkflowPace;
   /** The workflow's steps that run with another agent than it says. */
@@ -145,6 +147,7 @@ function savedOptions(value: unknown): DraftOptions | undefined {
     model: savedString(value.model),
     effort: savedString(value.effort),
     mode: savedString(value.mode),
+    workflowOwner: savedString(value.workflowOwner),
     workflowId: savedString(value.workflowId),
   };
   if (value.pace === 'quick' || value.pace === 'balanced' || value.pace === 'thorough') options.pace = value.pace;

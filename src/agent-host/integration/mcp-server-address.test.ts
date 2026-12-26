@@ -144,8 +144,8 @@ it('asks before it sends the saved keys of a server to a new address', async () 
 })
 
 it.each([
-  ['en', en.hostError.mcpKeysHeld],
-  ['zh-CN', zhCN.hostError.mcpKeysHeld],
+  ['en', en.hostError.mcpLoginHeld],
+  ['zh-CN', zhCN.hostError.mcpLoginHeld],
 ] as const)('blocks sign-in with unconfirmed keys in %s before probing', async (locale, reason) => {
   const server = await remote()
   const settings = settingsWith(`${server.origin}/mcp`)

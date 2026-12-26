@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { DEFAULT_BOT_LIMITS, isBotSyncMode } from '@shared/bots'
-import { INSTALL_BY_HAND, type SyncUnavailableScope } from '@shared/config-sync-bridge'
+import type { SyncUnavailableScope } from '@shared/config-sync-bridge'
 import {
   CONFIG_SYNC_COLLECTION_DOMAINS,
   CONFIG_SYNC_DOMAINS,
@@ -15,6 +15,8 @@ import {
   DEFAULT_SYNC_OPTIONAL_DOMAINS,
   encodeSyncItemId,
   isConflictNoticeGroup,
+  PLUGIN_DEFERRALS,
+  pluginIssue,
   SYNC_MAX_BACKUPS,
   type ConfigSyncBotTakeoverFallback,
   type ConfigSyncConflictStrategy,
@@ -89,12 +91,11 @@ import {
   syncKeyId,
   type SyncKeyStore,
 } from './crypto'
-import { isSameRevision, lostPlugins, mayStillExist, wasUninstalled } from './deletions'
+import { isSameRevision, lostPlugins, mayStillExist, unreadGaps, wasUninstalled } from './deletions'
 import * as projectDeletes from './project-deletions'
 import {
   clearPendingApply,
   notePendingApply,
-  pluginIssue,
   waitingForDownload,
   type PendingApply,
 } from './pending-apply'
@@ -235,7 +236,7 @@ const PERMANENT_DEFERRALS: ReadonlySet<string> = new Set([
   'unmapped_bot',
   'not_visible',
   'plugin_field_conflict',
-  INSTALL_BY_HAND,
+  ...PLUGIN_DEFERRALS,
 ])
 
 /** Deferrals where the copy here differs from the cloud's on purpose. */
@@ -3276,7 +3277,7 @@ export class ConfigSyncManager {
     const free = withoutLocalChoices(settings, knownPrefs)
     const hidden = Object.keys(knownPrefs).filter((key) => !Object.hasOwn(free, key))
     this.keepKnownPrefs(state, exported, new Set([...unset, ...hidden]), knownPrefs)
-    const gaps = new SyncGaps(exported)
+    const gaps = new SyncGaps(unreadGaps(raw, exported, state.items))
     const gapScopes: SyncUnavailableScope[] = [...(exported.unavailableScopes ?? [])]
     for (const scope of exported.missingScopes ?? []) {
       // A folder that held synced content and is gone as a whole was hardly emptied by hand.

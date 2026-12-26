@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as kit from '@yuyu/kit';
 import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
-import { HostCallError } from '../main/ets/state/HostSessions.ts';
+import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
 import * as api from '../main/ets/state/RolesProtocol.ts';
 import * as editor from '../main/ets/state/RoleEditor.ts';
 import * as selection from '../main/ets/state/SessionRoles.ts';
@@ -171,6 +171,30 @@ for (const cause of ['offline', 'Request timed out', 'Request cancelled']) {
     assert.match(textOn(page), /没能确认是否已删除/);
   });
 }
+
+test('an unreadable role reply keeps edits and explains the unknown outcome', async () => {
+  const page = manage();
+  await settle();
+  press(page, 'Review');
+  all(page, 'TextArea')[0].onChange[0]('My changes');
+  page.strings = { language: 'zh-CN' };
+  const client = new HostSessions('one', 'Mac', async () => {}, () => {});
+  page.store.requestHost = async (_, method) => {
+    if (method === 'roles.listEditable') return { roles: [user], rolesDir: '/roles' };
+    const request = client.wire.request(method);
+    const reply = client.call(request);
+    client.receive({ type: 'error', id: request.id, error: null });
+    return await reply;
+  };
+  press(page, '保存');
+  await settle();
+  assert.match(textOn(page), /没能确认存没存成/);
+  assert.equal(page.draft.body, 'My changes');
+  press(page, '删除');
+  press(page, '删除');
+  await settle();
+  assert.match(textOn(page), /没能确认是否已删除/);
+});
 
 test('a refused deletion shows the computer message or the fallback if empty', async () => {
   const page = manage();

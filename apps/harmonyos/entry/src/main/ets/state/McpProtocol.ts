@@ -76,6 +76,17 @@ function strArr(v: unknown): string[] {
 
 // MARK: - Specs, Servers & Checks Parsers
 
+export function buildDetectSignInParams(url: string): Object {
+  return { url, headers: [] };
+}
+
+export function parseDetectedSignIn(raw: Object | null): 'browser' | 'device' | 'agent' | 'failed' {
+  const oauth = obj(raw)?.oauth;
+  if (oauth === null) return 'agent';
+  const flow = obj(oauth)?.flow;
+  return flow === 'browser' || flow === 'device' ? flow : 'failed';
+}
+
 export function parseMcpSpec(raw: unknown): McpServerSpec {
   const o = obj(raw);
   const rawType = str(o?.type);
@@ -244,6 +255,13 @@ export function encodeMcpLibraryServerForPut(server: McpLibraryServer): Object {
     nextSpec.args = server.spec.args;
   } else if (server.spec.url !== undefined) {
     nextSpec.url = server.spec.url;
+    if (server.spec.oauthFlow !== undefined) {
+      const oauth = obj(existingSpec.oauth) ?? {};
+      const nextOAuth: WireObject = {};
+      for (const key of Object.keys(oauth)) nextOAuth[key] = oauth[key];
+      nextOAuth.flow = server.spec.oauthFlow;
+      nextSpec.oauth = nextOAuth;
+    }
   }
   base.spec = nextSpec;
 

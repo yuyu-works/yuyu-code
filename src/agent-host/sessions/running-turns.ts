@@ -56,11 +56,12 @@ function openingOf(live: Live, turn: Turn) {
 export function requeuedSource(
   turn: Turn,
   entry: ThreadEntry | undefined,
-): Pick<QueuedPrompt, 'source'> {
+): Pick<QueuedPrompt, 'source' | 'madeAt'> {
   const source =
     entry?.kind === 'user' && isPluginRewritten(entry.rewritten)
       ? 'plugin'
       : queuedSource(turn.source)
+  if (source === 'answer' && turn.madeAt !== undefined) return { source, madeAt: turn.madeAt }
   return source ? { source } : {}
 }
 
@@ -358,7 +359,7 @@ export class RunningTurns {
     if (item.from) return
     // The user has written nothing there after all, unless it goes again.
     if (record.workOrigin !== 'outside') record.workOrigin = 'unattended'
-    delete record.stillOwn
+    delete record.ownSince
   }
 
   /** Whether reports that wait again may still have entries in the stored thread. */

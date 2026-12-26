@@ -414,6 +414,26 @@ test('network recovery moves to faster LAN, keeps the relay and promotes it with
   assert.equal(f.read.length, 1);
 });
 
+test('moving off an incomplete snapshot rereads it and ignores the old stream', async t => {
+  const f = await clocked(t, { [RELAY_URL]: [200], direct: [0] });
+  const relay = f.current;
+  const pending = f.request(82, 'sessions.snapshot');
+  await until(() => f.read.length === 1);
+  await f.publish({ type: 'response.stream', id: 1, stream: 2, size: 10 });
+  await until(() => f.link.connection.downloads.active.has(2));
+  f.direct = true;
+  f.link.networkChanged(false);
+  await f.until(() => f.connected.length === 2 && f.link.standby?.isStandby);
+  assert.deepEqual(f.received, []);
+  await until(() => f.read.length === 2);
+  assert.equal(f.read[1].method, 'sessions.snapshot');
+  await f.publish({ type: 'response', id: f.read[1].id, result: { title: 'fresh' } });
+  await pending;
+  await relay.send({ type: 'stream.end', stream: 2 });
+  await new Promise(setImmediate);
+  assert.deepEqual(f.received, [{ type: 'response', id: 82, result: { title: 'fresh' } }]);
+});
+
 test('an initially direct session joins a relay standby and resumes on it after loss', async t => {
   const f = await fixture(t, { direct: true, handshakeDelay: { [RELAY_URL]: 100 } });
   await until(() => f.link.standby?.isStandby);

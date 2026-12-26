@@ -107,10 +107,17 @@ test('only an unchanged retry keeps the id', () => {
   assert.notEqual(sends.sentMessage('Go', [file]), sends.sentMessage('Go'));
 });
 
-test('a send is unsure when no answer came, and stays so when the next try is refused', () => {
+test('a send is unsure when no answer came, and stays so when the next try is refused', async () => {
   const made = sends.nextSend(undefined, 's1', sends.sentMessage('Go'), '', () => 'r1');
   const refused = new HostCallError('busy', 'The session is busy');
   assert.equal(sends.afterFailure(made, refused), undefined);
+  for (const code of ['stream', 'download', 'invalid_message']) {
+    const client = new HostSessions('h1', 'Mac', async () => {}, () => {});
+    const request = client.wire.sendText('s1', 'Go', [], [], made.requestId);
+    const reply = client.call(request).catch(error => error);
+    client.receive({ type: 'error', id: request.id, error: { code, message: 'Denied' } });
+    assert.equal(sends.afterFailure(made, await reply), undefined);
+  }
   assert.equal(sends.afterFailure(made, new Error('offline')), undefined);
   const unsure = sends.afterFailure(made, new Error('host_restarted'));
   assert.deepEqual([unsure.requestId, unsure.unsure], ['r1', true]);
@@ -125,6 +132,88 @@ test('a call open when the link closes may have arrived; one never sent did not'
   await assert.rejects(call, sends.mayHaveArrived);
   const unsent = new HostSessions('h1', 'Studio', async () => { throw new Error('offline'); }, () => {});
   await assert.rejects(unsent.call(unsent.wire.sendText('s1', 'Go')), (error) => !sends.mayHaveArrived(error));
+});
+
+// Let the real download, link and call handlers carry a lost reply into the outbox.
+function loseReply(t, store, host, problem) {
+  const client = store.clients.get('h1');
+  const link = new kit.HostLink({}, {}, {
+    onState() {}, onReceive: raw => client.receive(raw),
+  });
+  const connection = link.makeConnection();
+  link.connection = connection;
+  link.welcomed = true;
+  connection.online = true;
+  connection.welcome = {};
+  t.after(() => link.close());
+  const normal = client.send;
+  client.send = raw => JSON.parse(raw).method === 'sessions.checkSend' ? normal(raw) : link.send(raw);
+  connection.send = async raw => {
+    const request = JSON.parse(raw);
+    host.handle(request);
+    const receive = value => connection.receive({ kind: 'json', value }, {});
+    if (problem === 'transport') {
+      await receive({ type: 'response.stream', id: request.id, stream: 2, size: 10 });
+      connection.finishDownloads();
+    } else {
+      await receive({ type: 'response', id: request.id, result: { field: { $stream: 2, size: 10 } } });
+      await receive({ type: 'stream.end', stream: 2 });
+    }
+  };
+}
+
+for (const problem of ['transport', 'invalid_message']) {
+  for (const bot of [false, true]) {
+    test((bot ? 'Bot' : 'session') + ' only checks the original send after ' + problem, async t => {
+      const host = studio();
+      const app = phone(t, host);
+      let store = app.start();
+      loseReply(t, store, host, problem);
+      const id = bot ? drafts.firstMessageDraftId('h1', 'b1', 'main') : 'h1/s1';
+      store.checkSend = async () => { throw new Error('offline'); };
+      if (bot) {
+        store.setDraft(id, 'Go');
+        const item = store.startSend(id, 'b1', 'Go', [], []);
+        const error = await store.sendBotChat('h1', 'b1', 'main', 'Go', [], undefined, [], item.send.requestId)
+          .catch(error => error);
+        assert.equal(error.code, problem);
+        assert.equal(store.keepUnanswered(id, item, error, 'Go'), true);
+      } else {
+        assert.equal(await send(store, 'Go'), false);
+      }
+      const pending = bot ? store.loadDraft(id).pending : store.loadDraft(id).held[0]?.send;
+      assert.equal(pending?.unsure, true);
+      assert.equal(pending.requestId, host.ids[0]);
+      await settle();
+      store = app.start();
+      if (bot) store.checkPendingSend(id);
+      else {
+        const answer = host.answers.get(pending.requestId);
+        host.answers.delete(pending.requestId);
+        await store.flushHeld(id);
+        assert.deepEqual(host.ids, [pending.requestId]);
+        host.answers.set(pending.requestId, answer);
+        await store.flushHeld(id);
+      }
+      await settle();
+      assert.ok(host.checks > 0);
+      assert.deepEqual(host.ids, [pending.requestId]);
+      assert.equal(store.loadDraft(id).pending, undefined);
+      assert.deepEqual(store.loadDraft(id).held, []);
+    });
+  }
+}
+
+test('a missing Bot answer keeps its send id without claiming the host refused', async t => {
+  const host = studio();
+  const store = phone(t, host).start();
+  const send = sends.nextSend(undefined, 'b1', 'Go', '', () => 'r1');
+  const error = await store.sendBotChat('h1', 'b1', 'main', 'Go', [], undefined, [], send.requestId)
+    .catch(error => error);
+  assert.equal(error instanceof HostCallError, false);
+  const pending = sends.afterFailure(send, error);
+  assert.equal(pending.requestId, 'r1');
+  assert.equal(pending.unsure, true);
 });
 
 test('a message without an answer stays held and runs once on reconnect, after a restart too', async (t) => {
@@ -202,7 +291,88 @@ test('a refused message is a new send, and so is one with another option', async
   store.endSend('h1/s1', second);
 });
 
-test('a computer too old to keep ids works as before', async (t) => {
+function oldComputer(t) {
+  const host = studio();
+  host.knowsIds = false;
+  const handle = host.handle.bind(host);
+  host.handle = request => {
+    const answer = handle(request);
+    return request.method === 'sessions.queue' && host.ids.length === 1 ? { result: 'broken' } : answer;
+  };
+  const app = phone(t, host);
+  const store = app.start();
+  const id = 'h1/s1';
+  const wire = store.clients.get('h1').wire;
+  let seq = 0;
+  const snapshot = (queue) => {
+    const request = wire.snapshotSession('s1');
+    const update = wire.receive({ type: 'response', id: request.id, result: {
+      seq: ++seq, entries: [],
+      session: { id: 's1', title: 'Fix the login page', agentId: 'a', status: 'running', updatedAt: 1, queue },
+    } });
+    assert.ok(update.thread);
+    store.readySession = id;
+    store.sendCoordinator.onThreadUpdated(id, [], true);
+  };
+  const echo = { id: 'q1', at: Date.now(), content: [{ type: 'text', text: 'First' }] };
+  // Control when the requested snapshot arrives.
+  store.loadSession = async () => {};
+  snapshot([]);
+  return { host, app, store, id, echo, snapshot };
+}
+
+test('an old computer confirms a lost queue reply only from a fresh snapshot', async t => {
+  const { host, store, id, echo, snapshot } = oldComputer(t);
+  assert.equal(await send(store, 'First'), false);
+  // A cached thread or an event alone cannot release the outbox.
+  store.readySession = id;
+  await store.flushHeld(id);
+  assert.equal(store.loadDraft(id).held[0].send.replyStarted, true);
+  assert.equal(store.loadDraft(id).held[0].send.needsReview, undefined);
+  snapshot([echo]);
+  assert.equal(await send(store, 'Second'), true);
+  assert.deepEqual(host.ran, ['First', 'Second']);
+  assert.deepEqual(store.loadDraft(id).held, []);
+});
+
+test('an unmatched message on an old computer stays available without blocking later sends', async t => {
+  const { host, store, id, snapshot, app } = oldComputer(t);
+  assert.equal(await send(store, 'First'), false);
+  snapshot([]);
+  assert.equal(await send(store, 'Second'), true);
+  await store.flushHeld(id);
+  assert.deepEqual(host.ran, ['First', 'Second']);
+  const [first] = store.loadDraft(id).held;
+  assert.equal(first.send.requestId, host.ids[0]);
+  assert.equal(first.send.unsure, true);
+  assert.equal(first.send.needsReview, true);
+  const [restored] = app.start().loadDraft(id).held;
+  assert.equal(restored.text, 'First');
+  assert.equal(restored.send.needsReview, true);
+  host.refusesNext = true;
+  await send(store, 'Third');
+  assert.equal(text(store), 'Third');
+  assert.equal(store.loadDraft(id).held[0].id, first.id);
+  store.restoreHeld(id, first.id);
+  assert.equal(text(store), 'First\n\nThird');
+  assert.deepEqual(store.loadDraft(id).held, []);
+  assert.equal(store.sessionIssue, 'delivery');
+  assert.deepEqual(host.ran, ['First', 'Second']);
+});
+
+test('a later snapshot can still settle an old computer send awaiting review', async t => {
+  const { host, store, id, echo, snapshot } = oldComputer(t);
+  await send(store, 'First');
+  snapshot([]);
+  await store.flushHeld(id);
+  assert.equal(store.loadDraft(id).held[0].send.needsReview, true);
+  snapshot([echo]);
+  await store.flushHeld(id);
+  assert.deepEqual(store.loadDraft(id).held, []);
+  assert.deepEqual(host.ran, ['First']);
+});
+
+test('a restart on an old computer never replays a send missing from the snapshot', async (t) => {
   const host = studio();
   host.knowsIds = false;
   const store = phone(t, host).start();
@@ -226,8 +396,8 @@ test('a computer too old to keep ids works as before', async (t) => {
   });
   await store.flushHeld('h1/s1');
   assert.equal(host.checks, 1);
-  assert.equal(host.ran.length, 3);
-  assert.deepEqual(store.loadDraft('h1/s1').held, []);
+  assert.equal(host.ran.length, 2);
+  assert.equal(store.loadDraft('h1/s1').held[0].send.requestId, host.ids[1]);
 });
 
 test('a message waiting in the outbox runs once, whether its answer or the app was lost', async (t) => {

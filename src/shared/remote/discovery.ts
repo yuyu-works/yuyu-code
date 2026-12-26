@@ -744,14 +744,24 @@ export function parseDiscoveryEvent(value: unknown): DiscoveryRequestEvent | nul
   if (group === null) return null
   if (!Number.isSafeInteger(startedAt) || !Number.isSafeInteger(expiresAt)) return null
   if (typeof device !== 'object' || device === null) return null
-  const { name, model, kind, platform, known } = device as Record<string, unknown>
+  const { name, model, kind, platform, known, requiresConfirmation } = device as Record<
+    string,
+    unknown
+  >
   if (!isDeviceName(name) || !isDeviceModel(model)) return null
   if (!isText(kind, 64) || !isText(platform, 64) || typeof known !== 'boolean') return null
   return {
     requestId: requestId as number,
     request: {
       state: 'confirm',
-      device: { name, model, kind, platform, known },
+      device: {
+        name,
+        model,
+        kind,
+        platform,
+        known,
+        ...(requiresConfirmation === true ? { requiresConfirmation } : {}),
+      },
       code,
       startedAt: startedAt as number,
       expiresAt: expiresAt as number,
