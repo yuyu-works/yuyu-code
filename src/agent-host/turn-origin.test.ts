@@ -217,6 +217,7 @@ const NAMED_IN: Record<TurnSource, string[]> = {
     'sessions.ts resumeInterrupted',
     'sessions.ts sendFromTool',
     'sessions.ts startFromTool',
+    'sessions/running-turns.ts requeuedSource',
   ],
   notice: [
     'bots/manager.ts handleWorkPermissionRequested',
@@ -258,6 +259,7 @@ const FILES = [
   'sessions.ts',
   'sessions/decision-cards.ts',
   'sessions/genui-cards.ts',
+  'sessions/running-turns.ts',
   'sessions/work-origins.ts',
 ]
 const FEEDS = [

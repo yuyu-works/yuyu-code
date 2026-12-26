@@ -6,6 +6,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { PLUGIN_CONTROLS_DEFAULT } from '@shared/plugin-controls'
 import type { AgentId, FromSession, QueuedPrompt, StopReason, ThreadEntry } from '@shared/thread'
 import type { AgentManager } from '../agents'
 import { Diagnostics } from '../diagnostics'
@@ -88,7 +89,11 @@ describe('messages the end of the app kept from their agents', () => {
   })
 
   /** A start of the host on these files, which notes the disk after every write. */
-  async function launch(from: Disk, checkpointMs = 60_000) {
+  async function launch(
+    from: Disk,
+    checkpointMs = 60_000,
+    plugins?: SessionManagerDeps['plugins'],
+  ) {
     const dir = await mkdtemp(path.join(root, 'run-'))
     const indexPath = path.join(dir, 'state', 'sessions.json')
     const snapshotPath = path.join(dir, 'state', 'running-sessions.json')
@@ -223,6 +228,7 @@ describe('messages the end of the app kept from their agents', () => {
       git: () => null,
       events: new Proxy({} as SessionEvents, { get: () => () => {} }),
       timings: { checkpointMs },
+      plugins,
       settings: () =>
         ({
           startModes: {},
@@ -365,12 +371,20 @@ describe('messages the end of the app kept from their agents', () => {
   const queued: QueuedPrompt = { id: 'q1', at: 1, content: words('Taken') }
 
   /** The files as the app ends right before `send` goes to the agent of a session left so. */
-  async function endsBefore(left: Partial<SessionRecord>, send: (host: Host) => Promise<unknown>) {
-    const host = await launch({
-      index: index(record(ID, left)),
-      snapshot: null,
-      threads: new Map([[ID, thread(ID)]]),
-    })
+  async function endsBefore(
+    left: Partial<SessionRecord>,
+    send: (host: Host) => Promise<unknown>,
+    plugins?: SessionManagerDeps['plugins'],
+  ) {
+    const host = await launch(
+      {
+        index: index(record(ID, left)),
+        snapshot: null,
+        threads: new Map([[ID, thread(ID)]]),
+      },
+      undefined,
+      plugins,
+    )
     const reached = Promise.withResolvers<void>()
     vi.spyOn(host.sessions.runningTurns, 'give').mockImplementation(async () => {
       reached.resolve()
@@ -378,6 +392,8 @@ describe('messages the end of the app kept from their agents', () => {
     })
     await send(host)
     await reached.promise
+    // A heartbeat can record the rewritten message before the agent receives it.
+    if (plugins) host.sessions.runningTurns.sync({ force: true })
     await host.runningSessions.flush()
     await host.file.flush()
     return host.disk()
@@ -479,6 +495,34 @@ describe('messages the end of the app kept from their agents', () => {
     const { prompt, again, after } = await againBehindTheUser(disk)
     expect(prompt).toContain('Continue')
     expect({ again, after }).toEqual({ again: 'unattended', after: 'unattended' })
+  })
+
+  it('remembers a plugin rewrite when the message goes out after a restart without the plugin', async () => {
+    const plugins = {
+      wants: (event: string) => event === 'session.beforeSend',
+      rewrite: async () => ({
+        text: 'Read the log',
+        by: [{ pluginId: 'p1', plugin: 'Helper' }],
+        held: null,
+        attached: [],
+        asked: new Set(['p1']),
+      }),
+      attachments: async () => [],
+      mentions: async () => [],
+      emit: () => {},
+      controls: () => PLUGIN_CONTROLS_DEFAULT,
+      title: (id: string) => id,
+    } as unknown as SessionManagerDeps['plugins']
+    const disk = await endsBefore({ workOrigin: 'owner', stillOwn: true }, write, plugins)
+    const next = await launch(disk)
+    await next.reconcile()
+    await next.sessions.resumeInterrupted(ID)
+    await vi.waitFor(() => expect(next.prompts[0]).toContain('Read the log'))
+    next.finish(ID)
+    await vi.waitFor(() => expect(next.sessions.summary(ID).status).toBe('ready'))
+    await next.sessions.sendFromTool(ID, 'Go on', peer('owner'), false)
+    await vi.waitFor(() => expect(next.prompts).toHaveLength(2))
+    expect(next.sessions.workOrigin(ID)).toBe('unattended')
   })
 
   it('knows after a restart whose a message was that its agent had not got', async () => {
