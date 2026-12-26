@@ -196,6 +196,50 @@ private func seal(_ body: Data, signer: Curve25519.Signing.PrivateKey, to file: 
 }
 
 @Suite struct PushNotifications {
+  @Test func subscriptionAlertsKeepTheirRouteAndHidePrivateDetails() throws {
+    let file = try #require(PushVectors.file)
+    var data: JSONObject = [
+      "v": 1, "host": .string(file.keys.hostId), "hostName": "Studio", "at": 100, "tag": "test",
+      "kind": "subscription-expiry", "level": "soon", "key": "one", "agentId": "codex~work",
+      "title": "Work ends tomorrow", "body": "New sessions will stop.",
+    ]
+    #expect(PushContent(json: .object(data), subscriptions: false) == nil)
+    let single = try #require(PushContent(json: .object(data), subscriptions: true))
+    let shown = try #require(PushPresentation(single))
+    #expect(shown.title == "Work ends tomorrow")
+    #expect(shown.subtitle == ty("Subscription expiry") + " · Studio")
+    #expect(shown.interruptionLevel == .active)
+    let route = try #require(PushNotice(userInfo: shown.notice.userInfo))
+    #expect(route.kind == .subscriptionExpiry && route.agentId == "codex~work")
+    #expect(route.sessionId == nil && route.category == nil)
+    var seen = SubscriptionEvents()
+    #expect(seen.insert(route))
+    var replay = route
+    replay.host = "another"
+    replay.tag = "another-tag"
+    #expect(!seen.insert(replay))
+    data["redacted"] = true
+    data["agentId"] = Optional<JSONValue>.none
+    data["keys"] = ["one", "two"]
+    data["key"] = "group"
+    data["level"] = "stopped"
+    let many = try #require(PushContent(json: .object(data), subscriptions: true))
+    let hidden = try #require(PushPresentation(many))
+    #expect(hidden.notice.kind == .subscriptionExpiry && hidden.notice.agentId == nil)
+    #expect(hidden.title == ty("Subscription expiry"))
+    #expect(hidden.subtitle == "Studio")
+    #expect(hidden.body == ty("A subscription needs your attention"))
+    #expect(hidden.interruptionLevel == .timeSensitive)
+    #expect(seen.insert(hidden.notice))
+    #expect(!seen.insert(hidden.notice))
+    data["redacted"] = false
+    data["title"] = "one@example.com"
+    let privateName = try #require(PushContent(json: .object(data), subscriptions: true))
+    #expect(PushPresentation(privateName)?.title == ty("Subscription expiry"))
+    data["level"] = "other"
+    #expect(PushContent(json: .object(data), subscriptions: true) == nil)
+  }
+
   @Test func showsWhatTheHostSealed() throws {
     let file = try #require(PushVectors.file)
     let permission = try #require(file.sealed.first { $0.name == "permission" })
@@ -455,6 +499,7 @@ private func seal(_ body: Data, signer: Curve25519.Signing.PrivateKey, to file: 
   @Test func readsTheNewerKindsOnlyFromAHostThatSendsThem() throws {
     let file = try #require(PushVectors.file)
     let older = try #require(NotificationsState(json: state(id: file.keys.hostId, key: file.keys.hostPublicKey)))
+    #expect(older.choices.subscriptionExpiry == nil)
     #expect(older.choices.updates == nil && older.choices.planLimits == nil && older.choices.tasks == nil)
     var json = state(id: file.keys.hostId, key: file.keys.hostPublicKey)
     guard case .object(var object) = json, case .object(var choices)? = object["choices"] else {
@@ -462,6 +507,13 @@ private func seal(_ body: Data, signer: Curve25519.Signing.PrivateKey, to file: 
       return
     }
     choices["updates"] = false
+    for value in [true, false] {
+      choices["subscriptionExpiry"] = .bool(value)
+      object["choices"] = .object(choices)
+      let state = try #require(NotificationsState(json: .object(object)))
+      #expect(state.choices.subscriptionExpiry == value)
+      #expect(NotificationsUpdate(subscriptionExpiry: value).json == ["choices": ["subscriptionExpiry": .bool(value)]])
+    }
     choices["planLimits"] = true
     choices["tasks"] = true
     object["choices"] = .object(choices)

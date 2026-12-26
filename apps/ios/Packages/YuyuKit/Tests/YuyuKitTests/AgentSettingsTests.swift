@@ -283,3 +283,32 @@ private func json(_ text: String) throws -> JSONValue {
     #expect(QuotaSort(rawValue: "custom")?.order(cards, saved: ["a", "c"], now: 0) == ["a", "c", "z", "b"])
   }
 }
+
+@Suite struct AgentAccountSelectionTests {
+  @Test func viewingStoppedAccountsDoesNotSendSettings() throws {
+    var agent: AgentStatus = try json(
+      #"{"id":"codex~work","name":"Work","state":"ready","signIn":"signed-in","limits":[],"subscription":{"renews":true,"stopped":{"at":100}}}"#
+    ).decode()
+    var writes: [JSONObject] = []
+    func tap(_ item: AgentStatus, enabled: Bool = true) -> String {
+      let pick = AgentAccountSelection(
+        agent: item, inUse: false, off: false, needsSignIn: false, ordered: ["other", "codex", "codex~work"],
+        canOrder: true, currentDefault: "codex", subscriptions: enabled)
+      if let patch = pick.patch { writes.append(patch.json) }
+      return pick.viewedId
+    }
+    #expect(tap(agent) == "codex~work")
+    #expect(writes.isEmpty)
+    agent.subscription?.stopped = nil
+    agent.credentialExpired = true
+    _ = tap(agent)
+    #expect(writes.isEmpty)
+    agent.credentialExpired = false
+    _ = tap(agent)
+    let expected = HostSettingsPatch().agentOrder(["other", "codex~work", "codex"]).defaultAgent("codex~work")
+    #expect(writes == [expected.json])
+    agent.subscription?.stopped = .init(at: 100)
+    _ = tap(agent, enabled: false)
+    #expect(writes == [expected.json, expected.json])
+  }
+}
