@@ -30,6 +30,17 @@ export function makeRelease(
   },
   outside: Outside,
 ): Promise<void>
+export function appleFailure(message: string): 'timestamp' | 'notary' | 'refused' | undefined
+export function retryAppleSign(
+  work: string,
+  sign: () => Promise<void>,
+  options: {
+    setExitCode: (code: number) => void
+    now?: () => number
+    sleep?: (ms: number) => Promise<void>
+    log?: (line: string) => void
+  },
+): Promise<void>
 export function signForApple(
   request: { run: string; folder: string; identity: Identity },
   outside: Outside,

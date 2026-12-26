@@ -39,6 +39,7 @@ import {
 } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual, parseArgs } from 'node:util'
 import { parse, stringify } from 'yaml'
@@ -808,7 +809,99 @@ async function appleIdentity() {
   return identity
 }
 
-async function main() {
+/** @param {string} message */
+export function appleFailure(message) {
+  const notary = /\bnotarytool\b/.test(message)
+  const timestamp =
+    /A timestamp was expected but was not found\.|The timestamp service is not available\b/i.test(
+      message,
+    )
+  if (/Apple answered (Invalid|Rejected)\b/.test(message)) return 'refused'
+  if (!notary && !timestamp) return
+
+  // An explicit answer takes precedence over a timeout while fetching the log.
+  const codes = Array.from(
+    message.matchAll(
+      /\b(?:HTTP(?:\/\d(?:\.\d)?)?(?: error)?|status\s*code)[:=\s]+(?:Optional\()?(\d{3})\b/gi,
+    ),
+    (match) => Number(match[1]),
+  )
+  if (/\b(Invalid|Rejected)\b/.test(message) || codes.includes(401) || codes.includes(403))
+    return 'refused'
+  if (timestamp) return 'timestamp'
+  if (
+    /\bNSURLErrorDomain\s+Code=-100[13459]\b/.test(message) ||
+    codes.some((code) => code >= 500 && code < 600)
+  )
+    return 'notary'
+}
+
+/** @param {string} work */
+async function signingProgress(work) {
+  if (!(await exists(work))) return 0
+  const entries = await readdir(work, { withFileTypes: true })
+  const files = new Set(entries.filter((entry) => entry.isFile()).map((entry) => entry.name))
+  let done = entries.filter(
+    (entry) => entry.isDirectory() && files.has(`${entry.name}.files`),
+  ).length
+  for (const file of files) {
+    if (!file.endsWith('.submission.json')) continue
+    const submission = await readJson(path.join(work, file))
+    if (typeof submission?.id === 'string' && submission.id) done++
+  }
+  return done
+}
+
+/**
+ * @param {string} work
+ * @param {() => Promise<void>} sign
+ * @param {{ setExitCode: (code: number) => void, now?: () => number, sleep?: (ms: number) => Promise<void>, log?: (line: string) => void }} options
+ */
+export async function retryAppleSign(
+  work,
+  sign,
+  { setExitCode, now = Date.now, sleep = delay, log = console.log },
+) {
+  const minute = 60_000
+  const waits = [1, 2, 3, 4, 5, 5, 5]
+  let progress = -1
+  let deadline = 0
+  let attempt = 0
+  for (;;) {
+    try {
+      return await sign()
+    } catch (error) {
+      const failure = error instanceof Error && appleFailure(error.message)
+      if (!failure) throw error
+      if (failure === 'refused') {
+        setExitCode(2)
+        throw error
+      }
+      const done = await signingProgress(work)
+      const time = now()
+      if (done > progress) {
+        progress = done
+        deadline = time + 25 * minute
+        attempt = 0
+      }
+      const remaining = deadline - time
+      if (attempt === waits.length || remaining <= 0) {
+        setExitCode(2)
+        throw error
+      }
+      const wait = Math.min(waits[attempt++] * minute, remaining)
+      const service = failure === 'timestamp' ? 'timestamp' : 'notarization'
+      const left = Math.ceil((remaining - wait) / minute)
+      log(
+        `Apple's ${service} service is unavailable. Retrying in ${Math.ceil(wait / minute)} min, ${left} min left after that.`,
+      )
+      await sleep(wait)
+    }
+  }
+}
+
+/** @param {(code: number) => void} setExitCode */
+async function main(setExitCode) {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
     options: {
@@ -822,7 +915,11 @@ async function main() {
     const request = { run: positionals[1], folder: path.resolve(positionals[2]) }
     if (positionals[0] === 'check') return checkSigned(request, outsideWorld())
     if (positionals[0] === 'sign') {
-      return signForApple({ ...request, identity: await appleIdentity() }, outsideWorld())
+      return retryAppleSign(
+        path.join(request.folder, 'work'),
+        async () => signForApple({ ...request, identity: await appleIdentity() }, outsideWorld()),
+        { setExitCode },
+      )
     }
   }
   const [first, second, ...rest] = positionals

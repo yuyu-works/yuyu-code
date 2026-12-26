@@ -542,7 +542,7 @@ describe('Apple service outages', () => {
         time += ms
       },
       log: (line: string) => logs.push(line),
-      stop: () => {
+      setExitCode: () => {
         throw new Error('unexpected stop')
       },
     }
@@ -632,7 +632,7 @@ describe('Apple service outages', () => {
     }
     const failure = await retryAppleSign(work, sign, {
       ...timer,
-      stop: (status) => {
+      setExitCode: (status) => {
         code = status
       },
     }).catch((error: unknown) => error)
@@ -656,7 +656,7 @@ describe('Apple service outages', () => {
     await expect(
       retryAppleSign(tempDir(), () => Promise.reject(error), {
         ...timer,
-        stop: (status) => {
+        setExitCode: (status) => {
           code = status
         },
       }),
@@ -687,8 +687,8 @@ describe('Apple service outages', () => {
       import { runSigning } from './tools/yuyu/commands.mjs'
       import { retryAppleSign } from './tools/yuyu/release.mjs'
       const sign = async () => { throw new Error('${timestamp}') }
-      runSigning((stop) => retryAppleSign(process.argv[1], sign, {
-        stop,
+      runSigning((setExitCode) => retryAppleSign(process.argv[1], sign, {
+        setExitCode,
         sleep: ${cancel} ? undefined : async () => {},
         log: () => { if (${cancel}) setImmediate(() => process.kill(process.pid, 'SIGTERM')) },
       }))
