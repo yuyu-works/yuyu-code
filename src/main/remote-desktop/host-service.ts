@@ -4069,6 +4069,14 @@ export class RemoteDesktopHostService {
     after?: Promise<unknown>,
   ): Promise<void> {
     const run = (): Promise<void> => {
+      // Control can change while a handoff or wake blocks writes. Releases still clean up holds.
+      if (
+        message.type === 'input' &&
+        (viewer.closing || this.activeControllerId !== viewer.viewerId || this.windowController) &&
+        !('action' in message.event && message.event.action === 'up')
+      ) {
+        return Promise.resolve()
+      }
       try {
         return Promise.resolve(viewer.pluginStreams.sendControl(message))
       } catch (error) {

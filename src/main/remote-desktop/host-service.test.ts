@@ -7518,6 +7518,7 @@ describe('input and cursor copies across the desktop bridge', () => {
     return {
       viewer,
       service,
+      bridge,
       capture,
       control,
       connect,
@@ -7594,6 +7595,48 @@ describe('input and cursor copies across the desktop bridge', () => {
     s.resume()
     expect(s.inputs()).toEqual([])
   })
+
+  it.each(['read-only', 'disconnect', 'takeover', 'releaseAll'])(
+    'rechecks queued Enter at the plugin write after %s but always sends key up',
+    async (action) => {
+      const s = await setup('view')
+      await s.connect()
+      const other = createMemoryPortPair()
+      s.service.connectLocalPort(other.host)
+      const { viewerId } = (await other.rpc('remoteDesktop.open', { mode: 'control' })) as {
+        viewerId: string
+      }
+      const held = Promise.withResolvers<void>()
+      const write = vi
+        .spyOn(s.bridge.viewerHandles.get(viewerId)!, 'sendControl')
+        .mockReturnValueOnce(held.promise)
+      const press = { ...key, event: { ...key.event, action: 'down' } } as const
+      const release = { ...key, event: { ...key.event, action: 'up' } } as const
+      let done: Promise<unknown> | undefined
+      try {
+        s.viewer.write({ type: 'session.takeOver' })
+        expect(write).toHaveBeenCalledWith({ type: 'session.setMode', mode: 'view' })
+        const copied = action === 'read-only' || action === 'disconnect'
+        if (copied) s.stall()
+        s.viewer.write(press)
+        s.viewer.write(release)
+        if (copied) {
+          s.deliver()
+          expect(s.copies()).toBeGreaterThan(0)
+        }
+        expect(s.inputs()).toEqual([])
+        if (action === 'read-only') done = s.service.demoteActiveControllerToReadOnly()
+        else if (action === 'disconnect') done = s.service.disconnectByOwner()
+        else if (action === 'takeover') done = other.rpc('remoteDesktop.takeOver', { viewerId })
+        else s.viewer.write({ type: 'input.releaseAll' })
+      } finally {
+        held.resolve()
+      }
+      await done
+      await vi.waitFor(() => expect(s.inputs()).toContainEqual(release))
+      expect(s.inputs()).toEqual(action === 'releaseAll' ? [press, release] : [release])
+    },
+  )
 
   it('keeps a copied Enter behind an unfinished clipboard paste', async () => {
     const s = await setup()
