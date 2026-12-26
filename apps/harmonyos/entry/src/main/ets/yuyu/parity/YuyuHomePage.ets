@@ -658,16 +658,21 @@ export struct YuyuHomePage {
           .accessibilityRole(AccessibilityRoleType.BUTTON).accessibilityText(this.labelFor(action))
           .onClick((): void => this.act(homeTarget(row.block, row.line), action));
       }, (action: HomeAction): string => action)
-    }.padding({ left: start ? 0 : 10, right: start ? 10 : 0 });
+    }.padding({ left: start ? 12 : 0, right: start ? 0 : 12 });
   }
 
   @Builder
   private Header(lane: HomeLane) {
     if (lane.heading) {
-      YuyuHomeHeading({ data: lane.heading, palette: this.palette, textSizeIndex: this.textSizeIndex,
-        isDark: this.isDark, reduceMotion: this.reduced(),
-        onTap: (): void => this.headerTap(lane.section), onLongPress: (): void => this.sectionMenu(lane.section),
-        onAdd: (): void => this.onNewSession(lane.section.host?.id ?? '', null) }).id('section-' + lane.section.key);
+      Row() {
+        YuyuHomeHeading({ data: lane.heading, palette: this.palette, textSizeIndex: this.textSizeIndex,
+          isDark: this.isDark, reduceMotion: this.reduced(),
+          onTap: (): void => this.headerTap(lane.section), onLongPress: (): void => this.sectionMenu(lane.section),
+          onAdd: (): void => this.onNewSession(lane.section.host?.id ?? '', null) }).id('section-' + lane.section.key);
+      }.width('100%')
+        .padding({ left: 12, right: 12, top: lane.heading.kind === 'host' ? 1 : 0 })
+        .margin({ top: lane.heading.kind === 'host' ? -1 : 0 })
+        .backgroundColor(this.palette.desk);
     }
   }
 
@@ -794,12 +799,12 @@ export struct YuyuHomePage {
           if (this.pendingShares) {
             ListItem() {
               this.pendingShares();
-            }
+            }.padding({ left: 12, right: 12 }).backgroundColor(this.palette.desk);
           }
           if (this.view.pair && this.companyHome) {
             ListItem() {
               this.companyHome();
-            }
+            }.padding({ left: 12, right: 12 }).backgroundColor(this.palette.desk);
           } else if (this.view.failedPairing || this.view.pair || this.view.empty) {
             ListItem() {
               Text(this.view.failedPairing ? homeWords(this.language).pairingFailed + ' · ' + homeWords(this.language).retry :
@@ -811,32 +816,36 @@ export struct YuyuHomePage {
                   if (this.view.failedPairing) this.onRepairPairing();
                   else if (this.view.pair) this.onAddComputer();
                 });
-            }
+            }.padding({ left: 12, right: 12 }).backgroundColor(this.palette.desk);
           }
           ForEach(this.lanes, (lane: HomeLane) => {
             ListItemGroup({ header: this.Header(lane) }) {
               if (this.notice(lane.section)) {
                 ListItem() {
                   this.Notice(lane.section);
-                }.margin({ bottom: 8 });
+                }.padding({ left: 12, right: 12, bottom: 8 }).backgroundColor(this.palette.desk);
               }
               LazyForEach(lane.rows, (row: HomeRow) => {
                 ListItem() {
-                  this.Item({ row: row });
-                }.id('row-' + row.key)
+                  // The inset travels with the card. Measure it before adding the row gap.
+                  Column() {
+                    this.Item({ row: row });
+                  }.width('100%').padding({ left: 12, right: 12 })
+                    .onSizeChange((_old: SizeOptions, next: SizeOptions): void => {
+                      if (row.line && Number(next.height) > 0) this.heights.set(row.key, Number(next.height));
+                    });
+                }.id('row-' + row.key).width('100%')
+                  .padding({ bottom: row.heading && (!row.heading.collapsed || row.heading.joinBelow) ? 0 : 8 })
+                  .backgroundColor(this.palette.desk)
                   .transition(this.tailEffect(row))
-                  .onSizeChange((_old: SizeOptions, next: SizeOptions): void => {
-                    if (row.line && Number(next.height) > 0) this.heights.set(row.key, Number(next.height));
-                  })
-                  .swipeAction({ start: this.swipe(row, true), end: this.swipe(row, false) })
-                  .margin({ bottom: row.heading && (!row.heading.collapsed || row.heading.joinBelow) ? 0 : 8 });
+                  .swipeAction({ start: this.swipe(row, true), end: this.swipe(row, false) });
               }, (row: HomeRow): string => this.rowKey(row))
                 .onMove(this.input.style === 'drilldown' && (this.input.sort ?? 'custom') === 'custom' ?
                   (from: number, to: number): void => this.move(lane, from, to) : undefined)
             }
           }, (lane: HomeLane): string => lane.key)
         }.id('home-list').sticky(StickyStyle.Header).cachedCount(4).layoutWeight(1).width('100%')
-          .padding({ left: 12, right: 12 }).contentEndOffset(this.bottomInset)
+          .contentEndOffset(this.bottomInset)
           .onAppear((): void => {
             if (this.initialOffset > 0) this.list.scrollTo({ xOffset: 0, yOffset: this.initialOffset });
           })

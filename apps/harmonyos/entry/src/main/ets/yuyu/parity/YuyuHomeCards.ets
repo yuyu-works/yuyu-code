@@ -72,6 +72,11 @@ export interface HomeHeadingData {
   accessibilityLabel?: string;
 }
 
+// The largest type step (1.32x) keeps the total inline and can wrap.
+function countLines(textSizeIndex: number): number {
+  return textSizeIndex >= 6 ? 2 : 1;
+}
+
 @Component
 struct HomeRing {
   @Prop @Watch('draw') steps: HomeRingStep[] = [];
@@ -161,7 +166,8 @@ export struct YuyuHomeMark {
       ForEach((this.data.marks ?? []).slice(start, start + 2), (id: string) => {
         YuyuHomeSmallMark({ agentId: id, palette: this.palette, isDark: this.isDark });
       }, (id: string, index: number): string => index + ':' + id)
-    }.width(34).height(15);
+    }.width(34).height(15)
+      .justifyContent(this.data.marks?.length === 1 ? FlexAlign.Center : FlexAlign.Start);
   }
 
   build() {
@@ -174,7 +180,9 @@ export struct YuyuHomeMark {
       } else if (this.data.marks?.length) {
         Column({ space: 4 }) {
           this.MarkPair(0);
-          this.MarkPair(2);
+          if (this.data.marks.length > 2) {
+            this.MarkPair(2);
+          }
         }.width(40).height(40).justifyContent(FlexAlign.Center)
           .borderRadius(12).backgroundColor(this.palette.subtle);
       } else {
@@ -277,6 +285,16 @@ export struct YuyuHomeCard {
     return this.data.state === 'run' || this.data.stacked ? this.palette.ink : this.palette.ink3;
   }
 
+  private isBatch(): boolean {
+    return !!(this.data.stacked && this.data.face && this.data.counts);
+  }
+
+  private separateTotal(): boolean {
+    const counts = this.data.counts;
+    return this.isBatch() && countLines(this.textSizeIndex) === 1 &&
+      !!(counts?.rest && (counts.running || counts.waiting));
+  }
+
   @Builder
   private Copy() {
     Column({ space: 2 }) {
@@ -285,7 +303,7 @@ export struct YuyuHomeCard {
         .fontWeight(this.data.unread || this.data.state === 'new' || this.data.stacked ?
           FontWeight.Bold : FontWeight.Medium)
         .maxLines(this.textSizeIndex > 2 ? 3 : 1).textOverflow({ overflow: TextOverflow.Ellipsis });
-      Row({ space: 4 }) {
+      Row({ space: this.isBatch() ? 0 : 4 }) {
         Text() {
           if (this.data.counts) {
             if (this.data.counts.running) {
@@ -297,7 +315,7 @@ export struct YuyuHomeCard {
               }
               Span(this.data.counts.waiting).fontColor(this.palette.att);
             }
-            if (this.data.counts.rest) {
+            if (this.data.counts.rest && !this.separateTotal()) {
               Span((this.data.counts.running || this.data.counts.waiting ? ' · ' : '') + this.data.counts.rest)
                 .fontColor(this.palette.ink3);
             }
@@ -308,9 +326,16 @@ export struct YuyuHomeCard {
             }
           }
         }.fontSize(scaledFont(13.5, this.textSizeIndex)).lineHeight(scaledFont(18, this.textSizeIndex) + 'fp')
-          .maxLines(this.textSizeIndex > 2 ? 3 : 1).textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1);
+          .maxLines(this.isBatch() ? countLines(this.textSizeIndex) : (this.textSizeIndex > 2 ? 3 : 1))
+          .textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1).displayPriority(this.isBatch() ? 2 : 1);
+        if (this.separateTotal()) {
+          Text(' · ' + this.data.counts?.rest).fontSize(scaledFont(13.5, this.textSizeIndex))
+            .lineHeight(scaledFont(18, this.textSizeIndex) + 'fp').fontColor(this.palette.ink3)
+            .maxLines(1).displayPriority(1);
+        }
         if (this.data.stacked) {
-          YuyuIcon({ icon: 'chevron-right', iconSize: 13, tint: this.palette.ink3 });
+          YuyuIcon({ icon: 'chevron-right', iconSize: 13, tint: this.palette.ink3 })
+            .margin({ left: this.isBatch() ? 4 : 0 }).displayPriority(this.isBatch() ? 2 : 1);
         }
         if (this.data.tag) {
           Row() {
@@ -416,6 +441,11 @@ export struct YuyuHomeHeading {
     }
   }
 
+  private separateTotal(): boolean {
+    return countLines(this.textSizeIndex) === 1 &&
+      !!(this.data.total && (this.data.runningText || this.data.waitingText));
+  }
+
   @Builder
   private Bot() {
     if (this.data.face) {
@@ -431,18 +461,29 @@ export struct YuyuHomeHeading {
         }
         this.DeviceName();
       }
-      Row({ space: 5 }) {
+      Row() {
         Text() {
           if (this.data.runningText) {
-            Span(this.data.runningText + ' · ').fontColor(this.palette.ink);
+            Span(this.data.runningText).fontColor(this.palette.ink);
           }
           if (this.data.waitingText) {
-            Span(this.data.waitingText + ' · ').fontColor(this.palette.att);
+            if (this.data.runningText) {
+              Span(' · ').fontColor(this.palette.ink3);
+            }
+            Span(this.data.waitingText).fontColor(this.palette.att);
           }
-          Span(this.data.total ?? '').fontColor(this.palette.ink3);
-        }.fontSize(scaledFont(14, this.textSizeIndex)).maxLines(this.textSizeIndex > 2 ? 3 : 1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1);
-        this.Chevron();
+          if (this.data.total && !this.separateTotal()) {
+            Span((this.data.runningText || this.data.waitingText ? ' · ' : '') + this.data.total)
+              .fontColor(this.palette.ink3);
+          }
+        }.fontSize(scaledFont(14, this.textSizeIndex)).maxLines(countLines(this.textSizeIndex))
+          .textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1).displayPriority(2);
+        if (this.separateTotal()) {
+          Text(' · ' + this.data.total).fontSize(scaledFont(14, this.textSizeIndex))
+            .fontColor(this.palette.ink3).maxLines(1).displayPriority(1);
+        }
+        YuyuIcon({ icon: this.data.collapsed ? 'chevron-right' : 'chevron-down', iconSize: 13, tint: this.palette.ink3 })
+          .margin({ left: 5 }).displayPriority(2);
       }.width('100%').justifyContent(FlexAlign.Start);
     }.alignItems(HorizontalAlign.Start).layoutWeight(1).margin({ left: 3 });
   }
