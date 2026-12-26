@@ -1,6 +1,6 @@
-import YuyuKit
 import SwiftUI
 import UIKit
+import YuyuKit
 
 // MARK: - 普通会话托管 SSH（Managed SSH）三类卡片、摘要行与底部 RequestDock 视图
 // 包含：
@@ -1506,7 +1506,7 @@ struct SshAccessDock<Trail: View>: View {
         trail
       }
     } content: {
-      DockScroll {
+      DockScroll(scrollKey: DockScrollKey.make(requestKey: entry.id, content: entry)) {
         VStack(alignment: .leading, spacing: 8) {
           WrapLayout(spacing: 5, lineSpacing: 5) {
             SshAccessLevelPill(level: entry.requestedLevel)
@@ -1557,6 +1557,7 @@ struct SshAccessDock<Trail: View>: View {
             Label("Allow access", image: .check)
           }
           .buttonStyle(.dock(.allow))
+          .disabled(foldGate.hasUnscrolledOverflow)
         } others: {
           Button {
             submit(.deny)
@@ -1578,6 +1579,7 @@ struct SshAccessDock<Trail: View>: View {
           }
           .buttonStyle(.dock(.secondary))
           .tint(Palette.ink)
+          .disabled(foldGate.hasUnscrolledOverflow)
         }
       }
     }
@@ -1639,7 +1641,7 @@ struct SshExecDock<Trail: View>: View {
         trail
       }
     } content: {
-      DockScroll {
+      DockScroll(scrollKey: DockScrollKey.make(requestKey: entry.id, content: entry)) {
         VStack(alignment: .leading, spacing: 8) {
           if entry.isHighRisk || entry.hasProduction || entry.fullAccessOverride {
             WrapLayout(spacing: 5, lineSpacing: 5) {
@@ -1680,6 +1682,7 @@ struct SshExecDock<Trail: View>: View {
           }
         }
         .buttonStyle(.dock(entry.isHighRisk ? .allowOutline : .allow))
+        .disabled(foldGate.hasUnscrolledOverflow)
       } others: {
         Button {
           submit(.deny)
@@ -1781,7 +1784,7 @@ struct SshRolloutDock<Trail: View>: View {
         trail
       }
     } content: {
-      DockScroll {
+      DockScroll(scrollKey: DockScrollKey.make(requestKey: entry.id, content: entry)) {
         VStack(alignment: .leading, spacing: 8) {
           if !entry.targets.isEmpty {
             SshTargetListView(targets: entry.targets, foldId: "ssh-rollout-targets:\(entry.id)")
@@ -1836,6 +1839,7 @@ struct SshRolloutDock<Trail: View>: View {
             Label("Continue anyway (^[\(remainingCount) server](inflect: true))", image: .play)
           }
           .buttonStyle(.dock(.allowOutline))
+          .disabled(foldGate.hasUnscrolledOverflow)
         }
       } else {
         DockActions {
@@ -1845,6 +1849,7 @@ struct SshRolloutDock<Trail: View>: View {
             Label("Continue on remaining \(remainingCount)", image: .check)
           }
           .buttonStyle(.dock(.allow))
+          .disabled(foldGate.hasUnscrolledOverflow)
         } others: {
           Button {
             submit(.stop)

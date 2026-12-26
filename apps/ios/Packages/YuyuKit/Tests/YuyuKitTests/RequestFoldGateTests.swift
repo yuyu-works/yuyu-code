@@ -220,4 +220,164 @@ import Testing
     #expect(requestCard.contains("ssh-targets:\\(e.id):exec"))
     #expect(requestCard.contains("foldGate?.report(new, whole: !folds)"))
   }
+
+  @Test @MainActor func dockScrollRequiresScrollingToBottomBeforeAllow() throws {
+    // 1. Fail closed before geometry is measured or on non-finite values.
+    var review = DockScrollReview(key: "bc:1")
+    #expect(!review.isMeasured)
+    #expect(!review.isReviewedToBottom)
+    review.update(key: "bc:1", contentHeight: .nan, viewportHeight: 300, visibleBottom: 300)
+    #expect(!review.isReviewedToBottom)
+
+    // 2. Short content that fits within 300pt is immediately reviewed without scrolling.
+    review.update(key: "bc:1", contentHeight: 180, viewportHeight: 180, visibleBottom: 180)
+    #expect(review.isMeasured)
+    #expect(!review.overflows)
+    #expect(review.isReviewedToBottom)
+
+    // 3. Long path pushing later grant rows past 300pt blocks Allow until scrolled to the bottom.
+    var longReview = DockScrollReview(key: "bc:long")
+    longReview.update(key: "bc:long", contentHeight: 920, viewportHeight: 300, visibleBottom: 300)
+    #expect(longReview.overflows)
+    #expect(!longReview.isReviewedToBottom)
+    #expect(longReview.nextScrollTargetY == 260)
+
+    // Halfway down still does not unlock Allow.
+    longReview.update(key: "bc:long", contentHeight: 920, viewportHeight: 300, visibleBottom: 620)
+    #expect(!longReview.isReviewedToBottom)
+
+    // Reaching within bottomTolerance (8pt) unlocks Allow and stays unlocked if user scrolls slightly up.
+    longReview.update(key: "bc:long", contentHeight: 920, viewportHeight: 300, visibleBottom: 915)
+    #expect(longReview.isReviewedToBottom)
+    longReview.update(key: "bc:long", contentHeight: 920, viewportHeight: 300, visibleBottom: 500)
+    #expect(longReview.isReviewedToBottom)
+
+    // 4. Expanding hidden items so content grows taller re-locks Allow until scrolled to the new bottom.
+    longReview.update(key: "bc:long", contentHeight: 1400, viewportHeight: 300, visibleBottom: 500)
+    #expect(!longReview.isReviewedToBottom)
+    longReview.update(key: "bc:long", contentHeight: 1400, viewportHeight: 300, visibleBottom: 1400)
+    #expect(longReview.isReviewedToBottom)
+
+    // 5. Switching to a different request key resets maxSeenBottom so old progress never leaks.
+    longReview.update(key: "bc:next", contentHeight: 920, viewportHeight: 300, visibleBottom: 300)
+    #expect(!longReview.isReviewedToBottom)
+
+    // 6. RequestFoldGate blocks Allow via both `hasUnscrolledOverflow` and `revealIfFolded()`.
+    let gate = RequestFoldGate()
+    var scrolledMore = false
+    gate.reportScroll("dock-scroll:bc:long", reviewed: false) {
+      scrolledMore = true
+    }
+    #expect(gate.hasUnscrolledOverflow)
+    #expect(!gate.allWhole)
+    #expect(gate.revealIfFolded())
+    #expect(scrolledMore)
+
+    gate.reportScroll("dock-scroll:bc:long", reviewed: true)
+    #expect(!gate.hasUnscrolledOverflow)
+    #expect(gate.allWhole)
+    #expect(!gate.revealIfFolded())
+
+    // Resetting for another request clears stale scroll entries without colliding on prefixes.
+    gate.reportScroll("dock-scroll:bc:12", reviewed: false)
+    gate.reportScroll("dock-scroll:bc:1", reviewed: true)
+    gate.reset(keeping: "bc:1")
+    #expect(!gate.hasUnscrolledOverflow)
+
+    // 7. DockScroll, RequestAnswers, RequestDock, and SSH docks wire the scroll gate.
+    let mcpDocks = try read("YuyuCode/Requests/McpDocks.swift")
+    let dockScrollStart = try #require(mcpDocks.range(of: "struct DockScroll"))
+    let dockScrollBody = String(mcpDocks[dockScrollStart.lowerBound...])
+    #expect(dockScrollBody.contains("requestFoldGate"))
+    #expect(dockScrollBody.contains("DockScrollReview"))
+    #expect(dockScrollBody.contains("onScrollGeometryChange"))
+
+    let answerParts = try read("YuyuCode/Requests/AnswerParts.swift")
+    #expect(answerParts.contains("hasUnscrolledOverflow"))
+
+    let requestDock = try read("YuyuCode/Requests/RequestDock.swift")
+    #expect(requestDock.contains("DockScroll(scrollKey: request.scrollKey)"))
+
+    let sshCards = try read("YuyuCode/Session/SshSessionCards.swift")
+    #expect(sshCards.contains("DockScroll(scrollKey: DockScrollKey.make(requestKey: entry.id, content: entry))"))
+    #expect(sshCards.contains("foldGate.hasUnscrolledOverflow"))
+  }
+
+  @Test func dockScrollIgnoresOversizedFirstFrameViewport() {
+    var review = DockScrollReview(key: "bc:oversized")
+    // First layout pass reports full-screen viewport height (638pt on iPhone) before settling to 300pt.
+    review.update(key: "bc:oversized", contentHeight: 500, viewportHeight: 638, visibleBottom: 500)
+    #expect(!review.isReviewedToBottom)
+
+    // Once the scroll container settles to 300pt, Allow must still stay locked until scrolled to bottom.
+    review.update(key: "bc:oversized", contentHeight: 500, viewportHeight: 300, visibleBottom: 300)
+    #expect(review.overflows)
+    #expect(!review.isReviewedToBottom)
+
+    // Scrolling within bottomTolerance (8pt) unlocks Allow.
+    review.update(key: "bc:oversized", contentHeight: 500, viewportHeight: 300, visibleBottom: 495)
+    #expect(review.isReviewedToBottom)
+
+    // Same guard for barely-overflowing cards (309pt) and iPad full-screen frames (1000pt).
+    var barely = DockScrollReview(key: "bc:309")
+    barely.update(key: "bc:309", contentHeight: 309, viewportHeight: 638, visibleBottom: 309)
+    barely.update(key: "bc:309", contentHeight: 309, viewportHeight: 300, visibleBottom: 300)
+    #expect(!barely.isReviewedToBottom)
+    barely.update(key: "bc:309", contentHeight: 309, viewportHeight: 300, visibleBottom: 309)
+    #expect(barely.isReviewedToBottom)
+
+    var ipad = DockScrollReview(key: "bc:ipad")
+    ipad.update(key: "bc:ipad", contentHeight: 900, viewportHeight: 1000, visibleBottom: 900)
+    ipad.update(key: "bc:ipad", contentHeight: 900, viewportHeight: 300, visibleBottom: 300)
+    #expect(!ipad.isReviewedToBottom)
+    ipad.update(key: "bc:ipad", contentHeight: 900, viewportHeight: 300, visibleBottom: 895)
+    #expect(ipad.isReviewedToBottom)
+  }
+
+  @Test @MainActor func inPlaceContentChangeReLocksDockScrollAndKeepsFoldGateScoped() throws {
+    // 1. Fold gate reset(keeping: requestKey) must keep "<section>:<requestKey>#<digest>" while
+    //    rejecting prefix collisions such as "e:12#..." when keeping "e:1".
+    let gate = RequestFoldGate()
+    gate.reportScroll("dock-scroll:e:1#aaaa", reviewed: false)
+    gate.reportScroll("dock-scroll:e:12#bbbb", reviewed: false)
+    gate.reset(keeping: "e:1")
+    #expect(gate.hasUnscrolledOverflow)
+
+    gate.reportScroll("dock-scroll:e:1#aaaa", reviewed: true)
+    #expect(!gate.hasUnscrolledOverflow)
+
+    // 2. Same request ID updating in place to equal or shorter overflowing content must change
+    //    scrollKey and re-lock Allow until scrolled to the bottom of the new content.
+    let initialKey = DockScrollKey.make(requestKey: "bc:1", content: ["grant-a", "grant-b"])
+    let sameHeightReplacementKey = DockScrollKey.make(requestKey: "bc:1", content: ["grant-a", "grant-c"])
+    let shorterReplacementKey = DockScrollKey.make(requestKey: "bc:1", content: ["grant-d"])
+    #expect(initialKey != sameHeightReplacementKey)
+    #expect(sameHeightReplacementKey != shorterReplacementKey)
+    #expect(initialKey == DockScrollKey.make(requestKey: "bc:1", content: ["grant-a", "grant-b"]))
+
+    var review = DockScrollReview(key: initialKey)
+    review.update(key: initialKey, contentHeight: 600, viewportHeight: 300, visibleBottom: 300)
+    #expect(!review.isReviewedToBottom)
+    review.update(key: initialKey, contentHeight: 600, viewportHeight: 300, visibleBottom: 600)
+    #expect(review.isReviewedToBottom)
+
+    // Replace content in place at the exact same height (600pt): must re-lock.
+    review.update(key: sameHeightReplacementKey, contentHeight: 600, viewportHeight: 300, visibleBottom: 300)
+    #expect(!review.isReviewedToBottom)
+    review.update(key: sameHeightReplacementKey, contentHeight: 600, viewportHeight: 300, visibleBottom: 595)
+    #expect(review.isReviewedToBottom)
+
+    // Replace content in place with shorter overflowing content (400pt < old 600pt): must still re-lock.
+    review.update(key: shorterReplacementKey, contentHeight: 400, viewportHeight: 300, visibleBottom: 300)
+    #expect(!review.isReviewedToBottom)
+    review.update(key: shorterReplacementKey, contentHeight: 400, viewportHeight: 300, visibleBottom: 396)
+    #expect(review.isReviewedToBottom)
+
+    let requestDock = try read("YuyuCode/Requests/RequestDock.swift")
+    #expect(requestDock.contains("DockScroll(scrollKey: request.scrollKey)"))
+    #expect(requestDock.contains(".id(request.scrollKey)"))
+
+    let sshCards = try read("YuyuCode/Session/SshSessionCards.swift")
+    #expect(sshCards.contains("DockScrollKey.make(requestKey: entry.id, content: entry)"))
+  }
 }

@@ -52,12 +52,12 @@ struct BotChangeToolsAndDiffTests {
   @Test func diffsOwnToolsInstalledToolsShowWorkInProjectsAndGrantsAndDetectsUnshownFields() throws {
     let before = baseBot([
       "ownTools": [
-        ["kind": "skill", "id": "s1", "name": "old-skill", "title": "Old Skill", "source": "kettu"],
+        ["kind": "skill", "id": "s1", "name": "old-skill", "title": "Old Skill", "source": "kettu"]
       ],
       "installedTools": true,
       "showWorkInProjects": false,
       "grants": [
-        ["kind": "project", "path": "/repo/a", "name": "a", "level": "read"],
+        ["kind": "project", "path": "/repo/a", "name": "a", "level": "read"]
       ],
     ])
     let after = baseBot([
@@ -65,12 +65,12 @@ struct BotChangeToolsAndDiffTests {
       "model": "gpt-5",
       "limits": ["maxConcurrent": 4],
       "ownTools": [
-        ["kind": "mcp", "id": "m1", "name": "linear", "title": "Linear", "source": "registry"],
+        ["kind": "mcp", "id": "m1", "name": "linear", "title": "Linear", "source": "registry"]
       ],
       "installedTools": false,
       "showWorkInProjects": true,
       "grants": [
-        ["kind": "project", "path": "/repo/a", "name": "a", "level": "commands"],
+        ["kind": "project", "path": "/repo/a", "name": "a", "level": "commands"]
       ],
     ])
 
@@ -105,13 +105,13 @@ struct BotChangeToolsAndDiffTests {
     ])
     let afterAddedProject = baseBot([
       "grants": [
-        ["kind": "project", "hostId": "h1", "hostName": "Mac", "path": "/repo/app", "name": "app", "level": "write"],
+        ["kind": "project", "hostId": "h1", "hostName": "Mac", "path": "/repo/app", "name": "app", "level": "write"]
       ],
       "authorizedHosts": [
-        ["hostId": "h1", "projectMode": "selected_projects", "projectPaths": ["/repo/app"], "level": "write"],
+        ["hostId": "h1", "projectMode": "selected_projects", "projectPaths": ["/repo/app"], "level": "write"]
       ],
       "targets": [
-        ["hostId": "h1", "projectPath": "/repo/app", "projectName": "app"],
+        ["hostId": "h1", "projectPath": "/repo/app", "projectName": "app"]
       ],
       "targetMode": "selected",
       "unassignedTargetPolicy": "ask",
@@ -129,13 +129,16 @@ struct BotChangeToolsAndDiffTests {
     // 2. Promoting a folder from read to full updates grants AND legacy scope/authorizedHosts.
     let beforeReadFolder = baseBot([
       "grants": [
-        ["kind": "folder", "hostId": "h1", "hostName": "Mac", "path": "/Users/dev/docs", "name": "docs", "level": "read"],
+        [
+          "kind": "folder", "hostId": "h1", "hostName": "Mac", "path": "/Users/dev/docs", "name": "docs",
+          "level": "read",
+        ]
       ],
       "authorizedHosts": [
-        ["hostId": "h1", "projectMode": "selected_projects", "projectPaths": ["/Users/dev/docs"], "level": "read"],
+        ["hostId": "h1", "projectMode": "selected_projects", "projectPaths": ["/Users/dev/docs"], "level": "read"]
       ],
       "targets": [
-        ["hostId": "h1", "projectPath": "/Users/dev/docs", "projectName": "docs"],
+        ["hostId": "h1", "projectPath": "/Users/dev/docs", "projectName": "docs"]
       ],
       "targetMode": "selected",
       "unassignedTargetPolicy": "ask",
@@ -143,13 +146,16 @@ struct BotChangeToolsAndDiffTests {
     ])
     let afterFullFolder = baseBot([
       "grants": [
-        ["kind": "folder", "hostId": "h1", "hostName": "Mac", "path": "/Users/dev/docs", "name": "docs", "level": "full"],
+        [
+          "kind": "folder", "hostId": "h1", "hostName": "Mac", "path": "/Users/dev/docs", "name": "docs",
+          "level": "full",
+        ]
       ],
       "authorizedHosts": [
-        ["hostId": "h1", "projectMode": "selected_projects", "projectPaths": ["/Users/dev/docs"], "level": "full"],
+        ["hostId": "h1", "projectMode": "selected_projects", "projectPaths": ["/Users/dev/docs"], "level": "full"]
       ],
       "targets": [
-        ["hostId": "h1", "projectPath": "/Users/dev/docs", "projectName": "docs"],
+        ["hostId": "h1", "projectPath": "/Users/dev/docs", "projectName": "docs"]
       ],
       "targetMode": "all",
       "unassignedTargetPolicy": "allow",
@@ -179,8 +185,8 @@ struct BotChangeToolsAndDiffTests {
     // 5. Unknown grant kind inside `grants` is blocked.
     let unknownGrantAfter = baseBot([
       "grants": [
-        ["kind": "future_grant", "target": "secret"],
-      ],
+        ["kind": "future_grant", "target": "secret"]
+      ]
     ])
     let unknownGrantEntry = try decodeEntry(action: "update", bot: unknownGrantAfter, before: beforeEmpty)
     #expect(unknownGrantEntry.hasUnshownChanges)
@@ -204,8 +210,8 @@ struct BotChangeToolsAndDiffTests {
     // 6b. Malformed or unknown-kind `ownTools` blocks confirmation AND suppresses `shown: ["tools"]`.
     let badToolsAfter = baseBot([
       "ownTools": [
-        ["kind": "future_tool_kind", "id": "x1", "name": "future", "source": "kettu"],
-      ],
+        ["kind": "future_tool_kind", "id": "x1", "name": "future", "source": "kettu"]
+      ]
     ])
     let badToolsUpdate = try decodeEntry(action: "update", bot: badToolsAfter, before: beforeEmpty)
     #expect(badToolsUpdate.bot.hasUnreadableOwnTools)
@@ -230,8 +236,8 @@ struct BotChangeToolsAndDiffTests {
       action: "update",
       bot: baseBot([
         "grants": [
-          ["kind": "project", "hostId": "h1", "path": "/repo/app", "level": "superuser"],
-        ],
+          ["kind": "project", "hostId": "h1", "path": "/repo/app", "level": "superuser"]
+        ]
       ]),
       before: beforeEmpty)
     #expect(unknownPlaceLevel.bot.hasUnreadableGrants)
@@ -242,8 +248,8 @@ struct BotChangeToolsAndDiffTests {
       action: "create",
       bot: baseBot([
         "grants": [
-          ["kind": "ssh", "serverId": "srv-1", "level": "root_tunnel"],
-        ],
+          ["kind": "ssh", "serverId": "srv-1", "level": "root_tunnel"]
+        ]
       ]),
       before: nil)
     #expect(unknownSshLevel.bot.hasUnreadableGrants)
@@ -254,8 +260,8 @@ struct BotChangeToolsAndDiffTests {
       action: "create",
       bot: baseBot([
         "grants": [
-          ["kind": "computer", "hostId": "h1"],
-        ],
+          ["kind": "computer", "hostId": "h1"]
+        ]
       ]),
       before: nil)
     #expect(missingLevelGrant.bot.hasUnreadableGrants)
@@ -265,8 +271,8 @@ struct BotChangeToolsAndDiffTests {
       action: "create",
       bot: baseBot([
         "grants": [
-          ["kind": "computer", "hostId": "h1", "level": 99],
-        ],
+          ["kind": "computer", "hostId": "h1", "level": 99]
+        ]
       ]),
       before: nil)
     #expect(nonStringLevelGrant.bot.hasUnreadableGrants)
@@ -276,8 +282,8 @@ struct BotChangeToolsAndDiffTests {
       action: "create",
       bot: baseBot([
         "grants": [
-          ["kind": "project", "hostId": "h1", "path": "/repo/app", "level": "read", "allowNetwork": true],
-        ],
+          ["kind": "project", "hostId": "h1", "path": "/repo/app", "level": "read", "allowNetwork": true]
+        ]
       ]),
       before: nil)
     #expect(unknownGrantField.bot.hasUnreadableGrants)
@@ -287,8 +293,8 @@ struct BotChangeToolsAndDiffTests {
       action: "create",
       bot: baseBot([
         "grants": [
-          ["kind": "project", "hostId": "h1", "path": "   ", "level": "read"],
-        ],
+          ["kind": "project", "hostId": "h1", "path": "   ", "level": "read"]
+        ]
       ]),
       before: nil)
     #expect(emptyPathGrant.bot.hasUnreadableGrants)
@@ -298,8 +304,8 @@ struct BotChangeToolsAndDiffTests {
       action: "create",
       bot: baseBot([
         "grants": [
-          ["kind": "ssh", "serverId": "", "level": "read"],
-        ],
+          ["kind": "ssh", "serverId": "", "level": "read"]
+        ]
       ]),
       before: nil)
     #expect(emptyServerIdGrant.bot.hasUnreadableGrants)
@@ -339,7 +345,8 @@ struct BotChangeToolsAndDiffTests {
       ]),
     ])
 
-    // 1. In BotView, all 3 grants survive and effectiveGrants does NOT fall back to authorizedHosts.
+    // 1. In BotView, all 3 grants survive (unrecognized ones preserved verbatim as .unsupported)
+    //    and effectiveGrants does NOT fall back to authorizedHosts.
     let botViewJSON: JSONValue = .object([
       "id": "bot-1",
       "name": "Cody",
@@ -348,17 +355,25 @@ struct BotChangeToolsAndDiffTests {
         .object([
           "hostId": "h-fallback", "projectMode": "selected_projects",
           "projectPaths": .array(["/fallback/only"]), "level": "read",
-        ]),
+        ])
       ]),
     ])
     let botView = try botViewJSON.decode(as: BotView.self)
     #expect(botView.grants?.count == 3)
     #expect(botView.effectiveGrants.count == 3)
-    #expect(botView.effectiveGrants.contains { if case .ssh(let id, _, _) = $0 { id == "srv-1" } else { false } })
-    #expect(botView.effectiveGrants.contains { if case .mcpTool(let s, let t, _) = $0 { s == "github" && t == "list_prs" } else { false } })
-    #expect(!botView.effectiveGrants.contains { if case .project(_, _, let p, _, _) = $0 { p == "/fallback/only" } else { false } })
+    #expect(botView.effectiveGrants.count(where: \.isUnsupported) == 2)
+    #expect(botView.effectiveGrants.contains { $0.isUnsupported && $0.isSshGrant })
+    #expect(
+      botView.effectiveGrants.contains {
+        if case .mcpTool(let s, let t, _) = $0 { s == "github" && t == "list_prs" } else { false }
+      })
+    #expect(
+      !botView.effectiveGrants.contains {
+        if case .project(_, _, let p, _, _) = $0 { p == "/fallback/only" } else { false }
+      })
 
-    // 2. When one item has an unknown kind, BotView and BotChanges drop only that item and keep the rest.
+    // 2. Unknown kinds, unknown levels, and grants with extra fields are all preserved verbatim in
+    //    BotView and BotChanges instead of being dropped or downgraded.
     let mixedGrants: JSONValue = .array([
       .object([
         "kind": "project", "hostId": "h1", "path": "/repo/app", "level": "write", "futureFlag": true,
@@ -381,14 +396,16 @@ struct BotChangeToolsAndDiffTests {
         .object([
           "hostId": "h-fallback", "projectMode": "selected_projects",
           "projectPaths": .array(["/fallback/only"]), "level": "read",
-        ]),
+        ])
       ]),
     ]).decode(as: BotView.self)
-    #expect(mixedBotView.grants?.count == 3)
-    #expect(mixedBotView.effectiveGrants.count == 3)
+    #expect(mixedBotView.grants?.count == 4)
+    #expect(mixedBotView.effectiveGrants.count == 4)
+    #expect(mixedBotView.effectiveGrants.count(where: \.isUnsupported) == 3)
 
     let mixedChanges = try JSONValue.object(["grants": mixedGrants]).decode(as: BotChanges.self)
-    #expect(mixedChanges.grants?.count == 3)
+    #expect(mixedChanges.grants?.count == 4)
+    #expect(try JSONValue(encoding: mixedChanges)["grants"] == mixedGrants)
 
     // 3. The exact same 3-item list on a BotChangeEntry confirmation card MUST be marked unreadable and block Allow.
     let confirmCreate = try decodeEntry(action: "create", bot: baseBot(["grants": forwardGrants]), before: nil)
@@ -430,11 +447,13 @@ struct BotChangeToolsAndDiffTests {
   @Test func grantDiffComparesOnlyLevelAndIgnoresOmittedOrRenamedDisplayNames() throws {
     let before = baseBot([
       "grants": [
-        ["kind": "project", "hostId": "h1", "hostName": "MacBook", "path": "/repo/app", "name": "App", "level": "read"],
+        [
+          "kind": "project", "hostId": "h1", "hostName": "MacBook", "path": "/repo/app", "name": "App", "level": "read",
+        ],
         ["kind": "computer", "hostId": nil, "hostName": "Mac mini", "level": "read"],
         ["kind": "ssh", "serverId": "srv-1", "name": "prod", "level": "read"],
         ["kind": "mcp_tool", "server": "github", "tool": "list_prs", "grantedAt": 1000],
-      ],
+      ]
     ])
     // Same targets and levels, but omitted/changed hostName, name, and grantedAt alongside a model change.
     let afterSameLevels = baseBot([
@@ -458,7 +477,7 @@ struct BotChangeToolsAndDiffTests {
         ["kind": "computer", "hostId": nil, "level": "read"],
         ["kind": "ssh", "serverId": "srv-1", "level": "exec"],
         ["kind": "mcp_tool", "server": "github", "tool": "list_prs", "grantedAt": 2000],
-      ],
+      ]
     ])
     let upgradeEntry = try decodeEntry(action: "update", bot: afterSshUpgrade, before: before)
     #expect(upgradeEntry.diff.grantChanges.count == 1)

@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// One answer to a waiting request, as the session's dock and every request card offer it.
 struct RequestAnswer: Identifiable {
@@ -237,7 +237,9 @@ extension OpenRequest {
         decline("decline", Text("Deny")) { answerer.botSshAccess(e.id, decision: .decline) },
         alwaysAnswer(
           "perm",
-          Text("Always let \(VisibleText.marked(e.botName)) use \(VisibleText.marked(e.alias.isEmpty ? e.endpoint : e.alias))")
+          Text(
+            "Always let \(BotTargetAccessCopy.botNameLabel(e.botName)) use \(BotTargetAccessCopy.sshServerLabel(alias: e.alias, endpoint: e.endpoint))"
+          )
         ) {
           answerer.botSshAccess(e.id, decision: .allowPermanent, level: e.level)
         },
@@ -495,10 +497,10 @@ extension OpenRequest {
       if e.registerProjectOnly {
         return Text("Register \(bold(target)) as project")
       }
-      return Text("Allow \(bold(VisibleText.marked(e.botName))) access to \(bold(target))")
+      return Text("Allow \(bold(BotTargetAccessCopy.botNameLabel(e.botName))) access to \(bold(target))")
     case .botSshAccess(let e):
-      let name = VisibleText.marked(e.alias.isEmpty ? e.endpoint : e.alias)
-      return Text("Allow \(bold(VisibleText.marked(e.botName))) SSH access to \(bold(name))")
+      let name = BotTargetAccessCopy.sshServerLabel(alias: e.alias, endpoint: e.endpoint)
+      return Text("Allow \(bold(BotTargetAccessCopy.botNameLabel(e.botName))) SSH access to \(bold(name))")
     case .sshAccess(let e):
       if e.targets.count == 1, let only = e.targets.first {
         let name = VisibleText.marked(only.alias.isEmpty ? only.endpoint : only.alias)
