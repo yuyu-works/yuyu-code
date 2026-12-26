@@ -788,7 +788,7 @@ export struct BotChangeCard {
 
   private settledLine(): string {
     const s = botStrings(this.lang);
-    const name = this.entry.bot.name;
+    const name = visibleInlineText(this.entry.bot.name);
     const outcome = this.entry.outcome;
     if (outcome === undefined) return '';
     if (outcome.kind === 'done') {
@@ -897,7 +897,7 @@ export struct BotChangeCard {
               .fontSize(scaledFont(15.5, this.store.textSizeIndex))
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette.ink);
-            Text(`${this.entry.bot.name} · @${this.entry.bot.handle}`)
+            Text(visibleInlineText(`${this.entry.bot.name} · @${this.entry.bot.handle}`))
               .fontSize(scaledFont(13.5, this.store.textSizeIndex))
               .fontColor(this.palette.threadMuted)
               .maxLines(1)
@@ -930,7 +930,7 @@ export struct BotChangeCard {
               } else {
                 YuyuIcon({ icon: 'bot', iconSize: 13, tint: this.palette.ink3 });
               }
-              Text(botV2Strings(this.lang).proposedBy.replace('{name}', this.entry.proposer.botName))
+              Text(botV2Strings(this.lang).proposedBy.replace('{name}', visibleInlineText(this.entry.proposer.botName)))
                 .fontSize(scaledFont(12, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.ink2)

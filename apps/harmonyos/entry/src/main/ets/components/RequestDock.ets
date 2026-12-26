@@ -787,26 +787,29 @@ export struct RequestDock {
         if (e === undefined) return '';
         const verb = e.action === 'create' ? bs.createBotCard
           : (e.action === 'update' ? bs.updateBotCard : (e.action === 'delete' ? bs.deleteBotCard : bs.updateBotRoleCard));
-        return `${verb} · ${e.bot.name}`;
+        return `${verb} · ${visibleInlineText(e.bot.name)}`;
       }
       case 'bot_target_access': {
         const e = req.entry?.botTargetAccess;
         if (e === undefined) return '';
         if (e.handoff !== undefined) return handoffTitleText(e.handoff, this.lang);
+        const botName = visibleInlineText(e.botName);
         const target = e.requestedProjectPath === undefined
-          ? `${e.hostName} (${botV2Strings(this.lang).wholeComputer})`
-          : (e.requestedProjectName ?? e.requestedProjectPath);
+          ? `${visibleInlineText(e.hostName)} (${botV2Strings(this.lang).wholeComputer})`
+          : visibleInlineText(e.requestedProjectName ?? e.requestedProjectPath);
         if (e.registerProjectOnly === true) {
           return botV2Strings(this.lang).wantsRegisterProject
-            .replace('{bot}', e.botName)
-            .replace('{target}', target);
+            .replace('{bot}', (): string => botName)
+            .replace('{target}', (): string => target);
         }
-        return this.lang === 'zh-CN' ? `放行 ${e.botName} 访问 ${target}` : `Allow ${e.botName} access to ${target}`;
+        return this.lang === 'zh-CN' ? `放行 ${botName} 访问 ${target}` : `Allow ${botName} access to ${target}`;
       }
       case 'bot_ssh_access': {
         const e = req.entry?.botSshAccess;
         if (e === undefined) return '';
-        return this.lang === 'zh-CN' ? `放行 ${e.botName} 连接 ${e.alias}` : `Allow ${e.botName} SSH to ${e.alias}`;
+        const botName = visibleInlineText(e.botName);
+        const alias = visibleInlineText(e.alias);
+        return this.lang === 'zh-CN' ? `放行 ${botName} 连接 ${alias}` : `Allow ${botName} SSH to ${alias}`;
       }
       case 'ssh_access': {
         const e: SshAccessEntry | undefined = req.entry?.sshAccess;
@@ -826,7 +829,7 @@ export struct RequestDock {
         const ss = sshSessionStrings(this.lang);
         const alias = e.canaryResult?.alias || e.canaryTargetAlias || (e.targets[0]?.alias ?? '');
         const passed = e.canaryResult?.status === 'ok';
-        return (passed ? ss.canaryPassedTitle : ss.canaryFailedTitle).replace('{alias}', alias);
+        return (passed ? ss.canaryPassedTitle : ss.canaryFailedTitle).replace('{alias}', (): string => visibleInlineText(alias));
       }
       case 'bot_channel_reply': {
         const e = req.entry?.botChannelReply;

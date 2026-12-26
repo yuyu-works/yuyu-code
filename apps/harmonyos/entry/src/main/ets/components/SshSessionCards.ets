@@ -13,6 +13,7 @@ import {
   listHasHidden,
   textAllowStep,
   textShownWhole,
+  visibleInlineText,
   visibleText,
 } from '@yuyu/kit';
 import type {
@@ -931,7 +932,8 @@ export struct SshExecCard {
   }
 
   private canaryAliasDisplay(): string {
-    return this.entry.canaryResult?.alias || this.entry.canaryTargetAlias || (this.entry.targets[0]?.alias ?? '');
+    const alias = this.entry.canaryResult?.alias || this.entry.canaryTargetAlias || (this.entry.targets[0]?.alias ?? '');
+    return visibleInlineText(alias);
   }
 
   private canaryMetaText(): string {

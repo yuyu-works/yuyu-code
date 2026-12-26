@@ -1234,3 +1234,48 @@ test('single-line approval titles mark hidden characters in MCP, routine and mar
     for (const title of titles) assert.ok(title.includes(expected), JSON.stringify(title));
   }
 });
+
+test('Bot and SSH approval headlines mark line breaks and hidden names in both languages', () => {
+  const { openRequestHeadline } = load('components/RequestCopy.ets', parts);
+  const dock = new RequestDock.struct();
+  const botName = 'Bot\u202E\nA';
+  const alias = 'DB\u200B\r\nB';
+  const bot = 'Bot[U+202E]↵A';
+  const server = 'DB[U+200B]↵B';
+  const target = { botName, requestedProjectName: alias, requestedProjectPath: '/project' };
+  const cases = [
+    ['bot_change', { botChange: { action: 'update', bot: { name: botName } } }, [bot]],
+    ['bot_target_access', { botTargetAccess: target }, [bot, server]],
+    ['bot_target_access', { botTargetAccess: { ...target, registerProjectOnly: true } }, [bot, server]],
+    ['bot_target_access', { botTargetAccess: { handoff: { name: botName, handle: 'worker' } } }, [bot]],
+    ['bot_ssh_access', { botSshAccess: { botName, alias } }, [bot, server]],
+    ['ssh_rollout', { sshExec: { canaryResult: { status: 'ok', alias } } }, [server]],
+  ];
+  for (const lang of ['en', 'zh-CN']) {
+    dock.lang = lang;
+    for (const [kind, entry, expected] of cases) {
+      const req = { kind, entry };
+      for (const title of [openRequestHeadline(req, '', 'Host', lang), dock.headlineFor(req)]) {
+        for (const label of expected) assert.ok(title.includes(label), JSON.stringify(title));
+      }
+    }
+  }
+});
+
+test('the Bot change card also marks the proposed name in its header', () => {
+  const entry = parseBotChangeEntry({
+    id: 'create', action: 'create', expiresAt: 0,
+    bot: { ...LEGACY_TEST_BASE, ...wireLegacyCardFields([]), name: 'Bot\u202E\nA' },
+  });
+  const card = open(BotChangeCard, {
+    store: makeBotChangeStore([]), fullSessionId: 'h1/s', hostId: 'h1', entry, online: true, palette, lang: 'en',
+  });
+  assert.ok(textOn(card).includes('Bot[U+202E]↵A · @release'));
+});
+
+test('the SSH rollout card marks its server alias just like the dock', () => {
+  const { SshExecCard } = load('components/SshSessionCards.ets', parts);
+  const card = new SshExecCard.struct();
+  card.entry = { canaryResult: { alias: 'DB\u200B\nB' } };
+  assert.equal(card.canaryAliasDisplay(), 'DB[U+200B]↵B');
+});

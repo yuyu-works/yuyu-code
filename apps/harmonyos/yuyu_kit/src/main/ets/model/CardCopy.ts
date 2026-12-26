@@ -204,7 +204,7 @@ export function handoffTargetDisplay(handoff: BotHandoffAsk): string {
 }
 
 export function handoffTitleText(handoff: BotHandoffAsk, language: string): string {
-  const who = handoffTargetDisplay(handoff);
+  const who = visibleInlineText(handoffTargetDisplay(handoff));
   return isZhLang(language)
     ? `要把这项工作转交给 ${who} 吗？`
     : `Hand this work to ${who}?`;
