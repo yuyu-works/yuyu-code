@@ -379,7 +379,51 @@ test('a stale dialog cannot skip a newer failure before the next render', async 
   assert.equal(f.sent.some(r => r.method === 'worktrees.skipSetup'), false);
 });
 
-test('only visible rows of a long log are built and polling uses the returned offset', async t => {
+async function poll(t, f, log) {
+  t.mock.timers.tick(2000);
+  const start = f.sent.at(-1).params.from ?? 0;
+  await f.reply({ log: log.slice(start), start, end: log.length });
+}
+
+test('the log cleared after copying does not extend the previous command', async t => {
+  const f = phone(t, 'setup');
+  const card = f.show();
+  await f.reply({ log: 'OLD ERROR', start: 0, end: 9 });
+  await poll(t, f, 'NEW START and still running');
+  assert.match(textOn(card), /NEW START and still running/);
+  assert.doesNotMatch(textOn(card), /OLD ERROR/);
+});
+
+test('a changed overlap beyond the first window requests a complete replacement', async t => {
+  const f = phone(t, 'setup');
+  const card = f.show();
+  const old = 'A'.repeat(500);
+  const next = 'NEW START ' + 'B'.repeat(600);
+  await f.reply({ log: old, start: 0, end: old.length });
+  await poll(t, f, next);
+  assert.equal(f.sent.length, 3);
+  assert.deepEqual(f.sent[2].params, { sessionId: 'a' });
+  await f.reply({ log: next, start: 0, end: next.length });
+  assert.ok(textOn(card).includes(next));
+  assert.doesNotMatch(textOn(card), /AAA/);
+});
+
+test('late replacement output cannot overwrite a new failure', async t => {
+  const f = phone(t, 'setup');
+  const card = f.show();
+  await f.reply({ log: 'A'.repeat(300), start: 0, end: 300 });
+  await poll(t, f, 'B'.repeat(600));
+  const late = f.sent[2];
+  assert.ok(late);
+  f.push('setup-failed');
+  textOn(card);
+  await f.reply({ log: 'failed again' });
+  await f.reply({ log: 'stale' }, late);
+  assert.match(textOn(card), /failed again/);
+  assert.doesNotMatch(textOn(card), /stale/);
+});
+
+test('only visible rows of a long log are built and matching overlap appends once', async t => {
   const f = phone(t, 'setup');
   const drawn = [];
   let start = 0;
@@ -397,8 +441,8 @@ test('only visible rows of a long log are built and polling uses the returned of
   assert.deepEqual(drawn, Array.from({ length: 12 }, (_, i) => 'line ' + i));
   start = 5989;
   t.mock.timers.tick(2000);
-  assert.deepEqual(f.sent[1].params, { sessionId: 'a', from: log.length });
-  await f.reply({ log: 'last', start: log.length, end: log.length + 4 });
+  assert.deepEqual(f.sent[1].params, { sessionId: 'a', from: log.length - 256 });
+  await f.reply({ log: log.slice(-256) + 'last', start: log.length - 256, end: log.length + 4 });
   assert.deepEqual(scrolled, [6000]);
   assert.match(textOn(card), /line 5989.*line 5999 last/);
   t.mock.timers.tick(2000);

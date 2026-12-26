@@ -11,18 +11,30 @@ class SetupOutput implements IDataSource {
   private listeners: Set<DataChangeListener> = new Set();
   private lines: string[] = [];
   private text: string = '';
-  end?: number;
+  private end?: number;
 
   totalCount(): number { return this.lines.length; }
   getData(index: number): string { return this.lines[index]; }
   registerDataChangeListener(listener: DataChangeListener): void { this.listeners.add(listener); }
   unregisterDataChangeListener(listener: DataChangeListener): void { this.listeners.delete(listener); }
 
+  readFrom(): number | undefined {
+    if (this.end === undefined || this.text.length === 0) return undefined;
+    return Math.max(0, this.end - Math.min(256, this.text.length));
+  }
+
+  // The host resets offsets after copying files. Only join output with a matching overlap.
+  extend(from: number, read: WorktreeSetupLog): WorktreeSetupLog | undefined {
+    if (from === 0 || this.end === undefined || read.start !== from) return read;
+    const overlap = this.end - from;
+    if (!read.log.startsWith(this.text.slice(-overlap))) return undefined;
+    const log = (this.text + read.log.slice(overlap)).slice(-256 * 1024);
+    return { log, end: read.end };
+  }
+
   update(read: WorktreeSetupLog): boolean {
-    // Offsets are character counts. A gap means the computer dropped the earlier output or restarted.
-    const append = this.end !== undefined && read.start === this.end;
     this.end = read.end;
-    const next = append ? (this.text + read.log).slice(-256 * 1024) : read.log;
+    const next = read.log;
     if (this.text === next) return false;
     this.text = next;
     this.lines = next.length > 0 ? next.replace(/\r?\n$/, '').split(/\r?\n/) : [];
@@ -117,8 +129,13 @@ export struct WorktreeSetupCard {
   private async read(): Promise<void> {
     const generation = this.generation;
     try {
-      const read = await this.store.worktreeSetupLog(this.sessionId, this.output.end);
+      const from = this.output.readFrom();
+      let read = await this.store.worktreeSetupLog(this.sessionId, from);
       if (generation !== this.generation) return;
+      if (read !== null && from !== undefined) {
+        read = this.output.extend(from, read) ?? await this.store.worktreeSetupLog(this.sessionId);
+        if (generation !== this.generation) return;
+      }
       if (read === null) {
         this.load = 'unsupported';
         return;
