@@ -10,7 +10,7 @@ import * as limitModel from '../main/ets/state/UsageLimitsModel.ts';
 import * as limitFormat from '../main/ets/state/UsageLimitsFormat.ts';
 import * as words from '../main/ets/yuyu/parity/YuyuUsageText.ts';
 import { parseUsageStatus } from '../main/ets/state/UsageProtocol.ts';
-import { HostCallError, HostRequestNotStarted, isUnsentHostRequest } from '../main/ets/state/HostSessions.ts';
+import { HostCallError, HostRequestNotStarted, HostSessions, isUnsentHostRequest } from '../main/ets/state/HostSessions.ts';
 import { isUnknownMethodError } from '../main/ets/yuyu/YuyuServerCopy.ts';
 import { openApp } from './app-store.mjs';
 
@@ -20,7 +20,7 @@ function route(t, id = '', plans = new Map()) {
   const generations = { a: 1, b: 1 };
   const gates = new Map(), failed = new Set(['b']);
   let child, reset;
-  const toast = [], exports = [], modes = [];
+  const toast = [], exports = [], modes = [], timers = new Map();
   const share = { run: async () => true };
   const listen = group => fn => { group.add(fn); return () => group.delete(fn); };
   const store = {
@@ -50,6 +50,7 @@ function route(t, id = '', plans = new Map()) {
   };
   const parts = {
     ...limitModel, ...limitFormat, ...words, isUnknownMethodError, HostCallError, HostRequestNotStarted, isUnsentHostRequest, parseUsageStatus,
+    setTimeout(run, ms) { timers.set(run, ms); return run; }, clearTimeout(run) { timers.delete(run); },
     scaledFont: n => n, util: { generateRandomUUID: () => 'TEST-ID' },
     UsageLimitsResetSheet: props => { reset = props; },
     showAppToast: message => toast.push(message),
@@ -77,7 +78,7 @@ function route(t, id = '', plans = new Map()) {
     return model.usageBoard(input, child.initialHostId, '', Date.now());
   };
   const reconnect = host => { generations[host]++; for (const fn of connections) fn(host); };
-  return { page, props, board, reconnect, openReset, toast, exports, modes, share, store, events, connections, gates, accountSession, failed, calls };
+  return { page, props, board, timers, reconnect, openReset, toast, exports, modes, share, store, events, connections, gates, accountSession, failed, calls };
 }
 
 test('usage shows good, failed, unsupported and offline computers independently', async t => {
@@ -756,5 +757,78 @@ test('a failed final read or a canceled queue entry is distinct from a lost rece
       await settle();
       assert.equal(f.toast.at(-1), action === 'clear' ? words.usageWords('en').clearFailed : words.usageWords('en').importFailed);
     }
+  }
+});
+
+// The client still owns cancellation, including dropping a response that arrives after cancellation.
+function delayReceipt(t, f, method) {
+  const sent = [], canceled = [];
+  const { store } = openApp();
+  const client = new HostSessions('a', 'A', async (raw, _, __, valid, mode) => {
+    if (valid()) sent.push({ request: JSON.parse(raw), mode });
+  }, () => {}, id => canceled.push(id));
+  t.after(() => client.close());
+  store.clients.set('a', client);
+  store.hostOnline = () => true;
+  const read = f.store.requestHost.bind(f.store);
+  f.store.requestHost = (...args) => args[1] === method ? store.requestHost(...args) : read(...args);
+  const reply = () => client.receive({ type: 'response', id: sent[0].request.id,
+    result: method === 'agents.spendReset' ? { code: 'reset' } : null });
+  return { sent, canceled, reply };
+}
+
+for (const [action, method] of [['reset', 'agents.spendReset'], ['logs', 'usage.reimport'], ['clear', 'usage.clearRecord']]) {
+  test(action + ' releases a missing receipt and ignores late success without replaying', async t => {
+    for (const event of ['timeout', 'disconnect', 'owner']) {
+      const f = route(t, 'a', new Map([['a', plan()]]));
+      await settle();
+      const { sent, canceled, reply } = delayReceipt(t, f, method);
+      const reset = action === 'reset' ? f.openReset() : undefined;
+      if (reset) void reset.confirm();
+      else confirmRecords(f, action);
+      await settle();
+      assert.equal(sent.length, 1);
+      assert.equal(sent[0].mode, 'noReplay');
+      if (event === 'timeout') {
+        assert.equal(f.timers.size, 1);
+        const [expire, ms] = [...f.timers][0];
+        assert.ok(ms > 0 && Number.isFinite(ms));
+        expire();
+      } else {
+        if (event === 'owner') f.accountSession.sessionGeneration++;
+        f.reconnect('a');
+      }
+      await settle();
+      assert.deepEqual(canceled, [sent[0].request.id]);
+      assert.equal(f.page.busy, false);
+      assert.equal(f.timers.size, 0);
+      if (event === 'owner') assert.deepEqual(f.toast, []);
+      else if (reset && event === 'timeout') assert.match(reset.failure, /confirm the reset/);
+      else assert.match(f.toast.at(-1), /confirm/);
+      const shown = f.toast.slice();
+      reply();
+      f.props().onRefresh('a');
+      await settle();
+      assert.deepEqual(f.toast, shown);
+      assert.equal(sent.length, 1);
+    }
+  });
+}
+
+test('a final read that never returns releases the confirmation without writing', async t => {
+  for (const action of ['clear', 'reset']) {
+    const f = route(t, 'a', new Map([['a', plan()]]));
+    await settle();
+    const { canceled } = delayReceipt(t, f, action === 'clear' ? 'usage.status' : 'agents.list');
+    if (action === 'reset') void f.openReset().confirm();
+    else confirmRecords(f, action);
+    await settle();
+    assert.equal(f.timers.size, 1);
+    [...f.timers.keys()][0]();
+    await settle();
+    assert.equal(f.timers.size, 0);
+    assert.equal(canceled.length, 1);
+    assert.equal(f.page.busy, false);
+    assert.deepEqual(writes(f), []);
   }
 });

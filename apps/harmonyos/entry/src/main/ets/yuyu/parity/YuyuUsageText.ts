@@ -36,6 +36,7 @@ export class UsageWords {
   saveFailed: string = 'Could not save the display preference.';
   resetDone: string = 'Reset applied.';
   resetNotSent: string = 'Reset request not sent. Check the plan again.';
+  resetLost: string = "Couldn't confirm the reset. Check the remaining credits after reconnecting.";
   resetUnknown: string = "Couldn't confirm the reset. Check your credits first. Retrying here uses the same request.";
   changed: string = 'This choice is no longer available. Read usage again.';
   cancel: string = 'Cancel';
@@ -120,6 +121,7 @@ zh.notShared = '文件未分享，可重试。';
 zh.saveFailed = '无法保存显示方式。';
 zh.resetDone = '已应用额度重置。';
 zh.resetNotSent = '未发出重置请求，请重新核对套餐。';
+zh.resetLost = '无法确认重置结果，请在重连后核对剩余次数。';
 zh.resetUnknown = '无法确认重置结果，请先核对剩余次数。在此重试会沿用同一请求。';
 zh.changed = '此选项已不可用，请重新读取用量。';
 zh.cancel = '取消';

@@ -19,7 +19,7 @@ import type { ThemePalette } from '../../theme/Palette';
 import type { AppLanguage } from '../../theme/Strings';
 import { isUnknownMethodError } from '../YuyuServerCopy';
 import { checkUsageRecord, exportUsageFile, logIdentity, recordAvailable, recordFailure, recordHost, resetCard,
-  spendConfirmedReset, usageDidNotRun, UsageRecordsSheet } from './YuyuUsageActions';
+  spendConfirmedReset, usageDidNotRun, UsageRecordsSheet, usageRequest } from './YuyuUsageActions';
 import type { UsageTarget } from './YuyuUsageActions';
 import { usageWords } from './YuyuUsageText';
 import { planSummary, usageCalendar } from './YuyuUsageModel';
@@ -136,14 +136,16 @@ export struct YuyuUsageRoute {
     // The connection can wait for a transport slot after the confirmation has been checked.
     const write = method === 'usage.clearRecord' || method === 'usage.reimport' || method === 'agents.spendReset';
     const permit = this.permitWrite;
+    const target = write ? this.target : null;
+    const selected = this.selected;
     const canSend = (): boolean => valid() && (!write || (permit !== undefined && this.permitWrite === permit && permit()));
     if (!canSend()) throw new Error('offline');
     let request: ActiveRead | undefined;
     try {
-      const reply = await this.store.requestHost(id, method, params, (cancel: () => void): void => {
+      const reply = await usageRequest(this.store, id, method, params, canSend, (cancel: () => void): void => {
         request = { hostId: id, cancel };
         this.pending.add(request);
-      }, canSend, write ? 'noReplay' : undefined);
+      }, write ? 'noReplay' : undefined);
       if (!valid()) throw new Error('Cancelled');
       if (write && method !== 'agents.spendReset' && reply !== null && reply !== undefined) {
         throw new Error('Unexpected usage receipt');
@@ -160,6 +162,13 @@ export struct YuyuUsageRoute {
       return reply;
     } catch (error) {
       const old = isUnknownMethodError(error);
+      // A broken connection closes the sheet before the canceled call reports its outcome.
+      if (target && !valid() && epoch === this.epoch && this.active() && this.sequence === target.id &&
+        this.selected === selected && !old && !usageDidNotRun(error as Error)) {
+        const words = usageWords(this.language);
+        showAppToast(target.kind === 'reset' ? words.resetLost :
+          target.kind === 'clear' ? words.clearUnknown : words.importUnknown);
+      }
       if (valid() && method === 'agents.list') (old ? this.missing : this.failed).add(id);
       if (valid() && old && method === 'usage.summary') this.unsupported.add(id);
       throw error as Error;

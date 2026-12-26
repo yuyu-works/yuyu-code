@@ -57,13 +57,31 @@ export function recordHost(target: UsageTarget, input: UsageInput | null): Usage
     !input.unsupported?.includes(host.id) && recordAvailable(target, host.status));
 }
 
+// A silent link must release the confirmation. Cancel through HostSessions so an expired
+// request also leaves the transport queue and a late reply cannot complete a second attempt.
+export async function usageRequest(store: AppStore, hostId: string, method: string, params: Object | null,
+  valid: () => boolean, onStart?: (cancel: () => void) => void, mode?: 'noReplay'): Promise<Object | null> {
+  let timer: number | undefined;
+  try {
+    return await store.requestHost(hostId, method, params, (cancel: () => void): void => {
+      onStart?.(cancel);
+      if (mode === 'noReplay' || method === 'agents.list' || method === 'agents.refreshLimits' || method === 'usage.status') {
+        const ms = method === 'usage.reimport' ? 300000 : method === 'usage.status' ? 30000 : 120000;
+        timer = setTimeout(cancel, ms);
+      }
+    }, valid, mode);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 export async function spendConfirmedReset(store: AppStore, feed: UsageLimitsFeed, target: UsageTarget,
   credit: string, request: string, valid: () => boolean): Promise<string> {
   if (!valid()) return 'no_credit';
   const id = target.hostId;
   let plans: UsageLimitsCards;
   try {
-    plans = reportedPlans(id, await store.requestHost(id, 'agents.list', null, undefined, valid));
+    plans = reportedPlans(id, await usageRequest(store, id, 'agents.list', null, valid));
   } catch (error) {
     return isUnknownMethodError(error) ? 'unsupported' : 'not_sent';
   }
@@ -74,7 +92,7 @@ export async function spendConfirmedReset(store: AppStore, feed: UsageLimitsFeed
 export async function checkUsageRecord(store: AppStore, target: UsageTarget, agent: string,
   valid: () => boolean): Promise<boolean> {
   if (!valid()) return false;
-  const status = parseUsageStatus(await store.requestHost(target.hostId, 'usage.status', null, undefined, valid));
+  const status = parseUsageStatus(await usageRequest(store, target.hostId, 'usage.status', null, valid));
   return valid() && recordAvailable(target, status, agent);
 }
 
