@@ -909,3 +909,79 @@ private final class SlowingSession {
     #expect(pings.backlogMs(times) == 0)
   }
 }
+
+@Suite struct PathTrialTests {
+  let start = ContinuousClock.now
+
+  @Test func decodesOnlyValidOptionalPongFields() {
+    #expect(PathTrial.behind(["behind": 230]) == 230)
+    #expect(PathTrial.behind(["behind": -1]) == nil)
+    #expect(PathTrial.behind(["behind": "100"]) == nil)
+    #expect(PathTrial.behind(["behind": true]) == nil)
+    #expect(PathTrial.isPadded(["pad": "x"]))
+    #expect(!PathTrial.isPadded(["pad": 1]))
+  }
+
+  @Test func measuresOnlyIndependentDelaysAndStopsAtForty() {
+    var trial = PathTrial.Timing(handshakeMs: 200)
+    for i in 0..<3 {
+      let sent = trial.ask(at: start + .milliseconds(i * 100))
+      #expect(sent)
+    }
+    let paused = trial.ask(at: start + .milliseconds(400))
+    #expect(!paused)
+    for _ in 0..<3 { _ = trial.answered(at: start + .milliseconds(600)) }
+    #expect(trial.took == [200, 600])
+    for i in 3..<40 {
+      let now = start + .milliseconds(i * 300)
+      let sent = trial.ask(at: now)
+      #expect(sent)
+      let done = trial.answered(at: now + .milliseconds(200))
+      #expect(done == (i == 39))
+    }
+    let another = trial.ask(at: start + .seconds(20))
+    #expect(!another)
+    #expect(PathTrial.timedMs == .seconds(6))
+  }
+
+  @Test func stopsEarlyOnASteadyLineAndCountsASilentOneOnce() {
+    var trial = PathTrial.Timing(handshakeMs: 50)
+    for i in 0..<19 {
+      let now = start + .milliseconds(i * 100)
+      _ = trial.ask(at: now)
+      let done = trial.answered(at: now + .milliseconds(50))
+      #expect(done == (i == 18))
+    }
+    var silent = PathTrial.Timing(handshakeMs: 230)
+    _ = silent.ask(at: start)
+    _ = silent.ask(at: start + .milliseconds(100))
+    #expect(silent.finished(at: start + .seconds(6)) == [230, 6_000])
+  }
+
+  @Test func measuresWhatArrivedByTheDeadline() {
+    #expect(PathTrial.trialPads == [1, 16384, 16384, 16384, 16384])
+    #expect(PathTrial.trialTimeoutMs == .seconds(5))
+    let result = PathTrial.capacity(bytes: 35_200, tookMs: 5_000, rtt: 200)
+    #expect(result.likely == 8_000)
+    #expect(abs(result.seen - 7333.333333) < 0.00001)
+  }
+
+  @Test func latePaddedAnswersCannotAnswerTheNextTrial() async {
+    let pings = PaddedPings()
+    let first = pings.listen()
+    pings.asked()
+    first.continuation.finish()
+    let second = pings.listen()
+    pings.asked()
+    pings.received(272)
+    pings.answered()
+    pings.received(272)
+    pings.answered()
+    pings.close()
+    var bytes: [Int] = []
+    for await event in second.stream {
+      if case .answer(let count) = event { bytes.append(count) }
+    }
+    #expect(bytes == [544])
+  }
+}

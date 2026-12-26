@@ -163,6 +163,7 @@ final class AsideConnection: Sendable {
   }
 
   let transport: HandoffTransport
+  let padded = PaddedPings()
   private let normalQuiet: Duration
   private let normalAnswer: Duration
   private let state: Mutex<State>
@@ -172,7 +173,7 @@ final class AsideConnection: Sendable {
   ///   - quiet: how long it hears nothing before it pings, and `answer` how long it then waits.
   init(
     transport: HandoffTransport, channel: NoiseChannel, reach: HostReach, quiet: Duration, answer: Duration,
-    events: @escaping @Sendable (AsideConnection, Event) -> Void
+    trial: Bool = false, events: @escaping @Sendable (AsideConnection, Event) -> Void
   ) {
     self.transport = transport
     self.normalQuiet = quiet
@@ -182,7 +183,7 @@ final class AsideConnection: Sendable {
     transport.take()
     let reader = Task { await read() }
     state.withLock { $0.reader = reader }
-    scheduleKeepAlive(at: ContinuousClock.now + quiet)
+    if !trial { scheduleKeepAlive(at: ContinuousClock.now + quiet) }
   }
 
   /// Current route metadata for this connection, updated under lock when region lists refresh.
@@ -232,14 +233,27 @@ final class AsideConnection: Sendable {
   /// read, as for a resuming hello. The transport and the channel are the caller's from here on;
   /// nil when the connection ended already.
   func promote(received: Int) async -> (HandoffTransport, NoiseChannel)? {
+    await handOver(received: received)
+  }
+
+  /// A trial hands its advanced ciphers to the hello, without sending a standby promotion.
+  func finishTrial() async -> NoiseChannel? {
+    let result = await handOver(received: nil)
+    return result?.1
+  }
+
+  private func handOver(received: Int?) async -> (HandoffTransport, NoiseChannel)? {
+    padded.close()
     let (channel, task, reader) = state.withLock { state -> (NoiseChannel?, Task<Void, Never>?, Task<Void, Never>?) in
       guard !state.done else { return (nil, nil, nil) }
       state.done = true
       let task = state.keepaliveTask
       state.keepaliveTask = nil
       do {
-        for frame in try state.channel.seal(.json(["type": "standby.promote", "received": .int(received)])) {
-          try transport.send(frame)
+        if let received {
+          for frame in try state.channel.seal(.json(["type": "standby.promote", "received": .int(received)])) {
+            try transport.send(frame)
+          }
         }
       } catch {
         return (nil, task, nil)
@@ -259,6 +273,7 @@ final class AsideConnection: Sendable {
   }
 
   func close() {
+    padded.close()
     let (wasOpen, task) = state.withLock { state -> (Bool, Task<Void, Never>?) in
       defer { state.done = true }
       let task = state.keepaliveTask
@@ -293,11 +308,16 @@ final class AsideConnection: Sendable {
         transport.close()
         return end()
       }
+      padded.received(frame.count)
       guard case .json(let value)? = message else { continue }
       switch value["type"]?.stringValue {
       case "ping":
         send(["type": "pong"])
       case "pong":
+        if PathTrial.isPadded(value) {
+          padded.answered()
+          continue
+        }
         let pinged = state.withLock { state in
           defer { state.pingedAt = nil }
           return state.pingedAt
@@ -367,7 +387,12 @@ final class AsideConnection: Sendable {
     }
   }
 
-  private func send(_ value: JSONValue) {
+  func ask(pad: Int) -> Bool {
+    padded.asked()
+    return send(["type": "ping", "pad": .int(pad)])
+  }
+
+  @discardableResult private func send(_ value: JSONValue) -> Bool {
     let failed = state.withLock { state -> Bool in
       guard !state.done else { return false }
       do {
@@ -378,9 +403,11 @@ final class AsideConnection: Sendable {
       }
     }
     if failed { transport.close() }
+    return !failed && isOpen
   }
 
   private func end() {
+    padded.close()
     let (wasOpen, task) = state.withLock { state -> (Bool, Task<Void, Never>?) in
       defer { state.done = true }
       let task = state.keepaliveTask
