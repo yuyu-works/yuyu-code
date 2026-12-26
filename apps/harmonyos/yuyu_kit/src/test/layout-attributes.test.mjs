@@ -2,6 +2,7 @@
 
 import test from 'node:test';
 import { devicePreviewText } from '../../../entry/src/main/ets/yuyu/YuyuDeviceText.ts';
+import { terminalPageText } from '../../../entry/src/main/ets/yuyu/YuyuProjectToolsText.ts';
 import { hostFilesCopy } from '../../../entry/src/main/ets/yuyu/YuyuHostFilesText.ts';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -100,7 +101,7 @@ test('HostViewPage icon picker sheet uses two-way binding and clears iconPickerP
   let pickerProps = null;
   const parts = {
     ...kit,
-    devicePreviewText, hostFilesCopy, yuyuUiCopy,
+    devicePreviewText, hostFilesCopy, terminalPageText, yuyuUiCopy,
     $r: (k) => k,
     MONO_FONT_FAMILY: 'mono',
     BOTTOM_INSET_KEY: 'bottom',
@@ -160,6 +161,7 @@ test('HostViewPage icon picker sheet uses two-way binding and clears iconPickerP
     strings: { language: 'en' },
   });
 
+  assert.ok(textOn(page).includes('Terminal'));
   const findIconSheet = () =>
     all(page, 'Column').find((set) => set.bindSheet && set.bindSheet[1] === page.IconPickerModal)?.bindSheet;
   const openForAlpha = () => {

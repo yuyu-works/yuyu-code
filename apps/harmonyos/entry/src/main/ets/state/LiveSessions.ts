@@ -22,7 +22,7 @@ import type {
   MemoryImportResult, MemoryImportScan, MemoryImportSource, MemoryListResult, MemoryOverview, MemoryProvidersConfig, MemoryScope, MoveQueuedResult, NewWorktree, NoProject,
   OutlineEntry, OutputSpeed, OutputSpeedFirstToken, OutputSpeedReading, OutputSpeedSample, OutputSpeedTotals, OwnRelayCheck,
   PendingSessionProvider, PermissionOption,
-  PlanProgress, PlanStep, ProblemReportOutcome, Project, ProjectHooksChoice, ProjectIcon, ProjectMcpChoice,
+  PlanProgress, PlanStep, ProblemReportOutcome, Project, ProjectFolderList, ProjectHooksChoice, ProjectIcon, ProjectMcpChoice,
   ProjectRepository, ProjectWorktreeSettings, PromptCacheDrop, PromptCacheDropReason, PullRequestRef,
   QuestionAnswer, QuestionChoice, QuestionPrompt, QuestionResult, QueuedMessage, RelayRegionSample, RelayRoutingMode, ReportContext,
   ReportExtra, ReportRange, RetrySwitchAgentParams, RichAgentStatus, Routine,
@@ -139,7 +139,7 @@ import {
 import type { RawSessionThreadState } from './DraftTypes';
 import { parseAutoCompactSettings } from './SessionInfoModel';
 import type { AutoCompactSettings } from './SessionInfoModel';
-import { parseForwardsChangedEvent, parseInboxChangedEvent } from './RemoteFilesSyncProtocol';
+import { parseForwardsChangedEvent, parseHostFsRoots, parseInboxChangedEvent } from './RemoteFilesSyncProtocol';
 import { messageContent, OptimisticSend } from './OptimisticSend';
 import type { OptimisticReceipt } from './OptimisticSend';
 import { withSessionChanges } from './SessionUpdates';
@@ -279,6 +279,9 @@ export interface GitFileDiffResult {
 
 export interface HostFileList {
   paths: string[];
+  folders?: string[];
+  ignored?: string[];
+  ignoredFolders?: string[];
   truncated: boolean;
 }
 
@@ -608,6 +611,8 @@ export interface LiveSessionUpdate {
   gitChanges?: GitChangedFile[];
   gitFileDiff?: GitFileDiffResult;
   fileList?: HostFileList;
+  projectFolder?: ProjectFolderList;
+  homeFolder?: string;
   fileContent?: HostFileContent;
   terminals?: HostTerminalInfo[];
   mobileDevices?: HostMobileDevice[];
@@ -1251,16 +1256,22 @@ function mapGitFileDiff(value: unknown): GitFileDiffResult {
   return res;
 }
 
+function filePaths(value: Object[]): string[] {
+  const paths: string[] = [];
+  for (const item of value) {
+    const p = text(item);
+    if (p.length > 0) paths.push(p);
+  }
+  return paths;
+}
+
 function mapFileList(value: unknown): HostFileList {
   const raw = object(value);
-  const paths: string[] = [];
-  if (Array.isArray(raw.paths)) {
-    for (const item of raw.paths) {
-      const p = text(item);
-      if (p.length > 0) paths.push(p);
-    }
-  }
-  return { paths, truncated: raw.truncated === true };
+  const list: HostFileList = { paths: Array.isArray(raw.paths) ? filePaths(raw.paths) : [], truncated: raw.truncated === true };
+  if (Array.isArray(raw.folders)) list.folders = filePaths(raw.folders);
+  if (Array.isArray(raw.ignored)) list.ignored = filePaths(raw.ignored);
+  if (Array.isArray(raw.ignoredFolders)) list.ignoredFolders = filePaths(raw.ignoredFolders);
+  return list;
 }
 
 function mapFileContent(value: unknown): HostFileContent {
@@ -3403,6 +3414,10 @@ export class LiveSessions {
 
   listFiles(projectPath: string): LiveSessionRequest {
     return this.request('files.list', { projectPath });
+  }
+
+  listProjectFolder(projectPath: string, path: string): LiveSessionRequest {
+    return this.request('files.listFolder', { projectPath, path });
   }
 
   readFile(projectPath: string, path: string): LiveSessionRequest {
@@ -5888,6 +5903,17 @@ export class LiveSessions {
     }
     if (request.method === 'files.list') {
       return { fileList: mapFileList(result) };
+    }
+    if (request.method === 'files.listFolder') {
+      const raw = object(result);
+      if (!Array.isArray(raw.files) || !Array.isArray(raw.folders)) throw new Error('Malformed folder listing');
+      return { projectFolder: {
+        files: filePaths(raw.files), folders: filePaths(raw.folders), truncated: raw.truncated === true,
+      } };
+    }
+    if (request.method === 'fs.roots') {
+      const roots = parseHostFsRoots(result);
+      return { homeFolder: roots.home || roots.roots.find(root => root.kind === 'home')?.path };
     }
     if (request.method === 'files.read' || request.method === 'fs.read') {
       return { fileContent: mapFileContent(result) };
