@@ -45,6 +45,45 @@ import java.util.concurrent.atomic.AtomicInteger
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class WidgetPlanSnapshotSyncTest {
+    @Test
+    fun `an invalid plan overrides cached windows until a new reading arrives`(@TempDir tempDir: Path) = runTest {
+        val file = File(tempDir.toFile(), "plan.json")
+        val a = sampleAgent(limits = listOf(sampleLimit(usedPercent = 87.0)))
+        val good = sampleAgent(id = "other")
+        val channel = ControlledHostChannel().handle("agents.list") { _, _ ->
+            YuyuJson.encodeToJsonElement(listOf(a, good))
+        }
+        val host = HostModel(knownHost = testKnownHost(), channel = channel, deviceCache = null,
+            dispatcher = StandardTestDispatcher(testScheduler))
+        try {
+            runCurrent()
+            suspend fun sync(status: AgentStatus? = null): List<WidgetPlanAccount> {
+                if (status != null) channel.emitEvent("agent.status", agentStatusEvent(status))
+                runCurrent()
+                val input = buildWidgetPlanHostInput(host.id, host.state.value.agents, false, 2_000L,
+                    formatResetCountdown = { "" }, subscriptions = true)
+                WidgetSnapshotStore.reconcileAndSavePlanToFile(file, true, listOf(input),
+                    PlanLimitDisplayMode.USED.rawValue, onRefreshWidgets = {})
+                return WidgetSnapshotStore.readPlanFile(file).accounts
+            }
+            assertEquals(87, sync().single { it.agentId == a.id }.percent)
+            for (bad in listOf(a.copy(credentialExpired = true), a.copy(subscription =
+                AgentStatus.Subscription(stopped = AgentStatus.Subscription.Stopped(1_100.0))))) {
+                val saved = sync(bad)
+                assertTrue(saved.none { it.percent == 87 || it.limits == a.limits })
+                assertNull(resolveWidgetLimitCard(sampleAccount(host.id, a.id, percent = 87),
+                    PlanLimitDisplayMode.USED, 2000.0, WidgetSnapshotStore.readPlanFile(file).invalidated))
+                assertEquals(listOf(64), saved.mapNotNull {
+                    resolveWidgetLimitCard(it, PlanLimitDisplayMode.USED, 2000.0)?.primaryShownPercent
+                })
+                assertTrue(sync(a).none { it.percent == 87 })
+            }
+            val fresh = a.copy(limits = listOf(sampleLimit(usedPercent = 35.0).copy(observedAt = 2100.0)))
+            assertEquals(35, sync(fresh).single { it.agentId == a.id }.percent)
+        } finally {
+            host.stop()
+        }
+    }
 
     private class ControlledHostChannel : HostChannel {
         private val _events = MutableSharedFlow<HostEvent>(replay = 0, extraBufferCapacity = 32)

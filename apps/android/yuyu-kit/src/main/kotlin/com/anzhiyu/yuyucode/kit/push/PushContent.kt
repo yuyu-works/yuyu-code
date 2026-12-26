@@ -1,6 +1,7 @@
 package com.anzhiyu.yuyucode.kit.push
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.doubleOrNull
@@ -143,6 +144,13 @@ data class PushContent(
         /** 回合失败、会话启动失败或 Routine 运行出错。 */
         data class Error(val sessionId: String) : Kind()
 
+        data class SubscriptionExpiry(
+            val level: String,
+            val key: String,
+            val agentId: String?,
+            val keys: List<String>,
+        ) : Kind()
+
         /** Routine 定时任务执行结束。 */
         data class RoutineEnded(val sessionId: String) : Kind()
 
@@ -202,7 +210,7 @@ data class PushContent(
             is Kind.Withdraw -> k.sessionId
             is Kind.Waiting -> k.sessionId
             is Kind.Task -> k.sessionId
-            is Kind.RoutinePaused, is Kind.Limit, is Kind.Update, is Kind.DiscoveryRequest, Kind.Activity -> null
+            is Kind.SubscriptionExpiry, is Kind.RoutinePaused, is Kind.Limit, is Kind.Update, is Kind.DiscoveryRequest, Kind.Activity -> null
         }
 
     companion object {
@@ -269,6 +277,20 @@ data class PushContent(
                         else -> null
                     }
                     Kind.Task(taskId = taskId, sessionId = sessionId, state = state)
+                }
+                "subscription-expiry" -> {
+                    val level = obj.str("level")?.takeIf { it == "soon" || it == "stopped" } ?: return null
+                    val key = obj.str("key")?.takeIf { it.isNotBlank() } ?: return null
+                    if ("agentId" in obj && agentId.isNullOrBlank()) return null
+                    val keys = if ("keys" !in obj) emptyList() else {
+                        val values = obj["keys"] as? JsonArray ?: return null
+                        values.map { value ->
+                            value.primOrNull()?.takeIf { it.isString && it.content.isNotBlank() }?.content
+                                ?: return null
+                        }
+                    }
+                    if (agentId != null && keys.size > 1) return null
+                    Kind.SubscriptionExpiry(level, key, agentId, keys)
                 }
                 "limit", "plan-limit" -> {
                     val aid = agentId ?: return null

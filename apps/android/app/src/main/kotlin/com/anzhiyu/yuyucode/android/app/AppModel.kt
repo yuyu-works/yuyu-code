@@ -103,6 +103,8 @@ import com.anzhiyu.yuyucode.android.ui.files.FilePreviewPreferencesStore
 import com.anzhiyu.yuyucode.android.ui.requests.requestHeadline
 import com.anzhiyu.yuyucode.android.ui.tasks.TaskScreenStateBackend
 import com.anzhiyu.yuyucode.android.ui.tasks.TaskScreenStateStore
+import com.anzhiyu.yuyucode.kit.model.planUnavailable
+import com.anzhiyu.yuyucode.kit.model.subscriptionPlansEnabled
 import com.anzhiyu.yuyucode.android.widget.WidgetPlanHostInput
 import com.anzhiyu.yuyucode.android.widget.WidgetRequest
 import com.anzhiyu.yuyucode.android.widget.WidgetSessionItem
@@ -218,6 +220,8 @@ import com.anzhiyu.yuyucode.kit.teams.ScannedDevice
 import com.anzhiyu.yuyucode.kit.teams.TeamStanding
 import com.anzhiyu.yuyucode.kit.voice.VoiceInputSecretStore
 import com.anzhiyu.yuyucode.kit.voice.VolcenginePolishOptions
+import com.anzhiyu.yuyucode.kit.push.PushNotice
+import com.anzhiyu.yuyucode.kit.push.PushPresentation
 import com.anzhiyu.yuyucode.kit.yuyu.HostMessage
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import com.anzhiyu.yuyucode.kit.yuyu.asksForAccess
@@ -663,6 +667,7 @@ class AppModel(val context: Context) {
     init {
         YuyuStrings.currentLocale = _state.value.language
         HostMessage.showsChinese = YuyuStrings::isChinese
+        if (subscriptionPlansEnabled) PushPresentation.translate = YuyuStrings::t
         lastEffectiveLanguageKey = resolveEffectiveLanguageKey(_state.value.language, Locale.getDefault())
         syncExternalLinkPolicy()
         SiteIconRegistry.attach(siteIcons)
@@ -1575,6 +1580,10 @@ class AppModel(val context: Context) {
             )
         }
         visibleHostsInitialized = true
+        pendingExpiry?.let { notice ->
+            pendingExpiry = null
+            openSubscriptionNotice(notice)
+        }
         syncOwnRelays((toRemove + removedHostIds).distinct())
         syncWidgetsAndLiveNotifications()
     }
@@ -2629,6 +2638,27 @@ class AppModel(val context: Context) {
                 )
             }
         }
+    }
+
+    private var pendingExpiry: PushNotice? = null
+
+    fun openSubscriptionNotice(notice: PushNotice) {
+        if (!subscriptionPlansEnabled || notice.kind != PushNotice.Kind.SUBSCRIPTION_EXPIRY) return
+        if (!visibleHostsInitialized) {
+            pendingExpiry = notice
+            return
+        }
+        // Push identifies the signing key. Routes identify the paired connection instead.
+        val host = hostModels.values.singleOrNull {
+            !it.isDeviceForgotten && it.knownHost.signingId == notice.host
+        } ?: return
+        val agent = notice.agentId
+        val route = when {
+            agent == null -> AppRoute.Usage(host.id)
+            agent.isBlank() || agent.length > 200 -> return
+            else -> AppRoute.AgentDetail(host.id, agent)
+        }
+        _externalNavQueue.value = ExternalNavCommand(section = AppSection.Usage, stack = listOf(route))
     }
 
     /** Opens Usage tab (pushing a host-scoped page when the active computer filter points elsewhere). */
@@ -4304,6 +4334,10 @@ class AppModel(val context: Context) {
                 taskWidgetItems.filterNot { it.waiting }
             ).take(3)
 
+        val unavailableAccounts = if (!subscriptionPlansEnabled) emptySet() else allHosts
+            .flatMap { it.state.value.agents }
+            .filter { it.isListed && it.planUnavailable }
+            .mapNotNull { it.accountKey }.toSet()
         val planHostInputs = allHosts.map { h ->
             buildWidgetPlanHostInput(
                 hostId = h.id,
@@ -4311,6 +4345,7 @@ class AppModel(val context: Context) {
                 authoritative = h.hasAuthoritativeAgents || h.isDeviceForgotten,
                 nowMs = nowMs,
                 formatResetCountdown = ::formatResetCountdown,
+                unavailableAccounts = unavailableAccounts,
             )
         }
         val planDisplayMode = _state.value.planLimitDisplayMode.rawValue

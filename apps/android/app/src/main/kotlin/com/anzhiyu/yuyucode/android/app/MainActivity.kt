@@ -216,6 +216,10 @@ class MainActivity : AppCompatActivity() {
         val pushRaw = intent.getStringExtra(PushNotice.USER_INFO_KEY)
         if (!pushRaw.isNullOrBlank()) {
             val notice = PushNotice.fromUserInfo(mapOf(PushNotice.USER_INFO_KEY to pushRaw))
+            if (notice?.kind == PushNotice.Kind.SUBSCRIPTION_EXPIRY) {
+                appModel.openSubscriptionNotice(notice)
+                return
+            }
             if (notice?.kind == PushNotice.Kind.DISCOVERY_REQUEST) {
                 appModel.openDiscoveryRequest(notice.host)
                 return
