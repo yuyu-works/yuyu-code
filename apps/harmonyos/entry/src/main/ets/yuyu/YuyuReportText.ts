@@ -28,6 +28,10 @@ export function formatReportSubmitError(err: unknown, language: string, fallback
   const zh = language.toLowerCase().startsWith('zh');
   const code = err instanceof AccountError ? err.code : err instanceof ReportNotSubmittedError ? err.reason :
     err instanceof HostCallError ? err.reason ?? err.code : err instanceof Error ? err.message.trim() : '';
+  if (code === 'Request cancelled' || code === 'host_restarted' || code === 'Request timed out') {
+    return zh ? '没收到电脑的提交结果，不确定有没有送到。请先到官网的「我的账号 › 反馈」核对。' :
+      'The computer report may have arrived. Check My account › Feedback on the website first.';
+  }
   if (code === REPORT_QUOTA_EXCEEDED_REASON) {
     return reportQuotaMessageText(err instanceof ReportNotSubmittedError ? err.serverMessage : undefined, language);
   }

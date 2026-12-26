@@ -191,6 +191,27 @@ test('a change in policy, destination, account, generation or computer vetoes bo
   assert.ok(env.saved);
 });
 
+test('a lost computer submission reply leaves delivery uncertain and the phone unsent', async () => {
+  for (const reason of ['Request cancelled', 'host_restarted', 'Request timed out']) {
+    const { page, store, calls } = report('host');
+    page.strings = { language: 'zh-CN' };
+    await page.buildBundle();
+    const preview = page.phone;
+    store.submitHostProblemReport = async () => {
+      calls.push(['host']);
+      store.isHostConnected = () => false;
+      throw new Error(reason);
+    };
+    await page.submitBundle();
+    assert.match(page.errorText, /不确定有没有送到/);
+    assert.doesNotMatch(page.errorText, /失败|重试/);
+    assert.equal(page.phone, preview);
+    assert.equal(page.submitted, null);
+    assert.equal(page.computerReceipt, '');
+    assert.deepEqual(calls.map(call => call[0]), ['build', 'host']);
+  }
+});
+
 test('after computer success a single manual retry sends only the phone ZIP with the receipt', async () => {
   const { page, env, calls } = report('host');
   await page.buildBundle();
