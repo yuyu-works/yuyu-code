@@ -8,6 +8,9 @@ import {
 } from '../main/ets/index.ts';
 import { DesktopChoices, RemoteDesktopViewer } from '../../../entry/src/main/ets/state/RemoteDesktopViewer.ts';
 import { candidate, peerSystem, sdp } from './rd-p2p-fixture.mjs';
+import { openApp } from '../../../entry/src/test/app-store.mjs';
+import { HostSessions } from '../../../entry/src/main/ets/state/HostSessions.ts';
+import { GitHubReferences, GitHubReferenceWatch } from '../../../entry/src/main/ets/state/GitHubReferences.ts';
 
 async function until(predicate) {
   for (let i = 0; i < 1000; i++) {
@@ -1539,5 +1542,93 @@ for (const stage of ['preparing', 'waiting', 'opening', 'live']) {
       session.close();
     }
     assert.deepEqual(control.messages.filter(m => m.type === 'rd.cancel'), [{ ...prepare(), type: 'rd.cancel' }]);
+  });
+}
+
+/** The store's connection callbacks and cancellation path, with the real request queue. */
+async function gitWatchFixture(t, resume = true) {
+  const f = await fixture(t, round => ({
+    features: ['bytes'], ...(round > 1 && resume ? { resumed: { request: 0 } } : {}),
+  }));
+  const { store } = openApp(new Map(), {
+    GitHubReferenceWatch, deviceInfo: {}, getAppVersionName: () => '1',
+    LiveHost: class {
+      constructor(_, callbacks) { this.callbacks = callbacks; }
+      setForeground() {}
+      networkChanged() {}
+    },
+  });
+  const host = { ...store.hosts[0], addresses: [], platform: 'linux', route: 'direct' };
+  const link = store.newLink(host.id);
+  store.connections.set(host.id, link);
+  store.savedHosts.set(host.id, host);
+  for (const name of ['refreshHostAgents', 'refreshDevices', 'syncRelayPrefer', 'refreshAgentInbox',
+    'readChangingLists', 'loadHostList', 'reportSession', 'refreshBots', 'refreshSshServers',
+    'refreshPendingDiscovery', 'refreshHostSettings', 'refreshHostRemoteStatus', 'refreshStarState',
+    'reconcileHostUpdateOnConnect', 'scheduleNotificationSync']) store[name] = () => {};
+  const client = new HostSessions(host.id, host.name, raw => f.link.send(raw),
+    update => store.receiveUpdate(host.id, update), id => f.link.cancelRequest(id));
+  store.clients.set(host.id, client);
+  t.after(() => client.close());
+  const connected = f.link.callbacks.onConnected;
+  f.link.callbacks.onState = link.callbacks.onState;
+  f.link.callbacks.onReceive = link.callbacks.onReceive;
+  f.link.callbacks.onConnected = (next, resumed, device) => {
+    connected(next, resumed, device);
+    link.callbacks.onConnected(host, resumed, device);
+  };
+  // A request behind the watches proves the queue has drained, even when no watch should arrive.
+  const delivered = async round => {
+    await until(() => f.connections.length > round);
+    const sent = f.link.send(JSON.stringify({ type: 'request', id: 9999, method: 'sessions.list', params: {} }));
+    const peer = f.rounds[round];
+    await until(() => peer.requests.some(r => r.method === 'sessions.list'));
+    await peer.send({ type: 'response', id: peer.requests.find(r => r.method === 'sessions.list').id, result: [] });
+    await sent;
+    return peer.requests.filter(r => r.method.startsWith('git.'));
+  };
+  const offline = async () => {
+    f.link.setForeground(false);
+    f.rounds.at(-1).drop();
+    await until(() => !store.hostOnline(host.id));
+  };
+  return { ...f, store, delivered, offline };
+}
+
+test('Git panel reads do not accumulate across four resumes with unread requests', async t => {
+  const f = await gitWatchFixture(t);
+  void f.store.watchPanelGit('h1', '/work');
+  const counts = [];
+  for (let round = 0; round <= 4; round++) {
+    if (round) f.rounds[round - 1].drop();
+    const received = await f.delivered(round);
+    counts.push(received.filter(r => r.method === 'git.status' && r.params.projectPath === '/work').length);
+  }
+  assert.deepEqual(counts, [1, 1, 1, 1, 1]);
+});
+
+for (const resume of [true, false]) {
+  test(`GitHub watches queued behind an upload die on disconnect before ${resume ? 'resume' : 'a fresh connection'}`, async t => {
+    const f = await gitWatchFixture(t, resume);
+    const blocked = Promise.withResolvers();
+    t.after(blocked.resolve);
+    f.rounds[0].onMessage = msg => msg.kind === 'bytes' ? blocked.promise : undefined;
+    const upload = f.link.send(attachment(9000), Uint8Array.of(1)).catch(() => {});
+    await until(() => f.rounds[0].wireMessages.some(msg => msg.kind === 'bytes'));
+    const watch = f.store.gitHubReferenceWatch('h1');
+    const page = new GitHubReferences('h1', async () => null, watch);
+    watch.update(page, ['https://github.com/Acme/demo/issues/2']);
+    assert.equal(f.rounds[0].requests.length, 0);
+    await f.offline();
+    page.dispose();
+    blocked.resolve();
+    f.link.setForeground(true);
+    const received = await f.delivered(1);
+    if (resume) {
+      const request = f.rounds[1].requests.find(r => r.method === 'attachments.add');
+      await f.rounds[1].send({ type: 'response', id: request.id, result: {} });
+    }
+    await upload;
+    assert.deepEqual(received.map(r => r.params.urls), resume ? [[]] : []);
   });
 }

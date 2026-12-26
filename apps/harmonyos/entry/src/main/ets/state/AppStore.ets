@@ -1857,10 +1857,13 @@ export class AppStore implements BotGrantLabelStore {
     }
   }
 
-  async requestHost(hostId: string, method: string, params: Object | null = null): Promise<Object | null> {
+  async requestHost(hostId: string, method: string, params: Object | null = null,
+    onStart?: (cancel: () => void) => void): Promise<Object | null> {
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) throw new Error('offline');
-    const update = await client.call(client.wire.request(method, params));
+    const request = client.wire.request(method, params);
+    onStart?.((): void => client.cancelRequest(request.id));
+    const update = await client.call(request);
     return update.result as Object | null;
   }
 
@@ -4812,8 +4815,9 @@ export class AppStore implements BotGrantLabelStore {
   gitHubReferenceWatch(hostId: string): GitHubReferenceWatch {
     const existing = this.gitHubWatches.get(hostId);
     if (existing) return existing;
-    const watch = new GitHubReferenceWatch((method: string, params: Object): Promise<Object | null> =>
-      this.requestHost(hostId, method, params));
+    const watch = new GitHubReferenceWatch((method: string, params: Object,
+      onStart?: (cancel: () => void) => void): Promise<Object | null> =>
+      this.requestHost(hostId, method, params, onStart));
     if (!this.hostOnline(hostId)) watch.disconnected();
     this.gitHubWatches.set(hostId, watch);
     return watch;
@@ -10408,7 +10412,7 @@ export class AppStore implements BotGrantLabelStore {
   }
 
   private closeClient(hostId: string): void {
-    this.gitHubWatches.get(hostId)?.disconnected();
+    this.disconnectGitWatches(hostId);
     this.stopReadAhead(hostId);
     this.hostSummariesByHost.delete(hostId);
     this.deletedSessionsByHost.delete(hostId);
@@ -10964,6 +10968,21 @@ export class AppStore implements BotGrantLabelStore {
     }
   }
 
+  // HostLink replays unread requests on resume. These watches are rebuilt from the current pages.
+  private disconnectGitWatches(hostId: string): void {
+    this.gitHubWatches.get(hostId)?.disconnected();
+    const prefix = hostId + '\n';
+    this.gitPanelWatches.forEach((watch: GitPanelWatch, key: string): void => {
+      if (key.startsWith(prefix)) this.cancelPanelRead(hostId, watch);
+    });
+  }
+
+  private cancelPanelRead(hostId: string, watch: GitPanelWatch): void {
+    if (!watch.read) return;
+    this.clients.get(hostId)?.cancelRequest(watch.read.id);
+    watch.read = undefined;
+  }
+
   async watchPanelGit(hostId: string, folder: string): Promise<GitPanelStatus | undefined> {
     if (hostId.length === 0 || folder.length === 0) return undefined;
     const key = hostId + '\n' + folder;
@@ -10978,6 +10997,7 @@ export class AppStore implements BotGrantLabelStore {
   }
 
   private async refreshPanelGit(hostId: string, folder: string, watch: GitPanelWatch): Promise<GitPanelStatus | undefined> {
+    this.cancelPanelRead(hostId, watch);
     const key = hostId + '\n' + folder;
     if (this.gitStatusByKey[key]) this.gitStatusByKey = recordDropKey(this.gitStatusByKey, key);
     const client = this.clients.get(hostId);
@@ -10999,6 +11019,7 @@ export class AppStore implements BotGrantLabelStore {
     const key = hostId + '\n' + folder;
     const watch = this.gitPanelWatches.get(key);
     if (!watch || --watch.count > 0) return;
+    this.cancelPanelRead(hostId, watch);
     this.gitPanelWatches.delete(key);
     const client = this.clients.get(hostId);
     if (client && this.hostOnline(hostId)) {
@@ -12271,7 +12292,7 @@ export class AppStore implements BotGrantLabelStore {
       onState: (signal: HostSignal, reason?: string): void => {
         if (this.connections.get(id) !== link || signal === 'connected') return;
         this.clients.get(id)?.setConnected(false);
-        this.gitHubWatches.get(id)?.disconnected();
+        this.disconnectGitWatches(id);
         if (reason === 'removed' || reason === 'rejected') {
           this.stopReadAhead(id);
           this.hostSummariesByHost.delete(id);

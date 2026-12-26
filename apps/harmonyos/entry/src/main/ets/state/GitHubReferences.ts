@@ -12,6 +12,7 @@ export class GitHubReferenceWatch {
   private desired: string[] = [];
   private confirmed?: string[] = [];
   private pending?: string[];
+  private cancelPending?: () => void;
 
   constructor(request: GitHubRequest) {
     this.request = request;
@@ -39,6 +40,8 @@ export class GitHubReferenceWatch {
   disconnected(): void {
     this.online = false;
     if (this.pending) {
+      this.cancelPending?.();
+      this.cancelPending = undefined;
       this.pending = undefined;
       this.confirmed = undefined;
     }
@@ -50,7 +53,7 @@ export class GitHubReferenceWatch {
   }
 
   reconnected(): void {
-    this.pending = undefined;
+    this.disconnected();
     this.confirmed = [];
     this.resumed();
   }
@@ -65,10 +68,13 @@ export class GitHubReferenceWatch {
   private async send(urls: string[]): Promise<void> {
     let success = false;
     try {
-      await watchGitHubReferences(this.request, urls);
+      await watchGitHubReferences(this.request, urls, (cancel: () => void): void => {
+        this.cancelPending = cancel;
+      });
       success = true;
     } catch { /* Retry on the next change or resume, including an empty list. */ }
     if (this.pending !== urls) return;
+    this.cancelPending = undefined;
     this.pending = undefined;
     this.confirmed = success ? urls : undefined;
     if (this.desired.join('\n') !== urls.join('\n')) this.sync();

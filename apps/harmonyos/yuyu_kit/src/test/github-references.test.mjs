@@ -312,7 +312,7 @@ function referenceApp() {
   const host = { ...store.hosts[0], addresses: [], platform: 'darwin', route: 'direct' };
   const client = store.clients.get(host.id);
   store.savedHosts.set(host.id, host);
-  client.setConnected = client.cancelCalls = () => {};
+  client.setConnected = client.cancelCalls = client.cancelRequest = () => {};
   for (const name of ['refreshHostAgents', 'refreshDevices', 'refreshArtifacts', 'syncRelayPrefer',
     'readChangingLists', 'loadHostList', 'loadSession', 'reportSession', 'refreshBots', 'refreshSshServers',
     'refreshPendingDiscovery', 'refreshHostSettings', 'refreshHostRemoteStatus', 'refreshStarState',

@@ -536,7 +536,7 @@ export function parseGitHubChange(raw: Object): GitHubChange | undefined {
   return detail ? { url: ref.url, detail } : undefined;
 }
 
-export type GitHubRequest = (method: string, params: Object) => Promise<Object | null>;
+export type GitHubRequest = (method: string, params: Object, onStart?: (cancel: () => void) => void) => Promise<Object | null>;
 
 export async function readGitHubReference(request: GitHubRequest, ref: GitHubReference): Promise<GitHubDetail | undefined> {
   const pr = ref.kind === 'pr';
@@ -550,6 +550,6 @@ export async function readGitHubAvatar(request: GitHubRequest, login: string): P
   return /^https:\/\/avatars\.githubusercontent\.com\/[^\s\\]+$/.test(url) ? url : '';
 }
 
-export async function watchGitHubReferences(request: GitHubRequest, urls: string[]): Promise<void> {
-  await request('git.watchReferences', { urls });
+export async function watchGitHubReferences(request: GitHubRequest, urls: string[], onStart: (cancel: () => void) => void): Promise<void> {
+  await request('git.watchReferences', { urls }, onStart);
 }
