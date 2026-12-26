@@ -3,6 +3,22 @@
 
 import type { SshProbeStatus } from '../../../../../yuyu_kit/src/main/ets/index';
 
+export function sshSaveUnconfirmed(language: string): string {
+  return language.toLowerCase().startsWith('zh')
+    ? '无法确认是否保存。请返回清单，刷新后核对。'
+    : 'Couldn’t confirm the save. Go back and refresh the list to check.';
+}
+
+export function sshSavedRefreshFailed(language: string): string {
+  return language.toLowerCase().startsWith('zh')
+    ? '已保存，清单没能更新。请刷新查看。'
+    : 'Saved. Refresh to see the updated list.';
+}
+
+export function sshEditOnComputer(language: string): string {
+  return language.toLowerCase().startsWith('zh') ? '请在电脑上编辑这条凭据。' : 'Edit this credential on the computer.';
+}
+
 /** Status badge label for a Git-only SSH host probe result. */
 export function sshProbeGitOnlyBadgeText(language: string): string {
   return language.toLowerCase().startsWith('zh') ? '仅用于 Git' : 'Git only';

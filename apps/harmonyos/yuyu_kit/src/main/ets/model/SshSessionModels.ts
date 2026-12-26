@@ -369,9 +369,11 @@ export interface SshHostKey {
 export interface SshCredentialMeta {
   id: string;
   label: string;
-  authType: SshAuthType;
+  // A host-local key file can be listed but is not a managed key the phone can edit.
+  authType: SshAuthType | 'key_file';
   agentProvider?: SshAgentProvider;
   customAgentSocket?: string;
+  agentPublicKey?: string;
   hasSecret: boolean;
   createdAt: number;
   updatedAt: number;
@@ -428,6 +430,7 @@ export interface SshCredentialUpsertInput {
   passphrase?: string;
   agentProvider?: SshAgentProvider;
   customAgentSocket?: string;
+  agentPublicKey?: string;
 }
 
 export interface SshTrustHostKeyEntry {
