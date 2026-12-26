@@ -207,6 +207,7 @@ export class HostLink {
   private localDisconnect: HostConnection | null = null;
   private controlGeneration: number = 0;
   signal: HostSignal = 'connecting';
+  private signalReason: string | undefined;
 
   constructor(dialer: TransportDialer, options: LiveHostOptions, callbacks: HostLinkCallbacks,
     compression?: ChannelCompression, peerSystem?: PeerSystem) {
@@ -2198,7 +2199,8 @@ export class HostLink {
   }
 
   private setSignal(signal: HostSignal, reason?: string): void {
-    if (this.signal === signal && reason === undefined) return;
+    if (this.signal === signal && this.signalReason === reason) return;
+    this.signalReason = reason;
     if (this.signal !== signal) {
       if (this.signal === 'reconnecting') this.clearReconnectTimer();
       this.signal = signal;

@@ -2070,6 +2070,24 @@ test('a silent account service explains a failed dial and is retried normally', 
   assert.equal(f.reasons.at(-1), undefined);
 });
 
+test('disabling the official relay clears the account reason while still unreachable', async t => {
+  let enabled = true;
+  const f = await coldDial(t, { getAccount: () => 'signed-in', isOfficialRelayAllowed: () => enabled });
+  f.start();
+  f.held.resolve(null);
+  await relayTurn();
+  assert.equal(f.reasons.at(-1), 'account_unreachable');
+  enabled = false;
+  t.mock.timers.tick(1000);
+  await relayTurn();
+  assert.deepEqual(f.states.slice(-2), ['unreachable', 'unreachable']);
+  assert.deepEqual(f.reasons.slice(-2), ['account_unreachable', undefined]);
+  const count = f.states.length;
+  t.mock.timers.tick(2000);
+  await relayTurn();
+  assert.equal(f.states.length, count);
+});
+
 test('a relay failure with credentials is not an account failure', async t => {
   const f = await coldDial(t, { getAccount: () => 'signed-in' });
   f.dialer.dialRelay = async () => { throw new Error('no route'); };
