@@ -1189,6 +1189,45 @@ describe('ExtensionTools: install_extension security matrix', () => {
     expect(h.asked).toHaveLength(0)
   })
 
+  it.each(['ask', 'full'] as const)(
+    'names unavailable plugins without asking in %s mode',
+    async (tier) => {
+      const h = createHarness({
+        tier,
+        inspectPlan: (source) => ({
+          token: 'needs-helper',
+          source,
+          contents: makeContents(),
+          replaces: null,
+          blocked: null,
+          requires: [
+            {
+              plugin: 'demo/helper',
+              state: 'unavailable',
+              title: null,
+              pluginId: null,
+              plan: null,
+            },
+            { plugin: 'demo/ready', state: 'installed', title: 'Ready', pluginId: 'a', plan: null },
+          ],
+        }),
+      })
+      const result = await h.tools.call(CALLER, INSTALL_EXTENSION, {
+        kind: 'plugin',
+        source: './demo',
+      })
+      expect(result.isError).toBe(true)
+      expect(JSON.stringify(result.content)).toContain('demo/helper')
+      expect(h.asked).toHaveLength(0)
+      expect(h.getPlugins()).toEqual([])
+      expect(h.discarded).toEqual(['needs-helper'])
+      expect(h.recorded).toMatchObject([
+        { outcome: { kind: 'failed', message: expect.stringContaining('demo/helper') } },
+      ])
+      expect(JSON.stringify(h.recorded)).not.toContain('demo/ready')
+    },
+  )
+
   it('refuses idempotently when already installed and discards staged plugin plan', async () => {
     const h = createHarness({
       directAccess: true,
