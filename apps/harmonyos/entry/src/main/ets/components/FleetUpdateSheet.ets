@@ -341,7 +341,7 @@ export struct FleetUpdateSheet {
           .borderRadius(12)
           .enabled(this.summary().triggerableCount > 0)
           .layoutWeight(1)
-          .onClick((): void => { void this.store.fleetUpdateAll(); });
+          .onClick(this.store.fleetUpdateAction());
       }
       .width('100%');
 

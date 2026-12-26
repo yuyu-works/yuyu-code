@@ -448,6 +448,47 @@ test('a batch stops at a new request, version, owner, pairing, cancellation or c
   }
 });
 
+function leaveAndReturn(mac) {
+  const { store } = mac;
+  Object.assign(store.connections.get('h1'), { setForeground() {} });
+  Object.assign(store, { refreshDevices: async () => {}, readChangingLists() {}, connectDeferredPairs() {} });
+  store.setForeground(false);
+  store.setForeground(true);
+}
+
+test('backgrounding retires queued update choices even on the same connection', async () => {
+  for (const [type, status, label] of [
+    [HostUpdatesPage, prompt, copy.updateRestartNow],
+    [HostUpdatesPage, READY, copy.updateRestartToInstall],
+    [FleetUpdateSheet, READY, copy.fleetUpdateAll],
+  ]) {
+    const mac = await paired(status);
+    const page = await show(type, mac);
+    const release = holdUpdate(mac);
+    const old = controls(page).find(c => c.label === label);
+    await press(page, label);
+    leaveAndReturn(mac);
+    await release();
+    const updates = () => mac.asked.filter(method => method.startsWith('updates.'));
+    assert.deepEqual(updates(), [], label);
+    old.press();
+    await settled();
+    assert.deepEqual(updates(), [], label);
+    await press(page, label);
+    assert.equal(updates().length, 1);
+  }
+});
+
+test('backgrounding retires an accepted batch decision before the timing question arrives', async () => {
+  const { mac, sheet } = await beginBatch();
+  leaveAndReturn(mac);
+  statusEvent(mac, prompt);
+  await settled();
+  assert.deepEqual(mac.answered, []);
+  await press(sheet, copy.updateRestartNow, -1);
+  assert.deepEqual(mac.answered, [{ requestId: 'r1', action: 'now' }]);
+});
+
 test('update actions share one pending call per computer across both pages', async () => {
   for (const [status, label, method] of [
     [READY, copy.updateRestartToInstall, 'restart'], [AVAILABLE, copy.updateDownloadNow, 'download'],

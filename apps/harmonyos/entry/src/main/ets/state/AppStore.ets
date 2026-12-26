@@ -1664,6 +1664,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   hostUpdateErrorByHost: Record<string, string> = {};
   fleetStrategy: FleetUpdateStrategy = 'whenIdle';
   fleetCheckingAll: boolean = false;
+  private updateForegroundEpoch: number = 0;
   private hostUpdateCalls: Map<string, number> = new Map();
   private fleetInBatchHosts: Map<string, UpdateBatchItem> = new Map();
   fleetSkippedHosts: Record<string, boolean> = {};
@@ -10490,7 +10491,13 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   setForeground(foreground: boolean): void {
     const returning = foreground && !this.foreground;
+    if (this.foreground && !foreground) {
+      // An unsent choice expires even when the same connection survives a short absence.
+      this.updateForegroundEpoch++;
+      this.fleetInBatchHosts.clear();
+    }
     this.foreground = foreground;
+    if (returning) this.hostUpdatesRevision++;
     // A QR scan can background the input sheet. Once a connection starts, leaving cancels it.
     if (!foreground && (this.pairing.step === 'connecting' || this.pairing.step === 'verifying' ||
       this.pairing.step === 'daemonAdd' || this.pairing.step === 'adding')) {
@@ -15613,10 +15620,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   private updateOwner(hostId: string): () => boolean {
-    if (!this.hostOnline(hostId) || !this.clients.has(hostId)) return (): boolean => false;
+    if (!this.foreground || !this.hostOnline(hostId) || !this.clients.has(hostId)) return (): boolean => false;
+    const epoch = this.updateForegroundEpoch;
     const pairing = this.hostPairingKey(hostId);
     const owner = this.hostWriteGuard(hostId);
-    return (): boolean => owner() && pairing === this.hostPairingKey(hostId);
+    return (): boolean => epoch === this.updateForegroundEpoch && owner() && pairing === this.hostPairingKey(hostId);
   }
 
   updateStart(hostId: string, action: 'download' | 'restart', batch?: UpdateBatchItem): () => Promise<void> {
@@ -15724,6 +15732,13 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         this.hostUpdatesRevision++;
       }
     }
+  }
+
+  fleetUpdateAction(): () => void {
+    const epoch = this.updateForegroundEpoch;
+    return (): void => {
+      if (this.foreground && epoch === this.updateForegroundEpoch) void this.fleetUpdateAll();
+    };
   }
 
   async fleetUpdateAll(): Promise<void> {
