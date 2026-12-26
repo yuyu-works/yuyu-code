@@ -5,7 +5,7 @@ import test from 'node:test';
 import { terminalPageText } from '../main/ets/yuyu/YuyuProjectToolsText.ts';
 import { hasNoDeviceAuth } from '../main/ets/state/SecurityLockModel.ts';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as protocol from '../main/ets/state/TerminalProtocol.ts';
 import { parseMobileDeviceWireEvent } from '../main/ets/state/MobileDeviceProtocol.ts';
 
@@ -122,6 +122,62 @@ test('the tab strip follows the selected terminal, a device and a newly created 
   await page.createNewTerminal();
   assert.equal(page.selectedId, 'new');
   await follow(12);
+});
+
+test('canvas taps ask for the exact printed link before opening it, even in a session sheet', () => {
+  const alerts = [], opened = [], toasts = [];
+  const context = { showAlertDialog: options => alerts.push(options), getHostContext: () => ({}) };
+  const { TerminalPage } = load('pages/TerminalPage.ets', {
+    ...kit, ...protocol, ...load('theme/TerminalDevicesStrings.ets'), terminalPageText,
+    formatLiveCopy: (t, k, v) => t.replace('{' + k + '}', v),
+    openGuardedExternalLink: (_ctx, url, language, options) => opened.push({ url, language, options }),
+  });
+  const page = Object.assign(new TerminalPage.struct(), {
+    hostId: 'host', terminalId: 'term', palette: {}, embedded: true, language: 'zh-CN',
+    store: { showToast: msg => toasts.push(msg) }, getUIContext: () => context,
+    locked: false, loading: false, canvasReady: true, replayed: true, fontSize: 18,
+    info: { ...info('term'), control: { kind: 'agent' } },
+  });
+  const url = 'https://example.org/app?a=1&b=2';
+  page.emulator.resize(20, 8);
+  page.emulator.feed(' '.repeat(13) + url + '\r\n' + 'line\r\n'.repeat(6));
+  page.scrollOffset = 2;
+  const click = all(page, 'Canvas')[0].onClick[0];
+  const point = { x: 8 + 3.5 * page.cellWidth(), y: 6 + 2.5 * page.cellHeight() };
+  click(point);
+  assert.equal(alerts.length, 1);
+  assert.equal(alerts[0].title, '打开这个链接？');
+  assert.equal(alerts[0].message, url);
+  assert.equal(page.tapGuardOpen, false);
+  alerts[0].primaryButton.action();
+  alerts[0].secondaryButton.action();
+  assert.equal(opened.length, 0);
+  click(point);
+  page.emulator.reset();
+  page.emulator.feed('https://different.example/');
+  alerts[1].secondaryButton.action();
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0].url, url);
+  assert.equal(opened[0].language, 'zh-CN');
+  opened[0].options.onOpenFailed();
+  assert.deepEqual(toasts, [terminalPageText('zh-CN').linkOpenFailed]);
+  click({ x: 7, y: 7 });
+  assert.equal(page.tapGuardOpen, true, 'a non-link tap still offers take over');
+  page.tapGuardOpen = false;
+  page.language = 'en';
+  click({ x: 9, y: 7 });
+  assert.equal(alerts[2].title, 'Open this link?');
+  page.locked = true;
+  page.onLockChanged();
+  click({ x: 9, y: 7 });
+  assert.equal(alerts.length, 3);
+  alerts[2].secondaryButton.action();
+  assert.equal(opened.length, 1);
+  page.locked = false;
+  click({ x: 9, y: 7 });
+  page.aboutToDisappear();
+  alerts[3].secondaryButton.action();
+  assert.equal(opened.length, 1);
 });
 
 test('computer terminals skip devices, omit projectPath and create once despite a stale empty list', async () => {

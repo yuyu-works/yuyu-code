@@ -49,6 +49,9 @@ export function projectFilesText(language: string): ProjectFilesText {
 export interface TerminalPageText {
   terminal: string;
   newOutput: string;
+  openLink: string;
+  open: string;
+  linkOpenFailed: string;
   fontSize: string;
   authCanceled: string;
   authFailed: string;
@@ -67,6 +70,9 @@ export interface TerminalPageText {
 const EN: TerminalPageText = {
   terminal: 'Terminal',
   newOutput: 'New output',
+  openLink: 'Open this link?',
+  open: 'Open',
+  linkOpenFailed: 'Could not open the link in the browser.',
   fontSize: 'Font size',
   authCanceled: 'Verification canceled. Unlock to try again.',
   authFailed: 'Could not verify your identity. Try again.',
@@ -85,6 +91,9 @@ const EN: TerminalPageText = {
 const ZH: TerminalPageText = {
   terminal: '终端',
   newOutput: '有新输出',
+  openLink: '打开这个链接？',
+  open: '打开',
+  linkOpenFailed: '无法在浏览器中打开这个链接。',
   fontSize: '字号',
   authCanceled: '已取消验证，点“解锁”可重试。',
   authFailed: '未能验证身份，请重试。',
