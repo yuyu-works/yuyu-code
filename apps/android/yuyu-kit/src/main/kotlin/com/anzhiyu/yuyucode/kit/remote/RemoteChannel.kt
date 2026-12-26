@@ -1689,9 +1689,8 @@ class RemoteChannel private constructor(
                     val stoppedNow = synchronized(lock) {
                         if (stopped) return@synchronized true
                         val currentAccount = clientProvider().account
-                        val signedInNow = relay?.isSignedIn() != false
-                        val staleOfficial = pairing == null && onKettuRelay(active.reach) &&
-                            (!signedInNow || active.sentAccount != currentAccount)
+                        val staleOfficial = onKettuRelay(active.reach) &&
+                            (officialUnavailable(active.reach) || (pairing == null && active.sentAccount != currentAccount))
                         if (staleOfficial) {
                             dropStaleWelcome = true
                             return@synchronized false
@@ -2453,7 +2452,15 @@ class RemoteChannel private constructor(
                         }
                         val res = outcome.result
                         if (res.isSuccess) {
-                            winner = res.getOrThrow()
+                            val opened = res.getOrThrow()
+                            val unavailable = !outcome.isDirect && synchronized(lock) {
+                                onKettuRelay(opened.reach) && officialUnavailable(opened.reach)
+                            }
+                            if (unavailable) {
+                                opened.transport.close()
+                                continue
+                            }
+                            winner = opened
                         } else {
                             val err = res.exceptionOrNull()
                             if (err is RefusedException) {
@@ -3154,6 +3161,9 @@ class RemoteChannel private constructor(
     }
 
     private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+
+    private fun officialUnavailable(reach: HostReach): Boolean =
+        relay == null || !relay.canUseOfficial || relay.regions?.bars(reach) == true
 
     /**
      * Classifies whether the actual [reach] uses an official Kettu relay (including bare-IP pinned

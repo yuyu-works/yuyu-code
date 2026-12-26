@@ -152,6 +152,7 @@ class RelayColdStartAndReconnectFixTest {
         hostEnd: MemoryTransport,
         relay: HostRelay? = null,
         welcomeDelayMs: Long = 0L,
+        beforeWelcome: () -> Unit = {},
     ): suspend () -> Unit = {
         try {
             val hs = NoiseHandshake(
@@ -188,6 +189,7 @@ class RelayColdStartAndReconnectFixTest {
                 map["relay"] = JsonObject(relayMap)
             }
             map["resume"] = JsonPrimitive("resume_cold_330")
+            beforeWelcome()
             sendJson(JsonObject(map))
             while (true) {
                 val m = ch.open(hostEnd.receive()) as? NoiseChannel.Message.Json ?: continue
@@ -296,6 +298,56 @@ class RelayColdStartAndReconnectFixTest {
             }
         } finally {
             dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `a pinned node removed or repinned while opening gets no connect frame`() = runBlocking {
+        val main = "https://relay.kettu.test"
+        val origin = "https://203.0.113.88:24443"
+        val firstPin = Base64Url.encode(ByteArray(32) { 1 })
+        val secondPin = Base64Url.encode(ByteArray(32) { 2 })
+        val service = RelayRegionService(
+            proRelay = true, main = main, keys = testKeys,
+            accessToken = { null }, exchangeRelayToken = { makeProToken(Long.MAX_VALUE) },
+            fetcher = AccountHttpFetcher { AccountHttpResponse(503, ByteArray(0)) },
+            pinger = { null },
+        )
+        suspend fun publish(serial: Int, pin: String?) {
+            val node = if (pin == null) "" else
+                """{"id":"off-cn","name":"CN","url":"$origin","pin":"$pin","group":"official","state":"active"},"""
+            val signed = signRegionList(serial, """[${node}{"id":"main","name":"Main","url":"$main","state":"active"}]""")
+            service.hostRegions("host", jsonObj(
+                "type" to "relay.regions", "list" to signed.toJson(), "regions" to JsonArray(emptyList()),
+            ))
+        }
+        try {
+            service.setActive(true)
+            publish(1, firstPin)
+            var opened = 0
+            var sent = 0
+            for (pin in listOf(firstPin, secondPin)) {
+                val access = RemoteChannel.RelayAccess(
+                    main = main, regions = service, token = { service.token(it) },
+                    open = { _, _ ->
+                        object : RelaySocket by RefusingRelaySocket(4404) {
+                            override suspend fun open() {
+                                opened++
+                                if (pin == firstPin) publish(2, secondPin) else publish(3, null)
+                            }
+                            override fun send(message: RelaySocketMessage) { sent++ }
+                        }
+                    },
+                )
+                access.dial(
+                    id = "a".repeat(26), timeoutMs = 2_000, tokenTimeoutMs = 2_000,
+                    plan = { listOf(RelayEndpoint(origin, pin = pin)) to RelayRoutingMode.AUTO },
+                )
+            }
+            assertEquals(2, opened)
+            assertEquals(0, sent)
+        } finally {
+            service.close()
         }
     }
 
@@ -506,6 +558,49 @@ class RelayColdStartAndReconnectFixTest {
         } finally {
             channel.stop()
             pending.complete(null)
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `an official welcome cannot register after the relay was disabled during the host handshake`() = runTest {
+        val key = NoiseKeyPair.generate()
+        val own = OwnRelayEndpoint(url = "https://own.example.com")
+        val relay = HostRelay(
+            id = Relay.hostId(key.publicKey), urls = listOf(Relay.MAIN), own = own,
+            policy = RelayPolicy(mode = RelayRoutingMode.PRIORITY, order = listOf("community", "own:${own.url}")),
+        )
+        var enabled = true
+        val (client, host) = MemoryTransport.pair()
+        val (ownClient, ownHost) = MemoryTransport.pair()
+        val channel = RemoteChannel(
+            host = KnownHost(name = "Mac", publicKey = key.publicKey, relay = relay),
+            client = testClient,
+            deviceKey = { NoiseKeyPair.generate() },
+            relay = RemoteChannel.RelayAccess(
+                token = { "account" }, allowed = { enabled },
+                open = { url, _ -> BridgedRelaySocket(if ("own.example.com" in url) ownClient else client) },
+            ),
+            nowMonotonicMs = { testScheduler.currentTime },
+            dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        backgroundScope.launch {
+            serveHost(key, host, beforeWelcome = {
+                enabled = false
+                channel.relayChanged()
+            })()
+        }
+        backgroundScope.launch { serveHost(key, ownHost)() }
+        try {
+            channel.start()
+            withTimeout(1_000) { channel.connectionState.first { it is ConnectionState.Online } }
+            assertFalse(enabled)
+            assertTrue(client.isClosed)
+            assertEquals(own.url, (channel.reachState.value as HostReach.Relay).origin)
+        } finally {
+            channel.stop()
+            host.close()
+            ownHost.close()
         }
     }
 

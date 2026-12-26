@@ -65,6 +65,7 @@ class YuyuNodesTest {
         @Volatile var answer: JsonObject = response
         @Volatile var features = "\"relay-tokens\",\"regions\""
         val exchanges = AtomicInteger()
+        val grants = AtomicReference(nodeTokens(nodes))
         val requests = CopyOnWriteArrayList<Pair<String, Map<String, String>>>()
         val clock = AtomicLong(1_797_500_100_000L)
         private val onClock = AtomicReference<(() -> Unit)?>()
@@ -77,7 +78,7 @@ class YuyuNodesTest {
                 RelayToken(
                     token = "kr1.${exchanges.incrementAndGet()}",
                     expiresAtMs = clock.get() + 3_600_000L,
-                    nodeTokens = nodeTokens(nodes),
+                    nodeTokens = grants.get(),
                 )
             },
             fetcher = AccountHttpFetcher { req ->
@@ -284,6 +285,103 @@ class YuyuNodesTest {
         tryNode(node) { service.setOfficialOnly(true) }
         tryNode(RelayEndpoint(main)) { enabled = false }
         assertTrue(sent.isEmpty())
+    }
+
+    @Test
+    fun `opening rechecks the grant and a late rejection cannot clear its replacement`() = withCloud { cloud ->
+        val service = cloud.service
+        service.setForeground(false)
+        service.hostRegions(HOST, message("relay.regions", response, listOf("main", "jp-1")))
+        val node = cloud.endpoints().first { Relay.nodeOfToken(it.token.orEmpty()) == "jp-1" }
+        val original = cloud.grants.get().getValue("jp-1")
+        suspend fun rotate(suffix: String) {
+            val replacement = original.copy(token = original.token + suffix)
+            cloud.grants.set(cloud.grants.get() + ("jp-1" to replacement))
+            service.token(service.token())
+        }
+        var sentCurrent = false
+        val attempts = mutableListOf<RelayAttempt>()
+        val access = RemoteChannel.RelayAccess(
+            main = main, regions = service, token = { service.token(it) },
+            open = { _, _ ->
+                object : RelaySocket by JoiningSocket(0) {
+                    override suspend fun open() = rotate("b")
+                    override fun send(message: RelaySocketMessage) {
+                        sentCurrent = (message as RelaySocketMessage.Text).text == Relay.connectMessage(original.token + "b")
+                    }
+                    override suspend fun receive(): RelaySocketMessage {
+                        rotate("c")
+                        throw RelaySocketClosedException(4401)
+                    }
+                }
+            },
+        )
+        val result = access.dial(
+            id = "a".repeat(26), timeoutMs = 2_000, tokenTimeoutMs = 2_000,
+            plan = { listOf(node) to RelayRoutingMode.AUTO },
+            attempted = { _, attempt, _ -> attempts.add(attempt) },
+        )
+        assertEquals(RelayDialResult.Offline, result.result)
+        assertTrue(sentCurrent)
+        assertEquals(RelayAttempt.REFUSED_NODE_TOKEN, attempts.single())
+        // The channel may deliver its statistics after a different exchange has finished.
+        service.dialed(node.origin, attempts.single(), official = true)
+        assertTrue(service.authorizedForDial(node)?.token == original.token + "c")
+
+        cloud.grants.set(emptyMap())
+        val refusal = access.copy(open = { _, _ ->
+            object : RelaySocket by JoiningSocket(0) {
+                override suspend fun receive(): RelaySocketMessage = throw RelaySocketClosedException(4403)
+            }
+        })
+        refusal.dial(
+            id = "a".repeat(26), timeoutMs = 2_000, tokenTimeoutMs = 2_000,
+            plan = { listOf(node) to RelayRoutingMode.AUTO },
+        )
+        assertTrue(service.authorizedForDial(node) == null)
+    }
+
+    @Test
+    fun `a grant expiring during open or join leaves the own candidate in the race`() = withCloud { cloud ->
+        val service = cloud.service
+        service.setForeground(false)
+        service.hostRegions(HOST, message("relay.regions", response, listOf("main", "jp-1")))
+        val node = cloud.endpoints().first { Relay.nodeOfToken(it.token.orEmpty()) == "jp-1" }
+        val own = RelayEndpoint("https://own.example.com", sendsToken = false)
+        for (duringOpen in listOf(true, false)) {
+            val grant = cloud.grants.get().getValue("jp-1").copy(expiresAtMs = cloud.clock.get() + 1)
+            cloud.grants.set(cloud.grants.get() + ("jp-1" to grant))
+            service.token(service.token())
+            var sent = false
+            var closed = false
+            var plans = 0
+            val access = RemoteChannel.RelayAccess(
+                main = main, regions = service, token = { service.token(it) }, staggerMs = 5_000,
+                open = { url, _ ->
+                    if ("own.example.com" in url) JoiningSocket(0) else object : RelaySocket by JoiningSocket(0) {
+                        override suspend fun open() {
+                            if (duringOpen) cloud.clock.incrementAndGet()
+                        }
+                        override fun send(message: RelaySocketMessage) { sent = true }
+                        override suspend fun receive(): RelaySocketMessage {
+                            cloud.clock.incrementAndGet()
+                            return RelaySocketMessage.Text("""{"type":"joined"}""")
+                        }
+                        override fun close() { closed = true }
+                    }
+                },
+            )
+            val outcome = access.dial(
+                id = "a".repeat(26), timeoutMs = 2_000, tokenTimeoutMs = 2_000,
+                plan = { plans++; listOf(node, own) to RelayRoutingMode.AUTO },
+            )
+            val joined = outcome.result as RelayDialResult.Joined
+            joined.socket.close()
+            assertEquals(own.origin, joined.relay)
+            assertEquals(!duringOpen, sent)
+            assertTrue(closed)
+            assertEquals(1, plans)
+        }
     }
 
     @Test

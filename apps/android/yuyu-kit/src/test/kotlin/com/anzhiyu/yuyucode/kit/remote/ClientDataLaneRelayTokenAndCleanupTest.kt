@@ -258,6 +258,61 @@ class ClientDataLaneRelayTokenAndCleanupTest {
 
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
+    fun `turning off official access or signing out during join keeps the other socket racing`() = runTest {
+        val main = RelayEndpoint(Relay.MAIN, tier = 0)
+        val own = RelayEndpoint("https://own.example.com", sendsToken = false, tier = 0)
+        for (signOut in listOf(true, false)) {
+            val ownStarted = CompletableDeferred<Unit>()
+            val closed = CompletableDeferred<Unit>()
+            var enabled = true
+            var signedIn = true
+            var ownOpens = 0
+            var sentEmpty = false
+            val winners = mutableListOf<String>()
+            val access = RemoteChannel.RelayAccess(
+                token = { "account" }, allowed = { enabled }, isSignedIn = { signedIn },
+                open = { url, _ ->
+                    val personal = "own.example.com" in url
+                    if (personal) ownOpens++
+                    object : RelaySocket by RefusingRelaySocket(4404) {
+                        override fun send(message: RelaySocketMessage) {
+                            if (personal) {
+                                sentEmpty = (message as RelaySocketMessage.Text).text == Relay.connectMessage(null)
+                                ownStarted.complete(Unit)
+                            }
+                        }
+                        override suspend fun receive(): RelaySocketMessage {
+                            if (personal) {
+                                closed.await()
+                            } else {
+                                ownStarted.await()
+                                if (signOut) signedIn = false else enabled = false
+                            }
+                            return RelaySocketMessage.Text("""{"type":"joined"}""")
+                        }
+                        override fun close() {
+                            if (!personal) closed.complete(Unit)
+                        }
+                    }
+                },
+            )
+            val outcome = access.dial(
+                id = "a".repeat(26), timeoutMs = 500, tokenTimeoutMs = 1_000,
+                clock = RelayTokenWait { testScheduler.currentTime },
+                plan = { listOf(main, own) to RelayRoutingMode.PRIORITY },
+                attempted = { origin, attempt, _ -> if (attempt == RelayAttempt.JOINED) winners.add(origin) },
+            )
+            val joined = outcome.result as RelayDialResult.Joined
+            joined.socket.close()
+            assertEquals(own.origin, joined.relay)
+            assertEquals(listOf(own.origin), winners)
+            assertTrue(sentEmpty && closed.isCompleted)
+            assertEquals(1, ownOpens)
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
     fun `ordinary sponsors wait after token arrival and renewal shares the remaining dial time`() = runTest {
         val opened = mutableListOf<Long>()
         val sponsors = mutableListOf<Boolean>()

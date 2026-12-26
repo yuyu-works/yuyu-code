@@ -207,7 +207,7 @@ internal suspend fun RemoteChannel.RelayAccess.dial(
             }
         }
         if (result is RelayDialResult.Joined && endpoints.any { it.origin == result.relay && it.sendsToken } &&
-            regions?.isBarred(result.relay) == true
+            (!canUseOfficial || regions?.isBarred(result.relay) == true)
         ) {
             result.socket.close()
             continue
@@ -223,7 +223,7 @@ internal suspend fun RemoteChannel.RelayAccess.dial(
  */
 object RelayDial {
     private sealed class DialEvent {
-        data class Joined(val socket: RelaySocket, val relay: String) : DialEvent()
+        class Joined(val socket: RelaySocket, val endpoint: RelayEndpoint, val tierIndex: Int) : DialEvent()
         data class Settled(
             val refusal: RelayRefusal?,
             val pinMismatch: Boolean = false,
@@ -333,6 +333,18 @@ object RelayDial {
                     return RelayDialResult.Unreachable
                 }
 
+                fun permitted(endpoint: RelayEndpoint): Boolean =
+                    !endpoint.sendsToken || (allowed() && regions?.isBarred(endpoint.origin) != true)
+
+                suspend fun authorized(endpoint: RelayEndpoint): RelayEndpoint? {
+                    currentCoroutineContext().ensureActive()
+                    if (!permitted(endpoint)) return null
+                    if (!endpoint.sendsToken || regions == null) return endpoint
+                    val current = regions.authorizedForDial(endpoint) ?: return null
+                    currentCoroutineContext().ensureActive()
+                    return current.takeIf { permitted(it) }
+                }
+
                 fun launchAttempt(
                     endpoint: RelayEndpoint,
                     tierIndex: Int = -1,
@@ -343,9 +355,7 @@ object RelayDial {
                     fun skip() {
                         events.trySend(DialEvent.Settled(null, sendsToken = endpoint.sendsToken, tierIndex = tierIndex))
                     }
-                    val nodeToken: String?
-                    val credential: String?
-                    if (endpoint.sendsToken) {
+                    val officialToken = if (endpoint.sendsToken) {
                         if (!allowed()) return@launch skip()
                         val token = try {
                             shared.value() ?: return@launch skip()
@@ -358,27 +368,24 @@ object RelayDial {
                         if (endpoint.startsLate) {
                             shared.delaySponsor(scheduled, mixed, needsGrant = regions != null && endpoint.token == null)
                         }
-                        currentCoroutineContext().ensureActive()
-                        if (!allowed()) return@launch skip()
-                        val current = if (regions != null) {
-                            regions.authorizedForDial(endpoint) ?: return@launch skip()
-                        } else {
-                            endpoint
-                        }
-                        currentCoroutineContext().ensureActive()
-                        if (!allowed()) return@launch skip()
-                        nodeToken = current.token
-                        credential = nodeToken ?: token
+                        token
                     } else {
-                        nodeToken = null
-                        credential = null
+                        null
                     }
+                    val opening = authorized(endpoint) ?: return@launch skip()
+                    var sentNodeToken: String? = null
 
                     /** What a node says of its own token says nothing of the account or the host. */
-                    fun answered(refusal: RelayRefusal): RelayRefusal {
-                        val nodeRefused = nodeToken != null &&
+                    suspend fun answered(refusal: RelayRefusal): RelayRefusal {
+                        val nodeToken = sentNodeToken
+                        val nodeRefused = endpoint.sendsToken && (nodeToken != null || opening.token != null) &&
                             (refusal == RelayRefusal.UNAUTHORIZED || refusal == RelayRefusal.FORBIDDEN)
-                        attempted(relayOrigin, if (nodeRefused) RelayAttempt.REFUSED_NODE_TOKEN else RelayAttempt.ANSWERED)
+                        if (nodeRefused && nodeToken != null) {
+                            regions?.refusedNodeToken(relayOrigin, nodeToken)
+                            attempted(relayOrigin, RelayAttempt.REFUSED_NODE_TOKEN)
+                        } else {
+                            attempted(relayOrigin, RelayAttempt.ANSWERED)
+                        }
                         return if (nodeRefused) RelayRefusal.OFFLINE else refusal
                     }
                     val url = Relay.socketUrl(relayOrigin, Relay.connectPath(id))
@@ -401,13 +408,15 @@ object RelayDial {
                     try {
                         currentCoroutineContext().ensureActive()
                         socket.open()
-                        currentCoroutineContext().ensureActive()
-                        // Security invariant: NEVER send Kettu tokens to self-hosted relays (`sendsToken == false`).
-                        if (endpoint.sendsToken && (!allowed() || regions?.isBarred(relayOrigin) == true)) {
+                        // A grant can expire or be replaced while the socket opens.
+                        val current = authorized(opening)
+                        if (current == null) {
                             socket.close()
                             return@launch skip()
                         }
+                        val credential = if (endpoint.sendsToken) current.token ?: officialToken else null
                         socket.send(RelaySocketMessage.Text(Relay.connectMessage(credential)))
+                        if (endpoint.sendsToken) sentNodeToken = current.token
                     } catch (e: CancellationException) {
                         socket.close()
                         throw e
@@ -446,8 +455,13 @@ object RelayDial {
                             currentCoroutineContext().ensureActive()
                             val msg = socket.receive()
                             if (msg is RelaySocketMessage.Text && Relay.isJoined(msg.text)) {
-                                attempted(relayOrigin, RelayAttempt.JOINED)
-                                if (!events.trySend(DialEvent.Joined(socket, relayOrigin)).isSuccess) {
+                                // Check in this attempt so a busy region service cannot hold up another winner.
+                                val current = authorized(opening)
+                                if (current == null || (endpoint.sendsToken && current.token != sentNodeToken)) {
+                                    socket.close()
+                                    return@launch skip()
+                                }
+                                if (!events.trySend(DialEvent.Joined(socket, endpoint, tierIndex)).isSuccess) {
                                     socket.close()
                                 }
                                 return@launch
@@ -536,9 +550,17 @@ object RelayDial {
                 var chosen: RelayDialResult? = null
                 try {
                     while (chosen == null) {
-                        when (val event = events.receive()) {
+                        val next = events.receive()
+                        val event = if (next is DialEvent.Joined && !permitted(next.endpoint)) {
+                            next.socket.close()
+                            DialEvent.Settled(null, sendsToken = true, tierIndex = next.tierIndex)
+                        } else {
+                            next
+                        }
+                        when (event) {
                             is DialEvent.Joined -> {
-                                chosen = RelayDialResult.Joined(event.socket, event.relay)
+                                attempted(event.endpoint.origin, RelayAttempt.JOINED)
+                                chosen = RelayDialResult.Joined(event.socket, event.endpoint.origin)
                             }
                             is DialEvent.Settled -> {
                                 unsettled -= 1

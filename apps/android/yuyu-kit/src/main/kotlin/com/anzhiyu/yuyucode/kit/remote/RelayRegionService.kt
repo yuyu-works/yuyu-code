@@ -935,6 +935,10 @@ class RelayRegionService(
                 val region = verifiedRegionLocked(endpoint.origin)
                 if (forDial) {
                     if (region == null || region.state != ListedRegion.State.ACTIVE || region.pin != endpoint.pin) return@mapNotNull null
+                    // Older entries still identify cloud origins, even after a new list leaves them out.
+                    val latest = if (region.isSponsor) saved.sponsorSerial else saved.serial
+                    val serial = knownByOrigin[normalizedOrigin(endpoint.origin)]?.first ?: return@mapNotNull null
+                    if (serial < latest) return@mapNotNull null
                     if (endpoint.group != null && endpoint.group != region.effectiveGroup) return@mapNotNull null
                     if (region.effectiveGroup == RelayGroup.OFFICIAL &&
                         (!proRelay || held?.relayGroups?.contains(RelayGroup.OFFICIAL) == false)
@@ -2518,6 +2522,18 @@ class RelayRegionService(
         if (selected.isEmpty()) null else RelayRegions.preferMessage(selected, signed, sponsors = true, legs = legs)
     }
 
+    /** Only the attempt that sent the refused grant can identify it. Statistics may arrive much later. */
+    internal suspend fun refusedNodeToken(origin: String, refused: String) {
+        mutex.withLock {
+            val id = verifiedRegionLocked(origin)?.id ?: return
+            val held = relay ?: return
+            if (held.nodeTokens[id]?.token != refused) return
+            relay = held.copy(nodeTokens = held.nodeTokens - id)
+            syncRdLocked()
+        }
+        askNodeTokens()
+    }
+
     /** Records an official relay dial outcome (including bare-IP pinned regions) into daily stats, cooldowns, and stale-list refresh. */
     suspend fun dialed(origin: String, attempt: RelayAttempt, official: Boolean? = null) {
         val normalized = Relay.origin(origin) ?: origin
@@ -2526,15 +2542,7 @@ class RelayRegionService(
         }
         if (!isOfficial) return
         when (attempt) {
-            RelayAttempt.ANSWERED -> return
-            RelayAttempt.REFUSED_NODE_TOKEN -> {
-                mutex.withLock {
-                    val id = verifiedRegionLocked(normalized)?.id
-                    relay = relay?.let { held -> if (id == null) held else held.copy(nodeTokens = held.nodeTokens - id) }
-                    syncRdLocked()
-                }
-                askNodeTokens()
-            }
+            RelayAttempt.ANSWERED, RelayAttempt.REFUSED_NODE_TOKEN -> return
             RelayAttempt.JOINED -> countStat(normalized) { stats, id, now -> stats.connected(id, ok = true, atMs = now, zone = zone) }
             RelayAttempt.UNREACHABLE -> {
                 countStat(normalized) { stats, id, now -> stats.connected(id, ok = false, atMs = now, zone = zone) }
