@@ -138,7 +138,7 @@ internal fun CardHome(
         state = listState,
         userScrollEnabled = reorder.draggingItemKey == null,
         modifier = Modifier.fillMaxSize().then(
-            if (transparentBackground) Modifier else Modifier.background(Palette.colors.desk),
+            if (transparentBackground && !sidebar) Modifier else Modifier.background(Palette.colors.desk),
         ).padding(top = top),
         contentPadding = PaddingValues(top = if (sidebar) 0.dp else 6.dp, bottom = bottom),
     ) {
