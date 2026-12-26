@@ -52,7 +52,7 @@ import type { SessionSheetPanelKind } from './SessionBarMenus';
 import { SiteIconBadge } from './SiteIconBadge';
 import { SwarmMemberMark } from './SwarmMarks';
 import { UsageFormat } from './UsageFormat';
-import { ArtifactViewerPage } from '../pages/ArtifactViewerPage';
+import { EmbeddedArtifactViewer } from './ArtifactLinkHosts';
 import { DeviceViewerPage } from '../pages/DeviceViewerPage';
 import { SurfacesPage } from '../pages/SurfacesPage';
 import { terminalWriteUnconfirmed, terminalWriteUnsent } from '../state/TerminalProtocol';
@@ -704,7 +704,7 @@ export struct SessionPanelSheet {
   private ArtifactsBody() {
     if (this.detailArtifact !== undefined) {
       Column() {
-        ArtifactViewerPage({
+        EmbeddedArtifactViewer({
           store: this.store,
           art: this.detailArtifact,
           palette: this.palette,

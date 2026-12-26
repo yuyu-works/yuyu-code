@@ -28,7 +28,7 @@ import {
   openPublishedArtifactInBrowser,
 } from '../components/ArtifactExportHelper';
 import { ArtifactPreview } from '../components/ArtifactPreview';
-import { ArtifactViewerPage } from './ArtifactViewerPage';
+import { EmbeddedArtifactViewer } from '../components/ArtifactLinkHosts';
 import { RecentlyDeletedArtifactsPage } from './RecentlyDeletedArtifactsPage';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { ProjectIconMark } from '../components/ProjectIconMark';
@@ -593,7 +593,7 @@ export struct ArtifactsTabView {
   @Builder
   private Detail() {
     if (this.selected !== undefined) {
-      ArtifactViewerPage({
+      EmbeddedArtifactViewer({
         store: this.store,
         art: this.selected,
         inTrash: false,

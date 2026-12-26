@@ -865,6 +865,12 @@ export struct MarkdownText {
             .fontWeight(bold || span.bold === true ? 600 : FontWeight.Normal)
             .textBackgroundStyle({ color: this.palette.codeInlineBg, radius: 4 })
             .fontColor(this.palette.codeInline);
+        } else if (span.style === 'link' && span.linkKind === 'artifact' && this.onOpenArtifactLink === undefined) {
+          Span(this.linkText(span))
+            .fontFamily(span.code === true ? themeCodeFontFamily() : this.proseFontFamily())
+            .fontWeight(bold || span.bold === true ? 600 : FontWeight.Normal)
+            .fontStyle(span.italic === true ? FontStyle.Italic : FontStyle.Normal)
+            .fontColor(muted ? this.palette.ink3 : (this.user ? this.palette.messageUserFg : this.palette.prose));
         } else if (span.style === 'link' && this.onSelectWords !== undefined) {
           // Symbols occupy extra selection positions. Keep the document link's text selectable as drawn.
           Span(this.linkText(span))
