@@ -8,9 +8,10 @@ import type {
   RemoteDesktopViewerInbound,
   RemoteDesktopViewerOutbound,
   RemoteDesktopViewerToHostControl,
+  SystemKeys,
 } from '@shared/remote-desktop'
 import type { RemoteDesktopOwnClipboard } from '@shared/remote-desktop-clipboard'
-import { invoke, send } from './ipc'
+import { invoke, send, subscribe } from './ipc'
 import type { ClientPort } from './port-client'
 
 /** This computer's clipboard, for the pages that show another one's screen. */
@@ -18,6 +19,29 @@ export const ownClipboard: RemoteDesktopOwnClipboard = {
   read: () => invoke('remote-desktop:read-clipboard'),
   write: (text) => invoke('remote-desktop:write-clipboard', text),
 }
+
+const onSystemKey = subscribe('remote-desktop:system-key')
+let nextCapture = 1
+
+export const systemKeys: SystemKeys | undefined =
+  process.platform === 'darwin'
+    ? {
+        capture(listener) {
+          const id = nextCapture++
+          const unsubscribe = onSystemKey((message) => {
+            if (message.id === id) listener(message.event)
+          })
+          void invoke('remote-desktop:system-keys', id, true).catch(() =>
+            listener({ type: 'stopped' }),
+          )
+          return () => {
+            unsubscribe()
+            void invoke('remote-desktop:system-keys', id, false).catch(() => {})
+          }
+        },
+        openAccessibility: () => invoke('remote-desktop:open-accessibility'),
+      }
+    : undefined
 
 let nextRdViewerSessionId = 1
 const pendingRdViewerSessions = new Map<

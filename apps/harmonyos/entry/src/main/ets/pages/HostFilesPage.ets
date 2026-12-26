@@ -15,7 +15,8 @@ import { hostAdminStrings } from '../theme/HostAdminStrings';
 import type { ThemePalette } from '../theme/Palette';
 import type { YuyuStrings } from '../theme/Strings';
 import { scaledFont } from '../theme/Typography';
-import { FileEditorPage } from './FileEditorPage';
+import type { FileDraftItem } from '../state/FileDrafts';
+import { confirmFileDrafts, FileDraftReview, FileEditorPage } from './FileEditorPage';
 
 class HostFileRows implements IDataSource {
   private items: HostFsEntry[] = [];
@@ -48,7 +49,8 @@ function fileSize(size: number): string {
 @Component
 export struct HostFilesPage {
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
-  @ObjectLink store: AppStore;
+  @ObjectLink @Watch('draftOwnerChanged') store: AppStore;
+  private draftRevision: number = 0;
   @Prop @Watch('openHost') hostId: string = '';
   @Prop palette: ThemePalette;
   @Prop isDark: boolean = false;
@@ -62,6 +64,8 @@ export struct HostFilesPage {
   private content?: HostFileContent;
   @State private revision: number = 0;
   @State private naming: boolean = false;
+  private reviewItems: FileDraftItem[] = [];
+  @State private reviewOpen: boolean = false;
   @State private draft: string = '';
   @State private editing: boolean = false;
   @State private reading: boolean = false;
@@ -74,7 +78,14 @@ export struct HostFilesPage {
     this.files = undefined;
   }
 
+  private draftOwnerChanged(): void {
+    if (this.draftRevision !== this.store.fileDraftRevision) this.openHost();
+  }
+
   private openHost(): void {
+    this.draftRevision = this.store.fileDraftRevision;
+    this.reviewOpen = false;
+    this.reviewItems = [];
     this.files?.close();
     this.editing = false;
     this.selected = null;
@@ -92,7 +103,10 @@ export struct HostFilesPage {
     });
     this.files = files;
     const draft = files.draft;
-    if (draft !== undefined) {
+    if (draft?.entry !== undefined && files.reviewingDraft) {
+      this.reviewItems = [{ path: draft.entry.path, draft }];
+      this.reviewOpen = true;
+    } else if (draft?.entry !== undefined) {
       this.selected = draft.entry;
       this.access = files.editor(draft.entry);
       this.content = { kind: 'text', path: draft.entry.path, text: draft.savedText, version: draft.version };
@@ -132,7 +146,17 @@ export struct HostFilesPage {
     return error ? words.hostFailed : '';
   }
 
-  private async confirm(action: FileQuestion, path: string, reason: string = ''): Promise<boolean> {
+  private async confirm(action: FileQuestion, path: string, reason: string = '',
+    items: FileDraftItem[] = []): Promise<boolean> {
+    if (action === 'draft') {
+      const files = this.files;
+      const owner = this.store.fileDraftRevision;
+      return confirmFileDrafts(this.getUIContext(), this.strings.language, this.palette, items, (): void => {
+        if (files !== this.files || owner !== this.store.fileDraftRevision) return;
+        this.reviewItems = items;
+        this.reviewOpen = true;
+      });
+    }
     const copy = this.copy();
     const words = hostFilesCopy(this.strings.language);
     const label = action === 'replace' ? words.hostReplace :
@@ -197,7 +221,7 @@ export struct HostFilesPage {
     this.localError = '';
     this.reading = true;
     try {
-      const io = files.editor(entry);
+      const io = files.editor(entry, true);
       const content = await io.read();
       if (files !== this.files || !files.entries.includes(entry)) return;
       this.access = io;
@@ -205,10 +229,20 @@ export struct HostFilesPage {
       this.selected = entry;
       this.editing = true;
     } catch (error) {
-      if (files === this.files && files.entries.includes(entry)) this.localError = (error as Error).message;
+      if (files === this.files && files.entries.includes(entry)) {
+        this.localError = (error as Error).message;
+        this.reviewDraft(entry);
+      }
     } finally {
       if (files === this.files && files.entries.includes(entry)) this.reading = false;
     }
+  }
+
+  private reviewDraft(entry: HostFsEntry): void {
+    const draft = this.model().draftFor(entry);
+    if (draft === undefined) return;
+    this.reviewItems = [{ path: entry.path, draft }];
+    this.reviewOpen = true;
   }
 
   private openName(entry: HostFsEntry | null): void {
@@ -223,6 +257,9 @@ export struct HostFilesPage {
     const copy = this.copy();
     const words = hostFilesCopy(this.strings.language);
     const items: MenuElement[] = [];
+    if (this.model().draftFor(entry) !== undefined) {
+      items.push({ value: words.hostLocalDraft, action: (): void => this.reviewDraft(entry) });
+    }
     if (!directory(entry) && entry.readable && entry.targetKind !== 'broken') {
       items.push({ value: words.hostPreview, action: (): void => { void this.download(entry, 'preview'); } });
       if (entry.writable) items.push({ value: copy.editAction, action: (): void => { void this.edit(entry); } });
@@ -233,9 +270,17 @@ export struct HostFilesPage {
     items.push({ value: copy.deleteAction, action: (): void => {
       this.localError = '';
       void this.model().remove(entry,
-        (action: FileQuestion, path: string, reason?: string): Promise<boolean> => this.confirm(action, path, reason));
+        (action: FileQuestion, path: string, reason?: string, items?: FileDraftItem[]): Promise<boolean> =>
+          this.confirm(action, path, reason, items));
     } });
     return items;
+  }
+
+  @Builder
+  private ReviewSheet() {
+    FileDraftReview({ store: this.store, palette: this.palette, language: this.strings.language, items: this.reviewItems,
+      onClose: (): void => { this.reviewOpen = false; },
+    });
   }
 
   @Builder
@@ -254,7 +299,9 @@ export struct HostFilesPage {
           .enabled(this.draft.trim().length > 0)
           .onClick((): void => {
             this.naming = false;
-            void this.model().name(this.selected, this.draft);
+            void this.model().name(this.selected, this.draft,
+              (action: FileQuestion, path: string, reason?: string, items?: FileDraftItem[]): Promise<boolean> =>
+                this.confirm(action, path, reason, items));
           });
       }.width('100%');
     }.padding(20).width('100%').backgroundColor(this.palette.card);
@@ -355,18 +402,19 @@ export struct HostFilesPage {
   build() {
     Column() {
       if (this.editing) {
-        FileEditorPage({
-          store: this.store, hostId: this.hostId, relativePath: this.selected?.name ?? '',
-          access: this.access, initialText: this.content?.text ?? '', initialVersion: this.content?.version ?? '',
-          palette: this.palette, language: this.strings.language, isDark: this.isDark,
-          onClose: (): void => {
-            this.model().clearDraft();
-            this.editing = false;
-            this.content = undefined;
-            this.access = undefined;
-            void this.model().list(this.model().path);
-          },
-        });
+        ForEach([JSON.stringify([this.store.fileDraftRevision, this.hostId, this.selected?.path])], (_key: string) => {
+          FileEditorPage({
+            store: this.store, hostId: this.hostId, relativePath: this.selected?.name ?? '',
+            access: this.access, initialText: this.content?.text ?? '', initialVersion: this.content?.version ?? '',
+            palette: this.palette, language: this.strings.language, isDark: this.isDark,
+            onClose: (): void => {
+              this.editing = false;
+              this.content = undefined;
+              this.access = undefined;
+              void this.model().list(this.model().path);
+            },
+          });
+        }, (key: string): string => key);
       } else {
         PageTitleBar({
           title: hostFilesCopy(this.strings.language).hostManageFiles,
@@ -399,6 +447,9 @@ export struct HostFilesPage {
           }
         }.width('100%').layoutWeight(1).enabled(!this.model().busy && !this.reading)
           .padding({ left: 14, right: 14, bottom: this.bottomInset + 12, top: 8 });
+        Column().height(0).width(0).bindSheet($$this.reviewOpen, this.ReviewSheet, {
+          height: SheetSize.LARGE, showClose: false,
+        });
         Column().height(0).width(0).bindSheet($$this.naming, this.NameSheet, {
           height: SheetSize.FIT_CONTENT, showClose: false,
         });

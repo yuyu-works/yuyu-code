@@ -1,3 +1,4 @@
+import * as remoteText from '../main/ets/yuyu/YuyuRemoteText.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -169,11 +170,14 @@ test('main discovery bounds repeated refusal and never retries unchanged or miss
   for (const renewed of [null, 'same-credential', 'new-credential']) {
     const f = discoveryFixture();
     let asked = 0;
+    const refused = [];
+    f.account.refuseRelayCredential = token => refused.push(token);
     f.regions.mainCredential = async () => ++asked === 1 ? 'same-credential' : renewed;
     f.respond = async () => ({ responseCode: 401, result: '' });
     await f.refresh([]);
     assert.equal(asked, 2);
     assert.equal(f.requests.length, renewed === 'new-credential' ? 2 : 1);
+    assert.deepEqual(refused, renewed === 'new-credential' ? [renewed] : []);
     assert.equal(f.state().status, 'unavailable');
   }
 });
@@ -1145,13 +1149,17 @@ test('relay drain records its origin and notifies only the live host instance', 
 
 test('computer UI uses connection states, reasons and account recovery controls', () => {
   const method = read('pages/HostsView.ets').split('  private connectionLabel')[1].split('\n  build()')[0];
-  const Factory = new Function('sessionStrings', stripTypeScriptTypes(`class View { connectionLabel${method} }`) + '\nreturn View;');
-  const View = Factory(() => ({ connecting: 'connecting', reconnecting: 'reconnecting', otherAccount: 'other-account' }));
+  const Factory = new Function('sessionStrings', 'accountUnreachableText', stripTypeScriptTypes(`class View { connectionLabel${method} }`) + '\nreturn View;');
+  const View = Factory(() => ({ connecting: 'connecting', reconnecting: 'reconnecting', otherAccount: 'other-account' }), remoteText.accountUnreachableText);
   const view = new View();
   view.strings = { language: 'en', connStatusUnreachable: 'unreachable', connectionOffline: 'offline' };
   assert.equal(view.connectionLabel({ connection: 'offline', signal: 'reconnecting' }), 'reconnecting');
   assert.equal(view.connectionLabel({ connection: 'offline', signal: 'unreachable' }), 'unreachable');
   assert.equal(view.connectionLabel({ connection: 'offline', connectionReason: 'other_account' }), 'other-account');
+  const failed = { connection: 'offline', signal: 'unreachable', connectionReason: 'account_unreachable' };
+  assert.equal(view.connectionLabel(failed), "Can't reach the account service");
+  view.strings.language = 'zh-CN';
+  assert.equal(view.connectionLabel(failed), '连不上账号服务');
   assert.match(read('pages/Index.ets'), /@Watch\('syncHostAccount'\)/);
   assert.match(read('pages/PairingSheet.ets'), /pairing\.matched === true/);
   assert.match(read('components/AccountComputersSection.ets'), /devices\.status === 'unavailable'/);
@@ -1333,6 +1341,10 @@ test('a host\'s sponsor nodes reach its connection, which hears when they or the
   f.regions.sponsorNode = origin => origin === 'https://203.0.113.21:7443' ? node : null;
   f.regions.isRelayBarred = origin => origin === 'https://203.0.113.21:7443';
   assert.equal(link.options.getSponsorNode('https://203.0.113.21:7443'), node);
+  let refused;
+  f.regions.dialed = (_origin, _attempt, sent) => { refused = sent; };
+  link.options.onRelayAttempted('https://203.0.113.21:7443', 'refusedNodeToken', node);
+  assert.ok(refused === node, 'the link lost the refused node credential');
   assert.equal(link.options.getRelayPin('https://203.0.113.21:7443'), null);
   assert.equal(link.options.isRelayBarred('https://203.0.113.21:7443'), true);
   assert.equal(link.options.isRelayBarred(kit.RELAY_URL), false);

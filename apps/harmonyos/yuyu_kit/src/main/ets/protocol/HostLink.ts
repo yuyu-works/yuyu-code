@@ -19,7 +19,7 @@ import type { CancelSignal, FrameTransport, TransportDialer } from '../transport
 import type { ChannelCompression } from './Channel';
 import { ChannelMessageTooLarge } from './Channel';
 import {
-  HOST_SILENCE_MS, HostClosedError, HostConnection, HostUploadError, parseHostAddresses,
+  AccountUnreachableError, HOST_SILENCE_MS, HostClosedError, HostConnection, HostUploadError, parseHostAddresses,
   RELAY_WAITING_EARLY_COMPARE_MS,
 } from './HostConnection';
 import type { HostRoute, LiveHostOptions, PairedHost, PrepareRelayOptions } from './HostConnection';
@@ -178,6 +178,7 @@ export class HostLink {
   private signalTimer: ReturnType<typeof setTimeout> | undefined;
   private reconnectDeadline: number = 0;
   private reconnectRemaining: number | undefined;
+  private reconnectReason: string | undefined;
   private resumeTimer: ReturnType<typeof setTimeout> | undefined;
   private resumeExpiresAt: number = 0;
   private foreground: boolean = true;
@@ -223,6 +224,7 @@ export class HostLink {
   private localDisconnect: HostConnection | null = null;
   private controlGeneration: number = 0;
   signal: HostSignal = 'connecting';
+  private signalReason: string | undefined;
 
   constructor(dialer: TransportDialer, options: LiveHostOptions, callbacks: HostLinkCallbacks,
     compression?: ChannelCompression, peerSystem?: PeerSystem) {
@@ -1180,6 +1182,7 @@ export class HostLink {
     clearTimeout(this.signalTimer);
     this.signalTimer = undefined;
     this.reconnectRemaining = undefined;
+    this.reconnectReason = undefined;
   }
 
   private resumeReconnectTimer(): void {
@@ -1187,7 +1190,7 @@ export class HostLink {
     if (ms === undefined) return;
     this.reconnectRemaining = undefined;
     this.reconnectDeadline = Date.now() + ms;
-    this.signalTimer = setTimeout((): void => this.setSignal('unreachable'), ms);
+    this.signalTimer = setTimeout((): void => this.setSignal('unreachable', this.reconnectReason), ms);
   }
 
   private dial(): void {
@@ -1232,6 +1235,7 @@ export class HostLink {
           }
         } else {
           arm();
+          this.reconnectReason = undefined;
           this.resumeReconnectTimer();
         }
       },
@@ -2328,10 +2332,13 @@ export class HostLink {
       this.setSignal('reconnecting', reason);
       this.dial();
     } else {
+      const lookup = error instanceof AccountUnreachableError ? 'account_unreachable' : undefined;
       if (reason === 'offline') {
         this.setSignal('offline');
       } else if (this.signal !== 'reconnecting') {
-        this.setSignal('unreachable', reason);
+        this.setSignal('unreachable', reason ?? lookup);
+      } else {
+        this.reconnectReason = lookup;
       }
       const delay = Math.min(30000, 1000 * 2 ** Math.min(this.failures++, 5));
       if (this.foreground) {
@@ -2342,7 +2349,8 @@ export class HostLink {
   }
 
   private setSignal(signal: HostSignal, reason?: string): void {
-    if (this.signal === signal && reason === undefined) return;
+    if (this.signal === signal && this.signalReason === reason) return;
+    this.signalReason = reason;
     if (this.signal !== signal) {
       if (this.signal === 'reconnecting') this.clearReconnectTimer();
       this.signal = signal;

@@ -1,4 +1,5 @@
 import test from 'node:test';
+import * as remoteText from '../main/ets/yuyu/YuyuRemoteText.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
@@ -606,6 +607,7 @@ const pageFactory = new Function(
   'relayRegions',
   'connectionSponsorStrings',
   'formatSponsorRouteLabel',
+  'accountUnreachableText',
   stripTypeScriptTypes(`class PageLogic {\n${methods.join('\n')}\n}`) + '\nreturn PageLogic;',
 );
 const PageLogic = pageFactory(
@@ -620,6 +622,7 @@ const PageLogic = pageFactory(
   setup().store,
   connectionSponsorStrings,
   kit.formatSponsorRouteLabel,
+  remoteText.accountUnreachableText,
 );
 const strings = {
   language: 'en',
@@ -654,6 +657,7 @@ function pageLogic(regionStore = setup().store) {
     regionStore,
     connectionSponsorStrings,
     kit.formatSponsorRouteLabel,
+    remoteText.accountUnreachableText,
   );
   const view = new Logic();
   view.strings = { ...strings };
@@ -3270,6 +3274,82 @@ test('joins recheck the credential after WebSocket open and pinned upgrade', asy
   const pinned = await dial('https://203.0.113.5:7443', 'pin').catch(error => error);
   assert.equal(sent, 0, 'a revoked credential reached the socket');
   for (const error of [failure, pinned]) assert.match(error.message, /credential no longer valid/);
+});
+
+test('after restart the first dial uses the saved region credential with the account and main silent', async () => {
+  const reading = { account: { id: 'a', email: 'user@example.invalid' }, subscription: { status: 'active' } };
+  const vault = { value: JSON.stringify({ refreshToken: 'first', pending: null, reading }),
+    read() { return this.value; }, write(value) { this.value = value; } };
+  const relay = {
+    read(binding) { return binding === this.binding ? this.value : null; },
+    write(binding, value) { this.binding = binding; this.value = value; },
+    remove() { this.value = null; },
+  };
+  const silent = deferred();
+  let online = true;
+  const now = () => f.wall;
+  const service = new kit.AccountService({
+    async request(path) {
+      if (!online) return silent.promise;
+      const body = path === '/api/oauth/token'
+        ? { access_token: 'access', refresh_token: 'rotated', expires_in: 3600 }
+        : { token: 'kr1.near', expiresAt: now() + 300000, relayGroups: ['community'] };
+      return { status: 200, body: JSON.stringify(body) };
+    },
+  }, now);
+  const open = () => Object.assign(new kit.AccountSession(service, vault, {}, () => {}, now), { relayVault: relay });
+  const f = setup(open());
+  assert.ok(await open().relayToken());
+  online = false;
+  assert.ok(f.account.initialize());
+  f.files.set('/cache/relay-regions.json', kit.serializeRegionCache({
+    version: 1, signed: f.answer, serial: 1, etag: f.etag,
+  }));
+  f.respond = () => silent.promise;
+  const start = deferred();
+  const verify = f.verify;
+  f.verify = async signed => { await start.promise; return verify(signed); };
+  const ready = f.initialize();
+  const near = region('hk').origin;
+  const calls = [];
+  const key = await kit.currentCryptoPrimitives().generateX25519KeyPair();
+  const id = kit.encodeBase64Url(key.publicKey);
+  const link = new kit.HostConnection({
+    async dialRelay(origin, _id, token) {
+      calls.push([origin, token === 'kr1.near']);
+      throw new kit.HostClosedError('offline');
+    },
+  }, {
+    prepareRelayToken: refused => f.store.token(refused),
+    relayCredentialCheck: token => f.store.relayCredentialCheck(token),
+    resolveRelayTargets: (relay, opts) => f.store.resolveTargets(relay, opts),
+  }, { onDisconnect() {}, onReceive() {}, onVerificationCode() {} });
+  const attempt = link.connect({ id, hostKey: id, addresses: [], relay: { id, urls: [main] }, lastRelay: near }, key)
+    .catch(error => error);
+  await turn();
+  start.resolve();
+  await ready;
+  await turn();
+  silent.resolve({ status: 503, responseCode: 503, body: '{}' });
+  assert.ok(calls[0]?.[0] === near && calls[0][1], 'restart missed the nearby relay on the first dial');
+  assert.equal((await attempt).reason, 'offline');
+});
+
+test('the account service failure reaches the connection summary in both languages', async () => {
+  const f = setup();
+  const { host, relay } = await relayHost(13);
+  await f.store.registerOwnRelays([relay]);
+  await f.identify([host]);
+  const view = pageLogic(f.store);
+  const failed = { ...host, signal: 'unreachable', connectionReason: 'account_unreachable' };
+  for (const [language, label] of [['en', "Can't reach the account service"], ['zh-CN', '连不上账号服务']]) {
+    view.strings = { ...strings, language };
+    const summary = hosts => view.constructor.summaryOf({ status: 'signedIn' }, view.regions, hosts, view.strings);
+    assert.equal(summary([failed]), label);
+    assert.equal(view.reachLabel(failed), label);
+    assert.equal(summary([{ ...failed, connectionReason: undefined }]), "Can't reach");
+    assert.equal(summary([failed, { connection: 'relay' }]), 'Connected');
+  }
 });
 
 async function advanceWaits(f, count = 20) {
