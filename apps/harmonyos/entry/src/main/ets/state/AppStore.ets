@@ -3807,6 +3807,10 @@ export class AppStore implements BotGrantLabelStore {
     return {};
   }
 
+  workflowOwner(): string {
+    return JSON.stringify([currentHostStorageScope(), this.signedInAccount ?? '']);
+  }
+
   projectWorkflow(hostId: string, path: string, choice?: string): string {
     if (!hostId || !path) return '';
     const key = JSON.stringify([currentHostStorageScope(), this.signedInAccount ?? '', hostId, path]);
