@@ -361,3 +361,22 @@ test('input typed during an MCP save stays dirty and saved fields follow the nex
   assert.equal(writes.at(-1).spec.url, 'https://example.org/c');
   assert.equal(writes.at(-1).run.startSeconds, 75);
 });
+
+test('MCP checks compare prerelease numbers, names and release versions in both directions', async () => {
+  for (const [older, newer] of [
+    ['1.0.0-rc.2', '1.0.0-rc.10'], ['1.0.0-beta', '1.0.0-rc'],
+    ['1.0.0-rc.1', '1.0.0'], ['1.0.0-1', '1.0.0-alpha'],
+    ['1.0.0-rc', '1.0.0-rc.1'], ['1.0.0-rc.9007199254740992', '1.0.0-rc.9007199254740993'],
+  ]) {
+    for (const [version, latest, upgrade] of [[older, newer, true], [newer, older, false]]) {
+      const { page, store, server, messages } = detail({ source: 'registry', version });
+      store.requestHost = async (_host, method) => method === 'settings.get'
+        ? { marketplace: { mcp: [server.raw] } }
+        : { items: [{ id: server.id, title: 'Example', version: latest }] };
+      await page.handleCheckUpdates();
+      assert.equal(messages.at(-1), upgrade ? 'Update available: v' + latest : 'Already up to date');
+    }
+  }
+  assert.equal(kit.compareMarketplaceVersions('v1.0.0-rc.1+build.2', '1.0.0-rc.1+other'), 0);
+  assert.equal(kit.compareMarketplaceVersions('1.0.0+build-1', '1.0.0'), 0);
+});
