@@ -209,7 +209,6 @@ import { HostArtifactsPermissionsPage } from './HostArtifactsPermissionsPage';
 import { HostDevicesPage } from './HostDevicesPage';
 import { SurfacesPage } from './SurfacesPage';
 import { HostDevicesSettingsPage } from './HostDevicesSettingsPage';
-import { SurfacesPage } from './SurfacesPage';
 import { HostManageDestination, HostViewPage } from './HostViewPage';
 import { RemoteDesktopPage } from './RemoteDesktopPage';
 import { MarketplacePluginPage } from './MarketplacePluginPage';
@@ -246,6 +245,7 @@ import { copyPlainText } from '../components/BotV2Parts';
 import { yuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
 import { TeamPage } from './TeamPage';
 import { TeamUnsupportedPage } from './TeamUnsupportedPage';
+import { SUBSCRIPTION_DATES } from '../state/UsageSubscriptions';
 import { UsageTabView } from './UsageTabView';
 import { GlobalSearchPage } from './GlobalSearchPage';
 import { marketLinkNotice } from '../yuyu/YuyuMarketText';
@@ -301,6 +301,7 @@ type NavRouteKind =
   | 'host_roles'
   | 'host_agents'
   | 'host_agent_detail'
+  | 'host_agent_limits'
   | 'host_harnesses'
   | 'host_general'
   | 'host_sharing'
@@ -1544,7 +1545,7 @@ struct Index {
     this.sidebarOpenCompact = false;
     this.phoneWorkbenchOpen = false;
     void this.store.openSession(fullSessionId);
-    if (this.isSplitLayout() && this.topRoute()?.kind !== 'subSessions') {
+    if (!entryId && this.isSplitLayout() && this.topRoute()?.kind !== 'subSessions') {
       this.showBesideList();
     } else {
       this.pushRoute({ id: this.nextRouteId(), kind: 'session', sessionId: fullSessionId, entryId });
@@ -1777,7 +1778,13 @@ struct Index {
     };
     this.themeEventUnsub = this.store.onHostEvent((hostId: string, ev: HostWireEvent): void => {
       themeStore.handleHostWireEvent(this.store, hostId, ev.type, ev.raw);
-      notificationController.handleHostSoundEvent(ev.type, ev.raw);
+      if (this.store.allowsHostSound(hostId, ev)) {
+        notificationController.handleHostSoundEvent(ev.type, ev.raw, SUBSCRIPTION_DATES && ev.type === 'host:attention' ? {
+          hostId, hostName: this.store.hostById(hostId)?.name ?? '', agents: this.store.hostRichAgents(hostId),
+          choices: this.store.hostNotificationsByHost[hostId]?.choices,
+          language: this.strings().language,
+        } : undefined);
+      }
     });
     this.store.onNotificationStateChanged = (
       items: NeedItem[],
@@ -2351,6 +2358,10 @@ struct Index {
       return;
     }
     if (link.kind === 'usage') {
+      if (SUBSCRIPTION_DATES && link.hostId && link.agentId && this.store.hostById(link.hostId)) {
+        this.openHostAgentDetail(link.hostId, link.agentId);
+        return;
+      }
       if (link.hostId !== undefined && link.hostId.length > 0) {
         this.switchToUsageForHost(link.hostId);
       } else {
@@ -2908,6 +2919,9 @@ struct Index {
       });
     } else if (route.kind === 'host_agent_detail') {
       HostAgentDetailPage({
+        onOpenLimits: (hostId: string, agentId: string): void =>
+          this.pushRoute({ id: this.nextRouteId(), kind: 'host_agent_limits', hostId, agentId }),
+        onOpenAgent: (agentId: string): void => this.openHostAgentDetail(route.hostId ?? '', agentId),
         store: this.store,
         hostId: route.hostId ?? '',
         agentId: route.agentId ?? '',
@@ -2915,6 +2929,14 @@ struct Index {
         isDark: this.isDark(),
         strings: this.strings(),
         onBack: (): void => { this.popRoute(); },
+      });
+    } else if (route.kind === 'host_agent_limits') {
+      UsageTabView({
+        store: this.store, palette: this.palette(), strings: this.strings(),
+        originHost: route.hostId ?? '', originAgent: route.agentId ?? '',
+        onBack: (): void => { this.popRoute(); },
+        onOpenAgent: (hostId: string, agentId: string): void => this.openHostAgentDetail(hostId, agentId),
+        onShowUsage: (hostId: string): void => this.switchToUsageForHost(hostId),
       });
     } else if (route.kind === 'host_harnesses') {
       HostHarnessesPage({
@@ -3344,7 +3366,7 @@ struct Index {
         isDark: this.isDark(),
         topInset: 0,
         onBack: (): void => { this.popRoute(); },
-        onOpenSession: (fid: string): void => this.openSessionInStack(fid),
+        onOpenSession: (fid: string, entryId?: string): void => this.openSessionInStack(fid, entryId),
         onOpenBot: (hId: string, bId: string): void => this.openBot(hId, bId),
         onOpenChat: (hId: string, bId: string, cId: string): void => this.openBotChat(hId, bId, cId),
         onOpenWorkRecord: (hId: string, bId: string): void => this.openBotWorkRecord(hId, bId),
@@ -3480,7 +3502,8 @@ struct Index {
     const layout = this.layoutMetrics();
     return this.computerPickerOpen || this.showingShortcuts || this.shareView.open || this.certOverlayOpen ||
       this.teamUnsupportedTarget !== null || (this.teamStep !== null && !this.teamBlocked()) ||
-      this.store.requestSheetOpen || this.store.pairing.active || this.store.newlyPairedHostId.length > 0 ||
+      this.store.requestSheetOpen || this.store.pairing.active || this.store.pairingReviews.length > 0 ||
+      this.store.newlyPairedHostId.length > 0 ||
       (this.store.frontPairingRequest !== null && !this.store.pairingRequestDismissed) ||
       (!layout.isSplit && this.phoneWorkbenchOpen && this.store.activeSessionId !== null) ||
       (layout.isSplit && !layout.canDockSidebar && (this.sidebarOpenCompact ||
@@ -4516,6 +4539,7 @@ struct Index {
           palette: this.palette(),
           lang: this.strings().language,
           isDark: this.isDark(),
+          onOpenSession: (fid: string, entryId: string): void => this.openSessionInStack(fid, entryId),
           onOpenHostMemory: (hId: string): void => this.openHostManage(hId, 'memory'),
           onOpenPlugin: (hId: string, pId: string): void => this.openPluginHome(hId, pId),
           onBrowseMemoryPlugins: (hId: string): void => this.openMemoryPluginsMarketplace(hId),

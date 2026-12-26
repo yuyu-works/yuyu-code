@@ -2413,6 +2413,8 @@ data class PluginHeldUpdate(
     val allows: List<PluginAllowance> = emptyList(),
     val foundAt: Double = 0.0,
     val updateToken: String? = null,
+    // A full review belongs on the computer, even for contents this client cannot decode.
+    val contents: JsonElement? = null,
 ) {
     val unchanged: List<String> get() = (declared ?: emptyList()).filter { it !in permissions }
 }

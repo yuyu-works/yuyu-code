@@ -144,7 +144,7 @@ export struct HostMemoryPage {
     });
     this.stopConnection = this.store.onHostConnectionChange((id: string): void => {
       if (id !== '' && id !== this.hostId) return;
-      this.visit++;
+      // Invalidate old reads. A late write receipt still belongs to this visit after a fast reconnect.
       this.overviewSeq++;
       this.overviewReady = false;
       if (this.store.hostOnline(this.hostId)) void this.reloadAll(this.overview === null);
@@ -235,6 +235,10 @@ export struct HostMemoryPage {
     }
   }
 
+  private checking(field?: string): string {
+    return this.store.hostSwitchStatus(this.hostId, 'memory', field);
+  }
+
   private async reloadAll(entries: boolean = true): Promise<void> {
     const seq = ++this.overviewSeq;
     const id = this.hostId;
@@ -242,8 +246,9 @@ export struct HostMemoryPage {
     if (entries) this.loading = true;
     this.errorText = '';
     try {
-      const ov = await this.store.memoryOverview(id);
+      const ov = await this.store.memoryOverview(id, (): boolean => seq === this.overviewSeq && id === this.hostId);
       if (seq !== this.overviewSeq || id !== this.hostId) return;
+      if (this.checking() !== '') return;
       this.overview = ov;
       this.overviewReady = true;
       if (!entries) return;
@@ -260,7 +265,7 @@ export struct HostMemoryPage {
       }
       await this.loadScopeEntries(false);
     } catch (err) {
-      if (seq !== this.overviewSeq) return;
+      if (seq !== this.overviewSeq || this.checking() !== '') return;
       this.errorText = err instanceof Error ? err.message : hostAdminStrings(this.strings.language).hostOfflineNotice;
     } finally {
       if (seq === this.overviewSeq) this.loading = false;
@@ -361,26 +366,45 @@ export struct HostMemoryPage {
       e.body.toLowerCase().includes(q));
   }
 
+  private enabledValue(bot: boolean): boolean | undefined {
+    return bot ? this.overview?.botEnabled : this.overview?.enabled;
+  }
+
+  @Builder
+  private MemorySwitch(bot: boolean) {
+    if (this.checking(bot ? 'botEnabled' : 'enabled') !== '') {
+      Text(this.checking(bot ? 'botEnabled' : 'enabled'))
+        .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2)
+        .constraintSize({ maxWidth: '45%' })
+        .onClick((): void => {
+          if (this.store.hostOnline(this.hostId)) void this.reloadAll(this.overview === null);
+        });
+    } else {
+      HostSwitch({
+        on: this.enabledValue(bot) === true,
+        usable: this.overviewReady && !this.writingMemory && this.checking() === '',
+        palette: this.palette,
+        language: this.strings.language,
+        current: (): boolean => this.enabledValue(bot) === true,
+        change: (isOn: boolean): Promise<void> => this.toggleEnabled(isOn, bot),
+      });
+    }
+  }
+
   private async toggleEnabled(next: boolean, bot: boolean = false): Promise<void> {
-    const current = (): boolean | undefined => bot ? this.overview?.botEnabled : this.overview?.enabled;
-    if (!this.overviewReady || this.writingMemory || current() === undefined || current() === next) return;
+    const current = this.enabledValue(bot);
+    if (!this.overviewReady || this.writingMemory || this.checking() !== '' ||
+      current === undefined || current === next) return;
     const id = this.hostId;
     const visit = this.visit;
     this.writingMemory = true;
     try {
-      let failure: Error | undefined = undefined;
-      try {
-        if (bot) await this.store.setBotMemoryEnabled(id, next);
-        else await this.store.setMemoryEnabled(id, next);
-      } catch (err) {
-        failure = err as Error;
-      }
-      if (visit !== this.visit || id !== this.hostId) return;
+      if (bot) await this.store.setBotMemoryEnabled(id, next);
+      else await this.store.setMemoryEnabled(id, next);
+      if (visit !== this.visit || id !== this.hostId || !this.store.hostOnline(id)) return;
       await this.reloadAll(false);
-      if (visit !== this.visit || id !== this.hostId) return;
-      if (!this.overviewReady || current() !== next) {
-        throw failure ?? new Error(yuyuUiCopy(this.strings.language).saveFailed);
-      }
+      if (visit !== this.visit || id !== this.hostId || this.checking() !== '') return;
+      if (!this.overviewReady || this.enabledValue(bot) !== next) throw new Error(yuyuUiCopy(this.strings.language).saveFailed);
     } finally {
       this.writingMemory = false;
     }
@@ -775,19 +799,12 @@ export struct HostMemoryPage {
                   .fontSize(scaledFont(15, this.store.textSizeIndex))
                   .fontColor(this.palette.ink)
                   .layoutWeight(1);
-                HostSwitch({
-                  usable: this.overviewReady && !this.writingMemory,
-                  on: this.overview?.enabled === true,
-                  palette: this.palette,
-                  language: this.strings.language,
-                  current: (): boolean => this.overview?.enabled === true,
-                  change: (isOn: boolean): Promise<void> => this.toggleEnabled(isOn),
-                });
+                this.MemorySwitch(false);
               }
               .padding({ left: 14, right: 14, top: 10, bottom: 10 })
               .width('100%');
 
-              if (this.overview?.botEnabled !== undefined) {
+              if (this.overview?.botEnabled !== undefined || this.checking('botEnabled') !== '') {
                 Divider().color(this.palette.lineSubtle).margin({ left: 14 });
                 Row({ space: 10 }) {
                   Column({ space: 2 }) {
@@ -796,14 +813,7 @@ export struct HostMemoryPage {
                     Text(this.strings.language === 'zh-CN' ? '适用于这台电脑上的所有 Bot。' : 'Applies to all Bots on this computer.')
                       .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
                   }.alignItems(HorizontalAlign.Start).layoutWeight(1);
-                  HostSwitch({
-                    on: this.overview?.botEnabled === true,
-                    usable: this.overviewReady && !this.writingMemory,
-                    palette: this.palette,
-                    language: this.strings.language,
-                    current: (): boolean => this.overview?.botEnabled === true,
-                    change: (isOn: boolean): Promise<void> => this.toggleEnabled(isOn, true),
-                  });
+                  this.MemorySwitch(true);
                 }.padding({ left: 14, right: 14, top: 10, bottom: 10 }).width('100%');
               }
 

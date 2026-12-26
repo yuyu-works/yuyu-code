@@ -295,10 +295,15 @@ export class PictureCache {
     this.forget(missing);
   }
 
-  /** Deletes every picture of this computer. */
-  clearAll(): Promise<void> {
+  /** Invalidate outstanding reads before queuing a folder or owner change. */
+  invalidate(): void {
     this.clearings++;
     this.deletions.sessions.clear();
+  }
+
+  /** Deletes every picture of this computer. */
+  clearAll(): Promise<void> {
+    this.invalidate();
     return inTurn((): Promise<void> => this.files.remove(this.folder)).catch((): void => {});
   }
 
@@ -306,11 +311,11 @@ export class PictureCache {
 
   /** Without the disk a picture is fetched as if it were not here. */
   private reading(work: () => Promise<string | undefined>): Promise<string | undefined> {
-    return inTurn(work).catch((): undefined => undefined);
+    return this.store.withOwner(work);
   }
 
   private changing(work: () => Promise<void>): void {
-    void inTurn(work).catch((): void => {});
+    void this.store.withOwner(work);
   }
 
   private path(name: string): string {
@@ -409,6 +414,8 @@ export class PictureStore {
   /** The roots of all servers, whose pictures share the limit. */
   private readonly sharingLimit: () => Promise<string[]>;
   private readonly caches: Map<string, PictureCache> = new Map();
+  private owner?: string;
+  private ownerReady: boolean = true;
 
   constructor(root: string, files: PictureFiles, limitBytes: number = PICTURE_CACHE_BYTES,
     sharingLimit: () => Promise<string[]> = async (): Promise<string[]> => [root], now: () => number = Date.now) {
@@ -432,9 +439,34 @@ export class PictureStore {
     return cache;
   }
 
+  /** The marker lives beside the folder so an interrupted removal leaves the old owner intact. */
+  selectOwner(owner: string): void {
+    if (owner === this.owner) return;
+    const switching = this.owner !== undefined;
+    this.owner = owner;
+    for (const cache of this.caches.values()) cache.invalidate();
+    void inTurn(async (): Promise<void> => {
+      this.ownerReady = false;
+      const marker = this.root + '.owner';
+      const digest = await nameOf(utf8Encode(owner));
+      const previous = await this.files.read(marker);
+      const same = previous !== undefined && utf8Decode(previous) === digest;
+      // Only the first opening can adopt an unmarked cache from an older version.
+      if (switching || (previous !== undefined && !same)) await this.files.remove(this.root);
+      if (!same) await this.files.write(marker, utf8Encode(digest));
+      this.ownerReady = true;
+    }).catch((): void => { /* Keep the cache inaccessible until ownership can be verified. */ });
+  }
+
+  /** Check inside the queue, after any preceding owner change has finished. */
+  withOwner<T>(work: () => Promise<T>): Promise<T | undefined> {
+    return inTurn(async (): Promise<T | undefined> => this.ownerReady ? await work() : undefined)
+      .catch((): undefined => undefined);
+  }
+
   /** Deletes every computer's pictures, and is done once they are gone. */
   async clearAll(): Promise<void> {
-    for (const cache of this.caches.values()) void cache.clearAll();
+    for (const cache of this.caches.values()) cache.invalidate();
     await inTurn((): Promise<void> => this.files.remove(this.root));
   }
 

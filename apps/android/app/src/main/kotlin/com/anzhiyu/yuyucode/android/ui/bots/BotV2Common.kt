@@ -383,7 +383,8 @@ object BotV2Labels {
 
             ## Guidelines
             - Prioritize concrete findings with file and line references.
-            - Stay read-only unless explicitly asked to apply a fix.
+            - Review without editing files unless the user explicitly requests a fix.
+            - Include this constraint in review prompts and omit mode unless the user specifies one.
         """.trimIndent()
         "ci-oncall" -> """
             # Role

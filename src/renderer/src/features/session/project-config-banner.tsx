@@ -10,6 +10,10 @@ import {
   type ProjectConfigSkippedView,
 } from '@shared/project-config-consent'
 import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
+import {
+  setProjectConfigDismissed,
+  useProjectConfigDismissed,
+} from '@renderer/stores/project-config-events'
 import { allowProjectConfig } from './allow-project-config'
 
 const MESSAGE = {
@@ -21,18 +25,6 @@ const MESSAGE = {
   folderTrust: 'projectMcp.skippedBanner.messageFolderTrust',
 } as const satisfies Record<ReturnType<typeof projectConfigSkippedMessageKind>, string>
 
-const MAX_DISMISSED = 200
-/** In-memory per-session dismiss state so closing the banner does not nag while switching panes. */
-const dismissedSessions = new Set<string>()
-
-function rememberDismissed(sessionId: string): void {
-  if (dismissedSessions.size >= MAX_DISMISSED) {
-    const oldest = dismissedSessions.values().next().value
-    if (oldest !== undefined) dismissedSessions.delete(oldest)
-  }
-  dismissedSessions.add(sessionId)
-}
-
 export const ProjectConfigSkippedBanner = memo(function ProjectConfigSkippedBanner({
   sessionId,
   skipped,
@@ -42,16 +34,11 @@ export const ProjectConfigSkippedBanner = memo(function ProjectConfigSkippedBann
 }) {
   const { t } = useTranslation('session')
   const kept = useKeptPage(sessionId)
-  const [dismissed, setDismissed] = useState(() => dismissedSessions.has(sessionId))
+  const dismissed = useProjectConfigDismissed(sessionId)
   const [busy, setBusy] = useState(false)
 
   useEffect(() => {
-    if (!skipped) {
-      dismissedSessions.delete(sessionId)
-      setDismissed(false)
-      return
-    }
-    setDismissed(dismissedSessions.has(sessionId))
+    if (!skipped) setProjectConfigDismissed(sessionId, false)
   }, [sessionId, skipped])
 
   if (!skipped || dismissed) return null
@@ -67,13 +54,12 @@ export const ProjectConfigSkippedBanner = memo(function ProjectConfigSkippedBann
   const allow = async (): Promise<void> => {
     if (pageIsKept(sessionId)) return
     setBusy(true)
-    if (await allowProjectConfig(sessionId)) dismissedSessions.delete(sessionId)
+    if (await allowProjectConfig(sessionId)) setProjectConfigDismissed(sessionId, false)
     setBusy(false)
   }
 
   const dismiss = (): void => {
-    rememberDismissed(sessionId)
-    setDismissed(true)
+    setProjectConfigDismissed(sessionId, true)
   }
 
   return (

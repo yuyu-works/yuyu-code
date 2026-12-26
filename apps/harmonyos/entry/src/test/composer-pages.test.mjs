@@ -211,6 +211,66 @@ test('the plus menu shows files and pages through history without sending or rep
   assert.ok(rows().some(c => c.label.includes('加载更早的消息')));
 });
 
+test('only the same server and account restore draft workflow steps, keeping text and attachments', async () => {
+  const { NewSessionPage } = load('pages/NewSessionPage.ets', {
+    ...parts, NEW_SESSION_DRAFT: 'new-session', ...load('theme/HomeNewSessionStrings.ets'),
+  });
+  const attachments = [{ id: 'file', type: 'image', name: 'draft.png' }];
+  const initial = { text: 'unfinished', held: [], attachmentHost: 'h1', attachments };
+  const reopen = async (server, account, saved, remembered) => {
+    const data = new Map([['new-session', structuredClone(saved)]]);
+    const { store } = openApp(data, {
+      currentHostStorageScope: () => server,
+      loadStoredStringPref: (key, fallback) => data.get(key) ?? fallback,
+      writeAppearancePref: (key, value) => data.set(key, value),
+    });
+    Object.assign(store, {
+      signedInAccount: account, workflowsLoadedByHost: { h1: true },
+      workflows: ['one', 'two'].map(id => ({ hostId: 'h1', id, approval: 'approved', workflow: {}, problems: [] })),
+      canUpload: () => false, availableAgents: async () => [{ id: 'pi' }], listProjects: async () => [{ path: '/p' }],
+      refreshWorkflows() {}, refreshHostModelProviders() {}, refreshAgentOptions() {}, refreshPluginRefs() {},
+    });
+    store.projectWorkflow('h1', '/p', remembered);
+    const page = Object.assign(new NewSessionPage.struct(), { store, hosts: store.hosts, visible: true, strings,
+      loadRoles() {}, prepare() {}, refreshGitSummary() {}, discardCurrentPrepared() {}, defaultAgentIdFor: () => 'pi' });
+    await page.chooseHost('h1', false);
+    assert.equal(page.failed, false);
+    assert.equal(store.newSessionText(), 'unfinished');
+    assert.deepEqual(store.newTiles.map(tile => tile.record), attachments);
+    return { page, data };
+  };
+  const first = await reopen('official', 'a', initial, 'one');
+  assert.equal(first.page.selectedWorkflow()?.id, 'one');
+  first.page.taskPins = { step: { agentId: 'pi' } };
+  first.page.taskPace = 'quick';
+  first.page.keepOptions();
+  await first.page.store.persistDraft('new-session');
+  const saved = first.data.get('new-session');
+  const legacy = structuredClone(saved);
+  delete legacy.options.workflowOwner;
+  for (const [server, account, draft, expected] of [
+    ['official', 'b', saved, 'two'], ['other', 'a', saved, 'two'],
+    ['official', 'a', legacy, 'two'], ['official', 'a', saved, 'one'],
+  ]) {
+    const { page, data } = await reopen(server, account, draft, 'two');
+    assert.equal(page.selectedWorkflow()?.id, expected);
+    assert.equal(page.taskPins.step?.agentId, expected === 'one' ? 'pi' : undefined);
+    assert.equal(page.taskPace, expected === 'one' ? 'quick' : 'balanced');
+    await page.store.persistDraft('new-session');
+    assert.equal(data.get('new-session').text, 'unfinished');
+    assert.deepEqual(data.get('new-session').attachments, attachments);
+  }
+
+  first.page.store.signedInAccount = 'b';
+  first.page.store.projectWorkflow('h1', '/p', 'two');
+  assert.equal(first.page.selectedWorkflow(), undefined, 'the old workflow cannot start before redraw');
+  first.page.workflowListChanged();
+  assert.equal(first.page.selectedWorkflow()?.id, 'two');
+  assert.deepEqual(first.page.taskPins, {});
+  assert.equal(first.page.taskPace, 'balanced');
+  first.page.store.flushDraft('new-session');
+});
+
 test('an explicit workflow takes priority over the same project draft and remembered choice', async () => {
   const { store } = openApp(new Map(), { loadStoredStringPref: () => '{}', writeAppearancePref: () => {} });
   const { NewSessionPage } = load('pages/NewSessionPage.ets', {
@@ -222,7 +282,8 @@ test('an explicit workflow takes priority over the same project draft and rememb
     restoreAttachments() {}, availableAgents: async () => [{ id: 'pi' }],
     listProjects: async () => [{ path: '/p' }], refreshWorkflows() {}, refreshHostModelProviders() {},
     refreshAgentOptions() {}, refreshPluginRefs() {}, setDraftOptions() {}, startTask() { runs++; },
-    draftOptions: () => ({ hostId: 'h1', projectPath: '/p', workflowId: 'draft', pins: { step: { agentId: 'pi' } } }),
+    draftOptions: () => ({ hostId: 'h1', projectPath: '/p', workflowOwner: store.workflowOwner(),
+      workflowId: 'draft', pins: { step: { agentId: 'pi' } } }),
   });
   for (const initialWorkflowId of ['link', '']) {
     const page = Object.assign(new NewSessionPage.struct(), { store, hosts: store.hosts, visible: true, strings,

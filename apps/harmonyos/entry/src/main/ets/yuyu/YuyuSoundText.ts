@@ -11,6 +11,10 @@ function isZh(language: string): boolean {
   return language.toLowerCase().startsWith('zh');
 }
 
+export function subscriptionExpiryTitle(language: string): string {
+  return isZh(language) ? '订阅到期' : 'Subscription expiry';
+}
+
 export function soundSectionTitle(language: string): string {
   return isZh(language) ? '提示音' : 'Sounds';
 }

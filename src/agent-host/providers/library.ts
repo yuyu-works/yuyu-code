@@ -875,10 +875,11 @@ export class ProviderLibrary implements ProviderLibraryService {
       : defaultStatus()
     const held = parseHeldCredentials(raw.held)
     const balanceSpec = !local ? deserializeBalanceSpec(raw.balanceSpec) : null
-    const fields = { headers, endpoints, balanceSpec, status }
+    const quotaSpec = deserializeQuotaSpec(raw.quotaSpec)
+    const fields = { headers, endpoints, balanceSpec, quotaSpec, status }
     maskProviderSecretsInLogs(fields)
     // Older versions could cache an upstream error that echoed a header or URL.
-    const redact = providerErrorRedactor(null, fields)
+    const redact = providerErrorRedactor(null, fields, true)
     if (status.error) status.error = redact(status.error)
     for (const result of Object.values(protocols ?? {})) {
       if (result.error) result.error = redact(result.error)
@@ -912,7 +913,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       currency: typeof raw.currency === 'string' ? raw.currency : null,
       balanceSpec,
       balance: !local && isRecord(raw.balance) ? (raw.balance as unknown as ProviderBalance) : null,
-      quotaSpec: deserializeQuotaSpec(raw.quotaSpec),
+      quotaSpec,
       budget: isRecord(raw.budget) ? (raw.budget as unknown as ProviderBudget) : null,
       status,
       ...(raw.removedModels ? { removedModels: textsOf(raw.removedModels) } : {}),
@@ -2314,7 +2315,15 @@ export class ProviderLibrary implements ProviderLibraryService {
     const headers = input.headers
       ? resolveHeaders(input.headers, reusable?.headers ?? {})
       : { ...reusable?.headers }
-    maskProviderSecretsInLogs({ headers, endpoints, baseUrl: input.baseUrl, balanceSpec })
+    const effectiveQuotaSpec =
+      input.quotaSpec !== undefined ? input.quotaSpec : (reusable?.quotaSpec ?? null)
+    maskProviderSecretsInLogs({
+      headers,
+      endpoints,
+      baseUrl: input.baseUrl,
+      balanceSpec,
+      quotaSpec: effectiveQuotaSpec,
+    })
     const overridesConnection = Boolean(
       existing &&
       (!reusable ||
@@ -2433,8 +2442,6 @@ export class ProviderLibrary implements ProviderLibraryService {
       if (shouldAutoDetectBalance && detectionFailed) result.balanceDetectionFailed = true
     }
 
-    const effectiveQuotaSpec =
-      input.quotaSpec !== undefined ? input.quotaSpec : (reusable?.quotaSpec ?? null)
     if (effectiveQuotaSpec && effectiveQuotaSpec.mode !== 'off') {
       const quotaEndpoints: ProviderEndpoints =
         Object.keys(endpoints).length > 0

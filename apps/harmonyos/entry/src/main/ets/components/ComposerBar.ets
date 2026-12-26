@@ -194,6 +194,7 @@ export struct ComposerBar {
   @State private voice: VoiceDraft | null = null;
   editor: TextAreaController = new TextAreaController();
   currentSession: () => string = (): string => this.session.id;
+  currentPrompt: () => string = (): string => this.draftText();
   @Prop @Watch('bindReferences') session: SessionSummary;
   threadRefs?: ThreadRefDirectory;
   @Prop thread: SessionThread;
@@ -351,7 +352,7 @@ export struct ComposerBar {
   }
 
   private voiceDraft(): VoiceDraft {
-    return { target: this.currentSession(), text: this.recalledText || this.draft.text, caret: this.caret };
+    return { target: this.currentSession(), text: this.currentPrompt(), caret: this.caret };
   }
 
   private syncSessionReset(): void {

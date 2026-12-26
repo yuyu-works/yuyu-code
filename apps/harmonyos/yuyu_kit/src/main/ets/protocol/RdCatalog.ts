@@ -18,6 +18,12 @@ export interface RdNode {
   penaltyMs: number;
 }
 
+// A deliberate switch follows this one authorization without exposing a credential to the UI.
+export interface RdSwitch {
+  node: RdNode;
+  authorization: object;
+}
+
 export interface RdGrant extends RdCredential {
   node: RdNode;
   account: string;

@@ -4295,6 +4295,22 @@ describe('dsh empty turn error surfacing (#7710)', () => {
       expect(await step('answers', 'tool-jobs')).toEqual(['joined', 'started'])
     })
 
+    it.each(['goal', 'hooks-claude-code'])('keeps a time-context step with %s', async (kind) => {
+      const { step } = await working('/goal Ship it')
+      await step('answers', 'user')
+      expect(await step('answers', kind, 'time-context')).toEqual([])
+      expect(await step('answers', 'time-context', 'tool-jobs')).toEqual(['joined'])
+    })
+
+    it.each(['todo-reminder', 'action-cards', 'model-selection'])(
+      'does not trust variable text from %s',
+      async (kind) => {
+        const { step } = await working('/goal Ship it')
+        await step('answers', 'user')
+        expect(await step('answers', 'goal', kind)).toEqual(['joined'])
+      },
+    )
+
     it('takes what keeps it at the prompt of the user for a part of that', async () => {
       const { step } = await working()
       await step('answers', 'user')

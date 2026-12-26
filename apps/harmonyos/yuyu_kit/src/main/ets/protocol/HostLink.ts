@@ -26,6 +26,7 @@ import type { ResponseFailure } from './HostDownloads';
 import type { HostRoute, LiveHostOptions, PairedHost, PrepareRelayOptions } from './HostConnection';
 import { AWAY_COMPARE_MS, CompareTimer, PathPings, PathTimes, PROBE_TIMEOUT_MS, rankPaths,
   shouldCarry, shouldMove, UNTRIED_MS } from './PathTimes';
+import { RELAY_STABLE_MS } from './RelayRest';
 import { carriers, timePaths, tryPaths } from './PathTrial';
 import type { TimedPath } from './PathTrial';
 import type { PathRef } from './PathTimes';
@@ -229,6 +230,7 @@ export class HostLink {
   private drainingPath: string | undefined;
   private earlyCompareLink: HostConnection | null = null;
   private localDisconnect: HostConnection | null = null;
+  private relaySince: number | undefined;
   private controlGeneration: number = 0;
   signal: HostSignal = 'connecting';
   private signalReason: string | undefined;
@@ -1275,14 +1277,14 @@ export class HostLink {
    * Counts a failure of the path, which is tried after the others for a while, unless this device
    * left since `alive`, when its connection last answered or its dial began.
    */
-  private recordPathFailure(pathKey: string, origin: string | undefined, alive: number): void {
+  private recordPathFailure(pathKey: string, origin: string | undefined, alive: number, unexpected: boolean = false): void {
     if (pathKey.length === 0 || this.left(alive)) {
       return;
     }
     this.times.failed(pathKey);
     const relayOrigin = origin ?? (pathKey.startsWith('relay ') ? pathKey.slice(6) : undefined);
     if (relayOrigin !== undefined && relayOrigin.length > 0 && !this.stopped) {
-      this.options.onRelayFailed?.(relayOrigin);
+      this.options.onRelayFailed?.(relayOrigin, unexpected);
     }
   }
 
@@ -1308,7 +1310,9 @@ export class HostLink {
       onReceive: (raw: string): void => {
         if (this.connection === link) this.receive(raw);
       },
+      onPong: (): void => this.confirmRelayStability(link),
       onDisconnect: (error: Error): void => {
+        if (this.connection === link) this.confirmRelayStability(link, true);
         if (this.standby === link) {
           this.standby = null;
           this.joinSoon();
@@ -1326,7 +1330,8 @@ export class HostLink {
       onRelayDialUnreachable: (origin: string, sendsToken: boolean): void => {
         this.times.failed(`relay ${origin}`);
         if (!this.stopped && (!sendsToken || this.options.onRelayAttempted === undefined)) {
-          this.options.onRelayFailed?.(origin);
+          // Own relays still get a short cooldown. A cloud dial reported above must not count twice.
+          this.options.onRelayFailed?.(origin, sendsToken);
         }
       },
       onPathFailed: (pathKey: string, origin?: string): void => {
@@ -1345,8 +1350,19 @@ export class HostLink {
     }
   }
 
+  /** A standby, a trial and time on the previous relay cannot confirm this session. */
+  private confirmRelayStability(link: HostConnection | null, ending: boolean = false): void {
+    if (link === null || this.connection !== link || this.relaySince === undefined) return;
+    const since = this.relaySince;
+    const stable = Date.now() - since >= RELAY_STABLE_MS && !this.isGivenUp;
+    if (ending || stable) this.relaySince = undefined;
+    if (stable && link.origin !== undefined) this.options.onRelayStable?.(link.origin, since);
+  }
+
   private connected(link: HostConnection, next: PairedHost): void {
       this.cancelNonReplayableRequests();
+      this.confirmRelayStability(this.connection, true);
+      this.relaySince = link.origin !== undefined && !link.isOwnRelay ? Date.now() : undefined;
       this.connection = link;
       if (link.pathKey !== this.drainingPath) this.drainingPath = undefined;
       clearTimeout(this.attemptTimer);
@@ -2323,7 +2339,8 @@ export class HostLink {
       this.localDisconnect = null;
     }
     if (!wasLocalDisconnect && !this.stopped && !(error instanceof HostClosedError) && link.pathKey.length > 0) {
-      this.recordPathFailure(link.pathKey, link.origin, link.answeredAt);
+      const unexpected = this.welcomed && !link.isOwnRelay && link.pathKey !== this.drainingPath;
+      this.recordPathFailure(link.pathKey, link.origin, link.answeredAt, unexpected);
     }
     const standby = this.standby;
     if (this.welcomed && standby?.isStandby && link.resumeCursor !== undefined &&
@@ -2410,6 +2427,7 @@ export class HostLink {
   }
 
   private releaseDial(): void {
+    this.confirmRelayStability(this.connection, true);
     this.connection = null;
     clearTimeout(this.attemptTimer);
     // A detached dial can no longer end its token wait through onTokenWait.

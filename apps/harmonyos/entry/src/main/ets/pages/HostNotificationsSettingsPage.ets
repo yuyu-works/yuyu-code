@@ -1,6 +1,6 @@
 // Per-host Notification Choices Page (1:1 port of HostNotificationChoices.swift):
 // - Dynamically renders all offeredNotificationKinds (permission, turnEnded, errors, routines,
-//   tasks, planLimits, updates, device)
+//   tasks, planLimits, subscriptionExpiry, updates, device)
 // - Delivery switches: onlyAway & details
 // - Muted sessions list with unmute action
 
@@ -22,6 +22,8 @@ import { hostAdminStrings } from '../theme/HostAdminStrings';
 import { scaledFont } from '../theme/Typography';
 import { HostIcon } from '../components/HostIcon';
 import { YuyuIcon } from '../components/YuyuIcon';
+import { SUBSCRIPTION_DATES } from '../state/UsageSubscriptions';
+import { subscriptionExpiryTitle } from '../yuyu/YuyuSoundText';
 import { HostSwitch } from '../components/HostSwitch';
 import { toastFailure } from '../components/ToastOverlay';
 import { PageTitleBar } from '../components/PageTitleBar';
@@ -79,7 +81,7 @@ export struct HostNotificationsSettingsPage {
     const _rev = this.store.hostAdminRevision;
     void _rev;
     const state = this.store.hostNotificationsByHost[this.hostId];
-    return state && offeredNotificationKinds(state.choices).length > 0 ? state : undefined;
+    return state && offeredNotificationKinds(state.choices, SUBSCRIPTION_DATES).length > 0 ? state : undefined;
   }
 
   private kindLabel(kind: NotificationKindKey): string {
@@ -91,6 +93,7 @@ export struct HostNotificationsSettingsPage {
       case 'routines': return s.notifRoutines;
       case 'tasks': return s.notifTasks;
       case 'planLimits': return s.notifPlanLimits;
+      case 'subscriptionExpiry': return subscriptionExpiryTitle(this.strings.language);
       case 'updates': return s.notifUpdates;
       case 'device': return s.notifDevice;
       default: return kind;
@@ -100,7 +103,7 @@ export struct HostNotificationsSettingsPage {
   private async toggleKind(kind: NotificationKindKey, value: boolean): Promise<void> {
     const patch: HostNotificationsPatch = {};
     const choices = this.notifState()?.choices;
-    if (!choices || !offeredNotificationKinds(choices).includes(kind) ||
+    if (!choices || !offeredNotificationKinds(choices, SUBSCRIPTION_DATES).includes(kind) ||
       isNotificationKindEnabled(choices, kind) === value) return;
     setNotificationKind(patch, kind, value);
     await this.store.updateHostNotifications(this.hostId, patch);
@@ -151,7 +154,7 @@ export struct HostNotificationsSettingsPage {
             .width('100%');
           }
 
-          if (this.loadFailure !== null) {
+          if (this.loadFailure !== null && this.store.hostSwitchStatus(this.hostId, 'notifications') === '') {
             if (this.loadFailure.kind === 'older') {
               Row({ space: 10 }) {
                 YuyuIcon({ icon: 'info', iconSize: 18, tint: this.palette.ink3 });
@@ -187,7 +190,11 @@ export struct HostNotificationsSettingsPage {
             }
           }
 
-          if (this.loading && this.notifState() === undefined) {
+          if (this.store.hostSwitchStatus(this.hostId, 'notifications') !== '') {
+            Text(this.store.hostSwitchStatus(this.hostId, 'notifications'))
+              .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink2).width('100%')
+              .onClick((): void => { if (!this.loading && this.store.hostOnline(this.hostId)) void this.load(); });
+          } else if (this.loading && this.notifState() === undefined) {
             Row() {
               TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 20 });
             }.padding({ top: 32 }).justifyContent(FlexAlign.Center).width('100%');
@@ -212,13 +219,15 @@ export struct HostNotificationsSettingsPage {
                 .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontWeight(600)
                 .fontColor(this.palette.ink3).padding({ left: 4 });
               Column() {
-                ForEach(offeredNotificationKinds(this.notifState()!.choices), (kind: NotificationKindKey, idx: number) => {
+                ForEach(offeredNotificationKinds(this.notifState()!.choices, SUBSCRIPTION_DATES),
+                  (kind: NotificationKindKey, idx: number) => {
                   Column() {
                     if (idx > 0) Divider().color(this.palette.lineSubtle).margin({ left: 14 });
                     Row() {
                       Text(this.kindLabel(kind))
                         .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink).layoutWeight(1);
                       HostSwitch({
+                        label: this.kindLabel(kind),
                         usable: !this.loading && this.loadFailure === null && this.store.hostOnline(this.hostId),
                         on: isNotificationKindEnabled(this.notifState()!.choices, kind),
                         palette: this.palette,
@@ -228,7 +237,7 @@ export struct HostNotificationsSettingsPage {
                       });
                     }.padding({ left: 14, right: 14, top: 10, bottom: 10 }).width('100%');
                   }
-                }, (kind: NotificationKindKey): string => kind);
+                }, (kind: NotificationKindKey): string => this.hostId + '/' + this.strings.language + '/' + kind);
               }
               .borderRadius(14).backgroundColor(this.palette.card)
               .border({ width: 0.5, color: this.palette.line }).width('100%');

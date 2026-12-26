@@ -145,6 +145,7 @@ import {
   isRecord,
   type ConfiguredMcpServers,
 } from './configured-mcp'
+import { extractConfiguredServiceTier, matchingRelayConfig, userTier } from './configured-provider'
 import { estimateMcpServers, estimateSkills } from './context'
 import { codexLoginOutput } from './login'
 import { codexBrowserCallback } from './callback'
@@ -451,39 +452,6 @@ function sandboxMode(policy: SandboxPolicy): SandboxMode {
   if (policy.type === 'readOnly') return 'read-only'
   if (policy.type === 'dangerFullAccess') return 'danger-full-access'
   return 'workspace-write'
-}
-
-/**
- * Extracts the effective `service_tier` from `config/read`, honoring `projectTrusted` so
- * untrusted project layers cannot override the user's configured tier.
- */
-function extractConfiguredServiceTier(
-  response: ConfigReadResponse,
-  projectTrusted: boolean,
-): string | null {
-  const readTier = (value: unknown): string | null => {
-    if (!isRecord(value)) return null
-    const raw = typeof value.service_tier === 'string' ? value.service_tier : value.serviceTier
-    if (typeof raw !== 'string') return null
-    const trimmed = raw.trim()
-    return trimmed === '' ? null : trimmed
-  }
-  if (Array.isArray(response.layers) && response.layers.length > 0) {
-    let tier: string | null = null
-    let ignoredProjectTier = false
-    for (const layer of [...response.layers].reverse()) {
-      const layerTier = readTier(layer.config)
-      if (layerTier === null) continue
-      const active = projectTrusted || layer.name?.type !== 'project'
-      if (!active) {
-        ignoredProjectTier = true
-        continue
-      }
-      tier = layerTier
-    }
-    if (tier !== null || ignoredProjectTier) return tier
-  }
-  return readTier(response.config)
 }
 
 /**
@@ -1727,15 +1695,30 @@ export class CodexConnection implements AgentConnection {
     return [...new Set([...dirs, ...all.flat()])]
   }
 
-  private async readConfigForSession(cwd: string): Promise<ConfigReadResponse | null> {
+  private async readConfigForSession(
+    cwd: string,
+    optional = false,
+  ): Promise<ConfigReadResponse | null> {
+    const params = { includeLayers: true, cwd }
     try {
-      return await this.call<ConfigReadResponse>('config/read', {
-        includeLayers: true,
-        cwd,
-      })
+      if (!optional || !this.initialized) {
+        return await this.call<ConfigReadResponse>('config/read', params)
+      }
+      const abort = new AbortController()
+      const timer = setTimeout(() => abort.abort(), 5_000)
+      try {
+        return await this.rpc.request<ConfigReadResponse>(
+          'config/read',
+          params,
+          undefined,
+          abort.signal,
+        )
+      } finally {
+        clearTimeout(timer)
+      }
     } catch (error) {
       if (this.isClosed || (error instanceof AgentRequestError && error.kind === 'closed')) {
-        throw error
+        throw this.toError(error)
       }
       // Older Codex releases without `config/read` fall back cleanly.
       return null
@@ -1746,17 +1729,27 @@ export class CodexConnection implements AgentConnection {
     cwd: string,
     options: SessionOptions,
   ): Promise<{ mcp: ConfiguredMcpServers | null; response: ConfigReadResponse | null }> {
+    const managed = Boolean(options.providerLaunch?.codexThreadConfig)
+    const needsMcp =
+      (options.mcpServers?.length ?? 0) > 0 ||
+      (options.projectServers?.length ?? 0) > 0 ||
+      options.disableNativeComputerUse ||
+      options.leaveOwnOut
+    if (!needsMcp && !managed) return { mcp: null, response: null }
+    // Reading speed is optional. A slow isolation read must still disable local servers and plugins.
+    const response = await this.readConfigForSession(cwd, !needsMcp)
     if (
-      (options.mcpServers?.length ?? 0) === 0 &&
-      (options.projectServers?.length ?? 0) === 0 &&
-      !options.disableNativeComputerUse &&
-      !options.leaveOwnOut
+      managed &&
+      (options.leaveOwnOut || options.disableNativeComputerUse) &&
+      !isRecord(response?.config)
     ) {
-      return { mcp: null, response: null }
+      throw new AgentRequestError('agent_error', t('codex.unknownError'))
     }
-    const response = await this.readConfigForSession(cwd)
     return {
-      mcp: response ? extractConfiguredMcp(response, options.projectTrusted === true) : null,
+      mcp:
+        response && needsMcp
+          ? extractConfiguredMcp(response, options.projectTrusted === true)
+          : null,
       response,
     }
   }
@@ -1811,6 +1804,19 @@ export class CodexConnection implements AgentConnection {
     if (built.skills) this.skillLists.opened(record.id, cwd, options, built.skills, saved)
   }
 
+  private async relayServiceTier(options: SessionOptions, built: BuiltSessionConfig) {
+    const provider = options.providerLaunch?.codexThreadConfig
+    if (!provider || options.hidden !== undefined || !built.configResponse) {
+      return STANDARD_SERVICE_TIER
+    }
+    const choice =
+      options.initialServiceTier ??
+      extractConfiguredServiceTier(built.configResponse, options.projectTrusted === true)
+    if (!choice) return STANDARD_SERVICE_TIER
+    const model = findModel(await this.listModels(), provider.model)
+    return resolveServiceTier(choice === true ? 'fast' : choice, model) ?? STANDARD_SERVICE_TIER
+  }
+
   private async buildConfigOf(cwd: string, options: SessionOptions): Promise<BuiltSessionConfig> {
     const [folders, configured] = await Promise.all([
       this.trustRoots(cwd, options),
@@ -1822,12 +1828,16 @@ export class CodexConnection implements AgentConnection {
       const window = provider.window
         ? await this.windows.prepare(provider.model, provider.window)
         : undefined
-      const providerConfig = provider.config as Record<string, JsonValue>
+      const matched =
+        configured.response &&
+        matchingRelayConfig(configured.response, options.projectTrusted === true, provider)
+      const providerConfig = (matched ?? provider.config) as Record<string, JsonValue>
       return {
         config: { ...built.config, ...providerConfig, ...window?.config },
         window,
         dynamicMcpServers: built.dynamicMcpServers,
-        configResponse: configured.response,
+        // Only this relay can opt the managed thread into a more expensive native tier.
+        configResponse: matched ? configured.response : null,
       }
     }
     const explicitProvider = explicitCodexModelProvider(options)
@@ -2002,6 +2012,7 @@ export class CodexConnection implements AgentConnection {
     const explicitMode = explicitModeId ? modeOf(explicitModeId) : null
     const projectCwd = options.canonicalCwd ?? cwd
     const builtConfig = await this.buildSessionConfig(projectCwd, options)
+    const serviceTier = await this.relayServiceTier(options, builtConfig)
     const rawInitialModel =
       !codexProvider && typeof options.initialModel === 'string' ? options.initialModel.trim() : ''
     const initialModel =
@@ -2018,12 +2029,14 @@ export class CodexConnection implements AgentConnection {
             sandbox: sandboxMode(explicitMode.sandbox),
           }
         : {}),
-      config: builtConfig.config,
+      config: codexProvider
+        ? { ...builtConfig.config, service_tier: serviceTier }
+        : builtConfig.config,
       ...(codexProvider
         ? {
             modelProvider: codexProvider.modelProvider,
             model: codexProvider.model,
-            serviceTier: STANDARD_SERVICE_TIER,
+            serviceTier,
           }
         : {
             ...(explicitProvider ? { modelProvider: explicitProvider } : {}),
@@ -2034,7 +2047,7 @@ export class CodexConnection implements AgentConnection {
       experimentalRawEvents: false,
     })
     const effectiveResponse = codexProvider?.model
-      ? { ...response, model: codexProvider.model, serviceTier: STANDARD_SERVICE_TIER }
+      ? { ...response, model: codexProvider.model, serviceTier }
       : response
     const record = await this.record(
       response.thread.id,
@@ -2049,6 +2062,10 @@ export class CodexConnection implements AgentConnection {
         ),
       options.providerLaunch?.effortLevels,
     )
+    const automatic = options.initialServiceTier === undefined
+    if (codexProvider && automatic && serviceTier !== STANDARD_SERVICE_TIER) {
+      record.settings.inheritedServiceTier = true
+    }
     this.noteOpened(record, cwd, options, builtConfig, false)
     if (!codexProvider && !record.customProvider && effectiveResponse.serviceTier === null) {
       const configuredTier = await this.configuredServiceTierFallback(
@@ -2100,6 +2117,13 @@ export class CodexConnection implements AgentConnection {
     const mode = resolvedModeId ? modeOf(resolvedModeId) : null
     const projectCwd = options.canonicalCwd ?? cwd
     const builtConfig = await this.buildSessionConfig(projectCwd, options)
+    const speed = options.initialServiceTier
+    const serviceTier =
+      codexProvider && !hidden && speed !== undefined
+        ? userTier(speed, findModel(await this.listModels(), codexProvider.model))
+        : (options.followRelayTier ?? known?.inheritedServiceTier)
+          ? await this.relayServiceTier(options, builtConfig)
+          : STANDARD_SERVICE_TIER
     const resumeKnownModel =
       !codexProvider &&
       known?.model &&
@@ -2116,12 +2140,14 @@ export class CodexConnection implements AgentConnection {
             sandbox: sandboxMode(mode.sandbox),
           }
         : {}),
-      config: builtConfig.config,
+      config: codexProvider
+        ? { ...builtConfig.config, service_tier: serviceTier }
+        : builtConfig.config,
       ...(codexProvider
         ? {
             modelProvider: codexProvider.modelProvider,
             model: codexProvider.model,
-            serviceTier: STANDARD_SERVICE_TIER,
+            serviceTier,
           }
         : {
             ...(explicitProvider ? { modelProvider: explicitProvider } : {}),
@@ -2137,13 +2163,13 @@ export class CodexConnection implements AgentConnection {
         ? {
             ...resumedKnown,
             model: codexProvider.model || response.model,
-            serviceTier: null,
+            serviceTier: serviceTier === STANDARD_SERVICE_TIER ? null : serviceTier,
           }
         : resumedKnown && seen?.customProvider && !isCustomModelProvider(response.modelProvider)
           ? { ...resumedKnown, model: response.model }
           : resumedKnown
     const effectiveResponse = codexProvider?.model
-      ? { ...response, model: codexProvider.model, serviceTier: STANDARD_SERVICE_TIER }
+      ? { ...response, model: codexProvider.model, serviceTier }
       : response
     const record = await this.record(
       threadId,
@@ -2158,6 +2184,10 @@ export class CodexConnection implements AgentConnection {
         ),
       options.providerLaunch?.effortLevels,
     )
+    if (codexProvider) {
+      record.settings.inheritedServiceTier =
+        speed === undefined && serviceTier !== STANDARD_SERVICE_TIER
+    }
     this.noteOpened(record, cwd, options, builtConfig)
     if (
       !known &&

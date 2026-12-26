@@ -5558,8 +5558,9 @@ class HostModel(
         sessionId: String,
         entryId: String,
         remember: Boolean,
+        digest: String? = null,
     ): Result<Unit> = runCatching {
-        client.answerBotMemoryProposal(botId, sessionId, entryId, remember)
+        client.answerBotMemoryProposal(botId, sessionId, entryId, remember, digest)
         val remaining = hostCache.botMemoryProposals[botId].orEmpty()
             .filterNot { it.sessionId == sessionId && it.entryId == entryId }
         hostCache.loadBotMemoryProposals(botId, remaining)
