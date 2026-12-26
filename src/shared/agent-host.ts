@@ -3074,7 +3074,10 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   'projects.checkFolder': { params: { path: string; to: string }; result: ProjectFolderCheck }
   // Gives the project the folder `to`: waits for the work on this host to end, taking no new work,
   // then starts the host again with everything moved, or with everything as it was.
-  'projects.changeFolder': { params: { path: string; to: string }; result: ProjectFolderChange }
+  'projects.changeFolder': {
+    params: { path: string; to: string; mappedPath?: string }
+    result: ProjectFolderChange
+  }
   // The change under way on this host and how the last one ended.
   'projects.folderChange': { params: void; result: ProjectFolderChange }
   // Stops the wait; `cancelled` is false once the change is being made.
