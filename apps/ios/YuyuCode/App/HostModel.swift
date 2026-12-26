@@ -9,6 +9,7 @@ final class HostModel: Identifiable {
   /// The host as the lists show it, its name, system and version as it last said.
   private(set) var info: HostInfo
   let client: HostClient
+  let sharedUploads = SharedUploadQueue()
   /// How far this device's clock is from the host's, for the times that run since one it sent.
   var clock: HostClock { client.clock }
   /// The sessions the host's clock was asked of since it connected.
@@ -64,6 +65,8 @@ final class HostModel: Identifiable {
   private(set) var tasks: [String: TaskSummary] = [:]
   /// The host's Bots, dispatch requests, and installed plugin Bot channels; empty on older hosts.
   private(set) var bots: [BotView] = []
+  /// A real empty "main" can disappear from the cache before its archive or delete is confirmed.
+  var removingEmptyMainChats = Set<String>()
   /// Each Bot observed on its own so views reading `bot(_:)` redraw only when that Bot changes.
   @ObservationIgnored private let botById = ObservedByKey<String, BotView>()
   /// Last published Bot snapshot by id, used to diff changed Bots into `botById`.

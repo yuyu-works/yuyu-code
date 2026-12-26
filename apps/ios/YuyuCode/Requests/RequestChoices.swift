@@ -496,7 +496,9 @@ extension OpenRequest {
       case .roleEdit: return Text("Update role for \(bold(name))")
       }
     case .botTargetAccess(let e):
-      if e.unregisterProjectOnly { return Text(verbatim: BotTargetAccessCopy.removalTitle) }
+      if e.unregisterProjectOnly {
+        return Text(verbatim: BotTargetAccessCopy.removalTitle(count: e.availableProjects.count))
+      }
       if let handoff = e.handoff {
         return Text("Hand this job to \(bold(BotTargetAccessCopy.handoffBotLabel(handoff)))", tableName: "Yuyu")
       }

@@ -26,9 +26,15 @@ struct BotChatTarget {
   }
 
   /// Recheck the last empty slot after every preceding change, including a change of main chat.
-  func remove(permanently: Bool, in app: AppModel) async throws -> BotView? {
+  func remove(permanently: Bool, in app: AppModel) async throws -> (BotView, String)? {
     guard let live = current, live.canRemove, permanently || !live.chat.archived else { return nil }
     let target = BotFirstMessageTarget(hostId: host.id, botId: bot.id, chatId: chat.id)
+    // While the host is deciding, the switcher and Home must not mistake this draft for a
+    // share received before the first snapshot. Both use the same "main" key.
+    let removingMain = chat.id == "main" && chat.sessionId == nil
+    if removingMain, !host.removingEmptyMainChats.insert(bot.id).inserted { return nil }
+    defer { if removingMain { host.removingEmptyMainChats.remove(bot.id) } }
+    var draftKey = target.draftKey
     let updated: BotView
     if permanently {
       updated = try await host.deleteBotChat(botId: bot.id, chatId: chat.id)
@@ -41,9 +47,17 @@ struct BotChatTarget {
       {
         return nil
       }
+      if removingMain, updated.chat(id: chat.id) == nil {
+        // Reserve the old draft for Undo even if a new default appears before the user taps it.
+        draftKey += "/undo/\(UUID().uuidString)"
+        if let draft = app.draftStore.draft(target.draftKey, on: host.id) {
+          app.draftStore.save(draft, for: draftKey, on: host.id, immediate: true)
+          app.draftStore.removeMovedDraft(target.draftKey, on: host.id)
+        }
+      }
     }
     NotificationCenter.default.post(name: .botChatRemoved, object: target)
-    return updated
+    return (updated, draftKey)
   }
 
   private func dropFirstDraft(for target: BotFirstMessageTarget, in app: AppModel) {
@@ -138,7 +152,7 @@ struct BotChatTarget {
     let wasMain = live.bot.isDefaultChat(live.chat)
     let title = live.title
     run(on: live.host) {
-      guard let updated = try await live.remove(permanently: permanently, in: app) else { return }
+      guard let (updated, draftKey) = try await live.remove(permanently: permanently, in: app) else { return }
       let message: String
       if wasMain, let next = updated.defaultChat, next.sessionId != nil {
         let name = BotDisplay.chatTitle(next, bot: updated, on: live.host)
@@ -150,7 +164,7 @@ struct BotChatTarget {
         message = permanently ? String(localized: "Deleted “\(title)”") : String(localized: "Archived “\(title)”")
       }
       if !permanently {
-        let undo = UndoArchive(live.chat, after: updated)
+        let undo = UndoArchive(live.chat, after: updated, draftKey: draftKey)
         Self.archived([undo], of: live.item, message: message, in: app)
       } else {
         app.toast = Toast(message: message, action: String(localized: "OK")) {}
@@ -160,12 +174,12 @@ struct BotChatTarget {
 
   private enum UndoArchive {
     case restore(String)
-    case reopen(BotChat)
+    case reopen(BotChat, draftKey: String)
 
-    init(_ chat: BotChat, after reply: BotView) {
+    init(_ chat: BotChat, after reply: BotView, draftKey: String) {
       // The computer removes unused slots instead of keeping them in the archive.
       if chat.sessionId == nil, chat.kind != .channel, reply.chat(id: chat.id) == nil {
-        self = .reopen(chat)
+        self = .reopen(chat, draftKey: draftKey)
       } else {
         self = .restore(chat.id)
       }
@@ -178,20 +192,19 @@ struct BotChatTarget {
       switch self {
       case .restore(let id):
         _ = try await host.restoreBotChat(botId: botId, chatId: id)
-      case .reopen(let chat):
-        let source = BotFirstMessageTarget(hostId: host.id, botId: botId, chatId: chat.id)
+      case .reopen(let chat, let draftKey):
         let result = try await host.newBotChat(botId)
         // A new chat request can return somebody else's existing empty chat. Never write over it.
         guard before.chat(id: result.chatId) == nil, let slot = host.bot(botId)?.chat(id: result.chatId),
           slot.sessionId == nil, !slot.archived, slot.title.isEmpty
         else { return false }
         let next = BotFirstMessageTarget(hostId: host.id, botId: botId, chatId: slot.id)
-        if source != next, let draft = drafts.draft(source.draftKey, on: host.id) {
+        if draftKey != next.draftKey, let draft = drafts.draft(draftKey, on: host.id) {
           guard drafts.draft(next.draftKey, on: host.id) == nil else { return false }
           await drafts.saveAndFlush(draft, for: next.draftKey, on: host.id)
           guard drafts.draft(next.draftKey, on: host.id) == draft else { return false }
-          if drafts.draft(source.draftKey, on: host.id) == draft {
-            drafts.remove(source.draftKey, on: host.id)
+          if drafts.draft(draftKey, on: host.id) == draft {
+            drafts.removeMovedDraft(draftKey, on: host.id)
           }
         }
         if !chat.title.isEmpty, host.bot(botId)?.chat(id: slot.id) == slot {
@@ -303,12 +316,12 @@ extension BotChatActions {
           case .restore:
             _ = try await item.host.restoreBotChat(botId: item.bot.id, chatId: chat.id)
           case .archive, .delete:
-            guard let updated = try await target.remove(permanently: operation == .delete, in: app) else {
+            guard let (updated, draftKey) = try await target.remove(permanently: operation == .delete, in: app) else {
               failed.insert(chat.id)
               continue
             }
             if target.bot.isDefaultChat(chat) { movedMain = true }
-            if operation == .archive { undo.append(UndoArchive(chat, after: updated)) }
+            if operation == .archive { undo.append(UndoArchive(chat, after: updated, draftKey: draftKey)) }
           }
         } catch {
           failed.insert(chat.id)
