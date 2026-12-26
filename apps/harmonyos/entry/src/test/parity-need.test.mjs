@@ -265,3 +265,23 @@ test('unrelated store updates preserve overview cards and a change in one result
   assert.doesNotMatch(textOn(page), /Updated decision/);
   assert.equal(tap('Another decision'), before[4]);
 });
+
+test('identical updates keep the same overview and only a changed detail replaces its row key', () => {
+  const other = { ...finished, key: 'other', title: 'Another decision' };
+  const { page, store } = fixture({}, { sessions: [session], overviewResolvedRecords: [finished, other] });
+  const keys = () => new Map(page.view.days[0].items.map(item => [item.key, page.lineKey(item)]));
+  const original = page.view;
+  const before = keys();
+  page.update();
+  page.update();
+  assert.deepEqual(keys(), before);
+  assert.ok(page.view === original, 'unchanged content should not replace the view');
+
+  store.overviewResolvedRecords = [{ ...finished, answerLabel: 'Revised outcome' }, other];
+  page.update();
+  const after = keys();
+  assert.equal(after.size, 2);
+  assert.notEqual(after.get('blk:finished'), before.get('blk:finished'));
+  assert.equal(after.get('blk:other'), before.get('blk:other'));
+  assert.match(textOn(page), /Revised outcome/);
+});

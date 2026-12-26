@@ -123,11 +123,12 @@ export struct YuyuNeedPage {
   }
 
   private update(): void {
-    this.view = this.read();
+    const next = this.read();
+    if (JSON.stringify(next) !== JSON.stringify(this.view)) this.view = next;
   }
 
-  private lineKey(row: NeedLine): string {
-    return JSON.stringify([needKey(row), row.title, row.detail]);
+  private lineKey(row: NeedLine, state: string = ''): string {
+    return JSON.stringify([needKey(row), row.title, row.detail, state]);
   }
 
   // The outer ForEach retains its first day object. Look up the current children
@@ -286,7 +287,7 @@ export struct YuyuNeedPage {
     ForEach(paused ? this.view.paused : this.view.running, (row: NeedJob) => {
       this.Line(row.state === 'running' ? 'play' : 'pause', row.title, row.detail, false,
         (): void => this.onOpenJob(row.hostId, row.key));
-    }, (row: NeedJob): string => this.lineKey(row));
+    }, (row: NeedJob): string => this.lineKey(row, row.state));
   }
 
   @Builder
@@ -318,7 +319,7 @@ export struct YuyuNeedPage {
       ForEach(this.dayItems(day.key), (row: NeedDone) => {
         this.Line('check', row.title, row.detail, false, (): void => this.onOpenDone(row.hostId, row.key));
       }, (row: NeedDone): string => this.lineKey(row));
-    }, (day: OverviewDoneDayGroup<NeedDone>): string => JSON.stringify([day.key, day.kind, day.dayStartMs]));
+    }, (day: OverviewDoneDayGroup<NeedDone>): string => day.key);
   }
 
   build() {
