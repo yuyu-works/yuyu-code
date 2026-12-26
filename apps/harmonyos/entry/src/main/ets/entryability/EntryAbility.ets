@@ -156,7 +156,7 @@ export default class EntryAbility extends UIAbility {
         showAppToast(voiceVault.needsRemoval ? copy.clearError : copy.readError);
       }
       accountAvatarStore.onAccountState(state);
-      observeCardAccount(this.context.filesDir, accountScopeKey(), state);
+      observeCardAccount(this.context.filesDir, accountScopeKey(), state, this.context.config?.fontSizeScale);
     });
     initializeDrafts(this.context);
     initializeOfflineShares(this.context);
@@ -589,7 +589,7 @@ export default class EntryAbility extends UIAbility {
     if (shortcut !== undefined) {
       parsed = typeof shortcut === 'string' ? parseIconShortcut(shortcut) : null;
       if (parsed === null) return;
-    } else if (!uri && (extraParams['sessionCardId'] || extraParams['params'])) {
+    } else if (!uri && (extraParams['sessionCardId'] || extraParams['homeCard'] || extraParams['params'])) {
       parsed = sessionCardFeed.link(extraParams);
     }
     if (parsed === null) {

@@ -223,6 +223,13 @@ function externalSnapshot(value: Object | null, host: UsageHost): ExternalSnapsh
   return { readings, updatedAt: numeric(raw.updatedAt) };
 }
 
+// Read the same host report as Usage without starting a page refresh or spending a reset.
+export function reportedPlans(id: string, reply: Object | null): UsageLimitsCards {
+  const host: UsageLimitsHost = { id, name: '', connected: true,
+    agents: list(reply).map(value => agentStatus(value, SUBSCRIPTION_DATES)) };
+  return usageLimitsCards([host]);
+}
+
 /** Snapshots survive page/filter changes, while unpair invalidates pending responses. */
 export class UsageLimitsFeed {
   private accounts: ExternalQuotaAccounts = new ExternalQuotaAccounts();
