@@ -292,8 +292,6 @@ export const HOST_MESSAGES: Map<string, HostMessageWords> = new Map<string, Host
   ["name_too_long", { en: "{{label}}.name cannot exceed {{max}} characters.", zh: "{{label}}.name 不能超过 {{max}} 个字符。" }],
   ["not_list", { en: "Scripts must be a list.", zh: "脚本必须是列表。" }],
   ["not_object", { en: "{{label}} must be an object.", zh: "{{label}} 必须是对象。" }],
-  ["notice.accountAutoSwitchFailed.description", { en: "Automatic switch from {{from}} to {{to}} failed: {{detail}}", zh: "从 {{from}} 切换至 {{to}} 失败：{{detail}}" }],
-  ["notice.accountAutoSwitchFailed.title", { en: "Could not switch to backup account {{to}}", zh: "未能自动切换至备用账号 {{to}}" }],
   ["notice.archivedByAgent", { en: "{{agent}} archived this session", zh: "{{agent}} 已归档此会话" }],
   ["notice.backgroundEnded", { en: "Background task ended", zh: "后台任务结束" }],
   ["notice.backgroundWork", { en: "background work", zh: "后台任务" }],
