@@ -354,6 +354,9 @@ const settled = () => new Promise((resolve) => setTimeout(resolve, 60))
 
 type Host = Awaited<ReturnType<typeof setup>>
 
+/** The chat's last message came to nothing. */
+const failed = (h: Host) => vi.waitFor(() => expect(h.sessions.summary(CHAT).error).toBeTruthy())
+
 const command = (h: Host) => h.ask('execute', 'npm publish')
 const approved = (asked: { told: unknown }) =>
   vi.waitFor(() => expect(asked.told).toEqual({ optionId: 'once' }))
@@ -433,7 +436,7 @@ describe('a turn someone outside starts', () => {
     const h = await setup()
     h.agent.refuses = [ASK]
     await h.hear('Ship it', 'ask')
-    await vi.waitFor(() => expect(h.sessions.summary(CHAT).error).not.toBeNull())
+    await failed(h)
     expect(h.agent.prompts).toEqual([])
   })
 
@@ -1033,8 +1036,6 @@ describe('a stricter mode the agent stays out of', () => {
     (await h.sessions.snapshot(CHAT)).entries.flatMap((entry) =>
       entry.kind === 'notice' ? [entry.titleTemplate?.key] : [],
     )
-  const failed = (h: Host) =>
-    vi.waitFor(() => expect(h.sessions.summary(CHAT).error).not.toBeNull())
 
   it.each([
     ['claude-code', 'acceptEdits', ASK, 'refuses'],
@@ -1282,7 +1283,7 @@ describe('a level the owner sets while the agent still takes another setting', (
     h.agent.ignores = [ASK]
     await h.sessions.setBotChatLevel(CHAT, 'read')
     await h.type('Go on').catch(() => {})
-    await vi.waitFor(() => expect(h.sessions.summary(CHAT).error).not.toBeNull())
+    await failed(h)
     expect(h.agent.prompts).toEqual([])
     h.agent.ignores = []
     await h.type('And now?')
