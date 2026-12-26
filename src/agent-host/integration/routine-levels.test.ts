@@ -1111,6 +1111,18 @@ describe('Bot Routine permissions after an Overview answer (#1361)', () => {
     expect(await approval(next)).toBe('asked')
   })
 
+  it('rechecks a grant withdrawn while the agent switches to Full access', async () => {
+    const { h, routineId, sessionId, answer, approval } = await scheduled(false, false)
+    await h.window.request('routines.update', { routineId, changes: { botFullAccess: true } })
+    const live = h.inside.sessions.live.get(sessionId)!
+    vi.spyOn(h.bots, 'routineGrantLevel').mockImplementation(async () => {
+      const mode = live.thread.session.config.find((o) => o.category === 'mode')
+      return mode?.value === 'workspace-write' ? 'full' : null
+    })
+    expect(await answer(h)).toEqual({ sandbox: 'readOnly', mode: 'read-only' })
+    expect(await approval(h)).toBe('asked')
+  })
+
   it('keeps a one-run limit even if the saved Routine still has Full access', async () => {
     const folder = await keptFolder()
     const h = await startHost(folder)

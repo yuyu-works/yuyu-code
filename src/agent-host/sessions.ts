@@ -33114,9 +33114,18 @@ export class SessionManager {
           }
           connection = live.connection ?? connection
         }
-        if (managedRun(live.record) && live.routineTurnEnded && !live.outsideTurn) {
+        if (
+          managedRun(live.record) &&
+          live.routineTurnEnded &&
+          !live.outsideTurn &&
+          !live.botTurn
+        ) {
           await this.restoreRoutine(live, true)
           if (cancelledBeforePrompt()) return
+          if (leaveIfWidened()) {
+            await this.runningTurns.kept()
+            return
+          }
           connection = live.connection ?? connection
         }
         const runtimeConnection = this.deps.agents.runtime(expectedAgentId)?.connection
@@ -39125,28 +39134,43 @@ export class SessionManager {
   /** Recheck even a warm run: the grant may have changed while the answer waited. */
   private async restoreRoutine(live: Live, beforePrompt = false): Promise<void> {
     const { record } = live
-    const access = await this.currentRunAccess(record, live.thread.session.config)
-    if (!managedRun(record) || this.live.get(live.id) !== live || live.outsideTurn) return
-    restoreRunAccess(live, access)
-    const config = live.thread.session.config
-    if (!beforePrompt) {
-      live.thread.session.config = runConfig(config, access.mode)
-      return
-    }
-    const option = config.find((o) => o.category === 'mode' && o.type === 'select')
-    if (!option || access.mode === null || option.value === access.mode) return
-    await this.setConfigOptionInternal(live.id, option.id, access.mode, {
-      remember: false,
-      fromBotLevel: true,
-      beforePrompt: true,
-    })
-    const actual = live.thread.session.config.find((o) => o.id === option.id)
-    if (actual?.value !== access.mode || actual.pending) {
-      throw new HostError(
-        'restricted',
-        t('routines.modeFailed', { agent: this.deps.agents.name(record.agentId) }),
+    // A grant can change while the agent sets its mode. Allow one correction, then stop.
+    for (let changes = 0; changes <= 2; changes++) {
+      const setting = beforePrompt && this.changing(live)
+      if (setting) await setting
+      const access = await this.currentRunAccess(record, live.thread.session.config)
+      if (
+        !managedRun(record) ||
+        this.live.get(live.id) !== live ||
+        live.outsideTurn ||
+        live.botTurn
       )
+        return
+      const config = live.thread.session.config
+      restoreRunAccess(live, access)
+      if (!beforePrompt) {
+        live.thread.session.config = runConfig(config, access.mode)
+        return
+      }
+      const option = config.find((o) => o.category === 'mode' && o.type === 'select')
+      if (option?.pending) break
+      if (!option || access.mode === null) {
+        if (access.policy?.level !== 'full-access' && this.surfaceAccessOf(live.id).fullAccess)
+          break
+        return
+      }
+      if (option.value === access.mode) return
+      if (changes === 2) break
+      await this.setConfigOptionInternal(live.id, option.id, access.mode, {
+        remember: false,
+        fromBotLevel: true,
+        beforePrompt: true,
+      })
     }
+    throw new HostError(
+      'restricted',
+      t('routines.modeFailed', { agent: this.deps.agents.name(record.agentId) }),
+    )
   }
 
   /**
