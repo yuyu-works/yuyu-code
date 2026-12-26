@@ -8,7 +8,11 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.SystemClock
+import android.util.Log
+import com.anzhiyu.yuyucode.kit.remote.RdDesktopTrace
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.activity.compose.BackHandler
@@ -228,6 +232,11 @@ fun RemoteDesktopScreen(
             },
             onToast = { message -> app.showToast(message) },
             confirmRdRelay = confirmNode,
+            newTrace = { automatic ->
+                RdDesktopTrace(automatic, desktopNetwork(context), SystemClock::elapsedRealtime) { line ->
+                    Log.i("RemoteDesktop", line)
+                }
+            },
             phoneClipboard = AndroidPhoneClipboard(context.applicationContext),
         )
     }
@@ -830,6 +839,19 @@ private fun RemoteDesktopPicture(
         RemoteDesktopCursorOverlay(viewport = shown, videoRect = videoRect, shape = session.cursorShape)
     }
 }
+
+private fun desktopNetwork(context: Context): RdDesktopTrace.Network = runCatching {
+    val manager = context.getSystemService(ConnectivityManager::class.java) ?: return@runCatching RdDesktopTrace.Network.UNKNOWN
+    val network = manager.activeNetwork ?: return@runCatching RdDesktopTrace.Network.UNKNOWN
+    val caps = manager.getNetworkCapabilities(network) ?: return@runCatching RdDesktopTrace.Network.UNKNOWN
+    when {
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> RdDesktopTrace.Network.VPN
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> RdDesktopTrace.Network.WIFI
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> RdDesktopTrace.Network.CELLULAR
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> RdDesktopTrace.Network.ETHERNET
+        else -> RdDesktopTrace.Network.OTHER
+    }
+}.getOrDefault(RdDesktopTrace.Network.UNKNOWN)
 
 /** How this device last used Remote Desktop. It is remembered here and nowhere else. */
 internal class RemoteDesktopPrefs(private val prefs: SharedPreferences, private val tablet: Boolean) {

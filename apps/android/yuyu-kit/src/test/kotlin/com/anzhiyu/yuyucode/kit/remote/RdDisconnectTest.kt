@@ -40,6 +40,19 @@ class RdDisconnectTest {
         }
     }
 
+    @Test fun permissionLossAndUnpairingOutrankATransportDrop() = runBlocking {
+        for (denial in listOf(
+            HostRpcException("permission_denied", ""),
+            HostRpcException("unauthorized", ""),
+            HostRpcException("unavailable", "", reason = "removed"),
+            HostRpcException("unavailable", "", reason = "permission_lost"),
+            HostRpcException("unavailable", "", reason = "other_account"),
+        )) {
+            val end = desktopStreamEnd(denial, null, false, true) { error("Must not probe") }
+            assertFalse(end.transportDropped)
+        }
+    }
+
     @Test fun onlyAnAutomaticReturnToACapableHostNamesThePreviousViewer() {
         val request = RemoteDesktopBinaryOpenParams(takeOver = true, replaces = "rd_previous")
         val modern = RemoteDesktopBinarySession.buildControlMeta("rd_now", request.forHost(true))

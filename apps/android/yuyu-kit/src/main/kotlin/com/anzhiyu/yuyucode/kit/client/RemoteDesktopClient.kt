@@ -58,10 +58,11 @@ class RemoteDesktopClient(
         displayIndex: Int? = null,
         mapPrimaryModifier: Boolean = false,
         localCursor: Boolean? = null,
+        replaces: String? = null,
     ): RemoteDesktopOpenResult {
         val params = buildJsonObject {
             put("mode", mode.rawValue)
-            put("takeOver", takeOver)
+            if (replaces != null) put("replaces", replaces) else put("takeOver", takeOver)
             put("quality", quality.rawValue)
             put("codec", codec.rawValue)
             if (displayIndex != null) put("displayIndex", displayIndex)

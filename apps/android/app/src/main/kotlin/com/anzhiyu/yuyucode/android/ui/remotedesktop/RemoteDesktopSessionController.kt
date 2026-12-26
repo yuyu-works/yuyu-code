@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.emptyFlow
 import com.anzhiyu.yuyucode.kit.remote.RdNodeRef
+import com.anzhiyu.yuyucode.kit.remote.RdDesktopTrace
 import com.anzhiyu.yuyucode.android.ui.remotedesktop.RemoteDesktopReconnect.Ending
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -266,7 +267,7 @@ private class RealRemoteDesktopRemoteTransport(
 /**
  * Owns the Remote Desktop binary Data Lane (`rd/control` + `rd/video`), non-official-only legacy
  * RPC fallback, immediate monotonic receive-ack backpressure, frame-coalesced fire-and-forget
- * input, E2E RTT pinging, P2P auto-reconnection, lifecycle pause/resume, and MediaCodec decoder.
+ * input, E2E RTT pinging, desktop auto-reconnection, lifecycle pause/resume, and MediaCodec decoder.
  */
 internal class RemoteDesktopSessionController(
     private val host: HostModel,
@@ -280,6 +281,7 @@ internal class RemoteDesktopSessionController(
     private val elapsedRealtimeMs: () -> Long = { SystemClock.elapsedRealtime() },
     private val elapsedRealtimeNanos: () -> Long = { SystemClock.elapsedRealtimeNanos() },
     decoderExecutor: DecoderExecutor? = null,
+    private val newTrace: (Boolean) -> RdDesktopTrace? = { null },
 ) {
     private val postToMain: (() -> Unit) -> Unit = mainExecutor ?: run {
         val handler = Handler(Looper.getMainLooper())
@@ -296,6 +298,7 @@ internal class RemoteDesktopSessionController(
     private var lastRoute: RemoteDesktopRouteKind? = null
     private var lastNode: RdNodeRef? = null
     private var stopped: Boolean = false
+    private var trace: RdDesktopTrace? = null
     private var currentPicture = false
     private val claim = RemoteDesktopControlClaim()
     private var changes: Job? = null
@@ -410,6 +413,7 @@ internal class RemoteDesktopSessionController(
         if (stopped || _uiState.value.phase !is RemoteDesktopSessionUiState.Phase.Live) return
         if (!currentPicture) {
             currentPicture = true
+            trace?.finish(RdDesktopTrace.Result.PICTURE)
             retry.pictureCame()
             cancelFirstFrameWatchdog()
         }
@@ -746,6 +750,7 @@ internal class RemoteDesktopSessionController(
         val returning = automatic && lastRoute != null
         if (automatic) claim.left(binarySession?.viewerToReplace)
         tearDownSession(closeRemoteViewer = true, resetPhase = false)
+        trace = newTrace(automatic)
         currentPicture = false
         wasActiveOrConnectingBeforePause = pausedByLifecycle
 
@@ -795,6 +800,7 @@ internal class RemoteDesktopSessionController(
             replaces = claim.replaces.takeIf { automatic },
             lastNode = lastNode,
             lastRoute = lastRoute,
+            trace = trace,
             takeOver = false,
             quality = current.quality,
             codec = preferredCodec,
@@ -859,6 +865,7 @@ internal class RemoteDesktopSessionController(
                             }
                             RemoteDesktopBinaryInbound.Phase.LIVE -> {
                                 val liveRoute = event.routeKind ?: _uiState.value.routeKind
+                                trace?.route(liveRoute)
                                 lastRoute = liveRoute
                                 lastNode = session.node
                                 if (pausedByLifecycle) {
@@ -924,7 +931,7 @@ internal class RemoteDesktopSessionController(
                         }
                         if (binarySession === session) binarySession = null
                         session.close()
-                        startLegacyRpcSession(gen = gen, routeKind = event.routeKind)
+                        startLegacyRpcSession(gen = gen, routeKind = event.routeKind, replaces = event.replaces)
                         return@launch
                     }
 
@@ -935,6 +942,7 @@ internal class RemoteDesktopSessionController(
                     }
 
                     is RemoteDesktopBinaryInbound.Error -> {
+                        trace?.finish(RdDesktopTrace.Result.FAILED, event.error)
                         if (event.error.reason == "rd_owner_disconnected") {
                             enterClosed("rd_owner_disconnected")
                             return@launch
@@ -953,6 +961,7 @@ internal class RemoteDesktopSessionController(
                     }
 
                     is RemoteDesktopBinaryInbound.Closed -> {
+                        trace?.finish(if (event.transportDropped) RdDesktopTrace.Result.DISCONNECTED else RdDesktopTrace.Result.REFUSED)
                         val why = RemoteDesktopReconnect.closed(event.reason, event.transportDropped, event.routeKind != null)
                         if (!follow(why)) enterClosed(event.reason ?: "host_disconnected")
                         return@launch
@@ -975,6 +984,7 @@ internal class RemoteDesktopSessionController(
         if (stopped || generation != gen) return
         when (message) {
             is RemoteDesktopHostToViewerControl.SessionReady -> {
+                trace?.step(RdDesktopTrace.Stage.READY)
                 if (claim.granted(message.mode ?: claim.mode, message.activeController?.viewerId, binarySession?.replacing == true)) {
                     binarySession?.send(RemoteDesktopViewerToHostControl.SessionTakeOver)
                 }
@@ -1044,6 +1054,7 @@ internal class RemoteDesktopSessionController(
             }
 
             is RemoteDesktopHostToViewerControl.SessionClosed -> {
+                trace?.finish(RdDesktopTrace.Result.REFUSED)
                 if (!follow(RemoteDesktopReconnect.closed(message.reason, false, true))) enterClosed(message.reason)
             }
 
@@ -1131,7 +1142,7 @@ internal class RemoteDesktopSessionController(
         }
     }
 
-    private fun startLegacyRpcSession(gen: Int, routeKind: RemoteDesktopRouteKind) {
+    private fun startLegacyRpcSession(gen: Int, routeKind: RemoteDesktopRouteKind, replaces: String? = null) {
         val remote = remoteTransport
         if (remote?.isOnBlockedRdRelay() == true) {
             enterRestricted(
@@ -1141,9 +1152,11 @@ internal class RemoteDesktopSessionController(
         }
 
         usingLegacyRpc = true
+        trace?.step(RdDesktopTrace.Stage.RPC)
+        trace?.route(routeKind)
         _uiState.update {
             it.copy(
-                phase = RemoteDesktopSessionUiState.Phase.Connecting,
+                phase = if (it.reconnecting) RemoteDesktopSessionUiState.Phase.Reconnecting else RemoteDesktopSessionUiState.Phase.Connecting,
                 routeKind = routeKind,
                 isBinaryDataLane = false,
             )
@@ -1259,6 +1272,7 @@ internal class RemoteDesktopSessionController(
             val result = runCatching {
                 host.remoteDesktop.open(
                     mode = claim.mode,
+                    replaces = replaces,
                     takeOver = false,
                     quality = cur.quality,
                     codec = preferredCodec,
@@ -1274,6 +1288,7 @@ internal class RemoteDesktopSessionController(
                     withContext(NonCancellable) { runCatching { host.remoteDesktop.close(opened.viewerId) } }
                     return@onSuccess
                 }
+                trace?.step(RdDesktopTrace.Stage.READY)
                 lastRoute = routeKind
                 claim.granted(opened.mode, null, false)
                 resolvedViewerId = opened.viewerId
@@ -1313,6 +1328,11 @@ internal class RemoteDesktopSessionController(
                 resolvedViewerId = null
                 eventJob.cancel()
                 if (stopped || generation != gen || err is CancellationException) return@onFailure
+                trace?.finish(RdDesktopTrace.Result.FAILED, err as? HostRpcException)
+                if (err is HostRpcException && err.reason == "rd_owner_disconnected") {
+                    enterClosed("rd_owner_disconnected")
+                    return@onFailure
+                }
                 val retryable = err !is HostRpcException || isRetryableTransientError(err)
                 if (retryable && follow(Ending.MISSED)) return@onFailure
                 if (err is HostRpcException && err.isOfficialRelayRestricted) {
@@ -1334,7 +1354,7 @@ internal class RemoteDesktopSessionController(
             if (remoteTransport?.allowed(lastRoute) == false) return false
             retry.stop()
         } else if (!retry.ended(ending)) return false
-        claim.left(binarySession?.viewerToReplace)
+        claim.left(if (usingLegacyRpc) _uiState.value.viewerId else binarySession?.viewerToReplace)
         tearDownSession(closeRemoteViewer = true, resetPhase = false)
         if (!pausedByLifecycle) {
             _uiState.update {
@@ -1393,6 +1413,7 @@ internal class RemoteDesktopSessionController(
             if (!awaitingFirstFrame(gen)) return@launch
             // The keyframe requests brought no picture: end with a reason rather than wait on.
             watchdogJob = null
+            trace?.finish(RdDesktopTrace.Result.TIMEOUT)
             if (follow(Ending.MISSED)) return@launch
             generation++
             clearLifecycleAndReconnectState()
@@ -1622,6 +1643,8 @@ internal class RemoteDesktopSessionController(
     }
 
     private fun tearDownSession(closeRemoteViewer: Boolean, resetPhase: Boolean) {
+        trace?.finish(RdDesktopTrace.Result.CANCELLED)
+        trace = null
         sessionJob?.cancel()
         sessionJob = null
         statusJob?.cancel()
@@ -1710,6 +1733,8 @@ internal class RemoteDesktopSessionController(
             "kicked_by_owner",
             "removed",
             "other_account",
+            "remote_off",
+            "rd_owner_disconnected",
             "official_relay_restricted",
             "main_relay_restricted",
         )

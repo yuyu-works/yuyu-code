@@ -307,6 +307,62 @@ class RemoteDesktopSessionControllerTest {
     }
 
     @Test
+    fun `leaving the viewer cancels a scheduled return`() = runTest {
+        val h = createHarness()
+        try {
+            h.controller.start()
+            runCurrent()
+            val sessions = requireNotNull(h.transport).openedSessions
+            bringToLive(sessions.single(), RemoteDesktopRouteKind.DIRECT)
+            h.controller.pictureCame()
+            sessions.single().emit(RemoteDesktopBinaryInbound.Closed(null, true, RemoteDesktopRouteKind.DIRECT))
+            runCurrent()
+            assertEquals(2, sessions.size)
+            sessions.last().emit(RemoteDesktopBinaryInbound.Error(HostRpcException("timeout", "")))
+            runCurrent()
+            h.controller.closeAndRelease()
+            advanceTimeBy(60_000)
+            assertEquals(2, sessions.size)
+        } finally {
+            h.tearDown()
+        }
+    }
+
+    @Test
+    fun `a modern computer still enforces the old viewer after RPC fallback`() = runTest {
+        var asked: JsonObject? = null
+        val channel = FakeHostChannel().handle("remoteDesktop.open") { _, params ->
+            asked = params
+            throw HostRpcException("forbidden", "", reason = "rd_owner_disconnected")
+        }
+        val h = createHarness(channel = channel)
+        try {
+            h.controller.start()
+            runCurrent()
+            val sessions = requireNotNull(h.transport).openedSessions
+            val first = sessions.single()
+            bringToLive(first, RemoteDesktopRouteKind.DIRECT)
+            h.controller.pictureCame()
+            first.emit(RemoteDesktopBinaryInbound.Control(
+                RemoteDesktopHostToViewerControl.ModeChanged(first.viewerId, RemoteDesktopMode.VIEW, null),
+            ))
+            first.emit(RemoteDesktopBinaryInbound.Closed(null, true, RemoteDesktopRouteKind.DIRECT))
+            runCurrent()
+            val next = sessions.last()
+            next.emit(RemoteDesktopBinaryInbound.FallbackRpc(RemoteDesktopRouteKind.DIRECT, next.openParams.replaces))
+            runCurrent()
+            assertEquals(JsonPrimitive(first.viewerId), asked?.get("replaces"))
+            assertEquals(JsonPrimitive("view"), asked?.get("mode"))
+            assertNull(asked?.get("takeOver"))
+            assertEquals(RemoteDesktopSessionUiState.Phase.Closed("rd_owner_disconnected"), h.controller.uiState.value.phase)
+            advanceTimeBy(60_000)
+            assertEquals(2, sessions.size)
+        } finally {
+            h.tearDown()
+        }
+    }
+
+    @Test
     fun `a host status clears the controlling device once that device has left`() = runTest {
         val h = createHarness()
         try {

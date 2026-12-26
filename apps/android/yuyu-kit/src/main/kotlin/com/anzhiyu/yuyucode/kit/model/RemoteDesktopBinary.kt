@@ -30,6 +30,7 @@ import com.anzhiyu.yuyucode.kit.remote.DataLaneRelayPolicy
 import com.anzhiyu.yuyucode.kit.remote.DataLaneRouteKind
 import com.anzhiyu.yuyucode.kit.remote.RdRelayRequest
 import com.anzhiyu.yuyucode.kit.remote.RdNodeRef
+import com.anzhiyu.yuyucode.kit.remote.RdDesktopTrace
 import com.anzhiyu.yuyucode.kit.remote.RdWay
 import com.anzhiyu.yuyucode.kit.remote.ClosingReason
 import com.anzhiyu.yuyucode.kit.remote.HexCodec
@@ -890,6 +891,7 @@ data class RemoteDesktopBinaryOpenParams(
     val replaces: String? = null,
     val lastRoute: RemoteDesktopRouteKind? = null,
     val lastNode: RdNodeRef? = null,
+    val trace: RdDesktopTrace? = null,
     val confirmRdRelay: suspend (String) -> Boolean = { false },
 )
 
@@ -910,7 +912,7 @@ sealed class RemoteDesktopBinaryInbound {
     data class Control(val message: RemoteDesktopHostToViewerControl) : RemoteDesktopBinaryInbound()
     data class Video(val packet: RemoteDesktopVideoPacket) : RemoteDesktopBinaryInbound()
     /** Older host without `"data-lane"` on a non-official-relay route; caller may fall back to legacy RPC. */
-    data class FallbackRpc(val routeKind: RemoteDesktopRouteKind) : RemoteDesktopBinaryInbound()
+    data class FallbackRpc(val routeKind: RemoteDesktopRouteKind, val replaces: String? = null) : RemoteDesktopBinaryInbound()
     data class Error(val error: HostRpcException) : RemoteDesktopBinaryInbound()
     data class Closed(
         val reason: String?,
@@ -1054,9 +1056,13 @@ class RemoteDesktopBinarySession private constructor(
         val ctx = remote.dataLaneContext()
         if (isClosed) return
 
+        readsReplaces = "remote-desktop-replaces" in ctx.hostFeatures
+        fun fallback() = RemoteDesktopBinaryInbound.FallbackRpc(
+            allowedRouteFor(ctx.currentReach, ctx.isOnOfficialRelay), params.forHost(readsReplaces).replaces,
+        )
         // Legacy host without `"data-lane"`: ONLY permit RPC fallback when not on a blocked RD relay tier.
         if (ctx.isConnected && !ctx.supportsDataLane && !ctx.isOnBlockedRdRelay) {
-            closeWithEvent(RemoteDesktopBinaryInbound.FallbackRpc(allowedRouteFor(ctx.currentReach, ctx.isOnOfficialRelay)))
+            closeWithEvent(fallback())
             return
         }
 
@@ -1067,10 +1073,10 @@ class RemoteDesktopBinarySession private constructor(
         }
         emit(RemoteDesktopBinaryInbound.PhaseChanged(initialPhase, routeKind = null))
 
-        readsReplaces = "remote-desktop-replaces" in ctx.hostFeatures
         hostAnswers = { remote.desktopAnswers(ctx.rdSession) }
         viewerToReplace = params.replaces
         val request = RdRelayRequest(viewerId, params.confirmRdRelay, languageTag = params.languageTag) {}
+        request.trace = params.trace
         request.lastNode = params.lastNode
         request.lastWay = when (params.lastRoute) {
             RemoteDesktopRouteKind.P2P -> RdWay.PUNCH
@@ -1101,16 +1107,17 @@ class RemoteDesktopBinarySession private constructor(
             close()
             return
         } catch (e: HostRpcException) {
-            if (e.code == "unavailable" && !e.isOfficialRelayRestricted && remote.rdCurrent(ctx) &&
+            if (e.code == "unavailable" && !e.desktopAccessDenied() && !e.isOfficialRelayRestricted && remote.rdCurrent(ctx) &&
                 !ctx.isOnBlockedRdRelay && !remote.isOnBlockedRdRelay()
             ) {
-                closeWithEvent(RemoteDesktopBinaryInbound.FallbackRpc(allowedRouteFor(ctx.currentReach, ctx.isOnOfficialRelay)))
+                closeWithEvent(fallback())
                 return
             }
             when {
                 e.reason == "host_disconnected" || e.reason == "rd_owner_disconnected" ->
                     closeWithEvent(RemoteDesktopBinaryInbound.Closed(e.reason, false, null))
-                e.code in setOf("unavailable", "host_offline", "timeout") && !remote.desktopAnswers(ctx.rdSession) ->
+                !e.desktopAccessDenied() && e.code in setOf("unavailable", "host_offline", "timeout") &&
+                    !remote.desktopAnswers(ctx.rdSession) ->
                     closeWithEvent(RemoteDesktopBinaryInbound.Closed(null, true, null))
                 else -> closeWithEvent(RemoteDesktopBinaryInbound.Error(e))
             }
@@ -1172,11 +1179,13 @@ class RemoteDesktopBinarySession private constructor(
                 meta = buildControlMeta(viewerId, opening),
             )
             control = first
+            params.trace?.step(RdDesktopTrace.Stage.CONTROL)
             val video = path.openStream(
                 target = LaneTarget.Plugin(RemoteDesktopBinaryConstants.PLUGIN_ID, RemoteDesktopBinaryConstants.VIDEO_CHANNEL),
                 initWindow = RemoteDesktopBinaryConstants.VIDEO_INIT_WINDOW,
                 meta = buildJsonObject { put("viewerId", viewerId) },
             )
+            params.trace?.step(RdDesktopTrace.Stage.VIDEO)
             if (first.isClosed) {
                 video.cancel()
                 throw first.finalError ?: HostRpcException("unavailable", "Control stream ended")
@@ -1226,13 +1235,13 @@ class RemoteDesktopBinarySession private constructor(
                 }
             }
             val rejection = failure as? HostRpcException
-            val error = rejection?.takeIf { it.code == "forbidden" || it.desktopReason() != null }
+            val error = rejection?.takeIf { it.desktopAccessDenied() || it.desktopReason() != null }
                 ?: control?.finalError ?: rejection ?:
                 HostRpcException("unavailable", "Could not open desktop streams")
             val end = fate(path, error, live = ended)
             control?.cancel()
             if (!end.transportDropped) {
-                if (end.reason != null || path.rdWithdrawn || error.code != "forbidden") closeWithEvent(end)
+                if (end.reason != null || path.rdWithdrawn || !error.desktopAccessDenied()) closeWithEvent(end)
                 else closeWithEvent(RemoteDesktopBinaryInbound.Error(error))
                 return true
             }

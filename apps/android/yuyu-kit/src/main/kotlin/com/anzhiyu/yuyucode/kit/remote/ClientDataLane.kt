@@ -796,6 +796,7 @@ class ClientDataLane(
                             onStage = onStage,
                             computerLiveViewer = viewer,
                             desktop = desktop,
+                            trace = rd?.trace,
                             onOpened = { p2pStage.set(DataLaneAttempts.P2p.HANDSHAKE_FAILED) },
                             onEnded = ended,
                         )
@@ -962,7 +963,8 @@ class ClientDataLane(
                     accepted
                 }) { way, again ->
                     val ended: () -> Unit = { if (chosen.get() == way) onEnded?.invoke() }
-                    when (way) {
+                    rd.trace?.started(way)
+                    val result = when (way) {
                         RdWay.DIRECT -> direct(ended)
                         RdWay.PUNCH -> {
                             if (!via.rdCurrent(ctx)) return@run null
@@ -978,15 +980,23 @@ class ClientDataLane(
                                 timeoutMs, onStage, ended, node,
                             )
                         } catch (e: HostRpcException) {
+                            rd.trace?.ended(way, e.dataLaneAttempts?.relay)
                             if (!e.isOfficialRelayRestricted) throw e
                             if (rd.lastNode != null && (e.dataLaneAttempts?.relay == DataLaneAttempts.Relay.ACCOUNT_LIMIT ||
                                     e.dataLaneAttempts?.relay == DataLaneAttempts.Relay.BUSY)
                             ) throw e
                             nodeError = e
                             if (node.broken && via.rdCurrent(ctx)) throw RdViewerDial.Broken()
-                            null
+                            return@run null
                         }
                     }
+                    rd.trace?.ended(way, if (result != null) null else when (way) {
+                        RdWay.DIRECT -> attempts().direct
+                        RdWay.PUNCH -> p2pStage.get()
+                        RdWay.RELAY -> relayStage.get()
+                        RdWay.NODE -> DataLaneAttempts.Relay.NO_ROUTE
+                    })
+                    result
                 }
                 if (lane != null) {
                     if (race.punchLate(rd.nowMs() - start)) via.rdPunchResult(ctx, failed = true)
@@ -1168,6 +1178,7 @@ class ClientDataLane(
             onStage: ((DialStage) -> Unit)?,
             computerLiveViewer: String?,
             desktop: Boolean,
+            trace: RdDesktopTrace?,
             onOpened: () -> Unit,
             onEnded: (() -> Unit)?,
         ): ClientDataLane {
@@ -1179,13 +1190,17 @@ class ClientDataLane(
             }
             onStage?.invoke(DialStage.PUNCHING_P2P)
 
+            val punch = trace?.punch()
             val transport = try {
-                via.openP2pDataTransport(bypassBackoff = bypassBackoff)
+                via.openP2pDataTransport(bypassBackoff = bypassBackoff, trace = punch).also { punch?.finish() }
             } catch (e: CancellationException) {
+                punch?.finish(cancelled = true)
                 throw e
             } catch (e: P2pPunchException) {
+                punch?.finish(e.reason)
                 throw officialRelayRestrictedError(p2pReason = e.reason, retryAfterMs = e.retryAfterMs)
             } catch (_: Throwable) {
+                punch?.finish(P2pFailureReason.ICE_FAILED)
                 throw officialRelayRestrictedError(p2pReason = P2pFailureReason.ICE_FAILED)
             }
 

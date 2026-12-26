@@ -576,7 +576,7 @@ class RemoteChannel private constructor(
     private val p2pOffers = HashMap<String, PeerOffer>()
     private var activePeer: PeerOffer? = null
     private class RdViewer(
-        val account: String?, val relayId: String?, val needsRelay: Boolean,
+        val account: String?, val relayId: String?, val needsRelay: Boolean, val peer: Boolean,
         val binding: RdRelayBinding?, val end: (Boolean) -> Unit,
     )
 
@@ -5339,7 +5339,7 @@ class RemoteChannel private constructor(
         closeConnectionLocked(closingTransport = true)
         val asides = clearAsidesLocked()
         for (a in asides) a.close()
-        val detachedPeers = if (keepingSession && rdViewers.isNotEmpty()) {
+        val detachedPeers = if (keepingSession && rdViewers.values.any { it.peer }) {
             p2pOffers.values.toList().also { p2pOffers.clear() }
         } else detachP2pConnectionsLocked()
         if (!keepingSession) {
@@ -5554,7 +5554,7 @@ class RemoteChannel private constructor(
         if (!rdCurrent(ctx) || holdsRequestsLocked()) return false
         val binding = key as? RdRelayBinding
         val needsRelay = binding != null || (route == DataLaneRouteKind.P2P && ctx.isOnOfficialRelay)
-        val viewer = RdViewer(ctx.client.account, ctx.host.relay?.id, needsRelay, binding, end)
+        val viewer = RdViewer(ctx.client.account, ctx.host.relay?.id, needsRelay, route == DataLaneRouteKind.P2P, binding, end)
         if (!permitsRdLocked(viewer)) return false
         if (binding != null) {
             val active = session ?: return false
@@ -5718,7 +5718,9 @@ class RemoteChannel private constructor(
      * Reuses an established [PeerConnection] when possible, enforces backoff unless [bypassBackoff],
      * sends `p2p.*` signaling in strict FIFO order, and records anonymous daily P2P punch stats.
      */
-    suspend fun openP2pDataTransport(bypassBackoff: Boolean = false): DataChannelTransport {
+    suspend fun openP2pDataTransport(
+        bypassBackoff: Boolean = false, trace: RdDesktopTrace.Punch? = null,
+    ): DataChannelTransport {
         val (activeFeatures, existingPeer, currentConn) = synchronized(lock) {
             val active = session
             if (stopped || ended || active == null) {
@@ -5769,7 +5771,7 @@ class RemoteChannel private constructor(
         val outbound = Channel<P2pMessage>(Channel.UNLIMITED)
         // The offer starts as it is made; listing it under lock before launching forwarder ensures no answer comes first.
         val offer = synchronized(lock) {
-            PeerOffer(system = system, label = P2pChannelLabel.DATA, dispatcher = dispatcher) { msg ->
+            PeerOffer(system = system, label = P2pChannelLabel.DATA, dispatcher = dispatcher, trace = trace) { msg ->
                 outbound.trySend(msg)
             }.also { p2pOffers[it.id] = it }
         }

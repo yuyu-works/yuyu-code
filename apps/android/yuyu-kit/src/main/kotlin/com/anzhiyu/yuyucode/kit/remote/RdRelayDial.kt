@@ -42,6 +42,7 @@ class RdRelayRequest(
     val consentTimeoutMs: Long = RD_APPROVAL_TIMEOUT_MS,
     val lost: (HostRpcException) -> Unit,
 ) {
+    internal var trace: RdDesktopTrace? = null
     internal var lastNode: RdNodeRef? = null
     internal var lastWay: RdWay? = null
     internal var nowMs: () -> Long = { System.nanoTime() / 1_000_000 }
@@ -289,6 +290,7 @@ internal suspend fun dialRdRelay(
     } catch (_: Exception) {
         null
     } ?: return unavailable("no_rd_node")
+    request.trace?.step(RdDesktopTrace.Stage.GRANT)
     if (!allowed() || !offered.validForDial() || !catalog.isRdGrantCurrent(offered)) return null
     val name = RelayRegions.localizedName(offered.name, offered.names, request.languageTag)
     fun failure(reason: RelayResult) = ClientDataLane.officialRelayRestrictedError(
@@ -343,6 +345,7 @@ internal suspend fun dialRdRelay(
             val consent = catalog.rdConsent
             val remembered = consent?.approved(account, offered) == true
             val accepted = remembered || (node?.approve(offered, ::valid, ::ask) ?: ask())
+            request.trace?.step(RdDesktopTrace.Stage.CONSENT)
             if (!accepted) throw failure(RelayResult.DECLINED)
             coroutineContext.ensureActive()
             if (!current()) return@coroutineScope unavailable("host_offline")
@@ -358,6 +361,7 @@ internal suspend fun dialRdRelay(
                     throw failure(rdPreparedRefusal(reply))
                 }
             }
+            request.trace?.step(RdDesktopTrace.Stage.PREPARE)
             // The notice and paired preparation can outlive the original catalog.
             val fresh = withTimeoutOrNull(15_000L) { catalog.rdGrant(offered) } ?: return@coroutineScope null
             if (!offered.sameRoute(fresh)) return@coroutineScope null
@@ -368,6 +372,7 @@ internal suspend fun dialRdRelay(
                 renew = { previous, rejected -> catalog.renewRdGrant(previous, rejected) },
             )
             val (socket, connected) = dial.connect(relay.id, fresh, timeoutMs)
+            request.trace?.step(RdDesktopTrace.Stage.NODE_JOIN)
             grant.set(connected)
             val transport = RdRelayTransport(socket, binding, name, ::lost)
             transport.nodeRef = RdNodeRef(connected)
@@ -395,6 +400,7 @@ internal suspend fun dialRdRelay(
                     onEnded?.invoke()
                 },
             )
+            request.trace?.step(RdDesktopTrace.Stage.NODE_HELLO)
             active.set(lane)
             coroutineContext.ensureActive()
             check(!lane.isClosed && via.isRdRelayActive(binding) && allowed() && catalog.isRdGrantCurrent(grant.get()))
