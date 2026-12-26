@@ -3655,3 +3655,17 @@ test('relay rests combine both preference lists, keep manual sponsors and omit r
   assert.deepEqual(said().regions.sort(), [far.id, near.id]);
   assert.deepEqual(f.store.preferredRegions(), ['hk']);
 });
+
+test('relay rest clears at ten stable minutes and not on an ordinary probe or short join', async () => {
+  const f = setup();
+  await f.start();
+  const hk = region('hk').origin;
+  restRelay(f, hk);
+  await f.store.measureAll();
+  assert.equal(relayHistory(f)[hk].joins.length, 0);
+  f.store.dialed(hk, 'joined');
+  f.store.stable(hk, f.wall - 599999);
+  assert.equal(relayHistory(f)[hk].rests, 1);
+  f.store.stable(hk, f.wall - 600000);
+  assert.equal(relayHistory(f)[hk], undefined);
+});

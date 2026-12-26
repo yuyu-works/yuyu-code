@@ -12517,9 +12517,8 @@ export class AppStore implements BotGrantLabelStore {
         relayRegions.resolveTargets(relay, opts),
       onRelayAttempted: (origin: string, attempt: RelayAttempt, sent?: SponsorNode): void =>
         relayRegions.dialed(origin, attempt, sent),
-      onRelayFailed: (origin: string): void => {
-        relayRegions.failed(origin);
-      },
+      onRelayFailed: (origin: string, unexpected: boolean): void => relayRegions.failed(origin, unexpected),
+      onRelayStable: (origin: string, since: number): void => relayRegions.stable(origin, since),
       getRelayPenalty: (origin: string): number => relayRegions.regionPenalty(origin),
       resolveRelayEndpoints: (relay) => {
         const own = ownRelayEndpoint(relay, RELAY_URL);

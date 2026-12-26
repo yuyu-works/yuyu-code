@@ -1205,6 +1205,11 @@ class RelayRegionStore {
     }
   }
 
+  stable(origin: string, since: number): void {
+    const url = this.normalizeOrigin(origin);
+    if (this.history[url] && this.recordRelay({ kind: 'stable', url, since })) this.publish();
+  }
+
   /** Measured round trip to an official or own relay origin in milliseconds, if known. */
   rttForOrigin(origin: string): number | null {
     const official = this.times.get(origin);

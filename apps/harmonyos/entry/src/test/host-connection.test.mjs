@@ -2048,3 +2048,15 @@ test('The lock screen covers every page (37)', async () => {
   assert.ok(f.events().includes('deliver'));
   assert.ok(!f.events().includes('attach'));
 });
+
+test('relay rest preserves the failure reason and the live session start across the store boundary', () => {
+  const f = storeFixture();
+  const events = [];
+  f.regions.failed = (origin, unexpected) => events.push([origin, unexpected]);
+  f.regions.stable = (origin, since) => events.push([origin, since]);
+  const link = f.store.newLink('host');
+  link.options.onRelayFailed(kit.RELAY_URL, false);
+  link.options.onRelayFailed(kit.RELAY_URL, true);
+  link.options.onRelayStable(kit.RELAY_URL, 1234);
+  assert.deepEqual(events, [[kit.RELAY_URL, false], [kit.RELAY_URL, true], [kit.RELAY_URL, 1234]]);
+});
