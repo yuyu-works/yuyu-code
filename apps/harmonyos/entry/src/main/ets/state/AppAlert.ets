@@ -1,4 +1,5 @@
 import type { UIContext } from '@kit.ArkUI';
+import { backSteps } from './BackSteps';
 import { securityLock } from './SecurityLockStore';
 
 // Native button events can outlive the page, or arrive after a complete lock and unlock.
@@ -34,6 +35,7 @@ export function showAppAlert(
     confirm();
   };
   try {
+    backSteps.notifyCover();
     context.showAlertDialog(options);
   } catch {
     dismiss();

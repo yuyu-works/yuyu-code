@@ -492,3 +492,15 @@ for (const [name, key] of [
     assert.deepEqual(changes, []);
   });
 }
+
+test('a native confirmation releases capture before the dialog appears', async t => {
+  const backSteps = new BackSteps();
+  const { calls, changes, complete } = recordingBar(t, { backSteps });
+  await settled();
+  const { showAppAlert } = load('state/AppAlert.ets', { backSteps, securityLock: { lockCount: 0 } });
+  const context = { showAlertDialog() { calls.push('dialog'); } };
+  showAppAlert(context, { primaryButton: { action() {} }, secondaryButton: { action() {} } }, () => true, () => {});
+  complete();
+  assert.deepEqual(changes, []);
+  assert.deepEqual(calls.slice(-4), ['cancel', 'shutdown', 'unsubscribe', 'dialog']);
+});
