@@ -1064,6 +1064,11 @@ export interface BotMemoryProposal {
   entryId: string;
   title: string;
   description: string;
+  body?: string;
+  bodyIncomplete?: boolean;
+  action?: string;
+  targetTitle?: string;
+  digest?: string;
   createdAt: number;
 }
 
