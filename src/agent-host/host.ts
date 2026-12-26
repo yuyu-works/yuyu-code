@@ -2191,8 +2191,8 @@ export class AgentHost {
       listPlugins: () => this.plugins.list(),
       inspectPlugin: (source) => this.plugins.inspect(source, false, ['access']),
       pluginChanges: (token) => this.plugins.changes(token),
-      installPlugin: async (token) => {
-        const plugin = await this.plugins.install(token)
+      installPlugin: async (token, shown) => {
+        const plugin = await this.plugins.install(token, undefined, [], shown)
         await this.pluginScripts.whenReady()
         // A script stopped for crashing runs again once its folder is loaded again.
         if (plugin.contents.script) await this.pluginHost.enable(plugin.id)
@@ -7728,6 +7728,10 @@ export class AgentHost {
     call.settle(answer)
   }
 
+  private canConfirmPluginKeys(device: PortDevice | null): boolean {
+    return device?.browser === true && !this.options.isDesktopApp && !this.options.hasMainBrowser
+  }
+
   /** Low-level settings call returning the full `SettingsCallAnswer` (including `addedAgentId`). */
   private settingsCallRaw(call: SettingsCall): Promise<SettingsCallAnswer> {
     const callId = this.nextSettingsCall++
@@ -11988,7 +11992,17 @@ export class AgentHost {
       'market.search': ({ query }) => this.marketCatalog.search(query),
       'market.keys': () => keyState(this.settings.marketplace.mcp, this.marketKeys),
       'market.heldKeys': (_, { device }) =>
-        heldKeyState(this.settings.marketplace.mcp, this.marketKeys, device === null),
+        heldKeyState(
+          this.settings.marketplace.mcp,
+          this.marketKeys,
+          device === null,
+          this.canConfirmPluginKeys(device),
+        ),
+      'market.confirmPluginKeys': async ({ serverId, now }, { device }) => {
+        if (!this.canConfirmPluginKeys(device))
+          throw new HostError('forbidden', t('hostError.confirmKeyHere'))
+        await this.settingsCall({ kind: 'confirmPluginKeys', serverId, now })
+      },
       'market.discoverMcp': () => this.mcpDiscovery.scan(),
       'market.dismissMcpNotice': ({ id }) => this.mcpDiscovery.dismiss(id),
       'market.importMcp': ({ choices }) => this.installMcp(this.mcpDiscovery.prepare(choices)),
@@ -13396,8 +13410,8 @@ export class AgentHost {
       'plugins.list': async () => ({ plugins: await this.plugins.list() }),
       'plugins.inspect': ({ source, platform, shown }) =>
         this.plugins.inspect(source, platform === 2, shown),
-      'plugins.install': async ({ token, acceptRecall, required }) => {
-        const plugin = await this.plugins.install(token, acceptRecall, required)
+      'plugins.install': async ({ token, acceptRecall, required, shown }) => {
+        const plugin = await this.plugins.install(token, acceptRecall, required, shown)
         await this.pluginScripts.whenReady()
         return plugin
       },
