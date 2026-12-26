@@ -262,8 +262,14 @@ export struct YuyuUsageRoute {
       if (!this.input || epoch !== this.epoch || this.owner !== this.ownerKey()) return;
       const actions: UsageRecordActions[] = [];
       for (const host of state.hosts) {
+        if (this.sheetOpen && this.target?.kind === 'logs' && this.target.hostId === host.id &&
+          host.status?.fromComputer === false) {
+          this.dismiss(this.target.id);
+          showAppToast(usageWords(this.language).changed);
+        }
         if (!host.online || !host.status || host.status.unavailable || host.error) continue;
-        actions.push({ hostId: host.id, logs: host.status.logs.length > 0, clear: host.status.recordSince !== null });
+        actions.push({ hostId: host.id, logs: host.status.fromComputer && host.status.logs.length > 0,
+          clear: host.status.recordSince !== null });
       }
       this.input = { hosts: this.hosts, usage: state, actions, unsupported: Array.from(this.unsupported),
         limits: this.input.limits, limitHosts: this.input.limitHosts, busy: this.input.busy,
@@ -402,7 +408,7 @@ export struct YuyuUsageRoute {
     let submitted = false;
     this.busy = true;
     try {
-      if (!await checkUsageRecord(this.store, target, agent, valid) || !valid()) {
+      if (!await checkUsageRecord(this.store, feed, target, agent, valid) || !valid()) {
         if (this.sameTarget(target)) showAppToast(words.changed);
         return;
       }

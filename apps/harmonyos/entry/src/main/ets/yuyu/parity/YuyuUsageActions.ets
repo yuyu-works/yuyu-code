@@ -4,6 +4,7 @@ import type { UsageFile } from '../../components/UsageExport';
 import { shareUsage } from '../../components/UsageShare';
 import type { AppStore } from '../../state/AppStore';
 import { HostCallError, HostRequestNotStarted, isUnsentHostRequest } from '../../state/HostSessions';
+import type { UsageFeed } from '../../state/UsageFeed';
 import { reportedPlans } from '../../state/UsageLimitsFeed';
 import type { UsageLimitsFeed } from '../../state/UsageLimitsFeed';
 import { usageLimitsSpendable } from '../../state/UsageLimitsModel';
@@ -47,6 +48,8 @@ export function logIdentity(log: UsageLogStatus): string {
 export function recordAvailable(target: UsageTarget, status: UsageStatus | null, agent?: string): boolean {
   if (!status || status.unavailable) return false;
   if (target.kind === 'clear') return status.recordSince !== null && target.since === status.recordSince;
+  // A previously discovered log can still be listed when the computer no longer reads it.
+  if (!status.fromComputer) return false;
   if (agent === undefined) return status.logs.length > 0;
   return !!agent && status.scanning === null && status.logs.some(log =>
     log.agentId === agent && log.found === true && target.logs.includes(logIdentity(log)));
@@ -92,11 +95,13 @@ export async function spendConfirmedReset(store: AppStore, feed: UsageLimitsFeed
   return store.spendUsageReset(id, target.agentId, credit, request, feed);
 }
 
-export async function checkUsageRecord(store: AppStore, target: UsageTarget, agent: string,
+export async function checkUsageRecord(store: AppStore, feed: UsageFeed, target: UsageTarget, agent: string,
   valid: () => boolean): Promise<boolean> {
   if (!valid()) return false;
   const status = parseUsageStatus(await usageRequest(store, target.hostId, 'usage.status', null, valid));
-  return valid() && recordAvailable(target, status, agent);
+  if (!valid()) return false;
+  if (target.kind === 'logs' && !status.fromComputer) feed.statusChanged(target.hostId, status);
+  return recordAvailable(target, status, agent);
 }
 
 export function usageDidNotRun(error: Error): boolean {
@@ -183,7 +188,7 @@ export struct UsageRecordsSheet {
                   Text(this.detail(log)).fontSize(scaledFont(13, this.textSizeIndex))
                     .fontColor(log.error !== null ? this.palette.danger : this.palette.ink3);
                 }.layoutWeight(1).alignItems(HorizontalAlign.Start);
-                if (log.found === true) {
+                if (this.host.status?.fromComputer && log.found === true) {
                   Button(this.words().reimport + '…').fontSize(scaledFont(14, this.textSizeIndex))
                     .backgroundColor(this.palette.subtle).fontColor(this.palette.control)
                     .enabled(!this.busy && this.host.status?.scanning === null)

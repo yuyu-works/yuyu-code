@@ -36,7 +36,7 @@ function route(t, id = '', plans = new Map()) {
       calls.push([host, method, params]);
       if (host === 'old') throw Object.assign(new Error('old'), { code: 'unknown_method' });
       if (failed.has(host)) throw new Error('retry');
-      if (method === 'usage.status') return { fromComputer: false, logs: [{ agentId: 'codex', found: true, rows: 2, locations: [] }],
+      if (method === 'usage.status') return { fromComputer: true, logs: [{ agentId: 'codex', found: true, rows: 2, locations: [] }],
         recordSince: host === 'a' ? 25 : null, unavailable: false };
       if (method === 'usage.total') return { total: host === 'a' ? 32 : 8, byAgent: {}, requests: 1, turns: 1, unpricedTokens: 0, cacheSaved: 0 };
       if (method === 'usage.externalQuotas') return { sources: [], cards: [], updatedAt: 1 };
@@ -408,7 +408,7 @@ for (const [action, method] of [['logs', 'usage.reimport'], ['clear', 'usage.cle
       if (change === 'reconnect') f.reconnect('a');
       if (change === 'offline') f.store.hostOnline = () => false;
       if (change === 'leave') f.page.aboutToDisappear();
-      gate.resolve({ fromComputer: false, unavailable: false, recordSince: change === 'gone' ? 42 : 25,
+      gate.resolve({ fromComputer: true, unavailable: false, recordSince: change === 'gone' ? 42 : 25,
         logs: change === 'gone' ? [] : [{ agentId: 'codex', found: true, rows: 2, locations: [] }] });
       await settle();
       assert.equal(writes(f).length, 0, change);
@@ -643,6 +643,69 @@ test('a reset rechecks the plan account id even when its email and credit look t
     await sheet.confirm();
     assert.deepEqual(writes(f), []);
     assert.match(sheet.failure, /no longer available/);
+  }
+});
+
+function logReading(f, host, status, fromComputer) {
+  for (const event of f.events) event(host, { raw: { type: 'usage.status', status: { ...status, fromComputer } } });
+}
+
+test('log reading belongs to one computer and turning it off retires only its import confirmation', async t => {
+  const f = route(t);
+  f.failed.clear();
+  f.props().onRefresh('');
+  await settle();
+  const a = await f.store.requestHost('a', 'usage.status');
+  const b = await f.store.requestHost('b', 'usage.status');
+  f.props().onOpenRecords('a', 'logs');
+  press(f.page, 'Re-import…');
+  const old = controls(f.page).find(item => item.label === 'Re-import');
+  assert.ok(old);
+  logReading(f, 'b', b, false);
+  assert.equal(f.page.sheetOpen, true);
+  logReading(f, 'b', b, true);
+  logReading(f, 'a', a, false);
+  assert.equal(f.page.sheetOpen, false);
+  assert.deepEqual(f.board().records, [
+    { hostId: 'a', name: 'A', logs: false, clear: true },
+    { hostId: 'b', name: 'B', logs: true, clear: false },
+  ]);
+  f.props().onOpenRecords('a', 'logs');
+  assert.equal(f.page.sheetOpen, false);
+  logReading(f, 'a', a, true);
+  old.press();
+  await settle();
+  assert.deepEqual(writes(f), []);
+  logReading(f, 'a', a, false);
+  intercept(f, 'usage.status', () => ({ ...a, fromComputer: false }));
+  confirmRecords(f, 'clear');
+  await settle();
+  assert.deepEqual(writes(f), [['a', 'usage.clearRecord', null]]);
+});
+
+test('re-import requires log reading at the final status check and until dispatch', async t => {
+  for (const stage of ['read', 'queued']) {
+    const f = route(t, 'a');
+    await settle();
+    const status = await f.store.requestHost('a', 'usage.status');
+    const gate = Promise.withResolvers();
+    intercept(f, 'usage.status', () => gate.promise);
+    const checks = [];
+    intercept(f, 'usage.reimport', valid => {
+      checks.push(valid());
+      logReading(f, 'a', status, false);
+      checks.push(f.page.sheetOpen, valid());
+      logReading(f, 'a', status, true);
+      checks.push(valid());
+      return null;
+    });
+    confirmRecords(f, 'logs');
+    gate.resolve({ ...status, fromComputer: stage !== 'read' });
+    await settle();
+    assert.equal(writes(f).length, stage === 'read' ? 0 : 1, stage);
+    assert.deepEqual(checks, stage === 'read' ? [] : [true, false, false, false], stage);
+    assert.equal(f.page.sheetOpen, false);
+    if (stage === 'read') assert.equal(f.board().records[0].logs, false);
   }
 });
 
