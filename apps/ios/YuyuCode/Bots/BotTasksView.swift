@@ -379,7 +379,7 @@ struct BotTasksView: View {
             .compactMap(\.self).filter { !$0.isEmpty }.joined(separator: " · ")
           )
           .lineLimit(1)
-        } else if let doing = summary?.activity?.title, !doing.isEmpty {
+        } else if let doing = summary?.activity?.shownText {
           Text(verbatim: doing).lineLimit(1)
         }
         HStack(spacing: 6) {

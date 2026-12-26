@@ -172,7 +172,8 @@ extension SessionActivity? {
   fileprivate var doing: Text {
     guard let self else { return Text("Working") }
     guard let detail = self.detail?.trimmingCharacters(in: .whitespacesAndNewlines), !detail.isEmpty else {
-      return self.title.isEmpty ? Text("Working") : Text(verbatim: self.title)
+      guard let text = self.shownText else { return Text("Working") }
+      return Text(verbatim: text)
     }
     let mono = Text(verbatim: name(detail)).font(Typography.mono(12.5, relativeTo: .footnote))
     switch self.toolKind {
@@ -180,7 +181,7 @@ extension SessionActivity? {
     case .edit, .delete, .move: return Text("Editing \(mono)")
     case .read: return Text("Reading \(mono)")
     case .search: return Text("Searching \(mono)")
-    default: return Text(verbatim: self.title.isEmpty ? detail : self.title)
+    default: return Text(verbatim: detail)
     }
   }
 

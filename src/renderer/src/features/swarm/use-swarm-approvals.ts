@@ -11,6 +11,7 @@ import {
   type ThreadState,
   type ToolEntry,
 } from '@shared/thread'
+import { displayActivityText } from '@shared/yuyu/tool-labels'
 import { toast } from '@renderer/components/ui/toast'
 import { entryToInboxItem, isEntryWaiting } from '@renderer/features/overview/inbox-model'
 import {
@@ -187,7 +188,7 @@ export function useSwarmApprovals(
   approvals: SwarmPendingApproval[]
   memberTurnStartedAt: Record<string, number>
 } {
-  const { t } = useTranslation('session')
+  const { t, i18n } = useTranslation('session')
 
   // Store flat `memberName\0sessionId` primitives so `useShallow` stays referentially stable.
   const bindingPairs = useSessionsStore(
@@ -246,11 +247,11 @@ export function useSwarmApprovals(
         permissionCount: summary.permissionCount,
         updatedAt: summary.updatedAt,
         turnStartedAt: summary.turnStartedAt ?? null,
-        activityText: summary.activity?.detail?.trim() || summary.activity?.title?.trim() || null,
+        activityText: displayActivityText(summary.activity, i18n.language)?.trim() || null,
       })
     }
     return out
-  }, [bindingPairs, memberSummaries])
+  }, [bindingPairs, memberSummaries, i18n.language])
 
   const waitingBindings = useMemo(() => bindings.filter((b) => b.permissionCount > 0), [bindings])
   const waitingIdsKey = useMemo(

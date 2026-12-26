@@ -3,6 +3,7 @@ import type { SessionSummary } from '@shared/agent-host'
 import { template } from '@shared/message-templates'
 import { DEFAULT_CHOICES, LIVE_ACTIVITY_V2, type DevicePush } from '@shared/remote/push'
 import { templateText } from '@shared/template-text'
+import type { ThreadState, ToolEntry } from '@shared/thread'
 import type { RoundView, TaskStepSummary, TaskView, Workflow } from '@shared/workflow'
 import { parseHostActivity } from '../remote-host/notifications'
 import { Notifier, type PushJob } from '../remote-host/notifier'
@@ -12,6 +13,7 @@ import {
   HOST_ACTIVITY_ERROR_WINDOW_MS,
   LiveActivityReport,
 } from './live-activity'
+import { ToolActivity } from './session-activity'
 
 const BASE_NOW = 1_760_000_000_000
 
@@ -178,6 +180,71 @@ function makeTask(overrides: Partial<TaskView> = {}): TaskView {
     ...overrides,
   }
 }
+
+describe('Live Activity tool labels', () => {
+  it.each([
+    ['mcp__kettu__list_sessions', 'Yuyu Code: list_sessions'],
+    ['mcp__github__create_issue', 'github: create_issue'],
+    [
+      'kettu.read_kettu_guide, mcp__github__create_issue',
+      'Yuyu Code: read_guide, github: create_issue',
+    ],
+  ])('formats %s for sessions and steps but keeps the original summary title', (title, label) => {
+    const entry: ToolEntry = {
+      id: 'tool',
+      kind: 'tool',
+      toolKind: 'other',
+      title,
+      status: 'in_progress',
+      content: [],
+      locations: [],
+      permission: null,
+      permissionResult: null,
+    }
+    const session = makeSession({ status: 'running' })
+    const thread: ThreadState = {
+      session: {
+        ...session,
+        swarm: null,
+        config: [],
+        commands: [],
+        usage: null,
+        error: null,
+        turnStartedAt: BASE_NOW,
+        turnStartUsed: null,
+        subagent: null,
+        queue: [],
+        queuePaused: false,
+      },
+      order: [entry.id],
+      byId: { [entry.id]: entry },
+    }
+    const tools = new ToolActivity()
+    tools.follow(thread, { op: 'entry.add', entry }, BASE_NOW)
+    session.activity = tools.current(thread)
+    const snapshot = buildHostActivitySnapshot({
+      now: BASE_NOW,
+      sessions: [session],
+      tasks: [makeTask()],
+      stepSessionSummary: () => ({ ...session, id: 'step-design-1', origin: 'task' }),
+    })
+    expect(session.activity).toMatchObject({ title, detail: null })
+    expect(snapshot.running.map((row) => row.body)).toEqual([label, label])
+  })
+
+  it.each([
+    ['execute', 'Run', 'pnpm test'],
+    ['read', 'Read', 'src/main.ts'],
+    ['edit', 'Edit', 'src/index.ts'],
+  ] as const)('keeps the %s detail', (toolKind, title, detail) => {
+    const session = makeSession({
+      status: 'running',
+      activity: { entryId: 'tool', toolKind, title, detail, startedAt: BASE_NOW },
+    })
+    const snapshot = buildHostActivitySnapshot({ now: BASE_NOW, sessions: [session], tasks: [] })
+    expect(snapshot.running[0]?.body).toBe(detail)
+  })
+})
 
 describe('buildHostActivitySnapshot 工作流实时活动聚合', () => {
   it('工作流启动后即使原发起会话已空闲，仍以稳定任务级条目在 running 中保活', () => {

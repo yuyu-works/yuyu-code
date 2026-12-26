@@ -185,7 +185,11 @@ struct ToolName: Equatable {
   }
 
   private static func kettuName(_ tool: String) -> String {
-    guard let (key, _) = tools[tool] else { return tool }
+    localizedName(tool) ?? tool
+  }
+
+  fileprivate static func localizedName(_ tool: String) -> String? {
+    guard let (key, _) = tools[tool] else { return nil }
     return String(localized: key)
   }
 
@@ -249,6 +253,10 @@ struct ToolName: Equatable {
       return words(args[key]).flatMap(session).map { ($0, false) }
     }
   }
+}
+
+extension SessionActivity {
+  var shownText: String? { displayText(builtinName: ToolName.localizedName) }
 }
 
 extension ToolEntry {

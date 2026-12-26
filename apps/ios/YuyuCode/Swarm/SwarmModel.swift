@@ -198,7 +198,7 @@ final class SwarmSessionModel {
         }
       }
       if added == 0 && !optimisticallyAnswered.contains("\(sid):pending") {
-        let activityText = binding.summary.activity?.title.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let activityText = binding.summary.activity?.shownText
         out.append(
           SwarmPendingApproval(
             memberName: binding.memberName,
