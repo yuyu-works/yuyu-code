@@ -1753,7 +1753,8 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     }
     const snapshot = () =>
       useRemoteDesktopSessionsStore.getState().byKey[remoteDesktopSessionKey('pointer')]!
-    return { fake, control, ready, state, snapshot, open, style, frame }
+    const inputs = () => fake.sent.flatMap((m) => (m.type === 'input' ? [m.event] : []))
+    return { fake, control, ready, state, snapshot, open, style, frame, inputs }
   }
 
   it('sets the native cursor for all six shapes without showing a second pointer', async () => {
@@ -1969,6 +1970,57 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     await flushMicrotasks()
     expect(input).toHaveBeenCalledTimes(2)
   })
+
+  function mouseButton(button: number) {
+    return {
+      currentTarget: {
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 100 }),
+        setPointerCapture: vi.fn(),
+        hasPointerCapture: () => false,
+      },
+      pointerType: 'mouse',
+      pointerId: 1,
+      button,
+      detail: 2,
+      stopPropagation: vi.fn(),
+      clientX: 50,
+      clientY: 50,
+      preventDefault: vi.fn(),
+    } as unknown as import('react').PointerEvent<HTMLCanvasElement>
+  }
+
+  it('never turns mouse button 3 into a left click', async () => {
+    const t = cursorSession()
+    const { createRemotePointer } = await import('./remote-pointer')
+    const pointer = createRemotePointer('pointer')
+    const event = mouseButton(3)
+    pointer.onPointerDown(event)
+    pointer.onPointerUp(event)
+    expect(t.inputs()).toEqual([])
+  })
+
+  it.each([[3, 'back'], [4, 'forward']] as const)(
+    'keeps %s out of local navigation and out of the click count',
+    async (button, name) => {
+      const t = cursorSession()
+      t.ready(['input.clicks', 'input.sideButtons'])
+      const { createRemotePointer } = await import('./remote-pointer')
+      const pointer = createRemotePointer('pointer')
+      const event = mouseButton(button)
+      pointer.onPointerDown(event)
+      pointer.onMouseDown(event)
+      pointer.onPointerUp(event)
+      const up = mouseButton(button)
+      pointer.onMouseUp(up)
+      expect(up.preventDefault).toHaveBeenCalled()
+      expect(up.stopPropagation).toHaveBeenCalled()
+      pointer.onDoubleClick(event)
+      pointer.onPointerDown(mouseButton(5))
+      pointer.onPointerUp(mouseButton(5))
+      const press = { kind: 'mouseButton', button: name, x: 0.5, y: 0.5, modifiers: [] }
+      expect(t.inputs()).toEqual([{ ...press, action: 'down' }, { ...press, action: 'up' }])
+    },
+  )
 
   it('captures the pointer before waiting for the mouse click count', () => {
     const presses = new RemoteDesktopMousePresses()

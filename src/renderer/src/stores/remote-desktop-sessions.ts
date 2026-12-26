@@ -15,6 +15,7 @@ import {
   RemoteDesktopKeyTracker,
   RemoteDesktopOpenEventBuffer,
   remoteDesktopNoticeAfter,
+  supportsRemoteDesktopInput,
   type RemoteDesktopAgentOperator,
   type RemoteDesktopBinaryViewerHandle,
   type RemoteDesktopBinaryViewerOpenParams,
@@ -1694,12 +1695,17 @@ export function remoteDesktopTakesClicks(hostId: string | null): boolean {
   return entry?.snapshot.capabilities.includes(REMOTE_DESKTOP_CLICKS_CAPABILITY) ?? false
 }
 
+export function remoteDesktopTakesSideButtons(hostId: string | null): boolean {
+  return controlled(hostId)?.snapshot.capabilities.includes('input.sideButtons') ?? false
+}
+
 export function sendRemoteDesktopInput(
   hostId: string | null,
   event: RemoteDesktopInputEvent,
 ): void {
   const entry = managed.get(remoteDesktopSessionKey(hostId))
   if (!entry || entry.snapshot.phase !== 'live' || entry.snapshot.mode !== 'control') return
+  if (!supportsRemoteDesktopInput(entry.snapshot.capabilities, event)) return
   entry.keyTracker.recordEvent(event)
   sendInputToEntry(entry, event)
 }

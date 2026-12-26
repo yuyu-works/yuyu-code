@@ -1,5 +1,6 @@
 import { useEffect, useMemo, type MouseEvent, type PointerEvent } from 'react'
 import {
+  isRemoteDesktopSideButton,
   normalizeRemoteDesktopCoords,
   type RemoteDesktopMouseButton,
   type RemoteDesktopModifier,
@@ -8,6 +9,7 @@ import {
   reconcileRemoteDesktopModifiers,
   releaseRemoteDesktopInputs,
   remoteDesktopTakesClicks,
+  remoteDesktopTakesSideButtons,
   sendRemoteDesktopInput,
 } from '@renderer/stores/remote-desktop-sessions'
 import { RemoteDesktopMousePresses, type RemoteDesktopPress } from './mouse-presses'
@@ -30,8 +32,16 @@ function modifiers(event: Mouse): RemoteDesktopModifier[] {
   return keys
 }
 
-function buttonOf(button: number): RemoteDesktopMouseButton {
-  return button === 2 ? 'right' : button === 1 ? 'middle' : 'left'
+const BUTTONS: readonly RemoteDesktopMouseButton[] = ['left', 'middle', 'right', 'back', 'forward']
+
+function buttonOf(button: number): RemoteDesktopMouseButton | undefined {
+  return BUTTONS[button]
+}
+
+function keepSideButton(event: Mouse): void {
+  if (!isRemoteDesktopSideButton(buttonOf(event.button))) return
+  event.preventDefault()
+  event.stopPropagation()
 }
 
 export function createRemotePointer(hostId: string | null) {
@@ -90,13 +100,22 @@ export function createRemotePointer(hostId: string | null) {
     onPointerDown(event: Pointer) {
       if (held) return
       const button = buttonOf(event.button)
+      if (!button) return
       const point = position(event)
-      const press = presses.pointerDown(event, remoteDesktopTakesClicks(hostId))
+      const side = isRemoteDesktopSideButton(button)
+      if (side) {
+        keepSideButton(event)
+        if (!remoteDesktopTakesSideButtons(hostId)) return
+      }
+      const press = presses.pointerDown(event, !side && remoteDesktopTakesClicks(hostId))
       if (press === undefined) return
       held = { id: event.pointerId, canvas: event.currentTarget, button, point, sent: !!press }
       if (press) send(event, press, button, point)
     },
+    onMouseUp: keepSideButton,
+    onAuxClick: keepSideButton,
     onMouseDown(event: Mouse) {
+      keepSideButton(event)
       if (!held || held.button !== buttonOf(event.button)) return
       const press = presses.mouseDown(event.detail)
       if (!press) return
@@ -111,11 +130,14 @@ export function createRemotePointer(hostId: string | null) {
       sendRemoteDesktopInput(hostId, { kind: 'mouseMove', ...point })
     },
     onPointerUp(event: Pointer) {
+      keepSideButton(event)
       if (held?.id === event.pointerId) finish(event)
     },
     onDoubleClick(event: Mouse) {
+      const button = buttonOf(event.button)
+      if (!button || isRemoteDesktopSideButton(button)) return
       const press = presses.doubleClick()
-      if (press) send(event, press, buttonOf(event.button), position(event))
+      if (press) send(event, press, button, position(event))
     },
     onPointerCancel: cancel,
     onLostPointerCapture: cancel,
@@ -141,12 +163,17 @@ export function useRemotePointer(hostId: string | null, active: boolean) {
     onLostPointerCapture,
     onDoubleClick,
     onMouseDown,
+    onMouseUp,
+    onAuxClick,
   } = pointer
   return {
     blur,
     onPointerDown: active ? onPointerDown : undefined,
     handlers: active
       ? {
+          'data-remote-control': true,
+          onMouseUp,
+          onAuxClick,
           onPointerMove,
           onPointerUp,
           onPointerCancel,

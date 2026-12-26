@@ -318,17 +318,13 @@ export function useAppCommands(): void {
           coordinator.cancel()
           takeScreenBack(command.handover)
           break
-        // The menu and native swipe/app-command events share these commands; keep Settings openable.
         case 'go-back':
-          if (!popupOpen()) {
-            coordinator.cancel()
-            navigateHistory('back', 'command')
-          }
-          break
         case 'go-forward':
+          // Windows can send the side button separately, even before the page sees its mouseup.
+          if (command.appCommand && document.querySelector('canvas[data-remote-control]:hover')) break
           if (!popupOpen()) {
             coordinator.cancel()
-            navigateHistory('forward', 'command')
+            navigateHistory(command.kind === 'go-back' ? 'back' : 'forward', 'command')
           }
           break
         case 'show-history':

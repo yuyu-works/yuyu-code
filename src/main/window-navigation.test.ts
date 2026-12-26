@@ -29,8 +29,10 @@ describe('window-navigation (#5164)', () => {
 
   it('forwards swipe and app-command events and stops after detach or destroy', () => {
     const window = new FakeWindow()
-    const seen: HistoryDirection[] = []
-    const detach = attachWindowHistoryNavigation(window, (direction) => seen.push(direction))
+    const seen: string[] = []
+    const detach = attachWindowHistoryNavigation(window, (direction, source) =>
+      seen.push(`${source} ${direction}`),
+    )
 
     window.emit('swipe', {}, 'left')
     window.emit('swipe', {}, 'right')
@@ -39,7 +41,12 @@ describe('window-navigation (#5164)', () => {
     window.emit('app-command', {}, 'browser-forward')
     window.emit('app-command', {}, 'media-play-pause')
 
-    expect(seen).toEqual(['back', 'forward', 'back', 'forward'])
+    expect(seen).toEqual([
+      'swipe back',
+      'swipe forward',
+      'app-command back',
+      'app-command forward',
+    ])
 
     window.destroyed = true
     window.emit('swipe', {}, 'left')
