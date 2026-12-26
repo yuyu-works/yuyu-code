@@ -1142,6 +1142,7 @@ data class SessionSummary(
     /** What runs in the background; null when the host is too old to tell. */
     @Serializable(with = StillRunningSerializer::class)
     val stillRunning: StillRunning? = null,
+    val activity: SessionActivity? = null,
 ) {
     /** 实际工作目录：有 Worktree 时为其目录，否则为项目目录。 */
     val folder: String get() = worktree?.path ?: projectPath
