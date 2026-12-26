@@ -870,25 +870,26 @@ it.each([
   await untilMode('read-only')
 })
 
-it('keeps the routine while a turn of a Bot that failed at once gives it back', async () => {
+it('does not give it back once a turn of a Bot that came in meanwhile failed at once', async () => {
   const kept = await closedBelow()
   const { second, window, routineId, below, internals } = kept
   await write(window, below, 'Go on')
   const setting = vi.spyOn(internals, 'setConfigOptionInternal')
-  const untilSet = (mode: string) =>
-    vi.waitFor(() => expect(setting).toHaveBeenCalledWith(below, 'mode', mode, expect.anything()), {
-      ...PATIENT,
-      interval: 10,
-    })
+  const modes = () =>
+    setting.mock.calls.flatMap(([id, option, mode]) =>
+      id === below && option === 'mode' ? [mode] : [],
+    )
+  const untilSet = (count: number) =>
+    vi.waitFor(() => expect(modes()).toHaveLength(count), { ...PATIENT, interval: 10 })
   // The turn is over once the mode from before it is on its way back.
-  kept.whileStoring(() => untilSet('agent-full-access'))
+  kept.whileStoring(() => untilSet(3))
   const deleted = tryDelete(second, routineId)
-  await untilSet('agent')
+  await untilSet(1)
   await kept.sendFromBot('/error')
   const outcome = await deleted
-  await deleteElsewhere(second, routineId)
   await kept.untilMode('agent')
-  expect(outcome).toContain('is not stored yet')
+  expect(modes()).toEqual(['agent', 'read-only', 'agent'])
+  expect(outcome).toBe('deleted')
   expect((await window.request('routines.list', undefined)).routines).toEqual([])
 })
 
