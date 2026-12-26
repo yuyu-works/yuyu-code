@@ -16577,6 +16577,23 @@
         }
       }
     },
+    "This session wasn’t found. Refresh before importing it.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This session wasn’t found. Refresh before importing it."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这次没找到此会话，请刷新列表后再导入。"
+          }
+        }
+      }
+    },
     "Couldn’t read the session list.": {
       "extractionState": "manual",
       "localizations": {

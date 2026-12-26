@@ -70,7 +70,7 @@ struct ImportSessionsPage: View {
         if state.interrupted {
           Text("It’s unclear which sessions were imported. Check before continuing.", tableName: "Yuyu")
             .foregroundStyle(Palette.att)
-        } else if !state.sending && state.total > 0 {
+        } else if !state.sending && state.total > 0 && !state.incomplete {
           progress
         }
         if state.incomplete {
@@ -79,9 +79,12 @@ struct ImportSessionsPage: View {
         }
         if state.loadFailed {
           Text("Couldn’t read the session list.", tableName: "Yuyu").foregroundStyle(Palette.att)
+        }
+        if state.loadFailed || state.incomplete {
           Button("Refresh") { Task { await state.refresh() } }
-            .disabled(!host.state.isConnected)
-        } else if state.canRetry && !state.sending {
+            .disabled(!host.state.isConnected || state.loading || state.sending)
+        }
+        if state.canRetry && !state.sending && !state.loadFailed {
           Button {
             Task { await state.run(onlyFailures: true) }
           } label: {
@@ -209,7 +212,7 @@ struct ImportSessionsPage: View {
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
-    .disabled(!state.ready || session.tooLarge == true)
+    .disabled(!state.ready || session.tooLarge == true || state.unavailable.contains(session.id))
     .accessibilityAddTraits(on ? .isSelected : [])
     .sensoryFeedback(.selection, trigger: on)
   }
@@ -232,6 +235,9 @@ struct ImportSessionsPage: View {
   }
 
   @ViewBuilder private func reasons(_ session: FoundSession) -> some View {
+    if state.unavailable.contains(session.id) {
+      Text("This session wasn’t found. Refresh before importing it.", tableName: "Yuyu")
+    }
     if session.tooLarge == true {
       Text("This session’s history is too large to import.", tableName: "Yuyu")
     }
@@ -284,9 +290,9 @@ struct ImportSessionsPage: View {
       Button {
         Task { await state.run() }
       } label: {
-        Text("Import \(state.selected.count)")
+        Text("Import \(state.sendableCount)")
       }
-      .disabled(!state.ready)
+      .disabled(!state.ready || state.sendableCount == 0)
     }
   }
 

@@ -16,6 +16,7 @@ public final class SessionImportState {
 
   public private(set) var rows: [FoundSession] = []
   public private(set) var selected: Set<String> = []
+  public private(set) var unavailable: Set<String> = []
   public private(set) var errors: [String: String] = [:]
   public private(set) var loading = false
   public private(set) var loadFailed = false
@@ -37,15 +38,21 @@ public final class SessionImportState {
 
   public func possibleCopy(_ key: String) -> Bool { uncertain[key] != nil }
 
-  public var canRetry: Bool { errors.keys.contains { !possibleCopy($0) } }
+  public var sendableCount: Int { selected.subtracting(unavailable).count }
+
+  public var canRetry: Bool { errors.keys.contains { !unavailable.contains($0) && !possibleCopy($0) } }
 
   public func toggle(_ key: String) {
-    guard ready, rows.contains(where: { $0.id == key && $0.tooLarge != true }) else { return }
+    guard ready, !unavailable.contains(key), rows.contains(where: { $0.id == key && $0.tooLarge != true }) else {
+      return
+    }
     if !selected.insert(key).inserted { selected.remove(key) }
   }
 
   public func selectableKeys(in group: [FoundSession]) -> Set<String> {
-    Set(group.lazy.filter { $0.tooLarge != true && !self.possibleCopy($0.id) }.map(\.id))
+    Set(
+      group.lazy.filter { $0.tooLarge != true && !self.unavailable.contains($0.id) && !self.possibleCopy($0.id) }.map(
+        \.id))
   }
 
   public func toggleAll(in group: [FoundSession]) {
@@ -71,6 +78,7 @@ public final class SessionImportState {
     connection = nil
     rows = []
     selected = []
+    unavailable = []
     errors = [:]
     completed = []
     interrupted = false
@@ -88,8 +96,8 @@ public final class SessionImportState {
     stopping = false
   }
 
-  /// Commit a listing only after the last page. An absent row from a tool that
-  /// could not be read is still a candidate, including any prior selection.
+  /// The host sorts again on each page. Offset pagination can skip a session
+  /// even when all requests succeed and the reported total stays the same.
   public func refresh() async {
     guard let connection, connection == currentConnection(), !loading, !sending else { return }
     let visit = epoch
@@ -99,12 +107,14 @@ public final class SessionImportState {
     var order: [String] = []
     var found: [String: FoundSession] = [:]
     var missing: Set<String> = []
+    var totals: Set<Int> = []
     var cursors: Set<String> = []
     var cursor: String?
     do {
       repeat {
         let page = try await client.findSessions(cursor: cursor)
         guard visit == epoch, connection == currentConnection() else { return }
+        totals.insert(page.total)
         for warning in page.warnings ?? [] { missing.insert(warning.harnessId) }
         for unreadable in page.unreadable ?? [] { missing.insert(unreadable.harnessId) }
         for row in page.sessions {
@@ -120,11 +130,15 @@ public final class SessionImportState {
       return
     }
 
-    incomplete = !missing.isEmpty
+    let inconsistent = totals != [found.count]
+    incomplete = inconsistent || !missing.isEmpty
+    unavailable = []
     for old in rows {
       if let row = found[old.id] {
         if !row.imported && row.tooLarge != true && (row.held != true || old.held == true) { continue }
-      } else if missing.contains(old.harnessId) {
+      } else if inconsistent || missing.contains(old.harnessId) {
+        // hideImported can also explain the absence. Never send the old path.
+        unavailable.insert(old.id)
         order.append(old.id)
         found[old.id] = old
         continue
@@ -182,7 +196,7 @@ public final class SessionImportState {
   public func run(onlyFailures: Bool = false) async {
     guard ready else { return }
     let chosen = rows.filter { row in
-      guard row.tooLarge != true else { return false }
+      guard row.tooLarge != true, !unavailable.contains(row.id) else { return false }
       return onlyFailures ? errors[row.id] != nil && !possibleCopy(row.id) : selected.contains(row.id)
     }
     guard !chosen.isEmpty else { return }
