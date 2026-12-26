@@ -188,7 +188,7 @@ export struct ThreadRefDetailsSheet {
 
   private record(): ThreadRefRecord | null {
     // Read here so that the sheet follows the lists while it is up.
-    this.directory?.sync(this.store, this.threadHostId(), this.language);
+    this.directory?.syncLists(this.store, this.threadHostId(), this.language);
     return this.directory?.find(this.target) ?? null;
   }
 

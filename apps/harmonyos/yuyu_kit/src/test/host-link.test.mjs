@@ -8,6 +8,9 @@ import {
 } from '../main/ets/index.ts';
 import { DesktopChoices, RemoteDesktopViewer } from '../../../entry/src/main/ets/state/RemoteDesktopViewer.ts';
 import { candidate, peerSystem, sdp } from './rd-p2p-fixture.mjs';
+import { openApp } from '../../../entry/src/test/app-store.mjs';
+import { HostSessions } from '../../../entry/src/main/ets/state/HostSessions.ts';
+import { GitHubReferences, GitHubReferenceWatch } from '../../../entry/src/main/ets/state/GitHubReferences.ts';
 
 async function until(predicate) {
   for (let i = 0; i < 1000; i++) {
@@ -1541,3 +1544,255 @@ for (const stage of ['preparing', 'waiting', 'opening', 'live']) {
     assert.deepEqual(control.messages.filter(m => m.type === 'rd.cancel'), [{ ...prepare(), type: 'rd.cancel' }]);
   });
 }
+
+/** The store's connection callbacks and cancellation path, with the real request queue. */
+async function gitWatchFixture(t, resumeFirst = true) {
+  const f = await fixture(t, round => ({
+    relay: { id: 'a'.repeat(26), urls: ['https://relay.invalid'] },
+    features: ['bytes'], ...(round > 1 && (resumeFirst || round > 2) ? { resumed: { request: 0 } } : {}),
+  }));
+  const { store } = openApp(new Map(), {
+    GitHubReferenceWatch, deviceInfo: {}, getAppVersionName: () => '1',
+    LiveHost: class {
+      constructor(_, callbacks) { this.callbacks = callbacks; }
+      get connectionGeneration() { return f.link.connectionGeneration; }
+      setForeground() {}
+      networkChanged() {}
+    },
+  });
+  const host = { ...store.hosts[0], addresses: [], platform: 'linux', route: 'direct' };
+  const link = store.newLink(host.id);
+  store.connections.set(host.id, link);
+  store.savedHosts.set(host.id, host);
+  for (const name of ['refreshHostAgents', 'refreshDevices', 'syncRelayPrefer', 'refreshAgentInbox',
+    'readChangingLists', 'loadHostList', 'reportSession', 'refreshBots', 'refreshSshServers',
+    'refreshPendingDiscovery', 'refreshHostSettings', 'refreshHostRemoteStatus', 'refreshStarState',
+    'reconcileHostUpdateOnConnect', 'scheduleNotificationSync']) store[name] = () => {};
+  const client = new HostSessions(host.id, host.name, raw => f.link.send(raw),
+    update => store.receiveUpdate(host.id, update), id => f.link.cancelRequest(id));
+  store.clients.set(host.id, client);
+  t.after(() => client.close());
+  const connected = f.link.callbacks.onConnected;
+  f.link.callbacks.onState = link.callbacks.onState;
+  f.link.callbacks.onReceive = link.callbacks.onReceive;
+  f.link.callbacks.onConnected = (next, resumed, device) => {
+    connected(next, resumed, device);
+    link.callbacks.onConnected(host, resumed, device);
+  };
+  link.callbacks.onConnected(host, false, 'phone');
+  // A request behind the watches proves the queue has drained, even when no watch should arrive.
+  const delivered = async round => {
+    await until(() => f.rounds[round]?.hello && f.link.welcomed);
+    const peer = f.rounds[round];
+    const start = peer.requests.length;
+    const barrier = () => peer.requests.slice(start).find(r => r.method === 'sessions.list');
+    const sent = f.link.send(JSON.stringify({ type: 'request', id: 9999, method: 'sessions.list', params: {} }));
+    await until(barrier);
+    await peer.send({ type: 'response', id: barrier().id, result: [] });
+    await sent;
+    return peer.requests.filter(r => r.method.startsWith('git.'));
+  };
+  const offline = async () => {
+    f.link.setForeground(false);
+    f.rounds.at(-1).drop();
+    await until(() => !store.hostOnline(host.id));
+  };
+  return { ...f, store, delivered, offline, callbacks: link.callbacks, hostInfo: host };
+}
+
+test('Git panel reads do not accumulate across four resumes with unread requests', async t => {
+  const f = await gitWatchFixture(t);
+  void f.store.watchPanelGit('h1', '/work');
+  const counts = [];
+  for (let round = 0; round <= 4; round++) {
+    if (round) f.rounds[round - 1].drop();
+    const received = await f.delivered(round);
+    counts.push(received.filter(r => r.method === 'git.status' && r.params.projectPath === '/work').length);
+  }
+  assert.deepEqual(counts, [1, 1, 1, 1, 1]);
+});
+
+for (const resume of [true, false]) {
+  test(`GitHub watches queued behind an upload die on disconnect before ${resume ? 'resume' : 'a fresh connection'}`, async t => {
+    const f = await gitWatchFixture(t, resume);
+    const blocked = Promise.withResolvers();
+    t.after(blocked.resolve);
+    f.rounds[0].onMessage = msg => msg.kind === 'bytes' ? blocked.promise : undefined;
+    const upload = f.link.send(attachment(9000), Uint8Array.of(1)).catch(() => {});
+    await until(() => f.rounds[0].wireMessages.some(msg => msg.kind === 'bytes'));
+    const watch = f.store.gitHubReferenceWatch('h1');
+    const page = new GitHubReferences('h1', async () => null, watch);
+    watch.update(page, ['https://github.com/Acme/demo/issues/2']);
+    assert.equal(f.rounds[0].requests.length, 0);
+    await f.offline();
+    page.dispose();
+    blocked.resolve();
+    f.link.setForeground(true);
+    const received = await f.delivered(1);
+    if (resume) {
+      const request = f.rounds[1].requests.find(r => r.method === 'attachments.add');
+      await f.rounds[1].send({ type: 'response', id: request.id, result: {} });
+    }
+    await upload;
+    assert.deepEqual(received.map(r => r.params.urls), resume ? [[]] : []);
+  });
+}
+
+async function openGitPanel(f) {
+  const first = f.store.watchPanelGit('h1', '/one');
+  const [request] = await f.delivered(0);
+  await f.rounds[0].send({ type: 'response', id: request.id, result: { projectPath: '/one' } });
+  await first;
+}
+
+for (const resume of [true, false]) {
+  test(`Git panel folders left offline are ${resume ? 'unwatched once on resume' : 'forgotten on a fresh link'}`, async t => {
+    const f = await gitWatchFixture(t, resume);
+    await openGitPanel(f);
+    await f.offline();
+    const left = ['/one', '/two', '/three'];
+    for (const [index, folder] of left.entries()) {
+      f.store.unwatchPanelGit('h1', folder);
+      await f.store.watchPanelGit('h1', left[index + 1] ?? '/four');
+    }
+    f.link.setForeground(true);
+    const received = await f.delivered(1);
+    const paths = method => received.filter(r => r.method === method && r.params.watcher === 'panel')
+      .map(r => r.params.projectPath).sort();
+    assert.deepEqual(paths('git.unwatch'), resume ? left.sort() : []);
+    assert.deepEqual(paths('git.status'), ['/four']);
+    for (const request of received) {
+      await f.rounds[1].send({ type: 'response', id: request.id, result: { projectPath: request.params.projectPath } });
+    }
+    f.rounds[1].drop();
+    assert.deepEqual((await f.delivered(2)).map(r => r.method), ['git.status']);
+  });
+}
+
+for (const offline of [true, false]) {
+  test(`Git panel reopened offline cancels an ${offline ? 'offline' : 'unacknowledged'} unwatch`, async t => {
+    const f = await gitWatchFixture(t);
+    await openGitPanel(f);
+    if (offline) await f.offline();
+    f.store.unwatchPanelGit('h1', '/one');
+    if (!offline) {
+      await until(() => f.rounds[0].requests.some(r => r.method === 'git.unwatch'));
+      await f.offline();
+    }
+    await f.store.watchPanelGit('h1', '/one');
+    f.link.setForeground(true);
+    const received = await f.delivered(1);
+    assert.deepEqual(received.map(r => [r.method, r.params.projectPath]), [['git.status', '/one']]);
+  });
+}
+
+test('Git watches restore once per welcome even with relay.own and a rename', async t => {
+  const f = await gitWatchFixture(t);
+  for (const folder of ['/one', '/two', '/closed']) void f.store.watchPanelGit('h1', folder);
+  const sent = [];
+  for (let round = 0; round <= 4; round++) {
+    if (round) {
+      await f.offline();
+      if (round === 1) f.store.unwatchPanelGit('h1', '/closed');
+      f.link.setForeground(true);
+      await until(() => f.rounds[round]?.hello && f.link.welcomed);
+    }
+    const peer = f.rounds[round];
+    const before = f.connections.length;
+    await peer.send({ type: 'relay.own', own: null });
+    await until(() => f.connections.length > before);
+    if (round === 2) {
+      await peer.send({ type: 'host.renamed', name: 'Updated' });
+      await until(() => f.connections.length === before + 2);
+    }
+    const received = await f.delivered(round);
+    sent.push(received.map(r => r.method + r.params.projectPath).sort());
+    for (const { id, params } of received) {
+      await peer.send({ type: 'response', id, result: { projectPath: params.projectPath } });
+    }
+    await until(() => f.link.requests.size === 0);
+  }
+  const reads = ['git.status/one', 'git.status/two'];
+  assert.deepEqual(sent, [['git.status/closed', ...reads], [...reads, 'git.unwatch/closed'], reads, reads, reads]);
+});
+
+test('Git watches cancel the old queue before moving from relay to direct without a disconnect', async t => {
+  const f = await gitWatchFixture(t);
+  const { link, store } = f;
+  f.dialer.dialRelay = f.dialer.dialDirect;
+  const move = async kind => {
+    const from = link.connection;
+    const target = link.makeConnection();
+    const routes = from.routes(link.host, false).filter(r => r.kind === kind);
+    await target.prepare(link.host, f.key, routes);
+    assert.equal(await link.move(from, target, false), true);
+    assert.equal(link.host.route, kind);
+  };
+  await move('relay');
+  const blocked = Promise.withResolvers();
+  t.after(blocked.resolve);
+  f.rounds[1].onMessage = msg => msg.kind === 'bytes' ? blocked.promise : undefined;
+  const upload = link.send(attachment(9000), Uint8Array.of(1)).catch(() => {});
+  await until(() => f.rounds[1].wireMessages.some(msg => msg.kind === 'bytes'));
+  const watch = store.gitHubReferenceWatch('h1');
+  const page = new GitHubReferences('h1', async () => null, watch);
+  watch.update(page, ['https://github.com/Acme/demo/issues/2']);
+  page.dispose();
+  void store.watchPanelGit('h1', '/open');
+  void store.watchPanelGit('h1', '/closed');
+  store.unwatchPanelGit('h1', '/closed');
+  assert.equal(f.rounds[1].requests.length, 0);
+  const client = store.clients.get('h1');
+  const connected = client.setConnected.bind(client);
+  let queued;
+  client.setConnected = online => {
+    if (online) queued = [...link.requests.values()].map(r => r.message.method);
+    connected(online);
+  };
+  await move('direct');
+  blocked.resolve();
+  const received = await f.delivered(2);
+  const request = f.rounds[2].requests.find(r => r.method === 'attachments.add');
+  await f.rounds[2].send({ type: 'response', id: request.id, result: {} });
+  await upload;
+  const lists = received.filter(r => r.method === 'git.watchReferences');
+  assert.deepEqual(lists.map(r => r.params.urls), [[]]);
+  await f.rounds[2].send({ type: 'response', id: lists[0].id, result: {} });
+  assert.deepEqual(await f.delivered(2), received);
+  assert.deepEqual(queued, ['attachments.add']);
+  assert.deepEqual(received.filter(r => r.method !== 'git.watchReferences').map(r => [r.method, r.params.projectPath]),
+    [['git.status', '/open'], ['git.unwatch', '/closed']]);
+});
+
+for (const replacement of [false, true]) {
+  test(`Git watches restore once when ${replacement ? 'a new link has the same generation' : 'computer live is ready first'}`, async t => {
+    const f = await gitWatchFixture(t);
+    await openGitPanel(f);
+    if (replacement) {
+      const next = f.store.newLink('h1');
+      f.store.connections.set('h1', next);
+      next.callbacks.onConnected(f.hostInfo, true, 'phone');
+      next.callbacks.onConnected(f.hostInfo, true, 'phone');
+    } else {
+      const connected = f.link.callbacks.onConnected;
+      f.link.callbacks.onConnected = (...args) => {
+        f.callbacks.onComputerLiveReady();
+        assert.equal(f.store.hostConnectionGenByHost.get('h1'), f.link.connectionGeneration);
+        connected(...args);
+      };
+      f.rounds[0].drop();
+      await until(() => f.connections.length === 2);
+      f.callbacks.onConnected(f.hostInfo, true, 'phone');
+    }
+    const received = await f.delivered(replacement ? 0 : 1);
+    assert.deepEqual(received.slice(replacement ? 1 : 0).map(r => r.params.projectPath), ['/one']);
+  });
+}
+
+test('Git watches forget a folder when its last page closes after host removal', async t => {
+  const f = await gitWatchFixture(t);
+  await openGitPanel(f);
+  f.store.closeClient('h1');
+  f.store.unwatchPanelGit('h1', '/one');
+  assert.equal(f.store.gitPanelWatches.size, 0);
+});
