@@ -10,7 +10,7 @@ import type { PlanLimitDisplayMode, UsageLimitsCard, UsageLimitsFullest } from '
 import { refreshUsageLimits, usageLimitsFullest, usageLimitsLength, usageLimitsTitle } from '../state/UsageLimitsModel';
 import { usageLimitsFullestLine, usageLimitsFullestShare } from '../state/UsageLimitsFormat';
 import { formatBytes } from '../state/DeviceCache';
-import { showUsageReading, usageLogMarks, usageLogStart, usageNeverCounted } from '../state/UsageFeed';
+import { effectiveUsageRange, showUsageReading, usageLogMarks, usageLogStart, usageNeverCounted } from '../state/UsageFeed';
 import { DARK_PALETTE } from '../theme/Palette';
 import type { UsageLogStatus } from '../state/UsageTypes';
 import { showAppToast } from '../components/ToastOverlay';
@@ -283,9 +283,9 @@ export struct UsageTabView {
   }
 
   private rangeLabel(page: UsagePage): string {
-    const range = this.selection.range;
+    const range = effectiveUsageRange(this.selection.range, page);
     if (range.kind === 'custom') {
-      const yesterday = page.calendar.add(-1, page.today);
+      const yesterday = page.calendar.add(-1, page.calendar.day(Date.now()));
       if (page.calendar.isOneDay(page.range) && page.range.from === yesterday) {
         return this.t('Yesterday', '昨天');
       }
@@ -311,7 +311,8 @@ export struct UsageTabView {
   private Filters() {
     UsageFilters({
       palette: this.palette, language: this.strings.language, textSizeIndex: this.store.textSizeIndex,
-      isDark: this.palette.app === '#141416', range: this.selection.range, scope: this.selection.scope,
+      isDark: this.palette.app === '#141416', range: effectiveUsageRange(this.selection.range, this.store.usage!.page),
+      scope: this.selection.scope,
       metric: this.selection.metric, agentId: this.selection.agentId, hostId: this.store.selectedHostId ?? '',
       hosts: this.hostOptions(this.store.usage!), agents: this.agentOptions(this.store.usage!.page),
       allHostsValue: this.allHostsValue(this.store.usage!), allAgentsValue: this.allAgentsValue(this.store.usage!.page),

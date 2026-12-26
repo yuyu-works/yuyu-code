@@ -85,7 +85,7 @@ export function observeCardAccount(filesDir: string, scope: string, state: Accou
 
 function showCardDetails(): boolean {
   const lock = securityLock.snapshot();
-  return !lock.enabled && !lock.locked && notificationController.snapshot().prefs.showDetails;
+  return lock.loaded && !lock.enabled && !lock.locked && notificationController.snapshot().prefs.showDetails;
 }
 
 export function updateSessionCard(store: AppStore, freshHost?: string): void {

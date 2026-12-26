@@ -1868,6 +1868,25 @@ test('ModelProvidersPage refreshes clean detail drafts when endpoints change bef
   assert.equal(page.apiKeyDraft, '');
 });
 
+test('post-pairing setup dismisses silently only when notification settings are unsupported', async () => {
+  const notices = [];
+  const { HostAddedSetupSheet } = load('pages/HostsView.ets', {
+    ...parts, showAppToast: message => notices.push(message),
+  });
+  for (const code of ['unknown_method', 'method_not_found', 'permission_denied']) {
+    notices.length = 0;
+    const mac = paired({ 'notifications.set': rpcError(code, 'unknown_method') });
+    const page = await openPage(HostAddedSetupSheet, mac);
+    let dismissed = false;
+    page.onDismiss = () => { dismissed = true; };
+    await page.finish();
+    assert.deepEqual(mac.asked, ['notifications.set']);
+    assert.equal(dismissed, code !== 'permission_denied', code);
+    assert.equal(notices.length, code === 'permission_denied' ? 1 : 0);
+    assert.equal(page.saving, false);
+  }
+});
+
 test('post-pairing notification failures restore the choices and allow retry', async () => {
   const notices = [];
   const { HostAddedSetupSheet } = load('pages/HostsView.ets', {
