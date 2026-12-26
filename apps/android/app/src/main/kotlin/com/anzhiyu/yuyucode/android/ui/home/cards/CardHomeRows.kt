@@ -19,7 +19,8 @@ import com.anzhiyu.yuyucode.android.ui.home.runningSession
 import com.anzhiyu.yuyucode.android.ui.requests.requestHeadline
 import com.anzhiyu.yuyucode.kit.model.BotChat
 import com.anzhiyu.yuyucode.kit.model.LastTurn
-import com.anzhiyu.yuyucode.kit.model.SessionSort
+import com.anzhiyu.yuyucode.kit.model.ProjectOrderItem
+import com.anzhiyu.yuyucode.kit.model.ProjectSessionOrder
 import com.anzhiyu.yuyucode.kit.model.StepState
 import com.anzhiyu.yuyucode.kit.model.TaskStatus
 import com.anzhiyu.yuyucode.kit.model.homeProjectFoldKey
@@ -40,7 +41,8 @@ internal data class CardHomeRow(
     val request: String? = null,
     val running: Int = if (node.running) 1 else 0,
     val fresh: Boolean = node.isUnread || chat?.unread == true,
-) {
+) : ProjectOrderItem by node {
+    override val sortTitle: String get() = title
     val priority: Int get() = when {
         waiting > 0 -> 0
         running > 0 -> 1
@@ -156,11 +158,10 @@ internal fun cardHomeRows(
             }
         }
         val work = dispatch.projectRows(project)
-        val entries = if (work.isEmpty()) rows else {
-            val combined = rows + work
-            if (project.currentSessionSort == SessionSort.ACTIVITY) combined.sortedByDescending { it.node.updatedAt }
-            else combined
-        }
+        val entries = if (work.isEmpty()) rows else ProjectSessionOrder.sorted(
+            items = rows + work, by = project.currentSessionSort, order = project.project?.sessionOrder,
+            unlisted = ProjectSessionOrder.Unlisted.TOP,
+        )
         CardHomeSection(homeProjectFoldKey(project.host.id, project.project?.path), project.host, entries, project = project)
     }
     // DeviceCache has already applied BotChatsOrder. Use that snapshot for both marks and chat names.
