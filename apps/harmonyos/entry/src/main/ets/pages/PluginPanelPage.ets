@@ -758,6 +758,33 @@ export struct PluginPanelPage {
     .backgroundColor(this.palette.card);
   }
 
+  private reloadPanel(): void {
+    if (!this.loading && !this.acting && !this.confirmOpen) void this.loadAll();
+  }
+
+  @Builder
+  private PanelMenu() {
+    Menu() {
+      MenuItem({ content: this.copy().reload })
+        .onClick((): void => this.reloadPanel());
+      if (this.pluginMeta !== null && this.onOpenPluginSettings !== undefined) {
+        MenuItem({ content: this.copy().pluginSettingsAction })
+          .onClick((): void => this.onOpenPluginSettings?.(this.pluginId));
+      }
+    }
+  }
+
+  @Builder
+  private MoreButton() {
+    Button({ type: ButtonType.Circle }) {
+      YuyuIcon({ icon: 'more', iconSize: 17, tint: this.palette.ink2 });
+    }
+    .width(40).height(40)
+    .backgroundColor(this.palette.subtle)
+    .enabled(!this.loading && !this.acting && !this.confirmOpen)
+    .bindMenu(this.PanelMenu);
+  }
+
   build() {
     Column({ space: 0 }) {
       // Top navigation bar
@@ -782,10 +809,7 @@ export struct PluginPanelPage {
           if (this.acting) {
             TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 15 });
           } else {
-            Row() { YuyuIcon({ icon: 'refresh', iconSize: 15, tint: this.palette.ink2 }); }
-              .width(34).height(34).borderRadius(17).backgroundColor(this.palette.subtle)
-              .justifyContent(FlexAlign.Center)
-              .onClick((): void => { void this.loadAll(); });
+            this.MoreButton();
           }
         }
         .width('100%')
@@ -794,6 +818,15 @@ export struct PluginPanelPage {
         .alignItems(VerticalAlign.Center);
 
         Divider().color(this.palette.lineSubtle);
+      } else if (!this.loading) {
+        Row({ space: 8 }) {
+          Text(this.pluginDisplayName())
+            .fontSize(13).fontColor(this.palette.ink2)
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1);
+          this.MoreButton();
+        }
+        .width('100%')
+        .padding({ left: 16, right: 12, top: 4 });
       }
 
       if (this.loading) {
@@ -837,6 +870,10 @@ export struct PluginPanelPage {
         Column({ space: 8 }) {
           Text(this.copy().pluginNothingToShow).fontSize(15).fontWeight(600).fontColor(this.palette.ink);
           Text(this.copy().pluginNoContent).fontSize(13).fontColor(this.palette.ink3).textAlign(TextAlign.Center);
+          Button(this.copy().reload)
+            .fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
+            .enabled(!this.acting)
+            .onClick((): void => this.reloadPanel());
         }
         .layoutWeight(1).width('100%').padding(28).justifyContent(FlexAlign.Center);
       } else if (this.content.kind === 'list') {
