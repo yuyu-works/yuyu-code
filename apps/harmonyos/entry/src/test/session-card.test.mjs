@@ -3,6 +3,7 @@ import test from 'node:test';
 import { setImmediate as settle } from 'node:timers/promises';
 import { utf8Encode } from '@yuyu/kit';
 import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import * as copy from '../main/ets/yuyu/YuyuSessionCardText.ts';
 import { SessionCardFeed } from '../main/ets/form/SessionCardFeed.ts';
 import { readSnapshot } from '../main/ets/form/SessionSnapshot.ts';
 
@@ -23,9 +24,10 @@ function widget() {
     renameSync(from, to) { files.set(to, files.get(from)); files.delete(from); },
     unlinkSync: name => files.delete(name),
   };
+  let language = 'en';
   const data = load('form/SessionCardData.ets', {
-    fileIo, readSnapshot, formBindingData: { createFormBindingData: value => value },
-    i18n: { System: { getAppPreferredLanguage: () => 'en' } },
+    ...copy, fileIo, readSnapshot, formBindingData: { createFormBindingData: value => value },
+    i18n: { System: { getAppPreferredLanguage: () => language } },
   });
   const formProvider = {
     getPublishedRunningFormInfos: async () => ['a', 'b'].map(formId => ({ formId, formName: 'Sessions' })),
@@ -44,6 +46,7 @@ function widget() {
       locked = appLock;
       card.updateSessionCard({ sessionCardHosts: () => hosts, sessions }, freshHost);
     },
+    setLanguage(value) { language = value; },
     files, sent, read: () => readSnapshot(files.get(data.snapshotPath('app'))),
     add: () => data.storedSessionCard('app'),
     owner: (id, server = 'official') => card.observeCardAccount('app', server, account(id)),
@@ -116,7 +119,7 @@ test('an update already in flight cannot restore the old account after a clear',
   const displayed = [];
   const feed = new SessionCardFeed({
     save: () => true,
-    async refresh(value) { if (value) await gate.promise; displayed.push(value); },
+    async refresh(latest) { if (latest()) await gate.promise; displayed.push(latest()); },
   });
   feed.observe('official', account('one'));
   await settle();
@@ -124,7 +127,7 @@ test('an update already in flight cannot restore the old account after a clear',
   feed.observe('official', account(null));
   gate.resolve();
   await settle();
-  assert.equal(displayed.at(-1), null);
+  assert.ok(displayed.every(value => value === null));
 });
 
 test('no computer, offline, and no sessions have distinct empty states', () => {
@@ -146,4 +149,21 @@ test('malformed snapshots never return even a partial session', () => {
     { ...good, title: {} }, { ...good, id: 'no-host' }]) {
     assert.equal(readSnapshot(JSON.stringify({ status: 'sessions', updatedAt: 1, rows: [good, row] })), null);
   }
+});
+
+test('changing the app language republishes unchanged rows and reconnecting restores the same list', async () => {
+  const card = widget();
+  const rows = [session('build')];
+  card.owner(null);
+  card.updateSessionCard([computer], rows, true, 'h');
+  await settle();
+  assert.equal(card.sent.at(-1).value.rows[0].label, 'Running');
+  card.setLanguage('zh-CN');
+  card.updateSessionCard([computer], rows, true);
+  await settle();
+  assert.equal(card.sent.at(-1).value.rows[0].label, '运行中');
+  card.updateSessionCard([{ ...computer, connection: 'offline' }], rows, true);
+  assert.equal(card.add().hint, '电脑已离线');
+  card.updateSessionCard([computer], rows, true);
+  assert.equal(card.add().rows[0].title, 'build');
 });

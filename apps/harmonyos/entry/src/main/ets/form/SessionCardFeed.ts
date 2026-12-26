@@ -1,5 +1,6 @@
-import { isSessionRunning, sessionNeedsAnswer } from '@yuyu/kit';
-import type { AccountViewState, ExternalDeepLink, HostSummary, SessionSummary } from '@yuyu/kit';
+import { isSessionRunning, sessionNeedsAnswer } from '../../../../../yuyu_kit/src/main/ets/model/SessionMenuModel';
+import type { AccountViewState, ExternalDeepLink, HostSummary, SessionSummary } from '../../../../../yuyu_kit/src/main/ets/index';
+import { sessionCardText } from '../yuyu/YuyuSessionCardText';
 import { CARD_ROWS, validCardId } from './SessionSnapshot';
 import type { CardStatus, SessionRow, SessionSnapshot } from './SessionSnapshot';
 
@@ -14,7 +15,7 @@ export interface CardDestination {
 
 export interface SessionCardSink {
   save(snapshot: SessionSnapshot | null): boolean;
-  refresh(snapshot: SessionSnapshot | null): Promise<void>;
+  refresh(latest: () => SessionSnapshot | null): Promise<void>;
 }
 
 function statusOf(session: SessionSummary): CardStatus {
@@ -83,31 +84,31 @@ export class SessionCardFeed {
     language: string): CardDestination | null {
     const id = link.sessionId ?? '';
     const host = hosts.find((item: HostSummary): boolean => id.startsWith(item.id + '/'));
-    const zh = language === 'zh-CN';
+    const words = sessionCardText(language === 'zh-CN');
     if (link.cardOwner === this.owner && host) {
       if (host.signal === 'connecting') return null;
       if (host.connection === 'offline') {
-        return { notice: zh ? '电脑已离线，请在重新连接后打开会话。' : 'The computer is offline. Try again when it reconnects.' };
+        return { notice: words.reconnect };
       }
       if (!this.live.has(host.id)) return null;
       if (sessions.some((row: SessionSummary): boolean => row.id === id && row.hostId === host.id &&
         row.archivedAt === undefined)) return { sessionId: id };
     }
-    return { notice: zh ? '找不到这个会话，可能已被删除。' : 'This session is no longer available.' };
+    return { notice: words.missing };
   }
 
-  update(hosts: HostSummary[], sessions: SessionSummary[], details: boolean, freshHost?: string): void {
+  update(hosts: HostSummary[], sessions: SessionSummary[], details: boolean, freshHost?: string, zh: boolean = false): void {
     const online: Set<string> = new Set();
     for (const host of hosts) {
       if (host.connection !== 'offline') online.add(host.id);
     }
     for (const id of this.live) {
-      if (!online.has(id)) this.live.delete(id);
+      if (!hosts.some((host: HostSummary): boolean => host.id === id)) this.live.delete(id);
     }
     if (freshHost && online.has(freshHost)) this.live.add(freshHost);
     const rows: SessionRow[] = [];
     for (const session of sessions) {
-      if (!this.live.has(session.hostId) || session.archivedAt !== undefined || session.prepared ||
+      if (!online.has(session.hostId) || !this.live.has(session.hostId) || session.archivedAt !== undefined || session.prepared ||
         !validCardId(session.id) || !session.id.startsWith(session.hostId + '/')) continue;
       const row: SessionRow = {
         id: session.id,
@@ -126,7 +127,7 @@ export class SessionCardFeed {
       status: hosts.length === 0 ? 'noHosts' : online.size === 0 ? 'offline' : rows.length ? 'sessions' : 'empty',
       rows, updatedAt: 0,
     };
-    const key = JSON.stringify(snapshot);
+    const key = (zh ? 'zh' : 'en') + JSON.stringify(snapshot);
     if (key === this.last) return;
     snapshot.updatedAt = Date.now();
     this.last = this.publish(snapshot) ? key : '';
@@ -146,7 +147,7 @@ export class SessionCardFeed {
     while (this.dirty) {
       this.dirty = false;
       try {
-        await this.sink.refresh(this.pending);
+        await this.sink.refresh((): SessionSnapshot | null => this.pending);
       } catch {
         this.last = '';
       }

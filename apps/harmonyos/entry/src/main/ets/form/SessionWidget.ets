@@ -6,7 +6,7 @@ import type { AppStore } from '../state/AppStore';
 import { notificationController } from '../state/NotificationController';
 import { securityLock } from '../state/SecurityLockStore';
 import { SessionCardFeed, SessionCardSink } from './SessionCardFeed';
-import { cardData, snapshotPath } from './SessionCardData';
+import { cardData, cardUsesChinese, snapshotPath } from './SessionCardData';
 import type { SessionSnapshot } from './SessionSnapshot';
 
 class Launcher implements SessionCardSink {
@@ -38,13 +38,16 @@ class Launcher implements SessionCardSink {
     }
   }
 
-  async refresh(snapshot: SessionSnapshot | null): Promise<void> {
+  async refresh(latest: () => SessionSnapshot | null): Promise<void> {
     const forms = await formProvider.getPublishedRunningFormInfos();
     const updates: Promise<void>[] = [];
     for (const form of forms) {
-      if (form.formName === 'Sessions') updates.push(formProvider.updateForm(form.formId, cardData(snapshot)));
+      if (form.formName === 'Sessions') updates.push(formProvider.updateForm(form.formId, cardData(latest())));
     }
-    await Promise.all(updates);
+    const results = await Promise.allSettled(updates);
+    for (const result of results) {
+      if (result.status === 'rejected') throw new Error('Widget update failed');
+    }
   }
 }
 
@@ -57,6 +60,7 @@ export function observeCardAccount(filesDir: string, scope: string, state: Accou
 }
 
 export function updateSessionCard(store: AppStore, freshHost?: string): void {
-  const details = !securityLock.snapshot().enabled && notificationController.snapshot().prefs.showDetails;
-  sessionCardFeed.update(store.sessionCardHosts(), store.sessions, details, freshHost);
+  const lock = securityLock.snapshot();
+  const details = !lock.enabled && !lock.locked && notificationController.snapshot().prefs.showDetails;
+  sessionCardFeed.update(store.sessionCardHosts(), store.sessions, details, freshHost, cardUsesChinese());
 }
