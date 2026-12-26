@@ -1041,6 +1041,23 @@ describe('a message the agent does not take into a turn that waits for a command
   const wider = (h: Host, text: string) => h.hear(text, 'act', { role: 'maintainer' })
   const ask = (h: Host) => h.hear('And who?', 'ask', { role: 'member' })
 
+  it('drains the queue after a steer succeeds just after its turn ends', async () => {
+    const h = await setup(FULL)
+    await h.type('Build it')
+    await h.reached('Build it')
+    const told = answers(h)
+    const { itemId } = await h.type('Also this')
+    await h.type('Then that')
+    const sent = h.sessions.steer(CHAT, itemId!)
+    await vi.waitFor(() => expect(told).toHaveLength(1))
+    h.finish()
+    await h.idle()
+    told[0]!('injected')
+    await sent
+    await h.reached('Then that')
+    expect(h.modeFor('Then that')).toBe(FULL)
+  })
+
   it.each([
     ['the owner', type],
     ['someone who may do more', wider],

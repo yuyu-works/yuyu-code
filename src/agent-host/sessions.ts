@@ -30819,6 +30819,8 @@ export class SessionManager {
       } finally {
         if (!taken) void this.outsideTurns.unjoin(live, item)
         if (attempts.get(itemId) === attempt) attempts.delete(itemId)
+        // The turn may have ended while this steer still blocked the queue.
+        if (taken && canSend(live.thread.session.status)) this.drainQueue(live)
       }
     })()
 
