@@ -759,16 +759,14 @@ fun SshServerDetailScreen(
                 item(key = "srv_meta") {
                     YuyuCard(modifier = Modifier.fillMaxWidth()) {
                         val credName = credentials.firstOrNull { it.id == server.credentialId }?.name
-                        val jumpName = allServers.firstOrNull { it.id == server.jumpServerId }?.displayLabel()
+                        val jump = allServers.firstOrNull { it.id == server.jumpServerId }
                         HostFactLine(YuyuStrings.t("Endpoint"), visibleRequestSingleLine(server.endpoint), mono = true)
                         HostFactLine(
                             YuyuStrings.t("Tier"),
                             if (server.tier == SshServerTier.PRODUCTION) YuyuStrings.t("Production") else YuyuStrings.t("Standard"),
                         )
                         HostFactLine(YuyuStrings.t("Credential"), credName ?: YuyuStrings.t("None (value)"))
-                        if (!jumpName.isNullOrBlank()) {
-                            HostFactLine(YuyuStrings.t("Jump host"), jumpName)
-                        }
+                        if (jump != null) JumpHostFact(jump)
                         if (server.groups.isNotEmpty()) {
                             HostFactLine(YuyuStrings.t("Groups"), server.groups.joinToString(", "))
                         }
@@ -1701,6 +1699,19 @@ private fun SshAuditLogSubPage(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun JumpHostFact(server: SshVaultServer) {
+    val colors = Palette.colors
+    val title = server.name?.takeIf { it.isNotBlank() } ?: server.alias
+    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        Text(YuyuStrings.t("Jump host"), style = YuyuType.facts, color = colors.ink3)
+        if (title.isNotBlank()) {
+            Text(visibleRequestSingleLine(title), style = YuyuType.facts, color = colors.ink)
+        }
+        Text(visibleRequestSingleLine(server.endpoint), style = YuyuType.code.copy(fontSize = 13.sp), color = colors.ink)
     }
 }
 

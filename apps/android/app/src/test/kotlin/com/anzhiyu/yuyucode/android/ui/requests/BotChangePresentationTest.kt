@@ -1,5 +1,8 @@
 package com.anzhiyu.yuyucode.android.ui.requests
 
+import com.anzhiyu.yuyucode.kit.model.ThreadRequest
+import com.anzhiyu.yuyucode.kit.model.SshAccessEntry
+import com.anzhiyu.yuyucode.android.ui.session.accessLabel
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -45,6 +48,28 @@ class BotChangePresentationTest {
     @AfterEach
     fun tearDown() {
         YuyuStrings.currentLocale = savedLocale
+    }
+
+    @Test
+    fun sshRequestsKeepNamedEndpoints() {
+        YuyuStrings.currentLocale = "zh-CN"
+        val request = YuyuJson.decodeFromString<SshAccessEntry>(
+            """{"id":"req","targets":[{"id":"one","alias":"db","name":"生产库","endpoint":"ops@10.0.1.10"},{"id":"two","alias":"app","name":"ops@example.org\n\u202E","endpoint":"ops@10.0.1.11"},{"id":"old","alias":"backup","endpoint":"ops@10.0.1.12"}]}""",
+        )
+        val titles = request.targets.map { target ->
+            requestHeadline(ThreadRequest.SshAccess(request.copy(targets = listOf(target))))
+        }
+        assertEquals("SSH 访问 · 生产库（ops@10.0.1.10）", titles[0])
+        assertTrue("ops@example.org ↵ [U+202E]（ops@10.0.1.11）" in titles[1])
+        assertEquals("SSH 访问 · backup", titles[2])
+        val labels = request.targets.map { it.accessLabel(includeAliasEndpoint = true) }
+        assertEquals(
+            listOf("生产库（ops@10.0.1.10）", "ops@example.org ↵ [U+202E]（ops@10.0.1.11）", "backup (ops@10.0.1.12)"),
+            labels,
+        )
+        val longName = "ops@" + "a".repeat(80) + ".example.org"
+        val target = request.targets.first().copy(name = longName)
+        assertEquals("$longName（ops@10.0.1.10）", target.accessLabel(includeAliasEndpoint = true))
     }
 
     @Test
