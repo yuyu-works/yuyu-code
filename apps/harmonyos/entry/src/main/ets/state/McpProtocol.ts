@@ -337,6 +337,22 @@ export function encodeMcpLibraryServerForPut(server: McpLibraryServer): Object {
   return base as Object;
 }
 
+/** Keep the original representation of every field this edit left alone, including omitted defaults. */
+export function legacyMcpEntry(server: McpLibraryServer): Object {
+  const original = parseMcpLibraryServer(server.raw);
+  if (!original) throw new Error('Invalid MCP entry');
+  const before = encodeMcpLibraryServerForPut(original) as WireObject;
+  const after = encodeMcpLibraryServerForPut(server) as WireObject;
+  const result: WireObject = { ...obj(server.raw) };
+  for (const key of Object.keys(before)) {
+    if (!(key in after)) delete result[key];
+  }
+  for (const key of Object.keys(after)) {
+    if (JSON.stringify(before[key]) !== JSON.stringify(after[key])) result[key] = after[key];
+  }
+  return result;
+}
+
 export function buildMcpEditPutParams(servers: McpLibraryServer[]): Object {
   return {
     patch: {
