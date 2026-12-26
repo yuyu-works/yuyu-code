@@ -5,7 +5,7 @@ import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as copy from '../main/ets/yuyu/YuyuMarketText.ts';
 
 // Run both system entry points and their real Want parser. Stub only platform initialization.
-function abilityFor(page) {
+function abilityFor(page, parts) {
   const source = readFileSync(new URL('../main/ets/entryability/EntryAbility.ets', import.meta.url), 'utf8');
   const code = stripTypeScriptTypes(source.replace(/^import\b[\s\S]*?;$/gm, '')
     .replace(/^export (?:default )?/gm, ''));
@@ -20,7 +20,7 @@ function abilityFor(page) {
     initializeOwnRelayDiscovery: noop, initializeInstanceStore: noop, readManagedDevicePolicy: noop,
     accountAvatarStore: startup, botAvatarImageStore: startup, observeAccountState: noop, initializeDrafts: noop,
     initializeOfflineShares: noop, appUpdateStore: startup, themeStore: startup, initializeAccount: noop,
-    initializeTeams: noop, relayRegions: startup,
+    initializeTeams: noop, relayRegions: startup, ...parts,
   };
   const ability = new Function(...Object.keys(names), code + '\nreturn new EntryAbility();')(...Object.values(names));
   return Object.assign(ability, {
@@ -29,7 +29,7 @@ function abilityFor(page) {
   });
 }
 
-export function launch(parts = {}) {
+export function launch(parts = {}, abilityParts = {}) {
   let seq = 0;
   const restored = Promise.withResolvers();
   const messages = [];
@@ -42,6 +42,7 @@ export function launch(parts = {}) {
   const { Index } = load('pages/Index.ets', {
     ...kit, ...copy, accountSession: { state: {} }, backSteps: { tick: () => ++seq },
     emptyInstanceSnapshot: () => ({}), emptySecuritySnapshot: () => ({ locked: false }),
+    notificationController: {}, updateSessionCard() {},
     closedShareSheet: () => ({}), deviceCache: () => null, botAvatarImageStore: {}, artifactTitles: {},
     themeStore: { attachUIContext() {}, initialize() {} }, instanceStore: { activePolicy: () => ({}) },
     appUpdateStore: { checkForUpdates() {} }, $rawfile: () => '', ...parts,
@@ -54,7 +55,7 @@ export function launch(parts = {}) {
     applyDemoLaunch() {}, consumePairingLink() {}, consumeTeamInvite() {}, consumeNotificationAction() {},
     consumeSystemShare() {}, onTeamsChanged() {}, splashActive: false,
   });
-  const ability = abilityFor(page);
+  const ability = abilityFor(page, abilityParts);
   const want = (path, cold = false) => {
     const input = { uri: 'yuyu://marketplace/' + path };
     if (cold) ability.onCreate(input);

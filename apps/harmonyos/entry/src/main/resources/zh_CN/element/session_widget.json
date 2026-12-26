@@ -1,0 +1,36 @@
+{
+  "string": [
+    {
+      "name": "session_card_name",
+      "value": "会话"
+    },
+    {
+      "name": "session_card_description",
+      "value": "查看等待处理和运行中的会话"
+    },
+    {
+      "name": "planlimits_card_name",
+      "value": "套餐限额"
+    },
+    {
+      "name": "planlimits_card_description",
+      "value": "查看各套餐的用量和重置时间"
+    },
+    {
+      "name": "usage_card_name",
+      "value": "用量"
+    },
+    {
+      "name": "usage_card_description",
+      "value": "查看当天和近两周的用量"
+    },
+    {
+      "name": "overview_card_name",
+      "value": "总览"
+    },
+    {
+      "name": "overview_card_description",
+      "value": "查看等你处理的会话、Bot 和套餐限额"
+    }
+  ]
+}

@@ -1,0 +1,75 @@
+{
+  "forms": [
+    {
+      "name": "Sessions",
+      "displayName": "$string:session_card_name",
+      "description": "$string:session_card_description",
+      "src": "./ets/form/SessionCard.ets",
+      "uiSyntax": "arkts",
+      "window": {
+        "designWidth": 720,
+        "autoDesignWidth": true
+      },
+      "isDefault": true,
+      "colorMode": "auto",
+      "isDynamic": true,
+      "updateEnabled": false,
+      "defaultDimension": "2*4",
+      "supportDimensions": ["2*4"]
+    },
+    {
+      "name": "PlanLimits",
+      "displayName": "$string:planlimits_card_name",
+      "description": "$string:planlimits_card_description",
+      "src": "./ets/form/HomeCard.ets",
+      "uiSyntax": "arkts",
+      "window": {
+        "designWidth": 720,
+        "autoDesignWidth": true
+      },
+      "isDefault": false,
+      "colorMode": "auto",
+      "isDynamic": true,
+      "updateEnabled": true,
+      "defaultDimension": "2*4",
+      "supportDimensions": ["2*2", "2*4"],
+      "updateDuration": 1
+    },
+    {
+      "name": "Usage",
+      "displayName": "$string:usage_card_name",
+      "description": "$string:usage_card_description",
+      "src": "./ets/form/HomeCard.ets",
+      "uiSyntax": "arkts",
+      "window": {
+        "designWidth": 720,
+        "autoDesignWidth": true
+      },
+      "isDefault": false,
+      "colorMode": "auto",
+      "isDynamic": true,
+      "updateEnabled": true,
+      "defaultDimension": "2*4",
+      "supportDimensions": ["2*2", "2*4"],
+      "updateDuration": 1
+    },
+    {
+      "name": "Overview",
+      "displayName": "$string:overview_card_name",
+      "description": "$string:overview_card_description",
+      "src": "./ets/form/HomeCard.ets",
+      "uiSyntax": "arkts",
+      "window": {
+        "designWidth": 720,
+        "autoDesignWidth": true
+      },
+      "isDefault": false,
+      "colorMode": "auto",
+      "isDynamic": true,
+      "updateEnabled": true,
+      "defaultDimension": "2*4",
+      "supportDimensions": ["2*4", "4*4"],
+      "updateDuration": 1
+    }
+  ]
+}

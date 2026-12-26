@@ -8,6 +8,8 @@ import { afterFailure, mayHaveArrived } from './PendingSend';
 import type { PendingSend } from './PendingSend';
 import { withSessionChanges } from './SessionUpdates';
 
+const AUTO_RETRY_MS = 24 * 60 * 60 * 1000;
+
 export type PendingSendStatus = 'arrived' | 'missing' | 'unsupported';
 
 export type { RawSessionThreadState } from './DraftTypes';
@@ -43,10 +45,12 @@ export interface SessionSendAdapter {
   persistDraft(sessionId: string): Promise<boolean>;
   clearIssue(sessionId: string): void;
   setIssue(sessionId: string, code: string): void;
+  onSummaryFailure?(): void;
   putBackDraft(
     sessionId: string,
     text: string,
     attachments: AttachmentRecord[],
+    refs: ContentRefItem[],
     switchTo?: SessionSwitchPick,
   ): void;
   beginOptimistic(
@@ -250,6 +254,7 @@ export class SessionSendCoordinator {
 
     if (!this.adapter.isLive(sessionId) || hasWaitingAhead) {
       const queuedItem: HeldMessage = { ...item, sending: false };
+      if (input.compactBeforeSend) queuedItem.compactBeforeSend = true;
       const updatedDraft: SessionDraft = {
         ...postTakeDraft,
         text: nextText,
@@ -275,6 +280,7 @@ export class SessionSendCoordinator {
           sessionId,
           originalDraftText.trim() === trimmed ? originalDraftText : trimmed,
           input.onPutBackAttachments !== undefined ? [] : attachments,
+          input.onPutBackAttachments !== undefined ? [] : refs,
           switchTo,
         );
         this.adapter.onStateChanged?.(sessionId);
@@ -301,9 +307,7 @@ export class SessionSendCoordinator {
     if (input.compactBeforeSend) {
       this.adapter.onStateChanged?.(sessionId);
       void this.adapter.persistDraft(sessionId);
-      try {
-        await this.adapter.sendQueue(sessionId, '/compact', [], []);
-      } catch { /* A summary is optional. */ }
+      await this.summarize(sessionId);
       if ((this.sessionEpoch.get(sessionId) ?? 0) !== epoch ||
           !this.adapter.loadDraft(sessionId).held.some((entry: HeldMessage): boolean => entry.id === item.id)) {
         input.onReleaseAttachments?.();
@@ -319,6 +323,14 @@ export class SessionSendCoordinator {
       input.onReleaseAttachments,
       false,
     );
+  }
+
+  private async summarize(sessionId: string): Promise<void> {
+    try {
+      await this.adapter.sendQueue(sessionId, '/compact', [], []);
+    } catch {
+      this.adapter.onSummaryFailure?.();
+    }
   }
 
   /**
@@ -361,9 +373,11 @@ export class SessionSendCoordinator {
             continue;
           }
         }
-        const review = status === 'unsupported' || next.send?.needsReview === true;
-        if (next.send?.replyStarted && !review) break;
-        if (status !== 'missing' && next.sent !== undefined) {
+        // Receipts can expire or be evicted. A missing one still needs a fresh snapshot.
+        const age = next.sent === undefined ? -1 : this.adapter.now() - next.sent.at;
+        const review = next.send?.needsReview === true || (next.send?.unsure === true &&
+          !(status === 'missing' && age >= 0 && age < AUTO_RETRY_MS));
+        if (next.sent !== undefined) {
           if (this.pendingResync.has(sessionId)) break;
           const raw = this.adapter.rawThread(sessionId);
           if (raw === undefined) break;
@@ -374,13 +388,13 @@ export class SessionSendCoordinator {
             await this.adapter.persistDraft(sessionId);
             continue;
           }
-          if (!review && delivery === 'unknown') {
+          if (status !== 'missing' && !review && delivery === 'unknown') {
             const latest = this.adapter.loadDraft(sessionId);
             this.adapter.updateDraft(sessionId, {
               ...latest,
               held: latest.held.filter((entry: HeldMessage): boolean => entry.id !== next.id),
             });
-            this.adapter.putBackDraft(sessionId, next.text, next.attachments ?? [], next.switchTo);
+            this.adapter.putBackDraft(sessionId, next.text, next.attachments ?? [], next.refs ?? [], next.switchTo);
             this.adapter.setIssue(sessionId, 'unanswered');
             await this.adapter.persistDraft(sessionId);
             this.adapter.onStateChanged?.(sessionId);
@@ -401,7 +415,29 @@ export class SessionSendCoordinator {
           }
           continue;
         }
-        const ok = await this.deliverItem(sessionId, next, 'send', next.text, undefined, undefined, true);
+        let ready = next;
+        if (next.compactBeforeSend === true) {
+          // Persist consumption before starting the summary. A restart mid-summary restores
+          // the body to the composer like an interrupted direct send.
+          ready = withSessionChanges(next, { compactBeforeSend: undefined, sending: true });
+          const draft = this.adapter.loadDraft(sessionId);
+          const held = draft.held.map((entry: HeldMessage): HeldMessage => entry.id === next.id ? ready : entry);
+          this.adapter.updateDraft(sessionId, withSessionChanges(draft, { held }));
+          this.adapter.onStateChanged?.(sessionId);
+          const saved = await this.adapter.persistDraft(sessionId);
+          if ((this.sessionEpoch.get(sessionId) ?? 0) !== epoch) break;
+          if (!saved) {
+            const latest = this.adapter.loadDraft(sessionId);
+            const waiting = latest.held.map((entry: HeldMessage): HeldMessage => entry.id === next.id ? next : entry);
+            this.adapter.updateDraft(sessionId, withSessionChanges(latest, { held: waiting }));
+            this.adapter.onStateChanged?.(sessionId);
+            break;
+          }
+          await this.summarize(sessionId);
+          if ((this.sessionEpoch.get(sessionId) ?? 0) !== epoch ||
+              !this.adapter.loadDraft(sessionId).held.some((entry: HeldMessage): boolean => entry.id === next.id)) break;
+        }
+        const ok = await this.deliverItem(sessionId, ready, 'send', next.text, undefined, undefined, true);
         if (!ok) break;
       }
     } finally {
@@ -502,7 +538,8 @@ export class SessionSendCoordinator {
     const currentDraft = this.adapter.loadDraft(sessionId);
     const raw = this.adapter.rawThread(sessionId);
     const now = this.adapter.now();
-    const mark = createSentMark(raw?.entries, now);
+    // Retrying the same request must not renew its retry window or lose its original anchor.
+    const mark = item.send?.unsure && item.sent !== undefined ? item.sent : createSentMark(raw?.entries, now);
     const hasOtherSending = currentDraft.held.some(
       (entry: HeldMessage): boolean => entry.id !== item.id && entry.sending === true,
     );
@@ -686,10 +723,9 @@ export class SessionSendCoordinator {
       for (let i = toPutBack.length - 1; i >= 0; i--) {
         const entry = toPutBack[i];
         const restoreText = entry.id === item.id && putBackText !== undefined ? putBackText : entry.text;
-        const restoreAttachments = entry.id === item.id && onPutBackAttachments !== undefined
-          ? []
-          : (entry.attachments ?? []);
-        this.adapter.putBackDraft(sessionId, restoreText, restoreAttachments, entry.switchTo);
+        const restored = entry.id === item.id && onPutBackAttachments !== undefined;
+        this.adapter.putBackDraft(sessionId, restoreText, restored ? [] : (entry.attachments ?? []),
+          restored ? [] : (entry.refs ?? []), entry.switchTo);
       }
       this.adapter.setIssue(sessionId, 'send');
       await this.adapter.persistDraft(sessionId);
