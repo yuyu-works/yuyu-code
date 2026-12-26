@@ -1,0 +1,492 @@
+import type { BotView } from '@yuyu/kit';
+import { sessionReasonText } from '../../components/RequestCopy';
+import { YuyuIcon } from '../../components/YuyuIcon';
+import { relativeTimeText } from '../../theme/BotV2Strings';
+import { homeNewSessionStrings } from '../../theme/HomeNewSessionStrings';
+import type { ThemePalette } from '../../theme/Palette';
+import { formatMonthHeading, projectStrings } from '../../theme/ProjectStrings';
+import type { AppLanguage } from '../../theme/Strings';
+import { scaledFont } from '../../theme/Typography';
+import { YuyuHomeCard, YuyuHomeSmallMark } from './YuyuHomeCards';
+import type { HomeCardData, HomeFace } from './YuyuHomeCards';
+import { batchSummary, listSearch, sessionListWords } from './YuyuHomeListText';
+import { listCan, listRowAnchor, projectListView, projectPanels, sessionActions } from './YuyuProjectListModel';
+import type {
+  ListAction, ListGroup, ListRow, ListView, ProjectListInput, ProjectPanel,
+} from './YuyuProjectListModel';
+
+class GroupRows implements IDataSource {
+  private items: ListRow[] = [];
+  private listeners: Set<DataChangeListener> = new Set();
+
+  replace(rows: ListRow[]): void {
+    this.items = rows;
+    this.listeners.forEach((listener: DataChangeListener): void => listener.onDataReloaded());
+  }
+
+  totalCount(): number { return this.items.length; }
+  getData(index: number): ListRow { return this.items[index]; }
+  registerDataChangeListener(listener: DataChangeListener): void { this.listeners.add(listener); }
+  unregisterDataChangeListener(listener: DataChangeListener): void { this.listeners.delete(listener); }
+}
+
+interface CardArgs {
+  row: ListRow;
+}
+
+interface ListSection {
+  id: string;
+  title: string;
+  waiting: boolean;
+  foldable: boolean;
+  count: number;
+  rows: GroupRows;
+}
+
+export function listBotFace(bot: BotView): HomeFace {
+  return { hostId: bot.hostId, botId: bot.id, avatar: bot.avatar, name: bot.name, updatedAt: bot.updatedAt };
+}
+
+function cardData(row: ListRow, language: AppLanguage, nowMs: number): HomeCardData {
+  const words = sessionListWords(language);
+  const plan = row.session?.plan;
+  const state = row.waiting ? 'wait' : row.running ? 'run' : row.failed ? 'error' : row.fresh ? 'new' : 'read';
+  const age = relativeTimeText(row.updatedAt, language, nowMs);
+  const progress = plan && plan.total > 0 ? plan.done + '/' + plan.total : '';
+  const main = row.waiting ? sessionReasonText(row.session?.needsYouReason ?? '', language) : row.running ? words.running :
+    row.failed ? words.error : row.session?.lastTurn ? words.finished : age;
+  const detail = row.waiting ? row.session?.attention || row.session?.description :
+    row.running ? plan?.current?.text || row.session?.attention || row.session?.description :
+    row.failed ? row.session?.lastTurn?.error : main === age ? '' : age;
+  const card: HomeCardData = {
+    title: row.title, agentId: row.agentId, agentName: row.session?.agentName, channel: row.channel,
+    state, waiting: row.waiting, unread: row.fresh, subtitle: main,
+    detail: [detail ?? '', row.running ? progress : '', row.project ?? ''].filter(s => !!s).join(' · '),
+  };
+  if (row.kind === 'batch' && row.dispatchedBy) {
+    card.face = listBotFace(row.dispatchedBy);
+    card.stacked = true;
+    card.subtitle = batchSummary(language, row.running, row.waiting, row.batch ?? 0);
+    card.detail = '';
+  } else if (row.dispatchedBy && row.kind === 'session') {
+    card.badge = listBotFace(row.dispatchedBy);
+  }
+  return card;
+}
+
+export function listActionLabel(action: ListAction, language: AppLanguage): string {
+  const words = homeNewSessionStrings(language);
+  if (action === 'confirmDelete') return projectStrings(language).deleteAction;
+  if (action === 'restore') return projectStrings(language).restore;
+  if (action === 'read') return words.markAsReadAction;
+  if (action === 'unread') return words.markAsUnreadAction;
+  if (action === 'pin') return words.pinAction;
+  if (action === 'unpin') return words.unpinAction;
+  return words.archiveAction;
+}
+
+function swipeIcon(action: ListAction): string {
+  if (action === 'confirmDelete') return 'trash';
+  if (action === 'read') return 'check';
+  if (action === 'unread') return 'inbox';
+  if (action === 'restore') return 'arrow-left';
+  return action;
+}
+
+@Component
+export struct YuyuSessionList {
+  @Prop @Watch('reset') identity: string = '';
+  @Prop @Watch('update') view: ListView;
+  @Prop @Watch('update') language: AppLanguage = 'en';
+  @Prop palette: ThemePalette;
+  @Prop textSizeIndex: number = 2;
+  @Prop isDark: boolean = false;
+  @Prop reduceMotion: boolean = false;
+  @Prop nowMs: number = Date.now();
+  @Prop query: string = '';
+  @Prop placeholder: string = '';
+  @Prop emptyLabel: string = '';
+  @Prop selecting: boolean = false;
+  @Prop selected: string[] = [];
+  @BuilderParam leading?: () => void;
+  @BuilderParam trailing?: () => void;
+  onQuery: (value: string) => void = () => {};
+  onRetry: () => void = () => {};
+  onOpen: (row: ListRow) => void = () => {};
+  onMenu: (row: ListRow) => void = () => {};
+  actions: (row: ListRow) => ListAction[] = () => [];
+  onAction: (row: ListRow, action: ListAction) => void = () => {};
+  @State private sections: ListSection[] = [];
+  @State private expanded: string[] = [];
+  private scroller: ListScroller = new ListScroller();
+  private sources: Map<string, GroupRows> = new Map();
+
+  aboutToAppear(): void { this.update(); }
+
+  private reset(): void {
+    this.expanded = [];
+    this.sources.clear();
+    this.update();
+    this.scroller.scrollToIndex(0, false);
+  }
+
+  private heading(group: ListGroup): string {
+    const words = projectStrings(this.language);
+    if (group.kind === 'waiting') return words.needsYouTitle;
+    if (group.kind === 'running') return sessionListWords(this.language).running;
+    if (group.kind === 'today') return words.today;
+    if (group.kind === 'yesterday') return words.yesterday;
+    if (group.kind === 'this_week') return sessionListWords(this.language).earlier;
+    if (group.kind === 'project') return group.project || words.noProject;
+    if (group.kind === 'month') {
+      return formatMonthHeading(group.monthYear ?? 0, group.monthIndex ?? 0, this.language, new Date(this.nowMs).getFullYear());
+    }
+    return '';
+  }
+
+  private update(): void {
+    const next = new Map<string, GroupRows>();
+    this.sections = this.view.groups.map((group: ListGroup): ListSection => {
+      const rows = this.sources.get(group.key) ?? new GroupRows();
+      rows.replace(group.rows);
+      next.set(group.key, rows);
+      return { id: group.key, title: this.heading(group), waiting: group.kind === 'waiting',
+        foldable: group.foldable, count: group.count, rows };
+    });
+    this.sources = next;
+  }
+
+  private folded(section: ListSection): boolean {
+    return section.foldable && !this.query.trim() && !this.expanded.includes(section.id);
+  }
+
+  private toggle(id: string): void {
+    this.expanded = this.expanded.includes(id) ? this.expanded.filter(key => key !== id) : this.expanded.concat(id);
+  }
+
+  private message(): string {
+    const words = sessionListWords(this.language);
+    if (this.view.state === 'failed') return words.failed;
+    if (this.view.state === 'offline') return projectStrings(this.language).computerOffline;
+    if (this.view.state === 'reading') return projectStrings(this.language).readingDots;
+    if (this.view.state === 'empty') return this.emptyLabel || words.empty;
+    return this.sections.length === 0 ? words.noResults : '';
+  }
+
+  @Builder
+  private Heading(section: ListSection) {
+    if (section.title) {
+      Row({ space: 8 }) {
+        Text(section.title).fontSize(scaledFont(this.folded(section) ? 16 : 15, this.textSizeIndex))
+          .fontWeight(FontWeight.Medium).flexShrink(1)
+          .fontColor(section.waiting ? this.palette.att : this.folded(section) ? this.palette.ink : this.palette.ink2);
+        Text(String(section.count)).fontSize(scaledFont(15, this.textSizeIndex)).fontColor(this.palette.ink3);
+        Blank();
+        if (section.foldable && !this.query.trim()) {
+          YuyuIcon({ icon: this.folded(section) ? 'chevron-right' : 'chevron-down', iconSize: 14, tint: this.palette.ink3 });
+        }
+      }.padding({ left: this.folded(section) ? 16 : 8, right: 16, top: 8, bottom: 8 })
+        .constraintSize({ minHeight: this.folded(section) ? 54 : section.foldable ? 44 : 36 })
+        .width('100%').backgroundColor(this.folded(section) ? this.palette.card : this.palette.desk)
+        .borderRadius(this.folded(section) ? 18 : 0).accessibilityText(section.title + ' ' + section.count)
+        .enabled(section.foldable && !this.query.trim()).onClick((): void => this.toggle(section.id));
+    }
+  }
+
+  @Builder
+  private Search() {
+    Row({ space: 8 }) {
+      YuyuIcon({ icon: 'search', iconSize: 17, tint: this.palette.ink3 });
+      TextInput({ text: this.query, placeholder: this.placeholder }).layoutWeight(1)
+        .backgroundColor(Color.Transparent).fontColor(this.palette.ink).placeholderColor(this.palette.ink3)
+        .fontSize(scaledFont(16, this.textSizeIndex)).padding(0).accessibilityText(this.placeholder)
+        .cancelButton({ style: CancelButtonStyle.INPUT }).onChange((value: string): void => this.onQuery(value));
+    }.width('100%').padding({ left: 14, right: 10 }).constraintSize({ minHeight: 44 })
+      .backgroundColor(this.palette.card).borderRadius(15).margin({ bottom: 10 });
+  }
+
+  @Builder
+  private Notice() {
+    Row({ space: 10 }) {
+      Text(this.message()).fontSize(scaledFont(15, this.textSizeIndex)).fontColor(this.palette.ink2).layoutWeight(1);
+      if (this.view.state === 'failed' || this.view.state === 'offline') {
+        Text(projectStrings(this.language).retry).fontColor(this.palette.control)
+          .fontSize(scaledFont(15, this.textSizeIndex)).constraintSize({ minHeight: 44 })
+          .accessibilityRole(AccessibilityRoleType.BUTTON).onClick((): void => this.onRetry());
+      }
+    }.width('100%').padding(12);
+  }
+
+  private buttons(row: ListRow, start: boolean): ListAction[] {
+    if (this.selecting) return [];
+    return this.actions(row).filter(action =>
+      (action === 'pin' || action === 'unpin' || action === 'read' || action === 'unread') === start);
+  }
+
+  @Builder
+  private Swipe(row: ListRow, start: boolean) {
+    Row({ space: 6 }) {
+      ForEach(this.buttons(row, start), (action: ListAction) => {
+        Column({ space: 2 }) {
+          YuyuIcon({ icon: swipeIcon(action), iconSize: 18,
+            tint: action === 'confirmDelete' ? this.palette.danger : this.palette.control });
+          Text(listActionLabel(action, this.language)).fontSize(scaledFont(12, this.textSizeIndex))
+            .fontColor(action === 'confirmDelete' ? this.palette.danger : this.palette.control);
+        }.justifyContent(FlexAlign.Center).constraintSize({ minWidth: 62, minHeight: 56 })
+          .padding({ left: 6, right: 6 }).backgroundColor(action === 'confirmDelete' ?
+            this.palette.dangerTint : this.palette.controlTint).borderRadius(28)
+          .accessibilityText(listActionLabel(action, this.language)).accessibilityRole(AccessibilityRoleType.BUTTON)
+          .onClick((): void => this.perform(row, action));
+      }, (action: ListAction): string => action)
+    }.padding({ left: 6, right: 6 });
+  }
+
+  private perform(row: ListRow, action: ListAction): void {
+    this.scroller.closeAllSwipeActions();
+    if (!this.selecting && this.actions(row).includes(action)) this.onAction(row, action);
+  }
+
+  private swipe(row: ListRow): SwipeActionOptions {
+    const options: SwipeActionOptions = {};
+    if (this.buttons(row, true).length) options.start = { builder: (): void => { this.Swipe(row, true); } };
+    const end = this.buttons(row, false);
+    if (end.length) {
+      options.end = end.includes('archive') ?
+        { builder: (): void => { this.Swipe(row, false); }, onAction: (): void => this.perform(row, 'archive') } :
+        { builder: (): void => { this.Swipe(row, false); } };
+    }
+    return options;
+  }
+
+  @Builder
+  private Card(arg: CardArgs) {
+    Row({ space: 8 }) {
+      if (this.selecting) {
+        YuyuIcon({ icon: this.selected.includes(arg.row.id) ? 'check-circle' : 'circle', iconSize: 22,
+          tint: this.selected.includes(arg.row.id) ? this.palette.control : this.palette.ink3 });
+      }
+      Column() {
+        YuyuHomeCard({ data: cardData(arg.row, this.language, this.nowMs), palette: this.palette,
+          language: this.language, textSizeIndex: this.textSizeIndex, isDark: this.isDark, reduceMotion: this.reduceMotion,
+          onTap: (): void => this.onOpen(arg.row), onLongPress: (): void => this.onMenu(arg.row) });
+      }.layoutWeight(1);
+    }.width('100%').id(listRowAnchor(arg.row)).accessibilitySelected(this.selected.includes(arg.row.id));
+  }
+
+  build() {
+    List({ scroller: this.scroller }) {
+      ListItem() {
+        Column() {
+          if (this.leading) {
+            this.leading();
+          }
+          this.Search();
+          if (this.message()) {
+            this.Notice();
+          }
+        }.width('100%');
+      }
+      ForEach(this.sections, (section: ListSection) => {
+        if (this.folded(section)) {
+          ListItem() {
+            this.Heading(section);
+          }.margin({ bottom: 1 });
+        } else {
+          ListItemGroup({ header: this.Heading(section) }) {
+            LazyForEach(section.rows, (row: ListRow) => {
+              ListItem() {
+                this.Card({ row: row });
+              }.swipeAction(this.swipe(row)).margin({ bottom: 8 });
+            }, (row: ListRow): string => JSON.stringify([this.identity, row]))
+          }
+        }
+      }, (section: ListSection): string => JSON.stringify([this.identity, section.id, section.title, section.count]))
+      if (this.trailing) {
+        ListItem() {
+          this.trailing();
+        }
+      }
+    }.sticky(StickyStyle.Header).cachedCount(4).scrollBar(BarState.Auto)
+      .width('100%').height('100%').padding({ left: 12, right: 12, bottom: 8 });
+  }
+}
+
+@Component
+export struct YuyuListCreate {
+  @Prop title: string = '';
+  @Prop agentId: string = '';
+  @Prop textSizeIndex: number = 2;
+  @Prop palette: ThemePalette;
+  @Prop isDark: boolean = false;
+  onTap: () => void = () => {};
+
+  build() {
+    Row({ space: 10 }) {
+      YuyuHomeSmallMark({ agentId: this.agentId, markSize: 20, isDark: this.isDark, palette: this.palette });
+      Text(this.title).fontSize(scaledFont(16, this.textSizeIndex)).fontColor(this.palette.ink2).layoutWeight(1);
+      YuyuIcon({ icon: 'edit', tint: this.palette.ink2, iconSize: 18 });
+    }.padding({ left: 18, right: 18, top: 12, bottom: 12 }).constraintSize({ minHeight: 54 })
+      .width('calc(100% - 40vp)').margin({ top: 6, bottom: 8 }).borderRadius(27)
+      .backgroundColor(this.palette.card).border({ width: 0.5, color: this.palette.lineSubtle })
+      .accessibilityRole(AccessibilityRoleType.BUTTON).accessibilityText(this.title).onClick((): void => this.onTap());
+  }
+}
+
+@Component
+export struct YuyuProjectListPage {
+  @Prop @Watch('update') input: ProjectListInput;
+  @Prop @Watch('update') nowMs: number = Date.now();
+  @Prop language: AppLanguage = 'en';
+  @Prop palette: ThemePalette;
+  @Prop isDark: boolean = false;
+  @Prop textSizeIndex: number = 2;
+  @Prop reduceMotion: boolean = false;
+  @Prop topInset: number = 0;
+  @Prop bottomInset: number = 0;
+  @Prop undoLabel: string = '';
+  onBack: () => void = () => {};
+  onRetry: (hostId: string) => void = () => {};
+  onSwitchProject: (hostId: string, path: string | null) => void = () => {};
+  // Reuse the host's project menu, including sorting, import, worktrees and project management.
+  onProjectMenu: (hostId: string, path: string | null) => void = () => {};
+  onOpenPanel: (hostId: string, path: string | null, panel: ProjectPanel) => void = () => {};
+  onOpenArchived: (hostId: string, path: string | null) => void = () => {};
+  onNewSession: (hostId: string, path: string | null) => void = () => {};
+  onOpenSession: (hostId: string, sessionId: string) => void = () => {};
+  onOpenTask: (hostId: string, taskId: string) => void = () => {};
+  onOpenBotWork: (hostId: string, botId: string, path: string) => void = () => {};
+  onSessionMenu: (row: ListRow) => void = () => {};
+  onSessionAction: (row: ListRow, action: ListAction) => void = () => {};
+  onUndo: () => void = () => {};
+  @State private query: string = '';
+  @State private view: ListView = { state: 'reading', groups: [], total: 0 };
+  @State private panels: ProjectPanel[] = [];
+  private scope: string = '';
+
+  aboutToAppear(): void { this.update(); }
+
+  private identity(): string { return JSON.stringify([this.input.hostId, this.input.path]); }
+
+  private update(): void {
+    if (this.scope !== this.identity()) {
+      this.scope = this.identity();
+      this.query = '';
+    }
+    this.panels = projectPanels(this.input);
+    this.view = projectListView(this.input, this.query, this.nowMs);
+  }
+
+  private title(): string {
+    return this.input.path === null ? projectStrings(this.language).noProject : this.input.name;
+  }
+
+  private panelName(panel: ProjectPanel): string {
+    const words = sessionListWords(this.language);
+    if (panel === 'files') return projectStrings(this.language).files;
+    if (panel === 'changes') return words.changes;
+    return panel === 'terminal' ? words.terminal : words.routines;
+  }
+
+  private panelIcon(panel: ProjectPanel): string {
+    return panel === 'changes' ? 'branch' : panel === 'files' ? 'folder' : panel === 'routines' ? 'clock' : 'terminal';
+  }
+
+  private enter(row: ListRow): void {
+    if (row.hostId !== this.input.hostId) return;
+    if (row.kind === 'batch') {
+      if (this.input.path !== null) this.onOpenBotWork(row.hostId, row.id, this.input.path);
+    } else if (row.kind === 'task') this.onOpenTask(row.hostId, row.id);
+    else this.onOpenSession(row.hostId, row.id);
+  }
+
+  @Builder
+  private Top() {
+    Row({ space: 8 }) {
+      Row() {
+        YuyuIcon({ icon: 'back', iconSize: 18, tint: this.palette.ink });
+        if (this.input.waitingElsewhere) {
+          Text(String(this.input.waitingElsewhere)).fontColor(this.palette.att).fontSize(scaledFont(12, this.textSizeIndex));
+        }
+      }.constraintSize({ minWidth: 44, minHeight: 44 }).justifyContent(FlexAlign.Center)
+        .borderRadius(22).backgroundColor(this.palette.card).accessibilityRole(AccessibilityRoleType.BUTTON)
+        .accessibilityText(sessionListWords(this.language).back).onClick((): void => this.onBack());
+      Column({ space: 2 }) {
+        Text(this.title()).fontSize(scaledFont(16, this.textSizeIndex)).fontColor(this.palette.ink)
+          .fontWeight(FontWeight.Bold).textAlign(TextAlign.Center);
+        Text([this.input.hostName, this.input.branch ?? ''].filter(s => !!s).join(' · '))
+          .fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink3).textAlign(TextAlign.Center);
+      }.layoutWeight(1).constraintSize({ minHeight: 44 }).justifyContent(FlexAlign.Center)
+        .accessibilityRole(AccessibilityRoleType.BUTTON).accessibilityText(this.title() + ' ' + projectStrings(this.language).switchProjectHint)
+        .onClick((): void => this.onSwitchProject(this.input.hostId, this.input.path));
+      Row() {
+        YuyuIcon({ icon: 'more', iconSize: 18, tint: this.palette.ink });
+      }.width(44).height(44).justifyContent(FlexAlign.Center).backgroundColor(this.palette.card).borderRadius(22)
+        .accessibilityText(sessionListWords(this.language).more).accessibilityRole(AccessibilityRoleType.BUTTON)
+        .onClick((): void => this.onProjectMenu(this.input.hostId, this.input.path));
+    }.width('100%').padding({ left: 16, right: 16, top: 10, bottom: 10 });
+  }
+
+  @Builder
+  private Panels() {
+    if (this.panels.length && !this.query.trim()) {
+      Row({ space: 8 }) {
+        ForEach(this.panels, (panel: ProjectPanel) => {
+          Column({ space: 6 }) {
+            YuyuIcon({ icon: this.panelIcon(panel), iconSize: 20, tint: this.palette.ink });
+            Text(this.panelName(panel)).fontSize(scaledFont(12.5, this.textSizeIndex)).textAlign(TextAlign.Center)
+              .fontColor(this.palette.ink2);
+          }.layoutWeight(1).constraintSize({ minHeight: 66 }).justifyContent(FlexAlign.Center).padding(6)
+            .backgroundColor(this.palette.card).borderRadius(18).accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(this.panelName(panel))
+            .onClick((): void => this.onOpenPanel(this.input.hostId, this.input.path, panel));
+        }, (panel: ProjectPanel): string => panel)
+      }.width('100%').margin({ bottom: 10 });
+    }
+  }
+
+  @Builder
+  private Archived() {
+    if (this.input.archivedCount && !this.query.trim()) {
+      Row({ space: 8 }) {
+        YuyuIcon({ icon: 'archive', iconSize: 18, tint: this.palette.ink2 });
+        Text(sessionListWords(this.language).archived).fontSize(scaledFont(16, this.textSizeIndex))
+          .fontColor(this.palette.ink).layoutWeight(1);
+        Text(String(this.input.archivedCount)).fontSize(scaledFont(15, this.textSizeIndex)).fontColor(this.palette.ink3);
+        YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.ink3 });
+      }.width('100%').padding(16).borderRadius(18).backgroundColor(this.palette.card)
+        .margin({ top: 12 }).accessibilityRole(AccessibilityRoleType.BUTTON)
+        .onClick((): void => this.onOpenArchived(this.input.hostId, this.input.path));
+    }
+  }
+
+  build() {
+    Column() {
+      this.Top();
+      YuyuSessionList({
+        identity: this.identity(), view: this.view, query: this.query, nowMs: this.nowMs,
+        palette: this.palette, language: this.language, textSizeIndex: this.textSizeIndex,
+        isDark: this.isDark, reduceMotion: this.reduceMotion,
+        placeholder: this.input.phase === 'ready' ? listSearch(this.language, this.view.total, false) :
+          sessionListWords(this.language).search,
+        leading: (): void => { this.Panels(); }, trailing: (): void => { this.Archived(); },
+        onQuery: (query: string): void => { this.query = query; this.update(); },
+        onRetry: (): void => this.onRetry(this.input.hostId),
+        onOpen: (row: ListRow): void => this.enter(row), onMenu: (row: ListRow): void => this.onSessionMenu(row),
+        actions: (row: ListRow): ListAction[] => sessionActions(this.input, row),
+        onAction: (row: ListRow, action: ListAction): void => this.onSessionAction(row, action),
+      }).layoutWeight(1);
+      if (this.undoLabel) {
+        Text(this.undoLabel + ' · ' + sessionListWords(this.language).undo).fontColor(this.palette.control)
+          .fontSize(scaledFont(15, this.textSizeIndex)).padding(12).accessibilityRole(AccessibilityRoleType.BUTTON)
+          .onClick((): void => this.onUndo());
+      }
+      if (listCan(this.input, 'sessions.create')) {
+        YuyuListCreate({ palette: this.palette, textSizeIndex: this.textSizeIndex, isDark: this.isDark,
+          agentId: this.input.defaultAgent ?? '', title: this.input.path === null ? sessionListWords(this.language).create :
+            sessionListWords(this.language).newSession.replace('{name}', this.title()),
+          onTap: (): void => this.onNewSession(this.input.hostId, this.input.path) });
+      }
+    }.width('100%').height('100%').constraintSize({ maxWidth: 680 }).backgroundColor(this.palette.desk)
+      .padding({ top: this.topInset, bottom: this.bottomInset });
+  }
+}
