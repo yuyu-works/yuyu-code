@@ -112,7 +112,7 @@ function plain(source) {
   const code = blankComments(source);
   const edits = [];
   // A builder's own declaration has the same shape, so it is left out.
-  for (const found of code.matchAll(/(?<!@Builder\s+(?:private\s+|function\s+)?)\b[A-Z]\w*\(/g)) {
+  for (const found of code.matchAll(/(?<!@Builder\s+(?:private\s+|(?:export\s+)?function\s+)?)\b[A-Z]\w*\(/g)) {
     const end = closing(code, found.index + found[0].length - 1);
     const open = end + 1 + /^\s*/.exec(code.slice(end + 1))[0].length;
     if (code[open] === '{') edits.push([open, open, '.$(() => '], [closing(code, open) + 1, closing(code, open) + 1, ')']);

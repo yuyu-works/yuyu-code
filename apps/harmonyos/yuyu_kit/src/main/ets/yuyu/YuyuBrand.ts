@@ -16,6 +16,8 @@ export const YUYU_RELAY: string = 'https://yuyu-code-relay.anzhiyu.com';
 export const PRO_RELAY: boolean = false;
 /** Team Edition company servers and multi-instance switcher; stays off until team backend rollout. */
 export const TEAM_INSTANCES: boolean = false;
+/** Keep the new layout off until it is complete. No setting, deep link or remote command can enable it. */
+export const IOS_PARITY_UI: boolean = false;
 export const YUYU_PUSH: string = 'https://yuyu-code-push.anzhiyu.com';
 export const YUYU_DOWNLOADS_HOST: string = 'yuyu-code-download.anzhiyu.com';
 export const YUYU_PAIRING_URL: string = `${YUYU_SITE}/pair`;
