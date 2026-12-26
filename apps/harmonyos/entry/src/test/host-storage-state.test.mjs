@@ -38,7 +38,13 @@ test('only confirmed, known, positive, unprotected categories from the latest sc
   assert.deepEqual(state.confirmation.map(c => c.id), ['caches', 'rotatedLogs', 'staleUpdates', 'searchIndex'],
     'unsafe categories in confirmation');
   assert.equal(state.confirmation.at(-1).rebuilds, true);
-  await state.refresh();
+  const rescan = state.refresh();
+  const pendingConfirmation = state.confirmation;
+  await rescan;
+  await state.clean();
+  assert.deepEqual(writes, [], 'a stale confirmation sent cleanup after rescan');
+  assert.deepEqual(pendingConfirmation, [], 'rescan did not immediately cancel the confirmation');
+  state.prepare();
   await state.clean();
   await state.clean();
   assert.deepEqual(writes, [['searchIndex']], 'cleanup ignored latest scan or repeated confirmation');

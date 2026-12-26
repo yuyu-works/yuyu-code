@@ -49,6 +49,7 @@ export class HostStorageState {
     if (!this.online || this.loading || this.cleaning) return;
     const epoch = this.epoch;
     this.loading = true;
+    this.confirmation = [];
     this.loadFailed = false;
     this.changed();
     try {
@@ -60,7 +61,6 @@ export class HostStorageState {
     } catch {
       if (epoch !== this.epoch) return;
       this.loadFailed = true;
-      this.confirmation = [];
     }
     this.loading = false;
     this.changed();
