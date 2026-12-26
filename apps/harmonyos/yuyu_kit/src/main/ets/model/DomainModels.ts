@@ -261,6 +261,7 @@ export interface SessionPullRequest {
 export interface WorktreeFailure {
   stage: string;
   exitCode?: number;
+  timedOut?: boolean;
   message: string;
 }
 
@@ -271,6 +272,7 @@ export interface SessionWorktree {
   baseOid: string;
   state: string;
   failure?: WorktreeFailure;
+  externalWorktree?: boolean;
   /** The repositories the last removal left on disk, and why. */
   kept?: WorktreeKeptRepository[];
   /** The commits its removal left no branch for, until the host restarts; absent from older hosts. */

@@ -38,6 +38,7 @@ import { HOSTS_FILE, parseKnownHost, type HostRelayRoute } from '@shared/remote/
 import { isRelayRoutingMode } from '@shared/remote/relay'
 import { encodeProviderModelChoice, moveProviderRefs } from '@shared/agent-providers'
 import { normalizeMemoryProvidersConfig } from '@shared/plugin-memory'
+import { stablePluginSyncId } from '@shared/plugin-sync-id'
 import { keepSpecSecrets, keepUrlSecrets } from '@shared/left-out-values'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
 import {
@@ -1270,6 +1271,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     let hasMarketSecretsChange = false
     const marketSecretUpsertIds: string[] = []
     const marketSecretDeleteIds: string[] = []
+    let secretPlugins: LocalSyncInput['plugins']
     const pluginSecretItems = new Map<string, string>()
     const providerKeyUpserts: Array<{
       itemId: string
@@ -1658,6 +1660,15 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           marketSecretsPatch.agentEnv[sec.agentId] = { ...sec.env }
           hasMarketSecretsChange = true
         } else if (sec.kind === 'plugin_secret') {
+          if (sec.sourceId !== undefined) {
+            secretPlugins ??=
+              (await this.deps.agentHost?.readSnapshot().catch(() => null))?.plugins ?? []
+            const plugin = secretPlugins.find(({ id }) => id === sec.pluginId)
+            if (!plugin || stablePluginSyncId(plugin.source) !== sec.sourceId) {
+              upsertOutcomes.push({ domain: 'secrets', itemId: upsert.itemId, status: 'deferred' })
+              continue
+            }
+          }
           pluginSecretItems.set(sec.pluginId, upsert.itemId)
           marketSecretsPatch.pluginSecrets[sec.pluginId] = { ...sec.values }
           hasMarketSecretsChange = true

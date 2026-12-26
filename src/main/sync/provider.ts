@@ -13,6 +13,7 @@ import {
   type BotSyncMode,
   type PortableBotRoutingProfile,
 } from '@shared/bots'
+import { syncedGithubSource } from '@shared/plugin-sync-id'
 import { syncedBotTools } from '@shared/bot-tools'
 import {
   disambiguatedPortableProjectKey,
@@ -735,7 +736,7 @@ export type PortableSecretItem =
     }
   | { kind: 'mcp_oauth'; serverId: string; state: string }
   | { kind: 'agent_env'; agentId: string; env: Record<string, string> }
-  | { kind: 'plugin_secret'; pluginId: string; values: Record<string, string> }
+  | { kind: 'plugin_secret'; pluginId: string; sourceId?: string; values: Record<string, string> }
   | { kind: 'bot_webhook_secret'; entryId: string; secret: string }
   | { kind: 'bot_channel_secret'; connectionId: string; values: Record<string, string> }
   | { kind: 'ssh_secret'; credentialId: string; secret: SshCredentialSecret }
@@ -1622,8 +1623,7 @@ export function sanitizePluginItem(
   if (plugin.source.kind === 'kettu') {
     source = { kind: 'kettu', id: plugin.source.id }
   } else {
-    const { url } = sanitizeUrlSecrets(plugin.source.url)
-    source = { kind: 'github', url }
+    source = { kind: 'github', url: syncedGithubSource(plugin.source.url) }
   }
 
   // A plugin that lists none must not end the sync of everything else.
@@ -2284,6 +2284,7 @@ export function exportPortableWorkspace(
 
   // 7. plugins 域
   const plugins: Record<string, PortablePluginItem> = {}
+  const pluginSources = new Map<string, string>()
   const untouchedPlugins: string[] = []
   for (const plugin of input.plugins ?? []) {
     const clean = sanitizePluginItem(plugin)
@@ -2293,6 +2294,7 @@ export function exportPortableWorkspace(
       continue
     }
     plugins[clean.id] = clean
+    if (plugin.source.kind === 'github') pluginSources.set(plugin.id, clean.id)
     const settings = declaredSettings(plugin.contents) ?? []
     if (isAsInstalled(clean, settings)) untouchedPlugins.push(clean.id)
   }
@@ -2448,6 +2450,7 @@ export function exportPortableWorkspace(
         secrets[`plugin-secret:${pluginId}`] = {
           kind: 'plugin_secret',
           pluginId,
+          ...(pluginSources.has(pluginId) ? { sourceId: pluginSources.get(pluginId) } : {}),
           values: { ...values },
         }
       }

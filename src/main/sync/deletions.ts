@@ -3,6 +3,7 @@
 // deleted once they were deleted through Kettu, which the agent host notes, and a project's
 // metadata never. A plugin only counts once it was uninstalled, as its record may be lost too.
 
+import { canonicalPluginId } from '@shared/plugin-sync-id'
 import { decodeSyncItemId, type SyncRemoteItemMeta } from '@shared/config-sync'
 import type {
   HostSyncDeletedMemory,
@@ -102,7 +103,7 @@ export function wasUninstalled(
   { domain, itemId }: Pick<Tracked['record'], 'domain' | 'itemId'>,
   { uninstalledPlugins }: Pick<ExportedSyncItems, 'uninstalledPlugins'>,
 ): boolean {
-  return domain === 'plugins' && !!uninstalledPlugins?.includes(itemId)
+  return domain === 'plugins' && !!uninstalledPlugins?.includes(canonicalPluginId(itemId))
 }
 
 /**
@@ -115,7 +116,7 @@ export function lostPlugins(warn: (message: string) => void) {
     itemId: string,
     { uninstalledPlugins }: Pick<ExportedSyncItems, 'uninstalledPlugins'>,
   ): boolean => {
-    if (!uninstalledPlugins || uninstalledPlugins.includes(itemId)) return false
+    if (!uninstalledPlugins || uninstalledPlugins.includes(canonicalPluginId(itemId))) return false
     if (!isSaid) warn('Config sync kept a plugin that is gone here, but was not uninstalled')
     isSaid = true
     return true
@@ -144,4 +145,17 @@ export function isProjectLeft(domain: string, itemId: string, left: ReadonlySet<
   if (domain === 'tasks-board') return true
   if (domain !== 'memory' || !itemId.startsWith('project:')) return false
   return left.has(itemId.split(':', 2).join(':'))
+}
+
+function bareEtag(etag: string | null): string | null {
+  return etag === null ? null : etag.replace(/^W\//, '').replace(/^"|"$/g, '')
+}
+
+/** Whether `known` already stands for what the cloud lists. */
+export function isSameRevision(
+  known: { etag: string | null; revision: number },
+  meta: SyncRemoteItemMeta,
+): boolean {
+  if (known.revision !== meta.revision) return false
+  return meta.deleted === true || bareEtag(known.etag) === bareEtag(meta.etag)
 }
