@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import { launch as launchApp } from './external-arrival.mjs';
 import * as words from '../main/ets/yuyu/YuyuReportText.ts';
 import { controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 
@@ -49,13 +50,14 @@ function fixture(t) {
     lastExitReason: reasons[reason] ?? reason, lastExitMessage: message,
     lastExitDetailInfo: { timestamp: at, exitMsg: 'private diagnostic', processName: 'private process' },
   });
+  const create = () => new CrashReportStore(() => env.now);
   const start = (reason = 'NORMAL', at, message) => {
-    const store = new CrashReportStore(() => env.now);
+    const store = create();
     store.start(root, launch(reason, at, message));
     return store;
   };
   const files = () => fs.readdirSync(root, { recursive: true }).filter(p => p.endsWith('.json')).map(p => join(root, p));
-  return { root, env, launch, start, files, parts: { ...parts, EXIT_KEEP_MS } };
+  return { root, env, launch, create, start, files, parts: { ...parts, EXIT_KEEP_MS } };
 }
 
 test('only process crashes, freezes and script errors produce reports, never a message alone', t => {
@@ -397,4 +399,24 @@ test('opening Help leaves notices unread and locking unmounts the whole preview'
   assert.match(textOn(help), /Unsent reports/);
   assert.doesNotMatch(textOn(help), /TypeError/);
   assert.deepEqual(crashReports.list().map(d => d.seen), [true, false]);
+});
+
+test('cold launch captures the restored account before processing a new sign-in link', t => {
+  const { root, env, launch, create } = fixture(t);
+  const restored = env.accountSession.state;
+  env.accountSession.state = { status: 'loading' };
+  const reports = create();
+  const { ability } = launchApp({}, {
+    initializeAccount() { env.accountSession.state = restored; },
+    crashReports: reports,
+  });
+  ability.context.filesDir = root;
+  ability.completeSignInFrom = () => {
+    env.accountSession.state = { status: 'signedIn', reading: { account: { id: 'next' } } };
+  };
+  ability.onCreate({}, launch('JS_ERROR', env.now, 'TypeError: private conversation'));
+  ability.onNewWant({}, launch('APP_FREEZE', ++env.now));
+  assert.deepEqual(reports.list(), []);
+  env.accountSession.state = restored;
+  assert.deepEqual(reports.list().map(d => d.detail), ['TypeError']);
 });
