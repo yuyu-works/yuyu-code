@@ -500,6 +500,20 @@ public struct AskedSubject: Codable, Hashable, Sendable, Identifiable {
     _ candidate: String, paths: [String], folder: String?
   ) -> Bool {
     func unprivate(_ path: String) -> String { path.hasPrefix("/private/") ? String(path.dropFirst(8)) : path }
+    if candidate == ".", let folder, !folder.isEmpty, paths.contains(folder) { return true }
+    if candidate.hasPrefix("~/"), !paths.contains(candidate) {
+      // Require independent evidence from the project, never infer a home from the target alone.
+      guard let folder, folder.hasPrefix("/Users/") || folder.hasPrefix("/home/") else { return false }
+      let parts = folder.split(separator: "/", omittingEmptySubsequences: false)
+      let tail = candidate.dropFirst(2)
+      guard parts.count >= 3, !parts[2].isEmpty, parts[2].lowercased() != "shared",
+        !parts.contains("."), !parts.contains(".."),
+        !tail.split(separator: "/", omittingEmptySubsequences: false).contains(where: {
+          $0.isEmpty || $0 == "." || $0 == ".."
+        })
+      else { return false }
+      return paths.contains("/\(parts[1])/\(parts[2])/\(tail)")
+    }
     func isWindowsPath(_ path: String) -> Bool {
       let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
       let chars = Array(trimmed)

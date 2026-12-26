@@ -286,6 +286,37 @@ struct BotWorkEditChangesTests {
     #expect(!tool.isBatchSafePermission(folder: "/p"))
   }
 
+  @Test func listedProjectAndHomePathsAllowOneStep() throws {
+    for (folder, listed, path) in [
+      ("/p", "/p", "."),
+      ("/Users/dev/repo", "/Users/dev/.zshrc", "~/.zshrc"),
+      ("/home/dev/repo", "/home/dev/.zshrc", "~/.zshrc"),
+    ] {
+      let raw = #"{"path":"\#(path)"}"#
+      let tool = try editTool(paths: [listed], rawInput: raw)
+      let subject = AskedSubject(tool, folder: folder)
+      #expect(subject.text == listed)
+      #expect(subject.allowsInOneStep(lineFits: true, cardShown: false))
+      #expect(tool.isBatchSafePermission(folder: folder))
+    }
+  }
+
+  @Test func uncertainProjectOrHomeKeepsRawInput() {
+    for (folder, listed, path) in [
+      ("/p", "/p/sub", "."),
+      ("/p", "/Users/dev/.zshrc", "~/.zshrc"),
+      ("/Users/dev/repo", "/Users/other/.zshrc", "~/.zshrc"),
+      ("/Users/dev/repo", "/Users/dev/repo/.zshrc", "~/.zshrc"),
+      ("/Users/Shared/repo", "/Users/Shared/.zshrc", "~/.zshrc"),
+      ("/home/dev/repo", "/home/dev/.zshrc", "~other/.zshrc"),
+      ("/home/dev/repo", "/home/dev/.zshrc", "~/../dev/.zshrc"),
+    ] {
+      let raw = #"{"path":"\#(path)"}"#
+      #expect(AskedSubject.hasUnshownInput(rawInput: raw, paths: [listed], folder: folder))
+    }
+    #expect(AskedSubject.hasUnshownInput(rawInput: "~/.zshrc", paths: ["/Users/dev/.zshrc"]))
+  }
+
   @Test func emptyFileArgumentsAllowOneStep() throws {
     for raw in ["{}", #"{"paths":[]}"#] {
       let tool = try editTool(paths: ["/p/a.txt"], rawInput: raw)
