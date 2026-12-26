@@ -1991,6 +1991,24 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     } as unknown as import('react').PointerEvent<HTMLCanvasElement>
   }
 
+  it('drops raw side buttons and zoom independently at the viewer boundary', () => {
+    const t = cursorSession()
+    const press = { kind: 'mouseButton', button: 'forward', action: 'down' } as const
+    const zoom = { kind: 'zoom', phase: 'begin', amount: 0 } as const
+    const send = () => {
+      sendRemoteDesktopInput('pointer', press)
+      sendRemoteDesktopInput('pointer', zoom)
+    }
+    send()
+    expect(t.inputs()).toEqual([])
+    t.ready(['input.sideButtons'])
+    send()
+    expect(t.inputs()).toEqual([press])
+    t.ready(['input.zoom'])
+    send()
+    expect(t.inputs()).toEqual([press, zoom])
+  })
+
   it('never turns mouse button 3 into a left click', async () => {
     const t = cursorSession()
     const { createRemotePointer } = await import('./remote-pointer')
@@ -2146,7 +2164,21 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     expect(t.inputs().at(-1)).toMatchObject({ kind: 'key', action: 'up', code })
   })
 
-  it.each(['blur', 'view', 'display', 'disconnect', 'click', 'key', 'flags', 'keyup'])(
+  it('keeps a short Ctrl-wheel ahead of the key release that beat its frame', () => {
+    const t = cursorSession()
+    const wheel = wheelCanvas()
+    window.dispatchEvent(Object.assign(new Event('pointermove'), ctrl))
+    wheel(4, ctrl)
+    window.dispatchEvent(new Event('keyup'))
+    frame()
+    expect(t.inputs()).toMatchObject([
+      { kind: 'key', code: 'ControlLeft', action: 'down' },
+      { kind: 'wheel', deltaY: 4 },
+      { kind: 'key', code: 'ControlLeft', action: 'up' },
+    ])
+  })
+
+  it.each(['blur', 'view', 'display', 'host display', 'host view', 'disconnect', 'click', 'key', 'local key', 'flags', 'keyup'])(
     'releases a borrowed modifier before %s and never releases it twice',
     async (end) => {
       const t = cursorSession()
@@ -2156,6 +2188,9 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       if (end === 'blur') window.dispatchEvent(new Event('blur'))
       if (end === 'view') await toggleRemoteDesktopReadOnly('pointer')
       if (end === 'display') await selectRemoteDesktopDisplay('pointer', 1)
+      if (end === 'host display') t.control({ type: 'displays.changed', displays: [], activeDisplayIndex: 1 })
+      if (end === 'host view') t.control({ type: 'mode.changed', viewerId: 'v', mode: 'view', activeController: null })
+      if (end === 'local key') window.dispatchEvent(Object.assign(new Event('keydown'), command, { code: 'KeyC' }))
       if (end === 'disconnect') disconnectRemoteDesktopSession('pointer')
       if (end === 'click') sendRemoteDesktopInput('pointer', { kind: 'mouseButton', button: 'left', action: 'down' })
       if (end === 'key') sendRemoteDesktopKeyEvent('pointer', 'down', { ...command, code: 'KeyC' })
@@ -2166,6 +2201,15 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       expect(t.inputs().filter((e) => e.kind === 'key' && e.action === 'up')).toHaveLength(1)
     },
   )
+
+  it('cancels the frame before switching displays', async () => {
+    const t = cursorSession()
+    const wheel = wheelCanvas()
+    wheel(-80, command)
+    await selectRemoteDesktopDisplay('pointer', 1)
+    vi.advanceTimersByTime(500)
+    expect(t.inputs()).toEqual([])
+  })
 
   it('leaves captured Ctrl held and never borrows Windows or Alt', () => {
     const t = cursorSession()

@@ -340,7 +340,9 @@ function commitSnapshot(
   if (patch.mode === 'view' || (patch.phase && patch.phase !== 'live')) {
     entry.wheel?.stop()
     entry.moves.clear()
-    entry.keyTracker.clear()
+    if (patch.mode === 'view') entry.keyTracker.clear()
+  } else if (patch.activeDisplayIndex !== undefined && patch.activeDisplayIndex !== entry.snapshot.activeDisplayIndex) {
+    entry.wheel?.stop()
   }
   if (patch.mode && patch.mode !== entry.snapshot.mode && !patch.cursor) {
     const cursor = patch.mode === 'view' ? entry.pointer.watched() : undefined
@@ -1749,6 +1751,7 @@ function controlled(hostId: string | null): ManagedSession | null {
 /** The user pasted `text` on the computer's screen. */
 export function pasteIntoRemoteDesktop(hostId: string | null, text: string): void {
   const entry = controlled(hostId)
+  entry?.wheel?.finish()
   void entry?.clipboard.paste(text, entry.binary !== null && entry.snapshot.sharesClipboard)
 }
 

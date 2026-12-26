@@ -108,14 +108,13 @@ export function createRemotePointer(hostId: string | null) {
       if (!button) return
       const point = position(event)
       const side = isRemoteDesktopSideButton(button)
-      if (side) {
-        keepSideButton(event)
-        if (!remoteDesktopTakesSideButtons(hostId)) return
-      }
+      // Capture unsupported side buttons too, so a release outside the picture stays here.
+      if (side) keepSideButton(event)
       const press = presses.pointerDown(event, !side && remoteDesktopTakesClicks(hostId))
       if (press === undefined) return
-      held = { id: event.pointerId, canvas: event.currentTarget, button, point, sent: !!press }
-      if (press) send(event, press, button, point)
+      const sent = press !== null && (!side || remoteDesktopTakesSideButtons(hostId))
+      held = { id: event.pointerId, canvas: event.currentTarget, button, point, sent }
+      if (sent) send(event, press, button, point)
     },
     onMouseUp: keepSideButton,
     onAuxClick: keepSideButton,

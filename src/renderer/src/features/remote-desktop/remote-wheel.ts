@@ -105,6 +105,7 @@ export function attachRemoteWheel(canvas: HTMLCanvasElement, session: WheelSessi
 
   function onWheel(event: WheelEvent): void {
     event.preventDefault()
+    if (!event.ctrlKey) physicalCtrl = false
     const next = kind(event)
     if (turn !== next) finish()
     if (!next) return
@@ -136,7 +137,7 @@ export function attachRemoteWheel(canvas: HTMLCanvasElement, session: WheelSessi
 
   function modifier(event: KeyboardEvent | PointerEvent): void {
     physicalCtrl = event.ctrlKey
-    if ((turn === 'cmd' && !event.metaKey) || ((turn === 'ctrl' || turn === 'ctrlZoom') && !physicalCtrl)) finish()
+    if (event.type === 'keydown' || (turn === 'cmd' && !event.metaKey) || ((turn === 'ctrl' || turn === 'ctrlZoom') && !physicalCtrl)) finish()
   }
   function blur(): void {
     physicalCtrl = false
