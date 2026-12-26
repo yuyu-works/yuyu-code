@@ -413,6 +413,7 @@ import {
   SurfaceAccessChoice,
   utf8Encode,
   waitingOpenRequests,
+  permissionAnswerKey,
   HostConnectionKind,
   normalizeShortPairingCode,
   parsePairingLink,
@@ -2858,7 +2859,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (memThread !== undefined && (s.id === this.activeSessionId && this.readySession === s.id)) {
         const rawMemReqs = waitingOpenRequests(memThread.entries, this.workflowSuggestionsFor(s.id));
         const liveAnswered = current?.readKey === readKey ? current.answeredRequestIds : undefined;
-        const memReqs = this.filterPendingRequests(rawMemReqs, liveAnswered, this.dismissedExtensionChangesFor(s.id));
+        const memReqs = this.filterPendingRequests(s.id, rawMemReqs, liveAnswered, this.dismissedExtensionChangesFor(s.id));
         this.setPendingAskState(s.id, {
           requests: memReqs,
           askedAt: s.updatedAt,
@@ -2874,7 +2875,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         const rawMemReqs = waitingOpenRequests(memThread.entries, this.workflowSuggestionsFor(s.id));
         if (rawMemReqs.length > 0) {
           const liveAnswered = current?.readKey === readKey ? current.answeredRequestIds : undefined;
-          const memReqs = this.filterPendingRequests(rawMemReqs, liveAnswered, this.dismissedExtensionChangesFor(s.id));
+          const memReqs = this.filterPendingRequests(s.id, rawMemReqs, liveAnswered, this.dismissedExtensionChangesFor(s.id));
           this.setPendingAskState(s.id, {
             requests: memReqs,
             askedAt: s.updatedAt,
@@ -2946,7 +2947,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
           const liveAnswered = livePrev !== undefined && livePrev.readKey === readKey
             ? livePrev.answeredRequestIds
             : undefined;
-          const filteredReqs = this.filterPendingRequests(reqs, liveAnswered, this.dismissedExtensionChangesFor(fullId));
+          const filteredReqs = this.filterPendingRequests(fullId, reqs, liveAnswered, this.dismissedExtensionChangesFor(fullId));
           this.setPendingAskState(fullId, {
             requests: filteredReqs,
             askedAt: latestAskedAt,
@@ -2972,7 +2973,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
           const liveAnswered = livePrev !== undefined && livePrev.readKey === readKey
             ? livePrev.answeredRequestIds
             : undefined;
-          const filteredReqs = this.filterPendingRequests(reqs, liveAnswered, this.dismissedExtensionChangesFor(fullId));
+          const filteredReqs = this.filterPendingRequests(fullId, reqs, liveAnswered, this.dismissedExtensionChangesFor(fullId));
           this.setPendingAskState(fullId, {
             requests: filteredReqs,
             askedAt: session.updatedAt,
@@ -3026,8 +3027,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       nextReqs = prev.requests.length > 1 ? prev.requests.slice(1) : [];
     }
     const nextAnsweredIds: string[] = prev?.answeredRequestIds !== undefined ? prev.answeredRequestIds.slice() : [];
-    if (openRequestId !== undefined && openRequestId.length > 0 && !nextAnsweredIds.includes(openRequestId)) {
-      nextAnsweredIds.push(openRequestId);
+    if (openRequestId) {
+      const answered = prev?.requests.find((r: OpenRequest): boolean => r.id === openRequestId);
+      const key = permissionAnswerKey(fullSessionId, answered) ?? openRequestId;
+      if (!nextAnsweredIds.includes(key)) nextAnsweredIds.push(key);
     }
     this.setPendingAskState(fullSessionId, {
       requests: nextReqs,
@@ -3041,6 +3044,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   private filterPendingRequests(
+    sessionId: string,
     raw: ReadonlyArray<OpenRequest>,
     liveAnswered: ReadonlyArray<string> | undefined,
     dismissedExt: ReadonlyArray<string>,
@@ -3049,7 +3053,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       return raw.slice();
     }
     return raw.filter((r: OpenRequest): boolean => {
-      if (liveAnswered !== undefined && liveAnswered.includes(r.id)) return false;
+      if (liveAnswered !== undefined && liveAnswered.includes(permissionAnswerKey(sessionId, r) ?? r.id)) return false;
       if (r.kind === 'extension_change' && dismissedExt.includes(r.entryId)) return false;
       return true;
     });

@@ -6,6 +6,7 @@ import {
   buildBotHomeHostSnapshots,
   buildHomeGroups,
   isPairedBotHomeHost,
+  permissionAnswerKey,
   rawSessionIdOf,
   resolveBotHomeHost,
   routineRowStatus,
@@ -132,7 +133,7 @@ export function buildGlobalNeedItems(input: BuildNeedItemsInput): NeedItem[] {
       let pushed = 0;
       for (let idx = 0; idx < askState.requests.length; idx++) {
         const req = askState.requests[idx];
-        if (answeredIds.includes(req.id)) continue;
+        if (answeredIds.includes(permissionAnswerKey(base.sessionId, req) ?? req.id)) continue;
         const entryAskedAt = askState.askedAtByEntry !== undefined ? askState.askedAtByEntry[req.entryId] : undefined;
         const reqAskedAt = entryAskedAt !== undefined
           ? entryAskedAt

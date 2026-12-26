@@ -30,6 +30,7 @@ import {
   homeMessageViewModeOf,
   isDestructivePermission,
   isSessionApproval,
+  permissionAnswerKey,
   parseArtifactLink,
   parseMarkdown,
   botWorkEditMissing,
@@ -617,6 +618,7 @@ export struct OverviewDetailPage {
     }
     const inlineNote = permissionAnswerNote(note, option.takesNote);
     const original = this.store.pendingAsksBySession[need.sessionId];
+    const answerKey = permissionAnswerKey(need.sessionId, need.request) ?? item.key;
     try {
       const res: PermissionResolveResult = await this.store.resolvePermissionOutcome(
         need.sessionId,
@@ -646,7 +648,7 @@ export struct OverviewDetailPage {
         ? permissionOptionLabel(option, this.lang)
         : (isDeny ? s.detailAnsweredDenied : s.detailAnsweredAllowed);
       this.store.recordOverviewResolved({
-        key: item.key,
+        key: answerKey,
         hostId: item.hostId,
         resolutionScope: item.resolutionScope,
         hostName: item.hostName,
@@ -714,6 +716,7 @@ export struct OverviewDetailPage {
     );
     const inlineNote = permissionAnswerNote(note, selectedOption?.takesNote);
     const original = this.store.pendingAsksBySession[need.sessionId];
+    const answerKey = permissionAnswerKey(need.sessionId, need.request) ?? item.key;
     try {
       const res: PermissionResolveResult = await this.store.resolvePermissionOutcome(
         need.sessionId,
@@ -741,7 +744,7 @@ export struct OverviewDetailPage {
         : undefined;
       const label = approve ? s.detailApprovePlan : s.detailRequestChanges;
       this.store.recordOverviewResolved({
-        key: item.key,
+        key: answerKey,
         hostId: item.hostId,
         resolutionScope: item.resolutionScope,
         hostName: item.hostName,
@@ -1526,7 +1529,7 @@ export struct OverviewDetailPage {
           if (!this.store.isCurrentOverviewResolution(item)) return;
           this.store.markRequestAnsweredOptimistically(need.sessionId!, req.id);
           this.store.recordOverviewResolved({
-            key: item.key,
+            key: permissionAnswerKey(need.sessionId, req) ?? item.key,
             hostId: item.hostId,
             resolutionScope: item.resolutionScope,
             hostName: item.hostName,

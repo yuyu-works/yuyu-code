@@ -1,6 +1,6 @@
 import {
   AnswerNotShown, KETTU_ALLOW_BOT_MCP_OPTION_ID, KETTU_ALLOW_SESSION_OPTION_ID, permissionTarget, permissionTargetLine,
-  resolveBatchPermissionTarget,
+  permissionAnswerKey, resolveBatchPermissionTarget,
 } from '@yuyu/kit';
 import type { BatchPermissionTarget, TeamDeskState } from '@yuyu/kit';
 import {
@@ -12,7 +12,7 @@ import { securityLock } from '../../state/SecurityLockStore';
 import { overviewStrings } from '../../theme/OverviewStrings';
 import type { AppLanguage } from '../../theme/Strings';
 import { teamHandledRows } from '../YuyuTeamViewText';
-import { batchAnswerKey, batchIdentity } from './YuyuNeedModel';
+import { batchIdentity } from './YuyuNeedModel';
 import { needWords } from './YuyuNeedText';
 
 export interface NeedChoice extends OverviewResolutionTarget {
@@ -56,10 +56,10 @@ function currentChoice(store: AppStore, pick: NeedChoice, allow: boolean): NeedI
   if (rows.length !== 1 || batchIdentity(rows[0]) !== pick.identity) return undefined;
   const item = rows[0];
   const state = store.pendingAsksBySession[target.sessionId];
-  const answerKey = batchAnswerKey(target.id, target.requestId);
-  if (state?.failure || state?.answeredHere || state?.answeredRequestIds?.includes(item.request?.id ?? '') ||
+  const answerKey = permissionAnswerKey(item.sessionId, item.request);
+  if (state?.failure || state?.answeredHere || state?.answeredRequestIds?.includes(answerKey ?? item.request?.id ?? '') ||
     store.overviewResolvedRecords.some(r => r.hostId === pick.hostId &&
-      (r.key === answerKey || (r.key === target.id && r.at >= item.askedAt)))) {
+      (answerKey !== undefined ? r.key === answerKey : r.key === target.id && r.at >= item.askedAt))) {
     return undefined;
   }
   const now = choiceTarget(item, allow);
@@ -119,6 +119,7 @@ export async function answerChoices(
     }
     const target = pick.target;
     const openId = item.request?.id;
+    const answerKey = permissionAnswerKey(target.sessionId, item.request) ?? target.id;
     const original = store.pendingAsksBySession[target.sessionId];
     sessions.add(target.sessionId);
     const valid = (): boolean => active() && confirmed() && currentChoice(store, pick, allow) !== undefined;
@@ -143,7 +144,7 @@ export async function answerChoices(
         store.markRequestAnsweredOptimistically(target.sessionId, openId, target.requestId, original);
       }
       store.recordOverviewResolved({
-        key: batchAnswerKey(target.id, target.requestId), hostId: pick.hostId, hostName: pick.hostName,
+        key: answerKey, hostId: pick.hostId, hostName: pick.hostName,
         resolutionScope: pick.resolutionScope,
         title: pick.title, answerLabel: label,
         declined: !allow, at: Date.now(), sessionId: target.sessionId, agentId: item.session?.agentId,

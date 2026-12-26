@@ -58,9 +58,9 @@ test('same request on two computers stays distinct through grouping, answers and
   assert.equal(view.waiting.length, 2);
   assert.notEqual(model.needKey(view.waiting[0]), model.needKey(view.waiting[1]));
   assert.equal(view.batch.length, 2);
-  const pending = { 'a/s': { answeredRequestIds: [reviews[0].need.request.id] } };
+  const pending = { 'a/s': { answeredRequestIds: [JSON.stringify(['a/s', 'token'])] } };
   assert.deepEqual(model.needView(source({ reviews, pending }), now).waiting.map(r => r.hostId), ['b']);
-  const done = [{ kind: 'blocking', key: 'blk:identical', hostId: 'a', at: now }];
+  const done = [{ kind: 'blocking', key: 'blk:' + JSON.stringify(['a/s', 'token']), hostId: 'a', at: now }];
   assert.deepEqual(model.needView(source({ reviews, done }), now).waiting.map(r => r.hostId), ['b']);
   assert.equal(store.selectedHostId, 'b');
 });
@@ -192,7 +192,7 @@ test('a full overview opens the right requests, team, message, live job and hist
   assert.ok(textNodes(page).every(node => !node.set.maxLines));
   store.globalNeedItems = () => [asks[1]];
   assert.equal(controls(page).filter(c => c.label.includes('git status')).length, 1);
-  store.pendingAsksBySession = { 'b/s': { answeredRequestIds: [asks[1].request.id] } };
+  store.pendingAsksBySession = { 'b/s': { answeredRequestIds: [kit.permissionAnswerKey('b/s', asks[1].request)] } };
   assert.doesNotMatch(textOn(page), /git status/);
 });
 

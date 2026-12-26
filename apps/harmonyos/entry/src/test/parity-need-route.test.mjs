@@ -447,7 +447,7 @@ test('two safe requests on one session can be answered independently without tou
   await tick();
   assert.deepEqual(sent, [['a/s', 'second', 'yes'], ['a/s', 'token', 'yes']]);
   assert.deepEqual(marked, [['a/s', 'second-request', 'second'], ['a/s', rows[0].request.id, 'token']]);
-  assert.deepEqual(records.map(record => JSON.parse(record.key)), [['second-entry', 'second'], ['identical', 'token']]);
+  assert.deepEqual(records.map(record => JSON.parse(record.key)), [['a/s', 'second'], ['a/s', 'token']]);
 });
 
 test('a grant cannot transfer between sessions or survive a changed menu connection', t => {
@@ -623,7 +623,7 @@ for (const opened of [false, true]) {
       const label = allow ? strings.detailAnsweredAllowed : strings.detailAnsweredDenied;
       assert.deepEqual(notices, [[label, 'check-circle']]);
       assert.deepEqual(store.overviewResolvedRecords.map(r => [r.key, r.answerLabel, r.declined]),
-        [[JSON.stringify([item.id, 'token']), label, !allow]]);
+        [[JSON.stringify([item.sessionId, 'token']), label, !allow]]);
       assert.match(store.overviewResolvedRecords[0].title, /git status/);
       assert.equal(store.pendingAsksBySession['h1/s'], undefined);
     });
@@ -694,7 +694,7 @@ for (const allow of [true, false]) {
       const choices = scope.choosePermissions(store, view.batch, allow, 'en', () => () => true);
       assert.deepEqual(choices.map(pick => pick.target.requestId), ['replacement']);
       assert.deepEqual(store.overviewResolvedRecords.map(r => [r.key, r.declined]),
-        [[JSON.stringify([item.id, 'token']), !allow]]);
+        [[JSON.stringify([item.sessionId, 'token']), !allow]]);
     });
   }
 }
@@ -926,4 +926,32 @@ test('overview receipts only remove the permission that was answered in the orig
     assert.equal(!!current.answeredHere, false);
     assert.equal(store.overviewResolvedRecords.length, change === 'account' ? 0 : 1);
   }
+});
+
+test('both overviews keep the next permission on an earlier reused entry after a single answer', async t => {
+  const { store, finish } = overviewBatch(t, 1);
+  const pending = submitOverviewDeny(store, 'token1');
+  finish(0);
+  await pending;
+  const state = store.pendingAsksBySession['h1/s'];
+  const next = nextPermission('next');
+  store.pendingAsksBySession['h1/s'] = { ...state, answeredHere: false, answeredRequestIds: [],
+    requests: [next], readKey: 'refreshed', askedAtByEntry: { entry: 1 } };
+  const view = waitingPermissions(store);
+  assert.equal(view.waiting.length, 1);
+  assert.deepEqual(scope.choosePermissions(store, view.batch, true, 'en', () => () => true)
+    .map(p => p.target.requestId), ['next']);
+  store.pendingAsksBySession['h1/s'].answeredRequestIds = state.answeredRequestIds;
+  assert.deepEqual(store.globalNeedItems().map(i => i.request.entry.permission.requestId), ['next']);
+  assert.equal(waitingPermissions(store).waiting.length, 1);
+});
+
+test('overview falls back to entry time only when the computer supplies no permission id', () => {
+  const need = request('h1');
+  delete need.request.entry.permission.requestId;
+  const row = { hostId: 'h1', kind: 'blocking', key: need.id, at: 100, need };
+  const view = at => model.needView({ hosts: [host('h1')], readings: [], teams: [], jobs: [], pending: {},
+    reviews: [row], done: [{ hostId: 'h1', key: 'blk:' + row.key, kind: 'blocking', at }] }, 200);
+  assert.equal(view(101).waiting.length, 0);
+  assert.equal(view(99).waiting.length, 1);
 });

@@ -865,6 +865,13 @@ export function threadEntryAwaitsApproval(
   return false;
 }
 
+// A tool entry can ask again. Permission ids are scoped to the full session, not to its entry.
+export function permissionAnswerKey(sessionId: string | undefined, request: OpenRequest | undefined): string | undefined {
+  const id = (request?.asks ?? request)?.entry?.permission?.requestId ??
+    request?.entry?.botWorkRequest?.permission?.requestId;
+  return sessionId && id ? JSON.stringify([sessionId, id]) : undefined;
+}
+
 /** Names what an answer to `request` goes to; changes when another ask takes the same entry id. */
 export function requestAnswerId(request: OpenRequest | undefined): string {
   if (request === undefined) return '';
