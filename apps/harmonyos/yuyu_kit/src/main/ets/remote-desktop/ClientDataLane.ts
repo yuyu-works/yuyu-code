@@ -38,9 +38,10 @@ export class DataLaneFailure extends Error {
   readonly nodeName: string;
   readonly maxStreams: number;
   readonly nodeEnd?: NodeEnd;
+  readonly nodeSkipped: boolean;
 
   constructor(direct: DirectFailure, peer: PeerFailure, relay: 'unavailable' | 'failed' | RdFailure,
-    nodeName: string = '', maxStreams: number = 0, nodeEnd?: NodeEnd) {
+    nodeName: string = '', maxStreams: number = 0, nodeEnd?: NodeEnd, nodeSkipped: boolean = false) {
     super('No permitted desktop data route connected');
     this.direct = direct;
     this.peer = peer;
@@ -48,6 +49,7 @@ export class DataLaneFailure extends Error {
     this.nodeName = nodeName;
     this.maxStreams = maxStreams;
     this.nodeEnd = nodeEnd;
+    this.nodeSkipped = nodeSkipped;
   }
 }
 
@@ -303,12 +305,23 @@ export class ClientDataLane {
     if (dials.length) ways.push('direct');
     if (openPeer && options.controlFeatures?.includes(P2P_DATA_FEATURE)) ways.push('p2p');
     if (relays.length) ways.push('ownRelay');
-    if (options.rd && viewer) ways.push('rdRelay');
+    // A missing backup explains the first failure, but cannot veto a reconnect on another route.
+    let skipped: RdFailure | undefined;
+    if (options.rd && viewer) {
+      if (computerLiveViewerId === undefined && options.lastRoute !== 'rdRelay') {
+        const reason = options.rd.check();
+        if (reason === 'policy' || reason === 'signed-out' || reason === 'host-signed-out' ||
+          reason === 'unsupported' || reason === 'no-node') skipped = reason;
+      }
+      if (skipped) options.trace?.failed('rdRelay', skipped);
+      else ways.push('rdRelay');
+    }
     if (!dials.length) options.trace?.failed('direct', direct);
     if (!ways.includes('p2p')) options.trace?.failed('p2p', peer.kind);
     let nodeError: DataLaneFailure | undefined;
     const failure = (): DataLaneFailure => new DataLaneFailure(direct, peer,
-      nodeError?.relay ?? (relays.length ? 'failed' : 'unavailable'), nodeError?.nodeName, nodeError?.maxStreams, nodeError?.nodeEnd);
+      skipped ?? nodeError?.relay ?? (relays.length ? 'failed' : 'unavailable'), nodeError?.nodeName,
+      nodeError?.maxStreams, nodeError?.nodeEnd, skipped !== undefined);
     const connect = async (way: DataLaneRoute, options: DataLaneOptions,
       path?: ViewerAttempt): Promise<ClientDataLane> => {
       if (way === 'direct') {

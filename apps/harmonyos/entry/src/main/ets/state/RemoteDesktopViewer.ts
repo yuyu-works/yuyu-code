@@ -783,6 +783,7 @@ function ending(state: DesktopViewState): Ending {
   if (state.lost) return 'lost';
   if (state.issue === 'timeout') return 'missed';
   if (state.issue !== 'restricted') return 'over';
+  if (state.failure?.nodeSkipped) return 'missed';
   if (state.failure?.nodeEnd === 'refused' && state.failure.relay !== 'account-limit') return 'over';
   switch (state.failure?.relay) {
     case 'account-limit': return 'full';

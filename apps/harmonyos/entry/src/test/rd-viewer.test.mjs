@@ -4,7 +4,7 @@ import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import {
   ClientDataLane, DATA_LANE_FEATURE, DataLaneFailure, LaneRequestError, RemoteDesktopControlDecoder,
-  encodeRemoteDesktopControlMessage, encodeRemoteDesktopVideoFrame,
+  currentCryptoPrimitives, encodeBase64Url, encodeRemoteDesktopControlMessage, encodeRemoteDesktopVideoFrame,
 } from '@yuyu/kit';
 import * as viewer from '../main/ets/state/RemoteDesktopViewer.ts';
 import {
@@ -274,6 +274,44 @@ test('frames that never reach the screen time out rather than leave it blank', a
   assert.equal(f.state.issue, 'timeout');
   assert.equal(f.disposed, 1);
   assert.equal(shown.state.phase, 'live');
+});
+
+test('an unavailable backup node explains the first failure without ending retries on the other routes', async t => {
+  const r = reconnecting(t);
+  const keys = currentCryptoPrimitives();
+  const hostKey = encodeBase64Url((await keys.generateX25519KeyPair()).publicKey);
+  const deviceKey = await keys.generateX25519KeyPair();
+  const origin = 'https://owner.invalid';
+  const relay = { id: 'a'.repeat(26), urls: [origin], own: { url: origin } };
+  for (const route of ['direct', 'p2p', 'ownRelay']) {
+    for (const reason of ['policy', 'signed-out', 'host-signed-out', 'unsupported', 'no-node']) {
+      let attempts = 0;
+      const miss = async () => { attempts++; throw new Error('temporary'); };
+      const options = {
+        host: { id: hostKey, hostKey, addresses: route === 'direct' ? [{ host: 'one.invalid', port: 12345 }] : [],
+          relay }, deviceKey, dialer: { dialDirect: miss, dialRelay: miss },
+        relayTargets: route === 'ownRelay' ? [{ origin, pin: null, own: true, sendsToken: false }] : [],
+        openPeer: route === 'p2p' ? miss : undefined,
+        controlFeatures: ['data-lane', 'p2p-data', ...(reason === 'unsupported' ? [] : ['rd-relay-v1'])],
+        rd: { check: () => reason }, lastRoute: route,
+      };
+      const failure = await ClientDataLane.dial(options, { viewerId: 'rd_0123456789abcdef' }).catch(e => e);
+      assert.ok(failure instanceof DataLaneFailure, String(failure?.stack ?? failure));
+      assert.equal(attempts, 1, route);
+      assert.equal(failure.relay, reason, 'keep the explanation for a first opening');
+      const state = { issue: 'restricted', failure };
+      r.stopped(false, state);
+      assert.equal(r.active, false, 'an initial miss waits for the user');
+      r.stopped(true, { route, lost: true });
+      t.mock.timers.tick(0);
+      r.stopped(false, state);
+      assert.equal(r.active, true, route + ' can return despite ' + reason);
+      const before = r.opened;
+      r.wait(1000);
+      assert.equal(r.opened, before + 1);
+      r.stop();
+    }
+  }
 });
 
 // Keep the real binary session, packet decoders and input gate. Replace only the dialed lane.
