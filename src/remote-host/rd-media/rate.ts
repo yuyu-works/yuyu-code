@@ -1,0 +1,261 @@
+import type { Feedback, Sample } from './feedback'
+import { BLOCK, MAX_RTT, MTU, PAYLOAD } from './packet'
+import { Protection } from './protection'
+
+const FLOOR = 150_000
+const CEILING = 8_000_000
+const USE = 0.9
+const PROBE_INTERVAL = 6
+
+interface Segment {
+  serial: number
+  start: number
+  probe: boolean
+  packets: number
+  bytes: number
+}
+
+interface Measurement {
+  sent: number
+  received: number
+  bytes: number
+  duration: number
+}
+
+export class MediaRate {
+  bps = 2_500_000
+  rtt = 0
+  readonly protection = new Protection()
+  private width = 3_250_000
+  private resendShare = 0
+  private starting = true
+  private probeInterval = PROBE_INTERVAL
+  private nextProbe = 2
+  private current: Segment
+  private segments = new Map<number, Segment>()
+  private judged = 0
+  private baseline: { at: number; low: number }[] = []
+  private recent: { at: number; low: number }[] = []
+  private normal = 5
+  private variation = 5
+  private measurements: Measurement[] = []
+  private cut?: { after: number; width: number; loss: number }
+  private draining?: { at: number; width: number }
+
+  constructor(now: number) {
+    this.current = this.open(1, now)
+  }
+
+  get fps(): number {
+    return this.bps > 2_500_000 ? 30 : this.bps > 1_200_000 ? 24 : 15
+  }
+
+  get spare(): boolean {
+    return this.bps >= CEILING * 0.95
+  }
+
+  get segment(): number {
+    return this.current.serial & 0xffff
+  }
+
+  private get gain(): number {
+    if (!this.current.probe) return 1
+    return Math.max(1, Math.min(this.starting ? 1.8 : 1.25, this.maximum / this.width))
+  }
+
+  get probeBytes(): number {
+    return this.gain > 1 ? (this.width * this.gain) / 8 / this.fps : 0
+  }
+
+  get bytesPerSecond(): number {
+    return (this.width * 1.1 * this.gain) / 8
+  }
+
+  private get overhead(): number {
+    const k = Math.max(1, Math.min(BLOCK, Math.round(this.bps / 8 / this.fps / PAYLOAD)))
+    return ((1 + this.protection.count(k, this.spare) / k) * (1 + this.resendShare) * MTU) / PAYLOAD
+  }
+
+  private get maximum(): number {
+    return (CEILING * this.overhead * 1.25) / USE
+  }
+
+  private retarget(): void {
+    this.width = Math.max(FLOOR, Math.min(this.maximum, this.width))
+    const usable = this.width * (this.draining ? 0.7 : USE)
+    this.bps = Math.max(FLOOR, Math.min(CEILING, usable / this.overhead))
+  }
+
+  private open(serial: number, start: number): Segment {
+    const probe = serial >= this.nextProbe && !this.draining && !this.spare
+    if (probe) this.nextProbe = serial + (this.starting ? 2 : this.probeInterval)
+    const segment = { serial, start, probe, packets: 0, bytes: 0 }
+    this.segments.set(serial & 0xffff, segment)
+    this.segments.delete((serial - 50) & 0xffff)
+    return segment
+  }
+
+  tick(now: number): void {
+    const duration = this.current.probe ? 200 : Math.max(200, this.rtt)
+    if (now - this.current.start >= duration) this.current = this.open(this.current.serial + 1, now)
+  }
+
+  sent(bytes: number, resent: boolean): void {
+    this.current.packets++
+    this.current.bytes += bytes
+    this.resendShare += (Number(resent) - this.resendShare) / 1000
+  }
+
+  resume(now: number): void {
+    this.width *= 0.7
+    this.starting = true
+    this.draining = this.cut = undefined
+    this.baseline = []
+    this.recent = []
+    this.measurements = []
+    this.segments.clear()
+    this.judged = this.current.serial
+    this.nextProbe = this.judged + 2
+    this.probeInterval = PROBE_INTERVAL
+    this.current = this.open(this.judged + 1, now)
+    this.retarget()
+  }
+
+  private queue(low: number): number {
+    return low - this.baseline.reduce((best, s) => Math.min(best, s.low), low)
+  }
+
+  private delivered(bytes: number, duration: number): number {
+    return (bytes * 8000) / duration / (1 - this.protection.loss)
+  }
+
+  private drain(now: number, delivered: number): void {
+    this.draining ??= { at: now, width: this.width }
+    this.width = Math.min(this.width, delivered)
+    this.measurements = []
+    this.starting = false
+    this.nextProbe = this.current.serial + PROBE_INTERVAL
+  }
+
+  receive(report: Feedback, now: number): void {
+    if (report.echo !== null) {
+      const sample = now - report.echo - report.held
+      if (sample > 0 && sample <= MAX_RTT) this.rtt += (sample - this.rtt) * (this.rtt ? 0.1 : 1)
+    }
+    if (report.delay !== null) this.recent.push({ at: now, low: report.delay })
+    this.recent = this.recent.filter((s) => now - s.at <= 150).slice(-20)
+    const samples: { local: Segment; remote: Sample }[] = []
+    for (const remote of report.samples) {
+      const local = this.segments.get(remote.segment)
+      if (
+        !local ||
+        local.serial <= this.judged ||
+        remote.count > local.packets ||
+        remote.bytes > local.bytes ||
+        remote.firstSent < local.start ||
+        remote.lastSent < local.start ||
+        remote.firstSent > now ||
+        remote.lastSent > now
+      )
+        continue
+      samples.push({ local, remote })
+    }
+    samples.sort((a, b) => a.local.serial - b.local.serial)
+    const latest = samples.pop()
+    if (!latest) return
+    // A growing queue and a stretched packet train together can signal a
+    // sudden capacity drop before the first full segment has been reported.
+    const tail = latest.remote
+    const span = tail.last - tail.first
+    if (
+      !this.draining &&
+      span >= 80 &&
+      tail.lastSent - tail.firstSent < span * 0.75 &&
+      this.recent.length >= 3 &&
+      this.recent.every((s) => this.queue(s.low) > this.normal + Math.max(60, 4 * this.variation))
+    ) {
+      this.drain(now, this.delivered(tail.bytes, span))
+      this.retarget()
+    }
+    for (const { local, remote } of samples) {
+      this.judged = local.serial
+      if (local.packets >= 5 && remote.last - remote.first >= 50) this.evaluate(local, remote, now)
+    }
+  }
+
+  private observeLoss(local: Segment, sample: Sample, full: boolean): void {
+    if (local.probe || (this.cut && local.serial <= this.cut.after)) return
+    const history = this.measurements
+    history.push({
+      sent: local.packets,
+      received: sample.count,
+      bytes: sample.bytes,
+      duration: sample.last - sample.first,
+    })
+    if (history.length > 4) history.shift()
+    const total = history.reduce((a, b) => ({
+      sent: a.sent + b.sent,
+      received: a.received + b.received,
+      bytes: a.bytes + b.bytes,
+      duration: a.duration + b.duration,
+    }))
+    const lost = 1 - total.received / total.sent
+    const fec = this.protection
+    if (this.cut && history.length > 1) {
+      // If reducing the rate didn't reduce loss, learn the path's new loss floor.
+      if (!full && lost > fec.loss + 0.6 * (this.cut.loss - fec.loss)) {
+        fec.loss = Math.min(0.5, lost)
+        this.width = Math.max(this.width, this.cut.width)
+      }
+      this.cut = undefined
+    }
+    const sigma = Math.sqrt((fec.loss * (1 - fec.loss)) / total.sent) * fec.dispersion()
+    if (history.length > 1 && lost > fec.loss + Math.max(0.08, 3 * sigma)) {
+      this.cut = { after: this.current.serial, loss: lost, width: this.width }
+      this.width = Math.min(this.width, this.delivered(total.bytes, total.duration))
+      this.measurements = []
+      this.starting = false
+      this.nextProbe = this.current.serial + PROBE_INTERVAL
+    } else {
+      fec.loss = Math.min(0.5, fec.loss * 0.9 + 0.1 * (1 - sample.count / local.packets))
+    }
+  }
+
+  private evaluate(local: Segment, sample: Sample, now: number): void {
+    this.baseline = this.baseline.filter((s) => now - s.at <= 10_000)
+    this.baseline.push({ at: now, low: sample.delay })
+    const queue = this.queue(sample.delay)
+    const full = queue > this.normal + Math.max(40, 3 * this.variation)
+    const delivered = this.delivered(sample.bytes, sample.last - sample.first)
+    this.observeLoss(local, sample, full)
+    if (full && this.draining && now - this.draining.at > Math.max(1000, 4 * this.rtt)) {
+      // A persistent delay shift survived a drain. Rebase on the longer path.
+      this.baseline = [{ at: now, low: sample.delay }]
+      this.width = Math.max(this.width, this.draining.width)
+      this.draining = undefined
+    } else if (full) {
+      this.drain(now, delivered)
+    } else {
+      if (queue < this.normal + Math.max(10, this.variation)) this.draining = undefined
+      if (!this.draining) {
+        this.normal += (Math.min(queue, 80) - this.normal) * 0.05
+        this.variation += (Math.abs(queue - this.normal) - this.variation) * 0.05
+      }
+      if (local.probe && !this.draining && !this.cut) {
+        if (delivered > this.width * 1.1) {
+          this.probeInterval = PROBE_INTERVAL
+          this.nextProbe = Math.min(this.nextProbe, this.current.serial + 2)
+        } else {
+          this.starting = false
+          this.probeInterval = Math.min(40, this.probeInterval * 2)
+          this.nextProbe = Math.max(this.nextProbe, local.serial + this.probeInterval)
+        }
+        this.width = Math.max(
+          this.width,
+          Math.min(delivered, this.width * (this.starting ? 1.8 : 1.25)),
+        )
+      }
+    }
+    this.retarget()
+  }
+}

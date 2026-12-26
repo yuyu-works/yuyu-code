@@ -126,7 +126,12 @@ export function decodeFeedback(packet: Uint8Array): Feedback | null {
     const block = packet[offset + 4]
     const value = packet[offset + 5]
     if (i < wanted) {
-      if (block === WHOLE ? value !== 0 : block >= MAX_BLOCKS || value >= BLOCK + 127) return null
+      if (
+        block === WHOLE
+          ? value !== 0
+          : block >= MAX_BLOCKS || (value !== WHOLE && value >= BLOCK + 127)
+      )
+        return null
       requests.push([frame, block, value])
     } else {
       if (block >= MAX_BLOCKS || value > BLOCK + 127) return null
