@@ -107,6 +107,9 @@ actor TestHost {
   /// The pings and pongs a device sent.
   private(set) var pings = 0
   private(set) var pongs = 0
+  private var sessionPing: (@Sendable () -> Void)?
+  func onSessionPing(_ action: @escaping @Sendable () -> Void) { sessionPing = action }
+
   private(set) var trialPads: [Int] = []
   private(set) var triedOnSession = false
   private(set) var trialsByOrigin: [String: [Int]] = [:]
@@ -512,6 +515,7 @@ actor TestHost {
       }
       pings += 1
       if (sessions[peer.device]?.version ?? 1) >= 3 {
+        if current === transport { sessionPing?() }
         if let backlog, current === transport {
           self.backlog = nil
           try transmit(.json(["type": "pong", "behind": .int(backlog)]), on: transport)

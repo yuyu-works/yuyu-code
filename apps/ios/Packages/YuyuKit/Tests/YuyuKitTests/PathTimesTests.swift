@@ -603,7 +603,7 @@ private final class SlowingSession {
     pings = PathPings(key: here.key)
     steady = SteadyPings(at: began)
     (heardAt, lastAnswer) = (began, began)
-    times.sample(here.key, .milliseconds(ms))
+    times.sample(here.key, .milliseconds(ms), at: began)
     take(pings.begin(&times, at: began))
     clock.after(Self.quiet) { [unowned self] in check() }
     if everyMs > 0 { clock.every(.milliseconds(everyMs)) { [unowned self] in hear() } }
@@ -636,8 +636,14 @@ private final class SlowingSession {
     case .nothing: break
     case .check(let check, let limit):
       send()
-      clock.after(limit) { [unowned self] in take(pings.unanswered(check, &times)) }
-    case .slow(let since): compare(after: schedule.slowPingDelay(since: since, at: clock.now))
+      clock.after(limit) { [unowned self] in take(pings.unanswered(check, &times, at: clock.now)) }
+    case .slow(let since):
+      // RemoteChannel.timePath gives a rise its own gap, even when two pings were slow.
+      let now = clock.now
+      let delay = times.hasRisen(here.key, at: now)
+        ? schedule.worseDelay(since: since, at: now)
+        : schedule.slowPingDelay(since: since, at: now)
+      compare(after: delay)
     }
   }
 
@@ -651,11 +657,11 @@ private final class SlowingSession {
       schedule.started(at: clock.now)
       compared += 1
       clock.after(.milliseconds(other)) { [unowned self] in
-        times.sample(there.key, .milliseconds(other))
+        times.sample(there.key, .milliseconds(other), at: clock.now)
         if times.shouldMove(from: here, to: there, failing: false, at: clock.now) {
           moved = true
         } else {
-          times.settled(here.key)
+          times.settled(here.key, at: clock.now)
         }
       }
     }
@@ -683,7 +689,7 @@ private final class SlowingSession {
   private func ping() {
     guard steady.pinged() else { return }
     pinged.append(sinceBegan)
-    pings.pinged(at: clock.now)
+    pings.pinged(&times, at: clock.now)
     send()
   }
 }
@@ -728,9 +734,12 @@ private final class SlowingSession {
   @Test(arguments: [0, 2_000])
   func staysForASlowPingNowAndThen(everyMs: Int) {
     let session = SlowingSession(60, beside: 20, hearing: everyMs)
-    for _ in 0..<60 {
+    for interval in 1...60 {
       session.extraMs = 500
       session.clock.pass(.seconds(30))
+      // The third and fifth delays each raise the baseline. Neither waits for the 120 s slow-ping gap.
+      if interval == 4 { #expect(session.compared == 1) }
+      if interval == 5 { #expect(session.compared == 2) }
     }
     // Compare as repeated delays become apparent, but stay without a known better line.
     #expect(session.compared == 2 && !session.moved)
@@ -900,6 +909,26 @@ private final class SlowingSession {
       }
     }
     #expect((1...3).contains(moves))
+  }
+
+  @Test func onlyLightOutputLetsTwoSlowPingsTimeThePath() {
+    var times = PathTimes()
+    times.sample(near.key, .milliseconds(40), at: now)
+    var pings = PathPings(key: near.key)
+    // One small output frame every 20 ms for a second, plus the pong, before a steady rate is known.
+    pings.pinged(&times, at: now)
+    pings.received(51 * 272)
+    #expect(pings.answered(&times, at: now + .seconds(1)) == .nothing)
+    #expect(times.rtt(near.key) == 40)
+
+    // The same delay with only one frame every 100 ms warrants a second ping.
+    let sent = now + .seconds(1)
+    pings.pinged(&times, at: sent)
+    pings.received(11 * 272)
+    let check = PathPings.Check(sentAt: sent, rtt: .seconds(1))
+    #expect(pings.answered(&times, at: sent + .seconds(1)) == .check(check, limit: .seconds(1)))
+    pings.received(11 * 272)
+    #expect(pings.answered(&times, at: sent + .seconds(2)) == .slow(since: sent))
   }
 
   @Test func infersBacklogAndIgnoresSlowerLoadedAnswers() {
