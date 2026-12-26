@@ -450,6 +450,7 @@ import {
   CommunityWorkflowDetail,
   InspectedPluginPlan,
   KeptMarketSkill,
+  MarketplaceInstalledRawSources,
   MarketplaceDiscoverItem,
   ParsedAgentOwnPlugin,
   ParsedBuiltinSkillInfo,
@@ -1651,6 +1652,7 @@ export class AppStore implements BotGrantLabelStore {
   fleetSkippedHosts: Record<string, boolean> = {};
   hostLoadByHost: Record<string, LiveLoadState> = {};
   hostSharingByHost: Record<string, SharingStatus> = {};
+  readonly marketInstalledByHost: Map<string, MarketplaceInstalledRawSources> = new Map();
   hostPluginsByHost: Record<string, InstalledYuyuPlugin[]> = {};
   hostNotificationsByHost: Record<string, HostNotificationsState> = {};
   private readonly notificationWrites: Set<string> = new Set();
@@ -10360,6 +10362,7 @@ export class AppStore implements BotGrantLabelStore {
     this.hostNotificationsByHost = {};
     this.pendingHostSwitches = {};
     this.hostSettingsByHost = {};
+    this.marketInstalledByHost.clear();
     this.gitStatusByKey = {};
     this.sessionTerminalsByHost = {};
     this.sessionDevicesByHost = {};
@@ -14402,6 +14405,7 @@ export class AppStore implements BotGrantLabelStore {
     this.hostLoadByHost = recordDropKey(this.hostLoadByHost, hostId);
     this.hostSharingByHost = recordDropKey(this.hostSharingByHost, hostId);
     this.hostPluginsByHost = recordDropKey(this.hostPluginsByHost, hostId);
+    this.marketInstalledByHost.delete(hostId);
     this.hostNotificationsByHost = recordDropKey(this.hostNotificationsByHost, hostId);
     this.pendingHostSwitches = recordDropPrefix(this.pendingHostSwitches, hostId + '/');
     this.hostRichAgentsByHost = recordDropKey(this.hostRichAgentsByHost, hostId);
@@ -15330,10 +15334,10 @@ export class AppStore implements BotGrantLabelStore {
     await this.refreshHostPlugins(hostId).catch((): void => {});
   }
 
-  async checkHostPluginUpdates(hostId: string): Promise<void> {
+  async checkHostPluginUpdates(hostId: string): Promise<InstalledYuyuPlugin[]> {
     const client = this.requireHostClient(hostId);
-    await client.call(client.wire.checkPluginUpdates());
-    await this.refreshHostPlugins(hostId).catch((): void => {});
+    const result = await client.call(client.wire.checkPluginUpdates());
+    return result.installedPlugins ?? await this.refreshHostPlugins(hostId, true);
   }
 
   async applyHostPluginUpdate(hostId: string, shown: InstalledYuyuPlugin): Promise<void> {
