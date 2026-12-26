@@ -2347,6 +2347,56 @@ describe("a mode the owner picks in a session of their own that a Bot's message 
     await goesOnIn(h, FULL)
   })
 
+  it.each(['takes', 'ignores'])(
+    'honors stop during Bot preparation when the agent %s the mode',
+    async (how) => {
+      const h = await setup(FULL, own, EVERY_MODE)
+      const arrive = hold(h)
+      if (how === 'ignores') h.agent.ignores = [ASK]
+      await fromBot(h, 'Read this')
+      await vi.waitFor(() => expect(h.agent.modes).toContain(ASK))
+      const stopped = await h.sessions.stopFromTool(CHAT)
+      arrive()
+      await settled()
+      expect(h.agent.prompts).toEqual([])
+      expect(h.sessions.pendingInterSessionOf(CHAT)).toHaveLength(0)
+      expect(stopped.clearedQueue).toBe(1)
+      await vi.waitFor(() => expect(h.agent.mode).toBe(FULL))
+    },
+  )
+
+  it('keeps the queued message on disk if shutdown comes before the Bot mode takes effect', async () => {
+    const h = await setup(FULL, own, EVERY_MODE)
+    const arrive = hold(h)
+    await fromBot(h, 'Read this')
+    await vi.waitFor(() => expect(h.agent.modes).toContain(ASK))
+    h.sessions.shutdown()
+    await h.sessions.flush()
+    const saved = (await sessionsFile(dir, () => {}).load()).sessions.find((r) => r.id === CHAT)
+    arrive()
+    await settled()
+    expect(saved?.pendingInterSession?.map((item) => item.from?.sessionId)).toEqual(['bot-main'])
+    expect(h.agent.prompts).toEqual([])
+  })
+
+  it('sends the owner in their own mode while a Bot mode change is pending', async () => {
+    const h = await setup(FULL, own, EVERY_MODE)
+    const arrive = hold(h)
+    await fromBot(h, 'Read this')
+    await vi.waitFor(() => expect(h.agent.modes).toContain(ASK))
+    await h.type('My work')
+    await settled()
+    const early = h.modeFor('My work')
+    arrive()
+    await h.reached('My work')
+    expect(early).toBeUndefined()
+    expect(h.modeFor('My work')).toBe(FULL)
+    expect(h.agent.mode).toBe(FULL)
+    h.finish()
+    await h.reached('Read this')
+    expect(h.modeFor('Read this')).toBe(ASK)
+  })
+
   it('waits for a pending Antigravity downgrade to take effect before sending', async () => {
     const h = await setup(AGY_FULL, { ...own, agentId: 'antigravity' }, AGY_MODES)
     await h.type('Start the server')

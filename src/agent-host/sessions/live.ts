@@ -812,6 +812,8 @@ export interface Live {
   pendingInterSession: QueuedPrompt[]
   /** Consecutive refusals to take the mode of this queued message. */
   botModeRetry?: { id: string; failures: number }
+  /** A user's prompt must let this choice settle before restoring its own mode. */
+  preparingBotMode?: Promise<void>
   /** Coalesces simultaneous reports or retries a Bot message once its delay expires. */
   interSessionTimer: ReturnType<typeof setTimeout> | null
   /** Serializes concurrent async inter-session steering/delivery attempts on this session. */

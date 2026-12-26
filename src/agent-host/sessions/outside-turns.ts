@@ -514,6 +514,7 @@ export class OutsideTurns {
   async apply(live: Live): Promise<HostError | null> {
     const restoring = this.onTheirWay.get(live)?.restoring
     const opening = live.turn
+    if (live.preparingBotMode) await live.preparingBotMode.catch(() => {})
     for (;;) {
       // What is on its way decides which mode the agent is in, and which one is the owner's.
       for (let next = this.host.changing(live); next; next = this.host.changing(live)) await next

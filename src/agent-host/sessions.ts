@@ -33047,7 +33047,10 @@ export class SessionManager {
         return
       }
       if (cancelledBeforePrompt()) return
-      if (!live.botTurn && (live.outsideTurn || live.record.botTurnRestore)) {
+      if (
+        !live.botTurn &&
+        (live.preparingBotMode || live.outsideTurn || live.record.botTurnRestore)
+      ) {
         const unheld = await this.outsideTurns.apply(live)
         if (cancelledBeforePrompt()) return
         if (unheld) {
@@ -45291,25 +45294,24 @@ export class SessionManager {
       if (!started) this.touch(live.id)
       return started
     }
-    live.pendingInterSession = live.pendingInterSession.filter((item) => !batchIds.has(item.id))
-    this.syncPendingInterSessionView(live)
     if (plan && plan.mode !== null) {
-      live.deliveringInterSession = true
-      this.persist(live)
+      // Keep it recoverable until the agent takes its mode and the turn opens.
       const item = batch[0]!
-      void prepareBotTurn(live, plan, {
+      void prepareBotTurn(live, item, plan, {
         setMode: (id, mode) => this.setConfigOptionInternal(live.id, id, mode, { remember: false }),
         log: (message) => this.deps.diagnostics.log('warn', message),
-        current: () => this.live.get(live.id) === live,
+        current: () => !this.stopped && this.live.get(live.id) === live,
         changing: () => this.changing(live) !== null,
         busy: () => this.hasActiveTransition(live) || this.isTeardownPending(live.id),
-        requeue: () => this.enqueueInterSession(live, item, true),
+        restore: () => void this.restoreBotMode(live),
         retry: () => this.retryBotTurn(live, item),
         resume: () => this.maybeResumeInterSessionDelivery(live),
         start: () => this.startBotTurn(live, item),
       })
       return true
     }
+    live.pendingInterSession = live.pendingInterSession.filter((item) => !batchIds.has(item.id))
+    this.syncPendingInterSessionView(live)
     live.used = true
     live.userTurn = false
     live.channelTurn = false
@@ -46049,6 +46051,7 @@ export class SessionManager {
   }
 
   private startBotTurn(live: Live, item: QueuedPrompt): void {
+    this.syncPendingInterSessionView(live)
     const prompt = { ...item, own: false }
     this.noteTurnOrigin(live, [prompt])
     const now = this.now()
