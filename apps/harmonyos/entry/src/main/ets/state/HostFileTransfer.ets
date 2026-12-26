@@ -1,9 +1,10 @@
 import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
 import { fileIo } from '@kit.CoreFileKit';
-import { MAX_UPLOAD_BYTES } from '@yuyu/kit';
+import { isValidProjectRelativePath, MAX_UPLOAD_BYTES } from '@yuyu/kit';
 import { attachmentName, pickAttachments, readBytes } from './AttachmentPicker';
 import { downloadFailure, HostFileDownload } from './HostFilesState';
+import type { AppStore } from './AppStore';
 import type { HostFileSink, HostUpload } from './HostFilesState';
 import { openLocalDeliverable, saveLocalDeliverables, shareLocalDeliverables } from '../components/ArtifactExportHelper';
 import type { LocalDeliverable } from '../components/ArtifactExportHelper';
@@ -89,8 +90,26 @@ export class HostFileExport {
     this.files.clear();
   }
 
+  async saveFolder(context: common.UIAbilityContext, store: AppStore, host: string, path: string,
+    project: string | undefined, current: () => boolean, progress: (bytes: number) => void): Promise<string> {
+    if (!path || (project !== undefined && (!project || !isValidProjectRelativePath(path) ||
+      /^(?:[A-Za-z]:|~(?:[\\/]|$))/.test(path)))) return 'invalidName';
+    const leaf = path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? '';
+    const name = (!leaf || /^[A-Za-z]:$/.test(leaf) ? 'archive' : leaf) + '.zip';
+    try {
+      const guard = store.hostWriteGuard(host);
+      return await this.run(context, name, 'save', (): boolean => current() && guard(), progress,
+        async (task: HostFileDownload, sink: HostFileSink): Promise<boolean> => {
+          await task.archive(store.requireHostClient(host), path, project, name, sink);
+          return true;
+        });
+    } catch {
+      return 'offline';
+    }
+  }
+
   async run(context: common.UIAbilityContext, name: string, action: HostFileAction,
-    allowed: () => boolean, progress: (percent: number) => void,
+    allowed: () => boolean, progress: (value: number) => void,
     receive: (task: HostFileDownload, sink: HostFileSink) => Promise<boolean>): Promise<string> {
     if (this.closed || this.active) return '';
     const task = new HostFileDownload(allowed, progress);

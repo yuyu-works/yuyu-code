@@ -3528,10 +3528,10 @@ export class LiveSessions {
     return this.request('file.read', params);
   }
 
-  archiveFiles(paths: string[], projectPath?: string, filename?: string): LiveSessionRequest {
+  archiveFiles(paths: string[], projectPath?: string, archiveName?: string): LiveSessionRequest {
     const params: WireObject = { paths };
     if (projectPath !== undefined && projectPath.length > 0) params.projectPath = projectPath;
-    if (filename !== undefined && filename.length > 0) params.filename = filename;
+    if (archiveName !== undefined && archiveName.length > 0) params.archiveName = archiveName;
     return this.request('file.archive', params);
   }
 

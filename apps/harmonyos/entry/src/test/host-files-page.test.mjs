@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fileExportError, hostFilesCopy } from '../main/ets/yuyu/YuyuHostFilesText.ts';
-import { projectFilesText } from '../main/ets/yuyu/YuyuProjectToolsText.ts';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, load, open, textOn, controls } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
+import { projectFilesText } from '../main/ets/yuyu/YuyuProjectToolsText.ts';
 import * as drafts from '../main/ets/state/FileDrafts.ts';
 import * as state from '../main/ets/state/HostFilesState.ts';
 const { HostFilesState } = state;
@@ -387,14 +387,15 @@ function transfers() {
     fsync: async () => {}, close: async () => ops.push('close'), stat: async () => ({ size: diskSize }),
     unlink: async () => ops.push('unlink'), rmdir: async () => ops.push('rmdir'),
   };
-  const client = new HostSessions('mac', 'Mac', async raw => {
+  const client = new HostSessions('mac', 'Mac', async (raw, upload, response, guard, mode, gate, chunk) => {
     const { id, method, params } = JSON.parse(raw);
-    if (method === 'file.read') {
-      pending.push({ id, params });
+    if (method === 'file.read' || method === 'file.archive') {
+      pending.push({ id, method, params, guard, mode, chunk });
       return;
     }
     const result = method === 'fs.roots' ? { home: '/p', sep: '/', roots: [] } :
-      { path: '/p', entries: [{ path: '/p/file.bin', name: 'file.bin', kind: 'file', size: 5, readable: true }] };
+      { path: '/p', entries: [{ path: '/p/file.bin', name: 'file.bin', kind: 'file', size: 5, readable: true },
+        { path: '/p/文 #1', name: '文 #1', kind: 'dir', readable: true }] };
     client.receive({ type: 'response', id, result });
   }, () => {}, id => cancelled.push(id));
   const store = {
@@ -431,6 +432,14 @@ function transfers() {
     getUIContext: () => ({ getHostContext: () => ({ tempDir: '/temp' }) }) };
   const host = () => open(HostFilesPage, props);
   const rows = () => open(FilesPage, { ...props, projectPath: '/p' });
+  const project = () => {
+    const { FilesPage } = load('components/FilesPage.ets', {
+      ...parts, projectFilesText, ...load('state/AppearancePrefs.ets'), backSteps: {},
+    });
+    store.listProjectFiles = async () => ({ paths: ['sub/文 #1/notes.txt'] });
+    store.gitChangesDetailed = async () => [];
+    return open(FilesPage, { ...props, projectPath: '/p' });
+  };
   const preview = () => open(FilePreviewPage, { ...props, projectPath: '/p', relativePath: 'sub/file.bin' });
   const reply = (result = {}) => {
     const { id, params } = pending.at(-1);
@@ -438,7 +447,7 @@ function transfers() {
     client.receive({ type: 'response', id, result: { kind: 'granted', size: 5, mtimeMs: 1,
       offset: params.offset, length, bytes: Buffer.alloc(length, 7).toString('base64url'), ...result } });
   };
-  return { host, rows, preview, ops, writes, pending, client, cancelled, store, reply };
+  return { host, rows, project, preview, ops, writes, pending, client, cancelled, store, reply, fileIo };
 }
 
 for (const action of ['share', 'save']) {
@@ -698,4 +707,111 @@ test('saving checks the open source and page before replacing an existing destin
         'close file://report', 'close /tmp/report']);
     }
   }
+});
+
+for (const source of ['current', 'child', 'project']) {
+  test('save a ZIP from the ' + source + ' folder with a scoped request and live byte count', async () => {
+    const f = transfers();
+    const page = source === 'project' ? f.project() : f.host();
+    await settle();
+    if (source === 'current') controls(page).find(b => b.label === 'Save folder as ZIP').press();
+    if (source === 'child') page.menu(page.files.entries[1]).find(i => i.value === 'Save as ZIP…').action();
+    if (source === 'project') {
+      const folder = { path: 'sub/文 #1', folder: true };
+      page.rowMenu(folder).find(i => i.value === 'Download as ZIP…').action();
+    }
+    await settle();
+    assert.equal(f.pending.length, 1);
+    const { id, method, params, chunk, mode } = f.pending[0];
+    const archiveName = source === 'current' ? 'p.zip' : '文 #1.zip';
+    assert.equal(method, 'file.archive');
+    assert.equal(mode, 'noReplay');
+    assert.deepEqual(params, source === 'project' ?
+      { projectPath: '/p', paths: ['sub/文 #1'], archiveName } :
+      { paths: [source === 'current' ? '/p' : '/p/文 #1'], archiveName });
+    await chunk(Uint8Array.of(80, 75, 3, 4));
+    assert.match(textOn(page), /4 B/);
+    assert.deepEqual(f.ops, []);
+    await chunk(Uint8Array.of(1, 2));
+    f.client.receive({ type: 'response', id, result: { kind: 'granted', archiveName, entryCount: 1 } });
+    await settle();
+    assert.deepEqual(f.writes.map(b => b.length), [4, 2]);
+    assert.deepEqual(f.ops, ['close', 'save:' + archiveName, 'unlink', 'rmdir']);
+    page.aboutToDisappear();
+  });
+}
+
+test('cancelling an archive releases the stream and discards its partial file', async () => {
+  const f = transfers();
+  const page = f.host();
+  await settle();
+  controls(page).find(b => b.label === 'Save folder as ZIP').press();
+  await settle();
+  const { id, chunk } = f.pending[0];
+  await chunk(Uint8Array.of(1, 2));
+  controls(page).find(b => b.label === 'Cancel').press();
+  await settle();
+  assert.deepEqual(f.cancelled, [id]);
+  assert.deepEqual(f.ops, ['close', 'unlink', 'rmdir']);
+  assert.equal(page.errorText(), '');
+  page.aboutToDisappear();
+});
+
+test('cancelling while a ZIP write is in flight closes the file only after the write', async () => {
+  const f = transfers();
+  const page = f.host();
+  const disk = Promise.withResolvers();
+  f.fileIo.write = () => disk.promise;
+  await settle();
+  controls(page).find(b => b.label === 'Save folder as ZIP').press();
+  await settle();
+  const { id, chunk } = f.pending[0];
+  const writing = assert.rejects(chunk(Uint8Array.of(1, 2)), /hostChanged/);
+  controls(page).find(b => b.label === 'Cancel').press();
+  await settle();
+  assert.deepEqual(f.cancelled, [id]);
+  assert.deepEqual(f.ops, []);
+  disk.resolve(2);
+  await writing;
+  await settle();
+  assert.deepEqual(f.ops, ['close', 'unlink', 'rmdir']);
+  assert.equal(page.errorText(), '');
+  page.aboutToDisappear();
+});
+
+test('empty or refused ZIPs never open the save picker', async () => {
+  const f = transfers();
+  const page = f.host();
+  await settle();
+  for (const kind of ['granted', 'not_found']) {
+    controls(page).find(b => b.label === 'Save folder as ZIP').press();
+    await settle();
+    f.client.receive({ type: 'response', id: f.pending.at(-1).id, result: { kind } });
+    await settle();
+    assert.equal(page.errorText(), fileExportError('en', kind === 'granted' ? 'archiveFailed' : kind));
+    assert.deepEqual(f.ops.splice(0), ['close', 'unlink', 'rmdir']);
+  }
+  page.aboutToDisappear();
+});
+
+test('project ZIP action requires a current online folder and cancels when leaving', async () => {
+  const f = transfers();
+  const page = f.project();
+  await settle();
+  const folder = { path: 'sub', folder: true };
+  const action = row => page.rowMenu(row).find(i => i.value === 'Download as ZIP…');
+  assert.equal(action({ path: 'sub/file', folder: false }), undefined);
+  const saved = action(folder);
+  f.store.hostOnline = () => false;
+  assert.equal(action(folder), undefined);
+  saved.action();
+  await settle();
+  assert.equal(f.pending.length, 0);
+  f.store.hostOnline = () => true;
+  action(folder).action();
+  await settle();
+  page.aboutToDisappear();
+  await settle();
+  assert.deepEqual(f.cancelled, [f.pending[0].id]);
+  assert.deepEqual(f.ops, ['close', 'unlink', 'rmdir']);
 });

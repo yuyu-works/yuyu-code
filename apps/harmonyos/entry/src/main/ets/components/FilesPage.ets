@@ -12,6 +12,7 @@ import {
   fileMatchSpans,
   findEditorMatches,
   foldersAbove,
+  formatDiskBytes,
   isLazyIgnoredFolder,
   isValidProjectRelativePath,
   mediaKindOfPath,
@@ -135,6 +136,9 @@ export struct FilesPage {
   private fileTerminal?: FileTerminalRequest;
   onOpenMediaPath?: (relPath: string) => void;
 
+  private archive?: HostFileExport;
+  @State private archiveBytes: number = -1;
+  @State private archiveError: string = '';
   private editorExit: FileEditorExit = {};
   private projectRevision: number = 0;
   private reviewItems: FileDraftItem[] = [];
@@ -146,7 +150,15 @@ export struct FilesPage {
     this.openProject();
   }
 
+  private closeArchive(): void {
+    this.archive?.close();
+    this.archive = undefined;
+    this.archiveBytes = -1;
+    this.archiveError = '';
+  }
+
   aboutToDisappear(): void {
+    this.closeArchive();
     this.projectReady = false;
     this.projectRevision++;
     this.closeTerminal();
@@ -178,6 +190,7 @@ export struct FilesPage {
   }
 
   private projectChanged(): void {
+    this.closeArchive();
     this.projectReady = false;
     const revision = ++this.projectRevision;
     this.closeTerminal();
@@ -661,6 +674,29 @@ export struct FilesPage {
     }
   }
 
+  private async saveFolder(path: string, revision: number): Promise<void> {
+    if (!this.projectReady || this.projectRevision !== revision || this.archive || this.busy ||
+      !this.store.hostOnline(this.hostId)) return;
+    const host = this.hostId;
+    const project = this.projectPath;
+    const archive = new HostFileExport();
+    this.archive = archive;
+    this.archiveError = '';
+    const current = (): boolean => this.archive === archive && this.projectRevision === revision &&
+      this.hostId === host && this.projectPath === project && this.draftRevision === this.store.fileDraftRevision;
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const error = await archive.saveFolder(context, this.store, host, path, project, current,
+        (bytes: number): void => { if (current()) this.archiveBytes = bytes; });
+      if (current()) this.archiveError = error;
+    } finally {
+      if (this.archive === archive) {
+        this.archive = undefined;
+        this.archiveBytes = -1;
+      }
+    }
+  }
+
   private canOpenTerminal(): boolean {
     return this.store.hostOnline(this.hostId) && this.store.hostById(this.hostId)?.terminalAllowed === true &&
       (!this.sessionId.includes('/') || this.sessionId.startsWith(this.hostId + '/'));
@@ -712,6 +748,10 @@ export struct FilesPage {
     }
     if (!online) return items;
     const validPath = isValidProjectRelativePath(row.path) && row.path !== '~' && !/^(?:[A-Za-z]:|~[\\/])/.test(row.path);
+    if (row.folder && validPath) {
+      items.push({ value: projectFilesText(this.language).downloadZip,
+        action: (): void => { void this.saveFolder(row.path, revision); } });
+    }
     if (validPath && this.canOpenTerminal()) {
       const session = this.sessionId;
       items.push({
@@ -1034,6 +1074,17 @@ export struct FilesPage {
 
   build() {
     Column({ space: 0 }) {
+      if (this.archiveBytes >= 0) {
+        Row({ space: 12 }) {
+          Text(hostFilesCopy(this.language).hostPacking + ' ' + formatDiskBytes(this.archiveBytes))
+            .fontSize(14).fontColor(this.palette.ink).layoutWeight(1);
+          Button(this.copy().cancel).height(34).fontSize(14).fontColor(this.palette.control)
+            .backgroundColor(this.palette.controlTint).onClick((): void => this.archive?.cancel());
+        }.width('100%').padding({ left: 14, right: 14, top: 8 });
+      } else if (this.archiveError) {
+        Text(fileExportError(this.language, this.archiveError)).fontSize(14)
+          .fontColor(this.palette.dangerStrong).width('100%').padding(10);
+      }
       // Search & actions bar
       Column({ space: 8 }) {
         Row({ space: 8 }) {

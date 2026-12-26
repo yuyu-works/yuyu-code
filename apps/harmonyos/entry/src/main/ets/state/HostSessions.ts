@@ -1,4 +1,4 @@
-import type { DiscoveryAnswerResult, DiscoveryRequestEvent, HostMessage, HostSendCheck, UploadGate } from '../../../../../yuyu_kit/src/main/ets/index';
+import type { ArchiveWriter, DiscoveryAnswerResult, DiscoveryRequestEvent, HostMessage, HostSendCheck, UploadGate } from '../../../../../yuyu_kit/src/main/ets/index';
 import { hostMessage, HostResponseError, shownLanguage, wordedText } from '../../../../../yuyu_kit/src/main/ets/index';
 import { needsUnlockedApp } from './AppLockActions';
 import { yuyuSecurityText } from '../yuyu/YuyuSecurityText';
@@ -15,6 +15,7 @@ type SendRequest = (
   canSend?: HostSendCheck,
   mode?: 'noReplay',
   uploadGate?: UploadGate,
+  writeArchive?: ArchiveWriter,
 ) => Promise<void>;
 
 const REQUEST_TIMEOUT_MS: Map<string, number> = new Map<string, number>([
@@ -229,6 +230,10 @@ export class HostSessions {
     return this.rawCall(request, upload, undefined, canSend, mode, uploadGate);
   }
 
+  archive(request: LiveSessionRequest, valid: HostSendCheck, write: ArchiveWriter): Promise<LiveSessionUpdate> {
+    return this.rawCall(request, undefined, undefined, valid, 'noReplay', undefined, write);
+  }
+
   private rawCall(
     request: LiveSessionRequest,
     upload?: Uint8Array,
@@ -236,6 +241,7 @@ export class HostSessions {
     current?: HostSendCheck,
     mode?: 'noReplay',
     uploadGate?: UploadGate,
+    writeArchive?: ArchiveWriter,
   ): Promise<LiveSessionUpdate> {
     return new Promise((resolve, reject) => {
       const call: PendingCall = { method: request.method, resolve, reject, onSettled };
@@ -261,7 +267,7 @@ export class HostSessions {
         if (writing) call.started = true;
         return true;
       };
-      void this.send(JSON.stringify(request), upload, undefined, canSend, mode, uploadGate)
+      void this.send(JSON.stringify(request), upload, undefined, canSend, mode, uploadGate, writeArchive)
         .catch((error: Error) => this.fail(request.id, error));
     });
   }
