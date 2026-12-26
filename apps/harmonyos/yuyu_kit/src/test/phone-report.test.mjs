@@ -33,17 +33,39 @@ test('report text removes credentials before truncation and preserves ordinary p
   assert.throws(() => kit.makePhoneReport('界'.repeat(10001), '', []), /report_too_large/);
 });
 
+test('ordinary English words and counts stay readable in report text', () => {
+  const lines = [
+    'My screen turns black after the update',
+    'It keeps reconnecting every few seconds',
+    'Messages appear twice after a restart',
+    'The keyboard covers the text area',
+    're-render takes seconds',
+    'Scroll up and the header stays',
+    'After an upgrade the theme resets',
+    'after 3 resets the page freezes',
+    'Tap 2 menus then back',
+    'app crash',
+    'the menus',
+    'Wait here',
+    'Tap 2 tabs',
+  ];
+  assert.deepEqual(lines.map(kit.safeReportText), lines);
+  assert.equal(kit.safeReportText(lines.join('\n')), lines.join('\n'));
+});
+
 test('split pairing codes stay out of the phone preview, log and ZIP', () => {
-  for (const code of ['ABC2-\nDEF3', 'ABC2\nDEF3', 'abc2 \r\n — def3', 'ABC2 DEF3', 'AB C2-D\nEF3',
-    'A B C 2 D E F 3', 'ABC2\u2011DEF3', 'ABC2-DEF3, ABC2-\nDEF3']) {
+  for (const code of ['ABC2-\nDEF3', 'ABC2\nDEF3', 'abc2 \r\n — def3', 'ABC2 DEF3', 'ABC2DEF3',
+    'ABCD-\nEFGH', 'abcd-efgh', 'ABCDEFGH', 'ABCD EFGH', 'ABCD\nEFGH', 'ABC2\u2011DEF3',
+    'ABC2-DEF3, ABC2-\nDEF3']) {
     const text = 'Screen froze.\nTest ' + code + '!\nDone.';
     const report = kit.makePhoneReport(text, text, []);
     for (const value of [report.description, report.log, Buffer.from(report.bytes).toString()]) {
-      assert.doesNotMatch(value, /ABC2|DEF3|AB C2|EF3|A B C|D E F/i);
+      assert.doesNotMatch(value, /ABC2|DEF3|ABCD|EFGH/i);
       assert.match(value, /Screen froze\./);
       assert.match(value, /Done\./);
     }
   }
+  assert.equal(kit.safeReportText('abcdefgh'), '[redacted]');
 });
 
 test('diagnostics keep only bounded app events for this instance, sign-in and time window', () => {
