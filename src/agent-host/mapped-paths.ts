@@ -167,7 +167,15 @@ export function toMappedDrivePath(
   return trimTrailingWinSeps(path.win32.join(mapping.driveRoot, rel))
 }
 
-function shareRootHasSubdir(shareRoot: string): boolean {
+// URL parsing and drive normalization both discard parent segments.
+export function hasWindowsParentSegment(raw: string): boolean {
+  const value = /^(?:file:\/\/|\/[a-z](?::|%3a))/i.test(raw)
+    ? raw.replace(/%2e/gi, '.').replace(/%(?:2f|5c)/gi, '/')
+    : raw
+  return /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(value)
+}
+
+export function shareRootHasSubdir(shareRoot: string): boolean {
   const parsed = parseCanonicalUnc(shareRoot)
   return parsed !== null && parsed.segments.length > 0
 }
@@ -195,12 +203,10 @@ export function fromMappedDrivePath(reportedPath: string, mapping: MappedDriveRo
   if (local[0]!.toUpperCase() !== mapping.driveRoot[0]!.toUpperCase()) return null
 
   const rest = local.slice(3).replace(/\//g, '\\').replace(/^\\+/, '')
-  if (rest === '') return mapping.shareRoot
-
-  const segments = rest.split('\\').filter((seg) => seg !== '')
-  if (segments.includes('..') && shareRootHasSubdir(mapping.shareRoot)) {
+  if (hasWindowsParentSegment(reportedPath) && shareRootHasSubdir(mapping.shareRoot)) {
     return null
   }
+  if (rest === '') return mapping.shareRoot
   return `${mapping.shareRoot}\\${rest}`
 }
 
@@ -453,6 +459,13 @@ export class MappedDriveResolver {
     const ok = await this.verifyMapping(mapping, mapping.anchorDrivePath, canonicalTarget)
     return ok ? { cwd: mapping.anchorDrivePath, mapping } : { cwd: canonicalTarget, mapping: null }
   }
+}
+
+const launchResolver = new MappedDriveResolver({ platform: 'win32' })
+
+/** Hosted drivers can launch again long after the session manager verified the drive. */
+export async function recheckLaunchCwd(cwd: string, canonicalCwd: string): Promise<string> {
+  return (await launchResolver.resolveExistingLaunchCwd(cwd, canonicalCwd)).cwd
 }
 
 function rewriteLocations(

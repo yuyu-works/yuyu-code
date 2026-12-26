@@ -141,6 +141,7 @@ describe('Windows mapped drive helpers', () => {
       '\\\\server\\share\\team\\repo\\src\\a.ts',
     )
     expect(fromMappedDrivePath('Z:\\..\\team\\repo\\secret.txt', subdirMapping)).toBeNull()
+    expect(fromMappedDrivePath('file:///Z:/%2e%2e/', subdirMapping)).toBeNull()
     expect(fromMappedDrivePath('Z:\\repo\\..\\other\\secret.txt', subdirMapping)).toBeNull()
   })
 

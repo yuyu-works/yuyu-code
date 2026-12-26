@@ -3,6 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { HARNESS_IDS } from '@shared/agents'
+import { deriveMappedDriveRoot, fromMappedDrivePath } from '../mapped-paths'
 import { scopeOfLevel } from '@shared/bot-grants'
 import type { Platform } from '@shared/platform'
 import type { ToolKind } from '@shared/thread'
@@ -37,6 +38,31 @@ function answer(
 }
 
 describe('the gate a Bot session runs behind, per level', () => {
+  it('refuses automatic grants for ambiguous paths on a drive mapped below a share', () => {
+    const share = '\\\\server\\share\\team'
+    const project = share + '\\repo'
+    const mapping = deriveMappedDriveRoot('Z:\\repo', project)!
+    const fs: ScopeFs = {
+      realpath: (value) => value.replace(/^Z:\\/i, share + '\\'),
+      lstat: () => ({ isSymbolicLink: () => false }),
+    }
+    const answerFor = (raw: string) =>
+      resolvedScopeAnswer(
+        scopeOfLevel('write'),
+        project,
+        { toolKind: 'edit', locations: [fromMappedDrivePath(raw, mapping) ?? raw], options: ALLOW },
+        'win32',
+        [],
+        undefined,
+        fs,
+      )
+    expect(answerFor('Z:\\repo\\ok.txt')).toBe('allow')
+    expect(answerFor('Z:\\..\\team\\repo\\secret.txt')).toBeNull()
+    expect(answerFor('Z:\\repo\\..\\repo\\secret.txt')).toBeNull()
+    expect(answerFor('file:///Z:/repo/%2e%2e/repo/secret.txt')).toBeNull()
+    expect(answerFor('/Z%3A/repo/../repo/secret.txt')).toBeNull()
+  })
+
   it('allows only what the level covers inside the granted folder', () => {
     expect(answer('read', 'read', ['/work/app/a.ts'])).toBe('allow')
     expect(answer('read', 'edit', ['/work/app/a.ts'])).toBeNull()

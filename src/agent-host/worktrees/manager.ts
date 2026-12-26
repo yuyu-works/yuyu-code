@@ -474,14 +474,14 @@ export class WorktreeManager {
     const setupCwd = isTaskFolder ? record.path : (record.cwd ?? record.path)
     const repoPaths = isTaskFolder ? record.repositories!.map((entry) => entry.path) : [record.path]
     const resolveLaunch = this.deps.resolveLaunchPath
-    const launchCwd = resolveLaunch ? await resolveLaunch(setupCwd, projectPath) : setupCwd
-    if (signal.aborted) return stopped()
     const launchProjectPath = resolveLaunch
       ? await resolveLaunch(projectPath, projectPath)
       : projectPath
     const launchRepoPaths = resolveLaunch
       ? await Promise.all(repoPaths.map((entry) => resolveLaunch(entry, projectPath)))
       : repoPaths
+    if (signal.aborted) return stopped()
+    const launchCwd = resolveLaunch ? await resolveLaunch(setupCwd, projectPath) : setupCwd
     if (signal.aborted) return stopped()
     const minutes = settings.setupMinutes ?? DEFAULT_SETUP_MINUTES
     const run = await this.deps.git.runSetup(settings.setup, {

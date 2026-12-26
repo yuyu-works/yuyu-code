@@ -12859,9 +12859,7 @@ export class SessionManager {
       ...(botContext ? { botContext } : {}),
       ...(this.deps.botTools?.leavesOwnOut(record) ? { leaveOwnOut: true as const } : {}),
       ...(!openclaw && workspace.extraRoots.length > 0
-        ? {
-            additionalDirectories: await this.mappedCwd.extraRoots(record, workspace.extraRoots),
-          }
+        ? { additionalDirectories: workspace.extraRoots }
         : {}),
       ...(append ? { systemPromptAppend: append } : {}),
       ...(this.wantsPromptSuggestions(record) ? { suggestions: true } : {}),

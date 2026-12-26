@@ -258,7 +258,15 @@ export function projectsValidators(
     },
     'projects.checkOpen': folder,
     'projects.checkFolder': folderChange,
-    'projects.changeFolder': folderChange,
+    'projects.changeFolder': (params) => {
+      const o = fields(params)
+      return {
+        ...folderChange(params),
+        ...(platform === 'win32' && o.mappedPath !== undefined
+          ? { mappedPath: absolutePath(o, 'mappedPath', platform) }
+          : {}),
+      }
+    },
     'projects.folderChange': none,
     'projects.cancelFolderChange': none,
     'projects.remove': folder,

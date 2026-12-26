@@ -573,6 +573,19 @@ describe('SessionManager Windows mapped drive lifecycle (#1457)', () => {
     })
   })
 
+  it('keeps additional directory grants on UNC when the session launches on a mapped drive', async () => {
+    const extra = '\\\\server\\share\\extra'
+    const h = await createHarness({
+      driveTarget: () => MAPPING.shareRoot,
+      preseedSessions: [makeRecord({ launchCwd: MAPPED_REPO, folders: [CANONICAL_REPO, extra] })],
+    })
+    await h.sessions.open('s1')
+    expect(h.resumeCalls[0]).toMatchObject({
+      cwd: MAPPED_REPO,
+      options: { canonicalCwd: CANONICAL_REPO, additionalDirectories: [extra] },
+    })
+  })
+
   it('resumes mapped sessions with verified drive cwd and falls back to UNC when disconnected', async () => {
     let target: string | Error = '\\\\server\\share'
     const mapped = makeRecord({

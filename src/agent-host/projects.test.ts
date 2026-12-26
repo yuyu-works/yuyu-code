@@ -273,6 +273,28 @@ describe('one project for one folder', () => {
 })
 
 describe('Windows mapped network drive metadata (#1457)', () => {
+  it('remembers a newly selected mapped primary folder after reloading the project', async () => {
+    const file = memoryFile()
+    const canonical = '\\\\server\\share\\repo'
+    const deps = {
+      platform: 'win32' as const,
+      file,
+      isDirectory: async () => true,
+      realpath: async (value: string) => value.replace(/^[YZ]:/i, '\\\\server\\share'),
+    }
+    const projects = new Projects(deps)
+    await projects.load()
+    await projects.add('Y:\\repo')
+    await projects.update(projects.matchPrimary(canonical), { folders: ['Z:\\repo'] })
+    const reloaded = new Projects(deps)
+    await reloaded.load()
+    expect(reloaded.matchPrimary(canonical)).toMatchObject({
+      path: canonical,
+      mappedPath: 'Z:\\repo',
+    })
+    expect(reloaded.known()).toHaveLength(1)
+  })
+
   it('keeps canonical UNC path, records mappedPath, deduplicates, and backfills existing projects', async () => {
     const saved: ProjectsFile[] = []
     let current: ProjectsFile = {

@@ -26,6 +26,7 @@ import type {
 } from '@shared/terminal-host'
 import { newMoves, type ProjectFolderMove } from '@shared/project-move'
 import { MAX_TERMINAL_NAME, TERMINAL_FLOW, terminalName } from '@shared/terminal-host'
+import { isWindowsUncPath } from '../agent-host/mapped-paths'
 import { movePath } from '../agent-host/project-move/rule'
 import { BlockFiles } from './command-block'
 import { commandTitle, typedTitle } from './command-title'
@@ -49,6 +50,7 @@ import {
   shellEnvironment,
   type ShellLog,
   type ShellSpec,
+  uncShellArgs,
 } from './shell'
 import {
   EMPTY_LINE_LIMIT_MS,
@@ -477,9 +479,6 @@ export class TerminalManager {
       if (canonicalCwd === null) {
         throw new TerminalError('restricted', t('terminal.outsideProject'))
       }
-      const cwd = naming.home
-        ? canonicalCwd
-        : await this.options.projects.resolveLaunchCwd(canonicalCwd)
       const shell = await this.resolveShellSpec()
       const authCommand =
         owner === null && Boolean(params.command?.run && this.authCommands.has(params.command.text))
@@ -506,7 +505,7 @@ export class TerminalManager {
           ...(naming.home ? { signIn: true as const } : {}),
         },
         canonicalCwd,
-        cwd,
+        cwd: canonicalCwd,
         shell,
         cols: params.cols,
         rows: params.rows,
@@ -1793,7 +1792,11 @@ export class TerminalManager {
       const env = authCommand
         ? applyTerminalProxy(shellEnv, this.proxy, this.options.platform)
         : shellEnv
-      return spawnPty(shell.file, shell.args, {
+      const args =
+        this.options.platform === 'win32' && isWindowsUncPath(terminal.cwd)
+          ? uncShellArgs(shell, terminal.cwd, env)
+          : shell.args
+      return spawnPty(shell.file, args, {
         name: 'xterm-256color',
         cols: terminal.cols,
         rows: terminal.rows,
@@ -1832,6 +1835,9 @@ export class TerminalManager {
 
   private async spawn(terminal: Terminal): Promise<void> {
     const spawnPty = await this.loadPty()
+    if (!terminal.info.signIn) {
+      terminal.cwd = await this.options.projects.resolveLaunchCwd(terminal.canonicalCwd)
+    }
     if (this.disposed || terminal.closed) {
       throw new TerminalError('not_found', t('terminal.terminalGone', { id: terminal.info.id }))
     }

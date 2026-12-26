@@ -46,17 +46,16 @@ export class MappedSessionLaunch extends SessionMappedCwd {
     })
   }
 
-  extraRoots(record: SessionRecord, roots: readonly string[]): Promise<string[]> {
-    return this.resolveAdditionalDirectories(roots, record.projectOwner ?? record.projectPath)
-  }
-
   async probeOptions(
     record: SessionRecord,
     connection: AgentConnection,
     canonicalCwd: string,
   ): Promise<OpenedSession> {
     const cwd = await this.resolveProbeCwd(canonicalCwd, record.projectOwner ?? record.projectPath)
-    return connection.newSession(cwd, { hidden: 'options' })
+    return connection.newSession(
+      cwd,
+      this.withCanonicalCwd({ hidden: 'options' }, canonicalCwd, cwd),
+    )
   }
 
   /** Each attempt verifies its own path. Only the caller knows which attempt was adopted. */

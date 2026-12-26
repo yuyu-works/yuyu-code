@@ -1996,7 +1996,8 @@ export class CodexConnection implements AgentConnection {
     // set to "Follow Codex", omit them so Codex resolves `~/.codex/config.toml` directly.
     const explicitModeId = this.explicitInitialMode(options)
     const explicitMode = explicitModeId ? modeOf(explicitModeId) : null
-    const builtConfig = await this.buildSessionConfig(cwd, options)
+    const projectCwd = options.canonicalCwd ?? cwd
+    const builtConfig = await this.buildSessionConfig(projectCwd, options)
     const rawInitialModel =
       !codexProvider && typeof options.initialModel === 'string' ? options.initialModel.trim() : ''
     const initialModel =
@@ -2033,7 +2034,7 @@ export class CodexConnection implements AgentConnection {
       : response
     const record = await this.record(
       response.thread.id,
-      cwd,
+      projectCwd,
       effectiveResponse,
       hidden,
       undefined,
@@ -2044,10 +2045,10 @@ export class CodexConnection implements AgentConnection {
         ),
       options.providerLaunch?.effortLevels,
     )
-    this.noteOpened(record, cwd, options, builtConfig, false)
+    this.noteOpened(record, projectCwd, options, builtConfig, false)
     if (!codexProvider && !record.customProvider && effectiveResponse.serviceTier === null) {
       const configuredTier = await this.configuredServiceTierFallback(
-        cwd,
+        projectCwd,
         options,
         record.settings.model,
         builtConfig.configResponse,
@@ -2093,7 +2094,8 @@ export class CodexConnection implements AgentConnection {
     const resolvedModeId: ModeId | null =
       explicitModeId ?? (known && !followSeen ? known.mode : null)
     const mode = resolvedModeId ? modeOf(resolvedModeId) : null
-    const builtConfig = await this.buildSessionConfig(cwd, options)
+    const projectCwd = options.canonicalCwd ?? cwd
+    const builtConfig = await this.buildSessionConfig(projectCwd, options)
     const resumeKnownModel =
       !codexProvider &&
       known?.model &&
@@ -2141,7 +2143,7 @@ export class CodexConnection implements AgentConnection {
       : response
     const record = await this.record(
       threadId,
-      cwd,
+      projectCwd,
       effectiveResponse,
       hidden,
       baseSettings,
@@ -2152,7 +2154,7 @@ export class CodexConnection implements AgentConnection {
         ),
       options.providerLaunch?.effortLevels,
     )
-    this.noteOpened(record, cwd, options, builtConfig)
+    this.noteOpened(record, projectCwd, options, builtConfig)
     if (
       !known &&
       !codexProvider &&
@@ -2160,7 +2162,7 @@ export class CodexConnection implements AgentConnection {
       effectiveResponse.serviceTier === null
     ) {
       const configuredTier = await this.configuredServiceTierFallback(
-        cwd,
+        projectCwd,
         options,
         record.settings.model,
         builtConfig.configResponse,
@@ -2601,7 +2603,8 @@ export class CodexConnection implements AgentConnection {
     const resolvedModeId: ModeId | null =
       explicitModeId ?? (source && !followSource ? source.mode : null)
     const mode = resolvedModeId ? modeOf(resolvedModeId) : null
-    const builtConfig = await this.buildSessionConfig(cwd, options)
+    const projectCwd = options.canonicalCwd ?? cwd
+    const builtConfig = await this.buildSessionConfig(projectCwd, options)
     const switchingProviderKind =
       !codexProvider &&
       explicitProvider !== null &&
@@ -2639,7 +2642,7 @@ export class CodexConnection implements AgentConnection {
       await this.resolveForkProviderState(from, response, options)
     const record = await this.record(
       response.thread.id,
-      cwd,
+      projectCwd,
       effectiveResponse,
       hidden,
       baseSettings,
@@ -2647,7 +2650,7 @@ export class CodexConnection implements AgentConnection {
       isCustom,
       customEffortLevels,
     )
-    this.noteOpened(record, cwd, options, builtConfig)
+    this.noteOpened(record, projectCwd, options, builtConfig)
     if (resolvedModeId !== null) {
       record.followConfigPolicy = false
       record.settings = { ...record.settings, mode: resolvedModeId }

@@ -825,7 +825,7 @@ export interface SessionOptions {
   botContext?: string
   /** Canonical session directory when `cwd` uses a Windows mapped drive letter, for permission checks. */
   canonicalCwd?: string
-  /** Extra authorized directories outside `cwd` granted to this session. */
+  /** Canonical roots granted to the session, never their mapped launch aliases. */
   additionalDirectories?: readonly string[]
   /** Remote session ID carried by a Tier B imported session (for example ZCode `zcodeSid`). */
   importedRemoteSessionId?: string

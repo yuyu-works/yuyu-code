@@ -7180,7 +7180,10 @@ export class AgentManager {
     if (isAgy) slot.agyProbingOptions = true
     try {
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
-        const opening = runtime.connection.newSession(dir, { hidden: 'options' })
+        const opening = runtime.connection.newSession(dir, {
+          hidden: 'options',
+          ...(folder && folder !== dir ? { canonicalCwd: folder } : {}),
+        })
         let timer: ReturnType<typeof setTimeout> | null = null
         const setup = await Promise.race([
           opening,

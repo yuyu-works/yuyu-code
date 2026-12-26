@@ -6,6 +6,7 @@ import type { Platform } from '@shared/platform'
 import { askingModeForScope, type PermissionScope } from '@shared/routines'
 import type { PermissionKind, ToolKind } from '@shared/thread'
 import { matchesStepAllowedPath } from '@shared/workflow'
+import { hasWindowsParentSegment, isWindowsDrivePath, shareRootHasSubdir } from '../mapped-paths'
 import { isAbsolutePath, normalizeLocalPath, pathKey } from '../paths'
 
 export { askingModeForScope }
@@ -335,13 +336,19 @@ function resolveScopeLocation(
   const rawAbsolute = isAbsolutePath(local, platform)
     ? local
     : `${canonicalProject.endsWith(sep) ? canonicalProject : `${canonicalProject}${sep}`}${local}`
-  return canonicalizeWithMissingTail(rawAbsolute, platform, fsOps)
+  return canonicalizeWithMissingTail(
+    rawAbsolute,
+    platform,
+    fsOps,
+    platform === 'win32' && hasWindowsParentSegment(location),
+  )
 }
 
 function canonicalizeWithMissingTail(
   rawAbsolute: string,
   platform: Platform,
   fsOps: ScopeFs,
+  hadParentSegment: boolean,
 ): string | null {
   const p = platform === 'win32' ? path.win32 : path.posix
   const sep = separator(platform)
@@ -357,7 +364,7 @@ function canonicalizeWithMissingTail(
 
   // When `..` is present, expand symlinks left-to-right before applying `..` to match kernel
   // path resolution rather than collapsing `<symlink>/..` lexically.
-  if (rawSegments.includes('..')) {
+  if (rawSegments.includes('..') || hadParentSegment) {
     let current: string
     try {
       current = trimTrailingSeparators(
@@ -367,6 +374,14 @@ function canonicalizeWithMissingTail(
     } catch {
       return null
     }
+    // Windows clamps ".." at a drive root. Walking a resolved UNC parent could instead
+    // step above a mapped subdirectory and back into an authorized folder.
+    if (
+      platform === 'win32' &&
+      isWindowsDrivePath(stripWindowsPrefix(parsed.root, platform)) &&
+      shareRootHasSubdir(current)
+    )
+      return null
     let missing = false
     const tail: string[] = []
     for (const seg of rawSegments) {

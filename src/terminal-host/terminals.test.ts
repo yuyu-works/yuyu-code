@@ -3410,6 +3410,7 @@ describe('terminal attach dimensions and pending flush', () => {
 
 describe('Windows mapped network drive terminal launch cwd (#1457)', () => {
   it('keeps canonical UNC matching while spawning PTY on a live-verified mapped drive and falling back on retarget', async () => {
+    const launches: { args: string[]; env: Record<string, string> }[] = []
     const cwds: string[] = []
     const ptys: FakePty[] = []
     let driveTarget: string | Error = '\\\\server\\share'
@@ -3444,7 +3445,8 @@ describe('Windows mapped network drive terminal launch cwd (#1457)', () => {
       env: { COMSPEC: 'C:\\Windows\\System32\\cmd.exe' },
       projects,
       findOnPath: async () => null,
-      loadPty: async () => (_file, _args, options) => {
+      loadPty: async () => (_file, args, options) => {
+        launches.push({ args, env: options.env })
         cwds.push(options.cwd)
         const pty = new FakePty()
         ptys.push(pty)
@@ -3473,7 +3475,12 @@ describe('Windows mapped network drive terminal launch cwd (#1457)', () => {
     await manager.restart(created.id)
     expect(cwds).toEqual(['Z:\\repo', '\\\\server\\share\\repo'])
 
+    expect(launches[1]!.args.join(' ')).toContain('Set-Location -LiteralPath')
+    expect(launches[1]!.args.join(' ')).toContain('exit 1')
+    expect(launches[1]!.env.KETTU_TERMINAL_CWD).toBe(created.projectPath)
+
     // 3. Disconnected drive also falls back to canonical UNC on fresh create.
+    manager.setShellPath('C:\\Windows\\System32\\cmd.exe')
     driveTarget = Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
     await manager.create('win:1', {
       projectPath: '\\\\server\\share\\repo',
@@ -3481,6 +3488,8 @@ describe('Windows mapped network drive terminal launch cwd (#1457)', () => {
       rows: 24,
     })
     expect(cwds).toEqual(['Z:\\repo', '\\\\server\\share\\repo', '\\\\server\\share\\repo'])
+    expect(launches[2]!.args.join(' ')).toContain('pushd %KETTU_TERMINAL_CWD% || exit 1')
+    expect(launches[2]!.env.KETTU_TERMINAL_CWD).toBe('"' + created.projectPath + '"')
 
     await manager.dispose()
   })

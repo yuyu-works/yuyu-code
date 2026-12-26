@@ -387,6 +387,7 @@ function hasStructuredContent(content: readonly UserContent[]): boolean {
 interface Session {
   id: string
   cwd: string
+  launchCwd: string
   options: SessionOptions
   mapper: SessionMapper
   proc: Proc | null
@@ -835,7 +836,8 @@ export class PiConnection implements AgentConnection {
       mode === 'default' || mode === 'accept-edits' || mode === 'auto' ? mode : 'auto'
     const session: Session = {
       id: '',
-      cwd,
+      cwd: options.canonicalCwd ?? cwd,
+      launchCwd: cwd,
       options,
       mapper: null as unknown as SessionMapper,
       proc: null,
@@ -987,7 +989,7 @@ export class PiConnection implements AgentConnection {
       this.sessions.delete(sessionId)
       await this.stop(existing)
     }
-    const file = await this.fileOf(sessionId, cwd)
+    const file = await this.fileOf(sessionId, options.canonicalCwd ?? cwd)
     const session = this.blank(cwd, options, this.sessionModes.get(sessionId))
     session.id = sessionId
     await this.open(session, { kind: 'resume', file }, options.signal)
@@ -1259,7 +1261,10 @@ export class PiConnection implements AgentConnection {
   ): Promise<OpenedSession> {
     this.assertOpen()
     options.signal?.throwIfAborted()
-    const source = await this.fileOf(sessionId, this.sessions.get(sessionId)?.cwd ?? cwd)
+    const source = await this.fileOf(
+      sessionId,
+      this.sessions.get(sessionId)?.cwd ?? options.canonicalCwd ?? cwd,
+    )
     const session = this.blank(cwd, options)
     // A session pi wrote no file for holds nothing, so its fork is a new session.
     await this.open(
@@ -1962,7 +1967,7 @@ export class PiConnection implements AgentConnection {
       const child = this.context.spawn({
         command: resolvedLaunch.command,
         args: resolvedLaunch.args,
-        cwd: session.cwd,
+        cwd: session.launchCwd,
         env: launchEnv,
         signal: stop.signal,
       })
@@ -3431,7 +3436,7 @@ export class PiConnection implements AgentConnection {
     const dialog = { abort, proc, answered: false }
     session.dialogs.set(request.id, dialog)
     try {
-      const permission = await buildPiPermission(payload, session.cwd, {
+      const permission = await buildPiPermission(payload, session.launchCwd, {
         homeDir: this.homeDir(),
         platform: this.platform,
         canonicalCwd: session.options.canonicalCwd,
@@ -3514,7 +3519,7 @@ export class PiConnection implements AgentConnection {
     let withdrawn = false
     try {
       const homeDir = this.homeDir()
-      const permission = await buildPiPermission(payload, session.cwd, {
+      const permission = await buildPiPermission(payload, session.launchCwd, {
         homeDir,
         platform: this.platform,
         canonicalCwd: session.options.canonicalCwd,
@@ -3980,7 +3985,7 @@ export class PiConnection implements AgentConnection {
       ownerDirect && (!enforced || session.options.enforcedSessionGrants === true)
     return {
       mode: !ownerDirect && mode === 'full-access' ? 'default' : mode,
-      cwd: session.options.canonicalCwd ?? session.cwd,
+      cwd: session.cwd,
       enforced,
       outerScope,
       allowSessionGrants,

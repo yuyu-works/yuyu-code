@@ -80,22 +80,6 @@ export class SessionMappedCwd {
     return resolved.cwd
   }
 
-  /** Resolves verified mapped drive paths for extra authorized workspace directories. */
-  async resolveAdditionalDirectories(
-    extraRoots: readonly string[],
-    projectPath?: string,
-  ): Promise<string[]> {
-    if (this.deps.platform !== 'win32' || extraRoots.length === 0) return [...extraRoots]
-    const preferred = this.deps.preferredRoots(projectPath)
-    return Promise.all(
-      extraRoots.map(async (dir) => {
-        if (!isWindowsUncPath(dir)) return dir
-        const resolved = await this.deps.resolver.resolveLaunchPath(dir, preferred)
-        return resolved.cwd
-      }),
-    )
-  }
-
   /** Attaches `canonicalCwd` to `SessionOptions` whenever launch `cwd` differs from canonical. */
   withCanonicalCwd(
     attach: SessionOptions,

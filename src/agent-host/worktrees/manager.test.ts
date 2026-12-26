@@ -3,6 +3,7 @@ import { DEFAULT_WORKTREE_SETTINGS, type SetupMinutes } from '@shared/git'
 import type { Platform } from '@shared/platform'
 import type { WorktreeRecord } from '../storage'
 import type { WorktreeGit, WorktreeInspection } from './api'
+import { shellCommand } from './setup'
 import { MAX_SETUP_LOG_ENTRIES, WorktreeManager, type PrepareState } from './manager'
 
 const PLATFORM = process.platform as Platform
@@ -659,10 +660,12 @@ describe('WorktreeManager setup time limit (#10196)', () => {
 describe('WorktreeManager.prepare Windows mapped drive launch path (#1457)', () => {
   it('resolves setup cwd, projectPath, and repositories through resolveLaunchPath on Windows', async () => {
     const seen: Array<{ cwd: string; projectPath: string; repositories?: readonly string[] }> = []
+    const launches: ReturnType<typeof shellCommand>[] = []
     let connected = true
     const manager = new WorktreeManager({
       git: makeGitStub({
-        runSetup: async (_command, options) => {
+        runSetup: async (command, options) => {
+          launches.push(shellCommand(command, 'win32', { KETTU_WORKTREE_PATH: options.cwd }))
           seen.push({
             cwd: options.cwd,
             projectPath: options.projectPath,
@@ -703,6 +706,8 @@ describe('WorktreeManager.prepare Windows mapped drive launch path (#1457)', () 
       },
     ])
 
+    expect(launches[0]!.args).toEqual(['/d', '/s', '/c', '"echo ok"'])
+
     // Disconnected drive falls back cleanly to canonical UNC.
     connected = false
     await manager.prepare('\\\\server\\share\\repo', record, () => undefined)
@@ -711,5 +716,8 @@ describe('WorktreeManager.prepare Windows mapped drive launch path (#1457)', () 
       projectPath: '\\\\server\\share\\repo',
       repositories: ['\\\\server\\share\\repo-worktrees\\feat-1'],
     })
+    expect(launches[1]!.args.at(-1)).toContain('pushd "!KETTU_WORKTREE_PATH!" || exit /b 1')
+    expect(launches[1]!.args.at(-1)).not.toContain('echo ok')
+    expect(launches[1]!.extraEnv?.KETTU_SETUP_COMMAND).toBe('echo ok')
   })
 })

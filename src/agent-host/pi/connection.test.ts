@@ -492,6 +492,17 @@ describe('starting a session', () => {
     await connection.removeHidden(sideWithSkills.sessionId, () => {})
   })
 
+  it('uses the canonical session directory for a mapped Pi launch', async () => {
+    const { connection, spawned } = await connect({ platform: 'win32' })
+    const canonicalCwd = '\\\\server\\share\\repo'
+    await connection.newSession('Z:\\repo', { canonicalCwd })
+    const { args, cwd } = spawned[0]!.options
+    expect(cwd).toBe('Z:\\repo')
+    expect(path.win32.basename(args[args.indexOf('--session-dir') + 1]!)).toBe(
+      folderName(canonicalCwd),
+    )
+  })
+
   it('unwraps transparent Windows pi.cmd shims and guards legacy --skill argv length (#7456)', async () => {
     const piCmd = 'C:\\Users\\alice\\AppData\\Roaming\\npm\\pi.cmd'
     const piJs =

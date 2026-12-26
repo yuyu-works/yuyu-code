@@ -1213,6 +1213,7 @@ export class Projects {
     const api = this.deps.platform === 'win32' ? path.win32 : path.posix
     const primaryKey = this.key(record.path)
     let nextFolders: string[] | undefined
+    let selectedDrive: string | undefined
     const nextMissing = new Map<string, boolean>()
 
     if (changes.folders !== undefined) {
@@ -1259,6 +1260,9 @@ export class Projects {
         if (existing === undefined) {
           this.deps.checkFolder?.(canonical)
           await changes.checkNewFolder?.(canonical)
+        }
+        if (!isMissing && key === primaryKey) {
+          selectedDrive = deriveMappedDriveRoot(raw, canonical, this.deps.platform)?.anchorDrivePath
         }
         seen.add(key)
         nextMissing.set(key, isMissing)
@@ -1388,6 +1392,7 @@ export class Projects {
     }
 
     if (nextFolders !== undefined) {
+      if (selectedDrive) record.mappedPath = selectedDrive
       for (const oldFolder of record.folders ?? []) {
         const oldKey = this.key(oldFolder)
         if (!nextMissing.has(oldKey)) this.missing.delete(oldKey)

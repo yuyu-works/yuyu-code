@@ -8094,6 +8094,38 @@ describe('speed tiers (Fast and Ultrafast)', () => {
     })
   })
 
+  it('keeps Codex trust and sandbox roots on UNC for a mapped launch', async () => {
+    const { server, connection } = await connect()
+    const canonicalCwd = '\\\\server\\share\\repo'
+    const extra = '\\\\server\\share\\other'
+    const opened = await connection.newSession('Z:\\repo', {
+      canonicalCwd,
+      projectTrusted: true,
+      additionalDirectories: [extra],
+    })
+    const start = server.sent('thread/start')[0]!
+    expect(start).toMatchObject({
+      cwd: 'Z:\\repo',
+      config: {
+        projects: {
+          [canonicalCwd]: { trust_level: 'trusted' },
+          [extra]: { trust_level: 'trusted' },
+        },
+      },
+    })
+    expect(JSON.stringify(start.config)).not.toContain('Z:')
+    const prompt = connection.prompt(opened.sessionId, [{ type: 'text', text: 'edit' }])
+    await until(() => server.sent('turn/start').length === 1)
+    expect(server.sent('turn/start')[0]).toMatchObject({
+      sandboxPolicy: { type: 'workspaceWrite', writableRoots: [extra] },
+    })
+    server.notify('turn/completed', {
+      threadId: opened.sessionId,
+      turn: turn('turn-1', 'completed'),
+    })
+    await prompt
+  })
+
   it('passes additionalDirectories to writableRoots and trust while keeping read-only and full-access intact', async () => {
     const { server, connection } = await connect()
     const extra = ['/code/kettu-cloud', '/code/kettu-ios']

@@ -8,6 +8,12 @@ import type { PendingPermission, ToolEntry, ToolKind } from '@shared/thread'
 import { realpathWithMissingTail } from '../canonical-path'
 import type { Shell } from '../command-safety'
 import { t } from '../i18n'
+import {
+  deriveMappedDriveRoot,
+  hasWindowsParentSegment,
+  shareRootHasSubdir,
+  targetsMappedDrive,
+} from '../mapped-paths'
 import { resolvePiPath, toolFacts, writesFile } from './mapper'
 
 export { resolvePiPath } from './mapper'
@@ -151,6 +157,15 @@ async function resolveLocations(
   for (const raw of rawPaths) {
     const lexical = resolvePiPath(raw, cwd, options)
     if (!lexical) return []
+    if (
+      platform === 'win32' &&
+      options.canonicalCwd &&
+      hasWindowsParentSegment(raw.replace(/^@/, ''))
+    ) {
+      const mapping = deriveMappedDriveRoot(cwd, rootCwd)
+      if (mapping && targetsMappedDrive(lexical, mapping) && shareRootHasSubdir(mapping.shareRoot))
+        return []
+    }
     const canonical = await resolveCanonicalPiPath(lexical, rootCwd, platform)
     if (!canonical) return []
     resolved.push({ path: canonical })

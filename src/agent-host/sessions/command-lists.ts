@@ -270,6 +270,7 @@ export class CommandLists {
         ? await this.host.resolveProbeCwd(projectPath, draftRecord.projectOwner ?? projectPath)
         : projectPath
       if (this.host.stopped() || runtime.connection.isClosed) return fallback()
+      if (launchCwd !== projectPath) probeAttach.canonicalCwd = projectPath
       const setup = await runtime.connection.newSession(launchCwd, probeAttach)
       openedSessionId = setup.sessionId
       this.host.deps.prepared?.add({ agentId, acpSessionId: openedSessionId, cwd: launchCwd })
