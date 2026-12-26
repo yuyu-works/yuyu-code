@@ -1908,7 +1908,8 @@ struct Index {
 
   syncHostNetwork(): void {
     this.store.setNetworkCost(this.hostNetworkCost);
-    this.store.networkChanged(this.hostNetwork.endsWith(':cellular'));
+    const known = this.hostNetwork.length > 0 && !this.hostNetwork.endsWith(':');
+    this.store.networkChanged(known ? this.hostNetwork.endsWith(':cellular') : null);
   }
 
   syncHostNetworkCost(): void {
