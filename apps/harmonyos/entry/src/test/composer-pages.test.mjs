@@ -299,6 +299,51 @@ test('an explicit workflow takes priority over the same project draft and rememb
   }
 });
 
+test('unread draft: the new session editor shows the recovered text for subsequent edits', () => {
+  const { store, disk } = openApp();
+  const id = store.newSessionDraftId;
+  const saved = { text: 'yesterday', held: [] };
+  disk.set(id, saved);
+  const read = store.draftStorage.read.bind(store.draftStorage);
+  let failed = false;
+  store.draftStorage.read = key => {
+    if (key === id && !failed) {
+      failed = true;
+      throw new Error('unavailable');
+    }
+    return read(key);
+  };
+  const { NewSessionPage } = load('pages/NewSessionPage.ets', { ...parts, NEW_SESSION_DRAFT: 'new-session' });
+  const page = Object.assign(new NewSessionPage.struct(), { store, hosts: [], strings, chooseHost() {} });
+  page.aboutToAppear();
+  store.setDraftOptions(id, { hostId: 'h1' });
+  assert.deepEqual(disk.get(id), saved);
+  page.editPrompt('today');
+  store.flushDraft(id);
+  assert.equal(page.prompt, 'today\n\nyesterday');
+  page.editPrompt(page.prompt + '!');
+  store.flushDraft(id);
+  assert.equal(disk.get(id).text, 'today\n\nyesterday!');
+});
+
+test('unread draft: a new session reports invalid JSON once even when typing starts immediately', async () => {
+  const notices = [];
+  const { store, disk } = openApp(new Map(), {
+    sessionStrings: parts.sessionStrings, showAppToast: message => notices.push(message),
+  });
+  const id = store.newSessionDraftId;
+  disk.set(id, '{');
+  assert.equal(store.newSessionText(), '');
+  for (const text of ['first', 'second']) {
+    store.setDraft(id, text);
+    store.flushDraft(id);
+    await tick();
+    assert.equal(disk.get(id).text, text);
+  }
+  assert.equal(disk.get(id + '.unreadable'), '{');
+  assert.deepEqual(notices, [parts.sessionStrings('en').draftInvalid]);
+});
+
 test('ordinary new-session drafts restore per server and account, including pending edits', async () => {
   const disk = new Map();
   const accountSession = { state: { status: 'signedOut' } };
@@ -412,7 +457,7 @@ test('legacy drafts use the restored account only when the saved owner matches',
 });
 
 // Keep the actual navigation entry across destruction and recreation of the ArkUI page.
-function newSessionRoute({ project, workflow, prompt, shareId } = {}) {
+function newSessionRoute({ project, workflow, prompt, shareId, shortcut } = {}) {
   const disk = new Map();
   const { store, calls, answers } = openApp(disk, {
     pendingShares: () => shareId ? [{ payload: { id: shareId }, newSession: true, hostId: 'h1', projectPath: project }] : [],
@@ -431,10 +476,14 @@ function newSessionRoute({ project, workflow, prompt, shareId } = {}) {
   });
   answers['sessions.create'] = { summary: { id: 'new' } };
   answers['tasks.start'] = { taskView: { summary: { id: 'task' } } };
-  const index = Object.assign(pageWithMethods('Index', ['openNewSession', 'pushRoute', 'newSessionRoutesChanged']), {
+  const index = Object.assign(pageWithMethods('Index', [
+    'openNewSession', 'pushRoute', 'newSessionRoutesChanged', 'routeExternalDeepLink', 'topRoute',
+  ]), {
+    security: { locked: false },
     store, navStack: [], nextRouteId: () => 1, cancelWaitingCard() {}, trialRoutes: new Map(),
   });
-  index.openNewSession('h1', project, workflow, prompt, shareId);
+  if (shortcut) index.routeExternalDeepLink({ kind: 'new_session', fromShortcut: true, hostId: 'h1' });
+  else index.openNewSession('h1', project, workflow, prompt, shareId);
   const route = index.navStack[0];
   const { NewSessionPage } = load('pages/NewSessionPage.ets', {
     ...parts, attachmentsReady, ...load('theme/HomeNewSessionStrings.ets'),
@@ -448,7 +497,7 @@ function newSessionRoute({ project, workflow, prompt, shareId } = {}) {
     const page = Object.assign(new NewSessionPage.struct(), {
       store, hosts: store.hosts, strings, roleDraft: route.roleDraft, shareId: route.shareId ?? '',
       initialHostId: route.hostId, initialProjectPath: route.projectPath ?? '', initialNoProject: !!route.noProject,
-      initialWorkflowId: route.workflowId ?? '', initialPrompt: route.initialPrompt ?? '',
+      initialWorkflowId: route.workflowId ?? '',
       getUIContext: () => ({ getHostContext: () => ({}) }),
       loadRoles() {}, prepare() {}, refreshGitSummary() {}, discardCurrentPrepared() {}, defaultAgentIdFor: () => 'pi',
       effectiveConfig: () => [], hasNoModelSources: () => false, providerArgForStart: () => undefined,
@@ -667,7 +716,8 @@ test('a locked rebuild restores the edited trial and its file once, only for its
 });
 
 test('a locked rebuild reopens the shared draft on unlock without touching the ordinary one', async () => {
-  const { show, store, disk } = newSessionRoute({ project: '/b', shareId: 'incoming' });
+  const { show, store, disk, route } = newSessionRoute({ project: '/b', shareId: 'incoming', prompt: 'shared' });
+  assert.equal(route.roleDraft.trial, undefined);
   const shared = store.newDraftKey('incoming');
   disk.set(store.newSessionDraftId, { text: 'ordinary', held: [] });
   disk.set(shared, { text: 'shared', held: [], sharedFileIds: ['photo'], attachmentHost: 'h1',
@@ -690,6 +740,65 @@ test('a locked rebuild reopens the shared draft on unlock without touching the o
   next.editPrompt('after unlock');
   assert.equal(store.draftText(shared), 'after unlock');
   assert.equal(store.newSessionText(), 'ordinary');
+});
+
+test('a shortcut shows recovered text before sending and keeps it in the ordinary draft', async () => {
+  const { show, store, disk, route, calls } = newSessionRoute({ shortcut: true });
+  const id = store.newSessionDraftId;
+  const saved = { text: 'yesterday', held: [] };
+  disk.set(id, saved);
+  const read = store.draftStorage.read.bind(store.draftStorage);
+  store.draftStorage.read = () => { throw new Error('unavailable'); };
+  const page = await show();
+  assert.equal(route.roleDraft.trial, undefined);
+  assert.equal(page.prompt, '');
+  page.editPrompt('today');
+  await page.start();
+  assert.deepEqual(disk.get(id), saved);
+  assert.equal(calls.length, 0);
+  store.draftStorage.read = read;
+  await page.start();
+  assert.equal(calls.length, 0);
+  assert.equal(page.prompt, 'today\n\nyesterday');
+  page.editPrompt(page.prompt + '!');
+  const next = await show(page);
+  assert.equal(next.prompt, 'today\n\nyesterday!');
+  assert.equal(disk.get(id).text, next.prompt);
+  await next.start();
+  assert.equal(calls.filter(c => c.method === 'sessions.create').length, 1);
+});
+
+test('a locked rebuild retries an unread draft and restores its files on their own computer', async () => {
+  const { show, store, disk, route } = newSessionRoute();
+  store.hosts.push({ ...store.hosts[0], id: 'h2', name: 'Other' });
+  store.canUpload = () => false;
+  const id = store.newSessionDraftId;
+  const file = { id: 'private', name: 'notes.png', type: 'image' };
+  const saved = { text: 'yesterday', held: [], attachmentHost: 'h2', attachments: [file],
+    options: { hostId: 'h2', projectPath: '/b' } };
+  disk.set(id, saved);
+  const read = store.draftStorage.read.bind(store.draftStorage);
+  store.draftStorage.read = () => { throw new Error('unavailable'); };
+  const page = await show();
+  assert.equal(page.hostId, 'h1');
+  assert.equal(page.prompt, '');
+  store.desktopLocked = true;
+  const next = await show(page);
+  assert.deepEqual(disk.get(id), saved);
+  store.draftStorage.read = read;
+  store.desktopLocked = false;
+  next.editPrompt('too early');
+  notifyStore(next);
+  await tick();
+  assert.equal(next.prompt, 'yesterday');
+  assert.equal(next.hostId, 'h2');
+  assert.equal(next.project()?.path, '/b');
+  assert.deepEqual(next.tiles().map(tile => tile.record), [file]);
+  assert.equal(route.roleDraft.trial, undefined);
+  next.aboutToDisappear();
+  await tick();
+  assert.equal(disk.get(id).text, 'yesterday');
+  assert.deepEqual(disk.get(id).attachments, [file]);
 });
 
 test('new session route releases an unsent trial when going back, including after a failed send', async () => {
@@ -741,3 +850,115 @@ test('new session route retires the submitted starter even when a pane rebuilds 
   assert.equal(rebuilt.prompt, '');
   assert.equal((await show(rebuilt)).prompt, '');
 });
+
+function recoveringEditor(disk, notices) {
+  const { store } = openApp(disk, { loadStoredStringPref: (_key, fallback) => fallback, writeAppearancePref() {} });
+  store.hosts.push({ ...store.hosts[0], id: 'h2', name: 'Studio' });
+  Object.assign(store, {
+    showToast: message => notices.push(message), canUpload: () => false,
+    availableAgents: async () => [{ id: 'pi' }], listProjects: async () => [],
+    refreshWorkflows() {}, refreshHostModelProviders() {}, refreshAgentOptions() {}, refreshPluginRefs() {},
+  });
+  const { NewSessionPage } = load('pages/NewSessionPage.ets', {
+    ...parts, NEW_SESSION_DRAFT: 'new-session', ...load('theme/HomeNewSessionStrings.ets'),
+  });
+  return Object.assign(new NewSessionPage.struct(), { store, hosts: store.hosts, strings,
+    loadRoles() {}, prepare() {}, refreshGitSummary() {}, discardCurrentPrepared() {}, defaultAgentIdFor: () => 'pi' });
+}
+
+for (const mode of ['automatic', 'picked', 'manual']) {
+  test('draft recovery: new-session files stay with their computer on ' + mode + ' selection', async () => {
+    const disk = new Map();
+    const notices = [];
+    const page = recoveringEditor(disk, notices);
+    const { store } = page;
+    const key = store.newSessionDraftId;
+    const old = { id: 'old-file', name: 'old.png', type: 'image' };
+    const added = { id: 'new-file', name: 'new.png', type: 'image' };
+    disk.set(key, { text: 'yesterday', held: [], attachments: [old], attachmentHost: 'h2', options: { hostId: 'h2' } });
+    const read = store.draftStorage.read.bind(store.draftStorage);
+    store.draftStorage.read = id => {
+      if (id === key) throw new Error('unavailable');
+      return read(id);
+    };
+    page.aboutToAppear();
+    await tick();
+    assert.equal(page.hostId, 'h1');
+    if (mode === 'manual') await page.chooseHost('h1', true);
+    page.editPrompt('today');
+    const firstBox = store.attachmentBox(key, 'h1');
+    if (mode === 'picked') firstBox.addRecord(added);
+    store.draftStorage.read = read;
+    store.flushDraft(key);
+    await tick();
+    if (mode === 'automatic') {
+      assert.equal(page.hostId, 'h2');
+      assert.equal(page.prompt, 'today\n\nyesterday');
+      assert.deepEqual(page.tiles().map(tile => tile.record), [old]);
+      firstBox.addRecord(added);
+      store.canUpload = () => true;
+      store.pickDraftFiles = async box => box.addRecord(added);
+      await store.pickFiles(key, 'h1', 'files', {}, 'en');
+      store.flushDraft(key);
+      assert.deepEqual(disk.get(key).attachments, [old]);
+      assert.equal(disk.get(key).options.hostId, 'h2');
+      return;
+    }
+    assert.equal(page.hostId, 'h1');
+    assert.equal(disk.get(key).text, 'today');
+    assert.deepEqual(page.tiles().map(tile => tile.record), mode === 'picked' ? [added] : []);
+    assert.ok(notices.some(message => message.includes('Studio')));
+    const again = recoveringEditor(disk, notices);
+    if (mode === 'picked') again.initialHostId = 'h2';
+    again.aboutToAppear();
+    await tick();
+    if (mode === 'manual') {
+      assert.equal(again.prompt, 'today');
+      await again.chooseHost('h2', true);
+    }
+    assert.equal(again.prompt, 'yesterday');
+    assert.deepEqual(again.tiles().map(tile => tile.record), [old]);
+    await again.chooseHost('h1', true);
+    assert.equal(again.prompt, 'today');
+    assert.deepEqual(again.tiles().map(tile => tile.record), mode === 'picked' ? [added] : []);
+    again.store.flushDraft(key);
+  });
+}
+
+for (const action of ['forget', 'damaged']) {
+  test('draft recovery: ' + action + ' removes unopened drafts and isolated backups on that computer only', async () => {
+    const saved = new Map();
+    let blocked = true;
+    const prefs = {
+      hasSync: key => saved.has(key), getSync: (key, fallback) => saved.get(key) ?? fallback,
+      getAllSync: () => Object.fromEntries(saved), putSync: (key, value) => saved.set(key, value),
+      deleteSync(key) { if (blocked) throw new Error('unavailable'); saved.delete(key); }, flush: async () => {},
+    };
+    const storage = load('state/DraftStore.ets', { ...kit, preferences: { getPreferencesSync: () => prefs } });
+    storage.initializeDrafts({}, 'official', { status: 'signedOut' });
+    const { store } = openApp(new Map(), {
+      LiveHost: { async forgetHost() {} }, writeStoredStringListPref() {}, writeAppearancePref() {},
+      relayRegions: { officialPinOf: () => null, setHostRoutePreference() {} },
+    });
+    store.connections.clear();
+    store.clients.clear();
+    store.refreshDevices = async () => {};
+    store.drafts.storage = new storage.PreferencesDraftStorage();
+    const botKey = 'h1/bot-chat/bot-busy/main';
+    const other = ['h10/s1', 'h10/s1.unreadable', 'new-session'];
+    for (const id of [...other, botKey, botKey + '.unreadable', 'h1/isolated.unreadable', 'h1/s1']) {
+      saved.set(id, JSON.stringify({ text: 'saved', held: [] }));
+    }
+    if (action === 'forget') await store.removeHost('h1');
+    else {
+      store.removableHostIds = ['h1'];
+      assert.equal(await store.removeUnreadableHosts(), null);
+    }
+    await tick();
+    assert.equal(saved.has(botKey), true);
+    blocked = false;
+    store.drafts.flushAll();
+    await tick();
+    assert.deepEqual([...saved.keys()], other);
+  });
+}

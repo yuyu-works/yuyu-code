@@ -191,6 +191,8 @@ export interface YuyuPersonalAgentCopy {
   shareNoBotsOnSupportedHostBody: string;
   shareDraftNeedsComputer: string;
   shareDraftFull: string;
+  shareDraftUnread: string;
+  draftOnOtherComputer: string;
   shareRecentSessionsLabel: string;
   shareCountItems: string;
   shareImagesCount: string;
@@ -423,6 +425,8 @@ const ZH_COPY: YuyuPersonalAgentCopy = {
   shareNoBotsOnSupportedHostBody: '暂时没有可选的 Bot 和会话。可以先去 Bot 页建一个「我的助理」，再分享一次。',
   shareDraftNeedsComputer: '图片和文件要等电脑连上，才能放进草稿',
   shareDraftFull: '一份草稿最多放 20 个文件，这份草稿放不下了',
+  shareDraftUnread: '没能读到原来的草稿，请再试一次。',
+  draftOnOtherComputer: '另一份草稿的附件在「{host}」上。切换到这台电脑就能查看。',
   shareRecentSessionsLabel: '选择要放入草稿的会话',
   shareCountItems: '共 {n} 项内容',
   shareImagesCount: '{n} 张图片',
@@ -655,6 +659,8 @@ const EN_COPY: YuyuPersonalAgentCopy = {
   shareNoBotsOnSupportedHostBody: 'No Bots or sessions to choose yet. You can create “My Assistant” in Bots, then share again.',
   shareDraftNeedsComputer: 'Images and files can go into a draft once this computer is connected.',
   shareDraftFull: 'A draft holds up to 20 files, and this one has no room for these.',
+  shareDraftUnread: 'Couldn’t read the existing draft. Please try again.',
+  draftOnOtherComputer: 'Switch to {host} to see your other draft and its attachments.',
   shareRecentSessionsLabel: 'Pick a session for this draft',
   shareCountItems: '{n} shared items',
   shareImagesCount: '{n} images',

@@ -145,7 +145,13 @@ export struct NewSessionPage {
   private shareBox?: AttachmentDraft;
   @State retryableFiles: DraftTile[] = [];
   @State reuploading: boolean = false;
-  private tilesChanged: () => void = (): void => {
+  private tilesChanged: (recoveredText?: string) => void = (recoveredText?: string): void => {
+    if (recoveredText !== undefined && this.visible && this.shareCurrent()) {
+      this.prompt = recoveredText;
+      const owner = this.shareId ? undefined : this.store.newSessionDraftHost();
+      if (owner && owner !== this.hostId) void this.chooseHost(owner, false);
+    }
+    if (!this.shareId) return;
     this.sharedTiles = this.shareBox?.items ?? [];
     this.retryableFiles = this.sharedTiles.filter((tile: DraftTile): boolean =>
       !!tile.expired && this.store.canReuploadShare(this.shareId, tile.key));
@@ -277,11 +283,15 @@ export struct NewSessionPage {
       void this.chooseHost(this.initialHostId, false);
       return;
     }
-    this.ownerDraftId = this.store.newSessionDraftId;
-    this.ownerRevision = this.store.newDraftRevision;
     const route = this.currentRoleDraft();
     const saved = route?.options;
-    this.prompt = route?.trial?.text ?? this.store.newSessionText();
+    if (route?.trial) {
+      this.prompt = route.trial.text;
+    } else {
+      this.ownerDraftId = this.store.newSessionDraftId;
+      this.ownerRevision = this.store.newDraftRevision;
+      this.prompt = this.store.newSessionText(this.tilesChanged);
+    }
     if (saved) {
       this.noProject = saved.noProject === true;
       this.projectPath = saved.projectPath ?? null;
@@ -297,9 +307,10 @@ export struct NewSessionPage {
       this.selectedWorkflowId = this.initialWorkflowId;
       this.modeTab = 'workflow';
     }
-    const draftHost = route?.trial || saved ? undefined : this.store.newSessionDraftHost();
+    // A route can still name the default computer chosen before its files could be read.
+    const draftHost = route?.trial ? undefined : this.store.newSessionDraftHost(!!saved);
     const owner = this.hosts.some((h: HostSummary): boolean => h.id === draftHost) ? draftHost : undefined;
-    const selected = saved?.hostId ?? route?.selected?.hostId
+    const selected = (saved ? draftHost ?? saved.hostId : undefined) ?? route?.selected?.hostId
       ?? (this.initialHostId.length > 0 ? this.initialHostId : undefined)
       ?? owner ?? this.store.selectedHostId ?? this.onlineHosts()[0]?.id ?? this.hosts[0]?.id;
     if (selected !== undefined) void this.chooseHost(selected, false);
@@ -326,7 +337,7 @@ export struct NewSessionPage {
     } else if (this.shareId && this.shareBox) {
       this.store.closeDraftBox(this.draftId(), this.tilesChanged);
     } else if (this.ownerDraftId !== undefined) {
-      this.store.flushDraft(this.ownerDraftId);
+      this.store.closeDraftBox(this.ownerDraftId, this.tilesChanged);
     }
     this.generation++;
     this.mentionGen++;
@@ -671,7 +682,9 @@ export struct NewSessionPage {
       return;
     }
     const previousHost = this.hostId;
-    const isRealSwitch = userInitiated && previousHost.length > 0 && previousHost !== id;
+    const restored = !!this.ownerDraftId && this.store.selectNewDraftHost(id, userInitiated, !previousHost);
+    if (restored) this.prompt = this.store.draftText(this.draftId());
+    const isRealSwitch = !restored && userInitiated && previousHost.length > 0 && previousHost !== id;
     const prevProjectPath = this.noProject ? null : (this.project()?.path ?? this.projectPath);
     const prevProjectName = this.project()?.name ?? '';
     const prevAgentId = this.agentId;
@@ -698,7 +711,11 @@ export struct NewSessionPage {
       this.taskPins = {};
     }
     const route = this.currentRoleDraft();
-    if (isRealSwitch && route) {
+    if (route && this.ownerDraftId && (restored || (!userInitiated && route.options && route.options.hostId !== id))) {
+      route.options = this.store.draftOptions(this.ownerDraftId) ?? { hostId: id };
+      route.selected = undefined;
+      route.needsProject = false;
+    } else if (isRealSwitch && route) {
       route.options = { hostId: id, projectPath: prevProjectPath ?? undefined, noProject: this.noProject };
       route.selected = undefined;
       route.needsProject = false;
@@ -1212,10 +1229,11 @@ export struct NewSessionPage {
   }
 
   private async start(): Promise<void> {
-    if (!this.shareCurrent() || (this.roleDraft && !this.optionsReady)) return;
+    if (!this.shareCurrent() || this.starting || (this.roleDraft && !this.optionsReady)) return;
+    if (this.ownerDraftId && !this.store.prepareDraftSend(this.ownerDraftId)) return;
     if (this.shareId && (!this.visible || !this.optionsReady || !this.project() ||
       this.modeTab !== 'session' || this.hostId !== this.initialHostId || this.projectPath !== this.initialProjectPath)) return;
-    if (this.starting || !attachmentsReady(this.tiles()) ||
+    if (!attachmentsReady(this.tiles()) ||
       (!this.prompt.trim() && this.tiles().length === 0)) return;
     const host = this.host();
     if (host === undefined || this.agentId.length === 0) return;
