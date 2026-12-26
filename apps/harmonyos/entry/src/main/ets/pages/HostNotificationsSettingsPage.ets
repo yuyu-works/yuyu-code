@@ -11,6 +11,7 @@ import {
 } from '@yuyu/kit';
 import type {
   HostNotificationsPatch,
+  HostSummary,
   HostNotificationsState,
   NotificationKindKey,
 } from '@yuyu/kit';
@@ -29,6 +30,7 @@ import { toastFailure } from '../components/ToastOverlay';
 import { PageTitleBar } from '../components/PageTitleBar';
 import { TurnDots } from '../components/TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { tabComputers } from '../yuyu/parity/YuyuComputersModel';
 import { classifyHostLoadFailure, hostLoadFailureReason, hostSettingsLoadFailedTitle } from '../yuyu/YuyuServerCopy';
 import type { HostLoadFailure } from '../yuyu/YuyuServerCopy';
 
@@ -60,12 +62,16 @@ export struct HostNotificationsSettingsPage {
     void this.load();
   }
 
+  private visibleHost(): boolean {
+    return tabComputers(this.store.hosts).some((host: HostSummary): boolean => host.id === this.hostId);
+  }
+
   private async load(): Promise<void> {
     const seq = ++this.loadSeq;
     this.loading = true;
     this.loadFailure = null;
     try {
-      await this.store.refreshHostNotificationState(this.hostId);
+      if (this.visibleHost()) await this.store.refreshHostNotificationState(this.hostId);
     } catch (err) {
       if (seq === this.loadSeq) {
         this.loadFailure = classifyHostLoadFailure(err);
@@ -80,6 +86,7 @@ export struct HostNotificationsSettingsPage {
   private notifState(): HostNotificationsState | undefined {
     const _rev = this.store.hostAdminRevision;
     void _rev;
+    if (!this.visibleHost()) return undefined;
     const state = this.store.hostNotificationsByHost[this.hostId];
     return state && offeredNotificationKinds(state.choices, SUBSCRIPTION_DATES).length > 0 ? state : undefined;
   }
@@ -110,7 +117,8 @@ export struct HostNotificationsSettingsPage {
   }
 
   private unmuteSession(sessionId: string): void {
-    const cur = this.notifState()?.choices.muted ?? [];
+    const cur = this.notifState()?.choices.muted;
+    if (!cur || !cur.includes(sessionId)) return;
     const next = cur.filter((id: string): boolean => id !== sessionId);
     toastFailure(this.store.updateHostNotifications(this.hostId, { muted: next }).then((): void => {}),
       this.strings.language);
@@ -139,7 +147,7 @@ export struct HostNotificationsSettingsPage {
 
       Scroll() {
         Column({ space: 16 }) {
-          if (this.store.hostById(this.hostId) !== undefined) {
+          if (this.visibleHost() && this.store.hostById(this.hostId) !== undefined) {
             Row({ space: 8 }) {
               HostIcon({ platform: this.store.hostById(this.hostId)!.platform, iconSize: 16, tint: this.palette.ink2 });
               Text(this.store.hostById(this.hostId)!.name)
@@ -154,7 +162,7 @@ export struct HostNotificationsSettingsPage {
             .width('100%');
           }
 
-          if (this.loadFailure !== null && this.store.hostSwitchStatus(this.hostId, 'notifications') === '') {
+          if (this.visibleHost() && this.loadFailure !== null && this.store.hostSwitchStatus(this.hostId, 'notifications') === '') {
             if (this.loadFailure.kind === 'older') {
               Row({ space: 10 }) {
                 YuyuIcon({ icon: 'info', iconSize: 18, tint: this.palette.ink3 });
@@ -190,7 +198,10 @@ export struct HostNotificationsSettingsPage {
             }
           }
 
-          if (this.store.hostSwitchStatus(this.hostId, 'notifications') !== '') {
+          if (!this.visibleHost()) {
+            Text(this.strings.nsNoComputer).fontSize(scaledFont(14, this.store.textSizeIndex))
+              .fontColor(this.palette.ink2).width('100%');
+          } else if (this.store.hostSwitchStatus(this.hostId, 'notifications') !== '') {
             Text(this.store.hostSwitchStatus(this.hostId, 'notifications'))
               .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink2).width('100%')
               .onClick((): void => { if (!this.loading && this.store.hostOnline(this.hostId)) void this.load(); });
@@ -232,7 +243,10 @@ export struct HostNotificationsSettingsPage {
                         on: isNotificationKindEnabled(this.notifState()!.choices, kind),
                         palette: this.palette,
                         language: this.strings.language,
-                        current: (): boolean => isNotificationKindEnabled(this.notifState()!.choices, kind),
+                        current: (): boolean => {
+                          const state = this.notifState();
+                          return state !== undefined && isNotificationKindEnabled(state.choices, kind);
+                        },
                         change: (isOn: boolean): Promise<void> => this.toggleKind(kind, isOn),
                       });
                     }.padding({ left: 14, right: 14, top: 10, bottom: 10 }).width('100%');
@@ -261,9 +275,9 @@ export struct HostNotificationsSettingsPage {
                     on: this.notifState()!.choices.onlyAway,
                     palette: this.palette,
                     language: this.strings.language,
-                    current: (): boolean => this.notifState()!.choices.onlyAway,
+                    current: (): boolean => this.notifState()?.choices.onlyAway === true,
                     change: async (isOn: boolean): Promise<void> => {
-                      await this.store.updateHostNotifications(this.hostId, { onlyAway: isOn });
+                      if (this.notifState()) await this.store.updateHostNotifications(this.hostId, { onlyAway: isOn });
                     },
                   });
                 }.padding({ left: 14, right: 14, top: 10, bottom: 10 }).width('100%');
@@ -282,9 +296,9 @@ export struct HostNotificationsSettingsPage {
                     on: this.notifState()!.choices.details,
                     palette: this.palette,
                     language: this.strings.language,
-                    current: (): boolean => this.notifState()!.choices.details,
+                    current: (): boolean => this.notifState()?.choices.details === true,
                     change: async (isOn: boolean): Promise<void> => {
-                      await this.store.updateHostNotifications(this.hostId, { details: isOn });
+                      if (this.notifState()) await this.store.updateHostNotifications(this.hostId, { details: isOn });
                     },
                   });
                 }.padding({ left: 14, right: 14, top: 10, bottom: 10 }).width('100%');
