@@ -5,6 +5,7 @@ import {
   MAX_P2P_CANDIDATES, P2P_DATA_LABEL, P2P_LABEL, P2pBackoff, P2pPunchError, PeerOffer,
   diagnoseNatFromCandidates, normalizeStunUrl, onlyDataSection, parseP2p, selectStunServers,
 } from '../main/ets/remote-desktop/P2P.ts';
+import * as kit from '../main/ets/index.ts';
 import { candidate, FakeChannel, FakePeer, sdp } from './rd-p2p-fixture.mjs';
 
 const mapped = 'candidate:2 1 udp 101 mapped.invalid 11000 typ srflx raddr local.invalid rport 12001';
@@ -348,4 +349,44 @@ test('P2P closes an offer when the peer refuses it and applies the rate limit', 
   await assert.rejects(first, e => failed('rate_limited')(e) && e.retryAfterMs === 4000 && !e.localDiagnosis);
   assert.equal(peers[0].isClosed, true);
   assert.equal(sent.some(message => message.type === 'p2p.close'), false);
+});
+
+test('punch logs count both sets of ICE candidates once without printing any endpoint', async t => {
+  for (const end of ['host', 'phone', 'open', 'canceled']) {
+    const logs = [];
+    let now = 700;
+    const trace = new kit.ViewerTrace(false, 'cellular', () => now, line => logs.push(line));
+    const { offer, peers, sent } = fixture(t);
+    const cancel = new CancelController();
+    const first = offer.openData(cancel.signal, false, trace);
+    const [pc] = peers;
+    const { id } = sent[0];
+    now += 30;
+    pc.events.onIceCandidate(mapped, '0');
+    pc.events.onIceCandidate(mapped, '0');
+    const remote = 'candidate:2 1 udp 101 2001:db8::222 34567 typ srflx';
+    offer.receive({ type: 'p2p.candidate', id, candidate: remote, mid: '0' });
+    now += 20;
+    offer.receive({ type: 'p2p.answer', id, sdp: sdp + 'a=' + remote + '\r\n' +
+      'a=candidate:1 1 udp 202 192.0.2.5 34567 typ host\r\n' });
+    now += 50;
+    if (end === 'open') {
+      pc.channels[0].open();
+      (await first).close();
+    } else {
+      if (end === 'host') offer.receive({ type: 'p2p.close', id, reason: 'ice_failed' });
+      if (end === 'phone') pc.events.onFailure('ice_failed');
+      if (end === 'canceled') cancel.abort();
+      await assert.rejects(first);
+    }
+    assert.equal(logs.length, 1, end);
+    assert.match(logs[0], /^punch network=cellular offer=0ms answer=50ms /);
+    assert.match(logs[0], /phone=2 hostName=1 srflxName=1 stun=30ms/);
+    assert.match(logs[0], /host=2 srflx6=1 host4=1 stun=30ms/);
+    assert.match(logs[0], /elapsed=100ms/);
+    assert.ok(logs[0].includes('end=' + end));
+    if (end === 'host') assert.match(logs[0], /reason=ice_failed/);
+    assert.doesNotMatch(logs[0], /invalid|2001|34567|192\.|11000|12001|candidate|[.]/);
+    assert.ok(!logs[0].includes(id));
+  }
 });

@@ -36,6 +36,8 @@ computers to those who have the access key (`GET /v1/hosts`), and can sign peopl
 account service of your own instead of the access key (`KETTU_RELAY_TOKEN_KEYS`,
 `KETTU_RELAY_VERIFY_URL`; see [PROTOCOL.md](./PROTOCOL.md)).
 
+Sponsor nodes can set `KETTU_RELAY_RD_UDP=on` to [forward desktop video](./PROTOCOL.md#desktop-video-over-udp) on the approved `KETTU_RELAY_STUN_LISTEN` port. This is off by default.
+
 ## Quick start
 
 On a Linux server with systemd, point a domain at it, open ports 80 and 443, and run:

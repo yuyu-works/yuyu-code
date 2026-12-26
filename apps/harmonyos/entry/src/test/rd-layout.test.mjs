@@ -211,3 +211,27 @@ test('the picture moves up only as far as the pointer needs above the keyboard',
     assert.ok(desktopLift(picture.y + picture.height, picture, height) <= (covered && covered + 24));
   }
 });
+
+test('latency reserves the top of the landscape toolbar even without a reading', () => {
+  for (const space of spaces(PHONES)) {
+    const old = desktopLayout(space);
+    const next = desktopLayout({ ...space, showsLatency: true });
+    assert.ok(next.latency, 'room for a latency reading');
+    assert.deepEqual(next.picture, old.picture);
+    if (!old.sideways) {
+      assert.deepEqual(next.cells, old.cells);
+      assert.equal(next.latency.y, space.top);
+      continue;
+    }
+    assert.equal(next.latency.x, old.bar.x);
+    assert.equal(next.latency.height, Math.max(8, space.side / 2) + 44);
+    assert.equal(next.latency.width, next.cells[0].width);
+    assert.equal(next.cells[3].y, next.latency.height);
+    assert.equal(next.cells[0].y + next.cells[0].height, space.height);
+    for (const cell of next.cells) {
+      assert.ok(cell.height >= 48);
+      assert.ok(!overlaps(cell, next.latency));
+    }
+    assert.equal(old.cells[3].y, 0);
+  }
+});

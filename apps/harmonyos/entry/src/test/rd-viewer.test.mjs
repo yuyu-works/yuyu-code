@@ -3,9 +3,10 @@ import { existsSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import {
-  ClientDataLane, DATA_LANE_FEATURE, DataLaneFailure, RemoteDesktopControlDecoder,
-  encodeRemoteDesktopControlMessage, encodeRemoteDesktopVideoFrame,
+  ClientDataLane, DATA_LANE_FEATURE, DataLaneFailure, LaneRequestError, RemoteDesktopControlDecoder,
+  currentCryptoPrimitives, encodeBase64Url, encodeRemoteDesktopControlMessage, encodeRemoteDesktopVideoFrame,
 } from '@yuyu/kit';
+import * as viewer from '../main/ets/state/RemoteDesktopViewer.ts';
 import {
   DesktopChoices, DesktopReconnect, DesktopViewState, RemoteDesktopViewer,
 } from '../main/ets/state/RemoteDesktopViewer.ts';
@@ -24,7 +25,9 @@ const frame = (seq, displayIndex = 0, kind = 'jpeg') => ({
 
 function fixture(t, route = 'direct', version = '1.1.1', choices = new DesktopChoices()) {
   const f = { calls: [], states: [], cursors: [], packets: [], disposed: 0, depth: 0, now: 1000, choices };
+  f.logs = [];
   f.viewer = new RemoteDesktopViewer({
+    network: 'vpn', log: line => f.logs.push(line),
     update(state) { f.state = state; f.states.push(state); },
     cursor(...args) { f.cursors.push(args); },
     video(packet) { f.packets.push(packet); },
@@ -273,17 +276,64 @@ test('frames that never reach the screen time out rather than leave it blank', a
   assert.equal(shown.state.phase, 'live');
 });
 
+test('an unavailable backup node explains the first failure without ending retries on the other routes', async t => {
+  const r = reconnecting(t);
+  const keys = currentCryptoPrimitives();
+  const hostKey = encodeBase64Url((await keys.generateX25519KeyPair()).publicKey);
+  const deviceKey = await keys.generateX25519KeyPair();
+  const origin = 'https://owner.invalid';
+  const relay = { id: 'a'.repeat(26), urls: [origin], own: { url: origin } };
+  for (const route of ['direct', 'p2p', 'ownRelay']) {
+    for (const reason of ['policy', 'signed-out', 'host-signed-out', 'unsupported', 'no-node']) {
+      let attempts = 0;
+      const miss = async () => { attempts++; throw new Error('temporary'); };
+      const options = {
+        host: { id: hostKey, hostKey, addresses: route === 'direct' ? [{ host: 'one.invalid', port: 12345 }] : [],
+          relay }, deviceKey, dialer: { dialDirect: miss, dialRelay: miss },
+        relayTargets: route === 'ownRelay' ? [{ origin, pin: null, own: true, sendsToken: false }] : [],
+        openPeer: route === 'p2p' ? miss : undefined,
+        controlFeatures: ['data-lane', 'p2p-data', ...(reason === 'unsupported' ? [] : ['rd-relay-v1'])],
+        rd: { check: () => reason }, lastRoute: route,
+      };
+      const failure = await ClientDataLane.dial(options, { viewerId: 'rd_0123456789abcdef' }).catch(e => e);
+      assert.ok(failure instanceof DataLaneFailure, String(failure?.stack ?? failure));
+      assert.equal(attempts, 1, route);
+      assert.equal(failure.relay, reason, 'keep the explanation for a first opening');
+      const state = { issue: 'restricted', failure };
+      r.stopped(false, state);
+      assert.equal(r.active, false, 'an initial miss waits for the user');
+      r.stopped(true, { route, lost: true });
+      t.mock.timers.tick(0);
+      r.stopped(false, state);
+      assert.equal(r.active, true, route + ' can return despite ' + reason);
+      const before = r.opened;
+      r.wait(1000);
+      assert.equal(r.opened, before + 1);
+      r.stop();
+    }
+  }
+});
+
+function offerLane(t, connect) {
+  return t.mock.method(ClientDataLane, 'dial', async (options, request) => {
+    const lane = connect(options);
+    await request.attach?.(lane);
+    return lane;
+  });
+}
+
 // Keep the real binary session, packet decoders and input gate. Replace only the dialed lane.
-async function binary(t) {
-  const f = fixture(t, 'cloud');
-  f.binding.link.features = [DATA_LANE_FEATURE];
+async function binary(t, choices, modern = false, hostAnswers, route = 'p2p') {
+  const f = fixture(t, 'cloud', '1.1.1', choices);
+  f.binding.link.features = [DATA_LANE_FEATURE, ...(modern ? ['remote-desktop-replaces'] : [])];
+  f.binding.link.hostAnswers = hostAnswers;
   f.messages = [];
   f.laneClosed = 0;
   const decoder = new RemoteDesktopControlDecoder();
   const streams = new Map();
-  const dial = t.mock.method(ClientDataLane, 'dial', async options => {
+  const dial = offerLane(t, options => {
     options.onStage('direct');
-    options.onStage('p2p');
+    options.onStage(route);
     return {
       async openStream(target, config) {
         const channel = target.channel;
@@ -295,7 +345,7 @@ async function binary(t) {
         return {
           onData(callback) { streams.set(channel, callback); },
           onEnd(callback) { f.end = callback; },
-          onClose() {},
+          onClose(callback) { f.fail = callback; },
           consume() {},
           async write(bytes) {
             const result = decoder.push(bytes);
@@ -310,7 +360,7 @@ async function binary(t) {
   await f.start(true);
   assert.equal(dial.mock.calls[0].arguments[0].bypassPeerBackoff, true);
   assert.deepEqual([...streams.keys()], ['rd/control', 'rd/video']);
-  assert.equal(f.state.route, 'p2p');
+  assert.equal(f.state.route, route);
   f.control = (type, data = {}) => streams.get('rd/control')(
     encodeRemoteDesktopControlMessage({ type, viewerId: f.id, ...data }));
   f.video = (seq, index = 0, kind = 'jpeg') =>
@@ -411,7 +461,9 @@ test('a stalled binary viewer resumes video once without extending the first pic
   const f = await binary(t);
   f.ready();
   t.mock.timers.tick(2000);
-  assert.deepEqual(f.messages, [{ type: 'video.pause', paused: false }]);
+  assert.deepEqual(f.messages, [
+    { type: 'session.ping', id: 1, sentAtMs: 1000 }, { type: 'video.pause', paused: false },
+  ]);
   t.mock.timers.tick(13001);
   assert.equal(f.state.issue, 'timeout');
   assert.equal(f.messages.filter(m => m.type === 'video.pause').length, 1);
@@ -526,7 +578,9 @@ test('a same-display displays.changed event during startup does not cancel the 2
   t.mock.timers.tick(500);
   f.control('displays.changed', { activeDisplayIndex: 0, displays: [{ index: 0 }, { index: 1 }, { index: 2 }] });
   t.mock.timers.tick(1500);
-  assert.deepEqual(f.messages, [{ type: 'video.pause', paused: false }]);
+  assert.deepEqual(f.messages, [
+    { type: 'session.ping', id: 1, sentAtMs: 1000 }, { type: 'video.pause', paused: false },
+  ]);
   t.mock.timers.tick(13001);
   assert.equal(f.state.issue, 'timeout');
   assert.equal(f.messages.filter(m => m.type === 'video.pause').length, 1);
@@ -570,7 +624,7 @@ test('binary view lock releases once and holds during a late control event', asy
   f.control('mode.changed', { mode: 'control' });
   f.viewer.input(move);
   assert.equal(f.state.control, false);
-  assert.deepEqual(f.messages.map(m => m.type), ['video.ack', 'input', 'input.releaseAll', 'session.setMode']);
+  assert.deepEqual(f.messages.map(m => m.type), ['session.ping', 'video.ack', 'input', 'input.releaseAll', 'session.setMode']);
   assert.deepEqual(f.calls.map(c => c.name), ['status']);
 });
 
@@ -882,6 +936,7 @@ function reconnecting(t) {
   const r = { reachable: true, opened: 0, active: false, now: 0 };
   const reconnect = new DesktopReconnect(() => r.reachable, () => { r.opened++; },
     active => { r.active = active; }, () => r.now);
+  r.rule = reconnect;
   r.stop = () => reconnect.stop();
   r.stopped = (streamed, state) => reconnect.stopped(
     Object.assign(new DesktopViewState(), { phase: 'stopped', issue: 'disconnected', ...state }), streamed);
@@ -908,54 +963,434 @@ test('a lost desktop opens again as soon as the computer is reachable', t => {
   assert.deepEqual([r.opened, r.active], [1, false]);
 });
 
-test('a try that never reached the computer does not use up the three', t => {
+test('desktop retries survive cuts, use 0 1 2 4 8 10 seconds and reset after 30 seconds', t => {
   const r = reconnecting(t);
-  r.stopped(true, { lost: true });
-  for (let tries = 0; tries < 10; tries++) {
-    r.wait(1500);
-    // The main connection can still look fine, so that a try fails while the question waits for an answer.
-    r.stopped(false, tries % 2 ? { issue: 'offline' } : { issue: 'disconnected', lost: true });
-  }
-  assert.deepEqual([r.opened, r.active], [10, true]);
-  r.wait(45_000);
-  r.stopped(false, { issue: 'offline' });
-  assert.equal(r.active, false);
-});
-
-test('reopening ends after three tries, after a minute or when it is stopped', t => {
-  const r = reconnecting(t);
-  r.stopped(true, { lost: true });
-  for (const issue of ['timeout', 'restricted', 'timeout']) {
-    assert.equal(r.active, true);
-    r.wait(1500);
-    r.stopped(false, { issue, answered: true });
-  }
-  assert.deepEqual([r.opened, r.active], [3, false]);
-  r.reachable = false;
-  r.stopped(true, { lost: true });
-  r.wait(60_000);
-  assert.equal(r.active, false);
-  r.reachable = true;
-  r.stopped(true, { lost: true });
-  r.stop();
-  r.wait(60_000);
-  assert.deepEqual([r.opened, r.active], [3, false]);
-});
-
-test('a desktop that ended, never opened or needs consent again stays closed', t => {
-  const r = reconnecting(t);
-  r.stopped(true, {});
-  r.stopped(true, { issue: 'timeout' });
-  r.wait(5000);
-  r.stopped(false, { lost: true });
+  r.rule.pictureCame();
   r.stopped(true, { lost: true, route: 'rdRelay' });
-  r.wait(5000);
-  assert.deepEqual([r.opened, r.active], [0, false]);
+  t.mock.timers.tick(0);
+  assert.equal(r.opened, 1, 'a sponsored picture retries immediately');
+  let opened = 1;
+  for (const ms of [1000, 2000, 4000, 8000, ...Array(50).fill(10000)]) {
+    r.stopped(false, { issue: 'timeout', answered: true });
+    r.wait(ms - 500);
+    assert.equal(r.opened, opened);
+    r.wait(500);
+    assert.equal(r.opened, ++opened);
+  }
+  r.rule.pictureCame();
+  r.wait(29500);
   r.stopped(true, { lost: true });
-  r.wait(1500);
-  r.stopped(false, {
-    issue: 'restricted', failure: new DataLaneFailure('noAddresses', { kind: 'unsupported' }, 'declined'),
-  });
-  r.wait(5000);
-  assert.deepEqual([r.opened, r.active], [1, false]);
+  r.wait(9500);
+  assert.equal(r.opened, opened);
+  r.wait(500);
+  assert.equal(r.opened, ++opened);
+  r.rule.pictureCame();
+  r.wait(30000);
+  r.stopped(true, { lost: true });
+  t.mock.timers.tick(0);
+  assert.equal(r.opened, ++opened);
+  r.stop();
 });
+
+test('session cuts cost no tries, a full node gets 5s and a network change starts over', t => {
+  const r = reconnecting(t);
+  r.stopped(true, { lost: true });
+  t.mock.timers.tick(0);
+  for (let tries = 0; tries < 50; tries++) {
+    r.stopped(false, { issue: 'offline' });
+    r.wait(1500);
+  }
+  assert.equal(r.opened, 51, 'keep trying beyond a minute');
+  const failure = new DataLaneFailure('noAddresses', { kind: 'unsupported' }, 'account-limit');
+  r.stopped(false, { issue: 'restricted', failure });
+  r.wait(4000);
+  r.rule.sessionConnected();
+  r.wait(500);
+  assert.equal(r.opened, 51);
+  r.wait(500);
+  assert.equal(r.opened, 52);
+  r.stopped(false, { issue: 'timeout' });
+  r.rule.networkChanged();
+  t.mock.timers.tick(0);
+  assert.equal(r.opened, 53);
+  r.stop();
+  r.rule.networkChanged();
+  r.wait(60000);
+  assert.equal(r.opened, 53);
+});
+
+test('only a lost line can retry the first picture, permissions and explicit endings always stop', t => {
+  const r = reconnecting(t);
+  for (const issue of ['permission', 'paused', 'unsupported', 'enable', 'install', 'owner', 'disconnected']) {
+    r.stopped(true, { issue });
+    assert.equal(r.active, false, issue);
+  }
+  for (const relay of ['forbidden', 'host-policy', 'policy', 'host-signed-out', 'signed-out', 'unsupported',
+    'busy', 'approval-timeout']) {
+    r.stopped(true, { lost: true });
+    r.stopped(false, { issue: 'restricted', failure: new DataLaneFailure('cellular', { kind: 'offline' }, relay) });
+    assert.equal(r.active, false, relay);
+  }
+  r.stopped(false, { issue: 'timeout' });
+  assert.equal(r.active, false);
+  r.stopped(false, { lost: true });
+  assert.equal(r.active, true);
+  r.stop();
+  r.stopped(true, { stoppedPlugin: true });
+  assert.equal(r.active, true);
+  r.stop();
+});
+
+test('an old host that answers after closing a stream ended it, on any route', async t => {
+  for (const route of ['p2p', 'direct', 'ownRelay', 'rdRelay']) {
+    for (const answers of [true, false]) {
+      const pending = Promise.withResolvers();
+      const f = await binary(t, undefined, false, () => pending.promise, route);
+      f.ready();
+      f.video(1);
+      f.presented();
+      f.end();
+      assert.ok(f.state.askingHost, 'ask the original connection before retrying');
+      pending.resolve(answers);
+      await setImmediate();
+      assert.equal(f.state.lost, !answers);
+      assert.equal(f.state.phase, 'stopped');
+    }
+  }
+});
+
+test('automatic replacements name the last viewer without asking for control, a user retry starts fresh', async t => {
+  const first = await binary(t, undefined, true, assert.fail);
+  first.ready();
+  first.video(1);
+  first.presented();
+  first.end();
+  await setImmediate();
+  const next = await binary(t, first.choices, true, assert.fail);
+  assert.equal(next.meta.replaces, first.id);
+  assert.equal('takeOver' in next.meta, false);
+  next.control('session.ready', { mode: 'view', activeController: { viewerId: first.id }, activeDisplayIndex: 0 });
+  await setImmediate();
+  assert.deepEqual(next.messages.map(m => m.type), ['session.ping']);
+  assert.equal(next.choices.viewOnly, true);
+  next.viewer.lose();
+  const last = await binary(t, next.choices, true, assert.fail);
+  assert.equal(last.meta.mode, 'view');
+  last.choices.openedByUser();
+  const manual = await binary(t, last.choices, true);
+  assert.equal('replaces' in manual.meta, false);
+});
+
+test('two failed control opens and the next automatic dial still replace the last live viewer', async t => {
+  const live = await binary(t, undefined, true);
+  live.ready();
+  live.video(1);
+  live.presented();
+  live.end();
+  await setImmediate();
+  const retry = fixture(t, 'cloud', '1.1.1', live.choices);
+  retry.binding.link.features = [DATA_LANE_FEATURE, 'remote-desktop-replaces'];
+  const opens = [];
+  t.mock.method(ClientDataLane, 'dial', async (options, request) => {
+    for (const route of ['direct', 'p2p']) {
+      options.onStage(route);
+      const lost = await request.attach({
+        route, close() {},
+        async openStream(target, { meta }) {
+          opens.push({ channel: target.channel, ...meta });
+          throw new Error('line lost before control reached the computer');
+        },
+      }).catch(error => error);
+      if (route === 'p2p') throw lost;
+    }
+  });
+  await retry.start(true);
+  assert.equal(retry.state.lost, true);
+  const next = await binary(t, retry.choices, true);
+  assert.deepEqual(opens.map(m => m.channel), ['rd/control', 'rd/control']);
+  assert.equal(new Set([live.id, ...opens.map(m => m.viewerId), next.id]).size, 4);
+  assert.deepEqual([...opens, next.meta].map(m => m.replaces), [live.id, live.id, live.id],
+    'keep the live viewer across both candidates and the next dial');
+  assert.equal(next.choices.replaces, next.id, 'only a complete pair of streams advances the ID');
+});
+
+test('an owner demotion stays read-only, and an explicit ending cannot start another try', async t => {
+  for (const modern of [true, false]) {
+    const first = await binary(t, undefined, modern);
+    first.ready();
+    first.control('mode.changed', { mode: 'view' });
+    first.viewer.lose();
+    const next = await binary(t, first.choices, modern);
+    assert.equal(next.meta.mode, 'view');
+    assert.equal('replaces' in next.meta, modern);
+    next.ready();
+    next.control('session.closed', { reason: 'host_disconnected' });
+    assert.equal(next.state.issue, 'owner');
+    assert.equal(next.state.lost, false);
+  }
+});
+
+test('owner refusal in lane.ack stops a replacement even when the goodbye was lost', async t => {
+  const f = fixture(t);
+  f.binding.link.features = [DATA_LANE_FEATURE, 'remote-desktop-replaces'];
+  offerLane(t, () => ({
+    async openStream() {
+      throw new LaneRequestError({ code: 'forbidden', dataReason: 'rd_owner_disconnected', message: '' });
+    },
+    close() {},
+  }));
+  await f.start(true);
+  assert.equal(f.state.issue, 'owner');
+  assert.equal(f.state.lost, false);
+});
+
+test('a node departure probes once only on old computers, a lost node needs no answer', async t => {
+  for (const [modern, end, count, lost] of [
+    [false, 'left', 1, false], [true, 'left', 0, true], [false, 'lost', 0, true], [true, 'refused', 0, false],
+  ]) {
+    let calls = 0;
+    const f = await binary(t, undefined, modern, async () => { calls++; return true; }, 'rdRelay');
+    f.ready();
+    f.video(1);
+    f.presented();
+    f.fail(new DataLaneFailure('cellular', { kind: 'unsupported' }, 'node-failed', '', 0, end));
+    await setImmediate();
+    assert.equal(calls, count, end);
+    assert.equal(f.state.lost, lost, end);
+  }
+});
+
+test('the reason on a single stream also ends a replacement, except for a stopped plugin', async t => {
+  for (const [word, issue] of [['host_disconnected', 'owner'], ['plugin_stopped', 'disconnected'],
+    ['disabled', 'disconnected']]) {
+    const f = await binary(t, undefined, true);
+    f.ready();
+    f.fail(new LaneRequestError({ code: 'closed', message: 'Closed: ' + word }));
+    assert.equal(f.state.lost, false, word);
+    assert.equal(f.state.issue, issue, word);
+    assert.equal(f.state.stoppedPlugin, word === 'plugin_stopped');
+  }
+});
+
+test('a refusal, lock or user exit wins even while waiting for the computer to answer', async t => {
+  for (const how of ['over', 'background', 'exit']) {
+    const pending = Promise.withResolvers();
+    const f = await binary(t, undefined, false, () => pending.promise);
+    f.ready();
+    f.end();
+    if (how === 'exit') f.viewer.close('paused');
+    else f.viewer.disconnected(how);
+    pending.resolve(false);
+    await setImmediate();
+    assert.equal(f.state.lost, false, how);
+    assert.equal(f.state.askingHost, false);
+    assert.equal(f.state.phase, 'stopped');
+  }
+});
+
+test('a control cut retries and a background pause leaves the last route for the foreground', async t => {
+  const f = await binary(t, undefined, true, undefined, 'rdRelay');
+  f.ready();
+  f.video(1);
+  f.presented();
+  f.viewer.disconnected('background');
+  assert.equal(f.state.issue, 'paused');
+  const next = await binary(t, f.choices, true);
+  assert.equal(next.binding.options.lastRoute, 'rdRelay');
+  assert.equal(next.meta.replaces, f.id);
+  next.viewer.disconnected('cut');
+  assert.equal(next.state.cut, true);
+});
+
+test('three slow smoothed answers warn once, five calm seconds recover once', () => {
+  const latency = new viewer.RemoteDesktopLatency();
+  let now = 0;
+  let id = 0;
+  const answer = ms => {
+    latency.sent(++id, now);
+    now += ms;
+    latency.answered(id, now);
+    return latency.poor;
+  };
+  assert.equal(answer(40), false);
+  assert.deepEqual(Array.from({ length: 7 }, () => answer(300)), [false, false, false, false, true, true, true]);
+  assert.equal(answer(40), true);
+  assert.equal(answer(40), true);
+  latency.look(now + 4999);
+  assert.equal(latency.poor, true);
+  latency.look(now + 5000);
+  assert.equal(latency.poor, false);
+  assert.ok(latency.shownMs < 200);
+});
+
+test('delayed answers keep their own clock, pending heartbeats grow and an old computer stays neutral', () => {
+  const latency = new viewer.RemoteDesktopLatency();
+  latency.sent(1, 0);
+  latency.look(10000);
+  assert.equal(latency.shownMs, undefined);
+  assert.equal(latency.poor, false);
+  latency.sent(2, 10000);
+  latency.answered(2, 10040);
+  latency.answered(1, 10041);
+  assert.equal(latency.shownMs, 40);
+  latency.sent(3, 12000);
+  latency.sent(4, 14000);
+  latency.look(15999);
+  assert.equal(latency.shownMs, 3999);
+  assert.equal(latency.poor, false);
+  latency.look(16000);
+  assert.equal(latency.poor, true);
+  latency.look(18000);
+  assert.equal(latency.shownMs, 6000);
+  latency.answered(4, 18000);
+  assert.equal(latency.shownMs, 1228);
+});
+
+test('the desktop sends a ping at once and stats cannot mask an unanswered one', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const f = await binary(t);
+  const first = f.messages.find(m => m.type === 'session.ping');
+  assert.ok(first, 'send the first ping immediately');
+  f.ready();
+  f.video(1);
+  f.presented();
+  f.now += 40;
+  f.control('session.pong', { id: first.id, sentAtMs: -1 });
+  assert.equal(f.state.rtt, 40);
+  for (let i = 1; i <= 7; i++) {
+    f.now = 1000 + 1000 * i;
+    t.mock.timers.tick(1000);
+    f.control('session.stats', { fps: 24, rttMs: 7 });
+    assert.equal(f.state.poor, i >= 6);
+    assert.equal(f.state.rtt, Math.max(40, (i - 2) * 1000));
+  }
+  assert.equal(f.messages.filter(m => m.type === 'session.ping').length, 4);
+});
+
+test('one local line for each opening, at the first picture or on failure, without host details', async t => {
+  const f = await binary(t);
+  f.now += 8;
+  f.ready();
+  f.video(1);
+  f.now += 32;
+  f.presented();
+  f.video(2);
+  f.viewer.lose();
+  assert.equal(f.logs.length, 1, 'a retry logs the first presentation once');
+  assert.match(f.logs[0], /^desktop retry network=vpn /);
+  assert.match(f.logs[0], /status=0ms.*control=0ms.*video=0ms.*ready=8ms.*picture=40ms route=p2p/);
+  assert.ok(!f.logs[0].includes(f.id));
+  const refused = fixture(t);
+  refused.answers.status = () => ({ ...ready, permissionsReady: false, detail: 'private.example' });
+  await refused.start();
+  assert.deepEqual(refused.logs, ['desktop open network=vpn status=0ms permission=0ms']);
+});
+
+test('a node that loses the host while opening video still needs the old computer to answer', async t => {
+  let checked = 0;
+  const f = fixture(t);
+  f.binding.link.features = [DATA_LANE_FEATURE];
+  f.binding.link.hostAnswers = async () => { checked++; return true; };
+  offerLane(t, () => ({
+    async openStream(target) {
+      if (target.channel === 'rd/control') return { onData() {}, onEnd() {}, onClose() {} };
+      throw new DataLaneFailure('cellular', { kind: 'unsupported' }, 'node-failed', '', 0, 'left');
+    },
+    close() {},
+  }));
+  await f.start(true);
+  await setImmediate();
+  assert.equal(checked, 1, 'probe even if video did not open');
+  assert.equal(f.state.lost, false);
+  assert.equal(f.state.issue, 'disconnected');
+});
+
+test('a refusal is not traced or retried as a broken connection', async t => {
+  const f = fixture(t);
+  f.answers.status = () => { throw new LaneRequestError({ code: 'forbidden', message: 'private.example' }); };
+  await f.start(true);
+  assert.equal(f.state.lost, false);
+  assert.match(f.logs[0], /forbidden=0ms/);
+  assert.doesNotMatch(f.logs[0], /private/);
+});
+
+test('an old host demotion before video opens is remembered even when the next path needs a new dial', async t => {
+  const f = fixture(t);
+  f.binding.link.features = [DATA_LANE_FEATURE];
+  offerLane(t, () => ({
+    async openStream(target, { meta }) {
+      if (target.channel === 'rd/video') throw new Error('connection gone');
+      return {
+        onData(receive) {
+          for (const [type, mode] of [['session.ready', 'control'], ['mode.changed', 'view']]) {
+            receive(encodeRemoteDesktopControlMessage({ type, mode, viewerId: meta.viewerId, activeDisplayIndex: 0 }));
+          }
+        },
+        consume() {}, onEnd() {}, onClose() {},
+      };
+    },
+    close() {},
+  }));
+  await f.start();
+  assert.equal(f.choices.viewOnly, true, 'remember a demotion before the last path fails');
+  assert.equal(f.state.lost, true);
+});
+
+test('only the user can restore control after a live demotion on an old host', async t => {
+  const f = await binary(t);
+  f.ready();
+  f.control('mode.changed', { mode: 'view' });
+  f.ready();
+  assert.equal(f.state.control, false);
+  assert.equal(f.choices.viewOnly, true);
+  f.viewer.setMode('control');
+  f.control('mode.changed', { mode: 'control' });
+  assert.equal(f.state.control, true);
+  assert.equal(f.choices.viewOnly, false);
+});
+
+test('a ready message naming the previous controller still allows a claim on an old host', async t => {
+  const choices = new DesktopChoices();
+  choices.lostId = 'previous';
+  const f = await binary(t, choices);
+  f.control('session.ready', { mode: 'view', activeController: { viewerId: 'previous' }, activeDisplayIndex: 0 });
+  assert.equal(f.messages.at(-1).type, 'session.takeOver');
+});
+
+const lostViewer = 'rd_0123456789abcdef';
+for (const [scenario, controller, demoted, modern, expected] of [
+  ['own old viewer', lostViewer, false, false, 'control'],
+  ['another viewer', 'rd_123456789abcdef0', false, false, 'view'],
+  ['explicit demotion', lostViewer, true, false, 'view'],
+  ['host handles replacement', lostViewer, false, true, 'view'],
+]) {
+  test('the controller before video setup fails determines the next request: ' + scenario, async t => {
+    const f = fixture(t);
+    f.choices.lostId = lostViewer;
+    f.choices.replaces = lostViewer;
+    f.binding.link.features = [DATA_LANE_FEATURE, ...(modern ? ['remote-desktop-replaces'] : [])];
+    offerLane(t, () => ({
+      async openStream(target, { meta }) {
+        if (target.channel === 'rd/video') throw new Error('connection gone');
+        return {
+          onData(receive) {
+            const viewerId = meta.viewerId;
+            receive(encodeRemoteDesktopControlMessage({ type: 'session.ready', mode: 'view', viewerId,
+              activeController: { viewerId: controller }, activeDisplayIndex: 0 }));
+            if (demoted) receive(encodeRemoteDesktopControlMessage({ type: 'mode.changed', mode: 'view', viewerId }));
+          },
+          consume() {}, onEnd() {}, onClose() {},
+        };
+      },
+      close() {},
+    }));
+    await f.start(true);
+    assert.equal(f.state.lost, true);
+    const next = await binary(t, f.choices, modern);
+    assert.equal(next.meta.mode, expected);
+    assert.equal(next.meta.replaces, modern ? lostViewer : undefined);
+    assert.equal(next.choices.lostId, expected === 'control' ? lostViewer : '');
+    next.control('session.ready', { mode: 'view', activeController: { viewerId: lostViewer }, activeDisplayIndex: 0 });
+    assert.equal(next.messages.some(message => message.type === 'session.takeOver'), expected === 'control');
+  });
+}

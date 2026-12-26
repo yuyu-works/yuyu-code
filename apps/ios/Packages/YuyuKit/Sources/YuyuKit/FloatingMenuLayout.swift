@@ -183,6 +183,19 @@ public enum FloatingMenuLayout {
     return max(margin, min(safeAnchorX - safeLeadInset, maxLeading))
   }
 
+  /// Shares a row's `room` between its title and the value at its end. Both are whole when they fit.
+  /// Otherwise the title is cut short and the value, such as a time, stays whole, until the title
+  /// is down to a third of the room; only a value longer than the rest is cut as well.
+  public static func rowWidths(title: CGFloat, value: CGFloat, room: CGFloat) -> (title: CGFloat, value: CGFloat) {
+    let safeTitle = title.isFinite ? max(0, title) : 0
+    let safeValue = value.isFinite ? max(0, value) : 0
+    let safeRoom = room.isFinite ? max(0, room) : 0
+    // A text offered a hair less than it needs is cut, so a rounding error does not count.
+    guard safeTitle + safeValue > safeRoom + 0.01 else { return (safeTitle, safeValue) }
+    let shownValue = min(safeValue, safeRoom - min(safeTitle, safeRoom / 3))
+    return (safeRoom - shownValue, shownValue)
+  }
+
   /// Resolved fixed height for a secondary menu level (`More models`).
   ///
   /// When presented inside a resizable container such as a bottom sheet (`fillsContainer == true`),

@@ -67,6 +67,8 @@ export interface DesktopStrings {
   speed: string;
   frames: string;
   latency: string;
+  milliseconds: string;
+  poorNetwork: string;
   dropped: string;
   codec: string;
   zoom: string;
@@ -77,8 +79,8 @@ export interface DesktopStrings {
 
 const EN_DESKTOP: DesktopStrings = {
   rdAsk: 'Use %s for Remote Desktop?',
-  rdPrivacy: 'This sponsor node can see your network address, connection time and traffic volume. It cannot read your end-to-end encrypted desktop. Turn on “Official nodes only” in Connection settings to disable this route.',
-  rdAllow: 'Allow this time',
+  rdPrivacy: 'When neither a direct nor a P2P connection gets through, this sponsored node forwards your end-to-end encrypted video. Once allowed, every connection prepares this route as well. It sees connection addresses, times and traffic volume, but cannot see your screen.\n\nTo stop using sponsored nodes, turn on “Official nodes only” in Settings › Connection.',
+  rdAllow: 'Use node',
   rdDecline: 'Cancel',
   rdVia: 'Video via %s',
   rdBusy: '%s has no video bandwidth available. Try again later.',
@@ -106,7 +108,7 @@ const EN_DESKTOP: DesktopStrings = {
   permission: 'In System Settings on the computer, allow %s under Screen & System Audio Recording and Accessibility (macOS 27: Device Control and Data Access; 27.3 and later: System & App Protection Override), then retry.',
   checking: 'Checking this computer…',
   opening: 'Connecting…',
-  reconnecting: 'Connection lost. Reconnecting…',
+  reconnecting: 'Reconnecting…',
   disconnected: 'The desktop session ended. Check the connection and try again.',
   timeout: 'The computer did not send a picture in time. Check the display and try again.',
   paused: 'The session closed to protect your desktop. Reconnect when you’re ready.',
@@ -144,6 +146,8 @@ const EN_DESKTOP: DesktopStrings = {
   speed: 'Bitrate',
   frames: 'Frame rate',
   latency: 'Latency',
+  milliseconds: '%s ms',
+  poorNetwork: 'Poor network, %s ms',
   dropped: 'Dropped frames',
   codec: 'Video',
   zoom: 'Zoom',
@@ -154,8 +158,8 @@ const EN_DESKTOP: DesktopStrings = {
 
 const ZH_DESKTOP: DesktopStrings = {
   rdAsk: '经「%s」转发画面？',
-  rdPrivacy: '赞助节点能看到连接地址、时间和流量，看不到端到端加密的画面。可在连接设置中打开「只用官方节点」停用这条路线。',
-  rdAllow: '仅本次允许',
+  rdPrivacy: '直连和 P2P 没接通时，由这个赞助节点转发端到端加密的画面。允许后，每次连接都会同时准备好这条线路。节点能看到连接地址、时间和流量，看不到画面。\n\n如需停用赞助节点，请在「设置」的「连接」中打开「只用官方节点」。',
+  rdAllow: '使用节点',
   rdDecline: '取消',
   rdVia: '画面经 %s',
   rdBusy: '%s 的画面带宽已满，请稍后重试。',
@@ -183,7 +187,7 @@ const ZH_DESKTOP: DesktopStrings = {
   permission: '请在电脑的系统设置里，为 %s 打开录屏与系统录音和辅助功能（macOS 27 叫设备控制和数据访问，27.3 起叫系统与 App 保护覆盖），然后重试。',
   checking: '正在检查电脑设置…',
   opening: '正在连接…',
-  reconnecting: '连接中断，正在重新连接…',
+  reconnecting: '正在重连…',
   disconnected: '远程桌面已断开，请检查连接后重试。',
   timeout: '未及时收到画面，请检查电脑显示器后重试。',
   paused: '为保护桌面隐私，会话已关闭。需要时可重新连接。',
@@ -221,6 +225,8 @@ const ZH_DESKTOP: DesktopStrings = {
   speed: '码率',
   frames: '帧率',
   latency: '延迟',
+  milliseconds: '%s 毫秒',
+  poorNetwork: '网络较差，%s 毫秒',
   dropped: '丢帧',
   codec: '画面',
   zoom: '缩放',
@@ -256,6 +262,7 @@ export interface DesktopControlsStrings {
   pointer: string;
   pointerSpeed: string;
   buttons: string;
+  showLatency: string;
   shortcuts: string;
   copy: string;
   paste: string;
@@ -302,6 +309,7 @@ const EN_CONTROLS: DesktopControlsStrings = {
   pointer: 'Pointer',
   pointerSpeed: 'Pointer speed',
   buttons: 'Show mouse buttons',
+  showLatency: 'Show latency',
   shortcuts: 'Shortcuts',
   copy: 'Copy',
   paste: 'Paste',
@@ -349,6 +357,7 @@ const ZH_CONTROLS: DesktopControlsStrings = {
   pointer: '鼠标指针',
   pointerSpeed: '指针速度',
   buttons: '显示鼠标按键',
+  showLatency: '显示延迟',
   shortcuts: '快捷键',
   copy: '复制',
   paste: '粘贴',
