@@ -820,18 +820,33 @@ export struct SurfacesPage {
         action: (): void => this.referenceSurface(`terminal:${terminalDisplayName(term)}`),
       });
     }
-    if (this.rawSessionId().length > 0 && (term.owner !== undefined || term.control?.kind === 'agent')) {
+    const generation = this.pageGeneration;
+    if (this.rawSessionId().length > 0 && term.owner === undefined && term.agentAllowed === true) {
       items.push({
         value: formatLiveCopy(this.copy().stopAgentUsingIt, 'agent', this.agentName()),
-        action: (): void => { void this.revokeAgentTerminalAccess(term); },
+        action: (): void => {
+          const current = this.terminals.find(t => t.id === term.id);
+          if (!this.locked && generation === this.pageGeneration && current && !current.owner && current.agentAllowed) {
+            void this.revokeAgentTerminalAccess(current);
+          }
+        },
       });
     }
-    items.push({
-      value: this.copy().restart,
-      action: (): void => {
-        void this.store.terminalRestart(this.hostId, term.id).then((): void => { void this.reloadAll(false); });
-      },
-    });
+    if (term.exitCode !== undefined || term.stale === true) {
+      items.push({
+        value: this.copy().restart,
+        action: (): void => {
+          const current = this.terminals.find(t => t.id === term.id);
+          if (this.locked || generation !== this.pageGeneration || !current ||
+            (current.exitCode === undefined && !current.stale)) return;
+          void this.store.terminalRestart(this.hostId, term.id).then((): void => {
+            if (generation === this.pageGeneration) void this.reloadAll(false);
+          }).catch((): void => {
+            if (generation === this.pageGeneration) this.store.showToast(terminalPageText(this.language).unconfirmed);
+          });
+        },
+      });
+    }
     items.push({
       value: this.copy().killTerminal,
       action: (): void => {
