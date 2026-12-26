@@ -3521,11 +3521,11 @@ class HostModel(
             onNotSent(YuyuStrings.tf("%@ didn't get your answer. Open the request to answer it.", _state.value.name))
         }
         if (allow && allowOptionId != null) {
-            val accepted = answers.send(
+            val accepted = answers.answerPermissionOption(
                 sessionId = sessionId,
                 requestId = requestId,
+                optionId = allowOptionId,
                 allows = true,
-                call = { it.respondToPermission(sessionId, requestId, allowOptionId) },
                 onAccepted = onAccepted,
                 onFailed = { didNotGet() },
             )
@@ -3654,6 +3654,8 @@ class HostModel(
             }
         }
     }
+
+    internal fun loadedThread(sessionId: String): ThreadState? = sessionModels[sessionId]?.state?.value?.thread
 
     fun readCachedThread(sessionId: String): CachedThread? = deviceCache?.thread(sessionId, id)
 

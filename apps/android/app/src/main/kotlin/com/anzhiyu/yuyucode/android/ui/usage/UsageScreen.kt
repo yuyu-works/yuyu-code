@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -589,7 +590,7 @@ fun UsageTabScreen(
                             text = usageSubtitle,
                             style = YuyuType.facts.tabular,
                             color = colors.ink3,
-                            maxLines = 1,
+                            maxLines = usageLineLimit,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
@@ -759,7 +760,7 @@ fun UsageTabScreen(
                             )
 
                             // Compact filter summary & sync status line
-                            Row(
+                            UsageRow(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 4.dp),
@@ -800,7 +801,7 @@ fun UsageTabScreen(
                                     text = filterLine,
                                     style = YuyuType.facts.tabular,
                                     color = colors.ink3,
-                                    maxLines = 1,
+                                    maxLines = usageLineLimit,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
                                 )
@@ -1139,7 +1140,7 @@ private fun UsageHelloHeader(
             text = headlineText,
             style = YuyuType.hello,
             color = if (headlineMuted) colors.ink3 else colors.ink,
-            maxLines = 2,
+            maxLines = if (largeUsageText) Int.MAX_VALUE else 2,
             overflow = TextOverflow.Ellipsis,
         )
         if (fullest != null) {
@@ -1156,7 +1157,8 @@ private fun UsageHelloHeader(
             } else {
                 trU(isZh, "$shownPct% of $periodLabel", "$periodLabel $shownPct%")
             }
-            Row(
+            UsageRow(
+                largeItemsPerRow = 2,
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
@@ -1165,7 +1167,7 @@ private fun UsageHelloHeader(
                     text = prefix,
                     style = YuyuType.facts,
                     color = colors.ink2,
-                    maxLines = 1,
+                    maxLines = usageLineLimit,
                     overflow = TextOverflow.Ellipsis,
                 )
                 ConcentricLimitRings(
@@ -1178,7 +1180,7 @@ private fun UsageHelloHeader(
                     text = suffix,
                     style = YuyuType.facts.copy(fontWeight = FontWeight.Medium).tabular,
                     color = colors.ink,
-                    maxLines = 1,
+                    maxLines = usageLineLimit,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -1195,7 +1197,8 @@ private fun UsageHelloHeader(
             } else {
                 YuyuStrings.t("is offline · its usage shows once it is back")
             }
-            Row(
+            UsageRow(
+                largeItemsPerRow = 2,
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -1204,13 +1207,13 @@ private fun UsageHelloHeader(
                     text = hState.name,
                     style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
                     color = colors.ink2,
-                    maxLines = 1,
+                    maxLines = usageLineLimit,
                 )
                 Text(
                     text = note,
                     style = YuyuType.facts.tabular,
                     color = colors.ink3,
-                    maxLines = 1,
+                    maxLines = usageLineLimit,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -1227,7 +1230,7 @@ private fun PlanLimitsHeaderRow(
     onSelectDisplayMode: (PlanLimitDisplayMode) -> Unit,
 ) {
     val colors = Palette.colors
-    Row(
+    UsageRow(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 4.dp),
@@ -1242,7 +1245,7 @@ private fun PlanLimitsHeaderRow(
                 text = if (count != null) "$title  $count" else title,
                 style = YuyuType.section.tabular,
                 color = colors.ink2,
-                maxLines = 1,
+                maxLines = usageLineLimit,
                 overflow = TextOverflow.Ellipsis,
             )
             if (!subtitle.isNullOrBlank()) {
@@ -1250,7 +1253,7 @@ private fun PlanLimitsHeaderRow(
                     text = subtitle,
                     style = YuyuType.tag.tabular,
                     color = colors.ink3,
-                    maxLines = 1,
+                    maxLines = usageLineLimit,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -1285,10 +1288,11 @@ private fun UsageSixSegmentRangeRow(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         // 6-segment equal/balanced bar
-        Row(
+        UsageRow(
+            largeItemsPerRow = 3,
             modifier = Modifier
                 .weight(1f)
-                .height(40.dp)
+                .heightIn(min = 40.dp)
                 .clip(RoundedCornerShape(12.dp))
                 .background(colors.subtle)
                 .padding(3.dp),
@@ -1306,7 +1310,7 @@ private fun UsageSixSegmentRangeRow(
                 Box(
                     modifier = Modifier
                         .weight(weight)
-                        .fillMaxHeight()
+                        .heightIn(min = 34.dp)
                         .clip(RoundedCornerShape(9.dp))
                         .then(
                             if (selected) {
@@ -1333,8 +1337,8 @@ private fun UsageSixSegmentRangeRow(
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                         ).tabular,
                         color = if (selected) colors.ink else colors.ink2,
-                        maxLines = 1,
-                        softWrap = false,
+                        maxLines = usageLineLimit,
+                        softWrap = largeUsageText,
                         overflow = TextOverflow.Clip,
                     )
                 }
@@ -1379,7 +1383,7 @@ private fun UsageSixSegmentRangeRow(
                         .align(Alignment.TopEnd)
                         .offset(x = 3.dp, y = (-3).dp)
                         .widthIn(min = 17.dp)
-                        .height(17.dp)
+                        .heightIn(min = 17.dp)
                         .clip(CircleShape)
                         .background(colors.control)
                         .border(1.5.dp, colors.app, CircleShape)
@@ -1426,7 +1430,7 @@ private fun PlanLimitDisplaySwitch(
         ),
         selected = mode,
         onSelect = onSelect,
-        modifier = modifier.width(124.dp),
+        modifier = if (largeUsageText) modifier.fillMaxWidth() else modifier.width(124.dp),
     )
 }
 
@@ -1450,7 +1454,7 @@ private fun PlanLimitsGrid(
         val pairable = mutableListOf<PlanCardItem>()
         cards.forEach { c ->
             val groups = c.limits.cardGroups(nowMs)
-            if (shouldPlanCardSpanFullWidth(groups, cards.size)) {
+            if (largeUsageText || shouldPlanCardSpanFullWidth(groups, cards.size)) {
                 fullWidth.add(c)
             } else {
                 pairable.add(c)
@@ -1532,7 +1536,8 @@ private fun PlanLimitCardView(
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             // Card header: AgentMark + account title + plan tier badge
-            Row(
+            UsageRow(
+                largeItemsPerRow = 2,
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(7.dp),
@@ -1543,7 +1548,7 @@ private fun PlanLimitCardView(
                         text = card.title,
                         style = YuyuType.buttonSmall.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.ink,
-                        maxLines = 1,
+                        maxLines = usageLineLimit,
                         overflow = TextOverflow.Ellipsis,
                     )
                     if (isWide && !card.subtitle.isNullOrBlank()) {
@@ -1551,7 +1556,7 @@ private fun PlanLimitCardView(
                             text = card.subtitle,
                             style = YuyuType.tag,
                             color = colors.ink3,
-                            maxLines = 1,
+                            maxLines = usageLineLimit,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
@@ -1570,7 +1575,7 @@ private fun PlanLimitCardView(
             when (bodyLayout) {
                 PlanLimitCardBodyLayout.Empty -> Unit
                 is PlanLimitCardBodyLayout.ModelGroups -> {
-                    if (bodyLayout.twoColumnRows) {
+                    if (bodyLayout.twoColumnRows && !largeUsageText) {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             bodyLayout.sections.chunked(2).forEachIndexed { rowIdx, rowSections ->
                                 if (rowIdx > 0) {
@@ -1635,7 +1640,7 @@ private fun PlanLimitCardView(
                 }
                 is PlanLimitCardBodyLayout.BasePoolWithExtras -> {
                     // Wide card with a plan-wide base pool on the left and per-model slices on the right
-                    Row(
+                    UsageRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1660,7 +1665,9 @@ private fun PlanLimitCardView(
                                 }
                             }
                         }
-                        Box(
+                        if (largeUsageText) {
+                            HorizontalDivider(color = colors.lineSubtle, thickness = 0.5.dp)
+                        } else Box(
                             modifier = Modifier
                                 .width(0.5.dp)
                                 .height(46.dp)
@@ -1716,7 +1723,7 @@ private fun PlanLimitCardView(
                             modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(1.dp),
                         ) {
-                            Row(
+                            UsageRow(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1727,7 +1734,7 @@ private fun PlanLimitCardView(
                                     },
                                     style = YuyuType.tag,
                                     color = colors.ink3,
-                                    maxLines = 1,
+                                    maxLines = usageLineLimit,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
                                 )
@@ -1742,7 +1749,7 @@ private fun PlanLimitCardView(
                                     text = expiry,
                                     style = YuyuType.tag,
                                     color = colors.ink3,
-                                    maxLines = 1,
+                                    maxLines = usageLineLimit,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
@@ -1754,7 +1761,7 @@ private fun PlanLimitCardView(
                     val singleLabel = bal.wallets.singleOrNull()
                         ?.localizedLabel(balanceLocale)
                         ?.takeIf { it.isNotBlank() }
-                    Row(
+                    UsageRow(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1763,7 +1770,7 @@ private fun PlanLimitCardView(
                             text = singleLabel ?: localizedBalanceLabel("Balance", balanceLocale),
                             style = YuyuType.tag,
                             color = colors.ink3,
-                            maxLines = 1,
+                            maxLines = usageLineLimit,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
@@ -1951,7 +1958,7 @@ private fun PlanCardModelGroupCell(
             text = section.heading,
             style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold),
             color = colors.ink2,
-            maxLines = 1,
+            maxLines = usageLineLimit,
             overflow = TextOverflow.Ellipsis,
         )
         Row(
@@ -1995,7 +2002,7 @@ private fun CompactWindowLine(
     val resetText = window.limit.resetsAt?.let { formatResetShort(it, nowMs, isZh) }
 
     Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-        Row(
+        UsageRow(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -2004,7 +2011,7 @@ private fun CompactWindowLine(
                 text = shortTitle,
                 style = YuyuType.tag,
                 color = colors.ink3,
-                maxLines = 1,
+                maxLines = usageLineLimit,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
@@ -2019,7 +2026,7 @@ private fun CompactWindowLine(
                 text = resetText,
                 style = YuyuType.tag.copy(fontSize = 10.sp).tabular,
                 color = colors.faint,
-                maxLines = 1,
+                maxLines = usageLineLimit,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -2072,7 +2079,7 @@ private fun OverviewMetricsCard(
             }
 
             // 2 x 2 metrics grid
-            Row(
+            UsageRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -2104,7 +2111,7 @@ private fun OverviewMetricsCard(
                     modifier = Modifier.weight(1f),
                 )
             }
-            Row(
+            UsageRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -2181,13 +2188,14 @@ private fun OverviewMetricsCard(
                         }
                     }
                     segments.chunked(2).forEach { pair ->
-                        Row(
+                        UsageRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             pair.forEach { seg ->
                                 val pct = ((seg.tokens.toDouble() / totalForBar.toDouble()).coerceIn(0.0, 1.0) * 100.0).roundToInt()
-                                Row(
+                                UsageRow(
+                                    largeItemsPerRow = 2,
                                     modifier = Modifier.weight(1f),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -2203,7 +2211,7 @@ private fun OverviewMetricsCard(
                                         style = YuyuType.tag,
                                         color = colors.ink2,
                                         modifier = Modifier.weight(1f),
-                                        maxLines = 1,
+                                        maxLines = usageLineLimit,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
@@ -2213,7 +2221,7 @@ private fun OverviewMetricsCard(
                                     )
                                 }
                             }
-                            if (pair.size == 1) Spacer(Modifier.weight(1f))
+                            if (pair.size == 1 && !largeUsageText) Spacer(Modifier.weight(1f))
                         }
                     }
                 }
@@ -2250,7 +2258,7 @@ private fun MetricTile(
             text = label,
             style = YuyuType.tag,
             color = colors.ink3,
-            maxLines = 1,
+            maxLines = usageLineLimit,
             overflow = TextOverflow.Ellipsis,
         )
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2259,7 +2267,7 @@ private fun MetricTile(
                     text = amount,
                     style = YuyuType.navTitle.copy(fontSize = 19.sp, fontWeight = FontWeight.SemiBold).tabular,
                     color = colors.ink,
-                    maxLines = 1,
+                    maxLines = usageLineLimit,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -2269,7 +2277,7 @@ private fun MetricTile(
                 text = sub,
                 style = YuyuType.tag.tabular,
                 color = subColor,
-                maxLines = 1,
+                maxLines = usageLineLimit,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -2333,7 +2341,7 @@ private fun InteractiveTrendChartCard(
     YuyuCard(modifier = modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             // 顶部标题与 Cost / Tokens 快捷切换
-            Row(
+            UsageRow(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -2350,7 +2358,7 @@ private fun InteractiveTrendChartCard(
                     ),
                     selected = metric,
                     onSelect = onSelectMetric,
-                    modifier = Modifier.width(136.dp),
+                    modifier = if (largeUsageText) Modifier.fillMaxWidth() else Modifier.width(136.dp),
                 )
             }
 
@@ -2386,7 +2394,7 @@ private fun InteractiveTrendChartCard(
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Row(
+                    UsageRow(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -2449,7 +2457,7 @@ private fun InteractiveTrendChartCard(
                 }
             } else {
                 val showCostMetrics = metric != UsageMetric.COST || figures.priced
-                Row(
+                UsageRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
@@ -2742,7 +2750,7 @@ private fun AgentBreakdownCard(
 
     YuyuCard(modifier = modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(
+            UsageRow(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -2760,7 +2768,7 @@ private fun AgentBreakdownCard(
                 )
             }
 
-            Row(
+            UsageRow(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -2807,7 +2815,8 @@ private fun AgentBreakdownCard(
                         val row = entry.row
                         val barColor = colors.chartSeries[idx % colors.chartSeries.size]
                         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Row(
+                            UsageRow(
+                                largeItemsPerRow = 2,
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -2817,7 +2826,7 @@ private fun AgentBreakdownCard(
                                     text = agentNameMap[row.key] ?: row.key,
                                     style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
                                     color = colors.ink,
-                                    maxLines = 1,
+                                    maxLines = usageLineLimit,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
                                 )
@@ -2829,7 +2838,7 @@ private fun AgentBreakdownCard(
                                     color = if (entry.isUnpriced) colors.ink3 else colors.ink,
                                 )
                             }
-                            Row(
+                            UsageRow(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -2895,7 +2904,7 @@ private fun RankedBreakdownCard(
 
     YuyuCard(modifier = modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(
+            UsageRow(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -2914,7 +2923,7 @@ private fun RankedBreakdownCard(
                 val displayLabel = row.name?.takeIf { it.isNotBlank() } ?: emptyName
 
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(
+                    UsageRow(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -2923,7 +2932,7 @@ private fun RankedBreakdownCard(
                             text = displayLabel,
                             style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
                             color = colors.ink,
-                            maxLines = 1,
+                            maxLines = usageLineLimit,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
@@ -2943,7 +2952,7 @@ private fun RankedBreakdownCard(
                         }
                     }
 
-                    Row(
+                    UsageRow(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -2969,7 +2978,7 @@ private fun RankedBreakdownCard(
                             text = formatBreakdownShare(entry.share),
                             style = YuyuType.tag.tabular,
                             color = colors.ink3,
-                            modifier = Modifier.width(40.dp),
+                            modifier = Modifier.widthIn(min = 40.dp),
                             textAlign = TextAlign.End,
                         )
                     }
@@ -2979,7 +2988,7 @@ private fun RankedBreakdownCard(
             // Folded remainder row and expand/collapse toggle.
             val rest = folded.rest
             if (rest != null) {
-                Row(
+                UsageRow(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(8.dp))
@@ -3057,7 +3066,7 @@ private fun TimeOfDayChartCard(
 
     YuyuCard(modifier = modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(
+            UsageRow(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -3269,12 +3278,13 @@ private fun YearActivityHeatmapCard(
         }
     }
 
-    val cellSize = 12.dp
+    val cellSize = if (largeUsageText) 20.dp else 12.dp
+    val monthHeight = if (largeUsageText) 20.dp else 15.dp
     val cellGap = 3.dp
 
     YuyuCard(modifier = modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(
+            UsageRow(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -3368,7 +3378,7 @@ private fun YearActivityHeatmapCard(
                             text = agentsLine,
                             style = YuyuType.tag.tabular,
                             color = colors.ink2,
-                            maxLines = 2,
+                            maxLines = if (largeUsageText) Int.MAX_VALUE else 2,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
@@ -3382,7 +3392,7 @@ private fun YearActivityHeatmapCard(
             ) {
                 // 左侧周几标签（留出顶部月份高度）
                 Column(
-                    modifier = Modifier.padding(top = 18.dp),
+                    modifier = Modifier.padding(top = monthHeight + cellGap),
                     verticalArrangement = Arrangement.spacedBy(cellGap),
                 ) {
                     val weekdayShort = if (isZh) {
@@ -3412,7 +3422,7 @@ private fun YearActivityHeatmapCard(
                 ) {
                     columns.forEachIndexed { colIdx, col ->
                         Column(verticalArrangement = Arrangement.spacedBy(cellGap)) {
-                            Box(modifier = Modifier.height(15.dp), contentAlignment = Alignment.CenterStart) {
+                            Box(modifier = Modifier.height(monthHeight), contentAlignment = Alignment.CenterStart) {
                                 val m = monthLabels.getOrElse(colIdx) { "" }
                                 if (m.isNotEmpty()) {
                                     Text(
@@ -3454,7 +3464,7 @@ private fun YearActivityHeatmapCard(
 
             // 底部连胜天数与最忙星期统计
             HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
-            Row(
+            UsageRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -3583,7 +3593,7 @@ fun PlanLimitsDetailScreen(
                     text = card?.title ?: trU(isZh, "Plan limits", "套餐限额"),
                     style = YuyuType.navTitle,
                     color = colors.ink,
-                    maxLines = 1,
+                    maxLines = usageLineLimit,
                     overflow = TextOverflow.Ellipsis,
                 )
                 card?.subtitle?.let { sub ->
@@ -3591,7 +3601,7 @@ fun PlanLimitsDetailScreen(
                         text = sub,
                         style = YuyuType.facts,
                         color = colors.ink3,
-                        maxLines = 1,
+                        maxLines = usageLineLimit,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -3669,7 +3679,8 @@ fun PlanLimitsDetailScreen(
                             AgentMark(card.agentId, size = 44.dp)
                         }
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Row(
+                            UsageRow(
+                                largeItemsPerRow = 2,
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
@@ -3678,7 +3689,7 @@ fun PlanLimitsDetailScreen(
                                     text = card.title,
                                     style = YuyuType.navTitle,
                                     color = colors.ink,
-                                    maxLines = 1,
+                                    maxLines = usageLineLimit,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f, fill = false),
                                 )
@@ -3775,7 +3786,7 @@ fun PlanLimitsDetailScreen(
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             val detailBalanceLocale = YuyuStrings.activeLocale()
                             card.balanceTotal?.let { total ->
-                                Row(
+                                UsageRow(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically,
@@ -3795,7 +3806,7 @@ fun PlanLimitsDetailScreen(
                             }
                             card.balances.forEach { bal ->
                                 val expiry = bal.expiryNote(nowMs = nowMs, locale = detailBalanceLocale)
-                                Row(
+                                UsageRow(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically,
@@ -3836,7 +3847,7 @@ fun PlanLimitsDetailScreen(
                             .padding(horizontal = 16.dp),
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Row(
+                            UsageRow(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -3873,7 +3884,7 @@ fun PlanLimitsDetailScreen(
                             if (each.isNotEmpty()) {
                                 HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
                                 each.forEachIndexed { idx, credit ->
-                                    Row(
+                                    UsageRow(
                                         modifier = Modifier.fillMaxWidth(),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -3940,14 +3951,14 @@ fun PlanLimitsDetailScreen(
                                             text = ref.hostName,
                                             style = YuyuType.rowTitle,
                                             color = colors.ink,
-                                            maxLines = 1,
+                                            maxLines = usageLineLimit,
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                         Text(
                                             text = trU(isZh, "as $agentNaming", "作为 $agentNaming"),
                                             style = YuyuType.facts,
                                             color = colors.ink3,
-                                            maxLines = 1,
+                                            maxLines = usageLineLimit,
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                     }
@@ -4011,12 +4022,12 @@ private fun PlanWindowDetailRow(
     val stale = window.limit.isStale(nowMs)
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(
+        UsageRow(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Row(
+            UsageRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.weight(1f),
@@ -4025,7 +4036,7 @@ private fun PlanWindowDetailRow(
                     text = localizedPlanLimitLabel(window.limit).ifBlank { shortWindowLabel(window.limit, isZh) },
                     style = YuyuType.rowTitle,
                     color = colors.ink,
-                    maxLines = 1,
+                    maxLines = usageLineLimit,
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (window.reached) {
