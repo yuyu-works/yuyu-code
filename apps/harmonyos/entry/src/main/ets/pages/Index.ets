@@ -100,6 +100,8 @@ import {
   DEMO_PROJECT_HARMONY,
   DEMO_SWARM_DONE_SESSION_ID,
 } from '../state/DemoHostResponder';
+import type { SessionCardLink } from '../form/SessionCardFeed';
+import { sessionCardFeed, updateSessionCard } from '../form/SessionWidget';
 import { AppStore, resolveLanguage } from '../state/AppStore';
 import type { AppTurnCompletedEvent, HostEventUnsubscribe } from '../state/AppStore';
 import { artifactTitles } from '../state/ArtifactTitles';
@@ -433,12 +435,13 @@ struct Index {
   @State shellReady: boolean = false;
   private linkHostsReady: boolean = false;
   private switchingHosts: Promise<void> | null = null;
-  @State @Watch('syncActiveMainTab') currentTab: number = 0;
+  private waitingCardLink: string = '';
+  @State @Watch('onMainTabChanged') currentTab: number = 0;
   @State tabScrolled: boolean = false;
   @State computerPickerOpen: boolean = false;
   @State usageRefresh: number = 0;
   @State usageBusy: boolean = false;
-  @State navStack: NavRoute[] = [];
+  @State @Watch('cancelWaitingCard') navStack: NavRoute[] = [];
   @State activeBotHostId: string = '';
   @State activeBotId: string = '';
   @State botCreateTrigger: number = 0;
@@ -1806,6 +1809,11 @@ struct Index {
         } : undefined);
       }
     });
+    this.store.onSessionCardChange = (freshHost?: string): void => {
+      updateSessionCard(this.store, freshHost);
+      if (this.linkHostsReady) this.consumeDeepLink();
+    };
+    notificationController.onDetailsChanged = (): void => this.store.onSessionCardChange?.();
     this.store.onNotificationStateChanged = (
       items: NeedItem[],
       pendingPairingCount: number,
@@ -1931,6 +1939,8 @@ struct Index {
       this.themeEventUnsub = null;
     }
     this.store.onHostConnected = null;
+    this.store.onSessionCardChange = null;
+    notificationController.onDetailsChanged = null;
     this.store.onNotificationStateChanged = null;
     this.store.onTurnCompleted = null;
     this.store.onServerChosen = null;
@@ -1950,6 +1960,16 @@ struct Index {
     this.store.setForeground(this.hostForeground);
     this.teamFlows?.setInFront(this.hostForeground);
     if (this.hostForeground) this.resumeShortcut();
+  }
+
+  onMainTabChanged(): void {
+    this.cancelWaitingCard();
+    this.syncActiveMainTab();
+  }
+
+  cancelWaitingCard(): void {
+    if (this.waitingCardLink && this.pendingDeepLink === this.waitingCardLink) this.pendingDeepLink = '';
+    this.waitingCardLink = '';
   }
 
   syncActiveMainTab(): void {
@@ -1983,6 +2003,7 @@ struct Index {
 
   onSecurityChange(): void {
     this.store.setDesktopLocked(this.security.locked);
+    this.store.onSessionCardChange?.();
     if (this.security.locked) this.shareInbox = [];
     this.syncActiveMainTab();
     this.teamFlows?.update();
@@ -2230,7 +2251,7 @@ struct Index {
     return sessionId;
   }
 
-  private parsePendingEnvelope(raw: string): ExternalDeepLink | null {
+  private parsePendingEnvelope(raw: string): SessionCardLink | null {
     if (raw.length === 0) return null;
     try {
       const parsed = JSON.parse(raw) as PendingDeepLinkEnvelope;
@@ -2247,10 +2268,25 @@ struct Index {
   consumeDeepLink(): void {
     if (this.security.locked || this.pendingDeepLink.length === 0) return;
     const link = this.parsePendingEnvelope(this.pendingDeepLink);
+    this.waitingCardLink = link?.cardOwner !== undefined ? this.pendingDeepLink : '';
     if (link?.fromShortcut && (!this.hostForeground || securityLock.isLocked || this.switchingHosts !== null ||
       instanceStore.activePolicy().isPrivateInstance)) return;
-    if ((link?.kind === 'marketplace' || link?.fromShortcut) && (!this.linkHostsReady || this.account.status === 'loading' ||
+    if ((link?.kind === 'marketplace' || link?.fromShortcut || link?.cardOwner !== undefined) &&
+      (!this.linkHostsReady || this.account.status === 'loading' ||
       this.splashActive || this.isGated())) return;
+    if (link?.cardOwner !== undefined) {
+      const target = sessionCardFeed.destination(link, this.store.sessionCardHosts(), this.store.sessions,
+        this.strings().language);
+      if (target === null) return;
+      this.waitingCardLink = '';
+      this.pendingDeepLink = '';
+      this.store.dropArtifactLink();
+      this.clearRoutes();
+      this.switchToTab(0);
+      if (target.sessionId) this.openSessionWithExternalPlan(target.sessionId);
+      else if (target.notice) this.store.showToast(target.notice);
+      return;
+    }
     this.pendingDeepLink = '';
     if (link === null) return;
     this.routeExternalDeepLink(link);
