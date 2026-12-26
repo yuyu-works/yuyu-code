@@ -121,7 +121,7 @@ export function syncedTargets(raw: unknown): string[] {
 }
 
 /** A server as far as its target goes. */
-type TargetServer = Pick<MarketServer, 'id' | 'spec'>
+type TargetServer = Pick<MarketServer, 'id' | 'spec'> & Partial<Pick<MarketServer, 'source'>>
 
 /** The parts of a command line, as a spec or a target has them. An address has none. */
 function lineOf(from: McpSpec | string): string[] {
@@ -311,7 +311,25 @@ function targetOf(spec: McpSpec, marks: Marks, given?: ReadonlyMap<string, Given
  * parameters, with its headers, or what it runs with its variables, since those can name an address
  * that it connects to. Another key in one changes nothing.
  */
-export function mcpTargetOf({ id, spec }: TargetServer): string {
+export function mcpTargetOf({ id, source, spec }: TargetServer): string {
+  // Each installation has its own package directory. Compare the paths inside it.
+  if (source === 'plugin' && spec.type === 'stdio') {
+    const root = spec.env.find((item) => item.name === 'PLUGIN_ROOT')
+    if (root && 'value' in root && root.value) {
+      const portable = (text: string) => text.replaceAll(root.value, '${PLUGIN_ROOT}')
+      return targetOf(
+        {
+          ...spec,
+          command: portable(spec.command),
+          args: spec.args.map(portable),
+          env: spec.env.map((item) =>
+            'value' in item ? { ...item, value: portable(item.value) } : item,
+          ),
+        },
+        digestsOf(id),
+      )
+    }
+  }
   return targetOf(spec, digestsOf(id))
 }
 

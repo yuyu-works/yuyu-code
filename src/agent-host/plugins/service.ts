@@ -2610,6 +2610,7 @@ export class PluginsService {
         source: 'plugin',
         version: contents.version,
         spec: serverSpec(portable, root, data),
+        ...(kept?.keyTargets ? { keyTargets: kept.keyTargets } : {}),
         agents: kept ? (kept.agents === 'all' ? 'all' : [...kept.agents]) : 'all',
         on: kept?.on ?? record.enabled,
       }
