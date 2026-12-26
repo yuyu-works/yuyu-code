@@ -16,6 +16,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -512,7 +516,24 @@ internal fun HomeFolderHeader(
     val top = if (joinTop) 0.dp else 18.dp
     val bottom = if (joinBottom) 0.dp else 18.dp
     val shape = RoundedCornerShape(top, top, bottom, bottom)
-    Box(modifier.fillMaxWidth().then(if (expanded) Modifier else Modifier.clip(shape).background(colors.card))) {
+    val surface = when {
+        expanded -> Modifier
+        !joinTop && !joinBottom -> Modifier.cardSurface(shape)
+        else -> Modifier.clip(shape).background(colors.card).drawBehind {
+            // Move shared edges beyond the clip so only the outer outline and the inset divider remain.
+            val stroke = kotlin.math.ceil(0.5.dp.toPx())
+            val inset = stroke / 2
+            val radius = 18.dp.toPx()
+            val start = if (joinTop) -radius else inset
+            val end = if (joinBottom) size.height + radius else size.height - inset
+            drawRoundRect(
+                color = colors.lineSubtle, topLeft = Offset(inset, start),
+                size = Size(size.width - stroke, end - start), cornerRadius = CornerRadius(radius - inset),
+                style = Stroke(stroke),
+            )
+        }
+    }
+    Box(modifier.fillMaxWidth().then(surface)) {
         if (!expanded && joinTop) {
             HorizontalDivider(Modifier.padding(start = 65.dp), thickness = 0.5.dp, color = colors.line)
         }
