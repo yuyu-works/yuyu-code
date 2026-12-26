@@ -599,8 +599,12 @@ export struct MarketplaceInstallSheet {
     }
   }
 
+  private canEditForm(): boolean {
+    return this.stage === 'form' && !this.submitting && !this.closing && !this.restorePending;
+  }
+
   private switchTargetHost(hostId: string): void {
-    if (this.submitting || this.change) return;
+    if (!this.canEditForm() || this.change) return;
     if (hostId === this.selectedHostId) {
       this.hostPickerExpanded = false;
       return;
@@ -617,6 +621,7 @@ export struct MarketplaceInstallSheet {
   }
 
   private toggleAgentSelection(agentId: string): void {
+    if (!this.canEditForm()) return;
     const idx = this.selectedAgentIds.indexOf(agentId);
     const next = this.selectedAgentIds.slice();
     if (idx >= 0) next.splice(idx, 1);
@@ -914,7 +919,9 @@ export struct MarketplaceInstallSheet {
           }
           .width('100%')
           .padding({ left: 16, right: 16, top: 13, bottom: 13 })
+          .enabled(this.canEditForm())
           .onClick((): void => {
+            if (!this.canEditForm()) return;
             this.hostPickerExpanded = !this.hostPickerExpanded;
             if (this.hostPickerExpanded && this.mode === 'mcp_sheet' && !this.submitting) void this.markInstalledHosts();
           });
@@ -938,6 +945,7 @@ export struct MarketplaceInstallSheet {
               }
               .width('100%')
               .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+              .enabled(this.canEditForm())
               .onClick((): void => this.switchTargetHost(host.id));
             }, (host: HostSummary): string => host.id);
           }
@@ -989,7 +997,9 @@ export struct MarketplaceInstallSheet {
         }
         .width('100%')
         .padding({ left: 16, right: 16, top: 13, bottom: 13 })
+        .enabled(this.canEditForm())
         .onClick((): void => {
+          if (!this.canEditForm()) return;
           this.allAgentsMode = true;
         });
 
@@ -1017,7 +1027,9 @@ export struct MarketplaceInstallSheet {
         }
         .width('100%')
         .padding({ left: 16, right: 16, top: 13, bottom: 13 })
+        .enabled(this.canEditForm())
         .onClick((): void => {
+          if (!this.canEditForm()) return;
           this.allAgentsMode = false;
           if (this.selectedAgentIds.length === 0) {
             this.initAgentSelection();
@@ -1068,6 +1080,7 @@ export struct MarketplaceInstallSheet {
               }
               .width('100%')
               .padding({ left: 16, right: 16, top: 10, bottom: 10 })
+              .enabled(this.canEditForm())
               .onClick((): void => this.toggleAgentSelection(ag.id));
             }, (ag: LiveAgent): string => ag.id);
           }
@@ -1128,7 +1141,9 @@ export struct MarketplaceInstallSheet {
                 .borderRadius(12)
                 .height(40)
                 .padding({ left: 12, right: 12 })
+                .enabled(this.canEditForm())
                 .onChange((val: string): void => {
+                  if (!this.canEditForm()) return;
                   this.inputValues = setStringField(this.inputValues, field.name, val);
                 });
             }
@@ -1473,7 +1488,9 @@ export struct MarketplaceInstallSheet {
                 .layoutWeight(1);
                 Toggle({ type: ToggleType.Switch, isOn: (this.inputValues[inp.key] ?? 'false') === 'true' })
                   .selectedColor(this.palette.switchOn)
+                  .enabled(this.canEditForm())
                   .onChange((isOn: boolean): void => {
+                    if (!this.canEditForm()) return;
                     this.inputValues = setStringField(this.inputValues, inp.key, isOn ? 'true' : 'false');
                   });
               }
@@ -1510,7 +1527,9 @@ export struct MarketplaceInstallSheet {
                   .borderRadius(12)
                   .height(40)
                   .padding({ left: 12, right: 12 })
+                  .enabled(this.canEditForm())
                   .onChange((val: string): void => {
+                    if (!this.canEditForm()) return;
                     this.inputValues = setStringField(this.inputValues, inp.key, val);
                   });
               }
