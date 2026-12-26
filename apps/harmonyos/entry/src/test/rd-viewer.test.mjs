@@ -1081,6 +1081,39 @@ test('automatic replacements name the last viewer without asking for control, a 
   assert.equal('replaces' in manual.meta, false);
 });
 
+test('two failed control opens and the next automatic dial still replace the last live viewer', async t => {
+  const live = await binary(t, undefined, true);
+  live.ready();
+  live.video(1);
+  live.presented();
+  live.end();
+  await setImmediate();
+  const retry = fixture(t, 'cloud', '1.1.1', live.choices);
+  retry.binding.link.features = [DATA_LANE_FEATURE, 'remote-desktop-replaces'];
+  const opens = [];
+  t.mock.method(ClientDataLane, 'dial', async (options, request) => {
+    for (const route of ['direct', 'p2p']) {
+      options.onStage(route);
+      const lost = await request.attach({
+        route, close() {},
+        async openStream(target, { meta }) {
+          opens.push({ channel: target.channel, ...meta });
+          throw new Error('line lost before control reached the computer');
+        },
+      }).catch(error => error);
+      if (route === 'p2p') throw lost;
+    }
+  });
+  await retry.start(true);
+  assert.equal(retry.state.lost, true);
+  const next = await binary(t, retry.choices, true);
+  assert.deepEqual(opens.map(m => m.channel), ['rd/control', 'rd/control']);
+  assert.equal(new Set([live.id, ...opens.map(m => m.viewerId), next.id]).size, 4);
+  assert.deepEqual([...opens, next.meta].map(m => m.replaces), [live.id, live.id, live.id],
+    'keep the live viewer across both candidates and the next dial');
+  assert.equal(next.choices.replaces, next.id, 'only a complete pair of streams advances the ID');
+});
+
 test('an owner demotion stays read-only, and an explicit ending cannot start another try', async t => {
   for (const modern of [true, false]) {
     const first = await binary(t, undefined, modern);

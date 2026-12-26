@@ -347,7 +347,7 @@ export class RemoteDesktopViewer {
           attaching: (id, replacing) => {
             if (this.closed) return;
             this.replacing = replacing;
-            choices.replaces = id;
+            choices.replaces = choices.replaces ?? id;
           },
           keepViewOnly: () => {
             if (this.closed) return;

@@ -257,9 +257,9 @@ export class RemoteDesktopBinarySession {
         if (problem && (problem.nodeEnd === 'refused' || problem.relay !== 'node-failed')) throw problem;
         if (hostAnswers && (problem?.nodeEnd === 'left' || pending.hasLine) &&
           await hostAnswers().catch(() => false)) throw new DataLaneForbidden();
-        // This candidate has already identified itself. A replacement never takes control by force.
+        // The host may never have seen this candidate. Keep naming the same viewer until both streams open.
         meta.takeOver = undefined;
-        if (modern) meta.replaces = id;
+        if (modern && meta.replaces === undefined) meta.replaces = id;
         if (pending.viewOnly) {
           meta.mode = 'view';
           sink.keepViewOnly?.();

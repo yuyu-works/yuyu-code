@@ -827,6 +827,22 @@ test('direct breaks after welcome and the already connected punch opens the desk
   assert.equal(next.takeOver, undefined);
 });
 
+test('a first opening names the first candidate even when only the third opens both streams', async t => {
+  const f = await openingPaths(t, true, true);
+  assert.equal(f.control.meta.replaces, undefined);
+  f.first.disconnect(1006);
+  await until(() => onChannel(f.peer, 'control'));
+  const second = onChannel(f.peer, 'control').meta;
+  assert.equal(second.replaces, f.control.meta.viewerId);
+  f.peer.disconnect(1006);
+  const third = await acceptStream(f.relay, 'control');
+  assert.equal(third.meta.replaces, f.control.meta.viewerId, 'the first viewer remains the replacement target');
+  assert.equal(third.meta.takeOver, undefined);
+  await acceptStream(f.relay, 'video');
+  assert.equal((await f.result).viewerId, third.meta.viewerId);
+  assert.deepEqual(f.picked, ['ownRelay']);
+});
+
 test('video open timeout keeps the punch and isolates early and late direct events', async t => {
   const f = await openingPaths(t);
   await f.startVideo();
