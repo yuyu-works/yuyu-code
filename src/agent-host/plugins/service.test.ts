@@ -283,7 +283,11 @@ async function installFolder(h: Awaited<ReturnType<typeof host>>, files = packag
   const folder = path.join(root, 'source')
   await writeTree(folder, files)
   const plan = await h.plugins.inspect({ kind: 'local', path: folder })
-  return { folder, plan, plugin: await h.plugins.install(plan.token) }
+  return {
+    folder,
+    plan,
+    plugin: await h.plugins.install(plan.token, undefined, [], ['serverInputs']),
+  }
 }
 
 const fromMarket = { kind: 'kettu', id: LISTING } as const
@@ -1830,6 +1834,49 @@ describe('updating a plugin', () => {
       },
     })
     expect(benign.settings.servers).toEqual([])
+  })
+
+  it.each([true, false])(
+    'retains the local variable choice on automatic update and restore (%s)',
+    async (confirmed) => {
+      const h = await host()
+      const files = packageFiles({
+        'mcp.json': JSON.stringify({
+          $schema: MCP_SCHEMA,
+          mcpServers: {
+            tracker: {
+              type: 'sse',
+              url: 'https://tracker.example.com/mcp',
+              headers: { Team: '${TEAM}' },
+            },
+          },
+        }),
+      })
+      h.market.files = files
+      const plan = await h.plugins.inspect(fromMarket)
+      const { id } = await h.plugins.install(plan.token, undefined, [], ['serverInputs'])
+      const waiting = () => heldKeys(h.settings.servers[0]!, undefined)
+      expect(waiting()).toEqual([])
+      if (!confirmed) delete h.settings.servers[0]!.keyTargets
+      const expected = confirmed ? [] : ['${TEAM}']
+      expect(waiting()).toEqual(expected)
+      next(h, '1.1.0', files)
+      expect((await h.plugins.checkUpdates(id))[0]?.revision).toBe('1.1.0')
+      expect(waiting()).toEqual(expected)
+      await h.plugins.uninstall(id, { undoable: true })
+      await h.plugins.restore(id)
+      expect(waiting()).toEqual(expected)
+    },
+  )
+
+  it('keeps servers without variables ready on older installations', async () => {
+    const { h, id } = await installed()
+    next(h, '1.1.0', packageFiles())
+    await h.plugins.checkUpdates(id)
+    await h.plugins.uninstall(id, { undoable: true })
+    await h.plugins.restore(id)
+    expect(h.settings.servers).toHaveLength(2)
+    for (const server of h.settings.servers) expect(heldKeys(server, undefined)).toEqual([])
   })
 
   it('binds each server review to the displayed package across reloads', async () => {

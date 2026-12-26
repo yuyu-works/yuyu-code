@@ -1545,6 +1545,7 @@ export class PluginsService {
     token: string,
     acceptRecall?: string,
     required: readonly string[] = [],
+    shown?: readonly ShownPart[],
   ): Promise<InstalledYuyuPlugin> {
     const asked = this.now()
     return this.withProgram(async () => {
@@ -1556,8 +1557,9 @@ export class PluginsService {
       // Every program is here before the first plugin changes: one that fails leaves all as it was.
       for (const each of needed) await this.expectProgram(this.held(each, asked))
       if (needed.length > 0) await this.expectProgram(this.held(token, asked), acceptRecall)
-      for (const each of needed) await this.installHeld(each, asked)
-      const plugin = await this.installHeld(token, asked, acceptRecall)
+      const sawInputs = hasShownPart(shown, 'serverInputs')
+      for (const each of needed) await this.installHeld(each, asked, sawInputs)
+      const plugin = await this.installHeld(token, asked, sawInputs, acceptRecall)
       this.discard(token)
       return plugin
     })
@@ -1573,6 +1575,7 @@ export class PluginsService {
   private async installHeld(
     token: string,
     asked: number,
+    sawInputs: boolean,
     acceptRecall?: string,
   ): Promise<InstalledYuyuPlugin> {
     const plan = this.held(token, asked)
@@ -1588,15 +1591,10 @@ export class PluginsService {
       plan.source.kind === 'local' && plan.source.zip === undefined
         ? readPackage(plan.pkg.files, this.deps.appVersion)
         : readPublishedPackage(plan.pkg.files, this.deps.appVersion)
-    const record = await this.put(
-      id,
-      plan.source,
-      { ...plan, pkg },
-      before,
-      false,
-      false,
+    const record = await this.put(id, plan.source, { ...plan, pkg }, before, false, {
+      sawInputs,
       acceptRecall,
-    )
+    })
     this.plans.delete(token)
     if (plan.source.kind === 'kettu' && record.revision) {
       this.deps.count?.(plan.source.id, record.revision, before ? 'update' : 'install')
@@ -1672,7 +1670,7 @@ export class PluginsService {
       const files = await readPackageFolder(this.packageDir(record))
       const pkg = readPackage(files, this.deps.appVersion)
       try {
-        await this.apply(record, pkg, was.dir, was)
+        await this.apply(record, pkg, was.dir, false, was)
       } catch (error) {
         await this.undo(record, null)
         throw error
@@ -2116,7 +2114,7 @@ export class PluginsService {
         }
         throw new HostError('conflict', t('plugins.updateChanged'))
       }
-      await this.update(record, true)
+      await this.update(record, true, !!record.held && hasShownPart(shown, 'serverInputs'))
       record.updateError = null
       this.save()
       return this.installed(record)
@@ -2228,7 +2226,7 @@ export class PluginsService {
    * Fetches the source's current version and installs it over `record` when it is newer; with
    * `agreed`, the user answered the update that waited, which is installed unless it grew since.
    */
-  private async update(record: PluginRecord, agreed: boolean): Promise<void> {
+  private async update(record: PluginRecord, agreed: boolean, sawInputs = false): Promise<void> {
     if (!agreed && !(await this.moved(record))) return
     const fetched = await this.fetch(record.source)
     if (fetched.revision === record.revision) {
@@ -2315,7 +2313,10 @@ export class PluginsService {
       this.save()
       return
     }
-    await this.put(record.id, record.source, fetched, record, true, !agreed)
+    await this.put(record.id, record.source, fetched, record, true, {
+      automatic: !agreed,
+      sawInputs,
+    })
     if (record.source.kind === 'kettu' && fetched.revision) {
       this.deps.count?.(record.source.id, fetched.revision, 'update')
     }
@@ -2368,8 +2369,15 @@ export class PluginsService {
     fetched: Fetched,
     before: PluginRecord | undefined,
     keep: boolean,
-    automatic = false,
-    acceptRecall?: string,
+    {
+      automatic = false,
+      acceptRecall,
+      sawInputs = false,
+    }: {
+      automatic?: boolean
+      acceptRecall?: string
+      sawInputs?: boolean
+    } = {},
   ): Promise<PluginRecord> {
     if (source.kind === 'kettu') {
       if (!requiresReview(source)) {
@@ -2419,7 +2427,7 @@ export class PluginsService {
     }
     const record = before ?? newRecord(id, source, dir, contents, this.now())
     try {
-      await this.apply(record, fetched.pkg, dir)
+      await this.apply(record, fetched.pkg, dir, sawInputs)
     } catch (error) {
       await this.undo(record, was)
       if (program && !had.includes(program)) {
@@ -2530,7 +2538,7 @@ export class PluginsService {
       if (was) {
         record.added = was.added
         const files = await readPackageFolder(this.packageDir({ id: record.id, dir: was.dir }))
-        await this.apply(record, readPackage(files, this.deps.appVersion), was.dir, was)
+        await this.apply(record, readPackage(files, this.deps.appVersion), was.dir, false, was)
         return
       }
       await this.deps.editSettings({
@@ -2558,6 +2566,7 @@ export class PluginsService {
     record: PluginRecord,
     pkg: PluginPackage,
     dir: string,
+    sawInputs = false,
     restore?: Pick<PluginSnapshot, 'skills' | 'servers' | 'wasOn' | 'channelKinds'>,
   ): Promise<void> {
     const { id } = record
@@ -2614,7 +2623,7 @@ export class PluginsService {
         agents: kept ? (kept.agents === 'all' ? 'all' : [...kept.agents]) : 'all',
         on: kept?.on ?? record.enabled,
       }
-      servers.push(pkg.servers.includes(portable) ? withConfirmedKeys(server) : server)
+      servers.push(sawInputs && pkg.servers.includes(portable) ? withConfirmedKeys(server) : server)
     }
     const gone = (before: readonly string[], now: readonly { id: string }[]): string[] =>
       before.filter((itemId) => !now.some((item) => item.id === itemId))

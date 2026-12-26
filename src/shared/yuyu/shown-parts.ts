@@ -20,6 +20,7 @@ export const SHOWN_PARTS = [
   'handoff',
   'folderTrust',
   'allowedTools',
+  'serverInputs',
   'access',
   'hold',
 ] as const

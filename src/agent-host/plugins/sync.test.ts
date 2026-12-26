@@ -5,6 +5,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { heldKeys } from '@shared/yuyu/mcp-key-targets'
 import type { HostSyncPluginItem } from '@shared/config-sync-bridge'
 import {
   DOES_MORE,
@@ -64,10 +65,28 @@ async function between(more: Record<string, string>, isPackageLost = false) {
     ...(plugin!.hasNativeBinary ? { hasNativeBinary: true } : {}),
     ...(plugin!.agreedAccess ? { agreedAccess: plugin!.agreedAccess } : {}),
   }
-  return { repos, item, second: pluginsOf(path.join(root, 'second'), repos).plugins }
+  const other = pluginsOf(path.join(root, 'second'), repos)
+  return { repos, item, second: other.plugins, servers: other.servers }
 }
 
 describe('what a synced plugin lets agents do', () => {
+  it('asks for this computer’s variables after a sync install', async () => {
+    const { second, item, servers } = await between({
+      'mcp.json': JSON.stringify({
+        $schema: 'https://agent-plugins.org/schemas/1.0.0/mcp.schema.json',
+        mcpServers: {
+          tracker: {
+            type: 'streamable-http',
+            url: 'https://tracker.example.com/mcp',
+            headers: { Team: '${TEAM_TOKEN}' },
+          },
+        },
+      }),
+    })
+    expect(await second.syncUpsert(item)).toEqual({ status: 'installed' })
+    expect(heldKeys(servers()[0]!, undefined)).toEqual(['${TEAM_TOKEN}'])
+  })
+
   it('installs a plugin that does what the user agreed to', async () => {
     const { item, second } = await between(DOES_MORE)
     expect(item.agreedAccess).toHaveLength(2)
