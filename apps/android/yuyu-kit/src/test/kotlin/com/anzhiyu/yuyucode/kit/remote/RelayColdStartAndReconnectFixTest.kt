@@ -5,6 +5,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
@@ -12,6 +13,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -464,6 +467,107 @@ class RelayColdStartAndReconnectFixTest {
     // ------------------------------------------------------------------------
     // 3. Decoupled tokenMs / attemptMs / welcomeMs + TOKEN_REFRESH_FAILED + Connecting grace
     // ------------------------------------------------------------------------
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `an own relay joins while the official tier still waits for a token`() = runTest {
+        val key = NoiseKeyPair.generate()
+        val own = OwnRelayEndpoint(url = "https://own.example.com")
+        val relay = HostRelay(
+            id = Relay.hostId(key.publicKey), urls = listOf(Relay.MAIN), own = own,
+            policy = RelayPolicy(mode = RelayRoutingMode.PRIORITY, order = listOf("community", "own:${own.url}")),
+        )
+        val pending = CompletableDeferred<String?>()
+        val asked = mutableListOf<String?>()
+        val sent = mutableListOf<String>()
+        val channel = RemoteChannel(
+            host = KnownHost(name = "Mac", publicKey = key.publicKey, relay = relay),
+            client = testClient,
+            deviceKey = { NoiseKeyPair.generate() },
+            relay = RemoteChannel.RelayAccess(
+                token = { asked.add(it); pending.await() },
+                open = { _, _ ->
+                    val (client, host) = MemoryTransport.pair()
+                    backgroundScope.launch { serveHost(key, host)() }
+                    BridgedRelaySocket(client) { sent.add(it) }
+                },
+            ),
+            timing = RemoteChannel.Timing(attemptMs = 500, tokenMs = 15_000, priorityTierStaggerMs = 100),
+            nowMonotonicMs = { testScheduler.currentTime },
+            dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        try {
+            channel.start()
+            withTimeout(1_000) { channel.connectionState.first { it is ConnectionState.Online } }
+            assertEquals(100L, testScheduler.currentTime)
+            assertEquals(listOf<String?>(null), asked)
+            assertEquals(own.url, (channel.reachState.value as HostReach.Relay).origin)
+            assertEquals(listOf(Relay.connectMessage(null)), sent)
+        } finally {
+            channel.stop()
+            pending.complete(null)
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `reconnecting pauses for the first token and one renewal without restarting the dial budget`() = runTest {
+        val key = NoiseKeyPair.generate()
+        val relay = HostRelay(id = Relay.hostId(key.publicKey), urls = listOf(Relay.MAIN))
+        val first = CompletableDeferred<String>()
+        val fresh = CompletableDeferred<String>()
+        val asked = mutableListOf<String?>()
+        val sent = mutableListOf<String>()
+        val (client, host) = MemoryTransport.pair()
+        backgroundScope.launch { serveHost(key, host, relay)() }
+        val channel = RemoteChannel(
+            host = KnownHost(name = "Mac", publicKey = key.publicKey, relay = relay),
+            client = testClient,
+            deviceKey = { NoiseKeyPair.generate() },
+            relay = RemoteChannel.RelayAccess(
+                token = { refused ->
+                    asked.add(refused)
+                    when (asked.size) {
+                        1 -> "initial"
+                        2 -> first.await()
+                        else -> fresh.await()
+                    }
+                },
+                open = { _, _ ->
+                    if (asked.size == 1) BridgedRelaySocket(client) else object : RelaySocket by RefusingRelaySocket(4401) {
+                        override fun send(message: RelaySocketMessage) {
+                            sent.add((message as RelaySocketMessage.Text).text)
+                        }
+                        override suspend fun receive(): RelaySocketMessage {
+                            delay(200)
+                            throw RelaySocketClosedException(4401)
+                        }
+                    }
+                },
+            ),
+            timing = RemoteChannel.Timing(attemptMs = 500, tokenMs = 5_000, reconnectingMs = 450, backoffMs = 5_000),
+            nowMonotonicMs = { testScheduler.currentTime },
+            dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        try {
+            channel.start()
+            withTimeout(1_000) { channel.connectionState.first { it is ConnectionState.Online } }
+            host.close()
+            withTimeout(1_000) { channel.connectionState.first { it is ConnectionState.Reconnecting } }
+            delay(1_000)
+            assertTrue(channel.connectionState.value is ConnectionState.Reconnecting)
+            first.complete("old")
+            delay(1_200)
+            assertTrue(channel.connectionState.value is ConnectionState.Reconnecting)
+            fresh.complete("new")
+            val failed = withTimeout(300) { channel.connectionState.first { it is ConnectionState.Failed } }
+            assertEquals(RelayProblem.WRONG_ACCOUNT, (failed as ConnectionState.Failed).problem)
+            assertEquals(listOf(null, null, "old"), asked)
+            assertEquals(listOf(Relay.connectMessage("old"), Relay.connectMessage("new")), sent)
+        } finally {
+            channel.stop()
+        }
+    }
 
     @Test
     fun `RemoteChannel decouples tokenMs and welcomeMs from attemptMs and classifies token timeout accurately`() = runBlocking {

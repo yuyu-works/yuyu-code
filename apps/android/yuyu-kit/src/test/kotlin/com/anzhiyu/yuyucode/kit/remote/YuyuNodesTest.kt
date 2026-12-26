@@ -247,6 +247,46 @@ class YuyuNodesTest {
     }
 
     @Test
+    fun `a pending dial checks the current grant pin and sponsor switch before opening`() = withCloud { cloud ->
+        val service = cloud.service
+        service.hostRegions(HOST, message("relay.regions", response, listOf("main", "jp-1")))
+        service.hostSponsors(HOST, sponsorsMessage)
+        val node = cloud.endpoints().first { it.isSponsor }
+        service.setForeground(false)
+        cloud.clock.addAndGet(7_200_000L)
+        val pending = service.rankedEndpoints(
+            HOST, HostRelay(id = "a".repeat(26), urls = listOf(main)), includeOfficial = true, awaitingToken = true,
+        ).first { it.origin == node.origin }
+        assertTrue(pending.isSponsor)
+        assertNull(pending.token)
+        assertNull(service.authorizedForDial(pending))
+        service.token()
+        assertEquals(node.token, service.authorizedForDial(pending)?.token)
+        val sent = mutableListOf<String>()
+        var enabled = true
+        val access = RemoteChannel.RelayAccess(
+            main = main,
+            regions = service,
+            token = { "account" },
+            allowed = { enabled },
+            open = { _, _ -> RefusingSocket(4404, sent) },
+        )
+        suspend fun tryNode(endpoint: RelayEndpoint, duringLookup: suspend () -> Unit = {}) {
+            access.copy(token = { duringLookup(); "account" }).dial(
+                id = "a".repeat(26), timeoutMs = 2_000, tokenTimeoutMs = 2_000,
+                plan = { listOf(endpoint) to RelayRoutingMode.AUTO },
+            )
+        }
+        tryNode(node.copy(token = "expired"))
+        assertEquals(listOf(Relay.connectMessage(node.token)), sent)
+        sent.clear()
+        tryNode(node.copy(pin = "different"))
+        tryNode(node) { service.setOfficialOnly(true) }
+        tryNode(RelayEndpoint(main)) { enabled = false }
+        assertTrue(sent.isEmpty())
+    }
+
+    @Test
     fun `leaves sponsor nodes out when only official ones may be used`() = withCloud { cloud ->
         val service = cloud.service
         service.hostRegions(HOST, message("relay.regions", response, listOf("main", "jp-1")))
@@ -532,7 +572,7 @@ class YuyuNodesTest {
             .filter { it.isSponsor }.sortedBy { it.origin == f.ordinary }.map { it.copy(tier = 0) }
         val opened = CopyOnWriteArrayList<String>()
         RelayDial.dial(
-            relays = relays, id = host.id, token = f.mainToken, timeoutMs = 2_000,
+            relays = relays, id = host.id, token = { f.mainToken }, timeoutMs = 2_000,
             mode = RelayRoutingMode.PRIORITY,
             open = { url, _ ->
                 opened.add(url.substringAfter("//").substringBefore("/"))
@@ -561,7 +601,7 @@ class YuyuNodesTest {
                 RelayEndpoint(origin = "https://jp-1.example.com", tier = 0),
             ),
             id = "a".repeat(26),
-            token = "kr1.account",
+            token = { "kr1.account" },
             timeoutMs = 2_000,
             mode = RelayRoutingMode.PRIORITY,
             open = { url, _ ->
@@ -583,7 +623,7 @@ class YuyuNodesTest {
                     near.copy(isWorthMoving = true),
                 ),
                 id = "a".repeat(26),
-                token = "kr1.account",
+                token = { "kr1.account" },
                 timeoutMs = 2_000,
                 mode = RelayRoutingMode.PRIORITY,
                 open = { url, _ ->
@@ -616,7 +656,7 @@ class YuyuNodesTest {
                 val result = RelayDial.dial(
                     relays = relays,
                     id = host.id,
-                    token = "kr1.account",
+                    token = { "kr1.account" },
                     timeoutMs = 5_000,
                     tierStaggerMs = 4_000,
                     mode = RelayRoutingMode.PRIORITY,
@@ -696,7 +736,7 @@ class YuyuNodesTest {
             val result = RelayDial.dial(
                 relays = listOf(RelayEndpoint(origin = "https://node.example.com", token = nodeToken("jp-1"))),
                 id = "a".repeat(26),
-                token = "kr1.account",
+                token = { "kr1.account" },
                 timeoutMs = 2_000,
                 open = { _, _ -> RefusingSocket(code, sent) },
                 attempted = { _, attempt -> seen.add(attempt) },

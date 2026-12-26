@@ -3,13 +3,18 @@ package com.anzhiyu.yuyucode.kit.remote
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** 中继错峰并发拨号的结果。 */
 sealed class RelayDialResult {
@@ -45,6 +50,170 @@ enum class RelayAttempt {
 
     /** A listed node did not take the token made for it. */
     REFUSED_NODE_TOKEN,
+}
+
+/** A dial and its retry have one deadline. Only time spent asking for a credential pauses it. */
+internal class RelayTokenWait(val nowMs: () -> Long = { System.nanoTime() / 1_000_000L }) {
+    private val start = nowMs()
+    private var pausedAt = 0L
+    private var elapsed = 0L
+    private var resumed: CompletableDeferred<Unit>? = null
+
+    val waiting: Boolean get() = synchronized(this) { resumed != null }
+
+    fun update(waiting: Boolean) {
+        val signal = synchronized(this) {
+            if (waiting) {
+                if (resumed != null) return
+                pausedAt = nowMs()
+                resumed = CompletableDeferred()
+                return
+            }
+            val pending = resumed ?: return
+            elapsed += nowMs() - pausedAt
+            resumed = null
+            pending
+        }
+        signal.complete(Unit)
+    }
+
+    fun remainingMs(limit: Long): Long = synchronized(this) {
+        val now = if (resumed == null) nowMs() else pausedAt
+        limit - (now - start - elapsed)
+    }
+
+    suspend fun awaitTimeout(limit: Long) {
+        while (true) {
+            val pending = synchronized(this) { resumed }
+            if (pending != null) {
+                pending.await()
+                continue
+            }
+            val left = remainingMs(limit)
+            if (left <= 0) return
+            delay(left)
+        }
+    }
+}
+
+/** The attempts in a race share even a missing answer and are cancelled together. */
+internal class DialToken(
+    val clock: RelayTokenWait,
+    private val timeoutMs: Long,
+    private val waiting: (Boolean) -> Unit,
+    private val fetch: suspend () -> String?,
+) {
+    private val started = AtomicBoolean()
+    private val answer = CompletableDeferred<String?>()
+    @Volatile private var waitedTogether = false
+    private var receivedAt = 0L
+    var given: String? = null
+        private set
+    var timedOut = false
+        private set
+
+    suspend fun value(): String? {
+        currentCoroutineContext().ensureActive()
+        if (!started.compareAndSet(false, true)) {
+            if (!answer.isCompleted) waitedTogether = true
+            return answer.await()
+        }
+        clock.update(true)
+        waiting(true)
+        try {
+            // The service can still be working for another channel. A winner never waits for it.
+            val lookup = CoroutineScope(currentCoroutineContext().minusKey(Job))
+            suspend fun request() = lookup.async(start = CoroutineStart.UNDISPATCHED) { fetch() }.await()
+            try {
+                given = if (timeoutMs > 0) {
+                    var completed = false
+                    val result = withTimeoutOrNull(timeoutMs) { request().also { completed = true } }
+                    timedOut = !completed
+                    result
+                } else {
+                    request()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                given = null
+            } finally {
+                lookup.cancel()
+            }
+            return given
+        } finally {
+            receivedAt = clock.nowMs()
+            clock.update(false)
+            waiting(false)
+            answer.complete(given)
+        }
+    }
+
+    suspend fun delaySponsor(scheduled: Long, mixed: Boolean, needsGrant: Boolean) {
+        val from = when {
+            receivedAt > scheduled && (needsGrant || waitedTogether) -> receivedAt
+            mixed -> maxOf(receivedAt, scheduled)
+            else -> return
+        }
+        delay(from + Relay.SPONSOR_START_DELAY_MS - clock.nowMs())
+    }
+}
+
+internal data class RelayDialOutcome(
+    val result: RelayDialResult,
+    val endpoints: List<RelayEndpoint>,
+    val hadToken: Boolean,
+    val tokenTimedOut: Boolean,
+)
+
+internal val RemoteChannel.RelayAccess.canUseOfficial: Boolean get() = allowed() && isSignedIn()
+
+/** Renew once on an official refusal. A renewal can change the allowed nodes and their grants. */
+internal suspend fun RemoteChannel.RelayAccess.dial(
+    id: String,
+    timeoutMs: Long,
+    tokenTimeoutMs: Long,
+    plan: suspend () -> Pair<List<RelayEndpoint>, RelayRoutingMode>,
+    clock: RelayTokenWait = RelayTokenWait(),
+    waiting: (Boolean) -> Unit = {},
+    tierStaggerMs: Long = Relay.PRIORITY_TIER_STAGGER_MS,
+    isCoolingDown: (String) -> Boolean = { false },
+    attempted: (String, RelayAttempt, Boolean) -> Unit = { _, _, _ -> },
+): RelayDialOutcome {
+    fun credential(refused: String?) = DialToken(clock, tokenTimeoutMs, waiting) {
+        if (canUseOfficial) token(refused) else null
+    }
+    var shared = credential(null)
+    var refreshed = false
+    while (true) {
+        currentCoroutineContext().ensureActive()
+        val (endpoints, mode) = plan()
+        val result = RelayDial.dial(
+            relays = endpoints, id = id, shared = shared, timeoutMs = timeoutMs,
+            staggerMs = staggerMs, mode = mode, tierStaggerMs = tierStaggerMs,
+            isCoolingDown = isCoolingDown, allowed = { canUseOfficial }, regions = regions, open = open,
+            attempted = { origin, attempt -> attempted(origin, attempt, endpoints.any { it.origin == origin && it.sendsToken }) },
+        )
+        val refused = result is RelayDialResult.Forbidden ||
+            (result is RelayDialResult.Refused && result.refusal == RelayRefusal.UNAUTHORIZED)
+        val current = shared.given
+        if (refused && !refreshed && current != null && canUseOfficial) {
+            val renewal = credential(current)
+            val fresh = renewal.value()
+            if (fresh != null && fresh != current) {
+                shared = renewal
+                refreshed = true
+                continue
+            }
+        }
+        if (result is RelayDialResult.Joined && endpoints.any { it.origin == result.relay && it.sendsToken } &&
+            regions?.isBarred(result.relay) == true
+        ) {
+            result.socket.close()
+            continue
+        }
+        return RelayDialOutcome(result, endpoints, current != null, shared.timedOut)
+    }
 }
 
 /**
@@ -94,16 +263,36 @@ object RelayDial {
     suspend fun dial(
         relays: List<RelayEndpoint>,
         id: String,
-        token: String?,
+        token: suspend () -> String?,
         timeoutMs: Long,
         staggerMs: Long = Relay.STAGGER_MS,
         mode: RelayRoutingMode = RelayRoutingMode.AUTO,
         tierStaggerMs: Long = Relay.PRIORITY_TIER_STAGGER_MS,
         isCoolingDown: (origin: String) -> Boolean = { false },
+        tokenTimeoutMs: Long = 15_000L,
+        nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
         open: (url: String, pin: String?) -> RelaySocket = { url, pin -> OkHttpRelaySocket(url, pin) },
         attempted: (origin: String, attempt: RelayAttempt) -> Unit = { _, _ -> },
+    ): RelayDialResult = dial(
+        relays, id, DialToken(RelayTokenWait(nowMs), tokenTimeoutMs, {}, token), timeoutMs,
+        staggerMs, mode, tierStaggerMs, isCoolingDown, { true }, null, open, attempted,
+    )
+
+    internal suspend fun dial(
+        relays: List<RelayEndpoint>,
+        id: String,
+        shared: DialToken,
+        timeoutMs: Long,
+        staggerMs: Long,
+        mode: RelayRoutingMode,
+        tierStaggerMs: Long,
+        isCoolingDown: (String) -> Boolean,
+        allowed: () -> Boolean,
+        regions: RelayRegionService?,
+        open: (String, String?) -> RelaySocket,
+        attempted: (String, RelayAttempt) -> Unit,
     ): RelayDialResult {
-        if (relays.isEmpty()) return RelayDialResult.Unreachable
+        if (relays.isEmpty() || shared.clock.remainingMs(timeoutMs) <= 0) return RelayDialResult.Unreachable
 
         val priorityTiers: List<List<RelayEndpoint>>? = if (mode == RelayRoutingMode.PRIORITY) {
             buildPriorityTiers(relays, isCoolingDown)
@@ -144,13 +333,50 @@ object RelayDial {
                     return RelayDialResult.Unreachable
                 }
 
-                fun launchAttempt(endpoint: RelayEndpoint, tierIndex: Int = -1, delayMs: Long = 0): Job = launch {
-                    if (delayMs > 0) delay(delayMs)
+                fun launchAttempt(
+                    endpoint: RelayEndpoint,
+                    tierIndex: Int = -1,
+                    mixed: Boolean = false,
+                    scheduled: Long = shared.clock.nowMs(),
+                ): Job = launch {
                     val relayOrigin = endpoint.origin
+                    fun skip() {
+                        events.trySend(DialEvent.Settled(null, sendsToken = endpoint.sendsToken, tierIndex = tierIndex))
+                    }
+                    val nodeToken: String?
+                    val credential: String?
+                    if (endpoint.sendsToken) {
+                        if (!allowed()) return@launch skip()
+                        val token = try {
+                            shared.value() ?: return@launch skip()
+                        } catch (e: CancellationException) {
+                            currentCoroutineContext().ensureActive()
+                            // The provider itself cancelled. Do not turn that into a dial timeout.
+                            events.close(e)
+                            throw e
+                        }
+                        if (endpoint.startsLate) {
+                            shared.delaySponsor(scheduled, mixed, needsGrant = regions != null && endpoint.token == null)
+                        }
+                        currentCoroutineContext().ensureActive()
+                        if (!allowed()) return@launch skip()
+                        val current = if (regions != null) {
+                            regions.authorizedForDial(endpoint) ?: return@launch skip()
+                        } else {
+                            endpoint
+                        }
+                        currentCoroutineContext().ensureActive()
+                        if (!allowed()) return@launch skip()
+                        nodeToken = current.token
+                        credential = nodeToken ?: token
+                    } else {
+                        nodeToken = null
+                        credential = null
+                    }
 
                     /** What a node says of its own token says nothing of the account or the host. */
                     fun answered(refusal: RelayRefusal): RelayRefusal {
-                        val nodeRefused = endpoint.token != null &&
+                        val nodeRefused = nodeToken != null &&
                             (refusal == RelayRefusal.UNAUTHORIZED || refusal == RelayRefusal.FORBIDDEN)
                         attempted(relayOrigin, if (nodeRefused) RelayAttempt.REFUSED_NODE_TOKEN else RelayAttempt.ANSWERED)
                         return if (nodeRefused) RelayRefusal.OFFLINE else refusal
@@ -159,6 +385,8 @@ object RelayDial {
                     val socket = if (url != null) {
                         try {
                             open(url, endpoint.pin)
+                        } catch (e: CancellationException) {
+                            throw e
                         } catch (_: Throwable) {
                             null
                         }
@@ -175,8 +403,11 @@ object RelayDial {
                         socket.open()
                         currentCoroutineContext().ensureActive()
                         // Security invariant: NEVER send Kettu tokens to self-hosted relays (`sendsToken == false`).
-                        val effectiveToken = if (endpoint.sendsToken) endpoint.token ?: token else null
-                        socket.send(RelaySocketMessage.Text(Relay.connectMessage(effectiveToken)))
+                        if (endpoint.sendsToken && (!allowed() || regions?.isBarred(relayOrigin) == true)) {
+                            socket.close()
+                            return@launch skip()
+                        }
+                        socket.send(RelaySocketMessage.Text(Relay.connectMessage(credential)))
                     } catch (e: CancellationException) {
                         socket.close()
                         throw e
@@ -280,9 +511,9 @@ object RelayDial {
                     frontierTierIdx = tierIdx
                     frontierRemaining = tierEndpoints.size
                     val hasEarlyStart = tierEndpoints.any { !it.startsLate }
+                    val scheduled = shared.clock.nowMs()
                     for (endpoint in tierEndpoints) {
-                        val wait = if (endpoint.startsLate && hasEarlyStart) Relay.SPONSOR_START_DELAY_MS else 0
-                        jobs.add(launchAttempt(endpoint, tierIndex = tierIdx, delayMs = wait))
+                        jobs.add(launchAttempt(endpoint, tierIndex = tierIdx, mixed = hasEarlyStart, scheduled = scheduled))
                     }
                     if (nextTierIdx < tiers.size) {
                         jobs.add(launch {
@@ -293,7 +524,7 @@ object RelayDial {
                 }
 
                 jobs.add(launch {
-                    delay(timeoutMs)
+                    shared.clock.awaitTimeout(timeoutMs)
                     events.trySend(DialEvent.Timeout)
                 })
                 if (priorityTiers != null) {

@@ -1538,7 +1538,7 @@ class AccountPairing(
                 val result = RelayDial.dial(
                     relays = listOf(endpoint),
                     id = id,
-                    token = null,
+                    token = { null },
                     timeoutMs = timeoutMs,
                     staggerMs = staggerMs,
                     open = open,
@@ -1613,7 +1613,7 @@ class AccountPairing(
                 suspend fun dialWith(relays: List<RelayEndpoint>, token: String) = RelayDial.dial(
                     relays = relays,
                     id = id,
-                    token = token,
+                    token = { token },
                     timeoutMs = timeoutMs,
                     staggerMs = relayAccess.staggerMs,
                     open = relayAccess.open,
