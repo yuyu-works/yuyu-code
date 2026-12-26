@@ -247,6 +247,7 @@ private data class SavedBotAccess(
     val grants: List<BotGrant>,
     val level: BotGrantLevel,
     val pending: List<BotGrant>,
+    val awaitingFullChat: Boolean = false,
 )
 
 private class BotAccessDraft(
@@ -265,20 +266,24 @@ private class BotAccessDraft(
 // Save choices only. A restored form must earn each Full grant again, even on the same computer.
 private fun botAccessSaver(homeId: String?) = Saver<BotAccessDraft, String>(
     save = { draft ->
-        val level = if (draft.confirmFullChatLevel.value) BotGrantLevel.FULL else draft.defaultChatLevel.value
         val pending = draft.pendingFullGrants.value.filter { it.hostId == homeId }.map { it.grant }
-        YuyuJson.encodeToString(SavedBotAccess(homeId, draft.grants.value, level, pending))
+        YuyuJson.encodeToString(
+            SavedBotAccess(
+                homeId, draft.grants.value, draft.defaultChatLevel.value, pending,
+                awaitingFullChat = draft.confirmFullChatLevel.value && draft.confirmFullChatLevelHostId.value == homeId,
+            ),
+        )
     },
     restore = { encoded ->
         val saved = runCatching { YuyuJson.decodeFromString<SavedBotAccess>(encoded) }.getOrNull()
         if (saved == null || homeId == null || saved.homeId != homeId) {
-            BotAccessDraft(emptyList(), BotGrantLevel.COMMANDS)
+            BotAccessDraft(emptyList(), BotGrantLevel.READ)
         } else {
             val (full, other) = saved.grants.partition { it.isFullAccess }
-            val askChat = saved.level == BotGrantLevel.FULL
+            val askChat = saved.awaitingFullChat || saved.level == BotGrantLevel.FULL
             BotAccessDraft(
                 initialGrants = other,
-                level = if (askChat) BotGrantLevel.COMMANDS else saved.level,
+                level = BotGrantLevel.minLevel(saved.level, BotGrantLevel.COMMANDS),
                 fullChatHost = homeId.takeIf { askChat },
                 pending = BotGrant.merging(full, saved.pending).map { PendingFullGrant(it, homeId) },
             )

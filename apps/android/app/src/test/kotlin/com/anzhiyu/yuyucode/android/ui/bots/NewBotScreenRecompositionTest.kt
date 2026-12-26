@@ -18,6 +18,7 @@ import com.anzhiyu.yuyucode.android.ui.requests.BotGrantLookup
 import com.anzhiyu.yuyucode.android.ui.requests.formatBotGrantDialogTarget
 import com.anzhiyu.yuyucode.android.ui.requests.resolveBotGrantDisplay
 import com.anzhiyu.yuyucode.kit.model.BotChangeEntry
+import com.anzhiyu.yuyucode.kit.model.BotDraft
 import com.anzhiyu.yuyucode.kit.model.BotGrant
 import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
 import com.anzhiyu.yuyucode.kit.model.BotHostTarget
@@ -223,6 +224,35 @@ class NewBotScreenRecompositionTest {
             assertEquals("host-b", homeSel!!.selectedHostId)
             assertNull(homeSel!!.homeSwitchedNotice)
         }
+
+    @Test
+    fun cancelledFullPromptPreservesChatLevel() = runCompositionTest { setContent, recompose ->
+        val levels = listOf(BotGrantLevel.READ, BotGrantLevel.WRITE)
+        val restored = levels.map { level ->
+            var registry = SaveableStateRegistry(null) { true }
+            lateinit var access: NewBotFullAccessState
+            val form: @Composable () -> Unit = {
+                CompositionLocalProvider(LocalSaveableStateRegistry provides registry) {
+                    access = rememberNewBotFullAccessState("form", "a", emptyList(), BotGrantLevel.COMMANDS)
+                }
+            }
+            setContent(form)
+            access.setChatLevel(level)
+            access.confirmFullChatLevelPrompt()
+            recompose()
+            val saved = registry.performSave()
+            setContent {}
+            registry = SaveableStateRegistry(saved) { true }
+            setContent(form)
+            assertTrue(access.confirmFullChatLevel)
+            access.dismissFullChatLevel()
+            recompose()
+            val draft = BotDraft(name = "Bot", chatLevel = access.defaultChatLevel)
+            setContent {}
+            draft.chatLevel
+        }
+        assertEquals(levels, restored)
+    }
 
     @Test
     fun restoredHomeRequiresFreshFullAccess() = runCompositionTest { setContent, recompose ->
