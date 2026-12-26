@@ -463,7 +463,8 @@ class RemoteChannel private constructor(
 
     // 状态机内部字段（全部由 `lock` 保护，绝不在持锁期间执行网络挂起）
     private var cachedOwnDeviceId: String? = null
-    private var cellularOnly: Boolean = false
+    // Restored and freshly paired channels start on the same network, before their first callback.
+    private var cellularOnly: Boolean = relay?.regions?.cellularOnly == true
     private var fastProbeActive: Boolean = false
     private var runnerJob: Job? = null
     private var regionWatchJob: Job? = null
@@ -700,6 +701,7 @@ class RemoteChannel private constructor(
         nowMonotonicMs: () -> Long = { System.nanoTime() / 1_000_000L },
         nowWallMs: () -> Long = System::currentTimeMillis,
         peers: P2PPeerSystem? = null,
+        dispatcher: CoroutineDispatcher = Dispatchers.Default,
         connect: suspend (DirectAddress) -> Transport = { TcpTransport.connect(it) },
     ) : this(
         initialHost = KnownHost(
@@ -722,6 +724,7 @@ class RemoteChannel private constructor(
         nowMonotonicMs = nowMonotonicMs,
         nowWallMs = nowWallMs,
         peers = peers,
+        dispatcher = dispatcher,
         connect = connect,
     )
 
@@ -1140,7 +1143,6 @@ class RemoteChannel private constructor(
     fun setCellularOnly(cellularOnly: Boolean) {
         synchronized(lock) {
             this.cellularOnly = cellularOnly
-            relay?.regions?.cellularOnly = cellularOnly
         }
     }
 
@@ -1154,7 +1156,6 @@ class RemoteChannel private constructor(
         val asidesToVerify: List<AsideConnection> = synchronized(lock) {
             if (cellularOnly != null) {
                 this.cellularOnly = cellularOnly
-                relay?.regions?.cellularOnly = cellularOnly
             }
             if (stopped || ended) return
             giveUpComparisonLocked()

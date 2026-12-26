@@ -24,6 +24,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.random.Random
@@ -206,6 +207,46 @@ class PathMovesTest {
         delay(1_000)
         assertEquals(there.name, path())
         assertEquals(sent, there.pads.size)
+    }
+
+    @Test
+    fun `a freshly paired channel on cellular compares without padded pings`() = onTestClock {
+        trials = true
+        lan.ms = 250
+        val faster = Line("forwarded", 30)
+        val other = DirectAddress("192.0.2.9", 4545)
+        val addresses = listOf(ADDRESS, other)
+        val secret = ByteArray(32) { 9 }
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val regions = RelayRegionService(
+            accessToken = { null }, exchangeRelayToken = { error("No account") }, dispatcher = dispatcher,
+        )
+        regions.cellularOnly = true
+        channel = RemoteChannel(
+            pairingCode = PairingCode.create(hostKey.publicKey, secret, listOf(ADDRESS)),
+            device = PairingDevice("Phone", "Test"),
+            clientProvider = { peer.testClient },
+            deviceKey = { deviceKey },
+            relay = RemoteChannel.RelayAccess(token = { null }, regions = regions),
+            nowMonotonicMs = { testScheduler.currentTime },
+            dispatcher = dispatcher,
+            connect = { address ->
+                if (address == ADDRESS) serve(lan, null, addresses, secret) else serve(faster, null, addresses)
+            },
+        )
+        val dir = Files.createTempDirectory("paired-channel").toFile()
+        try {
+            channel.pair()
+            channel.commitPairing(KnownHostStore(dir.resolve("hosts.json")), null)
+            channel.comparePaths()
+            until { channel.reachState.value == HostReach.Direct(other) }
+            assertTrue(faster.pads.isEmpty())
+            assertTrue(lan.pads.isEmpty())
+        } finally {
+            channel.stop()
+            regions.close()
+            dir.deleteRecursively()
+        }
     }
 
     @Test
@@ -937,7 +978,12 @@ class PathMovesTest {
     }
 
     /** The computer takes a connection that comes by [line]. Gives the device's end of it. */
-    private fun TestScope.serve(line: Line, relay: HostRelay, addresses: List<DirectAddress>): MemoryTransport {
+    private fun TestScope.serve(
+        line: Line,
+        relay: HostRelay?,
+        addresses: List<DirectAddress>,
+        psk: ByteArray? = null,
+    ): MemoryTransport {
         val (device, end) = MemoryTransport.pair()
         line.dials += 1
         line.end = end
@@ -946,7 +992,7 @@ class PathMovesTest {
                 val far = object : Transport by end {
                     override suspend fun receive(): ByteArray = end.receive().also { delay(line.takes()) }
                 }
-                val wire = peer.acceptHostHandshake(far, hostKey)
+                val wire = peer.acceptHostHandshake(far, hostKey, psk)
                 suspend fun next(): JsonElement? = (wire.open(end.receive()) as? NoiseChannel.Message.Json)?.value
 
                 val outbox = Channel<NoiseChannel.Message>(Channel.UNLIMITED)
@@ -997,8 +1043,11 @@ class PathMovesTest {
                     if (standby) add(STANDBY_FEATURE)
                 }
                 val welcome = peer.welcomeJson(resumedRequest = resumed, features = features, addresses = addresses)
-                val named = Json.encodeToJsonElement(HostRelay.serializer(), relay)
-                say(NoiseChannel.Message.Json(JsonObject(welcome + ("relay" to named))))
+                val reply = if (relay == null) welcome else {
+                    val named = Json.encodeToJsonElement(HostRelay.serializer(), relay)
+                    JsonObject(welcome + ("relay" to named))
+                }
+                say(NoiseChannel.Message.Json(reply))
                 val connectedAt = currentTime
                 // A stream at the offered rate, limited by the link, on the test clock.
                 if (line.capacity > 0) launch {

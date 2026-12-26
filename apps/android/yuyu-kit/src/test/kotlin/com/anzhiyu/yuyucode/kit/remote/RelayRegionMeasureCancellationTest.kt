@@ -44,6 +44,50 @@ class RelayRegionMeasureCancellationTest {
     }
 
     @Test
+    fun `without a host only the first pass runs until a noncellular network is known`() = runTest {
+        val signed = signRegionList(1, """[
+            {"id":"near","name":"Near","url":"https://near.relay.test","group":"community","state":"active"}
+        ]""")
+        var count = 0
+        val service = RelayRegionService(
+            main = "https://main.relay.test", keys = testKeys,
+            accessToken = { "oauth" },
+            exchangeRelayToken = { RelayToken("kr1.tok", Long.MAX_VALUE, nodeTokens = nodeTokens(listOf("near"))) },
+            fetcher = AccountHttpFetcher { req ->
+                when {
+                    req.url.endsWith(Relay.INFO_PATH) ->
+                        AccountHttpResponse(200, """{"relay":"yuyu","features":["relay-tokens","regions"]}""".toByteArray())
+                    req.url.endsWith(Relay.REGIONS_PATH) -> AccountHttpResponse(200, signed.toJson().toString().toByteArray())
+                    else -> AccountHttpResponse(204, ByteArray(0))
+                }
+            },
+            pinger = { count++; 40 },
+            dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        try {
+            service.setActive(true)
+            service.setForeground(true)
+            runCurrent()
+            val first = count
+            assertTrue(first > 0)
+            advanceTimeBy(5_000)
+            assertEquals(first, count)
+            service.cellularOnly = true
+            service.measureAll()
+            runCurrent()
+            val cellular = count
+            assertTrue(cellular > first)
+            advanceTimeBy(5_000)
+            assertEquals(cellular, count)
+            service.cellularOnly = false
+            advanceTimeBy(5_000)
+            assertEquals(cellular + PathTimes.WAITS_LEAST, count)
+        } finally {
+            service.close()
+        }
+    }
+
+    @Test
     fun `relay prefer puts the steady node first after the foreground samples arrive`() = runTest {
         val dir = Files.createTempDirectory("yuyu-waits").toFile()
         val signed = signRegionList(1, """[
@@ -74,6 +118,7 @@ class RelayRegionMeasureCancellationTest {
             dispatcher = StandardTestDispatcher(testScheduler),
         )
         try {
+            service.cellularOnly = false
             service.setActive(true)
             service.setForeground(true)
             runCurrent()
