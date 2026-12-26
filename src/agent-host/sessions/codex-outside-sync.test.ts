@@ -682,6 +682,8 @@ describe('manual history reload', () => {
               uri: null,
               size: 3,
               mimeType: 'image/png',
+              thumb: null,
+              blob: null,
             },
           },
         },
