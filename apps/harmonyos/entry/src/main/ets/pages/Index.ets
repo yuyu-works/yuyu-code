@@ -245,6 +245,7 @@ import { copyPlainText } from '../components/BotV2Parts';
 import { yuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
 import { TeamPage } from './TeamPage';
 import { TeamUnsupportedPage } from './TeamUnsupportedPage';
+import { SUBSCRIPTION_DATES } from '../state/UsageSubscriptions';
 import { UsageTabView } from './UsageTabView';
 import { GlobalSearchPage } from './GlobalSearchPage';
 import { marketLinkNotice } from '../yuyu/YuyuMarketText';
@@ -300,6 +301,7 @@ type NavRouteKind =
   | 'host_roles'
   | 'host_agents'
   | 'host_agent_detail'
+  | 'host_agent_limits'
   | 'host_harnesses'
   | 'host_general'
   | 'host_sharing'
@@ -1776,7 +1778,11 @@ struct Index {
     };
     this.themeEventUnsub = this.store.onHostEvent((hostId: string, ev: HostWireEvent): void => {
       themeStore.handleHostWireEvent(this.store, hostId, ev.type, ev.raw);
-      notificationController.handleHostSoundEvent(ev.type, ev.raw);
+      notificationController.handleHostSoundEvent(ev.type, ev.raw, SUBSCRIPTION_DATES && ev.type === 'host:attention' ? {
+        hostId, hostName: this.store.hostById(hostId)?.name ?? '', agents: this.store.hostRichAgents(hostId),
+        choices: this.store.hostNotificationsByHost[hostId]?.choices,
+        language: this.strings().language,
+      } : undefined);
     });
     this.store.onNotificationStateChanged = (
       items: NeedItem[],
@@ -2350,6 +2356,10 @@ struct Index {
       return;
     }
     if (link.kind === 'usage') {
+      if (SUBSCRIPTION_DATES && link.hostId && link.agentId && this.store.hostById(link.hostId)) {
+        this.openHostAgentDetail(link.hostId, link.agentId);
+        return;
+      }
       if (link.hostId !== undefined && link.hostId.length > 0) {
         this.switchToUsageForHost(link.hostId);
       } else {
@@ -2907,6 +2917,9 @@ struct Index {
       });
     } else if (route.kind === 'host_agent_detail') {
       HostAgentDetailPage({
+        onOpenLimits: (hostId: string, agentId: string): void =>
+          this.pushRoute({ id: this.nextRouteId(), kind: 'host_agent_limits', hostId, agentId }),
+        onOpenAgent: (agentId: string): void => this.openHostAgentDetail(route.hostId ?? '', agentId),
         store: this.store,
         hostId: route.hostId ?? '',
         agentId: route.agentId ?? '',
@@ -2914,6 +2927,14 @@ struct Index {
         isDark: this.isDark(),
         strings: this.strings(),
         onBack: (): void => { this.popRoute(); },
+      });
+    } else if (route.kind === 'host_agent_limits') {
+      UsageTabView({
+        store: this.store, palette: this.palette(), strings: this.strings(),
+        originHost: route.hostId ?? '', originAgent: route.agentId ?? '',
+        onBack: (): void => { this.popRoute(); },
+        onOpenAgent: (hostId: string, agentId: string): void => this.openHostAgentDetail(hostId, agentId),
+        onShowUsage: (hostId: string): void => this.switchToUsageForHost(hostId),
       });
     } else if (route.kind === 'host_harnesses') {
       HostHarnessesPage({

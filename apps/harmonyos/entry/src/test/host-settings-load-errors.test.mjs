@@ -16,6 +16,7 @@ import * as providersProtocol from '../main/ets/state/ProvidersProtocol.ts';
 import * as sshVaultEdits from '../main/ets/state/SshVaultEdits.ts';
 import * as sshVaultProtocol from '../main/ets/state/SshVaultProtocol.ts';
 import * as serverCopy from '../main/ets/yuyu/YuyuServerCopy.ts';
+import { subscriptionExpiryTitle } from '../main/ets/yuyu/YuyuSoundText.ts';
 import * as sshText from '../main/ets/yuyu/YuyuSshText.ts';
 import { yuyuUiCopy } from '../main/ets/yuyu/YuyuUiCopy.ts';
 import { openApp } from './app-store.mjs';
@@ -31,6 +32,7 @@ afterEach(async () => {
 });
 
 const parts = {
+  SUBSCRIPTION_DATES: false, subscriptionExpiryTitle,
   isUnsentHostRequest,
   ...kit,
   ...serverCopy,
@@ -1750,4 +1752,33 @@ test('ModelProvidersPage refreshes clean detail drafts when endpoints change bef
     'reconnect reload must update untouched endpointResponses to the new server value',
   );
   assert.equal(page.apiKeyDraft, '');
+});
+
+test('subscription expiry is gated, follows the host and rolls back on disconnect before a retry', async () => {
+  const Page = load('pages/HostNotificationsSettingsPage.ets', { ...parts, SUBSCRIPTION_DATES: true })
+    .HostNotificationsSettingsPage;
+  const state = { ...NOTIF_STATE, choices: { ...NOTIF_STATE.choices, subscriptionExpiry: false } };
+  const mac = paired({ 'notifications.get': state });
+  assert.doesNotMatch(textOn(await openPage(HostNotificationsSettingsPage, mac)), /Subscription expiry/);
+  const older = paired({ 'notifications.get': NOTIF_STATE });
+  assert.doesNotMatch(textOn(await openPage(Page, older)), /Subscription expiry/);
+  const page = await openPage(Page, mac);
+  assert.match(textOn(page), /Plan limits Subscription expiry/);
+  const toggle = () => all(page, 'Toggle').find(row => row.accessibilityText[0] === 'Subscription expiry');
+  const writes = [];
+  mac.handlers['notifications.set'] = ({ choices }) => {
+    writes.push(choices);
+    return { ...state, choices: { ...state.choices, ...choices } };
+  };
+  mac.setOnline(false);
+  toggle().onChange[0](true);
+  await settled();
+  assert.deepEqual(writes, []);
+  mac.setOnline(true);
+  toggle().onChange[0](true);
+  await settled();
+  assert.deepEqual(writes, [{ subscriptionExpiry: true }]);
+  assert.equal(mac.store.hostNotificationsByHost.h1.choices.subscriptionExpiry, true);
+  assert.equal(mac.store.hostNotificationsByHost.h1.choices.planLimits, false);
+  assert.match(textOn(await openPage(Page, mac, 'zh-CN')), /套餐限额提醒 订阅到期/);
 });

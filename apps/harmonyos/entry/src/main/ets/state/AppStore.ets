@@ -1922,7 +1922,8 @@ export class AppStore implements BotGrantLabelStore {
     limitsFeed.open(this.allUsageHosts(), this.usageHosts().map((host: UsageHost): string => host.id));
   }
 
-  closeUsage(): void { this.usageFeed?.close(); this.usageLimitsFeed?.close(); }
+  waitForUsageAgents(hostId: string): Promise<void> { return this.ensureUsageLimitsFeed().waitForAgents(hostId); }
+  closeUsage(): void { this.usageFeed?.close(); this.usageLimitsFeed?.close(); this.usageHostId = undefined; }
   updateUsageHosts(): void {
     this.usageFeed?.updateHosts(this.usageHosts(), this.allUsageHosts());
     this.usageLimitsFeed?.updateHosts(this.allUsageHosts(), this.usageHosts().map((host: UsageHost): string => host.id));
@@ -14863,8 +14864,8 @@ export class AppStore implements BotGrantLabelStore {
   // Per-host Notification Choices
   hostNotificationsEnabled(hostId: string): boolean | undefined {
     const choices = this.hostNotificationsByHost[hostId]?.choices;
-    if (choices === undefined || offeredNotificationKinds(choices).length === 0) return undefined;
-    return enabledNotificationKinds(choices).length > 0;
+    if (choices === undefined || offeredNotificationKinds(choices, SUBSCRIPTION_DATES).length === 0) return undefined;
+    return enabledNotificationKinds(choices, SUBSCRIPTION_DATES).length > 0;
   }
 
   // Keep every account's choices under the pairing so forgetting it removes them together.
@@ -14898,14 +14899,14 @@ export class AppStore implements BotGrantLabelStore {
         }
       } else {
         const keep = saved.filter((item: string): boolean => !item.startsWith(prefix));
-        for (const kind of enabledNotificationKinds(state.choices)) keep.push(prefix + kind);
+        for (const kind of enabledNotificationKinds(state.choices, SUBSCRIPTION_DATES)) keep.push(prefix + kind);
         if (!await saveAppearancePref(key, JSON.stringify(keep))) {
           throw new Error(this.effectiveAppLanguage() === 'zh-CN' ?
             '未能保存通知类型，已保留原设置。' : 'Could not save notification types. Your choices are unchanged.');
         }
       }
       if (!valid()) throw new Error('offline');
-      const patch = notificationKindsPatch(state.choices, restore, peers, on);
+      const patch = notificationKindsPatch(state.choices, restore, peers, on, SUBSCRIPTION_DATES);
       await this.updateHostNotifications(hostId, patch, valid);
       if (this.hostNotificationsEnabled(hostId) !== on) throw new Error(this.effectiveAppLanguage() === 'zh-CN' ?
         '电脑未确认通知设置。' : 'The computer did not confirm the notification settings.');

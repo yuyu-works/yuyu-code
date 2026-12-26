@@ -914,14 +914,14 @@ test('settings preserve false and non-preset Git limits and ignore replies older
   assert.equal(wire.receive({ type: 'response', id: stale.id, result: { general: { agentPasswords: true } } }).hostSettings, undefined);
 });
 
-function notifications(disk, computers, account = 'a') {
+function notifications(disk, computers, account = 'a', subscriptionDates = false) {
   const prefs = load('state/AppearancePrefs.ets', { preferences: { getPreferencesSync: () => ({
     getSync: (k, fallback) => disk.get(k) ?? fallback, hasSync: k => disk.has(k),
     putSync: (k, v) => disk.set(k, v), deleteSync: k => disk.delete(k),
     flush: async () => { if (disk.fail) throw new Error('full'); },
   }) } });
   prefs.initializeAppearancePrefs({});
-  const { store } = openApp(disk, { ...prefs, LiveHost: { forgetHost: async () => {} }, accountSession: { state: { status: 'signedIn', reading: { account: { id: account } } } } });
+  const { store } = openApp(disk, { ...prefs, SUBSCRIPTION_DATES: subscriptionDates, LiveHost: { forgetHost: async () => {} }, accountSession: { state: { status: 'signedIn', reading: { account: { id: account } } } } });
   store.hosts = Object.keys(computers).map(id => ({ id, name: id, signal: 'connected', connection: 'direct' }));
   const sent = [];
   for (const [hostId, choices] of Object.entries(computers)) {
@@ -961,6 +961,28 @@ test('notification choices survive off and restart without touching another comp
   assert.equal(computers.h1.details, false);
   assert.equal(computers.h1.onlyAway, true);
   assert.equal(computers.h2.errors, true);
+});
+
+test('the computer switch restores expiry separately and never writes hidden or unsupported kinds', async () => {
+  const disk = new Map();
+  const hosts = { mac: { planLimits: false, subscriptionExpiry: true }, old: { planLimits: true } };
+  const phone = notifications(disk, hosts, 'a', true);
+  await phone.read();
+  assert.equal(phone.store.hostNotificationsEnabled('mac'), true);
+  await phone.store.setHostNotificationsEnabled('mac', false);
+  assert.deepEqual(phone.sent[0].params.choices, { planLimits: false, subscriptionExpiry: false });
+  const reboot = notifications(disk, hosts, 'a', true);
+  await reboot.read();
+  await reboot.store.setHostNotificationsEnabled('mac', true);
+  assert.deepEqual(reboot.sent[0].params.choices, { planLimits: false, subscriptionExpiry: true });
+  await reboot.store.setHostNotificationsEnabled('old', false);
+  assert.deepEqual(reboot.sent[1].params.choices, { planLimits: false });
+  const hidden = notifications(new Map(), { mac: { planLimits: true, subscriptionExpiry: true } });
+  await hidden.read();
+  await hidden.store.setHostNotificationsEnabled('mac', false);
+  assert.deepEqual(hidden.sent[0].params.choices, { planLimits: false });
+  assert.equal(hidden.store.hostNotificationsEnabled('mac'), false);
+  assert.equal(kit.notificationPatchMatches(hosts.mac, { subscriptionExpiry: false }), false);
 });
 
 test('a failed flush, unread or offline host never issues a notification write', async () => {
@@ -1033,7 +1055,7 @@ test('the notification source tracks the detail page, offline state and reconnec
   const choices = { permission: true, turnEnded: false, errors: false, routines: false, muted: ['s1'] };
   const { store, sent } = notifications(new Map(), { h1: choices });
   const { NotificationSource } = load('components/HostNotificationSources.ets', { ...kit, ...copy });
-  const { HostNotificationsSettingsPage } = load('pages/HostNotificationsSettingsPage.ets', { ...kit, ...copy });
+  const { HostNotificationsSettingsPage } = load('pages/HostNotificationsSettingsPage.ets', { ...kit, ...copy, SUBSCRIPTION_DATES: false });
   const tick = () => new Promise(setImmediate);
   const props = { store, hostId: 'h1', palette: {}, strings: { language: 'en', connectionOffline: 'Offline' } };
   const source = open(NotificationSource, props);
@@ -1191,4 +1213,26 @@ test('a lost channel reply reads the computer before claiming any result', async
     if (applied === null) await page.setChannelKind('team', 'error', true);
     assert.equal(requests.length, 1);
   }
+});
+
+test('subscription expiry is optional per computer and only a deliberate edit sends it', () => {
+  const one = new LiveSessions('one', 'Mac');
+  const two = new LiveSessions('two', 'Mac');
+  const reply = (wire, request, choices) => wire.receive({ type: 'response', id: request.id, ok: true,
+    result: { choices } }).notificationsState.choices;
+  for (const value of [undefined, null, 'false', 0]) {
+    assert.equal(reply(two, two.getNotifications(), { subscriptionExpiry: value }).subscriptionExpiry, undefined);
+  }
+  const first = reply(one, one.getNotifications(), { planLimits: true, subscriptionExpiry: false });
+  assert.equal(first.subscriptionExpiry, false);
+  assert.equal(reply(two, two.getNotifications(), { subscriptionExpiry: true }).subscriptionExpiry, true);
+  const limit = one.setNotifications({ planLimits: false });
+  assert.deepEqual(limit.params, { choices: { planLimits: false } });
+  assert.equal(reply(one, limit, { planLimits: false, subscriptionExpiry: false }).subscriptionExpiry, false);
+  for (const value of [true, false]) {
+    const update = two.setNotifications({ subscriptionExpiry: value });
+    assert.deepEqual(update.params, { choices: { subscriptionExpiry: value } });
+    assert.equal(reply(two, update, update.params.choices).subscriptionExpiry, value);
+  }
+  assert.equal(first.subscriptionExpiry, false);
 });
