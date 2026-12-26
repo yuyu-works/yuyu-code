@@ -312,6 +312,7 @@ export struct YuyuBotChatsPage {
         YuyuSessionList({
           identity: this.identity() + this.view.tab, view: this.view, query: this.query, nowMs: this.nowMs,
           palette: this.palette, language: this.language, textSizeIndex: this.textSizeIndex,
+          showSearch: this.view.tab !== 'archived' || this.view.state !== 'empty',
           isDark: this.isDark, reduceMotion: this.reduceMotion, placeholder: this.placeholder(), emptyLabel: this.empty(),
           leading: (): void => { this.Tabs(); }, selected: this.selected, selecting: this.selecting,
           archivedCount: this.input.workPath !== undefined ? listArchiveCount(this.input.workArchivedCount,

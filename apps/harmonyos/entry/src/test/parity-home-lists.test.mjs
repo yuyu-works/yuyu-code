@@ -303,8 +303,12 @@ test('chat list builds empty and full in both languages, opens, selects, archive
       onOpenChat: (...args) => seen.push(args), onChatAction: (...args) => seen.push(args),
       onUndo: () => seen.push(['undo']), onNewChat: (...args) => seen.push(args),
     });
-    assert.match(textOn(page), zh ? /还没有已归档的对话/ : /No archived chats yet/);
+    assert.equal(all(page, 'TextInput').length, 0);
+    assert.match(textOn(page), zh ? /这里还没有内容/ : /Nothing here yet/);
     page.input = chatInput();
+    all(page, 'TextInput')[0].onChange[0]('no match');
+    assert.doesNotMatch(textOn(page), /Old/);
+    all(page, 'TextInput')[0].onChange[0]('');
     press(page, 'Old');
     press(page, zh ? '对话 3' : 'Chats 3');
     assert.match(textOn(page), /Primary.*Other.*Ops/);

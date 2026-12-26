@@ -120,6 +120,7 @@ export struct YuyuSessionList {
   @Prop reduceMotion: boolean = false;
   @Prop nowMs: number = Date.now();
   @Prop query: string = '';
+  @Prop showSearch: boolean = true;
   @Prop placeholder: string = '';
   @Prop emptyLabel: string = '';
   @Prop selecting: boolean = false;
@@ -448,7 +449,9 @@ export struct YuyuSessionList {
           if (this.leading) {
             this.leading();
           }
-          this.Search();
+          if (this.showSearch) {
+            this.Search();
+          }
           if (this.message()) {
             this.Notice();
           }
