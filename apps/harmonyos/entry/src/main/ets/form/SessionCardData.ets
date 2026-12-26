@@ -114,11 +114,15 @@ export function cardData(snapshot: SessionSnapshot | null): formBindingData.Form
       });
     }
   }
+  const hint = cardHint(words, snapshot);
+  let updated = snapshot === null ? '' : cardUpdated(snapshot.updatedAt, zh);
+  if (snapshot?.status === 'reading' && !rows.length) updated = '';
+  if (snapshot?.status === 'failed') updated = rows.length ? hint : '';
+  if (snapshot?.status === 'offline' && rows.length) updated = hint;
   return formBindingData.createFormBindingData({
     heading: words.heading,
-    updated: snapshot === null ? '' : rows.length && snapshot.status !== 'sessions' ? cardHint(words, snapshot) :
-      snapshot.status === 'reading' || snapshot.status === 'failed' ? '' : cardUpdated(snapshot.updatedAt, zh),
-    hint: cardHint(words, snapshot),
+    updated,
+    hint,
     retry: snapshot?.status === 'failed',
     rows,
   });

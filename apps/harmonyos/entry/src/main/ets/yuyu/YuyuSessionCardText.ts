@@ -91,9 +91,14 @@ export function sessionCardText(zh: boolean): SessionCardText {
   return zh ? chinese : english;
 }
 
+const READING_TIMEOUT_MS = 5 * 60 * 1000;
+
 export function cardHint(words: SessionCardText, snapshot: SessionSnapshot | null): string {
   if (snapshot === null) return words.open;
-  if (snapshot.status === 'reading') return words.reading;
+  if (snapshot.status === 'reading') {
+    if (snapshot.rows.length) return '';
+    return Date.now() - snapshot.updatedAt >= READING_TIMEOUT_MS ? words.update : words.reading;
+  }
   if (snapshot.status === 'failed') return words.readFailed + '  ' + words.retry;
   if (snapshot.status === 'noHosts') return words.noHosts;
   if (snapshot.status === 'offline') return words.offline;

@@ -413,16 +413,16 @@ export class SessionCardFeed {
     const status = this.failed.size ? 'failed' : reading ? 'reading' : !hosts.length ? 'noHosts' :
       !online.size ? 'offline' : rows.length ? 'sessions' : 'empty';
     let previousTime = 0;
-    if ((status === 'reading' || status === 'failed' || status === 'offline') && last && !rows.length) {
+    if ((status === 'reading' || status === 'failed' || status === 'offline') && last && last.rows.length && !rows.length) {
       previousTime = last.updatedAt;
       for (const row of last.rows) {
         rows.push({ id: row.id, status: row.status, title: details ? row.title : '', updatedAt: row.updatedAt });
       }
     }
     const snapshot: SessionSnapshot = { ownerId: this.ownerId, status, rows, updatedAt: 0 };
-    // Timestamps rank the rows but do not appear on the card.
+    // Row times only rank the rows. A retained reading keeps its own date until live rows replace it.
     const visible = rows.map((row: SessionRow): string[] => [row.id, row.title, row.status]);
-    const key = (zh ? 'zh' : 'en') + snapshot.status + JSON.stringify(visible);
+    const key = (zh ? 'zh' : 'en') + JSON.stringify([snapshot.status, previousTime, visible]);
     if (key === this.last) return;
     snapshot.updatedAt = previousTime || Date.now();
     this.last = this.publish('Sessions', snapshot) ? key : '';

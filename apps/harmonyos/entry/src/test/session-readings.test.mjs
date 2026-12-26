@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 import { setImmediate as settle } from 'node:timers/promises';
 import { utf8Encode } from '@yuyu/kit';
 import { controls, load, open } from '../../../yuyu_kit/src/test/ets-page.mjs';
@@ -57,13 +58,14 @@ test('a cold start keeps only the same owner’s last session rows until the lis
   const first = launcher();
   first.update('h1');
   const files = new Map(first.files);
+  const lastUpdate = first.card().updated;
   const { api, store, update, card, shown } = launcher(first.files);
   assert.equal(card().rows[0]?.title, session.title);
   store.sessions = [];
   update();
   await settle();
   assert.equal(shown.at(-1).rows[0]?.title, session.title);
-  assert.match(shown.at(-1).updated, /正在读取/);
+  assert.equal(shown.at(-1).updated, lastUpdate);
   const feed = api.sessionCardFeed;
   const link = feed.link({ sessionCardId: session.id });
   assert.equal(feed.destination(link, [host], [session], 'en'), null);
@@ -167,4 +169,80 @@ test('pressing the failed widget retries a current failed host, never an arbitra
   api.observeCardAccount('app', 'official', signedIn('two'));
   page.consumeDeepLink();
   assert.deepEqual(retries, ['h1']);
+});
+
+test('Sessions asks the launcher for scheduled redraws', () => {
+  const config = JSON.parse(readFileSync(new URL('../main/resources/base/profile/form_config.json', import.meta.url)));
+  const card = config.forms.find(form => form.name === 'Sessions');
+  assert.equal(card.updateEnabled, true);
+  assert.equal(card.updateDuration, 1);
+});
+
+test('a redraw from disk ages an empty reading but keeps the last successful time beside saved rows', t => {
+  const then = new Date(2026, 6, 15, 10, 30).getTime();
+  t.mock.timers.enable({ apis: ['Date'], now: then });
+  const empty = launcher();
+  empty.store.sessions = [];
+  empty.update();
+  const live = launcher();
+  live.update('h1');
+  const cached = launcher(live.files);
+  const key = 'app/session-card.json';
+  const stored = [empty, cached].map(item => item.files.get(key));
+  assert.ok(stored.every(raw => readSnapshot(raw).status === 'reading'));
+  assert.equal(empty.card().hint, '正在读取');
+  t.mock.timers.tick(5 * 60000 - 1);
+  assert.equal(empty.card().hint, '正在读取');
+  t.mock.timers.tick(1);
+  assert.equal(empty.card().hint, '打开鱼鱼 Code 更新');
+  assert.equal(copy.cardHint(copy.sessionCardText(false), readSnapshot(stored[0])), 'Open Yuyu Code to update');
+  assert.equal(cached.card().rows[0].title, session.title);
+  assert.equal(cached.card().updated, copy.cardUpdated(then, true));
+  assert.doesNotMatch(JSON.stringify(cached.card()), /正在读取/);
+  assert.deepEqual([empty, cached].map(item => item.files.get(key)), stored);
+});
+
+test('a retry starts its own reading clock and unrelated updates do not postpone its expiry', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000000000 });
+  const { store, update, card, files } = launcher();
+  const saved = () => readSnapshot(files.get('app/session-card.json'));
+  store.sessions = [];
+  store.failedListHosts = ['h1'];
+  update();
+  assert.equal(saved().status, 'failed');
+  t.mock.timers.tick(10 * 60000);
+  store.failedListHosts = [];
+  update();
+  assert.equal(saved().status, 'reading');
+  assert.equal(saved().updatedAt, Date.now());
+  assert.equal(card().hint, '正在读取');
+  t.mock.timers.tick(4 * 60000);
+  update();
+  t.mock.timers.tick(60000);
+  assert.equal(card().hint, '打开鱼鱼 Code 更新');
+  update('h1');
+  assert.equal(card().hint, '还没有会话');
+});
+
+test('a fresh list replaces the retained time once even with another host still reading', t => {
+  const then = 1000000000;
+  t.mock.timers.enable({ apis: ['Date'], now: then });
+  const first = launcher();
+  first.update('h1');
+  t.mock.timers.tick(60000);
+  const { store, update, files } = launcher(first.files);
+  store.sessionCardHosts = () => [host, { ...host, id: 'h2' }];
+  const saved = () => readSnapshot(files.get('app/session-card.json'));
+  update();
+  assert.equal(saved().updatedAt, then);
+  update('h1');
+  assert.equal(saved().status, 'reading');
+  assert.equal(saved().updatedAt, Date.now());
+  const received = saved().updatedAt;
+  t.mock.timers.tick(60000);
+  store.sessions = [{ ...session, updatedAt: session.updatedAt + 1 }];
+  update('h1');
+  assert.equal(saved().updatedAt, received);
+  update('h2');
+  assert.equal(saved().status, 'sessions');
 });
