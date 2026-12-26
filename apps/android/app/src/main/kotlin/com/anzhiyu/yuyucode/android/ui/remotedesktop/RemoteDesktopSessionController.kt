@@ -473,7 +473,15 @@ internal class RemoteDesktopSessionController(
             val live = currentPhase is RemoteDesktopSessionUiState.Phase.Live
             val releaseP2p = live && currentState.routeKind == RemoteDesktopRouteKind.P2P
             val releaseRdRelay = live && currentState.routeKind == RemoteDesktopRouteKind.RD_RELAY
-            if (binarySession == null && !usingLegacyRpc) retry.stop()
+            if (!live || releaseP2p || releaseRdRelay || retry.active) retry.stop()
+            if (isActiveOrConnecting && !live) {
+                // Stop the whole dial, including any pending node prompt or delayed candidate.
+                claim.left(if (usingLegacyRpc) currentState.viewerId else binarySession?.viewerToReplace)
+                generation++
+                tearDownSession(closeRemoteViewer = true, resetPhase = true)
+                remoteTransport?.closeP2pConnections()
+                return
+            }
 
             if (isActiveOrConnecting) {
                 if (usingLegacyRpc) {
@@ -487,7 +495,6 @@ internal class RemoteDesktopSessionController(
                     }
                     if (releaseP2p || releaseRdRelay) {
                         claim.left(binarySession?.viewerToReplace)
-                        retry.stop()
                         tearDownSession(closeRemoteViewer = false, resetPhase = false)
                         if (releaseP2p) remoteTransport?.closeP2pConnections()
                     }
@@ -524,7 +531,8 @@ internal class RemoteDesktopSessionController(
             }
 
             if (missingLiveTransport) {
-                retry.resume()
+                if (currentState.hasRenderedVideo) retry.resume()
+                else openSession(bypassBackoff = true, automatic = true)
             } else if (usingLegacyRpc) {
                 val vid = currentState.viewerId
                 if (vid != null && currentPhase is RemoteDesktopSessionUiState.Phase.Paused) {

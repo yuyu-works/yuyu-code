@@ -5,6 +5,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
@@ -64,6 +66,23 @@ class RdViewerRaceTest {
         declined.step(0)
         declined.failed(NODE, 10)
         assertTrue(declined.step(10).over)
+    }
+
+    @Test fun cancellingDuringTheDirectHeadStartNeverStartsAPunchOrPreparesANode() = runTest {
+        val started = mutableListOf<RdWay>()
+        val dial = RdViewerDial<RdWay>(RdViewerRace(setOf(DIRECT, PUNCH, NODE)), { testScheduler.currentTime }, {})
+        val job = launch {
+            dial.run { way, _ ->
+                started.add(way)
+                awaitCancellation()
+            }
+        }
+        advanceTimeBy(100)
+        assertEquals(listOf(DIRECT), started)
+        job.cancel()
+        advanceTimeBy(30_000)
+        assertTrue(job.isCompleted)
+        assertEquals(listOf(DIRECT), started)
     }
 
     @Test fun aPunchCanWinWhileAskingWithoutContactingTheNode() = runTest {
