@@ -316,6 +316,26 @@ function recordingBar(t, options = {}) {
 
 const settled = () => new Promise(resolve => setImmediate(resolve));
 
+test('the desktop receives a preview before dismissal and can stop capture before redraw', async t => {
+  const actions = [];
+  let stop;
+  const props = {
+    onReady: cancel => { stop = cancel; },
+    insert: () => actions.push('preview'),
+    onClose: () => actions.push('close'),
+  };
+  const first = recordingBar(t, { props });
+  await settled();
+  first.complete();
+  assert.deepEqual(actions, ['preview', 'close']);
+  const next = recordingBar(t, { props });
+  await settled();
+  stop();
+  next.complete();
+  assert.deepEqual(actions, ['preview', 'close', 'close']);
+  assert.deepEqual(next.calls.slice(-3), ['cancel', 'shutdown', 'unsubscribe']);
+});
+
 for (const stage of ['permission', 'engine']) {
   test(`screen lock while waiting for ${stage} prevents startListening`, async t => {
     const pending = Promise.withResolvers();

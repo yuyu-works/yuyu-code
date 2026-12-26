@@ -1676,6 +1676,56 @@ async function heldPaste(t, size = 50000) {
   return f;
 }
 
+test('dictation uses literal keyboard pieces on both transports without clipboard or trace text', async t => {
+  const text = 'private words\n\t\u0001' + '字'.repeat(1359) + '🦊';
+  const f = await clipboardLane(t);
+  assert.equal(await f.viewer.sendLiteralText(text, () => true), true);
+  const pieces = f.actions().map(m => m.event);
+  assert.equal(pieces.length, 2);
+  assert.ok(pieces.every(e => e.kind === 'text' && Buffer.byteLength(e.text) <= 4096));
+  assert.equal(pieces.map(e => e.text).join(''), text);
+  assert.deepEqual(f.writes, []);
+  assert.doesNotMatch(JSON.stringify([f.logs, f.states, f.notices]), /private words/);
+  const old = fixture(t);
+  await old.start();
+  assert.equal(await old.viewer.sendLiteralText(text, () => true), false);
+  old.frame(1);
+  old.presented();
+  old.answers.input = () => ({ ok: true });
+  assert.equal(await old.viewer.sendLiteralText(text, () => true), true);
+  assert.deepEqual(old.sent('input').map(p => p.event), pieces);
+  old.answers.input = () => ({});
+  assert.equal(await old.viewer.sendLiteralText(text, () => true), false);
+  old.answers.input = () => { throw new Error('private words'); };
+  assert.equal(await old.viewer.sendLiteralText(text, () => true), false);
+  assert.doesNotMatch(JSON.stringify([old.logs, old.states, old.notices]), /private words/);
+});
+
+test('dictation never waits behind a paste or continues a partial write on another picture', async t => {
+  const f = await heldPaste(t);
+  const send = () => f.viewer.sendLiteralText('x'.repeat(4097), () => true);
+  assert.equal(await send(), false);
+  await f.resume();
+  assert.ok(f.actions().every(m => m.type === 'clipboard'));
+  assert.equal(await f.viewer.sendLiteralText('\ud800', () => true), false);
+  assert.equal(await f.viewer.sendLiteralText('x', () => false), false);
+  f.control('notice', { code: 'screen_locked' });
+  assert.equal(await send(), false);
+  f.control('notice', { code: 'screen_unlocked' });
+  const gate = Promise.withResolvers();
+  f.inputHold = gate.promise;
+  const pending = send();
+  f.viewer.selectDisplay(1);
+  f.control('displays.changed', { activeDisplayIndex: 1, displays });
+  f.video(2, 1);
+  f.presented();
+  gate.resolve();
+  assert.equal(await pending, false);
+  assert.equal(f.actions().filter(m => m.type === 'input').length, 1);
+  f.control('mode.changed', { mode: 'view' });
+  assert.equal(await send(), false);
+});
+
 test('releasing the keyboard preserves a paste and keeps Enter behind all five parts', async t => {
   const f = await heldPaste(t);
   f.viewer.release();

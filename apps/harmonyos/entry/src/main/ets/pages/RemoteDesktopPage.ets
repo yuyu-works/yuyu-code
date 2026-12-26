@@ -1,4 +1,5 @@
 import { connection } from '@kit.NetworkKit';
+import { call, observer } from '@kit.TelephonyKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import { pasteboard, systemDateTime } from '@kit.BasicServicesKit';
@@ -14,6 +15,7 @@ import { DesktopFact, DesktopNodeRow, RemoteDesktopPanel } from '../components/R
 import { RemoteDesktopVideoController } from '../components/RemoteDesktopVideoSurface';
 import { showAppToast } from '../components/ToastOverlay';
 import { TurnDots } from '../components/TurnDots';
+import { VoiceRecordingBar } from '../components/VoiceRecordingBar';
 import { YuyuIcon } from '../components/YuyuIcon';
 import {
   APP_INACTIVE_PRIVACY_KEY, BOTTOM_INSET_KEY, HOST_FOREGROUND_KEY, MAIN_WINDOW_KEY, SIDE_INSET_KEY,
@@ -24,6 +26,7 @@ import {
   APPEARANCE_KEY_DESKTOP_POINTER_SPEED, APPEARANCE_KEY_DESKTOP_TOUCH_BUTTONS, loadStoredBooleanPref, loadStoredNumberPref, writeAppearancePref,
 } from '../state/AppearancePrefs';
 import type { AppStore } from '../state/AppStore';
+import { backSteps } from '../state/BackSteps';
 import { hasPhoneScreen, readOrientation, writeOrientation } from '../state/MainWindow';
 import { emptyRelaySnapshot, relayRegions, RelayRegionSnapshot, RELAY_REGION_STATE_KEY } from '../state/RelayRegionStore';
 import type { RemoteDesktopGestures } from '../state/RemoteDesktopGestures';
@@ -37,9 +40,12 @@ import {
 } from '../state/RemoteDesktopViewer';
 import type { DesktopClipboardNotice, DesktopPasteReader } from '../state/RemoteDesktopViewer';
 import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, SecurityLockSnapshot } from '../state/SecurityLockStore';
+import { supportsVoiceInput } from '../state/SystemVoiceInput';
+import type { VoiceDraft } from '../state/VoiceInputController';
 import { resolveProtectedPalette } from '../theme/Palette';
 import type { ThemePalette } from '../theme/Palette';
 import { desktopControlsStrings, desktopStrings, DesktopStrings } from '../yuyu/RemoteDesktopStrings';
+import { voiceText } from '../yuyu/YuyuVoiceText';
 import {
   p2pAcrossNetworksText,
   rdApprovalRetryText,
@@ -147,7 +153,7 @@ export struct RemoteDesktopPage {
 @Component
 struct DesktopStage {
   @ObjectLink store: AppStore;
-  @Prop hostId: string;
+  @Prop @Watch('closeVoice') hostId: string;
   @Prop @Watch('onLanguageChanged') language: string;
   @Prop palette: ThemePalette;
   @Prop phone: boolean;
@@ -180,6 +186,14 @@ struct DesktopStage {
   @State private chrome: boolean = true;
   @State private ime: boolean = false;
   @State private panel: boolean = false;
+  @State private voiceStep: number = 0;
+  @State private preview: string | null = null;
+  @State private sendingVoice: boolean = false;
+  @State private checkVoice: boolean = false;
+  private voiceViewer?: RemoteDesktopViewer;
+  private stopRecording?: () => void;
+  private unwatchVoice?: () => void;
+  private callChanged?: (state: call.TelCallState) => void;
   @State private areaWidth: number = 0;
   @State private areaHeight: number = 0;
   @State private fullHeight: number = 0;
@@ -232,6 +246,7 @@ struct DesktopStage {
   private reopen(): void {
     if (!this.visible || !this.foreground || this.inactive || this.security.locked ||
       this.choices.allowed?.() === false) return;
+    this.closeVoice();
     this.desktopOutput = undefined;
     this.viewer?.close('paused');
     this.openViewer(true);
@@ -254,6 +269,10 @@ struct DesktopStage {
       language: this.language,
       update: (state: DesktopViewState): void => {
         if (!this.visible || this.desktopOutput !== output) return;
+        if (!state.control || state.phase !== 'live' || state.screenLocked || state.askingHost || state.approval ||
+          this.info.screen !== state.screen || this.info.route !== state.route || this.info.nodeName !== state.nodeName) {
+          this.closeVoice();
+        }
         if (this.info.screen !== state.screen || (this.info.control && !state.control) ||
           (this.info.phase === 'live' && state.phase === 'opening')) {
           this.ime = false;
@@ -327,6 +346,7 @@ struct DesktopStage {
 
   aboutToDisappear(): void {
     this.visible = false;
+    this.closeVoice();
     this.answerSwitch?.(false);
     this.cancelResume();
     this.unwatch?.();
@@ -336,6 +356,7 @@ struct DesktopStage {
   }
 
   private pause(): void {
+    this.closeVoice();
     if (this.security.locked) this.cancelResume();
     else if (this.info.phase !== 'stopped' || this.reconnect?.isActive) this.paused = true;
     this.reconnect?.stop();
@@ -346,8 +367,11 @@ struct DesktopStage {
   private checkVisibility(): void {
     if (this.security.locked || !this.foreground || this.inactive) this.answerSwitch?.(false);
     if (this.security.locked || !this.foreground) this.pause();
-    else if (this.inactive) this.release();
-    else if (this.visible && this.paused && this.resumeTimer === -1) {
+    else if (this.inactive) {
+      // The recording bar distinguishes a microphone permission dialog from an interruption.
+      if (this.preview !== null) this.closeVoice();
+      this.release();
+    } else if (this.visible && this.paused && this.resumeTimer === -1) {
       // EntryAbility publishes foreground before the relay store and security state are ready.
       this.resumeTimer = setTimeout((): void => {
         this.resumeTimer = -1;
@@ -371,6 +395,7 @@ struct DesktopStage {
   }
 
   private leave(): void {
+    this.closeVoice();
     this.cancelResume();
     this.reconnect?.stop();
     this.viewer?.close('paused');
@@ -408,7 +433,7 @@ struct DesktopStage {
   }
 
   private input(event: RemoteDesktopInputEvent, canvas: boolean): void {
-    if (!this.canSendInput()) return;
+    if (this.voiceStep || !this.canSendInput()) return;
     // Typing ends a glide. The system keyboard does not tell of its touches.
     if (!canvas) this.gestures?.stopGlide();
     if (canvas && this.sticky.attach(event)) this.stickyRevision++;
@@ -416,6 +441,79 @@ struct DesktopStage {
   }
 
   private ready(): boolean { return this.info.phase === 'live' && this.info.control; }
+
+  private canSpeak(): boolean {
+    return this.canSendInput() && !this.info.screenLocked && !this.info.askingHost && !this.info.approval &&
+      !this.askingSwitch && !this.reconnecting && this.choices.allowed?.() !== false && supportsVoiceInput();
+  }
+
+  private voiceCurrent(step: number): boolean {
+    return this.voiceStep === step && this.viewer === this.voiceViewer && this.canSpeak() && !backSteps.covered &&
+      AppStorage.get<boolean>(HOST_FOREGROUND_KEY) === true &&
+      AppStorage.get<boolean>(APP_INACTIVE_PRIVACY_KEY) === false &&
+      AppStorage.get<SecurityLockSnapshot>(SECURITY_LOCK_STATE_KEY)?.locked === false;
+  }
+
+  private closeVoice(): void {
+    if (!this.voiceStep) return;
+    backSteps.close(this.voiceStep);
+    this.voiceStep = 0;
+    this.voiceViewer = undefined;
+    this.preview = null;
+    this.sendingVoice = false;
+    this.checkVoice = false;
+    this.unwatchVoice?.();
+    this.unwatchVoice = undefined;
+    if (this.callChanged) {
+      try { observer.off('callStateChangeEx', this.callChanged); } catch { /* Service already gone. */ }
+      this.callChanged = undefined;
+    }
+    this.stopRecording?.();
+    this.stopRecording = undefined;
+  }
+
+  private speak(): void {
+    if (this.voiceStep || !this.viewer || !this.canSpeak() || backSteps.covered) return;
+    this.panel = false;
+    this.ime = false;
+    this.gestures?.stopGlide();
+    this.release();
+    backSteps.notifyCover();
+    const step = backSteps.open((): void => this.closeVoice());
+    this.voiceViewer = this.viewer;
+    this.voiceStep = step;
+    this.unwatchVoice = backSteps.watchCover((): void => this.closeVoice());
+    try {
+      if (canIUse('SystemCapability.Telephony.StateRegistry')) {
+        this.callChanged = (state: call.TelCallState): void => {
+          if (this.voiceStep === step && state > call.TelCallState.TEL_CALL_STATE_IDLE) this.closeVoice();
+        };
+        observer.on('callStateChangeEx', this.callChanged);
+      }
+      if (canIUse('SystemCapability.Telephony.CallManager') && call.hasCallSync()) {
+        this.closeVoice();
+        showAppToast(voiceText(this.language).failed);
+      }
+    } catch {
+      this.closeVoice();
+      showAppToast(voiceText(this.language).failed);
+    }
+  }
+
+  private async sendVoice(step: number): Promise<void> {
+    const text = this.preview?.trim();
+    const viewer = this.voiceViewer;
+    if (this.voiceStep !== step || !viewer || !text || this.sendingVoice) return;
+    if (!this.voiceCurrent(step)) { this.closeVoice(); return; }
+    this.sendingVoice = true;
+    const sent = await viewer.sendLiteralText(text, (): boolean => this.voiceCurrent(step));
+    if (this.voiceStep !== step) return;
+    if (sent || !this.voiceCurrent(step)) this.closeVoice();
+    else {
+      this.sendingVoice = false;
+      this.checkVoice = true;
+    }
+  }
 
   // Says why the keys do nothing.
   private blocked(): boolean {
@@ -480,6 +578,7 @@ struct DesktopStage {
     const viewer = this.viewer;
     if (!viewer || this.askingSwitch || !this.visible || !this.foreground || this.inactive ||
       this.security.locked || returning !== !!this.info.previousNode) return;
+    this.closeVoice();
     this.panel = false;
     const nodes = this.availableNodes();
     const target = selected ? nodes.find((item: RdNode): boolean => sameRdNode(selected, item)) : nodes[0];
@@ -534,6 +633,7 @@ struct DesktopStage {
   }
 
   private toggleChrome(): void {
+    if (this.voiceStep) return;
     this.chrome = !this.chrome;
     this.ime = false;
     this.panel = false;
@@ -780,6 +880,7 @@ struct DesktopStage {
         y: this.plan.latency.y + (this.plan.sideways ? this.plan.latency.height - 24 : 24),
       }).markAnchor({ y: '50%' })
       .onClick((): void => {
+        this.closeVoice();
         this.ime = false;
         this.chrome = true;
         this.panel = true;
@@ -816,6 +917,66 @@ struct DesktopStage {
     }
   }
 
+  private voiceWidth(): number { return Math.min(480, this.plan.free.width - 24); }
+
+  private voiceBottom(): number {
+    return Math.min(this.areaHeight, this.plan.free.y + this.plan.free.height) - 8;
+  }
+
+  @Builder
+  private VoiceCard(step: number) {
+    Scroll() {
+      Column({ space: 8 }) {
+        if (this.preview === null) {
+          VoiceRecordingBar({
+            palette: this.dark, language: this.language, target: step.toString(),
+            original: { target: step.toString(), text: '', caret: 0 },
+            draft: (): VoiceDraft => ({ target: this.voiceCurrent(step) ? step.toString() : '', text: '', caret: 0 }),
+            onReady: (stop: () => void): void => { if (this.voiceStep === step) this.stopRecording = stop; },
+            insert: (text: string): void => { if (this.voiceCurrent(step)) this.preview = text; },
+            onClose: (): void => {
+              if (this.voiceStep !== step) return;
+              this.stopRecording = undefined;
+              if (this.preview === null) this.closeVoice();
+            },
+          });
+        } else {
+          Text(this.checkVoice ? desktopControlsStrings(this.language).voiceCheck :
+            desktopControlsStrings(this.language).voicePreview)
+            .fontSize(13).maxFontScale(1.3).fontColor(this.checkVoice ? this.dark.warning : this.dark.ink2)
+            .width('100%');
+          TextArea({ text: this.preview })
+            .width('100%').constraintSize({ minHeight: 48, maxHeight: 112 }).fontSize(16).maxFontScale(1.3)
+            .fontColor(this.dark.ink).backgroundColor(this.dark.raised)
+            .enableAutoFill(false).enablePreviewText(false).enabled(!this.sendingVoice)
+            .accessibilityText(desktopControlsStrings(this.language).voicePreview)
+            .onChange((text: string): void => {
+              if (this.voiceStep === step && !this.sendingVoice) this.preview = text;
+            });
+          Row({ space: 8 }) {
+            Button(voiceText(this.language).cancel).height(44).layoutWeight(1).fontSize(14).maxFontScale(1.3)
+              .padding({ left: 4, right: 4 }).fontColor(this.dark.ink).backgroundColor(this.dark.raised)
+              .onClick((): void => { if (this.voiceStep === step) this.closeVoice(); });
+            Button(desktopControlsStrings(this.language).voiceRetry).height(44).layoutWeight(1)
+              .fontSize(14).maxFontScale(1.3).fontColor(this.dark.ink).backgroundColor(this.dark.raised)
+              .padding({ left: 4, right: 4 }).enabled(!this.sendingVoice)
+              .onClick((): void => {
+                if (this.voiceCurrent(step) && !this.sendingVoice) { this.closeVoice(); this.speak(); }
+              });
+            Button(desktopControlsStrings(this.language).voiceSend).height(44).layoutWeight(1)
+              .fontSize(14).maxFontScale(1.3).fontColor(this.dark.primaryInk).backgroundColor(this.dark.primaryBg)
+              .padding({ left: 4, right: 4 }).enabled(!this.sendingVoice && !!this.preview?.trim())
+              .onClick((): void => { void this.sendVoice(step); });
+          }.width('100%');
+        }
+      }.width('100%').padding(12);
+    }
+    .width(this.voiceWidth()).constraintSize({ maxHeight: Math.max(1, this.voiceBottom() - this.plan.free.y) })
+    .position({ x: this.plan.free.x + (this.plan.free.width - this.voiceWidth()) / 2, y: this.voiceBottom() })
+    .markAnchor({ y: '100%' }).backgroundColor(this.dark.card).borderRadius(18).clip(true)
+    .hitTestBehavior(HitTestMode.BLOCK_HIERARCHY);
+  }
+
   @Builder
   private Keys() {
     Column() {
@@ -844,6 +1005,7 @@ struct DesktopStage {
         this.arrange();
       },
       zoomed: this.zoomed, canRotate: this.phone, canSwitch: this.info.screens.length > 1,
+      canSpeak: this.canSpeak(), onVoice: (): void => this.speak(),
       onInput: (event: RemoteDesktopInputEvent): void => this.input(event, false),
       onPaste: (read: DesktopPasteReader): void => {
         if (!this.canSendInput()) return;
@@ -884,17 +1046,19 @@ struct DesktopStage {
     } else {
       RemoteDesktopControls({
         palette: this.dark, language: this.language, plan: this.plan, ready: this.ready(),
-        buttons: this.buttons() && this.info.control, zoomed: this.zoomed, shaded: this.shaded,
+        buttons: !this.voiceStep && this.buttons() && this.info.control, zoomed: this.zoomed, shaded: this.shaded,
         panelOpen: this.panel, motion: this.motion(),
         onView: (view: ToolbarView): void => {
+          this.closeVoice();
           if (!this.blocked()) this.input(toolbarView(this.platform(), view), false);
         },
         onKeyboard: (): void => {
           if (this.blocked()) return;
+          this.closeVoice();
           this.panel = false;
           this.ime = true;
         },
-        onPanel: (): void => { this.panel = !this.panel; },
+        onPanel: (): void => { this.closeVoice(); this.panel = !this.panel; },
         onPress: (button: RemoteDesktopMouseButton, down: boolean): void => this.gestures?.press(button, down),
         onScroll: (deltaY: number): void => this.gestures?.scroll(deltaY),
       });
@@ -924,7 +1088,7 @@ struct DesktopStage {
         RemoteDesktopCanvas({
           controller: this.video, videoSize: this.videoSize, free: this.plan.free,
           trackpad: this.trackpad, pointerSpeed: this.pointerSpeed, countsClicks: this.info.countsClicks,
-          canControl: this.canSendInput(), imeOpen: this.ime, buttons: this.buttons(),
+          canControl: !this.voiceStep && this.canSendInput(), imeOpen: this.ime, buttons: this.buttons(),
           mac: toolbarIsMac(this.platform()), screenWidth: this.info.screenWidth,
           cursorX: this.cursorX, cursorY: this.cursorY, rtt: this.info.rtt, controlling: this.info.control,
           cursorIncluded: this.info.cursorIncluded, cursorVisible: this.cursorVisible, resetId: this.resetId,
@@ -948,6 +1112,11 @@ struct DesktopStage {
           }
           if (this.latencyWords()) {
             this.Latency();
+          }
+          if (this.voiceStep && !this.security.locked && this.foreground) {
+            ForEach([this.voiceStep], (step: number) => {
+              this.VoiceCard(step);
+            }, (step: number): string => step.toString());
           }
         }
       }

@@ -109,10 +109,14 @@ export class VoiceInputController {
         },
         complete: (): void => {
           if (!this.current(id, original)) return;
-          this.end(words.length > 0 ? 'idle' : 'empty', false);
-          if (words.length === 0) return;
+          if (words.length === 0) {
+            this.end('empty', false);
+            return;
+          }
           const at = Math.min(original.caret < 0 ? original.text.length : original.caret, original.text.length);
-          this.port.insert(original.text.slice(0, at) + words + original.text.slice(at), at + words.length);
+          this.end('idle', false, (): void => {
+            this.port.insert(original.text.slice(0, at) + words + original.text.slice(at), at + words.length);
+          });
         },
         failed: (): void => this.fail(id),
       });
@@ -150,7 +154,7 @@ export class VoiceInputController {
     if (id === this.generation) this.end('failed');
   }
 
-  private end(phase: VoicePhase, cancel: boolean = true): void {
+  private end(phase: VoicePhase, cancel: boolean = true, insert?: () => void): void {
     // Invalidate first: cancel and shutdown can themselves deliver callbacks.
     this.generation++;
     clearInterval(this.timer);
@@ -165,6 +169,7 @@ export class VoiceInputController {
       }
       try { engine.shutdown(); } catch { /* Service may have exited. */ }
     }
-    this.port.changed();
+    // Publish the result before the bar closes so its owner can switch directly to preview.
+    try { insert?.(); } finally { this.port.changed(); }
   }
 }

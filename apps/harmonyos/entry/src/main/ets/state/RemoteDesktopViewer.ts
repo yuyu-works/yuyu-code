@@ -72,6 +72,7 @@ export class DesktopViewState {
   route?: DataLaneRoute;
   failure?: DataLaneFailure;
   control = false;
+  screenLocked = false;
   owner = '';
   nodeName = '';
   previousNode?: RdNode;
@@ -215,7 +216,6 @@ export class RemoteDesktopViewer {
   private binary?: RemoteDesktopBinarySession;
   private readonly clipboard = new RemoteDesktopClipboardShare();
   private sharesClipboard = false;
-  private screenLocked = false;
   private clipboardRevision = 0;
   private waitingText?: string;
   private writing = false;
@@ -607,7 +607,7 @@ export class RemoteDesktopViewer {
       return;
     }
     if (type === 'clipboard' || type === 'clipboard.long') {
-      if (!this.sharesClipboard || this.screenLocked || !this.state.control || this.locked ||
+      if (!this.sharesClipboard || this.state.screenLocked || !this.state.control || this.locked ||
         (e.viewerId !== undefined && e.viewerId !== this.id)) return;
       if (type === 'clipboard.long') {
         this.resetClipboard();
@@ -635,11 +635,11 @@ export class RemoteDesktopViewer {
       this.updateLatency();
     } else if (type === 'notice') {
       this.state.notice = name(e.code);
-      if (e.code === 'screen_locked' && !this.screenLocked) {
-        this.screenLocked = true;
+      if (e.code === 'screen_locked' && !this.state.screenLocked) {
+        this.state.screenLocked = true;
         this.cancelPaste();
         this.resetClipboard();
-      } else if (e.code === 'screen_unlocked') this.screenLocked = false;
+      } else if (e.code === 'screen_unlocked') this.state.screenLocked = false;
       if (e.code === 'permission_lost') { this.close('permission'); return; }
     }
     this.publish();
@@ -801,7 +801,7 @@ export class RemoteDesktopViewer {
     if (!this.canInput()) return;
     const queue = this.pasting ?? new RemoteDesktopPasteQueue();
     // An unlock during the system read must not put a login paste on the computer's clipboard.
-    const share = this.sharesClipboard && !this.screenLocked;
+    const share = this.sharesClipboard && !this.state.screenLocked;
     queue.paste(platform, share, read, () => this.output.clipboardNotice('readFailed'));
     if (this.pasting) return;
     this.pasting = queue;
@@ -849,6 +849,24 @@ export class RemoteDesktopViewer {
     }
   }
 
+  // Keep reviewed text out of the fire-and-forget queue. A busy paste or an
+  // uncertain write must leave the decision to retry with the user.
+  async sendLiteralText(text: string, current: () => boolean): Promise<boolean> {
+    const events = toolbarText(text);
+    const display = this.displayRevision;
+    const mode = this.revision;
+    const ready = (): boolean => this.canInput() && !this.pasting && !this.state.screenLocked &&
+      display === this.displayRevision && mode === this.revision && !!this.binding?.allowed() && current();
+    try {
+      for (const event of events) {
+        if (!ready() || !await this.writeInput(event)) return false;
+      }
+      return events.length > 0 && ready();
+    } catch {
+      return false;
+    }
+  }
+
   input(event: RemoteDesktopInputEvent): void {
     if (!this.canInput()) return;
     // Release a hold already sent even while the pasteboard is still being read.
@@ -861,16 +879,20 @@ export class RemoteDesktopViewer {
     else this.send(this.writeInput(event));
   }
 
-  private async writeInput(event: RemoteDesktopInputEvent): Promise<void> {
+  private async writeInput(event: RemoteDesktopInputEvent): Promise<boolean> {
     if (event.kind === 'mouseButton') {
       if (event.action === 'down') this.buttons.add(event.button);
       if (event.action === 'up') this.buttons.delete(event.button);
     }
-    if (this.binary) await this.binary.input(event);
-    else if (this.legacy && this.id && this.client) {
-      this.keys.recordEvent(event);
-      await this.client.input(this.id, event);
+    if (this.binary) {
+      await this.binary.input(event);
+      return true;
     }
+    if (this.legacy && this.id && this.client) {
+      this.keys.recordEvent(event);
+      return record(await this.client.input(this.id, event))?.ok === true;
+    }
+    return false;
   }
 
   // On older plugins the key tracker can only synthesize keyboard releases.

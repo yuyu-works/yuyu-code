@@ -6,9 +6,12 @@ import { computerLiveUiStrings } from '../main/ets/yuyu/YuyuComputerLiveText.ts'
 import * as gestures from '../main/ets/state/RemoteDesktopGestures.ts';
 import * as layout from '../main/ets/state/RemoteDesktopLayout.ts';
 import * as toolbar from '../main/ets/state/RemoteDesktopToolbarInput.ts';
+import { BackSteps } from '../main/ets/state/BackSteps.ts';
+import { VoiceInputController } from '../main/ets/state/VoiceInputController.ts';
+import { voiceText } from '../main/ets/yuyu/YuyuVoiceText.ts';
 import { DesktopChoices, DesktopViewState } from '../main/ets/state/RemoteDesktopViewer.ts';
 
-const parts = { ...kit, ...gestures, ...layout, ...toolbar, desktopHaptic() {} };
+const parts = { ...kit, ...gestures, ...layout, ...toolbar, desktopHaptic() {}, supportsVoiceInput: () => true, $r: s => s };
 const { RemoteDesktopCanvas } = load('components/RemoteDesktopCanvas.ets', parts);
 
 // Opens the desktop of a computer on a phone, which finds in `kept` what it stored before.
@@ -352,7 +355,7 @@ test('the desktop only writes plain text and waits for the system pasteboard res
   assert.match(notices[1], /太长|过长/);
 });
 
-function switching(route = 'rdRelay') {
+function switching(route = 'rdRelay', system = {}) {
   const old = { id: 'a', name: 'North', names: {}, ordinary: 'n', pin: 'p' };
   const next = { id: 'b', name: 'South', names: {}, ordinary: 's', pin: 'q' };
   const notices = [], starts = [], saved = [];
@@ -366,7 +369,7 @@ function switching(route = 'rdRelay') {
       if (allowed() && await ask() && allowed()) return { node, authorization: {} };
     },
   };
-  const f = desktop({}, true, { relayRegions, showAppToast: text => notices.push(text) });
+  const f = desktop({}, true, { ...system, relayRegions, showAppToast: text => notices.push(text) });
   const stage = f.stage;
   stage.store.desktopReachable = () => true;
   stage.viewer.allowsNodes = () => true;
@@ -387,6 +390,190 @@ function switching(route = 'rdRelay') {
   };
   return { ...f, old, next, relayRegions, saved, starts, notices, panel, press };
 }
+
+test('the voice tile is only available on a supported, live, controlled picture', () => {
+  const { panel, live, see, stage } = switching();
+  assert.match(textOn(panel), /Voice input/);
+  stage.language = 'zh-CN';
+  Object.assign(panel, see().panel);
+  assert.match(textOn(panel), /说话/);
+  for (const next of [{ control: false }, { phase: 'opening' }, { askingHost: true }, { screenLocked: true }]) {
+    live(next);
+    Object.assign(panel, see().panel);
+    assert.doesNotMatch(textOn(panel), /说话/);
+  }
+  assert.doesNotMatch(textOn(switching('direct', { supportsVoiceInput: () => false }).panel), /Voice input/);
+});
+
+async function dictating(t) {
+  const backSteps = new BackSteps();
+  const events = [], heard = [], writes = [], logs = [];
+  let callChanged;
+  const system = {
+    backSteps, VoiceInputController, voiceText, supportsVoiceInput: () => true,
+    emptySecuritySnapshot: () => ({ locked: false }), requestMicrophone: async () => true,
+    HOST_FOREGROUND_KEY: 'foreground', APP_INACTIVE_PRIVACY_KEY: 'inactive', SECURITY_LOCK_STATE_KEY: 'security',
+    AppStorage: { get: key => ({ foreground: true, inactive: false, security: { locked: false } })[key] },
+    commonEventManager: { Support: {}, createSubscriberSync: () => ({}), subscribe() {}, unsubscribe() {} },
+    canIUse: () => true, call: { TelCallState: { TEL_CALL_STATE_IDLE: 0 }, hasCallSync: () => false },
+    observer: {
+      on(name, cb) { assert.equal(name, 'callStateChangeEx'); callChanged = cb; },
+      off(name, cb) { assert.equal(cb, callChanged); callChanged = undefined; },
+    },
+    hilog: { info: (...args) => logs.push(args) },
+    createVoiceEngine: async () => ({
+      start(listener) { heard.push(listener); listener.started(); },
+      finish() { events.push('finish'); },
+      cancel() { events.push('cancel'); },
+      shutdown() { events.push('shutdown'); },
+    }),
+  };
+  const f = switching('rdRelay', { ...system, ...load('components/VoiceRecordingBar.ets', system) });
+  const { stage, press, panel } = f;
+  stage.getUIContext = () => ({ getHostContext: () => ({}) });
+  stage.viewer.sendLiteralText = async (text, current) => {
+    assert.equal(current(), true);
+    writes.push(text);
+    return f.write ?? true;
+  };
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  const preview = () => {
+    heard.at(-1).result('private words');
+    heard.at(-1).complete();
+    assert.match(textOn(stage), /Preview before sending to computer/);
+  };
+  t.after(() => {
+    stage.aboutToDisappear();
+    assert.doesNotMatch(JSON.stringify([logs, f.notices, stage.info]), /private words/);
+    assert.equal(callChanged, undefined);
+    assert.equal(backSteps.back(), false);
+  });
+  press(panel, 'Voice input');
+  textOn(stage);
+  await settle();
+  assert.equal(heard.length, 1);
+  return Object.assign(f, { events, heard, writes, preview, settle, backSteps, ring: () => callChanged(1) });
+}
+
+test('recording, editing and retry are local, and a double tap sends just the reviewed text', async t => {
+  const { stage, press, see, preview, writes, settle, heard, events, sent } = await dictating(t);
+  assert.equal(see().canvas.canControl, false);
+  press(stage, 'Done');
+  preview();
+  assert.deepEqual(events, ['finish', 'shutdown']);
+  press(stage, 'Retry');
+  textOn(stage);
+  await settle();
+  assert.equal(heard.length, 2);
+  preview();
+  const edit = all(stage, 'TextArea')[0].onChange[0];
+  edit('   ');
+  assert.ok(!controls(stage).some(item => item.label === 'Send'));
+  edit('  x\n字  ');
+  assert.deepEqual([...sent, ...writes], []);
+  const send = controls(stage).find(item => item.label === 'Send').press;
+  send();
+  send();
+  await settle();
+  assert.deepEqual(writes, ['x\n字']);
+  assert.equal(all(stage, 'TextArea').length, 0);
+  assert.equal(see().canvas.canControl, true);
+});
+
+test('an unconfirmed write leaves the preview editable and never retries by itself', async t => {
+  const f = await dictating(t);
+  f.preview();
+  f.write = false;
+  f.press(f.stage, 'Send');
+  await f.settle();
+  assert.match(textOn(f.stage), /Check the computer/);
+  assert.equal(all(f.stage, 'TextArea').length, 1);
+  f.stage.language = 'zh';
+  assert.match(textOn(f.stage), /请先查看电脑/);
+  f.press(f.stage, '取消');
+  assert.equal(all(f.stage, 'TextArea').length, 0);
+  assert.deepEqual(f.writes, ['private words']);
+});
+
+test('a replaced viewer or revoked account cannot accept a preview before the page redraws', async t => {
+  for (const change of [s => { s.viewer = { ...s.viewer, close() {} }; }, s => { s.choices.allowed = () => false; }]) {
+    const f = await dictating(t);
+    f.preview();
+    const send = controls(f.stage).find(item => item.label === 'Send').press;
+    change(f.stage);
+    await send();
+    assert.equal(f.stage.voiceStep, 0);
+    assert.deepEqual(f.writes, []);
+  }
+});
+
+test('a late write cannot close a new recording or revive its old send button', async t => {
+  const f = await dictating(t);
+  f.preview();
+  const gate = Promise.withResolvers();
+  f.write = gate.promise;
+  const send = controls(f.stage).find(item => item.label === 'Send').press;
+  send();
+  assert.ok(!controls(f.stage).some(item => ['Retry', 'Send'].includes(item.label)));
+  f.backSteps.back();
+  f.see().controls.onPanel();
+  f.see().panel.onVoice();
+  textOn(f.stage);
+  await f.settle();
+  f.preview();
+  gate.resolve(true);
+  await f.settle();
+  send();
+  assert.deepEqual(f.writes, ['private words']);
+  assert.equal(all(f.stage, 'TextArea').length, 1);
+});
+
+for (const [name, interrupt] of [
+  ['control loss', f => f.live({ route: 'rdRelay', control: false })],
+  ['computer lock', f => f.live({ route: 'rdRelay', screenLocked: true })],
+  ['display switch', f => f.live({ route: 'rdRelay', screen: 1 })],
+  ['node switch', f => f.stage.selectNode(f.next)],
+  ['reconnect', f => { f.stop(); f.stage.reopen(); f.live({ route: 'rdRelay' }); }],
+  ['other host', f => { f.stage.hostId = 'h2'; textOn(f.stage); }],
+  ['call', f => f.ring()],
+  ['cover', f => f.backSteps.notifyCover()],
+  ['app lock', f => { f.stage.security.locked = true; f.stage.checkVisibility(); }],
+  ['background', f => { f.stage.foreground = false; f.stage.checkVisibility(); }],
+  ['back', f => assert.equal(f.backSteps.back(), true)],
+  ['leave', f => f.stage.aboutToDisappear()],
+]) {
+  test(name + ' stops capture and invalidates both late words and a previous send button', async t => {
+    const f = await dictating(t);
+    const g = await dictating(t);
+    f.heard[0].result('partial');
+    g.preview();
+    const send = controls(g.stage).find(item => item.label === 'Send').press;
+    interrupt(f);
+    interrupt(g);
+    assert.deepEqual(f.events, ['cancel', 'shutdown']);
+    f.heard[0].complete();
+    send();
+    assert.deepEqual([...f.sent, ...g.sent, ...f.writes, ...g.writes], []);
+    assert.equal(f.stage.voiceStep, 0);
+    assert.equal(g.stage.voiceStep, 0);
+  });
+}
+
+test('the voice card leaves the toolbar and safe edges clear with and without a keyboard', async t => {
+  const { stage, preview } = await dictating(t);
+  preview();
+  for (const [width, height, side] of [[320, 640, 0], [844, 390, 38], [1024, 768, 0]]) {
+    for (const areaHeight of [height, height - 220]) {
+      Object.assign(stage, { windowWidth: width, areaWidth: width, windowHeight: height, areaHeight, side, bottom: 24 });
+      stage.arrange();
+      const card = all(stage, 'Scroll').find(node => node.markAnchor);
+      const { x, y } = card.position[0];
+      const w = card.width[0], h = card.constraintSize[0].maxHeight;
+      assert.ok(w <= 480 && x >= side && x + w <= width - side && y <= areaHeight && y >= h);
+      assert.ok(!layout.overlaps({ x, y: y - h, width: w, height: h }, stage.plan.bar));
+    }
+  }
+});
 
 test('the node tile lists ranked nodes, latency and the actual route and follows eligibility', () => {
   const { stage, panel, see, relayRegions, press } = switching();

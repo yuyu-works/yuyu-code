@@ -13,6 +13,7 @@ export struct VoiceRecordingBar {
   @Prop language: string;
   @Prop @Watch('cancel') target: string;
   @Prop original: VoiceDraft;
+  onReady: (cancel: () => void) => void = () => {};
   onClose: () => void = () => {};
   @StorageProp(HOST_FOREGROUND_KEY) @Watch('visibilityChanged') foreground: boolean = true;
   @StorageProp(APP_INACTIVE_PRIVACY_KEY) @Watch('visibilityChanged') inactive: boolean = false;
@@ -84,6 +85,7 @@ export struct VoiceRecordingBar {
     }
     this.unwatchCover = backSteps.watchCover((): void => this.cancel());
     this.backStep = backSteps.open((): void => this.cancel(), false, false);
+    this.onReady((): void => this.cancel());
     void this.controller.start(this.original);
   }
 
