@@ -35,7 +35,7 @@ function install(previous = [old]) {
     if (method === 'market.connect') return { loginId: 'login', kind: 'device' };
     if (method === 'settings.update') {
       const patch = structuredClone(params.patch.marketplace);
-      if (state.legacy && patch.mcpEdit) throw new Error('marketplace.mcpEdit');
+      if (state.legacy && patch.mcpEdit) throw new HostCallError('invalid_params', 'marketplace.mcpEdit');
       state.writes.push(host);
       if (patch.mcp) state[host] = patch.mcp;
       for (const server of patch.mcpEdit?.put ?? []) {
@@ -352,7 +352,8 @@ test('a reconnect resolves the retry state even when the sheet stays open', asyn
 });
 
 test('an unsent or refused write never rolls back the same install made by another phone', async () => {
-  for (const outcome of ['offline', 'refused', 'legacy conflict', 'legacy offline']) {
+  for (const outcome of ['offline', 'denied', 'forbidden', 'invalid_params', 'unknown_method', 'method_not_found',
+    'legacy conflict', 'legacy offline']) {
     const s = install([]);
     const { store } = s.page;
     const request = store.requestHost;
@@ -361,11 +362,11 @@ test('an unsent or refused write never rolls back the same install made by anoth
       if (method === 'settings.get') reads++;
       if (method === 'settings.update' && s.B.length === 0) {
         const patch = params.patch.marketplace;
-        if (outcome === 'legacy offline' && patch.mcpEdit) throw new Error('marketplace.mcpEdit');
+        if (outcome === 'legacy offline' && patch.mcpEdit) throw new HostCallError('invalid_params', 'marketplace.mcpEdit');
         s.B = structuredClone(patch.mcpEdit?.put ?? patch.mcp);
         if (outcome === 'legacy conflict') throw new HostCallError('invalid_params', 'marketplace.mcpEdit');
-        if (outcome === 'refused') throw new HostCallError('denied', 'Not allowed');
-        throw new Error('offline');
+        if (outcome.endsWith('offline')) throw new Error('offline');
+        throw new HostCallError(outcome, 'Rejected before applying');
       }
       return request(host, method, params);
     };
@@ -435,6 +436,42 @@ for (const stop of ['locked', 'queued', 'sent']) {
     }
   });
 }
+
+test('an uncertain host error after settings were applied still restores the original', async () => {
+  for (const code of ['internal', 'timeout', 'unexpected_error']) {
+    const s = install();
+    const { store } = s.page;
+    const request = store.requestHost;
+    store.requestHost = async (...args) => {
+      const reply = await request(...args);
+      if (args[1] === 'settings.update' && s.writes.length === 1) {
+        throw new HostCallError(code, 'Could not answer');
+      }
+      return reply;
+    };
+    await replace(s);
+    assert.deepEqual(s.B, [old], code);
+    assert.deepEqual(s.writes, ['B', 'B']);
+    assert.equal(s.page.change, null);
+    assert.deepEqual(s.done, []);
+  }
+});
+
+test('an uncertain error mentioning mcpEdit cannot trigger a legacy write', async () => {
+  const s = install();
+  const { store } = s.page;
+  const request = store.requestHost;
+  store.requestHost = async (...args) => {
+    if (args[1] === 'settings.update' && args[2].patch.marketplace.mcpEdit) {
+      throw new HostCallError('internal', 'Could not confirm marketplace.mcpEdit');
+    }
+    return request(...args);
+  };
+  await replace(s);
+  assert.deepEqual(s.writes, []);
+  assert.deepEqual(s.B, [old]);
+  assert.equal(s.page.change, null);
+});
 
 test('an offline readback after an acknowledged update still needs restoration', async () => {
   const s = install();
@@ -541,6 +578,27 @@ test('a lost input receipt warns about keys only after restoring the server', as
     assert.equal(s.page.restorePending, false);
     assert.equal(s.messages.length, sent ? 1 : 0);
     if (sent) assert.match(s.messages[0], /restored.*keys.*sign-in/i);
+  }
+});
+
+test('a host error saving inputs warns about the keys unless it rules out a write', async () => {
+  for (const code of ['invalid_params', 'forbidden', 'unknown_method', 'internal', 'timeout', 'unknown_error']) {
+    const s = install();
+    s.page.inputValues = { workspace: 'sample' };
+    await replace(s);
+    const save = holdRequest(s, 'marketplace.setKeys');
+    signedIn(s);
+    await save.started;
+    s.offline = true;
+    save.fail(new HostCallError(code, 'Could not answer'));
+    await settle();
+    const uncertain = ['internal', 'timeout', 'unknown_error'].includes(code);
+    assert.equal(s.page.change.checkKeys, uncertain, code);
+    s.messages.length = 0;
+    await reconnect(s);
+    assert.deepEqual(s.B, [old]);
+    assert.equal(s.messages.length, uncertain ? 1 : 0, code);
+    if (uncertain) assert.match(s.messages[0], /restored.*keys.*sign-in/i);
   }
 });
 

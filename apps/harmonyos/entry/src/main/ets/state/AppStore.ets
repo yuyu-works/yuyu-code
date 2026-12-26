@@ -16753,6 +16753,15 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     await this.requestHost(hostId, 'settings.update', buildDisabledBuiltinSkillsPatchParams(disabledNames));
   }
 
+  // A host can fail to return the reply after committing a write. Only a refusal before execution
+  // rules that out, for both the server entry and its separately saved inputs.
+  private mcpWriteNotApplied(error: Error): boolean {
+    if (error instanceof HostRequestNotStarted || isUnsentHostRequest(error)) return true;
+    if (!(error instanceof HostCallError)) return false;
+    return error.code === 'invalid_params' || error.code === 'forbidden' || error.code === 'denied' ||
+      error.code === 'unknown_method' || error.code === 'method_not_found';
+  }
+
   private async editDiscoverServer(
     hostId: string, id: string, before: Object | null, after: Object | null,
     current: () => boolean, install?: McpInstallChange,
@@ -16763,8 +16772,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       try {
         return await this.requestHost(hostId, 'settings.update', patch, undefined, current);
       } catch (err) {
-        const msg = err instanceof HostCallError ? err.hostText : (err instanceof Error ? err.message : String(err));
-        if (!msg.includes('marketplace.mcpEdit')) throw err as Error;
+        if (!(err instanceof HostCallError) || err.code !== 'invalid_params' ||
+          !err.hostText.includes('marketplace.mcpEdit')) throw err as Error;
       }
       // The first patch was refused. No write is possible until the legacy list is checked.
       preparingLegacy = true;
@@ -16784,8 +16793,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       return await this.requestHost(hostId, 'settings.update', buildRawLegacyMcpFullPatchParams(entries), undefined, current);
     } catch (err) {
       // Keep this boundary around the write only. A failed readback says nothing about delivery.
-      if (install && (preparingLegacy || err instanceof HostRequestNotStarted ||
-        isUnsentHostRequest(err as Error) || err instanceof HostCallError)) {
+      if (install && (preparingLegacy || this.mcpWriteNotApplied(err as Error))) {
         this.finishMcpInstall(install);
       }
       throw err as Error;
@@ -16970,7 +16978,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         // A cancellation can arrive while the host saves inputs separately from the server entry.
         change.checkKeys = change.previous !== null;
       } catch (err) {
-        change.checkKeys = !isUnsentHostRequest(err as Error) && !(err instanceof HostCallError);
+        change.checkKeys = !this.mcpWriteNotApplied(err as Error);
         throw err as Error;
       }
     }
