@@ -136,6 +136,7 @@ import { showAppToast } from '../components/ToastOverlay';
 import type { PlanLimitDisplayMode } from '../state/UsageLimitsModel';
 import { ThirdPartyNotices } from '../yuyu/ThirdPartyNotices';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
+import { DeviceNameDialog } from '../components/DeviceNameDialog';
 import { Scrim } from '../components/Scrim';
 
 export type YouSubPage =
@@ -450,7 +451,6 @@ export struct SettingsPage {
   scroll: SettingsScroll<YouSubPage> = new SettingsScroll<YouSubPage>();
   @Prop splitRole: 'full' | 'sidebar' | 'detail' = 'full';
   @State editingDeviceName: boolean = false;
-  @State deviceNameDraft: string = '';
   @State showingLicenses: boolean = false;
   @State showingNotices: boolean = false;
   @State starred: boolean = false;
@@ -660,10 +660,6 @@ export struct SettingsPage {
   // The factory model name, the fallback shown in the field and to paired computers.
   private defaultDeviceName(): string {
     return this.store.defaultDeviceName();
-  }
-
-  private effectiveDeviceName(): string {
-    return resolveEffectiveDeviceName(this.store.chosenDeviceName, this.defaultDeviceName());
   }
 
   private async triggerManualUpdateCheck(): Promise<void> {
@@ -1010,7 +1006,9 @@ export struct SettingsPage {
       .height('100%');
 
       if (this.editingDeviceName) {
-        this.DeviceNameDialog();
+        DeviceNameDialog({ store: this.store, palette: this.palette, strings: this.strings,
+          onClose: (): void => { this.editingDeviceName = false; },
+          onSaved: (): void => this.toast(this.strings.deviceNameUpdated) });
       }
       if (this.showingLicenses) {
         this.LicensesDialog();
@@ -1305,7 +1303,6 @@ export struct SettingsPage {
       palette: this.livePalette(),
       textSizeIndex: this.store.textSizeIndex,
       onTap: (): void => {
-        this.deviceNameDraft = this.effectiveDeviceName();
         this.editingDeviceName = true;
       },
     });
@@ -2145,76 +2142,6 @@ export struct SettingsPage {
   // ============================================================================
   // Dialogs
   // ============================================================================
-
-  // Android EditDeviceNameDialog: title, hint, rounded text field, Cancel / Save.
-  @Builder
-  private DeviceNameDialog() {
-    Stack() {
-      Scrim({ tint: this.palette.scrim, onBack: () => {
-          this.editingDeviceName = false;
-        } });
-      Column({ space: 10 }) {
-        Text(this.strings.deviceNameDialogTitle)
-          .fontSize(scaledFont(18, this.store.textSizeIndex))
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.palette.ink)
-          .width('100%');
-        Text(this.strings.deviceNameDialogHint)
-          .fontSize(scaledFont(YuyuType.facts.size, this.store.textSizeIndex))
-          .lineHeight(scaledFont(YuyuType.facts.lineHeight, this.store.textSizeIndex))
-          .fontColor(this.palette.ink3)
-          .width('100%');
-        TextInput({ placeholder: this.defaultDeviceName(), text: this.deviceNameDraft })
-          .width('100%')
-          .height(44)
-          .fontSize(scaledFont(16, this.store.textSizeIndex))
-          .fontColor(this.palette.ink)
-          .placeholderColor(this.palette.faint)
-          .backgroundColor(this.palette.subtle)
-          .borderRadius(10)
-          .border({ width: 0.5, color: this.palette.line })
-          .padding({ left: 12, right: 12 })
-          .maxLength(64)
-          .margin({ top: 4 })
-          .onChange((val: string) => {
-            this.deviceNameDraft = val;
-          });
-        Row() {
-          Blank();
-          Text(this.strings.actionCancel)
-            .fontSize(scaledFont(15, this.store.textSizeIndex))
-            .fontColor(this.palette.ink2)
-            .padding({ left: 16, right: 16, top: 10, bottom: 10 })
-            .onClick(() => {
-              this.editingDeviceName = false;
-            });
-          Text(this.strings.actionSave)
-            .fontSize(scaledFont(15, this.store.textSizeIndex))
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.control)
-            .padding({ left: 16, right: 4, top: 10, bottom: 10 })
-            .onClick(() => {
-              this.store.setChosenDeviceName(this.deviceNameDraft);
-              this.editingDeviceName = false;
-              this.toast(this.strings.deviceNameUpdated);
-            });
-        }
-        .width('100%')
-        .margin({ top: 8 });
-      }
-      .width('86%')
-      .constraintSize({ maxWidth: 340 })
-      .padding({ left: 20, right: 20, top: 20, bottom: 12 })
-      .borderRadius(24)
-      .backgroundColor(this.palette.card)
-      .shadow({ radius: 24, color: '#33000000', offsetY: 8 })
-      .onClick(() => {
-        // Swallow taps so they never reach the scrim dismiss layer.
-      });
-    }
-    .width('100%')
-    .height('100%');
-  }
 
   // Android licenses AlertDialog: library / license rows plus the trademark note.
   @Builder

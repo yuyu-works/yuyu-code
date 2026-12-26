@@ -105,9 +105,9 @@ struct HomeContent: Equatable {
     /// The pinned sessions stand in a part of their own, and No project comes last.
     func rows(_ items: [HomeProject]) -> [HomeProject] {
       let shown = items.compactMap { item -> HomeProject? in
-        let nodes = item.nodes.compactMap { $0.pinnedAt == nil ? shownNode($0) : nil }
+        let (total, nodes) = HomeProjectGrouping.preview(item.nodes, pinnedAt: \.pinnedAt, showing: shownNode)
         if nodes.isEmpty && (item.project == nil || only != .all) { return nil }
-        var project = HomeProject(host: item.host, project: item.project, nodes: nodes)
+        var project = HomeProject(host: item.host, project: item.project, nodes: nodes, sessionCount: total)
         project.preview = HomePreview(
           project.rows, kind: .project, limits: limits,
           previous: project.currentSessionSort == .activity ? oldProjects[item.id] ?? [] : []

@@ -263,8 +263,10 @@ struct HomeView: View {
       Section {
         ForEach(nodes) { node in
           HomeNodeRow(
-            node: node, run: node.session.flatMap { runs.line(node.host, $0) }, place: .top,
-            computer: app.hosts.count > 1 && filtered == nil ? node.host.displayName : nil, selected: isOpen(node))
+            node: node, run: node.session.flatMap { runs.line(node.host, $0) }, pinned: true,
+            computer: app.hosts.count > 1 && filtered == nil ? node.host.displayName : nil, selected: isOpen(node)
+          )
+          .zIndex(-1)
         }
       } header: {
         header {
@@ -289,7 +291,9 @@ struct HomeView: View {
     // While a computer is moved only the headings stand, close enough to reach.
     let unfolded = !movingComputer && app.folds.isOpen(key: key, defaultOpen: true)
     Section {
-      ListGapNotice(group.host)?.plainRow()
+      if let notice = ListGapNotice(group.host, lines: nil) {
+        notice.fixedSize(horizontal: false, vertical: true).homeCardSurface().homeCardInsets().plainRow()
+      }
       if group.host.signal == .failed {
         HomeNotice(
           icon: .wifiOff, text: Text("Can't connect to this computer", tableName: "Yuyu"),
@@ -379,7 +383,7 @@ struct HomeView: View {
       let open =
         (!line.preview.rows.isEmpty || line.dispatch.count > 0)
         && app.folds.isOpen(
-          key: key, defaultOpen: line.preview.plan.opensByItself || line.running.work > 0 || line.dispatch.waiting > 0)
+          key: key, defaultOpen: line.preview.plan.opensByItself)
       let shortened = app.folds.isShortened(key: key)
       HomeBotRow(
         line: line, open: open, toggle: { fold(key, open: !open) },
@@ -413,7 +417,7 @@ struct HomeView: View {
 
   private func fold(_ key: String, open: Bool, shortened: Bool? = nil) {
     motion.change(heading: shortened == nil ? nil : key, reduceMotion: reduceMotion) {
-      app.folds.set(key: key, open: open, shortened: shortened ?? false)
+      app.folds.set(key: key, open: open, shortened: shortened)
     }
   }
 
@@ -439,17 +443,17 @@ struct HomeView: View {
           if row.botId == nil {
             ForEach(row.nodes) { node in
               HomeNodeRow(node: node, run: node.session.flatMap { runs.line(item.host, $0) }, selected: isOpen(node))
-                .transition(.identity)
+                .transition(.identity).zIndex(-1)
             }
           } else {
             HomeBotWorkRow(row: row, selected: row.nodes.contains(where: isOpen)) {
               sessionList = .work(host: item.host.id, project: item.id, row: row.id)
-            }.transition(.identity).plainRow()
+            }.transition(.identity).zIndex(-1).plainRow()
           }
         }
         if let preview = item.preview {
           HomePreviewTail(
-            preview: preview, title: Text("All \(item.nodes.count) sessions", tableName: "Yuyu"),
+            preview: preview, title: Text("All \(item.sessionCount) sessions", tableName: "Yuyu"),
             shortened: shortened, dim: item.host.isOffline,
             agent: { $0.nodes.first?.cardAgent(in: app) },
             name: { $0.nodes.first?.title ?? "" },

@@ -582,6 +582,7 @@ export struct FilesPage {
         text: this.promptInput,
         placeholder: this.promptMode === 'createFolder' ? this.copy().newFolderPlaceholder : this.copy().newFilePlaceholder,
       })
+        .placeholderColor(this.palette.faint)
         .fontSize(14).fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.ink)
         .backgroundColor(this.palette.subtle).borderRadius(12).padding(12)
         .onChange((val: string): void => { this.promptInput = val; });
@@ -634,6 +635,7 @@ export struct FilesPage {
       Column({ space: 8 }) {
         Row({ space: 8 }) {
           TextInput({ text: this.query, placeholder: this.copy().searchFilesPlaceholder })
+            .placeholderColor(this.palette.faint)
             .fontSize(13.5).fontColor(this.palette.ink).backgroundColor(this.palette.subtle)
             .borderRadius(10).padding({ left: 10, right: 10, top: 8, bottom: 8 }).layoutWeight(1)
             .onChange((v: string): void => {

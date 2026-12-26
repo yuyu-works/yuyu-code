@@ -68,9 +68,9 @@ struct HomePreviewTail<Row: Identifiable & Equatable>: View where Row.ID == Stri
         mark: .grid(marks), title: workOnly ? Text("\(dispatch.count) dispatched sessions", tableName: "Yuyu") : title,
         detail: detail(stack), dim: dim, shortened: shortened && preview.plan.canShorten,
         toggle: preview.plan.canShorten ? toggle : nil, open: open
-      ).homeCardInsets(bottom: 13).transition(HomeTailTransition()).plainRow()
+      ).homeCardInsets(bottom: 13).transition(HomeTailTransition()).zIndex(-1).plainRow()
     } else if preview.plan.canShorten {
-      HomeShowFewer(action: toggle).homeCardInsets(bottom: 0).transition(.identity).plainRow()
+      HomeShowFewer(action: toggle).homeCardInsets(bottom: 0).transition(.identity).zIndex(-1).plainRow()
     }
   }
 

@@ -25,7 +25,7 @@ struct HomeProjectRow: View {
       if empty { item.openProjectPage(in: app) } else { toggle() }
     } label: {
       HomeFolderTitle(
-        title: item.name, count: item.nodes.count, open: open,
+        title: item.name, count: item.sessionCount, open: open,
         counts: HomeTitleCounts(
           waiting: item.treeWaitingCount, running: item.treeRunningCount, live: host.state.isConnected),
         pinned: item.isPinned, computer: place
@@ -81,11 +81,10 @@ struct HomeProjectRow: View {
 struct HomeNodeRow: View {
   let node: HomeNode
   let run: RunLine?
-  var place = HomeNodePlace.project
+  var pinned = false
   /// In a list of several computers' rows, the one it is on.
   var computer: String?
   var selected = false
-  @Environment(AppModel.self) private var app
 
   private var host: HostModel { node.host }
 
@@ -105,47 +104,23 @@ struct HomeNodeRow: View {
   }
 
   private var label: some View {
-    HomeFamilyCard(node: node, run: run, pinned: place == .top, computer: computer, selected: selected)
+    HomeFamilyCard(node: node, run: run, pinned: pinned, computer: computer, selected: selected)
   }
 }
 
-/// What a session's or a task's row stands under.
-enum HomeNodePlace {
-  /// Nothing, such as in Pinned, so it starts where a project does.
-  case top
-  case project
-  /// The row of the Bot whose work session it is.
-  case underBot
-
-  var leading: CGFloat {
-    switch self {
-    case .top: HomeSize.edge
-    case .project: HomeSize.session
-    case .underBot: HomeSize.work
-    }
-  }
-}
-
-/// What a session's or a task's row says.
+/// The compact label used by the session picker.
 struct HomeNodeLabel: View {
   let node: HomeNode
   let run: RunLine?
-  var place = HomeNodePlace.project
-  var computer: String?
 
   private var host: HostModel { node.host }
-  private var top: Bool { place == .top }
 
   var body: some View {
-    HStack(spacing: top ? 10 : 9) {
-      mark.frame(width: top ? HomeSize.mark : 18)
+    HStack(spacing: 9) {
+      mark.frame(width: 18)
       HStack(spacing: 6) {
         Text(verbatim: node.title).font(Typography.scaled(16, relativeTo: .callout)).foregroundStyle(Palette.ink)
           .lineLimit(1)
-        if let computer {
-          Text(verbatim: computer).font(Typography.scaled(15, relativeTo: .subheadline)).foregroundStyle(Palette.faint)
-            .lineLimit(1)
-        }
         if muted {
           Image(icon: .bellOff).font(Typography.icon(13)).foregroundStyle(Palette.faint)
             .accessibilityLabel("Notifications muted")
@@ -159,13 +134,12 @@ struct HomeNodeLabel: View {
   @ViewBuilder private var mark: some View {
     switch node.kind {
     case .session(let summary):
-      // A Bot's work session that stands alone says whose it is; under the Bot's row, its agent.
-      if summary.isBotWork, let ref = summary.bot, place != .underBot {
+      if summary.isBotWork, let ref = summary.bot {
         BotWorkMark(ref: ref, host: host)
           .accessibilityElement(children: .ignore)
           .accessibilityLabel(Text("From \(ref.botName ?? String(localized: "a Bot"))"))
       } else {
-        AgentMark(summary.agentId, size: top ? 18 : 17)
+        AgentMark(summary.agentId, size: 17)
       }
     case .task(let task): TaskRing(task: task, size: 17, line: 2.2)
     }
@@ -174,6 +148,34 @@ struct HomeNodeLabel: View {
   private var muted: Bool {
     guard let id = node.session?.id else { return false }
     return NotificationsModel.shared.states[host.id]?.choices.muted.contains(id) == true
+  }
+}
+
+/// The first actions and loading placeholders align with the session cards.
+private struct HomeEntryCard<Mark: View, Content: View>: View {
+  var loading = false
+  @ViewBuilder let mark: () -> Mark
+  @ViewBuilder let content: () -> Content
+
+  var body: some View {
+    HStack(spacing: 12) {
+      mark()
+        .frame(width: 40, height: 40)
+        .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .accessibilityHidden(true)
+      content()
+        .multilineTextAlignment(.leading)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+      if !loading {
+        Image(icon: .plus).font(Typography.icon(17)).foregroundStyle(Palette.control)
+          .frame(width: 20).accessibilityHidden(true)
+      }
+    }
+    .padding(.leading, 13).padding(.trailing, 16).padding(.vertical, 10)
+    .frame(minHeight: 66)
+    .contentShape(Rectangle())
+    .homeCardSurface()
   }
 }
 
@@ -186,26 +188,23 @@ struct HomeFirstBotRow: View {
     Button {
       app.open(.newBot(NewBotRoute(hostId: host.id)))
     } label: {
-      HStack(spacing: 12) {
-        BotAvatarView(avatar: .preset(preset: .fox, palette: .fox), size: HomeSize.face, showStatusDot: false)
+      HomeEntryCard {
+        BotAvatarView(avatar: .preset(preset: .fox, palette: .fox), size: 40, showStatusDot: false)
+      } content: {
         VStack(alignment: .leading, spacing: 2) {
           Text("Create your first Bot").font(Typography.scaled(17, .semibold, relativeTo: .body))
             .foregroundStyle(Palette.ink)
           Text("A role and a memory of its own").font(Typography.scaled(15, relativeTo: .subheadline))
             .foregroundStyle(Palette.ink2)
         }
-        .lineLimit(1)
-        Spacer(minLength: 8)
-        Image(icon: .plus).font(Typography.icon(17)).foregroundStyle(Palette.control)
       }
-      .homeRow(HomeSize.bot)
     }
     .buttonStyle(RowPressStyle())
+    .homeCardInsets()
   }
 }
 
-/// The two ways the first project of a computer gets here: opening one, and bringing in what
-/// already ran in its terminal.
+/// Where the first project of a computer is opened.
 struct HomeFirstProjectRow: View {
   let host: HostModel
   @Environment(AppModel.self) private var app
@@ -214,16 +213,15 @@ struct HomeFirstProjectRow: View {
     Button {
       app.addingProject = AddProjectTarget(hostId: host.id)
     } label: {
-      HStack(spacing: 10) {
-        Image(icon: .folderAdd).font(Typography.icon(20)).foregroundStyle(Palette.ink2).frame(width: HomeSize.mark)
+      HomeEntryCard {
+        Image(icon: .folderAdd).font(Typography.icon(22)).foregroundStyle(Palette.ink2)
+      } content: {
         Text("Open a project on this computer").font(Typography.scaled(17, relativeTo: .body))
-          .foregroundStyle(Palette.ink).lineLimit(1)
-        Spacer(minLength: 8)
-        Image(icon: .plus).font(Typography.icon(17)).foregroundStyle(Palette.control)
+          .foregroundStyle(Palette.ink)
       }
-      .homeRow()
     }
     .buttonStyle(RowPressStyle())
+    .homeCardInsets()
   }
 }
 
@@ -231,31 +229,27 @@ struct HomeFirstProjectRow: View {
 struct HomeLoading: View {
   var body: some View {
     Group {
-      ForEach(0..<2, id: \.self) { _ in
-        HStack(spacing: 12) {
-          RoundedRectangle(cornerRadius: 13, style: .continuous).fill(Palette.subtle)
-            .frame(width: HomeSize.face, height: HomeSize.face)
+      bar(146, height: 18)
+        .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
+        .padding(.leading, 24)
+      ForEach(0..<5, id: \.self) { index in
+        HomeEntryCard(loading: true) {
+          Color.clear
+        } content: {
           VStack(alignment: .leading, spacing: 8) {
-            bar(110)
-            bar(210)
+            bar([150, 210, 180, 120, 170][index], height: 13)
+            bar(index.isMultiple(of: 2) ? 92 : 126, height: 11)
           }
         }
-        .homeRow(HomeSize.bot)
-      }
-      ForEach(0..<5, id: \.self) { index in
-        HStack(spacing: 10) {
-          RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Palette.subtle).frame(width: 20, height: 20)
-          bar([150, 230, 200, 120, 170][index])
-        }
-        .homeRow(leading: index == 1 || index == 2 ? HomeSize.session : HomeSize.edge)
+        .homeCardInsets()
       }
     }
     .plainRow()
     .accessibilityHidden(true)
   }
 
-  private func bar(_ width: CGFloat) -> some View {
-    Capsule().fill(Palette.subtle).frame(width: width, height: 11)
+  private func bar(_ width: CGFloat, height: CGFloat) -> some View {
+    Capsule().fill(Palette.selected).frame(maxWidth: width).frame(height: height)
   }
 }
 

@@ -19,7 +19,7 @@ struct HomeBotChats: View {
       HomeBotChatRow(
         item: item, chat: chat, main: chat.id == item.bot.defaultChat?.id, selected: selected(chat), actions: actions
       )
-      .transition(.identity).plainRow()
+      .transition(.identity).zIndex(-1).plainRow()
     }
     HomePreviewTail(
       preview: list, title: Text("All \(list.rows.count) chats", tableName: "Yuyu"), shortened: shortened,
@@ -62,44 +62,6 @@ struct HomeBotChatRow: View {
     .accessibilityElement(children: .combine)
     .modifier(BotChatRowActions(target: target, actions: actions))
     .homeCardInsets()
-  }
-}
-
-/// Home and the full list use the same title, channel and status.
-struct BotChatRowLabel: View {
-  let target: BotChatTarget
-  let main: Bool
-  var showsIcon = true
-  var spacing: CGFloat = 9
-
-  var body: some View {
-    let chat = target.chat
-    let host = target.host
-    let summary = chat.sessionId.flatMap { host.summary($0) }
-    HStack(spacing: spacing) {
-      if showsIcon {
-        Image(icon: main ? .home : chat.icon)
-          .font(Typography.icon(17)).foregroundStyle(Palette.ink2).frame(width: 20)
-      }
-      Group {
-        if main { Text("Main chat") } else { Text(verbatim: chat.shownTitle(in: target.bot, on: host)) }
-      }
-      .font(Typography.scaled(16, relativeTo: .callout)).foregroundStyle(Palette.ink).lineLimit(1)
-      Spacer(minLength: 0)
-      HomeRowEndView(end(summary))
-    }
-  }
-
-  private func end(_ summary: SessionSummary?) -> HomeRowEnd {
-    if let summary {
-      if OverviewRunningNowLogic.sessionWaits(summary) { return .waits }
-      if OverviewRunningNowLogic.sessionWorks(summary) {
-        return .runs(live: target.host.state.isConnected, step: nil)
-      }
-      if summary.attention == .unread { return .unread }
-    }
-    let at = summary?.updatedAt ?? target.chat.updatedAt
-    return at > 0 ? .time(RelativeTime.brief(at)) : .none
   }
 }
 

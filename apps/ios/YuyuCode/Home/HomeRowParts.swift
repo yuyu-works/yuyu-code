@@ -1,23 +1,13 @@
 import SwiftUI
 import YuyuKit
 
-/// The measures of Home's list. Nothing a finger can tap is under 44, a Bot stands clearly above a
-/// session, and the names line up in two columns: 50 for computers and projects, 76 for Bots and
-/// sessions.
+/// Shared sizes for Home headers, notices and the session picker.
 enum HomeSize {
-  static let bot: CGFloat = 68
-  static let face: CGFloat = 48
   static let row: CGFloat = 44
   static let part: CGFloat = 36
   static let edge: CGFloat = 16
   /// A project's or a computer's mark, 24 wide.
   static let mark: CGFloat = 24
-  /// Where the sessions of a project start.
-  static let session: CGFloat = 50
-  /// Where the work sessions under a Bot's row in a project start: at the Bot's name.
-  static let work: CGFloat = 77
-  /// Where a Bot's chats start.
-  static let chat: CGFloat = 66
 }
 
 /// The one mark at a row's end.
@@ -298,7 +288,7 @@ struct HomeNotice: View {
   var button: (title: Text, action: () -> Void)?
   /// What the button asked for is under way.
   var busy = false
-  var lines = 1
+  var lines: Int? = 1
 
   var body: some View {
     HStack(spacing: 10) {
@@ -344,20 +334,22 @@ struct ListGapNotice: View {
   let missing: String
   /// Says which computer it is, where the place does not.
   var named = false
+  let lines: Int?
 
   /// Nil when nothing is missing, or nothing of the `lists` asked about.
-  init?(_ host: HostModel, of lists: Set<HostList> = Set(HostList.allCases), named: Bool = false) {
+  init?(_ host: HostModel, of lists: Set<HostList> = Set(HostList.allCases), named: Bool = false, lines: Int? = 4) {
     guard let missing = host.missing(of: lists) else { return nil }
     self.host = host
     self.missing = missing
     self.named = named
+    self.lines = lines
   }
 
   var body: some View {
     HomeNotice(
       icon: .alert,
       text: named ? Text("Couldn't load \(missing) from \(host.displayName)") : Text("Couldn't load \(missing)"),
-      button: (Text("Retry"), { host.retry() }), busy: host.readingLists, lines: 4)
+      button: (Text("Retry"), { host.retry() }), busy: host.readingLists, lines: lines)
   }
 }
 
