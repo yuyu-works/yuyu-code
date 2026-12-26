@@ -76,6 +76,7 @@ export struct SessionPanelSheet {
 
   // Files state
   @State private loading: boolean = false;
+  @State private fileRefresh: number = 0;
   @State private errorText: string = '';
   @State private filePaths: string[] = [];
   @State private filesTruncated: boolean = false;
@@ -181,18 +182,17 @@ export struct SessionPanelSheet {
   }
 
   private async loadPanel(): Promise<void> {
+    // FilesPage owns both live and offline listings. A parent read would block it when disconnected.
+    if (this.panel === 'files') {
+      this.fileRefresh++;
+      return;
+    }
     this.loading = true;
     this.errorText = '';
     const hId = this.hostId();
     const dir = this.folder();
     try {
-      if (this.panel === 'files') {
-        if (dir.length > 0) {
-          const res = await this.store.listProjectFiles(hId, dir);
-          this.filePaths = res.paths;
-          this.filesTruncated = res.truncated;
-        }
-      } else if (this.panel === 'changes') {
+      if (this.panel === 'changes') {
         if (dir.length > 0) {
           this.changedFiles = await this.store.gitChanges(hId, dir);
         }
@@ -386,7 +386,8 @@ export struct SessionPanelSheet {
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .layoutWeight(1);
 
-          if (!this.hasSubView() && this.panel !== 'board') {
+          if (!this.hasSubView() && this.panel !== 'board' &&
+            (this.panel !== 'files' || this.store.hostOnline(this.hostId()))) {
             Row() {
               YuyuIcon({ icon: 'refresh', iconSize: 16, tint: this.palette.ink2 });
             }
@@ -444,6 +445,7 @@ export struct SessionPanelSheet {
           store: this.store,
           hostId: this.hostId(),
           projectPath: this.folder(),
+          refreshVersion: this.fileRefresh,
           palette: this.palette,
           language: this.strings.language,
           isDark: this.isDark,

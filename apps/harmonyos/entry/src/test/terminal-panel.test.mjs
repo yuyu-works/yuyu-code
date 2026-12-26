@@ -38,6 +38,7 @@ async function openSurfaces(terminals) {
   const { deviceDisconnectLabel } = load('components/LiveSurfaceParts.ets', kit);
   const Page = pageClass('pages/SurfacesPage.ets', 'SurfacesPage', {
     ...kit, ...protocol, parseMobileDeviceWireEvent, deviceDisconnectLabel,
+    ListScroller: class { scrollToIndex() {} }, ScrollAlign: { AUTO: 'auto' },
     emptySecuritySnapshot: () => ({}), writeAppearancePref() {}, loadStoredNumberPref: (_key, fallback) => fallback,
     APPEARANCE_KEY_TERMINAL_SIZE: 'font', APPEARANCE_KEY_TERMINAL_LEFT: 'left',
     securityLock: { lockIfDue() {}, snapshot: () => ({ loaded: true }) },
@@ -133,7 +134,7 @@ test('TerminalPage discards a pending resize when the original size is restored'
   const pending = new Map();
   const Page = pageClass('pages/TerminalPage.ets', 'TerminalPage', {
     ...kit, RenderingContextSettings: class {}, CanvasRenderingContext2D: class {}, LengthMetricsUnit: {},
-    CELL_W_VP: 8, CELL_H_VP: 16,
+    CELL_W_VP: 8, CELL_H_VP: 16, PAD_X_VP: 8, PAD_Y_VP: 6,
     setTimeout(fn) { pending.set(1, fn); return 1; },
     clearTimeout(id) { pending.delete(id); },
   });

@@ -77,6 +77,7 @@ import {
   sanitizeOutlineEntries,
   sessionContinuesAtOf,
   waitingOpenRequests,
+  waitingPermission,
 } from '@yuyu/kit';
 import { common } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
@@ -347,6 +348,7 @@ export struct SessionDetailPage {
   onOpenSwarm?: () => void;
   onOpenSwarmApproval?: (approval: SwarmPendingApproval) => void;
   onOpenComputerPanel?: () => void;
+  onOpenVoiceSettings?: () => void;
 
   private isBotWorkSession(): boolean {
     return this.store.activeSummary?.origin === 'bot_work' || this.store.activeThread.origin === 'bot_work';
@@ -3109,8 +3111,15 @@ export struct SessionDetailPage {
             .border({ width: { top: 0.5 }, color: this.palette.attRing });
           }
           ComposerBar({
+            onOpenVoiceSettings: this.onOpenVoiceSettings,
             currentSession: (): string => this.store.activeSessionId ?? '',
             currentPrompt: (): string => this.composerText(),
+            guardVoiceSend: (): () => boolean => {
+              const id = this.sessionId;
+              const current = this.store.hostWriteGuard(this.resolvedHostId());
+              return (): boolean => current() && this.store.activeSessionId === id && this.sessionId === id &&
+                this.store.canSend(id) && !waitingPermission(this.store.activeThread.entries);
+            },
             threadRefs: this.threadRefs,
             cardInset: this.splitDetail ? THREAD_HORIZONTAL_INSET_VP : 0,
             editor: this.editor,

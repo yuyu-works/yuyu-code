@@ -21,6 +21,8 @@ import {
 } from '@yuyu/kit';
 import type { TerminalInfoFull } from '@yuyu/kit';
 import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
+import { showAppAlert } from '../state/AppAlert';
+import { openGuardedExternalLink } from '../state/ExternalLinkGuard';
 import { terminalPageText } from '../yuyu/YuyuProjectToolsText';
 import { parseTerminalWireEvent, terminalWriteUnconfirmed, terminalWriteUnsent } from '../state/TerminalProtocol';
 import type { HostWireEvent } from '../state/LiveSessions';
@@ -41,6 +43,8 @@ import { BackArrow } from '../components/BackStep';
 
 const CELL_W_VP: number = 7.4;
 const CELL_H_VP: number = 16.5;
+const PAD_X_VP: number = 8;
+const PAD_Y_VP: number = 6;
 
 interface PausedTerminalDraft {
   hostId: string;
@@ -378,8 +382,8 @@ export struct TerminalPage {
   }
 
   private scheduleResize(immediate: boolean): void {
-    const cols = Math.max(20, Math.min(200, Math.floor((this.canvasWidthVp - 16) / this.cellWidth())));
-    const rows = Math.max(8, Math.min(120, Math.floor((this.canvasHeightVp - 12) / this.cellHeight())));
+    const cols = Math.max(20, Math.min(200, Math.floor((this.canvasWidthVp - 2 * PAD_X_VP) / this.cellWidth())));
+    const rows = Math.max(8, Math.min(120, Math.floor((this.canvasHeightVp - 2 * PAD_Y_VP) / this.cellHeight())));
     this.emulator.resize(cols, rows);
     if (this.scrollOffset > this.emulator.scrollbackLength) {
       this.scrollOffset = this.emulator.scrollbackLength;
@@ -404,8 +408,8 @@ export struct TerminalPage {
     const hPx = this.getUIContext().vp2px(this.canvasHeightVp);
     const cellW = this.getUIContext().vp2px(this.cellWidth());
     const cellH = this.getUIContext().vp2px(this.cellHeight());
-    const padX = this.getUIContext().vp2px(8);
-    const padY = this.getUIContext().vp2px(6);
+    const padX = this.getUIContext().vp2px(PAD_X_VP);
+    const padY = this.getUIContext().vp2px(PAD_Y_VP);
 
     const termBg = this.palette.terminalBg;
     const termCursor = this.palette.terminalCursor;
@@ -442,6 +446,37 @@ export struct TerminalPage {
         }
       }
     }
+  }
+
+  private tapOutput(x: number, y: number): void {
+    if (this.locked || this.loading || !this.canvasReady) return;
+    const row = Math.floor((y - PAD_Y_VP) / this.cellHeight());
+    const col = Math.floor((x - PAD_X_VP) / this.cellWidth());
+    const url = this.emulator.webLinkAt(row, col, this.scrollOffset);
+    if (url !== null) this.confirmLink(url);
+    else if (this.agentHolds()) this.tapGuardOpen = true;
+  }
+
+  private confirmLink(url: string): void {
+    const version = this.attachVersion;
+    const host = this.hostId;
+    const text = terminalPageText(this.language);
+    // The terminal can itself be inside a sheet above the global link overlay.
+    showAppAlert(this.getUIContext(), {
+      title: text.openLink,
+      message: url,
+      primaryButton: { value: this.copy().cancel, action: (): void => {} },
+      secondaryButton: {
+        value: text.open,
+        action: (): void => {
+          openGuardedExternalLink(this.getUIContext().getHostContext(), url, this.language, {
+            appLinkingOnly: false,
+            onOpenFailed: (): void => this.store.showToast(terminalPageText(this.language).linkOpenFailed),
+          });
+        },
+      },
+    }, (): boolean => !this.locked && host === this.hostId && version === this.attachVersion,
+      (): void => this.confirmLink(url));
   }
 
   private async handleTakeOver(): Promise<void> {
@@ -647,11 +682,7 @@ export struct TerminalPage {
               this.scheduleResize(false);
             }
           })
-          .onClick((): void => {
-            if (this.agentHolds()) {
-              this.tapGuardOpen = true;
-            }
-          })
+          .onClick((event: ClickEvent): void => this.tapOutput(event.x, event.y))
           .gesture(
             PanGesture({ direction: PanDirection.Vertical })
               .onActionStart((): void => {

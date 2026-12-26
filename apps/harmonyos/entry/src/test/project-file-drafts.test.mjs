@@ -68,9 +68,9 @@ async function project() {
       f.editor = mountedComponent(f.page, FileEditorPage);
     },
     async edit(path = note) {
-      f.page.query = '?note';
-      f.page.searchMatches = [{ path, text: 'A', line: 1 }];
-      controls(f.page).find(b => b.label.startsWith(path + ':1')).press();
+      store.searchProjectFiles = async () => ({ matches: [{ path, text: 'A', line: 1 }] });
+      await f.page.runContentSearch(f.page.query = '?A');
+      controls(f.page).find(b => b.label === '1 A').press();
       await f.draw();
       assert.equal(f.preview.relativePath, path);
       if (!f.editor) {
@@ -684,7 +684,7 @@ test('a mounted panel stops showing the old account when the owner changes', asy
   search.resolve({ matches: [{ path: note, text: 'private search result', line: 1 }] });
   await pending;
   assert.equal(f.page.previewOpen, false);
-  assert.deepEqual([f.page.query, f.page.expandedList, f.page.showHidden, f.page.searchMatches], ['', [], false, []]);
+  assert.deepEqual([f.page.query, f.page.expandedList, f.page.showHidden, f.page.searchGroups], ['', [], false, []]);
   assert.ok(!textOn(f.page).includes('only for the first account'));
   f.switchTo('');
   await f.draw();
