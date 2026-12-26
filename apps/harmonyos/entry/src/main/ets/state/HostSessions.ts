@@ -1,4 +1,4 @@
-import type { DiscoveryAnswerResult, DiscoveryRequestEvent, HostMessage } from '../../../../../yuyu_kit/src/main/ets/index';
+import type { DiscoveryAnswerResult, DiscoveryRequestEvent, HostMessage, HostSendCheck } from '../../../../../yuyu_kit/src/main/ets/index';
 import { hostMessage, HostResponseError, shownLanguage, wordedText } from '../../../../../yuyu_kit/src/main/ets/index';
 import { needsUnlockedApp } from './AppLockActions';
 import { yuyuSecurityText } from '../yuyu/YuyuSecurityText';
@@ -12,7 +12,7 @@ type SendRequest = (
   message: string,
   upload?: Uint8Array,
   onRawResponse?: (bytes: Uint8Array) => void,
-  canSend?: (resending?: boolean) => boolean,
+  canSend?: HostSendCheck,
   mode?: 'noReplay',
 ) => Promise<void>;
 
@@ -247,10 +247,11 @@ export class HostSessions {
         return;
       }
       // An earlier upload can keep the request queued until after the app locks.
-      const canSend = (resending?: boolean): boolean => {
-        if ((needsUnlock && this.isAppLocked()) || (current !== undefined && !current(resending))) return false;
+      const canSend = (resending?: boolean, writing: boolean = true): boolean => {
+        if (needsUnlock && this.isAppLocked()) return false;
+        if (current !== undefined && (this.calls.get(request.id) !== call || !current(resending))) return false;
         // The link can drop and trigger prefix cancellation before its rejection reaches this call.
-        call.started = true;
+        if (writing) call.started = true;
         return true;
       };
       void this.send(JSON.stringify(request), upload, undefined, canSend, mode)

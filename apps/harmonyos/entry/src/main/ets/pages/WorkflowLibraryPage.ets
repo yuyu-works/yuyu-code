@@ -1,12 +1,14 @@
 // Preserve the order supplied by the selected computer, including during search.
 
 import {
+  visibleInlineText,
   workflowAwaitsApproval,
   workflowEntryShownDescription,
   workflowEntryShownName,
 } from '@yuyu/kit';
 import type {
   HostSummary,
+  UnreadableWorkflow,
   WorkflowEntry,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
@@ -16,11 +18,19 @@ import {
   workflowApprovalLabel,
   workflowCopy,
 } from '../theme/WorkflowStrings';
-import { noMatchingWorkflows, workflowUsage, workflowsReadFailed } from '../yuyu/YuyuWorkflowText';
+import {
+  noMatchingWorkflows, workflowUsage, workflowsReadFailed, workflowLimitsText,
+  workflowEndingsText, unreadableWorkflowText, workflowRetryText,
+} from '../yuyu/YuyuWorkflowText';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { TurnDots } from '../components/TurnDots';
 import { BackArrow } from '../components/BackStep';
 import { Scrim } from '../components/Scrim';
+
+interface LibraryRow {
+  entry?: WorkflowEntry;
+  unreadable?: UnreadableWorkflow;
+}
 
 @Component
 export struct WorkflowLibraryPage {
@@ -36,6 +46,7 @@ export struct WorkflowLibraryPage {
   @State hostId: string = '';
   @State searchText: string = '';
   @State refreshing: boolean = false;
+  @State retrying: UnreadableWorkflow[] = [];
   @State showAddModal: boolean = false;
   @State addMode: 'url' | 'yaml' = 'url';
   @State addUrl: string = '';
@@ -60,11 +71,17 @@ export struct WorkflowLibraryPage {
     }
   }
 
-  private workflowsForHost(): WorkflowEntry[] {
-    const all = this.store.workflowsForHost(this.hostId);
+  private workflowsForHost(): LibraryRow[] {
+    const all: LibraryRow[] = this.store.workflowsForHost(this.hostId).map((entry: WorkflowEntry): LibraryRow =>
+      ({ entry }));
+    for (const row of this.store.unreadableWorkflows) {
+      if (row.hostId === this.hostId) all.splice(row.index, 0, { unreadable: row });
+    }
     const q = this.searchText.trim().toLowerCase();
     if (q.length === 0) return all;
-    return all.filter((wf: WorkflowEntry): boolean => {
+    return all.filter((row: LibraryRow): boolean => {
+      const wf = row.entry;
+      if (wf === undefined) return (row.unreadable?.name ?? '').toLowerCase().includes(q);
       const name = workflowEntryShownName(wf, this.lang).toLowerCase();
       const desc = (workflowEntryShownDescription(wf, this.lang) ?? '').toLowerCase();
       return name.includes(q) || desc.includes(q) || wf.id.toLowerCase().includes(q);
@@ -240,10 +257,14 @@ export struct WorkflowLibraryPage {
               if (this.workflowsForHost().length > 0) {
                 ForEach(
                   this.workflowsForHost(),
-                  (wf: WorkflowEntry) => {
-                    this.WorkflowTile(wf);
+                  (row: LibraryRow) => {
+                    if (row.entry !== undefined) {
+                      this.WorkflowTile(row.entry);
+                    } else if (row.unreadable !== undefined) {
+                      this.UnreadableTile(row.unreadable);
+                    }
                   },
-                  (wf: WorkflowEntry): string => JSON.stringify([wf, this.usage(wf), this.lang]),
+                  (row: LibraryRow): string => JSON.stringify([row, row.entry ? this.usage(row.entry) : '', this.lang]),
                 );
               } else if (this.readProblem().length === 0 && !this.store.workflowsLoadedByHost[this.hostId]) {
                 TurnDots({ phase: 'read', color: this.palette.fox, dotGridSize: 20 });
@@ -302,6 +323,52 @@ export struct WorkflowLibraryPage {
     .height('100%');
   }
 
+  private async retryRow(row: UnreadableWorkflow): Promise<void> {
+    const current = this.store.unreadableWorkflows.find((w: UnreadableWorkflow): boolean =>
+      w.hostId === this.hostId && w.hostId === row.hostId && w.index === row.index && w.id === row.id);
+    if (current === undefined || this.retrying.includes(current)) return;
+    this.retrying = this.retrying.concat([current]);
+    try {
+      await this.store.retryWorkflow(current);
+    } catch {
+      // Keep the placeholder and its retry control on a failed read.
+    } finally {
+      this.retrying = this.retrying.filter((w: UnreadableWorkflow): boolean => w !== current);
+    }
+  }
+
+  @Builder
+  private UnreadableTile(row: UnreadableWorkflow) {
+    Row({ space: 12 }) {
+      Column({ space: 3 }) {
+        if (row.name.length > 0) {
+          Text(visibleInlineText(row.name))
+            .fontSize(15)
+            .fontWeight(600)
+            .fontColor(this.palette.ink)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis });
+        }
+        Text(unreadableWorkflowText(this.lang)).fontSize(12.5).fontColor(this.palette.danger);
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1);
+      if (this.retrying.includes(row)) {
+        TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 12 });
+      } else if (this.store.isHostConnected(row.hostId)) {
+        Text(workflowRetryText(this.lang, row.id === undefined))
+          .fontSize(14)
+          .fontColor(this.palette.control)
+          .padding(10)
+          .onClick((): void => { void this.retryRow(row); });
+      }
+    }
+    .width('100%')
+    .padding(13)
+    .borderRadius(14)
+    .backgroundColor(this.palette.card);
+  }
+
   @Builder
   private WorkflowTile(wf: WorkflowEntry) {
     Row({ space: 12 }) {
@@ -349,6 +416,16 @@ export struct WorkflowLibraryPage {
             .textOverflow({ overflow: TextOverflow.Ellipsis });
         }
 
+        if (wf.workflow !== undefined && workflowLimitsText(wf.workflow, this.lang).length > 0) {
+          Text(workflowLimitsText(wf.workflow, this.lang))
+            .fontSize(12.5)
+            .fontColor(this.palette.ink2);
+        }
+        if (wf.workflow !== undefined && workflowEndingsText(wf.workflow, this.lang).length > 0) {
+          Text(workflowEndingsText(wf.workflow, this.lang))
+            .fontSize(12.5)
+            .fontColor(this.palette.ink2);
+        }
         Text(this.wfMetaLine(wf))
           .fontSize(11.5)
           .fontColor(this.palette.faint);

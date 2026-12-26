@@ -161,7 +161,7 @@ test('a Bot renamed or given another avatar on the computer is drawn again in ev
 
 test('a list inside a group is read again, not kept from when the group was drawn', () => {
   assert.match(read('pages/ProjectPage.ets'), /ForEach\(this\.groupNodes\(group\.key\)/);
-  assert.match(read('pages/WorkflowLibraryPage.ets'), /ForEach\(\s*this\.workflowsInGroup\(grp\.group\)/);
+  assert.match(read('pages/WorkflowLibraryPage.ets'), /ForEach\(\s*this\.workflowsForHost\(\)/);
 });
 
 function storeClass() {

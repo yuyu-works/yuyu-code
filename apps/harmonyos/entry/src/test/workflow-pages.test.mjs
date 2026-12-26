@@ -28,7 +28,7 @@ const { WorkflowLibraryPage } = load('pages/WorkflowLibraryPage.ets', parts);
 
 function library(rows = []) {
   const store = {
-    hosts: [{ id: 'A', name: 'Work' }], tasks: [], isHostConnected: () => true, workflowsForHost: () => rows,
+    hosts: [{ id: 'A', name: 'Work' }], unreadableWorkflows: [], tasks: [], isHostConnected: () => true, workflowsForHost: () => rows,
     workflowsErrorByHost: {}, workflowsLoadedByHost: { A: true },
   };
   return Object.assign(new WorkflowLibraryPage.struct(), { hostId: 'A', palette: {}, store });

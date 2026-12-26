@@ -177,7 +177,9 @@ test('share closes unique files first, survives short writes, cancellation and r
 test('offline dashboards and exports count the same days and agents without stale detail', async () => {
   const { load } = await import('../../../yuyu_kit/src/test/ets-page.mjs');
   const stats = await import('../main/ets/components/UsageStats.ts');
-  const { UsageDashboard } = load('components/UsageDashboard.ets', { ...stats, ...await import('../main/ets/state/UsageTypes.ts') });
+  const { UsageDashboard } = load('components/UsageDashboard.ets', {
+    ...stats, ...await import('../main/ets/state/UsageTypes.ts'), ...await import('../main/ets/components/UsageFormat.ts'),
+  });
   const cached = offlineCachedPage(page(), { kind: 'custom', from, to: from });
   const dashboard = Object.assign(new UsageDashboard.struct(), { page: cached, agentId });
   dashboard.refresh();
