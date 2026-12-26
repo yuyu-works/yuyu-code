@@ -896,6 +896,7 @@ data class RemoteDesktopBinaryOpenParams(
     val replaces: String? = null,
     val lastRoute: RemoteDesktopRouteKind? = null,
     val lastNode: RdNodeRef? = null,
+    val switchTo: RdNodeRef? = null,
     val trace: RdDesktopTrace? = null,
     /** Null skips the node altogether, including previously approved nodes. */
     val confirmRdRelay: (suspend (String) -> Boolean)? = { false },
@@ -972,6 +973,10 @@ class RemoteDesktopBinarySession internal constructor(
 
     val isClosed: Boolean
         get() = synchronized(lock) { _closed }
+
+    /** A stream can be waiting for the host's decision before the UI receives Asking. */
+    val canSwitchNode: Boolean
+        get() = synchronized(lock) { !_closed && !deciding && videoStream != null }
 
     /** Queues a fire-and-forget `rd/control` message to be written in strict FIFO order. */
     fun send(message: RemoteDesktopViewerToHostControl) {
@@ -1078,7 +1083,7 @@ class RemoteDesktopBinarySession internal constructor(
             allowedRouteFor(ctx.currentReach, ctx.isOnOfficialRelay), params.forHost(readsReplaces).replaces,
         )
         // Legacy host without `"data-lane"`: ONLY permit RPC fallback when not on a blocked RD relay tier.
-        if (ctx.isConnected && !ctx.supportsDataLane && !ctx.isOnBlockedRdRelay) {
+        if (params.switchTo == null && ctx.isConnected && !ctx.supportsDataLane && !ctx.isOnBlockedRdRelay) {
             closeWithEvent(fallback())
             return
         }
@@ -1095,6 +1100,7 @@ class RemoteDesktopBinarySession internal constructor(
         val request = RdRelayRequest(viewerId, params.confirmRdRelay, languageTag = params.languageTag) {}
         request.trace = params.trace
         request.lastNode = params.lastNode
+        request.switchTo = params.switchTo
         request.lastWay = when (params.lastRoute) {
             RemoteDesktopRouteKind.P2P -> RdWay.PUNCH
             RemoteDesktopRouteKind.RD_RELAY -> RdWay.NODE
@@ -1131,7 +1137,7 @@ class RemoteDesktopBinarySession internal constructor(
                     closeWithEvent(RemoteDesktopBinaryInbound.Closed(e.reason, false, null))
                 e.mayHaveLostSession() && (!remote.rdCurrent(ctx) || (triedRoute && !remote.desktopAnswers(ctx.rdSession))) ->
                     closeWithEvent(RemoteDesktopBinaryInbound.Closed(null, true, null))
-                e.code == "unavailable" && !e.desktopAccessDenied() && !e.isOfficialRelayRestricted &&
+                params.switchTo == null && e.code == "unavailable" && !e.desktopAccessDenied() && !e.isOfficialRelayRestricted &&
                     remote.rdCurrent(ctx) && !ctx.isOnBlockedRdRelay && !remote.isOnBlockedRdRelay() ->
                     closeWithEvent(fallback())
                 else -> closeWithEvent(RemoteDesktopBinaryInbound.Error(e))

@@ -793,8 +793,33 @@ class RelayRegionService(
         }.rankedRdRegions { times[it]?.rtt }
     }
 
-    private fun preferredRdGrantLocked(): RdRelayGrant? {
-        val selected = rankedRdRegionsLocked().firstOrNull() ?: return null
+    /** A selection identifies a live route, never a credential or a remembered region. */
+    fun desktopNode(id: String): RdNodeRef? =
+        rdLive?.grants?.get(id)?.takeIf(::isRdGrantCurrent)?.let(::RdNodeRef)
+
+    suspend fun confirmDesktopSwitch(
+        target: RdNodeRef,
+        languageTag: String,
+        allowed: () -> Boolean,
+        ask: suspend (String) -> Boolean,
+    ): Boolean {
+        val consent = rdConsent ?: return false
+        val live = rdLive ?: return false
+        val grant = live.grants[target.id] ?: return false
+        fun valid() = target.authorization === grant.authorization && isRdGrantCurrent(grant) && allowed()
+        if (!valid() || !ask(RelayRegions.localizedName(grant.name, grant.names, languageTag))) return false
+        if (!valid()) return false
+        consent.remember(live.login.account, grant, ::valid)
+        return valid() && consent.approved(live.login.account, grant)
+    }
+
+    private fun preferredRdGrantLocked(last: RdNodeRef?): RdRelayGrant? {
+        if (last != null) {
+            rdLive?.grants?.get(last.id)?.takeIf { last.matches(it) && isRdGrantCurrent(it) }?.let { return it }
+        }
+        val ranked = rankedRdRegionsLocked()
+        val id = (preference as? RelayPreference.Official)?.id
+        val selected = ranked.firstOrNull { it.id == id } ?: ranked.firstOrNull() ?: return null
         return rdLive?.grants?.get(selected.id)
     }
 
@@ -847,10 +872,7 @@ class RelayRegionService(
             syncRdLocked()
             if (rdLogin !== login) return null
             if (previous == null) {
-                if (last != null) {
-                    rdLive?.grants?.get(last.id)?.takeIf { last.matches(it) && isRdGrantCurrent(it) }?.let { return it }
-                }
-                preferredRdGrantLocked()?.let { return it }
+                preferredRdGrantLocked(last)?.let { return it }
             } else {
                 if (!isRdGrantCurrent(previous)) return null
                 val grant = rdLive?.grants?.get(previous.id) ?: return null
@@ -869,7 +891,7 @@ class RelayRegionService(
         mutex.withLock {
             syncRdLocked()
             if (rdLogin !== login) return null
-            if (previous == null) return preferredRdGrantLocked()
+            if (previous == null) return preferredRdGrantLocked(last)
             val renewed = rdLive?.grants?.get(previous.id) ?: return null
             if (!isRdGrantCurrent(previous) || renewed.token == previous.token ||
                 (!rejected && renewed.expiresAtMs <= previous.expiresAtMs)
