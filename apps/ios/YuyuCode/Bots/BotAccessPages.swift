@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 // What a Bot can touch: projects, folders and computers, SSH servers, and its own files.
 
@@ -101,7 +101,9 @@ struct BotProjectsPage: View {
       }
       Button("Cancel", role: .cancel) {}
     } message: { grant in
-      Text("\(bot.name) then edits files and runs commands in \(BotPlaces.title(grant, on: host, app: app)) without asking.")
+      Text(
+        "\(bot.name) then edits files and runs commands in \(BotPlaces.title(grant, on: host, app: app)) without asking."
+      )
     }
     .task(id: asks.key(sources)) { await asks.refresh(sources) }
     .task(id: online) { if online { await host.refreshBotTargets() } }
@@ -131,9 +133,9 @@ struct BotProjectsPage: View {
             text: Text(verbatim: BotV2Labels.grantLevelShort(level))
               .foregroundStyle(level == .full ? Palette.att : Palette.ink2)
           )
-            .font(Typography.scaled(14, .medium, relativeTo: .footnote))
-            .frame(minHeight: 32)
-            .contentShape(Rectangle())
+          .font(Typography.scaled(14, .medium, relativeTo: .footnote))
+          .frame(minHeight: 32)
+          .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .fixedSize(horizontal: false, vertical: true)
@@ -179,8 +181,11 @@ struct BotProjectsPage: View {
   private func tool(_ grant: BotGrant) -> some View {
     HStack(spacing: 12) {
       Image(icon: .mcp).font(Typography.icon(19)).foregroundStyle(Palette.iconInk).frame(width: 22)
-      BotRowText(Text(verbatim: BotPlaces.title(grant, on: host, app: app)), note: Text(verbatim: BotPlaces.note(grant, on: host, app: app)))
-        .frame(maxWidth: .infinity, alignment: .leading)
+      BotRowText(
+        Text(verbatim: BotPlaces.title(grant, on: host, app: app)),
+        note: Text(verbatim: BotPlaces.note(grant, on: host, app: app))
+      )
+      .frame(maxWidth: .infinity, alignment: .leading)
       Button("Revoke") { remove(grant) }.buttonStyle(.secondary(.small)).disabled(!online)
     }
     .swipeActions(edge: .trailing) {
@@ -486,7 +491,9 @@ struct BotAddPlacesDrawer: View {
       ScrollView {
         LazyVStack(spacing: 0) {
           ForEach(folders) { grant in
-            row(Text(verbatim: BotPlaces.title(grant, on: host, app: app)), note: BotPlaces.path(grant), grant: grant, inset: inset)
+            row(
+              Text(verbatim: BotPlaces.title(grant, on: host, app: app)), note: BotPlaces.path(grant), grant: grant,
+              inset: inset)
           }
           projects(target.projects, on: target, inset: inset)
         }
@@ -639,7 +646,9 @@ struct BotAddPlacesDrawer: View {
         hostId: target.hostId, hostName: target.name, path: project.path, name: project.name, level: level)
     }
     return ForEach(grants) { grant in
-      row(Text(verbatim: BotPlaces.title(grant, on: host, app: app)), note: BotPlaces.path(grant), grant: grant, inset: inset)
+      row(
+        Text(verbatim: BotPlaces.title(grant, on: host, app: app)), note: BotPlaces.path(grant), grant: grant,
+        inset: inset)
     }
   }
 
@@ -1070,6 +1079,11 @@ struct BotWorkspacePage: View {
 
   static func cardDetail(_ grant: BotGrant, on host: HostModel, app: AppModel?) -> String? {
     BotGrantDisplay.detail(for: grant, in: context(for: host, app: app))
+  }
+
+  static func dialogTarget(_ grant: BotGrant, on host: HostModel, app: AppModel?) -> String {
+    BotGrantDisplay.dialogTarget(
+      for: grant, in: context(for: host, app: app), entireComputerLabel: String(localized: "Entire computer"))
   }
 
   /// The path of a project or folder, short and single-line safe.

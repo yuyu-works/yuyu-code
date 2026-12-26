@@ -704,7 +704,8 @@ class BotChangePresentationTest {
         val newBotSrc = File("src/main/kotlin/com/anzhiyu/yuyucode/android/ui/bots/NewBotScreen.kt").readText()
         assertTrue("BotGrantLookup.from(hostState, appState.hosts)" in newBotSrc)
         assertTrue("resolveBotGrantDisplay(grant, grantLookup)" in newBotSrc)
-        assertTrue("formatBotGrantDialogTarget(target, grantLookup)" in newBotSrc)
+        assertTrue("BotGrantLookup.from(promptHostState, appState.hosts)" in newBotSrc)
+        assertTrue("formatBotGrantDialogTarget(target, promptLookup)" in newBotSrc)
         assertFalse("BotV2Labels.grantTitle(" in newBotSrc)
         assertFalse("BotV2Labels.grantSubtitle(" in newBotSrc)
 
@@ -758,10 +759,9 @@ class BotChangePresentationTest {
             .substringAfter("private fun BotChangeRequestBody(")
             .substringBefore("private fun GenUiRequestBody(")
         assertTrue("botGrantsMissingLookup(" in body)
-        assertTrue("refreshedTargetsOnce = true" in body)
-        assertTrue("h.refreshBotTargets()" in body)
-        assertTrue("refreshedSshOnce = true" in body)
-        assertTrue("h.refreshSshServers()" in body)
+        assertTrue("BotGrantLookupRefresher(" in body)
+        assertTrue("refreshBotTargets()" in body)
+        assertTrue("refreshSshServers()" in body)
     }
 
     @Test

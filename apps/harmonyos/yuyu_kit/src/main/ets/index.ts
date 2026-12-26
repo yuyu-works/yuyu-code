@@ -191,3 +191,4 @@ export * from './team/TeamRequests';
 export * from './team/TeamStore';
 export * from './team/TeamSync';
 export * from './model/CardCopy';
+export * from './model/NewBotFormModel';
