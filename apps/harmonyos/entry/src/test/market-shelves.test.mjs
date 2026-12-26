@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { all, controls, load, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as market from '../main/ets/state/MarketplaceProtocol.ts';
 import * as copy from '../main/ets/yuyu/YuyuMarketText.ts';
 import { yuyuUiCopy } from '../main/ets/yuyu/YuyuUiCopy.ts';
@@ -99,4 +99,24 @@ test('pulling either shelf refreshes its data without changing the search', asyn
     assert.equal(page.query, 'find');
     assert.equal(page.installedQuery, 'kept');
   }
+});
+
+test('custom import uses the selected MCP source and edited server name', async () => {
+  const parts = { ...kit, ...copy, ...load('theme/McpStrings.ets'), ...load('theme/MarketplaceStrings.ets'),
+    scaledFont: n => n, DARK_PALETTE: {} };
+  const { McpImportSheet } = load('components/McpImportSheet.ets', parts);
+  const { MarketplaceImportAllSheet } = load('components/MarketplaceAddSheets.ets', { ...parts, McpImportSheet });
+  const calls = [];
+  const page = open(MarketplaceImportAllSheet, {
+    store: { importMcp: async (...args) => calls.push(args) }, hostId: 'A', hostName: 'Work',
+    mcpRows: [{ id: 'one', name: 'local', existing: [], spec: { type: 'stdio', command: 'example', args: [] },
+      sources: [{ id: 'a', app: 'First' }, { id: 'b', app: 'Second' }] }],
+    strings: { language: 'en' }, palette: {},
+  });
+  controls(page).find(c => c.label.includes('Customize')).press();
+  controls(page).find(c => c.label === 'Second').press();
+  all(page, 'TextInput')[0].onChange[0]('renamed');
+  assert.deepEqual(calls, []);
+  controls(page).find(c => c.label.startsWith('Import selected')).press();
+  assert.deepEqual(calls, [['A', [{ id: 'one', name: 'renamed', sourceId: 'b', agents: 'all', another: undefined }]]]);
 });
