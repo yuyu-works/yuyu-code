@@ -639,3 +639,90 @@ test('a finished turn takes only its own request, and its link opens the latest 
   assert.equal(resolvedCold.summary.deliverableSourceHostId, undefined);
   assert.equal(resolvedCold.summary.version, 0);
 });
+
+test('buildPersonalAgentNotificationSpec routes cross-host Bot links to botHomeHostId and falls back to session host when unpaired', () => {
+  // Cross-host with paired home host A: Bot & artifact links point to A while sessionId stays on B.
+  const crossPaired = buildPersonalAgentNotificationSpec(
+    {
+      hostId: 'host-b',
+      botHomeHostId: 'host-a',
+      hostName: 'Laptop B',
+      sessionId: 'host-b/s-work-1',
+      sessionTitle: 'Cross-host build',
+      botId: 'bot-dev',
+      chatId: 'c-a',
+      botName: 'Alpha Bot',
+      requestId: 'req-a1',
+      summaryText: 'Failed on step 2',
+      isError: true,
+      supportsPersonalAgent: true,
+    },
+    true,
+    false,
+    2048,
+  );
+  const pairedTap = parseExternalDeepLink(buildNotificationDeepLinkUri(crossPaired.primaryLink));
+  assert.deepEqual(
+    [pairedTap?.kind, pairedTap?.hostId, pairedTap?.botId, pairedTap?.chatId, pairedTap?.requestId],
+    ['bot', 'host-a', 'bot-dev', 'c-a', 'req-a1'],
+  );
+
+  // Cross-host deliverable artifact link also uses botHomeHostId ('host-a') while keeping source host.
+  const crossDeliverable = buildPersonalAgentNotificationSpec(
+    {
+      hostId: 'host-b',
+      botHomeHostId: 'host-a',
+      hostName: 'Laptop B',
+      sessionId: 'host-b/s-work-2',
+      sessionTitle: 'Report',
+      botId: 'bot-dev',
+      chatId: 'c-a',
+      botName: 'Alpha Bot',
+      requestId: 'req-a2',
+      summaryText: 'Done',
+      isError: false,
+      primaryDeliverable: {
+        kind: 'artifact',
+        title: 'Summary',
+        artifactId: 'art_cross',
+        artifactType: 'document',
+        version: 1,
+        hostId: 'host-b',
+      },
+      supportsPersonalAgent: true,
+    },
+    true,
+    false,
+    2049,
+  );
+  const artifactTap = parseExternalDeepLink(buildNotificationDeepLinkUri(crossDeliverable.artifactLink));
+  assert.equal(artifactTap?.kind, 'artifact');
+  assert.equal(artifactTap?.hostId, 'host-a');
+  assert.equal(artifactTap?.deliverableSourceHostId, 'host-b');
+
+  // Cross-host with unpaired home host (botHomeHostId: null): NEVER emits a Bot link to session host B;
+  // falls back to opening the session itself on host-b.
+  const crossUnpaired = buildPersonalAgentNotificationSpec(
+    {
+      hostId: 'host-b',
+      botHomeHostId: null,
+      hostName: 'Laptop B',
+      sessionId: 'host-b/s-work-unpaired',
+      sessionTitle: 'Cross-host build',
+      botId: 'bot-dev',
+      chatId: 'c-a',
+      botName: 'Snapshot Bot',
+      requestId: 'req-unknown',
+      summaryText: 'Failed on step 2',
+      isError: true,
+      supportsPersonalAgent: true,
+    },
+    true,
+    false,
+    2050,
+  );
+  const unpairedTap = parseExternalDeepLink(buildNotificationDeepLinkUri(crossUnpaired.primaryLink));
+  assert.equal(unpairedTap?.kind, 'session');
+  assert.equal(unpairedTap?.hostId, 'host-b');
+  assert.equal(unpairedTap?.sessionId, 'host-b/s-work-unpaired');
+});

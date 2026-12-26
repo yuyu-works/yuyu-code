@@ -1162,6 +1162,7 @@ export struct AlsoOpenOnCapsule {
 @Component
 export struct BotWorkHeaderPill {
   @Prop botName: string = '';
+  @Prop canTap: boolean = true;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
@@ -1176,9 +1177,11 @@ export struct BotWorkHeaderPill {
         .fontWeight(FontWeight.Medium)
         .fontColor(this.palette.control)
         .maxLines(1);
-      YuyuIcon({ icon: 'chevron-right', iconSize: 11, tint: this.palette.control });
+      if (this.canTap) {
+        YuyuIcon({ icon: 'chevron-right', iconSize: 11, tint: this.palette.control });
+      }
     }
-    .padding({ left: 10, right: 8, top: 5, bottom: 5 })
+    .padding({ left: 10, right: this.canTap ? 8 : 10, top: 5, bottom: 5 })
     .borderRadius(999)
     .backgroundBlurStyle(BlurStyle.COMPONENT_REGULAR, {
       policy: BlurStyleActivePolicy.ALWAYS_ACTIVE,
@@ -1187,7 +1190,7 @@ export struct BotWorkHeaderPill {
     })
     .border({ width: 0.5, color: this.isDark ? '#28FFFFFF' : this.palette.line })
     .clip(true)
-    .onClick((): void => this.onTap());
+    .onClick((): void => { if (this.canTap) this.onTap(); });
   }
 }
 

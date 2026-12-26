@@ -353,6 +353,9 @@ fun HomeScreen(
                 isOnline = st.effectiveLinkVisual(nowMs) == HostLinkVisual.Online,
                 workAskedInChats = st.workAskedInChats,
                 botRequests = st.botRequests,
+                pairedDeviceHostIds = st.pairedDeviceHostIds,
+                closingReason = st.closingReason,
+                wasRemoved = h.isDeviceForgotten,
             )
         }
         HomeNeedsYouAggregator.aggregate(

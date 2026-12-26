@@ -2450,14 +2450,15 @@ export struct BotWorkReadOnlyBar {
   }
 
   private homeHostId(): string {
-    const raw = this.botRef()?.homeHostId;
-    return (raw !== undefined && raw.length > 0) ? raw : this.sessionHostId();
+    return this.store.resolveBotHomeHost(this.sessionHostId(), this.botRef());
+  }
+
+  private canOpenBot(): boolean {
+    return this.store.hasPairedHost(this.homeHostId());
   }
 
   private bot(): BotView | undefined {
-    const id = this.botRef()?.botId;
-    if (id === undefined || id.length === 0) return undefined;
-    return this.store.botById(this.homeHostId(), id);
+    return this.store.resolveBotForSession(this.sessionHostId(), this.botRef());
   }
 
   private botName(): string {
@@ -2468,28 +2469,29 @@ export struct BotWorkReadOnlyBar {
     return 'Bot';
   }
 
-  private isRunning(): boolean {
-    const st = this.thread.status;
-    return st === 'running' || st === 'awaiting_permission' || this.summary?.phase === 'running';
-  }
-
   private executionLevel(): BotGrantLevel | undefined {
+    const homeHostId = this.homeHostId();
     const bid = this.botRef()?.botId;
     const reqs: BotRequest[] = bid !== undefined && bid.length > 0
-      ? this.store.requestsForBot(this.homeHostId(), bid)
-      : this.store.botRequests.filter((r: BotRequest): boolean => r.hostId === this.homeHostId());
+      ? this.store.requestsForBot(homeHostId, bid)
+      : this.store.botRequests.filter((r: BotRequest): boolean => r.hostId === homeHostId);
     const matchedReq = findBotWorkRequest(reqs, this.rawSessionId(), this.botRef()?.requestId);
     const agentId = this.summary?.agentId ?? this.thread.agentId ?? '';
     return resolveBotWorkExecutionLevel(agentId, matchedReq, this.thread.config);
   }
 
-  private resolveSourceChatId(botId: string): string {
-    const b = this.store.botById(this.homeHostId(), botId);
+  private isRunning(): boolean {
+    const st = this.thread.status;
+    return st === 'running' || st === 'awaiting_permission' || this.summary?.phase === 'running';
+  }
+
+  private resolveSourceChatId(botId: string, homeHostId: string): string {
+    const b = this.store.botById(homeHostId, botId);
     if (b === undefined) return 'main';
     const reqId = this.botRef()?.requestId;
     if (reqId !== undefined && reqId.length > 0) {
       const req = this.store.botRequests.find((r: BotRequest): boolean =>
-        r.hostId === this.homeHostId() && r.id === reqId);
+        r.hostId === homeHostId && r.id === reqId);
       if (req?.source.sessionId !== undefined) {
         const matched = botChatForSessionId(b, req.source.sessionId);
         if (matched !== undefined && !matched.archived) return matched.id;
@@ -2498,10 +2500,10 @@ export struct BotWorkReadOnlyBar {
     return defaultBotChat(b)?.id ?? 'main';
   }
 
-  private confirmCopyAsMine(): void {
+  private confirmCopyAsMine(botName: string): void {
     const s = botV2Strings(this.lang);
     const body = (this.isRunning() ? s.copyAsMineBodyRunning : s.copyAsMineBodyIdle)
-      .replace('{name}', this.botName());
+      .replace('{name}', botName);
     this.getUIContext().showAlertDialog({
       title: s.copyAsMineTitle,
       message: body,
@@ -2624,7 +2626,7 @@ export struct BotWorkReadOnlyBar {
             .onClick((): void => { if (this.online && !this.isStopping()) void this.performStop(); });
           }
 
-          if (this.botRef()?.botId !== undefined && this.botRef()!.botId.length > 0) {
+          if (this.botRef()?.botId !== undefined && this.botRef()!.botId.length > 0 && this.canOpenBot()) {
             Row({ space: 6 }) {
               YuyuIcon({ icon: 'chat', iconSize: 14, tint: this.palette.primaryInk });
               Text(botV2Strings(this.lang).tellBot.replace('{name}', this.botName()))
@@ -2644,7 +2646,9 @@ export struct BotWorkReadOnlyBar {
               const bid = this.botRef()!.botId;
               const title = this.summary?.title ?? this.thread.title ?? this.rawSessionId();
               const quote = this.lang === 'zh-CN' ? `关于“${title}”：` : `Regarding "${title}": `;
-              this.onTellBot(this.homeHostId(), bid, this.resolveSourceChatId(bid), quote);
+              const hid = this.homeHostId();
+              if (!this.store.hasPairedHost(hid)) return;
+              this.onTellBot(hid, bid, this.resolveSourceChatId(bid, hid), quote);
             });
           }
 
@@ -2671,7 +2675,7 @@ export struct BotWorkReadOnlyBar {
           .backgroundColor(this.palette.subtle)
           .opacity(!this.isCopying() && this.online ? 1 : 0.45)
           .onClick((): void => {
-            if (!this.isCopying() && this.online) this.confirmCopyAsMine();
+            if (!this.isCopying() && this.online) this.confirmCopyAsMine(this.botName());
           });
         }
         .width('100%')

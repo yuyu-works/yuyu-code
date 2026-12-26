@@ -63,12 +63,13 @@ struct NeedMark: View {
   let item: NeedItem
   let bot: NeedBot?
   var size: CGFloat = 30
+  @Environment(AppModel.self) private var app
   /// The agent's mark alone, without its disc.
   var bare = false
 
   var body: some View {
-    if let bot, let shown = bot.bot {
-      BotAvatarView(avatar: shown.avatar, size: size, host: item.host, botId: shown.id, fallbackName: bot.name)
+    if let bot, let shown = bot.bot, let homeHost = app.pairedBotHomeHost(bot.ref.hostId) {
+      BotAvatarView(avatar: shown.avatar, size: size, host: homeHost, botId: shown.id, fallbackName: bot.name)
     } else {
       switch item.kind {
       case .session(let summary) where bare: AgentMark(summary.agentId, size: size)

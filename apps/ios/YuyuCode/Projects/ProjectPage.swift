@@ -466,6 +466,7 @@ struct ProjectPage: View {
           && $0.projectPath == activePath && !listed.contains($0.id)
       }
       .sorted { $0.updatedAt > $1.updatedAt }
+
   }
 
   private var newSessionBar: some View {

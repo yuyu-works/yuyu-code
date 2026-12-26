@@ -2,7 +2,8 @@
 // Shows each Bot currently working on this project with live avatar, status, session title,
 // "View work session" button, and "Open <Bot>" button.
 
-import type { BotView, SessionSummary } from '@yuyu/kit';
+import { botFaceKey } from '@yuyu/kit';
+import type { BotHomeHostSnapshot, BotView, SessionSummary } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
@@ -14,6 +15,13 @@ import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import { Scrim } from './Scrim';
+
+interface ResolvedProjectBotWork {
+  session: SessionSummary;
+  homeHostId: string;
+  bot?: BotView;
+  canOpenBot: boolean;
+}
 
 @Component
 export struct ProjectBotsAtWorkSheet {
@@ -29,18 +37,31 @@ export struct ProjectBotsAtWorkSheet {
   onOpenSession: (fullSessionId: string) => void = () => {};
   onOpenBot: (hostId: string, botId: string) => void = () => {};
 
-  private resolveBot(session: SessionSummary): BotView | undefined {
-    const botId = session.bot?.botId;
-    if (botId === undefined || botId.length === 0) return undefined;
-    const homeHostId = (session.bot?.homeHostId !== undefined && session.bot.homeHostId.length > 0)
-      ? session.bot.homeHostId : session.hostId;
-    return this.store.botById(homeHostId, botId) ??
-      this.store.bots.find((b: BotView): boolean => b.id === botId);
+  private resolvedWorkItems(): ResolvedProjectBotWork[] {
+    let cachedSnapshots: BotHomeHostSnapshot[] | undefined = undefined;
+    const getSnapshots = (): ReadonlyArray<BotHomeHostSnapshot> => {
+      if (cachedSnapshots === undefined) {
+        cachedSnapshots = this.store.botHomeHostSnapshots();
+      }
+      return cachedSnapshots;
+    };
+    const items: ResolvedProjectBotWork[] = [];
+    for (let i = 0; i < this.workSessions.length; i++) {
+      const s = this.workSessions[i];
+      const homeHostId = this.store.resolveBotHomeHost(s.hostId, s.bot, getSnapshots);
+      const bid = s.bot?.botId;
+      const canOpenBot = bid !== undefined && bid.length > 0 && this.store.hasPairedHost(homeHostId);
+      const bot = canOpenBot && bid !== undefined ? this.store.botById(homeHostId, bid) : undefined;
+      items.push({ session: s, homeHostId, bot, canOpenBot });
+    }
+    return items;
   }
 
-  private resolveHomeHostId(session: SessionSummary): string {
-    const h = session.bot?.homeHostId;
-    return (h !== undefined && h.length > 0) ? h : session.hostId;
+  private workItemKey(item: ResolvedProjectBotWork): string {
+    const botKey = item.bot !== undefined
+      ? `${item.bot.id}:${item.bot.updatedAt}:${botFaceKey(item.bot)}:${this.store.botAvatarUrl(item.homeHostId, item.bot.id)}`
+      : '';
+    return `pbw-${item.session.id}-${item.session.updatedAt}-${item.session.phase}-${item.homeHostId}-${item.canOpenBot ? 1 : 0}-${botKey}`;
   }
 
   build() {
@@ -82,19 +103,19 @@ export struct ProjectBotsAtWorkSheet {
 
         Scroll() {
           Column({ space: 9 }) {
-            ForEach(this.workSessions, (s: SessionSummary) => {
+            ForEach(this.resolvedWorkItems(), (item: ResolvedProjectBotWork) => {
               Column({ space: 9 }) {
                 Row({ space: 10 }) {
-                  if (this.resolveBot(s) !== undefined) {
+                  if (item.bot !== undefined) {
                     BotAvatarView({
-                      avatar: this.resolveBot(s)!.avatar,
+                      avatar: item.bot.avatar,
                       avatarSize: 34,
-                      status: s.phase === 'needs_you' ? 'needs_you' : 'running',
-                      fallbackName: this.resolveBot(s)!.name,
-                      botHostId: this.resolveHomeHostId(s),
-                      botId: this.resolveBot(s)!.id,
-                      botUpdatedAt: this.resolveBot(s)!.updatedAt,
-                      customImageUrl: this.store.botAvatarUrl(this.resolveHomeHostId(s), this.resolveBot(s)!.id),
+                      status: item.session.phase === 'needs_you' ? 'needs_you' : 'running',
+                      fallbackName: item.bot.name,
+                      botHostId: item.homeHostId,
+                      botId: item.bot.id,
+                      botUpdatedAt: item.bot.updatedAt,
+                      customImageUrl: this.store.botAvatarUrl(item.homeHostId, item.bot.id),
                       palette: this.palette,
                       isDark: this.isDark,
                       listItem: true,
@@ -106,24 +127,24 @@ export struct ProjectBotsAtWorkSheet {
 
                   Column({ space: 2 }) {
                     Row({ space: 6 }) {
-                      Text(this.resolveBot(s)?.name ?? s.bot?.botName ?? 'Bot')
+                      Text(item.bot?.name ?? item.session.bot?.botName ?? 'Bot')
                         .fontSize(scaledFont(14.5, this.store.textSizeIndex))
                         .fontWeight(FontWeight.Medium)
                         .fontColor(this.palette.ink)
                         .maxLines(1);
-                      if (s.phase === 'running') {
+                      if (item.session.phase === 'running') {
                         TurnDots({ phase: 'chase', color: this.palette.online, dotGridSize: 10, reduceMotion: this.store.reduceMotion });
-                      } else if (s.phase === 'needs_you') {
+                      } else if (item.session.phase === 'needs_you') {
                         Column().width(7).height(7).borderRadius(3.5).backgroundColor(this.palette.attDot);
                       }
                       Blank();
-                      Text(relativeTimeText(s.updatedAt, this.lang))
+                      Text(relativeTimeText(item.session.updatedAt, this.lang))
                         .fontSize(scaledFont(11.5, this.store.textSizeIndex))
                         .fontColor(this.palette.ink3);
                     }
                     .width('100%');
 
-                    Text(s.title)
+                    Text(item.session.title)
                       .fontSize(scaledFont(13, this.store.textSizeIndex))
                       .fontColor(this.palette.ink2)
                       .maxLines(2)
@@ -145,12 +166,12 @@ export struct ProjectBotsAtWorkSheet {
                     .borderRadius(10)
                     .onClick((): void => {
                       this.onDismiss();
-                      this.onOpenSession(s.id);
+                      this.onOpenSession(item.session.id);
                     });
 
-                  if (s.bot?.botId !== undefined && s.bot.botId.length > 0) {
+                  if (item.canOpenBot) {
                     Button(
-                      botV2Strings(this.lang).openNamedBotAction.replace('{name}', this.resolveBot(s)?.name ?? s.bot.botName ?? 'Bot'),
+                      botV2Strings(this.lang).openNamedBotAction.replace('{name}', item.bot?.name ?? item.session.bot?.botName ?? 'Bot'),
                       { type: ButtonType.Normal },
                     )
                       .layoutWeight(1)
@@ -161,8 +182,8 @@ export struct ProjectBotsAtWorkSheet {
                       .border({ width: 0.5, color: this.palette.line })
                       .borderRadius(10)
                       .onClick((): void => {
-                        const bid = s.bot!.botId;
-                        const hid = this.resolveHomeHostId(s);
+                        const bid = item.session.bot!.botId;
+                        const hid = item.homeHostId;
                         this.onDismiss();
                         this.onOpenBot(hid, bid);
                       });
@@ -174,7 +195,7 @@ export struct ProjectBotsAtWorkSheet {
               .padding(12)
               .backgroundColor(this.palette.subtle)
               .borderRadius(14);
-            }, (s: SessionSummary): string => `pbw-${s.id}-${s.updatedAt}`);
+            }, (item: ResolvedProjectBotWork): string => this.workItemKey(item));
 
             Text(homeNewSessionStrings(this.lang).botWorkReadOnlyNote)
               .fontSize(scaledFont(12, this.store.textSizeIndex))

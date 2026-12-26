@@ -969,7 +969,7 @@ class OverviewWorkbenchModelTest {
         assertEquals(1, allJobs.size)
         assertEquals(1, runningLiveJobs(allJobs).size)
         assertEquals(hostB.id, allJobs[0].host.id)
-        assertEquals(hostA.id, allJobs[0].botHost.id)
+        assertEquals(hostA.id, allJobs[0].botHost?.id)
         assertEquals("s-remote", allJobs[0].sessionId)
         assertTrue(allJobs[0].canStop)
 
@@ -982,7 +982,7 @@ class OverviewWorkbenchModelTest {
         )
         assertEquals(1, onlyB.size)
         assertEquals(hostB.id, onlyB[0].host.id)
-        assertEquals(hostA.id, onlyB[0].botHost.id)
+        assertEquals(hostA.id, onlyB[0].botHost?.id)
 
         val onlyA = buildOverviewLiveJobs(
             scopedHosts = listOf(hostA to stateA),
