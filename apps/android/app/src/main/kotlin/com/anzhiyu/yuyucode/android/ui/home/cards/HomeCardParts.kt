@@ -95,10 +95,10 @@ internal fun HomeSessionCard(
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         title, color = colors.ink, fontSize = 16.sp, lineHeight = 21.sp,
-                        fontWeight = if (unread) FontWeight.SemiBold else FontWeight.Normal,
+                        fontWeight = if (stacked || unread) FontWeight.SemiBold else FontWeight.Normal,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
-                    HomeCardSubtitle(subtitle, waiting > 0, failed, tag, running)
+                    HomeCardSubtitle(subtitle, waiting > 0, failed, tag, running, stacked)
                 }
                 Box(Modifier.widthIn(min = 44.dp), contentAlignment = Alignment.Center) {
                     if (trailing != null) trailing() else HomeCardStatus(waiting, running, unread)
@@ -184,9 +184,10 @@ internal fun HomeCardSubtitle(
     failed: Boolean = false,
     tag: (@Composable () -> Unit)? = null,
     running: Boolean = false,
+    stacked: Boolean = false,
 ) {
     val colors = Palette.colors
-    val line = buildAnnotatedString {
+    val line = if (stacked) homeCountLine(text, running, waiting) else buildAnnotatedString {
         append(text)
         val color = when {
             waiting -> colors.att
@@ -205,6 +206,7 @@ internal fun HomeCardSubtitle(
                 line, Modifier.weight(1f, fill = false), fontSize = 13.5.sp, lineHeight = 18.sp,
                 color = colors.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
+            if (stacked) YuyuIconView(YuyuIcon.ChevronRight, size = 13.dp, tint = colors.ink3)
             tag?.invoke()
         }
     }
@@ -250,9 +252,12 @@ internal fun HomeStackCard(
     shortened: Boolean = false,
     onToggle: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
+    running: Boolean = false,
+    waiting: Int = 0,
 ) {
     HomeSessionCard(
         title, subtitle, agents.firstOrNull().orEmpty(), onClick, modifier, stacked = true,
+        running = running, waiting = waiting,
         mark = { HomeMarkTile(agents.firstOrNull().orEmpty(), agents = agents) },
         trailing = {
             if (onToggle != null) {
@@ -262,8 +267,6 @@ internal fun HomeStackCard(
                         .semantics { contentDescription = label },
                     contentAlignment = Alignment.Center,
                 ) { ShortenArrow(shortened) }
-            } else {
-                YuyuIconView(YuyuIcon.ChevronRight, size = 13.dp, tint = Palette.colors.ink3)
             }
         },
     )

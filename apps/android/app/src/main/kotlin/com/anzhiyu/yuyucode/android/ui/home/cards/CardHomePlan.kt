@@ -100,7 +100,8 @@ internal fun LazyListScope.cardList(section: CardHomeSection, state: CardHomeSta
             }
             val tail = stackDetail(stack, list, section.dispatched)
             HomeStackCard(
-                title = title, subtitle = tail.first, agents = tail.second,
+                title = title, subtitle = tail.text, agents = tail.agents,
+                running = tail.running > 0, waiting = tail.waiting,
                 onClick = {
                     when {
                         project != null -> state.actions.openProject(project)
@@ -119,12 +120,19 @@ internal fun LazyListScope.cardList(section: CardHomeSection, state: CardHomeSta
     }
 }
 
+private data class StackDetail(
+    val text: String,
+    val agents: List<String>,
+    val running: Int,
+    val waiting: Int,
+)
+
 /** The standalone dispatch stack and the combined stack both count only hidden work. */
 private fun stackDetail(
     stack: HomeListStack?,
     list: CardList,
     dispatched: List<CardHomeRow>,
-): Pair<String, List<String>> {
+): StackDetail {
     val running = (stack?.running ?: 0) + dispatched.sumOf { it.running }
     val waiting = (stack?.waiting ?: 0) + dispatched.count { it.waiting > 0 }
     val fresh = (stack?.fresh ?: 0) + dispatched.count { it.priority == 2 }
@@ -138,5 +146,7 @@ private fun stackDetail(
         }
     }
     val marks = stack?.marks.orEmpty().map { list.byKey.getValue(it).agent }
-    return detail.joinToString(" · ") to (marks + dispatched.take(4 - marks.size).map { it.agent })
+    return StackDetail(
+        detail.joinToString(" · "), marks + dispatched.take(4 - marks.size).map { it.agent }, running, waiting,
+    )
 }
