@@ -1647,6 +1647,7 @@ export class AppStore implements BotGrantLabelStore {
   private readonly hostConnectionListeners: Set<(hostId: string) => void> = new Set();
   private readonly sessionComputerListeners: Set<(fullSessionId: string, state: SessionComputerUseState | null) => void> = new Set();
   private cellularOnly: boolean | null = null;
+  private networkSeen: boolean = false;
   private readonly draftStorage: DraftStorage = new PreferencesDraftStorage();
   private drafts: ComposerDrafts = new ComposerDrafts(this.draftStorage,
     (id: string, problem: string): void => this.issue(id, problem));
@@ -9514,9 +9515,12 @@ export class AppStore implements BotGrantLabelStore {
   }
 
   networkChanged(cellularOnly: boolean | null): void {
+    // Index sends the initial bearer on startup. Keep any saved rest deadlines on that first sync.
+    const changed = this.networkSeen;
+    if (cellularOnly !== null) this.networkSeen = true;
     this.cellularOnly = cellularOnly;
     if (typeof relayRegions.networkChanged === 'function') {
-      relayRegions.networkChanged(cellularOnly);
+      relayRegions.networkChanged(cellularOnly, changed);
     }
     for (const link of this.connections.values()) link.networkChanged(cellularOnly);
     this.readAheads.forEach((ahead: ThreadReadAhead): void => {

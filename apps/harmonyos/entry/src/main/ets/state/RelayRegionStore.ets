@@ -9,7 +9,7 @@ import { http } from '@kit.NetworkKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { systemDateTime } from '@kit.BasicServicesKit';
 import {
-  AccountHostRelay, CancelSignal, buildPreferMessage, clearRegionListPoolPreference, COLD_START_REGIONS, decodeBase64Url,
+  AccountHostRelay, CancelController, CancelSignal, buildPreferMessage, clearRegionListPoolPreference, COLD_START_REGIONS, decodeBase64Url,
   DeviceLeg, deviceLegs, effectiveRtt,
   EffectiveRelayPolicy, failurePenalty, effectiveHostRelayPreference, effectiveRelayPreference,
   isCloudRelayGroupAllowed,
@@ -43,6 +43,14 @@ const CACHE_FILE: string = 'relay-regions.json';
 /** How often a node without a usable token may have new ones asked for. */
 const NODE_TOKENS_RETRY_MS: number = 60000;
 const WAITS_GAP_MS: number = 200;
+
+interface RelayRetry {
+  id: string;
+  pin: string | null;
+  until: number;
+  session: number;
+  controller: CancelController;
+}
 
 interface WaitRecord extends RelayMeasureRecord {
   wait: number | null;
@@ -164,6 +172,11 @@ class RelayRegionStore {
   private filesDir: string = '';
   private prefs: preferences.Preferences | undefined;
   private history: RelayHistory = {};
+  private readonly retrying: Map<string, RelayRetry> = new Map();
+  private retryAt: number = 0;
+  private retryTimer: number = -1;
+  private retryOnReturn: boolean = false;
+  private waitingForNetwork: boolean = false;
   private signed: SignedRegionList | null = null;
   private list: RegionList | null = null;
   private serial: number = -1;
@@ -356,6 +369,115 @@ class RelayRegionStore {
       (previous[origin]?.until ?? 0) !== (this.history[origin]?.until ?? 0));
   }
 
+  /** A saved URL is not authority to contact a node. Require a current list and its pin. */
+  private retryRegion(origin: string): ListedRegion | null {
+    if (origin === RELAY_URL) return null;
+    const list = this.list;
+    const local = list !== null && list.serial >= this.serial ? regionListRegionByOrigin(list, origin) : null;
+    const region = local ?? this.forwardedRegionByOrigin(origin) ?? this.sponsorInUse(origin);
+    if (region === null || region.origin !== origin || region.state !== 'active' ||
+      !isCloudRelayGroupAllowed(regionGroupOf(region))) return null;
+    return region.pin !== null || trustedRelay(origin, RELAY_URL) ? region : null;
+  }
+
+  private currentRetry(origin: string, retry: RelayRetry): boolean {
+    const region = this.retryRegion(origin);
+    return retry.session === accountSession.sessionGeneration && this.history[origin]?.until === retry.until &&
+      region !== null && region.id === retry.id && region.pin === retry.pin;
+  }
+
+  /** Keep just the nearest deadline. A positive deadline stays pending until a retry answers or a dial joins. */
+  private scheduleRetries(): void {
+    const active = this.foreground && this.officialActive() && !this.waitingForNetwork;
+    this.retrying.forEach((retry: RelayRetry, origin: string): void => {
+      if (!active || this.retryOnReturn || !this.currentRetry(origin, retry)) {
+        this.retrying.delete(origin);
+        retry.controller.abort();
+      }
+    });
+    const now = Date.now();
+    if (active && this.retryOnReturn) {
+      this.retryOnReturn = false;
+      const previous = this.history;
+      this.history = relayEvent(previous, RELAY_URL, { kind: 'network' }, now);
+      // As on iOS, a network change makes each outstanding retry due immediately.
+      for (const origin of Object.keys(this.history)) {
+        this.history[origin].until = Math.min(previous[origin].until, now);
+      }
+      this.saveHistory();
+    }
+    let next = 0;
+    if (active) {
+      for (const origin of Object.keys(this.history)) {
+        const until = this.history[origin].until;
+        if (until === 0 || this.retrying.has(origin)) continue;
+        const region = this.retryRegion(origin);
+        if (region === null) continue;
+        if (until <= now) {
+          const retry: RelayRetry = {
+            id: region.id, pin: region.pin, until, session: accountSession.sessionGeneration, controller: new CancelController(),
+          };
+          this.retrying.set(origin, retry);
+          void this.retryRelay(origin, retry);
+        } else if (next === 0 || until < next) {
+          next = until;
+        }
+      }
+    }
+    if (next === this.retryAt) return;
+    if (this.retryAt !== 0) clearTimeout(this.retryTimer);
+    this.retryAt = next;
+    if (next !== 0) {
+      this.retryTimer = setTimeout((): void => {
+        this.retryAt = 0;
+        this.scheduleRetries();
+      }, next - now);
+    }
+  }
+
+  private async retryRelay(origin: string, retry: RelayRetry): Promise<void> {
+    let reached = false;
+    try {
+      reached = await this.checkReachable(origin, retry.pin, retry.controller.signal);
+    } catch {
+      // Only a transport failure counts. An HTTP refusal still proves reachability.
+    }
+    if (this.retrying.get(origin) !== retry) return;
+    this.retrying.delete(origin);
+    if (!this.foreground || !this.officialActive() || !this.currentRetry(origin, retry)) return;
+    const now = Date.now();
+    this.history = relayEvent(this.history, RELAY_URL, { kind: 'reachable', url: origin }, now);
+    if (!reached) this.history = relayEvent(this.history, RELAY_URL, { kind: 'unreachable', url: origin }, now);
+    this.saveHistory();
+    this.publish();
+  }
+
+  /** One unauthenticated GET, independent of the warm-up and timed pings. */
+  private async checkReachable(origin: string, pin: string | null, signal: CancelSignal): Promise<boolean> {
+    const timeout = REGION_TIMING.pingTimeout;
+    if (pin !== null) {
+      return (await pinnedHttpGet(origin, PING_PATH, pin, undefined, timeout, signal)) !== null;
+    }
+    const request = http.createHttp();
+    const destroy = (): void => {
+      try {
+        request.destroy();
+      } catch {
+        // The native request may already have closed after answering.
+      }
+    };
+    const detach = signal.onCancel(destroy);
+    try {
+      await request.request(origin + PING_PATH, {
+        method: http.RequestMethod.GET, usingCache: false, connectTimeout: timeout, readTimeout: timeout,
+      });
+      return true;
+    } finally {
+      detach();
+      if (!signal.aborted) destroy();
+    }
+  }
+
   private cachePath(): string {
     return `${this.filesDir}/${CACHE_FILE}`;
   }
@@ -464,6 +586,7 @@ class RelayRegionStore {
 
   setForeground(foreground: boolean): void {
     this.foreground = foreground;
+    this.scheduleRetries();
     this.rd.sync();
     if (foreground) {
       void this.tick();
@@ -476,8 +599,11 @@ class RelayRegionStore {
    * Forgets the relays' failures on the network before, and cancels in-flight relay probes so stale
    * sockets never block retries.
    */
-  networkChanged(cellularOnly: boolean | null = null): void {
-    this.cellularOnly = cellularOnly;
+  networkChanged(cellularOnly?: boolean | null, changed: boolean = true): void {
+    this.cellularOnly = cellularOnly ?? null;
+    this.waitingForNetwork = cellularOnly === null;
+    if (changed && Object.keys(this.history).length > 0) this.retryOnReturn = true;
+    this.scheduleRetries();
     const cleared = this.failureTracker.clearFailures() || this.waits.size > 0;
     this.waits.clear();
     this.waitsChanged = false;
@@ -1491,7 +1617,9 @@ class RelayRegionStore {
     const manual = pick.kind === 'official'
       ? this.officialOriginForId(pick.id) ?? origins.find((url: string): boolean => this.sponsorInUse(url)?.id === pick.id) ?? null
       : null;
-    return new Set<string>(availableRelays(origins, (url: string): string => url, this.history, RELAY_URL, manual, Date.now()));
+    const pending = new Set<string>(origins.filter((url: string): boolean =>
+      (this.history[url]?.until ?? 0) > 0 && this.retryRegion(url) !== null));
+    return new Set<string>(availableRelays(origins, (url: string): string => url, this.history, RELAY_URL, manual, Date.now(), pending));
   }
 
   private rankedOrigins(input: RankedEndpointsInput, excluding?: string): string[] {
@@ -2815,6 +2943,7 @@ class RelayRegionStore {
 
   /** Publishes the whole state as one object; ArkUI V1 re-renders on the replacement. */
   private publish(): void {
+    this.scheduleRetries();
     const rows = this.knownRegionRows();
     const sponsorRows: RelayRegionRow[] = this.officialActive() && this.sponsorList !== null
       ? this.sponsorList.regions.filter((region: ListedRegion): boolean => region.state === 'active')

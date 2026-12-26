@@ -2060,3 +2060,13 @@ test('relay rest preserves the failure reason and the live session start across 
   link.options.onRelayStable(kit.RELAY_URL, 1234);
   assert.deepEqual(events, [[kit.RELAY_URL, false], [kit.RELAY_URL, true], [kit.RELAY_URL, 1234]]);
 });
+
+test('rest retry skips the initial bearer sync when the app starts', () => {
+  const f = storeFixture();
+  const changes = [];
+  f.regions.networkChanged = (cellularOnly, changed) => changes.push([cellularOnly, changed]);
+  f.store.networkChanged(null);
+  f.store.networkChanged(false);
+  f.store.networkChanged(false);
+  assert.deepEqual(changes, [[null, false], [false, false], [false, true]]);
+});
