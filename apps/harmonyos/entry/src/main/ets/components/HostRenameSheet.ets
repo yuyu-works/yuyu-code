@@ -67,7 +67,7 @@ export struct HostRenameSheet {
       .width('100%');
 
       TextInput({ text: this.renameDraft, placeholder: hostAdminStrings(this.strings.language).renameHostPlaceholder })
-        .placeholderColor(this.palette.ink2)
+        .placeholderColor(this.palette.faint)
         .height(44)
         .borderRadius(12)
         .backgroundColor(this.palette.card)

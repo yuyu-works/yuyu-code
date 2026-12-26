@@ -5,6 +5,7 @@ import { usageLimitsDate, usageLimitsDuration, usageLimitsSpendError, usageLimit
   usageLimitsWindowName } from '../state/UsageLimitsFormat';
 import type { ThemePalette } from '../theme/Palette';
 import { scaledFont } from '../theme/Typography';
+import { usageWords } from '../yuyu/parity/YuyuUsageText';
 import { YuyuButton } from './YuyuControls';
 
 @Component
@@ -40,7 +41,7 @@ export struct UsageLimitsResetSheet {
   private accountLine(): string {
     const card = this.snapshot();
     const place = card.places.find(item => item.hostId === card.resets?.hostId && item.agentId === card.resets?.agentId);
-    return [place?.harnessName ?? card.name, card.email ?? ''].filter(value => value.length > 0).join(' · ');
+    return [place?.harnessName ?? card.name, card.email ?? '', place?.hostName ?? ''].filter(value => value.length > 0).join(' · ');
   }
 
   private agentTitle(): string {
@@ -100,15 +101,18 @@ export struct UsageLimitsResetSheet {
       const code = await this.request.spend(target, this.spendReset);
       completed = code === 'reset';
       if (!completed) {
-        this.failure = usageLimitsSpendError(code, this.agentTitle(), this.language);
+        const words = usageWords(this.language);
+        if (code === 'unsupported') this.failure = words.unsupported;
+        else if (code === 'not_sent') this.failure = words.resetNotSent;
+        else if (code === 'other') this.failure = words.resetUnknown;
+        else this.failure = usageLimitsSpendError(code, this.agentTitle(), this.language);
       } else {
         try {
           await this.refreshAfterReset(card);
         } catch { /* refresh is best-effort */ }
       }
     } catch {
-      this.failure = usageLimitsText(this.language, "Couldn't confirm the reset. Try again to check the same request.",
-        '无法确认重置结果。请重试以查询同一请求。');
+      this.failure = usageWords(this.language).resetUnknown;
     } finally {
       this.busy = false;
       this.onBusyChange(false);

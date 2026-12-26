@@ -258,6 +258,7 @@ import {
   HostRelay,
   HostRelayRoutePreference,
   hostOwnRelays,
+  HostSendCheck,
   HostSignal,
   HostUpdateStatus,
   HostUpdateTrackerState,
@@ -804,6 +805,7 @@ import { securityLock } from './SecurityLockStore';
 import { notificationController } from './NotificationController';
 import { fullAccessVerifyPrompt } from '../yuyu/YuyuNewBotText';
 import { yuyuSecurityText } from '../yuyu/YuyuSecurityText';
+import { usageWords } from '../yuyu/parity/YuyuUsageText';
 import type { AnswerCheck } from '@yuyu/kit';
 import { EmptyReplyRetries, hasOpenTurn, resolveRunningSendMode, turnNotice } from '@yuyu/kit';
 import type { RunningSendMode, TurnNoticeKind } from '@yuyu/kit';
@@ -1155,6 +1157,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   textSizeFollowsSystem: boolean = true;
   reduceMotion: boolean = false;
   planLimitDisplayMode: PlanLimitDisplayMode = 'used';
+  private savingPlanDisplay: boolean = false;
   returnToSend: boolean = false;
   cacheExpiryNotice: boolean = true;
   cacheDropNotice: boolean = false;
@@ -4452,9 +4455,17 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   setPlanLimitDisplayMode(mode: PlanLimitDisplayMode): void {
-    this.planLimitDisplayMode = mode;
-    writeAppearancePref(APPEARANCE_KEY_PLAN_LIMIT_DISPLAY, mode);
-    this.onSessionCardChange?.();
+    if (this.savingPlanDisplay || mode === this.planLimitDisplayMode) return;
+    this.savingPlanDisplay = true;
+    void saveAppearancePref(APPEARANCE_KEY_PLAN_LIMIT_DISPLAY, mode).then((saved: boolean): void => {
+      this.savingPlanDisplay = false;
+      if (!saved) {
+        this.showToast(usageWords(this.effectiveAppLanguage()).saveFailed);
+        return;
+      }
+      this.planLimitDisplayMode = mode;
+      this.onSessionCardChange?.();
+    });
   }
 
   // Publish only confirmed preferences to composers already open behind settings.
@@ -14243,7 +14254,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       id,
       shownHostName(host),
       (raw: string, upload?: Uint8Array, onRawResponse?: (bytes: Uint8Array) => void,
-        canSend?: (resending?: boolean) => boolean, mode?: 'noReplay'): Promise<void> =>
+        canSend?: HostSendCheck, mode?: 'noReplay'): Promise<void> =>
         link.send(raw, upload, onRawResponse, canSend, mode),
       (update: LiveSessionUpdate): void => this.receiveUpdate(id, update),
       (requestId: number): void => link.cancelRequest(requestId),
@@ -15047,7 +15058,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   // HostLink also calls this right before the first frame, after any queued attachment.
-  private hostWriteGuard(hostId: string): () => boolean {
+  hostWriteGuard(hostId: string): () => boolean {
     const client = this.requireHostClient(hostId);
     const connection = this.hostConnectionGeneration(hostId);
     const scope = currentHostStorageScope();

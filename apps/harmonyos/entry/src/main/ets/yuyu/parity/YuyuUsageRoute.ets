@@ -17,15 +17,15 @@ import type { PlanLimitDisplayMode, UsageLimitsCard } from '../../state/UsageLim
 import type { UsageHost, UsageRange, UsageScope, UsageState } from '../../state/UsageTypes';
 import type { ThemePalette } from '../../theme/Palette';
 import type { AppLanguage } from '../../theme/Strings';
-import { checkUsageRecord, exportUsageFile, recordAvailable, recordFailure, recordHost, resetCard,
-  spendConfirmedReset, UsageRecordsSheet } from './YuyuUsageActions';
+import { isUnknownMethodError } from '../YuyuServerCopy';
+import { checkUsageRecord, exportUsageFile, logIdentity, recordAvailable, recordFailure, recordHost, resetCard,
+  spendConfirmedReset, usageDidNotRun, UsageRecordsSheet, usageRequest } from './YuyuUsageActions';
 import type { UsageTarget } from './YuyuUsageActions';
 import { usageWords } from './YuyuUsageText';
 import { planSummary, usageCalendar } from './YuyuUsageModel';
 import type { UsageFocus, UsageInput, UsageRecordActions } from './YuyuUsageModel';
 import { YuyuUsagePage } from './YuyuUsagePage';
 
-interface ReadError { code?: string; }
 interface ActiveRead { hostId: string; cancel: () => void; }
 
 // AppStore.openUsage() follows the global host selection. These two feeds belong to this route only.
@@ -45,6 +45,7 @@ export struct YuyuUsageRoute {
   onOpenCard: (card: UsageLimitsCard) => void = () => {};
 
   @State private target: UsageTarget | null = null;
+  @State private sheetOpen: boolean = false;
   @State private busy: boolean = false;
   @State private exporting: boolean = false;
   private sequence: number = 0;
@@ -135,15 +136,20 @@ export struct YuyuUsageRoute {
     // The connection can wait for a transport slot after the confirmation has been checked.
     const write = method === 'usage.clearRecord' || method === 'usage.reimport' || method === 'agents.spendReset';
     const permit = this.permitWrite;
+    const target = write ? this.target : null;
+    const selected = this.selected;
     const canSend = (): boolean => valid() && (!write || (permit !== undefined && this.permitWrite === permit && permit()));
     if (!canSend()) throw new Error('offline');
     let request: ActiveRead | undefined;
     try {
-      const reply = await this.store.requestHost(id, method, params, (cancel: () => void): void => {
+      const reply = await usageRequest(this.store, id, method, params, canSend, (cancel: () => void): void => {
         request = { hostId: id, cancel };
         this.pending.add(request);
-      }, canSend, write ? 'noReplay' : undefined);
+      }, write ? 'noReplay' : undefined);
       if (!valid()) throw new Error('Cancelled');
+      if (write && method !== 'agents.spendReset' && reply !== null && reply !== undefined) {
+        throw new Error('Unexpected usage receipt');
+      }
       if (method === 'agents.list') {
         reportedPlans(id, reply);
         this.failed.delete(id);
@@ -155,8 +161,14 @@ export struct YuyuUsageRoute {
       }
       return reply;
     } catch (error) {
-      const code = (error as ReadError)?.code;
-      const old = code === 'unknown_method' || code === 'method_not_found';
+      const old = isUnknownMethodError(error);
+      // A broken connection closes the sheet before the canceled call reports its outcome.
+      if (target && !valid() && epoch === this.epoch && this.active() && this.sequence === target.id &&
+        this.selected === selected && !old && !usageDidNotRun(error as Error)) {
+        const words = usageWords(this.language);
+        showAppToast(target.kind === 'reset' ? words.resetLost :
+          target.kind === 'clear' ? words.clearUnknown : words.importUnknown);
+      }
       if (valid() && method === 'agents.list') (old ? this.missing : this.failed).add(id);
       if (valid() && old && method === 'usage.summary') this.unsupported.add(id);
       throw error as Error;
@@ -250,8 +262,14 @@ export struct YuyuUsageRoute {
       if (!this.input || epoch !== this.epoch || this.owner !== this.ownerKey()) return;
       const actions: UsageRecordActions[] = [];
       for (const host of state.hosts) {
+        if (this.sheetOpen && this.target?.kind === 'logs' && this.target.hostId === host.id &&
+          host.status?.fromComputer === false) {
+          this.dismiss(this.target.id);
+          showAppToast(usageWords(this.language).changed);
+        }
         if (!host.online || !host.status || host.status.unavailable || host.error) continue;
-        actions.push({ hostId: host.id, logs: host.status.logs.length > 0, clear: host.status.recordSince !== null });
+        actions.push({ hostId: host.id, logs: host.status.fromComputer && host.status.logs.length > 0,
+          clear: host.status.recordSince !== null });
       }
       this.input = { hosts: this.hosts, usage: state, actions, unsupported: Array.from(this.unsupported),
         limits: this.input.limits, limitHosts: this.input.limitHosts, busy: this.input.busy,
@@ -301,40 +319,69 @@ export struct YuyuUsageRoute {
   }
 
   private present(hostId: string, kind: 'logs' | 'clear' | 'reset', card?: UsageLimitsCard): void {
-    if (this.target || this.busy || !this.active()) return;
+    if (this.sheetOpen || this.busy || !this.active()) return;
     const host = this.input?.usage?.hosts.find(h => h.id === hostId);
     if (!host || !this.current(hostId, this.epoch)) {
       showAppToast(usageWords(this.language).changed);
       return;
     }
-    const target: UsageTarget = { id: ++this.sequence, hostId, hostName: host.name,
-      connection: this.store.hostConnectionGeneration(hostId), kind, account: card?.key ?? '',
+    let canWrite: () => boolean;
+    try {
+      canWrite = this.store.hostWriteGuard(hostId);
+    } catch {
+      showAppToast(usageWords(this.language).changed);
+      return;
+    }
+    const target: UsageTarget = { id: ++this.sequence, hostId, hostName: host.name, canWrite,
+      logs: kind === 'logs' ? host.status?.logs.map(logIdentity) ?? [] : [], kind, account: card?.key ?? '',
       agentId: card?.resets?.agentId ?? '', since: host.status?.recordSince ?? null };
-    if (!this.available(target)) {
+    if (!canWrite() || !this.available(target)) {
       showAppToast(usageWords(this.language).changed);
       return;
     }
     this.target = target;
+    this.sheetOpen = true;
   }
 
   private sameTarget(target: UsageTarget): boolean {
-    return this.target?.id === target.id && this.active() && this.current(target.hostId, this.epoch) &&
-      this.store.hostConnectionGeneration(target.hostId) === target.connection &&
+    return this.sheetOpen && this.target?.id === target.id && this.active() && this.current(target.hostId, this.epoch) &&
+      target.canWrite() &&
       this.store.hosts.some(h => h.id === target.hostId && h.name === target.hostName) &&
       (!this.selected || this.selected === target.hostId);
   }
 
   private available(target: UsageTarget, choice?: string): boolean {
     if (!this.input) return false;
-    if (target.kind === 'reset') return resetCard(target, this.input.limits, choice) !== undefined;
+    if (target.kind === 'reset') {
+      const card = resetCard(target, this.input.limits, choice);
+      return card !== undefined && (choice === undefined || !card.resets?.error);
+    }
     const host = recordHost(target, this.input);
     return !!host && recordAvailable(target, host.status, choice);
   }
 
-  private dismiss(): void {
-    this.target = null;
+  private dismiss(id?: number): void {
+    if (id !== undefined && this.target?.id !== id) return;
+    // Keep the content mounted until its own closing animation finishes.
+    this.sheetOpen = false;
     this.busy = false;
     this.permitWrite = undefined;
+  }
+
+  private willDismiss(id?: number): (action: DismissSheetAction) => void {
+    return (action: DismissSheetAction): void => {
+      if (id === undefined || this.target?.id !== id || this.busy) return;
+      this.dismiss(id);
+      action.dismiss();
+    };
+  }
+
+  private sheetClosed(id?: number): () => void {
+    return (): void => {
+      if (id === undefined || this.target?.id !== id) return;
+      this.dismiss(id);
+      this.target = null;
+    };
   }
 
   private async spend(target: UsageTarget, host: string, agent: string, credit: string, request: string): Promise<string> {
@@ -343,6 +390,10 @@ export struct YuyuUsageRoute {
     this.permitWrite = valid;
     try {
       return await spendConfirmedReset(this.store, this.limits, target, credit, request, valid);
+    } catch (error) {
+      if (isUnknownMethodError(error)) return 'unsupported';
+      if (usageDidNotRun(error as Error)) return 'not_sent';
+      throw error as Error;
     } finally {
       if (this.permitWrite === valid) this.permitWrite = undefined;
     }
@@ -357,7 +408,7 @@ export struct YuyuUsageRoute {
     let submitted = false;
     this.busy = true;
     try {
-      if (!await checkUsageRecord(this.store, target, agent, valid) || !valid()) {
+      if (!await checkUsageRecord(this.store, feed, target, agent, valid) || !valid()) {
         if (this.sameTarget(target)) showAppToast(words.changed);
         return;
       }
@@ -366,12 +417,17 @@ export struct YuyuUsageRoute {
       if (clear) await feed.clearRecord(target.hostId);
       else await feed.reimportAgent(target.hostId, agent);
       if (this.sameTarget(target)) {
-        showAppToast(clear ? words.cleared : words.importing, '', undefined, clear ? 'check' : 'refresh');
+        const status = this.input?.usage?.hosts.find(host => host.id === target.hostId)?.status;
+        if (!clear && status?.logs.some(log => log.agentId === agent && log.error !== null)) {
+          showAppToast(words.importIncomplete);
+        } else {
+          showAppToast(clear ? words.cleared : words.importing, '', undefined, clear ? 'check' : 'refresh');
+        }
       }
     } catch (error) {
       if (this.sameTarget(target)) showAppToast(recordFailure(words, clear, submitted, error as Error));
     } finally {
-      if (this.target?.id === target.id) this.dismiss();
+      this.dismiss(target.id);
     }
   }
 
@@ -390,8 +446,8 @@ export struct YuyuUsageRoute {
             await refreshUsageLimits(card, (host: string, agent: string) => limits.refreshAgent(host, agent));
           }
         },
-        onBusyChange: (busy: boolean): void => { if (this.target?.id === target.id) this.busy = busy; },
-        onCancel: (): void => this.dismiss(),
+        onBusyChange: (busy: boolean): void => { if (this.sheetOpen && this.target?.id === target.id) this.busy = busy; },
+        onCancel: (): void => this.dismiss(target.id),
         onSpent: (): void => {
           if (this.sameTarget(target)) {
             this.dismiss();
@@ -403,7 +459,7 @@ export struct YuyuUsageRoute {
       UsageRecordsSheet({ host: recordHost(target, this.input)!, limitHosts: this.input!.limitHosts,
         clear: target.kind === 'clear', language: this.language, palette: this.palette, textSizeIndex: this.textSizeIndex,
         busy: this.busy, onConfirm: (agent: string): void => { void this.importOrClear(target, agent); },
-        onClose: (): void => this.dismiss() });
+        onClose: (): void => this.dismiss(target.id) });
     } else {
       Text(usageWords(this.language).changed).fontColor(this.palette.ink2).padding(18);
     }
@@ -412,7 +468,9 @@ export struct YuyuUsageRoute {
   @Builder
   private Sheet() {
     if (this.target) {
-      this.Confirm(this.target!);
+      ForEach([this.target!], (target: UsageTarget) => {
+        this.Confirm(target);
+      }, (target: UsageTarget): string => String(target.id));
     }
   }
 
@@ -444,8 +502,8 @@ export struct YuyuUsageRoute {
         exporting: this.exporting, onExport: (file: UsageFile): void => { void this.share(file); },
       });
     }.width('100%').height('100%')
-    .bindSheet(this.target !== null, this.Sheet, { height: SheetSize.LARGE, dragBar: false, showClose: false,
-      onWillDismiss: (action: DismissSheetAction): void => { if (!this.busy) action.dismiss(); },
-      onDisappear: (): void => this.dismiss(), backgroundColor: this.palette.card });
+    .bindSheet(this.sheetOpen, this.Sheet, { height: SheetSize.LARGE, dragBar: false, showClose: false,
+      onWillDismiss: this.willDismiss(this.target?.id), onDisappear: this.sheetClosed(this.target?.id),
+      backgroundColor: this.palette.card });
   }
 }
