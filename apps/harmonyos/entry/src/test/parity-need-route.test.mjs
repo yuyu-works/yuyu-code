@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { openApp } from './app-store.mjs';
-import { HostCallError } from '../main/ets/state/HostSessions.ts';
+import { HostCallError, HostRequestNotStarted, HostSessions } from '../main/ets/state/HostSessions.ts';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
@@ -9,7 +9,7 @@ import * as model from '../main/ets/yuyu/parity/YuyuNeedModel.ts';
 import * as words from '../main/ets/yuyu/parity/YuyuNeedText.ts';
 import * as team from '../main/ets/yuyu/YuyuTeamViewText.ts';
 import { partsWords } from '../main/ets/yuyu/YuyuParityText.ts';
-import { botWorkAskedInChats } from '../main/ets/state/RequestStore.ts';
+import { botWorkAskedInChats, buildGlobalNeedItems, isSessionPending, pendingAskReadKey } from '../main/ets/state/RequestStore.ts';
 
 function request(hostId, risk = 'safe', target = 'token') {
   const req = kit.waitingOpenRequests([{
@@ -540,4 +540,148 @@ test('a batch never redirects an answer to a different session or retries a rest
   route.targetSessionId = 's';
   assert.equal((await answer()).status, 'failed');
   assert.deepEqual(sent, [['s', 'noReplay']]);
+});
+
+function pendingAnswer(t, openThread, allow) {
+  const { store } = openApp(new Map(), { buildGlobalNeedItems, isSessionPending, pendingAskReadKey, HostRequestNotStarted });
+  const sent = [];
+  const notices = [];
+  const id = 'h1/s';
+  const client = new HostSessions('h1', 'Mac', async (raw, _upload, _receive, canSend) => {
+    assert.equal(canSend(), true);
+    sent.push(JSON.parse(raw));
+  }, update => store.receiveUpdate('h1', update));
+  t.after(() => client.close());
+  store.clients.set('h1', client);
+  store.hostOnline = () => true;
+  store.botWorkApprovalRouteFor = () => undefined;
+  store.workflowOwner = () => 'first';
+  store.showToast = (text, _detail, _action, icon) => notices.push([text, icon]);
+  const session = { id: 's', agentId: 'codex', title: 'Check', projectPath: '/demo', status: 'awaiting_permission',
+    permissionCount: 1, updatedAt: 100, createdAt: 90, origin: 'user' };
+  const update = client.wire.receive({ type: 'event', event: { type: 'session.summary', summary: session } });
+  const original = request('h1').request;
+  store.pendingAsksBySession[id] = { requests: [original], readKey: pendingAskReadKey(update.sessions[0]) };
+  store.receiveUpdate('h1', update);
+  if (openThread) {
+    store.activeSessionId = id;
+    const entry = { id: 'entry', kind: 'tool', toolKind: 'execute', title: 'Run', rawInput: '{"command":"git status"}',
+      permission: { requestId: 'token', options: [{ id: 'yes', name: 'Allow once', kind: 'allow_once' },
+        { id: 'no', name: 'Deny', kind: 'reject_once' }] } };
+    const snapshot = client.wire.receive({ type: 'response', id: client.wire.snapshotSession('s').id,
+      result: { session, entries: [entry], seq: 1 } });
+    store.installThread(id, snapshot.thread);
+    assert.equal(store.getThread(id).entries[0].permission.requestId, 'token');
+  }
+  const items = store.globalNeedItems();
+  assert.equal(items.length, 1);
+  const picked = scope.choosePermissions(store, items, allow, 'en', () => () => true);
+  const visit = { store, stop: () => {} };
+  const active = YuyuNeedRoute.struct.prototype.activeOwner.call(visit);
+  const pending = scope.answerChoices(store, picked, allow, 'en', active);
+  assert.deepEqual(sent.map(call => [call.method, call.params.optionId]), [['permissions.respond', allow ? 'yes' : 'no']]);
+  function finish() {
+    client.receive({ type: 'response', id: sent[0].id, result: null });
+    return pending;
+  }
+  function clearRequest() {
+    if (openThread) {
+      client.receive({ type: 'event', event: { type: 'session.patches', batch: { sessionId: 's', from: 2, seq: 2,
+        patches: [{ op: 'entry.update', id: 'entry', changes: { permission: null } }] } } });
+    }
+    client.receive({ type: 'event', event: { type: 'session.summary',
+      summary: { ...session, updatedAt: 101, permissionCount: 0, status: 'running' } } });
+    assert.equal(store.globalNeedItems().length, 0);
+    if (openThread) assert.equal(store.getThread(id).entries[0].permission, undefined);
+  }
+  return { store, notices, sent, item: items[0], clearRequest, finish, visit, client, pending };
+}
+
+for (const opened of [false, true]) {
+  for (const allow of [false, true]) {
+    test('batch receipt follows the last summary when ' + (opened ? 'open' : 'closed') + ' and ' +
+      (allow ? 'allowed' : 'denied'), async t => {
+      const { store, item, sent, notices, clearRequest, finish } = pendingAnswer(t, opened, allow);
+      clearRequest();
+      await finish();
+      assert.equal(sent.length, 1);
+      const strings = scope.overviewStrings('en');
+      const label = allow ? strings.detailAnsweredAllowed : strings.detailAnsweredDenied;
+      assert.deepEqual(notices, [[label, 'check-circle']]);
+      assert.deepEqual(store.overviewResolvedRecords.map(r => [r.key, r.answerLabel, r.declined]),
+        [[item.id, label, !allow]]);
+      assert.match(store.overviewResolvedRecords[0].title, /git status/);
+      assert.equal(store.pendingAsksBySession['h1/s'], undefined);
+    });
+  }
+}
+
+test('a batch receipt belongs only to the original account and visit', async t => {
+  for (const change of ['account', 'visit']) {
+    const { store, notices, visit, finish } = pendingAnswer(t, false, true);
+    if (change === 'account') store.workflowOwner = () => 'second';
+    else visit.stop = () => {};
+    await finish();
+    assert.deepEqual(notices, []);
+    assert.deepEqual(store.overviewResolvedRecords, []);
+    assert.equal(store.globalNeedItems().length, 1);
+  }
+});
+
+test('a batch receipt leaves a replacement permission on the same session intact', async t => {
+  const { store, finish } = pendingAnswer(t, false, false);
+  const next = request('h1', 'safe', 'replacement').request;
+  store.pendingAsksBySession['h1/s'].requests = [next];
+  await finish();
+  assert.equal(store.globalNeedItems()[0].request, next);
+  assert.equal(store.overviewResolvedRecords.length, 1);
+  assert.match(store.overviewResolvedRecords[0].title, /git status/);
+  assert.equal(scope.choosePermissions(store, store.globalNeedItems(), false, 'en', () => () => true).length, 1);
+});
+
+test('a missing batch receipt after a summary never records success', async t => {
+  const { store, sent, notices, clearRequest, client, pending } = pendingAnswer(t, false, true);
+  clearRequest();
+  client.cancelRequest(sent[0].id, 'Request timed out');
+  await pending;
+  assert.deepEqual(notices, [[words.needWords('en').writeFailed, 'alert']]);
+  assert.deepEqual(store.overviewResolvedRecords, []);
+  assert.equal(sent.length, 1);
+});
+
+test('a confirmed batch receipt still counts after a connection change, without touching the new list', async t => {
+  const gate = Promise.withResolvers();
+  const { child, alerts, rows, reconnect, marked, records, notices } = approvals(t, () => gate.promise);
+  child.onBatch([rows[0]], true);
+  alerts[0].secondaryButton.action();
+  reconnect('a');
+  gate.resolve({ status: 'answered' });
+  await tick();
+  assert.equal(records.length, 1);
+  assert.deepEqual(marked, []);
+  assert.deepEqual(notices, [scope.overviewStrings('en').detailAnsweredAllowed]);
+});
+
+test('a missing batch receipt stays visible when a later host refuses its answer', async t => {
+  const { child, alerts, rows, marked, records, notices } = approvals(t, async id =>
+    id === 'a/s' ? { status: 'failed' } : { status: 'failed', error: 'refused' });
+  child.onBatch(rows, true);
+  alerts[0].secondaryButton.action();
+  await tick();
+  assert.deepEqual([marked, records], [[], []]);
+  assert.deepEqual(notices, [words.needWords('en').writeFailed]);
+});
+
+test('single permission answers still report a host failure and do not use the batch guard', async () => {
+  const { store } = openApp();
+  store.hostOnline = () => true;
+  store.botWorkApprovalRouteFor = () => undefined;
+  store.issue = () => {};
+  const sent = [];
+  store.clients.get('h1').call = async (_request, _upload, guard, mode) => {
+    sent.push([guard, mode]);
+    throw new Error('host failure');
+  };
+  await assert.rejects(store.resolvePermission('h1/s', 'token', 'yes'), /host failure/);
+  assert.deepEqual(sent, [[undefined, undefined]]);
 });

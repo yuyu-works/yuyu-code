@@ -1,5 +1,5 @@
 import {
-  KETTU_ALLOW_BOT_MCP_OPTION_ID, KETTU_ALLOW_SESSION_OPTION_ID, permissionTarget, permissionTargetLine,
+  AnswerNotShown, KETTU_ALLOW_BOT_MCP_OPTION_ID, KETTU_ALLOW_SESSION_OPTION_ID, permissionTarget, permissionTargetLine,
   resolveBatchPermissionTarget,
 } from '@yuyu/kit';
 import type { BatchPermissionTarget, TeamDeskState } from '@yuyu/kit';
@@ -95,6 +95,7 @@ export async function answerChoices(
   const sessions = new Set<string>();
   let failure = '';
   let skipped = false;
+  let unconfirmed = false;
   for (const pick of picked) {
     if (!active()) return;
     const item = currentChoice(store, pick, allow);
@@ -107,30 +108,41 @@ export async function answerChoices(
     sessions.add(target.sessionId);
     const valid = (): boolean => active() && currentChoice(store, pick, allow) !== undefined;
     try {
-      const result = await store.resolveBatchPermission(target.sessionId, target.requestId, target.optionId, valid);
-      if (!valid() || result.status === 'already_answered') {
+      const result = await store.resolveBatchPermission(target.sessionId, target.requestId, target.optionId, valid, active);
+      if (!active()) return;
+      if (result.status === 'already_answered') {
         skipped = true;
         continue;
       }
       if (result.status !== 'answered') {
-        failure = result.error || words.writeFailed;
+        if (result.error) failure = result.error;
+        else unconfirmed = true;
         continue;
       }
-      store.markRequestAnsweredOptimistically(target.sessionId, openId);
+      // Only remove the original row. A handled key must not hide a replacement using the same entry id.
+      let key = target.id;
+      if (currentChoice(store, pick, allow)) {
+        store.markRequestAnsweredOptimistically(target.sessionId, openId);
+      } else if (store.globalNeedItems().some(row => row.hostId === pick.hostId && row.id === target.id &&
+        batchIdentity(row) !== pick.identity)) {
+        key = JSON.stringify([target.id, target.requestId]);
+      }
       store.recordOverviewResolved({
-        key: target.id, hostId: pick.hostId, hostName: item.hostName, title: pick.title, answerLabel: label,
+        key, hostId: pick.hostId, hostName: pick.hostName, title: pick.title, answerLabel: label,
         declined: !allow, at: Date.now(), sessionId: target.sessionId, agentId: item.session?.agentId,
         agentName: item.session?.agentName, botId: item.botId, projectName: item.projectName,
       });
     } catch (error) {
-      if (valid()) failure = (error as Error).message || words.writeFailed;
-      else skipped = true;
+      if (!active()) return;
+      if (error instanceof AnswerNotShown) skipped = true;
+      else failure = (error as Error).message || words.writeFailed;
     }
   }
   if (!active()) return;
   const ids = Array.from(sessions).filter(id => picked.some(p => p.target.sessionId === id && p.connected()));
   if (ids.length) store.refreshPendingAsks(ids);
-  if (failure || skipped) store.showToast(failure || words.skipped, '', undefined, 'alert');
+  if (unconfirmed || failure || skipped) store.showToast(unconfirmed ? words.writeFailed : failure || words.skipped,
+    '', undefined, 'alert');
   else store.showToast(label, '', undefined, 'check-circle', 3);
 }
 

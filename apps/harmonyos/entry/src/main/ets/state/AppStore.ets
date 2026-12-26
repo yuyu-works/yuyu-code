@@ -7780,6 +7780,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     refused?: (error: Error) => void,
     verified?: (fallback: boolean, resending?: boolean) => boolean,
     batchCurrent?: () => boolean,
+    batchActive?: () => boolean,
   ): Promise<PermissionResolveResult> {
     const route = this.botWorkApprovalRouteFor(sessionId, requestKind);
     const recipients = botWorkApprovalRecipients(sessionId, route);
@@ -7799,12 +7800,16 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       await sendAnswer(requestId, check, (): Promise<LiveSessionUpdate> =>
         primaryTarget.client.call(buildRequest(primaryTarget.client.wire, primaryTarget.id), undefined,
           verified || batchCurrent ? guard : undefined, batchCurrent ? 'noReplay' : undefined));
-      if (batchCurrent && !batchCurrent()) throw new AnswerNotShown(requestId);
-      this.clearBotWorkDirectRestricted(sessionId);
+      // A summary clearing the last permission can arrive before its successful receipt.
+      if (!batchActive || batchActive()) this.clearBotWorkDirectRestricted(sessionId);
       return { status: 'answered' };
     } catch (error) {
       if (error instanceof AnswerNotShown) throw error as Error;
-      if (batchCurrent && !batchCurrent()) throw new AnswerNotShown(requestId);
+      if (batchActive && !batchActive()) return { status: 'failed' };
+      if (batchCurrent && !(error instanceof HostCallError)) {
+        if (error instanceof HostRequestNotStarted || isUnsentHostRequest(error as Error)) throw new AnswerNotShown(requestId);
+        return { status: 'failed' };
+      }
       const code = (error as HostCallError)?.code;
       if (code === 'not_found') {
         refused?.(error as Error);
@@ -7878,6 +7883,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   private async sendPermissionChoice(
     sessionId: string, requestId: string, optionId: string, note?: string, check?: AnswerCheck,
     batchCurrent?: () => boolean,
+    batchActive?: () => boolean,
   ): Promise<PermissionResolveResult> {
     if (this.isAppLocked()) {
       return { status: 'failed', error: yuyuSecurityText(this.effectiveAppLanguage()).unlockFirst, verificationFailed: true };
@@ -7929,15 +7935,16 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       undefined,
       verified,
       batchCurrent,
+      batchActive,
     );
   }
 
   // A batch owns the precise open request id. Do not remove the session's first pending request here.
   async resolveBatchPermission(
-    sessionId: string, requestId: string, optionId: string, current: () => boolean,
+    sessionId: string, requestId: string, optionId: string, current: () => boolean, active?: () => boolean,
   ): Promise<PermissionResolveResult> {
     if (!current()) throw new AnswerNotShown(requestId);
-    return this.sendPermissionChoice(sessionId, requestId, optionId, undefined, undefined, current);
+    return this.sendPermissionChoice(sessionId, requestId, optionId, undefined, undefined, current, active);
   }
 
   async resolvePermission(sessionId: string, requestId: string, optionId: string, note?: string,
