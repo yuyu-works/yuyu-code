@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
   ClientDataLane, currentCryptoPrimitives, encodeBase64Url, EncryptedChannel, HostLink, MAX_CHANNEL_BYTES,
-  MAX_UPLOAD_BYTES, NoiseHandshake, RemoteDesktopClient, LaneRequestError,
+  MAX_UPLOAD_BYTES, NoiseHandshake, RemoteDesktopClient, LaneRequestError, encodeRemoteDesktopControlMessage,
 } from '../main/ets/index.ts';
+import { DesktopChoices, RemoteDesktopViewer } from '../../../entry/src/main/ets/state/RemoteDesktopViewer.ts';
 import { candidate, peerSystem, sdp } from './rd-p2p-fixture.mjs';
 
 async function until(predicate) {
@@ -1410,3 +1411,50 @@ test('changing an owner relay only retires a viewer whose winning way used it', 
     binding.dispose();
   }
 });
+
+for (const change of ['background', 'network', 'drop']) {
+  test('an old host demotion during video setup survives ' + change, async t => {
+    const { link, host, rounds } = await fixture(t, () => ({ role: 'owner', features: ['data-lane'] }));
+    const [control] = rounds;
+    const choices = new DesktopChoices();
+    choices.lostId = 'previous';
+    async function start() {
+      const viewer = new RemoteDesktopViewer({
+        update() {}, cursor() {}, video() {}, resetDisplay() {}, depth: () => 0, nowMs: Date.now,
+      });
+      const binding = link.desktopConnection(host.id, e => viewer.event(e), why => viewer.disconnected(why));
+      const index = control.requests.length;
+      const opening = viewer.start(binding, choices, true);
+      await until(() => control.requests[index]);
+      await control.send({ type: 'response', id: control.requests[index].id,
+        result: { supported: true, installed: true, enabled: true, permissionsReady: true } });
+      const lane = () => rounds.find(r => !r.closed && r.hello?.role === 'data');
+      await until(() => lane()?.messages.some(m => m.target?.channel === 'rd/control'));
+      const data = lane();
+      const { stream, meta } = data.messages.find(m => m.target?.channel === 'rd/control');
+      return { viewer, opening, data, stream, meta };
+    }
+    const { opening, data, stream, meta } = await start();
+    assert.equal(meta.mode, 'control');
+    await data.send({ type: 'lane.ack', stream, ok: true, initWindow: 262144 });
+    await until(() => data.messages.some(m => m.target?.channel === 'rd/video'));
+    await data.sendBytes(stream, encodeRemoteDesktopControlMessage({
+      type: 'mode.changed', mode: 'view', viewerId: meta.viewerId,
+    }));
+    await data.send({ type: 'ping' });
+    await until(() => data.messages.some(m => m.type === 'pong'));
+    const saved = [choices.viewOnly, choices.lostId];
+    if (change === 'background') link.setForeground(false);
+    else if (change === 'network') link.networkChanged(false);
+    else data.drop();
+    await opening;
+    link.setForeground(true);
+    const next = await start();
+    next.viewer.close('paused');
+    await next.opening;
+    assert.equal(next.meta.mode, 'view');
+    assert.equal(next.meta.takeOver, undefined);
+    assert.equal(next.meta.replaces, undefined);
+    assert.deepEqual(saved, [true, ''], 'remember the decision before the path ends');
+  });
+}

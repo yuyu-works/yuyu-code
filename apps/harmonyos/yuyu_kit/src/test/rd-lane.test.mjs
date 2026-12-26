@@ -766,7 +766,7 @@ async function openingPaths(t, modern = true, withOwner = false) {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 });
   const { options, opened, socket } = await fixture();
   const direct = Promise.withResolvers(), cancel = new CancelController();
-  const picked = [], controls = [], frames = [], ends = [], punch = [];
+  const picked = [], controls = [], frames = [], ends = [], punch = [], demotions = [];
   options.signal = cancel.signal;
   options.host.addresses = [address('test.local')];
   options.dialer.dialDirect = () => direct.promise;
@@ -781,6 +781,7 @@ async function openingPaths(t, modern = true, withOwner = false) {
   const client = new RemoteDesktopClient({ hostId: options.host.id, route: 'direct',
     features: ['data-lane', ...(modern ? ['remote-desktop-replaces'] : [])] });
   const result = client.open(options, { mode: 'control', takeOver: true }, {
+    keepViewOnly: () => demotions.push('view'),
     onControl: event => controls.push(event), onVideo: frame => frames.push(frame),
     onClose: error => ends.push(error), decoderQueueDepth: () => 0, nowUs: () => 0,
   });
@@ -815,7 +816,7 @@ async function openingPaths(t, modern = true, withOwner = false) {
     return next.meta;
   }
   return { first, peer, relay: opened.find(s => s.name === 'owner'), result, picked, control,
-    write, startVideo, usePeer, controls, frames, ends };
+    write, startVideo, usePeer, controls, frames, ends, demotions };
 }
 
 test('direct breaks after welcome and the already connected punch opens the desktop', async t => {
@@ -851,6 +852,7 @@ test('video open timeout keeps the punch and isolates early and late direct even
   await until(() => f.first.messages.some(m => m.type === 'pong'));
   t.mock.timers.tick(15000);
   const next = await f.usePeer();
+  await f.write({ type: 'mode.changed', mode: 'view' });
   await f.write({ type: 'session.closed', reason: 'host_disconnected' });
   await f.first.write(onChannel(f.first, 'video').stream, kit.encodeRemoteDesktopVideoFrame({
     kind: 'jpeg', seq: 1, timestampUs: 10, displayIndex: 0, width: 300, height: 200,
@@ -862,6 +864,7 @@ test('video open timeout keeps the punch and isolates early and late direct even
   }));
   await until(() => f.controls.some(event => event.viewerId === next.viewerId));
   assert.deepEqual(f.controls.map(event => event.viewerId), [next.viewerId]);
+  assert.deepEqual(f.demotions, [], 'ignore a demotion from the retired path');
   assert.deepEqual(f.frames, []);
   assert.deepEqual(f.ends, []);
 });
@@ -874,11 +877,13 @@ for (const modern of [true, false]) {
     await f.write({ type: 'mode.changed', mode: 'view' });
     await f.first.send({ type: 'ping' });
     await until(() => f.first.messages.some(m => m.type === 'pong'));
+    assert.deepEqual(f.demotions, ['view'], 'apply the demotion before switching paths');
     f.first.disconnect(1006);
     const next = await f.usePeer();
     assert.equal(next.replaces, modern ? f.control.meta.viewerId : undefined);
     assert.equal(next.takeOver, undefined);
-    if (!modern) assert.equal(next.mode, 'view');
+    assert.equal(next.mode, 'view');
+    assert.deepEqual(f.demotions, ['view']);
     assert.deepEqual(f.controls, []);
   });
 }

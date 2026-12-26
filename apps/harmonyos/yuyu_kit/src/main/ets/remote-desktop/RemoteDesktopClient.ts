@@ -204,7 +204,7 @@ class PendingViewer {
   video?: MuxStream;
   error?: Error;
   hasLine = false;
-  viewOnly = false;
+  demoted = false;
 }
 
 export class RemoteDesktopBinarySession {
@@ -262,9 +262,9 @@ export class RemoteDesktopBinarySession {
         // The host may never have seen this candidate. Keep naming the same viewer until both streams open.
         meta.takeOver = undefined;
         if (modern && meta.replaces === undefined) meta.replaces = id;
-        if (pending.viewOnly) {
+        if (pending.demoted || pending.controls.some(e => e.type === 'session.ready' && e.mode !== 'control')) {
           meta.mode = 'view';
-          sink.keepViewOnly?.();
+          if (!pending.demoted) sink.keepViewOnly?.();
         }
         if (refused) throw error;
         throw new ViewerPathLost(error);
@@ -356,6 +356,12 @@ export class RemoteDesktopBinarySession {
       if (type === 'session.ready' || type === 'mode.changed') {
         this.mode = message.mode === 'control' ? 'control' : 'view';
         if (this.mode === 'view') this.keys.clear();
+        // A cut or background pause closes the page before the pending video open rejects.
+        // A ready message alone may still name our previous viewer as the controller.
+        if (type === 'mode.changed' && this.mode === 'view') {
+          if (this.pending) this.pending.demoted = true;
+          this.sink.keepViewOnly?.();
+        }
       }
       if (this.pending) {
         if (type === 'session.closed' || (type === 'notice' && message.code === 'permission_lost')) {
@@ -369,7 +375,6 @@ export class RemoteDesktopBinarySession {
           if (prior >= 0) this.pending.controls.splice(prior, 1);
         }
         if (this.pending.controls.length >= 32) throw new Error('Too many early desktop messages');
-        if ((type === 'session.ready' || type === 'mode.changed') && this.mode === 'view') this.pending.viewOnly = true;
         this.pending.controls.push(message);
       } else {
         this.sink.onControl(message);

@@ -1335,3 +1335,24 @@ test('an old host demotion before video opens is remembered even when the next p
   assert.equal(f.choices.viewOnly, true, 'remember a demotion before the last path fails');
   assert.equal(f.state.lost, true);
 });
+
+test('only the user can restore control after a live demotion on an old host', async t => {
+  const f = await binary(t);
+  f.ready();
+  f.control('mode.changed', { mode: 'view' });
+  f.ready();
+  assert.equal(f.state.control, false);
+  assert.equal(f.choices.viewOnly, true);
+  f.viewer.setMode('control');
+  f.control('mode.changed', { mode: 'control' });
+  assert.equal(f.state.control, true);
+  assert.equal(f.choices.viewOnly, false);
+});
+
+test('a ready message naming the previous controller still allows a claim on an old host', async t => {
+  const choices = new DesktopChoices();
+  choices.lostId = 'previous';
+  const f = await binary(t, choices);
+  f.control('session.ready', { mode: 'view', activeController: { viewerId: 'previous' }, activeDisplayIndex: 0 });
+  assert.equal(f.messages.at(-1).type, 'session.takeOver');
+});
