@@ -114,9 +114,10 @@ public enum RelayPin {
     return try await reader.exchangeFull(request: request)
   }
 
-  /// 对带 `pin` 的裸 IP 节点通过单条保活 `NWConnection` 连续执行两次 `GET /v1/ping`：
-  /// 首次请求完成建连与 TLS 握手预热，第二次测量真实热连接往返耗时（毫秒）；失败或超时返回 nil。
-  static func ping(origin: String, pin: String, timeout: Duration = .seconds(5)) async -> Int? {
+  /// Time a GET over pinned TLS. Only the initial measurement sends a warm-up request.
+  static func ping(
+    origin: String, pin: String, timeout: Duration = .seconds(5), warmUp: Bool = true
+  ) async -> Int? {
     guard let target = pinnedTarget(origin: origin) else { return nil }
     let queue = DispatchQueue(label: "sh.kettu.relay-pin-ping")
     let tcp = NWProtocolTCP.Options()
@@ -136,7 +137,9 @@ public enum RelayPin {
     do {
       try await startConnection(connection, queue: queue)
       var reader = PinnedHTTPReader(connection: connection)
-      guard (200..<300).contains(try await reader.exchange(request: request)) else { return nil }
+      if warmUp {
+        guard (200..<300).contains(try await reader.exchange(request: request)) else { return nil }
+      }
       let clock = ContinuousClock()
       let start = clock.now
       guard (200..<300).contains(try await reader.exchange(request: request)) else { return nil }

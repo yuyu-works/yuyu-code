@@ -424,6 +424,7 @@ private final class FakeRegionRelays: Sendable {
     var etag = "\"42\""
     /// This device's round trip to each region, by origin; one missing does not answer.
     var pings: [String: Int] = [:]
+    var subsequent: [String: [Int]] = [:]
     var reports: [(token: String?, body: JSONValue)] = []
     var listReads = 0
     var exchanges = 0
@@ -500,7 +501,14 @@ private final class FakeRegionRelays: Sendable {
           return try answer(404, nil, [:])
         }
       },
-      ping: { [self] endpoint in state.withLock { $0.pings[endpoint.origin] } },
+      ping: { [self] endpoint in
+        state.withLock { state in
+          if state.subsequent[endpoint.origin]?.isEmpty == false {
+            return state.subsequent[endpoint.origin]?.removeFirst()
+          }
+          return state.pings[endpoint.origin]
+        }
+      },
       timing: timing, now: { [self] in clock.withLock { $0 } }, rdAccount: signedIn)
   }
 
@@ -585,6 +593,54 @@ private final class TokenAsk: Sendable {
     await service.hostRegions("host", message: host)
     #expect(await service.ranked("host")?.map(\.id) == ["hk-1"])
     #expect(await service.snapshot.serial == 42)
+  }
+
+  @Test func prefersTheSteadyRegionAfterTheFirstPassWithoutChangingReportedRtts() async throws {
+    let file = try #require(RegionVectors.file)
+    let relays = FakeRegionRelays(file)
+    let gate = Latch()
+    gate.shut()
+    defer { gate.open() }
+    var timing = RelayRegionService.Timing()
+    timing.waitGap = { gap in
+      #expect(gap == .milliseconds(200))
+      await gate.pass()
+    }
+    let near = relays.origin("hk-1")
+    let steady = relays.origin("main")
+    relays.state.withLock { $0.pings = [near: 230, steady: 300] }
+    let service = relays.service(timing: timing)
+    await service.setActive(true)
+    await service.setForeground(true)
+    try await waitFor { gate.held == 2 }
+    #expect(await service.preferMessage()?["regions"] == ["hk-1", "main"])
+    #expect(await service.snapshot.roundTrips[near] == 230)
+    relays.state.withLock { state in
+      state.subsequent[near] = (1...20).map { $0 % 6 == 0 ? 630 : 230 }
+    }
+    gate.open()
+    try await waitFor { await service.preferMessage()?["regions"] == ["main", "hk-1"] }
+    #expect(await service.snapshot.roundTrips[near] == 230)
+    #expect(relays.state.withLock { $0.subsequent[near]?.isEmpty } == true)
+    await service.setForeground(false)
+  }
+
+  @Test func aBackgroundRegionDoesNotStartAnotherPing() async throws {
+    let file = try #require(RegionVectors.file)
+    let relays = FakeRegionRelays(file)
+    let gate = Latch()
+    gate.shut()
+    defer { gate.open() }
+    var timing = RelayRegionService.Timing()
+    timing.waitGap = { _ in await gate.pass() }
+    let service = try await running(relays, timing: timing)
+    try await waitFor { gate.held == 4 }
+    await service.setForeground(false)
+    let near = relays.origin("hk-1")
+    relays.state.withLock { $0.subsequent[near] = [630] }
+    gate.open()
+    try await waitFor { await service.timingWaits == false }
+    #expect(relays.state.withLock { $0.subsequent[near] } == [630])
   }
 
   @Test func ranksAHostsRegionsAndTellsItTheFastest() async throws {

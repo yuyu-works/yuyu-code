@@ -645,6 +645,13 @@ public enum RelayRegions {
     region.isSponsor && region.proPool != .premium ? sponsorHandicapMs : 0
   }
 
+  /// Selection uses the usual round trip plus the cost of delays. A failed
+  /// first pass stays unavailable even when an older series succeeded.
+  static func wait(_ rtt: Int?, known: (usual: Double, extra: Double)?) -> Int? {
+    guard let rtt, let known else { return rtt }
+    return Int((known.usual + known.extra * PathTimes.waitWeight).rounded())
+  }
+
   /// The host's regions in the order to try them: by composite stability score (sweet-spot
   /// compressed whole-path RTT + load penalty + failure penalty), falling back to device-leg
   /// composite score when the host leg is unknown, then penalty, then the host's order.
