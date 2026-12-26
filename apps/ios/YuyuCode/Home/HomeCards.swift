@@ -131,7 +131,7 @@ struct HomeCardLabel: View {
           }
         } else {
           HStack(spacing: 5) {
-            HomeCardDetail(text: detail).lineLimit(size.isAccessibilitySize ? nil : 1)
+            HomeCardDetail(text: detail).lineLimit(size > .large ? nil : 1)
             if link { HomeDisclosure(open: false) }
           }
         }
@@ -165,7 +165,7 @@ struct HomeCard: View {
 extension View {
   /// A joined run of closed folders has one outside border and inset separators.
   func homeCardSurface(
-    selected: Bool = false, dim: Bool = false, joinedAbove: Bool = false, joinedBelow: Bool = false
+    selected: Bool = false, dim: Bool = false, open: Bool = false, joinedAbove: Bool = false, joinedBelow: Bool = false
   ) -> some View {
     let top: CGFloat = joinedAbove ? 0 : 18
     let bottom: CGFloat = joinedBelow ? 0 : 18
@@ -173,10 +173,12 @@ extension View {
       topLeadingRadius: top, bottomLeadingRadius: bottom, bottomTrailingRadius: bottom, topTrailingRadius: top)
     return grayscale(dim ? 1 : 0).opacity(dim ? 0.62 : 1)
       .background {
-        shape.fill(Palette.card)
+        shape.fill(open ? Color.clear : Palette.card)
         if selected { shape.fill(Palette.selection) }
-        shape.strokeBorder(selected ? Palette.control : Palette.line, lineWidth: selected ? 1 : 0.5)
-          .padding(.top, joinedAbove ? -1 : 0).padding(.bottom, joinedBelow ? -1 : 0).clipped()
+        shape.strokeBorder(
+          selected ? Palette.control : open ? Color.clear : Palette.line, lineWidth: selected ? 1 : 0.5
+        )
+        .padding(.top, joinedAbove ? -1 : 0).padding(.bottom, joinedBelow ? -1 : 0).clipped()
       }
       .overlay(alignment: .top) {
         if joinedAbove { Rectangle().fill(Palette.line).frame(height: 0.5).padding(.leading, 65) }

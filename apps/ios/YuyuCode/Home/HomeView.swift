@@ -140,7 +140,14 @@ struct HomeView: View {
       }
     }
     .environment(\.defaultMinListHeaderHeight, 0)
-    .plainList()
+    .listStyle(.plain)
+    .scrollContentBackground(.hidden)
+    .environment(\.defaultMinListRowHeight, 1)
+    .background {
+      ZStack {
+        Palette.desk; ThemeBackgroundLayer(region: .window)
+      }.ignoresSafeArea()
+    }
     .listSectionSpacing(0)
     .contentMargins(.top, 0, for: .scrollContent)
     .contentMargins(.bottom, 24, for: .scrollContent)
@@ -243,6 +250,12 @@ struct HomeView: View {
     let unfolded = !movingComputer && app.folds.isOpen(key: key, defaultOpen: true)
     Section {
       ListGapNotice(group.host)?.plainRow()
+      if group.host.signal == .failed {
+        HomeNotice(
+          icon: .wifiOff, text: Text("Can't connect to this computer", tableName: "Yuyu"),
+          button: (Text("Retry"), { group.host.retry() }), lines: 4
+        ).homeCardSurface().homeCardInsets().plainRow()
+      }
       if unfolded {
         bots(group.bots, chats: chats)
         projects(group.projects, open: open, across: false)
@@ -304,7 +317,7 @@ struct HomeView: View {
 
   private func header<C: View>(@ViewBuilder _ content: () -> C) -> some View {
     content()
-      .background(Palette.app)
+      .background(Palette.desk)
       .textCase(nil)
       .listRowInsets(EdgeInsets())
   }
@@ -327,16 +340,18 @@ struct HomeView: View {
       }
       .plainRow()
       HomeBotChats(item: item, list: chats[item.id], actions: chatActions, showAll: { showingChats = item }) {
-        isOpen($0, of: item)
+        isOpen($0, of: item) || ($0.id == item.bot.defaultChat?.id && isOpen(item))
       }
     }
   }
 
   @ViewBuilder private func projects(_ items: [HomeProject], open: [String: Bool], across: Bool) -> some View {
-    ForEach(items) { item in
+    ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
       let unfolded = open[item.foldKey] ?? false
       HomeProjectRow(
-        item: item, open: unfolded, place: across ? item.host.displayName : nil, dragging: dragging == item.id
+        item: item, open: unfolded, place: across ? item.host.displayName : nil, dragging: dragging == item.id,
+        joinedAbove: !unfolded && index > 0 && open[items[index - 1].foldKey] != true,
+        joinedBelow: !unfolded && index + 1 < items.count && open[items[index + 1].foldKey] != true
       ) {
         withAnimation(.snappy(duration: 0.22)) { app.folds.set(key: item.foldKey, open: !unfolded) }
       }

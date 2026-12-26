@@ -9,7 +9,7 @@ struct HomeBotChats: View {
   let selected: (BotChat) -> Bool
 
   var body: some View {
-    if let list, list.chats.count > 1 {
+    if let list, !list.chats.isEmpty {
       ForEach(list.home) { chat in
         HomeBotChatRow(
           item: item, chat: chat, main: chat.id == list.mainId, selected: selected(chat), actions: actions
@@ -47,12 +47,17 @@ struct HomeBotChatRow: View {
         app.open(.botChat(BotChatRoute(hostId: item.host.id, botId: item.bot.id, chatId: chat.id)))
       }
     } label: {
-      BotChatRowLabel(target: target, main: main)
-        .homeRow(leading: HomeSize.chat, dim: item.host.isOffline, selected: selected)
+      let summary = chat.sessionId.flatMap { item.host.summary($0) }
+      let status = HomeCardStatus(chat: chat, summary: summary, live: item.host.state.isConnected)
+      HomeCard(
+        mark: chat.homeMark(in: item.bot, summary: summary),
+        title: main ? Text("Main chat") : Text(verbatim: chat.shownTitle(in: item.bot, on: item.host)),
+        detail: status.detail, end: status.end, unread: status.unread, selected: selected, dim: item.host.isOffline)
     }
     .buttonStyle(RowPressStyle())
     .accessibilityElement(children: .combine)
     .modifier(BotChatRowActions(target: target, actions: actions))
+    .homeCardInsets()
   }
 }
 

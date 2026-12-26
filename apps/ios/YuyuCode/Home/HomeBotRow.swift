@@ -10,6 +10,7 @@ struct HomeBotLine: Identifiable, Equatable {
   let running: HomeRunning.Bot
   var id: String { item.id }
 
+  let waiting: Int
   let state: State
   let text: String
   /// The last activity time, shown when the row has no count or unread mark.
@@ -23,7 +24,8 @@ struct HomeBotLine: Identifiable, Equatable {
     let requests = host.requests(forBot: bot.id)
     let latest = requests.filter { $0.endedAt != nil }.max { ($0.endedAt ?? 0) < ($1.endedAt ?? 0) }
     at = bot.lastActivityAt ?? running.projectWork?.updatedAt ?? latest?.endedAt
-    if bot.needsYouCount > 0 || bot.status == .needsYou || host.waitingBotWorkCount(for: bot.id) > 0 {
+    waiting = max(bot.needsYouCount, bot.status == .needsYou ? 1 : 0, host.waitingBotWorkCount(for: bot.id))
+    if waiting > 0 {
       state = .waits
       text = requests.first { $0.status == .waitingUser }?.title ?? Self.chatTitle(bot, host) ?? bot.description
     } else if bot.paused {
@@ -60,7 +62,7 @@ extension BotView {
   func chatsFoldKey(on hostId: String) -> String { "bot:\(hostId)/\(id)" }
 }
 
-/// A Bot on Home. A tap opens its main chat; its chats, when it has several, open under it.
+/// Tapping a Bot reveals its chats, with its main chat first.
 struct HomeBotRow: View {
   let line: HomeBotLine
   private var item: HostBot { line.item }
@@ -76,64 +78,37 @@ struct HomeBotRow: View {
   var body: some View {
     let chats = bot.allChats.count { !$0.archived }
     let key = bot.chatsFoldKey(on: host.id)
-    let open = chats > 1 && app.folds.isOpen(key: key, defaultOpen: false)
+    let open = chats > 0 && app.folds.isOpen(key: key, defaultOpen: false)
+    let counts = HomeCardStatus.counts(
+      running: line.running.total, waiting: line.waiting,
+      total: Text("\(chats) chats total", tableName: "Yuyu"))
+    let detail =
+      line.running.total == 0 && line.state == .runs
+      ? HomeCardStatus.joined([Text("Working"), Text(verbatim: line.text), counts]) : counts
     Button {
-      app.open(BotRef(hostId: host.id, botId: bot.id))
-    } label: {
-      HStack(spacing: 12) {
-        face(line.state)
-        VStack(alignment: .leading, spacing: 2) {
-          HStack(spacing: 6) {
-            Text(verbatim: bot.name).font(Typography.scaled(17, .semibold, relativeTo: .body))
-              .foregroundStyle(Palette.ink)
-            AgentMark(bot.agentId, size: 15)
-            if let place { Text(verbatim: place).font(Typography.facts).foregroundStyle(Palette.faint) }
-            Spacer(minLength: 8)
-            HomeRowEndView(end(open: open))
-          }
-          let word = word(line.state)
-          if word != nil || !line.text.isEmpty || chats > 1 {
-            HStack(spacing: 5) {
-              if let word {
-                word.fontWeight(.semibold).foregroundStyle(line.state == .waits ? Palette.att : Palette.ink)
-                  .layoutPriority(1)
-              }
-              Text(verbatim: line.text).foregroundStyle(Palette.ink2)
-              Spacer(minLength: 0)
-              if chats > 1 { chatCount(chats, open: open).hidden() }
-            }
-            .font(Typography.scaled(15, relativeTo: .subheadline, largest: 1.25))
-          }
-        }
-        .lineLimit(1)
+      if chats > 0 {
+        withAnimation(.snappy) { app.folds.set(key: key, open: !open) }
+      } else {
+        app.open(BotRef(hostId: host.id, botId: bot.id))
       }
-      .homeRow(HomeSize.bot, trailing: HomeSize.beforeAdd, dim: host.isOffline)
+    } label: {
+      HomeBotTitle(name: bot.name, agentId: bot.agentId, detail: detail, open: open, computer: place) {
+        face(line.state)
+      }
+      .padding(.leading, 12)
     }
     .buttonStyle(RowPressStyle())
     .accessibilityElement(children: .combine)
     .accessibilityValue(Text("Assistant", tableName: "Yuyu"), isEnabled: item.isPersonal)
-    .overlay(alignment: .bottomTrailing) {
-      if chats > 1 {
-        Button {
-          withAnimation(.snappy(duration: 0.22)) { app.folds.set(key: key, open: !open) }
-        } label: {
-          chatCount(chats, open: open)
-            .padding(.trailing, HomeSize.beforeAdd)
-            .padding(.leading, 8)
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .opacity(host.isOffline ? 0.62 : 1)
-        .accessibilityHint(open ? Text("Double-tap to collapse") : Text("Double-tap to expand"))
-      }
-    }
+    .accessibilityHint(open ? Text("Double-tap to collapse") : Text("Double-tap to expand"))
+    .accessibilityAction(named: Text("Main chat")) { app.open(BotRef(hostId: host.id, botId: bot.id)) }
     .contextMenu { HomeBotMenu(item: item, starting: starting, newChat: startChat) }
     .homeRowAdd(
       Text("Start a new chat in \(bot.name)", tableName: "Yuyu"),
       enabled: host.state.isConnected && !starting, action: startChat
     )
-    .homeRowSelection(selected)
+    .homeCardSurface(selected: selected, dim: host.isOffline, open: open)
+    .homeCardInsets(bottom: open ? 0 : 8)
     .swipeActions(edge: .leading) {
       if bot.unread {
         SwipeButton(title: Text("Mark as read"), icon: .checkDouble, color: Palette.control) {
@@ -141,17 +116,6 @@ struct HomeBotRow: View {
         }
       }
     }
-  }
-
-  private func chatCount(_ chats: Int, open: Bool) -> some View {
-    HStack(spacing: 1) {
-      Text("\(chats) chats").monospacedDigit()
-      Image(icon: .chevronRight).font(Typography.icon(12)).rotationEffect(.degrees(open ? 90 : 0))
-        .frame(width: 16)
-    }
-    .font(Typography.scaled(15, relativeTo: .subheadline, largest: 1.25))
-    .foregroundStyle(Palette.ink3)
-    .fixedSize()
   }
 
   private func startChat() {
@@ -168,31 +132,13 @@ struct HomeBotRow: View {
 
   private func face(_ state: HomeBotLine.State) -> some View {
     BotAvatarView(
-      avatar: bot.avatar, size: HomeSize.face,
+      avatar: bot.avatar, size: 42,
       status: state == .waits ? .needsYou : state == .runs ? .running : state == .paused ? .paused : .idle,
       unread: bot.unread, isPrivate: bot.isPrivate, offline: host.isOffline, host: host, botId: bot.id,
       fallbackName: bot.name, showStatusDot: false
     )
   }
 
-  private func word(_ state: HomeBotLine.State) -> Text? {
-    switch state {
-    case .waits: Text("Needs you")
-    case .runs: Text("Working")
-    case .done: Text("Done")
-    case .paused: Text("Paused")
-    case .quiet: nil
-    }
-  }
-
-  private func end(open: Bool) -> HomeRowEnd {
-    let running = open ? line.running.work : line.running.total
-    let waiting = line.state == .waits
-    if waiting || running > 0 { return .counts(waiting: waiting, running: running, live: host.state.isConnected) }
-    if line.running.total > 0 { return .none }
-    if line.state == .done { return .unread }
-    return line.at.map { .time(RelativeTime.brief($0)) } ?? .none
-  }
 }
 
 /// A Bot's long press: start something, look at it, then what changes it.

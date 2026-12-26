@@ -1,10 +1,5 @@
 import SwiftUI
 
-extension HomeSize {
-  /// The gap between row content and the separate 44-point button.
-  static let beforeAdd: CGFloat = 8
-}
-
 extension View {
   /// A sibling of the row's primary action, aligned with the computer's plus.
   func homeRowAdd(_ label: Text, enabled: Bool, action: @escaping () -> Void) -> some View {
@@ -17,7 +12,7 @@ extension View {
       .buttonStyle(.plain)
       .disabled(!enabled)
       .accessibilityLabel(label)
-      .padding(.trailing, 3)
+      .padding(.trailing, 4)
       .layoutPriority(1)
     }
   }

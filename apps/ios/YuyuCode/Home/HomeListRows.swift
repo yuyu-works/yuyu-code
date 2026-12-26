@@ -9,6 +9,8 @@ struct HomeProjectRow: View {
   /// In the flat list, the computer it is on.
   var place: String?
   var dragging = false
+  var joinedAbove = false
+  var joinedBelow = false
   let toggle: () -> Void
   @Environment(AppModel.self) private var app
   @State private var removing = false
@@ -22,25 +24,13 @@ struct HomeProjectRow: View {
     Button {
       if empty { item.openProjectPage(in: app) } else { toggle() }
     } label: {
-      HStack(spacing: 10) {
-        icon.frame(width: HomeSize.mark, height: HomeSize.mark)
-        item.name.font(Typography.scaled(17, relativeTo: .body)).foregroundStyle(Palette.ink)
-        if item.isPinned {
-          Image(icon: .pin).font(Typography.icon(12)).foregroundStyle(Palette.faint).accessibilityLabel("Pinned")
-        }
-        if let place {
-          Text(verbatim: place).font(Typography.scaled(15, relativeTo: .subheadline)).foregroundStyle(Palette.faint)
-        }
-        Image(icon: .chevronRight)
-          .font(Typography.icon(13)).foregroundStyle(Palette.faint)
-          .rotationEffect(.degrees(open ? 90 : 0))
-          .padding(.leading, -5)
-        Spacer(minLength: 8)
-        if !open { HomeRowEndView(end) }
-      }
-      .lineLimit(1)
-      .homeRow(trailing: HomeSize.beforeAdd, dim: host.isOffline)
-      .opacity(dragging ? 0.6 : 1)
+      HomeFolderTitle(
+        title: item.name, count: item.nodes.count, open: open,
+        counts: HomeTitleCounts(
+          waiting: item.treeWaitingCount, running: item.treeRunningCount, live: host.state.isConnected),
+        pinned: item.isPinned, computer: place
+      ) { icon }
+      .padding(.leading, 12).padding(.trailing, 4)
     }
     .buttonStyle(RowPressStyle())
     .accessibilityElement(children: .combine)
@@ -56,6 +46,9 @@ struct HomeProjectRow: View {
     ) {
       item.startNewSession(in: app)
     }
+    .homeCardSurface(dim: host.isOffline, open: open, joinedAbove: joinedAbove, joinedBelow: joinedBelow)
+    .homeCardInsets(bottom: open || joinedBelow ? 0 : 8)
+    .opacity(dragging ? 0.6 : 1)
     .swipeActions(edge: .leading) {
       if item.hasUnread {
         SwipeButton(title: Text("Mark as read"), icon: .checkDouble, color: Palette.control) { item.markAllRead() }
@@ -76,20 +69,12 @@ struct HomeProjectRow: View {
   @ViewBuilder private var icon: some View {
     if let project = item.project {
       ProjectIconMark(
-        icon: project.icon, size: 23, fallback: .folder(repo: project.isRepository), dynamicType: false)
+        icon: project.icon, size: 30, fallback: .folder(repo: project.isRepository), dynamicType: false)
     } else {
-      Image(icon: .folder).font(Typography.icon(20)).foregroundStyle(Palette.ink2)
+      Image(icon: .folder).font(Typography.icon(30)).foregroundStyle(Palette.ink2)
     }
   }
 
-  /// The most pressing thing under it while it is folded.
-  private var end: HomeRowEnd {
-    let waiting = item.treeWaitingCount > 0
-    let running = item.treeRunningCount
-    if waiting || running > 0 { return .counts(waiting: waiting, running: running, live: host.state.isConnected) }
-    if item.hasUnread { return .unread }
-    return item.nodes.isEmpty || item.updatedAt == 0 ? .none : .time(RelativeTime.brief(item.updatedAt))
-  }
 }
 
 /// A session or a workflow task on Home, one line: its mark, its title and where it stands.
@@ -115,6 +100,7 @@ struct HomeNodeRow: View {
           .dustAnchor(key: DustKey.task(hostId: host.id, taskId: task.id), background: Palette.app)
       }
     }
+    .homeCardInsets()
     .plainRow()
     if let summary = node.session {
       ForEach(host.swarmSidebarMembers(for: summary)) { member in
@@ -131,8 +117,14 @@ struct HomeNodeRow: View {
   }
 
   private var label: some View {
-    HomeNodeLabel(node: node, run: run, place: place, computer: computer)
-      .homeRow(leading: place.leading, dim: host.isOffline, selected: selected)
+    let status = HomeCardStatus(node: node, run: run)
+    let title = Text(verbatim: node.title)
+    let muted =
+      node.session.map { NotificationsModel.shared.states[host.id]?.choices.muted.contains($0.id) == true } ?? false
+    return HomeCard(
+      mark: node.cardMark(in: app), title: muted ? Text("\(title) \(Image(icon: .bellOff))") : title,
+      detail: HomeCardStatus.joined([status.detail, computer.map { Text(verbatim: $0) }]),
+      end: status.end, unread: status.unread, selected: selected, dim: host.isOffline)
   }
 }
 
