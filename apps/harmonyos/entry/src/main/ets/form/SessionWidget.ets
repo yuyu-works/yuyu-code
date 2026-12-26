@@ -6,14 +6,14 @@ import type { AppStore } from '../state/AppStore';
 import { notificationController } from '../state/NotificationController';
 import { securityLock } from '../state/SecurityLockStore';
 import { SessionCardFeed, SessionCardSink } from './SessionCardFeed';
-import { cardData, cardUsesChinese, snapshotPath } from './SessionCardData';
-import type { SessionSnapshot } from './SessionSnapshot';
+import { formData, cardUsesChinese, snapshotPath } from './SessionCardData';
 
 class Launcher implements SessionCardSink {
   filesDir: string = '';
+  scale: number = 1;
 
-  save(snapshot: SessionSnapshot | null): boolean {
-    const path = snapshotPath(this.filesDir);
+  save(snapshot: Object | null, name: string): boolean {
+    const path = snapshotPath(this.filesDir, name);
     const next = path + '.tmp';
     try {
       if (snapshot === null) {
@@ -38,11 +38,12 @@ class Launcher implements SessionCardSink {
     }
   }
 
-  async refresh(latest: () => SessionSnapshot | null): Promise<void> {
+  async refresh(latest: (name?: string) => Object | null): Promise<void> {
     const forms = await formProvider.getPublishedRunningFormInfos();
     const updates: Promise<void>[] = [];
     for (const form of forms) {
-      if (form.formName === 'Sessions') updates.push(formProvider.updateForm(form.formId, cardData(latest())));
+      const data = formData(form.formName, latest(form.formName), form.dimension, this.scale);
+      if (data !== null) updates.push(formProvider.updateForm(form.formId, data));
     }
     const results = await Promise.allSettled(updates);
     for (const result of results) {
@@ -54,7 +55,9 @@ class Launcher implements SessionCardSink {
 const launcher = new Launcher();
 export const sessionCardFeed = new SessionCardFeed(launcher);
 
-export function observeCardAccount(filesDir: string, scope: string, state: AccountViewState): void {
+export function observeCardAccount(filesDir: string, scope: string, state: AccountViewState,
+  scale: number = 1): void {
+  launcher.scale = scale;
   launcher.filesDir = filesDir;
   sessionCardFeed.observe(scope, state);
 }
@@ -62,5 +65,18 @@ export function observeCardAccount(filesDir: string, scope: string, state: Accou
 export function updateSessionCard(store: AppStore, freshHost?: string): void {
   const lock = securityLock.snapshot();
   const details = !lock.enabled && !lock.locked && notificationController.snapshot().prefs.showDetails;
-  sessionCardFeed.update(store.sessionCardHosts(), store.sessions, details, freshHost, cardUsesChinese());
+  sessionCardFeed.update(store.sessionCardHosts(), store.sessions, details, freshHost, cardUsesChinese(), store.bots);
+}
+
+export async function readCardUsage(store: AppStore): Promise<void> {
+  if (!store.cardForeground() || store.usagePageOpen) return;
+  try {
+    const forms = await formProvider.getPublishedRunningFormInfos();
+    const names: string[] = [];
+    for (const form of forms) names.push(form.formName);
+    if (!store.cardForeground()) return;
+    await sessionCardFeed.readUsage(names, store.usagePageOpen,
+      (id: string, method: string, params: Object | null): Promise<Object | null> => store.requestHost(id, method, params));
+    updateSessionCard(store);
+  } catch { /* The launcher may be unavailable. */ }
 }

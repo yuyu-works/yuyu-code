@@ -102,7 +102,7 @@ import {
   DEMO_SWARM_DONE_SESSION_ID,
 } from '../state/DemoHostResponder';
 import type { SessionCardLink } from '../form/SessionCardFeed';
-import { sessionCardFeed, updateSessionCard } from '../form/SessionWidget';
+import { readCardUsage, sessionCardFeed, updateSessionCard } from '../form/SessionWidget';
 import { AppStore, resolveLanguage } from '../state/AppStore';
 import type { AppTurnCompletedEvent, HostEventUnsubscribe } from '../state/AppStore';
 import { artifactTitles } from '../state/ArtifactTitles';
@@ -1823,6 +1823,13 @@ struct Index {
       updateSessionCard(this.store, freshHost);
       if (this.linkHostsReady) this.consumeDeepLink();
     };
+    this.store.onCardBots = (id: string): void => {
+      sessionCardFeed.receivedBots(id);
+      this.store.onSessionCardChange?.();
+    };
+    this.store.onCardUsage = (): void => { void readCardUsage(this.store); };
+    this.store.onCardRead = (id: string, method: string, params: Object | null) =>
+      sessionCardFeed.pageRead(id, method, params);
     notificationController.onDetailsChanged = (): void => this.store.onSessionCardChange?.();
     this.store.onNotificationStateChanged = (
       items: NeedItem[],
@@ -1950,6 +1957,9 @@ struct Index {
     }
     this.store.onHostConnected = null;
     this.store.onSessionCardChange = null;
+    this.store.onCardBots = null;
+    this.store.onCardUsage = null;
+    this.store.onCardRead = null;
     notificationController.onDetailsChanged = null;
     this.store.onNotificationStateChanged = null;
     this.store.onTurnCompleted = null;
@@ -2303,7 +2313,11 @@ struct Index {
       this.store.dropArtifactLink();
       this.clearRoutes();
       this.switchToTab(0);
-      if (target.sessionId) this.openSessionWithExternalPlan(target.sessionId);
+      if (target.usage && target.hostId) this.switchToUsageForHost(target.hostId);
+      else if (target.usage) this.switchToTab(3);
+      else if (target.overview) this.pushRoute({ id: this.nextRouteId(), kind: 'overview' });
+      else if (target.botId && target.hostId) this.openBotChat(target.hostId, target.botId);
+      else if (target.sessionId) this.openSessionWithExternalPlan(target.sessionId);
       else if (target.notice) this.store.showToast(target.notice);
       return;
     }
