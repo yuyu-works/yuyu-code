@@ -357,7 +357,6 @@ import {
   BOT_HANDOFF_RESULT_CHARS,
   BOT_ID_RE,
   BotRoleConflictError,
-  BotStorage,
   MAX_HANDOFF_HISTORY,
   hashRoleMarkdown,
   inferDeliverableMimeType,
@@ -369,6 +368,7 @@ import {
   type BotSiblingBrief,
   type BotTemporarySshGrant,
 } from './storage'
+import { ManagedBotStorage } from './managed-bot-storage'
 import { resolveBotAgentSwitchSelection } from './agent-switch'
 import { requireBotPatch, saveBotPatch } from './bot-write'
 import type { ArtifactWrite } from '../artifacts/entries'
@@ -610,7 +610,7 @@ type HandoffWorkIds = Pick<BotHandoffRecord, 'id' | 'requestId' | 'requestIds'>
 type Asker = Pick<BotRequestSource, 'access' | 'role' | 'askedIn'>
 
 export class BotManager {
-  private readonly storage: BotStorage
+  private readonly storage: ManagedBotStorage
   readonly channels: BotChannelManager
   private readonly channelInbound: ChannelInbound
   /** Sends the results of Routines to the chats their owner picked. */
@@ -997,7 +997,8 @@ export class BotManager {
       hasOpenChildWork: (request) => this.hasOpenChildWork(request),
       saveRuntimeSoon: () => this.saveRuntimeSoon(),
     })
-    this.storage = new BotStorage(deps.userDataPath, deps.log, {
+    this.storage = new ManagedBotStorage(deps.userDataPath, deps.log, {
+      targets: () => this.targets.remoteTargetsCache,
       ...(deps.records ? { records: deps.records } : {}),
       now: () => this.now(),
     })
@@ -4653,7 +4654,7 @@ export class BotManager {
     const channelReplies = this.channelReplies.waitingOf(currentBot.id)
     needsYouCount += channelReplies.length + this.channels.askingGroups(currentBot.id)
     const memoryCount = await this.readMemoryCount(currentBot.id)
-    const latestBot = this.bots.get(currentBot.id) ?? currentBot
+    const latestBot = this.storage.withGrantNames(this.bots.get(currentBot.id) ?? currentBot)
     const workFailed = this.failures.has(latestBot.id)
     const grantAsks = this.deps.sessions.pendingTargetAsks?.(latestBot.id) ?? []
     needsYouCount += grantAsks.filter((ask) => !openSessions.has(ask.sessionId)).length
@@ -5038,7 +5039,7 @@ export class BotManager {
   }
 
   /** What did not read of the Bots' files. */
-  get unreadable(): BotStorage['unreadable'] {
+  get unreadable(): ManagedBotStorage['unreadable'] {
     return this.storage.unreadable
   }
 
@@ -5234,11 +5235,9 @@ export class BotManager {
    * case-insensitive Windows paths) while keeping the project grant at the higher level.
    */
   private deduplicatePlatformProjectFolders(grants: readonly BotGrant[]): BotGrant[] {
-    const cachedById = new Map(
-      this.targets.remoteTargetsCache.map((target) => [target.hostId, target]),
-    )
+    const byId = new Map(this.targets.remoteTargetsCache.map((h) => [h.hostId, h.platform]))
     const platformOf = (hostId: string | null): Platform =>
-      hostId === null ? this.deps.platform : (cachedById.get(hostId)?.platform ?? 'linux')
+      hostId === null ? this.deps.platform : (byId.get(hostId) ?? 'linux')
     return deduplicateBotGrants(grants, platformOf)
   }
 

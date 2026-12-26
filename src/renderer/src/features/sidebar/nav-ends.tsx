@@ -1,3 +1,4 @@
+import { Badge } from '@renderer/components/ui/badge'
 import { useEffect, type ReactNode } from 'react'
 import { Alert02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -124,7 +125,6 @@ export function SidebarRunningPill({
         aria-label={label}
         data-running-count={count}
       >
-        <span aria-hidden className="kettu-nav-running__dot" />
         <span className="kettu-nav-running__count">{formatBadgeCount(count)}</span>
       </span>
       {railDot && <span aria-hidden className="kettu-nav-running__rail-dot" />}
@@ -132,7 +132,7 @@ export function SidebarRunningPill({
   )
 }
 
-/** 定时任务导航行右侧状态标：等待审批计数最高优，实时运行态显示脉冲圆点+计数，兼顾失败与未读提示。 */
+/** 定时任务导航行右侧状态标：等待审批计数最高优，实时运行态显示计数，兼顾失败与未读提示。 */
 export function RoutineSignalMark({
   signal,
   runningCount = 0,
@@ -182,7 +182,7 @@ export function RoutineSignalMark({
   )
 }
 
-/** Remote Desktop nav row end: agent nine-dot matrix > live green dot > paused hollow ring. */
+/** Remote Desktop nav row end: agent activity, live count or paused count. */
 export function RemoteDesktopSignalMark({
   liveCount,
   pausedCount,
@@ -207,8 +207,7 @@ export function RemoteDesktopSignalMark({
     const label = t('hub.nav.liveCount', { count: liveCount })
     return (
       <span className="k-rd-nav-signal" title={label} aria-label={label}>
-        <span aria-hidden className="size-1.5 rounded-full bg-success" />
-        <span>{total}</span>
+        <Badge variant="success">{total}</Badge>
       </span>
     )
   }
@@ -216,8 +215,7 @@ export function RemoteDesktopSignalMark({
     const label = t('hub.nav.pausedCount', { count: pausedCount })
     return (
       <span className="k-rd-nav-signal" title={label} aria-label={label}>
-        <span aria-hidden className="size-1.5 rounded-full ring-[1.5px] ring-success" />
-        <span>{pausedCount}</span>
+        <Badge variant="neutral">{pausedCount}</Badge>
       </span>
     )
   }
