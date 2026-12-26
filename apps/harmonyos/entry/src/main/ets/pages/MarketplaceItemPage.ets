@@ -299,6 +299,11 @@ export struct MarketplaceItemPage {
     const host = this.hostId;
     const item = this.item;
     const mode = this.installMode();
+    if ((mode === 'one_tap_skill' || mode === 'one_tap_theme') && this.store.hosts.length > 1 &&
+      !this.isInstalledNow()) {
+      this.installSheetOpen = true;
+      return;
+    }
     if (mode === 'one_tap_theme') {
       const existing = this.matchingInstalledTheme();
       const needsUpdate = this.themeUpdateAvailable();
@@ -356,7 +361,7 @@ export struct MarketplaceItemPage {
       this.installingOneTap = true;
       try {
         const srcKind: 'catalog' | 'kettu' = this.item.source === 'community' ? 'kettu' : 'catalog';
-        await this.store.installMarketSkill(host, srcKind, item.id, 'all');
+        await this.store.installMarketSkill(host, srcKind, item.id, 'all', this.store.hostWriteGuard(host));
         this.markInstalled(host, item);
         this.store.showToast(
           this.ms().itemToastSkillInstalled

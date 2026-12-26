@@ -29,6 +29,7 @@ function install(previous = [old]) {
   state.messages = [];
   store.showToast = text => state.messages.push(text);
   store.hosts = ['A', 'B'].map(id => ({ id, name: 'Computer ' + id, connection: 'direct' }));
+  for (const host of store.hosts) store.clients.set(host.id, { cancelCalls() {}, close() {} });
   store.onHostEvent = fn => { state.event = fn; return () => {}; };
   store.cancelConnectMcp = async (...args) => state.cancelled.push(args);
   store.requestHost = async (host, method, params) => {

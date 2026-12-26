@@ -53,6 +53,16 @@ export interface MarketControls {
   detecting: string;
   detectFailed: string;
   installComputers: string;
+  installSeveral: string;
+  retryComputer: string;
+  checkComputer: string;
+  installItemFailed: string;
+  installStopped: string;
+  installReadFailed: string;
+  installUnavailable: string;
+  signInEach: string;
+  keysOnComputers: string;
+  replaceThemeOn: string;
   installDifferent: string;
   installReplacement: string;
   installOffline: string;
@@ -96,6 +106,16 @@ const CONTROLS_EN: MarketControls = {
   detecting: "Checking sign-in method…",
   detectFailed: "Couldn’t check the sign-in method. Check the address and try again.",
   installComputers: "Install on",
+  installSeveral: "Install on {count} computers",
+  retryComputer: "Retry on {host}",
+  checkComputer: "Check {host}",
+  installItemFailed: "Couldn’t install this item",
+  installStopped: "Not started",
+  installReadFailed: "Couldn’t check what’s installed",
+  installUnavailable: "Computer unavailable. Reopen the list to check again.",
+  signInEach: "Sign in once for each computer, one after the other.",
+  keysOnComputers: "Keys are saved on each computer you choose.",
+  replaceThemeOn: "Replace the theme “{name}” on {host}?",
   installDifferent: "The version, permissions or package contents changed. Review it on this computer.",
   installReplacement: "Would replace an installation. Review it on this computer.",
   installOffline: "Computer disconnected",
@@ -139,6 +159,16 @@ const CONTROLS_ZH: MarketControls = {
   detecting: "正在检查登录方式…",
   detectFailed: "无法检查登录方式，请检查地址后重试。",
   installComputers: "安装到以下电脑",
+  installSeveral: "安装到 {count} 台电脑",
+  retryComputer: "在{host}上重试",
+  checkComputer: "检查{host}",
+  installItemFailed: "未能安装",
+  installStopped: "尚未开始",
+  installReadFailed: "未能读取已安装清单",
+  installUnavailable: "电脑不可用，请重新打开列表再试。",
+  signInEach: "接下来需要在每台电脑上依次登录。",
+  keysOnComputers: "密钥会保存在你勾选的每台电脑上。",
+  replaceThemeOn: "替换{host}上的主题“{name}”？",
   installDifferent: "版本、权限或包内容有变化，请在这台电脑上重新确认。",
   installReplacement: "会替换已有插件，请在这台电脑上重新确认。",
   installOffline: "电脑已断开连接",
