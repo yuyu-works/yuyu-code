@@ -10,6 +10,7 @@ export const BLOCK = 48
 export const MAX_FRAME = REMOTE_DESKTOP_MAX_VIDEO_PAYLOAD_BYTES + REMOTE_DESKTOP_VIDEO_HEADER_BYTES
 export const MAX_BLOCKS = Math.ceil(MAX_FRAME / PAYLOAD / BLOCK)
 export const MAX_RTT = 10_000
+// Five bytes: the ping tag followed by the latest picture's uint32 serial in network order.
 export const PING = 3
 const VIDEO = 1
 const MOVE = 4
@@ -110,6 +111,19 @@ export function decodeShard(packet: Uint8Array): Shard | null {
     sent,
     rtt,
   }
+}
+
+/** Tells the receiver which picture was the last, in case every packet of it was lost. */
+export function encodePing(frame: number): Uint8Array {
+  const packet = new Uint8Array(5)
+  packet[0] = PING
+  new DataView(packet.buffer).setUint32(1, frame)
+  return packet
+}
+
+export function decodePing(packet: Uint8Array): number | null {
+  if (packet.length !== 5 || packet[0] !== PING) return null
+  return new DataView(packet.buffer, packet.byteOffset, packet.length).getUint32(1)
 }
 
 export function encodeMove(sequence: number, x: number, y: number): Uint8Array {
