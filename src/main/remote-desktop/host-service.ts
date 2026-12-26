@@ -1467,10 +1467,7 @@ export class RemoteDesktopHostService {
       this.cleanupAgentSession(session, `Remote Desktop closed: ${reason}`)
     }
 
-    for (const viewer of active) {
-      viewer.closing = true
-      this.releaseTrackedKeys(viewer)
-      await this.drainPluginControls(viewer)
+    const goodbye = (viewer: ViewerRecord): void => {
       this.emitToViewer(viewer, {
         type: 'remoteDesktop.closed',
         viewerId: viewer.viewerId,
@@ -1480,6 +1477,22 @@ export class RemoteDesktopHostService {
       // Viewers read the reason in these words when the goodbye got lost on a full line.
       viewer.dataLaneVideo?.close({ code: 'unavailable', message: `Closed: ${reason}` })
       viewer.dataLaneControl?.close({ code: 'unavailable', message: `Closed: ${reason}` })
+    }
+    // The media sender can drain queued pictures independently of capture. Stop every dedicated
+    // sender before waiting for any viewer's pending controls or plugin shutdown.
+    for (const viewer of active) {
+      if (viewer.caller.rdSessionId === undefined || !viewer.dataLaneVideo?.media) continue
+      viewer.closing = true
+      this.releaseTrackedKeys(viewer)
+      goodbye(viewer)
+    }
+    for (const viewer of active) {
+      if (!viewer.closing) {
+        viewer.closing = true
+        this.releaseTrackedKeys(viewer)
+        await this.drainPluginControls(viewer)
+        goodbye(viewer)
+      }
       await this.drainPluginControls(viewer)
       await viewer.pluginStreams.close().catch(() => {})
     }

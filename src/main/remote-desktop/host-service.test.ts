@@ -7053,6 +7053,34 @@ describe('media controls on the video port', () => {
     },
   )
 
+  it('ends dedicated media and says goodbye before waiting for capture controls', async () => {
+    const { service, video, control, handle } = await start(true, true, 'rd-relay')
+    const held = Promise.withResolvers<void>()
+    handle.sendControl = () => held.promise
+    video.receive(rate)
+    const done = service.disconnectByOwner()
+    try {
+      handle.emitVideo(picture('key', 2))
+      expect(video.sent.at(-1)).toMatchObject({ type: 'lane.close' })
+      expect(video.sent.some((m) => m.type === 'lane.data')).toBe(false)
+      const decoder = new RemoteDesktopControlDecoder()
+      const messages = control.sent.flatMap((m) => {
+        if (m.type !== 'lane.data') return []
+        const result = decoder.push(m.data)
+        return result.ok ? result.messages : []
+      })
+      expect(messages).toContainEqual({
+        type: 'session.closed',
+        viewerId: 'rd_media',
+        reason: 'host_disconnected',
+      })
+    } finally {
+      held.resolve()
+      await done
+      await service.dispose()
+    }
+  })
+
   it('caps dedicated relay video at 8 Mbps on both sides of the rate control', async () => {
     const { service, video, handle, send } = await start(true, true, 'rd-relay')
     try {
