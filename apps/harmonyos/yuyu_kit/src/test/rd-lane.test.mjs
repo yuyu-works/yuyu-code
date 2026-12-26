@@ -464,6 +464,37 @@ test('a desktop switch cannot race a direct or peer path or use a missing approv
   lane.close();
 });
 
+test('a full switch target reports only that node in the failure and trace', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: vectors.now });
+  for (const lastRoute of ['rdRelay', undefined]) {
+    const { options, grant, rd } = await nodeFixture(t);
+    const switchTo = { node: grant.node, authorization: grant.authorization };
+    const failures = [];
+    options.lastRoute = lastRoute;
+    options.host.addresses = [address('192.168.1.2')];
+    options.controlFeatures = [...features, 'p2p-data'];
+    options.openPeer = options.dialer.dialDirect = assert.fail;
+    options.trace = { mark() {}, failed: (route, reason) => failures.push([route, reason]) };
+    rd.access.rdApproval = async () => ({ approved: () => true });
+    rd.prepare = async () => 'busy';
+    await assert.rejects(ClientDataLane.dial(options, { ...rdRequest, switchTo }), error => {
+      assert.equal(error.relay, 'busy');
+      assert.equal(error.nodeName, 'Test node');
+      assert.equal(error.direct, undefined, 'a switch did not try a direct connection');
+      assert.equal(error.peer, undefined, 'a switch did not try P2P');
+      return true;
+    });
+    assert.deepEqual(failures, [['rdRelay', 'busy']]);
+  }
+});
+
+test('a switch without node access cannot report an own relay failure', async t => {
+  const { options, grant } = await nodeFixture(t);
+  const switchTo = { node: grant.node, authorization: grant.authorization };
+  options.rd = undefined;
+  await assert.rejects(ClientDataLane.dial(options, { ...rdRequest, switchTo }), { relay: 'no-node' });
+});
+
 test('RD node never prepares without consent and never follows changed authorization', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: vectors.now });
   const { rd, grant, options, opened, log } = await nodeFixture(t);

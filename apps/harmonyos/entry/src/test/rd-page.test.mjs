@@ -2,11 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
-import { computerLiveUiStrings } from '../main/ets/yuyu/YuyuComputerLiveText.ts';
+import { computerLiveDiagnosticsLines, computerLiveUiStrings } from '../main/ets/yuyu/YuyuComputerLiveText.ts';
 import * as gestures from '../main/ets/state/RemoteDesktopGestures.ts';
 import * as layout from '../main/ets/state/RemoteDesktopLayout.ts';
 import * as toolbar from '../main/ets/state/RemoteDesktopToolbarInput.ts';
-import { DesktopChoices, DesktopViewState } from '../main/ets/state/RemoteDesktopViewer.ts';
+import { DesktopChoices, DesktopReconnect, DesktopViewState } from '../main/ets/state/RemoteDesktopViewer.ts';
 
 const parts = { ...kit, ...gestures, ...layout, ...toolbar, desktopHaptic() {} };
 const { RemoteDesktopCanvas } = load('components/RemoteDesktopCanvas.ets', parts);
@@ -27,6 +27,7 @@ function desktop(kept = {}, firstFrame = true, system = {}) {
   const draws = name => props => { drawn[name] = props; };
   const { DesktopStage } = load('pages/RemoteDesktopPage.ets', {
     emptyRelaySnapshot: () => ({ relayOn: true, rdNodes: [], preference: 'auto' }),
+    relayRegions: { async refreshDesktopNodes() {} },
     ...parts, ...prefs, ...system, ...load('yuyu/RemoteDesktopStrings.ets'), DesktopChoices, DesktopViewState,
     emptySecuritySnapshot: () => ({ locked: false }), resolveProtectedPalette: () => ({}),
     TransitionEffect: { translate: () => ({ animation() {} }) },
@@ -34,6 +35,7 @@ function desktop(kept = {}, firstFrame = true, system = {}) {
     RemoteDesktopViewer: class {
       constructor(to) { output = this.output = to; }
       start(binding, choices, retry) { starts.push(retry); }
+      allowsNodes() { return false; }
       close(issue) {
         if (!this.closed) this.output.update({ ...new DesktopViewState(), phase: 'stopped', issue });
         this.closed = true;
@@ -246,6 +248,20 @@ function returning(t, firstFrame = true) {
   return f;
 }
 
+test('a declined node on reconnect shows the reason and Retry', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { stage, output } = desktop({}, false);
+  stage.reconnect = new DesktopReconnect(assert.fail, assert.fail, active => { stage.reconnecting = active; }, () => 0);
+  stage.reconnect.pictureCame();
+  let retries = 0;
+  stage.onRetry = () => { retries++; };
+  output.update({ ...new DesktopViewState(), phase: 'stopped', issue: 'restricted',
+    failure: new kit.DataLaneFailure('unreachable', { kind: 'unsupported' }, 'declined') });
+  assert.match(textOn(stage), /You declined the sponsor route/);
+  controls(stage).find(action => action.label === 'Retry').press();
+  assert.equal(retries, 1);
+});
+
 test('a switch interrupted in the background cannot resume on a different route', t => {
   const f = returning(t, false);
   f.stage.choices.lastRoute = 'rdRelay';
@@ -359,6 +375,7 @@ function switching(route = 'rdRelay') {
   const relayRegions = {
     nodes: [next, old],
     desktopNodes() { return this.nodes; },
+    async refreshDesktopNodes() {},
     preference: { kind: 'auto' },
     setPreference(choice) { saved.push(choice); this.preference = choice; },
     rttForOrigin(origin) { return origin === 'n' ? 52 : null; },
@@ -369,8 +386,9 @@ function switching(route = 'rdRelay') {
   const f = desktop({}, true, { relayRegions, showAppToast: text => notices.push(text) });
   const stage = f.stage;
   stage.store.desktopReachable = () => true;
+  stage.store.hostConnectionGeneration = () => 1;
   stage.viewer.allowsNodes = () => true;
-  stage.viewer.switchNode = (target, save) => { starts.push({ target, save }); return true; };
+  stage.viewer.switchNode = (target, save, sameSession) => { starts.push({ target, save, sameSession }); return true; };
   stage.choices.node = route === 'rdRelay' ? old : undefined;
   stage.regions = { relayOn: true, officialOnly: false, rdNodes: relayRegions.nodes, preference: 'auto' };
   stage.onRetry = user => { assert.equal(user, false); };
@@ -420,6 +438,57 @@ test('direct and P2P pictures keep running when choosing a preference', () => {
   }
 });
 
+test('a direct picture refreshes node grants on opening controls and rejects a stale row', () => {
+  const { stage, relayRegions, panel, press, see, saved } = switching('direct');
+  let refreshes = 0;
+  relayRegions.refreshDesktopNodes = async () => { refreshes++; };
+  relayRegions.nodes = [];
+  press(panel, 'Switch node');
+  press(panel, 'South');
+  assert.deepEqual(saved, []);
+  assert.equal(stage.info.phase, 'live');
+  see().controls.onPanel();
+  assert.equal(refreshes, 1, 'a fast direct connection may never have requested a grant');
+  assert.deepEqual(see().panel.nodes, []);
+});
+
+test('foreground refreshes the previous node before offering a switch back', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const renewed of [true, false]) {
+    const { stage, relayRegions, output, old, next, starts, press, saved } = switching();
+    const requests = [];
+    const wait = Promise.withResolvers();
+    relayRegions.refreshDesktopNodes = async previous => {
+      requests.push(previous);
+      await wait.promise;
+      relayRegions.nodes = renewed ? [old, next] : [{ ...old, pin: 'changed' }, next];
+    };
+    stage.viewer.close = issue => output.update({
+      ...new DesktopViewState(), phase: 'stopped', issue, previousNode: old,
+    });
+    stage.foreground = false;
+    stage.checkVisibility();
+    relayRegions.nodes = [];
+    stage.foreground = true;
+    stage.checkVisibility();
+    assert.deepEqual(requests, [], 'wait for the store to return to the foreground');
+    t.mock.timers.tick(0);
+    assert.deepEqual(requests, [old], 'refresh the interrupted desktop without dialing');
+    assert.doesNotMatch(textOn(stage), /Return to/);
+    wait.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(starts, []);
+    if (renewed) {
+      press(stage, 'Return to North');
+      assert.deepEqual(starts, []);
+      press(stage, 'Use node');
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(starts[0].target.node.id, old.id);
+      assert.deepEqual(saved, []);
+    } else assert.doesNotMatch(textOn(stage), /Return to/);
+  }
+});
+
 test('a switch keeps the old picture until consent and return does not overwrite the preference', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const { stage, panel, press, saved, starts, old, next, ended } = switching();
@@ -449,6 +518,60 @@ test('a switch keeps the old picture until consent and return does not overwrite
   assert.equal(starts[1].target.node.id, 'a');
   starts[1].save();
   assert.deepEqual(saved, []);
+});
+
+test('shared failure details omit routes without a diagnosis', () => {
+  const failure = new kit.DataLaneFailure(undefined, undefined, 'busy', 'South');
+  const lines = computerLiveDiagnosticsLines(failure, 'en');
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /South is at capacity/);
+});
+
+test('a busy switch shows only the node failure and the way back', () => {
+  const { stage, old, output } = switching();
+  const failure = new kit.DataLaneFailure('cellular', { kind: 'unsupported' }, 'busy', 'South');
+  const stopped = { ...new DesktopViewState(), phase: 'stopped', issue: 'restricted', failure };
+  output.update({ ...stopped, previousNode: old });
+  const page = textOn(stage);
+  assert.match(page, /South has no video bandwidth/);
+  assert.match(page, /Return to North/);
+  assert.doesNotMatch(page, /cellular|Peer to peer|Update|same Wi-Fi|Direct/);
+  stage.language = 'zh-CN';
+  assert.match(textOn(stage), /South 的画面带宽已满/);
+  assert.doesNotMatch(textOn(stage), /蜂窝|更新电脑|同一无线局域网/);
+  stage.language = 'en';
+  output.update(stopped);
+  assert.match(textOn(stage), /cellular.*Peer to peer.*South has no video bandwidth/s);
+});
+
+test('a new computer session invalidates both the switch and return prompts', async () => {
+  for (const returning of [true, false]) {
+    const { stage, next, old, starts, saved, press, ended } = switching();
+    let generation = 1;
+    stage.store.hostConnectionGeneration = id => {
+      assert.equal(id, 'h1');
+      return generation;
+    };
+    if (returning) {
+      ended('restricted');
+      stage.info.previousNode = old;
+    }
+    const choose = () => stage.selectNode(returning ? old : next, returning);
+    const pending = choose();
+    generation++;
+    press(stage, 'Use node');
+    await pending;
+    assert.equal(starts.length, 0, 'a previous session cannot approve this connection');
+    assert.deepEqual(saved, []);
+    const fresh = choose();
+    assert.match(textOn(stage), /Use (North|South) for Remote Desktop/);
+    press(stage, 'Use node');
+    await fresh;
+    assert.equal(starts.length, 1);
+    assert.equal(starts[0].sameSession(), true);
+    generation++;
+    assert.equal(starts[0].sameSession(), false);
+  }
 });
 
 test('the same node saves immediately and withdrawal during a switch leaves the old picture', async () => {

@@ -98,6 +98,7 @@ interface DesktopNodeChange {
   target: RdSwitch;
   previous: RdNode;
   save: () => void;
+  sameSession: () => boolean;
 }
 
 /** What the user chose on a desktop, for the one that replaces it. */
@@ -317,6 +318,7 @@ export class RemoteDesktopViewer {
     choices.change = undefined;
     if (!binding) { this.close('offline'); return; }
     this.binding = binding;
+    if (this.change && !this.change.sameSession()) { this.close('disconnected'); return; }
     const client = new RemoteDesktopClient(binding.link);
     this.client = client;
     this.modern = binding.link.features.includes(REMOTE_DESKTOP_REPLACES);
@@ -355,7 +357,8 @@ export class RemoteDesktopViewer {
       };
       this.deadline(60000);
       if (!binding.link.features.includes(DATA_LANE_FEATURE)) {
-        if (this.change || (binding.link.route !== 'direct' && binding.link.route !== 'ownRelay')) {
+        if (this.change) throw new DataLaneFailure(undefined, undefined, 'unsupported');
+        if (binding.link.route !== 'direct' && binding.link.route !== 'ownRelay') {
           throw new DataLaneFailure('noAddresses', { kind: 'unsupported' }, options.rd ? 'unsupported' : 'unavailable');
         }
         this.trace?.mark('legacy');
@@ -370,6 +373,7 @@ export class RemoteDesktopViewer {
         this.early = [];
         for (const event of queued) this.event(event);
       } else {
+        if (this.change && !this.change.sameSession()) { this.close('disconnected'); return; }
         const session = await client.open(options, params, {
           onControl: e => this.control(e), onVideo: packet => this.video(packet),
           language: this.output.language, trace: this.trace,
@@ -396,8 +400,7 @@ export class RemoteDesktopViewer {
         this.binary = session;
         this.id = session.viewerId;
         choices.replaces = this.id;
-        if (!this.change) choices.node = session.node;
-        else if (this.ready && !this.presentation) {
+        if (this.ready && !this.presentation) {
           this.live();
           if (this.closed) return;
         }
@@ -456,7 +459,8 @@ export class RemoteDesktopViewer {
       if (error.nodeEnd) hasLine = false;
       if (!attached || (!left && error.nodeEnd !== 'lost' && error.relay !== 'node-failed') ||
         error.nodeEnd === 'refused') {
-        this.state.failure = error;
+        this.state.failure = this.choices.declined && (error.relay === 'unavailable' || error.relay === 'failed')
+          ? new DataLaneFailure(error.direct, error.peer, 'declined') : error;
         this.close('restricted');
         return;
       }
@@ -662,7 +666,7 @@ export class RemoteDesktopViewer {
     return !!rd && !rd.check() && !this.closed && !this.state.askingHost;
   }
 
-  switchNode(target: RdSwitch, save: () => void): boolean {
+  switchNode(target: RdSwitch, save: () => void, sameSession: () => boolean): boolean {
     const previous = this.state.previousNode ?? this.choices.node;
     if (!previous || this.change || this.choices.change) return false;
     if (this.closed) {
@@ -672,24 +676,18 @@ export class RemoteDesktopViewer {
       this.choices.screen = this.state.screen;
       if (this.state.control) this.choices.lostId = this.id;
     }
-    this.choices.change = { target, previous, save };
+    this.choices.change = { target, previous, save, sameSession };
     this.choices.declined = false;
     return true;
   }
 
   private live(): void {
-    if (this.change) {
-      // Presentation may arrive while the binary session is still returning from open().
-      if (!this.binary) return;
-      const node = this.binary.node;
-      if (!node || !sameRdNode(this.change.target.node, node) || !this.binding?.allowed()) {
-        this.close('disconnected');
-        return;
-      }
-      this.choices.node = node;
-      const change = this.change;
-      this.change = undefined;
-      change.save();
+    // Presentation may arrive while the binary session is still returning from open().
+    if (!this.legacy && !this.binary) return;
+    const node = this.binary?.node;
+    if (this.change && (!node || !sameRdNode(this.change.target.node, node) || !this.binding?.allowed())) {
+      this.close('disconnected');
+      return;
     }
     clearTimeout(this.timeout);
     this.clearStartupRecovery();
@@ -697,7 +695,11 @@ export class RemoteDesktopViewer {
     this.trace = undefined;
     this.state.phase = 'live';
     this.choices.lastRoute = this.state.route;
+    this.choices.node = node;
     this.choices.allowed = this.binding?.allowed;
+    const change = this.change;
+    this.change = undefined;
+    change?.save();
     this.measuredAt = this.output.nowMs();
     this.publish();
   }
@@ -1024,7 +1026,7 @@ function ending(state: DesktopViewState): Ending {
   if (state.failure?.nodeEnd === 'refused' && state.failure.relay !== 'account-limit') return 'over';
   switch (state.failure?.relay) {
     case 'account-limit': return 'full';
-    case 'busy': case 'approval-timeout': case 'host-signed-out': case 'signed-out':
+    case 'busy': case 'declined': case 'approval-timeout': case 'host-signed-out': case 'signed-out':
     case 'forbidden': case 'host-policy': case 'policy': case 'unsupported': return 'over';
     default: return 'missed';
   }
