@@ -13,9 +13,11 @@ export interface CardDestination {
   notice?: string;
 }
 
+const forms: string[] = ['Sessions', 'PlanLimits', 'Usage', 'Overview', 'Bot', 'Bots', 'Project', 'Projects'];
+
 export interface SessionCardSink {
-  save(snapshot: SessionSnapshot | null): boolean;
-  refresh(latest: () => SessionSnapshot | null): Promise<void>;
+  save(snapshot: Object | null, name: string): boolean;
+  refresh(latest: (name?: string) => Object | null): Promise<void>;
 }
 
 function statusOf(session: SessionSummary): CardStatus {
@@ -43,7 +45,7 @@ export class SessionCardFeed {
   private live: Set<string> = new Set();
   private last: string = '';
   private sink: SessionCardSink;
-  private pending: SessionSnapshot | null = null;
+  private pending: Map<string, Object> = new Map();
   private dirty: boolean = false;
   private refreshing: boolean = false;
 
@@ -63,7 +65,9 @@ export class SessionCardFeed {
     this.owner++;
     this.live.clear();
     this.last = '';
-    this.publish(null);
+    this.pending.clear();
+    for (const name of forms) this.sink.save(null, name);
+    this.scheduleRefresh();
   }
 
   link(params: Record<string, string>): SessionCardLink | null {
@@ -130,15 +134,21 @@ export class SessionCardFeed {
     const key = (zh ? 'zh' : 'en') + JSON.stringify(snapshot);
     if (key === this.last) return;
     snapshot.updatedAt = Date.now();
-    this.last = this.publish(snapshot) ? key : '';
+    this.last = this.publish('Sessions', snapshot) ? key : '';
   }
 
-  private publish(snapshot: SessionSnapshot | null): boolean {
-    const saved = this.sink.save(snapshot);
-    this.pending = saved ? snapshot : null;
+  publish(name: string, snapshot: Object): boolean {
+    if (!forms.includes(name)) return false;
+    const saved = this.sink.save(snapshot, name);
+    if (saved) this.pending.set(name, snapshot);
+    else this.pending.delete(name);
+    this.scheduleRefresh();
+    return saved;
+  }
+
+  private scheduleRefresh(): void {
     this.dirty = true;
     if (!this.refreshing) void this.flush();
-    return saved;
   }
 
   // Serialize provider calls. A slow reply cannot leave an old title on the launcher after sign-out.
@@ -147,7 +157,7 @@ export class SessionCardFeed {
     while (this.dirty) {
       this.dirty = false;
       try {
-        await this.sink.refresh((): SessionSnapshot | null => this.pending);
+        await this.sink.refresh((name: string = 'Sessions'): Object | null => this.pending.get(name) ?? null);
       } catch {
         this.last = '';
       }

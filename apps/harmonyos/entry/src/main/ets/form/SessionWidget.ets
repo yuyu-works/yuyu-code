@@ -6,14 +6,13 @@ import type { AppStore } from '../state/AppStore';
 import { notificationController } from '../state/NotificationController';
 import { securityLock } from '../state/SecurityLockStore';
 import { SessionCardFeed, SessionCardSink } from './SessionCardFeed';
-import { cardData, cardUsesChinese, snapshotPath } from './SessionCardData';
-import type { SessionSnapshot } from './SessionSnapshot';
+import { formData, cardUsesChinese, snapshotPath } from './SessionCardData';
 
 class Launcher implements SessionCardSink {
   filesDir: string = '';
 
-  save(snapshot: SessionSnapshot | null): boolean {
-    const path = snapshotPath(this.filesDir);
+  save(snapshot: Object | null, name: string): boolean {
+    const path = snapshotPath(this.filesDir, name);
     const next = path + '.tmp';
     try {
       if (snapshot === null) {
@@ -38,11 +37,12 @@ class Launcher implements SessionCardSink {
     }
   }
 
-  async refresh(latest: () => SessionSnapshot | null): Promise<void> {
+  async refresh(latest: (name?: string) => Object | null): Promise<void> {
     const forms = await formProvider.getPublishedRunningFormInfos();
     const updates: Promise<void>[] = [];
     for (const form of forms) {
-      if (form.formName === 'Sessions') updates.push(formProvider.updateForm(form.formId, cardData(latest())));
+      const data = formData(form.formName, latest(form.formName));
+      if (data !== null) updates.push(formProvider.updateForm(form.formId, data));
     }
     const results = await Promise.allSettled(updates);
     for (const result of results) {

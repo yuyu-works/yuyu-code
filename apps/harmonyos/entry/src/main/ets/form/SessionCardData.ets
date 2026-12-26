@@ -5,11 +5,17 @@ import { readSnapshot } from './SessionSnapshot';
 import { cardHint, cardLabel, cardUpdated, sessionCardText } from '../yuyu/YuyuSessionCardText';
 import type { SessionSnapshot } from './SessionSnapshot';
 
-export function snapshotPath(filesDir: string): string {
-  return filesDir + '/session-card.json';
+export function snapshotPath(filesDir: string, name: string = 'Sessions'): string {
+  return filesDir + (name === 'Sessions' ? '/session-card.json' : '/' + name + '-card.json');
 }
 
-export function storedSessionCard(filesDir: string): formBindingData.FormBindingData {
+export function formData(name: string, value: Object | null): formBindingData.FormBindingData | null {
+  if (name === 'Sessions') return cardData(value as SessionSnapshot | null);
+  return null;
+}
+
+export function storedSessionCard(filesDir: string, name: string = 'Sessions'): formBindingData.FormBindingData {
+  if (name !== 'Sessions') return formBindingData.createFormBindingData({});
   try {
     return cardData(readSnapshot(fileIo.readTextSync(snapshotPath(filesDir))));
   } catch {
