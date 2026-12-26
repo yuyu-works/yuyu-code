@@ -304,19 +304,21 @@ struct HomeView: View {
       .listRowInsets(EdgeInsets())
   }
 
-  @ViewBuilder private func bots(_ shown: [HostBot], chats: [String: BotChatList]) -> some View {
-    ForEach(shown) { item in
+  @ViewBuilder private func bots(_ shown: [HomeBotLine], chats: [String: BotChatList]) -> some View {
+    ForEach(shown) { line in
+      let item = line.item
       HomeBotRow(
-        item: item, place: hosts.count > 1 && app.homeProjectLayout == .flat ? item.host.displayName : nil,
+        line: line, place: hosts.count > 1 && app.homeProjectLayout == .flat ? item.host.displayName : nil,
         selected: isOpen(item)
       )
       .opacity(dragging == item.id ? 0.6 : 1)
       .homeDrag(id: item.id, dragging: $dragging, enabled: !item.isPersonal) { source in
-        guard shown.contains(where: { $0.id == source }),
-          let next = HomeBotOrder.move(source, to: item.id, shown: shown, saved: botOrder)
+        let bots = shown.map(\.item)
+        guard bots.contains(where: { $0.id == source }),
+          let next = HomeBotOrder.move(source, to: item.id, shown: bots, saved: botOrder)
         else { return }
         withAnimation(.snappy(duration: 0.2)) { botOrder = next }
-        HomeBotOrder.send(next, shown: shown)
+        HomeBotOrder.send(next, shown: bots)
       }
       .plainRow()
       if let list = chats[item.id], list.chats.count > 1 {
@@ -490,7 +492,7 @@ struct HomeView: View {
       .filter { $0.botId == nil || app.folds.isOpen(key: $0.id, defaultOpen: false) }
     let nodes = content.pinned + rows.flatMap(\.nodes)
     return nodes.compactMap { node in
-      guard let summary = node.session, summary.status.isRunning else { return nil }
+      guard let summary = node.session, node.overviewRunning == true else { return nil }
       return (node.host, summary)
     }
   }

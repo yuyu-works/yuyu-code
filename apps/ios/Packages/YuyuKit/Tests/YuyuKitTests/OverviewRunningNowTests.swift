@@ -93,7 +93,8 @@ private func makeOverviewTask(
 @Suite("iPhone Overview Running Now classification")
 struct OverviewRunningNowTests {
   @Test func erroredWorkflowIsPausedAndNotCountedAsRunning() throws {
-    let pausedTask = try makeOverviewTask(id: "t-paused", status: .running, running: false, needsYou: false, error: true)
+    let pausedTask = try makeOverviewTask(
+      id: "t-paused", status: .running, running: false, needsYou: false, error: true)
     let waitingTask = try makeOverviewTask(id: "t-wait", status: .running, running: false, needsYou: true, error: true)
     let activeTask = try makeOverviewTask(id: "t-run", status: .running, running: true, needsYou: false, error: false)
 
@@ -102,7 +103,7 @@ struct OverviewRunningNowTests {
     #expect(OverviewRunningNowLogic.taskGroup(task: activeTask, nodeNeedsYou: false) == .running)
 
     let items = OverviewRunningNowLogic.collect(hosts: [
-      OverviewRunningNowHostSnapshot(hostId: "mac", tasks: [pausedTask, waitingTask, activeTask]),
+      OverviewRunningNowHostSnapshot(hostId: "mac", tasks: [pausedTask, waitingTask, activeTask])
     ])
     #expect(items.map(\.id) == ["task:mac/t-wait", "task:mac/t-run", "task:mac/t-paused"])
     #expect(items.count { $0.group == .running } == 1)
@@ -126,7 +127,7 @@ struct OverviewRunningNowTests {
     #expect(OverviewRunningNowLogic.sessionGroup(active) == .running)
 
     let items = OverviewRunningNowLogic.collect(hosts: [
-      OverviewRunningNowHostSnapshot(hostId: "mac", sessions: [awaiting, botAwaiting, active]),
+      OverviewRunningNowHostSnapshot(hostId: "mac", sessions: [awaiting, botAwaiting, active])
     ])
     #expect(items.count { $0.group == .needsYou } == 2)
     #expect(items.count { $0.group == .running } == 1)
@@ -181,7 +182,8 @@ struct OverviewRunningNowTests {
     let remoteBotWork = try makeOverviewSession(id: "s-remote", status: .running, origin: .botWork, updatedAt: 400)
 
     #expect(OverviewRunningNowLogic.botDispatchTargetHostId(request: localRunning, homeHostId: "host-a") == "host-a")
-    #expect(OverviewRunningNowLogic.botDispatchTargetHostId(request: receivedCrossHost, homeHostId: "host-a") == "host-b")
+    #expect(
+      OverviewRunningNowLogic.botDispatchTargetHostId(request: receivedCrossHost, homeHostId: "host-a") == "host-b")
     #expect(OverviewRunningNowLogic.botDispatchGroup(request: queued) == nil)
     #expect(OverviewRunningNowLogic.botDispatchGroup(request: archived) == nil)
 
@@ -210,7 +212,8 @@ struct OverviewRunningNowTests {
       sessionId: "s-remote", status: .running, updatedAt: 400
     )
     let awaitingRemoteSession = try makeOverviewSession(
-      id: "s-remote", status: .awaitingPermission, attention: .none, permissionCount: 0, origin: .botWork, updatedAt: 400
+      id: "s-remote", status: .awaitingPermission, attention: .none, permissionCount: 0, origin: .botWork,
+      updatedAt: 400
     )
 
     let items = OverviewRunningNowLogic.collect(hosts: [
@@ -221,5 +224,69 @@ struct OverviewRunningNowTests {
     #expect(items.count == 1)
     #expect(items[0].group == .needsYou)
     #expect(items[0].hostId == "host-b")
+  }
+}
+
+@Suite("Home running work")
+struct HomeRunningTests {
+  @Test func foldedAndExpandedRowsAccountForEveryListedItem() {
+    let running = HomeRunning(
+      items: [
+        .node("mac/pin"), .node("mac/task"), .chat(bot: "mac/b", id: "main"),
+        .chat(bot: "mac/b", id: "chat-2"), .work(bot: "mac/b", target: "mac", session: nil),
+        .work(bot: "mac/b", target: "away", session: "remote"), .unlisted,
+      ],
+      hosts: ["mac"], bots: ["mac/b"], nodes: ["mac/pin", "mac/task"])
+    let bot = running.bots["mac/b"]
+    #expect(running.total == 7)
+    #expect(running.nodes == ["mac/pin", "mac/task"])
+    #expect(bot?.chats == ["main", "chat-2"])
+    #expect(bot?.work == 1)
+    #expect(running.nodes.count + (bot?.total ?? 0) == running.total - 2)
+  }
+
+  @Test(arguments: ["mac", "other"])
+  func dispatchAndProjectSessionShareOneRow(target: String) throws {
+    let job = BotRequest(
+      id: "job", botId: "b", title: "Build", targetHostId: target, sessionId: "work", status: .running)
+    let work = try makeOverviewSession(id: "work", status: .running, origin: .botWork)
+    let items = OverviewRunningNowLogic.collect(
+      hosts: ["mac", "other"].map { id in
+        OverviewRunningNowHostSnapshot(
+          hostId: id, botRequests: id == "mac" ? [job] : [], sessions: id == target ? [work] : [])
+      })
+    #expect(items.count == 1)
+    let jobs = items.filter { $0.group == .running }.map {
+      HomeRunning.Item.work(bot: "mac/b", target: $0.hostId, session: $0.sessionId)
+    }
+    let row = "\(target)/work"
+    let listed = HomeRunning(items: jobs, hosts: ["mac", "other"], bots: ["mac/b"], nodes: [row])
+    #expect(listed.total == 1)
+    #expect(listed.nodes == [row])
+    #expect(listed.bots.isEmpty)
+    let hidden = HomeRunning(items: jobs, hosts: ["mac", "other"], bots: ["mac/b"], nodes: [])
+    #expect(hidden.nodes.isEmpty)
+    #expect(hidden.bots["mac/b"]?.work == 1)
+  }
+
+  @Test func delegatedPermissionRunsUntilItReachesTheUser() throws {
+    var work = try makeOverviewSession(
+      id: "work", status: .awaitingPermission, attention: .permission, permissionCount: 1, origin: .botWork)
+    work.bot = BotSessionRef(botId: "b", role: .work, requestId: "job")
+    var job = BotRequest(id: "job", botId: "b", title: "Build", sessionId: "work", status: .running)
+    #expect(OverviewRunningNowLogic.sessionGroup(work) == .running)
+    #expect(OverviewRunningNowLogic.botDispatchGroup(request: job, targetSession: work) == .running)
+    job.status = .waitingUser
+    let items = OverviewRunningNowLogic.collect(hosts: [
+      OverviewRunningNowHostSnapshot(hostId: "mac", botRequests: [job], sessions: [work])
+    ])
+    #expect(!items.contains { $0.group == .running })
+  }
+
+  @Test func dispatchHeldOnlyForBackgroundTasksDoesNotRun() throws {
+    let work = try makeOverviewSession(
+      id: "work", status: .running, origin: .botWork, phase: "waiting_background", backgroundTasks: 1)
+    let job = BotRequest(id: "job", botId: "b", title: "Build", sessionId: "work", status: .running)
+    #expect(OverviewRunningNowLogic.botDispatchGroup(request: job, targetSession: work) == nil)
   }
 }

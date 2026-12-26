@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// A parent on Home: a top-level session with every session under it, or a workflow task with
 /// its started steps and what their sessions started.
@@ -8,6 +8,9 @@ struct HomeNode: Identifiable, Equatable {
 
   let host: HostModel
   let core: HomeTreeNode
+  /// Set on the copy Home draws. The cached tree also serves actions such as
+  /// archiving, where a background turn must still be treated as active.
+  var overviewRunning: Bool?
 
   init(host: HostModel, core: HomeTreeNode) {
     self.host = host
@@ -34,7 +37,7 @@ struct HomeNode: Identifiable, Equatable {
   var id: String { "\(host.id)/\(parentId)" }
 
   static func == (lhs: Self, rhs: Self) -> Bool {
-    lhs.host === rhs.host && lhs.core == rhs.core
+    lhs.host === rhs.host && lhs.core == rhs.core && lhs.overviewRunning == rhs.overviewRunning
   }
 
   var parentId: String { core.id }
@@ -90,7 +93,7 @@ enum HomeGroup {
   init(_ node: HomeNode) {
     if node.needsYou {
       self = .needsYou
-    } else if node.running || node.task?.status == .running {
+    } else if node.overviewRunning ?? (node.running || node.task?.status == .running) {
       self = .running
     } else {
       self = .recent

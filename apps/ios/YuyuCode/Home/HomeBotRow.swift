@@ -3,15 +3,21 @@ import YuyuKit
 
 /// What a Bot does now, as its row says it: a word in front when there is one to say, then the
 /// thing it is about.
-struct HomeBotLine: Equatable {
+struct HomeBotLine: Identifiable, Equatable {
   enum State: Equatable { case waits, runs, done, paused, quiet }
+
+  let item: HostBot
+  let running: HomeRunning.Bot
+  var id: String { item.id }
 
   let state: State
   let text: String
   /// When it was last at it, for the row's end while nothing is going on.
   let at: Double?
 
-  @MainActor init(_ item: HostBot) {
+  @MainActor init(_ item: HostBot, running: HomeRunning.Bot) {
+    self.item = item
+    self.running = running
     let bot = item.bot
     let host = item.host
     let requests = host.requests(forBot: bot.id)
@@ -23,7 +29,7 @@ struct HomeBotLine: Equatable {
     } else if bot.paused {
       state = .paused
       text = bot.description
-    } else if bot.activeCount > 0 || bot.status == .running {
+    } else if running.total > 0 {
       state = .runs
       text = requests.first { $0.status == .running }?.title ?? Self.chatTitle(bot, host) ?? bot.description
     } else if bot.unread {
@@ -54,7 +60,8 @@ extension BotView {
 
 /// A Bot on Home. A tap opens its main chat; its chats, when it has several, open under it.
 struct HomeBotRow: View {
-  let item: HostBot
+  let line: HomeBotLine
+  private var item: HostBot { line.item }
   /// In the flat list, the computer it lives on.
   var place: String?
   var selected = false
@@ -66,7 +73,6 @@ struct HomeBotRow: View {
   private var host: HostModel { item.host }
 
   var body: some View {
-    let line = HomeBotLine(item)
     let chats = bot.allChats.count { !$0.archived }
     let key = bot.chatsFoldKey(on: host.id)
     let open = chats > 1 && app.folds.isOpen(key: key, defaultOpen: false)
