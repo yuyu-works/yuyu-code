@@ -253,6 +253,45 @@ class RequestAnswererTest {
     }
 
     @Test
+    fun verifiedBotWorkAnswerReportsMissingRequestAndCanRetry() {
+        val work = ThreadRequest.BotWorkRequest(BotWorkRequestEntry(id = "work", permission = permission))
+        val channel = FixtureChannel().respondOk("permissions.respond")
+        var gate = CompletableDeferred<Boolean>()
+        var current: ThreadRequest? = null
+        val failures = mutableListOf<String>()
+        val answers = RequestAnswerer(
+            client = HostClient(channel),
+            scope = scope,
+            mayAuthorize = { _, _ -> gate.await() },
+            computerName = { "Test" },
+            currentRequest = { _, _ -> current },
+        )
+        fun tap() = answers.answer("main", work, "allow_once", onFailed = { failures += it })
+
+        assertTrue(tap())
+        gate.complete(false)
+        assertNull(answers.of("main").failure(work))
+        assertTrue(failures.isEmpty())
+
+        gate = CompletableDeferred()
+        assertTrue(tap())
+        gate.complete(true)
+        assertTrue(channel.recorded.isEmpty())
+        assertFalse(answers.of("main").hides(work))
+        assertFalse(answers.isSending("main", work.answerKey))
+        assertTrue(!answers.of("main").failure(work).isNullOrBlank())
+        assertEquals(answers.of("main").failure(work), failures.single())
+
+        gate = CompletableDeferred()
+        assertTrue(tap())
+        current = work
+        gate.complete(true)
+        assertEquals("permissions.respond", channel.recorded.single().method)
+        assertNull(answers.of("main").failure(work))
+        assertTrue(answers.of("main").hides(work))
+    }
+
+    @Test
     fun verifiedAnswerRequiresTheSameDestination() {
         val gate = CompletableDeferred<Boolean>()
         val channel = FixtureChannel().respondOk("permissions.respond")
