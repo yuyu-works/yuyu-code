@@ -2163,6 +2163,7 @@ test('HostDownloads drops inflated raw response when cancelled or closed mid-inf
   const { HostDownloads } = await import('../../../yuyu_kit/src/main/ets/protocol/HostDownloads.ts');
   const delivered = [];
   const rawSeen = [];
+  const failures = [];
   let releaseInflate = null;
   let inflateStarted = null;
   const resetGate = () => new Promise((resolve) => { inflateStarted = resolve; });
@@ -2175,6 +2176,7 @@ test('HostDownloads drops inflated raw response when cancelled or closed mid-inf
         return await new Promise((resolve) => { releaseInflate = resolve; });
       },
     },
+    (id, cause) => failures.push([id, cause]),
   );
 
   // Case 1: cancelRequest while inflate is suspended.
@@ -2199,8 +2201,18 @@ test('HostDownloads drops inflated raw response when cancelled or closed mid-inf
   const ending2 = downloads.end(4, true);
   await started;
   downloads.close();
+  assert.deepEqual(failures, [[2, 'transport']]);
+  assert.equal(downloads.active.size, 0);
+  assert.equal(downloads.allocated, 0);
+  assert.equal(downloads.rawResponseHandlers.size, 0);
+  downloads.expectRawResponse(2, b => rawSeen.push([2, b]));
+  downloads.beginResponse(2, 4, 1, false);
   releaseInflate(payload);
   await ending2;
   assert.deepEqual(rawSeen, []);
+  downloads.append(4, Uint8Array.of(7));
+  await downloads.end(4, true);
+  assert.deepEqual(rawSeen, [[2, Uint8Array.of(7)]]);
+  assert.deepEqual(failures, [[2, 'transport']]);
   assert.deepEqual(delivered, []);
 });

@@ -55,6 +55,7 @@ const EVENTS = {
   'providers.changed': {},
   'agentProviders.changed': { agentId: 'codex' },
   'remote.changed': { status: {} },
+  'remote.deviceJoined': { device: { id: 'a'.repeat(32), name: 'Phone' }, via: 'account' },
   'forwards.changed': { status: { enabled: false, active: [] } },
   'inbox.changed': { status: { enabled: false, items: [] } },
   'settings.changed': { settings: {} },
@@ -172,6 +173,7 @@ function storeClass() {
     APPEARANCE_KEY_STAR_RECORD: 'star', util: { generateRandomUUID: randomUUID },
     ...drafts, ...sends, normalizeLoadedDraft, SessionSendCoordinator,
     currentHostStorageScope: () => 'official',
+    securityLock: { isLocked: false },
     PreferencesDraftStorage: class { read() { return ''; } async write() {} },
   };
   return new Function(...Object.keys(deps), source + '\nreturn AppStore;')(...Object.values(deps));

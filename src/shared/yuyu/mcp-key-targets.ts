@@ -377,7 +377,7 @@ export function shownTargets(lists: readonly (readonly string[])[]): string[] {
   return [...new Set(lists.flat().filter(isTarget).map(mcpTargetText))]
 }
 
-/** Each referenced variable has its own approval, including in ordinary arguments and values. */
+/** Each variable the host expands for a plugin needs its own approval. */
 export function pluginReferences(server: Pick<MarketServer, 'source' | 'spec'>): string[] {
   return server.source === 'plugin'
     ? pluginVariables(server.spec).map((name) => '${' + name + '}')

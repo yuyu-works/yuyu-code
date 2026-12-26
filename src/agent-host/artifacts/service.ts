@@ -268,7 +268,7 @@ import {
   type ArtifactToolsDeps,
   type Caller,
 } from './tools'
-import { TOOL_GROUPS } from './tool-groups'
+import { needsHomeGrant, TOOL_GROUPS } from './tool-groups'
 
 export { SERVICE_NAME }
 export const SERVICE_PATH = '/mcp'
@@ -466,6 +466,7 @@ export interface AgentProcess {
 }
 
 export interface ArtifactServiceDeps extends ArtifactToolsDeps {
+  withHomeGrant?<T>(sessionId: string, eligible: boolean, run: () => Promise<T>): Promise<T>
   log: LogFn
   appVersion: string
   /** 当前宿主平台，用于按平台规则规范化目录路径键（如 Windows 忽略大小写与分隔符）。 */
@@ -3491,7 +3492,6 @@ export class ArtifactService {
     flags: GuideFlags,
     signal?: AbortSignal,
   ): Promise<CallToolResult> {
-    const { ErrorCode, McpError } = sdk
     if (name === GUIDE_TOOL) return this.guideCall(grant, caller.sessionId, input, flags)
     if (this.isToolDisabledForSession(name, caller.sessionId)) {
       const message = `Tool "${name}" is disabled in ${PRODUCT_NAME} built-in MCP settings.`
@@ -3501,6 +3501,20 @@ export class ArtifactService {
         isError: true,
       }
     }
+    const run = () => this.runTool(sdk, caller, name, input, signal)
+    if (!this.deps.withHomeGrant) return run()
+    const eligible = !caller.external && !caller.subagent && needsHomeGrant(name, input)
+    return this.deps.withHomeGrant(caller.sessionId, eligible, run)
+  }
+
+  private async runTool(
+    sdk: Sdk,
+    caller: Caller,
+    name: string,
+    input: unknown,
+    signal?: AbortSignal,
+  ): Promise<CallToolResult> {
+    const { ErrorCode, McpError } = sdk
     if (this.skillTools && isSkillToolName(name)) return this.skillTools.call(caller, name, input)
     if (isSessionToolName(name)) {
       try {

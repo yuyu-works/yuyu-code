@@ -108,6 +108,7 @@ type Options struct {
 	Listen     string
 	STUNListen string
 	RDUDP      bool
+	ProxyIPs   []netip.Addr
 	Port       int
 	Version    string
 	Logf       func(string, ...any)
@@ -179,6 +180,9 @@ const (
 
 // New prepares a node from its data directory, making its key and certificate on the first run.
 func New(opts Options) (*Node, error) {
+	if len(opts.ProxyIPs) > 0 && (opts.STUNListen != "" || opts.RDUDP) {
+		return nil, errors.New("a proxied node only serves the ordinary TCP relay")
+	}
 	opts.Timing = opts.Timing.withDefaults()
 	if opts.Now == nil {
 		opts.Now = time.Now
@@ -361,7 +365,7 @@ func (n *Node) Run(ctx context.Context) error {
 		n.refresh()
 	}
 
-	listener, err := net.Listen("tcp", n.opts.Listen)
+	listener, err := n.listen()
 	if err != nil {
 		n.status("state=failed", "error=port_in_use")
 		return err
@@ -738,10 +742,14 @@ func (n *Node) report(ctx context.Context, stun *stunserver.Server) error {
 	id := n.state.Node
 	n.mu.Unlock()
 	nonce := relay.NewToken()
+	rdVersion := 1
+	if len(n.opts.ProxyIPs) > 0 {
+		rdVersion = 0
+	}
 	body, err := json.Marshal(heartbeatRequest{
 		RevocationNonce: nonce,
 		RDCores:         runtime.NumCPU(), RDMemoryBytes: memoryBytes("/proc/meminfo"),
-		RDVersion: 1, RDGeneration: rd.Generation, RDBytesOut: rd.BytesOut, RDStreams: rd.Streams,
+		RDVersion: rdVersion, RDGeneration: rd.Generation, RDBytesOut: rd.BytesOut, RDStreams: rd.Streams,
 		RDRejectedBandwidth: rd.RejectedBandwidth, RDRejectedStreams: rd.RejectedStreams,
 		BootID: n.bootID, Version: n.opts.Version, BytesOut: out, BytesIn: in,
 		Computers: st.Hosts, Devices: st.Devices, Uptime: int64(time.Since(n.started).Seconds()),

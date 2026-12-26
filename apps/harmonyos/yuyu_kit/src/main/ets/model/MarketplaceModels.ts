@@ -195,6 +195,7 @@ export interface MarketplaceInstalledItem {
   agents?: 'all' | string[];
   isProblem?: boolean;
   hasUpdate?: boolean;
+  availableUpdateRevision?: string;
   changedToolsCount?: number;
 }
 
@@ -263,7 +264,29 @@ export interface MarketplacePublishedItem {
   installable?: boolean;
 }
 
+export interface MarketplaceAccount {
+  name: string | null;
+  email: string;
+  publishing: boolean;
+}
+
+export function marketplaceAccount(raw: Object | null | undefined): MarketplaceAccount | null {
+  const rec = asRecord(asRecord(raw)?.['account']);
+  if (rec === null || typeof rec['email'] !== 'string') return null;
+  const name = asOptionalString(rec['name']);
+  const email = rec['email'].trim();
+  if (!name && !email) return null;
+  return { name, email, publishing: rec['publishing'] === true };
+}
+
+export function sameMarketplaceAccount(a: MarketplaceAccount | null, b: MarketplaceAccount | null): boolean {
+  if (a === null || b === null) return false;
+  if (!a.email || !b.email) return a.email === b.email && a.name === b.name;
+  return a.email.toLowerCase() === b.email.toLowerCase();
+}
+
 export interface MarketplacePublishedResult {
+  account: MarketplaceAccount | null;
   signedIn: boolean;
   accountName: string | null;
   accountEmail: string | null;
@@ -913,7 +936,7 @@ function extractPlatformHint(rec: WireRecord): string | null {
 // ============================================================================
 // ============================================================================
 
-function parseCommunityItem(raw: unknown): MarketplaceDiscoverItem | null {
+export function parseCommunityItem(raw: unknown): MarketplaceDiscoverItem | null {
   const rec = asRecord(raw);
   if (rec === null) return null;
   const id = asTrimmedString(rec['id']);
@@ -923,7 +946,7 @@ function parseCommunityItem(raw: unknown): MarketplaceDiscoverItem | null {
   const kind = normalizeMarketplaceKind(rec['kind']);
   const description = asTrimmedString(rec['description']);
   const handle = asTrimmedString(rec['handle']) || asTrimmedString(rec['publisher']) || asTrimmedString(rec['author']);
-  const slug = asTrimmedString(rec['slug']) || id;
+  const slug = asTrimmedString(rec['slug']);
   const lowerHandle = handle.toLowerCase();
   const official =
     rec['official'] === true ||
@@ -1746,14 +1769,19 @@ export function buildInstalledSummary(sources: MarketplaceInstalledRawSources): 
     const p = asRecord(rawPluginsList[i]);
     if (p === null) continue;
     const id = asTrimmedString(p['id']);
-    const name = asTrimmedString(p['title']) || asTrimmedString(p['name']);
+    const contents = asRecord(p['contents']);
+    const slug = asTrimmedString(p['name']) || asTrimmedString(contents?.['name']);
+    const name = asTrimmedString(p['title']) || asTrimmedString(p['name']) ||
+      asTrimmedString(contents?.['title']) || slug;
     if (id.length === 0 || name.length === 0) continue;
 
     const enabled = p['enabled'] !== false;
-    const version = asOptionalString(p['version']);
+    const version = asOptionalString(p['version']) ?? asOptionalString(contents?.['version']);
     const origin = asOptionalString(p['origin']);
     const scriptState = asTrimmedString(p['scriptState']);
     const held = asRecord(p['held']);
+    const available = held === null ? asRecord(p['availableUpdate']) : null;
+    const revision = available?.['revision'];
     const missingCount = countPluginMissingSettings(p);
     const statusLine = asOptionalString(p['status']);
     const updateError = asOptionalString(p['updateError']);
@@ -1763,7 +1791,7 @@ export function buildInstalledSummary(sources: MarketplaceInstalledRawSources): 
     let needsAttention = false;
     let attentionReason: string | null = null;
     let attentionKind: MarketplaceAttentionKind | undefined = undefined;
-    let updateVersion: string | null = held !== null ? asOptionalString(held['version']) : null;
+    const updateVersion = asOptionalString((held ?? available)?.['version']);
 
     if (enabled) {
       if (scriptState === 'disabled') {
@@ -1789,6 +1817,8 @@ export function buildInstalledSummary(sources: MarketplaceInstalledRawSources): 
         needsAttention = true;
         attentionReason = updateError;
         attention.pluginError++;
+      } else if (available !== null) {
+        status = 'update_available';
       } else if (scriptState === 'active') {
         status = 'running';
       }
@@ -1824,13 +1854,13 @@ export function buildInstalledSummary(sources: MarketplaceInstalledRawSources): 
       origin,
       agents: 'all',
       isProblem: pluginIsProblem,
-      hasUpdate: held !== null,
+      hasUpdate: held !== null || available !== null,
+      availableUpdateRevision: available === null ? undefined : (typeof revision === 'string' ? revision : ''),
     });
 
     fingerprints.push(id);
     fingerprints.push(name);
-    const rawSlug = asTrimmedString(p['name']);
-    if (rawSlug.length > 0) fingerprints.push(rawSlug);
+    if (slug.length > 0) fingerprints.push(slug);
     if (listingId !== null) fingerprints.push(listingId);
   }
 
@@ -2360,7 +2390,7 @@ export function parseMarketplacePublished(raw: Object | null | undefined): Marke
       name,
       description: asTrimmedString(l['description']),
       handle: asTrimmedString(l['handle']) || asTrimmedString(publisherRec?.['handle']),
-      slug: asTrimmedString(l['slug']) || id,
+      slug: asTrimmedString(l['slug']),
       official: l['official'] === true,
       visibility,
       reviewStatus: review.status,
@@ -2435,6 +2465,7 @@ export function parseMarketplacePublished(raw: Object | null | undefined): Marke
 
   return {
     signedIn,
+    account: marketplaceAccount(raw),
     accountName: accountRec !== null ? asOptionalString(accountRec['name']) : null,
     accountEmail: accountRec !== null ? asOptionalString(accountRec['email']) : null,
     publisherHandle: publisherRec !== null ? asOptionalString(publisherRec['handle']) : null,

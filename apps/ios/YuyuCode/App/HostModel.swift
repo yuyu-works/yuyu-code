@@ -1725,7 +1725,8 @@ final class HostModel: Identifiable {
   /// 同意或忽略一条外部记忆提议。
   func answerBotMemoryProposal(botId: String, proposal: BotMemoryProposal, remember: Bool) async throws {
     try await client.answerBotMemoryProposal(
-      botId: botId, sessionId: proposal.sessionId, entryId: proposal.entryId, remember: remember)
+      botId: botId, sessionId: proposal.sessionId, entryId: proposal.entryId, remember: remember,
+      digest: proposal.digest)
     let remaining = (botMemoryProposals[botId] ?? []).filter { $0.id != proposal.id }
     cache.load(botMemoryProposals: remaining, for: botId)
   }

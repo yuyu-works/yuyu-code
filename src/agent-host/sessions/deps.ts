@@ -458,6 +458,7 @@ export interface SessionMemoryDeps {
     id: string | null,
     draft: MemoryDraft,
     by: MemorySource,
+    verify?: (current: MemoryEntry | null) => void,
   ): Promise<{ entry: MemoryEntry; undo: string | null }>
   remove(
     scope: MemoryScope,
@@ -723,6 +724,7 @@ export interface SessionManagerDeps {
   botReadRoots?(botId: string, sessionId: string): string[]
   /** Extra local folders explicitly granted write/commands/full access to a Bot. */
   botWriteRoots?(botId: string, sessionId: string): string[]
+  botHomeConnected?(deviceId: string): boolean
   /**
    * Whether work a Bot of this computer runs in `sessionId` is the user's own (their chat with the
    * Bot, or a Routine with Full access) and the user's grant for its project is Full access now.

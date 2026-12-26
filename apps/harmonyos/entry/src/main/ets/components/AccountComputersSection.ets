@@ -3,7 +3,8 @@
 // quick-connect button that starts the discovery pairing.
 
 import type { AccountComputer, HostSignal } from '@yuyu/kit';
-import { AccountViewState, initialAccountState } from '@yuyu/kit';
+import { pairingText } from '../yuyu/YuyuPairingText';
+import { AccountViewState, initialAccountState, isOwnRelayDiscoveredHost, isRelayHostId } from '@yuyu/kit';
 import { ACCOUNT_STATE_KEY } from '../state/AccountState';
 import {
   ACCOUNT_COMPUTERS_KEY,
@@ -38,6 +39,32 @@ export struct AccountComputersSection {
   @ObjectLink store: AppStore;
   @Prop palette: ThemePalette;
   @Prop strings: YuyuStrings;
+
+  @State private selecting: string = '';
+  @State private selected: string[] = [];
+
+  private choices(): AccountComputer[] {
+    if (this.devices.status !== 'ready' || this.account.status !== 'signedIn' || !this.devices.owner ||
+      this.devices.owner !== this.account.reading?.account.id) return [];
+    return this.unaddedComputers().filter(row => row.state.kind === 'connect' &&
+      !isOwnRelayDiscoveredHost(row.state.host) && isRelayHostId(row.state.host.relayId) &&
+      row.state.host.relays.length > 0);
+  }
+
+  private rowKey(row: AccountComputer): string {
+    return row.state.kind === 'connect' ? row.state.host.relayId + '/' + row.state.host.publicKey : row.id;
+  }
+
+  private picks(): AccountComputer[] {
+    return this.choices().filter(row => this.selected.includes(this.rowKey(row)));
+  }
+
+  private toggle(row: AccountComputer): void {
+    const key = this.rowKey(row);
+    const valid = this.picks().map(item => this.rowKey(item));
+    if (valid.includes(key)) this.selected = valid.filter(item => item !== key);
+    else if (valid.length < 16) this.selected = valid.concat(key);
+  }
 
   private platformRaw(computer: AccountComputer): string {
     if (computer.platform !== undefined && computer.platform.length > 0) {
@@ -188,6 +215,35 @@ export struct AccountComputersSection {
               .padding({ left: 14, right: 14, top: 13, bottom: 13 });
             }
 
+            if (this.choices().length > 1) {
+              Row({ space: 8 }) {
+                Button(this.selecting === this.devices.owner ? this.strings.actionCancel : pairingText(this.strings.language).select)
+                  .fontSize(scaledFont(14, this.store.textSizeIndex))
+                  .fontColor(this.palette.control)
+                  .backgroundColor(this.palette.subtle)
+                  .onClick((): void => {
+                    this.selected = [];
+                    this.selecting = this.selecting === this.devices.owner ? '' : this.devices.owner ?? '';
+                  });
+                if (this.selecting === this.devices.owner) {
+                  Button(pairingText(this.strings.language).connect.replace('%d', String(this.picks().length)))
+                    .layoutWeight(1)
+                    .fontSize(scaledFont(14, this.store.textSizeIndex))
+                    .fontColor(this.palette.primaryInk)
+                    .backgroundColor(this.palette.primaryBg)
+                    .enabled(this.picks().length > 0 && this.picks().length === this.selected.length)
+                    .onClick((): void => {
+                      const picks = this.picks();
+                      if (picks.length !== this.selected.length || this.selecting !== this.devices.owner) return;
+                      void this.store.pairWithComputers(picks, this.selecting);
+                      this.selecting = '';
+                      this.selected = [];
+                    });
+                }
+              }
+              .width('100%')
+              .padding(12);
+            }
             ForEach(this.unaddedComputers(), (computer: AccountComputer, index: number) => {
               if (index > 0 || this.devices.status === 'loading' || this.devices.status === 'unavailable') {
                 Divider()
@@ -229,7 +285,16 @@ export struct AccountComputersSection {
                 .alignItems(HorizontalAlign.Start)
                 .layoutWeight(1);
 
-                if (computer.state.kind === 'connect') {
+                if (this.selecting === this.devices.owner && this.choices().length > 1 &&
+                  this.choices().some(item => this.rowKey(item) === this.rowKey(computer))) {
+                  Button(this.selected.includes(this.rowKey(computer)) ? pairingText(this.strings.language).selected :
+                    pairingText(this.strings.language).choose)
+                    .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                    .fontColor(this.selected.includes(this.rowKey(computer)) ? this.palette.primaryInk : this.palette.control)
+                    .backgroundColor(this.selected.includes(this.rowKey(computer)) ? this.palette.primaryBg : this.palette.subtle)
+                    .enabled(this.selected.includes(this.rowKey(computer)) || this.picks().length < 16)
+                    .onClick((): void => this.toggle(computer));
+                } else if (computer.state.kind === 'connect') {
                   Button(this.strings.acctConnect)
                     .height(32)
                     .fontSize(scaledFont(13.5, this.store.textSizeIndex))
@@ -245,7 +310,7 @@ export struct AccountComputersSection {
               }
               .width('100%')
               .padding({ left: 14, right: 14, top: 12, bottom: 12 });
-            }, (computer: AccountComputer) => `${computer.id}/${computer.state.kind}/${computer.name}`);
+            }, (computer: AccountComputer) => `${this.rowKey(computer)}/${computer.state.kind}/${computer.name}/${this.selecting}/${this.selected.includes(this.rowKey(computer))}`);
           }
           .width('100%')
           .borderRadius(18)

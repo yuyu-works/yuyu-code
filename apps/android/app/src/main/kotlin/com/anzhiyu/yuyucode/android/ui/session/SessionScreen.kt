@@ -866,6 +866,21 @@ fun SessionScreen(
             headerCount = topHeaderCount,
         )
 
+    val memoryEntry by sessionModel.memoryEntryToReveal.collectAsState()
+    var memoryPageAsked by remember(sessionModel, memoryEntry) { mutableStateOf<Int?>(null) }
+    LaunchedEffect(memoryEntry, initialScrollDone, sessionState.loading, sessionState.olderCursor, sessionState.loadingOlder, isOnline) {
+        val entryId = memoryEntry ?: return@LaunchedEffect
+        if (!initialScrollDone || sessionState.loading || sessionState.loadingOlder) return@LaunchedEffect
+        val target = findTimelineIndexForEntry(entryId)
+        if (target >= 0) {
+            jumpToWaitingCard(target, entryId, animated = false)
+        } else if (isOnline && sessionState.olderCursor != memoryPageAsked) {
+            memoryPageAsked = sessionState.olderCursor
+            if (sessionModel.loadOlderPage() != null) return@LaunchedEffect
+        }
+        sessionModel.memoryEntryToReveal.compareAndSet(entryId, null)
+    }
+
     // In-session find state (host sessions.find with offline local fallback).
     var findMatchIds by remember(scrollStateKey) { mutableStateOf<List<String>>(emptyList()) }
     var findMatchIndex by rememberSaveable(scrollStateKey) { mutableIntStateOf(0) }

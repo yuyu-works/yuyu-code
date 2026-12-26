@@ -14,6 +14,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { HostEvent, HostMethod, HostParams } from '@shared/agent-host'
 import type { AgentId } from '@shared/agents'
 import type { BotGrantLevel, BotRequest } from '@shared/bots'
+import { EXTERNAL_MCP_STARTER } from '@shared/external-mcp'
+import { pluginCallerId } from '@shared/plugin-caller'
 import type { FromPort } from '@shared/port-rpc'
 import type { HostStatus } from '@shared/remote/hosts'
 import { SESSION_AUTHORIZED_ROOT_FEATURE, SESSION_SCOPE_FEATURE } from '@shared/remote/protocol'
@@ -29,9 +31,16 @@ import { botRemoteSessionUpdateEvent, handleBotRemoteCall } from '../../main/bot
 import { handleHostBridgeCall } from '../../main/host-bridge'
 import { SESSION_FLAG_META } from '../acp/agy-access'
 import type { AgentLauncher } from '../agent-manager/deps'
+import type { SdkMessage } from '../claude/sdk'
+import { WakeCause } from '../claude/wake-cause'
 import type { PermissionAnswer, PermissionRequest, SessionTarget } from '../connection'
+import type { ArtifactServiceDeps } from '../artifacts/service'
+import { isBotToolAllowedForRole } from '../bots/tools'
+import type { ComputerUseDeps } from '../computer/service'
+import { heldSinceCall, type GateAction, type GateDecision } from '../permission-gates'
+import type { McpToolsDeps } from '../marketplace/mcp-tools'
 import type { MapperEffect } from '../session-updates'
-import { FakeAppServer } from '../testing/fake-app-server'
+import { FakeAppServer, turn } from '../testing/fake-app-server'
 import {
   inProcessLauncher,
   loadFakeAgent,
@@ -145,6 +154,7 @@ function forward(port: TestPort, id: string, to: TestHost): void {
 }
 
 interface SetUp {
+  surfaces?: boolean
   userDataPath?: string
   scenario?: string
   modes?: string
@@ -153,7 +163,7 @@ interface SetUp {
   /** Whether Antigravity takes a message into its running turn. */
   steers?: boolean
   /** Scripted Codex app-server, when a test runs Codex beside the ACP agents. */
-  fakeAppServer?: () => FakeAppServer
+  fakeAppServer?: (hostId: string) => FakeAppServer
 }
 
 async function setUp(options: SetUp = {}) {
@@ -161,8 +171,14 @@ async function setUp(options: SetUp = {}) {
   const start = async (other: ReturnType<typeof peer>, self: string, userDataPath?: string) => {
     const host = await startTestHost({
       fakeAs: ['antigravity', 'grok'],
+      ...(options.surfaces
+        ? {
+            hasMainBrowser: true,
+            computer: { driverPath: 'unused', selfPid: process.pid, selfIds: [] },
+          }
+        : {}),
       launcher: await agents(options),
-      ...(options.fakeAppServer ? { fakeAppServer: options.fakeAppServer() } : {}),
+      ...(options.fakeAppServer ? { fakeAppServer: options.fakeAppServer(self) } : {}),
       ...(userDataPath ? { userDataPath } : {}),
       onBotRemoteCall: (call) =>
         handleBotRemoteCall({
@@ -208,7 +224,7 @@ async function setUp(options: SetUp = {}) {
   }
   const tellHome = (id: string) =>
     home.host.botRemoteEvent(botRemoteSessionUpdateEvent(FAR, far.host.sessions.summary(id)))
-  return { home, far, window, farWindow: far.connect(), botId, say, tellHome, startHome }
+  return { home, far, ports, window, farWindow: far.connect(), botId, say, tellHome, startHome }
 }
 
 type Computers = Awaited<ReturnType<typeof setUp>>
@@ -609,6 +625,105 @@ it('runs what the user asks for in the app without a card, on both computers', a
   await tell(h.home, chat, { id: works[0] })
   await tell(h.home, chat, { id: works[1], host: FAR })
   for (const work of works) expect(await askedFor(h, work, 2)).toEqual([])
+})
+
+describe.each(['local', 'paired'])('%s Codex review', (computer) => {
+  async function review(mode?: 'read-only') {
+    const there = computer === 'paired'
+    const server = new FakeAppServer().on('turn/start', () => ({ turn: turn('review') }))
+    const h = await setUp({
+      fakeAppServer: (id) => (id === (there ? FAR : HOME) ? server : new FakeAppServer()),
+    })
+    const target = there ? h.far : h.home
+    const cwd = await addProject(target, there ? h.farWindow : h.window, 'review')
+    const prompt = 'Review the PR and check CI. Do not edit files.'
+    const chat = await h.say(mode ? 'Review the PR in read-only mode.' : prompt)
+    const started = await callTool(h.home, chat, 'start_session', {
+      ...(there ? { host: FAR } : {}),
+      project: 'review',
+      agent: 'codex',
+      title: 'Review',
+      prompt,
+      ...(mode ? { mode } : {}),
+    })
+    const id = started.id as string
+    const start = await vi.waitFor(() => {
+      const params = server.sent('turn/start').find((p) => JSON.stringify(p.input).includes(prompt))
+      if (!params) throw new Error('Waiting for the review turn')
+      return params
+    }, PATIENT)
+    const work = (await h.home.host.bots.workOf(h.botId)).find((item) => item.sessionId === id)
+    expect(work?.requestedMode).toBe(mode)
+    const cards = async () =>
+      (await h.home.host.sessions.snapshot(chat)).entries.filter(
+        (e) => e.kind === 'bot_work_request',
+      )
+    const run = { threadId: start.threadId, turnId: 'review' }
+    server.notify('turn/started', { ...run, turn: turn(run.turnId) })
+    // Model Codex at the app-server boundary. An unsandboxed command completes directly,
+    // while a command needing approval waits for the host. Never answer a card in this test.
+    const execute = (itemId: string, command: string, output: string) => {
+      const item = { type: 'commandExecution', id: itemId, command, cwd, commandActions: [] }
+      server.notify('item/started', { ...run, item: { ...item, status: 'inProgress' } })
+      if (start.approvalPolicy !== 'never') {
+        server.request('item/commandExecution/requestApproval', { ...run, itemId, command, cwd })
+        return
+      }
+      server.notify('item/completed', {
+        ...run,
+        item: { ...item, status: 'completed', aggregatedOutput: output, exitCode: 0 },
+      })
+    }
+    const finish = async () => {
+      server.notify('turn/completed', { ...run, turn: turn(run.turnId, 'completed') })
+      await turnsEnded(target, id, 1)
+      return target.host.sessions.snapshot(id)
+    }
+    return { work, start, cards, execute, finish }
+  }
+
+  it('inherits Full access and returns successive query results without user cards', async () => {
+    const { work, start, cards, execute, finish } = await review()
+    expect(work?.level).toBe('full')
+    expect(start).toMatchObject({
+      sandboxPolicy: { type: 'dangerFullAccess' },
+      approvalPolicy: 'never',
+    })
+    const queries = [
+      ['ls src', 'queue.ts'],
+      ['cat src/queue.ts', 'export const maxJobs = 4'],
+      ['rg maxJobs src', 'src/queue.ts:export const maxJobs = 4'],
+      ['git diff --stat', '1 file changed'],
+      ['gh pr view 42', 'Fix queue scheduling'],
+      ['git log -1 --oneline', 'abcd123 Fix queue scheduling'],
+      ['gh run view 17', 'in_progress'],
+      ['gh run view 17', 'success'],
+      ['pnpm test queue', '3 tests passed'],
+    ]
+    queries.forEach(([command, output], index) => execute('query-' + index, command, output))
+    const { entries } = await finish()
+    const results = entries.filter(
+      (entry) => entry.kind === 'tool' && entry.id.startsWith('t:query-'),
+    )
+    expect(results).toMatchObject(
+      queries.map(([, output]) => ({
+        status: 'completed',
+        content: [{ type: 'markdown', markdown: expect.stringContaining(output) }],
+      })),
+    )
+    expect(await cards()).toHaveLength(0)
+  })
+
+  it('keeps an explicit read-only mode and asks before going beyond it', async () => {
+    const { work, start, execute, cards } = await review('read-only')
+    expect(work?.level).toBe('read')
+    expect(start).toMatchObject({
+      sandboxPolicy: { type: 'readOnly', networkAccess: false },
+      approvalPolicy: 'on-request',
+    })
+    execute('query', 'gh pr view 42', 'Fix queue scheduling')
+    await expect.poll(cards, PATIENT).toHaveLength(1)
+  })
 })
 
 it('runs what a Routine sends out as it starts without a card, on both computers', async () => {
@@ -1197,7 +1312,7 @@ it('runs remote work sent after a report without a card, unless the remote omits
 })
 
 /** Shows `chat` a card for reading files and has the user allow it, which its agent hears of. */
-async function answerCard({ host }: TestHost, chat: string): Promise<void> {
+async function answerCard({ host }: TestHost, chat: string, at?: number): Promise<void> {
   const { live } = host.sessions as unknown as { live: Map<string, { target: SessionTarget }> }
   live.get(chat)!.target.apply({
     patches: [
@@ -1206,6 +1321,7 @@ async function answerCard({ host }: TestHost, chat: string): Promise<void> {
         entry: {
           kind: 'file_access',
           id: 'fa-1',
+          ...(at === undefined ? {} : { at }),
           requestId: 0,
           hasDirectory: false,
           after: null,
@@ -1221,6 +1337,213 @@ async function answerCard({ host }: TestHost, chat: string): Promise<void> {
   })
   expect(await host.sessions.completeFileAccessFallback(chat, 'fa-1', { mode: 'fda' })).toBe(true)
 }
+
+function event({ host }: TestHost, id: string, ...effects: MapperEffect[]): void {
+  const { live } = host.sessions as unknown as { live: Map<string, { target: SessionTarget }> }
+  live.get(id)!.target.apply({ patches: [], effects })
+}
+
+const ended: MapperEffect = {
+  kind: 'agentTurn',
+  phase: 'ended',
+  result: { stopReason: 'end_turn', tokens: null, models: [] },
+}
+
+it.each([false, true])(
+  'continues a command and a card without asking (remote: %s)',
+  async (there) => {
+    const h = await setUp()
+    const chat = await h.say('Look at the queue')
+    await turnsEnded(h.home, chat, 1)
+    const first = await startWork(h, chat, 'first', { there })
+    expect(await askedFor(h, first)).toEqual([])
+    expect(await reported(h, chat, 'first')).toBe('report')
+    const since = Date.now()
+    leaveCommand(h.home, chat)
+    event(
+      h.home,
+      chat,
+      { kind: 'tasks', tasks: [] },
+      { kind: 'backgroundRunning', running: false, listed: true },
+      { kind: 'agentTurn', phase: 'started', since },
+    )
+    expect(h.home.host.sessions.workOrigin(chat)).toBe('continued')
+    const next = await startWork(h, chat, 'next', { there })
+    event(h.home, chat, ended)
+    expect(await askedFor(h, next)).toEqual([])
+    expect(await reported(h, chat, 'next')).toBe('continued')
+    const count = (await h.home.host.sessions.snapshot(chat)).entries.filter(
+      (e) => e.kind === 'turn_end',
+    ).length
+    await answerCard(h.home, chat, Date.now())
+    await turnsEnded(h.home, chat, count + 1)
+    expect(h.home.host.sessions.workOrigin(chat)).toBe('continued')
+    expect(await askedFor(h, await startWork(h, chat, 'after', { there }))).toEqual([])
+  },
+)
+
+it('continues a local inbox answer on a paired computer', async () => {
+  const h = await setUp()
+  const chat = await h.say('Check')
+  await turnsEnded(h.home, chat, 1)
+  const { id } = await callTool(h.home, chat, 'post_inbox', { kind: 'hand_off', title: 'Go on?' })
+  await h.window.request('agentInbox.answer', { id: id as string, answer: { text: 'Yes' } })
+  await turnsEnded(h.home, chat, 2)
+  expect(h.home.host.sessions.workOrigin(chat)).toBe('continued')
+  expect(await askedFor(h, await startWork(h, chat, 'next', { there: true }))).toEqual([])
+})
+
+it('keeps queued card times and sources on the host', async () => {
+  const h = await setUp()
+  const chat = await h.say('/cancel')
+  const { sessions } = h.home.host
+  await vi.waitFor(() => expect(sessions.summary(chat).status).toBe('running'), PATIENT)
+  const phone = h.home.connect({ id: 'phone', name: 'Phone' })
+  await phone.request('sessions.watch', { sessionId: chat })
+  await answerCard(h.home, chat, Date.now())
+  for (const method of ['sessions.snapshot', 'sessions.open'] as const) {
+    for (const client of [h.window, phone]) {
+      const snapshot = await client.request(method, { sessionId: chat })
+      const [answer] = snapshot.session.queue
+      expect(answer).toBeDefined()
+      expect(answer).not.toHaveProperty('source')
+      expect(answer).not.toHaveProperty('madeAt')
+    }
+  }
+  const updates = phone.events.flatMap((event) =>
+    event.type === 'session.patches' && event.batch.sessionId === chat
+      ? event.batch.patches.flatMap((patch) =>
+          patch.op === 'session.update' ? (patch.changes.queue ?? []) : [],
+        )
+      : [],
+  )
+  expect(updates.length).toBeGreaterThan(0)
+  for (const item of updates) {
+    expect(item).not.toHaveProperty('source')
+    expect(item).not.toHaveProperty('madeAt')
+  }
+})
+
+function openingWake(h: Computers, chat: string) {
+  const wake = new WakeCause((effect) => event(h.home, chat, effect))
+  const read = (frame: object) => wake.observe({ ...frame, session_id: chat } as SdkMessage)
+  const command = { type: 'command_lifecycle', state: 'started' }
+  wake.sent('prompt')
+  read({ ...command, command_uuid: 'prompt' })
+  return { wake, read, command }
+}
+
+it.each([
+  ['stopped', false],
+  ['undated', false],
+  ['earlier', false],
+  ['earlier', true],
+] as const)('asks after a %s task in the opening request (remote: %s)', async (kind, there) => {
+  const h = await setUp()
+  const chat = await h.say('Build')
+  await turnsEnded(h.home, chat, 1)
+  const { wake, read } = openingWake(h, chat)
+  read({
+    type: 'system',
+    subtype: 'background_tasks_changed',
+    tasks: [
+      { task_id: 'build', start_time: Date.now() },
+      { task_id: 'other', ...(kind === 'earlier' ? { start_time: 1 } : {}) },
+    ],
+  })
+  const done = { type: 'system', subtype: 'task_notification', status: 'completed' }
+  read({ ...done, task_id: 'build', status: kind === 'stopped' ? 'stopped' : 'completed' })
+  if (kind === 'undated') read({ ...done, task_id: 'other' })
+  wake.start()
+  if (kind === 'earlier') {
+    expect(h.home.host.sessions.workOrigin(chat)).toBe('continued')
+    read({ ...done, task_id: 'other' })
+  }
+  read({ type: 'stream_event', event: { type: 'message_start' } })
+  expect(h.home.host.sessions.workOrigin(chat)).toBe('unattended')
+  const work = await startWork(h, chat, 'after', { there })
+  event(h.home, chat, ended)
+  expect(await askedFor(h, work)).toEqual(BOTH)
+})
+
+it.each([
+  ['child', 'before'],
+  ['child', 'after'],
+  ['timer', 'before'],
+  ['timer', 'after'],
+] as const)('keeps a %s correction %s a prompt joins the wake', async (cause, order) => {
+  const h = await setUp()
+  const chat = await h.say('Build')
+  await turnsEnded(h.home, chat, 1)
+  await h.say('/cancel')
+  const { sessions } = h.home.host
+  const entries = async () => (await sessions.snapshot(chat)).entries
+  await vi.waitFor(async () => {
+    const thread = await entries()
+    expect(thread.findLastIndex((entry) => entry.kind === 'agent')).toBeGreaterThan(
+      thread.findLastIndex((entry) => entry.kind === 'turn_end'),
+    )
+  }, PATIENT)
+  const { wake, read, command } = openingWake(h, chat)
+  read({
+    type: 'system',
+    subtype: 'background_tasks_changed',
+    tasks: [{ task_id: 'build', task_type: 'local_bash', start_time: Date.now() }],
+  })
+  read({ type: 'system', subtype: 'task_notification', task_id: 'build', status: 'completed' })
+  wake.start()
+  expect(sessions.workOrigin(chat)).toBe('continued')
+  if (order === 'after') wake.join()
+  if (cause === 'child') {
+    read({
+      type: 'user',
+      uuid: 'child',
+      isReplay: true,
+      origin: { kind: 'peer', senderTaskId: 'helper' },
+    })
+  } else read({ ...command, command_uuid: 'timer', wakeup_source: 'schedule_wakeup' })
+  if (order === 'before') wake.join()
+  expect(sessions.workOrigin(chat)).toBe('unattended')
+  event(h.home, chat, { kind: 'agentTurnCause', since: Date.now() })
+  expect(sessions.workOrigin(chat)).toBe('unattended')
+  expect((await entries()).filter((entry) => entry.kind === 'turn_end')).toHaveLength(1)
+  await h.window.request('sessions.cancel', { sessionId: chat })
+  await turnsEnded(h.home, chat, 2)
+  await h.window.untilStatus(chat, 'ready')
+  expect((await entries()).filter((entry) => entry.kind === 'turn_end')).toHaveLength(2)
+  expect(await askedFor(h, await startWork(h, chat, 'joined'))).toEqual(BOTH)
+  await reported(h, chat, 'joined')
+  await h.say('Go on')
+  await h.window.untilStatus(chat, 'ready')
+  expect(await askedFor(h, await startWork(h, chat, 'next'))).toEqual([])
+})
+
+it('asks when a task changes to an unknown cause', async () => {
+  const h = await setUp()
+  const chat = await h.say('Check')
+  await turnsEnded(h.home, chat, 1)
+  event(h.home, chat, { kind: 'agentTurn', phase: 'started', since: Date.now() })
+  expect(h.home.host.sessions.workOrigin(chat)).toBe('continued')
+  event(h.home, chat, { kind: 'agentTurnCause' })
+  expect(await askedFor(h, await startWork(h, chat, 'next'))).toEqual(BOTH)
+  event(h.home, chat, ended)
+})
+
+it('keeps the origin of a message that did not come through the app with the work and report', async () => {
+  const h = await setUp()
+  const chat = await h.say('Check')
+  await turnsEnded(h.home, chat, 1)
+  const work = await startWork(h, chat, 'first', { prompt: '/cancel' })
+  event(h.home, work, { kind: 'heardElsewhere' })
+  expect((await kept(h, work)).origins).toEqual(['unattended', 'unattended', 'unattended'])
+  await tell(h.home, chat, { id: work })
+  expect(await askedFor(h, work, 2)).toEqual(BOTH)
+  expect(await reported(h, chat, 'first')).toBe('unattended')
+  expect(await askedFor(h, await startWork(h, chat, 'next'))).toEqual(BOTH)
+  await reported(h, chat, 'next')
+  await h.say('Go on')
+  expect(await askedFor(h, await startWork(h, chat, 'again'))).toEqual([])
+})
 
 /** The agent of `chat` goes on by itself, as when a command it left running ends. */
 function wake({ host }: TestHost, chat: string): void {
@@ -1250,6 +1573,690 @@ const TURN_OF: Record<string, (host: TestHost, id: string) => Promise<unknown>> 
     })
   },
 }
+
+describe('Full access for local work under Strict permissions', () => {
+  // Role restrictions apply before the shared gate. Only direct user turns can change a Bot
+  // or Routine, and the tools still ask about deletion and changes that weaken security.
+  const decisions = {
+    'settings.change': 'allow',
+    'extension.install': 'allow',
+    'mcp.add': 'allow',
+    'mcp.switch': 'allow',
+    'marketplace.unlist': 'ask',
+    'marketplace.publish': 'ask',
+    'marketplace.publish.public': 'ask',
+    'marketplace.delete': 'ask',
+    'repo.config': 'ask',
+    'workflow.approve': 'ask',
+    'routine.change': 'default',
+    'bot.change': 'default',
+    'project.register': 'allow',
+    'memory.global': 'allow',
+    'browser.upload': 'allow',
+    'device.physical': 'allow',
+    'device.erase': 'ask',
+    'ssh.access': 'allow',
+    'ssh.access.production': 'allow',
+    'ssh.exec': 'allow',
+    'ssh.exec.risky': 'ask',
+  } satisfies Record<GateAction, GateDecision>
+
+  async function surfaces({ host, sent, project }: TestHost, sessionId: string) {
+    const { deps } = host.artifactService as unknown as { deps: ArtifactServiceDeps }
+    const { computer } = host as unknown as { computer: { deps: ComputerUseDeps } }
+    const callId = sent.length + 1
+    const call = host.browserCall({
+      callId,
+      sessionId,
+      tool: 'browser_navigate',
+      args: { url: 'https://example.com/' },
+      projectPath: project,
+    })
+    const message = sent.findLast(
+      (item) => item.type === 'host:browser-call' && item.callId === callId,
+    )
+    host.browserResult(callId, undefined, { code: 'unavailable', message: 'Test' })
+    await call
+    if (message?.type !== 'host:browser-call') throw new Error('Missing browser call')
+    return {
+      apps: computer.deps.allowAppsDirectly!(sessionId),
+      tabs: deps.browserAccess!.fullAccess(sessionId),
+      devices: deps.devices!.fullAccess!(sessionId),
+      terminals: deps.terminals!.accessOf(sessionId).fullAccess,
+      strictOrigins: message.strictOrigins,
+    }
+  }
+
+  async function strictHost() {
+    const h = await setUp({ modes: FULL_ACCESS, surfaces: true })
+    const { host } = h.home
+    const { settings } = host as unknown as { settings: { strictPermissions: boolean } }
+    settings.strictPermissions = true
+    return h
+  }
+
+  it.each([
+    ['bot_work', 'continued', true, true, true],
+    ['routine', 'routine', false, false, true],
+    ['user', 'continued', false, false, false],
+    ['bot_main', 'report', true, false, false],
+  ] as const)(
+    'checks every gate and surface for %s',
+    async (origin, source, projects, refusesSetup, refusesSsh) => {
+      const h = await strictHost()
+      const { sessions } = h.home.host
+      let id: string
+      if (origin === 'bot_work') {
+        id = await startWork(h, await h.say('Check'), 'local', { prompt: '/cancel' })
+      } else if (origin === 'routine') {
+        id = await runNow(h, (await addRoutine(h)).id)
+        await turnsEnded(h.home, id, 1)
+        await sessions.setConfigOption(id, 'mode', FULL_ACCESS)
+      } else if (origin === 'user') {
+        const starter = await ownSession(h.home, h.window)
+        const part = { agent: 'fake-agent', title: 'Child', prompt: 'Look', report: false }
+        id = (await callTool(h.home, starter, 'start_session', part)).id as string
+        await turnsEnded(h.home, id, 1)
+        await sessions.setConfigOption(id, 'mode', FULL_ACCESS)
+      } else {
+        id = await h.say('Check')
+        await turnsEnded(h.home, id, 1)
+        await sessions.setConfigOption(id, 'mode', FULL_ACCESS)
+        const content = [{ type: 'text' as const, text: '/cancel' }]
+        await sessions.queue(id, content, undefined, undefined, undefined, {
+          kettu: true,
+          source: 'own_report',
+        })
+        await expect.poll(() => sessions.workOrigin(id), PATIENT).toBe('report')
+      }
+      expect(sessions.sessionOrigin(id)).toBe(origin)
+      expect(sessions.surfaceAccessOf(id).fullAccess).toBe(true)
+      expect(sessions.workOrigin(id)).toBe(source)
+      expect(sessions.actsForUser(id)).toBe(false)
+      expect(sessions.isSessionFullAccess(id)).toBe(false)
+      expect(sessions.directConfigAccess(id)).toBe(false)
+      const role = { origin, isDerived: sessions.isSubOrDerivedSession(id) }
+      for (const tool of ['register_project', 'unregister_project']) {
+        expect(isBotToolAllowedForRole(tool, role)).toBe(projects)
+      }
+      expect(sessions.isBotWork(id)).toBe(refusesSetup)
+      expect(sessions.sshSessionMode(id).unattended).toBe(refusesSsh)
+      for (const action of Object.keys(decisions) as GateAction[]) {
+        expect.soft(sessions.gate(id, action), action).toBe(decisions[action])
+      }
+      expect(await surfaces(h.home, id)).toEqual({
+        apps: true,
+        tabs: true,
+        devices: true,
+        terminals: true,
+        strictOrigins: false,
+      })
+    },
+  )
+
+  it('keeps all five surfaces gated for plugins and the sessions they start', async () => {
+    const h = await strictHost()
+    const { sessions } = h.home.host
+    const id = await sessions.steering.start('plugin-ext', {
+      agentId: 'fake-agent',
+      projectPath: h.home.project,
+      title: 'Check',
+      prompt: 'Check',
+    })
+    await turnsEnded(h.home, id, 1)
+    await sessions.setConfigOption(id, 'mode', FULL_ACCESS)
+    expect(sessions.surfaceAccessOf(id).fullAccess).toBe(true)
+    expect(sessions.workOrigin(id)).toBe('unattended')
+    const gated = {
+      apps: false,
+      tabs: false,
+      devices: false,
+      terminals: false,
+      strictOrigins: true,
+    }
+    expect(await surfaces(h.home, id)).toEqual(gated)
+    // Exercise the caller checks independently of the absence of a session record.
+    vi.spyOn(sessions, 'accessTier').mockReturnValue('full')
+    expect(await surfaces(h.home, pluginCallerId('plugin-ext', 1))).toEqual(gated)
+    // Four surfaces have a separate external caller check.
+    expect(await surfaces(h.home, EXTERNAL_MCP_STARTER)).toMatchObject({
+      tabs: false,
+      devices: false,
+      terminals: false,
+      strictOrigins: true,
+    })
+  })
+
+  it('pauses automatic access during a Bot report', async () => {
+    const h = await strictHost()
+    const { sessions } = h.home.host
+    const id = await h.say('Check')
+    await turnsEnded(h.home, id, 1)
+    await sessions.setConfigOption(id, 'mode', FULL_ACCESS)
+    await sessions.queue(id, [{ type: 'text', text: '/cancel' }], undefined, undefined, undefined, {
+      kettu: true,
+      source: 'own_report',
+    })
+    await expect.poll(() => sessions.workOrigin(id), PATIENT).toBe('report')
+    expect(sessions.accessTier(id)).toBe('full')
+    await h.window.request('bots.setPaused', { botId: h.botId, paused: true })
+    expect(sessions.accessTier(id)).toBe('ask')
+  })
+
+  it('checks a new project grant at registration even when the work keeps Full access', async () => {
+    const h = await setUp()
+    const { bots, sessions } = h.home.host
+    const id = await startWork(h, await h.say('Check'), 'local', { prompt: '/cancel' })
+    const folder = await tempFolder('kettu-register-')
+    const apply = bots.applyTargetAccessGrant.bind(bots)
+    vi.spyOn(bots, 'applyTargetAccessGrant').mockImplementationOnce(async (params) => {
+      const local = path.join(h.home.dir, 'local')
+      const grant = { kind: 'project', hostId: null, path: local, level: 'full' } as const
+      await h.window.request('bots.update', { botId: h.botId, changes: { grants: [grant] } })
+      expect(sessions.gatePasses(id, 'project.register')).toBe(true)
+      expect(sessions.gatePasses(id, 'bot.change')).toBe(false)
+      return apply(params)
+    })
+    const project = { path: folder, level: 'full', reason: 'Check the project' }
+    expect(await change(h, id, 'register_project', project)).toBe('asked')
+    expect(
+      await bots.inspectRegisterProject({ ...project, botId: h.botId, level: 'full' }),
+    ).toMatchObject({
+      kind: 'ask',
+      grants: true,
+    })
+  })
+
+  it('asks before removing a project grant but allows a sidebar change alone', async () => {
+    const h = await setUp()
+    const { sessions } = h.home.host
+    const id = await startWork(h, await h.say('Check'), 'local', { prompt: '/cancel' })
+    const other = await addProject(h.home, h.window, 'other')
+    const grants = [path.join(h.home.dir, 'local'), other].map((folder) => ({
+      kind: 'project' as const,
+      hostId: null,
+      path: folder,
+      level: 'full' as const,
+    }))
+    await h.window.request('bots.update', { botId: h.botId, changes: { grants } })
+    expect(sessions.gatePasses(id, 'project.register')).toBe(true)
+    expect(sessions.gatePasses(id, 'bot.change')).toBe(false)
+    const project = { path: other, reason: 'Remove from sidebar' }
+    expect(await change(h, id, 'unregister_project', project)).toBe('asked')
+    const keep = { ...project, cleanupGrants: false }
+    expect(await change(h, id, 'unregister_project', keep)).toBe('done')
+  })
+
+  it('leaves the project untouched when access is revoked during inspection', async () => {
+    const h = await setUp()
+    const { bots, sessions } = h.home.host
+    const id = await startWork(h, await h.say('Check'), 'local', { prompt: '/cancel' })
+    const folder = await tempFolder('kettu-register-')
+    const inspect = bots.inspectRegisterProject.bind(bots)
+    const apply = vi.spyOn(bots, 'applyTargetAccessGrant')
+    vi.spyOn(bots, 'inspectRegisterProject').mockImplementationOnce(async (params) => {
+      const result = await inspect(params)
+      expect(result).toMatchObject({ kind: 'ask', grants: false })
+      expect(sessions.gatePasses(id, 'project.register')).toBe(true)
+      await h.window.request('bots.update', { botId: h.botId, changes: { grants: [] } })
+      return result
+    })
+    const project = { path: folder, level: 'full', reason: 'Check the project' }
+    expect(await change(h, id, 'register_project', project)).toBe('asked')
+    expect(apply).not.toHaveBeenCalled()
+  })
+
+  it.each(['lowered', 'revoked', 'paused'])('checks the grant again when %s', async (change) => {
+    const h = await setUp()
+    const { sessions } = h.home.host
+    const id = await startWork(h, await h.say('Check'), 'local', { prompt: '/cancel' })
+    const check = () => sessions.gatePasses(id, 'browser.upload')
+    const held = heldSinceCall(check)
+    expect(held()).toBe(true)
+    const botId = h.botId
+    if (change === 'paused') await h.window.request('bots.setPaused', { botId, paused: true })
+    else {
+      const grant = { kind: 'computer', hostId: null, level: 'commands' } as const
+      const changes = { grants: change === 'lowered' ? [grant] : [] }
+      await h.window.request('bots.update', { botId, changes })
+    }
+    expect(held()).toBe(false)
+    expect(sessions.accessTier(id)).toBe('ask')
+  })
+})
+
+describe('the grant for app confirmations on another computer', () => {
+  async function remoteWork() {
+    const h = await setUp({ surfaces: true })
+    const { host } = h.far
+    const { sessions } = host
+    const { settings } = host as unknown as { settings: { strictPermissions: boolean } }
+    settings.strictPermissions = true
+    const id = await startWork(h, await h.say('Check'), 'remote', {
+      there: true,
+      prompt: '/cancel',
+    })
+    const answer = vi.spyOn(sessions, 'botWorkFullAccess')
+    const entries = async () => (await sessions.snapshot(id)).entries
+    const write = async (title: string) => {
+      const entry = { layer: 'global', title, description: 'When to use it', body: 'A note.' }
+      await callTool(h.far, id, 'remember', entry)
+      return (await entries()).findLast((item) => item.kind === 'memory' && item.title === title)
+    }
+    return { ...h, id, host, sessions, answer, entries, write }
+  }
+
+  it('writes global memory directly and records each write with just one check', async () => {
+    const h = await remoteWork()
+    for (const title of ['One', 'Two']) {
+      expect(await h.write(title)).toMatchObject({ status: 'written', layer: 'global' })
+    }
+    expect(h.answer).toHaveBeenCalledExactlyOnceWith(h.id, expect.any(String), true, HOME)
+  })
+
+  it('adds a library MCP server without a waiting card and records the addition', async () => {
+    const h = await remoteWork()
+    const args = { config: 'node example-server.js', everyone: true }
+    const { deps } = h.host.artifactService as unknown as { deps: ArtifactServiceDeps }
+    const mcp = deps.mcp as unknown as { deps: McpToolsDeps }
+    const put = vi.spyOn(mcp.deps, 'put').mockResolvedValue()
+    vi.spyOn(mcp.deps, 'check').mockResolvedValue({ state: 'checking' })
+    expect(await callTool(h.far, h.id, 'add_mcp_server', args)).toMatchObject({ done: true })
+    expect(put).toHaveBeenCalledOnce()
+    expect(await h.entries()).toContainEqual(
+      expect.objectContaining({ kind: 'mcp_change', action: 'add', outcome: { kind: 'done' } }),
+    )
+  })
+
+  it('records a browser upload after refreshing a check that expired during preparation', async () => {
+    const h = await remoteWork()
+    const upload = {
+      id: 'upload-1',
+      site: 'example.com',
+      url: 'https://example.com/upload',
+      files: [{ path: '/repo/report.pdf', name: 'report.pdf', size: 123 }],
+    }
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(100)
+    const browser = vi.spyOn(h.host, 'browserCall').mockImplementation(async (request) => {
+      if (request.allowUpload === upload.id) {
+        const value = { files: upload.files, url: upload.url, title: 'Example', snapshot: '' }
+        return { result: { text: 'Uploaded', value } }
+      }
+      clock.mockReturnValue(15_100)
+      return { error: { code: 'needs_allow', message: 'Confirm upload', upload } }
+    })
+    try {
+      const input = { ref: 'e1', paths: [upload.files[0]!.path] }
+      await callTool(h.far, h.id, 'browser_upload_file', input)
+      expect(browser).toHaveBeenCalledTimes(2)
+      expect(h.answer).toHaveBeenCalledTimes(2)
+      expect(await h.entries()).toContainEqual(
+        expect.objectContaining({ kind: 'control_note', surface: 'browser', event: 'used' }),
+      )
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it('opens a physical device and records its use without asking', async () => {
+    const h = await remoteWork()
+    const phone = { id: 'phone', name: 'Phone', kind: 'physical' }
+    const call = vi.spyOn(h.host, 'deviceCall').mockImplementation(async () => ({
+      result: { text: 'Ready', value: { devices: [phone] } },
+    }))
+    await callTool(h.far, h.id, 'device_open', { deviceId: phone.id })
+    expect(call).toHaveBeenCalledWith(expect.objectContaining({ kind: 'open' }))
+    expect(await h.entries()).toContainEqual(
+      expect.objectContaining({ kind: 'control_note', surface: 'device', event: 'used' }),
+    )
+  })
+
+  function mockSurface(
+    h: Awaited<ReturnType<typeof remoteWork>>,
+    surface: 'phone' | 'app',
+    decision: 'session' | 'deny',
+  ) {
+    const acted = vi.fn()
+    const asked = vi.fn()
+    if (surface === 'phone') {
+      const phone = { id: 'phone', name: 'Phone', kind: 'physical' }
+      vi.spyOn(h.host, 'deviceCall').mockImplementation(async (call) => {
+        if (call.kind === 'open') acted()
+        return { result: { text: 'Ready', value: { devices: [phone] } } }
+      })
+      vi.spyOn(h.sessions, 'deviceAccessAsked').mockImplementation(async () => {
+        asked()
+        return decision
+      })
+      const use = () => callTool(h.far, h.id, 'device_open', { deviceId: phone.id })
+      return { use, acted, asked }
+    }
+    const { computer } = h.host as unknown as {
+      computer: { deps: ComputerUseDeps; answer(id: number, decision: 'session' | 'deny'): boolean }
+    }
+    const { deps } = computer
+    const app = { pid: 891234, name: 'Editor', bundle_id: 'example.editor' }
+    Object.assign(deps.settings(), { enabled: true, pauseOnUse: false, allowedApps: [] })
+    deps.permissions = async () => ({ accessibility: true, screenRecording: true })
+    deps.driver = {
+      call: async (tool) => {
+        if (tool === 'click') acted()
+        return { content: [], structuredContent: { apps: [app] } }
+      },
+      stop: async () => {},
+    }
+    deps.asked = (_sessionId, id) => {
+      asked()
+      computer.answer(id, decision)
+    }
+    deps.settled = () => {}
+    const args = { pid: app.pid, window_id: 1, x: 5, y: 5 }
+    const use = () => callTool(h.far, h.id, 'computer_click', args)
+    return { use, acted, asked }
+  }
+
+  for (const surface of ['phone', 'app'] as const) {
+    it.each(['expired', 'disconnected', 'revoked'] as const)(
+      `checks the same ${surface} again when remote access is %s`,
+      async (change) => {
+        const h = await remoteWork()
+        const decision = change === 'disconnected' ? 'session' : 'deny'
+        const { use, acted, asked } = mockSurface(h, surface, decision)
+        const clock = vi.spyOn(performance, 'now').mockReturnValue(100)
+        try {
+          await use()
+          expect(h.answer).toHaveBeenCalledExactlyOnceWith(h.id, expect.any(String), true, HOME)
+          expect(acted).toHaveBeenCalledOnce()
+          expect(asked).not.toHaveBeenCalled()
+          if (change === 'disconnected') {
+            h.ports.far.disconnect()
+            await use()
+            expect(asked).toHaveBeenCalledOnce()
+            // Only the user's explicit session approval covers the next operation.
+            await use()
+            expect(asked).toHaveBeenCalledOnce()
+            expect(acted).toHaveBeenCalledTimes(3)
+            expect(h.answer).toHaveBeenCalledOnce()
+            return
+          }
+          if (change === 'revoked') {
+            await h.window.request('bots.update', { botId: h.botId, changes: { grants: [] } })
+          } else {
+            vi.spyOn(h.home.host, 'botRemoteEvent').mockImplementation(() => {})
+          }
+          clock.mockReturnValue(15_100)
+          await expect(use()).rejects.toThrow()
+          expect(asked).toHaveBeenCalledOnce()
+          expect(acted).toHaveBeenCalledOnce()
+          if (change === 'revoked') {
+            expect(h.answer).toHaveBeenLastCalledWith(h.id, expect.any(String), false, HOME)
+          } else {
+            expect(h.answer).toHaveBeenCalledOnce()
+          }
+        } finally {
+          clock.mockRestore()
+        }
+      },
+    )
+  }
+
+  it.each(['lowered', 'revoked', 'paused'])(
+    'asks when the grant is %s before the reply',
+    async (change) => {
+      const h = await remoteWork()
+      const { botId } = h
+      const send = h.home.host.botRemoteEvent.bind(h.home.host)
+      const check = Promise.withResolvers<Parameters<typeof send>[0]>()
+      vi.spyOn(h.home.host, 'botRemoteEvent').mockImplementation((event) => {
+        if (event.kind === 'session_update' && event.grantCheck) check.resolve(event)
+        else send(event)
+      })
+      const writing = h.write('One')
+      const event = await check.promise
+      if (change === 'paused') await h.window.request('bots.setPaused', { botId, paused: true })
+      else {
+        const grant = { kind: 'computer', hostId: FAR, level: 'commands' } as const
+        const changes = { grants: change === 'lowered' ? [grant] : [] }
+        await h.window.request('bots.update', { botId, changes })
+      }
+      send(event)
+      expect(await writing).toMatchObject({ status: 'proposed' })
+      expect(h.answer).toHaveBeenCalledExactlyOnceWith(h.id, expect.any(String), false, HOME)
+    },
+  )
+
+  it('accepts only the paired home and its pending check id', async () => {
+    const h = await remoteWork()
+    vi.spyOn(h.home.host, 'botRemoteEvent').mockImplementation(() => {})
+    const writing = h.write('One')
+    const id = await vi.waitFor(() => {
+      const check = h.sessions.summary(h.id).botGrantCheck
+      if (!check) throw new Error('Waiting for the check')
+      return check
+    }, PATIENT)
+    const payload = { sessionId: h.id, id, holds: true }
+    const other = h.far.connect({ id: 'c'.repeat(32), name: 'Other' })
+    for (const port of [h.farWindow, other]) {
+      await expect(port.request('sessions.botWorkFullAccess', payload)).rejects.toMatchObject({
+        code: 'forbidden',
+      })
+    }
+    const invalid = { ...payload, holds: 1 as unknown as boolean }
+    await expect(h.ports.far.request('sessions.botWorkFullAccess', invalid)).rejects.toMatchObject({
+      code: 'invalid_params',
+    })
+    await h.ports.far.request('sessions.botWorkFullAccess', { ...payload, id: 'different' })
+    expect(h.sessions.summary(h.id).botGrantCheck).toBe(id)
+    await h.ports.far.request('sessions.botWorkFullAccess', { ...payload, holds: false })
+    expect(await writing).toMatchObject({ status: 'proposed' })
+  })
+
+  it('joins the least trusted origin before answering each distinct check once', async () => {
+    const h = await remoteWork()
+    const event = botRemoteSessionUpdateEvent(FAR, h.sessions.summary(h.id))
+    const first = { ...event, received: 'outside' as const, grantCheck: 'first' }
+    const second = { ...event, grantCheck: 'second' }
+    const send = (update: typeof event) => h.home.host.bots.onRemoteEvent(update)
+    await Promise.all([send(first), send(first), send(second), send(second)])
+    await vi.waitFor(() => expect(h.answer).toHaveBeenCalledTimes(2), PATIENT)
+    expect(h.answer).toHaveBeenCalledWith(h.id, 'first', false, HOME)
+    expect(h.answer).toHaveBeenCalledWith(h.id, 'second', false, HOME)
+  })
+
+  it('does not answer yes when another caller has asked for this work', async () => {
+    const h = await remoteWork()
+    const { requests } = h.home.host.bots as unknown as { requests: Map<string, BotRequest> }
+    const request = [...requests.values()].find((item) => item.sessionId === h.id)!
+    request.askedByOthers = true
+    expect(await h.write('One')).toMatchObject({ status: 'proposed' })
+    expect(h.answer).toHaveBeenCalledWith(h.id, expect.any(String), false, HOME)
+  })
+
+  it('keeps the usual card when an older worker sends no check', async () => {
+    const h = await remoteWork()
+    const { deps } = h.host.artifactService as unknown as { deps: ArtifactServiceDeps }
+    delete deps.withHomeGrant
+    expect(await h.write('Legacy')).toMatchObject({ status: 'proposed' })
+    expect(h.answer).not.toHaveBeenCalled()
+  })
+
+  it('asks once per turn when an older home ignores the check', async () => {
+    const h = await remoteWork()
+    const send = h.home.host.botRemoteEvent.bind(h.home.host)
+    const checks = new Set<string>()
+    vi.spyOn(h.home.host, 'botRemoteEvent').mockImplementation((event) => {
+      if (event.kind === 'session_update' && event.grantCheck) {
+        checks.add(event.grantCheck)
+        delete event.grantCheck
+      }
+      send(event)
+    })
+    expect(await h.write('One')).toMatchObject({ status: 'proposed' })
+    expect(await h.write('Two')).toMatchObject({ status: 'proposed' })
+    expect(checks.size).toBe(1)
+    expect(h.answer).not.toHaveBeenCalled()
+  })
+
+  it('does not send a check while the home is disconnected', async () => {
+    const h = await remoteWork()
+    h.ports.far.disconnect()
+    const send = vi.spyOn(h.sessions, 'summary')
+    expect(await h.write('Offline')).toMatchObject({ status: 'proposed' })
+    expect(send.mock.results.some((result) => result.value?.botGrantCheck)).toBe(false)
+    expect(h.answer).not.toHaveBeenCalled()
+  })
+
+  it('uses the original deadline if the grant is revoked just after a yes', async () => {
+    const h = await remoteWork()
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(100)
+    try {
+      expect(await h.write('First')).toMatchObject({ status: 'written' })
+      await h.window.request('bots.update', { botId: h.botId, changes: { grants: [] } })
+      clock.mockReturnValue(15_099)
+      expect(await h.write('Second')).toMatchObject({ status: 'written' })
+      expect(h.answer).toHaveBeenCalledOnce()
+      clock.mockReturnValue(15_100)
+      expect(await h.write('Third')).toMatchObject({ status: 'proposed' })
+      expect(h.answer).toHaveBeenLastCalledWith(h.id, expect.any(String), false, HOME)
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  // These tools require a different role or a local Bot before they reach the app gate.
+  it.each(['settings.change', 'extension.install', 'project.register'] as const)(
+    'checks the current grant for %s without widening other gates',
+    async (action) => {
+      const { sessions, id } = await remoteWork()
+      await sessions.withHomeGrant(id, true, async () => {
+        expect(sessions.gate(id, action)).toBe('allow')
+        expect(sessions.actsForUser(id)).toBe(false)
+        expect(sessions.gate(id, 'bot.change')).toBe('default')
+        expect(sessions.gate(id, 'routine.change')).toBe('default')
+        expect(sessions.gate(id, 'marketplace.publish')).toBe('ask')
+        expect(sessions.gate(id, 'marketplace.delete')).toBe('ask')
+        expect(sessions.gate(id, 'device.erase')).toBe('ask')
+      })
+    },
+  )
+})
+
+describe('a child session of work a Bot sent out', () => {
+  async function start(there = false) {
+    const h = await setUp()
+    const chat = await h.say('Check the project')
+    const host = there ? h.far : h.home
+    // Start the child while home still tracks the remote work. Once the first turn ends
+    // without any pending work, home stops answering requests for the finished job.
+    const started = Promise.withResolvers<void>()
+    if (there) {
+      const { sessions } = host.host
+      const requests = sessions.requests.bind(sessions)
+      vi.spyOn(sessions, 'requests').mockImplementationOnce(async (...args) => {
+        await started.promise
+        return requests(...args)
+      })
+    }
+    const work = await startWork(h, chat, 'project', { there })
+    if (!there) expect(await askedFor(h, work)).toEqual([])
+    const child = async (report: boolean) => {
+      const part = { agent: 'fake-agent', title: 'Part', prompt: 'Look', report }
+      const { id } = await callTool(host, work, 'start_session', part)
+      await turnsEnded(host, id as string, 1)
+      return id as string
+    }
+    return { h, work, host, child, sessions: host.host.sessions, resume: started.resolve }
+  }
+
+  it.each([false, true])(
+    'keeps Full access on the completion report (remote work: %s)',
+    async (there) => {
+      const { h, work, host, child, sessions, resume } = await start(there)
+      // The remote worker has no local Bot ledger. Exercise a known origin at the session
+      // boundary, and the unknown origin of a tool call separately.
+      const id = there
+        ? await sessions.startFromTool(work, {
+            agentId: 'fake-agent',
+            prompt: 'Check',
+            options: {},
+            report: true,
+            turnOrigin: sessions.workOrigin(work)!,
+          })
+        : await child(true)
+      resume()
+      const asked = await askedFor(h, work, 2)
+      const { entries } = await host.host.sessions.snapshot(work)
+      expect(
+        entries.some(
+          (entry) => entry.kind === 'user' && entry.from?.sessionId === id && entry.from.ended,
+        ),
+      ).toBe(true)
+      expect([sessions.workOrigin(work), sessions.workReceived(work)]).toEqual([
+        'continued',
+        'continued',
+      ])
+      expect(asked).toEqual([])
+      expect(sessions.accessTier(work)).toBe(there ? 'ask' : 'full')
+    },
+  )
+
+  it('keeps an unknown remote origin out of Full access', async () => {
+    const { h, work, child, sessions, host, resume } = await start(true)
+    expect(host.host.bots.originOf(work)).toBeUndefined()
+    const id = await child(true)
+    resume()
+    expect(sessions.workOrigin(id)).toBeUndefined()
+    expect(await askedFor(h, work, 2)).toEqual(BOTH)
+    expect(sessions.workReceived(work)).toBeUndefined()
+    expect(sessions.accessTier(work)).toBe('ask')
+  })
+
+  it.each(Object.keys(TURN_OF))('asks after a child heard from %s', async (who) => {
+    const { h, work, host, child, sessions } = await start()
+    const id = await child(false)
+    if (who === 'someone outside') {
+      await hearFromOutside(host, id, 'Check', 'full')
+      await turnsEnded(host, id, 2)
+    } else await TURN_OF[who]!(host, id)
+    await tell(host, work, { id, report: true })
+    expect(await askedFor(h, work, 2)).toEqual(BOTH)
+    expect(sessions.workReceived(work)).toBe('unattended')
+    expect(sessions.accessTier(work)).toBe('ask')
+  })
+
+  it('asks when the child writes a message of its own', async () => {
+    const { h, work, host, child, sessions } = await start()
+    const id = await child(false)
+    await expect(tell(host, id, { id: work, now: false })).rejects.toThrow('can message only')
+    // Even if a child message reaches the session, it is not a completion report.
+    const from: FromSession = {
+      sessionId: id,
+      title: 'Part',
+      report: false,
+      turnOrigin: 'continued',
+    }
+    await sessions.sendFromTool(work, 'Go on', from, false)
+    expect(await askedFor(h, work, 2)).toEqual(BOTH)
+    expect(sessions.workReceived(work)).toBe('continued')
+    expect(sessions.accessTier(work)).toBe('ask')
+  })
+
+  it('does not raise a lower Bot turn on a completion report', async () => {
+    const { h, work, child, sessions } = await start()
+    const from: FromSession = {
+      sessionId: 'other',
+      title: 'Other',
+      report: false,
+      turnOrigin: 'routine',
+      bot: { id: h.botId, name: 'Dev', level: 'commands' },
+    }
+    await sessions.sendFromTool(work, 'Check again', from, false)
+    expect(await askedFor(h, work, 2)).toEqual(BOTH)
+    await child(true)
+    expect(await askedFor(h, work, 3)).toEqual(BOTH)
+    expect(sessions.accessTier(work)).toBe('ask')
+  })
+})
 
 it.each(Object.keys(TURN_OF))(
   "asks from a turn of %s on, also after a report of the user's own work, until they write",
@@ -1560,6 +2567,8 @@ it('asks after a crash about what a turn from outside goes on to send out', asyn
     expect(last('agent')).toBeGreaterThan(last('user'))
   }, PATIENT)
   const left = path.join(await tempFolder('kettu-origin-left-'), 'data')
+  // Let the running-session snapshot finish its atomic rename before copying the directory.
+  await h.home.host.sessions.flush()
   await promisify(execFile)('cp', ['-R', h.home.dir, left])
 
   const home = await h.startHome(left)

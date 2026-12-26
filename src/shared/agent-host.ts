@@ -290,6 +290,8 @@ export type { SessionBrowserTab } from './browser'
 import type { ComputerAppDecision } from './computer-use'
 import type { ControlOutcome, SurfaceAccessDecision } from './control'
 import type { ContextBreakdown, ContextEstimates } from './context'
+import type { DamagedRecordsNotice } from './damaged-records'
+export { DAMAGED_LISTS, type DamagedRecordsNotice } from './damaged-records'
 import type { TextEncoding } from './text-encoding'
 import type {
   DeviceFileContent,
@@ -1841,15 +1843,6 @@ export interface ReturnedMessage {
   content: UserContent[]
 }
 
-/** yuyu: a file of the host that did not all read, and where it is kept as it was. */
-export interface DamagedRecordsNotice {
-  kind: 'sessions' | 'bot-requests' | 'bot-handoffs'
-  /** How many records did not read, or null when the file gave nothing at all. */
-  count: number | null
-  /** The copy's path on the host's computer. */
-  backup: string
-}
-
 /** One of a session's pull requests for its sidebar row; `state` null until gh has answered. */
 export interface SessionPullRequest {
   url: string
@@ -1965,6 +1958,8 @@ export interface SessionSummary {
   // The least trusted of all that a Bot's work session for another computer ever received, by which
   // that computer tells whether the work is the user's own; absent when unknown and otherwise
   botReceived?: TurnOrigin
+  // Pending check of the Bot's grant on its home computer. Never persisted.
+  botGrantCheck?: string
   // Set once the user looked at a Bot's work session after its last change
   botSeen?: true
   // Set when a restart, update or crash cut off a running turn; absent from older hosts
@@ -3651,7 +3646,13 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   'bots.memoryProposals': { params: { botId: string }; result: BotMemoryProposal[] }
   /** Answers a proposed Bot memory from the Bot's panel, as its card in the thread would. */
   'bots.answerMemoryProposal': {
-    params: { botId: string; sessionId: string; entryId: string; decision: MemoryDecision }
+    params: {
+      botId: string
+      sessionId: string
+      entryId: string
+      decision: MemoryDecision
+      digest?: string
+    }
     result: void
   }
   // Automatic Open Graph / meta preview for an ordinary public web link in a reply.
@@ -4096,18 +4097,18 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   // of LOAD_LEASE_MS ends; asking again renews it. The host reads its load only while watched.
   'host.load.watch': { params: void; result: HostLoadWatch }
   'host.load.unwatch': { params: void; result: void }
-  // yuyu: whether the host's computer is short of memory or disk space, then `host.shortage` while
-  // it is and once it no longer is, until the watch's lease of SHORTAGE_LEASE_MS ends; asking again
-  // renews it. With `list` the news names what uses the most.
+  // yuyu: renews SHORTAGE_LEASE_MS for memory and disk updates. Set `list` for top consumers.
   'host.shortage.watch': { params: { list: boolean }; result: HostShortageAnswer }
   'host.shortage.unwatch': { params: void; result: void }
-  // yuyu: stops one row of that list; a row that is not the app's own only once `confirmed`
   'host.shortage.stop': {
-    params: { id: string; confirmed: boolean }
+    params: { id: string; confirmed: boolean } // yuyu: confirm rows the app did not start.
     result: ShortageStopResult
   }
   // yuyu: the files that did not all read since the last time anyone asked, each told once
-  'host.takeDamagedRecords': { params: void; result: DamagedRecordsNotice[] }
+  'host.takeDamagedRecords': {
+    params: void | { kinds: readonly string[] }
+    result: DamagedRecordsNotice[]
+  }
   // yuyu: unreadable records or backup copies currently pausing auto-archive on this host
   'sessions.idleArchivePause': { params: void; result: IdleArchivePause }
   // Stops one background task of the session, as the session board's Stop does.
@@ -4371,6 +4372,10 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   /** Permanently deletes a local Bot work session without bypassing user read-only guards for regular callers. */
   'sessions.deleteBotWork': {
     params: { sessionId: string }
+    result: void
+  }
+  'sessions.botWorkFullAccess': {
+    params: { sessionId: string; id: string; holds: boolean }
     result: void
   }
   /** The delivery of a Bot work session another computer started: read, answered or cleaned up there. */
@@ -5281,6 +5286,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
       registerProject?: boolean
       /** When true with `allow_permanent` on an unregister-project card, unregisters the selected sidebar projects. */
       unregisterProject?: boolean
+      grantRevision?: number
       shown?: ShownPart[]
     }
     result: void
@@ -5974,6 +5980,7 @@ export const HOST_METHODS = [
   'sessions.toolRespondPermission',
   'sessions.copyBotWork',
   'sessions.deleteBotWork',
+  'sessions.botWorkFullAccess',
   'sessions.botWorkDelivery',
   'sessions.dispatchRemote',
   'sessions.context',
@@ -6467,7 +6474,6 @@ export interface SessionListDelta {
 export type SessionViewer = { kind: 'host' } | { kind: 'device'; id: string; name: string }
 
 export type HostAppIssue = 'suspended' | 'unresponsive'
-
 export type HostEvent =
   | { type: 'session.patches'; batch: PatchBatch }
   | { type: 'sessions.importProgress'; id: string; done: number }
@@ -6560,10 +6566,8 @@ export type HostEvent =
   | { type: 'idleArchive.changed'; pause: IdleArchivePause } // yuyu: ours
   // To a port watching the host's load: the reading.
   | { type: 'host.load'; load: HostLoad }
-  // Paired devices hear about a stalled desktop app and its recovery, even without a watch.
-  | { type: 'host.app'; issue: HostAppIssue | null }
-  // yuyu: to a port watching for a shortage; null once there is room again
-  | ({ type: 'host.shortage' } & HostShortageState)
+  | { type: 'host.app'; issue: HostAppIssue | null } // Paired devices, even without a watch.
+  | ({ type: 'host.shortage' } & HostShortageState) // yuyu: watchers get null on recovery.
   | { type: 'artifacts.changed' } // the list changed; a page showing it reads again
   | { type: 'artifacts.version'; id: string; version: number }
   // To every port: the owner's seen version of the artifact moved, as `artifacts.seen` recorded it.

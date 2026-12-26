@@ -7,6 +7,7 @@ import {
   botRoutineLevel,
   botRoutinePermissionAllowed,
   botTargetAccessMigrationLevel,
+  botTargetAccessReceipt,
   botTargetAccessRegisterOutcome,
   botTurnLevel,
   botWorkExecutionLevel,
@@ -340,6 +341,37 @@ describe('Bot grant levels', () => {
       raisesLevel: false,
       inheritedByComputer: false,
     })
+  })
+})
+
+describe('project access receipts from older hosts', () => {
+  const outcome = {
+    decision: 'allow_permanent' as const,
+    projectMode: 'selected_projects' as const,
+    projectPaths: ['/project'],
+    level: 'read' as const,
+  }
+
+  it.each([true, false])(
+    'leaves an unchecked folder level unknown on a project receipt (registration: %s)',
+    (register) => {
+      const card = {
+        ...(register ? { registerProjectOnly: true as const } : {}),
+        existingFolderGrantLevel: 'write' as const,
+      }
+      expect(botTargetAccessReceipt(card, outcome).level).toBeNull()
+      expect(botTargetAccessReceipt({ ...card, grantsChecked: true }, outcome).level).toBe('read')
+      const full = { ...card, existingFolderGrantLevel: 'full' as const }
+      const both = { ...card, existingComputerGrantLevel: 'commands' as const }
+      expect(botTargetAccessReceipt(full, outcome).level).toBe('full')
+      expect(botTargetAccessReceipt(both, outcome).level).toBe('commands')
+    },
+  )
+
+  it('keeps the recorded level for a folder that was not registered', () => {
+    const card = { requestedFolder: true, existingFolderGrantLevel: 'write' as const }
+    expect(botTargetAccessReceipt(card, outcome).level).toBe('read')
+    expect(botTargetAccessReceipt(card, { ...outcome, promotedProject: true }).level).toBeNull()
   })
 })
 
