@@ -12,7 +12,8 @@ struct RemoteDesktopView: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @AppStorage("remoteDesktop.touchMode") private var touchMode = RemoteDesktopTouchMode.platformDefault
   @AppStorage("remoteDesktop.pointerSpeed") private var pointerSpeed = 1.0
-  @AppStorage("remoteDesktop.mouseButtons") private var showsMouseKeys = true
+  @AppStorage(RemoteDesktopMouseKeysPreference.pointerKey) private var showsPointerMouseKeys = true
+  @AppStorage(RemoteDesktopMouseKeysPreference.touchKey) private var showsTouchMouseKeys = false
   @AppStorage("remoteDesktop.latency") private var showsLatency = true
   @State private var stream: RemoteDesktopStream
   @State private var viewport = RemoteDesktopViewport()
@@ -72,6 +73,7 @@ struct RemoteDesktopView: View {
     }
     .onChange(of: scenePhase) { _, next in
       // Control Center over the app, or a call, takes the hands off the computer, not its picture.
+      if next != .active { stream.stopScrollGlide() }
       if next == .inactive { stream.releaseInput() }
       stream.setSceneActive(next != .background)
     }
@@ -82,10 +84,14 @@ struct RemoteDesktopView: View {
       if stream.pendingNodeName != nil { disconnectAndClose() }
     }
     .onChange(of: stream.activeDisplayIndex) { _, _ in
+      stream.stopScrollGlide()
       viewport.reset()
     }
     .onChange(of: stream.canControl) { _, canControl in
-      if !canControl { typing = false }
+      if !canControl {
+        stream.stopScrollGlide()
+        typing = false
+      }
     }
     .onChange(of: stream.controllerName) { _, name in
       if name != nil { explain() }
@@ -95,6 +101,23 @@ struct RemoteDesktopView: View {
       try? await Task.sleep(for: .seconds(3))
       if !Task.isCancelled { withAnimation(motion) { hint = nil } }
     }
+  }
+
+  private var showsMouseKeys: Bool {
+    touchMode == .direct ? showsTouchMouseKeys : showsPointerMouseKeys
+  }
+
+  private var showsMouseKeysBinding: Binding<Bool> {
+    Binding(
+      get: { showsMouseKeys },
+      set: { shown in
+        if touchMode == .direct {
+          showsTouchMouseKeys = shown
+        } else {
+          showsPointerMouseKeys = shown
+        }
+      }
+    )
   }
 
   private var motion: Animation? { reduceMotion ? nil : .snappy(duration: 0.24) }
@@ -116,6 +139,9 @@ struct RemoteDesktopView: View {
         stream: stream,
         touchMode: touchMode,
         pointerSpeed: pointerSpeed,
+        activeDisplayIndex: stream.activeDisplayIndex,
+        activeDisplayScrollWidth: stream.activeDisplayScrollWidth,
+        hostIsMacOS: stream.hostIsMacOS,
         pictureSize: stream.pictureSize,
         hasPicture: stream.hasRenderedFrame,
         fallbackImage: stream.fallbackImage,
@@ -162,7 +188,7 @@ struct RemoteDesktopView: View {
         if panelOpen {
           RemoteDesktopPanel(
             host: host, layout: layout, stream: stream, touchMode: $touchMode, pointerSpeed: $pointerSpeed,
-            showsMouseKeys: $showsMouseKeys, showsLatency: $showsLatency, showsDiagnostics: $showsDiagnostics,
+            showsMouseKeys: showsMouseKeysBinding, showsLatency: $showsLatency, showsDiagnostics: $showsDiagnostics,
             onFit: viewport.scale > 1.01 ? { viewport.reset() } : nil, onRotate: rotate, onVoice: dictate,
             onDisconnect: disconnectAndClose, onClose: closePanel
           )
@@ -204,6 +230,7 @@ struct RemoteDesktopView: View {
   // MARK: - Actions
 
   private func tap(_ item: RemoteDesktopToolbar.Item) {
+    stream.stopScrollGlide()
     guard item == .controls || stream.canControl else { return explain() }
     if item == .controls, !panelOpen { showsDiagnostics = false }
     withAnimation(motion) {
@@ -219,6 +246,7 @@ struct RemoteDesktopView: View {
 
   /// Opens the panel at how the stream does. A second tap closes it, as one on the picture does.
   private func toggleDiagnostics() {
+    stream.stopScrollGlide()
     withAnimation(motion) {
       typing = false
       panelOpen = !(panelOpen && showsDiagnostics)
@@ -227,17 +255,20 @@ struct RemoteDesktopView: View {
   }
 
   private func closePanel() {
+    stream.stopScrollGlide()
     guard panelOpen else { return }
     withAnimation(motion) { panelOpen = false }
   }
 
   private func rotate() {
+    stream.stopScrollGlide()
     closePanel()
     rotationRefused = false
     OrientationLock.toggleOrientation { rotationRefused = true }
   }
 
   private func dictate() {
+    stream.stopScrollGlide()
     withAnimation(motion) {
       panelOpen = false
       dictating = true

@@ -614,7 +614,7 @@ public enum ProjectIconCatalog {
 
 /// Platform-independent single emoji grapheme validator matching the host's
 /// `extractSingleProjectEmoji` rules across iOS and macOS test runs.
-private enum ProjectEmojiValidator {
+enum ProjectEmojiValidator {
   private static let keycapScalar: UInt32 = 0x20E3
   private static let variationEmoji: UInt32 = 0xFE0F
   private static let regionalStart: UInt32 = 0x1F1E6
@@ -821,11 +821,11 @@ private enum ProjectEmojiValidator {
     }
   }
 
-  private static func isKeycapBase(_ value: UInt32) -> Bool {
+  static func isKeycapBase(_ value: UInt32) -> Bool {
     value == 0x23 || value == 0x2A || (0x30...0x39).contains(value)
   }
 
-  private static func isExtendedPictographic(_ value: UInt32) -> Bool {
+  static func isExtendedPictographic(_ value: UInt32) -> Bool {
     var low = 0
     var high = extendedPictographicRanges.count - 1
     while low <= high {

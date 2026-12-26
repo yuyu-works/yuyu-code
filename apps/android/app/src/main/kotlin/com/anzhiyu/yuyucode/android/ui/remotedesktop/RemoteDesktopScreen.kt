@@ -8,7 +8,11 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.SystemClock
+import android.util.Log
+import com.anzhiyu.yuyucode.kit.remote.RdDesktopTrace
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.activity.compose.BackHandler
@@ -107,6 +111,7 @@ import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.RelayDisplay
 import com.anzhiyu.yuyucode.android.app.YuyuNodes
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.kit.yuyu.HostMessage
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
@@ -200,6 +205,7 @@ fun RemoteDesktopScreen(
     var pointerSpeed by remember(host.id) { mutableFloatStateOf(prefs.pointerSpeed) }
     var mouseKeysShown by remember(host.id, touchMode) { mutableStateOf(prefs.mouseKeysShown(touchMode)) }
     var localTouchLocked by remember(host.id) { mutableStateOf(false) }
+    var showsLatency by remember(host.id) { mutableStateOf(prefs.showsLatency) }
     var panelOpen by remember(host.id) { mutableStateOf(false) }
     var keyboardOpen by remember(host.id) { mutableStateOf(false) }
 
@@ -226,6 +232,11 @@ fun RemoteDesktopScreen(
             },
             onToast = { message -> app.showToast(message) },
             confirmRdRelay = confirmNode,
+            newTrace = { automatic ->
+                RdDesktopTrace(automatic, desktopNetwork(context), SystemClock::elapsedRealtime) { line ->
+                    Log.i("RemoteDesktop", line)
+                }
+            },
             phoneClipboard = AndroidPhoneClipboard(context.applicationContext),
         )
     }
@@ -544,6 +555,31 @@ fun RemoteDesktopScreen(
             val toastShown by remember(app) {
                 app.state.map { it.toast != null }.distinctUntilChanged()
             }.collectAsState(initial = false)
+            val delayText = when {
+                session.reconnecting -> YuyuStrings.t("Reconnecting…")
+                showsLatency && session.phase is RemoteDesktopSessionUiState.Phase.Live ->
+                    session.displayRttMs?.let { value ->
+                        val key = if (session.poorNetwork) "Poor network, %@ ms" else "%@ ms"
+                        YuyuStrings.tf(key, maxOf(1, value.roundToInt()).toString())
+                    }
+                else -> null
+            }
+            if (delayText != null && !panelOpen) {
+                val poor = session.poorNetwork && !session.reconnecting
+                Text(
+                    text = delayText,
+                    color = if (poor) Color(0xFF4B3200) else HudInk,
+                    style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
+                    modifier = Modifier
+                        .align(AbsoluteAlignment.TopLeft)
+                        .absolutePadding(left = (placement.insetLeft + 8).dp, top = (insetTop + 8).dp)
+                        .widthIn(max = 212.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (poor) Color(0xF5FFEDB7) else HudGlassBg)
+                        .clickable(role = Role.Button, onClickLabel = YuyuStrings.t("Controls")) { panelOpen = true }
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                )
+            }
             Banners(
                 session = session,
                 hintsShown = !toastShown,
@@ -562,7 +598,8 @@ fun RemoteDesktopScreen(
                 onDismissNotice = { controller.dismissNotice() },
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(horizontal = besideToolbar.dp),
+                    .padding(horizontal = besideToolbar.dp)
+                    .padding(top = if (delayText == null || panelOpen) 0.dp else 48.dp),
             )
 
             // 4. Connecting / P2P / Paused / Restricted / Error / Closed overlays, beside the toolbar.
@@ -619,6 +656,7 @@ fun RemoteDesktopScreen(
                     touchMode = touchMode,
                     pointerSpeed = pointerSpeed,
                     mouseKeysShown = mouseKeysShown,
+                    showsLatency = showsLatency,
                     zoomed = zoomed,
                 ),
                 actions = RemoteDesktopPanelActions(
@@ -666,6 +704,11 @@ fun RemoteDesktopScreen(
                         haptics.toggle(shown)
                         mouseKeysShown = shown
                         prefs.setMouseKeysShown(touchMode, shown)
+                    },
+                    onShowsLatency = { shown ->
+                        haptics.toggle(shown)
+                        showsLatency = shown
+                        prefs.showsLatency = shown
                     },
                     onShortcut = { shortcut ->
                         if (shortcut != RemoteDesktopShortcut.PASTE || !controller.pasteFromPhone()) {
@@ -797,6 +840,19 @@ private fun RemoteDesktopPicture(
     }
 }
 
+private fun desktopNetwork(context: Context): RdDesktopTrace.Network = runCatching {
+    val manager = context.getSystemService(ConnectivityManager::class.java) ?: return@runCatching RdDesktopTrace.Network.UNKNOWN
+    val network = manager.activeNetwork ?: return@runCatching RdDesktopTrace.Network.UNKNOWN
+    val caps = manager.getNetworkCapabilities(network) ?: return@runCatching RdDesktopTrace.Network.UNKNOWN
+    when {
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> RdDesktopTrace.Network.VPN
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> RdDesktopTrace.Network.WIFI
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> RdDesktopTrace.Network.CELLULAR
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> RdDesktopTrace.Network.ETHERNET
+        else -> RdDesktopTrace.Network.OTHER
+    }
+}.getOrDefault(RdDesktopTrace.Network.UNKNOWN)
+
 /** How this device last used Remote Desktop. It is remembered here and nowhere else. */
 internal class RemoteDesktopPrefs(private val prefs: SharedPreferences, private val tablet: Boolean) {
     constructor(context: Context, tablet: Boolean) :
@@ -813,6 +869,10 @@ internal class RemoteDesktopPrefs(private val prefs: SharedPreferences, private 
             val name = if (value == RemoteDesktopTouchMode.DIRECT) "touch" else "pointer"
             prefs.edit { putString("mode", name) }
         }
+
+    var showsLatency: Boolean
+        get() = prefs.getBoolean("latency", true)
+        set(value) = prefs.edit { putBoolean("latency", value) }
 
     var pointerSpeed: Float
         get() = prefs.getFloat("pointer-speed", 1f).takeIf { it in PointerSpeeds } ?: 1f
@@ -1009,13 +1069,10 @@ private fun PhaseOverlay(
                     text = YuyuStrings.tf("Establishing direct P2P connection to %@…", hostName),
                 )
 
-            is RemoteDesktopSessionUiState.Phase.ReconnectingP2p ->
-                ConnectingOverlayCard(
-                    text = YuyuStrings.t("Direct P2P connection dropped. Reconnecting P2P…"),
-                )
+            is RemoteDesktopSessionUiState.Phase.Reconnecting -> Unit
 
             is RemoteDesktopSessionUiState.Phase.Live ->
-                if (!session.hasRenderedVideo) {
+                if (!session.hasRenderedVideo && !session.reconnecting) {
                     ConnectingOverlayCard(text = YuyuStrings.t("Waiting for video stream…"))
                 }
 
@@ -1077,26 +1134,18 @@ private fun PhaseOverlay(
 
 @Composable
 internal fun rememberRelayConsent(key: Any): suspend (String) -> Boolean {
-    val context = LocalContext.current.applicationContext
     var relayPrompt by remember(key) { mutableStateOf<RelayPrompt?>(null) }
     relayPrompt?.let { prompt ->
         RelayConsentDialog(prompt.name) { prompt.answer.complete(it) }
     }
-    return remember(key, context) {
+    return remember(key) {
         val confirm: suspend (String) -> Boolean = { name ->
-            val prefs = context.getSharedPreferences("remote-desktop", Context.MODE_PRIVATE)
-            if (prefs.getBoolean("sponsored-video-notice-v1", false)) {
-                true
-            } else {
-                val request = RelayPrompt(name)
-                relayPrompt = request
-                try {
-                    val accepted = request.answer.await()
-                    if (accepted) prefs.edit().putBoolean("sponsored-video-notice-v1", true).apply()
-                    accepted
-                } finally {
-                    if (relayPrompt === request) relayPrompt = null
-                }
+            val request = RelayPrompt(name)
+            relayPrompt = request
+            try {
+                request.answer.await()
+            } finally {
+                if (relayPrompt === request) relayPrompt = null
             }
         }
         confirm
@@ -1117,7 +1166,9 @@ private fun RelayConsentDialog(name: String, onAnswer: (Boolean) -> Unit) {
             text = {
                 Text(
                     text = YuyuStrings.t(
-                        "If direct and P2P connections fail, two signed-in devices can send end-to-end encrypted video through a sponsored node marked for Remote Desktop. The node sees connection addresses, timing and traffic volume. It cannot see the video. Turn on “Official nodes only” to disable this.",
+                        "When neither a direct nor a P2P connection gets through, this sponsored node forwards your end-to-end encrypted video. Once allowed, every connection prepares this route as well. It sees connection addresses, times and traffic volume, but cannot see your screen.",
+                    ) + "\n\n" + YuyuStrings.t(
+                        "To stop using sponsored nodes, turn on “Official nodes only” in Settings › Connection.",
                     ),
                     style = YuyuType.body,
                     modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -1534,6 +1585,7 @@ private fun localizedWithChineseFallback(key: String, zhFallback: String): Strin
 }
 
 private fun localizedClosedReason(reason: String, hostName: String): String = when (reason) {
+    "rd_owner_disconnected" -> HostMessage(reason).text ?: YuyuStrings.tf("Disconnected from the computer on %@.", hostName)
     "kicked_by_owner" -> YuyuStrings.tf("Disconnected from the computer on %@.", hostName)
     "disabled" -> YuyuStrings.tf("Remote Desktop was turned off on %@.", hostName)
     "plugin_stopped" -> YuyuStrings.tf("The Remote Desktop service stopped on %@.", hostName)

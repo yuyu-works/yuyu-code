@@ -442,15 +442,20 @@ export function parseSwarmFromSessionSnapshot(raw: unknown, rawSessionId: string
   return { snapshot, memberInfo, coordinatorSessionId };
 }
 
-/** Extracts updated `SwarmSnapshot` from live `session.patch` (or `swarm.*`) host events. */
+export function swarmEventSessionId(eventType: string, raw: unknown): string {
+  const event = obj(raw);
+  return str(eventType === 'session.patches' ? obj(event?.batch)?.sessionId : event?.sessionId);
+}
+
+/** Read both batched session changes and the older individual events. */
 export function extractSwarmFromHostEvent(
   eventType: string,
   raw: unknown,
   watchRawSessionId: string,
 ): SwarmSnapshot | null {
-  const o = obj(raw);
+  const o = eventType === 'session.patches' ? obj(obj(raw)?.batch) : obj(raw);
   if (o === undefined) return null;
-  if (eventType === 'session.patch') {
+  if (eventType === 'session.patches' || eventType === 'session.patch') {
     if (str(o.sessionId) !== watchRawSessionId) return null;
     if (!Array.isArray(o.patches)) return null;
     for (let i = o.patches.length - 1; i >= 0; i--) {

@@ -28,7 +28,9 @@ struct TeamCover: ViewModifier {
     let teams = app.teams
     let isPresented = Binding(
       get: { teams.flow != nil && !isScanning }, set: { if !$0, !isScanning { teams.flow = nil } })
-    content.fullScreenCover(isPresented: isPresented) { TeamFlowPages(addServer: addServer) }
+    content.fullScreenCover(isPresented: isPresented) {
+      TeamFlowPages(addServer: addServer).progressViewStyle(.dots)
+    }
   }
 }
 

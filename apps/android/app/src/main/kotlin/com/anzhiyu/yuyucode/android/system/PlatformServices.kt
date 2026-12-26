@@ -403,30 +403,90 @@ enum class YuyuAppIcon(
     }
 }
 
-object AppIconSwitcher {
-    fun current(context: Context): YuyuAppIcon {
-        val pm = context.packageManager
-        return YuyuAppIcon.entries.firstOrNull { icon ->
-            val state = pm.getComponentEnabledSetting(ComponentName(context, icon.aliasName))
-            state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED ||
-                (icon == YuyuAppIcon.Default && state == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
-        } ?: YuyuAppIcon.Default
+/** The app's entries in the launcher, one for each icon, and the icon that was chosen last. */
+internal interface LauncherEntries {
+    var chosen: YuyuAppIcon?
+    fun isOn(icon: YuyuAppIcon): Boolean
+    fun turn(icon: YuyuAppIcon, on: Boolean)
+}
+
+/** The icon in use: the chosen one, and for an install from before the choice was kept, the entry that is on. */
+internal fun LauncherEntries.current(): YuyuAppIcon =
+    chosen?.takeIf(::isOn) ?: YuyuAppIcon.entries.firstOrNull(::isOn) ?: YuyuAppIcon.Default
+
+/** Shows [icon] in the launcher. The entry before it stays on until [turnOffOthers]. */
+internal fun LauncherEntries.choose(icon: YuyuAppIcon) {
+    chosen = icon
+    if (!isOn(icon)) turn(icon, true)
+}
+
+/**
+ * Leaves the icon in use as the only entry; when none is on, turns it on. [except] stays: the entry
+ * the app on screen was started from, as the system closes the app that goes with an entry turned
+ * off. True when no other entry is left on.
+ */
+internal fun LauncherEntries.turnOffOthers(except: YuyuAppIcon? = null): Boolean {
+    val current = current()
+    if (!isOn(current)) turn(current, true)
+    val others = YuyuAppIcon.entries.filter { it != current && isOn(it) }
+    others.filter { it != except }.forEach { turn(it, false) }
+    return except == null || except !in others
+}
+
+private class PackageLauncherEntries(private val context: Context) : LauncherEntries {
+    private val prefs = context.getSharedPreferences("yuyu_app_icon_prefs", Context.MODE_PRIVATE)
+
+    override var chosen: YuyuAppIcon?
+        get() = prefs.getString(KEY_CHOSEN, null)?.let { key -> YuyuAppIcon.entries.firstOrNull { it.key == key } }
+        set(value) {
+            prefs.edit().putString(KEY_CHOSEN, value?.key).commit()
+        }
+
+    override fun isOn(icon: YuyuAppIcon): Boolean {
+        val state = context.packageManager.getComponentEnabledSetting(ComponentName(context, icon.aliasName))
+        return state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED ||
+            (icon == YuyuAppIcon.Default && state == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
     }
 
+    override fun turn(icon: YuyuAppIcon, on: Boolean) {
+        context.packageManager.setComponentEnabledSetting(
+            ComponentName(context, icon.aliasName),
+            if (on) PackageManager.COMPONENT_ENABLED_STATE_ENABLED else PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+            PackageManager.DONT_KILL_APP,
+        )
+    }
+
+    private companion object {
+        const val KEY_CHOSEN = "chosen"
+    }
+}
+
+/**
+ * Changes the launcher icon. Turning off the entry the app was started from closes the app, so the
+ * old one goes once the app is no longer on screen, or at its next start.
+ */
+object AppIconSwitcher {
+    @Volatile
+    private var othersLeft = false
+
+    fun current(context: Context): YuyuAppIcon = PackageLauncherEntries(context).current()
+
     fun apply(context: Context, target: YuyuAppIcon) {
-        val pm = context.packageManager
-        YuyuAppIcon.entries.forEach { icon ->
-            val nextState = if (icon == target) {
-                PackageManager.COMPONENT_ENABLED_STATE_ENABLED
-            } else {
-                PackageManager.COMPONENT_ENABLED_STATE_DISABLED
-            }
-            pm.setComponentEnabledSetting(
-                ComponentName(context, icon.aliasName),
-                nextState,
-                PackageManager.DONT_KILL_APP,
-            )
-        }
+        PackageLauncherEntries(context).choose(target)
+        othersLeft = true
+        AppShortcutsController.refreshForActiveLauncherIcon(context)
+    }
+
+    /** At a start, [launchedFrom] being the entry or the activity that was opened. */
+    fun onStart(context: Context, launchedFrom: ComponentName?) {
+        val from = YuyuAppIcon.entries.firstOrNull { it.aliasName == launchedFrom?.className }
+        othersLeft = !PackageLauncherEntries(context).turnOffOthers(except = from)
+    }
+
+    fun onLeftScreen(context: Context) {
+        if (!othersLeft) return
+        othersLeft = !PackageLauncherEntries(context).turnOffOthers()
+        // The shortcuts belong to an entry, so they are published again for the one that stays.
         AppShortcutsController.refreshForActiveLauncherIcon(context)
     }
 }

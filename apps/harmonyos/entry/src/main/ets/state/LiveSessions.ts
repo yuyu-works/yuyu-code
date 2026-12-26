@@ -20,7 +20,7 @@ import type {
   ImportableSessions, InstalledYuyuPlugin, LastRequest, LastTurnInfo, LastTurnLimit, LightAgentChoice,
   McpToolRef, MarketPublishDecision, MarketPublishVisibility, McpChangeDecision, MemoryBackendStatusResponse, MemoryDraft, MemoryEntry,
   MemoryImportResult, MemoryImportScan, MemoryImportSource, MemoryListResult, MemoryOverview, MemoryProvidersConfig, MemoryScope, MoveQueuedResult, NewWorktree, NoProject,
-  OutlineEntry, OutputSpeed, OutputSpeedReading, OutputSpeedSample, OutputSpeedTotals, OwnRelayCheck,
+  OutlineEntry, OutputSpeed, OutputSpeedFirstToken, OutputSpeedReading, OutputSpeedSample, OutputSpeedTotals, OwnRelayCheck,
   PendingSessionProvider, PermissionOption,
   PlanProgress, PlanStep, ProblemReportOutcome, Project, ProjectHooksChoice, ProjectIcon, ProjectMcpChoice,
   ProjectRepository, ProjectWorktreeSettings, PromptCacheDrop, PromptCacheDropReason, PullRequestRef,
@@ -740,6 +740,7 @@ interface PendingRequest {
   listSyncEpoch: number;
   /** True for background read-ahead snapshots, which never mutate live state or buffers. */
   readAhead?: boolean;
+  panelOnly?: boolean;
 }
 
 interface WireThread {
@@ -891,7 +892,7 @@ function mapSpeedTotals(value: unknown): OutputSpeedTotals | undefined {
   return totals;
 }
 
-function mapOutputSpeed(value: unknown): OutputSpeed | undefined {
+export function mapOutputSpeed(value: unknown): OutputSpeed | undefined {
   const raw = optionalObject(value);
   if (raw === undefined) return undefined;
   const rawLast = optionalObject(raw.last);
@@ -905,6 +906,10 @@ function mapOutputSpeed(value: unknown): OutputSpeed | undefined {
   };
   const firstTokenMs = optionalNumber(rawLast.firstTokenMs);
   if (firstTokenMs !== undefined && firstTokenMs >= 0) last.firstTokenMs = firstTokenMs;
+  const streamedTokens = optionalNumber(rawLast.streamedTokens);
+  if (streamedTokens !== undefined && streamedTokens >= 0) {
+    last.streamedTokens = Math.round(streamedTokens);
+  }
   const recent: OutputSpeedReading[] = [];
   if (Array.isArray(raw.recent)) {
     for (const item of raw.recent) {
@@ -913,7 +918,17 @@ function mapOutputSpeed(value: unknown): OutputSpeed | undefined {
       recent.push({ rate: Math.max(0, number(row.rate)), approx: row.approx === true });
     }
   }
-  return { last, recent, turn, session };
+  const speed: OutputSpeed = { last, recent, turn, session };
+  const rawFirstToken = optionalObject(raw.firstToken);
+  if (rawFirstToken !== undefined) {
+    const ms = optionalNumber(rawFirstToken.ms);
+    const requests = optionalNumber(rawFirstToken.requests);
+    if (ms !== undefined && ms >= 0 && requests !== undefined && Math.round(requests) > 0) {
+      const firstToken: OutputSpeedFirstToken = { ms, requests: Math.round(requests) };
+      speed.firstToken = firstToken;
+    }
+  }
+  return speed;
 }
 
 function mapLastRequest(value: unknown): LastRequest | undefined {
@@ -2467,6 +2482,7 @@ export class LiveSessions {
   private summaries: Map<string, WireObject> = new Map();
   private threads: Map<string, WireThread> = new Map();
   private buffered: Map<string, WireObject[]> = new Map();
+  private swarmsOnly: Set<string> = new Set();
   private agentNames: Map<string, string> = new Map();
   private installLogs: Map<string, string[]> = new Map();
   private latestListId: number = 0;
@@ -3572,8 +3588,26 @@ export class LiveSessions {
 
   openSession(sessionId: string): LiveSessionRequest[] {
     identifier(sessionId);
+    this.swarmsOnly.delete(sessionId);
     this.buffered.set(sessionId, []);
     return [this.request('sessions.watch', { sessionId }), this.request('sessions.open', { sessionId })];
+  }
+
+  watchSwarm(sessionId: string): LiveSessionRequest {
+    this.swarmsOnly.add(identifier(sessionId));
+    return this.request('sessions.watch', { sessionId });
+  }
+
+  /** A panel needs session metadata without publishing a thread or draining an open in progress. */
+  panelSnapshot(sessionId: string): LiveSessionRequest {
+    const request = this.sessionState(sessionId);
+    const pending = this.pending.get(request.id);
+    if (pending !== undefined) pending.panelOnly = true;
+    return request;
+  }
+
+  isPanelSnapshot(requestId: number): boolean {
+    return this.pending.get(requestId)?.panelOnly === true;
   }
 
   snapshotSession(sessionId: string): LiveSessionRequest {
@@ -3634,7 +3668,7 @@ export class LiveSessions {
 
   unwatchSession(sessionId: string): LiveSessionRequest {
     identifier(sessionId);
-    this.buffered.delete(sessionId);
+    if (!this.swarmsOnly.delete(sessionId)) this.buffered.delete(sessionId);
     return this.request('sessions.unwatch', { sessionId });
   }
 
@@ -4171,7 +4205,12 @@ export class LiveSessions {
   // Agents, Harnesses & Providers
   agentEnvironment(): LiveSessionRequest { return this.request('agents.environment', null); }
   reloadEnvironment(): LiveSessionRequest { return this.request('agents.reloadEnvironment', null); }
-  checkAgents(): LiveSessionRequest { return this.request('agents.check', null); }
+  checkAgents(agentId?: string): LiveSessionRequest {
+    if (agentId !== undefined && agentId.length > 0) {
+      return this.request('agents.check', { agentId: identifier(agentId) });
+    }
+    return this.request('agents.check', null);
+  }
   checkAgentUpdates(): LiveSessionRequest { return this.request('agents.checkUpdates', null); }
 
   installAgentMethod(agentId: string, methodId?: string): LiveSessionRequest {
@@ -4460,6 +4499,7 @@ export class LiveSessions {
     this.summaryCache.clear();
     this.threads.clear();
     this.buffered.clear();
+    this.swarmsOnly.clear();
     this.agentNames.clear();
     this.optimistic.clear();
     this.sessionListRev = undefined;
@@ -4762,6 +4802,13 @@ export class LiveSessions {
       if (event.type === 'session.patches') {
         const batch = object(event.batch);
         sessionId = identifier(batch.sessionId);
+        if (this.swarmsOnly.has(sessionId)) {
+          const bringsSwarm = array(batch.patches ?? []).some((value: unknown): boolean => {
+            const patch = optionalObject(value);
+            return optionalObject(patch?.changes)?.swarm !== undefined || optionalObject(patch?.session)?.swarm !== undefined;
+          });
+          return bringsSwarm ? { hostEvent: wireEvent(event) } : {};
+        }
         resyncSessionId = sessionId;
         const waiting = this.buffered.get(sessionId);
         if (waiting !== undefined) {
@@ -4775,7 +4822,8 @@ export class LiveSessions {
         return this.publishThread(sessionId, next);
       }
       const eventType = text(event.type);
-      if (eventType === 'git.pr' ||
+      if (eventType === 'session.patch' || eventType === 'swarm.changed' || eventType === 'swarm.snapshot' ||
+        eventType === 'git.pr' ||
         eventType === 'themes.changed' ||
         eventType === 'host:sound' ||
         eventType === 'host:attention' ||
@@ -5590,7 +5638,7 @@ export class LiveSessions {
         ...(sessionListRemovedIds === undefined ? {} : { sessionListRemovedIds }),
       };
     }
-    if (request.method === 'agents.list') {
+    if (request.method === 'agents.list' || (request.method === 'agents.check' && Array.isArray(result))) {
       const agents: LiveAgent[] = [];
       const allAgents: LiveAgentStatus[] = [];
       const names: Map<string, string> = new Map();
@@ -5627,13 +5675,14 @@ export class LiveSessions {
           packageInstalled: typeof pkg.installed === 'boolean' ? pkg.installed : undefined,
           packageIsSdk: typeof pkg.isSdk === 'boolean' ? pkg.isSdk : undefined,
           hasInstallMethods: Array.isArray(agent.installMethods) && agent.installMethods.length > 0,
-          taskState: text(taskObj?.state) || undefined,
+          taskState: text(taskObj?.state) || text(taskObj?.status) || (taskObj !== undefined ? 'running' : undefined),
           taskError: text(taskObj?.error) || undefined,
           accountEmail,
         };
         allAgents.push(statusEntry);
         const missing = ['not-installed', 'node-missing', 'node-outdated'].includes(stateStr);
-        if (!missing && agent.registered !== false && agent.disabled !== true && agent.hidden !== true &&
+        if (!missing && agent.registered !== false && agent.uninstalled !== true &&
+          agent.disabled !== true && agent.hidden !== true &&
           (pkg.installed !== false || (agent.cli !== undefined && agent.cli !== null))) {
           const entry: LiveAgent = { id, name };
           if (accountEmail !== undefined) entry.accountEmail = accountEmail;
@@ -5654,12 +5703,16 @@ export class LiveSessions {
         }
       }
       this.agentNames = names;
+      const richAgents = parseRichAgentList(result).map((agent: RichAgentStatus): RichAgentStatus => this.keepInstallLog(agent));
+      if (request.method === 'agents.check') {
+        return { agents, allAgents, richAgents };
+      }
       this.summaryCache.clear();
       const lists = this.partitionedLists();
       return {
         agents,
         allAgents,
-        richAgents: parseRichAgentList(result).map((agent: RichAgentStatus): RichAgentStatus => this.keepInstallLog(agent)),
+        richAgents,
         sessions: lists.topLevel,
         subSessions: lists.subSessions,
         archivedSessions: lists.archivedSessions,
@@ -5878,6 +5931,7 @@ export class LiveSessions {
     if (request.method === 'sessions.snapshot' && !readsThread(request)) {
       const session = object(object(result).session);
       if (session.id !== request.params?.sessionId) throw new Error('Snapshot session does not match request');
+      if (pending.panelOnly === true) return {};
       return { sessionState: this.mapSummary(session) };
     }
     if (request.method === 'sessions.open' || request.method === 'sessions.snapshot') {

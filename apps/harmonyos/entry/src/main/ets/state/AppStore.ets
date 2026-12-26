@@ -65,6 +65,10 @@ import {
   offersCodexDeviceSignIn,
   resolveEffectiveSessionProvider,
   ConfigChoice,
+  KETTU_ALLOW_SESSION_OPTION_ID,
+  picksFullAccess,
+  permissionToVerify,
+  PermissionRequest,
   SessionProviderView,
   appendLiveLoad,
   BotAvatarCrop,
@@ -89,6 +93,7 @@ import {
   BotDispatchParams,
   BotDraft,
   BotExportResult,
+  botGrantIsFullAccess,
   BotGrantLabelStore,
   BotGrantLevel,
   BotHandoffView,
@@ -702,7 +707,7 @@ import type { BotHandoffTasks, PendingBotAsk, WaitingBotWorkItem } from './BotHe
 import { HostCallError, HostSessions } from './HostSessions';
 import { slowConnectionBannerText } from '../yuyu/YuyuPendingText';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
-import type { ComputerLiveConnection, ComputerLiveStatus, DesktopConnection, DesktopEvent, SessionComputerUseState } from '@yuyu/kit';
+import type { ComputerLiveConnection, ComputerLiveStatus, DesktopConnection, DesktopEnd, DesktopEvent, SessionComputerUseState } from '@yuyu/kit';
 import { currentHostStorageScope, LiveHost } from './LiveHost';
 import type { NativeHostCallbacks, StoredHosts } from './LiveHost';
 import { finishInBackground } from './BackgroundWork';
@@ -752,13 +757,25 @@ import {
 } from './DeviceNameModel';
 import type { DeviceNameStorage } from './DeviceNameModel';
 import { AnswerNotShown, sendAnswer } from '@yuyu/kit';
+import { securityLock } from './SecurityLockStore';
+import { notificationController } from './NotificationController';
+import { fullAccessVerifyPrompt } from '../yuyu/YuyuNewBotText';
+import { yuyuSecurityText } from '../yuyu/YuyuSecurityText';
 import type { AnswerCheck } from '@yuyu/kit';
 import { EmptyReplyRetries, hasOpenTurn, resolveRunningSendMode, turnNotice } from '@yuyu/kit';
 import type { RunningSendMode, TurnNoticeKind } from '@yuyu/kit';
 import { resolvePlanLimitDisplayMode } from './UsageLimitsModel';
 import type { PlanLimitDisplayMode } from './UsageLimitsModel';
 import { TEXT_SCALE_STEPS, setTextSizePinned } from '../theme/Typography';
-import { disabledAgentsWith } from './AgentSettingsModel';
+import {
+  addAgentsPatch,
+  disabledAgentsWith,
+  findLiveAgentStatus,
+  harnessKeyForAgent,
+  needsInstallAfterTakeBack,
+  shouldRegisterInstalledAgent,
+  takeBackHarnessPatch,
+} from './AgentSettingsModel';
 import type { AutoCompactSettings } from './SessionInfoModel';
 import { UsageFeed } from './UsageFeed';
 import { UsageLimitsFeed } from './UsageLimitsFeed';
@@ -768,7 +785,6 @@ import { UsageCalendar } from './UsageCalendar';
 import type { UsageHost, UsageRange, UsageScope, UsageState } from './UsageTypes';
 import { createDemoPairedHosts, DemoHostResponder } from './DemoHostResponder';
 import {
-  buildSessionsSnapshotParams,
   deriveSwarmSidebarMembers,
   extractSwarmFromHostEvent,
   extractSwarmPendingApprovals,
@@ -777,6 +793,7 @@ import {
   registerSwarmMemberInfo,
   resolveSwarmMemberSessionId,
   swarmBadgeSummaryOf,
+  swarmEventSessionId,
   swarmFullSnapshotOf,
   swarmMemberInfoOf,
 } from './SwarmProtocol';
@@ -889,6 +906,7 @@ export interface PairingFlowState {
 
 interface LiveSessionTarget {
   client: HostSessions;
+  generation: number;
   id: string;
 }
 
@@ -898,6 +916,11 @@ interface PendingSessionShow {
   request?: LiveSessionRequest;
   timer: number;
   delay: number;
+}
+
+interface SwarmFollower {
+  sessionId: string;
+  coordinator: string | null;
 }
 
 interface SessionRead {
@@ -1155,6 +1178,8 @@ export class AppStore implements BotGrantLabelStore {
   swarmRevision: number = 0;
   pendingSwarmApprovalOpen: SwarmApprovalOpenTarget | null = null;
   swarmFocusById: Record<string, string> = {};
+  private panelReads: Map<string, LiveSessionRequest> = new Map();
+  private swarmFollowers: Map<string, SwarmFollower> = new Map();
   private swarmFetchInFlight: Set<string> = new Set();
   sessionTerminalsByHost: Record<string, HostTerminalInfo[]> = {};
   sessionDevicesByHost: Record<string, HostMobileDevice[]> = {};
@@ -3813,10 +3838,7 @@ export class AppStore implements BotGrantLabelStore {
   }
 
   async installHostAgent(hostId: string, agentId: string): Promise<void> {
-    const client = this.clients.get(hostId);
-    if (client === undefined || !this.hostOnline(hostId)) throw new Error('Host is offline');
-    await client.call(client.wire.installAgent(agentId));
-    void this.refreshHostAgents(hostId);
+    await this.installHostAgentMethod(hostId, agentId);
   }
 
   sessionOutputsFor(hostId: string, fullOrRawSessionId: string): SessionOutputs | undefined {
@@ -5788,6 +5810,18 @@ export class AppStore implements BotGrantLabelStore {
     return res.botArchivedCount ?? 0;
   }
 
+  private botApproval(sessionId: string, entryId: string): ThreadEntry | PendingBotAsk | undefined {
+    const thread = this.getThread(sessionId).entries.find((item: ThreadEntry): boolean => item.id === entryId);
+    if (thread !== undefined) return thread;
+    const ask = this.botPendingAsks[sessionId];
+    if (ask?.requestId === entryId) return ask;
+    for (const request of this.pendingAsksBySession[sessionId]?.requests ?? []) {
+      const entry = request.asks?.entry ?? request.entry;
+      if (entry?.id === entryId) return entry;
+    }
+    return undefined;
+  }
+
   async answerBotChange(
     fullSessionId: string,
     entryId: string,
@@ -5795,9 +5829,21 @@ export class AppStore implements BotGrantLabelStore {
     keepSessions?: boolean,
     createdBotId?: string,
     shown?: string[],
+    check?: AnswerCheck,
   ): Promise<void> {
     const target = this.target(fullSessionId);
     if (target === undefined) throw new Error('Host is offline');
+    const entry = this.botApproval(fullSessionId, entryId)?.botChange;
+    if (decision === 'confirm' && createdBotId === undefined && entry?.action !== 'delete' &&
+      (entry === undefined || entry.bot.grants?.some(botGrantIsFullAccess))) {
+      const before = JSON.stringify(entry);
+      if (!await securityLock.mayChooseFullAccess(fullAccessVerifyPrompt(this.effectiveAppLanguage())) ||
+        !this.sameSessionConnection(fullSessionId, target) || entry?.outcome !== undefined ||
+        JSON.stringify(this.botApproval(fullSessionId, entryId)?.botChange) !== before) {
+        throw new Error(yuyuSecurityText(this.effectiveAppLanguage()).verificationRequired);
+      }
+    }
+    check?.(entryId);
     await target.client.call(
       target.client.wire.answerBotChange(target.id, entryId, decision, keepSessions, createdBotId, shown),
     );
@@ -5812,9 +5858,20 @@ export class AppStore implements BotGrantLabelStore {
     level?: BotGrantLevel,
     registerProject?: boolean,
     shown?: string[],
+    check?: AnswerCheck,
   ): Promise<void> {
     const target = this.target(fullSessionId);
     if (target === undefined) throw new Error('Host is offline');
+    const entry = this.botApproval(fullSessionId, entryId)?.botTargetAccess;
+    if (decision !== 'decline' && (level ?? entry?.level) === 'full') {
+      const before = JSON.stringify(entry);
+      if (!await securityLock.mayChooseFullAccess(fullAccessVerifyPrompt(this.effectiveAppLanguage())) ||
+        !this.sameSessionConnection(fullSessionId, target) || entry?.outcome !== undefined ||
+        JSON.stringify(this.botApproval(fullSessionId, entryId)?.botTargetAccess) !== before) {
+        throw new Error(yuyuSecurityText(this.effectiveAppLanguage()).verificationRequired);
+      }
+    }
+    check?.(entryId);
     await target.client.call(
       target.client.wire.answerBotTargetAccess(
         target.id,
@@ -6705,12 +6762,13 @@ export class AppStore implements BotGrantLabelStore {
       await this.resolvePermission(targetFullSessionId, ask.requestId, optionId, undefined, check);
       this.clearPendingBotAsk(ask.fullSessionId);
     } else if (ask.kind === 'bot_change') {
-      await sendAnswer(ask.requestId, check, (): Promise<void> => this.answerBotChange(
+      await this.answerBotChange(
         ask.fullSessionId,
         ask.requestId,
         approve ? 'confirm' : 'decline',
         ask.botChange?.bot.keepSessions,
-      ));
+        undefined, undefined, check,
+      );
       this.clearPendingBotAsk(ask.fullSessionId);
     } else if (ask.kind === 'bot_target_access' && ask.botTargetAccess !== undefined) {
       const ta = ask.botTargetAccess;
@@ -6724,7 +6782,7 @@ export class AppStore implements BotGrantLabelStore {
       const mode: BotHostProjectMode | undefined = approve
         ? (paths !== undefined ? 'selected_projects' : 'all_projects')
         : undefined;
-      await sendAnswer(ask.requestId, check, (): Promise<void> => this.answerBotTargetAccess(
+      await this.answerBotTargetAccess(
         ask.fullSessionId,
         ask.requestId,
         decision,
@@ -6732,7 +6790,8 @@ export class AppStore implements BotGrantLabelStore {
         paths,
         approve ? (ta.level ?? 'read') : undefined,
         approve && registerOnly ? true : undefined,
-      ));
+        undefined, check,
+      );
       this.clearPendingBotAsk(ask.fullSessionId);
     }
   }
@@ -6899,17 +6958,24 @@ export class AppStore implements BotGrantLabelStore {
     const session = this.findSession(sessionId);
     if (session !== undefined) {
       const client = this.clients.get(session.hostId);
-      return client === undefined ? undefined : { client, id: sessionId.substring(session.hostId.length + 1) };
+      return client === undefined ? undefined : {
+        client, id: sessionId.substring(session.hostId.length + 1), generation: this.hostConnectionGeneration(session.hostId),
+      };
     }
     const slash = sessionId.indexOf('/');
     if (slash > 0) {
       const hostId = sessionId.substring(0, slash);
       const client = this.clients.get(hostId);
       if (client !== undefined) {
-        return { client, id: sessionId.substring(slash + 1) };
+        return { client, id: sessionId.substring(slash + 1), generation: this.hostConnectionGeneration(hostId) };
       }
     }
     return undefined;
+  }
+
+  private sameSessionConnection(sessionId: string, before: LiveSessionTarget): boolean {
+    const current = this.target(sessionId);
+    return current !== undefined && current.client === before.client && current.generation === before.generation;
   }
 
   private clearIssue(id: string): void {
@@ -7097,16 +7163,63 @@ export class AppStore implements BotGrantLabelStore {
     }
   }
 
-  async resolvePermission(sessionId: string, requestId: string, optionId: string, note?: string,
-    check?: AnswerCheck): Promise<void> {
-    const res = await this.callSessionApprovalWithBotWorkFallback(
+  private permissionForAnswer(sessionId: string, requestId: string): PermissionRequest | undefined {
+    const entries = this.getThread(sessionId).entries;
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const permission = entries[i].permission ?? entries[i].botWorkRequest?.permission;
+      if (permission?.requestId === requestId) return permission;
+    }
+    for (const request of this.pendingAsksBySession[sessionId]?.requests ?? []) {
+      const permission = request.asks?.entry?.permission ?? request.entry?.permission;
+      if (permission?.requestId === requestId) return permission;
+    }
+    for (const ask of Object.values(this.botPendingAsks)) {
+      if (ask.requestId !== requestId) continue;
+      const work = ask.botWorkRequest;
+      const target = work === undefined ? ask.fullSessionId : `${work.workHostId || ask.hostId}/${work.workSessionId}`;
+      if (target === sessionId) return ask.permission;
+    }
+    return undefined;
+  }
+
+  private async sendPermissionChoice(
+    sessionId: string, requestId: string, optionId: string, note?: string, check?: AnswerCheck,
+  ): Promise<PermissionResolveResult> {
+    const sessionAllow = optionId === KETTU_ALLOW_SESSION_OPTION_ID;
+    const verifyFull = sessionAllow && securityLock.snapshot().confirmFullAccess;
+    if (verifyFull || notificationController.snapshot().prefs.requireAuthBeforeAllow) {
+      const permission = this.permissionForAnswer(sessionId, requestId);
+      const kind = permission?.options.find((option) => option.optionId === optionId)?.kind;
+      const refusal = kind === 'reject_once' || kind === 'reject_always' || kind === 'deny' ||
+        kind === 'reject' || kind === 'cancelled';
+      if (sessionAllow || !refusal) {
+        const language = this.effectiveAppLanguage();
+        const copy = yuyuSecurityText(language);
+        const prompt = verifyFull ? fullAccessVerifyPrompt(language) : copy.promptAllow;
+        const target = this.target(sessionId);
+        const before = permissionToVerify(permission, optionId);
+        if (target === undefined || before === undefined ||
+          await securityLock.verifySensitiveAction(prompt) !== 'success' ||
+          !this.sameSessionConnection(sessionId, target) ||
+          permissionToVerify(this.permissionForAnswer(sessionId, requestId), optionId) !== before) {
+          return { status: 'failed', error: copy.verificationRequired, verificationFailed: true };
+        }
+      }
+    }
+    return this.callSessionApprovalWithBotWorkFallback(
       sessionId,
       'permission',
       (wire: LiveSessions, rawSid: string): LiveSessionRequest => wire.respond(rawSid, requestId, optionId, note),
       requestId,
       check,
     );
-    if (res.status === 'failed' && res.error !== undefined && !this.isBotWorkDirectRestricted(sessionId)) {
+  }
+
+  async resolvePermission(sessionId: string, requestId: string, optionId: string, note?: string,
+    check?: AnswerCheck): Promise<void> {
+    const res = await this.sendPermissionChoice(sessionId, requestId, optionId, note, check);
+    if (res.status === 'failed' && res.error !== undefined &&
+      (res.verificationFailed || !this.isBotWorkDirectRestricted(sessionId))) {
       throw new Error(res.error);
     }
   }
@@ -7119,13 +7232,7 @@ export class AppStore implements BotGrantLabelStore {
     note?: string,
     check?: AnswerCheck,
   ): Promise<PermissionResolveResult> {
-    const res = await this.callSessionApprovalWithBotWorkFallback(
-      sessionId,
-      'permission',
-      (wire: LiveSessions, rawSid: string): LiveSessionRequest => wire.respond(rawSid, requestId, optionId, note),
-      requestId,
-      check,
-    );
+    const res = await this.sendPermissionChoice(sessionId, requestId, optionId, note, check);
     if (res.status !== 'failed') {
       this.markRequestAnsweredOptimistically(sessionId);
       const slash = sessionId.indexOf('/');
@@ -7297,6 +7404,95 @@ export class AppStore implements BotGrantLabelStore {
     return deriveSwarmSidebarMembers(true, snapshot, subagents);
   }
 
+  /** Read panel metadata separately from an open thread and its read-ahead cache. */
+  async readPanelSnapshot(hostId: string, rawId: string): Promise<Object | null> {
+    const client = this.clients.get(hostId);
+    if (client === undefined || !this.hostOnline(hostId)) return null;
+    const fullId = hostId + '/' + rawId;
+    const before = swarmFullSnapshotOf(fullId);
+    const request = client.wire.panelSnapshot(rawId);
+    this.panelReads.set(fullId, request);
+    let update: LiveSessionUpdate;
+    let latest = false;
+    try {
+      update = await client.call(request);
+    } finally {
+      latest = this.panelReads.get(fullId) === request;
+      if (latest) this.panelReads.delete(fullId);
+    }
+    if (this.clients.get(hostId) !== client) return null;
+    const raw = update.result as Object | null;
+    const state = parseSwarmFromSessionSnapshot(raw, rawId);
+    if (state.memberInfo !== null && (latest || swarmMemberInfoOf(fullId) === undefined)) {
+      registerSwarmMemberInfo(rawId, state.memberInfo);
+      registerSwarmMemberInfo(fullId, state.memberInfo);
+    }
+    // A live update may already have overtaken this snapshot.
+    if (latest && state.snapshot !== null && swarmFullSnapshotOf(fullId) === before) {
+      registerSwarmFullSnapshot(rawId, state.snapshot);
+      registerSwarmFullSnapshot(fullId, state.snapshot);
+      this.swarmRevision++;
+    }
+    return raw;
+  }
+
+  async followSwarm(token: string, sessionId: string): Promise<void> {
+    const hostId = sessionId.split('/')[0];
+    this.unfollowSwarm(token);
+    const follower: SwarmFollower = { sessionId, coordinator: null };
+    this.swarmFollowers.set(token, follower);
+    if (this.swarmCoordinatorIdFor(sessionId) === null) {
+      await this.readPanelSnapshot(hostId, rawSessionIdOf(sessionId)).catch(() => null);
+    }
+    if (this.swarmFollowers.get(token) !== follower) return;
+    const coordinator = this.swarmCoordinatorIdFor(sessionId);
+    if (coordinator === null || !coordinator.startsWith(hostId + '/')) return;
+    const watching = this.followsSwarm(coordinator);
+    follower.coordinator = coordinator;
+    if (!watching) await this.watchSwarm(coordinator);
+  }
+
+  private followsSwarm(id: string): boolean {
+    return Array.from(this.swarmFollowers.values()).some((f: SwarmFollower): boolean => f.coordinator === id);
+  }
+
+  unfollowSwarm(token: string): void {
+    const coordinator = this.swarmFollowers.get(token)?.coordinator;
+    this.swarmFollowers.delete(token);
+    if (!coordinator || coordinator === this.activeSessionId || this.followsSwarm(coordinator)) return;
+    const client = this.clients.get(coordinator.split('/')[0]);
+    if (client === undefined) return;
+    void client.call(client.wire.unwatchSession(rawSessionIdOf(coordinator))).catch((): void => {});
+  }
+
+  private async watchSwarm(coordinator: string): Promise<void> {
+    const hostId = coordinator.split('/')[0];
+    const client = this.clients.get(hostId);
+    if (client === undefined) return;
+    const rawId = rawSessionIdOf(coordinator);
+    if (coordinator !== this.activeSessionId) {
+      await client.call(client.wire.watchSwarm(rawId)).catch((): void => {});
+    }
+    // Read after subscribing, including on hosts that only support snapshots.
+    if (this.followsSwarm(coordinator) && this.clients.get(hostId) === client) {
+      await this.readPanelSnapshot(hostId, rawId).catch(() => null);
+    }
+  }
+
+  private async restoreSwarmWatches(hostId: string): Promise<void> {
+    const coordinators = new Set<string>();
+    const reads: Promise<void>[] = [];
+    Array.from(this.swarmFollowers.keys()).forEach((token: string): void => {
+      const follower = this.swarmFollowers.get(token);
+      if (follower === undefined) return;
+      if (!follower.sessionId.startsWith(hostId + '/')) return;
+      if (follower.coordinator === null) reads.push(this.followSwarm(token, follower.sessionId));
+      else coordinators.add(follower.coordinator);
+    });
+    coordinators.forEach((id: string): void => { reads.push(this.watchSwarm(id)); });
+    await Promise.all(reads);
+  }
+
   async ensureSwarmSnapshot(fullSessionId: string, force: boolean = false): Promise<SwarmSnapshot | null> {
     if (fullSessionId.length === 0) return null;
     const slash = fullSessionId.indexOf('/');
@@ -7316,33 +7512,14 @@ export class AppStore implements BotGrantLabelStore {
     }
     this.swarmFetchInFlight.add(fetchKey);
     try {
-      const raw = await this.requestHost(hostId, 'sessions.snapshot', buildSessionsSnapshotParams(rawId));
-      const state = parseSwarmFromSessionSnapshot(raw, rawId);
-      if (state.memberInfo !== null) {
-        registerSwarmMemberInfo(rawId, state.memberInfo);
-        registerSwarmMemberInfo(fullSessionId, state.memberInfo);
+      await this.readPanelSnapshot(hostId, rawId);
+      const coordinator = this.swarmCoordinatorIdFor(fullSessionId);
+      if (coordinator !== null && coordinator !== fullSessionId && coordinator.startsWith(hostId + '/')) {
+        await this.readPanelSnapshot(hostId, rawSessionIdOf(coordinator));
       }
-      if (state.snapshot !== null) {
-        registerSwarmFullSnapshot(rawId, state.snapshot);
-        registerSwarmFullSnapshot(fullSessionId, state.snapshot);
-        this.swarmRevision++;
-        this.refreshSwarmMemberAsks(fullSessionId);
-        return state.snapshot;
-      }
-      if (state.coordinatorSessionId !== null && state.coordinatorSessionId !== rawId) {
-        const coordRaw = state.coordinatorSessionId;
-        const coordFull = `${hostId}/${coordRaw}`;
-        const rawCoord = await this.requestHost(hostId, 'sessions.snapshot', buildSessionsSnapshotParams(coordRaw));
-        const coordState = parseSwarmFromSessionSnapshot(rawCoord, coordRaw);
-        if (coordState.snapshot !== null) {
-          registerSwarmFullSnapshot(coordRaw, coordState.snapshot);
-          registerSwarmFullSnapshot(coordFull, coordState.snapshot);
-          this.swarmRevision++;
-          this.refreshSwarmMemberAsks(coordFull);
-          return coordState.snapshot;
-        }
-      }
-      return null;
+      const snapshot = this.swarmSnapshotFor(fullSessionId);
+      if (snapshot !== null) this.refreshSwarmMemberAsks(coordinator ?? fullSessionId);
+      return snapshot;
     } catch {
       return this.swarmSnapshotFor(fullSessionId);
     } finally {
@@ -8691,6 +8868,22 @@ export class AppStore implements BotGrantLabelStore {
       option.pending.wait !== 'restarting' && value === option.value;
     if (option === undefined || (option.idleOnly === true && this.running(id) && !cancellingPending)) return;
     if (matchesPendingConfig(option, value)) return;
+    const localPick = this.configOverrides.get(id)?.get(optionId);
+    if (picksFullAccess(option, value) || (localPick !== undefined && picksFullAccess(option, value, localPick.value))) {
+      const connection = this.target(id);
+      if (connection === undefined || !this.isLive(id) || this.activeSessionId !== id) return;
+      // A text patch rebuilds every config object even if no mode changed.
+      const previous = option.value;
+      const pending = option.pending?.value;
+      const wait = option.pending?.wait;
+      if (!await securityLock.mayChooseFullAccess(fullAccessVerifyPrompt(this.effectiveAppLanguage()))) return;
+      const current = this.getThread(id).config?.find((item: SessionConfig): boolean => item.id === optionId);
+      if (this.activeSessionId !== id || !this.sameSessionConnection(id, connection) || current?.category !== 'mode' ||
+        this.configOverrides.get(id)?.get(optionId) !== localPick ||
+        current.value !== previous || current.pending?.value !== pending || current.pending?.wait !== wait ||
+        !current.choices.some((choice: ConfigChoice): boolean => choice.value === value) ||
+        (current.idleOnly === true && this.running(id))) return;
+    }
     const target = this.target(id);
     if (target === undefined || !this.isLive(id)) return;
     let overrides = this.configOverrides.get(id);
@@ -9323,6 +9516,8 @@ export class AppStore implements BotGrantLabelStore {
     this.remoteAccessRevision++;
     this.hostDeviceIds.clear();
     this.gitPanelWatches.clear();
+    this.swarmFollowers.clear();
+    this.panelReads.clear();
     for (const link of this.connections.values()) { link.disconnect(); }
     this.connections.clear();
     this.deviceListWatchersByHost.forEach((watcher: MobileDeviceListWatcher): void => {
@@ -9965,11 +10160,9 @@ export class AppStore implements BotGrantLabelStore {
           });
         }
       }
-      if (ev.type === 'session.patch' || ev.type === 'swarm.changed' || ev.type === 'swarm.snapshot') {
-        const rawObj = ev.raw as Record<string, Object | null | undefined> | null | undefined;
-        const rawSid = rawObj !== null && rawObj !== undefined && typeof rawObj['sessionId'] === 'string'
-          ? (rawObj['sessionId'] as string)
-          : '';
+      if (ev.type === 'session.patches' || ev.type === 'session.patch' ||
+        ev.type === 'swarm.changed' || ev.type === 'swarm.snapshot') {
+        const rawSid = swarmEventSessionId(ev.type, ev.raw);
         if (rawSid.length > 0) {
           const swSnap = extractSwarmFromHostEvent(ev.type, ev.raw, rawSid);
           if (swSnap !== null) {
@@ -10289,7 +10482,9 @@ export class AppStore implements BotGrantLabelStore {
     const hostId = id.split('/')[0];
     const client = this.clients.get(hostId);
     if (client) {
-      void client.call(client.wire.unwatchSession(id.substring(hostId.length + 1))).catch(() => {});
+      const rawId = id.substring(hostId.length + 1);
+      const request = this.followsSwarm(id) ? client.wire.watchSwarm(rawId) : client.wire.unwatchSession(rawId);
+      void client.call(request).catch(() => {});
       this.reportSession(hostId, null);
     }
     this.readAheads.get(hostId)?.update();
@@ -11027,7 +11222,7 @@ export class AppStore implements BotGrantLabelStore {
   }
 
   desktopConnection(hostId: string, onEvent: (event: DesktopEvent) => void,
-    onDisconnect: () => void): DesktopConnection | undefined {
+    onDisconnect: (why: DesktopEnd) => void): DesktopConnection | undefined {
     if (!this.desktopReachable(hostId)) return undefined;
     return this.connections.get(hostId)?.desktopConnection(hostId, onEvent, onDisconnect);
   }
@@ -12233,6 +12428,7 @@ export class AppStore implements BotGrantLabelStore {
       if (resumed) deviceListWatcher.resumed();
       else deviceListWatcher.reconnected();
     }
+    void this.restoreSwarmWatches(host.id);
     void this.refreshPendingDiscovery(host.id);
     void this.refreshHostSettings(host.id);
     void this.refreshHostRemoteStatus(host.id);
@@ -13746,7 +13942,41 @@ export class AppStore implements BotGrantLabelStore {
 
   async installHostAgentMethod(hostId: string, agentId: string, methodId?: string): Promise<void> {
     const client = this.requireHostClient(hostId);
-    await client.call(client.wire.installAgentMethod(agentId, methodId));
+    const cachedStatus = findLiveAgentStatus(this.allAgentsByHost[hostId], agentId);
+    const richList = this.hostRichAgentsByHost[hostId] ?? [];
+    let cachedRich: RichAgentStatus | undefined = undefined;
+    for (let i = 0; i < richList.length; i++) {
+      if (richList[i].id === agentId) {
+        cachedRich = richList[i];
+        break;
+      }
+    }
+    const wasUninstalled = cachedStatus?.uninstalled === true || cachedRich?.uninstalled === true;
+    let current: LiveAgentStatus | undefined = cachedStatus;
+    let needsInstall = true;
+
+    if (wasUninstalled) {
+      const takeBackKey = harnessKeyForAgent(agentId, cachedStatus, cachedRich);
+      await client.call(client.wire.updateHostSettings(takeBackHarnessPatch(takeBackKey)));
+      const checkedRes = await client.call(client.wire.checkAgents(agentId));
+      current = findLiveAgentStatus(checkedRes.allAgents, agentId);
+      if (current === undefined || current.uninstalled || current.taskState === 'running' || current.state === 'installing') {
+        await this.refreshHostAgents(hostId).catch((): void => {});
+        return;
+      }
+      needsInstall = needsInstallAfterTakeBack(current);
+    }
+
+    if (needsInstall) {
+      await client.call(client.wire.installAgentMethod(agentId, methodId));
+      const checkedRes = await client.call(client.wire.checkAgents(agentId));
+      current = findLiveAgentStatus(checkedRes.allAgents, agentId);
+    }
+
+    if (current !== undefined && shouldRegisterInstalledAgent(current)) {
+      const harnessKey = harnessKeyForAgent(agentId, current, cachedRich);
+      await client.call(client.wire.updateHostSettings(addAgentsPatch(harnessKey)));
+    }
     await this.refreshHostAgents(hostId).catch((): void => {});
   }
 

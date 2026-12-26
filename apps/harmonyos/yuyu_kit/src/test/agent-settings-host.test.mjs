@@ -154,3 +154,13 @@ test("an agent is read from the fields of the host's AgentStatus", () => {
   assert.deepEqual([own.custom, own.enabled, own.binary, own.takesBinary, own.supportsClaudeSettings],
     [false, true, undefined, false, false]);
 });
+
+test('enabling or taking back a default harness updates agents.<id> on the host', async (t) => {
+  const { settings, send } = await computer(t);
+  await send(wire.updateHostSettings({ agents: { codex: { uninstalled: true } } }));
+  assert.equal(settings.get().agents.codex?.uninstalled, true);
+  await send(wire.updateHostSettings({ agents: { codex: { uninstalled: false } } }));
+  assert.equal(settings.get().agents.codex?.uninstalled, undefined);
+  await send(wire.updateHostSettings({ agents: { codex: { enabled: true } } }));
+  assert.equal(settings.get().agents.codex?.enabled, true);
+});

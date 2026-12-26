@@ -103,6 +103,39 @@ export type TurnEndReason =
   | { kind: 'interrupted' }
   | { kind: 'forked' }
 
+/** One record of a compacted assistant stream on `assistant/message` (`AssistantStreamRecord`). */
+export type AssistantStreamRecord =
+  | {
+      type: 'text-chunks'
+      time0: number
+      dt?: readonly number[]
+      texts?: readonly string[]
+    }
+  | {
+      type: 'reasoning-chunks'
+      time0: number
+      dt?: readonly number[]
+      texts?: readonly string[]
+    }
+  | {
+      type: 'tool-call-chunks'
+      time0: number
+      dt?: readonly number[]
+      name?: string
+      args?: readonly string[]
+    }
+  | {
+      type: 'chunk'
+      time: number
+      chunk?: {
+        type?: string
+        text?: string
+        name?: string
+        argumentsDelta?: string
+      }
+    }
+  | { type: string; [key: string]: unknown }
+
 export interface TodoItem {
   content: string
   status: 'pending' | 'in_progress' | 'completed'
@@ -117,6 +150,7 @@ export interface EventData {
     turn: number
     step: number
     message: WireMessage
+    stream?: readonly AssistantStreamRecord[]
     usage?: TokenUsage
     interrupted?: true
   }

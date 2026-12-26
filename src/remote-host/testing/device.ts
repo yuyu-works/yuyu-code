@@ -3,7 +3,7 @@
 // byte streams as a device does. It speaks version 1 unless its hello says otherwise.
 
 import { startDeviceChannel, type DeviceChannel } from '@shared/remote/device-channel'
-import { keepaliveMessage } from '@shared/remote/keepalive'
+import { keepaliveMessage, type Pong } from '@shared/remote/keepalive'
 import type { KeyPair } from '@shared/remote/noise'
 import { type Addresses, type Closing, type Hello } from '@shared/remote/protocol'
 import type { StreamCancel } from '@shared/remote/streams'
@@ -37,6 +37,8 @@ export interface TestDevice {
   messages: unknown[]
   /** The host's pings and pongs, as they came. */
   keepalive: ('ping' | 'pong')[]
+  /** What the host's pongs said. */
+  answers: Pong[]
   /** Sends a JSON message on the channel as it is. */
   send(value: unknown): Promise<void>
   sendBytes(stream: number, data: Uint8Array): Promise<void>
@@ -91,6 +93,7 @@ export async function connectDevice(options: TestDeviceOptions): Promise<TestDev
   const notices: unknown[] = []
   const messages: unknown[] = []
   const keepalive: ('ping' | 'pong')[] = []
+  const answers: Pong[] = []
   const streams = new Map<number, HostStream>()
   const cancels: StreamCancel[] = []
   const waiting = new Set<() => void>()
@@ -117,9 +120,10 @@ export async function connectDevice(options: TestDeviceOptions): Promise<TestDev
 
   const received = (value: unknown): void => {
     const type = (value as { type?: unknown } | null)?.type
-    const own = welcomed ? keepaliveMessage(value) : null
+    const own = keepaliveMessage(value)
     if (own) {
       keepalive.push(own)
+      if (own === 'pong') answers.push(value as Pong)
       if (own === 'ping' && options.pongs !== false) void channel?.send({ type: 'pong' })
       return
     }
@@ -193,6 +197,7 @@ export async function connectDevice(options: TestDeviceOptions): Promise<TestDev
     notices,
     messages,
     keepalive,
+    answers,
     send: async (value) => {
       if (!channel) throw new Error('The handshake is not done')
       await channel.send(value)

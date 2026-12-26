@@ -1,5 +1,6 @@
 // Bot settings: fourteen pages under a left list, one page at a time, like App Settings.
 
+import { isPortError } from '@shared/port-rpc'
 import { KETTU_SERVER } from '@shared/mcp-call'
 import { builtinToolTitle } from '@shared/yuyu/tool-labels'
 import { currentLocale } from '@renderer/lib/i18n'
@@ -2005,6 +2006,7 @@ function ComputerSection({
   )
   const requestsById = useBotsStore((s) => s.requestsById)
   const [moveTo, setMoveTo] = useState<BotHostTarget | null>(null)
+  const [omission, setOmission] = useState<{ token: string; ids: string[] } | null>(null)
   const [moving, setMoving] = useState(false)
   const [savingSyncMode, setSavingSyncMode] = useState(false)
   const moveToName = moveTo ? resolveTargetName(moveTo.hostId, moveTo.name) : ''
@@ -2039,13 +2041,28 @@ function ComputerSection({
     setMoveTo(null)
     setMoving(true)
     try {
-      await moveHome(bot.id, dest.hostId)
+      await moveHome(bot.id, dest.hostId, omission?.token)
       closeBotManage()
       openNewSession(null, null)
       toast(t('manage.movedToast', { name: bot.name, host: destName }), undefined, {
         tone: 'success',
       })
     } catch (error) {
+      const data = isPortError(error) && error.code === 'conflict' ? error.data : null
+      if (data && typeof data === 'object' && 'unreadIds' in data && 'skipUnread' in data) {
+        const { skipUnread, unreadIds } = data
+        if (
+          typeof skipUnread === 'string' &&
+          /^[a-f0-9]{64}$/.test(skipUnread) &&
+          Array.isArray(unreadIds) &&
+          unreadIds.length > 0 &&
+          unreadIds.every((id): id is string => typeof id === 'string' && id.length > 0)
+        ) {
+          setOmission({ token: skipUnread, ids: unreadIds })
+          setMoveTo(dest)
+          return
+        }
+      }
       toast(formatBotHostError(error, bot.handle).message, undefined, { tone: 'warning' })
     } finally {
       setMoving(false)
@@ -2072,7 +2089,10 @@ function ComputerSection({
             items={homes.map((h) => ({
               label: h.name,
               logo: <HostIcon platform={h.platform} className="size-4" />,
-              onSelect: () => setMoveTo(h),
+              onSelect: () => {
+                setOmission(null)
+                setMoveTo(h)
+              },
             }))}
             trigger={({ open, toggle }) => (
               <SetButton
@@ -2172,6 +2192,7 @@ function ComputerSection({
                       ]
                     : []),
                   t('manage.moveLedgerStaysItem', { name: bot.name }),
+                  ...(omission ? [t('manage.moveUnread', { ids: omission.ids.join(', ') })] : []),
                 ],
               },
             ]}
@@ -2179,7 +2200,7 @@ function ComputerSection({
           <AlertDialogFooter>
             <AlertDialogCancel>{t('create.cancel')}</AlertDialogCancel>
             <AlertDialogAction onClick={() => void move()}>
-              {t('manage.moveConfirm')}
+              {t(omission ? 'manage.moveWithoutUnread' : 'manage.moveConfirm')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

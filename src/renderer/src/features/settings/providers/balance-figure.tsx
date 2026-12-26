@@ -24,8 +24,12 @@ export function BalanceFigure({
     : isProviderKeyQuota(balance, provider.balanceSpec)
       ? t('providers.detail.balance.keyQuotaGroup')
       : null
+  const hint =
+    balance.unlimited && provider.balanceSpec?.reader === 'new-api'
+      ? t('providers.detail.balance.newApiQuotaHint')
+      : null
   return (
-    <span className="kmp-bal" title={[about, age].filter(Boolean).join(' · ')}>
+    <span className="kmp-bal" title={[about, hint, age].filter(Boolean).join(' · ')}>
       <span className={muted ? 'kmp-num kmp-muted' : 'kmp-num'}>
         {formatProviderBalance(balance, t('providers.detail.balance.unlimited'))}
       </span>

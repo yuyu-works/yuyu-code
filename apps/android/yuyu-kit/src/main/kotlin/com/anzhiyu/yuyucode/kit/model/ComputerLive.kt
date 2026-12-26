@@ -4,6 +4,8 @@ import com.anzhiyu.yuyucode.kit.core.jsonObj
 import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.core.strVal
 import java.nio.ByteBuffer
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -226,6 +228,18 @@ private fun encodeCommand(command: JsonObject): ByteArray? {
     val json = command.toString().encodeToByteArray()
     if (json.size > HEADER_LIMIT) return null
     return ByteBuffer.allocate(4 + json.size).putInt(json.size).put(json).array()
+}
+
+/** One window page, across subscriptions. A declined route must skip even a saved grant. */
+fun windowNodeApproval(approve: suspend (String) -> Boolean): () -> (suspend (String) -> Boolean)? {
+    var declined = false
+    val ask: suspend (String) -> Boolean = { name ->
+        val accepted = approve(name)
+        currentCoroutineContext().ensureActive() // A stopped subscription no longer owns the prompt.
+        if (!accepted) declined = true
+        accepted
+    }
+    return { ask.takeUnless { declined } }
 }
 
 /**

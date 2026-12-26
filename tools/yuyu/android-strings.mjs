@@ -153,6 +153,46 @@ function brandTable(source) {
     [...table.english].map(([key, value]) => [key, ours(value, brand(value))]),
   )
   const overrides = [
+    ['%@ wants to run a routine on %@ now', '%1$@ 想现在跑 %2$@ 上的一个定时任务'],
+    ['run a routine now', '现在跑定时任务'],
+    ['Run routine now', '现在跑定时任务'],
+    ['Run now', '现在跑'],
+    ['Run now · %@', '手动 · %@'],
+    ['Sent by %@ · Run now', '由 %@ 发送 · 手动'],
+    ['No runs yet. Run now tries it.', '还没跑过。点「现在跑」可以先试一次。'],
+    ['A turn or a routine failed', '一轮对话失败或定时任务没跑成'],
+    [
+      "A turn, a session's start or a routine's run fails",
+      '一轮对话失败、会话未能启动或定时任务没跑成',
+    ],
+    ['When a turn or a Routine fails', '当一轮对话失败或定时任务没跑成时'],
+    [
+      'A run finishes, or Routines pause near a plan limit',
+      '一次运行结束，或定时任务因套餐额度快用完而先停着',
+    ],
+    [
+      'Routines run on your computers while Kettu is open there. A routine pauses when its agent is within 10% of a plan limit.',
+      '定时任务在开着鱼鱼 Code 的电脑上运行。智能体的套餐额度剩下不到 10% 时，定时任务会先停着，恢复后接着跑。',
+    ],
+    [
+      'At 0% left, sessions on this account wait for the window to reset; you can switch one to another agent and carry on. Routines pause before then and run after it.',
+      '剩余 0% 后，这个账号上的会话会等窗口重置；你可以把会话切换到另一个智能体接着做。定时任务会在那之前先停着，额度恢复后接着跑。',
+    ],
+    [
+      'At 100%, sessions on this account wait for the window to reset; you can switch one to another agent and carry on. Routines pause before then and run after it.',
+      '用到 100% 后，这个账号上的会话会等窗口重置；你可以把会话切换到另一个智能体接着做。定时任务会在那之前先停着，额度恢复后接着跑。',
+    ],
+    ['Paused · plan limit reached', '先停着 · 额度用完了'],
+    ['Paused · near plan limit', '先停着 · 额度快用完了'],
+    ['Paused near plan limit', '额度快用完了，先停着'],
+    ['Skipped %lld times · Paused near plan limit', '已跳过 %lld 次 · 额度快用完了，先停着'],
+    ['Near the plan limit until %@', '额度快用完了，%@ 恢复'],
+    ['Near the plan limit', '额度快用完了'],
+    ['It is off, so nothing runs.', '任务关着，不会按计划跑。'],
+    ['Routines paused', '定时任务先停着'],
+    ['Routines paused near a plan limit', '套餐额度快用完了，定时任务先停着'],
+    ['Off (routine)', '关着'],
+    ['Started "%@"', '「%@」开始跑了'],
     [
       'The %@ data connection opened, but the host blocked Remote Desktop. Other route results are unavailable.',
       '已通过 %@ 建立数据通道，但电脑拒绝了远程桌面连接。其他线路的尝试结果未知。',
@@ -190,8 +230,12 @@ function brandTable(source) {
     ['Off · Free relay', '已关闭 · 免费中继'],
     ['Relay video via %@?', '通过 %@ 转发画面？'],
     [
-      'If direct and P2P connections fail, two signed-in devices can send end-to-end encrypted video through a sponsored node marked for Remote Desktop. The node sees connection addresses, timing and traffic volume. It cannot see the video. Turn on “Official nodes only” to disable this.',
-      '直连和 P2P 不通时，已登录的两端可通过标有「远程桌面」的赞助节点转发端到端加密的画面。节点能看到连接地址、时间和流量，看不到画面。打开「只用官方节点」即可停用。',
+      'When neither a direct nor a P2P connection gets through, this sponsored node forwards your end-to-end encrypted video. Once allowed, every connection prepares this route as well. It sees connection addresses, times and traffic volume, but cannot see your screen.',
+      '直连和 P2P 没接通时，由这个赞助节点转发端到端加密的画面。允许后，每次连接都会同时准备好这条线路。节点能看到连接地址、时间和流量，看不到画面。',
+    ],
+    [
+      'To stop using sponsored nodes, turn on “Official nodes only” in Settings › Connection.',
+      '如需停用赞助节点，请在「设置」的「连接」中打开「只用官方节点」。',
     ],
     ['Video via %@', '画面经 %@'],
     ['Session connection · %@', '会话连接 · %@'],
@@ -1056,6 +1100,7 @@ function brandTable(source) {
     }
   }
   for (const key of [
+    'If direct and P2P connections fail, two signed-in devices can send end-to-end encrypted video through a sponsored node marked for Remote Desktop. The node sees connection addresses, timing and traffic volume. It cannot see the video. Turn on “Official nodes only” to disable this.',
     'View only. On the Mac, allow Yuyu Code in System Settings → Privacy & Security → Accessibility to take over.',
     'Check Screen Recording and Accessibility permissions on the computer, then try again.',
     'Official models are turned off and no Model API is enabled. Enable one in Agent Settings on your computer.',
@@ -1077,6 +1122,37 @@ function brandTable(source) {
   english.set(PUBLISHING_AS, ours(english.get(PUBLISHING_AS), 'Publishing as %@.'))
   // Keys told apart from upstream's same English, which reads as before.
   for (const [key, en] of [
+    ['Run now · %@', 'By hand · %@'],
+    ['Sent by %@ · Run now', 'Sent by %@ · By hand'],
+    ['No runs yet. Run now tries it.', 'No runs yet. Tap “Run now” to try it.'],
+    ['When a turn or a Routine fails', 'When a turn or a routine fails'],
+    [
+      'A run finishes, or Routines pause near a plan limit',
+      'A run ended, or routines are on hold near a plan limit',
+    ],
+    [
+      'Routines run on your computers while Kettu is open there. A routine pauses when its agent is within 10% of a plan limit.',
+      'Routines run on your computers while Yuyu Code is open there. They go on hold when less than 10% of the agent’s plan limit remains and resume when it resets.',
+    ],
+    [
+      'At 0% left, sessions on this account wait for the window to reset; you can switch one to another agent and carry on. Routines pause before then and run after it.',
+      'At 0% left, sessions on this account wait for the window to reset; you can switch one to another agent and carry on. Routines go on hold before then and resume when it resets.',
+    ],
+    [
+      'At 100%, sessions on this account wait for the window to reset; you can switch one to another agent and carry on. Routines pause before then and run after it.',
+      'At 100%, sessions on this account wait for the window to reset; you can switch one to another agent and carry on. Routines go on hold before then and resume when it resets.',
+    ],
+    ['Paused · plan limit reached', 'On hold · Plan limit reached'],
+    ['Paused · near plan limit', 'On hold · Near the plan limit'],
+    ['Paused near plan limit', 'On hold near the plan limit'],
+    [
+      'Skipped %lld times · Paused near plan limit',
+      'Skipped %lld times · On hold near the plan limit',
+    ],
+    ['It is off, so nothing runs.', 'This routine is off and won’t run on schedule.'],
+    ['Routines paused', 'Routines on hold'],
+    ['Routines paused near a plan limit', 'Routines on hold near a plan limit'],
+    ['Off (routine)', 'Off'],
     ['As kettu:%@', 'As yuyu:%@'],
     [
       "As kettu:%@. Kettu keeps a copy, so a change in the folder needs Update on the skill's page.",
@@ -1197,7 +1273,10 @@ const COUNT_FORM_ENTRY = /^(\s*"(?:[^"\\]|\\.)*"\s+to\s+)"((?:[^"\\]|\\.)*)"(,\s
 function brandCountForms(text) {
   let changed = 0
   const branded = text.replace(COUNT_FORM_ENTRY, (whole, prefix, value, suffix) => {
-    const ours = brand(value)
+    const ours =
+      value === 'Skipped %lld {time|times} · Paused near plan limit'
+        ? 'Skipped %lld {time|times} · On hold near the plan limit'
+        : brand(value)
     if (ours === value) return whole
     changed++
     return `${prefix}"${ours}"${suffix}`

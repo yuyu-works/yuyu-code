@@ -1,7 +1,7 @@
 // Problem Report & Marketplace Publish cards and settled lines,
 // ported from Kettu for iOS ProblemReportCard.swift & PublishCard.swift.
 
-import { isNewMarketListing, isNewMarketVersion, isValidPublisherHandle } from '@yuyu/kit';
+import { visibleInlineText, isNewMarketListing, isNewMarketVersion, isValidPublisherHandle } from '@yuyu/kit';
 import type {
   MarketPublishAdds,
   MarketPublishChange,
@@ -376,12 +376,12 @@ export struct PublishCard {
 
   private headingText(): string {
     const s = requestStrings(this.lang);
-    if (this.entry.action === 'unlist') return s.unlistTitle.replace('{name}', this.entry.item.name);
-    if (this.entry.action === 'delete') return s.publishDeleteTitle.replace('{name}', this.entry.item.name);
+    if (this.entry.action === 'unlist') return s.unlistTitle.replace('{name}', visibleInlineText(this.entry.item.name));
+    if (this.entry.action === 'delete') return s.publishDeleteTitle.replace('{name}', visibleInlineText(this.entry.item.name));
     if (isNewMarketVersion(this.entry) && this.entry.version !== undefined) {
-      return s.publishVersionTitle.replace('{name}', this.entry.item.name).replace('{version}', this.entry.version);
+      return s.publishVersionTitle.replace('{name}', visibleInlineText(this.entry.item.name)).replace('{version}', visibleInlineText(this.entry.version));
     }
-    return s.publishNewTitle.replace('{name}', this.entry.item.name);
+    return s.publishNewTitle.replace('{name}', visibleInlineText(this.entry.item.name));
   }
 
   private settledText(): string {
@@ -400,17 +400,17 @@ export struct PublishCard {
         ? `${base} · ${marketHoldReasonLabel(out.holdReason, this.lang)}`
         : base;
     }
-    if (out.kind === 'unlisted') return s.unlistedLine.replace('{name}', this.entry.item.name);
-    if (out.kind === 'deleted') return s.publishDeletedLine.replace('{name}', this.entry.item.name);
+    if (out.kind === 'unlisted') return s.unlistedLine.replace('{name}', visibleInlineText(this.entry.item.name));
+    if (out.kind === 'deleted') return s.publishDeletedLine.replace('{name}', visibleInlineText(this.entry.item.name));
     if (out.kind === 'failed') {
       const tmpl = this.entry.action === 'delete' ? s.publishDeleteFailedLine : s.publishFailedLine;
       return tmpl.replace('{message}', out.message ?? s.failed);
     }
     if (out.kind === 'later') {
       return (this.entry.action === 'delete' ? s.publishDeleteLaterLine : s.publishLaterLine)
-        .replace('{name}', this.entry.item.name);
+        .replace('{name}', visibleInlineText(this.entry.item.name));
     }
-    return out.rawKind !== undefined && out.rawKind.length > 0 ? `${this.entry.item.name} · ${out.rawKind}` : this.entry.item.name;
+    return out.rawKind !== undefined && out.rawKind.length > 0 ? `${visibleInlineText(this.entry.item.name)} · ${out.rawKind}` : visibleInlineText(this.entry.item.name);
   }
 
   private isOutcomeSuccess(): boolean {

@@ -839,11 +839,11 @@ export interface IpcInvokeContract
     result: Awaited<ReturnType<TeamsApi['previewInviteWithChain']>>
   }
   'teams:invite-join-enroll': {
-    args: [rawInput: string, explicitInstanceId?: string]
+    args: Parameters<TeamsApi['joinAndEnrollFromInvite']>
     result: Awaited<ReturnType<TeamsApi['joinAndEnrollFromInvite']>>
   }
   'teams:device-enroll-own': {
-    args: [teamId: string, explicitInstanceId?: string]
+    args: Parameters<TeamsApi['startOwnDeviceEnrollment']>
     result: Awaited<ReturnType<TeamsApi['startOwnDeviceEnrollment']>>
   }
   'teams:device-sas-challenge': {

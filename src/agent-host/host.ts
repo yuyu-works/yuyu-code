@@ -175,6 +175,7 @@ import {
   type MarketSkill,
 } from '@shared/marketplace'
 import { listingIdOf } from '@shared/market-community'
+import { formatModelAndEffortLabels } from '@shared/model-choice-label'
 import {
   HANDLE,
   MARKET_WAIT_MS,
@@ -1845,6 +1846,23 @@ export class AgentHost {
         this.hub.broadcast({ type: 'plugins.changed' })
       },
       local: () => this.settingsLocal(),
+      workflowSteps: {
+        library: () => this.workflowLibrary,
+        agents: () => this.workflowStepAgents(),
+        selfHost: () => ({ id: os.hostname(), name: this.localHostName() }),
+        choiceNames: (pick, includeProvider) =>
+          formatModelAndEffortLabels({
+            ...pick,
+            options: this.agentOptions.get(pick.agentId),
+            providers: this.providers.list(),
+            includeProvider,
+          }),
+        translateEffort: async () =>
+          (await this.settingsCall({ kind: 'read' })).file.appearance.effortTranslated,
+        owner: (id) =>
+          this.artifactService.workflowAssignmentsEnabled() && this.sessions.ownerConfigTurn(id),
+        recheck: () => this.tasks.recheck(),
+      },
       directAccess: (sessionId) => this.sessions.directConfigAccess(sessionId),
       gate: (sessionId, action) => this.sessions.gate(sessionId, action),
       isBotWork: (sessionId) => this.sessions.isBotWork(sessionId),
@@ -2085,6 +2103,10 @@ export class AgentHost {
       servers: () => this.settings.marketplace.mcp,
       insight: (serverId) => this.mcpInsight(serverId)[0] ?? null,
       lastCheck: (serverId) => this.mcpCheckStates.get(serverId) ?? null,
+      canCheck: ({ sessionId, external }) =>
+        external
+          ? this.sessions.turnLevel(sessionId) !== 'read'
+          : this.sessions.canCheckMcpServer(sessionId),
       check: (server, project) =>
         this.checkMcpServer(server, this.marketKeys.get(server.id) ?? new Map(), project),
       failedCalls: (serverId, limit) => this.mcpCalls.list({ serverId, failed: true, limit }),
@@ -2449,7 +2471,10 @@ export class AgentHost {
       headers: (server) => {
         const env = this.env.agentEnv()
         const headers = serverHeaders(server, this.marketKeys, { env, platform })
-        return typeof headers === 'string' ? {} : headers
+        if (typeof headers === 'string') {
+          throw new Error(this.hasHeldKeys(server.id) ? t('hostError.mcpKeysHeld') : headers)
+        }
+        return headers
       },
       keep: (serverId, state) => this.keepSignIn(serverId, state),
       changed: (serverId, connection, loginId, error) =>
@@ -5441,17 +5466,7 @@ export class AgentHost {
       },
       resolveProject: (value) => this.projects.resolveDirectory(value),
       fromOutside: (sessionId) => this.sessions.turnOrigin(sessionId) === 'outside',
-      agents: () =>
-        workflowAgents({
-          statuses: this.agents.statuses(),
-          options: (agentId) => this.agentOptions.get(agentId),
-          catalog: this.catalog,
-          marketplace: this.settings.marketplace,
-          customModels: this.settings.workflow.customModels,
-          customModelTiers: this.settings.workflow.customModelTiers,
-          agentProviders: (agentId) => this.agentProviders?.getConfig(agentId),
-          providers: this.providers.list(),
-        }),
+      agents: () => this.workflowStepAgents(),
       readAgentOptions: async (agentId) => {
         if (this.agentProviders?.isOfficialDisabled(agentId)) return
         if (
@@ -6252,6 +6267,19 @@ export class AgentHost {
     const view = await cancelTask(this.tasks, taskId, { archive, sessionId })
     if (archive && view.archivedAt !== null) this.projects.refreshActivity()
     return view
+  }
+
+  private workflowStepAgents() {
+    return workflowAgents({
+      statuses: this.agents.statuses(),
+      options: (agentId) => this.agentOptions.get(agentId),
+      catalog: this.catalog,
+      marketplace: this.settings.marketplace,
+      customModels: this.settings.workflow.customModels,
+      customModelTiers: this.settings.workflow.customModelTiers,
+      agentProviders: (agentId) => this.agentProviders?.getConfig(agentId),
+      providers: this.providers.list(),
+    })
   }
 
   /** The workflow settings: suggestions, and which installed agents Auto may pick. */
@@ -13182,7 +13210,8 @@ export class AgentHost {
         this.bots.deliveryAction(requestId, action, expected),
       'bots.moveRequest': ({ requestId, hostId }) => this.bots.moveRequest(requestId, hostId),
       'bots.moveToFront': ({ requestId }) => this.bots.moveToFront(requestId),
-      'bots.moveHome': ({ botId, hostId }) => this.bots.moveHome(botId, hostId),
+      'bots.moveHome': ({ botId, hostId, skipUnread }) =>
+        this.bots.moveHome(botId, hostId, skipUnread),
       'bots.moveIn': (bundle, { device }) => {
         // Only another computer moving its Bot here sends this, never a window of this one.
         if (!device) throw new HostError('restricted', 'A Bot moves in only from another computer.')

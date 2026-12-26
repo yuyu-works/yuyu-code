@@ -34,9 +34,12 @@ struct HomeView: View {
       projects: content.allProjects.map(\.treeMeta), savedFolds: app.folds.savedStates)
     let followed = onScreen ? followed(content, open: open) : []
     Group {
-      if companyHome {
+      if companyHome || (app.hosts.isEmpty && app.showsDamagedPairings) {
         ScrollView {
-          CompanyHome()
+          if app.showsDamagedPairings {
+            DamagedPairingsCard(store: app.knownHosts).id(app.knownHosts.file).padding(.horizontal, 16)
+          }
+          if companyHome { CompanyHome() }
         }
         .scrollBounceBehavior(.basedOnSize)
         .background(Palette.app)
@@ -137,6 +140,10 @@ struct HomeView: View {
   // MARK: What stands above the list
 
   @ViewBuilder private var notices: some View {
+    if app.showsDamagedPairings {
+      DamagedPairingsCard(store: app.knownHosts).id(app.knownHosts.file).padding(.horizontal, 16).padding(.vertical, 6)
+        .plainRow()
+    }
     if !app.pairingRequests.dismissedCards.isEmpty {
       PendingPairingBanner().padding(.horizontal, 16).padding(.vertical, 6).plainRow()
     }
