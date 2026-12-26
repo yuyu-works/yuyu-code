@@ -1,0 +1,103 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { gzipSync, gunzipSync } from 'node:zlib';
+import { randomUUID } from 'node:crypto';
+import {
+  asrHeaders, asrFrame, decodeAsr, asrFailure, asrConfiguration, maskVoiceSecret,
+  normalizeVoiceCredentials, defaultPolish, asrTestAudio,
+} from '../main/ets/voice/VolcengineAsrProtocol.ts';
+
+const gzip = {
+  deflate: async data => gzipSync(data),
+  inflate: async (data, maxOutputLength) => gunzipSync(data, { maxOutputLength }),
+};
+const key = { legacy: false, apiKey: '  fake-key  ', resourceId: ' ', appId: '', accessToken: 'obsolete' };
+
+test('headers contain only active credentials, with fresh IDs and a default resource', () => {
+  const first = asrHeaders(key, randomUUID);
+  assert.equal(first['X-Api-Key'], 'fake-key');
+  assert.equal(first['X-Api-Sequence'], '-1');
+  assert.equal(first['X-Api-Resource-Id'], 'volc.seedasr.sauc.duration');
+  assert.equal(first['X-Api-Access-Key'], undefined);
+  const other = asrHeaders({ ...key, legacy: true, appId: '123', accessToken: 'token' }, randomUUID);
+  assert.equal(other['X-Api-Key'], undefined);
+  assert.equal(other['X-Api-App-Key'], '123');
+  assert.equal(other['X-Api-Access-Key'], 'token');
+  assert.notEqual(first['X-Api-Connect-Id'], other['X-Api-Connect-Id']);
+  assert.notEqual(first['X-Api-Request-Id'], first['X-Api-Connect-Id']);
+  assert.equal(normalizeVoiceCredentials(key).accessToken, '');
+  for (const apiKey of ['', 'key\r\nX-Test: value', 'abc def', '音']) {
+    assert.throws(() => asrHeaders({ ...key, apiKey }, randomUUID), /credentials/);
+  }
+  assert.equal(maskVoiceSecret('fake-key'), '••••••-key');
+  assert.equal(maskVoiceSecret('abc'), '••••');
+});
+
+test('gzip configuration, audio and the empty end packet match the mobile wire format', async () => {
+  const pcm = asrTestAudio();
+  assert.equal(pcm.length, 19200);
+  for (const n of [1, 2, 3, 4, -5]) {
+    const payload = n === 1 ? asrConfiguration(defaultPolish()) : pcm.slice((Math.abs(n) - 2) * 6400, (Math.abs(n) - 1) * 6400);
+    const frame = Buffer.from(await asrFrame(gzip, n, payload));
+    assert.equal(frame.readInt32BE(), n === 1 ? 0x11111100 : n < 0 ? 0x11230100 : 0x11210100);
+    assert.equal(frame.readInt32BE(4), n);
+    assert.equal(frame.readInt32BE(8), frame.length - 12);
+    const body = gunzipSync(frame.subarray(12));
+    if (n !== 1) {
+      assert.equal(body.length, n < 0 ? 0 : 6400);
+      assert.equal(body.some(x => x !== 0), n > 0);
+    } else {
+      const { audio, request } = JSON.parse(body);
+      assert.deepEqual(audio, { format: 'pcm', codec: 'raw', rate: 16000, bits: 16, channel: 1 });
+      for (const flag of ['enable_punc', 'enable_itn', 'enable_ddc', 'enable_nonstream']) assert.equal(request[flag], true);
+      assert.equal(request.result_type, 'full');
+      assert.equal(body.includes('fake-key'), false);
+    }
+  }
+});
+
+function reply(json, header = 0x11931100, sequence = -2) {
+  const body = Buffer.from(typeof json === 'string' ? json : JSON.stringify(json));
+  const payload = header & 0x100 ? gzipSync(body) : body;
+  const frame = Buffer.alloc(12 + payload.length);
+  frame.writeInt32BE(header);
+  frame.writeInt32BE(sequence, 4);
+  frame.writeInt32BE(payload.length, 8);
+  payload.copy(frame, 12);
+  return frame;
+}
+
+test('partial and final revisions, including an array result', async () => {
+  assert.deepEqual(await decodeAsr(gzip, reply({ result: { text: 'hello' } }, 0x11911000, 2)),
+    { text: 'hello', isFinal: false });
+  assert.deepEqual(await decodeAsr(gzip, reply({ result: [{ text: '最终结果' }] })),
+    { text: '最终结果', isFinal: true });
+});
+
+test('overload, auth, quota, timeout, rejected audio and binary errors never echo input', async () => {
+  for (const [code, kind] of [[55000031, 'server'], [45000081, 'network'], [429, 'quota'], [401, 'credentials']]) {
+    assert.equal(asrFailure(code), kind);
+  }
+  for (const [frame, kind] of [
+    [reply('quota exceeded for fake-key', 0x11f01000, 45000001), 'quota'],
+    [reply({ code: 45000002, message: 'empty audio' }), 'audio'],
+    [reply({ status_code: 45000081, message: 'fake-key' }), 'network'],
+    [reply({ error: 'invalid key fake-key' }), 'credentials'],
+  ]) {
+    await assert.rejects(decodeAsr(gzip, frame), error => error.message === kind && !error.stack.includes('fake-key'));
+  }
+});
+
+test('reject broken headers, lengths, truncated gzip, invalid JSON and oversized input or expansion', async () => {
+  const sound = reply({ result: { text: 'ok' } });
+  const wrongSize = Buffer.from(sound);
+  wrongSize.writeUInt32BE(0xffffffff, 8);
+  const corrupt = Buffer.from(sound);
+  corrupt[corrupt.length - 5] ^= 1;
+  for (const frame of [wrongSize, new Uint8Array(0), sound.subarray(0, 9), sound.subarray(0, -1), corrupt,
+    reply('invalid fake-key'), reply({}), reply({ result: { text: 4 } }), reply(null),
+    reply({}, 0x21931100), reply({}, 0x11931300), new Uint8Array(1048577),
+    reply({ result: { text: 'x'.repeat(1048577) } })]) {
+    await assert.rejects(decodeAsr(gzip, frame), error => error.message === 'server');
+  }
+});
