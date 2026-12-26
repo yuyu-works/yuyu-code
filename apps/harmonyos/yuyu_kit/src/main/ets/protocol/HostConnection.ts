@@ -4,6 +4,7 @@ import type { RdRelayAccess } from '../remote-desktop/RdRelay';
 import type { X25519KeyPair } from '../crypto/Primitives';
 import { EncryptedChannel, MAX_CHANNEL_BYTES } from './Channel';
 import { findStreamPlaceholders, HostDownloads } from './HostDownloads';
+import type { ResponseFailure } from './HostDownloads';
 import type { DaemonClientInfo, RdCredential } from './AccountClient';
 import type { ChannelCompression, ChannelMessage } from './Channel';
 import { linkPairingCode } from './Pairing';
@@ -185,7 +186,8 @@ export interface LiveHostOptions {
   hasRelayPreference?: () => boolean;
   matchesRelayPreference?: (origin: string, relay: HostRelay) => boolean;
   /** Host-scoped preferred relay origin, or null when global preference does not apply to this host. */
-  getPreferredRelayOrigin?: (relay: HostRelay, hostId: string, routePreference?: HostRelayRoutePreference) => string | null;
+  getPreferredRelayOrigin?: (relay: HostRelay, hostId: string, routePreference?: HostRelayRoutePreference,
+    currentOrigin?: string) => string | null;
   /** Official pins from a verified region list, never from host metadata or pairing codes. */
   getRelayPin?: (origin: string) => string | null;
   /** The sponsor node at an origin with the token made for it alone, or null when it may not be dialed. */
@@ -228,6 +230,7 @@ export interface LiveHostOptions {
 export interface LiveHostCallbacks {
   onReceive: (rawJson: string) => void;
   expectsResponse?: (id: number) => boolean;
+  onResponseFailure?: (id: number, cause: ResponseFailure) => void;
   onDisconnect: (error: Error) => void;
   onVerificationCode: (code: string) => void;
   /** Reports a round trip measured while no PathPings times the path, as on a standby. */
@@ -259,6 +262,16 @@ interface HostUpload {
 }
 
 export class HostUploadError extends Error {}
+
+/** The request reached the host, but the reply was lost or unreadable here. */
+export class HostResponseError extends Error {
+  readonly code: ResponseFailure;
+
+  constructor(code: ResponseFailure) {
+    super(code);
+    this.code = code;
+  }
+}
 
 export interface HostRoute {
   key: string;
@@ -452,8 +465,18 @@ export function parseHostWelcome(raw: unknown, endpoint: PairedHost): PairedHost
   return out;
 }
 
+const ROLLBACK_FEATURE = 'pairing-rollback-v2';
+const ROLLBACK_ID = 2147483647;
+export type PairingCleanup = 'removed' | 'preserved' | 'unknown' | 'clear';
+
 /** One authenticated connection. Create another instance to reconnect. */
 export class HostConnection {
+  private beforePairingHello?: () => Promise<void>;
+  private rollbackChannel: EncryptedChannel | null = null;
+  private cleanup: Promise<PairingCleanup> | null = null;
+  private resolveCleanup: ((result: PairingCleanup) => void) | null = null;
+  private rollbackSent: boolean = false;
+  private awaitingPairing: boolean = false;
   private reader: FrameReader | null = null;
   private channel: EncryptedChannel | null = null;
   private ended: Error | null = null;
@@ -582,10 +605,12 @@ export class HostConnection {
       (raw: string): void => this.callbacks.onReceive(raw),
       (stream: number): void => { void this.control({ type: 'stream.cancel', stream }); },
       compression,
+      (id: number, cause: ResponseFailure): void => this.callbacks.onResponseFailure?.(id, cause),
     );
   }
 
-  pair(payload: PairingPayload, key: X25519KeyPair): Promise<PairedHost> {
+  pair(payload: PairingPayload, key: X25519KeyPair, beforeHello?: () => Promise<void>): Promise<PairedHost> {
+    this.beforePairingHello = beforeHello;
     const hostKey = encodeBase64Url(payload.hostKey);
     const endpoint: PairedHost = {
       id: hostKey, hostKey, name: '', platform: '', version: '', route: 'direct',
@@ -810,6 +835,38 @@ export class HostConnection {
     }
   }
 
+  commitPairing(): void {
+    this.rollbackChannel = null;
+    this.awaitingPairing = false;
+  }
+
+  /** A pairing owner is a single socket. Never queue this call through a resumable HostLink. */
+  abandonPairing(attachSent: boolean): Promise<PairingCleanup> {
+    if (this.cleanup !== null) return this.cleanup;
+    const channel = this.rollbackChannel;
+    this.rollbackChannel = null;
+    const original = this.pairing && !this.beforeHello && !this.aside && this.resume === undefined;
+    if (!original || attachSent || this.ended !== null || channel === null || channel !== this.channel) {
+      // Stop a pending pairing hello immediately. Never tear down a trial or a live session here.
+      if (original && this.welcome === null) this.disconnect();
+      return Promise.resolve(this.awaitingPairing ? 'unknown' : 'clear');
+    }
+    this.cleanup = new Promise<PairingCleanup>((resolve): void => {
+      const timer = setTimeout((): void => this.disconnect(), 2000);
+      this.resolveCleanup = (result: PairingCleanup): void => {
+        clearTimeout(timer);
+        this.resolveCleanup = null;
+        resolve(result);
+      };
+      void channel.send({ kind: 'json', value: {
+        type: 'request', id: ROLLBACK_ID, method: 'pairing.rollback', params: {},
+      } }).then((): void => {
+        this.rollbackSent = true;
+      }).catch((): void => this.disconnect());
+    });
+    return this.cleanup;
+  }
+
   confirmPairing(matches: boolean): void {
     if (!this.pairing || !this.codeShown || this.ended !== null) {
       throw new Error('Pairing is not waiting for verification');
@@ -892,6 +949,7 @@ export class HostConnection {
   disconnect(error: Error = new Error('Disconnected')): void {
     if (this.ended !== null) return;
     this.ended = error;
+    this.resolveCleanup?.('unknown');
     this.release();
     this.pings?.stop();
     this.online = false;
@@ -1741,7 +1799,9 @@ export class HostConnection {
       const account = this.options.getAccount === undefined ? this.options.account : this.options.getAccount();
       this.sentLogin = account;
       const hello = buildHarmonyHello(this.options.appVersion, this.options.osVersion,
-        this.pairing ? this.options.device : undefined, account, this.helloFeatures);
+        this.pairing ? this.options.device : undefined, account,
+        this.pairing ? this.helloFeatures.concat(ROLLBACK_FEATURE) :
+          this.helloFeatures.filter(feature => feature !== ROLLBACK_FEATURE));
       if (this.resume !== undefined) {
         hello.resume = this.resume;
         if (standby !== undefined) {
@@ -1750,8 +1810,13 @@ export class HostConnection {
       }
       const code = this.pairing ? await linkPairingCode(handshake.handshakeHash) : null;
       if (this.ended !== null) throw this.ended;
+      if (this.pairing && this.beforePairingHello) {
+        await this.beforePairingHello();
+        if (this.ended !== null) throw this.ended;
+      }
       const ready = this.waitForWelcome();
       this.beforeHello = false;
+      this.awaitingPairing = this.pairing && !fromTrial;
       if (!fromTrial) void this.serve(selected.reader, channel);
       void channel.send({ kind: 'json', value: hello }).then((): void => {
         if (code !== null && this.ended === null) {
@@ -1982,7 +2047,16 @@ export class HostConnection {
     if (value === null || typeof value.type !== 'string') throw new Error('Invalid host message');
     if (value.type === 'closing') {
       const reason = typeof value.reason === 'string' ? value.reason : 'unknown';
+      if (this.rollbackSent && reason === 'removed') this.resolveCleanup?.('removed');
+      if (this.welcome === null && reason === 'rejected') this.awaitingPairing = false;
       this.disconnect(new HostClosedError(reason));
+      return;
+    }
+    if (this.resolveCleanup !== null && value.id === ROLLBACK_ID &&
+      (value.type === 'response' || value.type === 'error')) {
+      this.resolveCleanup(this.rollbackSent && value.type === 'response' && value.result === 'preserved'
+        ? 'preserved' : 'unknown');
+      this.disconnect();
       return;
     }
     if (value.type === 'ping') {
@@ -2026,6 +2100,10 @@ export class HostConnection {
         }
       }
       this.hostFeatures = featureList;
+      if (this.awaitingPairing && this.resume === undefined && value.resumed === undefined &&
+        featureList.includes(ROLLBACK_FEATURE)) {
+        this.rollbackChannel = this.channel;
+      }
       this.bytesSupported = featureList.includes(BYTES_FEATURE);
       this.terminalPermitted = value.terminal === true;
       this.pushPermitted = featureList.includes(PUSH_FEATURE);
@@ -2074,11 +2152,7 @@ export class HostConnection {
       } else if (encoding !== undefined && encoding !== null && encoding !== 'deflate') {
         this.downloads.clearRawResponse(value.id);
         this.downloads.rejectStream(stream);
-        this.callbacks.onReceive(JSON.stringify({
-          type: 'error',
-          id: value.id,
-          error: { code: 'stream', message: 'Unsupported response stream encoding' },
-        }));
+        this.callbacks.onResponseFailure?.(value.id, 'invalid_message');
       } else {
         this.downloads.beginResponse(value.id, stream, size, encoding === 'deflate');
       }
@@ -2091,12 +2165,13 @@ export class HostConnection {
     } else if ((value.type === 'stream.end' || value.type === 'stream.cancel') &&
       typeof value.stream === 'number' && value.stream % 2 === 0) {
       const errObj = objectValue(value.error);
-      const errPayload = errObj !== null && typeof errObj.code === 'string' && typeof errObj.message === 'string'
-        ? { code: errObj.code, message: errObj.message }
+      const errPayload = value.type === 'stream.cancel' && errObj !== null &&
+        typeof errObj.code === 'string' && typeof errObj.message === 'string'
+        ? { code: errObj.code, message: errObj.message, data: errObj.data }
         : undefined;
       const done = this.downloads.end(value.stream, value.type === 'stream.end', errPayload);
       return done.then((): void => {
-        this.countReceived();
+        if (this.ended === null && !this.aside) this.countReceived();
       });
     } else if (value.type === 'stream.cancel') {
       const stream = value.stream;

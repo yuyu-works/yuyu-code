@@ -41,13 +41,14 @@ import {
   sanitizeDraftPicks,
   smartSwitchComputerSelection,
   startValues,
-  workflowAwaitsApproval,
+  isWorkflowUsable,
   workflowEntryShownName,
   workflowStepDisplayName,
 } from '@yuyu/kit';
 import type { AttachmentSource } from '../state/AttachmentPicker';
 import { ATTACHMENT_COUNT, attachmentsReady } from '../state/AttachmentDraft';
 import { buildGitProjectPathParams } from '../state/GitFilesProtocol';
+import { newSessionCommands } from '../state/ComposerInput';
 import { NEW_SESSION_DRAFT } from '../state/AppStore';
 import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
 import { RolesProtocol, rolesUnsupported } from '../state/RolesProtocol';
@@ -96,7 +97,7 @@ import { TaskStepsCard, WorkflowSheet } from '../components/WorkflowSheet';
 import { resolveNewWorktree } from '../components/WorktreeSheet';
 import type { WorktreeDraftChoice } from '../components/WorktreeSheet';
 import { WorktreeSettingsPage } from './WorktreeSettingsPage';
-import { BackArrow } from '../components/BackStep';
+import { BackArrow, PanelCover } from '../components/BackStep';
 import { Scrim } from '../components/Scrim';
 
 type NewSessionModeTab = 'session' | 'workflow';
@@ -122,7 +123,7 @@ interface RawGitStatusPayload {
 @Component
 export struct NewSessionPage {
   private editor: TextAreaController = new TextAreaController();
-  @ObjectLink store: AppStore;
+  @ObjectLink @Watch('workflowListChanged') store: AppStore;
   @Prop @Watch('hostsChanged') hosts: HostSummary[] = [];
   @Prop palette: ThemePalette;
   @Prop strings: YuyuStrings;
@@ -199,6 +200,7 @@ export struct NewSessionPage {
   private visible: boolean = false;
   // False while a computer's agents and projects load: what the page shows then was not chosen.
   private optionsReady: boolean = false;
+  private initialWorkflowApplied: boolean = false;
   private hostOnline: boolean = false;
   private generation: number = 0;
 
@@ -282,12 +284,6 @@ export struct NewSessionPage {
     }
     if (saved.worktree !== undefined && saved.projectPath !== undefined && saved.projectPath === this.project()?.path) {
       this.worktreeChoice = { mode: saved.worktree.mode, base: saved.worktree.base, branch: saved.worktree.branch };
-    }
-    if (this.initialWorkflowId.length === 0 && saved.workflowId !== undefined) {
-      this.selectedWorkflowId = saved.workflowId;
-      this.taskPace = saved.pace ?? this.taskPace;
-      this.taskPins = saved.pins ?? {};
-      this.modeTab = 'workflow';
     }
     if (saved.agentId === undefined || !this.agents.some((a: LiveAgent): boolean => a.id === saved.agentId)) return;
     this.agentId = saved.agentId;
@@ -478,33 +474,13 @@ export struct NewSessionPage {
   }
 
   private availableSlashCommands(): SessionCommand[] {
-    // Collect slash commands known on this host/agent from live threads, plus standard Kettu commands.
-    const seen = new Set<string>();
-    const out: SessionCommand[] = [];
-    const threads = Object.values(this.store.threads);
-    for (let i = 0; i < threads.length; i++) {
-      const t = threads[i];
-      if (t.commands === undefined) continue;
-      for (let j = 0; j < t.commands.length; j++) {
-        const c = t.commands[j];
-        if (!seen.has(c.name)) {
-          seen.add(c.name);
-          out.push(c);
-        }
-      }
-    }
     const defaults: SessionCommand[] = [
       { name: 'compact', description: this.lang() === 'zh-CN' ? '压缩当前会话上下文' : 'Compact conversation context' },
       { name: 'plan', description: this.lang() === 'zh-CN' ? '先制定执行计划再动手' : 'Create a plan before making edits' },
       { name: 'review', description: this.lang() === 'zh-CN' ? '审查当前改动' : 'Review current changes' },
     ];
-    for (let i = 0; i < defaults.length; i++) {
-      if (!seen.has(defaults[i].name)) {
-        seen.add(defaults[i].name);
-        out.push(defaults[i]);
-      }
-    }
-    return out;
+    return newSessionCommands(this.store.threads, this.hostId, this.agentId, defaults,
+      this.store.commandsByHost[this.hostId] ?? []);
   }
 
   private toggleCard(kind: ComposerCardKind): void {
@@ -657,8 +633,21 @@ export struct NewSessionPage {
         this.restoreOptions();
       }
 
+      const saved = !isRealSwitch && !this.initialPrompt ? this.store.draftOptions(NEW_SESSION_DRAFT) : undefined;
+      const sameProject = saved !== undefined && saved.hostId === id && saved.projectPath === this.project()?.path;
+      if (!this.initialWorkflowApplied && this.initialWorkflowId.length > 0 && !isRealSwitch) {
+        this.applyWorkflow(this.initialWorkflowId);
+      } else if (sameProject && saved !== undefined) {
+        this.applyWorkflow(saved.workflowId ?? '');
+        this.taskPace = saved.pace ?? this.taskPace;
+        this.taskPins = saved.pins ?? {};
+      } else {
+        this.restoreWorkflow();
+      }
+      this.initialWorkflowApplied = true;
       this.loading = false;
       this.optionsReady = true;
+      this.workflowListChanged();
       this.keepOptions();
       void this.prepare();
       void this.refreshGitSummary();
@@ -822,6 +811,7 @@ export struct NewSessionPage {
     this.noProject = path === null;
     this.projectMissingOnSwitch = false;
     this.projectSwitchNote = '';
+    this.restoreWorkflow();
     this.worktreeChoice = { mode: 'local', base: '', branch: '' };
     this.cachedProjectFilePaths = [];
     this.cachedProjectFileKey = '';
@@ -836,15 +826,53 @@ export struct NewSessionPage {
     return proj.isRepository === true || (proj.repositories !== undefined && proj.repositories.length > 0);
   }
 
+  private applyWorkflow(id: string): void {
+    this.selectedWorkflowId = id;
+    this.taskPins = {};
+    this.modeTab = id.length > 0 ? 'workflow' : 'session';
+  }
+
+  private restoreWorkflow(): void {
+    const path = this.project()?.path ?? '';
+    this.applyWorkflow(this.store.projectWorkflow(this.hostId, path));
+    this.reconcileWorkflowChoice();
+  }
+
+  workflowListChanged(): void {
+    if (this.optionsReady) this.reconcileWorkflowChoice();
+  }
+
+  private reconcileWorkflowChoice(): void {
+    if (!this.selectedWorkflowId || !this.store.workflowsLoadedByHost[this.hostId] ||
+      this.store.workflowsErrorByHost[this.hostId] || this.selectedWorkflow() !== undefined) return;
+    const path = this.project()?.path ?? '';
+    if (this.store.projectWorkflow(this.hostId, path) === this.selectedWorkflowId) {
+      this.store.projectWorkflow(this.hostId, path, '');
+    }
+    this.applyWorkflow('');
+  }
+
+  private usableWorkflow(id: string): WorkflowEntry | undefined {
+    if (!id || !this.hostId || !this.store.workflowsLoadedByHost[this.hostId] ||
+      this.store.workflowsErrorByHost[this.hostId]) return undefined;
+    const entry = this.store.workflowFor(this.hostId, id);
+    return entry !== undefined && entry.enabled !== false && isWorkflowUsable(entry) ? entry : undefined;
+  }
+
+  private chooseWorkflow(id: string): void {
+    if (id && this.usableWorkflow(id) === undefined) return;
+    this.store.projectWorkflow(this.hostId, this.project()?.path ?? '', id);
+    this.applyWorkflow(id);
+  }
+
   private selectedWorkflow(): WorkflowEntry | undefined {
-    if (this.selectedWorkflowId.length === 0 || this.hostId.length === 0) return undefined;
-    return this.store.workflowFor(this.hostId, this.selectedWorkflowId);
+    return this.usableWorkflow(this.selectedWorkflowId);
   }
 
   private hasUsableWorkflows(): boolean {
     if (this.hostId.length === 0) return false;
     return this.store.workflowsForHost(this.hostId).some((wf: WorkflowEntry): boolean =>
-      wf.problems.length === 0 && !workflowAwaitsApproval(wf) && wf.workflow !== undefined,
+      wf.enabled !== false && isWorkflowUsable(wf),
     );
   }
 
@@ -950,7 +978,7 @@ export struct NewSessionPage {
       (!this.prompt.trim() && this.store.newTiles.length === 0)) return;
     const host = this.host();
     if (host === undefined || this.agentId.length === 0) return;
-    if (this.modeTab !== 'workflow' && this.hasNoModelSources()) return;
+    if (this.modeTab === 'workflow' ? this.selectedWorkflow() === undefined || !this.prompt.trim() : this.hasNoModelSources()) return;
     this.starting = true;
     this.failed = false;
     const text = this.prompt.trim();
@@ -1122,7 +1150,8 @@ export struct NewSessionPage {
             selection: this.modeTab,
             palette: this.palette,
             onPick: (val: string): void => {
-              this.modeTab = val === 'workflow' ? 'workflow' : 'session';
+              if (val === 'workflow') this.modeTab = 'workflow';
+              else this.chooseWorkflow('');
               if (this.modeTab === 'workflow' && this.selectedWorkflow() === undefined) {
                 this.showWorkflowSheet = true;
               }
@@ -1148,8 +1177,13 @@ export struct NewSessionPage {
     .padding({ left: 16, right: 16, top: this.topInset + 8, bottom: 8 });
   }
 
+  private coversVoiceInput(): boolean {
+    return this.browsingFolders || this.showProjectSheet || this.worktreeSettingsOpen || this.previewArtifact !== null;
+  }
+
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
+      PanelCover({ covered: this.coversVoiceInput(), current: (): boolean => this.coversVoiceInput() });
       Column() {
         this.TopHeaderBar();
 
@@ -1245,8 +1279,7 @@ export struct NewSessionPage {
                   onChangePace: (p: WorkflowPace): void => { this.taskPace = p; },
                   onTapStep: (step: WorkflowStep): void => { this.pickingStep = step; },
                   onClearWorkflow: (): void => {
-                    this.selectedWorkflowId = '';
-                    this.taskPins = {};
+                    this.chooseWorkflow('');
                   },
                 });
               } else {
@@ -1396,12 +1429,19 @@ export struct NewSessionPage {
 
         // Streamlined v21 Composer with enabled `@` mentions & `/` slash commands
         NewSessionComposer({
+          currentHost: (): string => this.hostId,
+          currentPrompt: (): string => this.prompt,
           editor: this.editor,
           text: this.prompt,
           enabledState: this.host() !== undefined && this.agentId.length > 0 &&
-            (this.modeTab === 'workflow' || !this.hasNoModelSources()) &&
+            (this.modeTab === 'workflow' ? this.selectedWorkflow() !== undefined && this.prompt.trim().length > 0
+              : !this.hasNoModelSources()) &&
             (this.prompt.trim().length > 0 || this.store.newTiles.length > 0),
           items: this.store.newTiles,
+          draftHost: this.hostId, draftOwner: NEW_SESSION_DRAFT,
+          readUnsupported: this.store.draftImageUnsupported[this.hostId] === true,
+          readDraftImage: (host: string, id: string, open: () => boolean): Promise<string | undefined> =>
+            this.store.readDraftImage(NEW_SESSION_DRAFT, host, id, open),
           canAttach: this.canAttach(),
           onRemoveAttachment: (key: string): void => {
             this.failed = false;
@@ -1637,14 +1677,10 @@ export struct NewSessionPage {
           lang: this.strings.language,
           onClose: (): void => { this.showWorkflowSheet = false; },
           onPickChat: (): void => {
-            this.selectedWorkflowId = '';
-            this.taskPins = {};
-            this.modeTab = 'session';
+            this.chooseWorkflow('');
           },
           onPickWorkflow: (wf: WorkflowEntry): void => {
-            this.selectedWorkflowId = wf.id;
-            this.taskPins = {};
-            this.modeTab = 'workflow';
+            this.chooseWorkflow(wf.id);
           },
           onOpenLibrary: this.onOpenWorkflowLibrary !== undefined
             ? (): void => {

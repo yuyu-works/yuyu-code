@@ -2,6 +2,8 @@
 // Computers, This device, Connection and About & Support groups, plus the Appearance, Language and
 // About sub pages. Rows that lead to features the HarmonyOS app does not have yet show a toast.
 
+import { supportsVoiceInput } from '../state/SystemVoiceInput';
+import { voiceText } from '../yuyu/YuyuVoiceText';
 import { common } from '@kit.AbilityKit';
 import { display, PathShape } from '@kit.ArkUI';
 import { deviceInfo, pasteboard } from '@kit.BasicServicesKit';
@@ -1323,6 +1325,16 @@ export struct SettingsPage {
       onTap: (): void => {
         this.openSub('input');
       },
+    });
+    this.RowDivider();
+    SettingsCardRow({
+      icon: 'mic',
+      title: voiceText(this.strings.language).title,
+      subtitle: supportsVoiceInput() ? voiceText(this.strings.language).supported :
+        voiceText(this.strings.language).unsupported,
+      tail: 'none',
+      palette: this.livePalette(),
+      textSizeIndex: this.store.textSizeIndex,
     });
     this.RowDivider();
     this.AppIconRow();
@@ -3666,11 +3678,15 @@ struct SettingsCardRow {
   build() {
     Row({ space: 12 }) {
       Stack() {
-        YuyuIcon({
-          icon: this.icon,
-          iconSize: 20,
-          tint: this.iconTint.length > 0 ? this.iconTint : this.palette.iconInk,
-        });
+        if (this.icon === 'mic') {
+          SymbolGlyph($r('sys.symbol.mic')).fontSize(20).fontColor([this.palette.iconInk]);
+        } else {
+          YuyuIcon({
+            icon: this.icon,
+            iconSize: 20,
+            tint: this.iconTint.length > 0 ? this.iconTint : this.palette.iconInk,
+          });
+        }
       }
       .width(24);
       Column({ space: 2 }) {

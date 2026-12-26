@@ -478,6 +478,38 @@ test('resume preserves read requests, retransmits unread requests with fresh wir
   assert.equal(f.states.includes('reconnecting'), true);
 });
 
+for (const method of ['roles.save', 'sessions.snapshot']) {
+  test('losing half a streamed ' + method + ' reply never becomes a refusal on resume', async t => {
+    const f = await fixture(t, round => round > 1 ? { resumed: { request: 1 } } : {});
+    const old = f.rounds[0];
+    const done = f.link.send(JSON.stringify({ type: 'request', id: 81, method, params: {} }))
+      .then(() => 'answered', error => error.message);
+    await until(() => old.requests.length === 1);
+    const bytes = Buffer.from('{"entries":[]}');
+    await old.send({ type: 'response.stream', id: 1, stream: 2, size: bytes.length });
+    await old.sendBytes(2, bytes.subarray(0, 7));
+    await until(() => f.link.connection.downloads.active.get(2)?.offset === 7);
+    old.drop();
+    await until(() => f.connections.length === 2);
+    assert.deepEqual(f.received, []);
+    const next = f.rounds[1];
+    assert.equal(next.hello.resume.received, 2);
+    if (method === 'roles.save') {
+      assert.equal(await done, 'transport');
+      assert.deepEqual(next.requests, []);
+    } else {
+      await until(() => next.requests.length === 1);
+      assert.equal(next.requests[0].method, method);
+      assert.notEqual(next.requests[0].id, 1);
+      await next.send({ type: 'response', id: next.requests[0].id, result: { entries: [] } });
+      assert.equal(await done, 'answered');
+      assert.deepEqual(f.received, [{ type: 'response', id: 81, result: { entries: [] } }]);
+    }
+    assert.equal(f.link.requests.size, 0);
+    assert.equal(f.link.inFlight.size, 0);
+  });
+}
+
 test('resume never repeats a worktree retry or skip, even when the host did not read it', async t => {
   // src/remote-host/server.ts:2285,2738 (resume cursor) and src/agent-host/host.ts:12427-12431 (list without since).
   const f = await fixture(t, round => round > 1 ? { resumed: { request: 0 } } : {});
@@ -525,7 +557,45 @@ test('reconnecting never sends a storage cleanup or an import batch again', asyn
   assert.deepEqual(await Promise.all(writes), ['Request cancelled', 'Request cancelled']);
 });
 
+test('app lock blocks extension undo at enqueue and behind an upload until a new tap', async t => {
+  const { link, rounds } = await fixture(t, () => ({ features: ['bytes'] }));
+  const peer = rounds[0];
+  const blocked = Promise.withResolvers();
+  t.after(blocked.resolve);
+  peer.onMessage = message => {
+    if (message.kind === 'bytes') return blocked.promise;
+    if (message.value?.type === 'request') return peer.send({ type: 'response', id: message.value.id, result: null });
+  };
+  let locked = false;
+  let queued = 0;
+  const client = new HostSessions('mac', 'Mac', (...args) => {
+    queued++;
+    return link.send(...args);
+  }, () => {});
+  t.after(() => client.close());
+  client.isAppLocked = () => locked;
+  link.callbacks.onReceive = raw => client.receive(JSON.parse(raw));
+  const undo = () => client.call(client.wire.undoExtensionChange('session', 'entry'), undefined, () => true);
+  const upload = link.send(attachment(500), Uint8Array.of(1));
+  await until(() => peer.wireMessages.some(m => m.kind === 'bytes'));
+  const pending = undo().catch(error => error.message);
+  assert.equal(queued, 1);
+  locked = true;
+  blocked.resolve();
+  await upload;
+  assert.equal(await pending, 'Request cancelled');
+  await assert.rejects(undo(), /Unlock the app|请先解锁应用/);
+  assert.equal(queued, 1);
+  locked = false;
+  assert.deepEqual(peer.requests.map(r => r.method), ['attachments.add']);
+  await undo();
+  assert.deepEqual(peer.requests.map(r => r.method), ['attachments.add', 'market.undoExtensionChange']);
+});
+
 const connectionActions = [
+  'plugins.install', 'plugins.setChannelKinds',
+  'plugins.linkCard', 'market.undoExtensionChange',
+  'terminals.input', 'terminals.create',
   'worktrees.retrySetup', 'worktrees.skipSetup', 'roles.save', 'roles.delete',
   'sessions.importBatch', 'storage.clean', 'sshVault.importServers',
   'sshVault.upsertServer', 'sshVault.upsertCredential',
@@ -593,7 +663,7 @@ test('connection actions behind an upload are cancelled when moving and refused 
   await target.prepare(f.host, f.key, from.routes(f.host, false));
   const moving = f.link.move(from, target, false);
   await until(() => f.rounds[1]?.hello);
-  await checkActions(queued, 'Request cancelled');
+  await checkActions(queued, 'offline');
   await checkActions(sendActions(f.link, 101), 'offline');
   welcome.resolve({ features: ['bytes'], resumed: { request: 0 } });
   assert.equal(await moving, true);
@@ -605,6 +675,30 @@ test('connection actions behind an upload are cancelled when moving and refused 
   for (const { id } of f.rounds[1].requests) await f.rounds[1].send({ type: 'response', id, result: {} });
   await barrier;
   assert.equal(await upload, undefined);
+});
+
+test('a failed move refuses only the SSH import still queued behind an attachment', async t => {
+  const f = await fixture(t, () => ({ features: ['bytes'] }));
+  const peer = f.rounds[0];
+  const blocked = Promise.withResolvers();
+  t.after(blocked.resolve);
+  peer.onMessage = msg => msg.kind === 'bytes' ? blocked.promise : undefined;
+  const upload = f.link.send(attachment(500), Uint8Array.of(1)).catch(error => error.message);
+  await until(() => peer.wireMessages.some(m => m.kind === 'bytes'));
+  const submit = id => f.link.send(JSON.stringify({ type: 'request', id, method: 'sshVault.importServers',
+    params: { candidates: [{ alias: 'web' }] } })).catch(error => error.message);
+  const queued = submit(41);
+  const target = f.link.makeConnection();
+  target.connectPrepared = async () => { throw new Error('Failed to switch paths'); };
+  assert.equal(await f.link.move(f.link.connection, target, false), false);
+  blocked.resolve();
+  const sent = submit(42);
+  await until(() => peer.requests.length === 2);
+  assert.deepEqual(peer.requests.map(r => r.method), ['attachments.add', 'sshVault.importServers']);
+  peer.drop();
+  assert.equal(await sent, 'Request cancelled');
+  assert.equal(await queued, 'offline');
+  await upload;
 });
 
 test('closing a link cancels connection actions even without a drop callback', async t => {
@@ -628,7 +722,11 @@ test('resuming never replays SSH imports or saves even when the host reports the
   await f.rounds[1].send({ type: 'response', id: requests.at(-1).id, result: { servers: [] } });
   await read;
   assert.deepEqual(requests.map(r => r.method), ['sshVault.get']);
-  for (const write of writes) assert.ok(await write instanceof Error);
+  for (const write of writes) {
+    const error = await write;
+    assert.ok(error instanceof Error);
+    assert.equal(error.message, 'Request cancelled');
+  }
 });
 
 test('fresh host session rejects uncertain sent writes instead of replaying them', async t => {
@@ -1783,7 +1881,7 @@ async function connectedAppFixture(t, resumeFirst = true) {
   const link = store.newLink(host.id);
   store.connections.set(host.id, link);
   store.savedHosts.set(host.id, host);
-  for (const name of ['refreshHostAgents', 'refreshDevices', 'syncRelayPrefer', 'refreshAgentInbox',
+  for (const name of ['refreshCommands', 'refreshAgentOptions', 'refreshHostAgents', 'refreshDevices', 'syncRelayPrefer', 'refreshAgentInbox',
     'readChangingLists', 'loadHostList', 'reportSession', 'refreshBots', 'refreshSshServers',
     'refreshPendingDiscovery', 'refreshHostSettings', 'refreshHostRemoteStatus', 'refreshStarState',
     'reconcileHostUpdateOnConnect', 'scheduleNotificationSync']) store[name] = () => {};
@@ -1793,6 +1891,7 @@ async function connectedAppFixture(t, resumeFirst = true) {
   t.after(() => client.close());
   const connected = f.link.callbacks.onConnected;
   f.link.callbacks.onState = link.callbacks.onState;
+  f.link.callbacks.onComputerLiveReady = link.callbacks.onComputerLiveReady;
   f.link.callbacks.onReceive = link.callbacks.onReceive;
   f.link.callbacks.onConnected = (next, resumed, device) => {
     connected(next, resumed, device);
@@ -2060,9 +2159,14 @@ test('cleanup during a failed move keeps the scan and requires a new confirmatio
   f.press('HTTP');
   f.press('Clean selected');
   await duringFailedMove(f, f.confirm);
+  const peer = f.rounds[0];
+  const refresh = peer.requests.filter(r => r.method === 'storage.scan')[1];
+  assert.ok(refresh);
+  await peer.send({ type: 'response', id: refresh.id, result: scan });
+  await until(() => f.page.model.ready());
   assert.match(textOn(f.page), /Cleanup request was not sent/);
   assert.doesNotMatch(textOn(f.page), /couldn’t be confirmed/);
-  assert.equal(f.page.model.scan, scan);
+  assert.deepEqual(f.page.model.scan, scan);
   assert.deepEqual([...f.page.model.selected], ['caches']);
   assert.deepEqual(f.page.model.confirmation, []);
   f.page.strings = { language: 'zh-CN' };
@@ -2081,14 +2185,14 @@ test('session import during a failed move keeps ordinary sessions and copies sel
   await duringFailedMove(f, () => f.press('Import 2'));
   const peer = f.rounds[0];
   const refresh = peer.requests.filter(r => r.method === 'sessions.discoverImportable')[1];
-  if (refresh) await peer.send({ type: 'response', id: refresh.id, result: { sessions } });
+  assert.ok(refresh);
+  await peer.send({ type: 'response', id: refresh.id, result: { sessions } });
   await until(() => !f.page.model.loading);
   assert.match(textOn(f.page), /This batch was not sent/);
   assert.doesNotMatch(textOn(f.page), /A copy may already exist|Some results are unknown/);
   assert.deepEqual([...f.page.model.selected], ['ordinary', 'copy']);
   assert.equal(f.page.model.uncertain.size, 0);
   assert.equal(f.page.model.ready(), true);
-  assert.equal(refresh, undefined);
   f.page.strings = { language: 'zh-CN' };
   assert.match(textOn(f.page), /这一批没有发出去/);
   assert.match(textOn(f.page), /导入 2 条/);

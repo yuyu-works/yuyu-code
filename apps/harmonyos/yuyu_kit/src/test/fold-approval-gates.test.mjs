@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as kit from '../main/ets/index.ts';
+import { mergeComposerCommands } from '../../../entry/src/main/ets/state/ComposerInput.ts';
 import * as overviewNote from '../../../entry/src/main/ets/state/OverviewDecisionNote.ts';
 import * as serverCopy from '../../../entry/src/main/ets/yuyu/YuyuServerCopy.ts';
 import * as teamText from '../../../entry/src/main/ets/yuyu/YuyuTeamViewText.ts';
@@ -1212,6 +1213,7 @@ test('Bot work session RequestDock states when edit content is missing while sti
     const stubComp = () => {};
     const noopFn = () => '';
     const detailParts = new Proxy({
+      mergeComposerCommands,
       ...parts,
       ...swarmProtocol,
       ...load('theme/WorkbenchSwarmStrings.ets', parts),
@@ -1307,6 +1309,7 @@ test('Bot work session RequestDock states when edit content is missing while sti
           agentId: 'claude', agentName: 'Claude', projectPath: '/repo', projectName: 'repo',
           origin, status: 'awaiting_permission',
         },
+        commandsByHost: {},
         activeThread: {
           sessionId: 'mac/s-work', origin, status: 'awaiting_permission', heldOutside: false,
           projectPath: '/repo', entries: [bareEdit.entry],

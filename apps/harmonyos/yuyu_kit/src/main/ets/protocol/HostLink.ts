@@ -19,9 +19,10 @@ import type { CancelSignal, FrameTransport, TransportDialer } from '../transport
 import type { ChannelCompression } from './Channel';
 import { ChannelMessageTooLarge } from './Channel';
 import {
-  AccountUnreachableError, HOST_SILENCE_MS, HostClosedError, HostConnection, HostUploadError, parseHostAddresses,
-  RELAY_WAITING_EARLY_COMPARE_MS,
+  AccountUnreachableError, HOST_SILENCE_MS, HostClosedError, HostConnection, HostResponseError,
+  HostUploadError, parseHostAddresses, RELAY_WAITING_EARLY_COMPARE_MS,
 } from './HostConnection';
+import type { ResponseFailure } from './HostDownloads';
 import type { HostRoute, LiveHostOptions, PairedHost, PrepareRelayOptions } from './HostConnection';
 import { AWAY_COMPARE_MS, CompareTimer, PathPings, PathTimes, PROBE_TIMEOUT_MS, rankPaths,
   shouldCarry, shouldMove, UNTRIED_MS } from './PathTimes';
@@ -124,6 +125,9 @@ function requireOrdinaryMessage(message: DesktopEvent): void {
 // Replaying these actions can create another copy or apply an obsolete confirmation.
 // Project files.write and files.delete still use the host's normal resume cursor.
 const NON_REPLAYABLE_METHODS = new Set<string>([
+  'plugins.install', 'plugins.setChannelKinds',
+  'plugins.linkCard', 'market.undoExtensionChange',
+  'terminals.input', 'terminals.create',
   'worktrees.retrySetup', 'worktrees.skipSetup',
   'roles.save', 'roles.delete',
   'sessions.importBatch', 'storage.clean', 'sshVault.importServers',
@@ -752,11 +756,15 @@ export class HostLink {
   }
 
   cancelRequest(id: number): void {
+    this.cancelPending(id, 'Request cancelled');
+  }
+
+  private cancelPending(id: number, reason: string): void {
     const request = this.requests.get(id);
     if (request === undefined) return;
     this.requests.delete(id);
     this.inFlight.delete(request.wire);
-    request.reject(new Error('Request cancelled'));
+    request.reject(new Error(reason));
     request.sentOn?.cancelDownload(request.wire);
     this.connection?.setWaiting(this.requests.size > 0);
   }
@@ -1007,7 +1015,7 @@ export class HostLink {
     return true;
   }
 
-  private preferredOriginForHost(host: PairedHost): string | null {
+  private preferredOriginForHost(host: PairedHost, currentOrigin?: string): string | null {
     const relay = host.relay;
     if (relay === undefined) {
       return null;
@@ -1023,15 +1031,15 @@ export class HostLink {
       }
       return matched.url;
     }
-    if (routePref === 'follow') {
+    if (routePref === 'follow' && (currentOrigin === undefined || this.options.getPreferredRelayOrigin === undefined)) {
       const effective = this.effectivePolicyForHost(host);
-      // When following a host with explicit priority policy, tiered failover + 60s failback governs routing.
+      // Only the host-scoped resolver can check a pick against the current relay's tier.
       if (effective.hasHostPolicy && effective.mode === 'priority') {
         return null;
       }
     }
     if (this.options.getPreferredRelayOrigin !== undefined) {
-      const resolved = this.options.getPreferredRelayOrigin(relay, host.id, host.relayPreference);
+      const resolved = this.options.getPreferredRelayOrigin(relay, host.id, host.relayPreference, currentOrigin);
       if (routePref === 'official' && resolved !== null && owns.some((ep: OwnRelayEndpoint): boolean => ep.url === resolved)) {
         return null;
       }
@@ -1295,6 +1303,7 @@ export class HostLink {
       // Desktop calls share the wire counter. A late open still needs its viewer closed.
       expectsResponse: (id: number): boolean => this.connection === link &&
         (this.inFlight.has(id) || this.desktop?.calls.has(id) === true || this.legacyOpens.has(id)),
+      onResponseFailure: (wire: number, cause: ResponseFailure): void => this.responseFailed(link, wire, cause),
       onReceive: (raw: string): void => {
         if (this.connection === link) this.receive(raw);
       },
@@ -1329,7 +1338,9 @@ export class HostLink {
   // Once queued the outcome is uncertain, even if the next welcome reports the request as unread.
   private cancelNonReplayableRequests(): void {
     for (const [id, request] of this.requests) {
-      if (isNonReplayable(request.message)) this.cancelRequest(id);
+      if (!isNonReplayable(request.message)) continue;
+      // Only a request still waiting for its first wire ID is definitely unsent.
+      this.cancelPending(id, request.wire === 0 ? 'offline' : 'Request cancelled');
     }
   }
 
@@ -1392,7 +1403,7 @@ export class HostLink {
           },
           heldUp: (since: number): void => {
             if (this.connection === link && this.foreground && !this.comparing && this.allowTrials && link.supportsPathTrial &&
-              this.preferredOriginForHost(next) === null && this.times.question(link.pathKey)) this.compares.worse(since);
+              this.preferredOriginForHost(next, link.origin) === null && this.times.question(link.pathKey)) this.compares.worse(since);
           },
         }));
       void this.flush();
@@ -1636,7 +1647,7 @@ export class HostLink {
     if (!suspect && currentTier !== null && currentTier > 0 && !failbackReady) {
       this.scheduleFailbackCheck();
     }
-    const preferredOrigin = suspect ? null : this.preferredOriginForHost(host);
+    const preferredOrigin = suspect ? null : this.preferredOriginForHost(host, currentOrigin);
     const hasScopedPreference = preferredOrigin !== null;
     const preferred = (link: HostConnection): boolean =>
       preferredOrigin !== null && link.pathKey === `relay ${preferredOrigin}`;
@@ -2210,6 +2221,32 @@ export class HostLink {
     if (compareDelay !== null) {
       this.compareSoon(compareDelay);
     }
+  }
+
+  private responseFailed(link: HostConnection, wire: number, cause: ResponseFailure): void {
+    if (link === this.connection) {
+      this.legacyOpens.delete(wire);
+      const call = this.desktop?.calls.get(wire);
+      if (call) {
+        this.desktop?.calls.delete(wire);
+        clearTimeout(call.timer);
+        call.reject(new HostResponseError(cause));
+        return;
+      }
+    }
+    const id = this.inFlight.get(wire);
+    if (id === undefined) return;
+    const request = this.requests.get(id);
+    if (request?.sentOn !== link || request.wire !== wire) return;
+    this.inFlight.delete(wire);
+    // The resume cursor already covers the stream header. Only a new read can replace it.
+    if (cause === 'transport' && request.message.method === 'sessions.snapshot' && !this.stopped) {
+      request.sentOn = null;
+      return;
+    }
+    this.requests.delete(id);
+    request.reject(new HostResponseError(cause));
+    link.setWaiting(this.requests.size > 0);
   }
 
   private bindRawResponse(link: HostConnection, id: number, request: LinkRequest): void {

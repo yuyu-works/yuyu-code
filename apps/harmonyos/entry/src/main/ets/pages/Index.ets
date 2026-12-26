@@ -113,6 +113,7 @@ import { backToMyComputers, openTeam, showComputers, takeTeamInvite, teamDesk, T
 import { noticedRequest, noticeQuestionChoiceAnswer, resolvePendingPressEnvelope } from '../state/NotificationAnswers';
 import type { NoticePress } from '../state/NotificationAnswers';
 import { THEME_PINNED_MODE_KEY, THEME_REVISION_KEY, themeStore } from '../state/ThemeStore';
+import { pairingText } from '../yuyu/YuyuPairingText';
 import { MONO_FONT_FAMILY, scaledFont, SERIF_FONT_FAMILY } from '../theme/Typography';
 import { resolvePalette, resolveProtectedPalette, ThemePalette } from '../theme/Palette';
 import { YuyuStrings, stringsFor } from '../theme/Strings';
@@ -208,6 +209,7 @@ import { HostArtifactsPermissionsPage } from './HostArtifactsPermissionsPage';
 import { HostDevicesPage } from './HostDevicesPage';
 import { SurfacesPage } from './SurfacesPage';
 import { HostDevicesSettingsPage } from './HostDevicesSettingsPage';
+import { SurfacesPage } from './SurfacesPage';
 import { HostManageDestination, HostViewPage } from './HostViewPage';
 import { RemoteDesktopPage } from './RemoteDesktopPage';
 import { MarketplacePluginPage } from './MarketplacePluginPage';
@@ -246,6 +248,7 @@ import { TeamPage } from './TeamPage';
 import { TeamUnsupportedPage } from './TeamUnsupportedPage';
 import { UsageTabView } from './UsageTabView';
 import { GlobalSearchPage } from './GlobalSearchPage';
+import { marketLinkNotice } from '../yuyu/YuyuMarketText';
 import { SearchMarketplace } from './SearchMarketplace';
 import { WelcomeView } from './WelcomeView';
 import { WorkflowDetailPage } from './WorkflowDetailPage';
@@ -253,12 +256,13 @@ import { WorkflowLibraryPage } from './WorkflowLibraryPage';
 import { WorktreeSettingsPage } from './WorktreeSettingsPage';
 import { teamForPage, teamInFront, TeamPageKind } from '../yuyu/YuyuTeamPageText';
 import { teamOverviewRows, yuyuTeamCopy } from '../yuyu/YuyuTeamViewText';
-import { BackArrow } from '../components/BackStep';
+import { BackArrow, PanelCover } from '../components/BackStep';
 
 type NavRouteKind =
   | 'project'
   | 'noProject'
   | 'project_panel'
+  | 'terminal'
   | 'artifact_viewer'
   | 'session'
   | 'subSessions'
@@ -367,6 +371,7 @@ interface NavRoute {
   marketSpace?: MarketplaceSpace;
   marketCategory?: MarketplaceCategory;
   marketQuery?: string;
+  marketplaceAddress?: string;
   initialPrompt?: string;
   teamId?: string;
   teamPage?: TeamPageKind;
@@ -416,6 +421,7 @@ struct Index {
   // Animated launch splash covering the live app beneath until it flies out.
   @State @Watch('syncActiveMainTab') splashActive: boolean = true;
   @State shellReady: boolean = false;
+  private linkHostsReady: boolean = false;
   @State @Watch('syncActiveMainTab') currentTab: number = 0;
   @State tabScrolled: boolean = false;
   @State computerPickerOpen: boolean = false;
@@ -700,7 +706,7 @@ struct Index {
     this.openSessionWorkbenchTarget({ kind: 'swarm' });
   }
 
-  private triggerSessionAction(action: WorkbenchSessionAction | 'focusComposer' | 'commands'): void {
+  private triggerSessionAction(action: WorkbenchSessionAction | 'focusComposer' | 'commands' | 'addFiles'): void {
     this.sessionActionSeq += 1;
     this.sessionActionSignal = `${this.sessionActionSeq}:${action}`;
   }
@@ -1324,6 +1330,7 @@ struct Index {
     }
     let kind: NavRouteKind = 'host_general';
     if (dest === 'files') kind = 'host_files';
+    else if (dest === 'terminal') kind = 'terminal';
     else if (dest === 'load') kind = 'host_load';
     else if (dest === 'remoteDesktop') kind = 'host_desktop';
     else if (dest === 'diagnostics') kind = 'host_diagnostics';
@@ -1671,7 +1678,11 @@ struct Index {
     }
   }
 
-  private openProjectPanel(hostId: string, projectPath: string, panel: 'files' | 'changes' | 'artifacts'): void {
+  private openProjectPanel(hostId: string, projectPath: string, panel: 'files' | 'terminal' | 'changes' | 'artifacts'): void {
+    if (panel === 'terminal') {
+      this.pushRoute({ id: this.nextRouteId(), kind: 'terminal', hostId, projectPath });
+      return;
+    }
     const project = this.store.projectFor(hostId, projectPath);
     const projectName = project?.name ?? (projectPath.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? projectPath);
     this.pushRoute({
@@ -1863,7 +1874,7 @@ struct Index {
     this.syncHostAccount();
     // Before the computers connect, or the first to come online would find nothing to send.
     this.store.loadOfflineBotShares();
-    this.store.restoreHosts();
+    void this.restoreHostsForLinks();
     this.applyDemoLaunch();
     this.consumePairingLink();
     this.consumeDeepLink();
@@ -1896,6 +1907,12 @@ struct Index {
     this.store.closeConnections();
   }
 
+  private async restoreHostsForLinks(): Promise<void> {
+    await this.store.restoreHosts();
+    this.linkHostsReady = true;
+    this.consumeDeepLink();
+  }
+
   syncHostForeground(): void {
     this.store.setForeground(this.hostForeground);
     this.teamFlows?.setInFront(this.hostForeground);
@@ -1918,6 +1935,7 @@ struct Index {
 
   syncHostAccount(): void {
     this.store.accountChanged();
+    if (this.linkHostsReady) this.consumeDeepLink();
     const accountId = accountSession.state.reading?.account.id ?? '';
     if (this.teamFlowAccountId.length > 0 && accountId.length > 0 && this.teamFlowAccountId !== accountId) {
       this.teamFlows?.close();
@@ -1964,6 +1982,7 @@ struct Index {
       // Whatever server comes next, the first run is not what this device was in.
       this.store.finishOnboarding();
     }
+    if (!this.isGated() && this.linkHostsReady) this.consumeDeepLink();
     const alert = this.instanceState.certAlert;
     if (alert === null) {
       this.dismissedCertAlertAtMs = 0;
@@ -2186,9 +2205,10 @@ struct Index {
 
   consumeDeepLink(): void {
     if (this.security.locked || this.pendingDeepLink.length === 0) return;
-    const raw = this.pendingDeepLink;
+    const link = this.parsePendingEnvelope(this.pendingDeepLink);
+    if (link?.kind === 'marketplace' && (!this.linkHostsReady || this.account.status === 'loading' ||
+      this.splashActive || this.isGated())) return;
     this.pendingDeepLink = '';
-    const link = this.parsePendingEnvelope(raw);
     if (link === null) return;
     this.routeExternalDeepLink(link);
   }
@@ -2261,6 +2281,25 @@ struct Index {
 
   private routeExternalDeepLink(link: ExternalDeepLink): void {
     if (this.security.locked) return;
+    if (link.kind === 'marketplace') {
+      if (!link.marketplaceAddress) {
+        this.store.showToast(marketLinkNotice('invalid', this.strings().language));
+        return;
+      }
+      const top = this.topRoute();
+      if (top?.kind === 'market' && top.marketplaceAddress === link.marketplaceAddress) return;
+      this.store.dropArtifactLink();
+      const route: NavRoute = {
+        id: this.nextRouteId(),
+        kind: 'market',
+        hostId: (top?.kind === 'market' ? top.hostId : undefined) ?? this.store.selectedHostId ?? '',
+        marketplaceAddress: link.marketplaceAddress,
+      };
+      if (top?.kind === 'market') this.navStack = this.navStack.slice(0, -1).concat([route]);
+      else this.pushRoute(route);
+      if (this.store.showsOnboarding) this.store.showToast(marketLinkNotice('offline', this.strings().language));
+      return;
+    }
     this.store.dropArtifactLink();
     if (link.kind === 'notification_action') {
       const fullId = this.qualifyDeepLinkSessionId(link.hostId, link.sessionId);
@@ -2460,7 +2499,7 @@ struct Index {
         if (this.store.activeSessionId !== null) this.triggerSessionAction('sideChat');
       },
       onAddFiles: (): void => {
-        if (this.store.activeSessionId !== null) this.openSessionWorkbenchTarget({ kind: 'files' });
+        if (this.store.activeSessionId !== null) this.triggerSessionAction('addFiles');
       },
       onOpenAttachMenu: (): void => {
         if (this.store.activeSessionId !== null) this.triggerSessionAction('commands');
@@ -2493,7 +2532,7 @@ struct Index {
         onBack: (): void => { this.popRoute(); },
         onSelectSession: (sid: string): void => this.openSessionInStack(sid),
         onNewSession: (hId: string, pPath: string | null): void => this.openNewSession(hId, pPath),
-        onOpenPanel: (hId: string, pPath: string, panel: 'files' | 'changes' | 'artifacts'): void =>
+        onOpenPanel: (hId: string, pPath: string, panel: 'files' | 'terminal' | 'changes' | 'artifacts'): void =>
           this.openProjectPanel(hId, pPath, panel),
         onOpenWorktreeSettings: (hId: string, pPath: string, pName: string): void => {
           this.pushRoute({
@@ -2508,6 +2547,19 @@ struct Index {
         onOpenBot: (hId: string, bId: string): void => this.openBot(hId, bId),
         onOpenTask: (hId: string, tId: string): void => this.openTask(hId, tId),
         onOpenNewSubSession: (parentId: string): void => this.openSubSessionPage(parentId, 'newSubSession'),
+      });
+    } else if (route.kind === 'terminal') {
+      SurfacesPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        projectPath: route.projectPath ?? '',
+        terminalOnly: true,
+        initialFocus: 'terminal',
+        palette: this.palette(),
+        language: this.strings().language,
+        isDark: this.isDark(),
+        onClose: (): void => { this.popRoute(); },
+        onRemoteAccess: (): void => this.openHostManage(route.hostId ?? '', 'remoteAccess'),
       });
     } else if (route.kind === 'project_panel') {
       Column() {
@@ -2612,6 +2664,12 @@ struct Index {
         initialSpace: route.marketSpace ?? 'discover',
         initialCategory: route.marketCategory ?? 'all',
         initialQuery: route.marketQuery ?? '',
+        initialAddress: route.marketplaceAddress ?? '',
+        locked: this.security.locked,
+        onLinkState: (address: string, hostId: string): void => {
+          route.marketplaceAddress = address;
+          route.hostId = hostId;
+        },
         onBack: (): void => { this.popRoute(); },
         onOpenMcpServer: (hId: string, srvId: string): void => this.openMcpServer(hId, srvId),
         onOpenWorkflow: (hId: string, wfId: string): void => this.openWorkflowDetail(hId, wfId),
@@ -3418,9 +3476,21 @@ struct Index {
     }
   }
 
+  private coversVoiceInput(): boolean {
+    const layout = this.layoutMetrics();
+    return this.computerPickerOpen || this.showingShortcuts || this.shareView.open || this.certOverlayOpen ||
+      this.teamUnsupportedTarget !== null || (this.teamStep !== null && !this.teamBlocked()) ||
+      this.store.requestSheetOpen || this.store.pairing.active || this.store.newlyPairedHostId.length > 0 ||
+      (this.store.frontPairingRequest !== null && !this.store.pairingRequestDismissed) ||
+      (!layout.isSplit && this.phoneWorkbenchOpen && this.store.activeSessionId !== null) ||
+      (layout.isSplit && !layout.canDockSidebar && (this.sidebarOpenCompact ||
+        (this.workbenchOpen && this.canOpenWorkbenchInSplit())));
+  }
+
   build() {
     // Outer edge-to-edge layer: the launch splash and dust canvas ignore content insets.
     Stack({ alignContent: Alignment.Center }) {
+      PanelCover({ covered: this.coversVoiceInput(), current: (): boolean => this.coversVoiceInput() });
       Stack({ alignContent: Alignment.Bottom }) {
         if (this.isGated()) {
           InstanceGatePage({
@@ -3799,6 +3869,23 @@ struct Index {
         );
       }
 
+      if (!this.security.locked && !this.store.pairing.active && this.store.pairingReviews.length > 0) {
+        Column({ space: 12 }) {
+          Text(pairingText(this.strings().language).review.replace('%d', String(this.store.pairingReviews.length)))
+            .fontSize(scaledFont(15, this.store.textSizeIndex))
+            .fontColor(this.protectedPalette().ink);
+          Button(pairingText(this.strings().language).reviewed)
+            .fontColor(this.protectedPalette().primaryInk)
+            .backgroundColor(this.protectedPalette().primaryBg)
+            .onClick((): void => { void this.store.reviewedPairings(); });
+        }
+        .padding(18)
+        .width('90%')
+        .constraintSize({ maxWidth: 440 })
+        .backgroundColor(this.protectedPalette().subtle)
+        .borderRadius(18);
+      }
+
       if (this.security.locked) {
         AppLockOverlay({
           primary: true,
@@ -3822,6 +3909,7 @@ struct Index {
           reduceMotion: this.store.reduceMotion,
           onDone: () => {
             this.splashActive = false;
+            this.consumeDeepLink();
           },
         });
       }

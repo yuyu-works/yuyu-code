@@ -1244,6 +1244,72 @@ test('SSH distinguishes a local refusal from a lost import reply', async () => {
   assert.equal(mac.asked.filter(m => m === 'sshVault.importServers').length, 1);
 });
 
+for (const timing of ['before disconnect', 'while offline', 'after reload']) {
+  test('SSH recovers only unchanged unsent picks when refusal arrives ' + timing, async () => {
+    const changed = { ...SSH_WEB, alias: 'changed' };
+    const existing = { ...SSH_WEB, alias: 'saved' };
+    const mac = paired({
+      'sshVault.get': SSH_VAULT,
+      'sshVault.discoverConfig': { state: 'ok', candidates: [SSH_WEB, changed, existing] },
+    });
+    const page = await openPage(SshServersPage, mac);
+    await press(page, 'Import from SSH config');
+    await press(page, 'Select all');
+    const client = mac.store.clients.get('h1');
+    const send = client.send;
+    const refused = Promise.withResolvers();
+    client.send = raw => JSON.parse(raw).method === 'sshVault.importServers' ? refused.promise : send(raw);
+    await press(page, 'Import 3');
+    assert.equal(page.importer.phase, 'sending');
+    if (timing === 'before disconnect') {
+      refused.reject(new Error('offline'));
+      await settled();
+    }
+    mac.setOnline(false);
+    if (timing === 'while offline') {
+      refused.reject(new Error('offline'));
+      await settled();
+    }
+    mac.handlers['sshVault.get'] = { ...SSH_VAULT, servers: [{ ...existing, id: 'saved-1' }] };
+    mac.handlers['sshVault.discoverConfig'] = { state: 'ok', candidates: [
+      existing, { ...changed, jumpAlias: 'other' }, SSH_WEB,
+    ] };
+    mac.setOnline(true);
+    await settled();
+    if (timing === 'after reload') {
+      refused.reject(new Error('offline'));
+      await settled();
+    }
+    assert.match(textOn(page), /Import request was not sent/);
+    assert.doesNotMatch(textOn(page), /may have gone through/);
+    assert.deepEqual(page.importer.selected, [2]);
+    assert.equal(mac.asked.includes('sshVault.importServers'), false);
+    await page.importer.load(page.rpc());
+    assert.equal(page.importer.notSent, false);
+  });
+}
+
+test('a delayed SSH refusal cannot clear uncertainty for the next submission', async () => {
+  const { mac, page } = await chooseSshServer();
+  const client = mac.store.clients.get('h1');
+  const send = client.send;
+  const old = Promise.withResolvers();
+  client.send = raw => JSON.parse(raw).method === 'sshVault.importServers' ? old.promise : send(raw);
+  await press(page, 'Import 1');
+  mac.setOnline(false);
+  mac.setOnline(true);
+  await settled();
+  client.send = send;
+  mac.handlers['sshVault.importServers'] = () => { throw new Error('Request cancelled'); };
+  await press(page, 'Select all');
+  await press(page, 'Import 1');
+  old.reject(new Error('offline'));
+  await settled();
+  assert.equal(page.importer.notSent, false);
+  assert.equal(page.importer.uncertain, true);
+  assert.deepEqual(page.importer.selected, []);
+});
+
 test('SSH shows the uncertain outcome and reloads the config on reconnect without replay', async () => {
   const answer = Promise.withResolvers();
   const mac = paired({
