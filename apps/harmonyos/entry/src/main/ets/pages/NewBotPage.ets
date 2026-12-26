@@ -15,6 +15,7 @@ import {
   botGrantIsFullAccess,
   defaultBotAvatar,
   isDefaultChoice,
+  isPairedBotHomeHost,
   mergeBotGrants,
   partitionGrantsForHomeSwitch,
   reconcileNewBotAgent,
@@ -48,13 +49,15 @@ import {
   deriveBotHandle,
   grantLevelShort,
 } from '../theme/BotV2Strings';
-import type { NewBotPrefill } from '../theme/BotV2Strings';
+import { checkBotProjects, NewBotProposal } from '../yuyu/YuyuNewBotProposal';
+import type { ProposalPrefill } from '../yuyu/YuyuNewBotProposal';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { yuyuBotExampleDescription, yuyuBotExampleRoleMarkdown } from '../yuyu/YuyuBotExamples';
 import { botActionErrorWords } from '../yuyu/YuyuBotRefusalText';
 import { personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
 import {
   fullAccessVerifyPrompt,
+  proposalErrorText,
   homeComputerSwitchedText,
   reconfirmFullAccessGrantMessage,
   reconfirmFullChatLevelMessage,
@@ -75,7 +78,7 @@ import { BackArrow } from '../components/BackStep';
 export struct NewBotPage {
   @ObjectLink @Watch('onStoreChanged') store: AppStore;
   @Prop initialHostId: string = '';
-  @Prop prefill: NewBotPrefill | null = null;
+  @Prop prefill: ProposalPrefill | null = null;
   @Prop setAsPersonal: boolean = false;
   @Prop palette: ThemePalette;
   @Prop strings: YuyuStrings;
@@ -156,7 +159,7 @@ export struct NewBotPage {
   }
 
   private hostChoices(): NewBotHostChoice[] {
-    return this.store.hosts.map((h: HostSummary): NewBotHostChoice => ({
+    return this.store.hosts.filter(isPairedBotHomeHost).map((h: HostSummary): NewBotHostChoice => ({
       id: h.id,
       name: h.name,
       online: this.store.isHostConnected(h.id),
@@ -201,7 +204,7 @@ export struct NewBotPage {
   }
 
   private selectHomeHost(h: HostSummary): void {
-    if (this.creating) return;
+    if (this.creating || !isPairedBotHomeHost(this.store.hostById(h.id)) || !this.store.isHostConnected(h.id)) return;
     const previous = this.hostId;
     this.homeSwitchedNotice = '';
     this.hostId = h.id;
@@ -326,7 +329,7 @@ export struct NewBotPage {
   }
 
   private onlineHosts(): HostSummary[] {
-    return this.store.hosts.filter((h: HostSummary): boolean => this.store.isHostConnected(h.id));
+    return this.store.hosts.filter((h: HostSummary): boolean => isPairedBotHomeHost(h) && this.store.isHostConnected(h.id));
   }
 
   private hostAgents(): LiveAgent[] {
@@ -391,8 +394,8 @@ export struct NewBotPage {
   }
 
   private canCreate(): boolean {
-    return !this.created && !this.creating &&
-      this.hostId.length > 0 &&
+    return !this.closed && !this.created && !this.creating &&
+      this.hostId.length > 0 && isPairedBotHomeHost(this.store.hostById(this.hostId)) &&
       this.store.isHostConnected(this.hostId) &&
       this.name.trim().length > 0 &&
       this.agentId.length > 0;
@@ -407,10 +410,15 @@ export struct NewBotPage {
 
   private async submitCreate(): Promise<void> {
     if (!this.canCreate()) return;
+    const locks = securityLock.lockCount;
     const targetHostId = this.hostId;
+    const generation = this.store.hostConnectionGeneration(targetHostId);
     const targetHostName = this.store.hostById(targetHostId)?.name;
     const originHostId = this.originHostId;
     const prefill = this.prefill;
+    const store = this.store;
+    const proposal = prefill !== null && (prefill.sourceSessionId !== undefined || prefill.sourceEntryId !== undefined)
+      ? new NewBotProposal(store, prefill, originHostId) : undefined;
     const setAsPersonal = this.setAsPersonal;
     const trimmedName = this.name.trim();
     const needsAuth = this.hasUnverifiedFullAccess();
@@ -441,31 +449,50 @@ export struct NewBotPage {
           return;
         }
       }
-      const created: BotView = await this.store.createBot(targetHostId, draft);
+      const projectError = await checkBotProjects(store, targetHostId, draft.grants ?? [], this.lang());
+      if (projectError) {
+        this.createError = projectError;
+        return;
+      }
+      let answerOrigin = false;
+      if (proposal !== undefined) {
+        try {
+          const action = await proposal.check();
+          if (action === 'block') {
+            this.createError = proposalErrorText(this.lang(), false);
+            return;
+          }
+          answerOrigin = action === 'createAndAnswer';
+        } catch {
+          this.createError = proposalErrorText(this.lang(), true);
+          return;
+        }
+      }
+      if (this.closed || securityLock.isLocked || securityLock.lockCount !== locks || this.hostId !== targetHostId ||
+        !isPairedBotHomeHost(store.hostById(targetHostId)) || !store.isHostConnected(targetHostId) ||
+        generation !== store.hostConnectionGeneration(targetHostId) || this.name.trim() !== trimmedName ||
+        this.agentId !== draft.agentId || this.chatLevel !== draft.chatLevel ||
+        JSON.stringify(this.grants) !== JSON.stringify(draft.grants)) return;
+      const created: BotView = await store.createBot(targetHostId, draft);
       this.created = true;
-      const store = this.store;
       if (shouldSetCreatedBotAsPersonal(setAsPersonal, store.hostSupportsPersonalAgent(targetHostId))) {
         const failed = personalAgentCopy(this.lang()).personalSetupSetPersonalFailed;
         void finishInBackground(async (): Promise<void> => {
           await store.setPersonalBot(targetHostId, created.id);
         }).catch((): void => { store.showToast(failed, '', undefined, 'alert'); });
       }
-      if (prefill !== null) {
+      if (answerOrigin && proposal !== undefined) {
         const answer = resolveBotChangeOriginAnswer(
-          prefill.sourceSessionId,
-          prefill.sourceEntryId,
-          originHostId,
-          targetHostId,
-          created.id,
+          proposal.sessionId, proposal.entryId, originHostId, targetHostId, created.id,
         );
         if (answer !== null) {
-          // The originating computer can be asleep. Its reply must not hold the creation page open.
-          void finishInBackground((): Promise<void> => store.answerBotChange(
-            answer.sessionId, answer.entryId, answer.decision, undefined, answer.createdBotId,
-          )).catch((): void => { /* The Bot already exists even if the card has expired. */ });
+          void finishInBackground(async (): Promise<void> => {
+            if (await proposal.check() !== 'createAndAnswer') return;
+            await store.answerBotChange(answer.sessionId, answer.entryId, answer.decision, undefined, answer.createdBotId);
+          }).catch((): void => { /* The Bot already exists even if the card has expired. */ });
         }
       }
-      this.onCreated(targetHostId, created.id);
+      if (!this.closed) this.onCreated(targetHostId, created.id);
     } catch (error) {
       this.createError = setAsPersonal
         ? botActionErrorWords(error as Error, trimmedName, personalAgentCopy(this.lang()).jobActionFailed,

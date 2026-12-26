@@ -47,6 +47,7 @@ import type { AppLanguage } from '../theme/Strings';
 import { botStrings } from '../theme/BotStrings';
 import { requestStrings } from '../theme/RequestStrings';
 import { botV2Strings, grantLevelTone, sshLevelTone } from '../theme/BotV2Strings';
+import type { ProposalPrefill } from '../yuyu/YuyuNewBotProposal';
 import type { NewBotPrefill } from '../theme/BotV2Strings';
 import { scaledFont } from '../theme/Typography';
 import { BotAvatarView } from './BotAvatarView';
@@ -751,7 +752,7 @@ export struct BotChangeCard {
     return botGrantDisplayLabel(g, this.store, this.hostId, this.lang, botV2Strings(this.lang).wholeComputer);
   }
 
-  private buildPrefill(): NewBotPrefill {
+  private buildPrefill(): ProposalPrefill {
     const b = this.entry.bot;
     return {
       name: b.name,
@@ -768,6 +769,8 @@ export struct BotChangeCard {
         ? this.fullSessionId
         : `${this.hostId}/${this.fullSessionId}`,
       sourceEntryId: this.entry.id,
+      sourceProposal: JSON.stringify(b),
+      sourceExpiresAt: this.entry.expiresAt,
     };
   }
 

@@ -5,6 +5,7 @@ import * as kit from '@yuyu/kit';
 import { controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import {
   fullAccessVerifyPrompt,
+  proposalErrorText,
   homeComputerSwitchedText,
   reconfirmFullAccessGrantMessage,
   reconfirmFullChatLevelMessage,
@@ -61,6 +62,17 @@ function makeStore(hosts, agentsByHost) {
     },
     async refreshAgentOptions() {},
     async refreshBotTargets() {},
+    hostConnectionGeneration() { return 1; },
+    getThread() { return { entries: [] }; },
+    requireHostClient() {
+      return {
+        wire: { getSessionEntry: (_session, id) => id },
+        async call(id) {
+          const botChange = { id, action: 'create', expiresAt: 0, bot: {} };
+          return { hydratedEntry: { kind: 'bot_change', id, botChange } };
+        },
+      };
+    },
     selectableModelChoices() {
       return [];
     },
@@ -131,6 +143,8 @@ function loadNewBotPage(extraParts = {}) {
   };
   return load('pages/NewBotPage.ets', {
     ...kit,
+    ...load('yuyu/YuyuNewBotProposal.ets', kit),
+    proposalErrorText,
     finishInBackground: (work) => work(),
     homeComputerSwitchedText,
     reconfirmFullAccessGrantMessage,
@@ -395,7 +409,7 @@ test('HarmonyOS NewBotPage sends bot_change confirmation back to origin computer
       roleMarkdown: '',
       limits: kit.standardBotLimits(),
       sourceSessionId: 'sess-card-a',
-      sourceEntryId: 'entry-card-a',
+      sourceProposal: '{}', sourceEntryId: 'entry-card-a',
     },
     setAsPersonal: false,
     palette,
@@ -415,6 +429,7 @@ test('HarmonyOS NewBotPage sends bot_change confirmation back to origin computer
 
   assert.equal(createdCalls.length, 1);
   assert.equal(createdCalls[0].hostId, 'host-b', 'Bot must be created on newly chosen computer B');
+  await setImmediate();
   assert.equal(answeredCalls.length, 1);
   assert.equal(
     answeredCalls[0].fullSessionId,
@@ -441,7 +456,7 @@ test('HarmonyOS NewBotPage sends bot_change confirmation back to origin computer
       roleMarkdown: '',
       limits: kit.standardBotLimits(),
       sourceSessionId: 'host-a/sess-card-a2',
-      sourceEntryId: 'entry-card-a2',
+      sourceProposal: '{}', sourceEntryId: 'entry-card-a2',
     },
     setAsPersonal: false,
     palette,
@@ -456,6 +471,7 @@ test('HarmonyOS NewBotPage sends bot_change confirmation back to origin computer
   await sameHostPage.submitCreate();
   assert.equal(createdCalls.length, 1);
   assert.equal(createdCalls[0].hostId, 'host-a');
+  await setImmediate();
   assert.equal(answeredCalls.length, 1);
   assert.equal(answeredCalls[0].fullSessionId, 'host-a/sess-card-a2');
   assert.equal(answeredCalls[0].entryId, 'entry-card-a2');
@@ -507,7 +523,7 @@ test('HarmonyOS NewBotPage locks home computer and snapshots draft while creatin
       roleMarkdown: 'Build things',
       limits: kit.standardBotLimits(),
       sourceSessionId: 'sess-origin-a',
-      sourceEntryId: 'entry-origin-a',
+      sourceProposal: '{}', sourceEntryId: 'entry-origin-a',
     },
     setAsPersonal: true,
     palette,
@@ -535,6 +551,7 @@ test('HarmonyOS NewBotPage locks home computer and snapshots draft while creatin
   if (officeBtn) officeBtn.press();
   assert.equal(page.hostId, 'host-b', 'must not allow switching home computer while creating');
 
+  await setImmediate();
   // Even if host-b disappears from store.hosts mid-flight, completion still uses captured host-b.
   store.setHosts([{ id: 'host-a', name: 'Office Mac', online: true }]);
   textOn(page);
@@ -546,6 +563,7 @@ test('HarmonyOS NewBotPage locks home computer and snapshots draft while creatin
   assert.equal(createdCalls[0].hostId, 'host-b');
   assert.equal(personalCalls.length, 1);
   assert.equal(personalCalls[0].hostId, 'host-b', 'setPersonalBot must target captured host-b');
+  await setImmediate();
   assert.equal(answeredCalls.length, 1);
   assert.equal(answeredCalls[0].fullSessionId, 'host-a/sess-origin-a');
   assert.equal(answeredCalls[0].decision, 'decline', 'origin card must still know Bot was created on captured host-b');
@@ -919,7 +937,7 @@ test('an unanswered origin card cannot delay opening the Bot or cause a second c
   }, {
     onCreated: (host, bot) => opened.push([host, bot]),
   });
-  page.prefill = { sourceSessionId: 'source', sourceEntryId: 'card' };
+  page.prefill = { sourceSessionId: 'source', sourceEntryId: 'card', sourceProposal: '{}' };
   page.store.createBot = async () => ({ id: 'bot-' + ++creates });
   page.store.answerBotChange = async (...args) => {
     replies.push(args);
@@ -952,7 +970,7 @@ test('an undelivered decline after creating elsewhere does not fail creation', a
   const opened = [];
   const replies = [];
   const page = newBotForm({}, { onCreated: (host, bot) => opened.push([host, bot]) });
-  page.prefill = { sourceSessionId: 'source', sourceEntryId: 'card' };
+  page.prefill = { sourceSessionId: 'source', sourceEntryId: 'card', sourceProposal: '{}' };
   page.selectHomeHost(page.store.hostById('b'));
   page.store.createBot = async () => ({ id: 'bot' });
   page.store.answerBotChange = async (...args) => {
@@ -1037,4 +1055,111 @@ test('Renew the home computer confirmation and continue with the next grant', as
   dialogs[2].secondaryButton.action();
   assert.equal(page.fullConfirmDialogOpen, false);
   assert.equal(page.grants.length, 0);
+});
+
+function proposalForm(changes = {}, options = {}) {
+  const page = newBotForm({}, options);
+  const original = { id: 'card', action: 'create', expiresAt: 0, bot: { name: 'Assistant', grants: [] } };
+  page.prefill = {
+    sourceSessionId: 'a/from-chat', sourceEntryId: 'card',
+    sourceProposal: JSON.stringify(original.bot),
+  };
+  const calls = [];
+  const current = { ...original, ...changes };
+  page.store.readProposal = async () => current;
+  page.store.requireHostClient = (host) => ({
+    wire: {
+      getSessionEntry: (session, id, peek) => ({ session, id, peek }),
+      request: (method, params) => ({ method, params }),
+    },
+    async call(req) {
+      if (req.method === 'bots.listTargets') {
+        calls.push(['projects', host, req.params.force]);
+        return { botTargets: page.store.targets };
+      }
+      calls.push(['read', host, req.session, req.id, req.peek]);
+      const botChange = await page.store.readProposal();
+      return { hydratedEntry: { kind: 'bot_change', id: botChange?.id, botChange } };
+    },
+  });
+  page.store.createBot = async (host) => {
+    calls.push(['create', host]);
+    return { id: 'created' };
+  };
+  page.store.answerBotChange = async (...args) => { calls.push(['answer', ...args]); };
+  return { page, calls, current };
+}
+
+test('handled, replaced and unreadable proposals cannot create or answer from a stale draft', async () => {
+  for (const changes of [
+    { outcome: { kind: 'done' }, expiresAt: 1 }, { outcome: { kind: 'declined' } },
+    { id: 'other' }, { action: 'update' }, { hasUnlistedChanges: true },
+    { bot: { name: 'Assistant', grants: [{ kind: 'computer', hostId: null, level: 'full' }] } },
+  ]) {
+    const { page, calls } = proposalForm(changes);
+    await page.submitCreate();
+    assert.deepEqual(calls, [['read', 'a', 'from-chat', 'card', true]]);
+    assert.ok(page.createError);
+  }
+  const { page, calls } = proposalForm();
+  page.store.readProposal = async () => { throw new Error('timeout'); };
+  await page.submitCreate();
+  assert.match(page.createError, /check/i);
+  assert.equal(page.canCreate(), true);
+  assert.equal(calls.length, 1);
+});
+
+test('expired proposals keep the edited draft but never send a card decision', async () => {
+  for (const change of [{ outcome: { kind: 'expired' } }, { expiresAt: 1 }]) {
+    const { page, calls } = proposalForm(change);
+    page.name = 'Edited';
+    await page.submitCreate();
+    await setImmediate();
+    assert.deepEqual(calls, [['read', 'a', 'from-chat', 'card', true], ['create', 'a']]);
+  }
+});
+
+test('proposal checks stay on the origin and repeat before answering after a successful create', async () => {
+  const { page, calls, current } = proposalForm();
+  page.selectHomeHost(page.store.hosts[1]);
+  page.store.createBot = async (host) => {
+    calls.push(['create', host]);
+    current.outcome = { kind: 'done' };
+    return { id: 'made' };
+  };
+  await page.submitCreate();
+  await setImmediate();
+  const read = ['read', 'a', 'from-chat', 'card', true];
+  assert.deepEqual(calls, [read, ['create', 'b'], read]);
+  assert.equal(page.created, true);
+});
+
+test('changing hosts, grants, or closing the form while checking a proposal cancels creation', async () => {
+  for (const change of [
+    (p) => p.aboutToDisappear(),
+    (p) => p.store.setOnline('a', false),
+    (p) => { p.chatLevel = 'full'; },
+    (p) => { p.grants = [{ kind: 'computer', hostId: null, level: 'full' }]; },
+  ]) {
+    const { page, calls, current } = proposalForm();
+    page.store.readProposal = async () => { change(page); return current; };
+    await page.submitCreate();
+    assert.deepEqual(calls.map((c) => c[0]), ['read']);
+  }
+});
+
+test('a current project must match the selected computer as well as the exact path', async () => {
+  for (const path of ['/other', '/repo']) {
+    const { page, calls } = proposalForm();
+    page.grants = [{ kind: 'project', hostId: 'b', path: '/repo', level: 'read' }];
+    page.store.targets = [
+      { isSelf: true, hostId: null, online: true, projects: [{ path: '/repo' }] },
+      { isSelf: false, hostId: 'b', online: true, projects: [{ path }] },
+    ];
+    await page.submitCreate();
+    await setImmediate();
+    assert.deepEqual(calls[0], ['projects', 'a', true]);
+    assert.equal(page.created, path === '/repo');
+    if (path !== '/repo') assert.match(page.createError, /repo/);
+  }
 });

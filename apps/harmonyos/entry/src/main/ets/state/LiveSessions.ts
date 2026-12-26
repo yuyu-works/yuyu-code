@@ -757,6 +757,7 @@ interface PendingRequest {
   /** True for background read-ahead snapshots, which never mutate live state or buffers. */
   readAhead?: boolean;
   panelOnly?: boolean;
+  peekEntry?: boolean;
   onRetryAck?: (failureRevision: number) => void;
 }
 
@@ -2618,8 +2619,11 @@ export class LiveSessions {
     return this.request('sessions.blob', { sessionId: identifier(sessionId), hash: identifier(hash) });
   }
 
-  getSessionEntry(sessionId: string, entryId: string): LiveSessionRequest {
-    return this.request('sessions.entry', { sessionId: identifier(sessionId), entryId: identifier(entryId) });
+  getSessionEntry(sessionId: string, entryId: string, peek: boolean = false): LiveSessionRequest {
+    const request = this.request('sessions.entry', { sessionId: identifier(sessionId), entryId: identifier(entryId) });
+    const pending = this.pending.get(request.id);
+    if (pending !== undefined) pending.peekEntry = peek;
+    return request;
   }
 
   idleRelease(): LiveSessionRequest {
@@ -5202,7 +5206,12 @@ export class LiveSessions {
       const sessionId = identifier(request.params?.sessionId);
       const entryId = identifier(request.params?.entryId);
       const rawEntry = object(result);
-      const hydrated = mapEntry(rawEntry, sessionId);
+      const hydrated = mapEntry(rawEntry, sessionId, !pending.peekEntry);
+      if (pending.peekEntry) {
+        if (hydrated === null || hydrated.id !== entryId ||
+          (rawEntry.outcome != null && hydrated.botChange?.outcome === undefined)) return {};
+        return { hydratedEntry: hydrated };
+      }
       const current = this.threads.get(sessionId);
       if (current !== undefined) {
         let replaced = false;

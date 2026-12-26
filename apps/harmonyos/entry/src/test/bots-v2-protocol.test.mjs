@@ -1427,3 +1427,17 @@ test('AppStore botWorkApprovalRouteFor ignores stale Bot and running request on 
   store.botWorkRestrictedSessions = {};
 
 });
+
+test('checking a Bot proposal reads the requested entry without replacing a newer thread', () => {
+  const wire = new LiveSessions('h1', 'Mac');
+  const current = { kind: 'bot_change', id: 'card', at: 1000, action: 'create', bot: { name: 'Draft' }, outcome: { kind: 'done' } };
+  const [, openReq] = wire.openSession('s');
+  const thread = { session: { id: 's', agentId: 'codex', status: 'ready', projectPath: '/repo' }, entries: [current], seq: 1 };
+  wire.receive({ type: 'response', id: openReq.id, result: thread });
+  const req = wire.getSessionEntry('s', 'card', true);
+  assert.deepEqual(req.params, { sessionId: 's', entryId: 'card' });
+  const fresh = wire.receive({ type: 'response', id: req.id, result: { ...current, outcome: undefined } });
+  assert.equal(fresh.hydratedEntry.botChange.action, 'create');
+  assert.equal(fresh.thread, undefined);
+  assert.equal(wire.threads.get('s').entries[0], current);
+});

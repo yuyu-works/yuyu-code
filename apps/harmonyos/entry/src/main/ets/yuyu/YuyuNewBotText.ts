@@ -45,3 +45,9 @@ export function reconfirmFullChatLevelMessage(language: string, botName: string,
 export function fullAccessVerifyPrompt(language: string): string {
   return isZh(language) ? '授予完全访问权限' : 'Grant full access';
 }
+
+export function proposalErrorText(language: string, unavailable: boolean): string {
+  if (unavailable) return isZh(language) ? '无法核实原来的建议，请重试。' : 'Could not check the original proposal. Try again.';
+  return isZh(language) ? '这条建议已处理或内容有变，请回到原对话查看。' :
+    'This proposal was handled or changed. Check the original conversation.';
+}
