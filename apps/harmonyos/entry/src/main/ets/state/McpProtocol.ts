@@ -223,16 +223,21 @@ export interface McpInstallChange {
   restorePending: boolean;
   restoring?: Promise<void>;
   onRestored?: () => void;
+  checkKeys?: boolean;
 }
 
-/** The host carries key targets forward independently of the submitted server. */
-export function matchesMcpInstall(written: Object, submitted: Object): boolean {
-  const saved = written as Record<string, Object>;
+function serverFields(server: Object): Record<string, Object> {
+  const saved = server as Record<string, Object>;
   const fields: Record<string, Object> = {};
   for (const key of Object.keys(saved)) {
     if (key !== 'keyTargets') fields[key] = saved[key];
   }
-  return orderedContents(fields) === orderedContents(submitted);
+  return fields;
+}
+
+/** The host derives key targets independently of the submitted server, including on restore. */
+export function matchesMcpInstall(written: Object, submitted: Object): boolean {
+  return orderedContents(serverFields(written)) === orderedContents(serverFields(submitted));
 }
 
 /** An incomplete list cannot prove absence or be sent back as a legacy full patch. */

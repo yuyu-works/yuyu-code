@@ -3,6 +3,7 @@ import test from 'node:test';
 import { setImmediate as settle } from 'node:timers/promises';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { HostCallError } from '../main/ets/state/HostSessions.ts';
 import * as mcp from '../main/ets/state/McpProtocol.ts';
 import * as market from '../main/ets/state/MarketplaceProtocol.ts';
 import * as copy from '../main/ets/yuyu/YuyuMarketText.ts';
@@ -302,7 +303,25 @@ test('reconnection does not undo an active login or a completed replacement', as
   await reconnect(s);
   assert.deepEqual(s.done, ['B']);
   assert.deepEqual(s.writes, ['B']);
+  const again = s.page.submitInstall();
+  await settle();
+  assert.match(s.dialog?.message ?? '', /Replace.*New/);
+  s.dialog.primaryButton.action();
+  await again;
+  assert.deepEqual(s.writes, ['B']);
 });
+
+async function forgetOwner(store, action) {
+  store.connections.clear();
+  store.refreshDevices = async () => {};
+  if (action === 'account') {
+    store.signedInAccount = 'previous';
+    store.botShareQueue = () => ({ accountChanged() {} });
+    store.accountChanged();
+  } else {
+    await store.removeHost('B');
+  }
+}
 
 test('a pending restore cannot cross accounts or a forgotten computer', async () => {
   for (const action of ['account', 'forget']) {
@@ -312,16 +331,7 @@ test('a pending restore cannot cross accounts or a forgotten computer', async ()
     s.offline = true;
     await s.page.cancelAndRollback();
     s.page.aboutToDisappear();
-    store.connections.clear();
-    store.refreshDevices = async () => {};
-    if (action === 'account') {
-      store.signedInAccount = 'previous';
-      store.botShareQueue = () => ({ accountChanged() {} });
-      store.accountChanged();
-    } else {
-      store.isAppLocked = () => false;
-      await store.removeHost('B');
-    }
+    await forgetOwner(store, action);
     await reconnect(s);
     assert.deepEqual(s.writes, ['B'], action);
   }
@@ -337,4 +347,300 @@ test('a reconnect resolves the retry state even when the sheet stays open', asyn
   assert.equal(s.page.restorePending, false);
   assert.equal(s.page.change, null);
   assert.equal(s.page.errorText, '');
+});
+
+test('an unsent or refused write never rolls back the same install made by another phone', async () => {
+  for (const outcome of ['offline', 'refused', 'legacy conflict', 'legacy offline']) {
+    const s = install([]);
+    const { store } = s.page;
+    const request = store.requestHost;
+    let reads = 0;
+    store.requestHost = async (host, method, params) => {
+      if (method === 'settings.get') reads++;
+      if (method === 'settings.update' && s.B.length === 0) {
+        const patch = params.patch.marketplace;
+        if (outcome === 'legacy offline' && patch.mcpEdit) throw new Error('marketplace.mcpEdit');
+        s.B = structuredClone(patch.mcpEdit?.put ?? patch.mcp);
+        if (outcome === 'legacy conflict') throw new HostCallError('invalid_params', 'marketplace.mcpEdit');
+        if (outcome === 'refused') throw new HostCallError('denied', 'Not allowed');
+        throw new Error('offline');
+      }
+      return request(host, method, params);
+    };
+    await s.page.submitInstall();
+    store.requestHost = request;
+    await reconnect(s);
+    assert.equal(s.B[0]?.title, 'New', outcome);
+    assert.equal(reads, outcome.startsWith('legacy') ? 2 : 1, outcome);
+    assert.equal(s.page.change, null);
+    assert.equal(s.page.restorePending, false);
+    assert.deepEqual(s.writes, []);
+  }
+});
+
+test('an offline readback after an acknowledged update still needs restoration', async () => {
+  const s = install();
+  const request = s.page.store.requestHost;
+  s.page.store.requestHost = async (...args) => {
+    const result = await request(...args);
+    if (args[1] === 'settings.update' && s.writes.length === 1) {
+      s.offline = true;
+      return null;
+    }
+    return result;
+  };
+  await replace(s);
+  assert.equal(s.page.restorePending, true);
+  await reconnect(s);
+  assert.deepEqual(s.B, [old]);
+});
+
+function holdRequest(s, method) {
+  const { store } = s.page;
+  const request = store.requestHost;
+  const gate = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  store.requestHost = async (...args) => {
+    if (args[1] !== method) return request(...args);
+    store.requestHost = request;
+    const result = await request(...args);
+    started.resolve();
+    await gate.promise;
+    return result;
+  };
+  return { started: started.promise, release: gate.resolve, fail: gate.reject };
+}
+
+test('a reconnect during a restore waits for the old read and makes just one fresh attempt', async () => {
+  for (const failAgain of [false, true]) {
+    const s = install();
+    await replace(s);
+    const read = holdRequest(s, 'settings.get');
+    const cancel = s.page.cancelAndRollback();
+    await read.started;
+    await reconnect(s);
+    const request = s.page.store.requestHost;
+    let reads = 0;
+    s.page.store.requestHost = async (...args) => {
+      if (args[1] === 'settings.get') {
+        reads++;
+        if (failAgain) throw new Error('offline');
+      }
+      return request(...args);
+    };
+    read.fail(new Error('host_restarted'));
+    await cancel;
+    await settle();
+    assert.equal(reads, 1);
+    assert.equal(s.page.restorePending, failAgain);
+    if (!failAgain) assert.deepEqual(s.B, [old]);
+  }
+});
+
+test('a reconnect while locked defers the entire restore until unlock', async () => {
+  const s = install();
+  await replace(s);
+  s.offline = true;
+  await s.page.cancelAndRollback();
+  const { store } = s.page;
+  store.connections.clear();
+  store.setDesktopLocked(true);
+  const request = store.requestHost;
+  const calls = [];
+  store.requestHost = async (...args) => {
+    calls.push(args[1]);
+    return request(...args);
+  };
+  await reconnect(s);
+  assert.deepEqual(calls, []);
+  store.setDesktopLocked(false);
+  await settle();
+  assert.deepEqual(calls, ['settings.get', 'settings.update']);
+  assert.deepEqual(s.B, [old]);
+  assert.equal(s.page.restorePending, false);
+});
+
+function signedIn(s) {
+  s.event('B', { type: 'market.connectionChanged', raw: {
+    serverId: old.id, loginId: 'login', connection: { state: 'connected' },
+  } });
+}
+
+test('a lost input receipt warns about keys only after restoring the server', async () => {
+  for (const sent of [true, false]) {
+    const s = install();
+    s.page.inputValues = { workspace: 'sample' };
+    await replace(s);
+    const save = holdRequest(s, 'marketplace.setKeys');
+    signedIn(s);
+    await save.started;
+    s.offline = true;
+    save.fail(new Error(sent ? 'host_restarted' : 'offline'));
+    await settle();
+    s.messages.length = 0;
+    await reconnect(s);
+    assert.deepEqual(s.B, [old]);
+    assert.equal(s.page.restorePending, false);
+    assert.equal(s.messages.length, sent ? 1 : 0);
+    if (sent) assert.match(s.messages[0], /restored.*keys.*sign-in/i);
+  }
+});
+
+test('only a keyTargets difference counts as restored with a warning, even after a lost reply', async () => {
+  for (const outcome of ['changed targets', 'lost reply', 'different title']) {
+    const original = { ...old, keyTargets: { workspace: 'old' } };
+    const s = install([original]);
+    await replace(s);
+    const { store } = s.page;
+    store.effectiveAppLanguage = () => 'zh-CN';
+    const request = store.requestHost;
+    store.requestHost = async (...args) => {
+      const reply = await request(...args);
+      if (args[1] !== 'settings.update') return reply;
+      s.B[0].keyTargets = { workspace: 'updated' };
+      if (outcome === 'different title') s.B[0].title = 'Changed';
+      if (outcome === 'lost reply') throw new Error('host_restarted');
+      return { marketplace: { mcp: structuredClone(s.B) } };
+    };
+    await s.page.cancelAndRollback();
+    if (outcome === 'lost reply') {
+      s.messages.length = 0;
+      await reconnect(s);
+    }
+    assert.equal(s.page.restorePending, outcome === 'different title');
+    if (outcome !== 'different title') {
+      assert.equal(s.page.change, null);
+      assert.deepEqual(s.messages, ['原来的服务已经放回，密钥或登录信息请核对一遍。']);
+    }
+  }
+});
+
+test('losing the account or computer clears the open retry sheet and its restore callback', async () => {
+  for (const action of ['account', 'forget']) {
+    const s = install();
+    s.page.inputValues = { workspace: 'sample' };
+    await replace(s);
+    s.offline = true;
+    await s.page.cancelAndRollback();
+    const change = s.page.change;
+    assert.equal(typeof change.onRestored, 'function');
+    await forgetOwner(s.page.store, action);
+    assert.equal(s.page.change, null);
+    assert.equal(change.onRestored, undefined);
+    assert.equal(s.page.restorePending, false);
+    assert.equal(s.page.errorText, '');
+    assert.deepEqual(s.page.inputValues, {});
+    assert.deepEqual(s.page.pendingInputs, {});
+    assert.equal(s.page.connectInfo, null);
+    assert.equal(s.page.installedServerId, '');
+    assert.equal(s.page.earlyResults.size, 0);
+    assert.equal(s.dismiss, null);
+  }
+});
+
+test('a delayed login cannot populate the sheet or act after its account goes away', async () => {
+  const s = install([]);
+  const login = holdRequest(s, 'market.connect');
+  const pending = s.page.submitInstall();
+  await login.started;
+  signedIn(s);
+  await forgetOwner(s.page.store, 'account');
+  login.release();
+  await pending;
+  assert.equal(s.page.connectInfo, null);
+  assert.equal(s.page.change, null);
+  assert.equal(s.page.earlyResults.size, 0);
+  assert.equal(s.page.restorePending, false);
+  assert.deepEqual(s.done, []);
+  assert.deepEqual(s.cancelled, []);
+  assert.deepEqual(s.writes, ['B']);
+});
+
+test('a browser sign-in restarted by a previous account cannot act on the new account', async () => {
+  const s = install([]);
+  const { store } = s.page;
+  s.page.item.oauthFlow = 'browser';
+  store.marketConnect = async () => ({ loginId: 'login', kind: 'browser' });
+  await s.page.submitInstall();
+  const restart = Promise.withResolvers();
+  store.marketOpenConnect = async () => { throw new Error('not_found'); };
+  store.marketConnect = () => restart.promise;
+  const reopening = s.page.reopenBrowserAuth();
+  await settle();
+  await forgetOwner(store, 'account');
+  restart.resolve({ loginId: 'later', kind: 'browser' });
+  await reopening;
+  assert.deepEqual(s.cancelled, []);
+  assert.equal(s.page.connectInfo, null);
+});
+
+test('closing before writing invalidates the sheet immediately, including a late confirmation', async () => {
+  for (const step of ['read', 'confirm']) {
+    const s = install();
+    const read = step === 'read' ? holdRequest(s, 'settings.get') : null;
+    const pending = s.page.submitInstall();
+    await settle();
+    s.dismiss();
+    assert.equal(s.closed, true);
+    if (read) read.release();
+    else s.dialog.secondaryButton.action();
+    await pending;
+    assert.deepEqual(s.writes, []);
+    assert.deepEqual(s.B, [old]);
+  }
+});
+
+test('closing during a write, login or input save waits, restores and never reports success', async () => {
+  for (const method of ['settings.update', 'market.connect', 'marketplace.setKeys']) {
+    const s = install();
+    const hold = holdRequest(s, method);
+    s.page.inputValues = { workspace: 'sample' };
+    const pending = replace(s);
+    if (method === 'marketplace.setKeys') {
+      await pending;
+      signedIn(s);
+    }
+    await hold.started;
+    if (method === 'marketplace.setKeys') void s.page.cancelAndRollback();
+    else s.dismiss();
+    assert.ok(!s.closed);
+    assert.match(s.page.primaryButtonLabel(), /finishing/i);
+    hold.release();
+    await pending;
+    await settle();
+    assert.equal(s.closed, true, method);
+    assert.deepEqual(s.done, []);
+    assert.deepEqual(s.B, [old]);
+    assert.deepEqual(s.writes, ['B', 'B']);
+    assert.deepEqual(s.cancelled, method === 'settings.update' ? [] : [['B', 'login']]);
+  }
+});
+
+test('a deferred close asks before leaving a failed restore and still closes if it recovers', async () => {
+  const s = install([]);
+  const write = holdRequest(s, 'settings.update');
+  const pending = s.page.submitInstall();
+  await write.started;
+  s.dismiss();
+  s.offline = true;
+  write.release();
+  await pending;
+  assert.match(s.dialog?.message ?? '', /reconnect/i);
+  assert.ok(!s.closed);
+  await reconnect(s);
+  assert.deepEqual(s.B, []);
+  s.dialog.secondaryButton.action();
+  assert.equal(s.closed, true);
+});
+
+test('a pending dismissal still works after reconnection completed the restore', async () => {
+  const s = install();
+  await replace(s);
+  s.offline = true;
+  await s.page.cancelAndRollback();
+  s.dismiss();
+  await reconnect(s);
+  assert.equal(s.page.change, null);
+  s.dialog.secondaryButton.action();
+  assert.equal(s.closed, true);
 });
