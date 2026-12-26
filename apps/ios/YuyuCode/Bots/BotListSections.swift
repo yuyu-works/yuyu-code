@@ -31,6 +31,7 @@ struct BotListSections<Element: Identifiable, Content: View>: View {
     }
   }
 
+  @State private var opened: Set<Group> = []
   let expanded: Bool
   let groups: [Group]
   let rows: [Group: [Element]]
@@ -79,6 +80,7 @@ struct BotListSections<Element: Identifiable, Content: View>: View {
   }
 
   var body: some View {
+    let folds = SessionListFold.groups(groups.filter(\.closed), expanded: $opened)
     let firstProject = groups.first {
       if case .project = $0 { return true }; return false
     }
@@ -93,7 +95,7 @@ struct BotListSections<Element: Identifiable, Content: View>: View {
             .padding(.horizontal, 20).padding(.top, 16).padding(.bottom, 8).plainRow()
         }
         SessionListSection(
-          title: group.title, count: entries.count, collapsible: group.closed, searching: expanded
+          title: group.title, count: entries.count, fold: expanded ? nil : folds[group]
         ) {
           ForEach(entries, content: content)
         }
@@ -122,7 +124,7 @@ struct BotListTitle: View {
         }.font(Typography.scaled(17, .semibold, relativeTo: .body))
       }
       Text(verbatim: project ?? item.host.displayName)
-        .font(Typography.scaled(12, relativeTo: .caption)).foregroundStyle(Palette.ink2)
+        .font(Typography.scaled(13, relativeTo: .footnote)).foregroundStyle(Palette.ink3)
     }
     .lineLimit(1).accessibilityElement(children: .combine)
   }

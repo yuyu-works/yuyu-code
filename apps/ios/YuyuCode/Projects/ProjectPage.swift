@@ -30,6 +30,7 @@ struct ProjectPage: View {
   @State private var removing = false
   @State private var failure: String?
   @State private var pushed: Pushed?
+  @State private var expandedDates: Set<ProjectSessionGroup.Kind> = []
 
   init(host: HostModel, path: String?) {
     self.host = host
@@ -78,6 +79,7 @@ struct ProjectPage: View {
         page(covered ?? projectNodes)
       }
     }
+    .onChange(of: activePath) { expandedDates = [] }
     .onChange(of: path) { _, next in
       switchProject(to: next)
     }
@@ -207,12 +209,14 @@ struct ProjectPage: View {
 
   @ViewBuilder private func listed(_ groups: [ProjectSessionGroup], searching: Bool) -> some View {
     let sections = ProjectListSections(groups)
+    let dates = sections.rest.map(\.kind).filter(\.startsClosed)
+    let folds = SessionListFold.groups(dates, expanded: $expandedDates)
     section(Text("Needs you").foregroundStyle(Palette.att), sections.waiting, state: .needsYou)
     section(Text("Running"), sections.running, state: .running)
     ForEach(sections.rest) { group in
       SessionListSection(
         title: group.kind.sectionTitle, count: group.rows.reduce(0) { $0 + $1.nodes.count },
-        collapsible: group.kind.startsClosed, searching: searching
+        fold: searching ? nil : folds[group.kind]
       ) {
         ForEach(group.rows) { row($0) }
       }

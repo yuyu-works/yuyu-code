@@ -34,13 +34,13 @@
         }
       }
     },
-    "Dispatched %lld": {
+    "Dispatched": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "派出去的 %lld"
+            "value": "派出去的"
           }
         }
       }

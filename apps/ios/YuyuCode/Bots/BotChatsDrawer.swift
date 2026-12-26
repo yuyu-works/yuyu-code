@@ -79,6 +79,7 @@ struct BotChatsDrawer: View {
       if !selecting {
         tabs(list.chats.count, dispatched, archived.count)
         SessionListSearch(query: $query, prompt: prompt(chats: all.count, sessions: dispatched))
+          .padding(.bottom, page == .dispatched ? 0 : 10)
       }
       if page == .dispatched {
         ForEach(offlineTargets(work), id: \.id) { SessionListOffline(host: $0) }
@@ -150,15 +151,18 @@ struct BotChatsDrawer: View {
 
   private func tabs(_ chats: Int, _ work: Int, _ archived: Int) -> some View {
     Segmented(selection: $page, options: [.chats, .dispatched, .archived], track: Palette.selected, height: 36) { tab in
-      Group {
+      HStack(spacing: 5) {
         switch tab {
-        case .chats: Text("Chats \(chats)", tableName: "Yuyu")
-        case .dispatched: Text("Dispatched \(work)", tableName: "Yuyu")
-        case .archived: Text("Archived \(archived)", tableName: "Yuyu")
+        case .chats: Text("Chats")
+        case .dispatched: Text("Dispatched", tableName: "Yuyu")
+        case .archived: Text("Archived")
         }
-      }.lineLimit(1).minimumScaleFactor(0.7)
+        let count = tab == .chats ? chats : tab == .dispatched ? work : archived
+        Text(count, format: .number).fontWeight(.regular).foregroundStyle(Palette.ink3).monospacedDigit()
+      }
+      .lineLimit(1).minimumScaleFactor(0.7).accessibilityElement(children: .combine)
     }
-    .padding(.horizontal, 12).padding(.top, 4).padding(.bottom, 10).plainRow()
+    .padding(.horizontal, 12).padding(.top, 6).padding(.bottom, 10).plainRow()
   }
 
   private func prompt(chats: Int, sessions: Int) -> Text {

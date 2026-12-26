@@ -26,8 +26,11 @@ struct BotDispatchSession: Identifiable {
     self.request = request
     let path = node?.session?.scratch == true ? nil : node?.projectPath ?? request?.projectPath
     self.path = path
-    let project = host.projects.first { $0.path == path }?.name ?? request?.projectName
-    self.project = project.flatMap { $0.isEmpty ? nil : $0 } ?? String(localized: "No project")
+    if let path, !path.isEmpty {
+      project = host.project(path)?.name ?? request?.projectName ?? host.projectName(path)
+    } else {
+      project = String(localized: "No project")
+    }
   }
 
   static func sessions(for item: HostBot, in app: AppModel) -> [Self] {

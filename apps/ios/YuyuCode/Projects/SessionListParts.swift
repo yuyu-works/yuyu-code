@@ -41,24 +41,44 @@ extension HomeProjectSessionGroup.Kind {
   }
 }
 
+/// Adjacent collapsed sections share a single card. Opening one separates the two runs.
+struct SessionListFold {
+  let open: Bool
+  let joinedAbove: Bool
+  let joinedBelow: Bool
+  let toggle: () -> Void
+
+  static func groups<Key: Hashable>(_ keys: [Key], expanded: Binding<Set<Key>>) -> [Key: Self] {
+    let opened = expanded.wrappedValue
+    var result: [Key: Self] = [:]
+    for (index, key) in keys.enumerated() {
+      result[key] = Self(
+        open: opened.contains(key),
+        joinedAbove: index > 0 && !opened.contains(keys[index - 1]),
+        joinedBelow: index + 1 < keys.count && !opened.contains(keys[index + 1])
+      ) {
+        expanded.wrappedValue.formSymmetricDifference([key])
+      }
+    }
+    return result
+  }
+}
+
 /// A plain List pins the header as the cards scroll underneath. Older groups start as a single row.
 struct SessionListSection<Rows: View>: View {
   let title: Text
   let count: Int
-  var collapsible = false
-  var searching = false
+  var fold: SessionListFold?
   @ViewBuilder let rows: () -> Rows
-  @State private var expanded = false
 
   var body: some View {
     if count > 0 {
-      if collapsible && !expanded && !searching {
-        Button {
-          expanded = true
-        } label: {
+      if let fold, !fold.open {
+        Button(action: fold.toggle) {
           heading
             .padding(.horizontal, 17).frame(minHeight: 54)
-            .homeCardSurface().homeCardInsets()
+            .homeCardSurface(joinedAbove: fold.joinedAbove, joinedBelow: fold.joinedBelow)
+            .homeCardInsets(bottom: fold.joinedBelow ? 0 : 8)
         }
         .buttonStyle(RowPressStyle())
         .accessibilityHint("Double-tap to expand")
@@ -68,14 +88,10 @@ struct SessionListSection<Rows: View>: View {
           rows()
         } header: {
           Group {
-            if collapsible && !searching {
-              Button {
-                expanded = false
-              } label: {
-                heading
-              }
-              .buttonStyle(.plain)
-              .accessibilityHint("Double-tap to collapse")
+            if let fold {
+              Button(action: fold.toggle) { heading }
+                .buttonStyle(.plain)
+                .accessibilityHint("Double-tap to collapse")
             } else {
               heading
             }
@@ -92,12 +108,14 @@ struct SessionListSection<Rows: View>: View {
   }
 
   private var heading: some View {
-    HStack(spacing: 7) {
-      title.font(Typography.scaled(15, .semibold, relativeTo: .subheadline)).foregroundStyle(Palette.ink2)
+    let closed = fold?.open == false
+    return HStack(spacing: 7) {
+      title.font(Typography.scaled(closed ? 16 : 15, .semibold, relativeTo: .subheadline))
+        .foregroundStyle(closed ? Palette.ink : Palette.ink2)
       Text(count, format: .number)
         .font(Typography.scaled(15, relativeTo: .subheadline)).foregroundStyle(Palette.ink3).monospacedDigit()
       Spacer(minLength: 0)
-      if collapsible && !searching { HomeDisclosure(open: expanded) }
+      if let fold { HomeDisclosure(open: fold.open) }
     }
     .contentShape(Rectangle())
     .accessibilityElement(children: .combine)
@@ -148,7 +166,7 @@ struct SessionListBar: View {
   var body: some View {
     Button(action: action) {
       HStack(spacing: 10) {
-        if let agent { AgentMark(agent, size: 20).accessibilityHidden(true) }
+        if let agent { AgentMark(agent, size: 21).accessibilityHidden(true) }
         title
           .font(Typography.scaled(16, relativeTo: .callout))
           .foregroundStyle(Palette.ink2)
@@ -158,7 +176,7 @@ struct SessionListBar: View {
         Image(icon: .newSession).font(Typography.icon(19)).foregroundStyle(Palette.ink2)
       }
       .padding(.horizontal, 18)
-      .frame(minHeight: 56)
+      .frame(minHeight: 54)
       .contentShape(Capsule())
       .yuyuGlass(in: Capsule(), interactive: true, fallback: .tray)
     }
@@ -190,7 +208,14 @@ struct SessionListNode: View {
   @Environment(\.splitCanDockColumns) private var splitCanDockColumns
 
   private var selected: Bool {
-    splitCanDockColumns && app.selection == SessionRef(hostId: node.host.id, sessionId: node.parentId)
+    guard splitCanDockColumns else { return false }
+    switch node.kind {
+    case .session(let summary):
+      let ref = SessionRef(hostId: node.host.id, sessionId: summary.id)
+      return app.selection == ref || app.paths[.home]?.first == .session(ref)
+    case .task(let task):
+      return app.selection == nil && app.paths[.home]?.first == .task(TaskRef(hostId: node.host.id, taskId: task.id))
+    }
   }
 
   var body: some View {
@@ -230,8 +255,8 @@ struct SessionListArchive: View {
         Text(count, format: .number).font(Typography.facts).foregroundStyle(Palette.ink3).monospacedDigit()
         Image(icon: .chevronRight).font(Typography.icon(12)).foregroundStyle(.tertiary)
       }
-      .padding(.horizontal, 20)
-      .padding(.vertical, 13)
+      .padding(.leading, 17).padding(.trailing, 15)
+      .frame(minHeight: 54)
       .homeCardSurface()
       .homeCardInsets()
       .padding(.top, 10)
