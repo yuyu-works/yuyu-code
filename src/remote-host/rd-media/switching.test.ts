@@ -39,6 +39,7 @@ function path(timer: MediaClock) {
     dropPictures: false,
     dropReports: false,
     sent: 0,
+    pictures: 0,
     reports: 0,
     closed: 0,
   }
@@ -67,6 +68,7 @@ function path(timer: MediaClock) {
       const feedback = this === tracks[0]
       link.sent++
       if (feedback) link.reports++
+      else if (p[12] !== PING) link.pictures++
       seed = (Math.imul(1664525, seed) + 1013904223) >>> 0
       if (
         seed / 2 ** 32 >= link.loss &&
@@ -149,7 +151,7 @@ function setup(initial = 0) {
       if (key) {
         expect(config?.displayIndex).toBe(p.displayIndex)
         expect(config?.seq).toBe((p.seq - 1) >>> 0)
-      } else {
+      } else if (p.kind === 'delta') {
         expect(config).toBeUndefined()
         expect(p.seq).toBe((shown.at(-1)!.seq + 1) >>> 0)
         expect(p.displayIndex).toBe(shown.at(-1)!.display)
@@ -366,6 +368,42 @@ it('retries a missing key every 500 ms and stops both ends mid-switch', () => {
     expect(s.link.closed).toBe(2)
     s.close()
   }
+})
+
+it('falls back immediately and delivers the first JPEG over reliable video', () => {
+  const s = setup()
+  s.link.loss = 0
+  s.connect()
+  s.advance(150)
+  const key = s.send()
+  s.advance(200)
+  expect(s.shown.at(-1)?.seq).toBe(key)
+  expect(s.video).toEqual([])
+  s.host.video(encode(packet('jpeg', key + 1)))
+  expect(s.reasons).toEqual(['failed'])
+  s.advance(1000)
+  expect(s.video).toEqual([key + 1])
+  expect(s.shown.at(-1)?.seq).toBe(key + 1)
+  s.close()
+})
+
+it('keeps a JPEG-only stream entirely on reliable video', () => {
+  const s = setup()
+  s.link.loss = 0
+  s.connect()
+  s.advance(150)
+  expect(s.events.at(-1)?.kind).toBe('key')
+  const frames = [1, 2, 3, 4]
+  for (const seq of frames) {
+    s.host.video(encode(packet('jpeg', seq, 0, 80_000)))
+    s.advance(30)
+  }
+  s.advance(1000)
+  expect(s.link.pictures).toBe(0)
+  expect(s.video).toEqual(frames)
+  expect(s.shown.map((p) => p.seq)).toEqual(frames)
+  expect(s.reasons).toEqual([])
+  s.close()
 })
 
 it('falls back on track close, suppressing deltas until the next key', () => {

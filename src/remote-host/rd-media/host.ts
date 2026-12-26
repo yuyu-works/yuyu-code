@@ -120,13 +120,14 @@ export class MediaHost {
       }
       return
     }
-    const standalone = !!config || packet.kind === 'jpeg'
+    // A JPEG can restart reliable video immediately, even during fallback.
+    if (this.route === 'media' && packet.kind === 'jpeg') this.line?.back('failed')
     if (this.route === 'media' && packet.kind === 'key' && !config) {
       this.line?.back('failed')
       return
     }
     const sender = this.sender
-    if (sender && this.last && (this.route === 'media' || standalone)) {
+    if (sender && this.last && (this.route === 'media' || config)) {
       // Keep a cached config with replacement keys, even when capture omitted a repeat.
       const frame = config ? Buffer.concat([config, bytes]) : bytes
       if (frame.length > MAX_FRAME) {
@@ -142,7 +143,7 @@ export class MediaHost {
       }
     }
     if (this.route === 'returning') {
-      if (!standalone) return
+      if (!config && packet.kind !== 'jpeg') return
       this.route = 'video'
       this.clearKey()
       if (config) this.options.writeVideo(config)

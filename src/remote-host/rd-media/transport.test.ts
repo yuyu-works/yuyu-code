@@ -283,6 +283,17 @@ it('carries a config and its key as one recoverable picture and rejects other pa
   expect(shown).toEqual([new Uint8Array(bytes)])
 })
 
+it('rejects JPEG on both ends of the media track', () => {
+  const { sender, receiver, shown, advance } = pair()
+  const jpeg = video(500)
+  jpeg[1] = frameKindToByte('jpeg')
+  expect(sender.enqueue(jpeg, 0)).toBe(false)
+  sender.enqueue(video(500), 0)
+  const shard = decodeShard(advance(3)[0])!
+  receiver.receive(encodeShard({ ...shard, payload: jpeg }))
+  expect(shown).toEqual([])
+})
+
 it('accepts two late deltas beyond the ready threshold before enforcing the hard limit', () => {
   const { sender } = pair()
   sender.enqueue(video(32_000), 0)
