@@ -58,6 +58,7 @@ internal class CardHomeState(
     val sort: HomeProjectSort,
     val nowMs: Long,
     val expanded: Map<String, Boolean>,
+    val lists: Map<String, CardList>,
 )
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -97,7 +98,7 @@ internal fun CardHome(
     val expanded = resolveHomeTreeExpanded(
         rows.projects.map { HomeTreeProjectMeta(it.key, it.rows.isEmpty(), it.running + it.waiting > 0) }, folds,
     )
-    val state = CardHomeState(app, actions, folds, reorder, grouped, sort, nowMs, expanded)
+    val state = CardHomeState(app, actions, folds, reorder, grouped, sort, nowMs, expanded, rememberCardLists(sections))
     val groups = snapshot.groups.distinctBy { it.id }
     val foldKeys = sections.map { it.key } + if (grouped) groups.map { homeHostFoldKey(it.id) }
         else listOf(HOME_BOTS_FOLD_KEY, "card-projects")
