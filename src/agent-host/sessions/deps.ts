@@ -71,6 +71,7 @@ import type { ProjectHooksAnswers } from '../project-hooks'
 import type { ProjectMcpAnswers } from '../project-mcp'
 import type { FolderDeclared, FolderServer } from '../project-settings'
 import type { PreparedRecords, WatchTarget } from '../prepared'
+import type { MappedDriveResolver } from '../mapped-paths'
 import type { Projects } from '../projects'
 import type { OutsideReader } from '../outside-sessions'
 import type { CacheTtlReader } from '../prompt-cache'
@@ -120,6 +121,8 @@ export interface SessionTimings {
   cancelFallbackMs: number
   /** How long a steer still unanswered when its turn ends may hold up the next delivery. */
   steerSettleMs: number
+  /** First delay before trying a Bot message again when the agent declined its mode. */
+  botModeRetryMs: number
   /** How long `letGo()` waits for `connection.closeSession()` before detaching locally. */
   closeSessionTimeoutMs: number
   /** How long a restart, or the next attach after one, waits for the agent's old process to exit. */
@@ -182,6 +185,7 @@ export const SESSION_TIMINGS: SessionTimings = {
   streamFlushMs: 32,
   cancelFallbackMs: 10_000,
   steerSettleMs: 5_000,
+  botModeRetryMs: 3_000,
   closeSessionTimeoutMs: 5_000,
   restartExitMs: 20_000,
   checkpointMs: 5_000,
@@ -866,6 +870,12 @@ export interface SessionManagerDeps {
   }
   /** Optional turn-undo executor override for deterministic lifecycle concurrency tests. */
   applyTurnUndo?: typeof applyTurnUndo
+  /** Optional `realpath` override for tests without a live Windows mapped drive. */
+  realpath?: (value: string) => Promise<string>
+  /** Shared Windows mapped drive verifier/resolver. */
+  mappedDriveResolver?: MappedDriveResolver
+  /** Optional check for whether a folder contains Claude Code instructions (`CLAUDE.md`). */
+  hasClaudeInstructions?: (folder: string) => Promise<boolean>
   timings?: Partial<SessionTimings>
   now?: () => number
 }

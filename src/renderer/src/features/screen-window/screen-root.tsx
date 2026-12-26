@@ -42,6 +42,7 @@ export function ScreenRoot({ target }: { target: ScreenHandover }) {
       <RemoteDesktopViewer
         hostId={hostId}
         name={hostName}
+        hostPlatform={target.platform}
         routeKind={target.routeKind ?? 'direct'}
         attach={attach}
         cornered={isMac}

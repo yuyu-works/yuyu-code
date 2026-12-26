@@ -17,6 +17,7 @@ import {
   stat,
   unlink,
   writeFile,
+  type FileHandle,
 } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -34,7 +35,14 @@ import {
 import type { MediaFile, MediaGrant } from '@shared/media'
 import type { Platform } from '@shared/platform'
 import { HostError, invalidParams, notFound } from './errors'
-import { replaceFile, versionOf, writeInPlace, writeNew } from './files/write'
+import {
+  isAtomicWriteTempName,
+  readBytes,
+  replaceFile,
+  versionOf,
+  writeInPlace,
+  writeNew,
+} from './files/write'
 import { isAbsolutePath, pathKey } from './paths'
 import { decodeText, NO_CHOICE } from './text-encoding/decode'
 
@@ -300,7 +308,9 @@ export class HostFsService {
       throw toHostError(error, target)
     }
 
-    const filtered = includeHidden ? names : names.filter((name) => !name.startsWith('.'))
+    const filtered = names.filter((name) =>
+      includeHidden ? !isAtomicWriteTempName(name) : !name.startsWith('.'),
+    )
     const entries: HostFsEntry[] = []
     for (const name of filtered) {
       const entry = await this.buildEntry(this.paths.join(target, name), name)
@@ -454,30 +464,61 @@ export class HostFsService {
           }
           // Pipes and devices must be written directly, never replaced by a regular file.
           if (info) await writeFile(target, bytes)
-          else await writeNew(real, bytes)
+          else await writeNew(real, bytes, { verifyBeforeUnlink: true })
           return { version: versionOf(bytes), size: bytes.length }
         }
 
-        const checkVersion = async (size: number): Promise<void> => {
+        const checkVersion = async (size: number, handle?: FileHandle): Promise<void> => {
           if (expectedVersion === null) return
           if (size > limit) throw conflict()
-          const current = await this.readBounded(real, size + 1)
+          const current = handle
+            ? await readBytes(handle, size + 1)
+            : await this.readBounded(real, size + 1)
           if (current.length !== size || versionOf(current) !== expectedVersion) throw conflict()
         }
-        await checkVersion(info.size)
 
-        // Replacing the inode would detach other names or change ownership.
+        const inPlace = {
+          backupTooLarge: () =>
+            invalidParams(`File is too large to save in place (limit ${limit} bytes): ${target}`),
+          rollbackFailed: () =>
+            new HostError(
+              'internal',
+              `Could not restore the original. File may be incomplete: ${target}`,
+            ),
+        }
+
+        // Hold the path lock first, then the common inode lock until the write or rollback
+        // finishes. Never compare a version against another save's intermediate bytes.
+        if (info.nlink > 1) {
+          const sameFile = (other: Stats) =>
+            other.isFile() && other.dev === info.dev && other.ino === info.ino
+          return this.locks.run([`inode:${info.dev}:${info.ino}`], async () => {
+            if (!sameFile(await lstat(real)) || (await realpath(target)) !== real) throw conflict()
+            return writeInPlace(this.deps, real, bytes, limit, {
+              ...inPlace,
+              checkHandle: async (handle) => {
+                const current = await handle.stat()
+                if (!sameFile(current)) throw conflict()
+                await checkVersion(current.size, handle)
+              },
+            })
+          })
+        }
+
+        await checkVersion(info.size)
+        // Replacing the inode could change ownership.
         const posix = this.deps.platform !== 'win32'
         if (
           info.nlink !== 1 ||
           (posix && (info.uid !== process.geteuid?.() || info.gid !== process.getegid?.()))
         ) {
-          return writeInPlace(this.deps, real, bytes, limit)
+          return writeInPlace(this.deps, real, bytes, limit, inPlace)
         }
 
         // A writable directory alone must not let a save overwrite a read-only file.
         await access(real, fsConstants.W_OK)
         return replaceFile(this.deps, real, bytes, info.mode, limit, {
+          ...inPlace,
           fallbackOnTempDenied: true,
           preserveOwner: posix ? info : undefined,
           check: async () => {

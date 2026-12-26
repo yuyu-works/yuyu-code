@@ -144,7 +144,7 @@ export class LiveHost {
   private link: HostLink | null = null;
   private foreground: boolean = true;
   private desktopLocked: boolean = false;
-  private cellularOnly: boolean = false;
+  private cellularOnly: boolean | null = null;
   private generation: number = 0;
   private busy: boolean = false;
   private readonly options: LiveHostOptions;
@@ -290,6 +290,7 @@ export class LiveHost {
         getSponsorNode: this.options.getSponsorNode,
         isRelayBarred: this.options.isRelayBarred,
         prepareRelayToken: this.options.prepareRelayToken,
+        relayCredentialCheck: this.options.relayCredentialCheck,
         resolveRelayTargets: this.options.resolveRelayTargets,
         isOfficialRelayAllowed: this.options.isOfficialRelayAllowed,
         onRelayAttempted: this.options.onRelayAttempted,
@@ -491,7 +492,7 @@ export class LiveHost {
     this.link?.setForeground(foreground);
   }
 
-  networkChanged(cellularOnly: boolean): void {
+  networkChanged(cellularOnly: boolean | null): void {
     this.cellularOnly = cellularOnly;
     this.link?.networkChanged(cellularOnly);
   }

@@ -1,8 +1,8 @@
 // The one rule for Kettu's own confirmation cards, by the session's access tier. Every gate asks
 // `gateFor` instead of inventing its own rule:
 // - Full access passes what `PASSES_IN_FULL_ACCESS` says it may; each action still leaves its
-//   record line. Only the owner's own turns have that tier (`SessionManager.accessTier`), and some
-//   actions need more than that (`SessionManager.actsForUser`).
+//   record line. The tier covers the owner's turns and verified local work, including Routines,
+//   delegated sessions and their reports (`SessionManager.accessTier`).
 // - Whatever cannot be taken back, goes out under the user's name or lets code run that the user
 //   has not seen waits for their answer in every mode, Full access included.
 // - Ask keeps each gate's own rule, which may itself apply an ordinary change directly with Undo.
@@ -64,8 +64,8 @@ export type GateDecision = 'allow' | 'ask' | 'default'
 
 /**
  * Whether Full access passes an action without a card; one it does not pass asks in every mode.
- * `for_user` passes only what the user themselves asks for in the running turn: work that runs
- * later goes by what a Bot or a Routine is told here.
+ * `for_user` also requires the user's own request in this turn (`SessionManager.actsForUser`).
+ * A Routine or a verified continuation alone cannot authorize changes to Bots or Routines.
  * A record rather than a list, so that a new action cannot pass before someone decides it here.
  * Some gates still ask inside an action that passes: settings that weaken a security boundary,
  * deleting a Routine and deleting a Bot.

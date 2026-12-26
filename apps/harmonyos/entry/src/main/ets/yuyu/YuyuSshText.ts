@@ -2,6 +2,35 @@
 // whole, so text that is ours alone lives here, picked by the same language rule.
 
 import type { SshProbeStatus } from '../../../../../yuyu_kit/src/main/ets/index';
+import type { SshSaveProblem } from '../state/SshVaultEdits';
+
+export function sshSaveNotice(problem: SshSaveProblem, language: string): string {
+  const zh = language.toLowerCase().startsWith('zh');
+  switch (problem) {
+    case 'rejected':
+      return zh ? '电脑拒绝了这次保存。请检查填写的内容。' : 'The computer rejected the save. Check the fields.';
+    case 'unsupported':
+      return zh ? '这台电脑的版本不支持保存，请在电脑上操作。' : 'This version doesn’t support saving here. Edit on the computer.';
+    case 'uncertain':
+      return zh ? '无法确认是否保存。请先刷新清单核对。' : 'Couldn’t confirm the save. Refresh the list to check first.';
+    case 'ambiguous':
+      return zh ? '有多条匹配的记录，请返回清单核对。' : 'Several entries match. Go back to the list to check.';
+    case 'matched':
+      return zh ? '已找到匹配的记录，正在编辑这条记录。' : 'A matching entry was found. You’re now editing it.';
+    default:
+      return '';
+  }
+}
+
+export function sshSavedRefreshFailed(language: string): string {
+  return language.toLowerCase().startsWith('zh')
+    ? '已保存，清单没能更新。请刷新查看。'
+    : 'Saved. Refresh to see the updated list.';
+}
+
+export function sshEditOnComputer(language: string): string {
+  return language.toLowerCase().startsWith('zh') ? '请在电脑上编辑这条凭据。' : 'Edit this credential on the computer.';
+}
 
 /** Status badge label for a Git-only SSH host probe result. */
 export function sshProbeGitOnlyBadgeText(language: string): string {

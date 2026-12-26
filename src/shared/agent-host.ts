@@ -2707,6 +2707,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   // this computer reads the other inputs of a command. Both answers change with
   // `market.keysChanged`.
   'market.heldKeys': { params: void; result: Record<string, HeldMarketKeys> }
+  'market.confirmPluginKeys': { params: { serverId: string; now: string[] }; result: void }
   'market.discoverMcp': { params: void; result: McpDiscovery }
   'market.dismissMcpNotice': { params: { id: string }; result: void }
   'market.importMcp': { params: { choices: McpImportChoice[] }; result: string[] }
@@ -3074,7 +3075,10 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   'projects.checkFolder': { params: { path: string; to: string }; result: ProjectFolderCheck }
   // Gives the project the folder `to`: waits for the work on this host to end, taking no new work,
   // then starts the host again with everything moved, or with everything as it was.
-  'projects.changeFolder': { params: { path: string; to: string }; result: ProjectFolderChange }
+  'projects.changeFolder': {
+    params: { path: string; to: string; mappedPath?: string }
+    result: ProjectFolderChange
+  }
   // The change under way on this host and how the last one ended.
   'projects.folderChange': { params: void; result: ProjectFolderChange }
   // Stops the wait; `cancelled` is false once the change is being made.
@@ -5734,6 +5738,7 @@ export const HOST_METHODS = [
   'market.search',
   'market.keys',
   'market.heldKeys',
+  'market.confirmPluginKeys',
   'market.discoverMcp',
   'market.dismissMcpNotice',
   'market.importMcp',
