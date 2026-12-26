@@ -69,7 +69,18 @@ export interface ProjectGrantPlan {
   effectiveLevel: BotGrantLevel
 }
 
-type ReviewGrant = (plan: ProjectGrantPlan, committing: boolean) => void
+interface AppliedGrant {
+  host: BotHostTarget
+  projectMode: BotHostProjectMode
+  unlockedProjects: { path: string; name: string }[]
+  level: BotGrantLevel
+  promotedProject?: boolean
+}
+
+interface ReviewGrant {
+  check(plan: ProjectGrantPlan): void
+  commit(applied: AppliedGrant, publish?: () => Promise<void>): Promise<void>
+}
 
 /** What it needs of the Bot manager. */
 export interface BotTargetsHost {
@@ -1515,13 +1526,7 @@ export class BotTargets {
     /** True when the user explicitly chose "Add as project & allow" on an unregistered local folder. */
     registerProject?: boolean
     review?: ReviewGrant
-  }): Promise<{
-    host: BotHostTarget
-    projectMode: BotHostProjectMode
-    unlockedProjects: { path: string; name: string }[]
-    level: BotGrantLevel
-    promotedProject?: boolean
-  }> {
+  }): Promise<AppliedGrant> {
     const level = params.level ?? 'read'
     const allTargets = await this.discoverAllTargets()
     const bot = this.host.bots.get(params.botId)
@@ -1746,15 +1751,36 @@ export class BotTargets {
     const paths = registrationPath ? [folder.path, registrationPath] : [folder.path]
     const resolve = (current: Bot) =>
       this.resolveRegisterGrant(current.grants, paths, host.platform, level, host.hostId)
-    if (review) review(await resolve(bot), false)
+    if (review) review.check(await resolve(bot))
     let project = folder
     let added: Project | undefined
     let effectiveLevel = level
+    const result = (): AppliedGrant => {
+      const updatedHost: BotHostTarget = {
+        ...host,
+        projects:
+          !register ||
+          host.projects.some(
+            (p) =>
+              normalizeBotProjectPath(p.path, host.platform) ===
+              normalizeBotProjectPath(project.path, host.platform),
+          )
+            ? host.projects
+            : [...host.projects, toHostTargetProject(added ?? project, host.platform)],
+      }
+      return {
+        host: updatedHost,
+        projectMode: 'selected_projects' as const,
+        unlockedProjects: [{ path: project.path, name: project.name }],
+        level: effectiveLevel,
+        ...(register ? { promotedProject: true } : {}),
+      }
+    }
     await this.host.writeBot(bot.id, async () => {
       const current = this.host.bots.get(bot.id)
       if (!current) throw notFound(`Bot ${bot.id} not found`)
       const plan = await resolve(current)
-      review?.(plan, true)
+      review?.check(plan)
       const save = async (target: typeof folder) => {
         if (
           registrationPath &&
@@ -1763,6 +1789,7 @@ export class BotTargets {
         ) {
           throw invalidParams('Only the folder on the grant card may be registered.')
         }
+        review?.check(plan)
         project = target
         effectiveLevel = plan.effectiveLevel
         const removed = new Set<BotGrant>([...plan.oldFolders, ...plan.oldProjects])
@@ -1795,7 +1822,18 @@ export class BotTargets {
 
         if (grantsChanged) {
           const draft: Bot = { ...current, grants: nextGrants, updatedAt: this.host.now() }
-          await requireBotPatch(this.host.bots, this.host.storage, current, draft)
+          const { storage } = this.host
+          const writer = review
+            ? {
+                saveBotConfig: (next: Bot) =>
+                  storage.saveBotConfig(next, undefined, (publish) =>
+                    review.commit(result(), publish),
+                  ),
+              }
+            : storage
+          await requireBotPatch(this.host.bots, writer, current, draft)
+        } else if (review) {
+          await review.commit(result())
         }
       }
       if (registrationPath) added = await this.host.deps.addProject!(registrationPath, save)
@@ -1809,25 +1847,7 @@ export class BotTargets {
     await this.host.emitBotChanged(liveBot)
     if (added) await this.reconcileRegisteredProjects([added], { excludeBotId: liveBot.id })
 
-    const updatedHost: BotHostTarget = {
-      ...host,
-      projects:
-        !added ||
-        host.projects.some(
-          (p) =>
-            normalizeBotProjectPath(p.path, host.platform) ===
-            normalizeBotProjectPath(project.path, host.platform),
-        )
-          ? host.projects
-          : [...host.projects, toHostTargetProject(added, host.platform)],
-    }
-    return {
-      host: updatedHost,
-      projectMode: 'selected_projects' as const,
-      unlockedProjects: [{ path: project.path, name: project.name }],
-      level: effectiveLevel,
-      ...(register ? { promotedProject: true } : {}),
-    }
+    return result()
   }
 
   /**

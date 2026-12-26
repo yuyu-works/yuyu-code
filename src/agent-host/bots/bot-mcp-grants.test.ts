@@ -306,6 +306,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
   }
 
   async function createSessionHarness(options: {
+    now?: () => number
     botManager?: BotManager
     ownInstructions?: boolean
     botMainContext?: (botId: string, sessionId: string) => Promise<string | null>
@@ -385,6 +386,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
     }
 
     const sessions = new SessionManager({
+      now: options.now,
       platform: 'darwin',
       agents: {
         has: () => true,
@@ -1155,7 +1157,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
     },
   )
 
-  async function registrationCard() {
+  async function registrationCard(now?: () => number) {
     const dir = path.join(fakeHome, 'workspace', 'app')
     await mkdir(dir, { recursive: true })
     const file = projectsFile(tmpDir, () => {})
@@ -1170,7 +1172,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
       agentId: 'claude-code',
       grants: [],
     })
-    const { sessions } = await createSessionHarness({ botManager: manager })
+    const { sessions } = await createSessionHarness({ botManager: manager, now })
     const { sessionId } = await sessions.createBotMainSession({
       bot,
       workspaceDir: tmpDir,
@@ -1200,6 +1202,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
     const grants = async () => (await manager.get(bot.id)).grants
     return {
       manager,
+      botId: bot.id,
       sessions,
       sessionId,
       projects,
@@ -1243,6 +1246,77 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
         expect(await h.grants()).toEqual([])
       }
       await h.file.flush()
+    },
+  )
+
+  it.each(['decline', 'close', 'expire', 'saving', 'saved'])(
+    'settles the project card and saved grant together on %s',
+    async (phase) => {
+      let now = Date.now()
+      const h = await registrationCard(() => now)
+      const reached = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      const pause = () => {
+        reached.resolve()
+        return release.promise
+      }
+      const save = h.storage.saveBotConfig.bind(h.storage)
+      const writes = vi.spyOn(h.storage, 'saveBotConfig')
+      if (phase === 'decline') {
+        const writer = h.manager as unknown as {
+          writeBot(id: string, write: () => Promise<void>): Promise<void>
+        }
+        const writeBot = writer.writeBot.bind(writer)
+        vi.spyOn(writer, 'writeBot').mockImplementationOnce(async (id, write) => {
+          await pause()
+          return writeBot(id, write)
+        })
+      } else if (phase === 'saving' || phase === 'saved') {
+        writes.mockImplementationOnce(async (...args) => {
+          if (phase === 'saving') await pause()
+          await save(...args)
+          if (phase === 'saved') await pause()
+        })
+      } else {
+        const add = h.projects.add.bind(h.projects)
+        vi.spyOn(h.projects, 'add').mockImplementationOnce(async (...args) => {
+          await pause()
+          return add(...args)
+        })
+      }
+      const pending = h.confirm().then(
+        () => 'confirmed',
+        () => 'cancelled',
+      )
+      await reached.promise
+      try {
+        await expect(h.confirm()).rejects.toMatchObject({ code: 'busy' })
+        if (phase === 'decline') await h.decline()
+        else if (phase === 'expire') {
+          now += 60_001
+          expect(h.sessions.pendingBotTargetAsks(h.botId)).toEqual([])
+        } else await h.sessions.close(h.sessionId)
+      } finally {
+        release.resolve()
+        await pending
+        await h.file.flush()
+      }
+      expect(await pending).toBe(phase === 'saved' ? 'confirmed' : 'cancelled')
+      const config = path.join(tmpDir, 'user-data', 'bots', h.botId, 'bot.json')
+      expect((JSON.parse(await readFile(config, 'utf8')) as Bot).grants).toEqual(await h.grants())
+      expect((await h.file.load()).projects).toHaveLength(phase === 'saved' ? 1 : 0)
+      if (phase === 'saved') {
+        expect(await h.answer).toMatchObject({ decision: 'allow_permanent', level: 'read' })
+        expect(h.projects.list()).toHaveLength(1)
+        expect(await h.grants()).toMatchObject([{ kind: 'project', level: 'read' }])
+        expect(writes).toHaveBeenCalledTimes(1)
+      } else {
+        const decision = phase === 'decline' ? 'decline' : phase === 'expire' ? 'expired' : 'ended'
+        expect(await h.answer).toEqual({ decision })
+        expect(h.projects.list()).toEqual([])
+        expect(await h.grants()).toEqual([])
+        if (phase !== 'saving') expect(writes).not.toHaveBeenCalled()
+      }
     },
   )
 
