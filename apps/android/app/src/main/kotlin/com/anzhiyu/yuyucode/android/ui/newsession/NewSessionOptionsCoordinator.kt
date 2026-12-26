@@ -140,7 +140,8 @@ internal fun resolveDraftOptions(
             // A manual level already acknowledged by the host has left optionPicks.
             if (hints.model != null && hints.effort == null) {
                 config.firstOrNull { it.category == ConfigOption.Category.THOUGHT_LEVEL }?.let {
-                    effective[it.id] = it.value
+                    // The prepared model may have rounded a pending pick down to its own levels.
+                    effective.putIfAbsent(it.id, it.value)
                 }
             }
             suggest(ConfigOption.Category.MODEL, hints.model)
@@ -355,6 +356,8 @@ internal class NewSessionPreparedSessionController(
     private val optionQueueMutex = Mutex()
     private val inFlightOptionJobs = LinkedHashSet<Job>()
     private val desiredPicks = LinkedHashMap<String, ConfigValue>()
+    // An effort picked for a draft-only model stays local through preparation and recovery.
+    private var draftEffortId: String? = null
 
     private var currentHost: HostModel? = null
     private var currentAgentId: String? = null
@@ -405,6 +408,7 @@ internal class NewSessionPreparedSessionController(
         }
         if (scopeChanged) {
             desiredPicks.clear()
+            draftEffortId = null
             selectedProvider = null
         }
         prepareJob?.cancel()
@@ -470,6 +474,7 @@ internal class NewSessionPreparedSessionController(
         agentId: String?,
         optionId: String,
         value: ConfigValue,
+        draftEffort: Boolean = false,
     ) {
         if (disposed) return
         val expectedKey = currentKey
@@ -486,8 +491,12 @@ internal class NewSessionPreparedSessionController(
         val levels = agentEntry?.levels.orEmpty()
         val noLevels = agentEntry?.noLevels.orEmpty()
         val before = _state.value.optionPicks
+        val previousEffort = draftEffortId
+        if (draftEffort || previousEffort == optionId) {
+            draftEffortId = optionId.takeIf { draftEffort }
+        }
         val nextPicks = applyConfigOptionPick(
-            picks = before,
+            picks = if (draftEffort && previousEffort != null) before - previousEffort else before,
             options = activeOptions,
             levels = levels,
             noLevels = noLevels,
@@ -508,6 +517,7 @@ internal class NewSessionPreparedSessionController(
 
         val sessionId = _state.value.matchedPreparedId(expectedKey)
         if (host != null && host === currentHost && sessionId != null) {
+            if (draftEffort) return
             reprepareAttempts = 0
             val gen = targetGen
             enqueueSetOption(
@@ -719,7 +729,7 @@ internal class NewSessionPreparedSessionController(
         gen: Long,
         isRecovery: Boolean,
     ) {
-        val sent = LinkedHashMap(_state.value.optionPicks)
+        val sent = _state.value.optionPicks.filterKeys { it != draftEffortId }
         val sentProvider = selectedProvider
         val job = scope.launch(start = CoroutineStart.LAZY) {
             val effectiveProvider = sentProvider
@@ -767,6 +777,10 @@ internal class NewSessionPreparedSessionController(
             _state.update { cur ->
                 val remaining = LinkedHashMap<String, ConfigValue>()
                 for ((optId, pickedVal) in cur.optionPicks) {
+                    if (optId == draftEffortId) {
+                        remaining[optId] = pickedVal
+                        continue
+                    }
                     val sentVal = sent[optId]
                     val liveOpt = liveConfig.firstOrNull { it.id == optId }
                     if (liveConfig.isNotEmpty()) {
@@ -856,15 +870,13 @@ internal class NewSessionPreparedSessionController(
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 optionQueueMutex.withLock {
-                    if (disposed || gen != targetGen || _state.value.preparedSessionId != sessionId) {
-                        return@withLock
-                    }
+                    fun stale() = disposed || gen != targetGen ||
+                        _state.value.preparedSessionId != sessionId || optionId == draftEffortId
+                    if (stale()) return@withLock
                     val result = runCatching {
                         host.client.setConfigOption(sessionId, optionId, value)
                     }
-                    if (disposed || gen != targetGen || _state.value.preparedSessionId != sessionId) {
-                        return@withLock
-                    }
+                    if (stale()) return@withLock
                     if (result.isSuccess) {
                         reprepareAttempts = 0
                         val liveConfig = host.state.value.prepared
@@ -875,6 +887,7 @@ internal class NewSessionPreparedSessionController(
                         if (liveConfig.isNotEmpty()) {
                             _state.update { cur ->
                                 val nextPicks = cur.optionPicks.filter { (key, pendingVal) ->
+                                    if (key == draftEffortId) return@filter true
                                     val opt = liveConfig.firstOrNull { it.id == key }
                                     if (key == optionId && pendingVal == value) {
                                         // Settle once the prepared config reflects the value or drops the option.
