@@ -7109,6 +7109,24 @@ describe('media controls on the video port', () => {
     }
   })
 
+  it('returns rate control only once across fallback and video close', async () => {
+    const { service, video, handle } = await start()
+    try {
+      const fallback = { type: 'lane.rate' }
+      video.receive(fallback)
+      video.receive(rate)
+      video.receive(fallback)
+      video.receive(fallback)
+      video.close()
+      expect(handle.sentControls.filter((m) => m.type === 'video.rate')).toEqual([
+        { ...rate, type: 'video.rate' },
+        reset,
+      ])
+    } finally {
+      await service.dispose()
+    }
+  })
+
   it('sends limits after the ack and only accepts bounded rates from the current video port', async () => {
     const { service, video, control, handle, replace, send } = await start()
     try {
