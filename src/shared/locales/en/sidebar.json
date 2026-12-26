@@ -1006,6 +1006,28 @@
     "estimateHours_one": "estimated {{count}}-hour cache",
     "estimateHours_other": "estimated {{count}}-hour cache"
   },
+  "subscription": {
+    "account": "This agent",
+    "stopped": "{{name}}’s subscription stopped",
+    "reason": "The plan ended or a payment failed",
+    "affected": "{{work}} stopped",
+    "routines_one": "{{count}} routine",
+    "routines_other": "{{count}} routines",
+    "bots_one": "{{count}} Bot",
+    "bots_other": "{{count}} Bots",
+    "and": " and ",
+    "today": "{{name}} expires today",
+    "tomorrow": "{{name}} expires tomorrow",
+    "soon": "{{name}} expires in {{count}} days",
+    "exact": "{{day}}, auto-renewal is off",
+    "estimated": "Around {{day}}, auto-renewal is off",
+    "user": "{{day}} (set by you), auto-renewal is off",
+    "asOf": "{{day}} (as of {{checked}}), auto-renewal is off",
+    "many": "{{count}} accounts need your attention",
+    "combined": "{{stopped}} stopped · {{soon}} expiring soon",
+    "stoppedCount": "{{count}} stopped",
+    "soonCount": "{{count}} expiring soon"
+  },
   "footer": {
     "proxyUnreachableTitle": "Proxy connection failed",
     "proxyUnreachableDetail": "Cannot reach {{url}}. Open Settings › Advanced › Proxy to check your proxy.",

@@ -903,6 +903,26 @@
     "estimateMinutes_other": "按 {{count}} 分钟估算",
     "estimateHours_other": "按 {{count}} 小时估算"
   },
+  "subscription": {
+    "account": "这个智能体",
+    "stopped": "{{name}}的订阅停了",
+    "reason": "没续费，或者扣款没成",
+    "affected": "{{work}}停下来了",
+    "routines_other": "{{count}} 个定时任务",
+    "bots_other": "{{count}} 个 Bot",
+    "and": "、",
+    "today": "{{name}} 今天到期",
+    "tomorrow": "{{name}} 明天到期",
+    "soon": "{{name}} {{count}} 天后到期",
+    "exact": "{{day}}，没开自动续费",
+    "estimated": "约{{day}}，没开自动续费",
+    "user": "{{day}}（你填的），没开自动续费",
+    "asOf": "{{day}}（截至{{checked}}），没开自动续费",
+    "many": "{{count}} 个账号要你处理",
+    "combined": "已停 {{stopped}} · 快到期 {{soon}}",
+    "stoppedCount": "已停 {{count}}",
+    "soonCount": "快到期 {{count}}"
+  },
   "footer": {
     "proxyUnreachableTitle": "代理服务连接失败",
     "proxyUnreachableDetail": "无法连接 {{url}}，点击打开「设置 › 高级 › 代理」检查配置",
