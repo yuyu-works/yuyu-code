@@ -408,6 +408,14 @@ internal fun homeCountLine(text: String, running: Boolean, waiting: Boolean): An
 }
 
 @Composable
+private fun HomeHostLabel(name: String) {
+    Text(
+        name, Modifier.widthIn(max = 85.dp), color = Palette.colors.ink3, fontSize = 14.sp,
+        maxLines = 1, overflow = TextOverflow.Ellipsis,
+    )
+}
+
+@Composable
 internal fun HomeBotHeader(
     name: String,
     agentId: String,
@@ -418,6 +426,7 @@ internal fun HomeBotHeader(
     onAdd: (() -> Unit)?,
     modifier: Modifier = Modifier,
     onLongClick: (() -> Unit)? = null,
+    hostName: String? = null,
     gesture: Modifier? = null,
 ) {
     val colors = Palette.colors
@@ -437,6 +446,7 @@ internal fun HomeBotHeader(
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                     AgentMark(agentId, size = 14.dp)
+                    if (hostName != null) HomeHostLabel(hostName)
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(detail, Modifier.weight(1f, false), fontSize = 14.sp, color = colors.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -492,14 +502,12 @@ internal fun HomeFolderHeader(
                         fontWeight = if (expanded) FontWeight.SemiBold else FontWeight.Medium,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
+                    if (hostName != null) HomeHostLabel(hostName)
                     if (pinned) YuyuIconView(YuyuIcon.Pin, size = 13.dp, tint = colors.ink3, contentDescription = YuyuStrings.t("Pinned"))
                     Text(
                         count.toString(), Modifier.semantics { stateDescription = YuyuStrings.tf("%lld sessions", count) },
                         fontSize = 15.sp, color = colors.ink3,
                     )
-                    if (hostName != null) {
-                        Text(hostName, Modifier.widthIn(max = 85.dp), color = colors.ink3, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
                     Disclosure(expanded)
                 }
             }
