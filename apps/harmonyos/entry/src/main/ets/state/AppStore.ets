@@ -7160,6 +7160,20 @@ export class AppStore implements BotGrantLabelStore {
     return undefined;
   }
 
+  // Snapshots rebuild permission objects. Only the request itself needs to match across progress updates.
+  private permissionToVerify(permission: PermissionRequest | undefined, optionId: string): string | undefined {
+    if (permission === undefined || permission.resolvedOptionId !== undefined ||
+      !permission.options.some((item): boolean => item.optionId === optionId)) return undefined;
+    return JSON.stringify([
+      permission.sessionId, permission.requestId, permission.actionKind, permission.toolKind, permission.title,
+      permission.titleMessage, permission.summary, permission.command, permission.filePath, permission.locationPaths,
+      permission.mcpTool, permission.rawInput, permission.rawInputDigest, permission.description, permission.questionText,
+      permission.risk, permission.risky, permission.reason, permission.texts, permission.diff, permission.diffs,
+      permission.plan, permission.planVersion, permission.elicitation, permission.askedElicitation,
+      permission.options.map((item): string[] => [item.optionId, item.kind ?? '']),
+    ]);
+  }
+
   private async sendPermissionChoice(
     sessionId: string, requestId: string, optionId: string, note?: string, check?: AnswerCheck,
   ): Promise<PermissionResolveResult> {
@@ -7170,9 +7184,11 @@ export class AppStore implements BotGrantLabelStore {
       if (kind !== 'reject_once' && kind !== 'reject_always' && kind !== 'deny' && kind !== 'reject' && kind !== 'cancelled') {
         const copy = yuyuSecurityText(this.effectiveAppLanguage());
         const client = this.target(sessionId)?.client;
-        const outcome = await securityLock.verifySensitiveAction(copy.promptAllow);
-        if (outcome !== 'success' || this.target(sessionId)?.client !== client ||
-          this.permissionForAnswer(sessionId, requestId) !== permission || permission?.resolvedOptionId !== undefined) {
+        const before = this.permissionToVerify(permission, optionId);
+        if (client === undefined || before === undefined ||
+          await securityLock.verifySensitiveAction(copy.promptAllow) !== 'success' ||
+          this.target(sessionId)?.client !== client ||
+          this.permissionToVerify(this.permissionForAnswer(sessionId, requestId), optionId) !== before) {
           return { status: 'failed', error: copy.verificationRequired, verificationFailed: true };
         }
       }
@@ -8772,10 +8788,16 @@ export class AppStore implements BotGrantLabelStore {
     if (picksFullAccess(option, value)) {
       const client = this.target(id)?.client;
       if (client === undefined || !this.isLive(id) || this.activeSessionId !== id) return;
-      const allowed = await securityLock.mayChooseFullAccess(fullAccessVerifyPrompt(this.effectiveAppLanguage()));
-      if (!allowed || this.activeSessionId !== id || this.target(id)?.client !== client ||
-        this.getThread(id).config?.find((item: SessionConfig): boolean => item.id === optionId) !== option ||
-        (option.idleOnly === true && this.running(id) && !cancellingPending)) return;
+      // A text patch rebuilds every config object even if no mode changed.
+      const previous = option.value;
+      const pending = option.pending?.value;
+      const wait = option.pending?.wait;
+      if (!await securityLock.mayChooseFullAccess(fullAccessVerifyPrompt(this.effectiveAppLanguage()))) return;
+      const current = this.getThread(id).config?.find((item: SessionConfig): boolean => item.id === optionId);
+      if (this.activeSessionId !== id || this.target(id)?.client !== client || current?.category !== 'mode' ||
+        current.value !== previous || current.pending?.value !== pending || current.pending?.wait !== wait ||
+        !current.choices.some((choice: ConfigChoice): boolean => choice.value === value) ||
+        (current.idleOnly === true && this.running(id))) return;
     }
     const target = this.target(id);
     if (target === undefined || !this.isLive(id)) return;

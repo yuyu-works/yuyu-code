@@ -747,3 +747,108 @@ test('a quick Bot approval rechecks the card after verification and never clears
   assert.equal(lock.prompts, 3);
   assert.equal(calls.length, 2);
 });
+
+// Use real wire updates: text patches remap config, and snapshots also remap permission entries.
+function verifyingSession() {
+  let finish;
+  const wait = new Promise((resolve) => { finish = resolve; });
+  const { store, calls } = openApp(new Map(), {
+    notificationController: { snapshot: () => ({ prefs: { requireAuthBeforeAllow: true } }) },
+    securityLock: { mayChooseFullAccess: () => wait, verifySensitiveAction: () => wait },
+  });
+  const id = 'h1/s';
+  const client = store.clients.get('h1');
+  const live = client.wire;
+  const session = { id: 's', title: 'Chat', agentId: 'codex', status: 'running', config: [wireModeOption()] };
+  const request = {
+    id: 'tool', kind: 'tool', toolKind: 'execute', title: 'Run', rawInput: '{"command":"pwd"}',
+    permission: { requestId: 'p', options: [{ id: 'yes', name: 'Allow', kind: 'allow_once' }] },
+  };
+  const entries = [{ id: 'out', kind: 'agent', markdown: 'a' }, request];
+  const snapshot = (seq) => {
+    const response = live.receive({
+      type: 'response', id: live.snapshotSession('s').id, result: structuredClone({ session, entries, seq }),
+    });
+    store.installThread(id, response.thread);
+  };
+  const append = () => {
+    const update = live.receive({
+      type: 'event', event: { type: 'session.patches', batch: {
+        sessionId: 's', from: 2, seq: 2, patches: [{ op: 'entry.appendText', id: 'out', text: 'b' }],
+      } },
+    });
+    assert.equal(update.thread.entries[0].text, 'ab');
+    store.installThread(id, update.thread);
+  };
+  store.sessions = [{ ...session, id, hostId: 'h1' }];
+  store.activeSessionId = id;
+  store.readySession = id;
+  snapshot(1);
+  const change = () => store.setConfig(id, 'mode', full);
+  const allow = () => store.resolvePermission(id, 'p', 'yes');
+  const reconnect = () => store.clients.set('h1', { ...client });
+  const thread = () => store.getThread(id);
+  return { store, calls, finish, change, allow, append, reconnect, snapshot, thread, session, request };
+}
+
+test('Full access verification survives appended text but rejects changed or withdrawn modes', async () => {
+  const live = verifyingSession();
+  const old = live.thread().config[0];
+  const changing = live.change();
+  live.append();
+  assert.notEqual(live.thread().config[0], old);
+  live.finish(true);
+  await changing;
+  assert.deepEqual(live.calls.map((c) => c.method), ['sessions.setConfigOption']);
+  for (const modify of [
+    (opt) => { opt.value = 'auto'; },
+    (opt) => { opt.pending = { value: 'auto', wait: 'turn' }; },
+    (opt) => { opt.choices.pop(); },
+    (opt) => { opt.category = 'other'; },
+    (opt, app) => { app.session.config = []; },
+    (opt, app) => app.reconnect(),
+    (opt, app) => { app.store.readySession = null; },
+  ]) {
+    const app = verifyingSession();
+    const attempt = app.change();
+    modify(app.session.config[0], app);
+    app.snapshot(2);
+    app.finish(true);
+    await attempt;
+    assert.deepEqual(app.calls, []);
+  }
+});
+
+test('Allow verification survives an identical snapshot even when another chat is in view', async () => {
+  const app = verifyingSession();
+  const before = app.thread().entries[1].permission;
+  assert.equal(before.requestId, 'p');
+  const allowing = app.allow();
+  app.store.activeSessionId = 'h1/other';
+  app.snapshot(2);
+  assert.notEqual(app.thread().entries[1].permission, before);
+  app.finish('success');
+  await allowing;
+  assert.deepEqual(app.calls.map((c) => [c.method, c.params.sessionId]), [['permissions.respond', 's']]);
+});
+
+test('Allow verification stops if the request, option, answer or connection changes', async () => {
+  for (const modify of [
+    (r) => { r.title = 'Other'; },
+    (r) => { r.rawInput = '{"command":"ls"}'; },
+    (r) => { r.permission.options[0].kind = 'allow_always'; },
+    (r) => { r.permission.options[0].id = 'different'; },
+    (r) => { r.permission.options = []; },
+    (r) => { r.permissionResult = { optionId: 'yes' }; },
+    (r) => { delete r.permission; },
+    (r, app) => app.reconnect(),
+  ]) {
+    const app = verifyingSession();
+    const allowing = app.allow();
+    modify(app.request, app);
+    app.snapshot(2);
+    app.finish('success');
+    await assert.rejects(allowing);
+    assert.deepEqual(app.calls, []);
+  }
+});
