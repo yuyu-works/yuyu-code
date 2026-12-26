@@ -66,6 +66,8 @@ export interface MarketControls {
   replacePlugin: string;
   replace: string;
   callsReadFailed: string;
+  turnServerOn: string;
+  turnServerOff: string;
   mcpStarted: string;
   mcpLastCall: string;
   mcpStops: string;
@@ -107,6 +109,8 @@ const CONTROLS_EN: MarketControls = {
   replace: "Replace",
   replacePlugin: "Replaces the installed plugin",
   callsReadFailed: "Could not load tool calls.",
+  turnServerOn: "Turn on",
+  turnServerOff: "Turn off",
   mcpStarted: "Started",
   mcpLastCall: "Last call",
   mcpStops: "Stops if idle",
@@ -148,6 +152,8 @@ const CONTROLS_ZH: MarketControls = {
   replace: "替换",
   replacePlugin: "将替换已安装的插件",
   callsReadFailed: "读取工具调用记录失败。",
+  turnServerOn: "开启",
+  turnServerOff: "关闭",
   mcpStarted: "启动时间",
   mcpLastCall: "上次调用",
   mcpStops: "空闲时停止于",

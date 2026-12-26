@@ -60,7 +60,7 @@ import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { BackArrow } from '../components/BackStep';
 
-type InspectorTab = 'overview' | 'tools' | 'calls' | 'logs' | 'settings';
+type InspectorTab = 'overview' | 'agents' | 'tools' | 'calls' | 'logs' | 'settings';
 type ToolFilter = 'all' | 'on' | 'off' | 'held';
 type CallsRange = '1h' | '24h' | '7d' | '30d';
 type RunMode = 'session' | 'folder' | 'all' | 'agent';
@@ -902,6 +902,7 @@ export struct McpServerPage {
 
   private tabLabel(t: InspectorTab): string {
     if (t === 'overview') return this.ms().tabOverview;
+    if (t === 'agents') return this.mks().installSheetWhoCanUse;
     if (t === 'tools') return this.ms().tabTools;
     if (t === 'calls') return this.ms().tabCalls;
     if (t === 'logs') return this.ms().tabLogs;
@@ -1114,22 +1115,40 @@ export struct McpServerPage {
   @Builder
   private OverflowMenu() {
     Menu() {
-      MenuItem({ content: this.checkingUpdates ? this.mks().installedCheckingUpdates : this.mks().installedCheckUpdates })
+      MenuItem({ content: this.server?.on ? marketControls(this.strings.language).turnServerOff
+        : marketControls(this.strings.language).turnServerOn })
+        .enabled(!this.saving && !this.loading && !this.loadFailed && this.store.hostOnline(this.hostId))
         .onClick((): void => {
-          void this.handleCheckUpdates();
+          if (this.server) this.toggleServerOn(!this.server.on);
         });
       MenuItem({ content: this.mks().mcpCheckConnection })
         .onClick((): void => {
           void this.runCheck();
         });
+      MenuItem({ content: this.checkingUpdates ? this.mks().installedCheckingUpdates : this.mks().installedCheckUpdates })
+        .onClick((): void => {
+          void this.handleCheckUpdates();
+        });
       MenuItem({ content: this.mks().mcpEditKeys })
         .onClick((): void => {
           this.keysSheetOpen = true;
         });
+      MenuItem({ content: this.mks().installSheetWhoCanUse })
+        .onClick((): void => this.selectTab('agents'));
       MenuItem({ content: this.mks().installedManageTerminals })
         .onClick((): void => {
           this.openTerminalManager();
         });
+      if (this.signInFlow()) {
+        MenuItem({ content: this.connection?.state === 'connected' ? this.mks().installedReconnect : this.ms().signIn })
+          .enabled(this.store.hostOnline(this.hostId))
+          .onClick((): void => { void this.signInAction(); });
+      }
+      if (this.connection?.state === 'connected') {
+        MenuItem({ content: this.mks().installedSignOut })
+          .enabled(this.store.hostOnline(this.hostId))
+          .onClick((): void => { void this.disconnectOAuth(); });
+      }
       MenuItem({ content: this.mks().mcpOpenAdvancedCalls })
         .onClick((): void => {
           this.selectTab('calls');
@@ -1144,6 +1163,9 @@ export struct McpServerPage {
         .onClick((): void => {
           this.selectTab('settings');
         });
+      MenuItem({ content: this.mks().installedUninstall })
+        .enabled(!this.saving && !this.loadFailed && this.store.hostOnline(this.hostId))
+        .onClick((): void => { this.uninstallConfirmOpen = true; });
     }
   }
 
@@ -1268,119 +1290,8 @@ export struct McpServerPage {
   }
 
   @Builder
-  private OverviewTab() {
+  private AgentAccess() {
     Column({ space: 16 }) {
-      // 1. Hero card
-      Column({ space: 12 }) {
-        Row({ space: 14 }) {
-          MarketItemTile({
-            kind: 'mcp',
-            siteUrl: this.server!.site ?? this.server!.spec.url ?? '',
-            title: this.server!.title,
-            tileSize: 64,
-            palette: this.palette,
-          });
-          Column({ space: 5 }) {
-            Text(this.server!.title)
-              .fontSize(scaledFont(20, this.store.textSizeIndex))
-              .fontWeight(FontWeight.Bold)
-              .fontColor(this.palette.ink)
-              .maxLines(2);
-            Row({ space: 8 }) {
-              MarketStatusPill({
-                label: this.summaryStatusLabel(this.server!),
-                fgColor: this.summaryStatusFg(this.server!),
-                bgColor: this.summaryStatusBg(this.server!),
-                textSizeIndex: this.store.textSizeIndex,
-              });
-              if (this.lastCallAt > 0) {
-                Text(this.mks().installedLastUsed.replace(
-                  '{time}',
-                  formatRelativeMcpCallTime(this.lastCallAt, Date.now(), this.strings.language),
-                ))
-                  .fontSize(scaledFont(12, this.store.textSizeIndex))
-                  .fontColor(this.palette.ink3)
-                  .maxLines(1);
-              }
-            }
-          }
-          .alignItems(HorizontalAlign.Start)
-          .layoutWeight(1);
-        }
-        .width('100%');
-
-        if (this.server!.on && this.waitsForKeys()) {
-          Text(yuyuUiCopy(this.strings.language).mcpKeysHeldNote.replace('{computer}', this.hostName()))
-            .fontSize(scaledFont(13.5, this.store.textSizeIndex))
-            .fontColor(this.palette.ink2)
-            .width('100%');
-        } else if (mcpToolChangesHeld(this.toolChanges)) {
-          MarketWarnTag({
-            text: this.mks().mcpToolsChangedBanner.replace('{n}', String(mcpToolChangesCount(this.toolChanges))),
-            palette: this.palette,
-            textSizeIndex: this.store.textSizeIndex,
-          });
-          Button(this.ms().reviewTools)
-            .type(ButtonType.Capsule)
-            .width('100%')
-            .height(40)
-            .fontSize(scaledFont(15, this.store.textSizeIndex))
-            .fontWeight(FontWeight.Medium)
-            .fontColor('#FFFFFF')
-            .backgroundColor(this.palette.control)
-            .onClick((): void => {
-              this.reviewSheetOpen = true;
-            });
-        } else if (this.signInFlow() && (this.effectiveCheck()?.state === 'needs-sign-in' || this.connection?.state === 'needs-reconnect')) {
-          if ((this.connection?.reason ?? this.connection?.message ?? '').length > 0) {
-            MarketWarnTag({
-              text: this.connection?.reason ?? this.connection?.message ?? '',
-              palette: this.palette,
-              textSizeIndex: this.store.textSizeIndex,
-            });
-          }
-          Button(this.ms().signIn)
-            .type(ButtonType.Capsule)
-            .width('100%')
-            .height(40)
-            .fontSize(scaledFont(15, this.store.textSizeIndex))
-            .fontWeight(FontWeight.Medium)
-            .fontColor('#FFFFFF')
-            .backgroundColor(this.palette.control)
-            .onClick((): void => {
-              void this.signInAction();
-            });
-        } else if (this.effectiveCheck()?.state === 'error' || this.connection?.state === 'error') {
-          MarketWarnTag({
-            text: this.checkStatusText(),
-            palette: this.palette,
-            textSizeIndex: this.store.textSizeIndex,
-          });
-          Button(this.checking ? this.ms().checking : this.mks().mcpCheckConnection)
-            .type(ButtonType.Capsule)
-            .width('100%')
-            .height(40)
-            .fontSize(scaledFont(15, this.store.textSizeIndex))
-            .fontWeight(FontWeight.Medium)
-            .fontColor('#FFFFFF')
-            .backgroundColor(this.palette.control)
-            .enabled(!this.checking)
-            .onClick((): void => {
-              void this.runCheck();
-            });
-        }
-      }
-      .width('100%')
-      .alignItems(HorizontalAlign.Start)
-      .padding(16)
-      .borderRadius(20)
-      .backgroundColor(this.palette.card);
-
-      if (this.server!.spec.type === 'stdio') {
-        this.RunningInstances();
-      }
-
-      // 2. Who can use it + D5 Also in the terminal
       Column({ space: 6 }) {
         Text(this.mks().installSheetWhoCanUse)
           .fontSize(scaledFont(13, this.store.textSizeIndex))
@@ -1570,6 +1481,124 @@ export struct McpServerPage {
         .borderRadius(16)
         .backgroundColor(this.palette.card);
       }
+    }
+    .width('100%');
+  }
+
+  @Builder
+  private OverviewTab() {
+    Column({ space: 16 }) {
+      // 1. Hero card
+      Column({ space: 12 }) {
+        Row({ space: 14 }) {
+          MarketItemTile({
+            kind: 'mcp',
+            siteUrl: this.server!.site ?? this.server!.spec.url ?? '',
+            title: this.server!.title,
+            tileSize: 64,
+            palette: this.palette,
+          });
+          Column({ space: 5 }) {
+            Text(this.server!.title)
+              .fontSize(scaledFont(20, this.store.textSizeIndex))
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.palette.ink)
+              .maxLines(2);
+            Row({ space: 8 }) {
+              MarketStatusPill({
+                label: this.summaryStatusLabel(this.server!),
+                fgColor: this.summaryStatusFg(this.server!),
+                bgColor: this.summaryStatusBg(this.server!),
+                textSizeIndex: this.store.textSizeIndex,
+              });
+              if (this.lastCallAt > 0) {
+                Text(this.mks().installedLastUsed.replace(
+                  '{time}',
+                  formatRelativeMcpCallTime(this.lastCallAt, Date.now(), this.strings.language),
+                ))
+                  .fontSize(scaledFont(12, this.store.textSizeIndex))
+                  .fontColor(this.palette.ink3)
+                  .maxLines(1);
+              }
+            }
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1);
+        }
+        .width('100%');
+
+        if (this.server!.on && this.waitsForKeys()) {
+          Text(yuyuUiCopy(this.strings.language).mcpKeysHeldNote.replace('{computer}', this.hostName()))
+            .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+            .fontColor(this.palette.ink2)
+            .width('100%');
+        } else if (mcpToolChangesHeld(this.toolChanges)) {
+          MarketWarnTag({
+            text: this.mks().mcpToolsChangedBanner.replace('{n}', String(mcpToolChangesCount(this.toolChanges))),
+            palette: this.palette,
+            textSizeIndex: this.store.textSizeIndex,
+          });
+          Button(this.ms().reviewTools)
+            .type(ButtonType.Capsule)
+            .width('100%')
+            .height(40)
+            .fontSize(scaledFont(15, this.store.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#FFFFFF')
+            .backgroundColor(this.palette.control)
+            .onClick((): void => {
+              this.reviewSheetOpen = true;
+            });
+        } else if (this.signInFlow() && (this.effectiveCheck()?.state === 'needs-sign-in' || this.connection?.state === 'needs-reconnect')) {
+          if ((this.connection?.reason ?? this.connection?.message ?? '').length > 0) {
+            MarketWarnTag({
+              text: this.connection?.reason ?? this.connection?.message ?? '',
+              palette: this.palette,
+              textSizeIndex: this.store.textSizeIndex,
+            });
+          }
+          Button(this.ms().signIn)
+            .type(ButtonType.Capsule)
+            .width('100%')
+            .height(40)
+            .fontSize(scaledFont(15, this.store.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#FFFFFF')
+            .backgroundColor(this.palette.control)
+            .onClick((): void => {
+              void this.signInAction();
+            });
+        } else if (this.effectiveCheck()?.state === 'error' || this.connection?.state === 'error') {
+          MarketWarnTag({
+            text: this.checkStatusText(),
+            palette: this.palette,
+            textSizeIndex: this.store.textSizeIndex,
+          });
+          Button(this.checking ? this.ms().checking : this.mks().mcpCheckConnection)
+            .type(ButtonType.Capsule)
+            .width('100%')
+            .height(40)
+            .fontSize(scaledFont(15, this.store.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#FFFFFF')
+            .backgroundColor(this.palette.control)
+            .enabled(!this.checking)
+            .onClick((): void => {
+              void this.runCheck();
+            });
+        }
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+      .padding(16)
+      .borderRadius(20)
+      .backgroundColor(this.palette.card);
+
+      if (this.server!.spec.type === 'stdio') {
+        this.RunningInstances();
+      }
+
+      this.AgentAccess();
 
       // 3. Tools card
       Column({ space: 6 }) {
@@ -2454,6 +2483,8 @@ export struct McpServerPage {
           Column() {
             if (this.tab === 'overview') {
               this.OverviewTab();
+            } else if (this.tab === 'agents') {
+              this.AgentAccess();
             } else if (this.tab === 'tools') {
               this.ToolsTab();
             } else if (this.tab === 'calls') {

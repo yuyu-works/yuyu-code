@@ -500,3 +500,22 @@ test('MCP instances stop only the displayed running process on the original conn
   assert.ok(!controls(page).some(c => c.label === 'Stop'));
   assert.match(textOn(page), /No running instances/);
 });
+
+test('MCP shortcuts reuse the overview switches, access controls and uninstall confirmation', async () => {
+  const { page, writes } = detail();
+  const menu = () => controls(page).map(c => c.label);
+  const ms = page.mks();
+  const press = label => controls(page).find(c => c.label === label).press();
+  assert.ok(menu().indexOf(ms.mcpCheckConnection) < menu().indexOf(ms.installedCheckUpdates));
+  press('Turn off');
+  await settle();
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].on, false);
+  assert.ok(menu().includes('Turn on'));
+  press(ms.installSheetWhoCanUse);
+  assert.equal(page.tab, 'agents');
+  assert.match(textOn(page), /All agents/);
+  press(ms.installedUninstall);
+  assert.equal(page.uninstallConfirmOpen, true);
+  assert.equal(writes.length, 1);
+});
