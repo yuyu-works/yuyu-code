@@ -734,7 +734,7 @@ import {
 } from './BotHelpers';
 import type { BotHandoffTasks, PendingBotAsk, WaitingBotWorkItem } from './BotHelpers';
 import type { ImportCopies } from './HostImportState';
-import { HostCallError, HostSessions, isUnsentHostRequest } from './HostSessions';
+import { HostCallError, HostRequestNotStarted, HostSessions, isUnsentHostRequest } from './HostSessions';
 import type { ConfirmDrafts, FileDrafts, HostFilesView } from './FileDrafts';
 import { slowConnectionBannerText } from '../yuyu/YuyuPendingText';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
@@ -16784,7 +16784,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       return await this.requestHost(hostId, 'settings.update', buildRawLegacyMcpFullPatchParams(entries), undefined, current);
     } catch (err) {
       // Keep this boundary around the write only. A failed readback says nothing about delivery.
-      if (install && (preparingLegacy || isUnsentHostRequest(err as Error) || err instanceof HostCallError)) {
+      if (install && (preparingLegacy || err instanceof HostRequestNotStarted ||
+        isUnsentHostRequest(err as Error) || err instanceof HostCallError)) {
         this.finishMcpInstall(install);
       }
       throw err as Error;

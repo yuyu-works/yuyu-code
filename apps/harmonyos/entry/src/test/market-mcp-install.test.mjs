@@ -3,11 +3,13 @@ import test from 'node:test';
 import { setImmediate as settle } from 'node:timers/promises';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
-import { HostCallError } from '../main/ets/state/HostSessions.ts';
+import * as sessions from '../main/ets/state/HostSessions.ts';
 import * as mcp from '../main/ets/state/McpProtocol.ts';
 import * as market from '../main/ets/state/MarketplaceProtocol.ts';
 import * as copy from '../main/ets/yuyu/YuyuMarketText.ts';
 import { openApp } from './app-store.mjs';
+
+const { HostCallError, HostSessions, isUnsentHostRequest } = sessions;
 
 const old = {
   id: 'example.org/test', name: 'kept', title: 'Original', version: '1', source: 'registry',
@@ -16,7 +18,7 @@ const old = {
 };
 
 function install(previous = [old]) {
-  const deps = { ...kit, ...mcp, ...market, ...copy };
+  const deps = { ...kit, ...mcp, ...market, ...copy, ...sessions };
   const { store, disk } = openApp(new Map(), {
     ...deps, writeAppearancePref() {}, writeStoredStringListPref() {}, LiveHost: { async forgetHost() {} },
     relayRegions: { officialPinOf: () => null, setHostRoutePreference() {}, accountChanged() {} },
@@ -378,6 +380,62 @@ test('an unsent or refused write never rolls back the same install made by anoth
   }
 });
 
+for (const stop of ['locked', 'queued', 'sent']) {
+  test('only a write that reached the sender can require recovery: ' + stop, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const s = install();
+    const { store } = s.page;
+    const request = store.requestHost;
+    const reads = [];
+    const cancelled = [];
+    const sends = [];
+    const client = new HostSessions('B', 'Computer B', async (raw, upload, reply, canSend) => {
+      const req = JSON.parse(raw);
+      sends.push(req.id);
+      if (stop === 'sent') {
+        assert.ok(canSend());
+        await request('B', req.method, req.params);
+      }
+    }, () => {}, id => cancelled.push(id));
+    client.isAppLocked = () => stop === 'locked';
+    store.clients.set('B', client);
+    let failure;
+    store.requestHost = async (...args) => {
+      const [host, method, params] = args;
+      if (method === 'settings.get') reads.push(host);
+      if (method !== 'settings.update' || failure) return request(...args);
+      try {
+        return await Object.getPrototypeOf(store).requestHost.call(store, ...args);
+      } catch (error) {
+        failure = error;
+        // Another phone independently installed the same version while this one was waiting.
+        if (stop !== 'sent') s.B = structuredClone(params.patch.marketplace.mcpEdit.put);
+        throw error;
+      }
+    };
+    const pending = replace(s);
+    await settle();
+    await settle();
+    t.mock.timers.tick(60000);
+    await pending;
+    assert.ok(failure);
+    assert.equal(isUnsentHostRequest(failure), false, 'other callers must not see an offline rejection');
+    assert.equal(sends.length, stop === 'locked' ? 0 : 1);
+    assert.deepEqual(cancelled, sends);
+    assert.equal(s.page.change, null);
+    assert.equal(store.mcpInstalls.get('B')?.size ?? 0, 0);
+    await reconnect(s);
+    if (stop === 'sent') {
+      assert.deepEqual(s.B, [old]);
+      assert.deepEqual(s.writes, ['B', 'B']);
+    } else {
+      assert.equal(s.B[0]?.title, 'New');
+      assert.deepEqual(reads, ['B', 'B'], 'no recovery read after local rejection');
+      assert.deepEqual(s.writes, []);
+    }
+  });
+}
+
 test('an offline readback after an acknowledged update still needs restoration', async () => {
   const s = install();
   const request = s.page.store.requestHost;
@@ -527,6 +585,8 @@ test('losing the account or computer clears the open retry sheet and its restore
     await forgetOwner(s.page.store, action);
     assert.equal(s.page.change, null);
     assert.equal(change.onRestored, undefined);
+    assert.equal(change.previous, null);
+    assert.deepEqual(change.written, {});
     assert.equal(s.page.restorePending, false);
     assert.equal(s.page.errorText, '');
     assert.deepEqual(s.page.inputValues, {});
