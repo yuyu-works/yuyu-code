@@ -77,3 +77,13 @@ export function workflowStepReviewText(entry: WorkflowEntry, step: WorkflowStep,
   }
   return lines.join('\n');
 }
+
+export function unreadableWorkflowText(lang: string): string {
+  return lang.toLowerCase().startsWith('zh') ? '无法读取这条流程。' : 'This workflow couldn’t be read.';
+}
+
+export function workflowRetryText(lang: string, list: boolean): string {
+  const zh = lang.toLowerCase().startsWith('zh');
+  if (list) return zh ? '重读列表' : 'Reload list';
+  return zh ? '重试' : 'Retry';
+}

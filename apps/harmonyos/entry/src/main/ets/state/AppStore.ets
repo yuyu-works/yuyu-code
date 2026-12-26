@@ -439,6 +439,7 @@ import {
   TaskViewSummary,
   ToolTimes,
   TurnRunState,
+  UnreadableWorkflow,
   WorkflowEntry,
   WorkflowFile,
   WorkflowRefresh,
@@ -1269,6 +1270,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   routinesErrorByHost: Record<string, string> = {};
   routineRunsByKey: Record<string, RoutineRun[]> = {};
   workflows: WorkflowEntry[] = [];
+  unreadableWorkflows: UnreadableWorkflow[] = [];
   private workflowReads: Map<string, LiveSessionRequest> = new Map();
   // A missing key means no current reply. False means the request ended without a usable list.
   workflowsLoadedByHost: Record<string, boolean> = {};
@@ -4031,6 +4033,35 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.workflows = this.workflows.filter((w: WorkflowEntry): boolean => !(w.hostId === hostId && w.id === workflowId));
   }
 
+  private setWorkflowList(hostId: string, entries: WorkflowEntry[], unreadable: UnreadableWorkflow[] = []): void {
+    this.unreadableWorkflows = this.unreadableWorkflows.filter((row: UnreadableWorkflow): boolean =>
+      row.hostId !== hostId).concat(unreadable);
+    this.workflows = this.workflows.filter((w: WorkflowEntry): boolean => w.hostId !== hostId).concat(entries);
+    this.workflowsLoadedByHost = recordSet(this.workflowsLoadedByHost, hostId, entries.length > 0 || unreadable.length === 0);
+  }
+
+  async retryWorkflow(row: UnreadableWorkflow): Promise<void> {
+    const hostId = row.hostId;
+    const client = this.clients.get(hostId);
+    if (client === undefined || !this.hostOnline(hostId) || !this.unreadableWorkflows.includes(row)) return;
+    if (row.id === undefined) {
+      // Only the list can identify an entry without a usable id.
+      await this.refreshWorkflows(hostId);
+      return;
+    }
+    const generation = this.hostConnectionGeneration(hostId);
+    const res = await client.call(client.wire.readWorkflow(row.id));
+    const entry = res.workflowFile?.entry;
+    if (this.clients.get(hostId) !== client || this.hostConnectionGeneration(hostId) !== generation ||
+      this.workflowReads.has(hostId) || !this.unreadableWorkflows.includes(row) ||
+      entry === undefined || entry.id !== row.id || entry.hostId !== hostId) return;
+    const missing = this.unreadableWorkflows.filter((w: UnreadableWorkflow): boolean => w.hostId === hostId && w !== row);
+    const entries = this.workflowsForHost(hostId).filter((w: WorkflowEntry): boolean => w.id !== row.id);
+    const skipped = missing.filter((w: UnreadableWorkflow): boolean => w.index < row.index).length;
+    entries.splice(Math.max(0, row.index - skipped), 0, entry);
+    this.setWorkflowList(hostId, entries, missing);
+  }
+
   async refreshWorkflows(hostId: string): Promise<void> {
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) return;
@@ -4047,8 +4078,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       const res = await client.call(request);
       if (!current()) return;
       if (res.workflows === undefined) return;
-      this.workflows = this.workflows.filter((w: WorkflowEntry): boolean => w.hostId !== hostId).concat(res.workflows);
-      this.workflowsLoadedByHost = recordSet(this.workflowsLoadedByHost, hostId, true);
+      this.setWorkflowList(hostId, res.workflows, res.unreadableWorkflows);
     } catch (error) {
       if (!current() || this.isMethodUnavailable(error)) return;
       const hasMsg = error instanceof Error && error.message.trim().length > 0;
@@ -10646,6 +10676,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.routinesErrorByHost = {};
     this.routineRunsByKey = {};
     this.workflows = [];
+    this.unreadableWorkflows = [];
     this.workflowReads.clear();
     this.workflowsLoadedByHost = {};
     this.workflowsErrorByHost = {};
@@ -11087,8 +11118,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
     // List replies must pass the request and connection checks in refreshWorkflows.
     if (update.workflows !== undefined && update.ack?.method !== 'workflows.list') {
-      this.workflows = this.workflows.filter((w: WorkflowEntry): boolean => w.hostId !== hostId).concat(update.workflows);
-      this.workflowsLoadedByHost = recordSet(this.workflowsLoadedByHost, hostId, true);
+      this.setWorkflowList(hostId, update.workflows, update.unreadableWorkflows);
       this.workflowsErrorByHost = recordDropKey(this.workflowsErrorByHost, hostId);
       this.workflowsFallbackErrorByHost.delete(hostId);
     }
@@ -14518,6 +14548,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.routinesErrorByHost = recordDropKey(this.routinesErrorByHost, hostId);
     this.routineRunsByKey = recordDropPrefix(this.routineRunsByKey, hostId + '/');
     this.workflows = this.workflows.filter((w: WorkflowEntry): boolean => w.hostId !== hostId);
+    this.unreadableWorkflows = this.unreadableWorkflows.filter((w: UnreadableWorkflow): boolean => w.hostId !== hostId);
     this.workflowsLoadedByHost = recordDropKey(this.workflowsLoadedByHost, hostId);
     this.workflowsErrorByHost = recordDropKey(this.workflowsErrorByHost, hostId);
     this.allAgentsByHost = recordDropKey(this.allAgentsByHost, hostId);

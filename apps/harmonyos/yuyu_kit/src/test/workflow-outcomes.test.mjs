@@ -636,7 +636,7 @@ test('the library and step review explain limits and localized endings before ap
     approval: 'pending', pins: {}, hash: 'abc' };
   const store = {
     hosts: [{ id: 'h', signal: 'connected' }], isHostConnected: () => true,
-    refreshWorkflows() {}, workflowsForHost: () => [entry], workflowFor: () => entry,
+    unreadableWorkflows: [], refreshWorkflows() {}, workflowsForHost: () => [entry], workflowFor: () => entry,
     readWorkflowFile: async () => ({ entry }),
   };
   const props = { lang: 'en', hostId: 'h', initialHostId: 'h', workflowId: 'id', palette: {}, store };

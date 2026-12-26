@@ -114,6 +114,15 @@ export interface StepPick {
   effort: string | null;
 }
 
+/** Kept out of the picker and detail routes. Only the read RPC may use this id. */
+export interface UnreadableWorkflow {
+  hostId: string;
+  index: number;
+  name: string;
+  source: WorkflowSource;
+  id?: string;
+}
+
 export interface WorkflowEntry {
   id: string;
   hostId: string;
@@ -560,7 +569,7 @@ export function workflowAwaitsApproval(entry: WorkflowEntry): boolean {
   return entry.approval === 'pending' || entry.approval === 'changed';
 }
 
-export function workflowGroupOf(entry: WorkflowEntry): WorkflowGroupKind {
+export function workflowGroupOf(entry: WorkflowEntry | UnreadableWorkflow): WorkflowGroupKind {
   if (entry.source === 'official') return 'official';
   if (entry.source === 'community') return 'community';
   if (entry.source === 'github' || entry.source === 'file') return 'added';
