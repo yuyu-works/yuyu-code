@@ -521,6 +521,7 @@ describe('one-time Routine creation while the owner is receiving Bot work report
       readOptions: vi.fn(),
       project: async (p) => p,
       listBots: lookup,
+      holdOf: (id) => sessions.routineHold(id),
       list: () => manager.list(),
       create,
       update,
@@ -657,6 +658,30 @@ describe('one-time Routine creation while the owner is receiving Bot work report
     await h.call()
     expect(h.ask).not.toHaveBeenCalled()
     await h.checkWrites(1)
+    await h.finish('chat')
+  })
+
+  it('rejects a reporting session that received outside text before its grant caught up', async () => {
+    const h = await chat()
+    await h.report('own_report')
+    await h.duringResolution(dir, async () => {
+      await h.say('job', {
+        kettu: true,
+        source: 'report',
+        from: {
+          ...from('other'),
+          turnOrigin: 'outside',
+          outside: true,
+          ceiling: 'read',
+          ended: { agent: 'Codex', stopReason: 'end_turn' },
+        },
+      })
+      await h.started('job')
+      expect(h.sessions.workReceived('job')).toBe('outside')
+      await h.finish('job')
+    })
+    await h.checkWrites(0)
+    expect(h.ask).not.toHaveBeenCalled()
     await h.finish('chat')
   })
 

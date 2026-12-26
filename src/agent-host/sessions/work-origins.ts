@@ -67,6 +67,25 @@ export class SessionWorkOrigins {
     }
   }
 
+  // The local session can receive outside text before the Bot has updated its request.
+  private routineReportRequest(botId: string | undefined, sessionId: string): string | undefined {
+    const work = this.host.live.get(sessionId)?.record ?? this.host.records.get(sessionId)
+    const bot = work?.bot
+    if (
+      !botId ||
+      work?.origin !== 'bot_work' ||
+      !fullAccessHolds(work.received) ||
+      bot?.role !== 'work' ||
+      bot.sourceKind !== 'main' ||
+      bot.homeHostId != null ||
+      bot.botId !== botId ||
+      !bot.requestId ||
+      !this.host.deps.botWorkHasFullAccess?.(botId, sessionId, bot.requestId)
+    )
+      return
+    return bot.requestId
+  }
+
   private joinRoutineReports(live: Live, prompts: readonly TurnPrompt[]): void {
     const { turn, record } = live
     if (!turn) return
@@ -75,10 +94,6 @@ export class SessionWorkOrigins {
     for (const { source, from, kettu, channel } of prompts) {
       // Only the host's completion envelope and the local work record can vouch for a report.
       // A summary, including any text the worker quoted, never supplies permission.
-      const work =
-        from &&
-        (this.host.live.get(from.sessionId)?.record ?? this.host.records.get(from.sessionId))
-      const bot = work?.bot
       const verified =
         (source === 'own_report' && from?.turnOrigin === 'owner') ||
         (source === 'report' && (from?.turnOrigin === 'report' || from?.turnOrigin === 'continued'))
@@ -90,20 +105,17 @@ export class SessionWorkOrigins {
         from.hostId != null ||
         from.outside ||
         from.ceiling !== null ||
-        from.ended?.stopReason !== 'end_turn' ||
-        work?.origin !== 'bot_work' ||
-        !fullAccessHolds(work.received) ||
-        bot?.role !== 'work' ||
-        bot.sourceKind !== 'main' ||
-        bot.homeHostId != null ||
-        bot.botId !== record.bot?.botId ||
-        !bot.requestId ||
-        !this.host.deps.botWorkHasFullAccess?.(bot.botId, from.sessionId, bot.requestId)
+        from.ended?.stopReason !== 'end_turn'
       ) {
         this.routineReports.delete(turn)
         return
       }
-      reports.set(bot.requestId, from.sessionId)
+      const request = this.routineReportRequest(record.bot?.botId, from.sessionId)
+      if (!request) {
+        this.routineReports.delete(turn)
+        return
+      }
+      reports.set(request, from.sessionId)
     }
   }
 
@@ -131,7 +143,7 @@ export class SessionWorkOrigins {
     if (!reports || (!reports.size && (live.askedBy !== 'owner' || record.workOrigin !== 'owner')))
       return
     for (const [request, id] of reports) {
-      if (!this.host.deps.botWorkHasFullAccess?.(bot.botId, id, request)) {
+      if (this.routineReportRequest(bot.botId, id) !== request) {
         this.routineReports.delete(turn)
         return
       }

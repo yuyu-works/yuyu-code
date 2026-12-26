@@ -761,7 +761,8 @@ export class RoutineTools {
           if (
             current?.turnId !== ownerTurn.turnId ||
             current.botId !== ownerTurn.botId ||
-            this.deps.sessionBot?.(caller.sessionId) !== ownerTurn.botId
+            this.deps.sessionBot?.(caller.sessionId) !== ownerTurn.botId ||
+            this.holdOf(caller) !== null
           )
             return false
           return current.hasReports
