@@ -42,7 +42,7 @@ struct HomeBotLine: Identifiable, Equatable {
       text =
         running.projectWork?.title ?? requests.first { $0.status == .running }?.title
         ?? Self.chatTitle(bot, host) ?? bot.description
-    } else if bot.unread {
+    } else if host.state.isConnected && bot.unread {
       state = .done
       text = Self.said(latest) ?? Self.chatTitle(bot, host) ?? bot.description
     } else {
@@ -117,7 +117,7 @@ struct HomeBotRow: View {
     .homeCardInsets(bottom: open ? 0 : 8)
     .swipeActions(edge: .leading) {
       if bot.unread {
-        SwipeButton(title: Text("Mark as read"), icon: .checkDouble, color: Palette.control) {
+        HomeSwipeButton(.read) {
           host.markBotSeen(bot.id)
         }
       }
