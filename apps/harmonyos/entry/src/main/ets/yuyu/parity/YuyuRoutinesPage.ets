@@ -1,5 +1,5 @@
 import { isRunActive, isRunFailed, routineExamples } from '@yuyu/kit';
-import type { HostSummary, Routine, RoutineExample } from '@yuyu/kit';
+import type { HostSummary, Routine, RoutineExample, RoutineRun } from '@yuyu/kit';
 import { BotAvatarView } from '../../components/BotAvatarView';
 import { AgentBubble } from '../../components/AgentMark';
 import { GlassButton } from '../../components/GlassParts';
@@ -25,10 +25,20 @@ import type {
 } from './YuyuRoutinesModel';
 import { routinesWords } from './YuyuRoutinesText';
 
+export interface RoutineHistory {
+  routineId: string;
+  runs: RoutineRun[];
+}
+
+export interface RoutineReading extends RoutineSupport {
+  phase?: 'reading' | 'failed' | 'ready';
+  history?: RoutineHistory[];
+}
+
 @Component
 export struct YuyuRoutinesPage {
   @ObjectLink @Watch('update') store: AppStore;
-  @Prop @Watch('update') support: RoutineSupport[] = [];
+  @Prop @Watch('update') support: RoutineReading[] = [];
   @Prop palette: ThemePalette;
   @Prop language: AppLanguage = 'en';
   @Prop isDark: boolean = false;
@@ -41,6 +51,7 @@ export struct YuyuRoutinesPage {
   onAddComputer: () => void = () => {};
   onNewRoutine: (hostId: string, example?: RoutineExample) => void = () => {};
   onOpenRoutine: (hostId: string, routineId: string) => void = () => {};
+  onScopeChange: (hostId: string) => void = () => {};
   onReadHistory: (hostId: string, routineId: string) => void = () => {};
   onOpenSession: (hostId: string, sessionId: string) => void = () => {};
   onOpenRequest: (hostId: string, requestId: string) => void = () => {};
@@ -68,12 +79,21 @@ export struct YuyuRoutinesPage {
   }
 
   private select(id: string): void {
-    const hosts = this.store.hosts.map((h: HostSummary): RoutineComputer => ({
-      id: h.id, name: h.name, online: this.store.isHostConnected(h.id),
-      loaded: this.store.routinesLoadedByHost[h.id] === true, error: this.store.routinesErrorByHost[h.id] ?? '',
-    }));
+    const previous = this.view.selected;
+    const hosts = this.store.hosts.map((h: HostSummary): RoutineComputer => {
+      const phase = this.support.find(r => r.hostId === h.id)?.phase;
+      return {
+        id: h.id, name: h.name, online: this.store.isHostConnected(h.id),
+        loaded: phase ? phase === 'ready' : this.store.routinesLoadedByHost[h.id] === true,
+        error: phase ? (phase === 'failed' ? routinesWords(this.language).failed : '') : this.store.routinesErrorByHost[h.id] ?? '',
+      };
+    });
     this.view = routinesView(hosts, this.store.routines, id, this.support,
       this.store.globalNeedItems(), this.hostsFailed());
+    if (previous !== this.view.selected) {
+      this.requested.clear();
+      this.onScopeChange(this.view.selected);
+    }
     if (this.menuOpen && !this.current()) this.menuOpen = false;
     for (const row of this.view.rows) {
       if (!row.host.online || !row.history) this.requested.delete(row.key);
@@ -159,6 +179,12 @@ export struct YuyuRoutinesPage {
     return r.nextRunAt !== undefined ? formatRoutineDateTime(r.nextRunAt, this.language) : '';
   }
 
+  private runs(row: RoutineCard): RoutineRun[] {
+    const read = this.support.find(r => r.hostId === row.host.id);
+    return read?.history?.find(h => h.routineId === row.routine.id)?.runs ??
+      this.store.routineRunsFor(row.host.id, row.routine.id);
+  }
+
   private status(row: RoutineCard): string {
     const r = row.routine;
     const status = routineRowStatusLabel(r, this.language);
@@ -168,7 +194,7 @@ export struct YuyuRoutinesPage {
     }
     if (r.state === 'paused' && r.pausePercent !== undefined) return status + ' · ' + r.pausePercent + '%';
     if (r.activeRun || r.state === 'paused') return status;
-    const last = (row.history ? this.store.routineRunsFor(row.host.id, r.id).find(run => !isRunActive(run.status)) : undefined) ?? r.lastRun;
+    const last = (row.history ? this.runs(row).find(run => !isRunActive(run.status)) : undefined) ?? r.lastRun;
     if (!last) return routinesWords(this.language).never;
     if (last.status === 'skipped') return routineSkippedRunSummary(last, this.language);
     const label = routineRunStatusLabel(last.status, this.language);
@@ -182,7 +208,7 @@ export struct YuyuRoutinesPage {
   }
 
   private marks(row: RoutineCard): RoutineMark[] {
-    return routineStrip(row.routine, row.history ? this.store.routineRunsFor(row.host.id, row.routine.id) : []);
+    return routineStrip(row.routine, row.history ? this.runs(row) : []);
   }
 
   // ForEach retains the original builder arguments. Include the rendered values
