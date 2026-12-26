@@ -31,12 +31,12 @@ export function useDrawnAvatars(
     },
     [assets],
   )
-  const drawn = useSyncExternalStore(subscribe, () =>
+  const snapshot = () =>
     Object.entries(assets ?? {})
       .filter(([, src]) => !isSvg(src) || drawings.read(src))
       .map(([path]) => path)
-      .join('\n'),
-  )
+      .join('\n')
+  const drawn = useSyncExternalStore(subscribe, snapshot, snapshot)
   return useMemo(() => {
     if (!assets) return undefined
     const paths = new Set(drawn.split('\n'))
