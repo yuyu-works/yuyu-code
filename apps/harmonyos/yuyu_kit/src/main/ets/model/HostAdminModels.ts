@@ -30,6 +30,8 @@ export interface HostDetails {
   deviceId: string;
   cloudEnabled?: boolean;
   computerUse?: boolean;
+  storage?: boolean;
+  sessionImportV2?: boolean;
   account?: HostAccountInfo;
   sharing?: boolean;
   remoteDataControl?: boolean;
