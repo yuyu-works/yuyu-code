@@ -296,6 +296,40 @@ struct BotWorkEditChangesTests {
     #expect(!subject.allowsInOneStep(lineFits: true, cardShown: false))
   }
 
+  @Test func unlistedChangesAndPathWhitespaceRequireReview() throws {
+    for raw in [
+      #"{"changes":["a.ts","b.ts"]}"#,
+      #"{"path":"a.ts "}"#,
+      #"{"to":" a.ts"}"#,
+    ] {
+      for (kind, withDiff) in [("read", false), ("edit", true), ("edit", false)] {
+        let tool = try editTool(kind: kind, paths: ["/p/a.ts"], rawInput: raw, withDiff: withDiff)
+        let subject = AskedSubject(tool, folder: "/p")
+        #expect(subject.text == "a.ts\n\(raw)")
+        #expect(!subject.isWholeInLine)
+        #expect(!subject.allowsInOneStep(lineFits: true, cardShown: false))
+        #expect(!tool.isBatchSafePermission(folder: "/p"))
+        if withDiff {
+          #expect(subject.detailsBeyondDiff(tool.fileDiffs(folder: "/p")) == subject.text)
+        }
+      }
+    }
+    #expect(AskedSubject.hasUnshownInput(rawInput: "a.ts ", paths: ["a.ts"]))
+    #expect(AskedSubject.hasUnlistedFilePaths(rawInput: #"{"path":"a.ts"}"#, paths: ["a.ts "]))
+    for raw in [#"{"changes":["a.ts"]}"#, #"{"changes":{"a.ts":[{"text":"ok"}]}}"#] {
+      #expect(!AskedSubject.hasUnlistedFilePaths(rawInput: raw, paths: ["a.ts"]))
+    }
+    for (kind, raw) in [
+      ("read", #"{"path":"a.ts"}"#), ("edit", #"{"file_path":"a.ts"}"#), ("edit", #"{"path":"a.ts"}"#),
+    ] {
+      let tool = try editTool(kind: kind, paths: ["/p/a.ts"], rawInput: raw)
+      let subject = AskedSubject(tool, folder: "/p")
+      #expect(subject.text == "a.ts")
+      #expect(subject.allowsInOneStep(lineFits: true, cardShown: false))
+      #expect(tool.isBatchSafePermission(folder: "/p"))
+    }
+  }
+
   @Test func diffChecksPathAliasesWithoutRepeatingOrdinaryEdits() throws {
     for key in ["from", "source", "dest", "old_path", "oldPath", "newpath", "movePath", "uri"] {
       let raw = #"{"edits":[{"\#(key)":"/outside/b.txt"}]}"#
