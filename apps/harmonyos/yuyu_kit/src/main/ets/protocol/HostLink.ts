@@ -121,8 +121,17 @@ function requireOrdinaryMessage(message: DesktopEvent): void {
   }
 }
 
-function isSetupAction(message: DesktopEvent): boolean {
-  return message.method === 'worktrees.retrySetup' || message.method === 'worktrees.skipSetup';
+// Replaying these actions can create another copy or apply an obsolete confirmation.
+// Project files.write and files.delete still use the host's normal resume cursor.
+const NON_REPLAYABLE_METHODS = new Set<string>([
+  'worktrees.retrySetup', 'worktrees.skipSetup',
+  'roles.save', 'roles.delete',
+  'sessions.importBatch', 'storage.clean', 'sshVault.importServers',
+  'fs.write', 'fs.delete', 'fs.mkdir', 'fs.rename', 'files.upload',
+]);
+
+function isNonReplayable(message: DesktopEvent): boolean {
+  return typeof message.method === 'string' && NON_REPLAYABLE_METHODS.has(message.method);
 }
 
 interface LinkRequest {
@@ -726,7 +735,7 @@ export class HostLink {
     if (message.type !== 'request' || typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0 ||
       this.requests.has(id)) throw new Error('Invalid host request');
     if (this.stopped || this.signal === 'offline' || this.signal === 'unreachable') throw new Error('offline');
-    if (isSetupAction(message) && (!this.welcomed || this.connection === null || this.moving)) throw new Error('offline');
+    if ((!this.welcomed || this.connection === null || this.moving) && isNonReplayable(message)) throw new Error('offline');
     if (upload !== undefined && upload.length > MAX_UPLOAD_BYTES) throw new HostUploadError('An upload is at most 20 MiB');
     return new Promise<void>((resolve, reject): void => {
       this.requests.set(id, { message, upload: upload?.slice(), onRawResponse, canSend, wire: 0, sentOn: null, resolve, reject });
@@ -1305,15 +1314,15 @@ export class HostLink {
     return link;
   }
 
-  // A retry or skip applies to the failure the user saw. Never queue it for another connection.
-  private cancelSetupActions(): void {
+  // Once queued the outcome is uncertain, even if the next welcome reports the request as unread.
+  private cancelNonReplayableRequests(): void {
     for (const [id, request] of this.requests) {
-      if (isSetupAction(request.message)) this.cancelRequest(id);
+      if (isNonReplayable(request.message)) this.cancelRequest(id);
     }
   }
 
   private connected(link: HostConnection, next: PairedHost): void {
-      this.cancelSetupActions();
+      this.cancelNonReplayableRequests();
       this.connection = link;
       if (link.pathKey !== this.drainingPath) this.drainingPath = undefined;
       clearTimeout(this.attemptTimer);
@@ -1857,6 +1866,7 @@ export class HostLink {
     }
     const generation = this.pathGeneration;
     this.moving = true;
+    this.cancelNonReplayableRequests();
     if (!this.desktop?.route) this.retireDesktop(true, 'cut');
     this.retireComputerLive();
     from.hold();
@@ -2233,7 +2243,7 @@ export class HostLink {
   private dropped(link: HostConnection, error: Error): void {
     if (this.connection !== link) return;
     this.trial?.abort();
-    this.cancelSetupActions();
+    this.cancelNonReplayableRequests();
     if (!this.desktop?.route) {
       const refused = error instanceof HostClosedError && error.reason !== 'offline';
       this.retireDesktop(true, refused ? 'over' : 'cut');
@@ -2334,6 +2344,7 @@ export class HostLink {
   }
 
   private cancelDial(): void {
+    this.cancelNonReplayableRequests();
     this.cancelPaths();
     clearTimeout(this.retryTimer);
     this.retryAt = null;
