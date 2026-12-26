@@ -975,6 +975,7 @@ function parseBotGrantAsk(value: unknown): BotGrantAsk | undefined {
     level: parseGrantLevel(raw.level, 'read'),
     expiresAt: num(raw.expiresAt, 0),
     registerProjectOnly: optBool(raw.registerProjectOnly),
+    unregisterProjectOnly: optBool(raw.unregisterProjectOnly),
     ssh,
   };
 }
@@ -1773,6 +1774,8 @@ export function parseBotHostTargets(value: unknown): BotHostTarget[] {
       online: bool(obj.online, false),
       isSelf,
       projects,
+      // A partial or missing list cannot establish that a granted project was removed.
+      projectsUnavailable: !Array.isArray(obj.projects) || projects.length !== obj.projects.length,
       extraFolders: parseBotAuthorizedFolders(obj.extraFolders),
       agents,
       load,
@@ -2412,6 +2415,7 @@ export function parseBotTargetAccessEntry(raw: WireObj): BotTargetAccessEntry | 
     requestedProjectName: optStr(raw.requestedProjectName),
     requestedFolder: optBool(raw.requestedFolder),
     registerProjectOnly: optBool(raw.registerProjectOnly),
+    unregisterProjectOnly: optBool(raw.unregisterProjectOnly),
     availableProjects,
     existingProjects: strArray(raw.existingProjects),
     reason: str(raw.reason),
@@ -2566,6 +2570,7 @@ export function parseBotWorkRequestEntry(raw: WireObj): BotWorkRequestEntry | un
   const rawPerm = asObj(raw.permission);
   if (rawPerm !== undefined) {
     const requestId = str(rawPerm.requestId) || id;
+    const reason = str(rawPerm.reason);
     const rawTool = asObj(rawPerm.mcpTool);
     const toolServer = str(rawTool?.server);
     const toolName = str(rawTool?.tool);
@@ -2605,7 +2610,7 @@ export function parseBotWorkRequestEntry(raw: WireObj): BotWorkRequestEntry | un
       summary: str(raw.reason) || toolTitle,
       risk: parsePermissionRisk(rawPerm.risk),
       risky: typeof rawPerm.risky === 'boolean' ? rawPerm.risky : undefined,
-      reason: optStr(rawPerm.reason),
+      reason: reason.trim().length > 0 ? reason : optStr(raw.reason),
       texts: permissionResult === undefined ? parseRequestTexts(raw.content) : undefined,
       options,
       resolvedOptionId: permissionResult !== undefined

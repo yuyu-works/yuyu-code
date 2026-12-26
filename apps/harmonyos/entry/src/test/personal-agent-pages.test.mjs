@@ -8,6 +8,7 @@ import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { hostModule } from '../../../yuyu_kit/src/test/host-source.mjs';
 import * as botHelpers from '../main/ets/state/BotHelpers.ts';
+import * as accessText from '../main/ets/yuyu/YuyuNewBotText.ts';
 import { parseBotRequest, parseBotView } from '../main/ets/state/BotProtocol.ts';
 import { BackSteps } from '../main/ets/state/BackSteps.ts';
 import { HostSessions } from '../main/ets/state/HostSessions.ts';
@@ -495,7 +496,7 @@ test('a finished job without an artifact opens its chat, also without an assista
 // The switches on the page as it was last drawn, each with what it was given.
 let switches = [];
 const { BotSettingsPage } = load('pages/BotSettingsPage.ets', {
-  securityLock: { mayChooseFullAccess: async () => true }, fullAccessVerifyPrompt: () => 'Verify',
+  securityLock: { mayChooseFullAccess: async () => true }, ...accessText,
   ...parts, HostSwitch: (props) => switches.push(props), saveBotExportZip: async () => 'saved',
   botHandoffState: botHelpers.botHandoffState, botHasDeliveryRules: () => false, movedBotChatsText,
 });

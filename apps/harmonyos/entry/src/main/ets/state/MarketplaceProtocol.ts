@@ -212,10 +212,14 @@ export function buildLegacySkillsFullPatchParams(skills: KeptMarketSkill[]): Obj
   for (let i = 0; i < skills.length; i++) {
     encoded.push(encodeKeptSkillForPut(skills[i]));
   }
+  return buildRawLegacySkillsFullPatchParams(encoded);
+}
+
+export function buildRawLegacySkillsFullPatchParams(entries: Object[]): Object {
   return {
     patch: {
       marketplace: {
-        skills: encoded,
+        skills: entries,
       },
     },
   };

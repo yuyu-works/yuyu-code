@@ -608,6 +608,7 @@ export interface BotHostTarget {
   online: boolean;
   isSelf: boolean;
   projects: BotHostProject[];
+  projectsUnavailable?: boolean;
   extraFolders?: BotAuthorizedFolder[];
   agents: BotHostAgent[];
   load?: BotHostLoad;

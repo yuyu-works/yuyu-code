@@ -25,6 +25,7 @@ import { botV2Strings } from '../theme/BotV2Strings';
 import { scaledFont } from '../theme/Typography';
 import { BotSourceBadge } from './BotBadges';
 import { permissionOptionLabel } from './RequestCardParts';
+import { botRemovalDetails, botRemovalTitle } from '../yuyu/YuyuBotRemovalText';
 import { YuyuIcon } from './YuyuIcon';
 import { showAppToast } from './ToastOverlay';
 import { PermissionTargetBox } from './PermissionTargetBox';
@@ -375,6 +376,19 @@ export struct BotNeedsApprovalCard {
               .constraintSize({ maxHeight: 260 })
               .align(Alignment.Top)
               .scrollBar(BarState.Auto);
+            } else if (this.currentAsk()!.botTargetAccess?.unregisterProjectOnly === true) {
+              Text(botRemovalTitle(this.lang))
+                .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.approvalPalette().ink);
+              Scroll() {
+                Text(botRemovalDetails(this.currentAsk()!.botTargetAccess!, this.lang))
+                  .fontSize(scaledFont(12, this.store.textSizeIndex))
+                  .fontColor(this.approvalPalette().ink2)
+                  .width('100%');
+              }
+              .width('100%')
+              .constraintSize({ maxHeight: 260 });
             } else if (this.currentAsk()!.headline.length > 0) {
               Text(wordedText(this.currentAsk()!.headlineMessage, this.currentAsk()!.headline, this.lang))
                 .fontSize(scaledFont(13.5, this.store.textSizeIndex))
@@ -797,6 +811,19 @@ export struct BotWorkApprovalDock {
               .constraintSize({ maxHeight: 260 })
               .align(Alignment.Top)
               .scrollBar(BarState.Auto);
+            } else if (this.currentAsk()!.botTargetAccess?.unregisterProjectOnly === true) {
+              Text(botRemovalTitle(this.lang))
+                .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.approvalPalette().ink);
+              Scroll() {
+                Text(botRemovalDetails(this.currentAsk()!.botTargetAccess!, this.lang))
+                  .fontSize(scaledFont(12, this.store.textSizeIndex))
+                  .fontColor(this.approvalPalette().ink2)
+                  .width('100%');
+              }
+              .width('100%')
+              .constraintSize({ maxHeight: 260 });
             } else if (this.currentAsk()!.headline.length > 0) {
               Text(wordedText(this.currentAsk()!.headlineMessage, this.currentAsk()!.headline, this.lang))
                 .fontSize(scaledFont(13.5, this.store.textSizeIndex))

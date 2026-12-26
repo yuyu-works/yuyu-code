@@ -5,7 +5,7 @@ const INTERACTIVE_ACTIONS = new Set<string>([
   'permissions.respond', 'tasks.review', 'workflows.approve', 'updates.confirm',
   'bots.channelGroupAnswer', 'bots.channelReplyAnswer', 'bots.deliveryAction',
   'bots.channelGroupRemove', 'bots.webhookRemove', 'bots.workspaceClean', 'bots.resetMain',
-  'bots.detachSession', 'bots.moveHome', 'bots.setChatLevel', 'bots.create', 'bots.update',
+  'bots.detachSession', 'bots.moveHome', 'bots.setChatLevel', 'bots.create', 'bots.update', 'bots.setPersonal',
   'routines.create', 'routines.update', 'artifacts.consent', 'artifacts.restoreVersion',
   'host.submitReport', 'diagnostics.clearVerbose', 'bots.channelOwnerUnbind',
   'devices.forget', 'settings.update', 'market.acceptMcpTools', 'market.bundleCommit',

@@ -47,6 +47,7 @@ export struct UsageBarChart {
   @Prop @Watch('redraw') palette: ThemePalette;
   @Prop @Watch('redraw') selected: number = -1;
   @Prop @Watch('redraw') kind: UsageKind = 'tokens';
+  @Prop @Watch('redraw') dollar: string = '$';
   @Prop @Watch('redraw') unit: UsageTrendUnit = 'day';
   @Prop @Watch('redraw') language: string = 'en';
   @Prop @Watch('redraw') timeOfDay: boolean = false;
@@ -83,7 +84,7 @@ export struct UsageBarChart {
       ctx.beginPath(); ctx.moveTo(left, y); ctx.lineTo(width, y); ctx.stroke();
       ctx.fillStyle = this.palette.ink3;
       const value = top * (1 - line / 2);
-      ctx.fillText(value === 0 ? '0' : UsageFormat.axisValue(value, this.kind, this.language), left - 6, y, left - 8);
+      ctx.fillText(value === 0 ? '0' : UsageFormat.axisValue(value, this.kind, this.language, this.dollar), left - 6, y, left - 8);
     }
     const step = plotWidth / Math.max(1, this.bars.length);
     const peak = values.indexOf(most);

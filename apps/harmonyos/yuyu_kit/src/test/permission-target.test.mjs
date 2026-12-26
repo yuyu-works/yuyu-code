@@ -220,6 +220,20 @@ test('an MCP call shows its tool and its input, also when it is filed under comm
   for (const step of [boxAllowStep(sized, true, true), dockAllowStep(sized, 'line', true, true)]) assert.equal(step, 'never');
 });
 
+test('Bot approval notes prefer the permission reason and fall back to the work request', () => {
+  const reason = (inner, outer) => {
+    const { permission } = parseBotWorkRequestEntry({
+      id: 'w1', workSessionId: 's1', toolTitle: WORDS, toolKind: 'execute', rawInput: COMMAND,
+      reason: outer, permission: { requestId: 'r1', reason: inner, options: OPTIONS },
+    });
+    return permissionNotes(permission, permissionTarget(permission)).reason;
+  };
+  assert.equal(reason('Check the build', 'Run a check'), 'Check the build');
+  assert.equal(reason('  ', 'Run a check'), 'Run a check');
+  assert.equal(reason(undefined, 'Run a check'), 'Run a check');
+  assert.equal(reason(undefined, undefined), '');
+});
+
 test('an Edit bot_work_request keeps rawInput with new_string as detail and blocks one-line/notice allow', () => {
   const payload = JSON.stringify({
     file_path: '/Users/me/.zshrc',

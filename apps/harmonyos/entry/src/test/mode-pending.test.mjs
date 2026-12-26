@@ -4,7 +4,7 @@ import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { controls, load } from '../../../yuyu_kit/src/test/ets-page.mjs';
-import { fullAccessVerifyPrompt } from '../main/ets/yuyu/YuyuNewBotText.ts';
+import * as accessText from '../main/ets/yuyu/YuyuNewBotText.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import { isSessionPending, pendingAskReadKey } from '../main/ets/state/RequestStore.ts';
 import {
@@ -602,7 +602,7 @@ function gate() {
 
 function modePage(name, lock, props = {}, parts = {}) {
   const deps = {
-    ...kit, fullAccessVerifyPrompt, securityLock: lock, scaledFont: (size) => size,
+    ...kit, ...accessText, securityLock: lock, scaledFont: (size) => size,
     sessionStrings: () => ({}), botV2Strings: () => ({}), grantLevelShort: (level) => level,
     ...parts,
   };
@@ -666,10 +666,11 @@ for (const kind of ['resource level', 'default chat level', 'added resource']) {
   test('Bot settings verify a new Full access ' + kind + ' before updating', async () => {
     const lock = gate();
     const sent = [];
-    const bot = { id: 'bot', chatLevel: 'read', grants: [{ ...folder, level: 'read' }] };
+    const bot = { id: 'bot', name: 'Helper', chatLevel: 'read', grants: [{ ...folder, level: 'read' }] };
     const page = modePage('BotSettingsPage', lock, {
       store: {
         isHostConnected: () => true, botById: () => bot, agentNameForHost: () => '',
+        hostById: () => ({ name: 'Mac' }), hostConnectionGeneration: () => 1,
         updateBot: async (...args) => sent.push(args),
       },
       SectionHeading() {}, AgentMenu() {}, modelChoices: () => [], effortChoices: () => [],
@@ -1182,4 +1183,114 @@ test('an unread answer can resume on the same client only while its choice is cu
   app.permission.resolvedOptionId = 'deny';
   assert.equal(guard(true), false);
   assert.equal(app.prompts.length, 1);
+});
+
+test('Bot settings require explicit consent and verification for new or upgraded SSH execution only', async () => {
+  for (const adding of [true, false]) {
+    const lock = gate();
+    const sent = [];
+    const dialogs = [];
+    const grant = { kind: 'ssh', serverId: 'srv', level: 'read' };
+    const server = { id: 'srv', name: 'Runner', alias: 'box', username: 'bot', host: 'runner.test', port: 2200 };
+    const bot = { id: 'bot', name: 'Helper', grants: adding ? [] : [grant] };
+    const page = modePage('BotSettingsPage', lock, {
+      store: {
+        isHostConnected: () => true, botById: () => bot, hostById: () => ({ name: 'Home Mac' }),
+        sshServersForHost: () => [server], getSshVault: async () => ({ enabled: true, servers: [server] }),
+        hostConnectionGeneration: () => 1,
+        updateBot: async (...args) => sent.push(args),
+      },
+      getUIContext: () => ({ showAlertDialog: (dialog) => dialogs.push(dialog) }),
+    });
+    const pick = () => adding ? page.addGrants(bot, [{ ...grant, level: 'exec' }]) :
+      page.updateGrantSshLevel(bot, grant, 'exec');
+    pick();
+    assert.equal(dialogs.length, 1);
+    assert.equal(lock.prompts, 0);
+    assert.match(dialogs[0].message, /Helper.*Home Mac.*Runner.*bot@runner.test:2200/s);
+    dialogs.shift().cancel();
+    assert.equal(sent.length, 0);
+    pick();
+    dialogs.shift().secondaryButton.action();
+    await setImmediate();
+    assert.equal(lock.prompts, 1);
+    assert.equal(sent.length, 0);
+    lock.verified = true;
+    pick();
+    server.host = 'moved.test';
+    dialogs.shift().secondaryButton.action();
+    await setImmediate();
+    assert.equal(sent.length, 0);
+    pick();
+    dialogs.shift().secondaryButton.action();
+    await setImmediate();
+    assert.equal(sent.length, 1);
+    const current = sent[0][3];
+    assert.equal(current(), true);
+    server.port = 22;
+    assert.equal(current(), false);
+    bot.grants = sent[0][2].grants;
+    assert.equal(bot.grants[0].level, 'exec');
+    await page.patchBot({ grants: bot.grants, chatLevel: 'read' });
+    assert.equal(dialogs.length, 0);
+    assert.equal(lock.prompts, 2);
+  }
+});
+
+test('queued removals and downgrades cannot restore a different revoked grant', async () => {
+  for (const remove of [false, true]) {
+    const lock = gate();
+    const grants = ['one', 'two'].map(serverId => ({ kind: 'ssh', serverId, level: 'exec' }));
+    const bot = { id: 'bot', name: 'Helper', grants };
+    let current;
+    const page = modePage('BotSettingsPage', lock, {
+      store: {
+        isHostConnected: () => true, botById: () => bot, hostById: () => ({ name: 'Home' }),
+        hostConnectionGeneration: () => 1,
+        updateBot: async (_host, _id, _change, guard) => { current = guard; },
+      },
+    });
+    await page.patchBot({ grants: remove ? [grants[0]] : [grants[0], { ...grants[1], level: 'read' }] });
+    assert.equal(lock.prompts, 0);
+    assert.equal(current(), true);
+    bot.grants = [{ ...grants[0], level: 'read' }, grants[1]];
+    assert.equal(current(), false);
+  }
+});
+
+test('confirming a Bot proposal directly verifies Allow for write and SSH execution', async () => {
+  for (const grant of [ { ...folder, level: 'write' }, { kind: 'ssh', serverId: 'ops', level: 'exec' } ]) {
+    const lock = gate();
+    lock.enabled = false;
+    lock.verifySensitiveAction = async () => { lock.prompts++; return lock.verified ? 'success' : 'canceled'; };
+    const { store, calls } = openApp(new Map(), {
+      securityLock: lock,
+      notificationController: { snapshot: () => ({ prefs: { requireAuthBeforeAllow: true } }) },
+    });
+    const entry = { id: 'e', kind: 'bot_change', botChange: { id: 'e', action: 'create', bot: { grants: [grant] } } };
+    store.installThread('h1/s', { sessionId: 'h1/s', status: 'ready', entries: [entry] });
+    await assert.rejects(store.answerBotChange('h1/s', 'e', 'confirm'));
+    assert.equal(lock.prompts, 1);
+    assert.equal(calls.length, 0);
+    lock.verified = true;
+    await store.answerBotChange('h1/s', 'e', 'confirm');
+    assert.equal(lock.prompts, 2);
+    assert.equal(calls.length, 1);
+  }
+});
+
+test('neither a saved grant button nor a quick answer can confirm sidebar removal', async () => {
+  const { store, calls } = openApp();
+  const id = 'h1/s';
+  const botTargetAccess = { id: 'e', unregisterProjectOnly: true, requestedProjectPath: '/work/a' };
+  const entry = { id: 'e', kind: 'bot_target_access', botTargetAccess };
+  store.installThread(id, { sessionId: id, status: 'ready', entries: [entry] });
+  const ask = { kind: entry.kind, requestId: 'e', fullSessionId: id, botTargetAccess };
+  await assert.rejects(store.answerBotTargetAccess(id, 'e', 'allow_once'));
+  await assert.rejects(store.answerBotTargetAccess(id, 'e', 'allow_permanent'));
+  await assert.rejects(store.answerPendingBotAsk(ask, true));
+  assert.equal(calls.length, 0);
+  await store.answerPendingBotAsk(ask, false);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].params.decision, 'decline');
 });

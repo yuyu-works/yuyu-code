@@ -1,7 +1,7 @@
 import type { ThemePalette } from '../theme/Palette';
 import { scaledFont } from '../theme/Typography';
 import { emptyParts, partsTotal } from '../state/UsageTypes';
-import type { DayRange, UsageMetric, UsagePage, UsageScope } from '../state/UsageTypes';
+import type { DayRange, UsageCurrency, UsageMetric, UsagePage, UsageScope } from '../state/UsageTypes';
 import { UsageBarChart, UsageDonut, UsageHeatmap, usageChartColors } from './UsageCharts';
 import { UsageFormat, usageText } from './UsageFormat';
 import { YuyuIcon } from './YuyuIcon';
@@ -126,6 +126,7 @@ export struct UsageDashboard {
   @State private clockValues: number[] = [];
   @State private clockBars: UsageTrendBar[] = [];
   @State private rows: UsageBreakdownRow[] = [];
+  @State private currencySymbols: Map<string, string> = new Map();
   private groups: UsageGrouping[] = ['agent', 'model', 'project'];
   private selectionRange: DayRange | null = null;
   private selectionMetric: UsageMetric = 'tokens';
@@ -160,6 +161,18 @@ export struct UsageDashboard {
       agents.set('clock', value);
       return { from: hour, to: hour + 1, total: value, parts: emptyParts(), byAgent: agents };
     });
+    const codes: string[] = [];
+    if (this.metric === 'cost' && this.facts.priced) codes.push('USD');
+    for (const item of this.facts.parts.currencies ?? []) {
+      if (item.cost !== null) codes.push(item.currency);
+    }
+    for (const bar of this.trend.bars) {
+      if (bar.parts.currencies === undefined && bar.parts.cost !== null) codes.push('USD');
+      for (const item of bar.parts.currencies ?? []) {
+        if (item.cost !== null) codes.push(item.currency);
+      }
+    }
+    this.currencySymbols = UsageFormat.qualifiedSymbols(codes);
     this.refreshBreakdown(filtersChanged);
     if (filtersChanged || !this.trend.bars.some((bar: UsageTrendBar): boolean => bar.from === this.selected && bar.total > 0)) {
       this.selected = -1;
@@ -184,9 +197,15 @@ export struct UsageDashboard {
   private text(english: string, chinese: string): string { return usageText(this.language, english, chinese); }
   private kind(): UsageKind { return usageKind(this.metric, this.page.scope); }
   private rangeName(): string { return this.rangeLabel || UsageFormat.range(this.page.range, this.language); }
-  private amount(value: number): string { return UsageFormat.value(value, this.kind(), this.language); }
+  private dollarSign(): string { return this.currencySymbols.get('USD') ?? '$'; }
+  private amount(value: number): string {
+    return UsageFormat.value(value, this.kind(), this.language, this.dollarSign());
+  }
+  private billed(currencies: UsageCurrency[]): string {
+    return UsageFormat.costs(currencies, this.currencySymbols, this.language);
+  }
   private figure(value: number): string {
-    return this.metric === 'cost' ? UsageFormat.usd(value) : UsageFormat.figure(value, this.language);
+    return this.metric === 'cost' ? UsageFormat.usd(value, this.dollarSign()) : UsageFormat.figure(value, this.language);
   }
   private order(): string[] { return this.agentOrder.length > 0 ? this.agentOrder : this.page.summary.agents; }
   private series(): string[] { return usageSeries(this.trend.bars, this.order()); }
@@ -217,7 +236,9 @@ export struct UsageDashboard {
     const parts = bar.parts;
     const requests = this.page.scope === 'kettu' ? parts.turns : parts.requests;
     const requestKind: UsageKind = this.page.scope === 'kettu' ? 'turns' : 'requests';
-    const cost = parts.cost === null ? '' : ` · ${UsageFormat.usd(parts.cost)}`;
+    const billed = this.billed(parts.currencies ?? []);
+    const estimate = parts.cost === null ? '' : UsageFormat.usd(parts.cost, this.dollarSign());
+    const cost = billed || estimate ? ` · ${billed || estimate}` : '';
     return `${label} · ${UsageFormat.figure(partsTotal(parts),
       this.language)} ${this.text('tokens', 'Token')}${cost} · ${UsageFormat.whole(requests, this.language)} ${UsageFormat.metric(requestKind, this.language)}`;
   }
@@ -315,6 +336,11 @@ export struct UsageDashboard {
             this.text('per active hour', '/ 活跃小时') : this.text('per active day', '/ 活跃日')}`,
           palette: this.palette, textSizeIndex: this.textSizeIndex }).layoutWeight(1);
       }.width('100%').margin({ top: 14 });
+      if (this.facts.parts.currencies !== undefined && this.billed(this.facts.parts.currencies).length > 0) {
+        Text(this.billed(this.facts.parts.currencies))
+          .fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink2)
+          .width('100%').margin({ top: 10 });
+      }
       Divider().strokeWidth(0.5).color(this.palette.line).margin({ top: 14, bottom: 12 });
       UsageCardHeader({ title: this.text('Token composition', 'Token 构成'), note: this.facts.parts.cacheRead > 0 ?
         this.text(`${UsageFormat.share(this.facts.parts.cacheRead / Math.max(1, this.facts.tokens))} read from prompt cache`,
@@ -387,7 +413,7 @@ export struct UsageDashboard {
       }
       UsageBarChart({ bars: this.trend.bars, series: this.shownSeries(),
         colors: this.shownSeries().map((id: string): string => this.agentColor(id)), palette: this.palette,
-        selected: this.selected, kind: this.kind(), unit: this.trend.unit, language: this.language, now: Date.now(),
+        selected: this.selected, kind: this.kind(), dollar: this.dollarSign(), unit: this.trend.unit, language: this.language, now: Date.now(),
         onSelect: (from: number): void => { this.selected = from; } });
       GridRow({ columns: this.textSizeIndex > 3 ? 1 : 2, gutter: { x: 14, y: 6 } }) {
         ForEach(this.series(), (id: string) => {
@@ -500,7 +526,7 @@ export struct UsageDashboard {
             .fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink).width('100%').textAlign(TextAlign.Start);
         }
         UsageBarChart({ bars: this.clockBars, series: ['clock'], colors: [this.palette.attDot], palette: this.palette,
-          timeOfDay: true, busyFrom: usageBusiestHours(this.clockValues)?.from ?? -1, kind: this.kind(), language: this.language,
+          timeOfDay: true, busyFrom: usageBusiestHours(this.clockValues)?.from ?? -1, kind: this.kind(), dollar: this.dollarSign(), language: this.language,
           selected: this.selectedHour, onSelect: (hour: number): void => { this.selectedHour = hour; } });
         Text(this.busyCaption()).fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink2).width('100%').textAlign(TextAlign.Start);
       } else { this.nothing(); }
