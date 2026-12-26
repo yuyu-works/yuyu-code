@@ -128,6 +128,7 @@ import { agentAccountLabel } from '../components/LimitReachedNotice';
 import { NoticeCard } from '../components/NoticeCard';
 import { SwitchAgentRetrySheet } from '../components/SwitchAgentRetrySheet';
 import { WorktreeGoneBar, WorktreeGoneNote } from '../components/WorktreeGoneBar';
+import { WorktreeSetupCard } from '../components/WorktreeSetupCard';
 import { flattenPluginSources } from '../components/MentionList';
 import type { PluginMentionGroupResult } from '../components/MentionList';
 import { OutlineScrubber } from '../components/OutlineScrubber';
@@ -2564,6 +2565,15 @@ export struct SessionDetailPage {
                   startedAt: this.store.activeThread.startedAt ?? 0, tokens: this.store.activeThread.tokensUsed ?? 0,
                   palette: this.palette, language: this.strings.language, textSizeIndex: this.store.textSizeIndex,
                   reduceMotion: this.store.reduceMotion,
+                });
+              }
+              if (!this.hideComposer && !this.isBotWorkSession() && !this.isSubAgentSession() &&
+                this.store.activeSummary?.id === this.sessionId && this.store.activeSummary.archivedAt === undefined &&
+                (this.store.activeSummary.worktree?.state === 'creating' || this.store.activeSummary.worktree?.state === 'setup' ||
+                  this.store.activeSummary.worktree?.state === 'setup-failed')) {
+                WorktreeSetupCard({
+                  store: this.store, sessionId: this.sessionId, palette: this.palette,
+                  lang: this.strings.language, textSizeIndex: this.store.textSizeIndex,
                 });
               }
               if (this.swarmThreadMemberApprovals().length > 0) {

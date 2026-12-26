@@ -1,15 +1,5 @@
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import {
-  Fragment,
-  memo,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type DragEvent,
-} from 'react'
-import {
-  ArrowRight01Icon,
   Cancel01Icon,
   CheckmarkCircle02Icon,
   ComputerIcon,
@@ -30,6 +20,7 @@ import {
   type FileAccessCopiedFile,
   type FileAccessOutcome,
 } from '@shared/file-access'
+import { markHidden } from '@shared/hidden-text'
 import type { FileAccessEntry as FileAccessEntryModel, ThreadState } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ApprovalCard } from '@renderer/components/affect/approval-card'
@@ -51,6 +42,9 @@ import { rowGlide } from '@renderer/lib/row-glide'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { observeOverviewAnswer, useOverviewAnswerObserver } from './answer-observer'
 import { revealWaiting } from './helpers'
+import { hasMarkedHidden } from './approval-text'
+import { HiddenTextNotice } from './tool-parts'
+import { RequestFoldsContext, useCardRequestFolds, useRegisterRequestFold } from './request-folds'
 import '@renderer/styles/file-access.css'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 
@@ -273,23 +267,20 @@ function FileRow({ rawPath, homeDir }: { rawPath: string; homeDir: string }) {
     ? t('fileAccess.location.appData', { app: info.appName })
     : categoryLabel
   return (
-    <div className="fa-file" title={info.path}>
+    <div className="fa-file" title={markHidden(info.path)}>
       <span className="fa-file__icon" aria-hidden>
         <Icon icon={info.isDirectory ? Folder01Icon : File01Icon} size={18} />
       </span>
       <span className="fa-file__text">
-        <b>{info.name}</b>
+        <b>{markHidden(info.name)}</b>
         <small>
-          <span>{locationHead}</span>
-          {info.crumbs.length > 0 && (
+          <span>{markHidden(locationHead)}</span>
+          {info.path && (
             <>
               <span className="fa-file__sep">·</span>
-              {info.crumbs.map((crumb, idx) => (
-                <Fragment key={`${crumb}-${idx}`}>
-                  {idx > 0 && <Icon icon={ArrowRight01Icon} size={10} />}
-                  <span>{crumb}</span>
-                </Fragment>
-              ))}
+              <span className="fa-file__path" dir="ltr">
+                {markHidden(info.path)}
+              </span>
             </>
           )}
         </small>
@@ -422,11 +413,21 @@ export const FileAccessEntry = memo(function FileAccessEntry({
   const [picked, setPicked] = useState<ChoiceOption>('fda')
   const [openedSettings, setOpenedSettings] = useState(false)
   const [fallbackExpanded, setFallbackExpanded] = useState(false)
+  const [pathsExpanded, setPathsExpanded] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const card = useRef<HTMLDivElement>(null)
+  const filesRef = useRef<HTMLDivElement>(null)
+  const folds = useCardRequestFolds()
   const blurredSinceOpen = useRef(false)
   const overviewAnswer = useOverviewAnswerObserver()
+  const totalPaths = entry?.paths.length ?? 0
+  const hasCollapsedPaths = phase === 'choice' && !pathsExpanded && totalPaths > 3
+  useRegisterRequestFold(Boolean(entry) && hasCollapsedPaths, () => setPathsExpanded(true), {
+    folds,
+    element: () => filesRef.current,
+    contentKey: entry?.paths.join('\0'),
+  })
 
   const waitingTool = entry?.source === 'tool' && entry.outcome === null
   const activeFallbackFda =
@@ -683,13 +684,14 @@ export const FileAccessEntry = memo(function FileAccessEntry({
   }
 
   // Choice / Step 1 / Step 2 card (F1, F2, F3, F4, F10, F11)
-  const visiblePaths = entry.paths.slice(0, 3)
+  const visiblePaths = pathsExpanded ? entry.paths : entry.paths.slice(0, 3)
   const overflowCount = Math.max(0, entry.paths.length - visiblePaths.length)
   const effectivePicked: ChoiceOption = allowSingleFile ? picked : 'fda'
   const isQuiet = entry.source === 'fallback'
 
   const onContinue = () => {
     if (pageIsKept(sessionId)) return
+    if (folds.interceptAllow(true)) return
     if (phase === 'choice') {
       if (!here) return
       if (effectivePicked === 'single' && allowSingleFile) {
@@ -719,12 +721,22 @@ export const FileAccessEntry = memo(function FileAccessEntry({
   const preview =
     phase === 'choice' ? (
       <div className="fa-body">
-        <div className="fa-files">
+        {hasMarkedHidden(...entry.paths) && <HiddenTextNotice />}
+        <div ref={filesRef} className="fa-files">
           {visiblePaths.map((p) => (
             <FileRow key={p} rawPath={p} homeDir={homeDir} />
           ))}
-          {overflowCount > 0 && (
-            <p className="fa-file__more">{t('fileAccess.morePaths', { count: overflowCount })}</p>
+          {entry.paths.length > 3 && (
+            <button
+              type="button"
+              aria-expanded={pathsExpanded}
+              onClick={() => setPathsExpanded((prev) => !prev)}
+              className="fa-file__more w-fit cursor-pointer text-left hover:text-primary"
+            >
+              {pathsExpanded
+                ? t('clamp.less')
+                : t('fileAccess.morePaths', { count: overflowCount })}
+            </button>
           )}
         </div>
         <p className="fa-why">
@@ -841,29 +853,31 @@ export const FileAccessEntry = memo(function FileAccessEntry({
       className={cn('min-w-0', animation)}
     >
       <ProtectedSurface surface="permission" scope="thread" elevated>
-        <div data-elsewhere={here ? undefined : ''}>
-          <ApprovalCard
-            className={cn('ks-setup fa-card', isQuiet && 'fa-card--quiet')}
-            title={cardTitle(t, entry, agentName)}
-            icon={<Icon icon={FileLockedIcon} size={15} />}
-            badge={isQuiet ? undefined : <WaitingTag />}
-            approveLabel={approveLabel}
-            denyLabel={denyLabel}
-            allowAlways={false}
-            actionsDisabled={kept}
-            shortcuts
-            status="pending"
-            approveDisabled={!here || busy || kept}
-            onApprove={() => onContinue()}
-            onDeny={() => void decline()}
-            preview={preview}
-          />
-          {error && (
-            <p role="alert" className="ks-card-error">
-              {error}
-            </p>
-          )}
-        </div>
+        <RequestFoldsContext value={folds}>
+          <div data-elsewhere={here ? undefined : ''}>
+            <ApprovalCard
+              className={cn('ks-setup fa-card', isQuiet && 'fa-card--quiet')}
+              title={cardTitle(t, entry, agentName)}
+              icon={<Icon icon={FileLockedIcon} size={15} />}
+              badge={isQuiet ? undefined : <WaitingTag />}
+              approveLabel={approveLabel}
+              denyLabel={denyLabel}
+              allowAlways={false}
+              actionsDisabled={kept}
+              shortcuts
+              status="pending"
+              approveDisabled={!here || busy || kept}
+              onApprove={() => onContinue()}
+              onDeny={() => void decline()}
+              preview={preview}
+            />
+            {error && (
+              <p role="alert" className="ks-card-error">
+                {error}
+              </p>
+            )}
+          </div>
+        </RequestFoldsContext>
       </ProtectedSurface>
     </div>
   )

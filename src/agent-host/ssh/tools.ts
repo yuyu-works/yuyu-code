@@ -1068,8 +1068,9 @@ export class SshTools {
         username: s.username,
         port: s.port,
         fingerprintVerified:
-          Boolean(s.hostKey) ||
-          (serverSignInMode(s) === 'ssh_config' && s.lastCheck?.status === 'ready'),
+          s.lastCheck?.errorCode !== 'known_hosts_unreadable' &&
+          (Boolean(s.hostKey) ||
+            (serverSignInMode(s) === 'ssh_config' && s.lastCheck?.status === 'ready')),
         activeLease: lease
           ? { leaseId: lease.id, level: lease.level, expiresAt: lease.expiresAt }
           : null,

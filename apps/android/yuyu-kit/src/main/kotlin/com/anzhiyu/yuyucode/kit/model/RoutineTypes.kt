@@ -575,36 +575,43 @@ data class Cron(
         private fun parseValue(raw: String, spec: Spec): Int {
             spec.names?.get(raw.lowercase())?.let { return it }
             if (raw.isEmpty() || !raw.all { it in '0'..'9' }) throw badTerm(raw, spec)
-            val value = raw.toIntOrNull() ?: throw badTerm(raw, spec)
-            if (value !in spec.min..spec.max) {
+            // Any all-digit literal overflowing Int exceeds spec.max and reports Range, matching desktop.
+            val value = raw.toIntOrNull()
+            if (value == null || value !in spec.min..spec.max) {
                 throw ScheduleProblem(ScheduleProblem.Reason.Range("\"$raw\"", spec.min, spec.max), spec.field)
             }
             return value
         }
 
         private fun rangeValues(from: Int, to: Int, step: Int): List<Int> {
-            if (from > to) return emptyList()
+            if (from > to || step < 1) return emptyList()
             val out = ArrayList<Int>()
-            var cur = from
-            while (cur <= to) {
-                out.add(cur)
-                cur += step
+            var cur = from.toLong()
+            val limit = to.toLong()
+            val stride = step.toLong()
+            while (cur <= limit) {
+                out.add(cur.toInt())
+                cur += stride
             }
             return out
+        }
+
+        private fun parseStep(rawStep: String, term: String, spec: Spec): Int {
+            if (rawStep.isEmpty() || !rawStep.all { it in '0'..'9' } || rawStep.all { it == '0' }) {
+                throw badTerm(term, spec)
+            }
+            // Any step >= (max - min + 1) visits only `from`, matching desktop's JS Number arithmetic
+            // while preventing 32-bit integer overflow in range stepping.
+            val maxEffectiveStep = spec.max - spec.min + 1
+            val parsed = rawStep.toIntOrNull()
+            return if (parsed == null || parsed > maxEffectiveStep) maxEffectiveStep else parsed
         }
 
         private fun parseTerm(term: String, spec: Spec): List<Int> {
             val parts = term.split('/')
             if (parts.size > 2) throw badTerm(term, spec)
             val body = parts[0]
-            var step = 1
-            if (parts.size == 2) {
-                val s = parts[1]
-                if (s.isEmpty() || !s.all { it in '0'..'9' }) throw badTerm(term, spec)
-                val n = s.toIntOrNull() ?: throw badTerm(term, spec)
-                if (n < 1) throw badTerm(term, spec)
-                step = n
-            }
+            val step = if (parts.size == 2) parseStep(parts[1], term, spec) else 1
             if (body == "*") return rangeValues(spec.min, spec.max, step)
             val range = body.split('-')
             if (range.size > 2) throw badTerm(term, spec)
@@ -641,6 +648,7 @@ data class Cron(
                     )
                 }
                 for (v in parseTerm(item, spec)) {
+                    require(v in spec.min..spec.max) { "Cron value $v out of bounds ${spec.min}..${spec.max}" }
                     found.add(if (spec.field == ScheduleField.DAY_OF_WEEK && v == 7) 0 else v)
                 }
             }
