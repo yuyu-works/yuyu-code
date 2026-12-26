@@ -1,59 +1,56 @@
 import SwiftUI
+import UIKit
 
 extension Animation {
   static let homeFold = Animation.spring(response: 0.29, dampingFraction: 0.96).logicallyComplete(after: 0.38)
 }
 
-/// Track only headings crossing the pinned section header. Scrolling does not invalidate Home
-/// or cause a new snapshot of any computer.
+/// The tail is on screen when tapped, even if List has recycled the heading above it.
+/// Each preview item occupies one list cell, including a whole family or a pile of Bot work.
 @MainActor
 final class HomeFoldMotion {
-  struct Heading: Hashable { let key: String }
+  weak var anchor: UIView?
 
-  var proxy: ScrollViewProxy?
-  var visible = Set<String>()
-  private var revision = 0
+  func revealHeading(rows: Int, reduceMotion: Bool) {
+    var ancestor = anchor?.superview
+    while let view = ancestor, !(view is UICollectionViewCell) { ancestor = view.superview }
+    guard let cell = ancestor as? UICollectionViewCell else { return }
+    while let view = ancestor, !(view is UICollectionView) { ancestor = view.superview }
+    guard let list = ancestor as? UICollectionView, list.window != nil,
+      let tail = list.indexPath(for: cell), tail.item > rows
+    else { return }
 
-  func change(
-    heading: String? = nil, reduceMotion: Bool, update: @escaping @MainActor () -> Void
-  ) {
-    revision += 1
-    let current = revision
-    let apply = {
-      guard current == self.revision else { return }
-      var transaction = Transaction(animation: reduceMotion ? nil : .homeFold)
-      transaction.disablesAnimations = reduceMotion
-      withTransaction(transaction, update)
+    let title = IndexPath(item: tail.item - rows - 1, section: tail.section)
+    guard let frame = list.layoutAttributesForItem(at: title)?.frame else { return }
+    let header = list.collectionViewLayout.layoutAttributesForElements(in: list.bounds)?.first {
+      $0.representedElementCategory == .supplementaryView && $0.indexPath.section == tail.section
+        && $0.frame.minY < cell.frame.minY
     }
-    guard let heading, !visible.contains(heading), let proxy else {
-      apply()
-      return
-    }
-    // The trailing control may be a screenful below its title. Locate it before changing row
-    // heights, while the scroll target still has its original position.
+    let inset = list.adjustedContentInset.top
+    let target = max(-inset, frame.minY - inset - (header?.frame.height ?? 0))
+    guard target < list.contentOffset.y - 0.5 else { return }
+
+    // Set the final scroll position before List removes any rows. Use the same spring as
+    // the fold so the rows below the tail travel just the net distance in one movement.
+    let position = CGPoint(x: list.contentOffset.x, y: target)
     if reduceMotion {
-      proxy.scrollTo(Heading(key: heading), anchor: .top)
-      apply()
+      list.setContentOffset(position, animated: false)
     } else {
-      withAnimation(.easeOut(duration: 0.18)) {
-        proxy.scrollTo(Heading(key: heading), anchor: .top)
-      } completion: {
-        apply()
-      }
+      UIView.animate(.homeFold) { list.contentOffset = position }
     }
   }
 }
 
-extension View {
-  func homeHeading(_ key: String, motion: HomeFoldMotion) -> some View {
-    self.id(HomeFoldMotion.Heading(key: key))
-      .onGeometryChange(for: Bool.self) { geometry in
-        geometry.frame(in: .scrollView).minY >= 49
-      } action: { belowHeader in
-        if belowHeader { motion.visible.insert(key) } else { motion.visible.remove(key) }
-      }
-      .onDisappear { motion.visible.remove(key) }
+struct HomeTailAnchor: UIViewRepresentable {
+  let motion: HomeFoldMotion
+
+  func makeUIView(context: Context) -> UIView {
+    let view = UIView()
+    view.isUserInteractionEnabled = false
+    return view
   }
+
+  func updateUIView(_ view: UIView, context: Context) { motion.anchor = view }
 }
 
 /// The stack follows the rows below it, sliding into its own bounds from the title side. A

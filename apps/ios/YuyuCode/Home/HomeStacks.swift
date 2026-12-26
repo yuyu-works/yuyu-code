@@ -58,6 +58,13 @@ struct HomePreviewTail<Row: Identifiable & Equatable>: View where Row.ID == Stri
   let name: (Row) -> String
   let toggle: () -> Void
   let open: () -> Void
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State private var motion = HomeFoldMotion()
+
+  private func changeLength() {
+    motion.revealHeading(rows: preview.shown(shortened: shortened).count, reduceMotion: reduceMotion)
+    toggle()
+  }
 
   var body: some View {
     let stack = preview.stack(shortened: shortened)
@@ -67,10 +74,15 @@ struct HomePreviewTail<Row: Identifiable & Equatable>: View where Row.ID == Stri
       HomeCardStack(
         mark: .grid(marks), title: workOnly ? Text("\(dispatch.count) dispatched sessions", tableName: "Yuyu") : title,
         detail: detail(stack), dim: dim, shortened: shortened && preview.plan.canShorten,
-        toggle: preview.plan.canShorten ? toggle : nil, open: open
-      ).homeCardPile().homeCardInsets(bottom: 13).transition(HomeTailTransition()).zIndex(-1).homeListRow()
+        toggle: preview.plan.canShorten ? changeLength : nil, open: open
+      )
+      .homeCardPile().homeCardInsets(bottom: 13)
+      .background(HomeTailAnchor(motion: motion))
+      .transition(HomeTailTransition()).zIndex(-1).homeListRow()
     } else if preview.plan.canShorten {
-      HomeShowFewer(action: toggle).homeCardInsets(bottom: 0).transition(.identity).zIndex(-1).homeListRow()
+      HomeShowFewer(action: changeLength).homeCardInsets(bottom: 0)
+        .background(HomeTailAnchor(motion: motion))
+        .transition(.identity).zIndex(-1).homeListRow()
     }
   }
 

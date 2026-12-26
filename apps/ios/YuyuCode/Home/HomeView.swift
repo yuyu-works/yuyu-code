@@ -11,7 +11,6 @@ struct HomeView: View {
   @AppStorage(HomeDisplayStorageKeys.listMax) private var maximum = HomeListPlan.defaultMax
   @AppStorage(HomeDisplayStorageKeys.listShort) private var short = HomeListPlan.defaultShort
   @State private var runs = RunLines()
-  @State private var motion = HomeFoldMotion()
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
   @Environment(\.yuyuProtectedSurface) private var protectedSurface
@@ -60,11 +59,7 @@ struct HomeView: View {
       } else if app.hosts.isEmpty {
         HomeNoComputer()
       } else {
-        ScrollViewReader { proxy in
-          list(content, open: open)
-            .onAppear { motion.proxy = proxy }
-            .onDisappear { motion.proxy = nil }
-        }
+        list(content, open: open)
       }
     }
     .fadesInAfterSwitch()
@@ -417,7 +412,6 @@ struct HomeView: View {
         withAnimation(.snappy(duration: 0.2)) { botOrder = next }
         HomeBotOrder.send(next, shown: bots)
       }
-      .homeHeading(key, motion: motion)
       .homeListRow()
       if open {
         HomeBotChats(
@@ -434,9 +428,9 @@ struct HomeView: View {
   }
 
   private func fold(_ key: String, open: Bool, shortened: Bool? = nil) {
-    motion.change(heading: shortened == nil ? nil : key, reduceMotion: reduceMotion) {
-      app.folds.set(key: key, open: open, shortened: shortened)
-    }
+    var transaction = Transaction(animation: reduceMotion ? nil : .homeFold)
+    transaction.disablesAnimations = reduceMotion
+    withTransaction(transaction) { app.folds.set(key: key, open: open, shortened: shortened) }
   }
 
   @ViewBuilder private func projects(_ items: [HomeProject], open: [String: Bool], across: Bool) -> some View {
@@ -452,7 +446,6 @@ struct HomeView: View {
       .homeDrag(id: item.id, dragging: $dragging, enabled: movable(item, across: across)) { source in
         reorder(source, to: item, among: items, across: across)
       }
-      .homeHeading(item.foldKey, motion: motion)
       .homeListRow()
       if unfolded {
         let shortened = app.folds.isShortened(key: item.foldKey)
