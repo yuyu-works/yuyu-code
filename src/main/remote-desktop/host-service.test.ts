@@ -1610,6 +1610,26 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       ['key', 90],
     ])
 
+    // The config crossed before display confirmation and was discarded. Even an ack for
+    // an earlier packet arriving after the request cannot cancel this recovery.
+    emitPkt('config', 91, [0x01, 0x64, 0x00, 0x29, 0xff])
+    await ownerPort.rpc('remoteDesktop.requestKeyframe', { viewerId: opened.viewerId })
+    emitPkt('key', 92, [0x65, 0x92])
+    const lastPackets = () => frames().slice(-3)
+    expect(lastPackets().map((f) => [f.kind, f.seq])).toEqual([
+      ['config', 91],
+      ['config', 91],
+      ['key', 92],
+    ])
+    await ownerPort.rpc('remoteDesktop.requestKeyframe', { viewerId: opened.viewerId })
+    await ownerPort.rpc('remoteDesktop.ack', { viewerId: opened.viewerId, seq: 92 })
+    emitPkt('key', 93, [0x65, 0x93])
+    expect(lastPackets().map((f) => [f.kind, f.seq])).toEqual([
+      ['key', 92],
+      ['config', 91],
+      ['key', 93],
+    ])
+
     await service.dispose()
   })
 

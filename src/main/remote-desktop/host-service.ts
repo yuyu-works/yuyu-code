@@ -227,8 +227,8 @@ interface ViewerRecord {
   dataLaneNeedsConfig: boolean
   /** Latest `avcC` config packet cached for fallback replay before recovery keyframes. */
   lastConfigPacket: RemoteDesktopVideoPacket | null
-  /** True until the viewer acks a frame at or after `lastConfigPacket.seq`, or on keyframe request. */
-  needsConfigReplay: boolean
+  /** An explicit request survives a late ack for a config discarded before confirmation. */
+  needsConfigReplay: boolean | 'requested'
   /** Avoids emitting a duplicate `config` when the previous RPC packet was already `config`. */
   lastDeliveredWasConfig: boolean
   /** Start after the RPC reply or the standalone video lane acknowledgement. */
@@ -1706,7 +1706,7 @@ export class RemoteDesktopHostService {
         const record = asRecord(params)
         const viewerId = requireViewerId(record)
         const viewer = this.requireOwnedViewer(caller, viewerId)
-        viewer.needsConfigReplay = true
+        viewer.needsConfigReplay = 'requested'
         viewer.dataLaneNeedsConfig = true
         viewer.inFlightSeqs = []
         viewer.waitingForKeyframe = false
@@ -2834,7 +2834,11 @@ export class RemoteDesktopHostService {
 
     // Release acknowledged frames (cumulative up to `seq`).
     viewer.inFlightSeqs = viewer.inFlightSeqs.filter((s) => s > seq)
-    if (viewer.lastConfigPacket !== null && seq >= viewer.lastConfigPacket.seq) {
+    if (
+      viewer.needsConfigReplay === true &&
+      viewer.lastConfigPacket !== null &&
+      seq >= viewer.lastConfigPacket.seq
+    ) {
       viewer.needsConfigReplay = false
     }
   }
@@ -3212,9 +3216,10 @@ export class RemoteDesktopHostService {
       viewer.needsConfigReplay &&
       viewer.lastConfigPacket !== null &&
       viewer.lastConfigPacket.displayIndex === packet.displayIndex &&
-      !viewer.lastDeliveredWasConfig &&
-      packet.seq > viewer.lastConfigPacket.seq + 1
+      (viewer.needsConfigReplay === 'requested' ||
+        (!viewer.lastDeliveredWasConfig && packet.seq > viewer.lastConfigPacket.seq + 1))
     ) {
+      viewer.needsConfigReplay = true
       this.emitRpcVideoPacket(viewer, viewer.lastConfigPacket)
     }
     viewer.lastDeliveredWasConfig = false
