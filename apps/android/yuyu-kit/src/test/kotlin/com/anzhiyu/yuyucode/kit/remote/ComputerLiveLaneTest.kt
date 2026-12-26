@@ -210,7 +210,7 @@ class ComputerLiveLaneTest {
             val result = runCatching {
                 ClientDataLane.openComputerLive(
                     channel, viewerId,
-                    approveNode = if (mode == "after-decline") null else {
+                    approveNode = if (mode == "after-decline") null else { _ ->
                         prompts.incrementAndGet()
                         if (mode == "approval-timeout") {
                             try {
