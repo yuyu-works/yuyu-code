@@ -1253,6 +1253,7 @@ export struct MarketplaceAddFolderSheet {
                       text: this.bundleValues[inp.key] ?? '',
                       placeholder: inp.defaultValue.length > 0 ? inp.defaultValue : inp.key,
                     })
+                      .placeholderColor(this.palette.faint)
                       .type(inp.secret ? InputType.Password : InputType.Normal)
                       .height(40)
                       .borderRadius(12)

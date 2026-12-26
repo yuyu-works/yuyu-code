@@ -891,6 +891,7 @@ export struct BotMemoryView {
                   text: this.draftTitle,
                   placeholder: botV2Strings(this.lang).memoryTitlePlaceholder,
                 })
+                  .placeholderColor(this.palette.faint)
                   .fontSize(scaledFont(15, this.store.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.ink)
@@ -904,6 +905,7 @@ export struct BotMemoryView {
                   text: this.draftDescription,
                   placeholder: botV2Strings(this.lang).memoryDescPlaceholder,
                 })
+                  .placeholderColor(this.palette.faint)
                   .fontSize(scaledFont(14, this.store.textSizeIndex))
                   .fontColor(this.palette.ink)
                   .backgroundColor(this.palette.subtle)
@@ -916,6 +918,7 @@ export struct BotMemoryView {
                   text: this.draftBody,
                   placeholder: botV2Strings(this.lang).memoryBodyPlaceholder,
                 })
+                  .placeholderColor(this.palette.faint)
                   .fontSize(scaledFont(14, this.store.textSizeIndex))
                   .fontColor(this.palette.ink)
                   .backgroundColor(this.palette.subtle)

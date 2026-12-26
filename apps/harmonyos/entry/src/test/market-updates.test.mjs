@@ -9,8 +9,9 @@ import * as market from '../main/ets/state/MarketplaceProtocol.ts';
 import * as copy from '../main/ets/yuyu/YuyuMarketText.ts';
 
 const parts = {
-  ...kit, ...market, ...plugin, ...mcp, ...copy,
+  ...kit, ...market, ...plugin, ...mcp, ...copy, ...load('theme/MarketplaceStrings.ets'),
   marketplaceStrings: () => ({
+    catSkills: 'Skills', catPlugins: 'Plugins', harnessPluginsSection: 'From your agents', secCommunityTitle: 'Community',
     installedUpdatesCountOne: '1 update', installedUpdatesCountMany: '{n} updates',
     installedUpdatedToast: 'Updated', installedUpToDateToast: 'Up to date',
     installedUpdateFoundToast: 'Found {version}', installedUpdateCheckFailedToast: 'Check failed',
@@ -167,12 +168,13 @@ test('a missing check reply requires a fresh plugin list and propagates read fai
   await assert.rejects(store.checkHostPluginUpdates('h1'), /offline/);
 });
 
-function installedReplies(plugins) {
+function installedReplies(plugins, extra = {}) {
   const replies = {
     'settings.get': { marketplace: { skills: [skill], mcp: [] } },
     'mcp.status': { servers: [] }, 'market.discoverMcp': { servers: [] },
     'plugins.list': plugins, 'market.skills': { own: [] }, 'workflows.list': [],
     'market.ownPlugins': { plugins: [] }, 'themes.get': { installed: [] },
+    'market.communityInstalled': { standings: {} }, 'market.checkSkillUpdates': { updates: {} }, ...extra,
   };
   return async (_, method) => replies[method] ?? null;
 }
@@ -228,4 +230,147 @@ test('an older installed reply cannot replace a newer list in the cache', async 
   await page.loadInstalled();
   assert.equal(page.installedCountForCategory('plugin'), 1);
   assert.equal(page.installedState('plugin'), 'failed');
+});
+
+test('agent plugins can fail independently of verified plugin offers in both lists', async () => {
+  const { page, store } = listing([offer]);
+  store.requestHost = installedReplies([offer], { 'market.ownPlugins': null });
+  await page.loadInstalled();
+  const ids = () => page.updatableItems().map(item => item.id);
+  const shared = () => market.marketBatchUpdates(page.installedSummary, store.hostPlugins(), page.skillUpdates)
+    .map(item => item.id);
+  assert.deepEqual(ids(), ['auto']);
+  assert.deepEqual(shared(), ids());
+  assert.match(page.installedNotice(), /From your agents/);
+  const hostPlugins = store.hostPlugins;
+  store.hostPlugins = () => [plugin.parseInstalledPlugin({ ...offer, availableUpdate: { revision: 'r3' } })];
+  assert.deepEqual(ids(), []);
+  store.hostPlugins = hostPlugins;
+  store.requestHost = installedReplies(null);
+  await page.retryInstalled();
+  assert.deepEqual(ids(), []);
+  assert.deepEqual(shared(), []);
+  assert.doesNotMatch(page.installedNotice(), /From your agents/);
+});
+
+const catalog = { ...skill, id: 'repo:example', source: 'catalog', on: true };
+const updated = { current: '1', latest: '2', hasUpdate: true };
+const checked = { updates: { [catalog.id]: updated } };
+const community = { standings: { skill: { state: 'listed', current: '2' } } };
+
+test('a failed skill check retains the last offer for display only until retry', async () => {
+  const { page, store } = listing();
+  const load = async check => {
+    store.requestHost = installedReplies([], {
+      'settings.get': { marketplace: { skills: [catalog], mcp: [] } },
+      'market.checkSkillUpdates': check,
+    });
+    await page.retryInstalled();
+  };
+  await load(checked);
+  assert.deepEqual(page.updatableItems().map(item => item.id), [catalog.id]);
+  for (const failure of [null, { updates: [] }, { updates: { [catalog.id]: { hasUpdate: false, error: 'timeout' } } }]) {
+    await load(failure);
+    assert.equal(page.skillUpdates[catalog.id]?.latest, '2');
+    assert.equal(page.installedStatusLabel(page.installedSummary.items[0]), 'Available');
+    assert.match(page.installedNotice(), /Skills.*Check failed/);
+    assert.deepEqual(page.updatableItems(), []);
+    store.requestHost = async () => assert.fail('must recheck before updating');
+    await page.runUpdateAll();
+  }
+  await load(checked);
+  assert.equal(page.updatableItems().length, 1);
+  await load({ updates: {} });
+  assert.deepEqual(page.skillUpdates, {});
+  assert.equal(page.installedState('all'), 'ready');
+  assert.deepEqual(page.updatableItems(), []);
+});
+
+test('unread community standings keep the last version without offering it for installation', async () => {
+  const { page, store } = listing();
+  const load = async result => {
+    store.requestHost = installedReplies([], { 'market.communityInstalled': result });
+    await page.retryInstalled();
+  };
+  await load(community);
+  assert.equal(page.updatableItems().length, 1);
+  for (const result of [null, { standings: { skill: { state: 'unknown', error: 'offline' } } }]) {
+    await load(result);
+    assert.equal(page.installedSummary.items[0].updateVersion, '2');
+    assert.match(page.installedNotice(), /Community.*Check failed/);
+    assert.deepEqual(page.updatableItems(), []);
+  }
+  await load(community);
+  assert.equal(page.updatableItems().length, 1);
+  await load({ standings: {} });
+  assert.equal(page.installedSummary.items[0].updateVersion, null);
+  assert.equal(page.installedState('all'), 'ready');
+});
+
+for (const kind of ['mcp', 'skill']) {
+  test('the installed ' + kind + ' switch changes only the latest entry and never restores a removed one', async () => {
+    const { page, store, messages } = listing();
+    const server = { id: 'server', name: 'test', spec: { type: 'http', url: 'https://example.org/old' } };
+    const item = kind === 'mcp' ? server : skill;
+    const latest = { ...item, version: '3', agents: ['new'], on: true, future: 'retained' };
+    if (kind === 'mcp') latest.spec = { type: 'http', url: 'https://example.org/new' };
+    const settings = entry => ({ marketplace: { mcp: kind === 'mcp' ? [entry] : [], skills: kind === 'skill' ? [entry] : [] } });
+    store.requestHost = installedReplies([], { 'settings.get': settings(item) });
+    await page.loadInstalled();
+    const saved = [];
+    store.putMcpLibraryServers = store.putKeptMarketSkills = async (host, [value]) => saved.push([host, value]);
+    let refreshes = 0;
+    page.loadInstalled = async () => { refreshes++; };
+    const toggle = () => page.toggleInstalledItem({ ...item, kind }, false);
+    store.requestHost = installedReplies([], { 'settings.get': settings(latest) });
+    await toggle();
+    assert.equal(saved.length, 1);
+    const [host, next] = saved[0];
+    assert.equal(host, 'A');
+    assert.equal(next.on, false);
+    assert.deepEqual(next.agents, ['new']);
+    assert.equal(next.version, '3');
+    assert.equal(next.raw.future, 'retained');
+    if (kind === 'mcp') assert.equal(next.spec.url, latest.spec.url);
+    store.requestHost = installedReplies([], { 'settings.get': { marketplace: { mcp: [], skills: [] } } });
+    await toggle();
+    assert.equal(saved.length, 1);
+    assert.equal(refreshes, 2);
+    assert.match(messages.at(-1), /not found/i);
+    store.requestHost = installedReplies([], { 'settings.get': null });
+    await toggle();
+    assert.equal(saved.length, 1);
+    assert.doesNotMatch(messages.at(-1), /not found/i);
+    const gate = Promise.withResolvers();
+    store.requestHost = () => gate.promise;
+    const pending = toggle();
+    page.activeHostId = 'B';
+    page.hostGeneration++;
+    gate.resolve(settings(latest));
+    await pending;
+    assert.equal(saved.length, 1);
+  });
+}
+
+test('a failed recheck during repository refresh blocks the pending skill install', async () => {
+  const { page, store } = listing();
+  const answers = check => installedReplies([], {
+    'settings.get': { marketplace: { skills: [catalog], mcp: [] } },
+    'market.checkSkillUpdates': check,
+  });
+  let installs = 0;
+  const gate = Promise.withResolvers();
+  let check = checked;
+  store.requestHost = async (host, method) => {
+    if (method === 'market.skillRepository') return gate.promise;
+    if (method === 'market.addSkill') installs++;
+    return answers(check)(host, method);
+  };
+  await page.loadInstalled();
+  const pending = page.runUpdateAll();
+  check = null;
+  await page.loadInstalled();
+  gate.resolve({});
+  await pending;
+  assert.equal(installs, 0);
 });
