@@ -52,6 +52,14 @@ test('a request or a failure is shown before the tasks left', () => {
   assert.equal(shown({ lastTurn: { reason: 'limit', endedAt: 5 }, stillRunning: left(1) }), 'idle');
 });
 
+test('the sub-session menu agrees with the number of requests', () => {
+  const one = session({ permissionCount: 1 });
+  const two = session({ id: 'other', permissionCount: 1 });
+  assert.equal(panelSubSessionsDisplay([one], 'en').text, '1 needs you');
+  assert.equal(panelSubSessionsDisplay([one, two], 'en').text, '2 need you');
+  assert.equal(panelSubSessionsDisplay([one, two], 'zh-CN').text, '2 个等你处理');
+});
+
 test('a session that waits on tasks is not counted as running', () => {
   const waits = session({ stillRunning: left(1) });
   const holds = session({ ...held, stillRunning: left(1) });

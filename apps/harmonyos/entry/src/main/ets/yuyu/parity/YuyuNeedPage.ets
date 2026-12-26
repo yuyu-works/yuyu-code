@@ -25,6 +25,7 @@ import { scaledFont } from '../../theme/Typography';
 import { partsWords } from '../YuyuParityText';
 import { teamHandledRows, teamOverviewRows, yuyuTeamCopy } from '../YuyuTeamViewText';
 import type { TeamOverviewRow } from '../YuyuTeamViewText';
+import { homeWaitingCount } from '../YuyuWaitingText';
 import { batchIdentity, needKey, needView, sameBatch } from './YuyuNeedModel';
 import type {
   NeedDone, NeedHost, NeedJob, NeedLine, NeedNotice, NeedRead, NeedReview, NeedView,
@@ -38,6 +39,7 @@ export struct YuyuNeedPage {
   @ObjectLink @Watch('update') store: AppStore;
   @StorageLink(TEAM_STATE_KEY) @Watch('update') teamState: TeamDeskState | null = null;
   @Prop @Watch('update') readings: NeedRead[] = [];
+  @Prop @Watch('dismissMenu') actionGeneration: number = 0;
   @Prop @Watch('update') language: AppLanguage = 'en';
   @Prop palette: ThemePalette;
   @Prop isWide: boolean = false;
@@ -138,7 +140,12 @@ export struct YuyuNeedPage {
     return this.view.days.find((day: OverviewDoneDayGroup<NeedDone>): boolean => day.key === key)?.items ?? [];
   }
 
-  private requestBatch(keys: string[], allow: boolean): void {
+  private dismissMenu(): void {
+    this.menuOpen = false;
+  }
+
+  private requestBatch(keys: string[], allow: boolean, generation: number): void {
+    if (generation !== this.actionGeneration) return;
     const current = this.read().batch;
     if (sameBatch(keys, current)) this.onBatch(current, allow);
     else this.update();
@@ -148,15 +155,18 @@ export struct YuyuNeedPage {
     const s = overviewStrings(this.language);
     const w = needWords(this.language);
     const entries: PopEntry[] = [];
+    const generation = this.actionGeneration;
     if (this.view.batch.length > 1) {
       const keys = this.view.batch.map(batchIdentity);
       const count = String(keys.length);
-      entries.push(PopEntry.row(w.allow.replace('{n}', count), 'check', (): void => this.requestBatch(keys, true)));
-      entries.push(PopEntry.row(w.deny.replace('{n}', count), 'close', (): void => this.requestBatch(keys, false)));
+      entries.push(PopEntry.row(w.allow.replace('{n}', count), 'check', (): void => this.requestBatch(keys, true, generation)));
+      entries.push(PopEntry.row(w.deny.replace('{n}', count), 'close', (): void => this.requestBatch(keys, false, generation)));
     }
     if (this.view.unreadHosts.length) {
+      const shown = this.view.unreadHosts.slice();
       entries.push(PopEntry.row(projectStrings(this.language).markAllAsRead, 'check-double', (): void => {
-        const hosts = this.read().unreadHosts;
+        if (generation !== this.actionGeneration) return;
+        const hosts = this.read().unreadHosts.filter(id => shown.includes(id));
         if (hosts.length) this.onMarkAllRead(hosts);
       }));
     }
@@ -200,7 +210,7 @@ export struct YuyuNeedPage {
 
   private title(): string {
     const n = this.view.waiting.length + this.view.teams.length;
-    if (this.isWide && n > 0) return stringsFor(this.language).homeNeedYou.replace('%d', String(n));
+    if (this.isWide && n > 0) return homeWaitingCount(this.language, n);
     return overviewStrings(this.language).title;
   }
 

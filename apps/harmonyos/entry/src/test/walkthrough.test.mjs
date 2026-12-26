@@ -4,6 +4,7 @@ import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, load, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { worktreeSetupText } from '../main/ets/yuyu/YuyuWorktreeText.ts';
 import { voiceText } from '../main/ets/yuyu/YuyuVoiceText.ts';
+import { projectWaitingCount } from '../main/ets/yuyu/YuyuWaitingText.ts';
 import { homeData } from '../main/ets/form/HomeData.ts';
 
 const parts = { ...kit, scaledFont: n => n, $r: name => name, LengthMetrics: { vp: n => n } };
@@ -13,7 +14,7 @@ for (const file of ['Strings', 'SessionStrings', 'RequestStrings', 'ProjectStrin
 
 test('session cards and project rows translate known reasons and hide unknown ones', () => {
   const deps = {
-    ...parts, ...load('components/RequestCopy.ets', parts),
+    ...parts, projectWaitingCount, ...load('components/RequestCopy.ets', parts),
     PersistentStorage: { persistProp() {} }, emptyInstanceSnapshot: () => ({}),
     YuyuType: { facts: { size: 12 } }, formatClockTime: () => '',
   };

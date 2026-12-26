@@ -59,6 +59,7 @@ import type { SubscriptionNotice, SubscriptionNoticeSource } from './Subscriptio
 import { themeSoundPlayer } from '../theme/ThemeSoundPlayer';
 import { shouldRepublishNotificationForLanguage } from './LanguagePreferenceSync';
 import { personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
+import { waitingNotification } from '../yuyu/YuyuWaitingText';
 
 export const NOTIFICATION_STATE_KEY: string = 'kettu_notification_state';
 export const NOTIFICATION_INLINE_REPLY_KEY: string = 'kettuReplyText';
@@ -391,7 +392,7 @@ class NotificationController {
 
     // Live summary notification groups waiting counts in the shade when >= 2 items wait (or liveUpdates enabled).
     if (this.prefs.liveUpdates && totalWaiting > 0 && !isForeground) {
-      await this.publishWaitingSummary(items, totalWaiting, copy, language === 'zh-CN');
+      await this.publishWaitingSummary(items, totalWaiting, copy, language);
     } else if (this.summaryPublished && (totalWaiting === 0 || isForeground || !this.prefs.liveUpdates)) {
       this.summaryPublished = false;
       await this.cancelById(SUMMARY_NOTIFICATION_ID);
@@ -958,16 +959,17 @@ class NotificationController {
     items: NeedItem[],
     totalWaiting: number,
     copy: SystemTabletStrings,
-    zh: boolean = false,
+    language: AppLanguage,
   ): Promise<void> {
-    const title = copy.notifNeedYouCount.replace('{n}', String(totalWaiting));
-    let body = copy.notifHiddenSummary.replace('{n}', String(totalWaiting));
+    const summary = waitingNotification(language, totalWaiting);
+    const title = summary.title;
+    let body = summary.hiddenBody;
     if (this.prefs.showDetails && items.length > 0) {
       const first = items[0];
       const firstReq = first.request?.asks ?? first.request;
       const firstPermission = firstReq?.kind === 'permission' ? firstReq.entry?.permission : undefined;
       const permCmd = firstPermission !== undefined
-        ? permissionHeadline(firstPermission, first.folder, zh)
+        ? permissionHeadline(firstPermission, first.folder, language === 'zh-CN')
         : firstReq?.entry?.question?.prompt ?? '';
       body = permCmd.length > 0 ? `${first.title} · ${permCmd}` : `${first.title} · ${first.hostName}`;
     }
