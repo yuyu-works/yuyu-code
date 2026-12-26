@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { load } from './ets-page.mjs';
+import { all, load } from './ets-page.mjs';
 import * as kit from '../main/ets/index.ts';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
 
@@ -251,4 +251,35 @@ test('a mark moves when inline math changes from padded text to an image or an e
   page.inlineMathIsParseError = () => true;
   assert.equal(range().start, 3);
   assert.equal(range().end, 3 + '*Live title'.length);
+});
+
+test('reflow measures only running placeholders and drops obsolete positions', () => {
+  const text = { RectWidthStyle: { TIGHT: 0 }, RectHeightStyle: { TIGHT: 0 } };
+  const { RunningThreadRefs } = load('components/RunningThreadRefs.ets', { text });
+  const measured = [];
+  let rect = { left: 80, bottom: 60 };
+  const layout = {
+    getRectsForRange(range) {
+      measured.push(range);
+      return [{ rect }];
+    },
+  };
+  const ranges = [{ start: 0, end: 4, mark: 'background' }, { start: 5, end: 16, mark: 'running' }];
+  const layer = Object.assign(new RunningThreadRefs.struct(), {
+    press: { controller: { getLayoutManager: () => layout }, ranges: () => ranges },
+    sizeFp: 10,
+    getUIContext: () => ({ px2vp: px => px / 2, fp2px: fp => fp * 3 }),
+    content() {},
+  });
+  const reflow = () => all(layer, 'Stack')[0].onSizeChange[0]();
+  reflow();
+  assert.deepEqual(measured, [{ start: 5, end: 6 }]);
+  assert.deepEqual(layer.marks, [{ x: 40, y: 15 }]);
+  rect = { left: 0, bottom: 120 };
+  layer.sizeFp = 12;
+  reflow();
+  assert.deepEqual(layer.marks, [{ x: 0, y: 42 }]);
+  ranges[1].mark = 'done';
+  reflow();
+  assert.deepEqual(layer.marks, []);
 });
