@@ -61,6 +61,7 @@ export class MediaSender {
   private keySent = -Infinity
   private heard: number
   private silent = false
+  private pictured = -Infinity
   private lastSent: number
   private announce = false
   private keySeq = 0
@@ -157,16 +158,18 @@ export class MediaSender {
       this.history.delete(old)
       this.retained -= entry.bytes
     }
+    this.pictured = this.io.now()
     return true
   }
 
+  // The window can be hidden or the desktop still for hours. Probe only for a while after a picture.
   get probing(): boolean {
-    return !this.silent && this.rate.probing
+    return !this.silent && this.rate.probing && this.io.now() - this.pictured < 3000
   }
 
   // Repeat data shards with fresh packet numbers so even a still desktop can probe.
   private filler(now: number): Pending | undefined {
-    if (!this.rate.hungry(now)) return
+    if (!this.probing || !this.rate.hungry(now)) return
     let frame: Frame | undefined
     for (const sent of this.history.values()) if (!frame || sent.bytes > frame.bytes) frame = sent
     if (!frame) return

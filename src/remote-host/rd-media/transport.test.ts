@@ -54,7 +54,8 @@ function desktop(mbps = 50, tickMs = 3) {
   const { now } = timer
   const frames: Uint8Array[] = []
   const shown: Uint8Array[] = []
-  const stats = { peak: 0, bytes: 0, fills: 0, requests: 0, keyEnd: 0 }
+  const repeats: number[] = []
+  const stats = { peak: 0, bytes: 0, fills: 0, probeTicks: 0, requests: 0, keyEnd: 0, deltaEnd: 0 }
   const path = { mbps }
   let free = 0
   const sender = new MediaSender({
@@ -66,6 +67,9 @@ function desktop(mbps = 50, tickMs = 3) {
       if (shard?.key) {
         if (shard.resent) stats.fills++
         else stats.keyEnd = now()
+      } else if (shard) {
+        if (shard.resent) repeats.push(now())
+        else stats.deltaEnd = now()
       }
       stats.bytes += packet.length
       free = Math.max(free, now()) + ((packet.length + 64) * 8) / (path.mbps * 1000)
@@ -93,7 +97,10 @@ function desktop(mbps = 50, tickMs = 3) {
     const end = now() + ms
     while (now() < end) {
       advance(1)
-      if (now() % tickMs === 0) sender.tick()
+      if (now() % tickMs === 0) {
+        sender.tick()
+        if (sender.probing) stats.probeTicks++
+      }
       if (now() % 8 === 0) receiver.tick()
     }
   }
@@ -115,6 +122,7 @@ function desktop(mbps = 50, tickMs = 3) {
     motion,
     frames,
     shown,
+    repeats,
     path,
     stats,
     queued: () => Math.max(0, free - now()),
@@ -222,6 +230,42 @@ describe('still desktop probes', () => {
     d.capture(120_000)
     d.run(1670)
     expect(d.stats.peak).toBeLessThanOrEqual(limit)
+  })
+
+  it('stops probing after three seconds without a picture and resumes on motion', () => {
+    const d = desktop(5)
+    d.capture(6000)
+    d.run(3500)
+    const { bps } = d.sender.target
+    const { fills, probeTicks } = d.stats
+    expect(fills).toBeGreaterThan(0)
+    d.run(6500)
+    expect(d.stats.fills).toBe(fills)
+    expect(d.stats.probeTicks).toBe(probeTicks)
+    expect(d.stats.requests).toBe(0)
+    d.motion(2000)
+    expect(d.stats.probeTicks).toBeGreaterThan(probeTicks)
+    expect(d.sender.target.bps).toBeGreaterThanOrEqual(0.8 * bps)
+  })
+
+  it('never probes before the first picture', () => {
+    const d = desktop()
+    d.run(3500)
+    expect(d.stats.probeTicks).toBe(0)
+  })
+
+  it('repeats the last small picture after 40 ms even during a probe', () => {
+    const d = desktop(50, 1)
+    d.capture(6000)
+    d.run(250)
+    expect(d.sender.probing).toBe(true)
+    d.capture(500)
+    d.run(1)
+    const { fills, deltaEnd } = d.stats
+    d.run(250)
+    expect(d.stats.fills).toBeGreaterThan(fills)
+    expect(d.stats.requests).toBe(0)
+    expect(d.repeats).toEqual([deltaEnd + 40])
   })
 })
 
