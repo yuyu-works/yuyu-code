@@ -3395,8 +3395,22 @@ export class LiveSessions {
     return this.request('fs.listDir', { path, includeHidden });
   }
 
-  fsRead(path: string): LiveSessionRequest {
-    return this.request('fs.read', { path });
+  fsRead(path: string, asText: boolean = false): LiveSessionRequest {
+    return this.request('fs.read', { path, asText });
+  }
+
+  fsWrite(path: string, text: string, version: string | null): LiveSessionRequest {
+    return this.request('fs.write', { path, text, version });
+  }
+
+  fsDelete(paths: string[], permanently: boolean = false): LiveSessionRequest {
+    return this.request('fs.delete', permanently ? { paths, permanently } : { paths });
+  }
+
+  filesUpload(projectPath: string, path: string, replace: boolean = false): LiveSessionRequest {
+    const params: WireObject = { projectPath, path, source: { bytes: null } };
+    if (replace) params.replace = true;
+    return this.request('files.upload', params);
   }
 
   fsMkdir(path: string): LiveSessionRequest {
@@ -5813,7 +5827,7 @@ export class LiveSessions {
     if (request.method === 'files.list') {
       return { fileList: mapFileList(result) };
     }
-    if (request.method === 'files.read') {
+    if (request.method === 'files.read' || request.method === 'fs.read') {
       return { fileContent: mapFileContent(result) };
     }
     if (request.method === 'terminals.list') {
