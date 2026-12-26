@@ -17,6 +17,17 @@ export interface PluginTarget {
   name: string;
   selected: boolean;
   status: string;
+  installedVersion?: string;
+}
+
+export async function replacementVersion(store: PluginComputers, host: string, id: string | null): Promise<string> {
+  if (!id) return '';
+  try {
+    const list = await store.refreshHostPlugins(host, true);
+    return list.find((p: InstalledYuyuPlugin): boolean => p.id === id)?.contents.version?.trim() ?? '';
+  } catch {
+    return '';
+  }
 }
 
 export function pendingTargets(targets: PluginTarget[]): boolean {
@@ -72,7 +83,10 @@ export class PluginInstallBatch {
     this.primaryPlan = plan;
     this.unused = plan.token;
     const origin = this.store.hosts.find((h: HostSummary): boolean => h.id === this.primary);
-    this.targets = [{ id: this.primary, name: origin?.name ?? this.primary, selected: !plan.replaces, status: '' }];
+    const version = await replacementVersion(this.store, this.primary, plan.replaces);
+    if (this.cancelled) return null;
+    this.targets = [{ id: this.primary, name: origin?.name ?? this.primary, selected: !plan.replaces,
+      status: '', installedVersion: version }];
     if (plan.consent && !plan.blocked && this.matches(plan)) {
       const others = this.store.hosts.filter((h: HostSummary): boolean => h.id !== this.primary && this.online(h.id));
       const eligible = await Promise.all(others.map(async (h: HostSummary): Promise<boolean> =>

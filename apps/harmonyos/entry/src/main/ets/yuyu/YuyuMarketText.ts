@@ -58,6 +58,7 @@ export interface MarketControls {
   installUnconfirmed: string;
   installCheck: string;
   replaceServer: string;
+  replacePlugin: string;
   replace: string;
   serverChanged: string;
   restoreFailed: string;
@@ -84,6 +85,7 @@ const CONTROLS_EN: MarketControls = {
   installCheck: "Check installation status",
   replaceServer: "Replace the existing MCP server “{name}” on {host} with “{new}”?",
   replace: "Replace",
+  replacePlugin: "Replaces the installed plugin",
   serverChanged: "Couldn’t verify the MCP configuration. Check the computer and try again.",
   restoreFailed: "Couldn’t restore the MCP configuration. Check the connection and retry.",
   serverRuns: "Runs",
@@ -109,6 +111,7 @@ const CONTROLS_ZH: MarketControls = {
   installCheck: "检查安装结果",
   replaceServer: "要将「{host}」上已有的 MCP 服务「{name}」替换为「{new}」吗？",
   replace: "替换",
+  replacePlugin: "将替换已安装的插件",
   serverChanged: "无法核对 MCP 配置，请检查电脑后重试。",
   restoreFailed: "未能恢复 MCP 配置，请检查连接后重试。",
   serverRuns: "运行命令",

@@ -34,7 +34,7 @@ import { YuyuIcon } from './YuyuIcon';
 import { MarketItemTile, MarketRadioDot } from './MarketplaceTiles';
 import { TurnDots } from './TurnDots';
 import type { AppStore } from '../state/AppStore';
-import { PluginInstallBatch, PluginTarget, needsInstallCheck, pendingTargets } from '../state/PluginInstallBatch';
+import { PluginInstallBatch, PluginTarget, needsInstallCheck, pendingTargets, replacementVersion } from '../state/PluginInstallBatch';
 import { PluginInstallTargets } from './PluginInstallTargets';
 import { MarketplaceStrings, marketplaceStrings } from '../theme/MarketplaceStrings';
 import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
@@ -903,6 +903,7 @@ export struct MarketplaceAddFolderSheet {
   private folderGeneration: number = 0;
   private planHost: string = '';
   @State private replaceAccepted: boolean = false;
+  @State private installedVersion: string = '';
 
   private folderHostChanged(): void {
     this.folderPath = '';
@@ -945,11 +946,13 @@ export struct MarketplaceAddFolderSheet {
         this.onClose();
       } else if (this.kind === 'plugin') {
         const plan = await this.store.inspectPluginSource(host, 'local', trimmed);
+        const version = await replacementVersion(this.store, host, plan?.replaces ?? null);
         if (host !== this.hostId || generation !== this.folderGeneration) {
           if (plan !== null) void this.store.discardInspectedPlugin(host, plan.token).catch((): void => {});
           return;
         }
         this.replaceAccepted = false;
+        this.installedVersion = version;
         if (plan === null) {
           throw new Error(this.strings.language === 'zh-CN' ? '未能识别此插件文件夹。' : 'Could not inspect this plugin folder.');
         }
@@ -1119,7 +1122,8 @@ export struct MarketplaceAddFolderSheet {
                 }
                 if (this.pluginPlan.replaces !== null) {
                   Row({ space: 10 }) {
-                    Text(this.ms().installSheetPluginReplaces.replace('{version}', this.pluginPlan.replaces))
+                    Text(this.installedVersion ? this.ms().installSheetPluginReplaces.replace('{version}', this.installedVersion)
+                      : marketControls(this.strings.language).replacePlugin)
                       .fontColor(this.palette.att).layoutWeight(1);
                     Checkbox().select(this.replaceAccepted)
                       .onChange((checked: boolean): void => { this.replaceAccepted = checked; });
