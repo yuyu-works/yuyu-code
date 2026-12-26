@@ -30,6 +30,7 @@ import {
   remoteDesktopTakesClicks,
   resetRemoteDesktopSessionsForTest,
   selectRemoteDesktopDisplay,
+  sendRemoteDesktopInput,
   sendRemoteDesktopKeyEvent,
   setRemoteDesktopCanvasInteractive,
   setRemoteDesktopDocumentHidden,
@@ -1871,6 +1872,45 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     attachRemoteDesktopViewer('pointer', 'Mac', { ...noopCanvasSink, canvas: full })
     expect(pane.style.cursor).toBe('')
     expect(full.style.cursor).toBe('text')
+  })
+
+  it('sends the first and last moves, caps a burst and flushes before a button', () => {
+    const t = cursorSession()
+    const inputs = () => t.fake.sent.flatMap((msg) => (msg.type === 'input' ? [msg.event] : []))
+    const move = (x: number) =>
+      sendRemoteDesktopInput('pointer', { kind: 'mouseMove', x, y: 1 / 3 })
+    const tick = (ms: number) => {
+      fakeNow += ms
+      vi.advanceTimersByTime(ms)
+    }
+    move(0)
+    expect(inputs()).toEqual([{ kind: 'mouseMove', x: 0, y: 0.33333 }])
+    for (let i = 1; i < 1000; i++) {
+      tick(1)
+      move(i / 1000)
+    }
+    expect(inputs().length).toBeLessThanOrEqual(63)
+    expect(inputs().length).toBeGreaterThan(60)
+    tick(16)
+    expect(inputs().at(-1)).toMatchObject({ x: 0.999 })
+    tick(500)
+    move(0.1)
+    expect(inputs().at(-1)).toMatchObject({ x: 0.1 })
+    move(0.2)
+    move(0.3)
+    sendRemoteDesktopInput('pointer', {
+      kind: 'mouseButton',
+      button: 'left',
+      action: 'down',
+      x: 1 / 3,
+      y: 0.5,
+    })
+    tick(50)
+    expect(inputs().slice(-3)).toMatchObject([
+      { x: 0.1 },
+      { x: 0.3 },
+      { kind: 'mouseButton', x: 0.33333 },
+    ])
   })
 
   it('sends a real double click as the presses 1 and 2 only to a host that takes clicks', () => {

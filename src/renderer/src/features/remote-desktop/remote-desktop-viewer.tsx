@@ -275,9 +275,7 @@ export function RemoteDesktopViewer({
   const stageRef = useRef<HTMLDivElement | null>(null)
   const imeRef = useRef<HTMLTextAreaElement | null>(null)
   const hudWrapRef = useRef<HTMLDivElement | null>(null)
-  const pendingMoveRef = useRef<{ x: number; y: number } | null>(null)
   const pressesRef = useRef(new RemoteDesktopMousePresses())
-  const moveRafRef = useRef<number | null>(null)
   const pendingWheelRef = useRef<{ deltaX: number; deltaY: number; x: number; y: number } | null>(
     null,
   )
@@ -391,10 +389,6 @@ export function RemoteDesktopViewer({
     attachRemoteDesktopViewer(hostId, displayName, sink, attachRef.current)
 
     return () => {
-      if (moveRafRef.current !== null) {
-        cancelAnimationFrame(moveRafRef.current)
-        moveRafRef.current = null
-      }
       if (wheelRafRef.current !== null) {
         cancelAnimationFrame(wheelRafRef.current)
         wheelRafRef.current = null
@@ -484,16 +478,6 @@ export function RemoteDesktopViewer({
     }
   }, [hudOpen])
 
-  const flushPendingPointerMove = useCallback(() => {
-    if (moveRafRef.current !== null) {
-      cancelAnimationFrame(moveRafRef.current)
-      moveRafRef.current = null
-    }
-    const pt = pendingMoveRef.current
-    pendingMoveRef.current = null
-    if (pt) sendRemoteDesktopInput(hostId, { kind: 'mouseMove', x: pt.x, y: pt.y })
-  }, [hostId])
-
   const focusInputSink = useCallback(() => {
     imeRef.current?.focus({ preventScroll: true })
   }, [])
@@ -520,15 +504,7 @@ export function RemoteDesktopViewer({
         typeof native.getCoalescedEvents === 'function' ? native.getCoalescedEvents() : null
       const latest = coalesced && coalesced.length > 0 ? coalesced[coalesced.length - 1]! : event
       const coords = normalizedCoords(canvas, latest.clientX, latest.clientY)
-      pendingMoveRef.current = coords
-      if (moveRafRef.current === null) {
-        moveRafRef.current = requestAnimationFrame(() => {
-          moveRafRef.current = null
-          const pt = pendingMoveRef.current
-          pendingMoveRef.current = null
-          if (pt) sendRemoteDesktopInput(hostId, { kind: 'mouseMove', x: pt.x, y: pt.y })
-        })
-      }
+      sendRemoteDesktopInput(hostId, { kind: 'mouseMove', ...coords })
     },
     [hostId],
   )
@@ -538,7 +514,6 @@ export function RemoteDesktopViewer({
       const canvas = canvasRef.current
       if (!canvas) return
       event.preventDefault()
-      flushPendingPointerMove()
       reconcileRemoteDesktopModifiers(hostId, event)
       const coords = normalizedCoords(canvas, event.clientX, event.clientY)
       sendRemoteDesktopInput(hostId, {
@@ -550,7 +525,7 @@ export function RemoteDesktopViewer({
         ...press,
       })
     },
-    [flushPendingPointerMove, hostId],
+    [hostId],
   )
 
   const handlePointerDown = useCallback(

@@ -22,7 +22,6 @@ import {
 import type { DeviceEvent } from '@shared/device-host'
 import {
   REMOTE_DESKTOP_ID,
-  encodeRemoteDesktopControlMessage,
   isRemoteDesktopErrorReason,
   isRemoteDesktopLocalMethod,
   REMOTE_DESKTOP_CONTROL_CHANNEL,
@@ -38,6 +37,7 @@ import {
   type RemoteDesktopViewerInbound,
   type RemoteDesktopViewerToHostControl,
 } from '@shared/remote-desktop'
+import { MoveWriter } from '@shared/remote-desktop-moves'
 import {
   READS_REPLACES_FEATURE,
   remoteDesktopClosedFor,
@@ -1762,6 +1762,7 @@ function openWebRemoteDesktopBinaryViewer(
   const listeners = new Set<(message: RemoteDesktopViewerInbound) => void>()
   const queuedInbound: RemoteDesktopViewerInbound[] = []
   const queuedOutbound: RemoteDesktopViewerToHostControl[] = []
+  const moves = new MoveWriter()
   let controlStream: MuxStream | null = null
   let videoStream: MuxStream | null = null
   let activeRoute: RemoteDesktopRouteKind | undefined
@@ -1782,6 +1783,7 @@ function openWebRemoteDesktopBinaryViewer(
     closed = true
     aborting.abort(new Error('Viewer closed'))
     queuedInbound.length = 0
+    moves.clear()
     queuedOutbound.length = 0
     const ctrl = controlStream
     const vid = videoStream
@@ -1797,11 +1799,7 @@ function openWebRemoteDesktopBinaryViewer(
       if (queuedOutbound.length < 128) queuedOutbound.push(message)
       return
     }
-    try {
-      void controlStream.write(encodeRemoteDesktopControlMessage(message)).catch(() => {})
-    } catch {
-      // Ignore malformed outbound control frames.
-    }
+    moves.control(controlStream, message)
   }
 
   void (async () => {

@@ -38,6 +38,7 @@ import {
 import { RemoteDesktopComeback, remoteDesktopReturnsAfter } from '@shared/remote-desktop-comeback'
 import { writesElsewhere, type RemoteDesktopOwnClipboard } from '@shared/remote-desktop-clipboard'
 import { ViewerClipboard, type ClipboardNotice } from '@shared/remote-desktop-viewer-clipboard'
+import { PointerMoves, roundedPosition } from '@shared/remote-desktop-moves'
 import { DesktopCursor, type WatchedCursor } from '@renderer/features/remote-desktop/desktop-cursor'
 import { errorMessage } from '@renderer/lib/host'
 import {
@@ -182,6 +183,7 @@ interface ManagedSession {
   returnTimer: ReturnType<typeof setTimeout> | null
   idleTimer: ReturnType<typeof setTimeout> | null
   documentHidden: boolean
+  moves: PointerMoves
   pointer: DesktopCursor
   keyTracker: RemoteDesktopKeyTracker
   clipboard: ViewerClipboard
@@ -318,6 +320,7 @@ export function setRemoteDesktopCanvasInteractive(
 ): void {
   const entry = managed.get(remoteDesktopSessionKey(hostId))
   if (!canvas || !entry?.sink || entry.sink.canvas !== canvas) return
+  if (!interactive) entry.moves.clear()
   entry.sink.interactive = interactive
   syncNativeCursor(entry)
 }
@@ -333,6 +336,7 @@ function commitSnapshot(
   patch: Partial<RemoteDesktopSessionSnapshot>,
   options?: { setLastActive?: boolean },
 ): void {
+  if (patch.mode === 'view' || (patch.phase && patch.phase !== 'live')) entry.moves.clear()
   if (patch.mode && patch.mode !== entry.snapshot.mode && !patch.cursor) {
     const cursor = patch.mode === 'view' ? entry.pointer.watched() : undefined
     patch.cursor = cursor ?? { x: 0.5, y: 0.5, visible: false, shape: 'arrow' }
@@ -517,19 +521,35 @@ function sendPause(entry: ManagedSession, paused: boolean): void {
 
 /** Sends input in the order it was given, a paste that is not on its way yet included. */
 function sendInputToEntry(entry: ManagedSession, event: RemoteDesktopInputEvent): void {
-  const paste = entry.clipboard.pending
-  if (paste) void paste.then(() => sendInputNow(entry, event))
-  else sendInputNow(entry, event)
+  const epoch = entry.connectEpoch
+  const send = () => {
+    if (
+      entry.connectEpoch === epoch &&
+      entry.snapshot.mode === 'control' &&
+      entry.snapshot.phase === 'live'
+    )
+      return sendInputNow(entry, roundedPosition(event))
+  }
+  const write = () => {
+    const paste = entry.clipboard.pending
+    return paste ? paste.then(send) : send()
+  }
+  if (event.kind === 'mouseMove') return entry.moves.move(write)
+  entry.moves.flush()
+  void write()
 }
 
-function sendInputNow(entry: ManagedSession, event: RemoteDesktopInputEvent): void {
+function sendInputNow(
+  entry: ManagedSession,
+  event: RemoteDesktopInputEvent,
+): void | Promise<unknown> {
   if (entry.binary) {
     entry.binary.send({ type: 'input', event })
     return
   }
   const id = entry.snapshot.viewerId
   if (!id) return
-  void transport
+  return transport
     .request(entry.hostId, 'remoteDesktop.input', { viewerId: id, event })
     .catch(() => {})
 }
@@ -575,6 +595,8 @@ function releaseEntryInputs(entry: ManagedSession): void {
     entry.keyTracker.clear()
     return
   }
+  entry.moves.flush()
+  entry.moves.clear()
   const keyUps = entry.keyTracker.releaseAll()
   for (const event of keyUps) {
     sendInputToEntry(entry, event)
@@ -914,6 +936,7 @@ function processVideoPacket(entry: ManagedSession, packet: RemoteDesktopVideoPac
 }
 
 function teardownTransport(entry: ManagedSession, notifyRemoteClose: boolean): void {
+  entry.moves.clear()
   entry.pointer.attach(undefined)
   entry.pointer = new DesktopCursor()
   entry.keyTracker.clear()
@@ -1468,6 +1491,7 @@ function getOrCreateEntry(hostId: string | null, hostName: string): ManagedSessi
     returnTimer: null,
     idleTimer: null,
     documentHidden: false,
+    moves: new PointerMoves(() => transport.monotonicMs()),
     pointer: new DesktopCursor(),
     keyTracker: new RemoteDesktopKeyTracker(),
     clipboard: clipboardOf(() => entry),

@@ -310,9 +310,7 @@ function RemoteScreenWatch({
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const canvasCtxRef = useRef<CanvasRenderingContext2D | null>(null)
   const imeRef = useRef<HTMLTextAreaElement | null>(null)
-  const pendingMoveRef = useRef<{ x: number; y: number } | null>(null)
   const pressesRef = useRef(new RemoteDesktopMousePresses())
-  const moveRafRef = useRef<number | null>(null)
   const pendingWheelRef = useRef<{ deltaX: number; deltaY: number; x: number; y: number } | null>(
     null,
   )
@@ -422,10 +420,6 @@ function RemoteScreenWatch({
     }
     attachRemoteDesktopViewer(hostId, hostName, sink, { initialMode: initialModeRef.current })
     return () => {
-      if (moveRafRef.current !== null) {
-        cancelAnimationFrame(moveRafRef.current)
-        moveRafRef.current = null
-      }
       if (wheelRafRef.current !== null) {
         cancelAnimationFrame(wheelRafRef.current)
         wheelRafRef.current = null
@@ -507,18 +501,6 @@ function RemoteScreenWatch({
     }
   }, [resolutionWidth, resolutionHeight])
 
-  const flushPendingMove = useCallback(() => {
-    if (moveRafRef.current !== null) {
-      cancelAnimationFrame(moveRafRef.current)
-      moveRafRef.current = null
-    }
-    const pt = pendingMoveRef.current
-    pendingMoveRef.current = null
-    if (pt && interactiveRef.current) {
-      sendRemoteDesktopInput(hostId, { kind: 'mouseMove', x: pt.x, y: pt.y })
-    }
-  }, [hostId])
-
   const handlePointerMove = useCallback(
     (event: PointerEvent<HTMLCanvasElement>) => {
       const canvas = canvasRef.current
@@ -528,17 +510,7 @@ function RemoteScreenWatch({
         event.clientX,
         event.clientY,
       )
-      pendingMoveRef.current = coords
-      if (moveRafRef.current === null) {
-        moveRafRef.current = requestAnimationFrame(() => {
-          moveRafRef.current = null
-          const pt = pendingMoveRef.current
-          pendingMoveRef.current = null
-          if (pt && interactiveRef.current) {
-            sendRemoteDesktopInput(hostId, { kind: 'mouseMove', x: pt.x, y: pt.y })
-          }
-        })
-      }
+      sendRemoteDesktopInput(hostId, { kind: 'mouseMove', ...coords })
     },
     [hostId],
   )
@@ -548,7 +520,6 @@ function RemoteScreenWatch({
       const canvas = canvasRef.current
       if (!canvas) return
       event.preventDefault()
-      flushPendingMove()
       reconcileRemoteDesktopModifiers(hostId, event)
       const coords = normalizeRemoteDesktopCoords(
         canvas.getBoundingClientRect(),
@@ -564,7 +535,7 @@ function RemoteScreenWatch({
         ...press,
       })
     },
-    [flushPendingMove, hostId],
+    [hostId],
   )
 
   const handlePointerDown = useCallback(
