@@ -114,7 +114,7 @@ import type { StorageWriteOutcome } from './disk-full'
 import { LAST_TURN_REASONS } from './sessions/last-turn-reasons'
 import { movedChatFields, type MovedBotChat } from './sessions/moved-chat-record'
 import { withoutCommands } from './sessions/prompt-sender'
-import { isTurnOrigin, isTurnSource, type TurnOrigin } from './turn-origin'
+import { isTurnOrigin, isTurnSource, queuedSource, type TurnOrigin } from './turn-origin'
 import { UnreadableEntries, type UnreadableEntry } from './unreadable'
 import { isVersion } from './versions'
 import { isPathBases, type PathBase } from './workflow/model'
@@ -1673,7 +1673,8 @@ function withFrom(item: QueuedPrompt): QueuedPrompt[] {
     interSessionKind === 'notification' || interSessionKind === 'directive'
       ? { ...withChannel, interSessionKind: interSessionKind as InterSessionKind }
       : withChannel
-  const rest: QueuedPrompt = isTurnSource(source) ? { ...withKind, source } : withKind
+  const queued = isTurnSource(source) ? queuedSource(source) : undefined
+  const rest: QueuedPrompt = queued ? { ...withKind, source: queued } : withKind
   const parsedFrom = parseFromSession(from)
   // A Bot's message that lost its level would run without it; it is dropped instead.
   if (!parsedFrom && isRecord(from) && from.bot !== undefined) return []
