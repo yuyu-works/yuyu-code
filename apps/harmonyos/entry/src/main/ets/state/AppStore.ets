@@ -921,6 +921,7 @@ interface AccountPairingRound {
 
 export interface PairingFlowState {
   members?: PairingMemberView[];
+  retryAttempt?: number;
   active: boolean;
   /** link: pairing link or QR scan; account: quick-connect to an account or own-relay computer. */
   kind: 'link' | 'account';
@@ -11805,6 +11806,7 @@ export class AppStore implements BotGrantLabelStore {
       ownRelayLabel: own ? ownRelayDisplayName(target.ownRelayOrigin ?? target.relays[0] ?? '') : '',
       verificationCode: multiple ? round.code : first.code,
       errorMessage: '', failure: multiple ? '' : first.failure,
+      retryAttempt: !multiple && first.phase === 'failed' ? first.attempt : undefined,
       matched: !multiple && (first.phase === 'waiting' || first.phase === 'saving' || first.phase === 'added'),
       members: multiple ? round.members.map((item: PairingMember): PairingMemberView => {
         return { id: item.id, name: item.name, attempt: item.attempt,
@@ -11884,8 +11886,13 @@ export class AppStore implements BotGrantLabelStore {
     member.pairing?.cancel();
     member.pairing = undefined;
     if (member.review) {
-      if (failure === 'rejected') void this.clearReview(member.review);
-      else this.rememberReview(member.review);
+      if (failure === 'rejected') {
+        void this.clearReview(member.review);
+      } else {
+        // A confirmation can take effect before the computer's welcome reaches us.
+        member.failure = 'unconfirmed';
+        this.rememberReview(member.review);
+      }
       member.review = undefined;
     }
     round.group = undefined;
@@ -13266,10 +13273,14 @@ export class AppStore implements BotGrantLabelStore {
     const id = encodeBase64Url(parsed.hostKey);
     const link = this.newLink(id);
     this.pendingPair = link;
+    let needsReview = false;
     this.pairing = { active: true, kind: 'link', step: 'connecting', verificationCode: '', errorMessage: '', failure: '' };
     try {
       const host = await link.pair(resolvedLink, this.savedHosts.get(id),
-        (): boolean => this.pendingPair === link && current(), (review: string): void => this.rememberReview(review));
+        (): boolean => this.pendingPair === link && current(), (review: string, uncertain: boolean): void => {
+          needsReview = uncertain;
+          this.rememberReview(review);
+        });
       if (this.pendingPair !== link || !current()) {
         if (this.pendingPair === link) this.closePairingSheet();
         return false;
@@ -13308,7 +13319,8 @@ export class AppStore implements BotGrantLabelStore {
         this.pendingPair = null;
         void link.discardPairing();
         if (!current()) return false;
-        this.pairing = { active: true, kind: 'link', step: 'error', verificationCode: '', errorMessage: 'connection', failure: '' };
+        this.pairing = { active: true, kind: 'link', step: 'error', verificationCode: '',
+          errorMessage: 'connection', failure: needsReview ? 'unconfirmed' : '' };
       }
       return false;
     }

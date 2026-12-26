@@ -37,6 +37,8 @@ export interface PairingText {
   declined: string;
   interrupted: string;
   retry: string;
+  uncertain: string;
+  pairAgain: string;
   review: string;
   reviewed: string;
   joined: string;
@@ -48,6 +50,7 @@ const zh: PairingText = {
   connecting: '正在连接', compare: '电脑只显示单机码时，请逐台核对。', group: '请核对这组电脑的共用码',
   match: '共用码一致', waiting: '等待电脑批准', saving: '正在保存', added: '已配对',
   declined: '已拒绝', interrupted: '连接中断', retry: '重试',
+  uncertain: '可能已经添加，请到那台电脑上核对。', pairAgain: '重新配对',
   review: '有 %d 次配对结果尚未确认。请在相关电脑的远程访问设置中检查设备列表，移除不需要的设备。',
   reviewed: '已核对设备列表',
   joined: '本机于 %t 收到通知，%d 已加入 %h。', manage: '如需移除，请在对应电脑上管理设备。',
@@ -59,6 +62,8 @@ const en: PairingText = {
   group: 'Compare the shared code for these computers', match: 'Shared code matches',
   waiting: 'Waiting for approval', saving: 'Saving', added: 'Paired', declined: 'Declined',
   interrupted: 'Disconnected', retry: 'Retry',
+  uncertain: 'This device may already have been added. Check the device list on that computer.',
+  pairAgain: 'Pair again',
   review: 'Unconfirmed pairings (%d). Check the device list in Remote access on each computer and remove any unwanted devices.',
   reviewed: 'I checked the device lists',
   joined: 'Received at %t. %d joined %h.', manage: 'To remove the device, manage it on the computer where it joined.',

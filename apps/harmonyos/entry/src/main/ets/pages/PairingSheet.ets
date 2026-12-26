@@ -297,6 +297,7 @@ export struct PairingSheet {
       case 'saving': return text.saving;
       case 'added': return text.added;
       case 'failed':
+        if (member.failure === 'unconfirmed') return text.uncertain;
         if (member.failure === 'storage') return damagedPairingsStrings(this.strings.language).notStored;
         return member.failure === 'rejected' ? text.declined : text.interrupted;
     }
@@ -348,7 +349,8 @@ export struct PairingSheet {
               .layoutWeight(1);
           }
           if (member.phase === 'compare' || member.phase === 'failed') {
-            Button(member.phase === 'compare' ? this.st().pairCodesMatch : pairingText(this.strings.language).retry)
+            Button(member.phase === 'compare' ? this.st().pairCodesMatch : member.failure === 'unconfirmed'
+              ? pairingText(this.strings.language).pairAgain : pairingText(this.strings.language).retry)
               .fontSize(this.ts(13.5))
               .fontColor(this.palette.control)
               .backgroundColor(this.palette.subtle)
@@ -610,6 +612,23 @@ export struct PairingSheet {
             .width('100%')
             .alignItems(HorizontalAlign.Center)
             .padding({ top: 10, bottom: 8 });
+          } else if (this.store.pairing.step === 'error' && this.store.pairing.failure === 'unconfirmed') {
+            Text(pairingText(this.strings.language).uncertain)
+              .fontSize(this.ts(15))
+              .fontColor(this.palette.ink);
+            YuyuButton({
+              text: pairingText(this.strings.language).pairAgain,
+              palette: this.palette,
+              textSizeIndex: this.store.textSizeIndex,
+              onTap: (): void => {
+                if (this.store.pairing.kind === 'link') {
+                  this.linkInput = '';
+                  this.store.openPairingSheet();
+                } else if (this.store.pairing.retryAttempt !== undefined) {
+                  void this.store.retryPairingMember(this.store.pairing.retryAttempt);
+                }
+              },
+            });
           } else if (this.store.pairing.kind === 'account') {
             Column({ space: 12 }) {
               Stack({ alignContent: Alignment.Center }) {
@@ -647,6 +666,16 @@ export struct PairingSheet {
                   textSizeIndex: this.store.textSizeIndex,
                   onTap: (): void => {
                     void openAccountDevices(this.getUIContext().getHostContext(), this.isZh()).catch((): void => {});
+                  },
+                });
+              } else if (this.store.pairing.retryAttempt !== undefined) {
+                YuyuButton({
+                  text: pairingText(this.strings.language).retry,
+                  palette: this.palette,
+                  textSizeIndex: this.store.textSizeIndex,
+                  onTap: (): void => {
+                    const attempt = this.store.pairing.retryAttempt;
+                    if (attempt !== undefined) void this.store.retryPairingMember(attempt);
                   },
                 });
               }

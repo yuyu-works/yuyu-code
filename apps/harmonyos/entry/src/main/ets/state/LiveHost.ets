@@ -223,7 +223,7 @@ async function writePairing(host: PairedHost, privateKey: Uint8Array, scope: str
 /** Native host service. Credentials are retained in the OS Asset Store after approval. */
 export class LiveHost {
   private pendingReview = '';
-  private reviewWarning: (id: string) => void = () => {};
+  private reviewWarning: (id: string, uncertain: boolean) => void = () => {};
   private committed = false;
   private discarding: Promise<void> | null = null;
   private connection: HostConnection | null = null;
@@ -342,7 +342,7 @@ export class LiveHost {
 
   /** `previous`: what this device already keeps for the computer the link names. */
   async pair(link: string, previous: PairedHost | undefined, current: () => boolean,
-    warn: (id: string) => void): Promise<PairedHost> {
+    warn: (id: string, uncertain: boolean) => void): Promise<PairedHost> {
     const payload = parsePairingLink(link);
     if (payload === null) throw new Error('Invalid pairing link');
     const generation = this.begin();
@@ -355,7 +355,7 @@ export class LiveHost {
         if (!active()) throw new Error('Pairing cancelled');
         const id = await LiveHost.beginPairingReview();
         if (!active()) {
-          await LiveHost.clearPairingReview(id).catch((): void => warn(id));
+          await LiveHost.clearPairingReview(id).catch((): void => warn(id, false));
           throw new Error('Pairing cancelled');
         }
         this.pendingReview = id;
@@ -372,7 +372,7 @@ export class LiveHost {
           connection.commitPairing();
           const id = this.pendingReview;
           this.pendingReview = '';
-          void LiveHost.clearPairingReview(id).catch((): void => warn(id));
+          void LiveHost.clearPairingReview(id).catch((): void => warn(id, false));
         },
       });
       this.checkActive(generation);
@@ -671,8 +671,8 @@ export class LiveHost {
     const id = this.pendingReview;
     this.pendingReview = '';
     if (id.length === 0) return;
-    if (result === 'unknown') this.reviewWarning(id);
-    else await LiveHost.clearPairingReview(id).catch((): void => this.reviewWarning(id));
+    if (result === 'unknown') this.reviewWarning(id, true);
+    else await LiveHost.clearPairingReview(id).catch((): void => this.reviewWarning(id, false));
   }
 
   disconnect(): void {

@@ -258,7 +258,8 @@ async function pairedDaemon(t, discard) {
     onVerificationCode() { host.confirmPairing(true); }, onDisconnect() {}, onReceive() {},
   });
   t.after(() => host.disconnect());
-  const pending = host.pair(pairingLink(fixture.payload), undefined, () => true, () => discard.events.push('warn'));
+  const pending = host.pair(pairingLink(fixture.payload), undefined, () => true,
+    (_id, uncertain) => discard.events.push(uncertain ? 'warn' : 'cleanup'));
   if (discard) {
     await assert.rejects(pending, /cancelled|write failed/);
     await host.discardPairing();

@@ -2377,3 +2377,48 @@ test('leaving the app stops pending comparisons and approvals but keeps the scan
   assert.equal(f.store.pairing.active, true);
   assert.equal(f.store.pairing.step, 'input');
 });
+
+test('only a possibly accepted comparison offers review before pairing again', async () => {
+  const f = await groupFixture();
+  const [lost, rejected, unsent] = f.pairings;
+  for (const member of f.pairings) readyMember(member);
+  await f.store.confirmPairingMember(f.store.pairing.members[0].attempt);
+  await f.store.confirmPairingMember(f.store.pairing.members[1].attempt);
+  lost.onStep({ kind: 'failed', failure: 'confirmation_incomplete' });
+  rejected.onStep({ kind: 'failed', failure: 'rejected' });
+  unsent.onStep({ kind: 'failed', failure: 'confirmation_incomplete' });
+  assert.deepEqual(f.store.pairing.members.map(m => m.failure), ['unconfirmed', 'rejected', 'confirmation_incomplete']);
+  assert.deepEqual(f.store.pairingReviews, ['fixture-1']);
+  const attempt = f.store.pairing.members[0].attempt;
+  await f.store.retryPairingMember(attempt);
+  assert.equal(f.store.pairing.members[0].failure, '');
+  assert.equal(f.pairings[3].matches, 0);
+  assert.deepEqual(f.store.pairingReviews, ['fixture-1']);
+});
+
+test('a missing rollback receipt flags only the failed scan that needs review', async () => {
+  for (const unknown of [true, false]) {
+    const f = daemonFixture();
+    f.link.pair = async (_link, _previous, _current, warn) => {
+      if (unknown) warn('uncertain-scan', true);
+      throw new Error('disconnected');
+    };
+    assert.equal(await f.store.submitPairingLink(f.raw), false);
+    assert.equal(f.store.pairing.step, 'error');
+    assert.equal(f.store.pairing.failure, unknown ? 'unconfirmed' : '');
+    assert.deepEqual(f.store.pairingReviews, unknown ? ['uncertain-scan'] : []);
+    assert.deepEqual(f.events(), []);
+  }
+});
+
+test('a single computer warns before pairing again after a lost welcome', async () => {
+  const f = storeFixture();
+  await f.store.pairWithComputer(computer);
+  readyMember(f.pairings[0]);
+  await f.store.confirmPairing();
+  f.pairings[0].onStep({ kind: 'failed', failure: 'confirmation_incomplete' });
+  assert.equal(f.store.pairing.failure, 'unconfirmed');
+  await f.store.retryPairingMember(f.store.pairing.retryAttempt);
+  assert.equal(f.pairings[1].matches, 0);
+  assert.equal(f.store.pairing.step, 'connecting');
+});
