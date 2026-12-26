@@ -337,3 +337,29 @@ func TestRDUDPBudget(t *testing.T) {
 		t.Fatal("TLS stopped after a UDP drop")
 	}
 }
+
+func TestRDUDPCountsOnlyWrittenPackets(t *testing.T) {
+	r, a := testRDRelay(t)
+	_, port := startUDP(t, r)
+	s := udpPair(t, r, a, "host", "one")
+	udpText(t, s, registerUDP, port)
+
+	// Withdraw after the reservation, before the forwarder can write.
+	if !r.reserveUDP(s, s.udp, 100) {
+		t.Fatal("reservation refused")
+	}
+	udpText(t, s, removeUDP, 0)
+	check := func(n uint64) {
+		t.Helper()
+		got, rd := r.Stats(), r.RDStats()
+		if got.Bytes != 2*n || got.BytesOut != n || got.WrittenBytes != n || rd.BytesOut != n {
+			t.Errorf("forwarded %d bytes, got %+v and rdBytesOut=%d", n, got, rd.BytesOut)
+		}
+	}
+	check(0)
+
+	// Only the second check has a verified destination.
+	p := connectUDP(t, s, port, "")
+	udpQuiet(t, p.a)
+	check(uint64(len(p.db)))
+}

@@ -73,6 +73,9 @@ func (r *Relay) udpMessage(s *socket, data []byte) {
 		port, remove := r.opts.RDUDP.Register(host, hostPwd, device, devicePwd, r.limits.MaxConnections/2,
 			func(n int) bool { return r.reserveUDP(s, reg, n) },
 			func(n int) {
+				// Count one read and one write only after the datagram goes out.
+				r.bytes.Add(2 * uint64(n))
+				r.bytesOut.Add(uint64(n))
 				r.writtenBytes.Add(uint64(n))
 				r.writtenRD(s, n)
 			})
@@ -100,8 +103,5 @@ func (r *Relay) reserveUDP(s *socket, reg *udpRegistration, n int) bool {
 		return false
 	}
 	usage.free = free
-	// One read and one attempted write, as on the WebSocket path.
-	r.bytes.Add(2 * uint64(n))
-	r.bytesOut.Add(uint64(n))
 	return true
 }
