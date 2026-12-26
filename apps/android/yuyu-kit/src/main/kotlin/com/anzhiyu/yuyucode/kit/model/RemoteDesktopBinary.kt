@@ -1085,6 +1085,7 @@ class RemoteDesktopBinarySession internal constructor(
             else -> RdWay.DIRECT
         }
         request.accept = { path -> openPair(path, params.forHost(readsReplaces), owns = true, dialing = true) }
+        var triedRoute = false
         try {
             ClientDataLane.dial(
                 via = remote, ctx = ctx,
@@ -1092,6 +1093,7 @@ class RemoteDesktopBinarySession internal constructor(
                 bypassP2pBackoff = params.bypassP2pBackoff,
                 rd = request,
                 onStage = { stage ->
+                    triedRoute = true
                     when (stage) {
                         ClientDataLane.DialStage.DIALING_DIRECT,
                         ClientDataLane.DialStage.DIALING_RELAY,
@@ -1106,18 +1108,14 @@ class RemoteDesktopBinarySession internal constructor(
             close()
             return
         } catch (e: HostRpcException) {
-            if (e.code == "unavailable" && !e.desktopAccessDenied() && !e.isOfficialRelayRestricted && remote.rdCurrent(ctx) &&
-                !ctx.isOnBlockedRdRelay && !remote.isOnBlockedRdRelay()
-            ) {
-                closeWithEvent(fallback())
-                return
-            }
             when {
                 e.reason == "host_disconnected" || e.reason == "rd_owner_disconnected" ->
                     closeWithEvent(RemoteDesktopBinaryInbound.Closed(e.reason, false, null))
-                !e.desktopAccessDenied() && e.code in setOf("unavailable", "host_offline", "timeout") &&
-                    !remote.desktopAnswers(ctx.rdSession) ->
+                e.mayHaveLostSession() && (!remote.rdCurrent(ctx) || (triedRoute && !remote.desktopAnswers(ctx.rdSession))) ->
                     closeWithEvent(RemoteDesktopBinaryInbound.Closed(null, true, null))
+                e.code == "unavailable" && !e.desktopAccessDenied() && !e.isOfficialRelayRestricted &&
+                    remote.rdCurrent(ctx) && !ctx.isOnBlockedRdRelay && !remote.isOnBlockedRdRelay() ->
+                    closeWithEvent(fallback())
                 else -> closeWithEvent(RemoteDesktopBinaryInbound.Error(e))
             }
             return

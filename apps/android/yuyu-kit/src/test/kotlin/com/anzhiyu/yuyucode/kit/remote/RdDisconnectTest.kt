@@ -53,6 +53,18 @@ class RdDisconnectTest {
         }
     }
 
+    @Test fun onlyAmbiguousDialFailuresCanHideASessionCut() {
+        fun restriction(result: DataLaneAttempts.Relay) = ClientDataLane.officialRelayRestrictedError(
+            attempts = DataLaneAttempts(DataLaneAttempts.Direct.TIMED_OUT, DataLaneAttempts.P2p.UNSUPPORTED, result),
+        )
+        assertTrue(restriction(DataLaneAttempts.Relay.NODE_FAILED).mayHaveLostSession())
+        for (result in listOf(DataLaneAttempts.Relay.BUSY, DataLaneAttempts.Relay.ACCOUNT_LIMIT,
+            DataLaneAttempts.Relay.HOST_DISABLED, DataLaneAttempts.Relay.FORBIDDEN, DataLaneAttempts.Relay.DECLINED)) {
+            assertFalse(restriction(result).mayHaveLostSession())
+        }
+        assertFalse(HostRpcException("unavailable", "", reason = "permission_lost").mayHaveLostSession())
+    }
+
     @Test fun onlyAnAutomaticReturnToACapableHostNamesThePreviousViewer() {
         val request = RemoteDesktopBinaryOpenParams(takeOver = true, replaces = "rd_previous")
         val modern = RemoteDesktopBinarySession.buildControlMeta("rd_now", request.forHost(true))

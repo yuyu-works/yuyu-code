@@ -1,6 +1,7 @@
 package com.anzhiyu.yuyucode.kit.model
 
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
+import com.anzhiyu.yuyucode.kit.remote.DataLaneAttempts.Relay
 
 private val closedWord = Regex("Closed: (\\w+)")
 
@@ -17,6 +18,13 @@ internal fun HostRpcException.desktopReason(): String? {
 internal fun HostRpcException.desktopAccessDenied(): Boolean =
     code in setOf("forbidden", "permission_denied", "unauthorized", "disabled", "restricted") ||
         reason in setOf("permission_denied", "permission_lost", "permissions_missing", "removed", "other_account", "remote_off")
+
+/** The relay wrapper also carries ordinary route failures, including a lost rd.prepared reply. */
+internal fun HostRpcException.mayHaveLostSession(): Boolean = when (dataLaneAttempts?.relay) {
+    Relay.NODE_FAILED, Relay.NO_ROUTE, Relay.FAILED -> isOfficialRelayRestricted || !desktopAccessDenied()
+    null -> !desktopAccessDenied() && code in setOf("unavailable", "host_offline", "timeout")
+    else -> false
+}
 
 /** Only older hosts need probing, and only on the connection that opened this picture. */
 internal suspend fun desktopStreamEnd(

@@ -49,6 +49,7 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopViewerToHostControl
 import com.anzhiyu.yuyucode.kit.remote.ClientDataLane
 import com.anzhiyu.yuyucode.kit.remote.DataLaneAttempts
 import com.anzhiyu.yuyucode.kit.remote.HostReach
+import com.anzhiyu.yuyucode.kit.remote.RemoteChannel
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 import com.anzhiyu.yuyucode.kit.remote.P2pFailureReason
 import java.util.ArrayDeque
@@ -144,6 +145,9 @@ class RemoteDesktopSessionControllerTest {
         val reachFlow = MutableStateFlow<HostReach?>(null)
         override val reachState: Flow<HostReach?> get() = reachFlow
 
+        override val sessions = MutableStateFlow<Int?>(null)
+        var readiness = RemoteChannel.DesktopReadiness.READY
+        override suspend fun readiness() = readiness
         val openedSessions = CopyOnWriteArrayList<FakeBinarySession>()
         val closeP2pCount = AtomicInteger(0)
         private val nextSessionIndex = AtomicInteger(1)
@@ -1074,6 +1078,33 @@ class RemoteDesktopSessionControllerTest {
             assertFalse(params.takeOver)
             assertTrue(h.controller.uiState.value.hasRenderedVideo)
             assertEquals(RemoteDesktopSessionUiState.Phase.Reconnecting, h.controller.uiState.value.phase)
+        } finally {
+            h.tearDown()
+        }
+    }
+
+    @Test
+    fun `a cut before the first picture waits for the session and retries only once when it returns`() = runTest {
+        val h = createHarness(blockedRdRelay = true)
+        try {
+            h.controller.start()
+            runCurrent()
+            val transport = requireNotNull(h.transport)
+            transport.readiness = RemoteChannel.DesktopReadiness.WAITING
+            transport.openedSessions.single().emit(RemoteDesktopBinaryInbound.Closed(null, true, null))
+            runCurrent()
+            advanceTimeBy(5_000)
+            assertEquals(1, transport.openedSessions.size)
+            assertEquals(RemoteDesktopSessionUiState.Phase.Reconnecting, h.controller.uiState.value.phase)
+            transport.readiness = RemoteChannel.DesktopReadiness.READY
+            transport.sessions.value = 2
+            runCurrent()
+            assertEquals(2, transport.openedSessions.size)
+            bringToLive(transport.openedSessions.last(), RemoteDesktopRouteKind.DIRECT)
+            h.controller.pictureCame()
+            advanceTimeBy(5_000)
+            assertEquals(2, transport.openedSessions.size)
+            assertEquals(RemoteDesktopSessionUiState.Phase.Live, h.controller.uiState.value.phase)
         } finally {
             h.tearDown()
         }

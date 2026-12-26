@@ -1,5 +1,8 @@
 package com.anzhiyu.yuyucode.kit.remote
 
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryInbound
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryOpenParams
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinarySession
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -312,11 +315,17 @@ class RemoteChannelReconnectTest {
         }
     }
 
+    @Test
+    fun `losing the session while waiting for rd prepared is a cut before the first picture`() = runBlocking {
+        exerciseViewer(host = 3, viewer = 3, cutDuringPrepare = true)
+    }
+
     private suspend fun exerciseViewer(
         host: Int,
         viewer: Int,
         consent: Boolean = true,
         multiple: Boolean = false,
+        cutDuringPrepare: Boolean = false,
         revoke: suspend (RdTestCatalog) -> Unit = { it.service.setOfficialOnly(true) },
     ): Unit = withTimeout(10_000L) {
         val fixture = RdTestCatalog("acct_1")
@@ -362,6 +371,24 @@ class RemoteChannelReconnectTest {
             val features = listOfNotNull(DATA_LANE_FEATURE, RD_RELAY_FEATURE.takeIf { host and 2 != 0 })
             sendJson(control, wire, welcomeJson(features = features, relay = relay))
             channel.connectionState.first { it == ConnectionState.Online }
+            if (cutDuringPrepare) {
+                val session = RemoteDesktopBinarySession.open(channel, RemoteDesktopBinaryOpenParams(confirmRdRelay = { true }))
+                try {
+                    while (true) {
+                        val message = (wire.open(control.receive()) as? NoiseChannel.Message.Json)?.value ?: continue
+                        if (message.str("type") == "rd.prepare") break
+                    }
+                    control.close()
+                    val events = mutableListOf<RemoteDesktopBinaryInbound>()
+                    for (event in session.events) events += event
+                    assertEquals(RemoteDesktopBinaryInbound.Closed(null, true, null), events.last())
+                    assertFalse(events.any { it is RemoteDesktopBinaryInbound.Error })
+                    assertEquals(0, opened.get())
+                } finally {
+                    session.close()
+                }
+                return@withTimeout
+            }
             val binding = RdRelayBinding(fixture.id, fixture.generation, "rd_matrix")
             val replies = launch {
                 while (true) {
