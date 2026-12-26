@@ -1235,11 +1235,13 @@ for (const outcome of ['sent', 'refused', 'other session', 'same text', 'discard
       }
       return false;
     });
-    let active = fullSessionId;
+    const source = readFileSync(new URL('../main/ets/pages/SessionDetailPage.ets', import.meta.url), 'utf8');
+    const binding = /onSend: ([\s\S]*?),\n\s*onSwitchAgentSend/.exec(source)[1];
+    const detail = { store, sessionId: fullSessionId, followToEnd() {} };
+    const onSend = new Function(`return ${stripTypeScriptTypes(binding)};`).call(detail);
     const composer = Object.assign(new ComposerBar.struct(), {
       draft: store.activeDraft, session: store.activeSummary, strings: { language: 'en' },
-      onCompactBeforeSend: () => store.sendMessage(active, '/compact'),
-      onSend: (...args) => store.sendMessage(active, ...args),
+      onSend,
     });
     const sending = composer.sendTrackedDraft('send', true);
     await flushMicrotasks();
@@ -1253,7 +1255,8 @@ for (const outcome of ['sent', 'refused', 'other session', 'same text', 'discard
     store.setDraftRefs(fullSessionId, [{ ...page, id: 'b', name: 'B', token: '@page:B' }]);
     box.addRecord({ ...image, id: 'b', name: 'b.png' });
     if (outcome === 'other session') {
-      active = 'h1/other';
+      const active = 'h1/other';
+      detail.sessionId = active;
       store.sessions.push({ ...store.activeSummary, id: active });
       store.setDraft(active, 'Other');
       h.setSnapshot(makeSnapshot('other'));
