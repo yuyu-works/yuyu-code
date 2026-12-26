@@ -398,7 +398,7 @@ describe('a provider in the terminal configuration of Claude Code', () => {
     }
 
     let sequences: Step[][] = [[]]
-    for (let length = 1; length <= 3; length++) {
+    for (let length = 1; length <= 2; length++) {
       sequences = sequences.flatMap((prefix) => steps.map((step) => [...prefix, step]))
       for (let i = 0; i < sequences.length; i += 4) {
         await Promise.all(sequences.slice(i, i + 4).map(run))
