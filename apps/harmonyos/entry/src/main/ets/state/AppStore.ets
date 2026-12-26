@@ -1,5 +1,6 @@
 // Reactive root application store coordinating hosts, sessions, threads, pairing, and preferences.
 
+import { yuyuPluginUpdateOnComputer } from '../yuyu/YuyuMarketText';
 import {
   activeSshServers,
   AGENT_INBOX_DEFAULT_LATER_MS,
@@ -249,6 +250,7 @@ import {
   IdleReleaseState,
   ImportableSessions,
   InstalledYuyuPlugin,
+  pluginUpdateNeedsComputer,
   isOwnRelayDiscoveredHost,
   keepDeviceLocalState,
   KnownHostRef,
@@ -10070,6 +10072,15 @@ export class AppStore implements BotGrantLabelStore {
     }
     if (update.allAgents !== undefined) {
       this.allAgentsByHost = recordSet(this.allAgentsByHost, hostId, update.allAgents);
+    } else if (update.agentChanged !== undefined) {
+      const changed = update.agentChanged;
+      const current = this.allAgentsByHost[hostId] ?? [];
+      const index = current.findIndex((agent: LiveAgentStatus) => agent.id === changed.id);
+      if (index >= 0) {
+        const next = current.slice();
+        next[index] = changed;
+        this.allAgentsByHost = recordSet(this.allAgentsByHost, hostId, next);
+      }
     }
     if (update.richAgents !== undefined) {
       this.hostRichAgentsByHost = recordSet(this.hostRichAgentsByHost, hostId, update.richAgents);
@@ -13974,6 +13985,10 @@ export class AppStore implements BotGrantLabelStore {
 
   async applyHostPluginUpdate(hostId: string, pluginId: string): Promise<void> {
     const client = this.requireHostClient(hostId);
+    const plugin = this.hostPlugins(hostId).find((item: InstalledYuyuPlugin): boolean => item.id === pluginId);
+    if (plugin !== undefined && pluginUpdateNeedsComputer(plugin)) {
+      throw new Error(yuyuPluginUpdateOnComputer(this.effectiveAppLanguage()));
+    }
     await client.call(client.wire.applyPluginUpdate(pluginId));
     await this.refreshHostPlugins(hostId).catch((): void => {});
   }

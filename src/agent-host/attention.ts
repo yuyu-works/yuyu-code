@@ -4,6 +4,7 @@
 import { template, type MessageTemplate } from '@shared/message-templates'
 import path from 'node:path'
 import { displayToolTitle } from '@shared/yuyu/tool-labels'
+import { isFullAccessMode } from '@shared/agents'
 import { commandOf, filesOf, howShown } from '@shared/asked-text'
 import { MAX_BODY } from '@shared/attention'
 import { clippedParts, type RequestParts } from '@shared/attention-parts'
@@ -12,13 +13,12 @@ import type { AttentionRequest } from '@shared/host-control'
 import { mcpCallOf } from '@shared/mcp-call'
 import type { NotificationSoundScenario } from '@shared/notification-sounds'
 import { plainLine } from '@shared/plain-line'
+import { KETTU_ALLOW_SESSION_OPTION_ID } from '@shared/permission-modes'
 import { splitRecommended } from '@shared/recommended'
 import type { LiveQuickOptions } from '@shared/remote/push'
-import { textWidth } from '@shared/text-width'
 import { cutText } from '@shared/whole-text'
 import {
   askedAccessOf,
-  ONE_LINE_CELLS,
   previewsCommand,
   type BotWorkRequestEntry,
   type PendingPermission,
@@ -68,6 +68,8 @@ function askedCommand(tool: ToolEntry): Asked {
   }
 }
 
+const FILE_CHANGE_KINDS = new Set<ToolEntry['toolKind']>(['edit', 'delete', 'move'])
+
 function askedFiles(tool: ToolEntry, kind: 'edit' | 'delete' | 'move', projectPath: string): Asked {
   const files = filesOf(tool)
   const [first] = files
@@ -76,11 +78,7 @@ function askedFiles(tool: ToolEntry, kind: 'edit' | 'delete' | 'move', projectPa
   const moreFiles = files.length - 1
   return {
     parts: { kind, file, ...(moreFiles > 0 ? { moreFiles } : {}) },
-    whole:
-      howShown(
-        file,
-        moreFiles === 0 && !file.includes('\n') && textWidth(file) <= ONE_LINE_CELLS,
-      ) === 'whole',
+    whole: false,
   }
 }
 
@@ -319,6 +317,10 @@ export function allowOnceOption(
   if (rules?.requireEditChanges && tool.toolKind === 'edit' && !hasEditChanges(tool, projectPath)) {
     return null
   }
+  if (asks?.risk === 'destructive') return null
+  if (FILE_CHANGE_KINDS.has(tool.toolKind) || tool.content.some((item) => item.type === 'diff')) {
+    return null
+  }
   const asked = askedOf(tool, projectPath)
   // Marks and joined emoji take few cells but many characters, which a notification cuts.
   if (!asked.whole || wordsOf(asked.parts).length > MAX_BODY) return null
@@ -476,7 +478,12 @@ export function liveQuickOptions(
   const allowOnceId = allowOnceOption(tool, options, projectPath)
   if (!risky && allowOnceId) {
     const allowOnce = options.find((o) => o.id === allowOnceId)
-    const allowAlways = options.find((o) => o.kind === 'allow_always')
+    const allowAlways = options.find(
+      (o) =>
+        o.kind === 'allow_always' &&
+        o.id !== KETTU_ALLOW_SESSION_OPTION_ID &&
+        !isFullAccessMode(o.id),
+    )
     const deny =
       options.find((o) => o.kind === 'reject_once') ??
       options.find((o) => o.kind === 'reject_always')

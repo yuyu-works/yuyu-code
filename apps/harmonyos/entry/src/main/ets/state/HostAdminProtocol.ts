@@ -971,6 +971,8 @@ export function parseInstalledPlugin(raw: unknown): InstalledYuyuPlugin | undefi
   const held: PluginHeldUpdate | undefined = heldObj !== undefined ? {
     version: optStr(heldObj.version),
     revision: str(heldObj.revision),
+    updateToken: optStr(heldObj.updateToken),
+    hasServerChanges: Array.isArray(heldObj.servers) && heldObj.servers.length > 0,
     script: bool(heldObj.script, false),
     permissions: strArray(heldObj.permissions),
     declared: Array.isArray(heldObj.declared) ? strArray(heldObj.declared) : undefined,

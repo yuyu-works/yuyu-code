@@ -24,6 +24,20 @@ struct ApprovalLockGuardTests {
     return String(source[start...])
   }
 
+  @Test func workflowReviewIncludesLimitsEndingsAndPrompts() throws {
+    let source = try read("YuyuCode/Marketplace/WorkflowPage.swift")
+    #expect(source.contains("workflow.sendBackLimit"))
+    #expect(source.contains("step.outcomes"))
+    #expect(source.contains("step.promptPreview"))
+  }
+
+  @Test func pluginUpdateRequiresSupportedConsent() throws {
+    let consent = try read("YuyuCode/Marketplace/PluginInstall.swift")
+    let actions = try read("YuyuCode/Marketplace/PluginActions.swift")
+    #expect(consent.contains("requiresDesktopUpdate"))
+    #expect(actions.contains("requiresDesktopUpdate"))
+  }
+
   @Test func sessionAllowUsesBothApprovalSettings() throws {
     let source = try read("YuyuCode/Requests/RequestAnswerer.swift")
     let permission = try slice(source, from: "func permission(", to: "func questions(")

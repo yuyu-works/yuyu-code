@@ -174,6 +174,8 @@ export interface LiveAgentStatus {
   hidden?: boolean;
   signIn?: string;
   credentialExpired?: boolean;
+  /** The vendor refuses its requests, as the plan ended or a payment is due. */
+  subscriptionStopped?: boolean;
   cliInstalled: boolean;
   cliTooOld?: boolean;
   packageInstalled?: boolean;
@@ -506,6 +508,7 @@ export interface LiveSessionUpdate {
   thread?: SessionThread;
   agents?: LiveAgent[];
   allAgents?: LiveAgentStatus[];
+  agentChanged?: LiveAgentStatus;
   detectedPrograms?: string[];
   agentStartOptions?: AgentStartOptions[];
   conversationSearch?: ConversationSearch;
@@ -746,6 +749,44 @@ const STATE_ONLY = Number.MAX_SAFE_INTEGER;
 function readsThread(request: LiveSessionRequest): boolean {
   return request.method === 'sessions.open' ||
     (request.method === 'sessions.snapshot' && request.params?.from !== STATE_ONLY);
+}
+
+function parseLiveAgentStatus(agent: WireObject): LiveAgentStatus {
+  const id = identifier(agent.id);
+  const name = text(agent.name) || id;
+  const pkg = agent.package === undefined || agent.package === null ? {} : object(agent.package);
+  const cli = optionalObject(agent.cli);
+  const accountObj = optionalObject(agent.account);
+  const taskObj = optionalObject(agent.task);
+  const subscription = optionalObject(agent.subscription);
+  const stateStr = text(agent.state);
+  const accountEmail = text(accountObj?.email) || undefined;
+  const cliInstalledObj = optionalObject(cli?.installed);
+  const cliProblemObj = optionalObject(cliInstalledObj?.problem);
+  const cliWrongProgram = isWrongCliProgram(cliProblemObj);
+  return {
+    id,
+    name,
+    harnessId: text(agent.harnessId) || undefined,
+    harnessName: text(agent.harnessName) || undefined,
+    state: stateStr,
+    registered: agent.registered !== false,
+    uninstalled: agent.uninstalled === true,
+    disabled: agent.disabled === true ? true : undefined,
+    hidden: agent.hidden === true ? true : undefined,
+    signIn: text(agent.signIn) || undefined,
+    credentialExpired: agent.credentialExpired === true ? true : undefined,
+    subscriptionStopped: optionalObject(subscription?.stopped) !== undefined ? true : undefined,
+    cliInstalled:
+      cli !== undefined && cli.installed !== undefined && cli.installed !== null && !cliWrongProgram,
+    cliTooOld: text(cliProblemObj?.kind) === 'too-old' ? true : undefined,
+    packageInstalled: typeof pkg.installed === 'boolean' ? pkg.installed : undefined,
+    packageIsSdk: typeof pkg.isSdk === 'boolean' ? pkg.isSdk : undefined,
+    hasInstallMethods: Array.isArray(agent.installMethods) && agent.installMethods.length > 0,
+    taskState: text(taskObj?.state) || text(taskObj?.status) || (taskObj !== undefined ? 'running' : undefined),
+    taskError: text(taskObj?.error) || undefined,
+    accountEmail,
+  };
 }
 
 function isWrongCliProgram(problem: Record<string, unknown> | undefined): boolean {
@@ -4599,8 +4640,10 @@ export class LiveSessions {
           : { pluginsChanged: true, hostEvent };
       }
       if (event.type === 'agent.status') {
-        const rich = parseRichAgentStatus(event.agent ?? event.status ?? event);
-        return rich !== undefined ? { richAgentChanged: this.keepInstallLog(rich) } : {};
+        const raw = event.agent ?? event.status ?? event;
+        const rich = parseRichAgentStatus(raw);
+        if (rich === undefined) return {};
+        return { agentChanged: parseLiveAgentStatus(object(raw)), richAgentChanged: this.keepInstallLog(rich) };
       }
       if (event.type === 'agents.signInLink') {
         const agentId = text(event.agentId);
@@ -5658,48 +5701,16 @@ export class LiveSessions {
       const names: Map<string, string> = new Map();
       for (const value of array(result)) {
         const agent = object(value);
-        const id = identifier(agent.id);
-        const name = text(agent.name) || id;
-        names.set(id, name);
-        const pkg = agent.package === undefined || agent.package === null ? {} : object(agent.package);
-        const cli = optionalObject(agent.cli);
-        const accountObj = optionalObject(agent.account);
-        const taskObj = optionalObject(agent.task);
+        const status = parseLiveAgentStatus(agent);
+        allAgents.push(status);
+        names.set(status.id, status.name);
         const capabilities = optionalObject(agent.capabilities);
-        const stateStr = text(agent.state);
-        const accountEmail = text(accountObj?.email) || undefined;
-        const cliInstalledObj = optionalObject(cli?.installed);
-        const cliProblemObj = optionalObject(cliInstalledObj?.problem);
-        const cliWrongProgram = isWrongCliProgram(cliProblemObj);
-        const statusEntry: LiveAgentStatus = {
-          id,
-          name,
-          harnessId: text(agent.harnessId) || undefined,
-          harnessName: text(agent.harnessName) || undefined,
-          state: stateStr,
-          registered: agent.registered !== false,
-          uninstalled: agent.uninstalled === true,
-          disabled: agent.disabled === true ? true : undefined,
-          hidden: agent.hidden === true ? true : undefined,
-          signIn: text(agent.signIn) || undefined,
-          credentialExpired: agent.credentialExpired === true ? true : undefined,
-          cliInstalled:
-            cli !== undefined && cli.installed !== undefined && cli.installed !== null && !cliWrongProgram,
-          cliTooOld: text(cliProblemObj?.kind) === 'too-old' ? true : undefined,
-          packageInstalled: typeof pkg.installed === 'boolean' ? pkg.installed : undefined,
-          packageIsSdk: typeof pkg.isSdk === 'boolean' ? pkg.isSdk : undefined,
-          hasInstallMethods: Array.isArray(agent.installMethods) && agent.installMethods.length > 0,
-          taskState: text(taskObj?.state) || text(taskObj?.status) || (taskObj !== undefined ? 'running' : undefined),
-          taskError: text(taskObj?.error) || undefined,
-          accountEmail,
-        };
-        allAgents.push(statusEntry);
-        const missing = ['not-installed', 'node-missing', 'node-outdated'].includes(stateStr);
-        if (!missing && agent.registered !== false && agent.uninstalled !== true &&
-          agent.disabled !== true && agent.hidden !== true &&
-          (pkg.installed !== false || (agent.cli !== undefined && agent.cli !== null))) {
-          const entry: LiveAgent = { id, name };
-          if (accountEmail !== undefined) entry.accountEmail = accountEmail;
+        const missing = ['not-installed', 'node-missing', 'node-outdated'].includes(status.state);
+        if (!missing && status.registered && !status.uninstalled &&
+          !status.disabled && !status.hidden &&
+          (status.packageInstalled !== false || (agent.cli !== undefined && agent.cli !== null))) {
+          const entry: LiveAgent = { id: status.id, name: status.name };
+          if (status.accountEmail !== undefined) entry.accountEmail = status.accountEmail;
           if (capabilities !== undefined) {
             if (typeof capabilities.forkSession === 'boolean') entry.forkSession = capabilities.forkSession;
             entry.capabilities = {
