@@ -44,7 +44,8 @@ export async function installedAccess(
       const original = files.filter(
         (file) => !SKILL_IGNORED_FILES.has(path.posix.basename(file.path).toLowerCase()),
       )
-      if (original.length === files.length || fingerprintOf(original) !== fingerprint) return unknown
+      if (original.length === files.length || fingerprintOf(original) !== fingerprint)
+        return unknown
       files = original
     }
     const computed =

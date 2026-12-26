@@ -11,6 +11,7 @@ import {
   type HostSyncInstalledPlugin,
   type HostSyncPluginItem,
 } from '@shared/config-sync-bridge'
+import type { PluginDeferral } from '@shared/config-sync'
 import { isPluginNoticeKind, type PluginNoticeKind } from '@shared/plugin-channels'
 import { canonicalPluginId, stablePluginSyncId } from '@shared/plugin-sync-id'
 import { settingTravels } from '@shared/plugin-settings'
@@ -61,6 +62,7 @@ export interface PluginSyncResult {
   warning?: string
   /** It is not what the user agreed to elsewhere, so only the user can install it here. */
   byHand?: true
+  reason?: PluginDeferral
   downloadFailed?: true
 }
 
@@ -171,6 +173,13 @@ export class PluginSync<Fetched extends FetchedPlugin> {
     const refused = (error: unknown): PluginSyncResult => {
       const warning = `Refused to install synced plugin ${item.id}: ${logText(error)}`
       this.deps.log('warn', warning)
+      const code = error instanceof HostError && (error.data as { refused?: unknown })?.refused
+      if (code === 'app_too_old') {
+        return { status: 'skipped', warning, byHand: true, reason: 'plugin_app_too_old' }
+      }
+      if (code === 'review_failed') {
+        return { status: 'skipped', warning, byHand: true, reason: 'plugin_review_failed' }
+      }
       return { status: 'skipped', warning, byHand: true }
     }
     let fetched: Fetched

@@ -1193,11 +1193,27 @@ describe('updating a plugin', () => {
     })
   })
 
-  it('refuses a sync install without review', async () => {
+  it('identifies a synced package that requires a newer app', async () => {
     const h = await host()
-    h.market.attack = 'unsigned'
+    h.market.files = packageFiles({}, { kettu: '>=9.0.0' })
+    expect(await h.plugins.syncUpsert(syncItem)).toMatchObject({
+      status: 'skipped',
+      byHand: true,
+      reason: 'plugin_app_too_old',
+    })
+    expect(await h.plugins.list()).toEqual([])
+  })
+
+  it.each(['unsigned', 'withdrawn'])('reports a %s sync package as unapproved', async (state) => {
+    const h = await host()
+    if (state === 'unsigned') h.market.attack = state
+    else h.market.status = state
     const result = await h.plugins.syncUpsert(syncItem)
-    expect(result).toMatchObject({ status: 'skipped', byHand: true })
+    expect(result).toMatchObject({
+      status: 'skipped',
+      byHand: true,
+      reason: 'plugin_review_failed',
+    })
     expect(result.downloadFailed).toBeUndefined()
     expect(result.warning).not.toMatch(/download/i)
     expect(result.warning).toMatch(/marketplace/i)
@@ -2222,7 +2238,8 @@ describe('updating a plugin', () => {
   it('withholds unverified legacy approvals from sync and updates until a successful read', async () => {
     const h = await host()
     const files = packageFiles({
-      'skills/review/SKILL.md': '---\nname: review\ndescription: Reviews.\nallowed-tools: Write\n---\n',
+      'skills/review/SKILL.md':
+        '---\nname: review\ndescription: Reviews.\nallowed-tools: Write\n---\n',
     })
     h.market.files = files
     const { id } = await h.plugins.install(
