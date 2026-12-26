@@ -890,6 +890,7 @@ export struct SessionDetailPage {
         hidden: a.hidden,
         signIn: a.signIn,
         credentialExpired: a.credentialExpired,
+        subscriptionStopped: a.subscriptionStopped,
         cliTooOld: a.cliTooOld,
         accountEmail: a.accountEmail,
       });
