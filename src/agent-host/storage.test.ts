@@ -717,6 +717,28 @@ describe('the host files', () => {
     expect(await sessionsFile(dir, log).load()).toEqual({ version: 1, sessions: [session] })
   })
 
+  it('reopens user copies and detached sessions saved with an earlier work scope', async () => {
+    const copy = { ...session, id: 'copy', acpSessionId: '', customTitle: 'Copied work' }
+    const detached = { ...session, id: 'detached', startedOutside: true as const }
+    const botWorkScope = { level: 'read', web: false } as const
+    const store = sessionsFile(dir, log)
+    store.save({
+      version: 1,
+      sessions: [
+        { ...copy, botWorkScope },
+        { ...detached, botWorkScope },
+      ],
+    })
+    await store.flush()
+    const current = sessionsFile(dir, log)
+    const loaded = await current.load()
+    expect(loaded.sessions).toEqual([copy, detached])
+    expect(current.backupPath).toBeNull()
+    current.save(loaded)
+    await current.flush()
+    expect(await sessionsFile(dir, log).load()).toEqual({ version: 1, sessions: [copy, detached] })
+  })
+
   it('lists the sessions beside one that does not read', async () => {
     const damaged = { ...session, id: 's2', agentId: 7 }
     const last = { ...session, id: 's3' }

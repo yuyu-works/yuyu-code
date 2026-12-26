@@ -8960,6 +8960,7 @@ export class SessionManager {
     else delete record.worktree
     for (const key of [
       'bot',
+      'botWorkScope',
       'botDelivery',
       'botResumedAt',
       'startedBy',
@@ -9096,6 +9097,7 @@ export class SessionManager {
     else delete record.worktree
     for (const key of [
       'bot',
+      'botWorkScope',
       'botDelivery',
       'botResumedAt',
       'startedBy',
@@ -9345,35 +9347,29 @@ export class SessionManager {
     if (!record || record.origin !== 'bot_work') return false
     const wasSearchExcluded = this.threadPages.isSearchIndexExcluded(record)
     this.keepStart(record, sessionId)
-    record.origin = 'user'
-    delete record.bot
+    const detach = (item: SessionRecord): void => {
+      item.origin = 'user'
+      delete item.bot
+      delete item.botWorkScope
+      delete item.botDelivery
+      delete item.botResumedAt
+      delete item.received
+      delete item.botFullAccessTurn
+      delete item.botOutsideOnly
+      delete item.startedBy
+      delete item.remoteStartedBy
+      delete item.ownerDelegatedFullAccess
+      delete item.ownerDelegatedTraeEdits
+    }
+    detach(record)
     delete record.botTools
     delete record.missingBotTools
-    delete record.botDelivery
-    delete record.botResumedAt
-    delete record.received
-    delete record.botFullAccessTurn
-    delete record.botOutsideOnly
-    delete record.startedBy
-    delete record.remoteStartedBy
-    delete record.ownerDelegatedFullAccess
-    delete record.ownerDelegatedTraeEdits
     this.indexRecordLinks(record)
     const live = this.live.get(record.id)
     if (live) {
       if (live.record !== record) {
         if (record.startedOutside) live.record.startedOutside = true
-        live.record.origin = 'user'
-        delete live.record.bot
-        delete live.record.botDelivery
-        delete live.record.botResumedAt
-        delete live.record.received
-        delete live.record.botFullAccessTurn
-        delete live.record.botOutsideOnly
-        delete live.record.startedBy
-        delete live.record.remoteStartedBy
-        delete live.record.ownerDelegatedFullAccess
-        delete live.record.ownerDelegatedTraeEdits
+        detach(live.record)
       }
       live.routineScope = null
       live.routineMode = null

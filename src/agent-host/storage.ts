@@ -2355,6 +2355,8 @@ function sessionLimitsOf(item: Record<string, unknown>) {
     ...botWorkPermissionOf(item.botWorkPermission),
     ...botTurnRestoreOf(item.botTurnRestore),
   }
+  // Earlier copies and detached sessions kept the scope of their former Bot work.
+  const botWorkScope = item.origin === 'bot_work' ? item.botWorkScope : undefined
   const remoteStartedBy = parseRemoteStarter(item.remoteStartedBy)
   const stepAllowedPaths = parseStepAllowedPaths(item.stepAllowedPaths)
   const botTools = parseBotToolSet(item.botTools)
@@ -2376,8 +2378,7 @@ function sessionLimitsOf(item: Record<string, unknown>) {
     (item.startedBy !== undefined && !nonBlank(item.startedBy)) ||
     (item.stepAllowedPaths !== undefined && !stepAllowedPaths) ||
     (item.stepPathBase !== undefined && !isPathBases(item.stepPathBase)) ||
-    (item.botWorkScope !== undefined &&
-      (item.origin !== 'bot_work' || !isPermissionScope(item.botWorkScope))) ||
+    (botWorkScope !== undefined && !isPermissionScope(botWorkScope)) ||
     (item.permissionPolicy !== undefined && !isTaskPermissionPolicy(item.permissionPolicy)) ||
     (item.turnRole !== undefined &&
       (!isString(item.turnRole) || !BOT_ROLE_ID.test(item.turnRole))) ||
@@ -2396,7 +2397,7 @@ function sessionLimitsOf(item: Record<string, unknown>) {
     ...(botTools ? { botTools } : {}),
     ...(stepAllowedPaths ? { stepAllowedPaths } : {}),
     ...(item.stepPathBase ? { stepPathBase: item.stepPathBase } : {}),
-    ...(item.botWorkScope ? { botWorkScope: item.botWorkScope } : {}),
+    ...(botWorkScope ? { botWorkScope } : {}),
     ...(item.permissionPolicy ? { permissionPolicy: item.permissionPolicy } : {}),
     ...(item.turnRole ? { turnRole: item.turnRole } : {}),
     ...(item.startedBy ? { startedBy: item.startedBy } : {}),
