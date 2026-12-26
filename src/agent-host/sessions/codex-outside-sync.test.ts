@@ -554,7 +554,7 @@ describe('manual history reload', () => {
 
   it('rejects an outside writer and a paused queue before reading', async () => {
     const read = vi.fn(async () => {})
-    const { id, sessions, file, outside, options } = await cached(
+    const { id, sessions, outside, options } = await cached(
       'codex',
       makeTurnEntries(1, 'First', 'One'),
       read,
@@ -562,6 +562,8 @@ describe('manual history reload', () => {
     outside.holder = async () => ({ pid: 42, entrypoint: 'cli', busy: true })
     await expect(sessions.rereadHistory(id)).rejects.toMatchObject({ code: 'busy' })
     outside.holder = async () => null
+    // Seed the next launch independently of the first manager's serialized record cache.
+    const file = sessionsFile(dir, () => {})
     const index = (await file.load())!
     index.sessions[0]!.queue = [{ id: 'q', at: 123, content: [{ type: 'text', text: 'Wait' }] }]
     file.save(index)
