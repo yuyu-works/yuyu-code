@@ -177,6 +177,34 @@ struct HomeNodeLabel: View {
   }
 }
 
+/// The first actions and loading placeholders align with the session cards.
+private struct HomeEntryCard<Mark: View, Content: View>: View {
+  var loading = false
+  @ViewBuilder let mark: () -> Mark
+  @ViewBuilder let content: () -> Content
+
+  var body: some View {
+    HStack(spacing: 12) {
+      mark()
+        .frame(width: 40, height: 40)
+        .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .accessibilityHidden(true)
+      content()
+        .multilineTextAlignment(.leading)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+      if !loading {
+        Image(icon: .plus).font(Typography.icon(17)).foregroundStyle(Palette.control)
+          .frame(width: 20).accessibilityHidden(true)
+      }
+    }
+    .padding(.leading, 13).padding(.trailing, 16).padding(.vertical, 10)
+    .frame(minHeight: 66)
+    .contentShape(Rectangle())
+    .homeCardSurface()
+  }
+}
+
 /// Where the first Bot of a computer is made.
 struct HomeFirstBotRow: View {
   let host: HostModel
@@ -186,26 +214,23 @@ struct HomeFirstBotRow: View {
     Button {
       app.open(.newBot(NewBotRoute(hostId: host.id)))
     } label: {
-      HStack(spacing: 12) {
-        BotAvatarView(avatar: .preset(preset: .fox, palette: .fox), size: HomeSize.face, showStatusDot: false)
+      HomeEntryCard {
+        BotAvatarView(avatar: .preset(preset: .fox, palette: .fox), size: 40, showStatusDot: false)
+      } content: {
         VStack(alignment: .leading, spacing: 2) {
           Text("Create your first Bot").font(Typography.scaled(17, .semibold, relativeTo: .body))
             .foregroundStyle(Palette.ink)
           Text("A role and a memory of its own").font(Typography.scaled(15, relativeTo: .subheadline))
             .foregroundStyle(Palette.ink2)
         }
-        .lineLimit(1)
-        Spacer(minLength: 8)
-        Image(icon: .plus).font(Typography.icon(17)).foregroundStyle(Palette.control)
       }
-      .homeRow(HomeSize.bot)
     }
     .buttonStyle(RowPressStyle())
+    .homeCardInsets()
   }
 }
 
-/// The two ways the first project of a computer gets here: opening one, and bringing in what
-/// already ran in its terminal.
+/// Where the first project of a computer is opened.
 struct HomeFirstProjectRow: View {
   let host: HostModel
   @Environment(AppModel.self) private var app
@@ -214,16 +239,15 @@ struct HomeFirstProjectRow: View {
     Button {
       app.addingProject = AddProjectTarget(hostId: host.id)
     } label: {
-      HStack(spacing: 10) {
-        Image(icon: .folderAdd).font(Typography.icon(20)).foregroundStyle(Palette.ink2).frame(width: HomeSize.mark)
+      HomeEntryCard {
+        Image(icon: .folderAdd).font(Typography.icon(22)).foregroundStyle(Palette.ink2)
+      } content: {
         Text("Open a project on this computer").font(Typography.scaled(17, relativeTo: .body))
-          .foregroundStyle(Palette.ink).lineLimit(1)
-        Spacer(minLength: 8)
-        Image(icon: .plus).font(Typography.icon(17)).foregroundStyle(Palette.control)
+          .foregroundStyle(Palette.ink)
       }
-      .homeRow()
     }
     .buttonStyle(RowPressStyle())
+    .homeCardInsets()
   }
 }
 
@@ -231,31 +255,27 @@ struct HomeFirstProjectRow: View {
 struct HomeLoading: View {
   var body: some View {
     Group {
-      ForEach(0..<2, id: \.self) { _ in
-        HStack(spacing: 12) {
-          RoundedRectangle(cornerRadius: 13, style: .continuous).fill(Palette.subtle)
-            .frame(width: HomeSize.face, height: HomeSize.face)
+      bar(146, height: 18)
+        .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
+        .padding(.leading, 24)
+      ForEach(0..<5, id: \.self) { index in
+        HomeEntryCard(loading: true) {
+          Color.clear
+        } content: {
           VStack(alignment: .leading, spacing: 8) {
-            bar(110)
-            bar(210)
+            bar([150, 210, 180, 120, 170][index], height: 13)
+            bar(index.isMultiple(of: 2) ? 92 : 126, height: 11)
           }
         }
-        .homeRow(HomeSize.bot)
-      }
-      ForEach(0..<5, id: \.self) { index in
-        HStack(spacing: 10) {
-          RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Palette.subtle).frame(width: 20, height: 20)
-          bar([150, 230, 200, 120, 170][index])
-        }
-        .homeRow(leading: index == 1 || index == 2 ? HomeSize.session : HomeSize.edge)
+        .homeCardInsets()
       }
     }
     .plainRow()
     .accessibilityHidden(true)
   }
 
-  private func bar(_ width: CGFloat) -> some View {
-    Capsule().fill(Palette.subtle).frame(width: width, height: 11)
+  private func bar(_ width: CGFloat, height: CGFloat) -> some View {
+    Capsule().fill(Palette.selected).frame(maxWidth: width).frame(height: height)
   }
 }
 

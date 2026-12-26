@@ -289,7 +289,9 @@ struct HomeView: View {
     // While a computer is moved only the headings stand, close enough to reach.
     let unfolded = !movingComputer && app.folds.isOpen(key: key, defaultOpen: true)
     Section {
-      ListGapNotice(group.host)?.plainRow()
+      if let notice = ListGapNotice(group.host, lines: nil) {
+        notice.fixedSize(horizontal: false, vertical: true).homeCardSurface().homeCardInsets().plainRow()
+      }
       if group.host.signal == .failed {
         HomeNotice(
           icon: .wifiOff, text: Text("Can't connect to this computer", tableName: "Yuyu"),
