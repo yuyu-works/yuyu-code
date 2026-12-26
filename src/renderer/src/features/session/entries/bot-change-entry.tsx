@@ -6,7 +6,7 @@ import { KETTU_SERVER } from '@shared/mcp-call'
 import { botToolKey, partsOf, toolKeys } from '@shared/yuyu/shown-parts'
 import { builtinToolTitle } from '@shared/yuyu/tool-labels'
 import { currentLocale } from '@renderer/lib/i18n'
-import { Fragment, memo, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Fragment, memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   ArrowRight01Icon,
   Cancel01Icon,
@@ -32,6 +32,7 @@ import {
 import { formatModelAndEffortLabels } from '@shared/model-choice-label'
 import { markHidden } from '@shared/hidden-text'
 import { botToolTitle, findBotTool, mayUninstallBotTool, type BotToolItem } from '@shared/bot-tools'
+import { sshServerDisplayName, type ManagedSshServer } from '@shared/ssh-vault'
 import type { BotChangeEntry as Entry } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { PermissionRequest } from '@renderer/components/affect/permission-request'
@@ -56,7 +57,16 @@ import { openBot, openBotEditor } from '@renderer/stores/view'
 import { useLevelName } from '@renderer/features/session/composer/level-name'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { revealWaiting } from './helpers'
+import {
+  isVerticallyClipped,
+  RequestFoldsContext,
+  useCardRequestFolds,
+  useMeasuredOverflow,
+  useRegisterRequestFold,
+} from './request-folds'
 import { useSessionHost } from './session-host'
+import { hasMarkedHidden, hasMarkedHiddenLines, markHiddenLines } from './approval-text'
+import { HiddenTextNotice } from './tool-parts'
 import { useAnswering } from './use-answering'
 
 export const BotChangeEntry = memo(function BotChangeEntry({
@@ -101,12 +111,17 @@ function BotChangeCard({
   const selfHostId = useHostsStore((s) => s.status?.self.hostId ?? null)
   const resolveHostName = useResolveHostLabel(hostId)
   const resolveSshName = useSshServerName(hostId)
-  const { loaded: sshLoaded, loading: sshLoading } = useHostSshState(hostId)
+  const { loaded: sshLoaded, loading: sshLoading, snapshot: sshSnapshot } = useHostSshState(hostId)
+  const sshById = useMemo(
+    () => new Map((sshSnapshot?.servers ?? []).map((server) => [server.id, server])),
+    [sshSnapshot?.servers],
+  )
   const projects = useProjectsStore((s) => s.projects)
   const proposerBot = useBotsStore((s) =>
     entry.proposer?.botId ? s.byId[entry.proposer.botId] : undefined,
   )
   const card = useRef<HTMLDivElement>(null)
+  const folds = useCardRequestFolds()
   const [doing, setDoing] = useState(false)
 
   const hasSshGrant =
@@ -126,6 +141,7 @@ function BotChangeCard({
 
   const answer = async (decision: 'confirm' | 'decline') => {
     if (away || answering !== null || doing) return
+    if (decision === 'confirm' && folds.interceptAllow(true)) return
     const focused = containsActiveElement(card.current)
     const shown = decision === 'confirm' ? partsOf(entry) : []
     const sent = await send(decision, () =>
@@ -203,11 +219,27 @@ function BotChangeCard({
       resolveGrantHost,
       resolveProjectDisplayName,
       resolveSshName,
+      sshById,
     })
     return (
       <span className="kbh-grant__target">
         <span className="kbh-grant__name">{info.name}</span>
-        {info.path && <span className="kbh-grant__path">{info.path}</span>}
+        {info.wholeComputer && (
+          <span className="kbh-grant__host">{t('bots:grants.wholeComputer')}</span>
+        )}
+        {info.path && (
+          <span dir="ltr" className="kbh-grant__path">
+            {info.path}
+          </span>
+        )}
+        {info.sshProduction && (
+          <span
+            data-prod=""
+            className="rounded-md bg-(--danger-tint) px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-semibold text-(--danger)"
+          >
+            {t('bots:grants.production')}
+          </span>
+        )}
         {info.host && <span className="kbh-grant__host">{info.host}</span>}
       </span>
     )
@@ -230,6 +262,44 @@ function BotChangeCard({
   }
 
   const proposedGrants = entry.bot.grants ?? []
+  const allGrants = [...proposedGrants, ...(entry.before?.grants ?? [])]
+  const toolCheckStrings = (tools: readonly BotToolItem[] | undefined) =>
+    (tools ?? []).flatMap((item) => [botToolTitle(item), item.name])
+  const hiddenDetected =
+    hasMarkedHiddenLines(
+      entry.bot.description,
+      entry.bot.roleMarkdown,
+      entry.before?.description,
+    ) ||
+    hasMarkedHidden(
+      entry.bot.name,
+      entry.bot.handle,
+      entry.before?.name,
+      entry.before?.handle,
+      homeHostLabel,
+      ...toolCheckStrings(entry.bot.ownTools),
+      ...toolCheckStrings(entry.before?.ownTools),
+      ...allGrants.flatMap((grant) => {
+        if (grant.kind === 'mcp_tool') return [grant.server, grant.tool]
+        if (grant.kind === 'ssh') {
+          const server = sshById.get(grant.serverId)
+          return [
+            grant.name,
+            grant.serverId,
+            server ? sshServerDisplayName(server) : null,
+            server ? sshEndpoint(server) : null,
+          ]
+        }
+        if (grant.kind === 'computer') {
+          return [resolveHostName(grant.hostId, grant.hostName ?? homeHostLabel)]
+        }
+        return [
+          grant.name,
+          grant.path,
+          grant.hostId !== null ? resolveHostName(grant.hostId, grant.hostName) : null,
+        ]
+      }),
+    )
   const widerGrantIndices = new Set(entry.proposer?.widerGrantIndices ?? [])
   const proposerAvatar = proposerBot?.avatar ?? entry.proposer?.avatar
 
@@ -253,17 +323,7 @@ function BotChangeCard({
     })
   }
 
-  const role = (markdown: string) => (
-    <>
-      <dt>{t('bots:changeCard.fieldRoleShort')}</dt>
-      <dd className="kbh-facts__block">
-        <span className="text-secondary">
-          {t('bots:changeCard.roleLines', { count: markdown.split('\n').length })}
-        </span>
-        <pre className="kbh-facts__role">{markdown}</pre>
-      </dd>
-    </>
-  )
+  const role = (markdown: string) => <BotRoleRow markdown={markdown} />
 
   // An update shows only what it changes, each as before -> after.
   const changes: ReactNode[] = []
@@ -288,12 +348,24 @@ function BotChangeCard({
       </>
     )
     const orNone = (text: string) =>
-      text.trim() ? text : <span className="text-tertiary">{t('bots:changeCard.empty')}</span>
+      text.trim() ? (
+        markHiddenLines(text)
+      ) : (
+        <span className="text-tertiary">{t('bots:changeCard.empty')}</span>
+      )
     if (before.name !== after.name) {
-      row('name', t('bots:changeCard.fieldName'), diff(before.name, after.name))
+      row(
+        'name',
+        t('bots:changeCard.fieldName'),
+        diff(markHidden(before.name), markHidden(after.name)),
+      )
     }
     if (before.handle !== after.handle) {
-      row('handle', t('bots:changeCard.fieldHandle'), diff(`@${before.handle}`, `@${after.handle}`))
+      row(
+        'handle',
+        t('bots:changeCard.fieldHandle'),
+        diff(`@${markHidden(before.handle)}`, `@${markHidden(after.handle)}`),
+      )
     }
     if (before.description !== after.description) {
       row(
@@ -334,32 +406,44 @@ function BotChangeCard({
         'grants',
         t('bots:changeCard.fieldResources'),
         <span className="kbh-facts__lines">
-          {grants.map((change) => (
-            <span key={change.key}>
-              {change.kind === 'added' ? (
-                <ins className="kbh-grant-row">
-                  <span aria-hidden className="kbh-grant__sign">
-                    +
-                  </span>
-                  {grantTarget(change.grant)}
-                  <GrantLevelTag grant={change.grant} t={t} />
-                </ins>
-              ) : change.kind === 'removed' ? (
-                <del className="kbh-grant-row">
-                  {grantTarget(change.grant)}
-                  <GrantLevelTag grant={change.grant} t={t} />
-                </del>
-              ) : (
-                <span className="kbh-grant-row">
-                  {grantTarget(change.grant)}
-                  {diff(
-                    <GrantLevelTag grant={change.from} t={t} />,
-                    <GrantLevelTag grant={change.grant} t={t} />,
-                  )}
+          {grants.map((change) => {
+            const widerPill =
+              Boolean(entry.proposer?.botId) &&
+              change.kind !== 'removed' &&
+              widerGrantIndices.has(change.afterIndex) ? (
+                <span className="kbh-wider">
+                  {t('bots:changeCard.proposerLacks', { name: proposerName })}
                 </span>
-              )}
-            </span>
-          ))}
+              ) : null
+            return (
+              <span key={change.key}>
+                {change.kind === 'added' ? (
+                  <ins className="kbh-grant-row">
+                    <span aria-hidden className="kbh-grant__sign">
+                      +
+                    </span>
+                    {grantTarget(change.grant)}
+                    <GrantLevelTag grant={change.grant} t={t} />
+                    {widerPill}
+                  </ins>
+                ) : change.kind === 'removed' ? (
+                  <del className="kbh-grant-row">
+                    {grantTarget(change.grant)}
+                    <GrantLevelTag grant={change.grant} t={t} />
+                  </del>
+                ) : (
+                  <span className="kbh-grant-row">
+                    {grantTarget(change.grant)}
+                    {diff(
+                      <GrantLevelTag grant={change.from} t={t} />,
+                      <GrantLevelTag grant={change.grant} t={t} />,
+                    )}
+                    {widerPill}
+                  </span>
+                )}
+              </span>
+            )
+          })}
         </span>,
       )
     }
@@ -412,7 +496,7 @@ function BotChangeCard({
       )
       const label =
         nameChanged && item.title && item.title !== item.name ? `${title} (${item.name})` : title
-      return `${label} · ${source}`
+      return `${markHidden(label)} · ${source}`
     }
     if (added.length + gone.length > 0) {
       row(
@@ -460,167 +544,177 @@ function BotChangeCard({
   return (
     <div ref={card} data-entry-id={entry.id} className={cn('min-w-0', className)}>
       <ProtectedSurface surface="permission" scope="thread" elevated>
-        <PermissionRequest
-          className={cn(
-            'ks-permission ks-settings-card ks-routine-card',
-            isDelete && 'ks-routine-card--danger',
-          )}
-          agent={{
-            name: proposerName,
-            avatar:
-              entry.proposer?.botId && proposerAvatar ? (
-                <BotAvatar
-                  avatar={proposerAvatar}
-                  name={proposerName}
-                  botId={entry.proposer.botId}
-                  size={20}
-                />
-              ) : (
-                <BotAvatar avatar={entry.bot.avatar} name={entry.bot.name} size={20} />
-              ),
-          }}
-          action={title}
-          target={entry.bot.name}
-          risk="risky"
-          scopes={['once']}
-          decision={null}
-          onDecisionChange={(next) => {
-            if (next) void answer(next.allow ? 'confirm' : 'decline')
-          }}
-          revocable={false}
-          disabled={answering !== null || doing || away}
-          actions={
-            isCreate ? (
-              <button
-                type="button"
-                className="ui-prc__btn ks-permission__other ks-settings-card__view"
-                disabled={answering !== null || doing || away}
-                onClick={openEditFirst}
-              >
-                {t('bots:changeCard.editFirst')}
-                <Icon icon={ArrowRight01Icon} size={12} />
-              </button>
-            ) : (
-              entry.botId !== null && (
+        <RequestFoldsContext value={folds}>
+          <PermissionRequest
+            className={cn(
+              'ks-permission ks-settings-card ks-routine-card',
+              isDelete && 'ks-routine-card--danger',
+            )}
+            agent={{
+              name: proposerName,
+              avatar:
+                entry.proposer?.botId && proposerAvatar ? (
+                  <BotAvatar
+                    avatar={proposerAvatar}
+                    name={proposerName}
+                    botId={entry.proposer.botId}
+                    size={20}
+                  />
+                ) : (
+                  <BotAvatar avatar={entry.bot.avatar} name={entry.bot.name} size={20} />
+                ),
+            }}
+            action={title}
+            target={markHidden(entry.bot.name)}
+            risk={isDelete ? 'destructive' : 'risky'}
+            scopes={['once']}
+            decision={null}
+            onAllowIntercept={() => folds.interceptAllow(true)}
+            onDecisionChange={(next) => {
+              if (next) void answer(next.allow ? 'confirm' : 'decline')
+            }}
+            revocable={false}
+            disabled={answering !== null || doing || away}
+            actions={
+              isCreate ? (
                 <button
                   type="button"
                   className="ui-prc__btn ks-permission__other ks-settings-card__view"
-                  onClick={() => openBot(entry.botId!)}
+                  disabled={answering !== null || doing || away}
+                  onClick={openEditFirst}
                 >
-                  {t('bots:changeCard.openBot')}
+                  {t('bots:changeCard.editFirst')}
                   <Icon icon={ArrowRight01Icon} size={12} />
                 </button>
+              ) : (
+                entry.botId !== null && (
+                  <button
+                    type="button"
+                    className="ui-prc__btn ks-permission__other ks-settings-card__view"
+                    onClick={() => openBot(entry.botId!)}
+                  >
+                    {t('bots:changeCard.openBot')}
+                    <Icon icon={ArrowRight01Icon} size={12} />
+                  </button>
+                )
               )
-            )
-          }
-          labels={{
-            title: () => (
-              <span>
-                <Trans
-                  ns="bots"
-                  i18nKey={
-                    isCreate
-                      ? 'changeCard.proposeCreate'
-                      : isDelete
-                        ? 'changeCard.proposeDelete'
-                        : 'changeCard.proposeUpdate'
-                  }
-                  values={{ proposer: proposerName }}
-                  components={{ bold: <b /> }}
-                />
-              </span>
-            ),
-            risk: () => t('session:status.needsApproval'),
-            allow: () => (
-              <>
-                <Icon icon={isDelete ? Delete02Icon : Tick02Icon} size={14} />
-                {doing ? t('bots:changeCard.doing') : confirmLabel}
-              </>
-            ),
-            deny: (
-              <>
-                <Icon icon={Cancel01Icon} size={14} />
-                {t('bots:changeCard.decline')}
-              </>
-            ),
-          }}
-        >
-          <div className="ks-settings-rows ks-routine-rows" data-selectable="">
-            <div className="kbh-nb">
-              <div className="kbh-nb__id">
-                <BotAvatar
-                  avatar={entry.bot.avatar}
-                  name={entry.bot.name}
-                  botId={entry.botId ?? undefined}
-                  size={44}
-                />
-                <div className="kbh-nb__who">
-                  <div className="kbh-nb__name">{entry.bot.name}</div>
-                  <div className="kbh-nb__handle">
-                    @{entry.bot.handle} ·{' '}
-                    {t('bots:changeCard.livesOn', { host: markHidden(homeHostLabel) })}
+            }
+            labels={{
+              title: () => (
+                <span>
+                  <Trans
+                    ns="bots"
+                    i18nKey={
+                      isCreate
+                        ? 'changeCard.proposeCreate'
+                        : isDelete
+                          ? 'changeCard.proposeDelete'
+                          : 'changeCard.proposeUpdate'
+                    }
+                    values={{ proposer: proposerName }}
+                    components={{ bold: <b /> }}
+                  />
+                </span>
+              ),
+              risk: () => t('session:status.needsApproval'),
+              allow: () => (
+                <>
+                  <Icon icon={isDelete ? Delete02Icon : Tick02Icon} size={14} />
+                  {doing ? t('bots:changeCard.doing') : confirmLabel}
+                </>
+              ),
+              deny: (
+                <>
+                  <Icon icon={Cancel01Icon} size={14} />
+                  {t('bots:changeCard.decline')}
+                </>
+              ),
+            }}
+          >
+            <div className="ks-settings-rows ks-routine-rows" data-selectable="">
+              {hiddenDetected && (
+                <div className="px-3 pt-2">
+                  <HiddenTextNotice />
+                </div>
+              )}
+              <div className="kbh-nb">
+                <div className="kbh-nb__id">
+                  <BotAvatar
+                    avatar={entry.bot.avatar}
+                    name={entry.bot.name}
+                    botId={entry.botId ?? undefined}
+                    size={44}
+                  />
+                  <div className="kbh-nb__who">
+                    <div className="kbh-nb__name">{markHidden(entry.bot.name)}</div>
+                    <div className="kbh-nb__handle">
+                      @{markHidden(entry.bot.handle)} ·{' '}
+                      {t('bots:changeCard.livesOn', { host: markHidden(homeHostLabel) })}
+                    </div>
                   </div>
                 </div>
-              </div>
-              {isCreate ? (
-                <dl className="kbh-facts">
-                  <dt>{t('bots:changeCard.fieldAgentShort')}</dt>
-                  <dd>
-                    <AgentMark agent={entry.bot.agentId} size={14} hostId={hostId} />
-                    {agentLabel(entry.bot)}
-                  </dd>
-                  <dt>{t('bots:changeCard.fieldResources')}</dt>
-                  <dd>
-                    {proposedGrants.length === 0 ? (
-                      <span className="text-tertiary">{t('bots:changeCard.noGrants')}</span>
-                    ) : (
-                      <span className="kbh-facts__lines">
-                        {proposedGrants.map((grant, idx) => (
-                          <span key={idx} className="kbh-grant-row">
-                            {Boolean(entry.proposer?.botId) && widerGrantIndices.has(idx) && (
-                              <span className="kbh-wider">
-                                {t('bots:changeCard.proposerLacks', { name: proposerName })}
-                              </span>
-                            )}
-                            {grantTarget(grant)}
-                            <GrantLevelTag grant={grant} t={t} />
-                          </span>
-                        ))}
-                      </span>
-                    )}
-                  </dd>
-                  <dt>{t('bots:changeCard.fieldEntries')}</dt>
-                  <dd>
-                    <span className="text-tertiary">{t('bots:changeCard.noneYet')}</span>
-                  </dd>
-                  {(entry.bot.ownTools?.length ?? 0) > 0 && (
-                    <>
-                      <dt>{t('bots:tools.card.field')}</dt>
-                      <dd>
+                {isCreate ? (
+                  <dl className="kbh-facts">
+                    <dt>{t('bots:changeCard.fieldAgentShort')}</dt>
+                    <dd>
+                      <AgentMark agent={entry.bot.agentId} size={14} hostId={hostId} />
+                      {agentLabel(entry.bot)}
+                    </dd>
+                    <dt>{t('bots:changeCard.fieldResources')}</dt>
+                    <dd>
+                      {proposedGrants.length === 0 ? (
+                        <span className="text-tertiary">{t('bots:changeCard.noGrants')}</span>
+                      ) : (
                         <span className="kbh-facts__lines">
-                          {entry.bot.ownTools!.map((item) => (
-                            <span key={`${item.kind}:${item.id}`}>{botToolTitle(item)}</span>
+                          {proposedGrants.map((grant, idx) => (
+                            <span key={idx} className="kbh-grant-row">
+                              {grantTarget(grant)}
+                              <GrantLevelTag grant={grant} t={t} />
+                              {Boolean(entry.proposer?.botId) && widerGrantIndices.has(idx) && (
+                                <span className="kbh-wider">
+                                  {t('bots:changeCard.proposerLacks', { name: proposerName })}
+                                </span>
+                              )}
+                            </span>
                           ))}
                         </span>
-                      </dd>
-                    </>
-                  )}
-                  {entry.bot.installedTools === false && (
-                    <>
-                      <dt>{t('bots:tools.card.installed')}</dt>
-                      <dd>{t('bots:tools.card.installedOff')}</dd>
-                    </>
-                  )}
-                  {entry.bot.roleMarkdown ? role(entry.bot.roleMarkdown) : null}
-                </dl>
-              ) : isDelete ? (
-                <p className="kbh-note">{t('bots:changeCard.deleteWhat')}</p>
-              ) : (
-                changes.length > 0 && <dl className="kbh-facts">{changes}</dl>
-              )}
+                      )}
+                    </dd>
+                    <dt>{t('bots:changeCard.fieldEntries')}</dt>
+                    <dd>
+                      <span className="text-tertiary">{t('bots:changeCard.noneYet')}</span>
+                    </dd>
+                    {(entry.bot.ownTools?.length ?? 0) > 0 && (
+                      <>
+                        <dt>{t('bots:tools.card.field')}</dt>
+                        <dd>
+                          <span className="kbh-facts__lines">
+                            {entry.bot.ownTools!.map((item) => (
+                              <span key={`${item.kind}:${item.id}`}>
+                                {markHidden(botToolTitle(item))}
+                              </span>
+                            ))}
+                          </span>
+                        </dd>
+                      </>
+                    )}
+                    {entry.bot.installedTools === false && (
+                      <>
+                        <dt>{t('bots:tools.card.installed')}</dt>
+                        <dd>{t('bots:tools.card.installedOff')}</dd>
+                      </>
+                    )}
+                    {entry.bot.roleMarkdown ? role(entry.bot.roleMarkdown) : null}
+                  </dl>
+                ) : isDelete ? (
+                  <p className="kbh-note">{t('bots:changeCard.deleteWhat')}</p>
+                ) : (
+                  changes.length > 0 && <dl className="kbh-facts">{changes}</dl>
+                )}
+              </div>
             </div>
-          </div>
-        </PermissionRequest>
+          </PermissionRequest>
+        </RequestFoldsContext>
         {error && (
           <p role="alert" className="ks-card-error">
             {error}
@@ -628,6 +722,46 @@ function BotChangeCard({
         )}
       </ProtectedSurface>
     </div>
+  )
+}
+
+function BotRoleRow({ markdown }: { markdown: string }) {
+  const { t } = useTranslation(['bots', 'session'])
+  const blockRef = useRef<HTMLElement>(null)
+  const preRef = useRef<HTMLPreElement>(null)
+  const [expanded, setExpanded] = useState(false)
+  const overflows = useMeasuredOverflow(preRef, expanded, markdown)
+  useRegisterRequestFold(!expanded, () => setExpanded(true), {
+    element: () => blockRef.current,
+    isFolded: () => overflows || isVerticallyClipped(preRef.current),
+    contentKey: markdown,
+  })
+  return (
+    <>
+      <dt>{t('bots:changeCard.fieldRoleShort')}</dt>
+      <dd ref={blockRef} className="kbh-facts__block">
+        <span className="text-secondary">
+          {t('bots:changeCard.roleLines', { count: markdown.split('\n').length })}
+        </span>
+        <pre
+          ref={preRef}
+          className="kbh-facts__role"
+          style={expanded ? { maxHeight: 'none', overflowY: 'visible' } : undefined}
+        >
+          {markHiddenLines(markdown)}
+        </pre>
+        {(overflows || expanded) && (
+          <button
+            type="button"
+            className="ks-routine-rows__more w-fit"
+            aria-expanded={expanded}
+            onClick={() => setExpanded((prev) => !prev)}
+          >
+            {expanded ? t('session:routineChange.showLess') : t('session:routineChange.showAll')}
+          </button>
+        )}
+      </dd>
+    </>
   )
 }
 
@@ -650,26 +784,47 @@ function avatarLabel(avatar: BotAvatarSpec, t: T): string {
   }
 }
 
+function sshEndpoint(server: Pick<ManagedSshServer, 'username' | 'host' | 'port'>): string {
+  const base = `${server.username}@${server.host}`
+  return server.port && server.port !== 22 ? `${base}:${server.port}` : base
+}
+
 function resolveGrantDisplay(
   grant: BotGrant,
   resolvers: {
     resolveGrantHost: (hostId: string | null) => string
     resolveProjectDisplayName: (grant: Extract<BotGrant, { kind: 'project' | 'folder' }>) => string
     resolveSshName: (id: string, fallback: string) => string
+    sshById: ReadonlyMap<string, ManagedSshServer>
   },
-): { name: string; path: string | null; host: string | null } {
+): {
+  name: string
+  path: string | null
+  host: string | null
+  wholeComputer: boolean
+  sshProduction: boolean
+} {
   if (grant.kind === 'mcp_tool') {
     const raw =
       grant.server === KETTU_SERVER
         ? builtinToolTitle(grant.tool, currentLocale())
         : `${grant.server} · ${grant.tool}`
-    return { name: markHidden(raw), path: null, host: null }
-  }
-  if (grant.kind === 'ssh') {
     return {
-      name: markHidden(resolvers.resolveSshName(grant.serverId, grant.serverId)),
+      name: markHidden(raw),
       path: null,
       host: null,
+      wholeComputer: false,
+      sshProduction: false,
+    }
+  }
+  if (grant.kind === 'ssh') {
+    const server = resolvers.sshById.get(grant.serverId)
+    return {
+      name: markHidden(resolvers.resolveSshName(grant.serverId, grant.serverId)),
+      path: server ? markHidden(sshEndpoint(server)) : null,
+      host: null,
+      wholeComputer: false,
+      sshProduction: server?.tier === 'production',
     }
   }
   if (grant.kind === 'computer') {
@@ -677,6 +832,8 @@ function resolveGrantDisplay(
       name: markHidden(resolvers.resolveGrantHost(grant.hostId)),
       path: null,
       host: null,
+      wholeComputer: true,
+      sshProduction: false,
     }
   }
   const rawName =
@@ -687,6 +844,8 @@ function resolveGrantDisplay(
     name: markHidden(rawName),
     path: markHidden(grant.path),
     host: grant.hostId !== null ? markHidden(resolvers.resolveGrantHost(grant.hostId)) : null,
+    wholeComputer: false,
+    sshProduction: false,
   }
 }
 
@@ -718,23 +877,23 @@ function grantKey(grant: BotGrant): string {
 }
 
 type GrantChange =
-  | { key: string; kind: 'added'; grant: BotGrant }
+  | { key: string; kind: 'added'; grant: BotGrant; afterIndex: number }
   | { key: string; kind: 'removed'; grant: BotGrant }
-  | { key: string; kind: 'level'; grant: BotGrant; from: BotGrant }
+  | { key: string; kind: 'level'; grant: BotGrant; from: BotGrant; afterIndex: number }
 
 /** The grants an update adds, takes away or puts at another level. */
 function grantChanges(before: readonly BotGrant[], after: readonly BotGrant[]): GrantChange[] {
   const old = new Map(before.map((grant) => [grantKey(grant), grant]))
   const out: GrantChange[] = []
-  for (const grant of after) {
+  after.forEach((grant, afterIndex) => {
     const key = grantKey(grant)
     const was = old.get(key)
     old.delete(key)
-    if (!was) out.push({ key, kind: 'added', grant })
+    if (!was) out.push({ key, kind: 'added', grant, afterIndex })
     else if (grant.kind !== 'mcp_tool' && was.kind !== 'mcp_tool' && was.level !== grant.level) {
-      out.push({ key, kind: 'level', grant, from: was })
+      out.push({ key, kind: 'level', grant, from: was, afterIndex })
     }
-  }
+  })
   for (const [key, grant] of old) out.push({ key, kind: 'removed', grant })
   return out
 }

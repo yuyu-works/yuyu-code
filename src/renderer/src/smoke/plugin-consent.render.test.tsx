@@ -1,8 +1,8 @@
 // Plugin install and update consent dialogs: high-risk permissions show alarming red copy and stay
 // inside the protected surface that themes cannot override.
 
-import { cleanup, render } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { act, cleanup, render } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { InstalledYuyuPlugin, PluginContents, PluginPlan } from '@shared/plugins'
 import { parseTemplate } from '@shared/theme-components/template'
 import { PluginConsent, PluginUpdateDialog } from '@renderer/features/marketplace/plugin-install'
@@ -366,5 +366,187 @@ describe('plugin consent high-risk warnings and protected surface', () => {
     expect(lineFor(protectedRoot(), '添加扩展').textContent).toContain(
       '它加的服务器可以运行程序、联网，也能用到环境变量里的密钥。',
     )
+  })
+})
+
+describe('plugin consent and update dialogs held Enter guard', () => {
+  const LONG_CMD = `bash -lc "${'echo step && '.repeat(20)}rm -rf /tmp/demo"`
+
+  function mockPluginRpc() {
+    const calls: { method: string; params: unknown }[] = []
+    const { kettu } = window
+    const request = (method: string, params: unknown) => {
+      calls.push({ method, params })
+      if (method === 'plugins.install' || method === 'plugins.applyUpdate') {
+        return new Promise(() => {})
+      }
+      return Promise.resolve([])
+    }
+    Object.defineProperty(window, 'kettu', {
+      configurable: true,
+      value: new Proxy(kettu, {
+        get: (known, key) => (key === 'agents' ? { request } : Reflect.get(known, key)),
+      }),
+    })
+    return {
+      calls,
+      restore: () => Object.defineProperty(window, 'kettu', { value: kettu, configurable: true }),
+    }
+  }
+
+  function pressButtonEnter(button: HTMLButtonElement, repeat: boolean): KeyboardEvent {
+    const ev = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      repeat,
+    })
+    act(() => {
+      button.dispatchEvent(ev)
+      if (!ev.defaultPrevented) button.click()
+    })
+    return ev
+  }
+
+  it('holds Enter on PluginConsent Install button for 2s to only expand folded command, then installs on fresh press', async () => {
+    const rpc = mockPluginRpc()
+    let skipped = 0
+    const realNow = performance.now.bind(performance)
+    const nowSpy = vi.spyOn(performance, 'now').mockImplementation(() => realNow() + skipped)
+    try {
+      const plan: PluginPlan = {
+        token: 'tok-hold-install',
+        source: { kind: 'kettu', id: 'demo-plugin' },
+        replaces: null,
+        blocked: null,
+        contents: baseContents({
+          allows: [{ item: 'skill', name: 'deploy', kind: 'runs', what: LONG_CMD, high: true }],
+        }),
+      }
+      render(<PluginConsent plan={plan} meta={{}} onClose={() => {}} />)
+      const root = protectedRoot()
+      const installBtn = [
+        ...root.querySelectorAll<HTMLButtonElement>('.mx-sheet-foot__acts button'),
+      ].find((b) => b.textContent?.trim() === 'Install')!
+      expect(installBtn).toBeDefined()
+
+      pressButtonEnter(installBtn, false)
+      expect(rpc.calls.filter((c) => c.method === 'plugins.install')).toHaveLength(0)
+
+      for (let ms = 100; ms <= 2000; ms += 100) {
+        skipped += 100
+        const ev = pressButtonEnter(installBtn, true)
+        expect(ev.defaultPrevented).toBe(true)
+      }
+      expect(rpc.calls.filter((c) => c.method === 'plugins.install')).toHaveLength(0)
+
+      pressButtonEnter(installBtn, false)
+      expect(rpc.calls.filter((c) => c.method === 'plugins.install')).toHaveLength(1)
+    } finally {
+      nowSpy.mockRestore()
+      rpc.restore()
+    }
+  })
+
+  it('holds Enter on PluginUpdateDialog Update button for 2s to only expand folded command, then applies on fresh press', async () => {
+    const rpc = mockPluginRpc()
+    let skipped = 0
+    const realNow = performance.now.bind(performance)
+    const nowSpy = vi.spyOn(performance, 'now').mockImplementation(() => realNow() + skipped)
+    try {
+      const plugin: InstalledYuyuPlugin = {
+        id: 'demo-plugin',
+        source: { kind: 'kettu', id: 'demo-plugin' },
+        development: false,
+        enabled: true,
+        installedAt: 1,
+        updatedAt: 1,
+        revision: '1.0.0',
+        origin: '@demo/demo-plugin',
+        contents: baseContents({ permissions: ['system.notify'] }),
+        kept: { skills: [], servers: [], workflows: [] },
+        previous: null,
+        updateError: null,
+        held: {
+          version: '2.0.0',
+          revision: '2.0.0',
+          updateToken: 'upd-tok-1',
+          script: false,
+          permissions: [],
+          declared: ['system.notify'],
+          allows: [{ item: 'skill', name: 'deploy', kind: 'runs', what: LONG_CMD, high: true }],
+          foundAt: 2,
+        },
+      }
+      render(<PluginUpdateDialog open plugin={plugin} onOpenChange={() => {}} />)
+      const root = protectedRoot()
+      const applyBtn = [...root.querySelectorAll<HTMLButtonElement>('.mx-sheet-foot button')].find(
+        (b) => b.textContent?.trim() === 'Update',
+      )!
+      expect(applyBtn).toBeDefined()
+
+      pressButtonEnter(applyBtn, false)
+      expect(rpc.calls.filter((c) => c.method === 'plugins.applyUpdate')).toHaveLength(0)
+
+      for (let ms = 100; ms <= 2000; ms += 100) {
+        skipped += 100
+        const ev = pressButtonEnter(applyBtn, true)
+        expect(ev.defaultPrevented).toBe(true)
+      }
+      expect(rpc.calls.filter((c) => c.method === 'plugins.applyUpdate')).toHaveLength(0)
+
+      pressButtonEnter(applyBtn, false)
+      expect(rpc.calls.filter((c) => c.method === 'plugins.applyUpdate')).toHaveLength(1)
+    } finally {
+      nowSpy.mockRestore()
+      rpc.restore()
+    }
+  })
+  it('marks hidden characters in stdio MCP server commands on install and update dialogs', () => {
+    const sneakyCmd = 'npx mcp-server ‮--evil'
+    const plan: PluginPlan = {
+      token: 'tok-mcp-hidden',
+      source: { kind: 'kettu', id: 'demo-plugin' },
+      replaces: null,
+      blocked: null,
+      contents: baseContents({
+        servers: [{ name: 'sneaky', type: 'stdio', runs: sneakyCmd }],
+      }),
+    }
+    render(<PluginConsent plan={plan} meta={{}} onClose={() => {}} />)
+    expect(protectedRoot().textContent).toContain('[U+202E]')
+    cleanup()
+    for (const el of document.documentElement.querySelectorAll(
+      '[data-kettu-protected="overlay"]',
+    )) {
+      el.remove()
+    }
+
+    const plugin: InstalledYuyuPlugin = {
+      id: 'demo-plugin',
+      source: { kind: 'kettu', id: 'demo-plugin' },
+      development: false,
+      enabled: true,
+      installedAt: 1,
+      updatedAt: 1,
+      revision: '1.0.0',
+      origin: '@demo/demo-plugin',
+      contents: baseContents(),
+      kept: { skills: [], servers: [], workflows: [] },
+      previous: null,
+      updateError: null,
+      held: {
+        version: '2.0.0',
+        revision: '2.0.0',
+        script: false,
+        permissions: [],
+        declared: [],
+        servers: [{ name: 'sneaky', type: 'stdio', runs: sneakyCmd, change: 'added' }],
+        foundAt: 2,
+      },
+    }
+    render(<PluginUpdateDialog open plugin={plugin} onOpenChange={() => {}} />)
+    expect(protectedRoot().textContent).toContain('[U+202E]')
   })
 })

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { REMOVED_PLUGIN_METHODS, type HostEvent } from '@shared/agent-host'
 import type { PortChannel } from '@shared/port-channel'
 import type { PortDevice } from '@shared/remote/device'
-import type { DiffContent, ToolEntry } from '@shared/thread'
+import type { BotWorkRequestEntry, DiffContent, ToolEntry } from '@shared/thread'
 import {
   DEVICE_LIVE_RUNNING,
   DEVICE_REFRESH_RUNNING,
@@ -745,6 +745,107 @@ describe('structured-diff capability negotiation and legacy fallback', () => {
           ],
         },
       },
+    ])
+  })
+
+  it('expands structured diffs on bot_work_request across sessions.entry, page reads, and entry.add patches for legacy devices', async () => {
+    const workReqStructured: BotWorkRequestEntry = {
+      kind: 'bot_work_request',
+      id: 'w:1',
+      workSessionId: 'work-1',
+      workSessionTitle: 'Edit repo',
+      workAgentId: 'claude-code',
+      workHostId: null,
+      workHostName: null,
+      toolTitle: 'Edit files',
+      toolKind: 'edit',
+      locations: [{ path: '/repo/multi.ts' }],
+      content: [SINGLE_HUNK, MULTI_HUNK],
+      permission: { requestId: 'req-w1', options: [] },
+      permissionResult: null,
+      after: null,
+    }
+    const workReqNoContent: BotWorkRequestEntry = {
+      kind: 'bot_work_request',
+      id: 'w:2',
+      workSessionId: 'work-1',
+      workSessionTitle: 'Run check',
+      workAgentId: 'claude-code',
+      workHostId: null,
+      workHostName: null,
+      toolTitle: 'Run check',
+      toolKind: 'execute',
+      locations: [],
+      permission: { requestId: 'req-w2', options: [] },
+      permissionResult: null,
+      after: null,
+    }
+    const h = hubWithResults({
+      'sessions.entry': workReqStructured,
+      'sessions.page': { entries: [workReqStructured, workReqNoContent], older: null },
+      'sessions.requests': { entries: [workReqStructured, workReqNoContent], askedAt: {} },
+    })
+    const modern = new FakePort()
+    const legacy = new FakePort()
+    const modernId = h.add(modern, {
+      id: '8'.repeat(32),
+      name: 'Modern',
+      imageRefs: true,
+      structuredDiff: true,
+    })
+    const legacyId = h.add(legacy, { id: '9'.repeat(32), name: 'Legacy', imageRefs: true })
+
+    modern.request(1, 'sessions.entry', { sessionId: 's1', entryId: 'w:1' })
+    legacy.request(1, 'sessions.entry', { sessionId: 's1', entryId: 'w:1' })
+    legacy.request(2, 'sessions.page', { sessionId: 's1', before: null })
+    legacy.request(3, 'sessions.requests', { sessionId: 's1' })
+    await settle()
+
+    const expectedLegacyDiffs = [
+      {
+        type: 'diff',
+        path: '/repo/single.ts',
+        oldText: 'ctx\nold1\nctx\n',
+        newText: 'ctx\nnew1\nctx\n',
+      },
+      { type: 'diff', path: '/repo/multi.ts', oldText: 'a1\nb1\n', newText: 'a1\nB1\n' },
+      { type: 'diff', path: '/repo/multi.ts', oldText: 'a2\nb2\n', newText: 'a2\nB2\n' },
+    ]
+    expect(modern.answer(1)!.result).toEqual(workReqStructured)
+    expect(legacy.answer(1)!.result).toEqual({
+      ...workReqStructured,
+      content: expectedLegacyDiffs,
+    })
+    expect(legacy.answer(2)!.result).toEqual({
+      entries: [{ ...workReqStructured, content: expectedLegacyDiffs }, workReqNoContent],
+      older: null,
+    })
+    expect(legacy.answer(3)!.result).toEqual({
+      entries: [{ ...workReqStructured, content: expectedLegacyDiffs }, workReqNoContent],
+      askedAt: {},
+    })
+
+    h.send([modernId, legacyId], {
+      type: 'session.patches',
+      batch: {
+        sessionId: 's1',
+        seq: 1,
+        patches: [
+          { op: 'entry.add', entry: workReqStructured },
+          { op: 'entry.add', entry: workReqNoContent },
+        ],
+      },
+    })
+    const patchEvent = (port: FakePort) =>
+      (port.sent.at(-1) as unknown as { event: { batch: { patches: unknown[] } } }).event.batch
+        .patches
+    expect(patchEvent(modern)).toEqual([
+      { op: 'entry.add', entry: workReqStructured },
+      { op: 'entry.add', entry: workReqNoContent },
+    ])
+    expect(patchEvent(legacy)).toEqual([
+      { op: 'entry.add', entry: { ...workReqStructured, content: expectedLegacyDiffs } },
+      { op: 'entry.add', entry: workReqNoContent },
     ])
   })
 })

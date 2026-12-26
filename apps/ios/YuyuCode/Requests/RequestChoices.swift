@@ -192,6 +192,9 @@ extension OpenRequest {
         decline("decline", Text("Don’t")) { answerer.botChange(e.id, decision: .decline) },
       ]
     case .botTargetAccess(let e):
+      if e.unregisterProjectOnly {
+        return [decline("decline", Text("Deny")) { answerer.botTargetAccess(e.id, decision: .decline) }]
+      }
       let mode: BotHostProjectMode = e.requestedProjectPath == nil ? .allProjects : .selectedProjects
       let paths: [String]? = e.requestedProjectPath.map { [$0] }
       let level = drafts?.botTargetLevel(for: e) ?? e.requestedLevel
@@ -385,6 +388,7 @@ extension OpenRequest {
     case .mcpChange: .mcp
     case .extensionChange(let e): e.icon
     case .botChange: .bot
+    case .botTargetAccess(let e) where e.unregisterProjectOnly: .trash
     case .botTargetAccess(let e): e.handoff != nil ? .bot : (e.requestedProjectPath == nil ? .computer : .folder)
     case .botSshAccess: .server
     case .sshAccess: .server
@@ -492,6 +496,7 @@ extension OpenRequest {
       case .roleEdit: return Text("Update role for \(bold(name))")
       }
     case .botTargetAccess(let e):
+      if e.unregisterProjectOnly { return Text(verbatim: BotTargetAccessCopy.removalTitle) }
       if let handoff = e.handoff {
         return Text("Hand this job to \(bold(BotTargetAccessCopy.handoffBotLabel(handoff)))", tableName: "Yuyu")
       }

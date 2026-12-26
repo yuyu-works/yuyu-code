@@ -89,7 +89,7 @@ import {
   syncKeyId,
   type SyncKeyStore,
 } from './crypto'
-import { lostPlugins, mayStillExist, wasUninstalled } from './deletions'
+import { isSameRevision, lostPlugins, mayStillExist, wasUninstalled } from './deletions'
 import * as projectDeletes from './project-deletions'
 import {
   clearPendingApply,
@@ -98,6 +98,7 @@ import {
   waitingForDownload,
   type PendingApply,
 } from './pending-apply'
+import * as pluginIds from './plugin-ids'
 import { approvalIdFor, ExecutableApprovalGate, inspectExecutableCandidate } from './gate'
 import {
   noteLocalChoices,
@@ -984,6 +985,7 @@ function exportedItem(
   domain: CollectionDomain,
   itemId: string,
 ): unknown {
+  if (domain === 'plugins') return pluginIds.pluginAt(exported.plugins, itemId)
   const items = exported[domain] as Record<string, unknown>
   return Object.hasOwn(items, itemId) ? items[itemId] : undefined
 }
@@ -1050,19 +1052,6 @@ function checksumOf(value: unknown): string | null {
   return value === undefined ? null : computeSyncChecksum(value)
 }
 
-function bareEtag(etag: string | null): string | null {
-  return etag === null ? null : etag.replace(/^W\//, '').replace(/^"|"$/g, '')
-}
-
-/** Whether `known` already stands for what the cloud lists. */
-function isSameRevision(
-  known: { etag: string | null; revision: number },
-  meta: SyncRemoteItemMeta,
-): boolean {
-  if (known.revision !== meta.revision) return false
-  return meta.deleted === true || bareEtag(known.etag) === bareEtag(meta.etag)
-}
-
 /** Whether this computer has seen later revisions than the vault now has: it lost some. */
 function isAheadOf(state: PersistedSyncState, cursor: number): boolean {
   return (
@@ -1096,6 +1085,7 @@ function arrivedBase(
 
 /** An item as this version sends it, without the addresses of a key, so those are no change. */
 function asSentHere(domain: ConfigSyncDomain, value: unknown): unknown {
+  if (isFields(value) && value.kind === 'plugin_secret') return value
   return domain === 'secrets' ? withoutLaterFields(value) : value
 }
 
@@ -1389,6 +1379,7 @@ export class ConfigSyncManager {
         this.rereadLaterFields(isNoted ? parsed.laterFields : undefined)
         for (const entry of Object.values(this.state.items)) {
           const { record } = entry
+          pluginIds.normalizePluginRecord(record)
           const names: string[] = []
           if (record.domain === 'optional' && omitLegacyHeaders(record.value, names)) {
             const wasClean = record.baseChecksum === record.checksum
@@ -2448,6 +2439,7 @@ export class ConfigSyncManager {
               chosenValue = {
                 kind: 'plugin_secret',
                 pluginId,
+                sourceId: (conflict.remoteValue as { sourceId?: string }).sourceId,
                 values: resolveProfileFields(values, remote, choice),
               }
             } else if (conflict.remoteChecksum !== 'deleted') {
@@ -2998,6 +2990,7 @@ export class ConfigSyncManager {
       if (this.cursorResetVersion === handledCursorResetVersion) this.pendingCursorReset = false
       committed = true
 
+      pluginIds.matchPluginIds(latest.exported, round.state.items)
       this.reconcileLocal(round, latest, { includeUnknown: true })
       const pushStopped = await this.pushChanges(round, latest)
       this.collectIssues(round, latest)
@@ -3276,6 +3269,7 @@ export class ConfigSyncManager {
     this.checkLive()
     if (raw.optional?.botOwner?.hostId) this.localHostId = raw.optional.botOwner.hostId
     const exported = exportPortableWorkspace(raw, this.providerOptions)
+    pluginIds.matchPluginIds(exported, state.items)
     const settings = (raw.settings ?? {}) as Record<string, unknown>
     const unset = new Set([...(raw.unsetSettings ?? []), ...(state.retaken ?? [])])
     // An account of this computer alone is chosen for these, which says nothing about the others.
@@ -4179,6 +4173,10 @@ export class ConfigSyncManager {
     const key = itemKey(domain, itemId)
     const existing = state.items[key]
     const localValue = exportedItem(local.exported, domain, itemId)
+    if (domain === 'plugins' && pluginIds.keepOtherPluginEntry(itemId, state.items)) {
+      delete state.items[key]
+      return 'merged'
+    }
     if (domain === 'secrets') delete state.localProviderKeys?.[itemId]
     if (domain === 'optional') delete state.legacyProviderHeaders?.[itemId]
     if (SINGLETON_ITEM_IDS.has(itemId)) {
@@ -4441,7 +4439,7 @@ export class ConfigSyncManager {
     const retried = retries.filter(lands)
     await this.holdProviderPairs(round, before, incoming, retried)
     this.matchKeys(state, before, batch, retried)
-    batch.upserts.push(...retried)
+    batch.upserts = pluginIds.latestUpdates([...batch.upserts, ...retried], state.items)
     if (changes() === 0) return before
     // Where two keys mean one entry, its own key goes first and the newest version last.
     const places = state.places ?? {}
@@ -5496,7 +5494,8 @@ export class ConfigSyncManager {
         ) {
           continue
         }
-        if (entry.pendingApply) {
+        if (domain === 'plugins' && pluginIds.installedAlias(entry, local.exported)) continue
+        if (entry.pendingApply && !pluginIds.uninstalledAlias(entry, local.exported)) {
           // Hold the conflict even while the clear is being written. Only the
           // local choice needs proof of deletion. A first import still retries.
           if (
@@ -6054,7 +6053,7 @@ export class ConfigSyncManager {
     }
 
     assertNoSensitiveLeak(value, `incoming sync item ${domain}`)
-    return value
+    return domain === 'plugins' ? pluginIds.withSyncedSource(value) : value
   }
 
   private addIssue(
@@ -6298,6 +6297,7 @@ export class ConfigSyncManager {
       if (domain === 'secrets' && entry.record.value === null) continue
       if (this.isKeyAhead(round, local, entry)) continue
       const { models, presetOrigins } = local.providers.get(itemId) ?? {}
+      const outgoing = pluginIds.forUpload(entry.record)
       this.checkLive()
       const stopped = await this.upload(round, limits, {
         domain,
@@ -6306,7 +6306,7 @@ export class ConfigSyncManager {
         payload: () => ({
           kind: 'collection_item',
           itemId,
-          ...sentItem(entry.record.value),
+          ...sentItem(outgoing.value),
           lamport: entry.record.lamport,
           updatedAt: entry.record.updatedAt,
           deviceId: this.options.deviceId,
@@ -6321,7 +6321,7 @@ export class ConfigSyncManager {
         isSame: (remote) =>
           computeSyncChecksum(
             portableBookmark(receivedItem(remote as SyncedCollectionItemPayload)),
-          ) === entry.record.checksum &&
+          ) === outgoing.checksum &&
           (entry.keyOrigins ?? []).every((origin) =>
             besideItem(remote as object).keyOrigins?.includes(origin),
           ) &&
