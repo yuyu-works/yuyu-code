@@ -8658,25 +8658,8 @@ export class BotManager {
     return this.emitBotChanged(next)
   }
 
-  /**
-   * Holds the open chats of a channel to what the owner lets people do in them now. The chat's own
-   * mode, which only the owner's own messages run in, follows a change of the owner's level alone.
-   */
-  private async recapChannelChats(bot: Bot, channelKey: string, ownLevel = true): Promise<void> {
-    const { sessions } = this.deps
-    for (const chat of botChats(bot)) {
-      if (chat.archived || !chat.sessionId || !isBotOutsideChat(chat)) continue
-      if (chat.channel?.channelKey !== channelKey) continue
-      try {
-        if (ownLevel) await sessions.setBotChatLevel?.(chat.sessionId, botChatLevel(bot, chat))
-        else await sessions.capBotChat?.(chat.sessionId)
-      } catch (error) {
-        // 渠道配置已落盘；若对话正处于运行或等待审批中导致无法立刻切换模式（例如 Antigravity 进出完全访问），跳过阻塞。
-        if (!(error instanceof HostError && error.code === 'busy')) throw error
-      }
-      sessions.markBotContextDirty?.(chat.sessionId)
-    }
-    await this.workLevels.lowerRunning()
+  private recapChannelChats(bot: Bot, channelKey: string, ownLevel = true): Promise<void> {
+    return this.workLevels.recapChannelChats(bot, channelKey, ownLevel)
   }
 
   /** The same for every channel whose roles or level a change of the Bot's settings touched. */
