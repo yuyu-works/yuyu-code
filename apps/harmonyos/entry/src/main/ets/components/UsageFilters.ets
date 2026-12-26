@@ -437,8 +437,15 @@ export struct UsageFilterSheet {
         }
         Text(this.option(id, agent).name).fontSize(scaledFont(15, this.textSizeIndex)).fontColor(this.palette.ink)
           .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1).textAlign(TextAlign.Start);
-        if (!agent && this.option(id, agent).online !== undefined) {
-          Circle().width(6).height(6).fill(this.option(id, agent).online ? this.palette.online : this.palette.disabled);
+        if (!agent && this.option(id, agent).online === false) {
+          Text(this.language === 'zh-CN' ? '离线' : 'Offline')
+            .fontSize(scaledFont(11, this.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.ink3)
+            .padding({ left: 6, right: 6, top: 1.5, bottom: 1.5 })
+            .backgroundColor(this.palette.subtle)
+            .borderRadius(999)
+            .maxLines(1);
         }
         Text(this.option(id, agent).value).fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink3);
         YuyuIcon({ icon: 'check', iconSize: 18, tint: this.palette.primaryInk })
