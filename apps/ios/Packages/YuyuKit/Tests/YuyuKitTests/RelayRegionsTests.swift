@@ -1467,6 +1467,9 @@ private final class TokenAsk: Sendable {
     #expect(await reopened.ranked(host.id)?.map(\.id) == ["hk-1", "main"])
     let plan = await reopened.rankedPlan(for: host.id, hostRelay: host, includeOfficial: true)
     #expect(plan.endpoints.map(\.origin) == [relays.origin("hk-1"), main])
+    let comparison = await reopened.rankedEndpoints(
+      for: host.id, hostRelay: host, includeOfficial: true, excluding: relays.origin("hk-1"))
+    #expect(comparison.map(\.origin) == [main])
     #expect(await !reopened.discoveryEndpoints().map(\.origin).contains(sh))
     await reopened.setPreference(.official(id: "sh-1"))
     #expect(await reopened.preferMessage()?["regions"] == ["sh-1", "main"])

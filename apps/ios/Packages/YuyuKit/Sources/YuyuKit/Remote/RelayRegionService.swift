@@ -1572,8 +1572,7 @@ public actor RelayRegionService {
     if includeOfficial && cloudAllowedByGroups && hostHasCloud {
       // Apply rests once the named and authorized alternatives are known as well.
       let ranked = pending || hasRelayToken ? rankedRegions(hostId) : nil
-      let rankedOfficial = (ranked ?? []).filter { $0.origin != excluding }
-      for region in rankedOfficial where cloudGroupPermitted(region.origin) {
+      for region in ranked ?? [] where cloudGroupPermitted(region.origin) {
         cloudCandidates.append(region.endpoint)
       }
       if forPairing {
@@ -1590,7 +1589,7 @@ public actor RelayRegionService {
       }
       if pending || hasRelayToken {
         for origin in hostRelay.officialURLs(main: main, officialOrigins: knownOfficial)
-        where origin != excluding && !Relay.isTrusted(origin, main: main) {
+        where !Relay.isTrusted(origin, main: main) {
           guard let region = verifiedRegion(origin: origin), region.state == .active, region.pin != nil,
             cloudGroupPermitted(region.origin),
             !cloudCandidates.contains(where: { $0.origin == region.origin })
@@ -1598,7 +1597,7 @@ public actor RelayRegionService {
           cloudCandidates.append(region.endpoint)
         }
       }
-      let named = Relay.relays(for: hostRelay, main: main, last: nil).filter { $0 != excluding }
+      let named = Relay.relays(for: hostRelay, main: main, last: nil)
       for origin in pending ? named : allowed(named)
       where cloudGroupPermitted(origin) && !cloudCandidates.contains(where: { $0.origin == origin }) {
         cloudCandidates.append(
@@ -1611,7 +1610,7 @@ public actor RelayRegionService {
       // list was fetched/verified, preserve the host's trusted non-main origins so pairing doesn't strand.
       if proRelay, cloudCandidates.isEmpty, activeGroups == [.official] {
         let fallbackNamed = hostRelay.urls.filter {
-          $0 != excluding && $0 != main && Relay.isTrusted($0, main: main)
+          $0 != main && Relay.isTrusted($0, main: main)
         }
         for origin in pending ? fallbackNamed : allowed(fallbackNamed)
         where !cloudCandidates.contains(where: { $0.origin == origin }) {
@@ -1630,7 +1629,9 @@ public actor RelayRegionService {
     } else {
       cloudCandidates = authorized(cloudCandidates)
     }
-    cloudCandidates = available(cloudCandidates, origin: \.origin)
+    // The current node still counts as an alternative. Excluding it before the fallback
+    // would let a healthy session move straight back to the one resting beside it.
+    cloudCandidates = available(cloudCandidates, origin: \.origin).filter { $0.origin != excluding }
 
     let ownInfos = effectiveOwnEndpoints(for: hostId, hostRelay: hostRelay)
     let ownEndpoints: [RelayEndpoint] = ownInfos.compactMap { info in
