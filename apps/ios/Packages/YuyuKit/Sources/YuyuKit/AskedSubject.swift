@@ -449,7 +449,8 @@ public struct AskedSubject: Codable, Hashable, Sendable, Identifiable {
     switch decoded {
     case .string(let path): return !listed(path)
     case .object(let dict):
-      if dict.isEmpty { return true }
+      // A second key (even a duplicate lost during decoding) is not an empty path list.
+      if dict.isEmpty || (dict == ["paths": .array([])] && !trimmed.contains(",")) { return false }
       return dict.contains { key, value in
         switch value {
         case .null: false

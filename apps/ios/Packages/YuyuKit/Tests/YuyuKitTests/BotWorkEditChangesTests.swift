@@ -286,8 +286,17 @@ struct BotWorkEditChangesTests {
     #expect(!tool.isBatchSafePermission(folder: "/p"))
   }
 
+  @Test func emptyFileArgumentsAllowOneStep() throws {
+    for raw in ["{}", #"{"paths":[]}"#] {
+      let tool = try editTool(paths: ["/p/a.txt"], rawInput: raw)
+      let subject = AskedSubject(tool, folder: "/p")
+      #expect(subject.text == "a.txt")
+      #expect(subject.allowsInOneStep(lineFits: true, cardShown: false))
+      #expect(tool.isBatchSafePermission(folder: "/p"))
+    }
+  }
+
   @Test func extraRawInputArgsNestedUnlistedPathsAndMultiPathMovesBlockOneStepAllow() throws {
-    // All 14 exact cases from rev-ios-details-2 plus whitespace/number/boolean/empty-object/empty-paths.
     let singleLocationCases: [(label: String, kind: String, raw: String)] = [
       ("edit Overwrite true", "edit", #"{"TargetFile":"/p/a.txt","Overwrite":true}"#),
       ("edit content empty", "edit", #"{"file_path":"/p/a.txt","content":""}"#),
@@ -307,8 +316,11 @@ struct BotWorkEditChangesTests {
       ("edit single number", "edit", "42"),
       ("edit single boolean", "edit", "true"),
       ("edit nested empty object", "edit", #"{"file_path":"/p/a.txt","options":{}}"#),
-      ("edit empty object", "edit", #"{}"#),
-      ("edit empty paths array", "edit", #"{"paths":[]}"#),
+      ("edit empty files", "edit", #"{"files":[]}"#),
+      ("edit empty path alias", "edit", #"{"file_paths":[]}"#),
+      ("edit empty paths with other keys", "edit", #"{"paths":[],"path":"a.txt"}"#),
+      ("edit duplicate paths", "edit", #"{"paths":[],"paths":["/other"]}"#),
+      ("edit empty paths with flags", "edit", #"{"paths":[],"force":false}"#),
     ]
 
     for item in singleLocationCases {
