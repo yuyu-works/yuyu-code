@@ -21,6 +21,7 @@ import type {
   TerminalInfoFull,
 } from '@yuyu/kit';
 import { terminalPageText } from '../yuyu/YuyuProjectToolsText';
+import { YuyuBrowserTabs } from '../yuyu/YuyuBrowserTabs';
 import { HOST_FOREGROUND_KEY } from '../entryability/EntryAbility';
 import {
   APPEARANCE_KEY_TERMINAL_LEFT, APPEARANCE_KEY_TERMINAL_SIZE, loadStoredNumberPref, writeAppearancePref,
@@ -136,6 +137,10 @@ export struct SurfacesPage {
     if (this.terminalOnly) {
       this.unsubConnection = this.store.onHostConnectionChange((id: string): void => {
         if (id === this.hostId || id.length === 0) void this.reloadTerminals();
+      });
+    } else if (this.embedded) {
+      this.unsubConnection = this.store.onHostConnectionChange((id: string): void => {
+        if (id === this.hostId || !id) this.refreshBrowserTabs();
       });
     }
     this.unsub = this.store.onHostEvent((hId: string, ev: HostWireEvent): void => {
@@ -328,6 +333,22 @@ export struct SurfacesPage {
 
   private rawSessionId(): string {
     return rawIdFromFullSession(this.sessionId);
+  }
+
+  private browserSession(): boolean {
+    return this.embedded && !this.terminalOnly && !this.changingTarget && this.hostId.length > 0 &&
+      this.sessionId.startsWith(this.hostId + '/') && this.rawSessionId().length > 0;
+  }
+
+  private refreshBrowserTabs(): void {
+    if (this.isOnScreen && this.browserSession() && this.store.hostOnline(this.hostId)) {
+      void this.store.refreshBrowserTabs(this.sessionId);
+    }
+  }
+
+  private hasBrowserTabs(): boolean {
+    return this.browserSession() && this.foreground && !this.security.locked &&
+      this.store.browserTabsForSession(this.sessionId).length > 0;
   }
 
   private hostName(): string {
@@ -532,6 +553,7 @@ export struct SurfacesPage {
   async reloadAll(applyInitialFocus: boolean): Promise<void> {
     if (this.changingTarget) return;
     if (this.terminalOnly) return this.reloadTerminals();
+    if (applyInitialFocus) this.refreshBrowserTabs();
     const version = ++this.reloadVersion;
     if (this.hostId.length === 0) {
       this.loading = false;
@@ -900,6 +922,20 @@ export struct SurfacesPage {
   }
 
   @Builder
+  private BrowserTabs(compact: boolean) {
+    YuyuBrowserTabs({
+      store: this.store,
+      hostId: this.hostId,
+      sessionId: this.sessionId,
+      palette: this.palette,
+      language: this.language,
+      compact: compact,
+      active: (): boolean => this.isOnScreen && this.foreground && this.browserSession() && !this.appLocked(),
+      onReference: this.onReferenceInConversation,
+    });
+  }
+
+  @Builder
   private FontSheet() {
     Column({ space: 8 }) {
       Text(terminalPageText(this.language).fontSize)
@@ -1172,6 +1208,10 @@ export struct SurfacesPage {
         }
       }
 
+      if (this.hasBrowserTabs() && this.selectedKind !== 'none') {
+        this.BrowserTabs(true);
+      }
+
       // Active surface body
       if (this.terminalOnly && (!this.store.hostOnline(this.hostId) || !this.terminalAllowed())) {
         Column({ space: 12 }) {
@@ -1264,6 +1304,10 @@ export struct SurfacesPage {
               .onClick((): void => { void this.createNewTerminal(); });
           }
         }.layoutWeight(1).width('100%').padding(20).justifyContent(FlexAlign.Center);
+      } else if (this.selectedKind === 'none' && this.hasBrowserTabs()) {
+        Column() {
+          this.BrowserTabs(false);
+        }.layoutWeight(1).width('100%');
       } else {
         // Empty / Device Picker state
         Scroll() {
