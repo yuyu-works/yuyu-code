@@ -49,15 +49,24 @@ export function workStateOf(summary: SessionSummary) {
   }
 }
 
-/** The Bot's own queue and other Bots waiting on this work. */
+export type QueueChange = 'work' | 'writer' | 'slot'
+
+/** Only queues with work waiting for the shared slot need to join the usual dependants. */
 export function queuesAfter(
   request: BotRequest,
   requests: Iterable<BotRequest>,
-  options?: { waitersOnly?: boolean },
+  globalLimit: number | null,
+  change: QueueChange,
 ): Set<string> {
-  const botIds = new Set(options?.waitersOnly ? [] : [request.botId])
+  const botIds = new Set(change === 'work' ? [request.botId] : [])
   for (const other of requests) {
-    if (other.status === 'queued' && other.waitsFor === request.id) botIds.add(other.botId)
+    if (other.status !== 'queued' || other.id === request.id || other.supersededBy) continue
+    if (
+      other.waitsFor === request.id ||
+      (change !== 'writer' && (other.botId === request.botId || globalLimit !== null))
+    ) {
+      botIds.add(other.botId)
+    }
   }
   return botIds
 }

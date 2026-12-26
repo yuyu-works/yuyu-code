@@ -536,7 +536,7 @@ import type { TurnSender } from '../sessions/outside-turns'
 import { readNotHeld } from '../sessions/read-hold'
 import { RequestWorkers } from './request-worker'
 import { originOfChat, originOfSource, remoteWorkRequests } from './work-origins'
-import { cutByRestart, hasCard, isUnreadWork, queuesAfter } from './work-state'
+import { cutByRestart, hasCard, isUnreadWork, queuesAfter, type QueueChange } from './work-state'
 import { WorkLevels } from './work-levels'
 import { OnceGrants } from './once-grants'
 import {
@@ -13503,9 +13503,11 @@ export class BotManager {
   }
 
   /** Runs the line of the request's Bot and of every other Bot with work waiting for it. */
-  private drainAfter(request: BotRequest, options?: { waitersOnly?: boolean }): void {
-    this.scheduleDrainForBots(queuesAfter(request, this.requests.values(), options))
-    this.wakeWaitingMessages()
+  private drainAfter(request: BotRequest, change: QueueChange = 'work'): void {
+    const limit = this.globalSettings().maxConcurrent
+    const queues = queuesAfter(request, this.requests.values(), limit, change)
+    if (change !== 'slot' || queues.size) this.scheduleDrainForBots(queues)
+    if (change !== 'slot') this.wakeWaitingMessages()
   }
 
   /** Whether a group's chat asked for it, also once that chat is deleted. */
@@ -14509,7 +14511,8 @@ export class BotManager {
     if (!options?.fromDispatch) {
       await this.reconcileHandoffsForRequest(request, { allowSettle: true })
     }
-    if (request.status === 'failed' || request.status === 'waiting_host') {
+    const notStarted = request.status === 'failed' || request.status === 'waiting_host'
+    if (notStarted) {
       this.refreshReleaseForRequest(latestBot, request)
     } else if (postLaunchRemoteUpdate && request.status === 'running' && request.sessionId) {
       if (
@@ -14531,7 +14534,8 @@ export class BotManager {
       await this.reconcileLocalRequestState(request, { treatMissingAsFailed: false })
     }
     // Work that waited while this one started goes now, unless it changes files in place.
-    if (writer && !this.holdsFolder(request)) this.drainAfter(request, { waitersOnly: true })
+    if (notStarted && this.limited(bot)) this.drainAfter(request)
+    else if (writer && !this.holdsFolder(request)) this.drainAfter(request, 'writer')
     // Its webhook may have been lowered while the session started.
     this.webhookSessions.wake(request)
     return request
@@ -17204,6 +17208,7 @@ export class BotManager {
           ),
       hasSlot: (bot) => this.hasConcurrencySlot(bot),
       limited: (bot) => this.limited(bot),
+      slotReleased: (request) => this.drainAfter(request, 'slot'),
       mustWait: (bot, request, level, at) =>
         !this.hasConcurrencySlot(bot) ||
         this.writerAhead({ ...request, level }) !== null ||

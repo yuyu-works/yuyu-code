@@ -9,6 +9,7 @@ import {
   BOT_QUEUE_MAX,
   BOT_TERMINAL_STATUSES,
   BOT_WEBHOOK_ID_RE,
+  holdsBotSlot,
   isBotPrivate,
   type Bot,
   type BotGrantLevel,
@@ -120,6 +121,7 @@ export interface WebhookSessionsHost {
   /** Whether the Bot currently has a free concurrency slot. */
   hasSlot(bot: Bot): boolean
   limited(bot: Bot): boolean
+  slotReleased(request: BotRequest): void
   /** Whether work at `level` must wait for a free slot, or for other work in its folder. */
   mustWait(bot: Bot, request: BotRequest, level: BotGrantLevel, at: number): boolean
   assertQueueRoom(bot: Bot, except?: string): void
@@ -255,6 +257,7 @@ export class WebhookSessions {
   private readonly starting = new Set<WebhookWaitingCall>()
   /** A follow-up owns its slot before the work is marked running. */
   readonly reserved = new Set<string>()
+  private readonly waitingForSlot = new WeakSet<WebhookWaitingCall>()
   private sequence = 0
   private readonly order = new WeakMap<WebhookWaitingCall, number>()
   /** Wait for one decision, never the entire pass (the next head can come after ours). */
@@ -481,10 +484,12 @@ export class WebhookSessions {
   }
 
   /** Looks again at every key with calls waiting, as when a slot or a computer is free again. */
-  wakeWaiting(): void {
+  wakeWaiting(slotOnly = false): void {
     for (const [botId, state] of this.bots) {
       for (const session of state.sessions) {
-        if (session.waiting.length > 0) void this.run(botId, session)
+        const head = session.waiting[0]
+        if (!head || (slotOnly && !this.waitingForSlot.delete(head))) continue
+        void this.run(botId, session)
       }
     }
   }
@@ -642,6 +647,7 @@ export class WebhookSessions {
     while (!this.host.disposed()) {
       const call = session.waiting[0]
       if (!call) break
+      this.waitingForSlot.delete(call)
       const bot = this.host.bot(botId)
       const hook = bot?.webhooks?.find((item) => item.id === session.webhookId)
       if (!bot || !hook) return
@@ -732,6 +738,7 @@ export class WebhookSessions {
 
   /** Only a caller still awaiting its answer can be refused a place in the Bot's line. */
   private leaveWaiting(bot: Bot, session: WebhookKeySession, call: WebhookWaitingCall): boolean {
+    if (this.reserved.size && !this.host.hasSlot(bot)) this.waitingForSlot.add(call)
     const caller = this.callers.get(call)
     if (!caller) return true
     try {
@@ -820,8 +827,13 @@ export class WebhookSessions {
       )
       return 'no'
     } finally {
-      this.reserved.delete(request.id)
       this.starting.delete(call)
+      // A running turn takes over the slot. Otherwise give the other queues a chance,
+      // without waking this same key in the pass that just tried to send it.
+      if (this.reserved.delete(request.id) && !holdsBotSlot(request) && !this.host.disposed()) {
+        this.host.slotReleased(request)
+        this.wakeWaiting(true)
+      }
     }
     if (this.isGone(bot.id, session)) {
       this.callers.get(call)?.reject(webhookRemoved())

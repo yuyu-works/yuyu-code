@@ -815,6 +815,107 @@ describe('webhook calls with a key', () => {
     }
   })
 
+  it('starts a queued key once when the previous launch fails', async () => {
+    const { botId, hookId } = await botWith({}, { maxConcurrent: 1 })
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    vi.mocked(bridge.createWorkSession).mockImplementationOnce(async () => {
+      await gate
+      throw new Error('Launch failed')
+    })
+    const first = send(hookId, { sessionKey: 'first' })
+    try {
+      await vi.waitFor(() => expect(bridge.createWorkSession).toHaveBeenCalledTimes(1))
+      expect(await send(hookId, { sessionKey: 'next' })).toEqual(ACCEPTED)
+      expect(await manager.workOf(botId)).toContainEqual(
+        expect.objectContaining({ status: 'queued' }),
+      )
+    } finally {
+      release()
+    }
+    expect(await first).toMatchObject({ status: 'rejected' })
+    await vi.waitFor(() => expect(created).toHaveLength(1))
+    expect(created[0]!.prompt).toContain('"sessionKey":"next"')
+    await finish(created[0]!.sessionId)
+    expect(bridge.createWorkSession).toHaveBeenCalledTimes(2)
+    expect(sent).toEqual([])
+  })
+
+  it.each(['launch', 'follow-up'])(
+    'starts another Bot’s queued key once after a global %s slot is released',
+    async (mode) => {
+      await manager.dispose()
+      manager = makeManager({
+        settings: () => ({
+          ...hostSettings(),
+          bots: { allowAgentHandoff: true, maxConcurrent: 1 },
+        }),
+      })
+      const a = await botWith()
+      const b = await botWith()
+      let release!: () => void
+      const gate = new Promise<void>((resolve) => (release = resolve))
+      if (mode === 'follow-up') {
+        await send(a.hookId, { sessionKey: 'first' })
+        await finish(created[0]!.sessionId)
+        const deliver = manager.sendToWorkSession.bind(manager)
+        vi.spyOn(manager, 'sendToWorkSession').mockImplementationOnce(async (...args) => {
+          await gate
+          return deliver(...args)
+        })
+      } else {
+        startGate = gate
+      }
+      const busy = send(a.hookId, { sessionKey: 'first', n: 2 })
+      try {
+        await vi.waitFor(() =>
+          expect(
+            mode === 'launch' ? bridge.createWorkSession : manager.sendToWorkSession,
+          ).toHaveBeenCalledTimes(1),
+        )
+        expect(await send(b.hookId, { sessionKey: 'next' })).toEqual(ACCEPTED)
+        expect(await manager.workOf(b.botId)).toMatchObject([{ status: 'queued' }])
+      } finally {
+        release()
+      }
+      expect(await busy).toEqual(ACCEPTED)
+      expect(created).toHaveLength(1)
+      await finish(created[0]!.sessionId)
+      await vi.waitFor(() => expect(created).toHaveLength(2))
+      expect(created[1]!.prompt).toContain('"sessionKey":"next"')
+      await finish(created[1]!.sessionId)
+      expect(bridge.createWorkSession).toHaveBeenCalledTimes(2)
+      expect(sent).toHaveLength(mode === 'launch' ? 0 : 1)
+    },
+  )
+
+  it('starts a queued key once when the reserved follow-up cannot be delivered', async () => {
+    const { botId, hookId } = await botWith({}, { maxConcurrent: 1 })
+    await send(hookId, { sessionKey: 'first' })
+    await finish(created[0]!.sessionId)
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    const sending = vi.spyOn(manager, 'sendToWorkSession').mockImplementationOnce(async () => {
+      await gate
+      throw new HostError('unavailable', 'Update required', { reason: 'host_outdated' })
+    })
+    const busy = send(hookId, { sessionKey: 'first', n: 2 })
+    try {
+      await vi.waitFor(() => expect(sending).toHaveBeenCalledTimes(1))
+      expect(await send(hookId, { sessionKey: 'next' })).toEqual(ACCEPTED)
+      expect(await manager.workOf(botId)).toContainEqual(
+        expect.objectContaining({ status: 'queued' }),
+      )
+    } finally {
+      release()
+    }
+    expect(await busy).toMatchObject({ status: 'rejected' })
+    await vi.waitFor(() => expect(created).toHaveLength(2))
+    await finish(created[1]!.sessionId)
+    expect(created).toHaveLength(2)
+    expect(sending).toHaveBeenCalledTimes(1)
+  })
+
   it('holds the global slot across Bots until a returning key starts', async () => {
     await manager.dispose()
     const settings = hostSettings()
