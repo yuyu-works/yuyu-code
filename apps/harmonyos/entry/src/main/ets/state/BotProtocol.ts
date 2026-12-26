@@ -175,6 +175,7 @@ import {
   isBotRoutingMode,
   isBotWebhookAuthMode,
   parseHostMessage,
+  parseMcpToolRef,
   parsePendingConfig,
   parsePermissionRisk,
   parsePermissionRuleMeta,
@@ -2571,10 +2572,8 @@ export function parseBotWorkRequestEntry(raw: WireObj): BotWorkRequestEntry | un
   if (rawPerm !== undefined) {
     const requestId = str(rawPerm.requestId) || id;
     const reason = str(rawPerm.reason);
-    const rawTool = asObj(rawPerm.mcpTool);
-    const toolServer = str(rawTool?.server);
-    const toolName = str(rawTool?.tool);
-    const mcpTool = toolServer.length > 0 && toolName.length > 0 ? { server: toolServer, tool: toolName } : undefined;
+    const mcpTool = parseMcpToolRef(rawPerm.mcpTool);
+    const displayMcpTool = parseMcpToolRef(rawPerm.displayMcpTool);
     const options: PermissionOption[] = [];
     for (const item of asArr(rawPerm.options)) {
       const opt = asObj(item);
@@ -2602,10 +2601,11 @@ export function parseBotWorkRequestEntry(raw: WireObj): BotWorkRequestEntry | un
       toolKind,
       title: toolTitle,
       titleMessage: toolTitleMessage,
-      command: permissionCommandOf(toolKind, toolTitle, str(raw.rawInput), mcpTool),
+      command: permissionCommandOf(toolKind, toolTitle, str(raw.rawInput), mcpTool ?? displayMcpTool),
       filePath: locations.length > 0 ? locations[0].path : undefined,
       locationPaths: locations.length > 0 ? locations.map((loc: BotWorkRequestLocation): string => loc.path) : undefined,
       mcpTool,
+      displayMcpTool,
       rawInput: optStr(raw.rawInput),
       summary: str(raw.reason) || toolTitle,
       risk: parsePermissionRisk(rawPerm.risk),

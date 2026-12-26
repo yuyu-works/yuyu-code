@@ -35,6 +35,10 @@ import { fileDrafts } from '../state/FileDrafts';
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
 
+interface FileTreeView {
+  rows: FileTreeRow[];
+}
+
 @Component
 export struct FilesPage {
   @ObjectLink @Watch('draftOwnerChanged') store: AppStore;
@@ -54,7 +58,7 @@ export struct FilesPage {
   @State private loadingFolders: Set<string> = new Set();
   private ignoredRoots: Set<string> = new Set();
   private loadVersion: number = 0;
-  @State private changesMap: Map<string, string> = new Map();
+  @State private changesMap: Map<string, string> | null = null;
   @State private expandedList: string[] = [];
   @State private showHidden: boolean = false;
   @State private changesOnly: boolean = false;
@@ -116,7 +120,7 @@ export struct FilesPage {
     this.list = { paths: [], truncated: false };
     this.ignoredRoots.clear();
     this.expandedList = [];
-    this.changesMap = new Map();
+    this.changesMap = null;
     this.query = '';
     this.searchMatches = [];
     this.previewOpen = false;
@@ -176,7 +180,7 @@ export struct FilesPage {
     try {
       const results = await Promise.all([
         this.store.listProjectFiles(this.hostId, this.projectPath),
-        this.store.gitChangesDetailed(this.hostId, this.projectPath).catch((): GitChangedFileItem[] => []),
+        this.store.gitChangesDetailed(this.hostId, this.projectPath).catch((): GitChangedFileItem[] | null => null),
       ]);
       if (version !== this.loadVersion) return;
       this.list = results[0];
@@ -184,11 +188,14 @@ export struct FilesPage {
         this.updateIgnoredRoots();
         this.loadOpenFolders();
       }
-      const map = new Map<string, string>();
-      for (let i = 0; i < results[1].length; i++) {
-        map.set(results[1][i].path, results[1][i].status);
+      const changes = results[1];
+      if (changes === null) {
+        this.changesMap = null;
+      } else {
+        const map = new Map<string, string>();
+        for (const change of changes) map.set(change.path, change.status);
+        this.changesMap = map;
       }
-      this.changesMap = map;
     } catch (err) {
       if (version === this.loadVersion) this.errorText = err instanceof Error ? err.message : String(err);
     } finally {
@@ -265,33 +272,39 @@ export struct FilesPage {
     }
   }
 
+  private toggleHidden(): void {
+    this.showHidden = !this.showHidden;
+    writeAppearancePref(APPEARANCE_KEY_FILES_HIDDEN, this.showHidden);
+  }
+
+  private toggleIgnored(): void {
+    this.showIgnored = !this.showIgnored;
+    writeAppearancePref(APPEARANCE_KEY_FILES_IGNORED, this.showIgnored);
+    if (this.showIgnored) {
+      this.updateIgnoredRoots();
+    } else {
+      this.expandedList = this.expandedList.filter((path: string): boolean =>
+        !isLazyIgnoredFolder(path, this.ignoredRoots, this.folderReads));
+      this.ignoredRoots.clear();
+      this.resetReads();
+    }
+  }
+
   private fileMenu(): MenuElement[] {
-    const items: MenuElement[] = [
-      { value: this.copy().newFile, action: (): void => this.openCreatePrompt('createFile', '') },
-      { value: this.copy().newFolder, action: (): void => this.openCreatePrompt('createFolder', '') },
-      {
-        value: this.showHidden ? `✓ ${this.copy().showHidden}` : this.copy().showHidden,
-        action: (): void => {
-          this.showHidden = !this.showHidden;
-          writeAppearancePref(APPEARANCE_KEY_FILES_HIDDEN, this.showHidden);
-        },
-      },
-    ];
+    const items: MenuElement[] = [];
+    if (this.store.hostOnline(this.hostId)) {
+      items.push({ value: this.copy().newFile, action: (): void => this.openCreatePrompt('createFile', '') });
+      items.push({ value: this.copy().newFolder, action: (): void => this.openCreatePrompt('createFolder', '') });
+      items.push({ value: this.zh() ? '刷新' : 'Refresh', action: (): void => { void this.reload(); } });
+    }
+    items.push({
+      value: this.showHidden ? `✓ ${this.copy().showHidden}` : this.copy().showHidden,
+      action: (): void => this.toggleHidden(),
+    });
     if (this.list.ignored !== undefined || this.list.ignoredFolders !== undefined) {
       items.push({
         value: this.showIgnored ? `✓ ${projectFilesText(this.language).showIgnored}` : projectFilesText(this.language).showIgnored,
-        action: (): void => {
-          this.showIgnored = !this.showIgnored;
-          writeAppearancePref(APPEARANCE_KEY_FILES_IGNORED, this.showIgnored);
-          if (this.showIgnored) {
-            this.updateIgnoredRoots();
-          } else {
-            this.expandedList = this.expandedList.filter((path: string): boolean =>
-              !isLazyIgnoredFolder(path, this.ignoredRoots, this.folderReads));
-            this.ignoredRoots.clear();
-            this.resetReads();
-          }
-        },
+        action: (): void => this.toggleIgnored(),
       });
     }
     items.push({ value: this.copy().collapseAll, action: (): void => { this.expandedList = []; } });
@@ -500,9 +513,11 @@ export struct FilesPage {
 
   private rowMenu(row: FileTreeRow): MenuElement[] {
     const items: MenuElement[] = [];
-    if (row.folder) {
-      items.push({ value: this.copy().newFile, action: (): void => this.openCreatePrompt('createFile', row.path) });
-      items.push({ value: this.copy().newFolder, action: (): void => this.openCreatePrompt('createFolder', row.path) });
+    const folder = row.folder ? row.path : parentFolderOf(row.path);
+    const online = this.store.hostOnline(this.hostId);
+    if (online) {
+      items.push({ value: this.copy().newFile, action: (): void => this.openCreatePrompt('createFile', folder) });
+      items.push({ value: this.copy().newFolder, action: (): void => this.openCreatePrompt('createFolder', folder) });
     }
     items.push({
       value: this.copy().copyPath,
@@ -512,10 +527,11 @@ export struct FilesPage {
     if (this.onMentionPath !== undefined) {
       items.push({ value: this.copy().mentionInChat, action: (): void => { this.onMentionPath?.(row.path); } });
     }
+    if (!online) return items;
     if (this.onOpenInTerminal !== undefined) {
       items.push({
         value: this.copy().openInTerminal,
-        action: (): void => { this.onOpenInTerminal?.(row.folder ? row.path : parentFolderOf(row.path)); },
+        action: (): void => { this.onOpenInTerminal?.(folder); },
       });
     }
     items.push({ value: this.copy().rename, action: (): void => this.openRenamePrompt(row.path) });
@@ -538,8 +554,8 @@ export struct FilesPage {
       this.list.paths,
       new Set<string>(this.expandedList),
       this.showHidden,
-      this.changesMap,
-      this.changesOnly,
+      this.changesMap ?? new Map<string, string>(),
+      this.changesOnly && !this.query.trim(),
       this.query.startsWith('?') ? '' : this.query,
       this.list.folders,
       ignored,
@@ -555,7 +571,7 @@ export struct FilesPage {
         projectPath: this.projectPath,
         relativePath: this.previewPath,
         focusLine: this.previewLine,
-        gitStatus: this.changesMap.get(this.previewPath) ?? '',
+        gitStatus: this.changesMap?.get(this.previewPath) ?? '',
         editOnOpen: this.previewEditOnOpen,
         palette: this.palette,
         language: this.language,
@@ -629,6 +645,115 @@ export struct FilesPage {
     .padding(20).width('100%').backgroundColor(this.palette.card);
   }
 
+  private canRevealIgnored(): boolean {
+    return !this.showIgnored && ((this.list.ignoredFolders?.length ?? 0) > 0 || (this.list.ignored?.length ?? 0) > 0);
+  }
+
+  private canRevealHidden(): boolean {
+    return !this.showHidden && (this.list.paths.length > 0 || (this.list.folders?.length ?? 0) > 0 ||
+      (this.showIgnored && ((this.list.ignoredFolders?.length ?? 0) > 0 || (this.list.ignored?.length ?? 0) > 0)));
+  }
+
+  @Builder
+  private EmptyTree() {
+    Column({ space: 10 }) {
+      if (this.query.trim().length > 0) {
+        Text(projectFilesText(this.language).noNames).fontColor(this.palette.ink2);
+      } else if (this.changesOnly) {
+        if (this.changesMap === null) {
+          Text(projectFilesText(this.language).changesFailed).fontColor(this.palette.ink2);
+          Button(projectFilesText(this.language).retry).onClick((): void => { void this.reload(); });
+        } else if (this.changesMap.size === 0) {
+          Text(this.copy().noUncommitted).fontColor(this.palette.ink2);
+        } else {
+          Text(projectFilesText(this.language).noNames).fontColor(this.palette.ink2);
+        }
+      } else if (!this.canRevealIgnored() && !this.canRevealHidden()) {
+        Text(projectFilesText(this.language).empty).fontColor(this.palette.ink2);
+      }
+      if (!this.query.trim() && !this.changesOnly && this.canRevealIgnored()) {
+        Button(projectFilesText(this.language).ignored)
+          .fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
+          .onClick((): void => this.toggleIgnored());
+      }
+      if (!this.query.trim() && !this.changesOnly && this.canRevealHidden()) {
+        Button(projectFilesText(this.language).hidden)
+          .fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
+          .onClick((): void => this.toggleHidden());
+      }
+    }
+    .width('100%').padding(22);
+  }
+
+  @Builder
+  private Tree($$: FileTreeView) {
+    List({ space: 2 }) {
+      if ($$.rows.length === 0) {
+        ListItem() { this.EmptyTree(); }
+      }
+      ForEach($$.rows, (row: FileTreeRow) => {
+        ListItem() {
+          Row({ space: 8 }) {
+            YuyuIcon({
+              icon: row.folder ? 'folder' : 'file',
+              iconSize: 15,
+              tint: row.ignored ? this.palette.faint : (row.folder ? this.palette.folder : this.palette.ink3),
+            });
+            Text(row.name)
+              .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+              .fontColor(row.ignored ? this.palette.ink3 : this.palette.ink)
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1);
+            if (row.folder && row.changed) {
+              Column().width(6).height(6).borderRadius(3).backgroundColor(this.palette.warning);
+            } else if (!row.folder && this.changesMap?.has(row.path)) {
+              Text(this.statusLetter(this.changesMap?.get(row.path) ?? 'modified'))
+                .fontSize(11)
+                .fontFamily(MONO_FONT_FAMILY)
+                .fontWeight(600)
+                .fontColor(this.statusColor(this.changesMap?.get(row.path) ?? 'modified'));
+            }
+            Text('•••')
+              .fontSize(13).fontColor(this.palette.faint).padding({ left: 6, right: 4 })
+              .bindMenu(this.rowMenu(row));
+          }
+          .width('100%')
+          .padding({ left: 12 + row.depth * 16, right: 10, top: 8, bottom: 8 })
+          .borderRadius(8)
+          .alignItems(VerticalAlign.Center)
+          .onClick((): void => {
+            if (row.folder) {
+              this.toggleFolder(row.path);
+            } else if (mediaKindOfPath(row.path) !== null && this.onOpenMediaPath !== undefined) {
+              this.onOpenMediaPath(row.path);
+            } else {
+              this.previewPath = row.path;
+              this.previewLine = 0;
+              this.previewEditOnOpen = false;
+              this.previewOpen = true;
+            }
+          });
+        }
+        if (row.folder && row.expanded && (this.folderErrors.has(row.path) ||
+          this.loadingFolders.has(row.path) || this.folderReads.get(row.path)?.truncated)) {
+          ListItem() {
+            Row({ space: 8 }) {
+              if (this.folderErrors.has(row.path)) {
+                Text(this.folderErrors.get(row.path) ?? '').fontSize(12).fontColor(this.palette.danger).layoutWeight(1);
+                Button(projectFilesText(this.language).retry).fontSize(12).fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
+                  .onClick((): void => { void this.loadFolder(row.path); });
+              } else if (this.loadingFolders.has(row.path)) {
+                TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 14 });
+              } else {
+                Text(projectFilesText(this.language).partialList).fontSize(12).fontColor(this.palette.ink3);
+              }
+            }.width('100%').padding({ left: 28 + row.depth * 16, right: 10, bottom: 6 });
+          }
+        }
+      }, (row: FileTreeRow): string => `${row.folder ? 'd' : 'f'}:${row.path}:${row.expanded}:${row.changed}:${row.ignored}`);
+    }.layoutWeight(1).width('100%').padding({ left: 6, right: 6, top: 4, bottom: 16 });
+  }
+
   build() {
     Column({ space: 0 }) {
       // Search & actions bar
@@ -657,13 +782,13 @@ export struct FilesPage {
               .padding({ left: 10, right: 10, top: 5, bottom: 5 }).borderRadius(999)
               .backgroundColor(!this.changesOnly ? this.palette.inkFill : this.palette.subtle)
               .onClick((): void => { this.changesOnly = false; });
-            Text(`${this.copy().changesFilter} (${this.changesMap.size})`)
+            Text(this.changesMap === null ? this.copy().changesFilter : `${this.copy().changesFilter} (${this.changesMap.size})`)
               .fontSize(12).fontWeight(FontWeight.Medium)
               .fontColor(this.changesOnly ? this.palette.onFill : this.palette.ink2)
               .padding({ left: 10, right: 10, top: 5, bottom: 5 }).borderRadius(999)
               .backgroundColor(this.changesOnly ? this.palette.inkFill : this.palette.subtle)
               .onClick((): void => { this.changesOnly = true; });
-            if (this.clipMode !== 'none' && this.clipPaths.length > 0) {
+            if (this.store.hostOnline(this.hostId) && this.clipMode !== 'none' && this.clipPaths.length > 0) {
               Text(this.copy().paste)
                 .fontSize(12).fontWeight(600).fontColor(this.palette.control)
                 .padding({ left: 10, right: 10, top: 5, bottom: 5 }).borderRadius(999)
@@ -677,6 +802,9 @@ export struct FilesPage {
 
       Divider().color(this.palette.lineSubtle);
 
+      if (!this.store.hostOnline(this.hostId) && !this.query.startsWith('?')) {
+        Text(projectFilesText(this.language).offline).fontSize(13).fontColor(this.palette.ink2).padding(6);
+      }
       if (this.list.truncated && !this.loading && !this.query.startsWith('?')) {
         Text(projectFilesText(this.language).partialList).fontSize(12).fontColor(this.palette.ink3).padding(6);
       }
@@ -729,68 +857,7 @@ export struct FilesPage {
           }.layoutWeight(1).width('100%').padding(12);
         }
       } else {
-        List({ space: 2 }) {
-          ForEach(this.visibleRows(), (row: FileTreeRow) => {
-            ListItem() {
-              Row({ space: 8 }) {
-                YuyuIcon({
-                  icon: row.folder ? 'folder' : 'file',
-                  iconSize: 15,
-                  tint: row.ignored ? this.palette.faint : (row.folder ? this.palette.folder : this.palette.ink3),
-                });
-                Text(row.name)
-                  .fontSize(scaledFont(13.5, this.store.textSizeIndex))
-                  .fontColor(row.ignored ? this.palette.ink3 : this.palette.ink)
-                  .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-                  .layoutWeight(1);
-                if (row.folder && row.changed) {
-                  Column().width(6).height(6).borderRadius(3).backgroundColor(this.palette.warning);
-                } else if (!row.folder && this.changesMap.has(row.path)) {
-                  Text(this.statusLetter(this.changesMap.get(row.path) ?? 'modified'))
-                    .fontSize(11)
-                    .fontFamily(MONO_FONT_FAMILY)
-                    .fontWeight(600)
-                    .fontColor(this.statusColor(this.changesMap.get(row.path) ?? 'modified'));
-                }
-                Text('•••')
-                  .fontSize(13).fontColor(this.palette.faint).padding({ left: 6, right: 4 })
-                  .bindMenu(this.rowMenu(row));
-              }
-              .width('100%')
-              .padding({ left: 12 + row.depth * 16, right: 10, top: 8, bottom: 8 })
-              .borderRadius(8)
-              .alignItems(VerticalAlign.Center)
-              .onClick((): void => {
-                if (row.folder) {
-                  this.toggleFolder(row.path);
-                } else if (mediaKindOfPath(row.path) !== null && this.onOpenMediaPath !== undefined) {
-                  this.onOpenMediaPath(row.path);
-                } else {
-                  this.previewPath = row.path;
-                  this.previewLine = 0;
-                  this.previewEditOnOpen = false;
-                  this.previewOpen = true;
-                }
-              });
-            }
-            if (row.folder && row.expanded && (this.folderErrors.has(row.path) ||
-              this.loadingFolders.has(row.path) || this.folderReads.get(row.path)?.truncated)) {
-              ListItem() {
-                Row({ space: 8 }) {
-                  if (this.folderErrors.has(row.path)) {
-                    Text(this.folderErrors.get(row.path) ?? '').fontSize(12).fontColor(this.palette.danger).layoutWeight(1);
-                    Button(projectFilesText(this.language).retry).fontSize(12).fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
-                      .onClick((): void => { void this.loadFolder(row.path); });
-                  } else if (this.loadingFolders.has(row.path)) {
-                    TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 14 });
-                  } else {
-                    Text(projectFilesText(this.language).partialList).fontSize(12).fontColor(this.palette.ink3);
-                  }
-                }.width('100%').padding({ left: 28 + row.depth * 16, right: 10, bottom: 6 });
-              }
-            }
-          }, (row: FileTreeRow): string => `${row.folder ? 'd' : 'f'}:${row.path}:${row.expanded}:${row.changed}:${row.ignored}`);
-        }.layoutWeight(1).width('100%').padding({ left: 6, right: 6, top: 4, bottom: 16 });
+        this.Tree({ rows: this.visibleRows() });
       }
       Column().width(0).height(0).bindSheet($$this.reviewOpen, this.ReviewSheet, {
         onWillAppear: (): void => backSteps.notifyCover(),

@@ -89,7 +89,11 @@ export struct YuyuRoutinesPage {
         error: phase ? (phase === 'failed' ? routinesWords(this.language).failed : '') : this.store.routinesErrorByHost[h.id] ?? '',
       };
     });
-    this.view = routinesView(hosts, this.store.routines, id, this.support,
+    const support = this.support.map((row: RoutineReading): RoutineSupport => {
+      if (this.store.routinesUnsupportedByHost?.[row.hostId]) return { hostId: row.hostId, missing: ['routines.list'] };
+      return row;
+    });
+    this.view = routinesView(hosts, this.store.routines, id, support,
       this.store.globalNeedItems(), this.hostsFailed());
     if (previous !== this.view.selected) {
       this.requested.clear();

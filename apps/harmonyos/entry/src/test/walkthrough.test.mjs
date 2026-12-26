@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { all, load, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { openApp } from './app-store.mjs';
+import { all, controls, load, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { worktreeSetupText } from '../main/ets/yuyu/YuyuWorktreeText.ts';
 import { voiceText } from '../main/ets/yuyu/YuyuVoiceText.ts';
 import { projectWaitingCount } from '../main/ets/yuyu/YuyuWaitingText.ts';
@@ -43,6 +44,32 @@ test('session cards and project rows translate known reasons and hide unknown on
       }
     }
   }
+});
+
+test('the home menu stops an unopened session and reports a failed stop', async () => {
+  const { HomeSessionsTab } = load('pages/HomeSessionsTab.ets', {
+    ...parts, PersistentStorage: { persistProp() {} }, emptyInstanceSnapshot: () => ({}),
+    primaryPullRequestOf: () => undefined, userSubSessionsOf: () => [],
+  });
+  const { store, calls } = openApp();
+  const session = { id: 'h1/work', hostId: 'h1', phase: 'running' };
+  store.sessions = [session];
+  store.readySession = 'h1/other';
+  const alerts = [];
+  store.showToast = message => alerts.push(message);
+  const tab = Object.assign(new HomeSessionsTab.struct(), { store, strings: parts.stringsFor('en') });
+  tab.build = () => tab.SessionFullContextMenu({ id: session.id, hostId: 'h1', session, children: [] });
+  const stop = async () => {
+    controls(tab).find(item => item.label === parts.homeNewSessionStrings('en').stopAction).press();
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  await stop();
+  assert.deepEqual(calls.map(c => [c.method, c.params.sessionId]), [['sessions.cancel', 'work']]);
+  assert.equal(store.readySession, 'h1/other');
+  assert.deepEqual(alerts, []);
+  store.clients.get('h1').call = async () => { throw new Error('disconnected'); };
+  await stop();
+  assert.deepEqual(alerts, [parts.sessionStrings('en').actionFailed]);
 });
 
 test('home cards give up title space before splitting a status or count', () => {

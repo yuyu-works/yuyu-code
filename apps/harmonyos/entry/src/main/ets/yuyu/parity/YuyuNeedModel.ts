@@ -1,5 +1,5 @@
 import {
-  groupResolvedByDay, permissionToVerify, resolveBatchPermissionTarget,
+  groupResolvedByDay, overviewAnswerMatches, permissionAnswerKey, permissionToVerify, resolveBatchPermissionTarget,
 } from '../../../../../../yuyu_kit/src/main/ets/index';
 import type { OverviewDoneDayGroup } from '../../../../../../yuyu_kit/src/main/ets/index';
 import type { NeedItem, PendingSessionAskState } from '../../state/RequestStore';
@@ -83,11 +83,6 @@ export function needKey(line: NeedLine): string {
   return scopedKey(line.hostId, line.key);
 }
 
-// A later permission can reuse the same session entry, even before its details arrive.
-export function batchAnswerKey(itemId: string, requestId: string): string {
-  return JSON.stringify([itemId, requestId]);
-}
-
 export function batchIdentity(item: NeedItem): string {
   const req = item.request?.asks ?? item.request;
   const permission = req?.entry?.permission;
@@ -105,17 +100,14 @@ export function sameBatch(before: string[], current: NeedItem[]): boolean {
 
 function answered(row: NeedReview, pending: Record<string, PendingSessionAskState>, done: Map<string, number>): boolean {
   const item = row.need;
+  const key = permissionAnswerKey(item?.sessionId, item?.request);
   if (item?.sessionId) {
     const state = pending[item.sessionId];
-    if (item.request && state?.answeredRequestIds?.includes(item.request.id)) return true;
+    if (item.request && state?.answeredRequestIds?.includes(key ?? item.request.id)) return true;
     if (state?.answeredHere) return true;
   }
-  // Single answers use the original review key. Batch answers also name the permission.
-  const at = done.get(needKey(row));
-  if (at !== undefined && at >= row.at) return true;
-  const request = item?.request?.asks ?? item?.request;
-  const requestId = request?.entry?.permission?.requestId;
-  return !!requestId && done.has(scopedKey(row.hostId, batchAnswerKey(row.key, requestId)));
+  return overviewAnswerMatches(item?.sessionId, item?.request, row.key, row.at,
+    (id: string): number | undefined => done.get(scopedKey(row.hostId, id)));
 }
 
 export function needView(input: NeedInput, now: number): NeedView {

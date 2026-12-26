@@ -259,9 +259,18 @@ interface ConnectionOptions {
   onTokenWait?: (waiting: boolean) => void;
 }
 
+/** A paused transfer keeps its stream and position until access returns or the source goes away. */
+export interface UploadGate {
+  current: () => boolean;
+  paused: () => boolean;
+  watch: (wake: () => void) => () => void;
+}
+
 interface HostUpload {
   request: number;
   cancelled: boolean;
+  stage?: 'open' | 'submitted';
+  wake?: () => void;
 }
 
 export class HostUploadError extends Error {}
@@ -756,6 +765,17 @@ export class HostConnection {
 
   cancelDownload(request: number): void { this.downloads.cancelRequest(request); }
 
+  cancelUpload(request: number): void {
+    for (const [stream, pending] of this.uploads) {
+      if (pending.request !== request || pending.stage === 'submitted') continue;
+      this.uploads.delete(stream);
+      pending.cancelled = true;
+      pending.wake?.();
+      if (pending.stage === 'open') void this.control({ type: 'stream.cancel', stream });
+      return;
+    }
+  }
+
   expectRawResponse(request: number, onBytes: (bytes: Uint8Array) => void): void {
     this.downloads.expectRawResponse(request, onBytes);
   }
@@ -768,7 +788,7 @@ export class HostConnection {
     this.pings = null;
     this.aside = true;
     this.standing = false;
-    this.uploads.clear();
+    this.clearUploads();
     this.release();
   }
 
@@ -883,7 +903,7 @@ export class HostConnection {
     this.finishWelcome();
   }
 
-  async send(rawJson: string, upload?: Uint8Array, canSend?: ChannelSendCheck): Promise<void> {
+  async send(rawJson: string, upload?: Uint8Array, canSend?: ChannelSendCheck, gate?: UploadGate): Promise<void> {
     if (!this.online || this.channel === null || this.ended !== null) {
       throw this.ended ?? new Error('Host is not connected');
     }
@@ -920,18 +940,54 @@ export class HostConnection {
     this.uploading++;
     this.waitingSince = 0;
     this.scheduleHeartbeat();
+    const channel = this.channel;
+    const sendPart = (part: ChannelMessage, submit: boolean = false): Promise<void> => {
+      if (!this.uploadActive(pending)) return Promise.resolve();
+      if (gate) {
+        if (!gate.current()) throw new HostUploadError('Upload cancelled');
+        if (gate.paused()) {
+          return new Promise<void>((resolve): void => {
+            const off = gate.watch((): void => pending.wake?.());
+            pending.wake = (): void => {
+              pending.wake = undefined;
+              off();
+              resolve();
+            };
+          }).then((): Promise<void> => sendPart(part, submit));
+        }
+        // A heartbeat may hold this part in the channel. Only retry before its first write.
+        let deferred = false;
+        const canWrite = (writing: boolean): boolean => {
+          if (pending.cancelled || !gate.current()) return false;
+          if (gate.paused()) {
+            deferred = !writing;
+            return false;
+          }
+          if (writing) pending.stage = submit ? 'submitted' : 'open';
+          return true;
+        };
+        return channel.send(part, { canSend: canWrite }).catch((error: Error): Promise<void> => {
+          if (!this.uploadActive(pending)) return Promise.resolve();
+          if (!gate.current()) throw new HostUploadError('Upload cancelled');
+          if (deferred) return sendPart(part, submit);
+          throw error;
+        });
+      }
+      pending.stage = submit ? 'submitted' : 'open';
+      return channel.send(part);
+    };
     try {
-      await this.channel.send({ kind: 'json', value: { type: 'stream.open', stream, size: upload.length } });
+      await sendPart({ kind: 'json', value: { type: 'stream.open', stream, size: upload.length } });
       for (let offset = 0; offset < upload.length; offset += MAX_CHANNEL_BYTES) {
         if (!this.uploadActive(pending)) return;
-        await this.channel.send({ kind: 'bytes', stream, data: upload.subarray(offset, offset + MAX_CHANNEL_BYTES) });
+        await sendPart({ kind: 'bytes', stream, data: upload.subarray(offset, offset + MAX_CHANNEL_BYTES) });
       }
       if (!this.uploadActive(pending)) return;
-      await this.channel.send({ kind: 'json', value: { type: 'stream.end', stream } });
+      await sendPart({ kind: 'json', value: { type: 'stream.end', stream } });
       if (!this.uploadActive(pending)) return;
-      await this.channel.send({ kind: 'json', value });
+      await sendPart({ kind: 'json', value }, true);
     } catch (error) {
-      if (this.uploads.delete(stream) && this.ended === null) {
+      if (this.uploads.delete(stream) && pending.stage !== undefined && this.ended === null) {
         await this.control({ type: 'stream.cancel', stream });
       }
       throw error;
@@ -942,6 +998,14 @@ export class HostConnection {
       }
       this.scheduleHeartbeat();
     }
+  }
+
+  private clearUploads(): void {
+    for (const pending of this.uploads.values()) {
+      pending.cancelled = true;
+      pending.wake?.();
+    }
+    this.uploads.clear();
   }
 
   private uploadActive(upload: HostUpload): boolean {
@@ -957,7 +1021,7 @@ export class HostConnection {
     this.pings?.stop();
     this.online = false;
     this.downloads.close();
-    this.uploads.clear();
+    this.clearUploads();
     clearTimeout(this.heartbeat);
     this.heartbeat = undefined;
     clearTimeout(this.earlyCompareTimer);
@@ -2182,6 +2246,7 @@ export class HostConnection {
       const pending = typeof stream === 'number' ? this.uploads.get(stream) : undefined;
       if (pending !== undefined) {
         pending.cancelled = true;
+        pending.wake?.();
         this.uploads.delete(stream as number);
         const error = objectValue(value.error) ?? { code: 'cancelled', message: 'Host cancelled upload' };
         this.callbacks.onReceive(JSON.stringify({ type: 'error', id: pending.request, error }));

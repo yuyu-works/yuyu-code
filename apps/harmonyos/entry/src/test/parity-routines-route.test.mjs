@@ -3,7 +3,7 @@ import test from 'node:test';
 import { openApp } from './app-store.mjs';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as protocol from '../main/ets/state/RoutineProtocol.ts';
 import * as model from '../main/ets/yuyu/parity/YuyuRoutinesModel.ts';
 import * as words from '../main/ets/yuyu/parity/YuyuRoutinesText.ts';
@@ -183,6 +183,53 @@ test('history follows the routine id and is cancelled on removal and page exit',
   close();
   assert.deepEqual(cancelled, ['daily', 'noon']);
   assert.equal(events.size + connections.size, 0);
+});
+
+test('a cached unsupported computer is distinct from a successful empty routine list', async t => {
+  const { store } = openApp();
+  store.refreshPendingAsks = () => {};
+  const client = store.clients.get('h1');
+  const { RoutinesTabView } = load('pages/RoutinesTabView.ets', { ...scope, Scroller: class {} });
+  const legacy = open(RoutinesTabView, { store, lang: 'zh-CN', palette: LIGHT_PALETTE });
+  const cached = () => mount(t, {
+    hosts: [{ id: 'h1', name: 'Mac', online: true }], routines: store.routines,
+    routinesLoadedByHost: store.routinesLoadedByHost, routinesErrorByHost: store.routinesErrorByHost,
+    routinesUnsupportedByHost: store.routinesUnsupportedByHost,
+  }, { language: 'zh-CN' });
+  for (const code of ['unknown_method', 'method_not_found']) {
+    client.call = async () => { throw new Error(code); };
+    await store.refreshRoutines('h1');
+    const { page, child, calls } = cached();
+    assert.match(textOn(page), /这台电脑的版本还不支持定时任务/);
+    assert.equal(child.view.empty, false);
+    assert.equal(child.view.canCreate, false);
+    assert.deepEqual(calls, []);
+    assert.match(textOn(legacy), /这台电脑的版本还不支持定时任务/);
+    assert.equal(all(legacy, 'RoutinesEmptyState').length, 0);
+    client.call = async () => ({ fullRoutines: [] });
+    await store.refreshRoutines('h1');
+    const upgraded = cached();
+    assert.equal(upgraded.child.view.empty, true);
+    assert.equal(upgraded.child.view.canCreate, true);
+    assert.doesNotMatch(textOn(legacy), /不支持定时任务/);
+    assert.equal(all(legacy, 'RoutinesEmptyState').length, 1);
+  }
+});
+
+test('an old connection cannot mark an upgraded computer unsupported', async () => {
+  const { store } = openApp();
+  store.refreshPendingAsks = () => {};
+  const old = Promise.withResolvers();
+  const client = store.clients.get('h1');
+  client.call = () => old.promise;
+  const first = store.refreshRoutines('h1');
+  store.connections.get('h1').connectionGeneration = 2;
+  client.call = async () => ({ fullRoutines: [] });
+  await store.refreshRoutines('h1');
+  old.reject(new Error('unknown_method'));
+  await first;
+  assert.equal(store.routinesLoadedByHost.h1, true);
+  assert.equal(store.routinesUnsupportedByHost.h1, undefined);
 });
 
 test('a missing list hides its actions and a missing history method leaves the routine usable', async t => {

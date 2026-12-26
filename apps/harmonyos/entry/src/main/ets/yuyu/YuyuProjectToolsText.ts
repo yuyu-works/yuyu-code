@@ -1,4 +1,9 @@
 export interface ProjectFilesText {
+  empty: string;
+  noNames: string;
+  hidden: string;
+  ignored: string;
+  changesFailed: string;
   showIgnored: string;
   partialList: string;
   searchHint: string;
@@ -11,6 +16,11 @@ export interface ProjectFilesText {
 
 export function projectFilesText(language: string): ProjectFilesText {
   return language === 'zh-CN' ? {
+    empty: '这个项目里没有文件。',
+    noNames: '没有匹配的文件。',
+    hidden: '显示隐藏文件',
+    ignored: '显示忽略的文件',
+    changesFailed: '未能载入改动。',
     showIgnored: '显示忽略的',
     searchHint: '请在问号后输入至少两个字符。',
     searchFailed: '搜索文件失败。',
@@ -20,6 +30,11 @@ export function projectFilesText(language: string): ProjectFilesText {
     partialList: '只列出了前面一部分。',
     retry: '重试',
   } : {
+    empty: 'No files in this project.',
+    noNames: 'No matching files.',
+    hidden: 'Show hidden files',
+    ignored: 'Show ignored files',
+    changesFailed: 'Could not load changes.',
     showIgnored: 'Show ignored',
     searchHint: 'Enter at least two characters after the question mark.',
     searchFailed: 'Could not search files.',

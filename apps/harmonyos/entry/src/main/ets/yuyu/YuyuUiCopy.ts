@@ -26,6 +26,13 @@ export interface YuyuUiCopy {
   githubRetry: string;
   githubClosedBy: string;
   githubNotPlanned: string;
+  gitLoadFailed: string;
+  gitEmptyCommit: string;
+  gitRefresh: string;
+  prConflict: string;
+  prWaiting: string;
+  prChecksFailing: string;
+  prBlocked: string;
   prChecksCompact: string;
   prChecksSummary: string;
   tokensLabel: string;
@@ -110,6 +117,13 @@ const EN: YuyuUiCopy = {
   discardChangeBody: 'This deletes its worktree and local branch on the computer, with anything not committed or pushed. This can’t be undone.',
   keepsHistoricalSessions: 'Keeps {n} historical sessions',
   deletesHistoricalSessions: 'Deletes {n} historical sessions',
+  gitLoadFailed: 'Could not load changes.',
+  gitEmptyCommit: 'This commit changes no files.',
+  gitRefresh: 'Refresh',
+  prConflict: 'Has conflicts with {base}',
+  prWaiting: 'Waiting for a review',
+  prChecksFailing: 'Checks are failing',
+  prBlocked: 'Blocked by branch rules',
   prChecksCompact: '{passed} passed / {failed} failed',
   prApproved: 'Approved',
   prReviewRequired: 'Review required',
@@ -201,6 +215,13 @@ const ZH: YuyuUiCopy = {
   discardChangeBody: '电脑上的工作树和本地分支会被删掉，没提交、没推送的改动也一起删掉。无法恢复。',
   keepsHistoricalSessions: '保留 {n} 个历史会话',
   deletesHistoricalSessions: '删除 {n} 个历史会话',
+  gitLoadFailed: '未能载入改动。',
+  gitEmptyCommit: '这次提交没有改动文件。',
+  gitRefresh: '刷新',
+  prConflict: '与 {base} 有冲突',
+  prWaiting: '等待审核',
+  prChecksFailing: '检查未通过',
+  prBlocked: '分支规则阻止合并',
   prChecksCompact: '{passed} 项通过 / {failed} 项失败',
   prApproved: '已批准',
   prReviewRequired: '等待审核',

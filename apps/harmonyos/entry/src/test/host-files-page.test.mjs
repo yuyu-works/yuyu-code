@@ -215,3 +215,64 @@ test('the folder name sheet makes room for the keyboard and keeps the action row
   input.onChange[0]('Archive');
   assert.deepEqual(all(page, 'Button').at(-1).enabled, [true]);
 });
+
+async function folderPage() {
+  const calls = [], copied = [];
+  const { HostFilesPage } = load('pages/HostFilesPage.ets', {
+    ...kit, HostFilesState, hostFilesCopy, scaledFont: n => n, ...load('theme/GitFilesStrings.ets'),
+    ...load('theme/HostAdminStrings.ets'), copyPlainText: value => copied.push(value),
+    LazyForEach(source, draw) {
+      for (let i = 0; i < source.totalCount(); ++i) draw(source.getData(i));
+    },
+  });
+  const entries = [{ name: 'Note.md', kind: 'file' }, { name: 'docs', kind: 'dir' }]
+    .map(entry => ({ ...entry, path: '/p/' + entry.name, readable: true, writable: true, size: 2 }));
+  const client = new HostSessions('mac', 'Mac', async raw => {
+    const { id, method, params } = JSON.parse(raw);
+    calls.push(method);
+    const result = method === 'fs.roots' ? { home: '/p', sep: '/', roots: [{ path: '/', kind: 'root', label: '/' }] } :
+      { path: params.path, entries: params.path === '/p' ? entries : [], truncated: params.path === '/p' };
+    client.receive({ type: 'response', id, result });
+  }, () => {});
+  const store = {
+    requireHostClient: () => client, hostConnectionGeneration: () => 1, hostOnline: () => true,
+    onHostConnectionChange: () => () => {}, hostById: () => ({ platform: 'darwin' }),
+    projectsForHost: () => [], textSizeIndex: 2,
+  };
+  const page = open(HostFilesPage, { hostId: 'mac', store, palette: {}, strings: { language: 'en' } });
+  await settle();
+  return { page, calls, copied };
+}
+
+test('the folder filter is local, case insensitive and reset by navigation, retaining the real listing count', async () => {
+  const { page, calls } = await folderPage();
+  const filter = text => all(page, 'TextInput')[0].onChange[0](text);
+  filter('nOtE');
+  assert.match(textOn(page), /Note.md/);
+  assert.doesNotMatch(textOn(page), /docs/);
+  assert.match(textOn(page), /first 2/);
+  filter('missing');
+  assert.match(textOn(page), /Nothing here has that name/);
+  assert.doesNotMatch(textOn(page), /folder is empty/);
+  assert.deepEqual(calls, ['fs.roots', 'fs.listDir']);
+  filter('doc');
+  controls(page).find(c => c.label.includes('docs')).press();
+  await settle();
+  assert.match(textOn(page), /This folder is empty/);
+  assert.doesNotMatch(textOn(page), /Nothing here has/);
+  assert.equal(page.filter, '');
+  page.aboutToDisappear();
+});
+
+test('copying a folder or a file uses its exact path and a retired menu cannot copy', async () => {
+  const { page, copied } = await folderPage();
+  const label = page.copy().copyPath;
+  const item = page.menu(page.model().entries.find(e => e.name === 'Note.md')).find(i => i.value === label);
+  controls(page).find(c => c.label === label).press();
+  item.action();
+  assert.deepEqual(copied, ['/p', '/p/Note.md']);
+  await page.model().list('/p/docs');
+  item.action();
+  assert.equal(copied.length, 2);
+  page.aboutToDisappear();
+});

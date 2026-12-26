@@ -725,7 +725,7 @@ export struct ComposerQueue {
       .accessibilityText(sessionStrings(this.language).more)
       .enabled(this.online && !this.isItemPending(item.id))
       .opacity(this.online && (!this.isItemPending(item.id) || this.isActionPending(`edit:${item.id}`) || this.isActionPending(`remove:${item.id}`)) ? 1 : 0.45)
-      .bindMenu((): void => { this.QueuedRowMenu(item); });
+      .bindMenu(this.QueuedRowMenu(item));
     }
     .width('100%')
     .constraintSize({ minHeight: 44 })

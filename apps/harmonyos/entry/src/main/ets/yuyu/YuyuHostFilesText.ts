@@ -15,6 +15,8 @@ export interface HostFilesCopy {
   hostReadOnly: string;
   hostForbidden: string;
   hostFailed: string;
+  hostFilter: string;
+  hostNoMatch: string;
   hostEmpty: string;
   hostTruncated: string;
   hostUpload: string;
@@ -52,6 +54,8 @@ const EN: HostFilesCopy = {
   hostReadOnly: 'Only editable UTF-8 text files can be changed here.',
   hostForbidden: 'You don’t have permission to open this item.',
   hostFailed: 'Couldn’t complete the file operation.',
+  hostFilter: 'Filter this folder',
+  hostNoMatch: 'Nothing here has that name.',
   hostEmpty: 'This folder is empty.',
   hostTruncated: 'Only the first {count} items are shown.',
   hostUpload: 'Upload',
@@ -89,6 +93,8 @@ const ZH: HostFilesCopy = {
   hostReadOnly: '这里只能修改可编辑的 UTF-8 文本文件。',
   hostForbidden: '没有权限打开此项。',
   hostFailed: '文件操作未完成。',
+  hostFilter: '筛选当前文件夹',
+  hostNoMatch: '没有名称相符的文件或文件夹。',
   hostEmpty: '这个文件夹是空的。',
   hostTruncated: '只列了前 {count} 项。',
   hostUpload: '上传',

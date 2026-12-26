@@ -5,6 +5,8 @@ import {
   DEFAULT_SWARM_CHANNEL,
   agentWordsText,
   asksForAccess,
+  botWorkRequestTitle,
+  externalApprovalTitle,
   isDestructivePermission,
   isPlanApproval,
   permissionArrivedWhole,
@@ -13,6 +15,7 @@ import {
   permissionTarget,
   permissionTargetText,
   visibleText,
+  yuyuActivityTitle,
   assignSwarmMemberColors,
   computeSwarmTimelineSpan,
   countSwarmActivity,
@@ -682,15 +685,16 @@ export function extractSwarmPendingApprovals(
         entry?.createdAt ?? src.summary.updatedAt;
       if (req.kind === 'permission' && entry?.permission !== undefined) {
         const perm = entry.permission;
-        const title = permissionTitle(perm, language).trim() ||
+        const target = permissionTarget(perm);
+        const title = (externalApprovalTitle(perm) ?? permissionTitle(perm, language)).trim() ||
           (entry.tool?.name?.trim() ?? '') ||
           (entry.tool?.summary?.trim() ?? '') ||
           fallbackTitle;
-        const target = permissionTarget(perm);
         const notes = permissionNotes(perm, target);
-        const rawDetail = [permissionTargetText(target, zh), notes.reason,
+        const noteLines = [notes.reason,
           notes.agentWords.length > 0 ? agentWordsText(notes.agentWords, zh) : '']
-          .filter((part: string): boolean => part.length > 0).join('\n');
+          .filter((part: string): boolean => part.length > 0);
+        const rawDetail = [permissionTargetText(target, zh), ...noteLines].join('\n');
         const hasDiff = perm.diff !== undefined || (perm.diffs !== undefined && perm.diffs.length > 0);
         const approval: SwarmPendingApproval = {
           memberName: src.memberName,
@@ -707,13 +711,19 @@ export function extractSwarmPendingApprovals(
             : null,
           rejectOptionId: pickRejectOptionId(perm.options),
         };
-        if (rawDetail.length > 0 && (rawDetail !== title || visibleText(title) !== title || !permissionFitsLine(perm))) {
+        // A translated heading cannot stand in for a command that matched the original title.
+        const repeatsTitle = rawDetail === perm.title && rawDetail === title && visibleText(perm.title) === perm.title;
+        if (rawDetail.length > 0 && (!repeatsTitle || !permissionFitsLine(perm))) {
           approval.ask = rawDetail;
+          if (target.toolLabel !== undefined) {
+            approval.shownAsk = [permissionTargetText(target, zh, 'display'), ...noteLines].join('\n');
+          }
         }
         out.push(approval);
         added++;
       } else {
         const title = (entry?.permission !== undefined ? permissionTitle(entry.permission, language).trim() : '') ||
+          (entry?.botWorkRequest !== undefined ? botWorkRequestTitle(entry.botWorkRequest, language).trim() : '') ||
           entry?.tool?.name?.trim() ||
           entry?.tool?.summary?.trim() ||
           entry?.text?.trim() ||
@@ -737,7 +747,7 @@ export function extractSwarmPendingApprovals(
         sessionId: src.sessionId,
         entryId: 'pending',
         requestId: null,
-        title: fallbackTitle,
+        title: yuyuActivityTitle(src.summary.activity, zh).trim() || fallbackTitle,
         requestedAt: src.summary.updatedAt,
         approveOptionId: null,
         rejectOptionId: null,
