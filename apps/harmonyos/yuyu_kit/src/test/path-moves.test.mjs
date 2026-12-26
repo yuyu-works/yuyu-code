@@ -611,3 +611,23 @@ test('losing the active connection ends a trial at the next turn and keeps the n
   await f.pass(4500);
   assert.ok(!f.current.closed);
 });
+
+test('a target removed by the route resolver during a trial gets no more pads or hello', async t => {
+  let allowed = true;
+  const relay = { id: 'a'.repeat(26), urls: [RELAY_URL], own: { url: OWN } };
+  const main = { origin: RELAY_URL, sendsToken: true, pin: null, penaltyMs: 0 };
+  const own = { origin: OWN, sendsToken: false, pin: null, penaltyMs: 0 };
+  const f = await session(t, { [RELAY_URL]: 300, [OWN]: 80 }, {
+    trials: true, relay, linkOptions: {
+      getRelayToken: async () => 'token',
+      resolveRelayTargets: (_relay, { excluding }) => excluding === RELAY_URL ? allowed ? [own] : [] : [main],
+    },
+  });
+  await f.until(() => f.pads.some(ping => ping.path === OWN));
+  const sent = f.pads.length;
+  allowed = false;
+  await f.pass(6000);
+  assert.equal(f.pads.length, sent);
+  assert.equal(f.current.path, RELAY_URL);
+  assert.equal(f.pads[0].round.closed, true);
+});

@@ -1286,7 +1286,7 @@ export class HostLink {
       },
       onVerificationCode: (): void => {},
       trialAllowed: (): boolean => this.foreground && this.connection?.supportsPathTrial === true &&
-        this.canUse(this.connection) && this.canUse(link),
+        this.canUse(this.connection, true) && this.canUse(link, true),
       onRoundTrip: (ms: number): void => { this.times.sample(link.pathKey, ms); },
       onEarlyCompare: (): void => {
         if (this.connection === link && this.welcomed && !this.stopped) this.compareEarly(link);
@@ -1493,8 +1493,22 @@ export class HostLink {
     link.disconnect();
   }
 
-  private canUse(link: HostConnection): boolean {
-    return link.failure === null && (!link.pathKey.startsWith('relay ') || this.isStandbyAllowed(link));
+  private canUse(link: HostConnection, trial: boolean = false): boolean {
+    if (link.failure !== null) return false;
+    if (!link.pathKey.startsWith('relay ')) return true;
+    if (!this.isStandbyAllowed(link)) return false;
+    const host = this.host;
+    if (!trial || this.options.resolveRelayTargets === undefined) return true;
+    if (host?.relay === undefined || link.origin === undefined) return false;
+    // The resolver also applies this device's own-relay allowlist, which can change during a trial.
+    const active = this.connection?.origin;
+    const targets = this.options.resolveRelayTargets(host.relay, {
+      includeOfficial: this.options.isOfficialRelayAllowed?.() !== false,
+      excluding: link.origin === active ? undefined : active,
+      lastRelay: host.lastRelay, hostId: host.id, routePreference: host.relayPreference,
+    });
+    return targets.some((ep: RelayEndpoint): boolean =>
+      ep.origin === link.origin && (ep.own === true || !ep.sendsToken) === link.isOwnRelay);
   }
 
   private async measurePaths(current: HostConnection, opened: HostConnection[], beside: HostConnection | null,
@@ -1506,7 +1520,7 @@ export class HostLink {
     if (this.standby?.isStandby) connections.push(this.standby);
     for (const link of connections) {
       if (cut.aborted) return;
-      if (!this.canUse(link)) continue;
+      if (!this.canUse(link, true)) continue;
       if (!link.isStandby) {
         try {
           await link.openTrial();
@@ -1522,7 +1536,7 @@ export class HostLink {
         own = path;
       } else trials.push(path);
     }
-    if (cut.aborted || !this.canUse(current)) return;
+    if (cut.aborted || !this.canUse(current, true)) return;
     if (backlog) await tryPaths(this.times, trials, cut);
     else await timePaths(this.times, this.makePathRef(current), trials, own, cut);
   }
@@ -1743,11 +1757,11 @@ export class HostLink {
       return;
     }
     for (let i = opened.length - 1; i >= 0; i--) {
-      if (!this.canUse(opened[i])) this.discard(opened.splice(i, 1)[0]);
+      if (!this.canUse(opened[i], mayTry)) this.discard(opened.splice(i, 1)[0]);
     }
     const effectiveFailing = failing || (isEarlyCompare && current.isPingPending);
     const paths = [current].concat(opened);
-    if (this.standby?.isStandby && this.canUse(this.standby)) paths.push(this.standby);
+    if (this.standby?.isStandby && this.canUse(this.standby, mayTry)) paths.push(this.standby);
     const linkByKey: Map<string, HostConnection> = new Map();
     const refs: PathRef[] = [];
     for (let i = 0; i < paths.length; i++) {
