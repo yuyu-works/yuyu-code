@@ -4,6 +4,7 @@ import { open, rename, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { FILE_READ_LIMIT } from '@shared/files'
 import { HostFsService } from '../host-fs'
 import { tempFolder } from '../testing/temp'
 
@@ -259,5 +260,40 @@ describe('Host file saves', () => {
     } finally {
       await reader.close()
     }
+  })
+
+  it.each(['hard link', 'denied temp', 'grew before open'])(
+    'refuses an oversized in-place save (%s)',
+    async (reason) => {
+      const { service, file, alias, dir } = await setup()
+      const original = Buffer.alloc(FILE_READ_LIMIT + 1, 0x61)
+      await fs.writeFile(file, reason === 'grew before open' ? 'small' : original)
+      if (reason === 'denied temp') {
+        vi.mocked(open).mockRejectedValueOnce(errno('EACCES'))
+      } else {
+        await fs.link(file, alias)
+        if (reason === 'grew before open') {
+          vi.mocked(open).mockImplementationOnce(async (at, flags) => {
+            await fs.writeFile(file, original)
+            return fs.open(at, flags)
+          })
+        }
+      }
+      const names = await fs.readdir(dir)
+      await expect(service.write(file, 'short', null)).rejects.toMatchObject({
+        code: 'invalid_params',
+        message: expect.stringMatching(/too large/i),
+      })
+      expect((await fs.readFile(file)).equals(original)).toBe(true)
+      expect(await fs.readdir(dir)).toEqual(names)
+    },
+  )
+
+  it('still replaces an oversized file when no in-place backup is needed', async () => {
+    const { service, file } = await setup()
+    await fs.writeFile(file, Buffer.alloc(FILE_READ_LIMIT + 1, 0x61))
+    await service.write(file, 'short', null)
+    expect(await fs.readFile(file, 'utf8')).toBe('short')
+    expect(rename).toHaveBeenCalledOnce()
   })
 })

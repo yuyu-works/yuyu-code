@@ -213,6 +213,11 @@ export interface InPlaceHandle {
   sync(): Promise<void>
 }
 
+interface InPlaceOptions {
+  /** Refuse to modify a file unless all its bytes can be restored. */
+  backupTooLarge?: () => Error
+}
+
 interface InPlaceBackup {
   bytes: Buffer
   complete: boolean
@@ -275,6 +280,7 @@ async function readInPlaceBackup(
   handle: Pick<InPlaceHandle, 'stat' | 'read'>,
   writeLength: number,
   maxBackupBytes: number,
+  options: InPlaceOptions,
 ): Promise<InPlaceBackup> {
   const before = await handle.stat()
   if (before.size <= maxBackupBytes) {
@@ -303,6 +309,7 @@ async function readInPlaceBackup(
     }
     return { bytes: combined.subarray(0, Math.min(writeLength, total)), complete: false }
   }
+  if (options.backupTooLarge) throw options.backupTooLarge()
   const prefixLength = Math.min(writeLength, before.size)
   const bytes = prefixLength === 0 ? Buffer.alloc(0) : await readBytes(handle, prefixLength)
   return { bytes, complete: prefixLength > 0 && bytes.byteLength < prefixLength }
@@ -344,8 +351,11 @@ export async function writeHandleInPlace(
   handle: InPlaceHandle,
   bytes: Uint8Array,
   maxBackupBytes: number,
+  options: InPlaceOptions = {},
 ): Promise<FileWritten> {
-  const backup = await readInPlaceBackup(handle, bytes.byteLength, maxBackupBytes)
+  const backup = await readInPlaceBackup(handle, bytes.byteLength, maxBackupBytes, options)
+  // The file may also have grown beyond the limit while we were reading it.
+  if (!backup.complete && options.backupTooLarge) throw options.backupTooLarge()
   let truncated = false
   try {
     await writeAll(handle, bytes, 0)
@@ -406,7 +416,7 @@ export async function replaceFile(
   bytes: Buffer,
   mode: number,
   maxBackupBytes: number,
-  options: {
+  options: InPlaceOptions & {
     check?: () => Promise<void>
     fallbackOnTempDenied?: boolean
     preserveOwner?: Pick<Stats, 'uid' | 'gid'>
@@ -422,7 +432,7 @@ export async function replaceFile(
   const openMode = preserveXattrs ? (fileMode || 0o666) | 0o600 : fileMode || 0o666
   const fallback = async (): Promise<FileWritten> => {
     await check?.()
-    return writeInPlace(deps, real, bytes, maxBackupBytes)
+    return writeInPlace(deps, real, bytes, maxBackupBytes, options)
   }
   let handle: FileHandle
   try {
@@ -491,6 +501,7 @@ export async function writeInPlace(
   real: string,
   bytes: Buffer,
   maxBackupBytes: number,
+  options: InPlaceOptions = {},
 ): Promise<FileWritten> {
   const rawHandle = await open(real, 'r+')
   const handle: InPlaceHandle = deps.wrapInPlaceHandle
@@ -498,7 +509,7 @@ export async function writeInPlace(
     : rawHandle
   let written: FileWritten
   try {
-    written = await writeHandleInPlace(handle, bytes, maxBackupBytes)
+    written = await writeHandleInPlace(handle, bytes, maxBackupBytes, options)
   } catch (error) {
     await rawHandle.close().catch(() => {})
     throw error
