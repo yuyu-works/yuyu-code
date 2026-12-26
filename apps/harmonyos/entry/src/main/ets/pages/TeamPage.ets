@@ -1,5 +1,7 @@
 // A page about the open team, beside its home: a project, the people, what was published, or the user's own devices.
 
+import type { TeamDeviceEntry } from '@yuyu/kit';
+import { teamStepText } from '../yuyu/YuyuTeamStepText';
 import { OpenTeam, TeamDeskState } from '@yuyu/kit';
 import { copyPlainText } from '../components/BotV2Parts';
 import { PageTitleBar } from '../components/PageTitleBar';
@@ -42,6 +44,8 @@ export struct TeamPage {
   @Prop strings: YuyuStrings;
   @Prop isDark: boolean = false;
   onBack: () => void = () => {};
+  onOpenWaiting: (id: string) => void = () => {};
+  onRevoke: (id: string) => void = () => {};
   onOpenHome: () => void = () => {};
   onOpenPage: (page: TeamPageKind, id: string) => void = () => {};
   @State private now: number = Date.now();
@@ -171,9 +175,16 @@ export struct TeamPage {
   private tap(row: TeamPageRow): void {
     if (row.tap === 'resource') {
       this.onOpenPage('resource', row.id);
+    } else if (row.tap === 'waiting') {
+      this.onOpenWaiting(row.id);
     } else {
       this.openRow = this.openRow === row.id ? '' : row.id;
     }
+  }
+
+  private canRevoke(id: string): boolean {
+    return this.open()?.team.content?.devices.some((device: TeamDeviceEntry): boolean =>
+      device.id === id && device.standing === 'active') === true;
   }
 
   private copyText(): void {
@@ -214,6 +225,13 @@ export struct TeamPage {
           textSizeIndex: this.store.textSizeIndex,
           onOpen: (): void => this.tap(row),
         });
+        if (this.kind === 'devices' && this.openRow === row.id && this.canRevoke(row.id)) {
+          YuyuButton({
+            text: teamStepText('revoke', this.lang()), buttonStyle: 'danger',
+            palette: this.palette, textSizeIndex: this.store.textSizeIndex,
+            onTap: (): void => this.onRevoke(row.id),
+          });
+        }
       }, (row: TeamPageRow): string => JSON.stringify(row));
       if (group.isLoading) {
         TeamSkeletonRow({ palette: this.palette });

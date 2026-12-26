@@ -13,7 +13,13 @@ import { sendErrorMessage } from '@renderer/lib/send-once'
 import { useAttachmentsStore, type DraftAttachment } from '@renderer/stores/attachments'
 import { useBotsStore } from '@renderer/stores/bots'
 import { migratePromptStashScope } from '@renderer/stores/prompt-stash'
-import { clearNewSessionBot, openBot, useViewStore } from '@renderer/stores/view'
+import {
+  clearNewSessionBot,
+  openBot,
+  paneViewOf,
+  placeOf,
+  useViewStore,
+} from '@renderer/stores/view'
 import { draftArtifactAttachments, type AttachedArtifact } from '../composer/artifact-attachments'
 import { draftBrowserAnnotations } from '../composer/browser-annotations'
 import { draftDelegateTarget } from '../composer/delegation'
@@ -91,6 +97,13 @@ export async function startNewSessionBotChat(
   const hostId = resolveBotHomeHost(botId, botsState.homes)
 
   // Step 1: create (or reuse empty) Bot chat on the Bot's home host.
+  const currentDraftView = () => {
+    const state = useViewStore.getState()
+    const place = placeOf(state)
+    if (place.kind !== 'new' || (paneId && state.layout.focus !== paneId)) return
+    return paneId ? paneViewOf(paneId) : place
+  }
+  const from = currentDraftView()
   const chatId = await botsState.newChat(botId)
   payload = checkedPayload()
   if (payload.content.length === 0) return null
@@ -120,7 +133,7 @@ export async function startNewSessionBotChat(
   onDraftMoved?.()
 
   // Step 3: send the first message (synchronously marks pendingChat[chatId] before awaiting RPC)
-  // and transition immediately to the Bot workbench so the user sees the pending turn without lag.
+  // and show the pending turn only if the user stayed on the draft that started it.
   const made = draftSend(
     botChatDraftKey,
     rawBotId(botId),
@@ -137,8 +150,9 @@ export async function startNewSessionBotChat(
     content: payload.content,
     requestId: made.pending.requestId,
   })
+  const stillHere = from && currentDraftView() === from
   clearNewSessionBot(paneId)
-  openBot(botId)
+  if (stillHere) openBot(botId)
 
   try {
     const res = await sendPromise

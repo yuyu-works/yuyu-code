@@ -29,9 +29,9 @@ const EN: YuyuRoutineStrings = {
   fullAccessQuestion: 'Grant Full access?',
   allowFullAccess: 'Allow Full access',
   routineChangedReconfirm: 'This routine changed. Review it and confirm again.',
-  pauseAt: 'Pause routines at',
+  pauseAt: 'Hold routines at',
   pauseAtDetail:
-    'Once an agent has used this much of a plan limit, its routines wait for the limit to reset. Change it in Settings on the computer.',
+    'Once an agent has used this much of a plan limit, its routines go on hold until it resets. Change it in Settings on the computer.',
   extraReadFolders: 'Extra readable folders',
   outsideMessageNote: 'From an outside message',
 };
@@ -41,9 +41,9 @@ const ZH: YuyuRoutineStrings = {
   fullAccessDetail:
     '在 Bot 获得完全访问授权的目标上，不再逐次询问即可编辑文件、运行命令和读取项目外的文件。',
   fullAccessWarning:
-    '定时运行和「立即运行」均可使用完全访问。需要你本人确认的请求仍会等待你审批。',
+    '定时运行和「现在跑」均可使用完全访问。需要你本人确认的请求仍会等待你审批。',
   fullAccessConfirmMessage:
-    '打开后，在 Bot 获得完全访问授权的目标上，这个 Bot 的定时运行和「立即运行」不再询问即可编辑文件、运行命令和读取项目外的文件。需要你本人确认的请求仍会等待你审批。',
+    '打开后，在 Bot 获得完全访问授权的目标上，这个 Bot 的定时运行和「现在跑」不再询问即可编辑文件、运行命令和读取项目外的文件。需要你本人确认的请求仍会等待你审批。',
   fullAccessLimits:
     '每个项目会话都按本任务的权限和 Bot 对该目标的授权中较低的一档运行。Bot 自己的工作目录最高只允许编辑并运行命令。',
   fullAccessQuestion: '授予完全访问权限？',
@@ -51,7 +51,7 @@ const ZH: YuyuRoutineStrings = {
   routineChangedReconfirm: '任务已被修改，请重新确认',
   pauseAt: '定时任务用到多少就先停',
   pauseAtDetail:
-    '智能体的套餐限额用到这个数，它的定时任务就先不开始，等限额重置。请在电脑的设置中更改。',
+    '智能体的套餐额度用到这个数，它的定时任务就先停着，恢复后接着跑。请在电脑的设置中更改。',
   extraReadFolders: '额外可读的文件夹',
   outsideMessageNote: '来自外面的消息',
 };
@@ -65,7 +65,7 @@ export function routinePausedRunText(count: number, percent: number, language: s
   const zh = language.toLowerCase().startsWith('zh');
   const use = `${Math.round(percent)}%`;
   if (count > 1) {
-    return zh ? `已跳过 ${count} 次 · 套餐限额已用到 ${use}` : `Skipped ${count} times · Plan use reached ${use}`;
+    return zh ? `已跳过 ${count} 次 · 套餐额度用了 ${use}` : `Skipped ${count} times · ${use} of the plan limit used`;
   }
-  return zh ? `已暂停 · 套餐限额已用到 ${use}` : `Paused · plan use reached ${use}`;
+  return zh ? `先停着 · 套餐额度用了 ${use}` : `On hold · ${use} of the plan limit used`;
 }

@@ -46,6 +46,36 @@ it('asks a server nothing while its keys wait to be confirmed for its address', 
   expect(asked).toEqual(['https://one.example/v2 tok-1'])
 })
 
+it('reports a missing header variable without probing the server', async () => {
+  const server: MarketServer = {
+    id: 'manual:notes',
+    name: 'notes',
+    title: 'Notes',
+    source: 'manual',
+    version: null,
+    spec: {
+      type: 'http',
+      transport: 'streamable-http',
+      url: 'https://notes.example/mcp',
+      headers: [{ name: 'X-Team', value: '${TEAM}' }],
+    },
+    agents: 'all',
+    on: true,
+  }
+  const asked: string[] = []
+  const result = await checkMcp(server, new Map(), {
+    env: {},
+    home: '/',
+    platform: 'linux',
+    fetch: async (url) => {
+      asked.push(String(url))
+      return new Response('', { status: 503 })
+    },
+  })
+  expect(result).toMatchObject({ state: 'error', reason: 'missing-variable', detail: 'TEAM' })
+  expect(asked).toEqual([])
+})
+
 it('tells the last line of a server that ends without the keys in its command', async () => {
   const script = 'console.error(process.argv[1], process.env.NOTES_KEY, "end"); process.exit(1)'
   const server: MarketServer = {

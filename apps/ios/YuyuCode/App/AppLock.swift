@@ -109,19 +109,13 @@ final class AppLock {
   /// Whether an action that allows a request and/or grants Full access may proceed, asking at most
   /// once when both settings apply.
   static func mayAuthorize(allows: Bool, choosesFullAccess: Bool) async -> Bool {
-    switch AppLockState.requiredApprovalGate(
+    let gate = AppLockState.requiredApprovalGate(
       allows: allows,
       choosesFullAccess: choosesFullAccess,
       requireBeforeAllowing: UserDefaults.standard.bool(forKey: allowKey),
       requireBeforeFullAccess: UserDefaults.standard.bool(forKey: fullAccessKey)
-    ) {
-    case .none:
-      return true
-    case .allow:
-      return await mayAllow()
-    case .fullAccess:
-      return await mayChooseFullAccess()
-    }
+    )
+    return await gate.authorize(allow: mayAllow, fullAccess: mayChooseFullAccess)
   }
 
   /// Whether a lock setting may be turned off: only once Face ID or the passcode has confirmed it.

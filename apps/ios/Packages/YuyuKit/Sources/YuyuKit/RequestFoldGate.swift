@@ -7,6 +7,7 @@ import Observation
 @Observable
 public final class RequestFoldGate {
   private struct Section {
+    let owner: UUID
     var isWhole: Bool
     var reveal: @MainActor () -> Void
   }
@@ -17,19 +18,20 @@ public final class RequestFoldGate {
   public init() {}
 
   /// Registers or updates whether collapsible section `id` currently shows all of its content.
-  public func report(_ id: String, whole: Bool, reveal: @escaping @MainActor () -> Void = {}) {
-    sections[id] = Section(isWhole: whole, reveal: reveal)
+  public func report(_ id: String, owner: UUID, whole: Bool, reveal: @escaping @MainActor () -> Void = {}) {
+    sections[id] = Section(owner: owner, isWhole: whole, reveal: reveal)
   }
 
   /// Registers or updates whether a scrollable dock container `id` has been reviewed to its bottom.
-  public func reportScroll(_ id: String, reviewed: Bool, scrollMore: @escaping @MainActor () -> Void = {}) {
-    scrollSections[id] = Section(isWhole: reviewed, reveal: scrollMore)
+  public func reportScroll(_ id: String, owner: UUID, reviewed: Bool, scrollMore: @escaping @MainActor () -> Void = {})
+  {
+    scrollSections[id] = Section(owner: owner, isWhole: reviewed, reveal: scrollMore)
   }
 
-  /// Removes a section that left the view hierarchy.
-  public func remove(_ id: String) {
-    sections.removeValue(forKey: id)
-    scrollSections.removeValue(forKey: id)
+  /// A replacement can register the same section before its predecessor disappears.
+  public func remove(_ id: String, owner: UUID) {
+    if sections[id]?.owner == owner { sections.removeValue(forKey: id) }
+    if scrollSections[id]?.owner == owner { scrollSections.removeValue(forKey: id) }
   }
 
   /// Clears all tracked sections when switching to a different request.
@@ -164,6 +166,8 @@ public struct DockScrollReview: Hashable, Sendable {
     else {
       return
     }
+    // Reflow can move unseen text above the old high-water mark.
+    if contentHeight < self.contentHeight { maxSeenBottom = isReviewedToBottom ? contentHeight : 0 }
     self.contentHeight = contentHeight
     self.viewportHeight = viewportHeight
     let clampedBottom: Double

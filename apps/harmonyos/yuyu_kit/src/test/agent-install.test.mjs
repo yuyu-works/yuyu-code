@@ -68,7 +68,7 @@ const shared = readdirSync(sharedFolder).filter((file) => file.endsWith('.ts') &
   .map((file) => readFileSync(new URL(file, sharedFolder), 'utf8'));
 const sample = sampleOf('AgentStatus', shared);
 /** Claude Code installed, as the host's own type has it. Each text is the path of the field it is in. */
-const installed = { ...sample, state: 'ready', task: null, updateSkipped: false };
+const installed = { ...sample, state: 'ready', hidden: false, task: null, updateSkipped: false };
 
 /** The store of a phone paired with a Mac that has one agent. Given an error, every request ends in it. */
 function paired(agent, error) {
@@ -236,10 +236,19 @@ test('New session updates an agent that cannot start without it, and does not of
     onSelectAgent: (id) => asked.push(['select', id]), onOpenAgent: (id) => asked.push(['open', id]),
     onUpdateAgent: (id) => asked.push(['update', id]), onInstallAgent: (id) => asked.push(['install', id]),
   }));
-  assert.doesNotMatch(textOn(tiles), /Old|Broken/);
-  for (const { label, press } of controls(sheet)) if (/^(Ready|Old|Update|Install)/.test(label)) press();
+  assert.doesNotMatch(textOn(tiles), /Not added|Old|Broken/);
+  assert.doesNotMatch(textOn(sheet), /Not added/);
+  for (const { label, press } of controls(sheet)) if (/^(Ready|Not added|Old|Update|Install)/.test(label)) press();
   assert.match(textOn(sheet), /Old Update to cli\.update\.version Update/);
   assert.deepEqual(asked, [['select', 'Ready'], ['open', 'Old'], ['update', 'Old'], ['install', 'Broken']]);
+
+  // Also when New session falls back to allStatuses without richAgents.
+  const fallbackRows = buildAgentDisplayRows([], [], [
+    { id: 'Ready', name: 'Ready', state: 'available', registered: true, uninstalled: false, cliInstalled: true, hasInstallMethods: false },
+    { id: 'Not added', name: 'Not added', state: 'available', registered: false, uninstalled: false, cliInstalled: true, hasInstallMethods: false },
+    { id: 'Missing', name: 'Missing', state: 'not-installed', registered: false, uninstalled: false, cliInstalled: false, hasInstallMethods: true },
+  ], '', 'en');
+  assert.deepEqual(fallbackRows.map(({ id, installed }) => [id, installed]), [['Ready', true], ['Missing', false]]);
 });
 
 test('an agent that has to sign in again says so in New session and over Overview', async () => {

@@ -36,6 +36,7 @@ import { installServer, updateCommunityServer, type AgentChoice } from './action
 import { useInstalling } from './hooks'
 import { AgentPicker, InputLabel } from './install'
 import { McpConfirmation } from './mcp-confirmation'
+import { useInstalledText } from './use-item-text'
 
 const tm = i18n.getFixedT(null, 'marketplace')
 
@@ -68,13 +69,14 @@ async function commit(
   scope: HostScope,
   plan: BundlePlan,
   values: Record<string, string>,
+  name = plan.name,
 ): Promise<{ server: CatalogServer; env: Record<string, string> } | null> {
   const { args, env } = split(plan, values)
   try {
     const server = await scope.request('market.bundleCommit', { token: plan.token!, values: args })
     return { server, env }
   } catch (e) {
-    warn(tm('toast.installFailed', { name: plan.name, error: errorMessage(e) }))
+    warn(tm('toast.installFailed', { name, error: errorMessage(e) }))
     return null
   }
 }
@@ -394,7 +396,7 @@ export function BundleInstallFlow({
             plan={plan}
             onDone={(agents, values) => {
               onDone()
-              void commit(scope, plan, values).then(
+              void commit(scope, plan, values, name).then(
                 (made) => made && installServer(scope, made.server, agents, made.env),
               )
             }}
@@ -419,7 +421,7 @@ export function BundleInstallButton({ listing }: { listing: MarketListing }) {
     agents: AgentChoice,
     values: Record<string, string>,
   ) => {
-    const done = await commit(scope, staged, values)
+    const done = await commit(scope, staged, values, name)
     if (done) await installServer(scope, done.server, agents, done.env)
   }
   const start = async () => {
@@ -483,13 +485,14 @@ export function BundleUpdateButton({ kept, version }: { kept: MarketServer; vers
   const offline = useHostAway(scope.hostId) !== null
   const keys = scope.useMarketplaceStore((s) => s.keys?.[kept.id] ?? EMPTY_BUNDLE_KEYS)
   const held = scope.useMarketplaceStore((s) => s.heldKeys[kept.id]?.names ?? EMPTY_BUNDLE_KEYS)
+  const name = useInstalledText().server(kept).name
   const listingId = kept.id.slice('kettu:'.length)
   const [busy, setBusy] = useState(false)
   const [plan, setPlan] = useState<BundlePlan | null>(null)
   const finish = async (staged: BundlePlan, values: Record<string, string>) => {
     setBusy(true)
     try {
-      const done = await commit(scope, staged, values)
+      const done = await commit(scope, staged, values, name)
       if (done) await updateCommunityServer(scope, kept, done.server, done.env)
     } finally {
       setBusy(false)
@@ -501,7 +504,7 @@ export function BundleUpdateButton({ kept, version }: { kept: MarketServer; vers
     try {
       staged = await scope.request('market.bundlePrepare', { id: listingId })
     } catch (e) {
-      const message = t('toast.updateFailed', { name: kept.title, error: errorMessage(e) })
+      const message = t('toast.updateFailed', { name, error: errorMessage(e) })
       notDownloaded(message, e, start)
       setBusy(false)
       return

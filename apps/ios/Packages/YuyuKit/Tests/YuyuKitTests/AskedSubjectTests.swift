@@ -389,6 +389,19 @@ struct AskedSubjectTests {
     #expect(!longCommand.allowsInOneStep(lineFits: false, cardShown: mostlyOffScreen))
   }
 
+  @Test func pictographSelectorsStayVisibleWithoutHidingText() {
+    for emoji in ["ℹ️", "‼️", "↔️", "®️", "©️", "1️⃣", "\u{2606}\u{FE0F}", "👍🏽\u{FE0F}"] {
+      #expect(VisibleText.marked(emoji) == emoji)
+      #expect(VisibleText.marked(emoji, strict: true) == emoji)
+    }
+    for strict in [false, true] {
+      #expect(VisibleText.marked("a\u{FE0F}", strict: strict) == "a⟨U+FE0F⟩")
+      #expect(VisibleText.marked("1\u{FE0F}", strict: strict) == "1⟨U+FE0F⟩")
+      #expect(VisibleText.marked("ℹ️\u{FE0F}", strict: strict) == "ℹ️⟨U+FE0F⟩")
+      #expect(VisibleText.marked("ℹ️\u{E0100}", strict: strict) == "ℹ️⟨U+E0100⟩")
+    }
+  }
+
   private static let marks: [(String, String)] = [
     ("a\u{202E}b\u{202C}", "a⟨U+202E⟩b⟨U+202C⟩"),
     ("a\u{2066}b\u{2069}", "a⟨U+2066⟩b⟨U+2069⟩"),
