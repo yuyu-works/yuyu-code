@@ -512,8 +512,10 @@ export class ViewerSession {
       if (this.paused) await this.watched()
       if (!current()) return
       const before = performance.now()
-      if (!(await viewer.lane.answers(STEADY_ANSWER_MS))) return
-      shortest = Math.min(shortest, performance.now() - before)
+      // Only a matching reply can prove this route is fast. A timeout counts as slow.
+      const answered = await viewer.readUp(STEADY_ANSWER_MS)
+      if (!current()) return
+      if (answered) shortest = Math.min(shortest, performance.now() - before)
     }
     if (shortest < 25) return
 

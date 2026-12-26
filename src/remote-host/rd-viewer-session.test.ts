@@ -96,10 +96,18 @@ class Line implements ViewerLane {
     readonly routeKind: DataLaneRouteKind,
   ) {}
 
-  async answers(): Promise<boolean> {
+  // The data lane has no ping IDs. Any pong, including a keepalive, answers the pending question.
+  pong = () => {}
+  async answers(within: number): Promise<boolean> {
     this.probes.push(performance.now())
-    await passing(this.host.samples.shift() ?? RTT)
-    return !this.closed && !this.silent
+    const rtt = this.host.samples.shift() ?? RTT
+    const answered = await Promise.race([
+      passing(Math.min(rtt, within)).then(() => rtt <= within),
+      new Promise<boolean>((resolve) => {
+        this.pong = () => resolve(true)
+      }),
+    ])
+    return answered && !this.closed && !this.silent
   }
 
   async openStream(target: LaneTarget, meta?: Record<string, unknown>): Promise<MuxStream> {
@@ -131,12 +139,12 @@ class Stream {
   }
 
   /** From the host to the window. */
-  send(bytes: Uint8Array): void {
+  send(bytes: Uint8Array, delay = this.line.delay): void {
     setTimeout(() => {
       if (this.closed) return
       if (this.hear) this.hear(bytes)
       else this.early.push(bytes)
-    }, this.line.delay)
+    }, delay)
   }
 
   onData(listener: (chunk: Uint8Array) => void): void {
@@ -288,7 +296,13 @@ class Host {
     if (message.type === 'video.ack') viewer.acked.push(message.seq)
     if (message.type === 'session.takeOver') this.promote(viewer, true)
     if (message.type === 'session.ping') {
-      this.say(viewer, { ...message, type: 'session.pong', hostTimeMs: 0 })
+      const { line } = viewer.control
+      line.probes.push(performance.now() - line.delay)
+      const rtt = this.samples.shift() ?? 2 * line.delay
+      viewer.control.send(
+        encodeRemoteDesktopControlMessage({ ...message, type: 'session.pong', hostTimeMs: 0 }),
+        rtt - line.delay,
+      )
     }
     if (message.type === 'input' && message.event.kind === 'key') {
       const { code, action } = message.event
@@ -1159,6 +1173,50 @@ describe('choosing a separate media connection', () => {
     return { ...t, starts, back: () => back('silent'), switchNow: () => switchNow() }
   }
 
+  it('opens media after three 2.1 s replies miss the two-second deadlines', async () => {
+    const t = watch()
+    t.host.samples = [2100, 2100, 2100]
+    await passed(7100)
+    expect(t.starts).toHaveLength(1)
+    const probes = t.line('direct')!.probes
+    expect(probes.map((at) => at - probes[0]!)).toEqual([0, 2200, 4400])
+    expect(t.starts[0]!.at - probes[0]!).toBe(6400)
+    t.session.close()
+  })
+
+  it('ignores a keepalive pong during a 300 ms control round trip', async () => {
+    const t = watch()
+    t.host.samples = [300, 300, 300]
+    await until(() => t.of('video').length > 0)
+    const line = t.line('direct')!
+    await passed(5)
+    line.pong()
+    await passed(1500)
+    expect(t.starts).toHaveLength(1)
+    expect(t.starts[0]!.at - line.probes[0]!).toBe(1300)
+    t.session.close()
+  })
+
+  it('ignores a late numbered reply five milliseconds into the next probe', async () => {
+    const t = watch()
+    t.host.samples = [2205, 300, 300]
+    await passed(4000)
+    expect(t.starts).toHaveLength(1)
+    expect(t.starts[0]!.at - t.line('direct')!.probes[0]!).toBe(3000)
+    t.session.close()
+  })
+
+  it('stops probing if the viewer closes before the first answer', async () => {
+    const t = watch()
+    t.host.samples = [2100]
+    await until(() => !!t.line('direct')?.probes.length)
+    const line = t.line('direct')!
+    line.drop()
+    await passed(7100)
+    expect(line.probes).toHaveLength(1)
+    expect(t.starts).toEqual([])
+  })
+
   it.each([24, 25])(
     'uses the shortest of three answers (%i ms) only while visible',
     async (shortest) => {
@@ -1168,6 +1226,7 @@ describe('choosing a separate media connection', () => {
       await passed(2_000)
       const line = t.line('direct')!
       expect(line.probes).toEqual([])
+      line.delay = 10
       t.session.control({ type: 'video.pause', paused: false })
       await passed(1000)
       expect(line.probes.map((x) => x - line.probes[0]!)).toEqual([0, 280, 480 + shortest])

@@ -4,6 +4,8 @@ import { PortRequestError } from '@shared/port-rpc'
 import {
   encodeRemoteDesktopControlMessage,
   encodeRemoteDesktopVideoFrame,
+  parseRemoteDesktopViewerControl,
+  RemoteDesktopControlDecoder,
   REMOTE_DESKTOP_CONTROL_CHANNEL,
   REMOTE_DESKTOP_VIDEO_CHANNEL,
   type RemoteDesktopRouteKind,
@@ -510,6 +512,7 @@ it('switches a paired desktop to a native media track and closes it from the vie
   const media = { peers, stun: [] }
   const router = new DataLaneRouter()
   const events: unknown[] = []
+  const probes: number[] = []
   const logs: string[] = []
   let video!: PortChannel
   let line!: HeldTransports
@@ -534,6 +537,26 @@ it('switches a paired desktop to a native media track and closes it from the vie
       const [remote, main] = memoryPorts()
       main.send({ type: 'lane.ack', ok: true })
       if (channel === REMOTE_DESKTOP_CONTROL_CHANNEL) {
+        const decoder = new RemoteDesktopControlDecoder()
+        main.onMessage((raw) => {
+          const msg = raw as { type: string; data: Uint8Array }
+          if (msg.type !== 'lane.data') return
+          const decoded = decoder.push(msg.data)
+          if (!decoded.ok) throw new Error(decoded.message)
+          for (const message of decoded.messages) {
+            const ping = parseRemoteDesktopViewerControl(message)
+            if (ping?.type !== 'session.ping') continue
+            probes.push(ping.id)
+            main.send({
+              type: 'lane.data',
+              data: encodeRemoteDesktopControlMessage({
+                ...ping,
+                type: 'session.pong',
+                hostTimeMs: 0,
+              }),
+            })
+          }
+        })
         main.send({
           type: 'lane.data',
           data: encodeRemoteDesktopControlMessage({
@@ -600,6 +623,7 @@ it('switches a paired desktop to a native media track and closes it from the vie
   expect(events).toContainEqual(
     expect.objectContaining({ type: 'lane.rate', bitrateBps: expect.any(Number) }),
   )
+  expect(new Set(probes).size).toBe(3)
   backlog = 12345
   video.send(picture('delta', 3))
   await vi.waitFor(() => expect(frames()).toEqual([1, 2, 3]))
