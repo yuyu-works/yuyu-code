@@ -1,6 +1,7 @@
 const homeCardStorage = new LocalStorage();
 
 interface HomeLine {
+  key?: string;
   title: string;
   label: string;
   link: string;
@@ -76,7 +77,7 @@ struct HomeCard {
           .onClick(() => {
             postCardAction(this, { action: 'router', abilityName: 'EntryAbility', params: { homeCard: row.link } });
           })
-        }, (row: HomeLine): string => JSON.stringify(row))
+        }, (row: HomeLine): string => row.key ?? JSON.stringify(row))
       }
       if (this.small) {
         Text(this.updated)

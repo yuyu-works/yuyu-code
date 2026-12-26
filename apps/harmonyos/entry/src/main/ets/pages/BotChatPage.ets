@@ -491,13 +491,6 @@ export struct BotChatPage {
     this.store.setBotFirstDraft(this.hostId, this.botId, this.firstDraft, this.firstBox?.records() ?? []);
   }
 
-  private addRevisionToDraft(prompt: string): void {
-    this.store.addToDraft(this.resolvedFullSessionId(), prompt);
-    try {
-      this.getUIContext().getFocusController().requestFocus('session-reply');
-    } catch { /* ignore */ }
-  }
-
   private isPersonalAssistant(bot: BotView): boolean {
     return this.store.isPersonalBot(bot);
   }
@@ -1845,15 +1838,6 @@ export struct BotChatPage {
                   onOpenBotChat: (hId: string, bId: string, cId: string, quote?: string): void =>
                     this.onOpenBotChat(hId, bId, cId, quote),
                   onOpenUsage: (hId: string): void => this.onOpenUsage(hId),
-                  onAskToRevise: (prompt: string): void => this.addRevisionToDraft(prompt),
-                  onAskAssistantToRevise: (hId: string, bId: string, prompt: string): void => {
-                    if (hId === this.hostId && bId === this.botId) {
-                      this.addRevisionToDraft(prompt);
-                    } else {
-                      this.store.addRevisionToBotDraft(hId, bId, prompt);
-                      this.onOpenBotChat(hId, bId, this.store.botDefaultChatId(hId, bId));
-                    }
-                  },
                 });
               }
               .width('100%')

@@ -163,6 +163,17 @@ export struct SystemShareSheet {
     return '';
   }
 
+  private oversizedNotices(names: string[]): string {
+    const counts = new Map<string, number>();
+    for (const name of names) counts.set(name, (counts.get(name) ?? 0) + 1);
+    const lines: string[] = [];
+    counts.forEach((count: number, name: string): void => {
+      const notice = this.copy().shareOversizedNotice.replace('{name}', name);
+      lines.push(count > 1 ? `${notice} × ${count}` : notice);
+    });
+    return lines.join('\n');
+  }
+
   private copy(): YuyuPersonalAgentCopy {
     return personalAgentCopy(this.lang);
   }
@@ -788,11 +799,9 @@ export struct SystemShareSheet {
                     .fontColor(this.palette.warning);
                 }
                 if (this.payload !== null && this.payload.oversizedNames.length > 0) {
-                  ForEach(this.payload.oversizedNames, (name: string) => {
-                    Text(this.copy().shareOversizedNotice.replace('{name}', name))
-                      .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                      .fontColor(this.palette.warning);
-                  }, (n: string): string => n);
+                  Text(this.oversizedNotices(this.payload.oversizedNames))
+                    .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                    .fontColor(this.palette.warning);
                 }
               }
               .width('100%')

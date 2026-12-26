@@ -174,3 +174,16 @@ export function marketLinkNotice(reason: string, language: string): string {
     default: return zh ? '无法读取这个条目。' : 'Couldn’t read this listing.';
   }
 }
+
+export function marketUpdateResult(language: string, updated: number, total: number): string {
+  const zh = language.toLowerCase().startsWith('zh');
+  if (updated === 0) return zh ? '没有更新任何项目，请重新检查。' : 'No items were updated. Check again.';
+  return zh ? `共 ${total} 项，已更新 ${updated} 项。` : `Updated ${updated} of ${total} items.`;
+}
+
+export function marketInstalledNotice(language: string, offline: boolean, categories: string[]): string {
+  const zh = language.toLowerCase().startsWith('zh');
+  if (offline) return zh ? '电脑离线，已安装清单可能不完整。' : 'Computer offline. The installed list may be incomplete.';
+  return zh ? `未能读取${categories.join('、')}清单，显示上次读取的结果（如有）。`
+    : `Could not load ${categories.join(', ')}. Showing previous results where available.`;
+}

@@ -105,6 +105,7 @@ import type { SessionCardLink } from '../form/SessionCardFeed';
 import { cardEditor, cardOptions, chooseCard, readCardUsage, sessionCardFeed, updateSessionCard } from '../form/SessionWidget';
 import type { CardEditor, CardOption } from '../form/SessionWidget';
 import { sessionCardText } from '../yuyu/YuyuSessionCardText';
+import type { RevisionTarget } from '../state/ArtifactRevision';
 import { AppStore, resolveLanguage } from '../state/AppStore';
 import type { AppTurnCompletedEvent, HostEventUnsubscribe } from '../state/AppStore';
 import { artifactTitles } from '../state/ArtifactTitles';
@@ -231,6 +232,7 @@ import { NewRoutinePage } from './NewRoutinePage';
 import { SubSessionsPage } from '../components/SubagentViews';
 import { NewSubSessionPage } from './NewSubSessionPage';
 import { NewSessionPage } from './NewSessionPage';
+import type { SessionRoleDraft } from '../state/SessionRoles';
 import { OverviewDetailPage } from './OverviewDetailPage';
 import { OverviewPage } from './OverviewPage';
 import { PairingSheet } from './PairingSheet';
@@ -341,6 +343,7 @@ interface SharedSessionDestination {
 }
 
 interface NavRoute extends ReportRoute {
+  roleDraft?: SessionRoleDraft;
   id: number;
   kind: NavRouteKind;
   hostId?: string;
@@ -1059,6 +1062,7 @@ struct Index {
     this.pushRoute({
       id: this.nextRouteId(),
       kind: 'create',
+      roleDraft: { owner: this.store.workflowOwner() },
       hostId,
       projectPath: projectPath ?? undefined,
       noProject: projectPath === null,
@@ -1486,9 +1490,14 @@ struct Index {
     this.navStack = (shown ? this.navStack.slice(0, this.navStack.length - 1) : this.navStack).concat([route]);
   }
 
-  private askBotToRevise(hostId: string, botId: string, prompt: string): void {
-    this.store.addRevisionToBotDraft(hostId, botId, prompt);
-    this.openBotChat(hostId, botId, this.store.botDefaultChatId(hostId, botId));
+  private reviseArtifact(target: RevisionTarget, prompt: string): void {
+    this.store.prependRevision(target.sessionId, prompt);
+    this.popRoute();
+    if (target.botId && target.chatId) {
+      this.openBotChat(target.hostId, target.botId, target.chatId);
+    } else {
+      this.openSessionInStack(target.sessionId);
+    }
   }
 
   private openBotPanel(hostId: string, botId: string, panelTab: BotPanelTab, requestId: string = ''): void {
@@ -2383,7 +2392,17 @@ struct Index {
       this.store.dropArtifactLink();
       this.clearRoutes();
       this.switchToTab(0);
-      if (target.usage && target.hostId) this.switchToUsageForHost(target.hostId);
+      const retryHost = target.retryHostId;
+      if (retryHost) {
+        const owner = link.cardOwner;
+        const retry = (): void => {
+          if (sessionCardFeed.belongsTo(owner) && !this.security.locked && !securityLock.isLocked) {
+            this.store.retryCardList(retryHost);
+          }
+        };
+        if (target.notice) this.store.showToast(target.notice, sessionCardText(this.strings().language === 'zh-CN').retry, retry);
+        else retry();
+      } else if (target.usage && target.hostId) this.switchToUsageForHost(target.hostId);
       else if (target.usage) this.switchToTab(3);
       else if (target.overview) this.pushRoute({ id: this.nextRouteId(), kind: 'overview' });
       else if (target.projectPath && target.hostId) this.openProject(target.hostId, target.projectPath);
@@ -2879,10 +2898,7 @@ struct Index {
           this.popRoute();
           this.openSessionWithExternalPlan(sid);
         },
-        onAskAssistantToRevise: (hId: string, bId: string, prompt: string): void => {
-          this.popRoute();
-          this.askBotToRevise(hId, bId, prompt);
-        },
+        onRevise: (target: RevisionTarget, prompt: string): void => this.reviseArtifact(target, prompt),
         onOpenArtifactLink: (rawUrl: string): void => {
           void this.openArtifactLink(rawUrl, route.artifact?.hostId ?? route.hostId);
         },
@@ -2924,6 +2940,7 @@ struct Index {
           this.pushRoute({ id: this.nextRouteId(), kind: 'market', hostId });
         },
         onSettings: (sub: YouSubPage): void => this.openSettings(sub),
+        onOpenArtifact: (art: ArtifactSummary): void => this.openArtifactViewer(art),
         onOpenRoutine: (hId: string, rId: string): void => this.openRoutine(hId, rId),
       });
     } else if (route.kind === 'market') {
@@ -2995,6 +3012,7 @@ struct Index {
       });
     } else if (route.kind === 'create') {
       NewSessionPage({
+        roleDraft: route.roleDraft,
         hosts: this.store.hosts,
         store: this.store,
         palette: this.palette(),
@@ -3752,8 +3770,6 @@ struct Index {
         onOpenUsage: (hId: string): void => this.switchToUsageForHost(hId),
         onOpenMcpServer: (hId: string, srvId: string): void => this.openMcpServer(hId, srvId),
         onManageMcp: (hId: string): void => this.openMcpManage(hId),
-        onAskAssistantToRevise: (hId: string, bId: string, prompt: string): void =>
-          this.askBotToRevise(hId, bId, prompt),
       });
     }
   }
@@ -4792,8 +4808,6 @@ struct Index {
         onOpenUsage: (hId: string): void => this.switchToUsageForHost(hId),
         onOpenMcpServer: (hId: string, srvId: string): void => this.openMcpServer(hId, srvId),
         onManageMcp: (hId: string): void => this.openMcpManage(hId),
-        onAskAssistantToRevise: (hId: string, bId: string, prompt: string): void =>
-          this.askBotToRevise(hId, bId, prompt),
       });
     } else if (this.showsNarrowSplitHomeRoot()) {
       this.NarrowSplitHomeDetail();

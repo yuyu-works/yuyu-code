@@ -82,6 +82,7 @@ import { common } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
 import type { AttachmentSource } from '../state/AttachmentPicker';
 import { ATTACHMENT_COUNT } from '../state/AttachmentDraft';
+import type { RevisionTarget } from '../state/ArtifactRevision';
 import type { AppStore } from '../state/AppStore';
 import { inputHistory, mergeComposerCommands } from '../state/ComposerInput';
 import type { SentText } from '../state/ComposerInput';
@@ -268,6 +269,7 @@ export struct SessionDetailPage {
   @State viewingArtifact: ArtifactSummary | null = null;
   @State viewingArtifactPlace: string = '';
   @State viewingArtifactInTrash: boolean = false;
+  @State viewingResultSessionId: string = '';
   @State viewingArtifactOpenLatest: boolean = false;
   @State jobSheet: BotJobSheetRequest | null = null;
   @State jobSheetOpen: boolean = false;
@@ -339,8 +341,6 @@ export struct SessionDetailPage {
   onOpenTaskDocument?: (hostId: string, artifactId: string, version: number, title: string) => void;
   onOpenMcpServer?: (hostId: string, serverId: string) => void;
   onManageMcp?: (hostId: string) => void;
-  onAskToRevise?: (prompt: string) => void;
-  onAskAssistantToRevise?: (hostId: string, botId: string, prompt: string) => void;
   onModeFooterAction: () => void = () => {};
   /** Integration hooks for H3 Workbench, Swarm panel, and Computer Use live panel. */
   onOpenWorkbench?: (panel?: SessionPanelKind) => void;
@@ -2300,12 +2300,31 @@ export struct SessionDetailPage {
     initialPlace: string = '',
     inTrash: boolean = false,
     openLatest: boolean = false,
+    resultSessionId: string = '',
   ): void {
+    this.viewingResultSessionId = resultSessionId;
     this.viewingArtifact = art;
     this.viewingArtifactPlace = initialPlace;
     this.viewingArtifactInTrash = inTrash;
     this.viewingArtifactOpenLatest = openLatest;
     this.openSheet('artifact');
+  }
+
+  private reviseArtifact(target: RevisionTarget, prompt: string): void {
+    this.store.prependRevision(target.sessionId, prompt);
+    if (this.activeSheetKind === 'artifact') {
+      this.sheetOpen = false;
+      this.activeSheetKind = 'none';
+    }
+    if (target.sessionId === this.sessionId && this.store.activeSessionId === this.sessionId) {
+      try {
+        this.getUIContext().getFocusController().requestFocus('session-reply');
+      } catch { /* The composer may still be appearing. */ }
+    } else if (target.botId && target.chatId) {
+      this.onOpenBotChat(target.hostId, target.botId, target.chatId);
+    } else {
+      this.onOpenSession(target.sessionId);
+    }
   }
 
   private openArtifactLink(rawUrl: string): void {
@@ -2593,16 +2612,11 @@ export struct SessionDetailPage {
                     onOpenRoutine: this.onOpenRoutine,
                     onOpenTask: this.onOpenTask,
                     onOpenTaskDocument: this.onOpenTaskDocument,
-                    onOpenArtifact: (art: ArtifactSummary): void => this.openArtifactViewer(art),
+                    onOpenArtifact: (art: ArtifactSummary, resultSessionId?: string): void =>
+                      this.openArtifactViewer(art, '', false, false, resultSessionId ?? ''),
                     onOpenBotChat: (hId: string, bId: string, chatId: string): void =>
                       this.onOpenBotChat(hId, bId, chatId),
-                    onAskToRevise: (prompt: string): void => {
-                      if (this.onAskToRevise !== undefined) {
-                        this.onAskToRevise(prompt);
-                      } else {
-                        this.store.addToDraft(this.sessionId, prompt);
-                      }
-                    },
+                    onAskToRevise: (target: RevisionTarget, prompt: string): void => this.reviseArtifact(target, prompt),
                     onShowEntry: (entryId: string): void => this.revealEntry(entryId),
                     onOpenJobSheet: (request: BotJobSheetRequest): void => this.openJobSheet(request),
                     onOpenArtifactLink: (rawUrl: string): void => { void this.openArtifactLink(rawUrl); },
@@ -3703,6 +3717,7 @@ export struct SessionDetailPage {
       ArtifactViewerPage({
         store: this.store,
         art: this.viewingArtifact,
+        resultSessionId: this.viewingResultSessionId,
         associatedBotId: this.store.activeSummary?.bot?.botId ?? '',
         inTrash: this.viewingArtifactInTrash,
         palette: this.palette,
@@ -3711,19 +3726,7 @@ export struct SessionDetailPage {
         initialPlace: this.viewingArtifactPlace,
         openLatest: this.viewingArtifactOpenLatest,
         onClose: (): void => { this.sheetOpen = false; },
-        onAskAssistantToRevise: (hId: string, bId: string, prompt: string): void => {
-          this.sheetOpen = false;
-          this.activeSheetKind = 'none';
-          if (this.onAskAssistantToRevise !== undefined) {
-            this.onAskAssistantToRevise(hId, bId, prompt);
-          } else if (this.resolvedHostId() === hId &&
-            this.store.botJobContext(hId, this.sessionId).chatBotId === bId) {
-            this.store.addToDraft(this.sessionId, prompt);
-          } else {
-            this.store.addRevisionToBotDraft(hId, bId, prompt);
-            this.onOpenBotChat(hId, bId, this.store.botDefaultChatId(hId, bId));
-          }
-        },
+        onRevise: (target: RevisionTarget, prompt: string): void => this.reviseArtifact(target, prompt),
         onOpenArtifactLink: (rawUrl: string): void => { void this.openArtifactLink(rawUrl); },
       });
     }
