@@ -2,6 +2,7 @@
 // agent's own history never says: Kettu keeps it apart from the thread, so a thread rebuilt from
 // that history gets it back.
 
+import { isDeepStrictEqual } from 'node:util'
 import {
   parseFromChannel,
   parseFromSession,
@@ -60,17 +61,44 @@ const cleaned = (text: string): string => text.replace(/\r\n/g, '\n').trim()
 export function restoredOrigins(
   entries: readonly ThreadEntry[],
   kept: readonly StoredOrigin[],
+  saved?: ReadonlySet<string>,
 ): Map<string, MessageOrigin> {
   const wanted = kept.map((item) => cleaned(stripLegacyBotContext(item.text)))
   const out = new Map<string, MessageOrigin>()
   // Reserve origins already present, including on a later identical message. An earlier
   // insertion must not impersonate the sender of that message.
   const taken = new Set<number>()
+  const unknown = new Map<string, string[]>()
   for (const entry of entries) {
-    if (entry.kind !== 'user' || !originOf(entry)) continue
+    if (entry.kind !== 'user') continue
+    const origin = originOf(entry)
     const text = originText(entry.content)
-    const index = wanted.findIndex((want, i) => !taken.has(i) && want === text)
-    if (index >= 0) taken.add(index)
+    if (origin) {
+      const index = wanted.findIndex((want, i) => !taken.has(i) && want === text && isDeepStrictEqual(kept[i]!.origin, origin))
+      if (index >= 0) taken.add(index)
+    } else if (saved && text && !saved.has(entry.id)) {
+      const group = unknown.get(text) ?? []
+      group.push(entry.id)
+      unknown.set(text, group)
+    }
+  }
+  if (saved) {
+    // Insertions can be a sparse subset of the transcript. Never guess which of
+    // several identical messages carried a particular origin.
+    const remaining = new Map<string,MessageOrigin[]>()
+    for (const [i,item] of kept.entries()) {
+      if (taken.has(i)) continue
+      const text = wanted[i]!
+      const group = remaining.get(text) ?? []
+      group.push(item.origin)
+      remaining.set(text,group)
+    }
+    for (const [text,ids] of unknown) {
+      const origins = remaining.get(text)
+      if (!origins || origins.length !== ids.length || !origins.every(origin=>isDeepStrictEqual(origin,origins[0]))) continue
+      for (const id of ids) out.set(id,origins[0]!)
+    }
+    return out
   }
   let next = 0
   for (const entry of entries) {

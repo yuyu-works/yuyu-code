@@ -91,7 +91,9 @@ function anchors(saved: ThreadEntry[], replay: ThreadEntry[], start: number, ali
       previous = remote
       continue
     }
-    if (!pairs.length) pairs.push({ local: start - 1, remote: previous })
+    // An earlier segment of this same native history matched. Until the first current
+    // anchor, a missing row could still be a reply to that earlier segment.
+    if (!pairs.length) pairs.push({ local: start - 1, remote: previous < 0 ? -1 : remote - 1 })
     pairs.push({ local, remote })
     previous = remote
   }
@@ -130,23 +132,46 @@ export function fillHistory(
     const remote = texts(replay, from, right.remote)
     // A mapper may allocate a fresh local id for a plan or notice on every replay.
     // Without a native id or message text, an existing row of that kind is ambiguous.
-    const localKinds = new Set(saved.slice(cursor, right.local).map((entry) => entry.kind))
+    const gap = saved.slice(cursor, right.local)
+    const localKinds = new Set(gap.map((entry) => entry.kind))
+    const localRefs = new Set(gap.map(ref))
+    const offset = entries.length
+    let ambiguous = false
     let pending: ThreadEntry[] = []
     const flush = (at: number): void => {
       while (cursor < at) entries.push(saved[cursor++]!)
-      for (const entry of pending) entries.push(entry)
+      // Even a stable reply would become a false anchor on the next read if its
+      // prompt cannot be placed relative to a local prompt and its cards.
+      if (!ambiguous) for (const entry of pending) entries.push(entry)
+      ambiguous = false
       pending = []
       if (at < saved.length) entries.push(saved[cursor++]!)
     }
     for (let j = from; j < right.remote; j++) {
       const entry = replay[j]!
       const key = messageKey(entry)
+      const nativeRef = ref(entry)
+      const alias = nativeRef && aliases.get(nativeRef)
+      if (alias && localRefs.has(alias)) {
+        // A unique timestamp would already have matched as an anchor.
+        ambiguous = true
+        continue
+      }
       if (!key && !ref(entry) && /^e:\d+$/.test(entry.id) && localKinds.has(entry.kind)) continue
       const pos = key ? local.get(key) : undefined
       if (key && pos !== undefined) {
-        if (pos < 0 || remote.get(key) !== j) continue
+        if (pos < 0 || remote.get(key) !== j) {
+          ambiguous = true
+          continue
+        }
         if (!ref(entry) || !ref(saved[pos]!) || ref(entry) === ref(saved[pos]!)) {
-          if (pos < cursor) throw mismatch()
+          if (pos < cursor) {
+            // Text matches crossed. Fall back to the two surrounding native anchors.
+            entries.length = offset
+            cursor = left.local + 1
+            ambiguous = true
+            break
+          }
           flush(pos)
           continue
         }
@@ -156,7 +181,7 @@ export function fillHistory(
     }
     flush(right.local)
   }
-  const restored = restoredOrigins(entries, origins)
+  const restored = restoredOrigins(entries, origins, ids)
   return entries.map((entry) => {
     const origin = !ids.has(entry.id) && restored.get(entry.id)
     return origin ? { ...entry, ...origin } : entry

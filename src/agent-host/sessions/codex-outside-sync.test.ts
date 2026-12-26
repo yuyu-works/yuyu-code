@@ -645,6 +645,26 @@ describe('manual history reload', () => {
     expect(write).not.toHaveBeenCalled()
   })
 
+  it('skips a reused Pi timestamp without losing a separate gap', async () => {
+    const saved = [prompt('e:1','ts:123'), makeTurnEntries(1,'','One')[1]!]
+    const check = original(saved)
+    const more = makeTurnEntries(2,'More','Two')
+    const native = [prompt('pi:p1:1','p1'),prompt('pi:p2:1','p2'),saved[1]!,...more]
+    const { sessions,id,threads,fake } = await cached('pi',saved,replay(native))
+    fake.connection.replayHistory = async (_id,_cwd,target,options) => {
+      options.promptAlias?.('p1','ts:123')
+      options.promptAlias?.('p2','ts:123')
+      await replay(native)(target)
+    }
+    expect(await sessions.rereadHistory(id)).toBe(true)
+    const entries = threads.stored.get(id)!.entries.map(({entry})=>entry)
+    check(entries)
+    expect(entries).toEqual([...saved,...more])
+    const write = vi.spyOn(threads.store,'write')
+    expect(await sessions.rereadHistory(id)).toBe(false)
+    expect(write).not.toHaveBeenCalled()
+  })
+
   it('leaves a reply between ambiguous prompts out on both reads', async () => {
     const saved: ThreadEntry[] = [
       prompt('start','start','Start'),
@@ -1003,7 +1023,7 @@ describe('manual history reload', () => {
         saved: true,
       } as unknown as Live
       let result = entries
-      const run = rereadHistory(
+      const run = () => rereadHistory(
         live,
         {
           deps,
@@ -1016,8 +1036,19 @@ describe('manual history reload', () => {
         },
         [],
       )
-      if (native.some((entry) => entries.includes(entry))) await run
-      else await expect(run).rejects.toMatchObject({ code: 'unavailable' })
+      if (native.some((entry) => entries.includes(entry))) {
+        await run()
+        const inserted = result.filter((entry) => !entries.includes(entry))
+        const anchors = native.filter((entry) => entries.includes(entry))
+        const between = (rows:ThreadEntry[]) => rows.slice(rows.indexOf(anchors[0]!),rows.indexOf(anchors.at(-1)!)+1)
+        expect(between(result)).toEqual(between(native))
+        expect(inserted).toEqual(native.filter((entry)=>inserted.some(({id})=>entry.id===id)))
+        live.thread = threadFromSnapshot({session:live.thread.session,entries:result,seq:0})
+        const writes = filled
+        expect(await run()).toBe(false)
+        expect(filled).toBe(writes)
+      }
+      else await expect(run()).rejects.toMatchObject({ code: 'unavailable' })
       check(result)
     }
     expect(filled).toBeGreaterThan(50)
