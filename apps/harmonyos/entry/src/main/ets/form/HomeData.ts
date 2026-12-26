@@ -1,5 +1,6 @@
 import { cardDate, cardTime, sessionCardText } from '../yuyu/YuyuSessionCardText';
 import type { SessionCardText } from '../yuyu/YuyuSessionCardText';
+import { tightest } from './HomeSnapshot';
 import type { HomeRow, HomeSnapshot } from './HomeSnapshot';
 
 interface DisplayLine {
@@ -38,11 +39,11 @@ export function homeData(name: string, data: HomeSnapshot | null, zh: boolean, n
   const words = sessionCardText(zh);
   const small = dimension === 2;
   const count = small ? 1 : Math.max(1, (dimension === 4 ? 6 : 3) - (scale > 1.15 ? 1 : 0));
-  const result: HomeData = { heading: words.overview, updated: data ? cardTime(data.updatedAt) : '',
-    hint: words.noUpdates, link: 'overview', rows: [], small };
+  const result: HomeData = { heading: words.overview, updated: data?.ready ? cardTime(data.updatedAt) : '',
+    hint: data?.ready ? words.noUpdates : words.update, link: 'overview', rows: [], small };
   if (name === 'Usage') {
     result.heading = words.usage;
-    result.hint = words.noUsage;
+    result.hint = data?.ready ? words.noUsage : words.update;
     result.link = 'usage';
     const spend = data?.spend;
     if (spend) {
@@ -58,16 +59,16 @@ export function homeData(name: string, data: HomeSnapshot | null, zh: boolean, n
   }
   if (name === 'PlanLimits') {
     result.heading = words.plans;
-    result.hint = words.noPlans;
+    result.hint = data?.ready ? words.noPlans : words.update;
     result.link = 'usage';
   }
   if (!data) return result;
   const plans: DisplayLine[] = [];
-  for (const item of data.limits) {
-    if (item.reset && item.reset <= now) continue;
-    const link = 'usage/' + item.host;
+  for (const plan of data.limits) {
+    const item = tightest(plan, now);
+    const link = 'usage/' + plan.host;
     if (name === 'PlanLimits' && !plans.length) result.link = link;
-    plans.push({ title: item.title || words.plan, label: item.percent.toString() + '%', link,
+    plans.push({ title: plan.title || words.plan, label: item.percent.toString() + '%', link,
       detail: item.reset ? words.resets + ' ' + cardTime(item.reset) : '', attention: item.percent >= 90 });
   }
   if (name === 'PlanLimits') result.rows = plans.slice(0, count);

@@ -15,6 +15,7 @@ export interface SessionCardText {
   overview: string;
   noPlans: string;
   noUsage: string;
+  update: string;
   noUpdates: string;
   tokens: string;
   fortnight: string;
@@ -31,7 +32,7 @@ export interface SessionCardText {
 
 const english: SessionCardText = {
   unavailable: 'This item is no longer available.', plans: 'Plan limits', usage: 'Usage', overview: 'Overview',
-  noPlans: 'No limits yet', noUsage: 'No usage yet', noUpdates: 'Nothing needs you',
+  update: 'Open Yuyu Code to update', noPlans: 'No limits yet', noUsage: 'No usage yet', noUpdates: 'Nothing needs you',
   tokens: 'tokens', fortnight: '14 days', resets: 'Resets', plan: 'Plan', bot: 'Bot', done: 'Done', paused: 'Paused',
   heading: 'Sessions', untitled: 'Session', empty: 'No sessions yet', offline: 'Computers offline',
   noHosts: 'No computers paired', open: 'Open Yuyu Code to see sessions',
@@ -42,7 +43,7 @@ const english: SessionCardText = {
 
 const chinese: SessionCardText = {
   unavailable: '找不到这一项了。', plans: '套餐限额', usage: '用量', overview: '总览',
-  noPlans: '还没有套餐限额', noUsage: '还没有用量', noUpdates: '暂时没有待处理的事',
+  update: '打开鱼鱼 Code 更新', noPlans: '还没有套餐限额', noUsage: '还没有用量', noUpdates: '暂时没有待处理的事',
   tokens: '词元', fortnight: '近两周', resets: '重置', plan: '套餐', bot: 'Bot', done: '待查看', paused: '已暂停',
   heading: '会话', untitled: '会话', empty: '还没有会话', offline: '电脑已离线',
   noHosts: '还没有配对的电脑', open: '打开鱼鱼 Code 查看会话',

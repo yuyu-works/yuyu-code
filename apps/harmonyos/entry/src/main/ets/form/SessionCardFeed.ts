@@ -4,8 +4,8 @@ import { sessionCardText } from '../yuyu/YuyuSessionCardText';
 import { CARD_ROWS, validCardId } from './SessionSnapshot';
 import type { CardStatus, SessionRow, SessionSnapshot } from './SessionSnapshot';
 
-import { cardHost, homeSnapshot } from './HomeSnapshot';
-import type { HomeRow, HomeSnapshot } from './HomeSnapshot';
+import { cardHost, homeSnapshot, trimOverview } from './HomeSnapshot';
+import type { RankedRow, HomeSnapshot } from './HomeSnapshot';
 import { HomeUsage } from './HomeUsage';
 import type { UsageCall } from './HomeUsage';
 
@@ -125,11 +125,11 @@ export class SessionCardFeed {
     if (link.kind === 'overview') return { overview: true };
     if (link.kind === 'usage' && !link.hostId) return { usage: true };
     if (host) {
+      if (link.kind === 'usage') return { usage: true, hostId: host.id };
       if (host.signal === 'connecting') return null;
       if (host.connection === 'offline') {
         return { notice: words.reconnect };
       }
-      if (link.kind === 'usage') return { usage: true, hostId: host.id };
       if (link.kind === 'bot') {
         if (!this.botHosts.has(host.id)) return null;
         return this.botIds.has(host.id + '/' + link.botId) ?
@@ -146,8 +146,8 @@ export class SessionCardFeed {
     this.botHosts.add(id);
   }
 
-  pageRead(id: string, method: string, params: Object | null): ((reply: Object | null) => void) | undefined {
-    return this.live.has(id) ? this.usage.begin(id, method, params, Date.now(), false) : undefined;
+  pageRead(id: string, method: string, params: Object | null, now: number = Date.now()): ((reply: Object | null) => void) | undefined {
+    return this.live.has(id) ? this.usage.begin(id, method, params, now, false) : undefined;
   }
 
   async readUsage(names: string[], pageOpen: boolean, call: UsageCall, now: number = Date.now()): Promise<void> {
@@ -169,20 +169,25 @@ export class SessionCardFeed {
     this.usage.fill(overview, this.live, details);
     const usage = homeSnapshot();
     usage.spend = overview.spend;
+    usage.ready = usage.spend !== undefined;
     overview.spend = undefined;
     this.saveHome('Usage', usage, zh);
     const plans = homeSnapshot();
-    plans.limits = overview.limits;
+    plans.limits = overview.limits.slice(0, 3);
+    plans.ready = overview.ready;
+    overview.ready = this.live.size > 0 || this.botHosts.size > 0;
+    const waiting: RankedRow[] = [];
+    const people: RankedRow[] = [];
     this.saveHome('PlanLimits', plans, zh);
     for (const session of sessions) {
       if (!this.live.has(session.hostId) || !this.online.has(session.hostId) || session.archivedAt !== undefined ||
         session.prepared || !validCardId(session.id) || !session.id.startsWith(session.hostId + '/') ||
         statusOf(session) !== 'waiting') continue;
-      overview.waiting.push({ id: session.id, title: details ? session.title.slice(0, 120) : '',
+      waiting.push({ id: session.id, title: details ? session.title.slice(0, 120) : '',
         state: 'waiting', updatedAt: session.updatedAt });
     }
-    overview.waiting.sort((a: HomeRow, b: HomeRow): number => b.updatedAt - a.updatedAt);
-    overview.waiting = overview.waiting.slice(0, 256);
+    waiting.sort((a: RankedRow, b: RankedRow): number => b.updatedAt - a.updatedAt);
+    overview.waiting = waiting;
     this.botIds.clear();
     for (const bot of bots) {
       const id = bot.hostId + '/' + bot.id;
@@ -190,12 +195,13 @@ export class SessionCardFeed {
       this.botIds.add(id);
       const state = bot.needsYouCount > 0 || bot.status === 'needs_you' ? 'waiting' :
         bot.status === 'running' || bot.activeCount > 0 ? 'running' : bot.unread ? 'done' : bot.paused ? 'paused' : 'idle';
-      overview.bots.push({ id, title: details ? bot.name.slice(0, 120) : '', state, updatedAt: bot.updatedAt });
+      people.push({ id, title: details ? bot.name.slice(0, 120) : '', state, updatedAt: bot.updatedAt });
     }
     const order = ['waiting', 'error', 'running', 'done', 'idle', 'paused'];
-    overview.bots.sort((a: HomeRow, b: HomeRow): number =>
+    people.sort((a: RankedRow, b: RankedRow): number =>
       order.indexOf(a.state) - order.indexOf(b.state) || b.updatedAt - a.updatedAt);
-    overview.bots = overview.bots.slice(0, 256);
+    overview.bots = people;
+    trimOverview(overview);
     this.saveHome('Overview', overview, zh);
   }
 
