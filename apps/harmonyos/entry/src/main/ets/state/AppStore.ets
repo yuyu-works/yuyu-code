@@ -5279,7 +5279,7 @@ export class AppStore implements BotGrantLabelStore {
   private describeShareError(error: Error): ShareAttemptError {
     if (error instanceof SharedFileError) return { fileMissing: true };
     if (error instanceof HostCallError) return shareRefusal(error);
-    return { message: error.message };
+    return { message: error.message, mayHaveArrived: mayHaveArrived(error) };
   }
 
   /** Why shared content could not be put where the user wanted it. */
