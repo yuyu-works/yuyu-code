@@ -20,6 +20,7 @@ import type {
   PendingExecutableApproval,
   SyncBackupSnapshot,
 } from '@shared/config-sync'
+import { markHidden } from '@shared/hidden-text'
 import { Icon } from '@renderer/components/affect/app-shell'
 import {
   AlertDialog,
@@ -158,7 +159,7 @@ function SyncGateDialogBody({
                     ? t('sync.dialogs.gate.kindPlugin')
                     : t('sync.dialogs.gate.kindWorkflow')
               const ageText = formatAge(item.createdAt)
-              const sourceLabel = item.sourceDevice?.trim() || ''
+              const sourceLabel = markHidden(item.sourceDevice ?? '').trim()
               const sourceText = sourceLabel
                 ? ageText
                   ? t('sync.dialogs.gate.sourceWithAge', {
@@ -428,7 +429,7 @@ function SyncKeyDialogBody({
                 <div className="ks-handoff-title">{t('sync.dialogs.key.incomingTitle')}</div>
                 <div className="ks-handoff-sub">
                   {t('sync.dialogs.key.incomingSubtitle', {
-                    device: handoff.peerDeviceName,
+                    device: markHidden(handoff.peerDeviceName),
                     via: handoff.viaLabel,
                   })}
                 </div>
@@ -489,7 +490,9 @@ function SyncKeyDialogBody({
               <div className="ks-handoff-sas-row">
                 <span className="ks-handoff-sas-hint">
                   {outgoing.status === 'pending'
-                    ? t('sync.dialogs.key.sasHintOutgoing', { device: outgoing.peerDeviceName })
+                    ? t('sync.dialogs.key.sasHintOutgoing', {
+                        device: markHidden(outgoing.peerDeviceName),
+                      })
                     : outgoing.status === 'completed'
                       ? t('sync.dialogs.key.handoffDone')
                       : (outgoing.error ?? t('sync.dialogs.key.handoffFailed'))}
@@ -523,7 +526,7 @@ function SyncKeyDialogBody({
                   {onlinePeers.map((peer) => (
                     <div key={peer.hostId} className="ks-peer-row">
                       <div>
-                        <div className="ks-peer-row__name">{peer.name}</div>
+                        <div className="ks-peer-row__name">{markHidden(peer.name)}</div>
                         <div className="ks-peer-row__meta">{peer.platform}</div>
                       </div>
                       <SetButton
@@ -671,7 +674,7 @@ function SyncConflictSnapshotDialog({ open, onClose }: { open: boolean; onClose:
                           <div className="ks-diff-col__head">
                             <b>
                               {t('sync.dialogs.conflict.localVersion', {
-                                device: conflict.localDeviceName,
+                                device: markHidden(conflict.localDeviceName),
                               })}
                             </b>
                             <span>{formatClockTime(conflict.localUpdatedAt)}</span>
@@ -686,13 +689,20 @@ function SyncConflictSnapshotDialog({ open, onClose }: { open: boolean; onClose:
                           <div className="ks-diff-col__head">
                             <b>
                               {t('sync.dialogs.conflict.remoteVersion', {
-                                device: conflict.remoteDeviceName || own('sync.anotherComputer'),
+                                device: conflict.remoteDeviceName
+                                  ? markHidden(conflict.remoteDeviceName)
+                                  : own('sync.anotherComputer'),
                               })}
                             </b>
                             <span>{formatClockTime(conflict.remoteUpdatedAt)}</span>
                           </div>
                           {conflict.remoteDeleted ? (
                             <p>{t('sync.dialogs.conflict.deleted')}</p>
+                          ) : conflict.domain === 'settings' &&
+                            conflict.itemId === 'startModes' &&
+                            conflict.entry?.length === 1 &&
+                            conflict.remotePreview === '' ? (
+                            <p>{t('agentSettings.agent.followAgent')}</p>
                           ) : (
                             <pre data-selectable="">{conflict.remotePreview}</pre>
                           )}

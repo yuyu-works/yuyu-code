@@ -4,8 +4,10 @@
 
 import { afterEach, describe, expect, it } from 'vitest'
 import type { SettingsPatch } from '@shared/settings'
+import { decryptSyncJson, encryptSyncJson } from './crypto'
 import { FakeSyncGateway } from './fake-gateway'
-import { device, manager, removeDevices } from './test-devices'
+import type { SettingFields } from './settings-merge'
+import { device, gatewayBackend, manager, removeDevices } from './test-devices'
 
 afterEach(removeDevices)
 
@@ -31,6 +33,7 @@ async function account() {
     return {
       modes: () => own.settings.get().startModes,
       set: (startModes: Modes) => own.settings.update({ startModes }),
+      syncResult: () => engine.sync(),
       sync: async () => {
         const { status, pushed, conflicts } = await engine.sync()
         expect(status).toBe('ok')
@@ -52,7 +55,28 @@ async function account() {
       },
     }
   }
-  return { gateway, computer }
+  // 0.2.13 replaces the whole setting and writes no per-entry merge marker.
+  const clearOnOldVersion = async () => {
+    const { schemaVersion, itemId, blob, etag } = gateway.item('acc', 'agent-defaults')
+    const { generation: vaultGeneration, keyId } = gateway.vault('acc')
+    const domain = 'settings'
+    const at = { masterKey: key!, accountId: 'acc', domain, schemaVersion, itemId } as const
+    const payload = decryptSyncJson<{ fields: SettingFields }>({ ...at, ciphertext: blob })
+    const lamport = Math.max(...Object.values(payload.fields).map((field) => field.lamport)) + 1
+    payload.fields.startModes = { value: {}, lamport, updatedAt: Date.now(), deviceId: 'dev-old' }
+    const { ciphertext } = encryptSyncJson({ ...at, vaultGeneration, payload })
+    const put = await gatewayBackend(gateway, 'acc', 'dev-old').put({
+      domain,
+      itemId,
+      schemaVersion,
+      vaultGeneration,
+      ciphertext,
+      ifMatch: etag,
+      keyId: keyId!,
+    })
+    expect(put.ok).toBe(true)
+  }
+  return { gateway, computer, clearOnOldVersion }
 }
 
 /** Two computers that have synced `modes`. */
@@ -242,6 +266,102 @@ describe('a start mode two computers changed', () => {
 })
 
 describe('a start mode a computer joins with', () => {
+  async function narrowDuringPull() {
+    const { gateway, computer, a, b } = await pair({ codex: CODEX })
+    a.set({ codex: null })
+    await settle(a, b)
+    const c = await computer('dev-c', { codex: WIDE })
+    const version = gateway.item('acc', 'agent-defaults').etag
+    gateway.before = ({ step }) => {
+      if (step !== 'get') return
+      gateway.before = null
+      c.set({ codex: STRICT })
+    }
+    const { status, conflicts, pushed } = await c.syncResult()
+    expect(gateway.before).toBeNull()
+    expect(status).toBe('ok')
+    expect(pushed).toBe(0)
+    expect(gateway.item('acc', 'agent-defaults').etag).toBe(version)
+    expect(modesOf([a, b, c])).toEqual([{}, {}, { codex: STRICT }])
+    return { a, b, c, conflicts }
+  }
+
+  it.each(['local', 'remote'] as const)(
+    'shows the mode narrowed during the first pull before choosing %s immediately',
+    async (side) => {
+      const { a, b, c, conflicts } = await narrowDuringPull()
+      const shown = await c.asked()
+      await c.choose(side)
+      const chosen = side === 'local' ? { codex: STRICT } : {}
+      expect(await c.asked()).toEqual([])
+      expect(modesOf([a, b, c])).toEqual([{}, {}, chosen])
+      expect(await c.sync()).toEqual({ asked: 0, pushed: side === 'local' ? 1 : 0 })
+      await settle(a, b, c)
+      expect(modesOf([a, b, c])).toEqual(Array(3).fill(chosen))
+      expect(shown).toEqual([[STRICT, null]])
+      expect(conflicts).toMatchObject([{ localValue: STRICT, remoteValue: null }])
+    },
+  )
+
+  it('persists the mode narrowed during the first pull before another sync', async () => {
+    const { a, b, c } = await narrowDuringPull()
+    await c.restart()
+    expect(await c.asked()).toEqual([[STRICT, null]])
+    await settle(a, b, c)
+    expect(await c.asked()).toEqual([[STRICT, null]])
+    expect(modesOf([a, b, c])).toEqual([{}, {}, { codex: STRICT }])
+  })
+
+  it.each([STRICT, WIDE])('keeps %s here until chosen over a cleared cloud', async (codex) => {
+    const { computer, a, b } = await pair({ codex: CODEX })
+    a.set({ codex: null })
+    await settle(a, b)
+    expect(modesOf([a, b])).toEqual([{}, {}])
+
+    const c = await computer('dev-c', { codex })
+    expect(await c.sync()).toEqual({ asked: 1, pushed: 0 })
+    expect(c.modes()).toEqual({ codex })
+    await c.restart()
+    await settle(a, b, c)
+    expect(await c.asked()).toEqual([[codex, null]])
+    expect(modesOf([a, b, c])).toEqual([{}, {}, { codex }])
+
+    await c.choose('local')
+    await settle(c, a, b)
+    expect(await c.asked()).toEqual([])
+    expect(modesOf([a, b, c])).toEqual(Array(3).fill({ codex }))
+  })
+
+  it('waits for a choice across repeated clears from 0.2.13', async () => {
+    const { computer, clearOnOldVersion } = await account()
+    const a = await computer('dev-a', { codex: CODEX })
+    await a.sync()
+    await clearOnOldVersion()
+    const b = await computer('dev-b', { codex: STRICT })
+    expect(await b.sync()).toEqual({ asked: 1, pushed: 0 })
+    await b.restart()
+    await clearOnOldVersion()
+    await settle(a, b)
+    expect(await b.asked()).toEqual([[STRICT, null]])
+    expect(modesOf([a, b])).toEqual([{}, { codex: STRICT }])
+  })
+
+  it('clears the joining mode only after the user chooses the cloud', async () => {
+    const { computer, a, b } = await pair({ codex: CODEX })
+    a.set({ codex: null })
+    await settle(a, b)
+    const c = await computer('dev-c', { codex: STRICT })
+    await c.sync()
+    expect(c.modes()).toEqual({ codex: STRICT })
+    expect(await c.asked()).toEqual([[STRICT, null]])
+    await c.choose('remote')
+    expect(c.modes()).toEqual({})
+    await c.restart()
+    await settle(a, b, c)
+    expect(await c.asked()).toEqual([])
+    expect(modesOf([a, b, c])).toEqual([{}, {}, {}])
+  })
+
   it('gives way to a stricter one', async () => {
     const { computer, a, b } = await pair({ codex: STRICT, 'claude-code': 'plan' })
     const c = await computer('dev-c', { codex: WIDE, 'claude-code': 'bypassPermissions' })

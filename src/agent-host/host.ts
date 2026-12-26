@@ -938,10 +938,8 @@ export class AgentHost {
   private nextTerminalCall = 1
   // Sessions whose running turn used a terminal, told to the terminal host when the turn ends.
   private readonly terminalTurns = new Set<string>()
-  // Terminals the user referenced in a message, by id, with the session it went to; null for New
-  // session's, whose terminals go to the session it creates. Each allows that session's agent.
+  // Each ID shared in a message maps to the receiving session, or null for a New session prompt.
   private readonly sharedTerminals = new Map<string, string | null>()
-  // Browser tabs and devices the user referenced the same way.
   private readonly sharedTabs = new Map<string, string | null>()
   private readonly sharedDevices = new Map<string, string | null>()
   /** Sessions whose running turn acted on a device, which the device host hears the end of. */
@@ -1452,8 +1450,7 @@ export class AgentHost {
         this.pluginPermissionPrompts.cancel(id)
         this.pluginDomains.stopped(id)
       }
-      // Wait for an in-flight script reload pass to finish before broadcasting so windows never
-      // read during the unregister -> register window.
+      // Defer broadcasts so windows never read between script removal and registration.
       if (!this.pluginScripts.syncing) {
         this.memory.invalidateOverviewCache()
         this.externalQuotas?.reconcileSources()
@@ -2191,8 +2188,8 @@ export class AgentHost {
       listPlugins: () => this.plugins.list(),
       inspectPlugin: (source) => this.plugins.inspect(source, false, ['access']),
       pluginChanges: (token) => this.plugins.changes(token),
-      installPlugin: async (token) => {
-        const plugin = await this.plugins.install(token)
+      installPlugin: async (token, shown) => {
+        const plugin = await this.plugins.install(token, undefined, [], shown)
         await this.pluginScripts.whenReady()
         // A script stopped for crashing runs again once its folder is loaded again.
         if (plugin.contents.script) await this.pluginHost.enable(plugin.id)
@@ -7739,6 +7736,10 @@ export class AgentHost {
     call.settle(answer)
   }
 
+  private canConfirmPluginKeys(device: PortDevice | null): boolean {
+    return device?.browser === true && !this.options.isDesktopApp && !this.options.hasMainBrowser
+  }
+
   /** Low-level settings call returning the full `SettingsCallAnswer` (including `addedAgentId`). */
   private settingsCallRaw(call: SettingsCall): Promise<SettingsCallAnswer> {
     const callId = this.nextSettingsCall++
@@ -8583,10 +8584,7 @@ export class AgentHost {
     return server !== undefined && heldKeys(server, this.marketKeys.get(serverId)).length > 0
   }
 
-  /**
-   * Tells every client that a server's keys wait for their user, or how it answers once they do
-   * not any more.
-   */
+  /** Tell clients when keys need confirmation and how the server responds once released. */
   private async recheckKeys(serverId: string): Promise<void> {
     await this.mcpChecking.get(serverId)
     const last = this.mcpCheckStates.get(serverId)
@@ -8838,10 +8836,6 @@ export class AgentHost {
     )
   }
 
-  /**
-   * The Marketplace's servers or keys may have changed from `servers` and `keys`: each agent whose
-   * servers differ now has its prepared sessions replaced.
-   */
   /** The servers the router runs: the library's, then the folders' own the user let start. */
   private routedServers(): MarketServer[] {
     const library = this.settings.marketplace.mcp
@@ -9086,10 +9080,7 @@ export class AgentHost {
     })
   }
 
-  /**
-   * The servers, their inputs or the secrets their plugins may use changed: what the servers get
-   * follows. A server already checked is checked again when its plugin's secret changed.
-   */
+  /** Refresh server inputs. Rerun existing server checks when a plugin secret changes. */
   private marketKeysChanged(servers = this.settings.marketplace.mcp): void {
     const before = this.marketKeys
     const now = this.settings.marketplace.mcp
@@ -9115,6 +9106,7 @@ export class AgentHost {
     }
   }
 
+  /** Compare against the old servers and keys to replace affected agents' prepared sessions. */
   private marketChanged(servers: HostSettings['marketplace']['mcp'], keys: MarketKeys): void {
     // Routed servers compare by where they go, without a session's token.
     const oauth = { access: (server: MarketServer) => this.marketConnections.access(server) }
@@ -9371,10 +9363,8 @@ export class AgentHost {
       this.options.send({ type: 'host:profile-owners', owners: this.plugins.profileOwners() })
   }
 
-  /**
-   * Syncs plugin scripts first, then broadcasts `plugins.changed` and notifies live MCP sessions
-   * when plugin tools changed so clients never hit an unload/register race window.
-   */
+  // Wait for script registration before broadcasting `plugins.changed` so clients see no gap.
+  // Notify live MCP sessions only if the plugin tools changed.
   private syncPluginsChanged(): void {
     this.pushProfileOwners()
     // 若有插件被禁用或卸载，立即通知远端宿主清理其归属的活跃端口隧道
@@ -10777,9 +10767,8 @@ export class AgentHost {
   }
 
   /**
-   * Sends a browser call to the desktop app that sent the session's turn, or to main, and settles
-   * with its answer, or a failure if the host stops. The caller's turn uses the page from now until
-   * it ends; a step the agent asks the user for shows in the page's session's thread meanwhile.
+   * Route to the desktop app that sent the turn or to main. Pending calls fail on host shutdown.
+   * The caller uses the page until its turn ends. Requests for help appear in the page's thread.
    */
   async browserCall(
     request: BrowserCallRequest,
@@ -10997,18 +10986,14 @@ export class AgentHost {
     if (ports.length > 0) this.hub.send(ports, { type: 'browser.tabs', sessionId, tabs })
   }
 
-  /**
-   * `host:browser-waiting`: the call waits on a new origin, so its own time limit grows to that
-   * wait and the call fails `not_allowed` rather than timing out first.
-   */
+  /** `host:browser-waiting` extends the call timeout so origin denial returns `not_allowed`. */
   browserWaiting(callId: number, waiting: boolean): void {
     this.artifactService.browserWaiting(callId, waiting)
   }
 
   /** `host:browser-origin-ask`: main's page waits for a new origin, which the thread shows. */
   browserOriginAsked(requestId: number, sessionId: string, origin: string): void {
-    // External MCP and plugin callers have no thread for an origin confirmation card; refuse
-    // unapproved origins instead of auto-allowing them from install-time consent.
+    // External MCP and plugins have no approval thread. Install consent cannot cover new origins.
     if (pluginOfCaller(sessionId) !== null || isExternalStarter(sessionId)) {
       this.options.send({
         type: 'host:browser-origin-decide',
@@ -11105,12 +11090,9 @@ export class AgentHost {
     this.options.send({ type: 'host:device-leases-reconciled', requestId, endedSessionIds })
   }
 
-  /**
-   * The terminals, browser tabs and devices a user's message references: the session's agent may
-   * use them from now on, as the user shared them. A terminal of a session that exists gets the
-   * allow at once, so its tab says so; the rest is given on the agent's first call, as New
-   * session's terminals reach their session only later.
-   */
+  // Message references grant the agent access to terminals, tabs and devices. For an existing
+  // session, show terminal access in the tab immediately. New sessions get their terminals
+  // later, so grant terminal access on the agent's first call.
   private shareSurfaces(sessionId: string | null, content: readonly UserContent[]): void {
     for (const item of content) {
       if (item.type !== 'ref') continue
@@ -11999,7 +11981,17 @@ export class AgentHost {
       'market.search': ({ query }) => this.marketCatalog.search(query),
       'market.keys': () => keyState(this.settings.marketplace.mcp, this.marketKeys),
       'market.heldKeys': (_, { device }) =>
-        heldKeyState(this.settings.marketplace.mcp, this.marketKeys, device === null),
+        heldKeyState(
+          this.settings.marketplace.mcp,
+          this.marketKeys,
+          device === null,
+          this.canConfirmPluginKeys(device),
+        ),
+      'market.confirmPluginKeys': async ({ serverId, now }, { device }) => {
+        if (!this.canConfirmPluginKeys(device))
+          throw new HostError('forbidden', t('hostError.confirmKeyHere'))
+        await this.settingsCall({ kind: 'confirmPluginKeys', serverId, now })
+      },
       'market.discoverMcp': () => this.mcpDiscovery.scan(),
       'market.dismissMcpNotice': ({ id }) => this.mcpDiscovery.dismiss(id),
       'market.importMcp': ({ choices }) => this.installMcp(this.mcpDiscovery.prepare(choices)),
@@ -13407,8 +13399,8 @@ export class AgentHost {
       'plugins.list': async () => ({ plugins: await this.plugins.list() }),
       'plugins.inspect': ({ source, platform, shown }) =>
         this.plugins.inspect(source, platform === 2, shown),
-      'plugins.install': async ({ token, acceptRecall, required }) => {
-        const plugin = await this.plugins.install(token, acceptRecall, required)
+      'plugins.install': async ({ token, acceptRecall, required, shown }) => {
+        const plugin = await this.plugins.install(token, acceptRecall, required, shown)
         await this.pluginScripts.whenReady()
         return plugin
       },

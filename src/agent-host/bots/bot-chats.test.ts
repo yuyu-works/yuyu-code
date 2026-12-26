@@ -420,6 +420,64 @@ describe('BotManager chats', () => {
     await rm(tmpDir, { recursive: true, force: true })
   })
 
+  it.each(['failed', 'busy', 'waiting', 'unresponsive'])(
+    'lowers the other groups and running work when one group is %s',
+    async (state) => {
+      const manager = h.makeManager()
+      const bot = await manager.create({ name: 'Dev', handle: 'dev', agentId: 'claude-code' })
+      const channelKey = 'plugin:tg:bot'
+      const chats = ['one', 'two', 'three'].map((id): BotChat => ({
+        id,
+        kind: 'channel',
+        sessionId: id,
+        title: id,
+        archived: false,
+        createdAt: 10,
+        updatedAt: 10,
+        channel: { channelKey, chatId: id },
+      }))
+      const inside = manager as unknown as {
+        workLevels: { lowerRunning(): Promise<void> }
+        recapChannelChats(target: typeof bot, channelKey: string): Promise<void>
+      }
+      const lower = vi.spyOn(inside.workLevels, 'lowerRunning')
+      let release!: () => void
+      const answer = new Promise<void>((resolve) => (release = resolve))
+      h.bridge.setBotChatLevel = async (sessionId, level) => {
+        if (sessionId !== 'one') {
+          h.levels.push({ sessionId, level })
+          return
+        }
+        if (state === 'waiting' || state === 'unresponsive') return answer
+        if (state === 'busy') throw new HostError('busy', 'In use')
+        throw new Error('Not available')
+      }
+      const deadline = new AbortController()
+      const timeout =
+        state === 'unresponsive'
+          ? vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(deadline.signal)
+          : null
+      const result = inside.recapChannelChats({ ...bot, chats }, channelKey)
+      timeout?.mockRestore()
+      if (state === 'waiting') {
+        try {
+          await vi.waitFor(() => expect(lower).toHaveBeenCalledOnce())
+          expect(h.levels.map((item) => item.sessionId)).toEqual(['two', 'three'])
+        } finally {
+          release()
+        }
+      }
+      if (state === 'failed') await expect(result).rejects.toThrow('Not available')
+      else if (state === 'unresponsive') {
+        deadline.abort(new Error('Timed out'))
+        await expect(result).rejects.toThrow('Timed out')
+        release()
+      } else await result
+      expect(h.levels.map((item) => item.sessionId)).toEqual(['two', 'three'])
+      expect(lower).toHaveBeenCalledOnce()
+    },
+  )
+
   it('moves earlier topics into chats that carry on, once', async () => {
     const first = h.makeManager()
     const bot = await first.create({ name: 'Dev', handle: 'dev', agentId: 'claude-code' })
