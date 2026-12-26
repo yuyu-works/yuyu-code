@@ -93,6 +93,7 @@ import {
 } from './crypto'
 import { isSameRevision, lostPlugins, mayStillExist, unreadGaps, wasUninstalled } from './deletions'
 import * as projectDeletes from './project-deletions'
+import { RemoteReads } from './remote-reads'
 import {
   clearPendingApply,
   notePendingApply,
@@ -851,8 +852,7 @@ interface SyncRound {
   rerun: false | 'write' | 'folder'
   /** The state lost its history in this round, so nothing tells what of the content here synced. */
   hasForgotten: boolean
-  /** The cursor may not move past this revision, since something above it did not land. */
-  holdBelow: number | null
+  reads: RemoteReads
   /** An older relay's list also supplies the cursor needed to open the vault. */
   earlyList?: { since: number; list: Awaited<ReturnType<SyncStorageBackend['list']>> }
   peerChanges: SyncPeerChangeEntry[]
@@ -2979,8 +2979,7 @@ export class ConfigSyncManager {
 
       // Backup and local writes succeeded: the pulled metadata and the cursor become the state.
       const nextCursor = Math.max(round.state.cursor, list.nextCursor)
-      round.state.cursor =
-        round.holdBelow === null ? nextCursor : Math.min(nextCursor, round.holdBelow)
+      round.state.cursor = round.reads.nextCursor(nextCursor)
       for (const removal of incoming.gateRemovals) {
         await this.gate.remove(removal.domain, removal.itemId)
       }
@@ -3082,7 +3081,7 @@ export class ConfigSyncManager {
       issues: new Map(),
       rerun: false,
       hasForgotten: false,
-      holdBelow: null,
+      reads: new RemoteReads(this.backend),
       peerChanges: [],
       deferredSettings: new Set(),
     }
@@ -3362,12 +3361,6 @@ export class ConfigSyncManager {
     const entry = state.items[itemKey('client-prefs', PREFS_ITEM)]
     if (!entry || entry.record.deleted || entry.pendingApply || entry.conflictHold) return {}
     return (entry.record.value as Partial<PortableClientPrefsItem> | null)?.fields ?? {}
-  }
-
-  /** The cursor stays below what could not land now, so a later round sees it again. */
-  private holdCursor(round: SyncRound, revision: number): void {
-    const below = Math.max(0, revision - 1)
-    round.holdBelow = round.holdBelow === null ? below : Math.min(round.holdBelow, below)
   }
 
   private noteRemoteIssue(
@@ -3679,7 +3672,8 @@ export class ConfigSyncManager {
     const groupId = meta.itemId
     const known = state.noticeGroups[groupId]
     if (!meta.deleted && known && isSameRevision(known, meta)) return 'skipped'
-    const fetched = meta.deleted ? null : await this.fetchRemote('settings', groupId)
+    const fetched = meta.deleted ? null : await round.reads.get('settings', groupId, meta.revision)
+    if (fetched === 'blob_pending') return 'skipped'
     if (!fetched || (fetched !== 'blob_missing' && fetched.deleted)) {
       delete state.noticeGroups[groupId]
       return 'merged'
@@ -3747,7 +3741,8 @@ export class ConfigSyncManager {
     if (meta.deleted) return 'skipped'
     const known = state.settingsGroups[knownLogical ?? meta.itemId]
     if (known && isSameRevision(known, meta)) return 'skipped'
-    const fetched = await this.fetchRemote('settings', meta.itemId)
+    const fetched = await round.reads.get('settings', meta.itemId, meta.revision)
+    if (fetched === 'blob_pending') return 'skipped'
     if (fetched === 'blob_missing') {
       if (!known) return 'blob_missing'
       known.etag = meta.etag
@@ -3806,18 +3801,6 @@ export class ConfigSyncManager {
     return 'merged'
   }
 
-  private async fetchRemote(
-    domain: ConfigSyncDomain,
-    wireItemId: string,
-  ): Promise<Awaited<ReturnType<SyncStorageBackend['get']>> | 'blob_missing'> {
-    try {
-      return await this.backend.get(domain, wireItemId)
-    } catch (error) {
-      if (error instanceof SyncBackendError && error.code === 'blob_missing') return 'blob_missing'
-      throw error
-    }
-  }
-
   private async pullItem(
     round: SyncRound,
     local: LocalRead,
@@ -3828,7 +3811,7 @@ export class ConfigSyncManager {
     const { state, now } = round
     const { domain } = meta
     if (local.gaps.has(domain, knownLogical ?? meta.itemId)) {
-      this.holdCursor(round, meta.revision)
+      round.reads.holdCursor(meta.revision)
       return 'skipped'
     }
     if (knownLogical !== null) {
@@ -3853,7 +3836,8 @@ export class ConfigSyncManager {
       return this.pullDeletion(round, local, incoming, meta, knownLogical)
     }
 
-    const fetched = await this.fetchRemote(domain, meta.itemId)
+    const fetched = await round.reads.get(domain, meta.itemId, meta.revision)
+    if (fetched === 'blob_pending') return 'skipped'
     if (fetched === 'blob_missing') {
       const restored =
         knownLogical !== null && this.restoreMissingBlob(round, local, meta, knownLogical)
@@ -3891,7 +3875,7 @@ export class ConfigSyncManager {
     }
     const itemId = payloadItemId ?? knownLogical ?? meta.itemId
     if (local.gaps.has(domain, itemId)) {
-      this.holdCursor(round, meta.revision)
+      round.reads.holdCursor(meta.revision)
       return 'skipped'
     }
 
@@ -4962,7 +4946,7 @@ export class ConfigSyncManager {
     entry: PersistedItemState,
   ): void {
     const { state } = round
-    this.holdCursor(round, entry.revision)
+    round.reads.holdCursor(entry.revision)
     if (!incoming.touched.has(key)) return
     const previous = incoming.touched.get(key)
     if (previous) state.items[key] = previous
@@ -5249,7 +5233,8 @@ export class ConfigSyncManager {
     const { itemId } = entry.record
     const domain = entry.record.domain as CollectionDomain
     const wireItemId = entry.remoteItemId ?? encodeSyncItemId(itemId)
-    const fetched = await this.fetchRemote(domain, wireItemId)
+    const fetched = await round.reads.get(domain, wireItemId)
+    if (fetched === 'blob_pending') return null
     if (fetched === null || fetched === 'blob_missing' || fetched.deleted) return null
     const payload = this.decryptRemote<SyncedCollectionItemPayload>(
       round,
@@ -5336,7 +5321,7 @@ export class ConfigSyncManager {
       if (stampFailed(domain, itemId)) {
         // An old backup still has the same stamp. Keep the write pending so a missing
         // item comes back and a new local edit meets the cloud's version as a conflict.
-        this.holdCursor(round, entry.revision)
+        round.reads.holdCursor(entry.revision)
         entry.pendingApply = 'failed'
         entry.pendingLocalChecksum = checksumOf(exportedItem(before.exported, domain, itemId))
         continue
@@ -5377,7 +5362,7 @@ export class ConfigSyncManager {
         }
         continue
       }
-      this.holdCursor(round, entry.revision)
+      round.reads.holdCursor(entry.revision)
       const previous = incoming.touched.get(key)
       if (previous) state.items[key] = previous
     }
@@ -6390,6 +6375,7 @@ export class ConfigSyncManager {
   ): Promise<SyncRunResult | null> {
     const { state } = round
     const wireItemId = entry.remoteItemId ?? encodeSyncItemId(itemId)
+    if (round.reads.isPending(domain, wireItemId)) return null
     const finish = (revision: number): void => {
       if (domain === 'optional') delete state.legacyProviderHeaders?.[itemId]
       entry.etag = null
@@ -6411,6 +6397,7 @@ export class ConfigSyncManager {
         ...(this.writeAbort ? { signal: this.writeAbort.signal } : {}),
       })
     } catch (error) {
+      if (error instanceof SyncBackendError && error.code === 'blob_pending') return null
       if (error instanceof SyncBackendError && error.code === 'aborted' && this.isStopped()) {
         return this.disabledSyncResult()
       }
@@ -6444,7 +6431,8 @@ export class ConfigSyncManager {
         this.addIssue(round, domain, itemId, 'invalid')
         return null
       case 'etag_mismatch': {
-        const latest = await this.fetchRemote(domain, wireItemId)
+        const latest = await round.reads.get(domain, wireItemId)
+        if (latest === 'blob_pending') return null
         if (latest === null || (latest !== 'blob_missing' && latest.deleted)) {
           finish(latest?.revision ?? entry.revision)
         } else if (latest !== 'blob_missing') {
@@ -6463,6 +6451,7 @@ export class ConfigSyncManager {
     const { state } = round
     const { domain, itemId, entry } = item
     const wireItemId = encodeSyncItemId(itemId)
+    if (round.reads.isPending(domain, wireItemId)) return null
     for (let attempt = 0; attempt < 2; attempt++) {
       const isNew = entry.etag === null
       const limit = limits.all ?? (isNew ? limits.added : null)
@@ -6513,6 +6502,7 @@ export class ConfigSyncManager {
           },
         })
       } catch (error) {
+        if (error instanceof SyncBackendError && error.code === 'blob_pending') return null
         if (error instanceof SyncBackendError && error.code === 'aborted' && this.isStopped()) {
           return this.disabledSyncResult()
         }
@@ -6588,7 +6578,8 @@ export class ConfigSyncManager {
     currentEtag: string | null | undefined,
   ): Promise<boolean> {
     const { domain, entry } = item
-    const latest = await this.fetchRemote(domain, wireItemId)
+    const latest = await round.reads.get(domain, wireItemId)
+    if (latest === 'blob_pending') return false
     if (latest === null) {
       entry.etag = null
       delete entry.remoteItemId

@@ -44,6 +44,7 @@ import {
   type LocalSyncInput,
 } from './provider'
 import { ConfigSyncService } from './service'
+import { device, removeDevices, type TestDevice } from './test-devices'
 
 let engine: Engine
 const tempDirs: string[] = []
@@ -53,6 +54,7 @@ beforeAll(async () => {
   engine = await loadEngine(new Uint8Array(await readFile(wasm)))
 })
 
+afterEach(removeDevices)
 afterEach(async () => {
   for (const dir of tempDirs.splice(0)) {
     await rm(dir, { recursive: true, force: true })
@@ -183,9 +185,15 @@ const MOCK_WEBDAV_PLUGIN_SCRIPT = `
     }
   })
 
+  let pending = 0
+  exports.delayRevision = (revision) => { pending = revision }
   kettu.on('sync.getItem', (req) => {
     const entry = items.get(keyOf(req.domain, req.itemId))
     if (!entry) return null
+    if (pending === entry.revision) {
+      if (req.supportsBlobPending === true) return 'blob_pending'
+      throw new Error('Content is not visible yet')
+    }
     return { ...entry }
   })
 
@@ -299,6 +307,72 @@ function createSandboxDispatcher(
   })
   return { manager, dispatcher, decls }
 }
+
+it.each([false, true])(
+  'retries only the pending plugin item (has previous copy: %s)',
+  async (known) => {
+    const pluginId = 'p112233445566'
+    const { manager, dispatcher } = createSandboxDispatcher({
+      [pluginId]: {
+        decl: { id: 'webdav', title: { en: 'WebDAV Vault' } },
+        source: MOCK_WEBDAV_PLUGIN_SCRIPT,
+      },
+    })
+    const open = (from: TestDevice, deviceId: string) =>
+      new ConfigSyncManager({
+        accountId: 'acc',
+        deviceId,
+        dataDir: join(from.dir, 'sync'),
+        keyStore: from.keys,
+        adapter: from.adapter,
+        backend: new PluginSyncStorageBackend({
+          backendId: pluginSyncBackendId(pluginId, 'webdav'),
+          invoke: (call) => dispatcher.invoke(call),
+        }),
+        enabledDomains: ['commands-roles'],
+        requireExecutableGate: false,
+      })
+    const a = await device()
+    const b = await device()
+    const writer = open(a, 'writer')
+    let reader = open(b, 'reader')
+    try {
+      await writer.initializeNewKey()
+      await b.keys.saveKey('acc', (await a.keys.loadKey('acc'))!.masterKey)
+      if (known) {
+        await a.write('first', 'old')
+        expect((await writer.sync()).pushed).toBe(1)
+        expect((await reader.sync()).pulled).toBe(1)
+      }
+      const cursor = known ? 1 : 0
+      await a.write('first', 'new')
+      expect((await writer.sync()).pushed).toBe(1)
+      await a.write('second', 'ready')
+      expect((await writer.sync()).pushed).toBe(1)
+      await manager.call(pluginId, 'delayRevision', [cursor + 1], 'call')
+
+      expect(await reader.sync()).toMatchObject({ status: 'ok', pulled: 1, pushed: 0, deleted: 0 })
+      expect(await b.read('first')).toBe(known ? 'old' : null)
+      expect(await b.read('second')).toBe('ready')
+      expect(await reader.getStatus()).toMatchObject({ cursor, issues: [] })
+
+      await reader.dispose()
+      reader = open(b, 'reader')
+      await manager.call(pluginId, 'delayRevision', [0], 'call')
+      expect(await reader.sync({ automatic: true })).toMatchObject({
+        status: 'ok',
+        pulled: 1,
+        pushed: 0,
+      })
+      expect(await b.read('first')).toBe('new')
+      expect(await reader.getStatus()).toMatchObject({ cursor: cursor + 2, issues: [] })
+    } finally {
+      await writer.dispose()
+      await reader.dispose()
+      manager.clear()
+    }
+  },
+)
 
 it('refuses plugin resets before recording or sending a request', async () => {
   const dataDir = await mkdtemp(join(tmpdir(), 'kettu-sync-plugin-reset-'))
@@ -581,6 +655,7 @@ describe('第三方 syncBackend 插件端到端闭环（Free 账号免 Pro + 零
             }],
           }))
           kettu.on('sync.getItem', (req) => {
+            if (req.itemId === 'pending') return 'blob_pending'
             if (req.itemId === 'huge') {
               return {
                 domain: 'settings',
@@ -644,6 +719,15 @@ describe('第三方 syncBackend 插件端到端闭环（Free 账号免 Pro + 零
     } as PluginSyncBackendCall)
     expect(hugePutReq).toMatchObject({ ok: false, code: 'invalid_params' })
 
+    // A caller without the capability still expects a complete item or null.
+    expect(
+      await dispatcher.invoke({
+        backendId,
+        action: 'getItem',
+        payload: { domain: 'settings', itemId: 'pending' },
+      }),
+    ).toMatchObject({ ok: false, code: 'invalid_response' })
+
     // 5. 插件返回超过 2 MiB 的密文 Base64 -> invalid_response（且沙箱进程不崩）
     const hugeGetResp = await dispatcher.invoke({
       backendId,
@@ -698,6 +782,10 @@ describe('第三方 syncBackend 插件端到端闭环（Free 账号免 Pro + 零
               if (res.status !== 200) throw new Error('WebDAV failed')
               return { generation: 1, nextRevision: 1, itemCount: 0, usedBytes: 0, quotaBytes: null }
             })
+            kettu.on('sync.getItem', async () => {
+              await kettu.call('network.fetch', 'https://dav.example.com/item')
+              throw new Error('blob_pending')
+            })
             kettu.on('sync.list', () => { throw new Error('No network was asked') })
           `,
         },
@@ -715,6 +803,10 @@ describe('第三方 syncBackend 插件端到端闭环（Free 账号免 Pro + 零
       status: 401,
       message: 'WebDAV failed',
     })
+    // Even the exact signal text in an exception is a failure.
+    statuses.push(401, 404)
+    await expect(backend.get('settings', 'theme')).rejects.toMatchObject({ code: 'unauthorized' })
+    await expect(backend.get('settings', 'theme')).rejects.toMatchObject({ code: 'http_error' })
     // Another call's answer says nothing about this one.
     const listed = await backend.list().catch((error: unknown) => error)
     expect(listed).toMatchObject({ code: 'http_error', status: undefined })

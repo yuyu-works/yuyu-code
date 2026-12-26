@@ -657,10 +657,12 @@ Handle six hooks (activated via `syncBackend:<id>`):
 
 - `sync.getStatus` -> `{ generation, nextRevision, itemCount, usedBytes, quotaBytes }`
 - `sync.listItems` (`{ sinceRevision, limit? }`) -> `{ generation, latestRevision, hasMore, items }`
-- `sync.getItem` (`{ domain, itemId }`) -> `SyncBackendItem | null`
+- `sync.getItem` (`{ domain, itemId, supportsBlobPending? }`) -> `SyncBackendItem | 'blob_pending' | null`
 - `sync.putItem` (`{ domain, itemId, generation, expectedEtag, ifNoneMatch?, schemaVersion, ciphertextBase64, deviceId? }`) -> `{ ok: true, revision, etag, sizeBytes, updatedAt }` or `{ ok: false, conflict: true, currentEtag, currentRevision }`
 - `sync.deleteItem` (`{ domain, itemId, generation, expectedEtag, deviceId? }`) -> `{ ok: true, revision, etag, tombstoneExpiresAt }` or `{ ok: false, conflict: true, currentEtag, currentRevision, reason?, currentGeneration? }`
 - `sync.resetVault` -> `{ generation, nextRevision, updatedAt }`
+
+When a listed item's content is temporarily invisible, return the string `'blob_pending'` only if `supportsBlobPending === true`. The client leaves that item alone, continues with the others and retries it on the next sync. On older clients, throw as before. Reserve `null` for absent items. Keep throwing for sign-in, network and integrity errors.
 
 Two computers may write at the same time, and what arrived first must not get lost:
 
