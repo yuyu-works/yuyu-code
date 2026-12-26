@@ -5751,7 +5751,9 @@ export class AgentManager {
         }
       },
       account: (account) => {
-        if (this.codexSignIns.takes(slot, generation, account)) this.setAccount(slot, account)
+        // Only Codex keeps an account from before a change: others report the one they have now.
+        if (slot.def.id === 'codex' && !this.codexSignIns.takes(slot, generation, account)) return
+        this.setAccount(slot, account)
       },
       balances: (balances) => {
         if (
@@ -8799,7 +8801,7 @@ export class AgentManager {
     }
     slot.proxyAuthGuardSeq++
     slot.proxySuppressedAuth = false
-    this.codexSignIns.signedOut(slot)
+    if (slot.def.id === 'codex') this.codexSignIns.signedOut(slot)
     slot.authenticatedRun = null
     slot.signIn = 'required'
     slot.credentialExpired = false
