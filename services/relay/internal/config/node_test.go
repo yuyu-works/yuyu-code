@@ -2,6 +2,7 @@ package config
 
 import (
 	"maps"
+	"strings"
 	"testing"
 )
 
@@ -44,5 +45,26 @@ func TestNodeMode(t *testing.T) {
 				t.Errorf("%s=%q is taken", name, value)
 			}
 		}
+	}
+}
+
+func TestRDUDP(t *testing.T) {
+	env := map[string]string{"KETTU_RELAY_NODE": "http://127.0.0.1", "KETTU_RELAY_LISTEN": "127.0.0.1:24443"}
+	env["KETTU_RELAY_RD_UDP"] = "on"
+	if _, err := parse(env); err == nil || !strings.Contains(err.Error(), "KETTU_RELAY_STUN_LISTEN") {
+		t.Fatalf("missing STUN address: %v", err)
+	}
+	env["KETTU_RELAY_STUN_LISTEN"] = "127.0.0.1:0"
+	for _, v := range []string{"", "off", "on", "ON", "yes"} {
+		env["KETTU_RELAY_RD_UDP"] = v
+		c, err := parse(env)
+		if (err != nil) != (v == "ON" || v == "yes") || c.RDUDP != (v == "on") {
+			t.Fatalf("setting %q: enabled=%v err=%v", v, c.RDUDP, err)
+		}
+	}
+	delete(env, "KETTU_RELAY_NODE")
+	env["KETTU_RELAY_RD_UDP"] = "on"
+	if c, err := parse(env); err != nil || c.RDUDP {
+		t.Fatalf("standalone relay: enabled=%v err=%v", c.RDUDP, err)
 	}
 }

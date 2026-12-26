@@ -9,6 +9,7 @@ import { hostModule } from './host-source.mjs';
 import { controls, load, open, sheetsIn, textOn } from './ets-page.mjs';
 import * as kit from '../main/ets/index.ts';
 import * as settingsModel from '../../../entry/src/main/ets/state/AgentSettingsModel.ts';
+import { parseHostSettings } from '../../../entry/src/main/ets/state/HostAdminProtocol.ts';
 import { parseRichAgentStatus } from '../../../entry/src/main/ets/state/HostAgentsProtocol.ts';
 import { HostCallError } from '../../../entry/src/main/ets/state/HostSessions.ts';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
@@ -28,7 +29,7 @@ let log;
 let menu;
 const parts = {
   ...kit, ...settingsModel, codexSignInText, rpcFailureWords, yuyuAgentText,
-  scaledFont: (size) => size, buildAgentDisplayRows: () => [], ATTACHMENT_COUNT: 0, LengthMetrics: { vp: (size) => size },
+  scaledFont: (size) => size, ATTACHMENT_COUNT: 0, LengthMetrics: { vp: (size) => size },
   AppStorage: { get() {}, setOrCreate: (_, toast) => told.push(toast.message) },
   setTimeout() {}, clearTimeout() {},
   NewSessionAgentSheet: (props) => { menu = props; },
@@ -42,9 +43,15 @@ parts.HarnessLogSheet = (props) => { log = Object.assign(log ?? open(HarnessLogS
 const { HostAgentsPage } = load('pages/HostAgentsPage.ets', parts);
 const { HostHarnessesPage } = load('pages/HostHarnessesPage.ets', parts);
 const { HostAgentDetailPage } = load('pages/HostAgentDetailPage.ets', parts);
-const { NewSessionPage } = load('pages/NewSessionPage.ets', parts);
-const { NewSessionAgentBlock, NewSessionAgentSheet, buildAgentDisplayRows } =
+const { NewSessionAgentBlock, NewSessionAgentSheet, NewSessionProjectSheet, buildAgentDisplayRows } =
   load('components/NewSessionBlocks.ets', { ...parts, agentMarkMedia: () => null });
+let projectsMenu;
+let composer;
+const { NewSessionPage } = load('pages/NewSessionPage.ets', {
+  ...parts, buildAgentDisplayRows,
+  NewSessionProjectSheet: (props) => { projectsMenu = props; },
+  ComposerMenuLayer: (props) => { composer = props; },
+});
 const { OverviewAlertStrip } = load('components/OverviewAlertStrip.ets', { ...parts, usageLimitsFullest: () => null });
 
 const CURL = ['/usr/bin/curl', '/bin/bash'];
@@ -108,6 +115,7 @@ function paired(agent, error) {
     hostById() {}, hostSignal: () => 'connected', offersCodexDeviceSignInFor: () => false,
     hostEnvironmentByHost: {}, textSizeIndex: 2,
     // What the New session page reads besides.
+    hostSettingsByHost: {}, noProjectByHost: {},
     sessions: [], artifacts: [], newTiles: [], threads: {}, allAgentsByHost: {}, agentProvidersByHost: {},
     agentOptionsByHost: {}, newSessionText: () => '', newSessionDraftHost() {}, shouldShowStarPrompt: () => false,
     canUpload: () => false, workflowsForHost: () => [], defaultStartAgentForHost() {}, providersForHost: () => [],
@@ -619,4 +627,42 @@ test('does not mark a wrongProgram CLI override as cliInstalled in LiveSessions'
   assert.equal(byId.get('pi')?.hasInstallMethods, false);
   assert.equal(byId.get('codex')?.cliInstalled, true);
   assert.equal(byId.get('codex')?.cliTooOld, true);
+});
+
+test('New session orders pinned projects before recents, including when searching', () => {
+  const store = paired(installed);
+  const page = open(NewSessionPage, { store, palette: {}, strings: { language: 'en' } });
+  const projects = ['second', 'older', 'first', 'recent'].map((name, index) =>
+    ({ name, path: '/' + name, lastOpenedAt: index, pinnedAt: index % 2 === 0 ? index + 1 : undefined }));
+  store.noProjectByHost.mac = { pinnedProjectOrder: ['/first', '/second'] };
+  Object.assign(page, { hosts: [{ id: 'mac' }], hostId: 'mac', projects, showProjectSheet: true });
+  textOn(page);
+  const sheet = open(NewSessionProjectSheet, projectsMenu);
+  const names = () => sheet.shownProjects().map((project) => project.name).join(',');
+  assert.equal(names(), 'first,second,recent,older');
+  sheet.query = 'e';
+  assert.equal(names(), 'second,recent,older');
+  assert.deepEqual(composer.projectsList, projectsMenu.projects);
+});
+
+test('New session orders accounts within install groups as each computer reports its settings', () => {
+  const store = paired(installed);
+  store.hostRichAgentsByHost = {};
+  const page = open(NewSessionPage, { store, palette: {}, strings: { language: 'en' } });
+  const agents = ['pi', 'codex', 'codex~work', 'cline'].map((id) => ({ id, name: id }));
+  store.allAgentsByHost.mac = ['amp', 'gemini'].map((id) => ({ id, name: id, state: 'not-installed' }));
+  Object.assign(page, { hosts: [{ id: 'mac' }, { id: 'pc' }], hostId: 'mac', agents, showAgentSheet: true });
+  const ids = () => {
+    textOn(page);
+    const sheet = open(NewSessionAgentSheet, menu);
+    return [...sheet.readyRows(), ...sheet.notInstalledRows()].map((row) => row.id).join(',');
+  };
+  assert.equal(ids(), 'pi,codex,codex~work,cline,amp,gemini');
+  store.hostSettingsByHost.mac = parseHostSettings({ general: {}, agentOrder: ['gemini', 'codex~work', 'codex', 'codex~work'] });
+  assert.equal(ids(), 'codex~work,codex,pi,cline,gemini,amp');
+  assert.deepEqual(composer.agents.map((agent) => agent.id), ['codex~work', 'codex', 'pi', 'cline']);
+  store.hostSettingsByHost.pc = parseHostSettings({ general: {}, agentOrder: ['cline'] });
+  page.hostId = 'pc';
+  assert.equal(ids(), 'cline,pi,codex,codex~work');
+  assert.equal(page.agents[0].id, 'pi');
 });
