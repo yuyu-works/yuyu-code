@@ -218,6 +218,10 @@ struct UsageView: View {
     else { return }
     wanted = nil
     model.choose(focus: .account(card.card, name: card.name))
+    if YuyuBrand.SUBSCRIPTION_DATES {
+      opened = card.id
+      return
+    }
     let first = card.windows.filter { $0.tone != .idle }.max { a, b in
       a.reached == b.reached ? a.percent < b.percent : !a.reached
     }
