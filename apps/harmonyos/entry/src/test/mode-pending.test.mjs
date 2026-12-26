@@ -927,3 +927,53 @@ test('a verified session approval still requires the original pending option', a
     assert.deepEqual(app.calls, []);
   }
 });
+
+test('Full access follows the mode shown while a previous change is awaiting confirmation', async () => {
+  const lock = gate();
+  const { store, calls } = openApp(new Map(), { securityLock: lock });
+  const id = 'h1/s';
+  store.sessions = [{ id, hostId: 'h1', agentId: 'codex', status: 'ready' }];
+  store.activeSessionId = id;
+  store.readySession = id;
+  store.installThread(id, { sessionId: id, entries: [], queuedMessages: [], status: 'ready', config: [wireModeOption(full)] });
+  const client = store.clients.get('h1');
+  const call = client.call.bind(client);
+  let finish;
+  const pending = new Promise((resolve) => { finish = resolve; });
+  client.call = async (request) => {
+    const response = call(request);
+    if (request.params.value === 'default') await pending;
+    return response;
+  };
+  const lowering = store.setConfig(id, 'mode', 'default');
+  try {
+    assert.equal(store.activeThread.config[0].value, 'default');
+    await store.setConfig(id, 'mode', full);
+    assert.deepEqual(calls.map((c) => c.params.value), ['default']);
+    assert.equal(store.activeThread.config[0].value, 'default');
+    assert.equal(lock.prompts, 1);
+  } finally {
+    finish();
+    await lowering;
+  }
+});
+
+test('a newer local mode choice takes precedence over a pending verification', async () => {
+  const app = verifyingSession();
+  const changing = app.change();
+  await app.store.setConfig('h1/s', 'mode', 'auto');
+  app.finish(true);
+  await changing;
+  assert.deepEqual(app.calls.map((c) => c.params.value), ['auto']);
+  assert.equal(app.store.activeThread.config[0].value, 'auto');
+});
+
+test('selecting the unchanged Full access mode needs no extra prompt', async () => {
+  const app = verifyingSession();
+  app.session.config[0].value = full;
+  app.snapshot(2);
+  app.finish(false);
+  await app.change();
+  assert.equal(app.calls.length, 1);
+  assert.equal(app.store.activeThread.config[0].value, full);
+});

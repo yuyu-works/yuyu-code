@@ -8778,7 +8778,8 @@ export class AppStore implements BotGrantLabelStore {
       option.pending.wait !== 'restarting' && value === option.value;
     if (option === undefined || (option.idleOnly === true && this.running(id) && !cancellingPending)) return;
     if (matchesPendingConfig(option, value)) return;
-    if (picksFullAccess(option, value)) {
+    const localPick = this.configOverrides.get(id)?.get(optionId);
+    if (picksFullAccess(option, value) || (localPick !== undefined && picksFullAccess(option, value, localPick.value))) {
       const client = this.target(id)?.client;
       if (client === undefined || !this.isLive(id) || this.activeSessionId !== id) return;
       // A text patch rebuilds every config object even if no mode changed.
@@ -8788,6 +8789,7 @@ export class AppStore implements BotGrantLabelStore {
       if (!await securityLock.mayChooseFullAccess(fullAccessVerifyPrompt(this.effectiveAppLanguage()))) return;
       const current = this.getThread(id).config?.find((item: SessionConfig): boolean => item.id === optionId);
       if (this.activeSessionId !== id || this.target(id)?.client !== client || current?.category !== 'mode' ||
+        this.configOverrides.get(id)?.get(optionId) !== localPick ||
         current.value !== previous || current.pending?.value !== pending || current.pending?.wait !== wait ||
         !current.choices.some((choice: ConfigChoice): boolean => choice.value === value) ||
         (current.idleOnly === true && this.running(id))) return;
