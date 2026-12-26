@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { VoiceInputController } from '../main/ets/state/VoiceInputController.ts';
 import { voiceFailure, voiceText } from '../main/ets/yuyu/YuyuVoiceText.ts';
@@ -11,6 +12,15 @@ const spoken = 'dictation-canary-7359';
 const key = { legacy: false, apiKey: ' ' + secret, resourceId: '', appId: '', accessToken: 'obsolete' };
 const grant = (auth = key) => ({ auth, polish: kit.defaultPolish(), consent: true });
 const account = id => ({ status: 'signedIn', reading: { account: { id } } });
+
+test('the microphone permission explains both local and Volcengine recognition', () => {
+  for (const locale of ['base', 'en_US', 'zh_CN']) {
+    const path = new URL(`../main/resources/${locale}/element/voice.json`, import.meta.url);
+    const reason = JSON.parse(readFileSync(path, 'utf8')).string.find(s => s.name === 'microphone_permission_reason').value;
+    assert.match(reason, locale === 'zh_CN' ? /系统识别.*本机.*启用火山引擎.*录音.*发给火山引擎/ :
+      /system recognition.*on this device.*enable Volcengine.*audio.*sent to Volcengine/i);
+  }
+});
 
 function vaultFixture() {
   const out = [];
