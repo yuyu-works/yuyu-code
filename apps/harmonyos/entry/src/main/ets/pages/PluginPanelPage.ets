@@ -86,6 +86,7 @@ export struct PluginPanelPage {
 
   @State private loading: boolean = true;
   @State private acting: boolean = false;
+  @State private refreshing: boolean = false;
   @State private pluginMeta: InstalledPluginPanelMeta | null = null;
   @State private content: PluginViewContent | null = null;
   @State private loadError: PluginViewError | null = null;
@@ -394,6 +395,63 @@ export struct PluginPanelPage {
   }
 
   @Builder
+  private ListRow(row: PluginViewRow) {
+    Row({ space: 10 }) {
+      if (pluginViewIconKey(row.icon) !== null) {
+        YuyuIcon({ icon: pluginViewIconKey(row.icon)!, iconSize: 16, tint: this.palette.ink2 });
+      }
+      Column({ space: 3 }) {
+        Text(row.title)
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontFamily(row.mono ? MONO_FONT_FAMILY : '')
+          .fontColor(this.palette.ink)
+          .maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis });
+        if ((row.subtitle ?? '').length > 0) {
+          Text(row.subtitle!)
+            .fontSize(12)
+            .fontColor(this.palette.ink3)
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis });
+        }
+        this.BadgeStrip(row.badges);
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1);
+
+      if ((row.end ?? '').length > 0) {
+        Text(row.end!)
+          .fontSize(11.5)
+          .fontFamily(MONO_FONT_FAMILY)
+          .fontColor(this.palette.ink3);
+      }
+
+      if (row.actions.length === 1 && row.actions[0].open !== undefined) {
+        YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.faint });
+      } else if (row.actions.length > 0) {
+        Text('•••')
+          .fontSize(13).fontColor(this.palette.ink3).padding(6)
+          .bindMenu(this.RowActions(row));
+      }
+    }
+    .width('100%')
+    .padding(12)
+    .borderRadius(12)
+    .backgroundColor(this.palette.card)
+    .border({ width: 0.5, color: this.palette.lineSubtle })
+    .alignItems(VerticalAlign.Center)
+    .onClick((): void => {
+      const openAct = row.actions.find((a: PluginViewAction): boolean => a.open !== undefined);
+      if (openAct !== undefined) {
+        this.triggerAction(openAct, row.id);
+      } else if (row.actions.length === 1) {
+        this.triggerAction(row.actions[0], row.id);
+      }
+    });
+  }
+
+  @Builder
   private ListViewBody(list: PluginListContent) {
     Column({ space: 0 }) {
       this.ScopeHeader(list.scope, list.actions);
@@ -417,64 +475,15 @@ export struct PluginPanelPage {
         Scroll() {
           Column({ space: 8 }) {
             ForEach(list.rows, (row: PluginViewRow) => {
-              Row({ space: 10 }) {
-                if (pluginViewIconKey(row.icon) !== null) {
-                  YuyuIcon({ icon: pluginViewIconKey(row.icon)!, iconSize: 16, tint: this.palette.ink2 });
+              if (row.actions.length > 0) {
+                Stack() {
+                  this.ListRow(row);
                 }
-                Column({ space: 3 }) {
-                  Text(row.title)
-                    .fontSize(14)
-                    .fontWeight(FontWeight.Medium)
-                    .fontFamily(row.mono ? MONO_FONT_FAMILY : '')
-                    .fontColor(this.palette.ink)
-                    .maxLines(2)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis });
-                  if ((row.subtitle ?? '').length > 0) {
-                    Text(row.subtitle!)
-                      .fontSize(12)
-                      .fontColor(this.palette.ink3)
-                      .maxLines(2)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis });
-                  }
-                  this.BadgeStrip(row.badges);
-                }
-                .alignItems(HorizontalAlign.Start)
-                .layoutWeight(1);
-
-                if ((row.end ?? '').length > 0) {
-                  Text(row.end!)
-                    .fontSize(11.5)
-                    .fontFamily(MONO_FONT_FAMILY)
-                    .fontColor(this.palette.ink3);
-                }
-
-                if (row.actions.length === 1 && row.actions[0].open !== undefined) {
-                  YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.faint });
-                } else if (row.actions.length > 0) {
-                  Text('•••')
-                    .fontSize(13).fontColor(this.palette.ink3).padding(6)
-                    .bindMenu((): void => { this.RowActions(row); });
-                }
+                .width('100%')
+                .bindContextMenu(this.RowActions(row), ResponseType.LongPress);
+              } else {
+                this.ListRow(row);
               }
-              .width('100%')
-              .padding(12)
-              .borderRadius(12)
-              .backgroundColor(this.palette.card)
-              .border({ width: 0.5, color: this.palette.lineSubtle })
-              .alignItems(VerticalAlign.Center)
-              .bindContextMenu((): void => {
-                if (row.actions.length > 0) {
-                  this.RowActions(row);
-                }
-              }, ResponseType.LongPress)
-              .onClick((): void => {
-                const openAct = row.actions.find((a: PluginViewAction): boolean => a.open !== undefined);
-                if (openAct !== undefined) {
-                  this.triggerAction(openAct, row.id);
-                } else if (row.actions.length === 1) {
-                  this.triggerAction(row.actions[0], row.id);
-                }
-              });
             }, (row: PluginViewRow): string => JSON.stringify(row));
 
             if (list.truncated) {
@@ -762,15 +771,19 @@ export struct PluginPanelPage {
     .backgroundColor(this.palette.card);
   }
 
-  private reloadPanel(): void {
-    if (!this.loading && !this.acting && !this.confirmOpen) void this.loadAll();
+  private async reloadPanel(): Promise<void> {
+    try {
+      if (!this.loading && !this.acting && !this.confirmOpen) await this.loadAll();
+    } finally {
+      this.refreshing = false;
+    }
   }
 
   @Builder
   private PanelMenu() {
     Menu() {
       MenuItem({ content: this.copy().reload })
-        .onClick((): void => this.reloadPanel());
+        .onClick((): void => { void this.reloadPanel(); });
       if (this.pluginMeta !== null && this.onOpenPluginSettings !== undefined) {
         MenuItem({ content: this.copy().pluginSettingsAction })
           .onClick((): void => this.onOpenPluginSettings?.(this.pluginId));
@@ -877,11 +890,11 @@ export struct PluginPanelPage {
           Button(this.copy().reload)
             .fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
             .enabled(!this.acting)
-            .onClick((): void => this.reloadPanel());
+            .onClick((): void => { void this.reloadPanel(); });
         }
         .layoutWeight(1).width('100%').padding(28).justifyContent(FlexAlign.Center);
       } else if (this.content.kind === 'list' || this.content.kind === 'detail') {
-        Refresh({ refreshing: this.loading }) {
+        Refresh({ refreshing: $$this.refreshing }) {
           if (this.content.kind === 'list') {
             this.ListViewBody(this.content as PluginListContent);
           } else {
@@ -890,7 +903,7 @@ export struct PluginPanelPage {
         }
         .width('100%')
         .layoutWeight(1)
-        .onRefreshing((): void => this.reloadPanel());
+        .onRefreshing((): void => { void this.reloadPanel(); });
       } else if (this.content.kind === 'form') {
         this.FormViewBody(this.content as PluginFormContent);
       } else if (this.content.kind === 'actions') {

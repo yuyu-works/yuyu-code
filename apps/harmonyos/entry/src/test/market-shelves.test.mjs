@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
@@ -84,6 +85,42 @@ test('manual additions from a search offer address, repository and directory', (
   assert.ok(!controls(page).some(c => c.label === ms.installedAddImport));
 });
 
+test('each pull indicator has its own two-way binding separate from load progress', () => {
+  for (const [file, keys] of [
+    ['PluginPanelPage', ['refreshing']], ['MarketplaceYouPage', ['refreshing']],
+    ['SearchMarketplace', ['refreshingDiscover', 'refreshingInstalled']],
+  ]) {
+    const source = readFileSync(new URL('../main/ets/pages/' + file + '.ets', import.meta.url), 'utf8');
+    const fields = [...source.matchAll(/Refresh\(\{\s*refreshing:\s*\$\$this\.(\w+)/g)].map(m => m[1]);
+    assert.deepEqual(fields, keys, file);
+  }
+});
+
+test('pulling a busy or locked shelf stops only its own indicator', async () => {
+  const page = shelf('DiscoverSpaceBody');
+  const { promise, resolve } = Promise.withResolvers();
+  let reads = 0;
+  page.loadDiscover = () => promise;
+  page.retryInstalled = () => reads++;
+  page.refreshingDiscover = true;
+  all(page, 'Refresh')[0].onRefreshing[0]();
+  page.build = page.InstalledSpaceBody;
+  const pull = all(page, 'Refresh')[0].onRefreshing[0];
+  page.refreshingInstalled = true;
+  pull();
+  assert.equal(page.refreshingInstalled, false);
+  assert.equal(page.refreshingDiscover, true);
+  assert.equal(page.refreshingSpace, 'discover');
+  resolve();
+  await new Promise(done => setImmediate(done));
+  assert.equal(page.refreshingDiscover, false);
+  page.locked = true;
+  page.refreshingInstalled = true;
+  pull();
+  assert.equal(page.refreshingInstalled, false);
+  assert.equal(reads, 0);
+});
+
 test('pulling either shelf refreshes its data without changing the search', async () => {
   for (const build of ['DiscoverSpaceBody', 'InstalledSpaceBody']) {
     const page = shelf(build);
@@ -142,18 +179,30 @@ test('a restricted marketplace opens Installed without running a public search o
   assert.deepEqual(searches, []);
 });
 
-test('the publisher page reloads on pull and ignores a second pull during the read', () => {
+test('the publisher page stops the indicator on skipped and completed pulls', async () => {
   const { MarketplaceYouPage } = load('pages/MarketplaceYouPage.ets', {
     ...kit, ...copy, ...load('theme/MarketplaceStrings.ets'), scaledFont: n => n, DARK_PALETTE: {},
   });
   let reads = 0;
+  const { promise, resolve } = Promise.withResolvers();
   const page = Object.assign(new MarketplaceYouPage.struct(), {
-    palette: {}, strings: { language: 'en' }, publishingState: 'signedOut', onReload: () => reads++,
+    palette: {}, strings: { language: 'en' }, publishingState: 'signedOut',
+    onReload() { reads++; return promise; },
   });
   const pull = all(page, 'Refresh')[0].onRefreshing[0];
-  pull();
   page.loading = true;
+  page.refreshing = true;
   pull();
+  assert.equal(page.refreshing, false);
+  assert.equal(page.loading, true);
+  page.loading = false;
+  page.refreshing = true;
+  pull();
+  await new Promise(done => setImmediate(done));
+  assert.equal(page.refreshing, true);
+  resolve();
+  await new Promise(done => setImmediate(done));
+  assert.equal(page.refreshing, false);
   assert.equal(reads, 1);
 });
 

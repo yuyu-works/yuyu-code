@@ -36,6 +36,7 @@ test('long-pressing a panel row keeps disabled actions inert and asks before des
       { id: 'remove', label: 'Remove', destructive: true },
     ],
   }] });
+  assert.ok(controls(page).some(c => c.label === 'Remove'));
   const actions = offered(page);
   actions.find(c => c.label === 'Locked').press();
   assert.equal(page.acting, false);
@@ -45,15 +46,33 @@ test('long-pressing a panel row keeps disabled actions inert and asks before des
   assert.equal(page.pendingConfirm.action.id, 'remove');
 });
 
-test('pull to refresh works on lists and details without interrupting a pending action', () => {
+test('a row with no actions has neither a button menu nor a long-press menu', () => {
+  const page = panel({ kind: 'list', scope: [], actions: [], rows: [
+    { id: 'empty', title: 'Note', badges: [], actions: [] },
+  ] });
+  assert.ok(!all(page, 'Text').some(node => node.bindMenu));
+  assert.ok(![...all(page, 'Row'), ...all(page, 'Stack')].some(node => node.bindContextMenu));
+});
+
+test('pull to refresh stops on lists and details even during an action or confirmation', async () => {
   for (const kind of ['list', 'detail']) {
     const page = panel({ kind, scope: [], actions: [], rows: [], fields: [], badges: [] });
     let loads = 0;
     page.loadAll = () => loads++;
     const pull = all(page, 'Refresh')[0].onRefreshing[0];
+    for (const blocked of ['acting', 'confirmOpen', 'loading']) {
+      page[blocked] = true;
+      page.refreshing = true;
+      pull();
+      assert.equal(page.refreshing, false);
+      assert.equal(page[blocked], true);
+      page[blocked] = false;
+    }
+    assert.equal(loads, 0);
+    page.refreshing = true;
     pull();
-    page.acting = true;
-    pull();
+    await new Promise(resolve => setImmediate(resolve));
     assert.equal(loads, 1);
+    assert.equal(page.refreshing, false);
   }
 });

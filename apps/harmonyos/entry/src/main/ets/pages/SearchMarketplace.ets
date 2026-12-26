@@ -204,7 +204,9 @@ export struct SearchMarketplace {
   @State private installedCategory: MarketplaceCategory = 'all';
   @State private query: string = '';
   @State private installedQuery: string = '';
-  @State private refreshingSpace: string = '';
+  @State private refreshingDiscover: boolean = false;
+  @State private refreshingInstalled: boolean = false;
+  private refreshingSpace: string = '';
 
   // Sub-pages layered cleanly over the primary view
   @State private selectedDiscoverItem: MarketplaceDiscoverItem | null = null;
@@ -2007,9 +2009,10 @@ export struct SearchMarketplace {
   }
 
   private async refreshSpace(space: MarketplacePrimarySpace): Promise<void> {
-    if (this.refreshingSpace.length > 0 || this.locked) return;
-    this.refreshingSpace = space;
+    const canRefresh = this.refreshingSpace.length === 0 && !this.locked;
     try {
+      if (!canRefresh) return;
+      this.refreshingSpace = space;
       if (space === 'installed') {
         await this.retryInstalled();
       } else if (this.instanceState.policy.allowPublicMarketplace && this.isCurrentHostOnline()) {
@@ -2017,13 +2020,18 @@ export struct SearchMarketplace {
         await this.loadDiscover();
       }
     } finally {
-      this.refreshingSpace = '';
+      if (canRefresh) this.refreshingSpace = '';
+      if (space === 'installed') {
+        this.refreshingInstalled = false;
+      } else {
+        this.refreshingDiscover = false;
+      }
     }
   }
 
   @Builder
   private DiscoverSpaceBody() {
-    Refresh({ refreshing: this.refreshingSpace === 'discover' }) {
+    Refresh({ refreshing: $$this.refreshingDiscover }) {
       this.DiscoverContent();
     }
     .width('100%')
@@ -2412,7 +2420,7 @@ export struct SearchMarketplace {
 
   @Builder
   private InstalledSpaceBody() {
-    Refresh({ refreshing: this.refreshingSpace === 'installed' }) {
+    Refresh({ refreshing: $$this.refreshingInstalled }) {
       this.InstalledContent();
     }
     .width('100%')
@@ -3283,9 +3291,7 @@ export struct SearchMarketplace {
           onBack: (): void => {
             this.youPageOpen = false;
           },
-          onReload: (): void => {
-            void this.loadPublished(this.hostGeneration);
-          },
+          onReload: (): Promise<void> => this.loadPublished(this.hostGeneration),
           onOpenSignIn: (): void => this.onOpenSignIn(),
           onOpenPublicPage: (handle: string, displayName: string, official: boolean): void => {
             this.publisherTarget = { handle, displayName, official };
