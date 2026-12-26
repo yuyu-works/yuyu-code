@@ -517,7 +517,7 @@ const OVERVIEW_ZH: OverviewStrings = {
   toastReopened: '已重新放回待评审',
   toastMovedToEnd: '已移到队列末尾',
   toastStopped: '已停止「{name}」',
-  toastRoutineStarted: '已立即运行「{name}」',
+  toastRoutineStarted: '「{name}」开始跑了',
   toastUndone: '已撤回，已通知智能体先暂停',
   toastUndoFailed: '未能撤回上次操作',
   toastBotDeliveryDone: '已提交交付操作',
@@ -724,7 +724,7 @@ const OVERVIEW_ZH: OverviewStrings = {
   routinesTitle: '即将触发的定时任务',
   routinesUpcomingCount: '最近 {n} 条',
   routinesManage: '管理排程',
-  routinesRunNow: '立即运行',
+  routinesRunNow: '现在跑',
   routinesInTime: '{time}后',
 
   resolvedTitle: '已处理记录',

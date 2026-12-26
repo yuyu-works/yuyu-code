@@ -246,12 +246,12 @@ const EN_ROUTINE: RoutineCopy = {
   schedHostNote: 'Runs on the computer\'s local clock while Yuyu Code is open there.',
   schedEditTitle: 'Schedule',
   runsEmpty: 'No runs yet',
-  runsEmptyHint: 'No runs yet. Run now tries it.',
+  runsEmptyHint: 'No runs yet. Tap “Run now” to try it.',
   runsLoadOlder: 'Load earlier runs',
   runsLoadingOlder: 'Loading earlier runs…',
-  runBannerManual: 'Manual run',
+  runBannerManual: 'By hand',
   runBannerScheduled: 'Scheduled run',
-  runTriggerManual: 'Run now',
+  runTriggerManual: 'By hand',
   runTriggerSchedule: 'Scheduled',
   runTriggerCatchUp: 'Catch-up',
   runNextScheduled: 'Next · Scheduled',
@@ -311,7 +311,7 @@ const EN_ROUTINE: RoutineCopy = {
   rcRunNote: 'Starts a new unattended session immediately.',
   needWaitingSubtitle: 'Routine run waiting for your input',
   offlineNote: 'Computer is offline — connect it to edit or run.',
-  pausedUsageNote: 'Paused until agent plan quota resets.',
+  pausedUsageNote: 'On hold until the agent’s plan limit resets.',
   problemBannerTitle: 'Routines file problem',
 };
 
@@ -326,7 +326,7 @@ const ZH_ROUTINE: RoutineCopy = {
   done: '完成',
   delete: '删除',
   deleting: '正在删除…',
-  runNow: '立即运行',
+  runNow: '现在跑',
   starting: '正在启动…',
   stopRun: '停止运行',
   openRun: '打开本次运行',
@@ -339,7 +339,7 @@ const ZH_ROUTINE: RoutineCopy = {
   turnOn: '开启',
   turnOff: '关闭',
   sectionOn: '已开启',
-  sectionOff: '已关闭',
+  sectionOff: '关着',
   noComputerTitle: '请先连接电脑',
   noComputerDetail: '定时任务会在已配对的 Mac、Linux 或 Windows 电脑上自动运行。',
   emptyHeadline: '创建你的第一个定时任务',
@@ -389,12 +389,12 @@ const ZH_ROUTINE: RoutineCopy = {
   schedHostNote: '按该电脑本地时钟运行，需保持电脑端鱼鱼 Code 处于开启状态。',
   schedEditTitle: '运行计划',
   runsEmpty: '暂无运行记录',
-  runsEmptyHint: '暂无运行记录，点“立即运行”试试。',
+  runsEmptyHint: '还没跑过。点「现在跑」可以先试一次。',
   runsLoadOlder: '加载更早的运行',
   runsLoadingOlder: '正在加载更早的运行…',
-  runBannerManual: '手动运行',
+  runBannerManual: '手动',
   runBannerScheduled: '定时运行',
-  runTriggerManual: '立即运行',
+  runTriggerManual: '手动',
   runTriggerSchedule: '定时',
   runTriggerCatchUp: '补跑',
   runNextScheduled: '下次 · 定时',
@@ -405,7 +405,7 @@ const ZH_ROUTINE: RoutineCopy = {
   runStatusRunning: '运行中',
   runStatusWaiting: '等待你的确认',
   runStatusDone: '已完成',
-  runStatusFailed: '失败',
+  runStatusFailed: '没跑成',
   runStatusTimedOut: '已超时',
   runStatusCancelled: '已取消',
   runStatusInterrupted: '已中断',
@@ -428,11 +428,11 @@ const ZH_ROUTINE: RoutineCopy = {
   rcCreateHeading: '创建定时任务',
   rcUpdateHeading: '修改定时任务',
   rcDeleteHeading: '删除定时任务',
-  rcRunHeading: '立即运行定时任务',
+  rcRunHeading: '现在跑定时任务',
   rcConfirmCreate: '创建定时任务',
   rcConfirmUpdate: '保存修改',
   rcConfirmDelete: '删除定时任务',
-  rcConfirmRun: '立即运行',
+  rcConfirmRun: '现在跑',
   rcDecline: '拒绝',
   rcFullAccessBadge: '完全权限',
   rcFullAccessNotice: '将在无人值守模式下以完全权限运行。',
@@ -454,7 +454,7 @@ const ZH_ROUTINE: RoutineCopy = {
   rcRunNote: '将立即启动一次无人值守会话。',
   needWaitingSubtitle: '定时任务正在等待你的确认',
   offlineNote: '电脑已离线，请先连接后再编辑或运行。',
-  pausedUsageNote: '已因 Agent 额度用尽暂停，将在重置后恢复。',
+  pausedUsageNote: '先停着，智能体的套餐额度恢复后接着跑。',
   problemBannerTitle: '定时任务配置异常',
 };
 
@@ -670,21 +670,21 @@ export function routineRowStatusLabel(routine: Routine, lang: AppLanguage, nowMs
     const resetsAt = routine.pause?.resetsAt;
     if (resetsAt !== undefined && resetsAt > nowMs) {
       return lang === 'zh-CN'
-        ? `额度暂停 · ${formatRoutineDateTime(resetsAt, lang, nowMs)} 恢复`
-        : `Paused · resets ${formatRoutineDateTime(resetsAt, lang, nowMs)}`;
+        ? `先停着 · ${formatRoutineDateTime(resetsAt, lang, nowMs)} 恢复`
+        : `On hold until ${formatRoutineDateTime(resetsAt, lang, nowMs)}`;
     }
-    return lang === 'zh-CN' ? '因额度暂停' : 'Paused on usage limit';
+    return lang === 'zh-CN' ? '先停着' : 'On hold';
   }
   if (!routine.enabled) {
-    return lang === 'zh-CN' ? '已关闭' : 'Off';
+    return lang === 'zh-CN' ? '关着' : 'Off';
   }
   if (st.kind === 'failed') {
     if (st.at !== undefined) {
       return lang === 'zh-CN'
-        ? `上次失败 · ${formatRoutineAgo(st.at, lang, nowMs)}`
+        ? `上次没跑成 · ${formatRoutineAgo(st.at, lang, nowMs)}`
         : `Last run failed · ${formatRoutineAgo(st.at, lang, nowMs)}`;
     }
-    return lang === 'zh-CN' ? '上次失败' : 'Last run failed';
+    return lang === 'zh-CN' ? '上次没跑成' : 'Last run failed';
   }
   if (st.kind === 'next' && st.at !== undefined) {
     return lang === 'zh-CN'
@@ -713,9 +713,9 @@ export function routineSkippedRunSummary(run: RoutineRun, lang: AppLanguage): st
   const zh = lang === 'zh-CN';
   if (run.reason === 'plan_limit') {
     if (run.count > 1) {
-      return zh ? `已跳过 ${run.count} 次 · 接近套餐限额而暂停` : `Skipped ${run.count} times · Paused near plan limit`;
+      return zh ? `已跳过 ${run.count} 次 · 额度快用完了，先停着` : `Skipped ${run.count} times · On hold near the plan limit`;
     }
-    return zh ? '接近套餐限额而暂停' : 'Paused near plan limit';
+    return zh ? '额度快用完了，先停着' : 'On hold near the plan limit';
   }
   if (run.count > 1) {
     return zh ? `已跳过 ${run.count} 次 · 上一次运行尚未结束` : `Skipped ${run.count} times · The last run was still working`;
@@ -770,7 +770,8 @@ export function routineChangeSettledLabel(entry: RoutineChangeEntry, lang: AppLa
   if (outcome.kind === 'expired') return c.rcSettledExpired;
   if (outcome.kind === 'ended') return c.rcSettledEnded;
   const msg = outcome.message ?? '';
-  return msg.length > 0 ? `${c.rcSettledFailed}: ${msg}` : c.rcSettledFailed;
+  const failed = entry.action === 'run' ? c.runStatusFailed : c.rcSettledFailed;
+  return msg.length > 0 ? `${failed}: ${msg}` : failed;
 }
 
 export function routineDeleteSessionsNote(count: number, lang: AppLanguage): string {

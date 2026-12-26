@@ -57,6 +57,8 @@ export interface FeedDeps {
   rolloutSeed?(): string
   /** True while running an explicit user check that inspects all sources for the newest version. */
   manual?(): boolean
+  /** The release the user already chose, only during the check that resumes it. */
+  resumeVersion?(): string | undefined
   /** Version already downloaded and waiting for restart, if any. */
   readyVersion?(): string | null
   now?(): number
@@ -346,10 +348,11 @@ export function sourcesProvider(
       name: string,
       timeoutMs: number,
     ): Promise<UpdateInfo> {
+      const primary = list.channels?.[channel].version
       const targetVersion = resolveChannelTarget(list.channels!, {
         channel,
         seed: deps.rolloutSeed?.() ?? '',
-        manual: deps.manual?.() ?? false,
+        manual: deps.manual?.() || (primary != null && primary === deps.resumeVersion?.()),
       })
       if (!targetVersion || compareVersions(targetVersion, deps.current) <= 0) {
         log.info(
