@@ -1,16 +1,23 @@
+import { PopEntry, PopMenu } from '../../components/PopMenu';
+import type { PopAnchor } from '../../theme/PopPlace';
+import { homeNewSessionStrings } from '../../theme/HomeNewSessionStrings';
+import { projectStrings } from '../../theme/ProjectStrings';
+import { partsWords } from '../YuyuParityText';
+import { personalAgentCopy } from '../YuyuPersonalAgentText';
 import { sessionReasonText } from '../../components/RequestCopy';
 import { SwarmMemberMark } from '../../components/SwarmMarks';
 import { YuyuIcon } from '../../components/YuyuIcon';
 import type { SwarmSidebarMember } from '../../state/SwarmProtocol';
-import type { BotView, HostSummary, TaskStepSummary } from '@yuyu/kit';
+import { computeHomeProjectReorder } from '@yuyu/kit';
+import type { BotView, HomeProjectReorderAction, HomeProjectRowModel, HostSummary, TaskStepSummary } from '@yuyu/kit';
 import { relativeTimeText } from '../../theme/BotV2Strings';
 import type { ThemePalette } from '../../theme/Palette';
 import type { AppLanguage } from '../../theme/Strings';
 import { scaledFont } from '../../theme/Typography';
 import { YuyuHomeCard, YuyuHomeHeading, YuyuHomeShorten, YuyuHomeSmallMark, YuyuHomeStatus } from './YuyuHomeCards';
 import type { HomeCardData, HomeFace, HomeHeadingData, HomeRingStep } from './YuyuHomeCards';
-import { homeCan, homeNested, homeOnline, homeSelection, homeStack, homeView, retainHomeOrder } from './YuyuHomeModel';
-import type { HomeBlock, HomeInput, HomeLine, HomeMode, HomeNested, HomeSection, HomeSelection, HomeStack, HomeTab, HomeView } from './YuyuHomeModel';
+import { blockActions, homeTarget, hostActions, lineActions, homeCan, homeNested, homeOnline, homeSelection, homeStack, homeView, retainHomeOrder, toggleHomeMode } from './YuyuHomeModel';
+import type { HomeAction, HomeTarget, HomeBlock, HomeInput, HomeLine, HomeMode, HomeNested, HomeSection, HomeSelection, HomeStack, HomeTab, HomeView } from './YuyuHomeModel';
 import { homeAll, homeChildren, homeOther, homeRound, homeStep, homeRunning, homeSent, homeTotal, homeWaiting, homeWords } from './YuyuHomeText';
 
 interface HomeRow {
@@ -23,6 +30,7 @@ interface HomeRow {
   shorten?: string;
   stack?: HomeStack;
   children?: HomeNested[];
+  actions?: HomeAction[];
 }
 
 interface HomeItemArg {
@@ -69,9 +77,17 @@ export struct YuyuHomePage {
   @Prop @Watch('update') maxCount: number = 5;
   @Prop @Watch('update') shortCount: number = 1;
   @Prop @Watch('resetModes') modesVersion: number = 0;
+  @BuilderParam companyHome?: () => void;
+  @BuilderParam pendingShares?: () => void;
   @BuilderParam topBar?: () => void;
   onReadMode: (key: string) => HomeMode | undefined = () => undefined;
   onWriteMode: (key: string, mode: HomeMode) => void = () => {};
+  onReorder: (change: HomeProjectReorderAction) => void = () => {};
+  onAction: (target: HomeTarget, action: HomeAction) => void = () => {};
+  onArchive: (target: HomeTarget, action: HomeAction, undo: () => void) => void = () => {};
+  onRestore: (target: HomeTarget, action: HomeAction) => void = () => {};
+  onConfirmDelete: (target: HomeTarget, confirm: () => void) => void = () => {};
+  onDelete: (target: HomeTarget) => void = () => {};
   onOpenSession: (hostId: string, sessionId: string) => void = () => {};
   onOpenSwarm: (coordinatorId: string, member: SwarmSidebarMember) => void = () => {};
   onOpenTask: (hostId: string, taskId: string) => void = () => {};
@@ -88,6 +104,9 @@ export struct YuyuHomePage {
   onDisplayOptions: () => void = () => {};
   onDockScroll: (delta: number, atTop: boolean) => void = () => {};
 
+  @State private anchor: PopAnchor = { x: 0, y: 0, width: 0, height: 0, hostWidth: 0, hostHeight: 0 };
+  @State private menuOpen: boolean = false;
+  private commands: PopEntry[] = [];
   @State private view: HomeView = { sections: [], empty: false, pair: false, failedPairing: false };
   @State private lanes: HomeLane[] = [];
   private list: ListScroller = new ListScroller();
@@ -280,7 +299,7 @@ export struct YuyuHomePage {
     if (this.saved(section.key) === 'closed') return rows;
     for (const block of section.blocks) {
       const choice = homeSelection(block, this.saved(block.key), this.maxCount, this.shortCount);
-      const open = choice.mode !== 'closed';
+      const open = choice.mode !== 'closed' && choice.mode !== 'closedShort';
       if (block.kind !== 'pinned') {
         const heading = this.blockTitle(block, open);
         const previous = rows[rows.length - 1]?.heading;
@@ -288,7 +307,7 @@ export struct YuyuHomePage {
           previous.joinBelow = true;
           heading.joinAbove = true;
         }
-        rows.push({ key: block.key, block, heading, mode: choice.mode });
+        rows.push({ key: block.key, block, heading, mode: choice.mode, actions: blockActions(block) });
       }
       if (open) {
         for (const line of choice.visible) {
@@ -296,7 +315,7 @@ export struct YuyuHomePage {
           const card = this.card(block, line);
           const children = homeNested(line);
           this.decorate(card, line, key, children);
-          rows.push({ key, block, line, card, children });
+          rows.push({ key, block, line, card, children, actions: lineActions(block, line) });
         }
         const stack = homeStack(block, choice);
         if (stack) {
@@ -312,7 +331,7 @@ export struct YuyuHomePage {
   }
 
   private rowKey(row: HomeRow): string {
-    return row.key + JSON.stringify([row.heading, row.card, row.card?.expanded ? row.children : undefined, row.mode, row.shorten, row.block.reading, row.block.host.connection,
+    return row.key + JSON.stringify([row.heading, row.card, row.actions, row.card?.expanded ? row.children : undefined, row.mode, row.shorten, row.block.reading, row.block.host.connection,
       row.line?.session?.id, row.line?.node?.task?.id]);
   }
 
@@ -347,7 +366,7 @@ export struct YuyuHomePage {
       this.onOpenProjectList(block.host.id, block.project?.project?.path ?? null);
       return;
     }
-    this.setMode(block.key, mode === 'closed' ? 'full' : 'closed');
+    this.setMode(block.key, toggleHomeMode(mode));
   }
 
   private toggle(row: HomeRow): void {
@@ -369,13 +388,199 @@ export struct YuyuHomePage {
     else if (line.session) this.onOpenSession(line.hostId, line.session.id);
   }
 
+  private shortLabel(action: HomeAction): string {
+    const w = homeWords(this.language);
+    if (action === 'unread') return w.unread;
+    if (action === 'read' || action === 'allRead') return w.read;
+    if (action === 'delete') return w.remove;
+    if (action === 'archive' || action === 'archiveAll') return w.archive;
+    return action === 'pin' ? w.pin : w.unpin;
+  }
+
+  private labelFor(action: HomeAction): string {
+    const h = homeNewSessionStrings(this.language);
+    const p = projectStrings(this.language);
+    const w = homeWords(this.language);
+    switch (action) {
+      case 'onlyHost': return w.onlyHost;
+      case 'computerSettings': return p.manageComputers;
+      case 'reorder': return p.editOrder;
+      case 'display': return w.display;
+      case 'retry': return w.retry;
+      case 'newBot': return p.newBot;
+      case 'bots': return 'Bots';
+      case 'idleBots': return w.idleBots;
+      case 'openBot': return p.openBot;
+      case 'newChat': return p.newChat;
+      case 'botTasks': return p.tasks;
+      case 'botSettings': return p.botSettings;
+      case 'personal': return personalAgentCopy(this.language).setAsPersonalAction;
+      case 'unsetPersonal': return personalAgentCopy(this.language).unsetPersonalAction;
+      case 'pause': return p.pause;
+      case 'resume': return p.resume;
+      case 'openProject': return h.openProject;
+      case 'newSession': return p.newSession;
+      case 'allRead': return p.markAllAsRead;
+      case 'pinProject': return h.pinProject;
+      case 'unpinProject': return h.unpinProject;
+      case 'editProject': return h.editProjectEllipsis;
+      case 'worktree': return p.worktreeSettingsEllipsis;
+      case 'archived': return p.archivedSessions;
+      case 'import': return p.importSessionsEllipsis;
+      case 'files': return p.files;
+      case 'changes': return p.changes;
+      case 'artifacts': return p.artifacts;
+      case 'archiveProject': return h.archiveProjectEllipsis;
+      case 'removeProject': return p.removeProjectEllipsis;
+      case 'stop': return h.stopAction;
+      case 'pin': return h.pinAction;
+      case 'unpin': return h.unpinAction;
+      case 'read': return h.markAsReadAction;
+      case 'unread': return h.markAsUnreadAction;
+      case 'rename': return h.renameEllipsis;
+      case 'mute': return h.muteNotifications;
+      case 'unmute': return h.unmuteNotifications;
+      case 'fork': return h.forkAction;
+      case 'subSession': return h.newSubSessionAction;
+      case 'pullRequest': return w.pullRequest;
+      case 'copyResume': return h.copyResumeCommand;
+      case 'archiveAll': return h.archiveAllAction;
+      case 'archiveOnly': return h.archiveOnlyThisAction;
+      case 'delete': return p.deleteAction;
+      case 'mainChat': return w.mainChat;
+      default: return h.archiveAction;
+    }
+  }
+
+  private act(target: HomeTarget, action: HomeAction): void {
+    this.list.closeAllSwipeActions();
+    if (action === 'archive' || action === 'archiveOnly' || action === 'archiveAll') {
+      this.onArchive(target, action, (): void => this.onRestore(target, action));
+    } else if (action === 'delete') {
+      this.onConfirmDelete(target, (): void => this.onDelete(target));
+    } else if (action === 'newChat' && target.botId) {
+      this.onNewChat(target.hostId, target.botId);
+    } else if (action === 'openProject') {
+      this.onOpenProjectList(target.hostId, target.path);
+    } else if (action === 'newSession') {
+      this.onNewSession(target.hostId, target.path);
+    } else if (action === 'retry') {
+      this.onRetry(target.hostId);
+    } else if (action === 'display') {
+      this.onDisplayOptions();
+    } else {
+      this.onAction(target, action);
+    }
+  }
+
+  private showMenu(id: string, target: HomeTarget, actions: HomeAction[]): void {
+    if (!actions.length) return;
+    const ui = this.getUIContext();
+    const utils = ui.getComponentUtils();
+    const stage = utils.getRectangleById('home-stage');
+    const item = utils.getRectangleById(id);
+    if (!stage.size.width || !item.size.width) return;
+    this.anchor = {
+      id, x: ui.px2vp(item.windowOffset.x - stage.windowOffset.x),
+      y: ui.px2vp(item.windowOffset.y - stage.windowOffset.y), width: ui.px2vp(item.size.width),
+      height: ui.px2vp(item.size.height), hostWidth: ui.px2vp(stage.size.width),
+      hostHeight: ui.px2vp(stage.size.height), prefer: 'down', end: true,
+    };
+    this.commands = actions.map((action: HomeAction): PopEntry => {
+      const entry = PopEntry.row(this.labelFor(action), '', (): void => this.act(target, action));
+      if (action === 'delete' || action === 'removeProject') entry.dangerous();
+      return entry;
+    });
+    this.menuOpen = true;
+  }
+
+  private move(lane: HomeLane, from: number, to: number): void {
+    if (this.input.style !== 'drilldown' || (this.input.sort ?? 'custom') !== 'custom') return;
+    const source = lane.rows.getData(from);
+    const destination = lane.rows.getData(to);
+    if (!source?.heading || !destination?.heading || !source.block.project || !destination.block.project) return;
+    const items: HomeProjectRowModel[] = [];
+    for (let i = 0; i < lane.rows.totalCount(); i++) {
+      const row = lane.rows.getData(i);
+      if (row.heading && row.block.project) items.push(row.block.project);
+    }
+    const change = computeHomeProjectReorder(items, items.indexOf(source.block.project),
+      items.indexOf(destination.block.project), this.input.layout !== 'flat' || this.input.hosts.length === 1,
+      this.input.flatOrder ?? []);
+    const method = change.kind === 'pinned_order' ? 'projects.setPinnedOrder' : 'projects.move';
+    if (change.kind !== 'noop' && (change.kind === 'flat_move' ||
+      homeCan(source.block.host, source.block.reading, method))) this.onReorder(change);
+  }
+
+  private sectionMenu(section: HomeSection): void {
+    if (!section.host) {
+      this.onDisplayOptions();
+      return;
+    }
+    this.showMenu('section-' + section.key, { hostId: section.host.id, path: null },
+      hostActions(section.host, section.reading));
+  }
+
+  private rowMenu(row: HomeRow): void {
+    this.showMenu('row-' + row.key, homeTarget(row.block, row.line), row.actions ?? []);
+  }
+
+  private swipeActions(row: HomeRow, start: boolean): HomeAction[] {
+    const actions = row.actions ?? [];
+    if (!row.line) return !start && actions.includes('allRead') ? ['allRead'] : [];
+    const options: HomeAction[] = start ? ['read', 'unread', 'pin', 'unpin'] : ['delete', 'archive', 'archiveAll'];
+    return options.filter((action: HomeAction): boolean => actions.includes(action));
+  }
+
+  private swipe(row: HomeRow, start: boolean): SwipeActionItem | undefined {
+    const actions = this.swipeActions(row, start);
+    if (actions.length === 0) return undefined;
+    const archive = actions.find((a: HomeAction): boolean => a === 'archive' || a === 'archiveAll');
+    const item: SwipeActionItem = { builder: (): void => { this.SwipeButtons(row, start); } };
+    if (archive) {
+      item.actionAreaDistance = 86;
+      item.onAction = (): void => this.act(homeTarget(row.block, row.line), archive);
+    }
+    return item;
+  }
+
+  private swipeTint(action: HomeAction, background: boolean): string {
+    if (action === 'delete') return background ? this.palette.dangerTint : this.palette.danger;
+    if (action === 'archive' || action === 'archiveAll') return background ? this.palette.violetTint : this.palette.violet;
+    if (action === 'pin' || action === 'unpin') return background ? this.palette.warningTint : this.palette.warning;
+    return background ? this.palette.controlTint : this.palette.control;
+  }
+
+  private swipeIcon(action: HomeAction): string {
+    if (action === 'archive' || action === 'archiveAll') return 'archive';
+    if (action === 'delete') return 'trash';
+    if (action === 'pin' || action === 'unpin') return action;
+    return action === 'unread' ? 'inbox' : 'check-double';
+  }
+
+  @Builder
+  private SwipeButtons(row: HomeRow, start: boolean) {
+    Row({ space: 10 }) {
+      ForEach(this.swipeActions(row, start), (action: HomeAction) => {
+        Column({ space: 2 }) {
+          YuyuIcon({ icon: this.swipeIcon(action), iconSize: 19, tint: this.swipeTint(action, false) });
+          Text(this.shortLabel(action)).fontSize(scaledFont(12, this.textSizeIndex))
+            .textAlign(TextAlign.Center).fontColor(this.swipeTint(action, false));
+        }.width(62).constraintSize({ minHeight: 56 }).justifyContent(FlexAlign.Center)
+          .borderRadius(28).backgroundColor(this.swipeTint(action, true))
+          .accessibilityRole(AccessibilityRoleType.BUTTON).accessibilityText(this.labelFor(action))
+          .onClick((): void => this.act(homeTarget(row.block, row.line), action));
+      }, (action: HomeAction): string => action)
+    }.padding({ left: start ? 0 : 10, right: start ? 10 : 0 });
+  }
+
   @Builder
   private Header(lane: HomeLane) {
     if (lane.heading) {
       YuyuHomeHeading({ data: lane.heading, palette: this.palette, textSizeIndex: this.textSizeIndex,
         isDark: this.isDark, reduceMotion: this.reduceMotion,
-        onTap: (): void => this.headerTap(lane.section), onLongPress: (): void => this.onDisplayOptions(),
-        onAdd: (): void => this.onNewSession(lane.section.host?.id ?? '', null) });
+        onTap: (): void => this.headerTap(lane.section), onLongPress: (): void => this.sectionMenu(lane.section),
+        onAdd: (): void => this.onNewSession(lane.section.host?.id ?? '', null) }).id('section-' + lane.section.key);
     }
   }
 
@@ -431,6 +636,7 @@ export struct YuyuHomePage {
     if ($$.row.heading) {
       YuyuHomeHeading({ data: $$.row.heading, palette: this.palette, textSizeIndex: this.textSizeIndex,
         isDark: this.isDark, reduceMotion: this.reduceMotion, onTap: (): void => this.headingTap($$.row.block, $$.row.mode ?? 'closed'),
+        onLongPress: (): void => this.rowMenu($$.row),
         onAdd: (): void => this.add($$.row.block) });
     } else if ($$.row.shorten) {
       YuyuHomeShorten({ label: $$.row.shorten, shortened: $$.row.mode === 'short',
@@ -442,7 +648,7 @@ export struct YuyuHomePage {
     } else if ($$.row.card && $$.row.line) {
       YuyuHomeCard({ data: $$.row.card, palette: this.palette, textSizeIndex: this.textSizeIndex,
         language: this.language, isDark: this.isDark, reduceMotion: this.reduceMotion,
-        onTag: (): void => this.showChildren($$.row),
+        onLongPress: (): void => this.rowMenu($$.row), onTag: (): void => this.showChildren($$.row),
         childrenContent: (): void => { this.Children({ row: $$.row }); },
         onTap: (): void => { if ($$.row.line) this.openLine($$.row.block, $$.row.line); } });
     }
@@ -488,41 +694,59 @@ export struct YuyuHomePage {
   }
 
   build() {
-    Column() {
-      if (this.topBar) {
-        this.topBar();
-      }
-      List({ scroller: this.list, space: 14 }) {
-        if (this.view.failedPairing || this.view.pair || this.view.empty) {
-          ListItem() {
-            Text(this.view.failedPairing ? homeWords(this.language).pairingFailed + ' · ' + homeWords(this.language).retry :
-              this.view.pair ? homeWords(this.language).pair : homeWords(this.language).empty)
-              .fontColor(this.view.empty ? this.palette.ink3 : this.palette.control)
-              .fontSize(scaledFont(16, this.textSizeIndex)).padding(16).width('100%')
-              .enabled(!this.view.empty).accessibilityRole(AccessibilityRoleType.BUTTON)
-              .onClick((): void => {
-                if (this.view.failedPairing) this.onRepairPairing();
-                else if (this.view.pair) this.onAddComputer();
-              });
-          }
+    Stack() {
+      Column() {
+        if (this.topBar) {
+          this.topBar();
         }
-        ForEach(this.lanes, (lane: HomeLane) => {
-          ListItemGroup({ header: this.Header(lane) }) {
-            if (this.notice(lane.section)) {
-              ListItem() {
-                this.Notice(lane.section);
-              }.margin({ bottom: 8 });
+        List({ scroller: this.list, space: 14 }) {
+          if (this.pendingShares) {
+            ListItem() {
+              this.pendingShares();
             }
-            LazyForEach(lane.rows, (row: HomeRow) => {
-              ListItem() {
-                this.Item({ row: row });
-              }.margin({ bottom: row.heading && (!row.heading.collapsed || row.heading.joinBelow) ? 0 : 8 });
-            }, (row: HomeRow): string => this.rowKey(row))
           }
-        }, (lane: HomeLane): string => lane.key)
-      }.sticky(StickyStyle.Header).cachedCount(4).layoutWeight(1).width('100%')
-        .padding({ left: 12, right: 12 }).contentEndOffset(this.bottomInset)
-        .onDidScroll((offset: number): void => this.onDockScroll(offset, this.list.currentOffset().yOffset <= 0));
-    }.padding({ top: this.topInset }).width('100%').height('100%').backgroundColor(this.palette.desk);
+          if (this.view.pair && this.companyHome) {
+            ListItem() {
+              this.companyHome();
+            }
+          } else if (this.view.failedPairing || this.view.pair || this.view.empty) {
+            ListItem() {
+              Text(this.view.failedPairing ? homeWords(this.language).pairingFailed + ' · ' + homeWords(this.language).retry :
+                this.view.pair ? homeWords(this.language).pair : homeWords(this.language).empty)
+                .fontColor(this.view.empty ? this.palette.ink3 : this.palette.control)
+                .fontSize(scaledFont(16, this.textSizeIndex)).padding(16).width('100%')
+                .enabled(!this.view.empty).accessibilityRole(AccessibilityRoleType.BUTTON)
+                .onClick((): void => {
+                  if (this.view.failedPairing) this.onRepairPairing();
+                  else if (this.view.pair) this.onAddComputer();
+                });
+            }
+          }
+          ForEach(this.lanes, (lane: HomeLane) => {
+            ListItemGroup({ header: this.Header(lane) }) {
+              if (this.notice(lane.section)) {
+                ListItem() {
+                  this.Notice(lane.section);
+                }.margin({ bottom: 8 });
+              }
+              LazyForEach(lane.rows, (row: HomeRow) => {
+                ListItem() {
+                  this.Item({ row: row });
+                }.id('row-' + row.key)
+                  .swipeAction({ start: this.swipe(row, true), end: this.swipe(row, false) })
+                  .margin({ bottom: row.heading && (!row.heading.collapsed || row.heading.joinBelow) ? 0 : 8 });
+              }, (row: HomeRow): string => this.rowKey(row))
+                .onMove(this.input.style === 'drilldown' && (this.input.sort ?? 'custom') === 'custom' ?
+                  (from: number, to: number): void => this.move(lane, from, to) : undefined)
+            }
+          }, (lane: HomeLane): string => lane.key)
+        }.sticky(StickyStyle.Header).cachedCount(4).layoutWeight(1).width('100%')
+          .padding({ left: 12, right: 12 }).contentEndOffset(this.bottomInset)
+          .onDidScroll((offset: number): void => this.onDockScroll(offset, this.list.currentOffset().yOffset <= 0));
+      }.padding({ top: this.topInset }).width('100%').height('100%').backgroundColor(this.palette.desk);
+      PopMenu({ anchor: this.anchor, entries: (): PopEntry[] => this.commands, palette: this.palette,
+        isDark: this.isDark, textSizeIndex: this.textSizeIndex, closeLabel: partsWords(this.language).closeMenu,
+        reduceMotion: this.reduceMotion, open: this.menuOpen, onClose: (): void => { this.menuOpen = false; } });
+    }.id('home-stage').width('100%').height('100%').onSizeChange((): void => { this.menuOpen = false; });
   }
 }

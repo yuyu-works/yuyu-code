@@ -1,5 +1,5 @@
 import {
-  allBotChats, buildHomeGroups, buildHomeProjectsSnapshot, homeHostFoldKey, homeNodeTitle,
+  allBotChats, hasOpenTurn, isBotDefaultChat, isBotChatDefaultCandidate, resumeCommandOf, buildHomeGroups, buildHomeProjectsSnapshot, homeHostFoldKey, homeNodeTitle,
   homeNodeUnseen, homeProjectFoldKey, homeTreeProjectMeta, orderProjectTreeNodes, resolveHomeTreeOpenStates,
 } from '../../../../../../yuyu_kit/src/main/ets/index';
 import type {
@@ -19,6 +19,19 @@ export interface HomeReading {
   missing?: string[];
   offlineSince?: number;
   updateRequired?: boolean;
+  personalBotId?: string;
+  mutedSessions?: string[];
+  noForkAgents?: string[];
+}
+
+export type HomeWorkVisibility = 'project' | 'bot_private';
+
+// A missing policy is private. A matching folder by itself never grants project visibility.
+export function isProjectListed(session: SessionSummary, visibility?: HomeWorkVisibility,
+  showWorkInProjects: boolean = false): boolean {
+  if (session.origin === 'user' || session.origin === undefined) return true;
+  if (session.origin !== 'bot_work' || session.scratch || !session.bot) return false;
+  return visibility === undefined ? showWorkInProjects : visibility === 'project';
 }
 
 export interface HomeInput {
@@ -34,6 +47,8 @@ export interface HomeInput {
   // AppStore.bots has already passed through BotChatsOrder at the transport boundary.
   bots: BotView[];
   botSessions?: SessionSummary[];
+  visibilityBySession?: Record<string, HomeWorkVisibility>;
+  shownBotIds?: string[];
   channels?: BotChannelView[];
   swarmBySession?: Record<string, SwarmSidebarMember[]>;
   dustHiddenSessionIds?: string[];
@@ -155,7 +170,8 @@ function botBlock(host: HostSummary, reading: HomeReading | undefined, bot: BotV
     };
   });
   // allBotChats puts the current default first, even if the original main chat was archived.
-  const ordered = lines.slice(0, 1).concat(lines.slice(1).sort(byActivity));
+  const ordered = lines.slice(0, 1).concat(lines.slice(1).sort((a: HomeLine, b: HomeLine): number =>
+    byActivity(a, b) || b.updatedAt - a.updatedAt));
   return summarize({ key: 'bot:' + host.id + '/' + bot.id, kind: 'bot', host, reading, bot,
     lines: ordered, unplaced, waiting: 0, running: 0, open: true, drilldown: false });
 }
@@ -190,7 +206,7 @@ export interface HomeStack {
 
 export function homeStack(block: HomeBlock, choice: HomeSelection): HomeStack | undefined {
   const rest = choice.hidden.concat(block.unplaced ?? []);
-  if (!rest.length || choice.mode === 'closed') return undefined;
+  if (!rest.length || choice.mode === 'closed' || choice.mode === 'closedShort') return undefined;
   const sent = block.kind === 'bot' && !choice.hidden.length;
   const stack: HomeStack = {
     kind: sent ? 'sent' : block.bot ? 'chats' : 'project',
@@ -226,7 +242,13 @@ function homeWork(input: HomeInput, hidden: Set<string>): HomeWork {
   const batches = new Map<string, HomeLine[]>();
   const bots = new Map<string, BotView>();
   const paths = new Set<string>();
-  for (const bot of input.bots) bots.set(bot.hostId + '/' + bot.id, bot);
+  const shown = new Set<string>(input.shownBotIds ?? []);
+  const owners = new Map<string, string>();
+  for (const bot of input.bots) {
+    const key = bot.hostId + '/' + bot.id;
+    bots.set(key, bot);
+    owners.set(bot.id, owners.has(bot.id) ? '' : key);
+  }
   for (const host of input.hosts) {
     for (const project of input.projectsByHost[host.id] ?? []) {
       if (project.archivedAt === undefined) paths.add(homeProjectFoldKey(host.id, project.path));
@@ -238,7 +260,9 @@ function homeWork(input: HomeInput, hidden: Set<string>): HomeWork {
     const line = workLine(s);
     line.dispatchedBy = bots.get(key);
     const projectKey = homeProjectFoldKey(s.hostId, s.projectPath);
-    if (s.scratch || !paths.has(projectKey)) {
+    const listed = isProjectListed(s, input.visibilityBySession?.[s.id],
+      shown.has(key) || (owners.get(s.bot.botId) === key && shown.has(s.bot.botId)));
+    if (!listed || !paths.has(projectKey)) {
       const loose = work.unplaced.get(key) ?? [];
       loose.push(line);
       work.unplaced.set(key, loose);
@@ -391,7 +415,13 @@ export function homeView(input: HomeInput): HomeView {
     empty: !input.hostsUnread && input.hosts.length > 0 && sections.length === 0 };
 }
 
-export type HomeMode = 'closed' | 'short' | 'full';
+export type HomeMode = 'closed' | 'closedShort' | 'short' | 'full';
+
+export function toggleHomeMode(mode: HomeMode): HomeMode {
+  if (mode === 'closedShort') return 'short';
+  if (mode === 'closed') return 'full';
+  return mode === 'short' ? 'closedShort' : 'closed';
+}
 
 export interface HomeSelection {
   mode: HomeMode;
@@ -412,19 +442,20 @@ export function homeSelection(block: HomeBlock, saved: HomeMode | undefined,
       line.fresh ? 'new' : 'read' };
   }), max, short);
   const mode = saved ?? ((result.opensByItself ?? block.open) ? 'full' : 'closed');
-  if (mode === 'closed') return { mode, visible: [], hidden: [], canShorten: false };
+  if (mode === 'closed' || mode === 'closedShort') return { mode, visible: [], hidden: [], canShorten: false };
   const shortened = mode === 'short' && result.canShorten && result.short !== null;
   const ids = shortened && result.short ? result.short : result.full;
   const listed = new Set<string>(ids);
   const visible = block.lines.filter((line: HomeLine): boolean => listed.has(line.key));
   const hidden = block.lines.filter((line: HomeLine): boolean => !listed.has(line.key));
-  return { mode: shortened ? 'short' : 'full', visible, hidden,
+  return { mode, visible, hidden,
     canShorten: result.canShorten, stack: shortened ? result.shortStack : result.fullStack };
 }
 
 // Preserve ties during live updates. The first pass still follows the project's configured order.
 export function retainHomeOrder(block: HomeBlock, previous: string[]): void {
-  if (block.kind === 'pinned' || !previous.length) return;
+  if (block.kind === 'pinned' || !previous.length ||
+    (block.project?.project?.sessionSort ?? 'activity') !== 'activity') return;
   const rank = new Map<string, number>();
   previous.forEach((id: string, index: number): void => { rank.set(id, index); });
   const main = block.bot ? block.lines[0]?.key : undefined;
@@ -432,6 +463,8 @@ export function retainHomeOrder(block: HomeBlock, previous: string[]): void {
     if (a.key === b.key) return 0;
     if (a.key === main) return -1;
     if (b.key === main) return 1;
+    // Idle rows follow the fresh snapshot, including the configured project sort.
+    if (priority(a) === 3 && priority(b) === 3) return 0;
     return byActivity(a, b) || (rank.get(a.key) ?? previous.length) - (rank.get(b.key) ?? previous.length);
   });
 }
@@ -512,4 +545,112 @@ export function homeNested(line: HomeLine): HomeNested[] {
     });
   }
   return result;
+}
+
+export type HomeAction =
+  'onlyHost' | 'computerSettings' | 'reorder' | 'display' | 'retry' | 'newBot' | 'bots' | 'idleBots' |
+  'openBot' | 'newChat' | 'botTasks' | 'botSettings' | 'personal' | 'unsetPersonal' | 'pause' | 'resume' |
+  'openProject' | 'newSession' | 'allRead' | 'pinProject' | 'unpinProject' | 'editProject' | 'worktree' |
+  'archived' | 'import' | 'files' | 'changes' | 'artifacts' | 'archiveProject' | 'removeProject' |
+  'stop' | 'pin' | 'unpin' | 'read' | 'unread' | 'rename' | 'mute' | 'unmute' | 'fork' | 'subSession' |
+  'pullRequest' | 'copyResume' | 'archive' | 'archiveAll' | 'archiveOnly' | 'delete' | 'mainChat';
+
+export interface HomeTarget {
+  hostId: string;
+  path: string | null;
+  botId?: string;
+  chatId?: string;
+  sessionId?: string;
+  taskId?: string;
+}
+
+export function homeTarget(block: HomeBlock, line?: HomeLine): HomeTarget {
+  return { hostId: block.host.id, path: block.project?.project?.path ?? null, botId: block.bot?.id,
+    chatId: line?.chat?.id, sessionId: line?.session?.id, taskId: line?.node?.task?.id };
+}
+
+export function hostActions(host: HostSummary, reading?: HomeReading): HomeAction[] {
+  const actions: HomeAction[] = ['onlyHost', 'computerSettings', 'reorder', 'display'];
+  if (!homeOnline(host)) actions.push('retry');
+  if (!reading?.missing?.includes('bots.list')) {
+    actions.push('bots');
+    if (homeCan(host, reading, 'bots.create')) actions.push('newBot');
+    if (homeCan(host, reading, 'bots.archiveDone')) actions.push('idleBots');
+  }
+  if (!reading?.missing?.includes('sessions.list')) actions.push('archived');
+  return actions;
+}
+
+export function blockActions(block: HomeBlock): HomeAction[] {
+  const can = (method: string): boolean => homeCan(block.host, block.reading, method);
+  const actions: HomeAction[] = [];
+  const bot = block.bot;
+  if (bot) {
+    if (can('bots.get')) actions.push('openBot', 'botTasks');
+    if (can('bots.newChat') && !bot.paused) actions.push('newChat');
+    if (can('bots.setPersonal') && block.host.personalAgentSupported) {
+      actions.push(block.reading?.personalBotId === bot.id ? 'unsetPersonal' : 'personal');
+    }
+    if (can('bots.setPaused')) actions.push(bot.paused ? 'resume' : 'pause');
+    if (can('bots.update')) actions.push('botSettings');
+    if (can('bots.setOrder')) actions.push('reorder');
+    if (can('bots.create')) actions.push('newBot');
+    if (can('bots.archiveDone')) actions.push('idleBots');
+    actions.push('bots');
+    return actions;
+  }
+  const project = block.project?.project;
+  actions.push('openProject');
+  if (can('sessions.create')) actions.push('newSession');
+  if (block.project?.hasUnread && can('sessions.markUnread')) actions.push('allRead');
+  if (project) {
+    if (can('projects.update')) actions.push(project.pinnedAt !== undefined ? 'unpinProject' : 'pinProject', 'editProject');
+    if (can('projects.worktreeSettings')) actions.push('worktree');
+    if (can('sessions.import')) actions.push('import');
+    if (can('files.list')) actions.push('files');
+    if (can('git.changes')) actions.push('changes');
+    if (can('artifacts.list')) actions.push('artifacts');
+    if (can('projects.move')) actions.push('reorder');
+    if (can('projects.update')) actions.push('archiveProject');
+    if (can('projects.remove')) actions.push('removeProject');
+  }
+  actions.push('archived', 'display');
+  return actions;
+}
+
+export function lineActions(block: HomeBlock, line: HomeLine): HomeAction[] {
+  const can = (method: string): boolean => homeCan(block.host, block.reading, method);
+  const s = line.session;
+  const actions: HomeAction[] = [];
+  if (line.batch) return actions;
+  if (line.bot && line.chat) {
+    if (can('bots.renameChat')) actions.push('rename');
+    if (can('bots.setDefaultChat') && !isBotDefaultChat(line.bot, line.chat) &&
+      isBotChatDefaultCandidate(line.chat)) actions.push('mainChat');
+    if (s && can('sessions.markUnread')) actions.push(line.fresh ? 'read' : 'unread');
+    if (can('bots.archiveChat') && can('bots.restoreChat')) actions.push('archive');
+    if (can('bots.deleteChat')) actions.push('delete');
+    return actions;
+  }
+  if (s && hasOpenTurn(s) && can('sessions.cancel')) actions.push('stop');
+  const task = line.node?.task;
+  if (!s?.parentId && can(task ? 'tasks.update' : 'sessions.pin')) {
+    actions.push(line.node?.pinnedAt !== undefined || s?.pinned ? 'unpin' : 'pin');
+  }
+  if (can(task ? 'tasks.update' : 'sessions.markUnread')) actions.push(line.fresh ? 'read' : 'unread');
+  if (s) {
+    if (can('sessions.rename')) actions.push('rename');
+    const muted = block.reading?.mutedSessions;
+    if (muted && can('notifications.set')) actions.push(muted.includes(s.id) ? 'unmute' : 'mute');
+    if (can('sessions.fork') && !block.reading?.noForkAgents?.includes(s.agentId)) actions.push('fork');
+    if (can('sessions.create')) actions.push('subSession');
+    if (s.pr?.url || s.prs?.[0]?.url) actions.push('pullRequest');
+    if (resumeCommandOf(s)) actions.push('copyResume');
+  }
+  if (!s?.parentId && (task ? can('tasks.update') : can('sessions.archive') && can('sessions.unarchive'))) {
+    if (s && line.node?.children.length) actions.push('archiveAll', 'archiveOnly');
+    else actions.push('archive');
+  }
+  if (can(task ? 'tasks.delete' : 'sessions.delete')) actions.push('delete');
+  return actions;
 }
