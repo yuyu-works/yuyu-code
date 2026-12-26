@@ -34,7 +34,7 @@ import type { ToolbarView } from '../state/RemoteDesktopToolbarInput';
 import {
   DesktopChoices, DesktopOutput, DesktopReconnect, DesktopViewState, RemoteDesktopViewer,
 } from '../state/RemoteDesktopViewer';
-import type { DesktopClipboardNotice } from '../state/RemoteDesktopViewer';
+import type { DesktopClipboardNotice, DesktopPasteReader } from '../state/RemoteDesktopViewer';
 import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, SecurityLockSnapshot } from '../state/SecurityLockStore';
 import { resolveProtectedPalette } from '../theme/Palette';
 import type { ThemePalette } from '../theme/Palette';
@@ -742,6 +742,11 @@ struct DesktopStage {
       },
       zoomed: this.zoomed, canRotate: this.phone, canSwitch: this.info.screens.length > 1,
       onInput: (event: RemoteDesktopInputEvent): void => this.input(event, false),
+      onPaste: (read: DesktopPasteReader): void => {
+        if (!this.canSendInput()) return;
+        this.gestures?.stopGlide();
+        this.viewer?.paste(this.platform(), read);
+      },
       onLeave: (): void => this.leave(),
       onRotate: (): void => {
         this.panel = false;
