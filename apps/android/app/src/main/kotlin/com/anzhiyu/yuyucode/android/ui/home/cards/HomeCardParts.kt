@@ -24,6 +24,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -365,12 +366,30 @@ internal fun HomeDeviceHeader(
     }
 }
 
+/** Running and waiting counts come first, followed by neutral totals or names. */
+@Composable
+internal fun homeCountLine(text: String, running: Boolean, waiting: Boolean): AnnotatedString {
+    val colors = Palette.colors
+    return buildAnnotatedString {
+        append(text)
+        var start = 0
+        fun emphasize(style: SpanStyle) {
+            if (start >= text.length) return
+            val end = text.indexOf(" · ", start).takeIf { it >= 0 } ?: text.length
+            addStyle(style, start, end)
+            start = end + " · ".length
+        }
+        if (running) emphasize(SpanStyle(color = colors.ink, fontWeight = FontWeight.Medium))
+        if (waiting) emphasize(SpanStyle(color = colors.att))
+    }
+}
+
 @Composable
 internal fun HomeBotHeader(
     name: String,
     agentId: String,
     avatar: @Composable () -> Unit,
-    detail: String,
+    detail: AnnotatedString,
     expanded: Boolean,
     onClick: () -> Unit,
     onAdd: (() -> Unit)?,

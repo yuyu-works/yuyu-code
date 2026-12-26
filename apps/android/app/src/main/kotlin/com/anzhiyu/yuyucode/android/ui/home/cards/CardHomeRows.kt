@@ -46,7 +46,7 @@ internal data class CardHomeRow(
     val batch: List<CardHomeRow> = emptyList(),
     val waiting: Int = 0,
     val request: String? = null,
-    val running: Int = if (node.running) 1 else 0,
+    val running: Int = if (waiting == 0 && node.running) 1 else 0,
     val fresh: Boolean = node.isUnread || chat?.unread == true,
 ) : ProjectOrderItem by node {
     override val sortTitle: String get() = title
