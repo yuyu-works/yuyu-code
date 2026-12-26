@@ -780,7 +780,7 @@ function PublishSettled({ sessionId, entry }: { sessionId: string; entry: Entry 
         ? t('marketPublish.keptDraft')
         : null
   const device = entry.device
-    ? entry.device.name
+    ? markHidden(entry.device.name)
     : entry.auto
       ? [
           t('marketPublish.auto.note'),

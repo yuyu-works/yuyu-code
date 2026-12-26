@@ -24,6 +24,10 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import com.anzhiyu.yuyucode.kit.remote.RdNodeRef
+import com.anzhiyu.yuyucode.kit.remote.RdNodeSwitch
+import com.anzhiyu.yuyucode.kit.remote.RD_APPROVAL_TIMEOUT_MS
+import com.anzhiyu.yuyucode.kit.remote.RD_RELAY_FEATURE
+import com.anzhiyu.yuyucode.kit.remote.RelayRegionService
 import com.anzhiyu.yuyucode.kit.remote.RdDesktopTrace
 import com.anzhiyu.yuyucode.android.ui.remotedesktop.RemoteDesktopReconnect.Ending
 import kotlinx.coroutines.isActive
@@ -103,6 +107,7 @@ internal data class RemoteDesktopSessionUiState(
     val localCursorPreferred: Boolean = true,
     val routeKind: RemoteDesktopRouteKind? = null,
     val rdNodeName: String? = null,
+    val previousNode: RdNodeRef? = null,
     val isBinaryDataLane: Boolean = false,
     val hardwareEncoded: Boolean = false,
     val poorNetwork: Boolean = false,
@@ -226,6 +231,7 @@ internal interface RemoteDesktopBinarySessionHandle {
     val routeKind: RemoteDesktopRouteKind? get() = null
     val events: ReceiveChannel<RemoteDesktopBinaryInbound>
     val isClosed: Boolean
+    val canSwitchNode: Boolean get() = !isClosed
     fun send(message: RemoteDesktopViewerToHostControl)
     fun close()
 }
@@ -242,6 +248,7 @@ private class RealRemoteDesktopBinarySessionHandle(
     override val routeKind: RemoteDesktopRouteKind? get() = delegate.routeKind
     override val events: ReceiveChannel<RemoteDesktopBinaryInbound> get() = delegate.events
     override val isClosed: Boolean get() = delegate.isClosed
+    override val canSwitchNode: Boolean get() = delegate.canSwitchNode
     override fun send(message: RemoteDesktopViewerToHostControl) = delegate.send(message)
     override fun close() = delegate.close()
 }
@@ -252,7 +259,7 @@ internal interface RemoteDesktopRemoteTransport {
     suspend fun readiness(): RemoteChannel.DesktopReadiness = RemoteChannel.DesktopReadiness.READY
     val connectionState: Flow<ConnectionState> get() = flowOf(ConnectionState.Online)
     val networks: Flow<Long> get() = emptyFlow()
-    val sessions: Flow<Int?> get() = emptyFlow()
+    val sessions: StateFlow<Int?>
     val reachState: Flow<HostReach?>
     fun isOnBlockedRdRelay(): Boolean
     fun closeP2pConnections()
@@ -307,6 +314,15 @@ internal class RemoteDesktopSessionController(
     private var wasActiveOrConnectingBeforePause: Boolean = false
     private var lastRoute: RemoteDesktopRouteKind? = null
     private var lastNode: RdNodeRef? = null
+    private class NodeChange(val target: RdNodeRef, val previous: RdNodeRef?, val save: () -> Unit)
+    private var nodeChange: NodeChange? = null
+    private class NodePrompt(val choice: RdNodeSwitch, val job: Job)
+    private var nodePrompt: NodePrompt? = null
+
+    val currentNodeId: String? get() = binarySession?.node?.id
+    fun allowsNodes(): Boolean = !stopped && !pausedByLifecycle && host.channel.hasFeature(RD_RELAY_FEATURE) &&
+        remoteTransport?.allowed(RemoteDesktopRouteKind.RD_RELAY) == true
+
     private var stopped: Boolean = false
     private var trace: RdDesktopTrace? = null
     private var currentPicture = false
@@ -424,6 +440,10 @@ internal class RemoteDesktopSessionController(
         if (stopped || _uiState.value.phase !is RemoteDesktopSessionUiState.Phase.Live) return
         if (!currentPicture) {
             currentPicture = true
+            nodeChange?.let { change ->
+                nodeChange = null
+                if (change.target.sameRoute(lastNode) && allowsNodes()) change.save()
+            }
             trace?.finish(RdDesktopTrace.Result.PICTURE)
             retry.pictureCame()
             cancelFirstFrameWatchdog()
@@ -444,7 +464,11 @@ internal class RemoteDesktopSessionController(
         if (changes == null && remoteTransport != null) {
             changes = scope.launch {
                 launch { remoteTransport.networks.drop(1).collect { if (!pausedByLifecycle) retry.networkChanged() } }
-                remoteTransport.sessions.drop(1).collect { if (it != null && !pausedByLifecycle) retry.sessionConnected() }
+                remoteTransport.sessions.drop(1).collect {
+                    val prompt = nodePrompt
+                    if (prompt != null && !prompt.choice.isCurrent()) prompt.job.cancel()
+                    if (it != null && !pausedByLifecycle) retry.sessionConnected()
+                }
             }
         }
         if (!retry.active && sessionJob == null && binarySession == null && !usingLegacyRpc) {
@@ -460,10 +484,71 @@ internal class RemoteDesktopSessionController(
         decoder.detachSurfaceBlocking()
     }
 
+    /** Keep the old picture until consent. A preference alone never authorizes a video route. */
+    fun selectNode(regions: RelayRegionService, target: RdNodeRef, save: () -> Unit) {
+        if (!allowsNodes() || nodePrompt?.job?.isActive == true || nodeChange != null) return
+        val state = _uiState.value
+        val returning = !state.phase.isActiveOrConnecting() && target.sameRoute(state.previousNode)
+        if (!returning) {
+            if (state.phase !is RemoteDesktopSessionUiState.Phase.Live || !currentPicture) return
+            if (state.routeKind != RemoteDesktopRouteKind.RD_RELAY || target.sameRoute(lastNode)) {
+                save()
+                if (state.routeKind == RemoteDesktopRouteKind.LAN_DIRECT ||
+                    state.routeKind == RemoteDesktopRouteKind.DIRECT || state.routeKind == RemoteDesktopRouteKind.P2P
+                ) onToast(YuyuStrings.t("Connected directly. No node is needed."))
+                return
+            }
+        }
+        val previous = if (returning) null else lastNode ?: return
+        requestNodeSwitch(returning, confirm = { current, ask ->
+            regions.confirmDesktopSwitch(target, RelayDisplay.activeRegionLanguageTag(), current, ask)
+        }) {
+            nodeChange = NodeChange(target, previous, save)
+            retry.stop()
+            nodeDeclined = false
+            openSession(bypassBackoff = true, automatic = true)
+        }
+    }
+
+    /** Keep both checks synchronous so a queued connection or viewer event cannot revive a choice. */
+    internal fun requestNodeSwitch(
+        returning: Boolean,
+        confirm: suspend (current: () -> Boolean, ask: suspend (String) -> Boolean) -> Boolean,
+        proceed: () -> Unit,
+    ) {
+        val choice = RdNodeSwitch(remoteTransport?.sessions ?: return)
+        val gen = generation
+        val viewer = binarySession
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            fun current(): Boolean {
+                if (!isActive || gen != generation || !choice.isCurrent() || !allowsNodes()) return false
+                val phase = _uiState.value.phase
+                if (returning) return !phase.isActiveOrConnecting() && binarySession == null
+                return viewer != null && viewer === binarySession && viewer.canSwitchNode && currentPicture &&
+                    phase is RemoteDesktopSessionUiState.Phase.Live
+            }
+            if (!current()) return@launch
+            var declined = false
+            val accepted = withTimeoutOrNull(RD_APPROVAL_TIMEOUT_MS) {
+                confirm({ isActive && current() }) { name -> confirmRdRelay(name).also { declined = !it } }
+            }
+            if (!current()) return@launch
+            if (accepted != true) {
+                if (!declined) onToast(YuyuStrings.t("Couldn’t switch nodes."))
+                return@launch
+            }
+            nodePrompt = null
+            proceed()
+        }
+        nodePrompt = NodePrompt(choice, job)
+        job.start()
+    }
+
     fun reconnect(bypassBackoff: Boolean = true) {
         if (stopped) return
         retry.stop()
         nodeDeclined = false
+        nodeChange = null
         lastRoute = null
         lastNode = null
         openSession(bypassBackoff = bypassBackoff)
@@ -474,6 +559,7 @@ internal class RemoteDesktopSessionController(
         if (stopped || pausedByLifecycle == paused) return
         pausedByLifecycle = paused
         if (paused) {
+            nodePrompt?.job?.cancel()
             cancelFirstFrameWatchdog()
             latency = RemoteDesktopLatency()
             publishLatency()
@@ -782,6 +868,7 @@ internal class RemoteDesktopSessionController(
         _uiState.update { cur ->
             cur.copy(
                 phase = initialPhase,
+                previousNode = null,
                 viewerId = null,
                 reconnecting = returning,
                 hasRenderedVideo = automatic && cur.hasRenderedVideo,
@@ -817,6 +904,7 @@ internal class RemoteDesktopSessionController(
             mode = claim.mode,
             replaces = claim.replaces.takeIf { automatic },
             lastNode = lastNode,
+            switchTo = nodeChange?.target,
             lastRoute = lastRoute,
             trace = trace,
             takeOver = false,
@@ -958,6 +1046,7 @@ internal class RemoteDesktopSessionController(
                     }
 
                     RemoteDesktopBinaryInbound.Asking -> {
+                        nodePrompt?.job?.cancel()
                         pingJob?.cancel()
                         cancelFirstFrameWatchdog()
                         _uiState.update { it.copy(phase = RemoteDesktopSessionUiState.Phase.Reconnecting, reconnecting = true) }
@@ -1378,7 +1467,7 @@ internal class RemoteDesktopSessionController(
     }
 
     private fun follow(ending: Ending): Boolean {
-        if (ending == Ending.OVER) return false
+        if (nodeChange != null || ending == Ending.OVER) return false
         if (pausedByLifecycle) {
             if (remoteTransport?.allowed(lastRoute) == false) return false
             retry.stop()
@@ -1593,7 +1682,9 @@ internal class RemoteDesktopSessionController(
     private fun clearLifecycleAndReconnectState() {
         retry.stop()
         wasActiveOrConnectingBeforePause = false
-        _uiState.update { it.copy(reconnecting = false) }
+        val previous = nodeChange?.previous
+        nodeChange = null
+        _uiState.update { it.copy(reconnecting = false, previousNode = previous ?: it.previousNode) }
     }
 
     private fun enterRestricted(err: HostRpcException, openedRoute: RemoteDesktopRouteKind? = null) {
@@ -1685,6 +1776,8 @@ internal class RemoteDesktopSessionController(
 
     /** False means a host decision has already set the final phase and stopped all retries. */
     private fun tearDownSession(closeRemoteViewer: Boolean, resetPhase: Boolean): Boolean {
+        nodePrompt?.job?.cancel()
+        nodePrompt = null
         val ended = releaseBinarySession()
         trace?.finish(RdDesktopTrace.Result.CANCELLED)
         trace = null

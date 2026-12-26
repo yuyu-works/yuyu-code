@@ -9,6 +9,7 @@ import {
   type RemoteDesktopMode,
   type RemoteDesktopQuality,
   type RemoteDesktopRouteKind,
+  type SystemKeyEvent,
 } from './remote-desktop'
 import type { ClipboardText } from './remote-desktop-clipboard'
 import type { SettingsFile } from './settings'
@@ -57,6 +58,8 @@ export interface ScreenWindowInvokes {
   /** This computer's clipboard, for a page that shows another one's screen. */
   'remote-desktop:read-clipboard': { args: []; result: ClipboardText }
   'remote-desktop:write-clipboard': { args: [text: string]; result: void }
+  'remote-desktop:system-keys': { args: [id: number, enabled: boolean]; result: void }
+  'remote-desktop:open-accessibility': { args: []; result: void }
 }
 
 /** Their part of what main tells a page. */
@@ -64,6 +67,7 @@ export interface ScreenWindowEvents {
   'screen-windows:changed': ScreenWindowState[]
   /** To such a window: the main window wants its screen. */
   'screen-window:asked-back': null
+  'remote-desktop:system-key': { id: number; event: SystemKeyEvent }
 }
 
 /** Their part of what a page sends main without an answer. */
@@ -95,7 +99,7 @@ export interface ScreenWindowApi {
     readComponents(id: string): Promise<unknown>
   }
   window: { onFullScreen(listener: (fullScreen: boolean) => void): () => void }
-  remoteDesktop: Pick<RemoteDesktopApi, 'openBinaryViewer' | 'clipboard'>
+  remoteDesktop: Pick<RemoteDesktopApi, 'openBinaryViewer' | 'clipboard' | 'systemKeys'>
   screen: {
     target(): Promise<ScreenHandover | null>
     /** Says that the window is connected. */
