@@ -2689,7 +2689,7 @@ export function botExampleDescription(id: string, lang: AppLanguage): string {
         : 'Coordinates feature work, bug fixes, and pull requests across projects.';
     case 'pr-reviewer':
       return zh
-        ? '只读审查代码变更，关注正确性、边界条件与回归风险。'
+        ? '审查代码变更，关注正确性、边界条件与回归风险，不修改文件。'
         : 'Reviews pull requests for correctness, edge cases, and regressions.';
     case 'ci-oncall':
       return zh

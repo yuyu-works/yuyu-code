@@ -108,7 +108,7 @@ export function botStarterTemplates(lang: AppLanguage): BotStarterTemplate[] {
       id: 'pr-reviewer',
       name: zh ? 'PR 审查官' : 'PR Reviewer',
       handle: 'reviewer',
-      description: zh ? '只读审查代码变更，关注安全、并发与边界问题' : 'Reviews diffs for security, races & edge cases',
+      description: zh ? '审查代码变更，关注安全、并发与边界问题，不修改文件' : 'Reviews diffs for security, races & edge cases',
       avatar: { kind: 'preset', preset: 'owl', palette: 'indigo' },
       scope: { level: 'read', web: false },
       limits: standardBotLimits(),
