@@ -441,6 +441,10 @@
       "title": "没有带上完全访问",
       "description": "这个会话在 Kettu 外面是完全访问。Kettu 不以完全访问接上会话，这里改成了「{{mode}}」。"
     },
+    "claudeUncInstructionsSkipped": {
+      "title": "网络路径下未加载 CLAUDE.md",
+      "description": "Claude Code 从网络路径（UNC）启动时不会读取 CLAUDE.md。请把共享文件夹映射成盘符，再从该盘符重新打开项目。"
+    },
     "updateResumed": {
       "title": "更新重启后已自动继续",
       "description": "此会话因 Kettu 更新重启而被中断，重启后已自动继续执行。"
@@ -642,6 +646,7 @@
     "closeSessionsFirst": "请先关闭使用 {{agent}} 的会话",
     "stillRunning": "{{agent}} 未能停止，仍在运行，请等它退出后再试",
     "noLogout": "{{agent}} 不支持退出登录",
+    "noSubscription": "{{agent}} 现在登录的不是订阅账号",
     "agyLocalLogoutFailed": "无法删除 {{agent}} 的本地登录凭据文件（{{detail}}）。本地凭据可能仍留在磁盘上，请解决文件权限或占用问题后重试退出登录。",
     "agyLocalLogoutFailedAfterRemote": "{{agent}} 已完成远端退出，但 Kettu 无法删除本地登录凭据文件（{{detail}}）。本地凭据可能仍留在磁盘上，请解决文件权限或占用问题后重试退出登录。",
     "agyLocalLogoutFailedWithRemote": "{{agent}} 退出登录失败（{{remoteError}}），且 Kettu 无法删除本地登录凭据文件（{{detail}}）。本地凭据可能仍留在磁盘上，请解决文件权限或占用问题后重试退出登录。",
@@ -1063,6 +1068,7 @@
     }
   },
   "permission": {
+    "botGrantsChanged": "授权刚变过，卡片已更新，请重新看过再点。",
     "pluginAsks": "{{plugin}} 要求先由你确认：{{reason}}",
     "allowOnce": "允许一次",
     "allowAlways": "始终允许{{changes}}",

@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import { agentError } from '../agent-manager/errors'
+import { AgentRequestError } from '../connection'
 import { isOutOfCredit } from '../out-of-credit'
-import { claudeRequestError, isProviderKeyError, type FailedRequest } from './request-errors'
+import {
+  claudeRequestError,
+  isProviderKeyError,
+  isSubscriptionStoppedError,
+  type FailedRequest,
+} from './request-errors'
 
 const failed = (text: string, over: Partial<FailedRequest> = {}) =>
   claudeRequestError({
@@ -77,5 +83,46 @@ describe('a sign-in of a Claude account', () => {
 
   it('has no part in a request to a provider of Kettu', () => {
     expect(isProviderKeyError(failed(EXPIRED, { kettuProvider: true }))).toBe(true)
+  })
+})
+
+describe('a request refused since the subscription has stopped', () => {
+  const TEXTS = [
+    'Your organization has disabled Claude subscription access for Claude Code',
+    'Your account does not have access to Claude Code. Please run /login.',
+    'API Error: 403 Request not allowed',
+  ]
+
+  it('is told by its code, whatever the words ask for', () => {
+    for (const text of TEXTS) {
+      const error = failed(text, { failure: 'oauth_org_not_allowed', gateway: false })
+      expect(error).toMatchObject({ kind: 'agent_error', message: text })
+      expect(isSubscriptionStoppedError(error)).toBe(true)
+      expect(isOutOfCredit(agentError(error))).toBe(false)
+      expect(isProviderKeyError(error)).toBe(false)
+    }
+  })
+
+  it('ignores the same reason in another agent’s RPC error', () => {
+    const error = new AgentRequestError('agent_error', TEXTS[0]!, 403, {
+      reason: 'oauth_org_not_allowed',
+    })
+    expect(isSubscriptionStoppedError(error)).toBe(false)
+  })
+
+  it('is never read out of the words', () => {
+    for (const text of [...TEXTS, 'oauth_org_not_allowed', 'Your subscription has expired']) {
+      for (const failure of [null, 'authentication_failed', 'billing_error', 'unknown']) {
+        const error = failed(text, { failure, gateway: false })
+        expect(isSubscriptionStoppedError(error)).toBe(false)
+      }
+    }
+  })
+
+  it('says nothing of the account when the request went to a gateway or a provider', () => {
+    for (const over of [{ gateway: true }, { gateway: false, kettuProvider: true }]) {
+      const error = failed(TEXTS[2]!, { failure: 'oauth_org_not_allowed', ...over })
+      expect(isSubscriptionStoppedError(error)).toBe(false)
+    }
   })
 })

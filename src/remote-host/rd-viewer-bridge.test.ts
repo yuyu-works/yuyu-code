@@ -4,7 +4,10 @@ import { PortRequestError } from '@shared/port-rpc'
 import {
   encodeRemoteDesktopControlMessage,
   encodeRemoteDesktopVideoFrame,
+  parseRemoteDesktopViewerControl,
+  RemoteDesktopControlDecoder,
   REMOTE_DESKTOP_CONTROL_CHANNEL,
+  REMOTE_DESKTOP_ID,
   REMOTE_DESKTOP_VIDEO_CHANNEL,
   type RemoteDesktopRouteKind,
   type RemoteDesktopViewerInbound,
@@ -16,6 +19,8 @@ import type { LogFn } from '../agent-host/storage'
 import { classifyRouteKind, type HostClient, type HostRouteInfo } from './client'
 import { DataLaneRouter, type DataLaneLeg, type DataLaneRouteKind } from './data-lane'
 import { bridgeRemoteDesktopDataLane } from './device-remote-desktop'
+import { loadMediaPeers } from './peers'
+import { MEDIA_CHANNEL } from './rd-media/line'
 import { RdRelayFailure } from './rd-relay'
 import { attachRemoteDesktopViewerPort } from './rd-viewer-bridge'
 import { heldTransports, memoryPorts, type HeldTransports } from './testing/memory'
@@ -502,3 +507,206 @@ describe('a computer that ends a picture on a line full of it', () => {
     expect(sent.some(({ type }) => type === 'closed')).toBe(false)
   })
 })
+
+async function switchToMedia() {
+  const peers = await loadMediaPeers(noopLog)
+  if (!peers) throw new Error('Missing media support')
+  const media = { peers, stun: [] }
+  const router = new DataLaneRouter()
+  const events: unknown[] = []
+  const probes: number[] = []
+  const logs: string[] = []
+  let viewerId!: string
+  let video!: PortChannel
+  let line!: HeldTransports
+  let backlog = 0
+  const picture = (kind: 'config' | 'key' | 'delta', seq: number) => ({
+    type: 'lane.data',
+    data: encodeRemoteDesktopVideoFrame({
+      kind,
+      seq,
+      displayIndex: 0,
+      width: 640,
+      height: 480,
+      cursorIncluded: false,
+      hardwareEncoded: true,
+      timestampUs: seq * 33000,
+      payload: new Uint8Array(500).fill(seq),
+    }),
+  })
+  const off = bridgeRemoteDesktopDataLane(
+    router,
+    async ({ channel, meta }) => {
+      const [remote, main] = memoryPorts()
+      main.send({ type: 'lane.ack', ok: true })
+      if (channel === REMOTE_DESKTOP_CONTROL_CHANNEL) {
+        const decoder = new RemoteDesktopControlDecoder()
+        main.onMessage((raw) => {
+          const msg = raw as { type: string; data: Uint8Array }
+          if (msg.type !== 'lane.data') return
+          const decoded = decoder.push(msg.data)
+          if (!decoded.ok) throw new Error(decoded.message)
+          for (const message of decoded.messages) {
+            const ping = parseRemoteDesktopViewerControl(message)
+            if (ping?.type !== 'session.ping') continue
+            probes.push(ping.id)
+            main.send({
+              type: 'lane.data',
+              data: encodeRemoteDesktopControlMessage({
+                ...ping,
+                type: 'session.pong',
+                hostTimeMs: 0,
+              }),
+            })
+          }
+        })
+        main.send({
+          type: 'lane.data',
+          data: encodeRemoteDesktopControlMessage({
+            type: 'session.ready',
+            viewerId: meta!.viewerId,
+            codec: 'h264',
+            capabilities: ['video.rate'],
+            width: 640,
+            height: 480,
+            displays: [],
+            activeDisplayIndex: 0,
+            hardware: true,
+          }),
+        })
+      } else {
+        viewerId = meta!.viewerId as string
+        video = main
+        main.onMessage((msg) => events.push(msg))
+        main.send({ type: 'lane.limits', bitrateBps: 20_000_000, fps: 60 })
+        main.send(picture('config', 1))
+        main.send(picture('key', 2))
+      }
+      return remote
+    },
+    noopLog,
+    undefined,
+    () => media,
+  )
+  onTestFinished(off)
+  const env = await setupRdRelayServer({ dataLaneRouter: router, remoteDesktopMedia: true })
+  onTestFinished(env.close)
+  const { client, hostId } = await setupRdRelayClient(env, {}, () => {
+    line = heldTransports()
+    const { host } = line
+    env.server.accept(
+      {
+        ...host,
+        buffered: () => backlog + host.buffered(),
+        close: () => setTimeout(() => host.close(), 30),
+        send: (bytes) => {
+          setTimeout(() => host.send(bytes), 30)
+        },
+      },
+      'direct',
+    )
+    return line.device
+  })
+  onTestFinished(() => client.stop())
+  await vi.waitFor(() => expect(client.hostRouteInfo(hostId).online).toBe(true))
+  const { port, sent, emitClose } = makePort()
+  onTestFinished(emitClose)
+  attachRemoteDesktopViewerPort(
+    client,
+    hostId,
+    {},
+    port,
+    (_, message) => logs.push(message),
+    undefined,
+    media,
+  )
+  const frames = () => sent.flatMap((m) => (m.type === 'video' ? [m.packet.seq] : []))
+  await vi.waitFor(() => expect(frames()).toEqual([1, 2]), { timeout: 2000 })
+  await vi.waitFor(() => expect(events).toContainEqual({ type: 'lane.keyframe' }), {
+    timeout: 4500,
+  })
+  expect(events).toContainEqual(
+    expect.objectContaining({ type: 'lane.rate', bitrateBps: expect.any(Number) }),
+  )
+  expect(new Set(probes).size).toBe(3)
+  backlog = 12345
+  video.send(picture('delta', 3))
+  await vi.waitFor(() => expect(frames()).toEqual([1, 2, 3]))
+  line.hold()
+  try {
+    video.send(picture('key', 4))
+    await vi.waitFor(() => expect(frames()).toEqual([1, 2, 3, 1, 4]), { timeout: 1500 })
+    expect(events).toContainEqual({ type: 'lane.backpressure', bufferedBytes: 12345 })
+    expect(events).toContainEqual({ type: 'lane.backpressure', bufferedBytes: 0 })
+    expect(logs.some((line) => line.includes('switched to media'))).toBe(true)
+  } finally {
+    line.release()
+  }
+  return { env, client, hostId, viewerId, emitClose, events, video, picture, frames }
+}
+
+it('switches a paired desktop to a native media track and closes it from the viewer', async () => {
+  const { emitClose, events } = await switchToMedia()
+  emitClose()
+  await vi.waitFor(() =>
+    expect(events).toContainEqual(expect.objectContaining({ type: 'lane.close' })),
+  )
+}, 9500)
+
+async function holdDeviceClosing() {
+  const { env, client, hostId, ...desktop } = await switchToMedia()
+  const lane = client.dataLane(hostId)!
+  const host = [...env.server['dataLanes']][0]!
+  const channel = host['channel']
+  const send = channel.send.bind(channel)
+  const held = Promise.withResolvers<void>()
+  onTestFinished(() => held.resolve())
+  const writes = vi.spyOn(channel, 'send').mockImplementation(async (message, options) => {
+    if (message.kind === 'json' && (message.value as { type: string }).type === 'closing') {
+      await held.promise
+    }
+    return send(message, options)
+  })
+  const disconnect = () => env.server.disconnectDevice(env.device.id)
+  return { ...desktop, host, lane, writes, disconnect, release: held.resolve }
+}
+
+it('stops native video as soon as the owner disconnects a device, before closing can go out', async () => {
+  const { video, picture, frames, events, lane, disconnect, release } = await holdDeviceClosing()
+  const done = disconnect()
+  video.send(picture('delta', 5))
+  await new Promise((resolve) => setTimeout(resolve, 300))
+  expect(frames()).toEqual([1, 2, 3, 1, 4])
+  expect(events).toContainEqual(expect.objectContaining({ type: 'lane.close' }))
+  expect(lane.closed).toBe(false)
+  release()
+  expect(await done).toBe(true)
+  await vi.waitFor(() => expect(lane.closingReason).toBe('unavailable'))
+  expect(frames()).toEqual([1, 2, 3, 1, 4])
+}, 9500)
+
+it('cannot accept a media open queued in the same turn as disconnectDevice', async () => {
+  const { viewerId, host, writes, disconnect, release } = await holdDeviceClosing()
+  const before = host.activeStreams
+  const stream = 101
+  host.receive({
+    kind: 'json',
+    value: {
+      type: 'lane.open',
+      stream,
+      target: { kind: 'plugin', pluginId: REMOTE_DESKTOP_ID, channel: MEDIA_CHANNEL },
+      meta: { viewerId },
+      initWindow: 262_144,
+    },
+  })
+  expect(host.activeStreams).toBe(before + 1)
+  const done = disconnect()
+  await Promise.resolve()
+  expect(writes.mock.calls.map(([message]) => message)).not.toContainEqual({
+    kind: 'json',
+    value: expect.objectContaining({ type: 'lane.ack', stream, ok: true }),
+  })
+  expect(host.activeStreams).toBe(0)
+  release()
+  await done
+}, 9500)

@@ -64,6 +64,8 @@ import {
   validateModelId,
   validateSecretToken,
 } from './backup'
+import type { ProviderAccess } from './access'
+import { claudeTerminalEdit } from './claude-terminal'
 import { clientDiscovery } from './client-view'
 import { buildAcpProviderLaunch, type ProviderUserContext } from './acp-launch'
 import type { ProviderDaemon } from './hermes-gateway'
@@ -229,6 +231,8 @@ export interface SessionProviderLaunchSpec {
   effortLevels?: readonly string[]
   /** Present only when this launch routes through Kettu's local protocol conversion sidecar. */
   bridgeLease?: SessionBridgeLease
+  /** What the launch, or the lease, reaches the provider with, to tell when that has changed. */
+  access?: ProviderAccess
 }
 
 export interface TerminalConfigContext {
@@ -251,6 +255,8 @@ export interface TerminalWriteParams extends TerminalConfigContext {
   token: string | null
   /** 写入前用于自动加密备份原文件的备份管理器。 */
   backups: SealedConfigBackups
+  /** An existing binding can predate Claude Code takeover records. */
+  terminalEnabled?: boolean
   /** Writes the catalog Codex needs for the model's window; null without one. */
   codexCatalog?: (model: string, window: CodexWindow | null) => Promise<string | null>
 }
@@ -809,6 +815,29 @@ function buildExtensionLaunch(params: {
 }
 
 /**
+ * Both of Claude Code's credentials for a provider. The one it does not use is empty rather than
+ * left out, or a key of the shell or of the user's settings would be sent along. Without either,
+ * Claude Code asks for its own sign-in, or sends the one it has to this provider, so one that needs
+ * no key gets a placeholder. An Authorization header of the provider's own does as well, and the
+ * placeholder would replace it. A provider that needs a key and has none is refused before this.
+ */
+function claudeCredentials(
+  { authKind, isLocal }: Pick<ModelProvider, 'authKind' | 'isLocal'>,
+  token: string | null,
+  headers: Readonly<Record<string, string>>,
+): { ANTHROPIC_AUTH_TOKEN: string; ANTHROPIC_API_KEY: string } {
+  if (token && authKind === 'x-api-key') {
+    return { ANTHROPIC_AUTH_TOKEN: '', ANTHROPIC_API_KEY: token }
+  }
+  const signedIn = findHeaderInsensitive(headers, 'authorization') !== null
+  const placeholder = !signedIn && (authKind === 'none' || isLocal) ? KEYLESS : ''
+  return {
+    ANTHROPIC_AUTH_TOKEN: token && authKind === 'bearer' ? token : placeholder,
+    ANTHROPIC_API_KEY: '',
+  }
+}
+
+/**
  * 为显式选用模型服务商的 Kettu 会话构建纯静态直连覆盖参数。
  * 严格遵循服务商声明的 `authKind`（bearer / x-api-key / none）与 `headers`，
  * 完整保留本机反代（如 Magpie / CLIProxy）令牌，绝不覆盖未选服务商的普通会话。
@@ -835,31 +864,10 @@ export function buildSessionProviderLaunch(
 
   switch (input.harnessId) {
     case 'claude-code': {
-      const authEnv: Record<string, string> =
-        input.provider.authKind === 'x-api-key' && token
-          ? {
-              ANTHROPIC_API_KEY: token,
-              // 清空另一把鉴权变量，避免 shell 或 settings.json 继承的旧令牌覆盖本次选择。
-              ANTHROPIC_AUTH_TOKEN: '',
-            }
-          : input.provider.authKind === 'bearer' && token
-            ? {
-                ANTHROPIC_AUTH_TOKEN: token,
-                ANTHROPIC_API_KEY: '',
-              }
-            : {
-                // Without either, Claude Code asks for its own sign-in, or sends the one it has to
-                // this provider. A provider that needs a key and has none is refused before this.
-                ANTHROPIC_AUTH_TOKEN:
-                  input.provider.authKind === 'none' || input.provider.isLocal
-                    ? 'local-no-key'
-                    : '',
-                ANTHROPIC_API_KEY: '',
-              }
       const encodedHeaders = formatAnthropicCustomHeaders(customHeaders)
       const claudeEnv: Record<string, string> = {
         ANTHROPIC_BASE_URL: baseUrl,
-        ...authEnv,
+        ...claudeCredentials(input.provider, token, customHeaders),
         // Always set ANTHROPIC_CUSTOM_HEADERS (empty string when unused) so headers written by
         // external tools into ~/.claude/settings.json or shell env never leak into this session.
         ANTHROPIC_CUSTOM_HEADERS: encodedHeaders ?? '',
@@ -1480,32 +1488,26 @@ export async function writeTerminalProviderConfig(
     agentId: params.agentId,
     file,
     reason: 'write',
-    nextText: (before) => {
+    legacyIfMissing: params.terminalEnabled ?? false,
+    nextText: (before, previous) => {
       const text = before ?? ''
       switch (params.harnessId) {
         case 'claude-code': {
-          parseJsoncObject(file, text)
-          const encodedHeaders = formatAnthropicCustomHeaders(customHeaders)
-          const useApiKey = params.provider.authKind === 'x-api-key' && token !== null
-          const useAuthToken = params.provider.authKind === 'bearer' && token !== null
-          const changes: { path: string[]; value: unknown }[] = [
-            { path: ['env', 'ANTHROPIC_BASE_URL'], value: baseUrl },
-            { path: ['env', 'ANTHROPIC_API_KEY'], value: useApiKey ? token : undefined },
-            { path: ['env', 'ANTHROPIC_AUTH_TOKEN'], value: useAuthToken ? token : undefined },
-            { path: ['env', 'ANTHROPIC_CUSTOM_HEADERS'], value: encodedHeaders ?? undefined },
-            { path: ['env', 'ANTHROPIC_MODEL'], value: model },
-            { path: ['env', 'ANTHROPIC_SMALL_FAST_MODEL'], value: fastModel },
-            { path: ['env', 'CLAUDE_CODE_SUBAGENT_MODEL'], value: subagentModel },
-            {
-              path: ['env', 'CLAUDE_CODE_MAX_CONTEXT_TOKENS'],
-              value: contextWindow ? String(contextWindow) : undefined,
-            },
-            {
-              path: ['env', 'CLAUDE_CODE_AUTO_COMPACT_WINDOW'],
-              value: contextWindow ? String(contextWindow) : undefined,
-            },
-          ]
-          return applyJsoncChanges(text, changes)
+          const settings = parseJsoncObject(file, text)
+          const window = contextWindow ? String(contextWindow) : undefined
+          const wrote = {
+            apiKeyHelper: nonEmpty(settings.apiKeyHelper) ? '' : settings.apiKeyHelper,
+            ANTHROPIC_BASE_URL: baseUrl,
+            ...claudeCredentials(params.provider, token, customHeaders),
+            ANTHROPIC_CUSTOM_HEADERS: formatAnthropicCustomHeaders(customHeaders) ?? '',
+            ANTHROPIC_MODEL: model,
+            ANTHROPIC_SMALL_FAST_MODEL: fastModel,
+            CLAUDE_CODE_SUBAGENT_MODEL: subagentModel,
+            CLAUDE_CODE_MAX_CONTEXT_TOKENS: window,
+            CLAUDE_CODE_AUTO_COMPACT_WINDOW: window,
+          }
+          const { changes, takeover } = claudeTerminalEdit(settings, previous, wrote)
+          return { text: changes.length ? applyJsoncChanges(text, changes) : null, takeover }
         }
 
         case 'codex': {
@@ -1565,6 +1567,7 @@ export async function writeTerminalProviderConfig(
         }
 
         case 'pi': {
+          const { authKind, isLocal } = params.provider
           const { providers } = parseJsoncObject(file, text)
           const previous = isObject(providers) ? providers[providerKey] : null
           const kept = isObject(previous) ? previous : {}
@@ -1606,7 +1609,12 @@ export async function writeTerminalProviderConfig(
           }
           const providerEntry = {
             baseUrl,
-            ...(token && params.provider.authKind !== 'none' ? { apiKey: token } : {}),
+            // Pi refuses a provider that names no key.
+            ...(token && authKind !== 'none'
+              ? { apiKey: token }
+              : authKind === 'none' || isLocal
+                ? { apiKey: KEYLESS }
+                : {}),
             ...(Object.keys(headers).length > 0 ? { headers } : {}),
             api: piApiForProtocol(params.protocol),
             ...(isObject(kept.compat) ? { compat: kept.compat } : {}),
@@ -1725,6 +1733,7 @@ export async function clearManagedCodexProviderConfig(
 
 /**
  * 仅移除 Kettu 写入的终端服务商配置项，保留用户其它配置与注释；修改前自动加密备份。
+ * What the user had in Claude Code's settings under the same names comes back.
  */
 export async function clearTerminalProviderConfig(params: TerminalClearParams): Promise<boolean> {
   const file = terminalConfigPath(params)
@@ -1735,32 +1744,15 @@ export async function clearTerminalProviderConfig(params: TerminalClearParams): 
     agentId: params.agentId,
     file,
     reason: 'clear',
-    nextText: (before) => {
+    nextText: (before, previous) => {
+      if (params.harnessId === 'claude-code') {
+        if (previous === null || !before?.trim()) return { text: null, takeover: null }
+        const settings = parseJsoncObject(file, before)
+        const { changes } = claudeTerminalEdit(settings, previous)
+        return { text: changes.length ? applyJsoncChanges(before, changes) : null, takeover: null }
+      }
       if (!before || before.trim() === '') return null
       switch (params.harnessId) {
-        case 'claude-code': {
-          const parsed = parseJsoncObject(file, before)
-          if (!isObject(parsed.env)) return null
-          const managedKeys = [
-            'ANTHROPIC_BASE_URL',
-            'ANTHROPIC_AUTH_TOKEN',
-            'ANTHROPIC_API_KEY',
-            'ANTHROPIC_CUSTOM_HEADERS',
-            'ANTHROPIC_MODEL',
-            'ANTHROPIC_SMALL_FAST_MODEL',
-            'CLAUDE_CODE_SUBAGENT_MODEL',
-            'CLAUDE_CODE_MAX_CONTEXT_TOKENS',
-            'CLAUDE_CODE_AUTO_COMPACT_WINDOW',
-          ]
-          if (!managedKeys.some((k) => k in (parsed.env as Record<string, unknown>))) return null
-          const remaining = Object.keys(parsed.env).filter((k) => !managedKeys.includes(k))
-          const changes: { path: string[]; value: unknown }[] =
-            remaining.length === 0
-              ? [{ path: ['env'], value: undefined }]
-              : managedKeys.map((k) => ({ path: ['env', k], value: undefined }))
-          return applyJsoncChanges(before, changes)
-        }
-
         case 'codex': {
           const parsed: unknown = parseToml(before)
           if (!isObject(parsed)) return null
@@ -1930,7 +1922,9 @@ export async function scanDiscoveredProvidersWithSecrets(
         const baseUrl = nonEmpty(settings.env.ANTHROPIC_BASE_URL)
         if (!baseUrl || isOfficialAnthropicUrl(baseUrl)) continue
 
-        const authToken = nonEmpty(settings.env.ANTHROPIC_AUTH_TOKEN)
+        const token = nonEmpty(settings.env.ANTHROPIC_AUTH_TOKEN)
+        // What stands for no key where Kettu wrote a provider is not a key to import.
+        const authToken = token === KEYLESS ? null : token
         const apiKey = nonEmpty(settings.env.ANTHROPIC_API_KEY)
         const rawKey = authToken ?? apiKey
         const keyField = authToken ? 'ANTHROPIC_AUTH_TOKEN' : apiKey ? 'ANTHROPIC_API_KEY' : null

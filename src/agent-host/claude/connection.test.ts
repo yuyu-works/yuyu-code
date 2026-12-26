@@ -42,6 +42,7 @@ import {
   type MapperEffect,
   type MapperOutput,
 } from '../session-updates'
+import { MappedDriveResolver } from '../mapped-paths'
 import { FakeChild, FakeClaudeSdk, type FakeQuery } from '../testing/fake-claude-sdk'
 import { AgentOptionsStore, agentOptionsFile } from '../agent-options'
 import { offered, pickedValues } from '../started-options'
@@ -62,6 +63,7 @@ import {
   QUESTIONS_SKIPPED,
   REJECTED,
 } from './permissions'
+import { isSubscriptionStoppedError } from './request-errors'
 import type {
   ApiUsage,
   PostModelSwitchHookInput,
@@ -2829,6 +2831,37 @@ describe('a turn', () => {
     expect(s.sdk.last.options.resume).toBe(sessionId)
   })
 
+  it('fails a turn as of a stopped subscription, also when Claude Code ends right after', async () => {
+    const text = 'Your account does not have access to Claude Code. Please run /login.'
+    const endings = [
+      (query: FakeQuery) => query.finish({ is_error: true, result: text }),
+      (query: FakeQuery) => query.close(),
+    ]
+    for (const end of endings) {
+      s.sdk.script = (query) => {
+        query.running()
+        query.emit({
+          type: 'assistant',
+          message: {
+            id: 'msg_x',
+            model: '<synthetic>',
+            content: [{ type: 'text', text }],
+          },
+          parent_tool_use_id: null,
+          error: 'oauth_org_not_allowed',
+          uuid: 'u-x',
+          session_id: query.sessionId,
+        } as SdkMessage)
+        end(query)
+      }
+      const error: unknown = await s.connection
+        .prompt(sessionId, [{ type: 'text', text: 'Hi' }])
+        .catch((thrown: unknown) => thrown)
+      expect(error).toMatchObject({ kind: 'agent_error', message: text })
+      expect(isSubscriptionStoppedError(error)).toBe(true)
+    }
+  })
+
   it('shows the output of a command Claude Code runs itself as its reply', async () => {
     s.sdk.script = (query) => {
       query.running()
@@ -4471,6 +4504,36 @@ describe('ultracode', () => {
     s.sdk.flagError = null
     const { config } = await s.connection.resumeSession(sessionId, '/repo')
     expect(option(config)?.value).toBe('default')
+  })
+
+  it('rechecks the mapped drive before reopening a Claude query', async () => {
+    const s = await setup({}, {}, { platform: 'win32' })
+    const canonicalCwd = '\\\\server\\share\\repo'
+    const check = vi.spyOn(MappedDriveResolver.prototype, 'verifyMapping').mockResolvedValue(true)
+    try {
+      const { sessionId } = await s.connection.newSession('Z:\\repo', { canonicalCwd })
+      expect(s.sdk.last.options.cwd).toBe('Z:\\repo')
+      const close = (query: FakeQuery) => {
+        query.running()
+        query.close()
+      }
+      s.sdk.script = close
+      const prompt = () => s.connection.prompt(sessionId, [{ type: 'text', text: 'Hi' }])
+      await expect(prompt()).rejects.toBeInstanceOf(AgentRequestError)
+      check.mockResolvedValue(false)
+      s.sdk.script = new FakeClaudeSdk().script
+      await prompt()
+      expect(s.sdk.last.options.cwd).toBe(canonicalCwd)
+      s.sdk.script = close
+      await expect(prompt()).rejects.toBeInstanceOf(AgentRequestError)
+      check.mockResolvedValue(true)
+      s.sdk.script = new FakeClaudeSdk().script
+      await prompt()
+      expect(s.sdk.last.options.cwd).toBe('Z:\\repo')
+      expect(check).toHaveBeenCalledTimes(3)
+    } finally {
+      check.mockRestore()
+    }
   })
 
   it('reapplies an explicit value when the query reopens', async () => {

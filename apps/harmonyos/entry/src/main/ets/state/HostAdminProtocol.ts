@@ -165,6 +165,8 @@ export function parseHostDetails(raw: unknown): HostDetails | undefined {
     deviceId: str(o.deviceId),
     cloudEnabled: optBool(o.cloudEnabled),
     computerUse: optBool(o.computerUse),
+    storage: optBool(o.storage),
+    sessionImportV2: optBool(o.sessionImportV2),
     account: email !== undefined ? { email } : undefined,
     sharing: optBool(o.sharing),
     remoteDataControl: optBool(o.remoteDataControl),
@@ -969,6 +971,8 @@ export function parseInstalledPlugin(raw: unknown): InstalledYuyuPlugin | undefi
   const held: PluginHeldUpdate | undefined = heldObj !== undefined ? {
     version: optStr(heldObj.version),
     revision: str(heldObj.revision),
+    updateToken: optStr(heldObj.updateToken),
+    hasServerChanges: Array.isArray(heldObj.servers) && heldObj.servers.length > 0,
     script: bool(heldObj.script, false),
     permissions: strArray(heldObj.permissions),
     declared: Array.isArray(heldObj.declared) ? strArray(heldObj.declared) : undefined,

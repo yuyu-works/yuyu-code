@@ -207,6 +207,7 @@ import { shouldSuppressBotWorkAttention } from './attention'
 import { formatHistoryTurn } from './carried-context'
 import { SessionDispatcher } from './session-dispatcher'
 import { dispatchOnce } from './sessions/dispatch-once'
+import { subscriptionNotice } from './session-tools/agent-list'
 import { toolAgentStatus } from './session-tools/status'
 import {
   FULL_ACCESS_RANK,
@@ -525,6 +526,7 @@ import { TerminalRuns } from './host/terminal-runs'
 import { sweepLeftoverWritesLater } from './host/leftover-writes'
 import { stopForPairedHost } from './host/tool-stop'
 import { stopSessionTree } from './sessions/remote-cascade'
+import { MappedDriveResolver } from './mapped-paths'
 import { Projects } from './projects'
 import type { ProjectFolderChangeResult, ProjectFolderMove } from '@shared/project-move'
 import { stopAgyWorker } from './acp/agy-worker-client'
@@ -746,6 +748,7 @@ import { sessionChangeRequests } from './host/session-changes'
 import { BridgeCalls } from './host/bridge-calls'
 import { McpProblems } from './host/mcp-problems'
 import { sessionOwnMcp } from './host/session-own-mcp'
+import { SubscriptionUses } from './host/subscription-use'
 import { IdleArchivePause, jsonFileSource } from './host/idle-archive-pause'
 import { type HostOptions, harnessesFolder, moveHarnessInstalls } from './host/options'
 import {
@@ -776,6 +779,7 @@ export class AgentHost {
   /** 主机上是否找到了设备工具；探测完成前为 null，按找到处理。 */
   private devicesFound: boolean | null = null
   readonly projects: Projects
+  private readonly mappedDrives: MappedDriveResolver
   /** The change of a project's folder under way, which holds every new run. */
   private readonly folderChange: HostFolderChange
   readonly scratch: ScratchFolders
@@ -913,6 +917,15 @@ export class AgentHost {
   })
   /** What cloud sync covers and changed here; a quit has it told at once. */
   readonly syncedChanges: SyncedChanges
+  private readonly subscriptionUses = new SubscriptionUses({
+    routines: () => this.routines.list(),
+    bots: async () => (await this.bots.list()).bots,
+    resolveRoutine: (botId, routine) => this.bots.resolveRoutineAgent(botId, routine),
+    counted: (use) => {
+      this.agents.subscriptions.setUse(use)
+      this.agents.refreshProviderStates()
+    },
+  })
   /** 插件远程数据原语调用挂起表（`host:plugin-remote-call` ↔ `plugin-remote-result`）。 */
   private readonly pluginRemoteCalls = new Map<number, (answer: PluginRemoteAnswer) => void>()
   private nextPluginRemoteCall = 1
@@ -2323,10 +2336,11 @@ export class AgentHost {
       sendBotChannelMessage: (params) => this.bots.sendProactiveChannelMessage(params),
       answersChannel: (sessionId) => this.bots.answersChannel(sessionId),
       attachReplyFiles: (sessionId, paths) => this.bots.attachReplyFiles(sessionId, paths),
-      createProposer: (sessionId, grants) =>
+      createProposer: (sessionId, grants, existingGrants) =>
         this.bots.enrichCreateProposal({
           sessionId,
           grants,
+          existingGrants,
           sessionTitle: this.sessions.sessionTitle(sessionId),
           requestSnippet: this.sessions.currentTurnPromptSnippet(sessionId),
           sshServerName: (serverId) => {
@@ -2398,6 +2412,7 @@ export class AgentHost {
         }
       },
     })
+    this.mappedDrives = new MappedDriveResolver({ platform })
     this.scratch = new ScratchFolders(
       path.join(options.userDataPath, 'scratch'),
       platform,
@@ -2542,6 +2557,7 @@ export class AgentHost {
       publicFetch: publicNet,
       declaredLocal: (server) => this.plugins.declaresLocal(server),
       processes: { platform, trees: this.trees },
+      resolveLaunchPath: (folder) => this.resolveLaunchPath(folder),
     })
     this.mcpDiscovery = new McpDiscoveryService({
       seen: seenMcpFile(options.userDataPath, log),
@@ -3687,6 +3703,7 @@ export class AgentHost {
       isOfficialDisabled: (agentId) => this.agentProviders?.isOfficialDisabled(agentId) ?? false,
       hasUsableBoundProvider: (agentId) => this.hasUsableBoundProviderFor(agentId),
       proxyHealth: this.proxyHealth,
+      resolveLaunchPath: (folder) => this.resolveLaunchPath(folder),
     })
     const routineHooks: RoutineSessionHooksRef = { current: null }
     const taskHooks: TaskSessionHooksRef = { current: null }
@@ -3721,6 +3738,7 @@ export class AgentHost {
       },
       takenByPullRequest: (projectPath, branch) =>
         this.git?.branchPullRequests(projectPath).has(branch) ?? false,
+      resolveLaunchPath: (folder, projectPath) => this.resolveLaunchPath(folder, projectPath),
       log,
     })
     this.idleRelease = new IdleRelease({
@@ -3888,6 +3906,7 @@ export class AgentHost {
       },
       protocolBridge: this.protocolBridge,
       projects: this.projects,
+      mappedDriveResolver: this.mappedDrives,
       scratch: this.scratch,
       worktrees: this.worktrees,
       stepGit: createTaskGit(this.execRunner.exec),
@@ -4461,6 +4480,8 @@ export class AgentHost {
         this.bots?.workHasFullAccess(botId, null, sessionId, requestId) ?? false,
       botWorkReceived: (sessionId, bot, received) =>
         this.bots?.noteWorkReceived(sessionId, bot, received) ?? Promise.resolve(),
+      applyBotTargetGrant: (params) => this.bots.applyTargetAccessGrant(params),
+      botTargetCardChanged: (id) => void this.bots.viewChanged(id).catch(() => {}),
       botHasMcpToolGrant: (botId, server, tool) =>
         this.bots?.hasMcpToolGrant(botId, server, tool) ?? false,
       grantBotMcpTool: (botId, server, tool) =>
@@ -5122,6 +5143,7 @@ export class AgentHost {
         worktreeState: (sessionId) => this.sessions.worktreeState(sessionId),
         botWorktreeOf: (botId, sessionId) => this.sessions.botWorktreeOf(botId, sessionId),
         workOrigin: (sessionId) => this.sessions.workOrigin(sessionId),
+        turnWorkOrigin: (sessionId) => this.sessions.turnWorkOrigin(sessionId),
         workReceived: (sessionId) => this.sessions.workReceived(sessionId),
         turnOrigin: (sessionId) =>
           this.sessions.has(sessionId) ||
@@ -5726,6 +5748,7 @@ export class AgentHost {
       broadcasted: (event) => {
         this.syncedChanges.saw(event)
         this.pluginWorkspace.saw(event)
+        this.subscriptionUses.saw(event)
       },
       log,
     })
@@ -6083,6 +6106,9 @@ export class AgentHost {
     await host.writeConnect()
     options.send({ type: 'host:ready' })
     host.reminders.start()
+    void host.subscriptionUses.start().catch((error: unknown) => {
+      writeLog('warn', 'host', `Could not count what each agent runs: ${(error as Error).message}`)
+    })
     // Re-sync Bot channel plugins now that pluginScripts.sync() has registered every script.
     void host.bots.syncChannels()
     host.tasks.startRemote()
@@ -6248,12 +6274,25 @@ export class AgentHost {
    * The folders terminals may open in, sent when they change: the projects, discovered repository
    * roots, scratch folders and sessions' worktrees.
    */
+  private async resolveLaunchPath(folder: string, preferredProjectPath?: string): Promise<string> {
+    const resolved = await this.mappedDrives.resolveLaunchPath(
+      folder,
+      this.projects.mappedDriveRoots(preferredProjectPath),
+    )
+    return resolved.cwd
+  }
+
   private sendFolders(): void {
     const paths = [...this.projects.terminalPaths(), ...this.sessions.sessionFolders()]
-    const key = paths.join('\n')
+    const mappedRoots = this.projects.mappedDriveRoots()
+    const key = `${paths.join('\n')}\0${mappedRoots.map((root) => `${root.driveRoot}=${root.shareRoot}`).join('\n')}`
     if (key === this.sentFolders) return
     this.sentFolders = key
-    this.options.send({ type: 'host:projects', paths })
+    this.options.send({
+      type: 'host:projects',
+      paths,
+      ...(mappedRoots.length > 0 ? { mappedRoots } : {}),
+    })
   }
 
   private broadcast(event: HostEvent): void {
@@ -9295,6 +9334,7 @@ export class AgentHost {
         await this.sessions.agentsRemoved([agentId])
       },
       system: this.pluginSystem,
+      resolveLaunchPath: (folder, projectPath) => this.resolveLaunchPath(folder, projectPath),
       wake: (pluginId, trigger) => this.readyPluginHost.activate(pluginId, trigger),
       trash: (paths) => this.trash(paths),
       tell: (pluginId, event, payload) => this.pluginEvents.to(pluginId, event, payload),
@@ -11926,6 +11966,8 @@ export class AgentHost {
       'agents.setCodebuddySite': ({ agentId, change }) => agents.setCodebuddySite(agentId, change),
       'agents.refreshAccount': ({ agentId, force, afterSignIn }) =>
         agents.refreshAccount(agentId, { force, afterSignIn }),
+      'agents.setSubscription': ({ agentId, ...change }) =>
+        agents.subscriptions.set(agentId, change),
       'agents.options': () => {
         void agents.refreshStaleConfigOptions()
         const kept = this.agentOptions.list().map((entry) => entry.agentId)
@@ -12830,6 +12872,7 @@ export class AgentHost {
             harnessId: status.harnessId,
             harnessName: status.harnessName,
             status: state,
+            ...subscriptionNotice(status),
             offersFullAccess: this.agents.offersFullAccess(status.id),
             ...(status.harnessId === 'pi'
               ? { permissionModes: piPermissionModesEnabled(this.settings) }

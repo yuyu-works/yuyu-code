@@ -214,7 +214,13 @@ class AsideConnection(
 
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val lock = Any()
-    private var channel: NoiseChannel = channel
+    private val channel: NoiseChannel = channel
+    private val pings = PaddedPings(::sendJson)
+    private data class Ping(val at: Long, val from: Long)
+    private val sent = ArrayDeque<Ping>()
+
+    internal fun trial(path: PathRef) = TrialPath(path, channel, pings = pings)
+
     private var standing: Boolean = false
     @Volatile private var done: Boolean = false
     /** When the host was last heard on it, while it was kept aside. */
@@ -300,6 +306,7 @@ class AsideConnection(
                 null
             }
         }
+        pings.closed.complete(Unit)
         keepAliveJob?.cancel()
         if (handedChannel == null) {
             scope.cancel()
@@ -328,6 +335,7 @@ class AsideConnection(
                 true
             }
         }
+        pings.closed.complete(Unit)
         keepAliveJob?.cancel()
         scope.cancel()
         if (wasOpen) {
@@ -372,13 +380,15 @@ class AsideConnection(
             when (msg.value.str("type")) {
                 "ping" -> sendJson(pongMessage())
                 "pong" -> {
-                    val sentAt = synchronized(lock) {
-                        val p = pingedAtMs
-                        pingedAtMs = null
-                        p
+                    if (pings.receive(msg.value)) continue
+                    val ping = synchronized(lock) {
+                        val first = sent.removeFirstOrNull()
+                        if (sent.isEmpty()) pingedAtMs = null
+                        first
                     }
-                    if (sentAt != null) {
-                        onEvent(this, Event.Rtt(maxOf(0L, nowMs() - sentAt)))
+                    // A pong after a long trial answer or a previous session's data times that queue.
+                    if (ping != null && channel.received - ping.from < PathTimes.LOAD_BYTES) {
+                        onEvent(this, Event.Rtt(maxOf(0L, nowMs() - ping.at)))
                     }
                 }
                 "standby" -> {
@@ -457,9 +467,10 @@ class AsideConnection(
         }
     }
 
-    private fun sendJson(value: kotlinx.serialization.json.JsonObject) {
+    private fun sendJson(value: kotlinx.serialization.json.JsonObject): Boolean {
         val failed = synchronized(lock) {
-            if (done) return@synchronized false
+            if (done) return false
+            if (value.str("type") == "ping" && "pad" !in value) sent.addLast(Ping(nowMs(), channel.received))
             try {
                 for (frame in channel.seal(NoiseChannel.Message.Json(value))) {
                     transport.send(frame)
@@ -470,6 +481,7 @@ class AsideConnection(
             }
         }
         if (failed) transport.close()
+        return !failed
     }
 
     private fun end() {
@@ -479,6 +491,7 @@ class AsideConnection(
                 true
             }
         }
+        pings.closed.complete(Unit)
         keepAliveJob?.cancel()
         scope.cancel()
         if (wasOpen) {

@@ -444,6 +444,10 @@
       "title": "Full access was not carried over",
       "description": "This session ran in full access outside Kettu. Kettu does not attach a session in it, so it is in {{mode}} here."
     },
+    "claudeUncInstructionsSkipped": {
+      "title": "CLAUDE.md was not loaded on this network path",
+      "description": "Claude Code does not load CLAUDE.md when started from a UNC network path. Map the network share to a drive letter and reopen the project from that drive."
+    },
     "updateResumed": {
       "title": "Resumed after update restart",
       "description": "This session was interrupted when Kettu restarted to update, so Kettu continued it automatically."
@@ -656,6 +660,7 @@
     "closeSessionsFirst": "Close the sessions that use {{agent}} first",
     "stillRunning": "{{agent}} did not stop and is still running; try again once it has exited",
     "noLogout": "{{agent}} does not support signing out",
+    "noSubscription": "{{agent}} is not signed in to an account with a subscription",
     "agyLocalLogoutFailed": "Could not remove {{agent}}'s local sign-in files ({{detail}}). Your local credentials may still be on disk; resolve the file error and try signing out again.",
     "agyLocalLogoutFailedAfterRemote": "{{agent}} signed out remotely, but Kettu could not remove its local sign-in files ({{detail}}). Your local credentials may still be on disk; resolve the file error and try signing out again.",
     "agyLocalLogoutFailedWithRemote": "{{agent}} failed to sign out ({{remoteError}}) and Kettu could not remove its local sign-in files ({{detail}}). Your local credentials may still be on disk; resolve the file error and try signing out again.",
@@ -1079,6 +1084,7 @@
     }
   },
   "permission": {
+    "botGrantsChanged": "Access has changed. Review the updated card before confirming again.",
     "pluginAsks": "{{plugin}} wants you to confirm this first: {{reason}}",
     "allowOnce": "Allow once",
     "allowAlways": "Always allow {{changes}}",

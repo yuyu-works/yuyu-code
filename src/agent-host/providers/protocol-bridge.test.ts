@@ -30,6 +30,7 @@ import type { ScratchFolders } from '../scratch'
 import { SessionManager } from '../sessions'
 import type { SessionEvents } from '../sessions/deps'
 import { returnedFile, sessionsFile } from '../storage'
+import { providerAccess } from './access'
 import { AgentProviderManager } from './manager'
 
 class FakeBridgeHelper implements BridgeHelperProcess {
@@ -522,6 +523,8 @@ describe('SessionManager protocol bridge lifecycle and conversion error handling
       onSpawn: options?.onBridgeSpawn,
     })
     const backupKey = randomBytes(32)
+    let upstreamKey = 'sk-upstream-secret'
+    const listeners = new Set<() => void>()
     const agentProviders = new AgentProviderManager({
       agents: {
         harnessOf: (id) => (id === 'claude-code' || id === 'codex' ? (id as HarnessId) : null),
@@ -543,7 +546,15 @@ describe('SessionManager protocol bridge lifecycle and conversion error handling
         listProviders: async () => providers,
         getProvider: async (id) => providers.find((p) => p.id === id) ?? null,
         listPresets: async () => [],
-        readProviderKey: async () => 'sk-upstream-secret',
+        readProviderKey: async () => upstreamKey,
+        accessOf: (id, protocol) => {
+          const provider = providers.find((p) => p.id === id)
+          return provider ? providerAccess(provider, protocol, upstreamKey).print : null
+        },
+        onProvidersChanged: (listener) => {
+          listeners.add(listener)
+          return () => listeners.delete(listener)
+        },
         importProvider: async () => chatProvider,
       },
       backups: new SealedConfigBackups({
@@ -675,6 +686,10 @@ describe('SessionManager protocol bridge lifecycle and conversion error handling
       sessionAttachHistory,
       authRequired,
       closeSession: connection.closeSession as ReturnType<typeof vi.fn>,
+      setKey: (key: string) => {
+        upstreamKey = key
+        for (const listener of listeners) listener()
+      },
     }
   }
 
@@ -912,6 +927,39 @@ describe('SessionManager protocol bridge lifecycle and conversion error handling
       })
     })
     expect(h.authRequired).not.toHaveBeenCalled()
+  })
+
+  it('gives a converted session a lease with the new key of its provider for its next message', async () => {
+    const h = await createSessionHarness({ agentId: 'codex' })
+    const { id } = await h.sessions.create({
+      agentId: 'codex',
+      projectPath: h.repoDir,
+      provider: { providerId: 'deepseek-chat', model: 'deepseek-chat' },
+    })
+    await vi.waitFor(() => expect(h.sessions.summary(id).status).toBe('ready'))
+    const ask = async (text: string) => {
+      await h.sessions.queue(id, [{ type: 'text', text }], 'win-1')
+      await vi.waitFor(() => expect(h.sessions.summary(id).status).toBe('ready'))
+    }
+    const { written } = h.helpers[0]!
+    /** The keys the session itself reached the provider with, each through a lease of its own. */
+    const attached = () =>
+      h.sessionAttachHistory.map(({ kind, opts }) => {
+        const { token } = opts.providerLaunch!.bridgeLease!
+        const lease = written.find((sent) => sent.type === 'lease_set' && sent.token === token)
+        return [kind, lease?.type === 'lease_set' && lease.apiKey]
+      })
+    await ask('first')
+    expect(attached()).toEqual([['new', 'sk-upstream-secret']])
+
+    const { token } = h.sessionAttachHistory[0]!.opts.providerLaunch!.bridgeLease!
+    h.setKey('sk-changed-secret')
+    await vi.waitFor(() => expect(written).toContainEqual({ type: 'lease_delete', token }))
+    await ask('second')
+    expect(attached()).toEqual([
+      ['new', 'sk-upstream-secret'],
+      ['resume', 'sk-changed-secret'],
+    ])
   })
 
   it('refreshes an active session onto the new bridge origin after an unavoidable EADDRINUSE fallback', async () => {

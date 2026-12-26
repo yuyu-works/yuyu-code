@@ -1,6 +1,61 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Update on your computer.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请到电脑上更新。"
+          }
+        }
+      }
+    },
+    "Default send-back limit": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认最多退回次数"
+          }
+        }
+      }
+    },
+    "This phone is not paired with that computer.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台手机还没连上那台电脑。"
+          }
+        }
+      }
+    },
+    "Removed from the sidebar": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已从侧边栏移除"
+          }
+        }
+      }
+    },
+    "Project removal declined": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已拒绝移除项目"
+          }
+        }
+      }
+    },
     "A terminal opens in a project’s folder, and %@ has no project to use.": {
       "extractionState": "manual",
       "localizations": {
@@ -854,6 +909,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "API Key 已加密保存并打码显示"
+          }
+        }
+      }
+    },
+    "About this session: ": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关于本会话："
+          }
+        }
+      }
+    },
+    "About “%@”: ": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关于“%@”："
           }
         }
       }
@@ -3576,6 +3653,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "设备指纹"
+          }
+        }
+      }
+    },
+    "Device limit reached (%lld of %lld devices used). Remove an unused device to add this computer.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设备数量已达上限（已使用 %1$lld/%2$lld 台）。请先移除一台不用的设备，再添加这台电脑。"
           }
         }
       }

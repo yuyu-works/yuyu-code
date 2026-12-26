@@ -1,6 +1,28 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Remove projects from the sidebar?": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从侧边栏移除项目？"
+          }
+        }
+      }
+    },
+    "Files on disk and session history will be kept. Review on the computer.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不会删除磁盘上的文件或会话记录。请到电脑上处理。"
+          }
+        }
+      }
+    },
     "ssh.serverLabel": {
       "extractionState": "manual",
       "localizations": {
@@ -354,7 +376,18 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "现在的账号套餐不能使用云同步。"
+            "value": "当前账号不支持云同步。"
+          }
+        }
+      }
+    },
+    "The download didn't finish. Please try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没下完，请再试一次。"
           }
         }
       }

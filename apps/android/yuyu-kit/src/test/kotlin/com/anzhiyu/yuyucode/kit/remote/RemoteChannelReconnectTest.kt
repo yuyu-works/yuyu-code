@@ -112,11 +112,13 @@ class RemoteChannelReconnectTest {
     internal suspend fun acceptHostHandshake(
         serverTransport: Transport,
         hostKey: NoiseKeyPair,
+        psk: ByteArray? = null,
     ): NoiseChannel {
         val hs = NoiseHandshake(
-            pattern = NoisePattern.IK,
+            pattern = if (psk == null) NoisePattern.IK else NoisePattern.IKpsk1,
             role = NoiseHandshake.Role.Responder { true },
             staticKey = hostKey,
+            psk = psk,
         )
         hs.readMessage(serverTransport.receive())
         serverTransport.send(hs.writeMessage())
@@ -127,6 +129,24 @@ class RemoteChannelReconnectTest {
         for (frame in channel.seal(NoiseChannel.Message.Json(payload))) {
             transport.send(frame)
         }
+    }
+
+    @Test
+    fun `padded answers belong to the oldest trial even after it was given up`() {
+        val pings = PaddedPings { true }
+        val old = CompletableDeferred<Unit>()
+        val next = CompletableDeferred<Unit>()
+        pings.ask(1) { old.complete(Unit) }
+        old.cancel()
+        pings.ask(1) { next.complete(Unit) }
+        assertFalse(pings.receive(jsonObj("type" to "pong", "pad" to 1)))
+        assertTrue(pings.receive(jsonObj("type" to "pong", "pad" to "x")))
+        assertFalse(next.isCompleted)
+        assertTrue(pings.receive(jsonObj("type" to "pong", "pad" to "y")))
+        assertTrue(next.isCompleted)
+        assertNull(behindOf(jsonObj("behind" to "20000")))
+        assertNull(behindOf(jsonObj("behind" to -1)))
+        assertEquals(20_000L, behindOf(jsonObj("behind" to 20_000)))
     }
 
     @Test

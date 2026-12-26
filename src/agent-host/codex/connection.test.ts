@@ -32,6 +32,7 @@ import {
   type SessionTarget,
   type SideTurnSteerHandle,
 } from '../connection'
+import { MappedDriveResolver } from '../mapped-paths'
 import { libraryServers, type OwnServer } from '../marketplace/servers'
 import { TextRing } from '../ring'
 import { newTurnScope, type MapperEffect } from '../session-updates'
@@ -984,6 +985,48 @@ describe('sessions', () => {
     expect(methods.indexOf('skills/extraRoots/set')).toBeLessThan(methods.indexOf('thread/start'))
   })
 
+  it.each([true, false])(
+    'rechecks the mapped drive on Codex skill reload (valid: %s)',
+    async (valid) => {
+      const { server, connection } = await connect()
+      server.on('skills/extraRoots/set', () => ({}))
+      server.on('thread/unsubscribe', () => ({}))
+      const cwd = 'Z:\\repo'
+      const canonicalCwd = '\\\\server\\share\\repo'
+      const { sessionId } = await connection.newSession(cwd, {
+        canonicalCwd,
+        projectTrusted: true,
+        skillRoots: ['/kettu/a'],
+      })
+      connection.register(sessionId, threadTarget().target)
+      let turns = 0
+      server.on('turn/start', () => {
+        const id = String(++turns)
+        queueMicrotask(() =>
+          server.notify('turn/completed', { threadId: sessionId, turn: turn(id, 'completed') }),
+        )
+        return { turn: turn(id, 'inProgress') }
+      })
+      await connection.prompt(sessionId, [{ type: 'text', text: 'one' }])
+      server.on('thread/start', () => threadResponse('other'))
+      await connection.newSession('/other', { skillRoots: ['/kettu/b'] })
+      const check = vi
+        .spyOn(MappedDriveResolver.prototype, 'verifyMapping')
+        .mockResolvedValue(valid)
+      try {
+        await connection.prompt(sessionId, [{ type: 'text', text: 'two' }])
+        expect(server.sent('thread/resume')[0]).toMatchObject({
+          threadId: sessionId,
+          cwd: valid ? cwd : canonicalCwd,
+          config: { projects: { [canonicalCwd]: { trust_level: 'trusted' } } },
+        })
+        expect(check).toHaveBeenCalledWith(expect.anything(), cwd, canonicalCwd)
+      } finally {
+        check.mockRestore()
+      }
+    },
+  )
+
   it('loads an open thread again before its next turn once another got skills it must not see', async () => {
     const { server, connection } = await connect()
     server.on('skills/extraRoots/set', () => ({}))
@@ -1675,6 +1718,47 @@ describe('sessions', () => {
     await connection.deleteSession('thread-3')
     expect(server.sent('thread/unsubscribe')).toEqual([{ threadId: 'thread-3' }])
     expect(server.sent('thread/delete')).toEqual([{ threadId: 'thread-3' }])
+  })
+
+  it('asks for the commands that outlived their turns', async () => {
+    const { server, connection } = await connect()
+    const asked = async (answer: unknown) => {
+      server.on('thread/backgroundTerminals/list', () => {
+        if (answer instanceof Error) throw answer
+        return { data: answer, nextCursor: null }
+      })
+      return connection.runsUntoldCommands('thread-3')
+    }
+    expect(await asked([])).toBe(false)
+    expect(server.sent('thread/backgroundTerminals/list')).toEqual([{ threadId: 'thread-3' }])
+    expect(await asked([{ processId: '7', command: 'pnpm dev' }])).toBe(true)
+    expect(await asked(new FakeRpcError(-32600, 'thread not found: thread-3'))).toBe(false)
+    expect(await asked(new FakeRpcError(-32601, 'method not found'))).toBe(false)
+    const failed = new FakeRpcError(-32603, 'internal error')
+    expect(await asked(failed)).toBe(false)
+  })
+
+  it('bounds a background command query to five seconds and stops it on cancellation', async () => {
+    const { server, connection } = await connect()
+    server.on('thread/backgroundTerminals/list', () => new Promise(() => {}))
+    vi.useFakeTimers()
+    try {
+      const done = vi.fn()
+      const query = connection.runsUntoldCommands('thread-3').then(done)
+      await vi.advanceTimersByTimeAsync(4999)
+      expect(done).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(done).toHaveBeenCalledWith(false)
+      await query
+      const stop = new AbortController()
+      const cancelled = connection.runsUntoldCommands('thread-3', stop.signal).then(done)
+      stop.abort()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(done).toHaveBeenCalledTimes(2)
+      await cancelled
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('propagates thread/delete errors, retries closing threads, and treats missing rollouts as idempotent (#6240)', async () => {
@@ -2642,6 +2726,36 @@ describe('approvals', () => {
       status: 'pending',
       description: 'Write a file',
     })
+  })
+
+  it('updates the approval directory even for an already started command', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession(os.tmpdir())
+    const t = threadTarget(() => ({ optionId: 'decline' }))
+    connection.register('thread-1', t.target)
+    const at = { threadId: 'thread-1', turnId: 'turn-1' }
+    const command = 'pnpm test'
+    const itemId = 'exec-cwd'
+    server.notify('item/started', {
+      ...at,
+      item: {
+        type: 'commandExecution',
+        id: itemId,
+        command,
+        cwd: '/other',
+        status: 'inProgress',
+        commandActions: [],
+        aggregatedOutput: null,
+        exitCode: null,
+      },
+    })
+    await server.request('item/commandExecution/requestApproval', {
+      ...at,
+      itemId,
+      command,
+      cwd: os.tmpdir(),
+    }).answer
+    expect(t.entry('t:exec-cwd')).toMatchObject({ rawInput: command, commandInput: null })
   })
 
   it('offers no rule Codex would keep for a command whose options can write', async () => {
@@ -4322,6 +4436,45 @@ describe('hidden sessions', () => {
 })
 
 describe('side questions', () => {
+  it.each([true, false])(
+    'rechecks the mapped drive on Codex side fork (valid: %s)',
+    async (valid) => {
+      const { server, connection } = await connect()
+      const cwd = 'Z:\\repo'
+      const canonicalCwd = '\\\\server\\share\\repo'
+      const { sessionId } = await connection.newSession(cwd, { canonicalCwd })
+      const check = vi
+        .spyOn(MappedDriveResolver.prototype, 'verifyMapping')
+        .mockResolvedValue(valid)
+      try {
+        const asking = connection.sideQuestion!(
+          sessionId,
+          { question: 'Why?', history: [], options: { projectTrusted: true } },
+          { text: () => {}, step: () => {} },
+          new AbortController().signal,
+        )
+        await until(() => server.sent('turn/start').length === 1)
+        const { threadId } = server.sent('turn/start')[0] as { threadId: string }
+        server.notify('item/completed', {
+          threadId,
+          turnId: 'turn-1',
+          item: { type: 'agentMessage', id: 'm', text: 'Because.', phase: null },
+        })
+        server.notify('turn/completed', { threadId, turn: turn('turn-1', 'completed') })
+        await asking
+        expect(server.sent('thread/fork')[0]).toMatchObject({
+          threadId: sessionId,
+          cwd: valid ? cwd : canonicalCwd,
+          sandbox: 'read-only',
+          config: { projects: { [canonicalCwd]: { trust_level: 'trusted' } } },
+        })
+        expect(check).toHaveBeenCalledWith(expect.anything(), cwd, canonicalCwd)
+      } finally {
+        check.mockRestore()
+      }
+    },
+  )
+
   it('forks the thread as it stands, read only, with its tools but none auto-allowed', async () => {
     const { server, connection } = await connect()
     const opened = await connection.newSession('/project')
@@ -8092,6 +8245,38 @@ describe('speed tiers (Fast and Ultrafast)', () => {
       modelProvider: 'openai',
       config: expect.objectContaining({ model_provider: 'openai' }),
     })
+  })
+
+  it('keeps Codex trust and sandbox roots on UNC for a mapped launch', async () => {
+    const { server, connection } = await connect()
+    const canonicalCwd = '\\\\server\\share\\repo'
+    const extra = '\\\\server\\share\\other'
+    const opened = await connection.newSession('Z:\\repo', {
+      canonicalCwd,
+      projectTrusted: true,
+      additionalDirectories: [extra],
+    })
+    const start = server.sent('thread/start')[0]!
+    expect(start).toMatchObject({
+      cwd: 'Z:\\repo',
+      config: {
+        projects: {
+          [canonicalCwd]: { trust_level: 'trusted' },
+          [extra]: { trust_level: 'trusted' },
+        },
+      },
+    })
+    expect(JSON.stringify(start.config)).not.toContain('Z:')
+    const prompt = connection.prompt(opened.sessionId, [{ type: 'text', text: 'edit' }])
+    await until(() => server.sent('turn/start').length === 1)
+    expect(server.sent('turn/start')[0]).toMatchObject({
+      sandboxPolicy: { type: 'workspaceWrite', writableRoots: [extra] },
+    })
+    server.notify('turn/completed', {
+      threadId: opened.sessionId,
+      turn: turn('turn-1', 'completed'),
+    })
+    await prompt
   })
 
   it('passes additionalDirectories to writableRoots and trust while keeping read-only and full-access intact', async () => {

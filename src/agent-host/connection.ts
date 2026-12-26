@@ -109,6 +109,17 @@ export class UnsupportedQuestionError extends Error {
   }
 }
 
+/** Only the grant target may be used to remember a Bot approval. Never forward its raw input. */
+export function permissionToolIdentity(
+  request: PermissionRequest,
+  grant: PendingPermission['mcpTool'] | null,
+): Pick<PendingPermission, 'displayMcpTool' | 'mcpTool'> {
+  if (grant) return { mcpTool: { server: grant.server, tool: grant.tool } }
+  if (!request.mcpTool) return {}
+  const { server, tool } = request.mcpTool
+  return server.trim() && tool.trim() ? { displayMcpTool: { server, tool } } : {}
+}
+
 /** An answer that picks an option, which is all a request without questions or a form gets. */
 export type OptionAnswer = { optionId: string; note?: string } | 'cancelled'
 
@@ -823,7 +834,9 @@ export interface SessionOptions {
   workspace?: string
   /** Bot main conversation context block (role, memory, authorized targets, active work). */
   botContext?: string
-  /** Extra authorized directories outside `cwd` granted to this session. */
+  /** Canonical session directory when `cwd` uses a Windows mapped drive letter, for permission checks. */
+  canonicalCwd?: string
+  /** Canonical roots granted to the session, never their mapped launch aliases. */
   additionalDirectories?: readonly string[]
   /** Remote session ID carried by a Tier B imported session (for example ZCode `zcodeSid`). */
   importedRemoteSessionId?: string
@@ -1006,6 +1019,11 @@ export interface AgentConnection {
    * that outlives its turn.
    */
   mayRunUntoldSubagents?(sessionId: string): boolean
+  /**
+   * Whether commands of the session's earlier turns still run, which end with the session. Only on
+   * an agent that has to be asked; the host hears from the others as such work starts and ends.
+   */
+  runsUntoldCommands?(sessionId: string, signal?: AbortSignal): Promise<boolean>
   /**
    * Explicitly reports whether this live connection supports native `/compact` (false overrides
    * version-based assumptions when a runtime rejects the underlying RPC method).

@@ -485,6 +485,8 @@ export interface BotSessionBridge {
   botWorktreeOf?(botId: string, sessionId: string): { path: string; dir: string } | null
   /** The origin that work a session sends out now gets; undefined when unknown. */
   workOrigin?(sessionId: string): TurnOrigin | undefined
+  /** The same by its last turn alone, whatever else reached it before. */
+  turnWorkOrigin?(sessionId: string): TurnOrigin | undefined
   /** What a Bot's work session has received so far; undefined when unknown. */
   workReceived?(sessionId: string): TurnOrigin | undefined
   /**
@@ -819,9 +821,11 @@ export type BotTargetAccessCardDraft = Pick<
   | 'requestedProjectPath'
   | 'requestedProjectName'
   | 'requestedFolder'
+  | 'grantsChecked'
   | 'registerProjectOnly'
   | 'unregisterProjectOnly'
   | 'existingFolderGrantLevel'
+  | 'existingComputerGrantLevel'
   | 'availableProjects'
   | 'existingProjects'
   | 'reason'

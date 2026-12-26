@@ -445,27 +445,6 @@
   flex: none;
 }
 
-.pf-dot {
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  flex: none;
-  background: var(--thread-faint);
-}
-
-.pf-dot[data-tone='ok'] {
-  background: var(--success);
-}
-
-.pf-dot[data-tone='warn'] {
-  background: var(--attention);
-}
-
-.pf-dot[data-tone='bad'] {
-  background: var(--danger);
-}
-
 /* Needs-you card */
 .pf-need {
   display: flex;

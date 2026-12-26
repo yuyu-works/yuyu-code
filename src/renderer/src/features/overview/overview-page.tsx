@@ -6,6 +6,7 @@
 // - View 2 (`panorama`): 1040px pulse cards, live work, 24h read-only delivery wall, Bots & upcoming routines
 // - View 3 (`done`): 820px natural-day grouped audit trail with one-click Reopen
 
+import { Badge } from '@renderer/components/ui/badge'
 import {
   useCallback,
   useEffect,
@@ -35,6 +36,7 @@ import {
   type AgentInboxItem,
 } from '@shared/agent-inbox'
 import type { BotDeliveryAction } from '@shared/bot-delivery'
+import { markHidden } from '@shared/hidden-text'
 import type { BotRequest } from '@shared/bots'
 import { decisionOptionHeading } from '@shared/decision'
 import {
@@ -68,6 +70,7 @@ import {
 import {
   createImeCompositionGuard,
   isImeComposingKeyEvent,
+  isRepeatedApprovalEnter,
   resolveOverviewBlockingCardCaptureKey,
 } from '@shared/ime-guard'
 import {
@@ -111,14 +114,12 @@ import { SHEET_HEAD } from '@renderer/features/shell/sheet'
 import { CaptionSpace, CornerControlsSpace } from '@renderer/features/shell/top-bar'
 import { eventOriginTarget } from '@renderer/lib/affect-popover'
 import { basename, longAgo } from '@renderer/lib/format'
+import { ANSWER_PAUSE_MS } from '@renderer/lib/answer-pause'
 import { errorMessage, host } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
 import { pageGlide } from '@renderer/lib/row-glide'
 import { isMod } from '@renderer/lib/platform'
-import {
-  queryProtectedEntryControl,
-  queryProtectedOverlayLayers,
-} from '@renderer/lib/protected-surface'
+import { queryProtectedControlInContainer } from '@renderer/lib/protected-surface'
 import { localizeAutoFailedInboxItem } from '@renderer/lib/turn-failure'
 import { useNow } from '@renderer/lib/use-now'
 import { pageIcon } from '@renderer/features/sidebar/sidebar-pages'
@@ -179,6 +180,16 @@ import {
   type ReviewFilterKind,
 } from './use-overview'
 import './overview.css'
+import {
+  botDeliveryKey,
+  categoryOfBlocking,
+  categoryOfMessage,
+  hasBlockingPopup,
+  isTypingTarget,
+  messageKey,
+  showNoteDeliveryFailure,
+} from './overview-page-helpers'
+import './overview-approvals.css'
 
 const glideQueue = pageGlide('.k-ov-q-row', '[data-selected], [data-checked]')
 
@@ -235,69 +246,6 @@ interface MessageSentHold {
   answer: AgentInboxAnswer
   feedback: HomeMessageSentFeedback
   nextKey: string | null
-}
-
-function isTypingTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false
-  if (target.isContentEditable) return true
-  const tag = target.tagName
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true
-  return target.closest('[role="textbox"], [role="combobox"]') !== null
-}
-
-const BLOCKING_POPUP_SELECTOR =
-  '[role="dialog"]:not(.ui-prc__card), [role="alertdialog"], [role="menu"], [data-slot="command-dialog"]'
-
-function hasBlockingPopup(): boolean {
-  return (
-    document.querySelector(BLOCKING_POPUP_SELECTOR) !== null ||
-    queryProtectedOverlayLayers(BLOCKING_POPUP_SELECTOR).length > 0
-  )
-}
-
-function messageKey(id: string): string {
-  return `msg:${id}`
-}
-
-function botDeliveryKey(id: string): string {
-  return `bot-delivery:${id}`
-}
-
-function categoryOfBlocking(item: InboxRequestItem): ReviewCategory {
-  if (item.requestKind === 'permission' || item.requestKind === 'access') return 'permission'
-  return 'plan'
-}
-
-function categoryOfMessage(item: AgentInboxItem): ReviewCategory {
-  if (item.kind === 'failed') return 'failure'
-  if (item.options && item.options.length > 0) return 'plan'
-  return 'delivery'
-}
-
-function showNoteDeliveryFailure(
-  error: unknown,
-  retryNote: (() => Promise<void>) | null,
-  failureTitle: string,
-  retryLabel: string,
-  successTitle: string,
-): void {
-  const action = retryNote
-    ? {
-        label: retryLabel,
-        onClick: () => {
-          void retryNote().then(
-            () => toast(successTitle, undefined, { tone: 'success' }),
-            (nextError) =>
-              showNoteDeliveryFailure(nextError, retryNote, failureTitle, retryLabel, successTitle),
-          )
-        },
-      }
-    : undefined
-  toast(failureTitle, action, {
-    tone: 'warning',
-    description: errorMessage(error),
-    duration: Infinity,
-  })
 }
 
 interface ActedBlockingItem {
@@ -408,6 +356,7 @@ export default function OverviewPage() {
   const [narrowView, setNarrowView] = useState<'list' | 'detail'>('list')
   const [enlargedDecisionIme] = useState(createImeCompositionGuard)
 
+  const batchReviewPauseUntilRef = useRef(0)
   const rootRef = useRef<HTMLDivElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   // A ref rather than an effect: the list mounts only once the items load and the tab shows.
@@ -1151,9 +1100,14 @@ export default function OverviewPage() {
       setBatchKeys([])
       setBatchError(null)
       setPicked('review', key)
-      if (narrow) setNarrowView('detail')
+      if (narrow) {
+        if (narrowView === 'list') {
+          batchReviewPauseUntilRef.current = performance.now() + ANSWER_PAUSE_MS
+        }
+        setNarrowView('detail')
+      }
     },
-    [clearBlockingHold, clearMessageSentHold, setPicked, narrow],
+    [clearBlockingHold, clearMessageSentHold, setPicked, narrow, narrowView],
   )
 
   const scrollRowIntoView = useCallback((key: string) => {
@@ -1643,13 +1597,21 @@ export default function OverviewPage() {
   }, [clearBlockingHold, pickedBatchItems.length, safePermissions])
 
   const clearBatch = useCallback(() => {
+    batchReviewPauseUntilRef.current = 0
     setBatchKeys([])
     setBatchError(null)
+    setNarrowView('list')
+  }, [])
+
+  const openNarrowBatchReview = useCallback(() => {
+    batchReviewPauseUntilRef.current = performance.now() + ANSWER_PAUSE_MS
+    setNarrowView('detail')
   }, [])
 
   const handleBatchRespond = useCallback(
     async (decision: 'allow' | 'deny') => {
       if (batchBusy || pickedBatchItems.length === 0) return
+      if (decision === 'allow' && performance.now() < batchReviewPauseUntilRef.current) return
       setBatchBusy(true)
       setBatchError(null)
       const targets = [...pickedBatchItems]
@@ -1869,6 +1831,10 @@ export default function OverviewPage() {
         return
       }
       if (hasBlockingPopup()) return
+      if (event.repeat && tab === 'review' && isRepeatedApprovalEnter(event)) {
+        event.preventDefault()
+        return
+      }
 
       const target = eventOriginTarget(event) as HTMLElement | null
       const typing = isTypingTarget(target)
@@ -1899,6 +1865,10 @@ export default function OverviewPage() {
         isSentAnimation: messageSentHold !== null,
       })
       if (!action) return
+      if (event.repeat && action.type !== 'move') {
+        event.preventDefault()
+        return
+      }
       if (stagePause.dropsKey(action, event)) {
         event.preventDefault()
         return
@@ -1992,15 +1962,12 @@ export default function OverviewPage() {
           }
           const denySel =
             '[data-ov-secondary]:not(:disabled), .ui-prc__btn--deny:not(:disabled), .ui-apc__btn--deny:not(:disabled), .ui-apc__deny:not(:disabled)'
-          const entryId =
-            selectedReview?.kind === 'blocking' && selectedReview.item.source === 'entry'
-              ? selectedReview.item.entryId
-              : null
           const deny =
             detailRef.current?.querySelector<HTMLButtonElement>(denySel) ??
-            (entryId
-              ? (queryProtectedEntryControl(entryId, denySel) as HTMLButtonElement | null)
-              : null)
+            (queryProtectedControlInContainer(
+              detailRef.current,
+              denySel,
+            ) as HTMLButtonElement | null)
           if (deny) {
             event.preventDefault()
             if (
@@ -2017,7 +1984,24 @@ export default function OverviewPage() {
         case 'primary': {
           if (picking) {
             event.preventDefault()
+            if (narrow && narrowView === 'list') {
+              openNarrowBatchReview()
+              return
+            }
+            if (performance.now() < batchReviewPauseUntilRef.current) return
             void handleBatchRespond('allow')
+            return
+          }
+          if (narrow && narrowView === 'list') {
+            event.preventDefault()
+            if (selectedReview) {
+              batchReviewPauseUntilRef.current = performance.now() + ANSWER_PAUSE_MS
+              setNarrowView('detail')
+            }
+            return
+          }
+          if (performance.now() < batchReviewPauseUntilRef.current) {
+            event.preventDefault()
             return
           }
           if (selectedReview?.kind === 'message') {
@@ -2026,24 +2010,30 @@ export default function OverviewPage() {
             return
           }
           const primarySel =
-            '[data-ov-primary]:not(:disabled), .ui-prc__btn--primary:not(:disabled), .ui-apc__btn--primary:not(:disabled), .ui-xcc__action:not(:disabled), .ks-dec__btn--primary:not(:disabled)'
-          const entryId =
-            selectedReview?.kind === 'blocking' && selectedReview.item.source === 'entry'
-              ? selectedReview.item.entryId
-              : null
+            '[data-ov-primary]:not(:disabled), .ui-prc__btn--primary:not(:disabled), .ui-apc__btn--primary:not(:disabled), .ui-xcc__action:not(:disabled), .ks-dec__btn--primary:not(:disabled), [data-answer-enter]:not(:disabled)'
           const primary =
             detailRef.current?.querySelector<HTMLButtonElement>(primarySel) ??
-            (entryId
-              ? (queryProtectedEntryControl(entryId, primarySel) as HTMLButtonElement | null)
-              : null)
+            (queryProtectedControlInContainer(
+              detailRef.current,
+              primarySel,
+            ) as HTMLButtonElement | null)
           if (primary) {
+            if (!isMod(event) && primary.getAttribute('data-confirm-key') === 'mod-enter') {
+              return
+            }
             event.preventDefault()
             if (
+              !primary.matches('[data-ov-primary]') &&
               selectedReview?.kind === 'blocking' &&
               (selectedReview.item.source === 'entry' ||
                 selectedReview.item.source === 'suggestion')
             ) {
-              markActed(selectedReview.item, 'allowed')
+              markActed(
+                selectedReview.item,
+                primary.matches('.ui-prc__btn--deny, .ui-apc__btn--deny, .ui-apc__deny')
+                  ? 'denied'
+                  : 'allowed',
+              )
             }
             primary.click()
           }
@@ -2079,6 +2069,7 @@ export default function OverviewPage() {
     updateDraft,
     finishMessageAction,
     markActed,
+    openNarrowBatchReview,
     handleBatchRespond,
     sendMessageAnswer,
     stagePause,
@@ -2307,9 +2298,9 @@ export default function OverviewPage() {
                   ? bot.name
                   : agentName(req.agentId, req.agentHostId)
             }
-            sessionTitle={req.subtitleSession}
-            branch={branch}
-            hostLabel={remoteHost}
+            sessionTitle={markHidden(req.subtitleSession)}
+            branch={branch ? markHidden(branch) : null}
+            hostLabel={remoteHost ? markHidden(remoteHost) : null}
             timeText={longAgo(req.askedAt, now)}
             openLabel={isTask ? t('workbench.stage.openTask') : t('workbench.stage.openSession')}
             onOpen={openSelectedOrigin}
@@ -2326,7 +2317,7 @@ export default function OverviewPage() {
             tabIndex={-1}
             dir="auto"
           >
-            {req.title}
+            {markHidden(req.title)}
           </h2>
         </>
       )
@@ -2351,9 +2342,9 @@ export default function OverviewPage() {
               />
             }
             agentLabel={bot?.name ?? t('source.bot')}
-            sessionTitle={req.projectName}
-            branch={req.branch}
-            hostLabel={remoteHost}
+            sessionTitle={markHidden(req.projectName)}
+            branch={req.branch ? markHidden(req.branch) : null}
+            hostLabel={remoteHost ? markHidden(remoteHost) : null}
             timeText={longAgo(entry.askedAt, now)}
             openLabel={
               req.sessionId ? t('workbench.stage.openSession') : t('workbench.stage.openBot')
@@ -2651,6 +2642,7 @@ export default function OverviewPage() {
                               item={entry.item}
                               selected={!picking && entry.key === activeKey}
                               checked={batchSet.has(entry.key)}
+                              picking={picking}
                               sending={answeredHold?.key === entry.key}
                               tagLabel={tag.label}
                               tagTone={tag.tone}
@@ -2686,6 +2678,7 @@ export default function OverviewPage() {
                                   rowKey={entry.key}
                                   request={entry.request}
                                   selected={!picking && entry.key === activeKey}
+                                  picking={picking}
                                   remoteHost={remoteHost}
                                   now={now}
                                   onSelect={selectRow}
@@ -2698,6 +2691,7 @@ export default function OverviewPage() {
                                   key={entry.key}
                                   item={entry.item}
                                   selected={!picking && entry.key === activeKey}
+                                  picking={picking}
                                   remoteHost={remoteHost}
                                   now={now}
                                   onSelect={selectRow}
@@ -2713,6 +2707,7 @@ export default function OverviewPage() {
                                 msg={entry.item}
                                 msgHostId={entry.hostId}
                                 selected={!picking && entry.key === activeKey}
+                                picking={picking}
                                 sending={messageSentHold?.key === entry.key}
                                 tagLabel={tag.label}
                                 tagTone={tag.tone}
@@ -2749,6 +2744,7 @@ export default function OverviewPage() {
                                 msg={entry.item}
                                 msgHostId={entry.hostId}
                                 selected={!picking && entry.key === activeKey}
+                                picking={picking}
                                 sending={messageSentHold?.key === entry.key}
                                 tagLabel={tag.label}
                                 tagTone={tag.tone}
@@ -2777,9 +2773,21 @@ export default function OverviewPage() {
                     <span>
                       {t('workbench.queue.batchSelected', { count: pickedBatchItems.length })}
                     </span>
-                    <Button variant="ghost" size="xs" onClick={clearBatch}>
-                      {t('inbox.batch.clearSelection')}
-                    </Button>
+                    <div className="k-ov-queue-batch__acts">
+                      {narrow && (
+                        <Button
+                          variant="default"
+                          size="xs"
+                          className="shrink-0"
+                          onClick={openNarrowBatchReview}
+                        >
+                          {t('workbench.queue.batchReview')}
+                        </Button>
+                      )}
+                      <Button variant="ghost" size="xs" className="shrink-0" onClick={clearBatch}>
+                        {t('inbox.batch.clearSelection')}
+                      </Button>
+                    </div>
                   </div>
                 )}
 
@@ -2789,16 +2797,13 @@ export default function OverviewPage() {
                   className="k-ov-queue-footer"
                   onClick={() => setTab('panorama', true)}
                 >
-                  <span className="k-ov-queue-footer__left">
-                    {liveJobs.length > 0 && (
-                      <span className="k-ov-dot" data-tone="running" aria-hidden="true" />
-                    )}
-                    <span>
-                      {liveJobs.length > 0
-                        ? t('workbench.queue.runningFooter', { count: liveJobs.length })
-                        : t('workbench.queue.quietFooter')}
-                    </span>
-                  </span>
+                  {liveJobs.length > 0 ? (
+                    <Badge variant="info">
+                      {t('workbench.queue.runningFooter', { count: liveJobs.length })}
+                    </Badge>
+                  ) : (
+                    <span>{t('workbench.queue.quietFooter')}</span>
+                  )}
                   <Icon icon={ArrowRight01Icon} size={14} />
                 </button>
               </aside>
@@ -2886,7 +2891,10 @@ export default function OverviewPage() {
                     allBlocking={blockingList}
                     busy={batchBusy}
                     error={batchError}
-                    onRemove={toggleBatchKey}
+                    onRemove={(key) => {
+                      if (pickedBatchItems.length <= 1) setNarrowView('list')
+                      toggleBatchKey(key)
+                    }}
                     onClear={clearBatch}
                     onRespond={(decision) => void handleBatchRespond(decision)}
                   />

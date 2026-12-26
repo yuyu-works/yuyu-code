@@ -109,7 +109,9 @@ struct PluginHeldBanner: View {
   @Binding var sheet: MarketSheet?
 
   var body: some View {
-    if let held = plugin.held {
+    if plugin.held?.requiresDesktopUpdate == true {
+      Section { MarketNote(text: Text(verbatim: yuyuText("Update on your computer."))) }
+    } else if let held = plugin.held {
       Section {
         Banner(tone: .warn, icon: .alert) {
           VStack(alignment: .leading, spacing: 8) {
@@ -235,7 +237,7 @@ struct YuyuPluginPage: View {
         kind: plugin.development ? String(localized: "Plugin in development") : String(localized: "Plugin"),
         publisher: publisher, about: contents.shownDescription(locale: WorkflowLocale.code)
       ) {
-        if plugin.held != nil {
+        if plugin.held?.requiresDesktopUpdate == false {
           MarketHeroButton(title: Text("Review update")) {
             open = MarketOpen(model: model, sheet: .pluginUpdate(plugin.id))
           }

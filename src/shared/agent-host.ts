@@ -145,6 +145,7 @@ import type { ProxyHealthStatus, ProxyTestParams, ProxyTestResult } from './prox
 import type { SkillTerminalRow } from './skill-terminal'
 // The contract between the renderer and the agent host, over the agent host port.
 
+import type { AgentSubscription, SubscriptionChange } from './agent-subscription'
 import type { CodebuddyShellOverride, CodebuddySite, PromptCacheTtl } from './agents'
 import type { CompactUnit } from './auto-compact'
 import type {
@@ -1184,6 +1185,11 @@ export interface AgentStatus {
   authMethods: AgentAuthMethod[]
   canLogout: boolean
   account: AgentAccount | null // what the agent reports through `_auth/status_update`
+  /**
+   * When the account's subscription renews or ends, and whether it has stopped; absent for an agent
+   * on no such account and on older hosts. A host that sends it takes `agents.setSubscription`.
+   */
+  subscription?: AgentSubscription
   providers?: AgentProvider[]
   providersError?: string | null
   /**
@@ -2647,6 +2653,9 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
     params: { agentId: AgentId; force?: boolean; afterSignIn?: boolean }
     result: void
   }
+  // Sets the day (`YYYY-MM-DD`) the account's subscription ends and whether it renews by itself,
+  // each as the user says; null goes back to what is known without them.
+  'agents.setSubscription': { params: { agentId: AgentId } & SubscriptionChange; result: void }
   'agents.listSessions': {
     params: { agentId: AgentId; projectPath: string; cursor?: string; allFolders?: boolean }
     result: { sessions: ImportableSession[]; nextCursor: string | null }
@@ -3065,7 +3074,10 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   'projects.checkFolder': { params: { path: string; to: string }; result: ProjectFolderCheck }
   // Gives the project the folder `to`: waits for the work on this host to end, taking no new work,
   // then starts the host again with everything moved, or with everything as it was.
-  'projects.changeFolder': { params: { path: string; to: string }; result: ProjectFolderChange }
+  'projects.changeFolder': {
+    params: { path: string; to: string; mappedPath?: string }
+    result: ProjectFolderChange
+  }
   // The change under way on this host and how the last one ended.
   'projects.folderChange': { params: void; result: ProjectFolderChange }
   // Stops the wait; `cancelled` is false once the change is being made.
@@ -5711,6 +5723,7 @@ export const HOST_METHODS = [
   'agents.codebuddySettings',
   'agents.setCodebuddySite',
   'agents.refreshAccount',
+  'agents.setSubscription',
   'agents.listSessions',
   'agents.options',
   'agents.pinModel',

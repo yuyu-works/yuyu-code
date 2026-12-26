@@ -5,10 +5,6 @@
 :is(.kettu-settings, .kettu-sd) .k-dot[data-tone='new'] {
   background: var(--accent);
 }
-:is(.kettu-settings, .kettu-sd) .ui-sg-label small > .k-dot {
-  display: inline-block;
-  margin: 0 6px 1px 0;
-}
 :is(.kettu-settings, .kettu-sd) .ui-ss-badge.k-badge-error {
   display: inline-flex;
   align-items: center;
