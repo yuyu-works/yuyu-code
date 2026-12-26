@@ -17326,6 +17326,27 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         },
       )
 
+      it('keeps a new chat when a later list overtakes older updates (#1173)', async () => {
+        const page = await openBotPage()
+        const made = botAt(5_000, [MAIN, SIDE, BLANK])
+        hostAtMock.mockResolvedValueOnce({ chatId: BLANK.id, bot: made })
+        await page.bots().newChat(BOT_KEY)
+        hostAtMock.mockResolvedValueOnce(listOf(made))
+        expect(await page.bots().load(HOST_B)).toEqual({ ok: true })
+
+        for (const at of [3_500, 4_000, 5_000]) {
+          page.push(botAt(at, [MAIN, SIDE]))
+          expect(page.shown().id).toBe(BLANK.id)
+          expect(page.openIds()).toEqual(['main', 'side', 'blank'])
+        }
+        page.push(botAt(6_000, [MAIN, SIDE]))
+        expect(page.shown().id).toBe(MAIN.id)
+        expect(page.openIds()).toEqual(['main', 'side'])
+        // The stream has caught up, even if the host's clock now goes back.
+        page.push(botAt(1_500, [MAIN]))
+        expect(page.openIds()).toEqual(['main'])
+      })
+
       it('stays on the blank chat its computer reuses for the click', async () => {
         const page = await openBotPage()
         // Made on another device, so its update still waits behind the older ones.
@@ -17499,6 +17520,63 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         page.push(botAt(2_600, [MAIN, later]))
         expect(page.openIds()).toEqual(['main', 'later'])
       })
+
+      it.each(['session', 'split', 'project', 'overview'] as const)(
+        'keeps the %s opened while New session waits for a Bot chat (#1153)',
+        async (away) => {
+          const page = await openBotPage()
+          const view = await import('./view')
+          const drafts = await import('@renderer/features/session/composer/drafts')
+          const { startNewSessionBotChat } =
+            await import('@renderer/features/session/new-session/send-bot-chat')
+          view.openNewSession('/repo', 'codex')
+          view.chooseNewSessionBot(BOT_KEY)
+          const paneId = away === 'session' ? null : view.newSessionAt()
+          const draftKey = drafts.newSessionDraftId({ botId: BOT_KEY })
+          const text = 'Check the build'
+          drafts.writeDraft(draftKey, text)
+          drafts.flushDraft(draftKey)
+          const made = deferred<{ chatId: string; bot: BotView }>()
+          hostAtMock.mockReturnValueOnce(made.promise)
+          const sending = startNewSessionBotChat({ botId: BOT_KEY, draftKey, paneId })
+
+          if (away === 'session') view.openSession('other', '/repo')
+          if (away === 'split') {
+            view.openInSplit(
+              { kind: 'session', sessionId: 'other', projectPath: '/repo' },
+              'right',
+              { width: 1200, height: 800 },
+            )
+          }
+          if (away === 'project') view.chooseNewSessionProject('/other')
+          if (away === 'overview') view.openOverview()
+          const { main, projectPath } = view.useViewStore.getState()
+          made.resolve({ chatId: BLANK.id, bot: botAt(5_000, [MAIN, SIDE, BLANK]) })
+          if (away === 'overview') {
+            hostAtMock.mockRejectedValueOnce(new Error('Not connected'))
+            await expect(sending).rejects.toThrow('Not connected')
+            expect(page.typed()).toBe(text)
+            expect(toastMock).toHaveBeenCalledWith('Not connected', undefined, { tone: 'warning' })
+          } else {
+            const sent = { ...BLANK, sessionId: 'sess-new', title: text, updatedAt: 6_000 }
+            hostAtMock.mockResolvedValueOnce({
+              sessionId: sent.sessionId,
+              bot: botAt(6_000, [MAIN, SIDE, sent]),
+            })
+            await sending
+            expect(page.shown().sessionId).toBe(sent.sessionId)
+          }
+          expect(hostAtMock).toHaveBeenCalledWith(
+            HOST_B,
+            'bots.sendChat',
+            expect.objectContaining({ chatId: BLANK.id, text }),
+          )
+          expect(drafts.readDraft(draftKey)).toBe('')
+          expect(page.shown().id).toBe(BLANK.id)
+          expect(view.useViewStore.getState().main).toEqual(main)
+          expect(view.useViewStore.getState().projectPath).toBe(projectPath)
+        },
+      )
 
       describe('while a new chat is on its way', () => {
         const OVERVIEW = { kind: 'overview' }

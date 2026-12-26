@@ -158,6 +158,7 @@ struct FilePreview: View {
           self.fileSize = written.size
           Task { await rerender(text: savedText, size: written.size) }
         }
+        .progressViewStyle(.dots)
       }
       .failureAlert($downloadError)
       .navigationDestination(isPresented: $showingChanges) {
