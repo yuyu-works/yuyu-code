@@ -525,6 +525,41 @@ test('reconnecting never sends a storage cleanup or an import batch again', asyn
   assert.deepEqual(await Promise.all(writes), ['Request cancelled', 'Request cancelled']);
 });
 
+test('app lock blocks extension undo at enqueue and behind an upload until a new tap', async t => {
+  const { link, rounds } = await fixture(t, () => ({ features: ['bytes'] }));
+  const peer = rounds[0];
+  const blocked = Promise.withResolvers();
+  t.after(blocked.resolve);
+  peer.onMessage = message => {
+    if (message.kind === 'bytes') return blocked.promise;
+    if (message.value?.type === 'request') return peer.send({ type: 'response', id: message.value.id, result: null });
+  };
+  let locked = false;
+  let queued = 0;
+  const client = new HostSessions('mac', 'Mac', (...args) => {
+    queued++;
+    return link.send(...args);
+  }, () => {});
+  t.after(() => client.close());
+  client.isAppLocked = () => locked;
+  link.callbacks.onReceive = raw => client.receive(JSON.parse(raw));
+  const undo = () => client.call(client.wire.undoExtensionChange('session', 'entry'), undefined, () => true);
+  const upload = link.send(attachment(500), Uint8Array.of(1));
+  await until(() => peer.wireMessages.some(m => m.kind === 'bytes'));
+  const pending = undo().catch(error => error.message);
+  assert.equal(queued, 1);
+  locked = true;
+  blocked.resolve();
+  await upload;
+  assert.equal(await pending, 'Request cancelled');
+  await assert.rejects(undo(), /Unlock the app|请先解锁应用/);
+  assert.equal(queued, 1);
+  locked = false;
+  assert.deepEqual(peer.requests.map(r => r.method), ['attachments.add']);
+  await undo();
+  assert.deepEqual(peer.requests.map(r => r.method), ['attachments.add', 'market.undoExtensionChange']);
+});
+
 const connectionActions = [
   'plugins.linkCard', 'market.undoExtensionChange',
   'worktrees.retrySetup', 'worktrees.skipSetup', 'roles.save', 'roles.delete',
