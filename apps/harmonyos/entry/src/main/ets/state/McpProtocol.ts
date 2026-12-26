@@ -219,16 +219,25 @@ export interface McpInstallChange {
   id: string;
   previous: Object | null;
   written: Object;
+  verified: boolean;
+  restorePending: boolean;
+  restoring?: Promise<void>;
+  onRestored?: () => void;
+  checkKeys?: boolean;
 }
 
-/** The host carries key targets forward independently of the submitted server. */
-export function matchesMcpInstall(written: Object, submitted: Object): boolean {
-  const saved = written as Record<string, Object>;
+function serverFields(server: Object): Record<string, Object> {
+  const saved = server as Record<string, Object>;
   const fields: Record<string, Object> = {};
   for (const key of Object.keys(saved)) {
     if (key !== 'keyTargets') fields[key] = saved[key];
   }
-  return orderedContents(fields) === orderedContents(submitted);
+  return fields;
+}
+
+/** The host derives key targets independently of the submitted server, including on restore. */
+export function matchesMcpInstall(written: Object, submitted: Object): boolean {
+  return orderedContents(serverFields(written)) === orderedContents(serverFields(submitted));
 }
 
 /** An incomplete list cannot prove absence or be sent back as a legacy full patch. */
@@ -296,6 +305,12 @@ export function encodeMcpLibraryServerForPut(server: McpLibraryServer): Object {
 
   const defaultStart = server.spec.type === 'http' || server.spec.type === 'sse' ? 60 : 30;
   const trimmedRun: WireObject = {};
+  const oldRun = obj(base.run);
+  if (oldRun) {
+    for (const key of Object.keys(oldRun)) {
+      if (key !== 'mode' && key !== 'idleMinutes' && key !== 'startSeconds') trimmedRun[key] = oldRun[key];
+    }
+  }
   if (server.run.mode !== 'session') trimmedRun.mode = server.run.mode;
   if (server.run.idleMinutes !== 10) trimmedRun.idleMinutes = server.run.idleMinutes;
   if (server.run.startSeconds !== defaultStart) trimmedRun.startSeconds = server.run.startSeconds;
@@ -305,8 +320,16 @@ export function encodeMcpLibraryServerForPut(server: McpLibraryServer): Object {
   if (server.toolsOff.length > 0) base.toolsOff = server.toolsOff;
   else delete base.toolsOff;
 
-  if (server.projects !== undefined) base.projects = { mode: server.projects.mode, paths: server.projects.paths };
-  else delete base.projects;
+  if (server.projects !== undefined) {
+    const projects: WireObject = {};
+    const previous = obj(base.projects);
+    if (previous) {
+      for (const key of Object.keys(previous)) projects[key] = previous[key];
+    }
+    projects.mode = server.projects.mode;
+    projects.paths = server.projects.paths;
+    base.projects = projects;
+  }
 
   if (typeof server.terminal === 'boolean') base.terminal = server.terminal;
   else delete base.terminal;

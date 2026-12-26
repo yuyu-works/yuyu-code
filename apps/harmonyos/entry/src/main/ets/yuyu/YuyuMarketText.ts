@@ -61,8 +61,15 @@ export interface MarketControls {
   replaceServer: string;
   replacePlugin: string;
   replace: string;
+  callsReadFailed: string;
+  noComparableVersion: string;
   serverChanged: string;
   restoreFailed: string;
+  restoreLater: string;
+  restoreChanged: string;
+  restoreCheckKeys: string;
+  finishingInstall: string;
+  closeSheet: string;
   serverRuns: string;
   serverConnects: string;
   incompleteServers: string;
@@ -88,7 +95,14 @@ const CONTROLS_EN: MarketControls = {
   replaceServer: "Replace the existing MCP server “{name}” on {host} with “{new}”?",
   replace: "Replace",
   replacePlugin: "Replaces the installed plugin",
+  callsReadFailed: "Could not load tool calls.",
+  noComparableVersion: "No comparable version is available for this server.",
   serverChanged: "Couldn’t verify the MCP configuration. Check the computer and try again.",
+  restoreLater: "The previous settings haven’t been restored yet. We’ll try again when the computer reconnects. Keep the app running until then.",
+  restoreChanged: "The MCP settings changed on the computer. The current settings were kept.",
+  restoreCheckKeys: "The original server was restored. Please check your keys or sign-in details.",
+  finishingInstall: "Finishing up…",
+  closeSheet: "Close",
   restoreFailed: "Couldn’t restore the MCP configuration. Check the connection and retry.",
   serverRuns: "Runs",
   serverConnects: "Connects to",
@@ -115,7 +129,14 @@ const CONTROLS_ZH: MarketControls = {
   replaceServer: "要将「{host}」上已有的 MCP 服务「{name}」替换为「{new}」吗？",
   replace: "替换",
   replacePlugin: "将替换已安装的插件",
+  callsReadFailed: "读取工具调用记录失败。",
+  noComparableVersion: "这个服务没有可供比较的版本。",
   serverChanged: "无法核对 MCP 配置，请检查电脑后重试。",
+  restoreLater: "原来的设置还没恢复，连上电脑以后会接着恢复。在此之前请别退出应用。",
+  restoreChanged: "电脑上的 MCP 设置已被修改，已保留当前设置。",
+  restoreCheckKeys: "原来的服务已经放回，密钥或登录信息请核对一遍。",
+  finishingInstall: "正在收尾…",
+  closeSheet: "关闭",
   restoreFailed: "未能恢复 MCP 配置，请检查连接后重试。",
   serverRuns: "运行命令",
   serverConnects: "连接主机",
@@ -173,4 +194,17 @@ export function marketLinkNotice(reason: string, language: string): string {
     case 'offline': return zh ? '连接电脑后即可打开这条市场链接。' : 'Connect a computer to open this Marketplace listing.';
     default: return zh ? '无法读取这个条目。' : 'Couldn’t read this listing.';
   }
+}
+
+export function marketUpdateResult(language: string, updated: number, total: number): string {
+  const zh = language.toLowerCase().startsWith('zh');
+  if (updated === 0) return zh ? '没有更新任何项目，请重新检查。' : 'No items were updated. Check again.';
+  return zh ? `共 ${total} 项，已更新 ${updated} 项。` : `Updated ${updated} of ${total} items.`;
+}
+
+export function marketInstalledNotice(language: string, offline: boolean, categories: string[]): string {
+  const zh = language.toLowerCase().startsWith('zh');
+  if (offline) return zh ? '电脑离线，已安装清单可能不完整。' : 'Computer offline. The installed list may be incomplete.';
+  return zh ? `未能读取${categories.join('、')}清单，显示上次读取的结果（如有）。`
+    : `Could not load ${categories.join(', ')}. Showing previous results where available.`;
 }

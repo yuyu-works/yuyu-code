@@ -1850,7 +1850,7 @@ export struct HostAddedSetupSheet {
         permission: this.notifyPermission,
         turnEnded: this.notifyTurnEnded,
         errors: this.notifyErrors,
-      }).then((state): boolean => state !== undefined, (err: Error): boolean => isUnknownMethodError(err));
+      }, undefined, 'pairing').then((state): boolean => state !== undefined, (err: Error): boolean => isUnknownMethodError(err));
       if (!canFinish) {
         this.restoreNotifications();
         showAppToast(this.strings.language === 'zh-CN' ?
@@ -1892,7 +1892,8 @@ export struct HostAddedSetupSheet {
         .border({ width: 0.75, color: this.palette.line })
         .fontSize(scaledFont(15, this.store.textSizeIndex))
         .fontColor(this.palette.ink)
-        .onChange((val: string): void => { this.nameDraft = val; });
+        .enabled(!this.saving)
+        .onChange((val: string): void => { if (!this.saving) this.nameDraft = val; });
 
       if (this.nameError.length > 0) {
         Text(this.nameError)

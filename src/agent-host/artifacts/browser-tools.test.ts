@@ -22,6 +22,42 @@ function makeTools(result: BrowserCallResult): BrowserTools {
 
 const CALLER = { sessionId: 's1', project: '/repo' }
 
+it('checks the call id still pending on this main process at timeout', async () => {
+  vi.useFakeTimers()
+  try {
+    const pending = new Map<number, string>()
+    const issue = vi.fn(() => 'suspended' as const)
+    const tools = new BrowserTools({
+      call: ({ callId, sessionId }) => {
+        if (sessionId !== 'remote') pending.set(callId, sessionId)
+        return new Promise(() => {})
+      },
+      mainBrowser: { pending, issue },
+      pageOf: (id) => id,
+      projectOf: () => '/repo',
+    })
+    const snapshot = (sessionId: string) =>
+      tools.call({ ...CALLER, sessionId }, 'browser_snapshot', {})
+    const remote = snapshot('remote')
+    const answered = snapshot('answered')
+    await vi.advanceTimersByTimeAsync(1)
+    const local = snapshot('local')
+    // Main answered one call, but forwarding its result has not finished yet.
+    for (const [id, session] of pending) {
+      if (session === 'answered') pending.delete(id)
+    }
+    await vi.advanceTimersByTimeAsync(9_999)
+    expect(issue).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(issue).toHaveBeenCalledOnce()
+    for (const result of await Promise.all([remote, answered, local])) {
+      expect(result.structuredContent).toMatchObject({ code: 'timeout' })
+    }
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 describe('BrowserTools browser_take_screenshot MIME type emission', () => {
   it('emits image/jpeg when imageMimeType is image/jpeg and payload is JPEG', async () => {
     const tools = makeTools({

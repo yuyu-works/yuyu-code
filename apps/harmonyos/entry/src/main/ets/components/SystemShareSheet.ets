@@ -60,6 +60,7 @@ export struct SystemShareSheet {
   @State submitError: string = '';
   @State outerHeight: number = 0;
   @State chromeHeight: number = 0;
+  @State errorHeight: number = 0;
 
   private shownPayloadId: string = '';
 
@@ -161,6 +162,17 @@ export struct SystemShareSheet {
     if (this.projectStatus === 'unsupported') return this.copy().shareProjectsUnsupported;
     if (this.projectStatus === 'error') return this.copy().shareProjectsFailed;
     return '';
+  }
+
+  private oversizedNotices(names: string[]): string {
+    const counts = new Map<string, number>();
+    for (const name of names) counts.set(name, (counts.get(name) ?? 0) + 1);
+    const lines: string[] = [];
+    counts.forEach((count: number, name: string): void => {
+      const notice = this.copy().shareOversizedNotice.replace('{name}', name);
+      lines.push(count > 1 ? `${notice} × ${count}` : notice);
+    });
+    return lines.join('\n');
   }
 
   private copy(): YuyuPersonalAgentCopy {
@@ -297,8 +309,10 @@ export struct SystemShareSheet {
     if (this.outerHeight <= 0 || this.chromeHeight <= 0) {
       return 380;
     }
-    const avail = this.outerHeight - this.topInset - this.bottomInset - this.chromeHeight - 40;
-    return Math.max(140, Math.min(440, avail));
+    const buttons = 8 + 46 + Math.max(16, this.bottomInset + 12);
+    const warning = this.submitError.length > 0 ? this.errorHeight : 0;
+    const avail = this.outerHeight - this.topInset - this.chromeHeight - buttons - warning - 40;
+    return Math.max(0, Math.min(440, avail));
   }
 
   private previewHeaderLabel(p: IncomingSharePayload): string {
@@ -369,7 +383,7 @@ export struct SystemShareSheet {
     const ids = draft.sharedFileIds;
     const files = draft.attachments ?? [];
     const note = this.noteText;
-    const edited = !!note.trim() || !!item.note.trim() || (ids !== undefined &&
+    const edited = !!draft.shareSends?.length || !!note.trim() || !!item.note.trim() || (ids !== undefined &&
       (draft.text !== composeSharedPrompt(item.payload, '') || files.length !== item.payload.fileItems.length ||
         files.some((file: AttachmentRecord, i: number): boolean => file.id !== ids[i])));
     if (edited) {
@@ -715,8 +729,7 @@ export struct SystemShareSheet {
         }
         .onAreaChange((_oldVal: Area, nextVal: Area): void => {
           const h = Number(nextVal.height);
-          // The buttons below take the rest.
-          if (Number.isFinite(h) && h > 0) this.chromeHeight = h + 96;
+          if (Number.isFinite(h) && h > 0) this.chromeHeight = h;
         });
 
         Scroll() {
@@ -788,11 +801,9 @@ export struct SystemShareSheet {
                     .fontColor(this.palette.warning);
                 }
                 if (this.payload !== null && this.payload.oversizedNames.length > 0) {
-                  ForEach(this.payload.oversizedNames, (name: string) => {
-                    Text(this.copy().shareOversizedNotice.replace('{name}', name))
-                      .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                      .fontColor(this.palette.warning);
-                  }, (n: string): string => n);
+                  Text(this.oversizedNotices(this.payload.oversizedNames))
+                    .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                    .fontColor(this.palette.warning);
                 }
               }
               .width('100%')
@@ -976,20 +987,6 @@ export struct SystemShareSheet {
                 .width('100%')
                 .alignItems(VerticalAlign.Center);
               }
-
-              if (this.submitError.length > 0) {
-                Row({ space: 7 }) {
-                  YuyuIcon({ icon: 'alert', iconSize: 14, tint: this.palette.dangerStrong });
-                  Text(this.submitError)
-                    .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                    .fontColor(this.palette.danger)
-                    .layoutWeight(1);
-                }
-                .width('100%')
-                .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-                .backgroundColor(this.palette.dangerTint)
-                .borderRadius(10);
-              }
             }
             if (this.payload !== null && this.saved(this.shownPayloadId) !== undefined) {
               Text(this.copy().shareDiscard)
@@ -1007,6 +1004,23 @@ export struct SystemShareSheet {
         .scrollBar(BarState.Off);
 
         if (!this.loading && this.store.hosts.length > 0 && this.payload !== null && this.payload.items.length > 0) {
+          if (this.submitError.length > 0) {
+            Row({ space: 7 }) {
+              YuyuIcon({ icon: 'alert', iconSize: 14, tint: this.palette.dangerStrong });
+              Text(this.submitError)
+                .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                .fontColor(this.palette.danger)
+                .layoutWeight(1);
+            }
+            .width('100%')
+            .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+            .backgroundColor(this.palette.dangerTint)
+            .borderRadius(10)
+            .onAreaChange((_oldVal: Area, nextVal: Area): void => {
+              const h = Number(nextVal.height);
+              if (Number.isFinite(h) && h > 0) this.errorHeight = h;
+            });
+          }
           Row({ space: 10 }) {
             Button(this.draftLabel(), { type: ButtonType.Normal })
               .layoutWeight(this.hasPersonalAgentMode() ? 2 : 1)

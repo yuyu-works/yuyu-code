@@ -13,6 +13,7 @@ struct SessionCard {
   @LocalStorageProp('heading') heading: string = '';
   @LocalStorageProp('updated') updated: string = '';
   @LocalStorageProp('hint') hint: string = '';
+  @LocalStorageProp('retry') retry: boolean = false;
   @LocalStorageProp('rows') rows: CardLine[] = [];
 
   build() {
@@ -34,7 +35,7 @@ struct SessionCard {
       .width('100%')
       .height('24%')
       .onClick(() => {
-        postCardAction(this, { action: 'router', abilityName: 'EntryAbility' });
+        postCardAction(this, { action: 'router', abilityName: 'EntryAbility', params: { homeCard: this.retry ? 'retrySessions' : '' } });
       })
 
       if (this.rows.length === 0) {
@@ -46,7 +47,7 @@ struct SessionCard {
           .textAlign(TextAlign.Center)
           .maxLines(2)
           .onClick(() => {
-            postCardAction(this, { action: 'router', abilityName: 'EntryAbility' });
+            postCardAction(this, { action: 'router', abilityName: 'EntryAbility', params: { homeCard: this.retry ? 'retrySessions' : '' } });
           })
       } else {
         ForEach(this.rows, (row: CardLine) => {

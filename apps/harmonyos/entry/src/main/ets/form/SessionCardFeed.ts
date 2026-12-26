@@ -7,16 +7,19 @@ import type { CardStatus, SessionRow, SessionSnapshot } from './SessionSnapshot'
 import { cardHost, homeSnapshot } from './HomeSnapshot';
 import { botItems, cardKey, projectItems, projectOrder, widgetRows } from './HomeItems';
 import type { CardChoice, HomeView, RankedRow, RankedProject, HomeRow, HomeSnapshot } from './HomeSnapshot';
+import type { PlanLimitDisplayMode } from '../state/UsageLimitsModel';
 import { HomeUsage } from './HomeUsage';
 import type { UsageCall } from './HomeUsage';
 
 export interface SessionCardLink extends ExternalDeepLink {
   cardOwner?: number;
+  retrySessions?: boolean;
   projectKey?: string;
   editFormId?: string;
 }
 
 export interface CardDestination {
+  retryHostId?: string;
   sessionId?: string;
   notice?: string;
   usage?: boolean;
@@ -50,6 +53,7 @@ function hideDetails(view: HomeView): void {
 }
 
 export interface SessionCardSink {
+  restoreSessions?(): SessionSnapshot | null;
   restore?(name: string): HomeSnapshot | null;
   save(snapshot: Object | null, name: string): boolean;
   refresh(latest: (name?: string) => Object | null): Promise<void>;
@@ -78,6 +82,8 @@ export class SessionCardFeed {
   private scope?: string;
   private account?: string;
   private live: Set<string> = new Set();
+  private failed: Set<string> = new Set();
+  private paired?: Set<string>;
   private online: Set<string> = new Set();
   private botHosts: Set<string> = new Set();
   private candidates: Map<string, HomeSnapshot> = new Map();
@@ -115,7 +121,9 @@ export class SessionCardFeed {
   private clear(first: boolean): void {
     this.owner++;
     this.live.clear();
+    this.failed.clear();
     this.online.clear();
+    this.paired = undefined;
     this.botHosts.clear();
     this.botIds.clear();
     this.candidates.clear();
@@ -128,8 +136,32 @@ export class SessionCardFeed {
     this.pending.clear();
     for (const name of forms) {
       // Same-owner rows are for display only. The picker and taps still require a live reply.
-      const saved = first && listCard(name) ? this.sink.restore?.(name) : null;
-      if (saved?.ready && saved.ownerId === this.ownerId && hasRows(saved)) {
+      if (first && name === 'Sessions') {
+        const previous = this.sink.restoreSessions?.();
+        if (previous && previous.ownerId === this.ownerId && previous.rows.length) {
+          previous.status = 'reading';
+          if (!this.details) {
+            for (const row of previous.rows) row.title = '';
+          }
+          if (this.sink.save(previous, name)) this.pending.set(name, previous);
+          continue;
+        }
+      }
+      const saved = first && (listCard(name) || name === 'Overview') ? this.sink.restore?.(name) : null;
+      if (saved && saved.ownerId === this.ownerId && saved.picks.length) {
+        // The first live update can run before the launcher enumerates its forms.
+        const choices: CardChoice[] = [];
+        for (const pick of saved.picks) {
+          for (const formId of pick.formIds ?? []) choices.push({ formId, id: pick.id, ownerId: saved.ownerId });
+        }
+        this.choices.set(name, choices);
+        if (name === 'Overview') {
+          this.saveChoices(name, homeSnapshot(), this.chinese);
+          continue;
+        }
+      }
+      if (listCard(name) && saved && saved.ownerId === this.ownerId &&
+        ((saved.ready && hasRows(saved)) || saved.picks.length)) {
         if (!this.details) {
           hideDetails(saved);
           for (const pick of saved.picks) hideDetails(pick);
@@ -162,6 +194,7 @@ export class SessionCardFeed {
       /^[^/]+\/[0-9a-f]{16}$/.test(action.slice(8))) {
       return { kind: 'overview', cardOwner, hostId: action.split('/')[1], projectKey: action.slice(8) };
     }
+    if (action === 'retrySessions') return { kind: 'overview', cardOwner, retrySessions: true };
     if (action === 'overview') return { kind: 'overview', cardOwner };
     if (action === 'usage') return { kind: 'usage', cardOwner };
     if (typeof action === 'string' && action.startsWith('usage/') && cardHost(action.slice(6))) {
@@ -183,6 +216,10 @@ export class SessionCardFeed {
       link.hostId ? link.hostId === item.id : id.startsWith(item.id + '/'));
     const words = sessionCardText(language === 'zh-CN');
     if (link.cardOwner !== this.owner) return { notice: words.unavailable };
+    if (link.retrySessions) {
+      const failed = hosts.find(item => this.failed.has(item.id) && item.connection !== 'offline');
+      return failed ? { retryHostId: failed.id } : { notice: words.unavailable };
+    }
     if (link.editFormId) return { editFormId: link.editFormId };
     if (link.kind === 'overview' && !link.projectKey) return { overview: true };
     if (link.kind === 'usage' && !link.hostId) return { usage: true };
@@ -202,11 +239,16 @@ export class SessionCardFeed {
         return this.botIds.has(host.id + '/' + link.botId) ?
           { hostId: host.id, botId: link.botId } : { notice: words.unavailable };
       }
+      if (this.failed.has(host.id)) return { notice: words.readFailed, retryHostId: host.id };
       if (!this.live.has(host.id)) return null;
       if (sessions.some((row: SessionSummary): boolean => row.id === id && row.hostId === host.id &&
         row.archivedAt === undefined)) return { sessionId: id };
     }
     return { notice: link.kind === 'session' ? words.missing : words.unavailable };
+  }
+
+  waitForSessionList(id: string): void {
+    this.live.delete(id);
   }
 
   receivedProjects(id: string): void {
@@ -255,18 +297,36 @@ export class SessionCardFeed {
     await this.usage.read(ids, names, call, now);
   }
 
+  private stillPaired(id: string): boolean {
+    return this.paired === undefined || this.paired.has(id.split('/')[0]);
+  }
+
   private saveHome(name: string, data: HomeSnapshot, zh: boolean): void {
     data.ownerId = this.ownerId;
     let lastUpdate = 0;
+    // Knowing a computer was removed does not mean the remaining lists have loaded.
+    if (data.picks.length) {
+      data.hostsReady = this.paired !== undefined;
+      data.picks = data.picks.filter(pick => this.stillPaired(pick.id));
+    }
     if (listCard(name) && !data.ready) {
       const last = this.pending.get(name) as HomeSnapshot | undefined;
       if (last?.ready && hasRows(last)) {
-        if (!data.hosts.length) data.hosts = last.hosts;
-        if (this.details && JSON.stringify(last.hosts) === JSON.stringify(data.hosts)) return;
-        data.ready = true;
-        data.projects = last.projects;
-        data.bots = last.bots;
-        data.picks = last.picks;
+        if (!this.paired) {
+          if (this.details && !last.picks.length && !data.picks.length) return;
+          for (const host of last.hosts) {
+            if (!data.hosts.some(row => row.id === host.id)) data.hosts.push(host);
+          }
+        }
+        data.projects = last.projects.filter(row => this.stillPaired(row.id));
+        data.bots = last.bots.filter(row => this.stillPaired(row.id));
+        for (const pick of data.picks) {
+          const cached = last.picks.find(item => item.id === pick.id);
+          if (!cached) continue;
+          pick.bots = cached.bots;
+          pick.projects = cached.projects;
+        }
+        data.ready = hasRows(data);
         if (!this.details) {
           hideDetails(data);
           for (const pick of data.picks) hideDetails(pick);
@@ -282,7 +342,7 @@ export class SessionCardFeed {
   }
 
   private updateHome(hosts: HostSummary[], sessions: SessionSummary[], bots: BotView[], details: boolean, zh: boolean,
-    folders?: (host: string) => Project[]): void {
+    folders?: (host: string) => Project[], displayMode: PlanLimitDisplayMode = 'used'): void {
     const overview = homeSnapshot();
     this.usage.fill(overview, this.live, details);
     const usage = homeSnapshot();
@@ -291,6 +351,8 @@ export class SessionCardFeed {
     overview.spend = undefined;
     this.saveHome('Usage', usage, zh);
     const plans = homeSnapshot();
+    plans.displayMode = displayMode;
+    overview.displayMode = displayMode;
     plans.limits = overview.limits.slice(0, 3);
     plans.ready = overview.ready;
     overview.ready = this.live.size > 0 || this.botHosts.size > 0;
@@ -340,8 +402,10 @@ export class SessionCardFeed {
   }
 
   update(hosts: HostSummary[], sessions: SessionSummary[], details: boolean, freshHost?: string, zh: boolean = false,
-    bots?: BotView[], folders?: (id: string) => Project[]): void {
+    bots?: BotView[], folders?: (id: string) => Project[], failedHosts: string[] = [],
+    displayMode: PlanLimitDisplayMode = 'used', hostsReady: boolean = false): void {
     if (this.scope === undefined) return;
+    this.paired = hostsReady ? new Set(hosts.map(host => host.id)) : undefined;
     const online: Set<string> = new Set();
     for (const host of hosts) {
       if (host.connection !== 'offline') online.add(host.id);
@@ -356,13 +420,14 @@ export class SessionCardFeed {
     this.online = online;
     const connected = (id: string): boolean => online.has(id) &&
       hosts.some((host: HostSummary): boolean => host.id === id && host.signal !== 'connecting');
+    this.failed = new Set(failedHosts.filter(connected));
     for (const id of this.botHosts) {
       if (!connected(id)) this.botHosts.delete(id);
     }
     for (const id of this.projectHosts) {
       if (!connected(id)) this.projectHosts.delete(id);
     }
-    if (bots) this.updateHome(hosts, sessions, bots, details, zh, folders);
+    if (bots) this.updateHome(hosts, sessions, bots, details, zh, folders, displayMode);
     const rows: SessionRow[] = [];
     for (const session of sessions) {
       if (!online.has(session.hostId) || !this.live.has(session.hostId) || session.archivedAt !== undefined || session.prepared ||
@@ -380,15 +445,26 @@ export class SessionCardFeed {
         if (rows.length > CARD_ROWS) rows.pop();
       }
     }
-    const snapshot: SessionSnapshot = {
-      status: hosts.length === 0 ? 'noHosts' : online.size === 0 ? 'offline' : rows.length ? 'sessions' : 'empty',
-      rows, updatedAt: 0,
-    };
-    // Timestamps rank the rows but do not appear on the card.
+    const last = this.pending.get('Sessions') as SessionSnapshot | undefined;
+    const reading = hosts.some(host => host.signal === 'connecting' ||
+      (online.has(host.id) && !this.live.has(host.id))) ||
+      (!hostsReady && !hosts.length && last !== undefined && (last.status === 'reading' || last.rows.length > 0));
+    const status = this.failed.size ? 'failed' : reading ? 'reading' : !hosts.length ? 'noHosts' :
+      !online.size ? 'offline' : rows.length ? 'sessions' : 'empty';
+    let previousTime = 0;
+    if ((status === 'reading' || status === 'failed' || status === 'offline') && last && last.rows.length && !rows.length) {
+      previousTime = last.updatedAt;
+      for (const row of last.rows) {
+        if (!this.stillPaired(row.id)) continue;
+        rows.push({ id: row.id, status: row.status, title: details ? row.title : '', updatedAt: row.updatedAt });
+      }
+    }
+    const snapshot: SessionSnapshot = { ownerId: this.ownerId, status, rows, updatedAt: 0 };
+    // Row times only rank the rows. A retained reading keeps its own date until live rows replace it.
     const visible = rows.map((row: SessionRow): string[] => [row.id, row.title, row.status]);
-    const key = (zh ? 'zh' : 'en') + snapshot.status + JSON.stringify(visible);
+    const key = (zh ? 'zh' : 'en') + JSON.stringify([snapshot.status, previousTime, visible]);
     if (key === this.last) return;
-    snapshot.updatedAt = Date.now();
+    snapshot.updatedAt = previousTime || Date.now();
     this.last = this.publish('Sessions', snapshot) ? key : '';
   }
 

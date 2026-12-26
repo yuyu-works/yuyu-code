@@ -59,7 +59,8 @@ struct StorageAndImportTests {
       "projects": [["path": "/Users/me/code/site", "registered": false]], "total": 1, "nextCursor": nil,
     ]
     let channel = RecordingChannel([
-      "sessions.discoverImportable": found, "sessions.importBatch": ["importedCount": 1, "failedCount": 0],
+      "sessions.discoverImportable": found,
+      "sessions.importBatch": ["results": [["clientKey": "0", "ok": true]], "importedCount": 1, "failedCount": 0],
     ])
     let client = HostClient(channel: channel)
     let list = try await client.findSessions()
@@ -71,8 +72,16 @@ struct StorageAndImportTests {
       Issue.record("no items were sent")
       return
     }
-    #expect(items.first?["clientKey"] == "codex:1")
+    #expect(items.first?["clientKey"] == "0")
     #expect(items.first?["projectPath"] == "/Users/me/code/site")
     #expect(items.first?["fork"] == true)
+  }
+
+  @Test func countsAloneCannotConfirmACopy() async throws {
+    let channel = RecordingChannel(["sessions.importBatch": ["importedCount": 1, "failedCount": 0]])
+    let session = FoundSession(dedupeKey: "key", harnessId: "codex", acpSessionId: "a1", held: true, imported: false)
+    await #expect(throws: (any Error).self) {
+      try await HostClient(channel: channel).importSessions([session])
+    }
   }
 }

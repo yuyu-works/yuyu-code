@@ -47,6 +47,19 @@ const rebuild = page => {
   return manage(page.store, page.hostId);
 };
 
+test('role fields use readable placeholders when creating or editing on a dark surface', async () => {
+  for (const action of ['New role', 'Review']) {
+    const page = manage();
+    page.palette = { ink2: '#dddddd', subtle: '#222222' };
+    await settle();
+    press(page, action);
+    const fields = [...all(page, 'TextInput').slice(0, 2), ...all(page, 'TextArea')];
+    assert.equal(fields.length, 3);
+    for (const field of fields) assert.deepEqual(field.placeholderColor, [page.palette.ink2]);
+    page.aboutToDisappear();
+  }
+});
+
 test('a rebuilt role editor keeps the original, edits and hints until the user discards', async () => {
   const page = manage();
   await settle();
@@ -328,6 +341,81 @@ test('new session applies role hints as options arrive and sends the manual pick
   assert.equal(page.store.created[8], 'kit:inspect');
   assert.equal(page.store.created[5], 'prepared');
   assert.deepEqual(page.store.created[3], { model: '1' });
+});
+
+function rolePage(draft, owner = 'alice') {
+  const page = newSession();
+  Object.assign(page, {
+    roleDraft: draft, optionsReady: true, hostId: '', defaultAgentIdFor: () => 'pi',
+    prepare() {}, refreshGitSummary() {},
+  });
+  Object.assign(page.store, {
+    workflowOwner: () => owner, projectWorkflow: () => '', draftOptions: () => undefined, setDraftOptions() {},
+    restoreAttachments() {}, flushDraft() {}, availableAgents: async () => [{ id: 'pi' }, { id: 'codex~one' }],
+    listProjects: async () => [], refreshWorkflows() {}, refreshAgentOptions() {}, refreshPluginRefs() {},
+    refreshHostModelProviders() {}, rows: [{ ...plugin, suggests: { agent: 'codex', model: 'Large' } }],
+  });
+  return page;
+}
+
+async function selectedDraft() {
+  const draft = { owner: 'alice' };
+  const page = rolePage(draft);
+  await page.chooseHost('mac', false);
+  await settle();
+  assert.equal(page.failed, false);
+  page.chooseRole(page.roles[0]);
+  page.store.agentOptionsByHost.mac = [{ agentId: page.agentId, config: [
+    { id: 'model', category: 'model', value: '1', choices: [{ value: '1', name: 'Small' }, { value: '2', name: 'Large' }] },
+  ] }];
+  await page.pick('model', '1');
+  page.aboutToDisappear();
+  return draft;
+}
+
+test('rebuilding a new session waits for the current role and keeps the manual model', async () => {
+  const draft = await selectedDraft();
+  const page = rolePage(draft);
+  const pending = Promise.withResolvers();
+  page.store.requestHost = () => pending.promise;
+  await page.chooseHost('mac', false);
+  assert.equal(page.failed, false);
+  await page.start();
+  assert.equal(page.store.created, undefined);
+  pending.reject(new Error('offline'));
+  await settle();
+  assert.equal(page.roleFailed, true);
+  await page.start();
+  assert.equal(page.store.created, undefined);
+  page.store.requestHost = async () => ({ roles: [{ ...plugin, title: 'Latest' }] });
+  await page.loadRoles();
+  assert.equal(page.roleLabel(), 'Latest');
+  assert.equal(page.agentId, 'codex~one');
+  assert.equal(page.selectedRole.hints.model, undefined);
+  assert.equal(page.picks.get('model'), '1');
+  await page.start();
+  assert.equal(page.store.created[8], 'kit:inspect');
+});
+
+test('a rebuilt role belongs to one route, account, computer and plugin', async () => {
+  for (const change of ['account', 'computer', 'plugin', 'clear']) {
+    const draft = await selectedDraft();
+    const page = rolePage(draft, change === 'account' ? 'bob' : 'alice');
+    if (change === 'computer') page.hosts = [{ id: 'pc', connection: 'direct' }];
+    if (change === 'plugin') page.store.rows = [{ ...plugin, origin: { ...plugin.origin, id: 'other' } }];
+    await page.chooseHost(page.hosts[0].id, false);
+    await settle();
+    if (change === 'clear') {
+      assert.equal(page.selectedRole?.role.ref, 'kit:inspect');
+      page.chooseRole(null);
+      page.aboutToDisappear();
+      const next = rolePage(draft);
+      await next.chooseHost('mac', false);
+      await settle();
+      assert.equal(next.selectedRole, null);
+    }
+    assert.equal(page.selectedRole, null, change);
+  }
 });
 
 test('late role lists cannot restore a selection from another computer or an older refresh', async () => {

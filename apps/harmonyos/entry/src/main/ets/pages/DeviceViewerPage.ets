@@ -4,7 +4,7 @@ import { systemDateTime } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
 import { createDeviceDecoder, VideoDecoder } from 'libyuyu_rd_native.so';
 import { DeviceVideoController } from '../components/DeviceVideoController';
-import { HostCallError } from '../state/HostSessions';
+import { HostCallError, isUnsentHostRequest } from '../state/HostSessions';
 import { APP_INACTIVE_PRIVACY_KEY, HOST_FOREGROUND_KEY } from '../entryability/EntryAbility';
 import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, SecurityLockSnapshot } from '../state/SecurityLockStore';
 import {
@@ -109,7 +109,10 @@ export struct DeviceViewerPage {
   private generation: number = 0;
   private route: string = '';
   private blocked: boolean = false;
+  // Only chunks still in the local queue can be reclaimed when the preview pauses.
   private pendingText: string = '';
+  private sendingText: MobileDeviceInput | null = null;
+  private textUnconfirmed: boolean = false;
   @State private watching: boolean = false;
   private pendingSeed: string = '';
   private pendingAck: number = 0;
@@ -148,8 +151,10 @@ export struct DeviceViewerPage {
   onHostChanged(): void {
     if (!this.isOnScreen) return;
     this.syncDeviceListWatch();
-    this.textDraft = '';
     this.stopStream();
+    this.sendingText = null;
+    this.textUnconfirmed = false;
+    this.textDraft = '';
     this.route = '';
     this.blocked = false;
     this.device = this.initialDevice;
@@ -190,6 +195,8 @@ export struct DeviceViewerPage {
 
   aboutToDisappear(): void {
     this.isOnScreen = false;
+    this.sendingText = null;
+    this.textUnconfirmed = false;
     this.controller.changed = undefined;
     this.route = '';
     this.stopStream();
@@ -286,8 +293,15 @@ export struct DeviceViewerPage {
       this.device.state !== 'shutdown' && this.device.state !== 'unavailable' && !!this.controller.surfaceId;
   }
 
+  private showTextNotice(): void {
+    if (!this.textUnconfirmed || !this.foreground || this.inactive || this.security.locked) return;
+    this.textUnconfirmed = false;
+    this.store.showToast(devicePreviewText(this.language).textUnconfirmed);
+  }
+
   syncVisibility(): void {
     if (!this.isOnScreen) return;
+    this.showTextNotice();
     const host = this.store.hostById(this.hostId);
     const route = this.active()
       ? `${this.hostId}|${host?.connection}|${host?.relayOrigin}|${host?.restoredAt}|${this.controller.surfaceId}` : '';
@@ -321,7 +335,7 @@ export struct DeviceViewerPage {
     this.appearance = null;
     this.keyboardOpen = false;
     this.keysSheetOpen = false;
-    this.pendingText = '';
+    this.restorePendingText();
     this.tapGuardOpen = false;
     this.streamState = this.blocked ? 'error' : 'stopped';
   }
@@ -456,20 +470,35 @@ export struct DeviceViewerPage {
       }
       this.device = current;
       this.inputQueue = new MobileDeviceInputQueue(async (input: MobileDeviceInput): Promise<void> => {
-        if (token !== this.generation || !this.active() || (!this.watching && !this.fallbackReason)) return;
-        if (input.type === 'text' && (!this.canType() || id !== this.device.id || session !== this.sessionId || host !== this.hostId)) {
-          this.pendingText = '';
-          this.store.showToast(devicePreviewText(this.language).textNotSent);
-          return;
-        }
+        if (token !== this.generation) return;
+        if (input.type === 'text') {
+          if (!this.canType() || id !== this.device.id || session !== this.sessionId || host !== this.hostId) {
+            this.restorePendingText();
+            this.store.showToast(devicePreviewText(this.language).textNotSent);
+            return;
+          }
+          this.pendingText = this.pendingText.slice(input.text.length);
+          this.sendingText = input;
+        } else if (!this.active() || (!this.watching && !this.fallbackReason)) return;
         try {
           await this.store.deviceSendInput(host, id, session, input);
-          if (input.type === 'text' && token === this.generation) {
-            const remaining = this.pendingText.slice(input.text.length);
-            if (this.textDraft === this.pendingText) this.textDraft = remaining;
-            this.pendingText = remaining;
+        } catch (error) {
+          if (input.type === 'text') {
+            // A new stream can still belong to this input. A new destination cannot.
+            if (this.sendingText !== input || host !== this.hostId || id !== this.device.id ||
+              session !== this.sessionId || session !== this.device.sessionId) return;
+            this.restorePendingText();
+            if (!(error instanceof HostCallError) && !isUnsentHostRequest(error as Error)) {
+              this.textUnconfirmed = true;
+              this.showTextNotice();
+              return;
+            }
+            this.textDraft = input.text + this.textDraft;
           }
-        } catch (error) { if (token === this.generation) this.requestFailed(error as Error); }
+          if (token === this.generation) this.requestFailed(error as Error);
+        } finally {
+          if (this.sendingText === input) this.sendingText = null;
+        }
       });
       this.preview = new MobileDevicePreview({
         configure: (screen: MobileDeviceScreen, codec: 'avc' | 'hevc', sets: Uint8Array): boolean =>
@@ -611,8 +640,15 @@ export struct DeviceViewerPage {
       (this.watching || this.fallbackReason.length > 0) && this.inputQueue !== null && this.active();
   }
 
+  private restorePendingText(): void {
+    if (!this.pendingText) return;
+    this.inputQueue?.discardText();
+    this.textDraft = this.pendingText + this.textDraft;
+    this.pendingText = '';
+  }
+
   private sendText(): void {
-    if (this.pendingText.length > 0 || !this.textDraft) return;
+    if (this.sendingText !== null || this.pendingText.length > 0 || !this.textDraft) return;
     const queue = this.inputQueue;
     const chunks = prepareMobileDeviceTextChunks(this.textDraft);
     if (!queue || !this.canType() || chunks.length === 0) {
@@ -620,7 +656,7 @@ export struct DeviceViewerPage {
       return;
     }
     this.pendingText = chunks.join('');
-    this.textDraft = this.pendingText;
+    this.textDraft = '';
     for (let i = 0; i < chunks.length; i++) {
       queue.enqueue({ type: 'text', text: chunks[i] });
     }
@@ -975,6 +1011,7 @@ export struct DeviceViewerPage {
             .onSubmit((): void => this.sendText());
           Button('↵').height(34).fontColor(this.palette.onFill).backgroundColor(this.palette.control).borderRadius(10)
             .onClick((): void => {
+              if (this.sendingText !== null || this.pendingText.length > 0) return;
               if (this.textDraft.length > 0) this.sendText();
               else {
                 this.inputQueue?.enqueue({ type: 'key', phase: 'down', code: 'Enter' });

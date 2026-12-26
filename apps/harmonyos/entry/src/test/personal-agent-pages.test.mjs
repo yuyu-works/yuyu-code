@@ -149,8 +149,20 @@ function sharing(mac, payload) {
 
 const { sharePrimaryHandToIt: HAND, shareSecondaryDraft: DRAFT, shareCancel: CANCEL } = copy;
 
+test('an all-oversized share counts equal filenames from different folders', () => {
+  const files = pdfs(3).map((file, index) => ({
+    ...file, title: index < 2 ? 'same.pdf' : 'other.pdf', sizeBytes: 30 * 1024 * 1024,
+  }));
+  const payload = shared(files);
+  assert.deepEqual(payload.oversizedNames, ['same.pdf', 'same.pdf', 'other.pdf']);
+  const { page } = sharing(paired(), payload);
+  const text = textOn(page);
+  assert.ok(text.includes(copy.shareOversizedNotice.replace('{name}', 'same.pdf') + ' × 2'));
+  assert.ok(text.includes(copy.shareOversizedNotice.replace('{name}', 'other.pdf')));
+});
+
 test('discard names the edited share and only removes the version the user confirmed', async () => {
-  for (const change of ['none', 'note', 'text', 'files', 'newer', 'owner']) {
+  for (const change of ['none', 'note', 'text', 'files', 'unanswered', 'newer', 'owner']) {
     const { store } = paired();
     const payload = shared([note, ...pdfs(1)]);
     const { page, ends } = sharing({ store }, payload);
@@ -160,6 +172,7 @@ test('discard names the edited share and only removes the version the user confi
     if (change === 'note') page.noteText = 'New instructions';
     const key = store.newDraftKey(payload.id);
     store.drafts.replace(key, {
+      shareSends: change === 'unanswered' ? [{ hostId: 'h1', projectPath: '/p' }] : undefined,
       held: [], sharedFileIds: ['a'], text: change === 'text' ? 'Edited quote' : note.content,
       attachments: change === 'files' ? [] : [{ id: 'a', name: 'f-0.pdf', type: 'application/pdf' }],
     });
@@ -178,7 +191,7 @@ test('discard names the edited share and only removes the version the user confi
     assert.deepEqual(ends, []);
     assert.equal(prompts.length, 1);
     assert.ok(prompts[0].message.includes(change === 'files' ? 'f-0.pdf' :
-      change === 'note' ? 'New instructions' : 'Edited quote'));
+      change === 'note' ? 'New instructions' : change === 'unanswered' ? note.content : 'Edited quote'));
     answer.resolve({ index: 0 });
     await settled();
     assert.deepEqual(ends, []);
@@ -190,6 +203,26 @@ test('discard names the edited share and only removes the version the user confi
     await settled();
     assert.deepEqual(ends, ['newer', 'owner'].includes(change) ? [] : ['discarded']);
   }
+});
+
+test('share errors stay above the draft button and reserve room as the message grows', () => {
+  const { page } = sharing(paired(), shared([note, ...pdfs(20)]));
+  page.saved = () => page.payload;
+  page.outerHeight = 490;
+  const header = all(page, 'Column').find(c => c.onAreaChange);
+  header.onAreaChange[0]({}, { height: 80 });
+  const height = () => all(page, 'Scroll')[0].constraintSize[0].maxHeight;
+  const before = height();
+  page.submitError = copy.shareNotStored;
+  const words = textOn(page);
+  assert.ok(words.includes(copy.shareDiscard));
+  assert.ok(words.indexOf(copy.shareDiscard) < words.indexOf(page.submitError));
+  assert.ok(words.indexOf(page.submitError) < words.lastIndexOf(DRAFT));
+  const warning = all(page, 'Row').find(row => row.onAreaChange);
+  warning.onAreaChange[0]({}, { height: 180 });
+  assert.equal(height(), before - 180);
+  page.submitError = '';
+  assert.equal(height(), before);
 });
 
 test('a failed draft write keeps the share open and retries without repeating text or uploads', async () => {

@@ -4,6 +4,7 @@ import { stripTypeScriptTypes } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { SessionCardFeed } from '../main/ets/form/SessionCardFeed.ts';
 import { homeData } from '../main/ets/form/HomeData.ts';
+import { readSnapshot } from '../main/ets/form/SessionSnapshot.ts';
 import { readHome } from '../main/ets/form/HomeSnapshot.ts';
 
 import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
@@ -201,13 +202,17 @@ test('long press after unlock only opens the editor and a cancelled lookup stays
 
 function launcher(files = new Map(), hide = false) {
   const fileIo = {
-    accessSync: path => files.has(path), readTextSync: path => files.get(path), OpenMode: {},
+    accessSync: path => files.has(path), OpenMode: {},
+    readTextSync(path) {
+      if (!files.has(path)) throw Object.assign(new Error('missing'), { code: 13900002 });
+      return files.get(path);
+    },
     openSync: path => ({ fd: path }), closeSync() {}, unlinkSync: path => files.delete(path),
     writeSync(path, bytes) { files.set(path, Buffer.from(bytes).toString()); return bytes.byteLength; },
     renameSync(from, to) { files.set(to, files.get(from)); files.delete(from); },
   };
   const data = load('form/SessionCardData.ets', {
-    ...copy, fileIo, ...snapshot, homeData, utf8Encode, formBindingData: { createFormBindingData: v => v },
+    ...copy, fileIo, ...snapshot, readSnapshot, homeData, utf8Encode, formBindingData: { createFormBindingData: v => v },
     i18n: { System: { getAppPreferredLanguage: () => 'en' } },
   });
   const installed = new Map([['11', 'Bot'], ['12', 'Bot'], ['13', 'Project'], ['14', 'Overview'], ['15', 'Usage']]);
@@ -223,7 +228,7 @@ function launcher(files = new Map(), hide = false) {
     notificationController: { snapshot: () => ({ prefs: { showDetails: true } }) },
   });
   const store = { sessionCardHosts: () => [host, other], sessions, bots, projectsForHost: () => projects };
-  return { api, data, files, installed, shown, store };
+  return { api, data, files, installed, shown, store, fileIo, formProvider };
 }
 
 test('choices are per published form, contain only IDs, survive redraws and are removed with the form', async () => {
@@ -551,7 +556,7 @@ test('cold list snapshots never restore other accounts, hidden names or corrupt 
     const { files, account } = startLists();
     const { api, data, shown, store } = launcher(files, mode === 'lock');
     if (mode === 'corrupt') {
-      for (const name of listForms) files.set(data.snapshotPath('app', name), '{"title":"Private"}');
+      for (const name of [...listForms, 'Sessions']) files.set(data.snapshotPath('app', name), '{"title":"Private"}');
     }
     const next = mode === 'switch' ? { status: 'signedIn', reading: { account: { id: 'two' } } } : account;
     api.observeCardAccount('app', 'a', next);
@@ -594,4 +599,223 @@ test('a newer Bot metadata read cannot leave a concurrent project refresh loadin
   assert.equal(store.projectsLoadedHosts.h1, true);
   assert.deepEqual(store.projectsForHost('h1'), projects);
   assert.deepEqual(notifications, ['projects/h1']);
+});
+
+test('confirmed removal prunes even the last computer, while an unread list and a disconnect keep rows', async () => {
+  const { api, data, files, shown, store } = launcher();
+  const feed = api.sessionCardFeed;
+  api.observeCardAccount('app', 'a', { status: 'signedOut' });
+  feed.receivedBots('h');
+  feed.receivedProjects('h');
+  api.updateSessionCard(store, 'h');
+  const key = feed.current('Project').projects[1].id;
+  for (const [form, id] of [['11', 'h/work'], ['13', key], ['14', 'h']]) {
+    assert.ok(await api.chooseCard(await api.cardEditor(form, feed.generation), id));
+  }
+  const refresh = async (hosts, ready) => {
+    api.updateSessionCard({ ...store, sessionCardHosts: () => hosts, sessionCardHostsReady: ready });
+    await settle();
+  };
+  await refresh([], false);
+  assert.ok(data.storedSessions('app').rows.length);
+  assert.equal(shown.get('11').link, 'bot/h/work');
+  assert.equal(shown.get('13').link, 'project/' + key);
+  await refresh([{ ...host, connection: 'offline' }], true);
+  assert.match(files.get(data.snapshotPath('app', 'Bot')), /Private work/);
+  assert.equal(shown.get('13').hint, 'Computer offline');
+  await refresh([], true);
+  const words = copy.sessionCardText(false);
+  for (const [id, hint] of [['11', words.goneBot], ['13', words.goneProject], ['14', words.goneComputer]]) {
+    assert.equal(shown.get(id).hint, hint);
+    assert.deepEqual(shown.get(id).rows, []);
+    assert.deepEqual(api.cardOptions(store, await api.cardEditor(id, feed.generation)), []);
+  }
+  for (const name of [...listForms, 'Overview', 'Sessions']) {
+    assert.doesNotMatch(files.get(data.snapshotPath('app', name)), /Private/);
+  }
+});
+
+test('confirmed removal keeps the other offline computer in cached lists', () => {
+  const { feed, read, choice, view, files } = widget();
+  const removed = choice('Bot', 'h/work');
+  feed.update([{ ...other, connection: 'offline' }], [], true, undefined, true, [], () => [], [], 'used', true);
+  assert.deepEqual(read('Bots').bots.map(row => row.id), ['other/b']);
+  assert.deepEqual(read('Projects').projects, []);
+  assert.equal(view('Bot', removed).hint, copy.sessionCardText(true).goneBot);
+  assert.equal(view('Bot').hint, copy.sessionCardText(true).update);
+  assert.deepEqual(readSnapshot(files.get('Sessions')).rows, []);
+});
+
+async function editableLauncher() {
+  const app = launcher();
+  const { api, store } = app;
+  const feed = api.sessionCardFeed;
+  api.observeCardAccount('app', 'a', { status: 'signedOut' });
+  feed.receivedBots('h');
+  feed.receivedBots('other');
+  feed.receivedProjects('h');
+  api.updateSessionCard(store, 'h');
+  await settle();
+  return { ...app, feed, editor: id => api.cardEditor(id, feed.generation) };
+}
+
+test('unreadable choices recover per form for cold redraws, refresh and restart', async () => {
+  const { api, data, editor, feed, files, fileIo, shown, store } = await editableLauncher();
+  const key = feed.current('Project').projects[1].id;
+  for (const [id, value] of [['11', 'h/work'], ['12', 'h/read'], ['13', key], ['14', 'other']]) {
+    assert.ok(await api.chooseCard(await editor(id), value));
+  }
+  await settle();
+  const read = fileIo.readTextSync;
+  fileIo.readTextSync = path => {
+    if (path.includes('choice-11')) throw new Error('read failed');
+    return read(path);
+  };
+  const check = get => {
+    assert.equal(get('11', 'Bot').link, 'bot/h/work');
+    assert.equal(get('12', 'Bot').link, 'bot/h/read');
+    assert.equal(get('13', 'Project').link, 'project/' + key);
+    assert.deepEqual(get('14', 'Overview').rows.map(row => row.link), ['bot/other/b']);
+  };
+  for (const id of ['12', '13', '14']) files.set('app/card-choice-' + id + '.json', '{');
+  check((id, name) => data.storedSessionCard('app', name, 3, 1, id));
+  feed.refreshSelection();
+  await settle();
+  check(id => shown.get(id));
+  assert.equal((await editor('11')).selected, 'h/work');
+  files.set('app/card-choice-11.json', '{');
+  const next = launcher(files);
+  next.api.observeCardAccount('app', 'a', { status: 'signedOut' });
+  for (const id of ['h', 'other']) next.api.sessionCardFeed.receivedBots(id);
+  next.api.sessionCardFeed.receivedProjects('h');
+  next.api.updateSessionCard(store, 'h');
+  await settle();
+  check(id => next.shown.get(id));
+  files.delete('app/card-choice-11.json');
+  next.api.sessionCardFeed.refreshSelection();
+  await settle();
+  assert.equal(next.shown.get('11').link, 'bot/h/ask');
+});
+
+test('an unknown choice opens only the app and never borrows a different form or owner', async () => {
+  const { api, data, editor, feed, files, shown, store } = await editableLauncher();
+  assert.ok(await api.chooseCard(await editor('11'), 'h/work'));
+  await settle();
+  files.set('app/card-choice-12.json', 'broken');
+  const check = result => {
+    assert.equal(result.hint, 'Open Yuyu Code to update');
+    assert.deepEqual(result.rows, []);
+    assert.equal(feed.link({ homeCard: result.link, formId: '12' }), null);
+  };
+  check(data.storedSessionCard('app', 'Bot', 3, 1, '12'));
+  feed.refreshSelection();
+  await settle();
+  check(shown.get('12'));
+  files.set('app/card-choice-11.json', 'broken');
+  api.observeCardAccount('app', 'b', { status: 'signedOut' });
+  feed.receivedBots('h');
+  api.updateSessionCard(store, 'h');
+  await settle();
+  check(shown.get('11'));
+});
+
+test('in-flight card picks cannot outlive cancellation or overwrite the last tap', async () => {
+  const { api, editor, data, feed, formProvider } = await editableLauncher();
+  const { page } = launch({ sessionCardFeed: feed, chooseCard: api.chooseCard }, { sessionCardFeed: feed });
+  page.security.locked = false;
+  const getForms = formProvider.getPublishedRunningFormInfos;
+  const forms = await getForms();
+  const gate = Promise.withResolvers();
+  page.editCard = await editor('11');
+  formProvider.getPublishedRunningFormInfos = () => gate.promise;
+  const cancelled = page.pickCardOption('h/work');
+  page.closeCardEditor();
+  formProvider.getPublishedRunningFormInfos = getForms;
+  page.editCard = await editor('11');
+  gate.resolve(forms);
+  await cancelled;
+  assert.equal(data.selection('app', '11'), null);
+  assert.equal(page.editCard.formId, '11');
+  const first = Promise.withResolvers();
+  formProvider.getPublishedRunningFormInfos = () => first.promise;
+  const pending = page.pickCardOption('h/work');
+  formProvider.getPublishedRunningFormInfos = getForms;
+  await page.pickCardOption('h/read');
+  first.resolve(forms);
+  await pending;
+  assert.equal(data.selection('app', '11').id, 'h/read');
+  assert.equal(page.editCard, null);
+});
+
+test('a failed newer project read still lets the first successful list reach the widget', async () => {
+  for (const failBeforeSuccess of [false, true]) {
+    const { store, client, notifications } = await listApp();
+    const first = Promise.withResolvers();
+    const second = Promise.withResolvers();
+    const reads = [first, second];
+    client.call = async method => method === 'projects' ? reads.shift().promise : {};
+    const earlier = store.refreshHostProjects('h1');
+    const later = store.refreshHostProjects('h1');
+    const fail = async () => {
+      second.reject(new Error('Request timed out'));
+      await later;
+    };
+    if (failBeforeSuccess) await fail();
+    first.resolve({ projects });
+    await earlier;
+    assert.deepEqual(store.projectsForHost('h1'), projects);
+    if (!failBeforeSuccess) await fail();
+    assert.deepEqual(store.projectsForHost('h1'), projects);
+    assert.deepEqual(notifications, ['projects/h1']);
+  }
+});
+
+test('stale project replies never reach the cache or widgets and project events still win', async () => {
+  const { openApp } = await import('./app-store.mjs');
+  const { HostSessions } = await import('../main/ets/state/HostSessions.ts');
+  const { store } = openApp();
+  const requests = [];
+  const client = new HostSessions('h1', 'Mac', async raw => {
+    const request = JSON.parse(raw);
+    if (request.method === 'projects.list') requests.push(request.id);
+    else queueMicrotask(() => client.receive({ type: 'response', id: request.id, result: {} }));
+  }, update => store.receiveUpdate('h1', update));
+  store.clients.set('h1', client);
+  const seen = [];
+  const name = () => store.projectsForHost('h1')[0]?.name;
+  const live = [];
+  store.onSessionCardChange = store.saveListsToCache = () => seen.push(name());
+  store.onCardProjects = id => {
+    live.push([id, name()]);
+    store.onSessionCardChange();
+  };
+  const list = name => [{ ...projects[0], name }];
+  const reply = (i, name) => client.receive({ type: 'response', id: requests[i], result: list(name) });
+  const first = store.refreshHostProjects('h1');
+  const second = store.refreshHostProjects('h1');
+  reply(1, 'New');
+  await second;
+  reply(0, 'Old');
+  await first;
+  assert.equal(name(), 'New');
+  assert.ok(seen.includes('New') && !seen.includes('Old'));
+  const third = store.refreshHostProjects('h1');
+  const fourth = store.refreshHostProjects('h1');
+  reply(2, 'Interim');
+  await third;
+  assert.equal(name(), 'Interim');
+  client.receive({ type: 'event', event: { type: 'projects.changed', projects: list('Renamed') } });
+  reply(3, 'Old');
+  await fourth;
+  assert.equal(name(), 'Renamed');
+  assert.ok(seen.includes('Renamed') && !seen.includes('Old'));
+  assert.deepEqual(live, [['h1', 'New'], ['h1', 'Interim'], ['h1', 'Renamed']]);
+  const lookup = store.readHostProject('h1', projects[0].path);
+  const fresh = store.listProjects('h1');
+  reply(5, 'Current');
+  assert.equal((await fresh)[0].name, 'Current');
+  reply(4, 'Old');
+  assert.equal((await lookup).name, 'Old');
+  assert.equal(name(), 'Current');
+  assert.ok(!seen.includes('Old'));
 });

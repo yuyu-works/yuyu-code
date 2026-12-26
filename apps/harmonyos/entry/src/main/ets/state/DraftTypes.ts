@@ -24,6 +24,8 @@ export interface HeldMessage {
   id: string;
   text: string;
   sending?: boolean;
+  /** If the host queues this message, send that queue item into the turn. */
+  sendNow?: boolean;
   compactBeforeSend?: boolean;
   /** Runtime-only: true once an in-flight non-bubble send has waited long enough to show "Sending…". */
   late?: boolean;
@@ -68,6 +70,7 @@ export function normalizeLoadedDraft(draft: SessionDraft): NormalizedLoadedDraft
           id: item.id,
           text: item.text,
           sending: false,
+          sendNow: item.sendNow,
           attachments: item.attachments,
           refs: item.refs,
           switchTo: item.switchTo,
@@ -82,6 +85,7 @@ export function normalizeLoadedDraft(draft: SessionDraft): NormalizedLoadedDraft
         id: item.id,
         text: item.text,
         sending: false,
+        sendNow: item.sendNow,
         compactBeforeSend: item.compactBeforeSend,
         attachments: item.attachments,
         refs: item.refs,
@@ -123,6 +127,7 @@ export function serializeDraftForStorage(draft: SessionDraft): SessionDraft {
   const held: HeldMessage[] = draft.held.map((item: HeldMessage): HeldMessage => {
     const out: HeldMessage = { id: item.id, text: item.text };
     if (item.sending === true) out.sending = true;
+    if (item.sendNow === true) out.sendNow = true;
     if (item.compactBeforeSend === true) out.compactBeforeSend = true;
     if (item.attachments !== undefined && item.attachments.length > 0) out.attachments = item.attachments;
     if (item.refs !== undefined && item.refs.length > 0) out.refs = item.refs;

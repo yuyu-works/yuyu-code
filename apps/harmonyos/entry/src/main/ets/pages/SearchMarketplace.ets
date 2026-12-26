@@ -5,6 +5,7 @@ import {
   MARKETPLACE_PRIMARY_SPACES,
   buildDiscoverSections,
   buildInstalledSummary,
+  mergeInstalledSources,
   classifyMarketplaceInstallMode,
   computeAvatarInitial,
   computeDiscoverSearchCounts,
@@ -23,6 +24,7 @@ import {
   mergeDiscoverItems,
   parseAgentOwnPlugins,
   parseExternalSkillsFromMarketSkills,
+  parseKeptMarketSkill,
   parseKeptMarketSkillsFromSettings,
   parseMarketplaceCommunityDirectory,
   parseMarketplaceMcpCatalog,
@@ -100,8 +102,8 @@ import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
 import type { HostWireEvent } from '../state/LiveSessions';
 import { resolveMarketplaceLink } from '../state/MarketplaceLookup';
 import type { MarketplaceLinkResult } from '../state/MarketplaceLookup';
-import { marketLinkNotice } from '../yuyu/YuyuMarketText';
-import { buildCommunityQueryParams } from '../state/MarketplaceProtocol';
+import { marketInstalledNotice, marketLinkNotice, marketUpdateResult } from '../yuyu/YuyuMarketText';
+import { batchPlugin, buildCommunityQueryParams, marketBatchUpdates, skillUpdateParams } from '../state/MarketplaceProtocol';
 import {
   parseMarketWireEvent,
   parseMcpDiscoveryResult,
@@ -138,6 +140,11 @@ import { BackArrow } from '../components/BackStep';
 interface MarketplaceRefreshParams {
   refresh?: boolean;
   cached?: boolean;
+}
+
+interface SkillRepositoryRefresh {
+  id: string;
+  refresh: boolean;
 }
 
 interface MarketplaceSearchParams {
@@ -221,6 +228,7 @@ export struct SearchMarketplace {
 
   // Installed state
   @State private installedLoading: boolean = true;
+  @State private installedFailures: MarketplaceCategory[] = [];
   @State private installedSummary: MarketplaceInstalledSummary = emptyInstalledSummary();
   @State private mcpLibraryServers: McpLibraryServer[] = [];
   @State private keptSkills: KeptMarketSkill[] = [];
@@ -242,6 +250,7 @@ export struct SearchMarketplace {
   // Sheet states (each bound on its own zero-size anchor)
   @State private hostSheetOpen: boolean = false;
   @State private quickInstallOpen: boolean = false;
+  private installDismiss: (() => void) | null = null;
   @State private quickInstallItem: MarketplaceDiscoverItem | null = null;
   @State private addMcpOpen: boolean = false;
   @State private addGitHubOpen: boolean = false;
@@ -604,13 +613,8 @@ export struct SearchMarketplace {
     this.discoverNext = null;
     this.discoverFailed = false;
     this.discoverSignedIn = true;
-    this.installedSummary = emptyInstalledSummary();
-    this.mcpLibraryServers = [];
-    this.mcpDiscovery = { servers: [], errors: [], notice: null };
-    this.keptSkills = [];
-    this.externalSkills = [];
-    this.agentOwnPlugins = [];
-    this.skillUpdates = {};
+    this.installedFailures = [];
+    this.applyInstalledSources(this.store.marketInstalledByHost?.get(targetHostId) ?? {});
     this.loadedOnline = this.isCurrentHostOnline();
     this.clearPublisher('failed');
     this.selectedInstalledPluginId = '';
@@ -819,25 +823,55 @@ export struct SearchMarketplace {
         skills: results[7],
         workflows: results[8],
         communityInstalled: results[9],
+        ownPlugins: results[10],
+        skillUpdates: results[11],
         themes: results[12],
       };
-      if (results[12] !== null) {
+      const read = mergeInstalledSources(sources, this.store.marketInstalledByHost?.get(targetHostId));
+      this.store.marketInstalledByHost?.set(targetHostId, read.sources);
+      this.installedFailures = read.failed;
+      if (!read.failed.includes('theme')) {
         themeStore.applyHostThemes(targetHostId, this.currentHostName(), parseHostThemes(results[12]), this.store);
       }
-      this.installedSummary = buildInstalledSummary(sources);
-      this.mcpLibraryServers = parseMcpLibraryServersFromSettings(results[0]);
-      this.keptSkills = parseKeptMarketSkillsFromSettings(results[0]);
-      const keptNames = this.keptSkills.map((s: KeptMarketSkill): string => s.name);
-      this.externalSkills = parseExternalSkillsFromMarketSkills(results[7], keptNames);
-      this.mcpDiscovery = parseMcpDiscoveryResult(results[5]);
-      this.agentOwnPlugins = parseAgentOwnPlugins(results[10]);
-      this.skillUpdates = parseSkillUpdatesResult(results[11]);
-      this.recomputeDiscoverItems();
+      this.applyInstalledSources(read.sources);
     } finally {
       if (current()) {
         this.installedLoading = false;
       }
     }
+  }
+
+  private applyInstalledSources(sources: MarketplaceInstalledRawSources): void {
+    this.installedSummary = buildInstalledSummary(sources);
+    this.mcpLibraryServers = parseMcpLibraryServersFromSettings(sources.settings);
+    this.keptSkills = parseKeptMarketSkillsFromSettings(sources.settings);
+    const keptNames = this.keptSkills.map((s: KeptMarketSkill): string => s.name);
+    this.externalSkills = parseExternalSkillsFromMarketSkills(sources.skills, keptNames);
+    this.mcpDiscovery = parseMcpDiscoveryResult(sources.mcpDiscovery);
+    this.agentOwnPlugins = parseAgentOwnPlugins(sources.ownPlugins);
+    this.skillUpdates = parseSkillUpdatesResult(sources.skillUpdates);
+    this.recomputeDiscoverItems();
+  }
+
+  private installedState(category: MarketplaceCategory = this.installedCategory): string {
+    if (!this.isCurrentHostOnline()) return 'offline';
+    if (this.installedLoading) return 'loading';
+    const failed = category === 'all' ? this.installedFailures.length > 0 : this.installedFailures.includes(category);
+    return failed ? 'failed' : 'ready';
+  }
+
+  private installedNotice(): string {
+    const categories = this.installedCategory === 'all' ? this.installedFailures : [this.installedCategory];
+    const labels = categories.map((cat: MarketplaceCategory): string => marketplaceCategoryLabel(cat, this.ms()));
+    return marketInstalledNotice(this.strings.language, !this.isCurrentHostOnline(), labels);
+  }
+
+  private async retryInstalled(): Promise<void> {
+    const host = this.effectiveHostId();
+    const gen = this.hostGeneration;
+    if (host.length === 0 || this.installedLoading) return;
+    if (!this.isCurrentHostOnline()) await this.store.reconnect(host);
+    if (this.currentLoad(host, gen)) await this.loadInstalled(gen);
   }
 
   private stopLinkTimer(): void {
@@ -1211,49 +1245,51 @@ export struct SearchMarketplace {
     return plugin !== undefined && pluginUpdateNeedsComputer(plugin);
   }
 
-  private batchPlugin(item: MarketplaceInstalledItem, plugins: InstalledYuyuPlugin[]): InstalledYuyuPlugin | undefined {
-    if (item.availableUpdateRevision === undefined) return undefined;
-    return plugins.find((p: InstalledYuyuPlugin): boolean => p.id === item.id &&
-      p.held === undefined && p.availableUpdate?.revision === item.availableUpdateRevision);
-  }
-
   private updatableItems(): MarketplaceInstalledItem[] {
-    const out: MarketplaceInstalledItem[] = [];
-    const plugins = this.store.hostPlugins(this.effectiveHostId());
-    for (let i = 0; i < this.installedSummary.items.length; i++) {
-      const it = this.installedSummary.items[i];
-      if (it.builtIn || it.external) continue;
-      if (it.kind === 'plugin') {
-        if (this.batchPlugin(it, plugins) !== undefined) out.push(it);
-      } else if (it.hasUpdate === true || it.status === 'update_available') {
-        out.push(it);
-      } else if (it.kind === 'skill' && this.skillUpdates[it.id]?.hasUpdate === true) {
-        out.push(it);
-      }
-    }
-    return out;
+    return marketBatchUpdates(this.installedSummary, this.store.hostPlugins(this.effectiveHostId()), this.skillUpdates,
+      (kind: MarketplaceItemKind): boolean => this.installedState(kind) === 'ready');
   }
 
   private async runUpdateAll(): Promise<void> {
     const list = this.updatableItems();
     if (list.length === 0 || this.updatingAll) return;
     this.updatingAll = true;
-    const hId = this.effectiveHostId();
+    const host = this.effectiveHostId();
+    const generation = this.hostGeneration;
+    const current = (): boolean => generation === this.hostGeneration && host === this.effectiveHostId();
+    let updated = 0;
     try {
-      for (let i = 0; i < list.length; i++) {
-        const it = list[i];
-        if (it.kind === 'plugin') {
-          // An earlier update can refresh the list while this batch is in progress.
-          const plugin = this.batchPlugin(it, this.store.hostPlugins(hId));
-          if (plugin !== undefined) await this.store.applyHostPluginUpdate(hId, plugin);
-        } else if (it.kind === 'skill') {
-          await this.store.reloadKeptSkill(hId, it.id);
+      for (const item of list) {
+        if (!current()) return;
+        try {
+          if (item.kind === 'plugin') {
+            const plugin = batchPlugin(item, this.store.hostPlugins(host));
+            if (!plugin) continue;
+            await this.store.applyHostPluginUpdate(host, plugin);
+            const after = this.store.hostPlugins(host).find((p: InstalledYuyuPlugin): boolean => p.id === item.id);
+            if (after && !after.updateError && after.revision === item.availableUpdateRevision) updated++;
+          } else if (item.kind === 'skill') {
+            const params = skillUpdateParams(item);
+            if (!params) continue;
+            if (item.sourceLabel === 'catalog') {
+              const repo: SkillRepositoryRefresh = { id: item.id.split(':')[0], refresh: true };
+              await this.store.requestHost(host, 'market.skillRepository', repo);
+              if (!current()) return;
+            }
+            // The computer keeps the existing agents and switch when adding a newer copy.
+            const skill = parseKeptMarketSkill(await this.store.requestHost(host, 'market.addSkill', params));
+            if (skill?.id === item.id && skill.version && skill.version !== item.version) updated++;
+          }
+        } catch {
+          // A failed item must not prevent the remaining independent updates.
         }
       }
-      await this.loadInstalled(this.hostGeneration);
-      this.store.showToast(this.ms().installedUpdatedToast);
-    } catch (err) {
-      this.store.showToast(err instanceof Error ? err.message : String(err), '', undefined, 'alert');
+      if (!current()) return;
+      await this.loadInstalled(generation);
+      if (current()) {
+        this.store.showToast(marketUpdateResult(this.strings.language, updated, list.length), '', undefined,
+          updated === 0 ? 'alert' : 'check');
+      }
     } finally {
       this.updatingAll = false;
     }
@@ -2311,6 +2347,23 @@ export struct SearchMarketplace {
       .width('100%')
       .margin({ bottom: 12 });
 
+      if (this.installedState() === 'offline' || this.installedState() === 'failed') {
+        Row({ space: 12 }) {
+          Text(this.installedNotice())
+            .layoutWeight(1)
+            .fontSize(scaledFont(14, this.store.textSizeIndex))
+            .fontColor(this.palette.ink2);
+          Button(this.ms().discoverRetry)
+            .type(ButtonType.Capsule)
+            .fontSize(scaledFont(14, this.store.textSizeIndex))
+            .fontColor(this.palette.control)
+            .backgroundColor(this.palette.controlTint)
+            .onClick((): void => { void this.retryInstalled(); });
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, bottom: 12 });
+      }
+
       if (this.installedCategory === 'theme') {
         Scroll(this.installedScroller) {
           Column({ space: 14 }) {
@@ -2353,7 +2406,7 @@ export struct SearchMarketplace {
         .align(Alignment.Top)
         .layoutWeight(1)
         .scrollBar(BarState.Off);
-      } else if (this.installedLoading && this.installedSummary.items.length === 0) {
+      } else if (this.installedLoading && this.installedCountForCategory(this.installedCategory) === 0) {
         Column() {
           TurnDots({ color: this.palette.control });
         }
@@ -2390,7 +2443,7 @@ export struct SearchMarketplace {
                       }
                       this.NeedsAttentionRow(item);
                     },
-                    (item: MarketplaceInstalledItem): string => `prob-${item.kind}-${item.id}-${item.status}-${this.updateOnComputer(item)}`,
+                    (item: MarketplaceInstalledItem): string => `prob-${this.activeHostId}-${item.kind}-${item.id}-${item.name}-${item.version}-${item.status}-${this.updateOnComputer(item)}`,
                   );
                 }
                 .width('100%')
@@ -2503,7 +2556,7 @@ export struct SearchMarketplace {
             }
 
             // 4. Empty state vs 4 kind-grouped cards
-            if (this.installedCountForCategory(this.installedCategory) === 0) {
+            if (this.installedState() === 'ready' && this.installedCountForCategory(this.installedCategory) === 0) {
               Column({ space: 12 }) {
                 YuyuIcon({ icon: this.isInstalledSearchActive() ? 'search' : 'marketplace', iconSize: 30, tint: this.palette.faint });
                 Text(this.isInstalledSearchActive()
@@ -2568,7 +2621,7 @@ export struct SearchMarketplace {
                           }
                           this.InstalledItemRow(item);
                         },
-                        (item: MarketplaceInstalledItem): string => `grp-${kind}-${item.id}-${item.status}-${this.updateOnComputer(item)}`,
+                        (item: MarketplaceInstalledItem): string => `grp-${this.activeHostId}-${kind}-${item.id}-${item.name}-${item.version}-${item.status}-${this.updateOnComputer(item)}`,
                       );
                     }
                     .width('100%')
@@ -2858,6 +2911,7 @@ export struct SearchMarketplace {
         onTryInSession: (targetHostId: string, prompt: string): void => {
           this.onStartNewSession(targetHostId, prompt);
         },
+        bindDismiss: (handler: (() => void) | null): void => { this.installDismiss = handler; },
         onClose: (): void => {
           this.quickInstallOpen = false;
           this.quickInstallItem = null;
@@ -3278,6 +3332,10 @@ export struct SearchMarketplace {
       });
       Column().width(0).height(0).bindSheet($$this.quickInstallOpen, this.QuickInstallSheetBuilder, {
         height: SheetSize.LARGE,
+        onWillDismiss: (action: DismissSheetAction): void => {
+          if (this.installDismiss) this.installDismiss();
+          else action.dismiss();
+        },
         showClose: false,
         backgroundColor: this.palette.desk,
       });

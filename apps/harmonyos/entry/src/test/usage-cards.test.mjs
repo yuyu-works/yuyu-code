@@ -151,7 +151,7 @@ test('the open page supplies daily totals, ignores hourly and filtered replies a
   assert.equal(read('Usage').spend.days[13], 50);
 });
 
-test('foreground discovery and lock changes go through the actual launcher and extension bindings', async () => {
+function usageLauncher() {
   const files = new Map();
   const fileIo = {
     accessSync: path => files.has(path), readTextSync: path => files.get(path), OpenMode: {},
@@ -164,7 +164,7 @@ test('foreground discovery and lock changes go through the actual launcher and e
     i18n: { System: { getAppPreferredLanguage: () => 'zh-CN' } },
   });
   let enabled = false;
-  let installed = [];
+  const installed = [];
   const shown = new Map();
   const formProvider = {
     getPublishedRunningFormInfos: async () => installed.map(formName => ({ formName, formId: formName, dimension: 3 })),
@@ -175,6 +175,11 @@ test('foreground discovery and lock changes go through the actual launcher and e
     securityLock: { snapshot: () => ({ enabled, loaded: true }) },
     notificationController: { snapshot: () => ({ prefs: { showDetails: true } }) },
   });
+  return { widget, shown, files, data, installed, lock: () => { enabled = true; } };
+}
+
+test('foreground discovery and lock changes go through the actual launcher and extension bindings', async () => {
+  const { widget, shown, files, data, installed, lock } = usageLauncher();
   const { calls, ask } = cards();
   const store = { sessionCardHosts: () => [host], sessions: [session], bots: [bot], requestHost: ask,
     cardForeground: () => true, usagePageOpen: false };
@@ -183,12 +188,12 @@ test('foreground discovery and lock changes go through the actual launcher and e
   widget.updateSessionCard(store, 'h');
   await settle();
   assert.equal(calls.length, 0);
-  installed = ['Usage', 'PlanLimits', 'Overview'];
+  installed.push('Usage', 'PlanLimits', 'Overview');
   await widget.readCardUsage(store);
   await settle();
   assert.equal(calls.length, 2);
   assert.match(JSON.stringify(shown.get('Overview')), /Private Bot/);
-  enabled = true;
+  lock();
   widget.updateSessionCard(store);
   await settle();
   assert.doesNotMatch(JSON.stringify([...files.values(), ...shown.values()]), /Private/);
@@ -226,7 +231,7 @@ test('cold, unread and successfully empty readings have distinct copy', async ()
   assert.equal(show('Usage', read('Usage')), '打开鱼鱼 Code 更新');
 });
 
-test('redraw picks the next tightest window and retains a fully reset plan at zero', async () => {
+test('redraw picks the next tightest window and marks a fully reset plan as waiting for a refresh', async () => {
   const { feed, read, update } = cards();
   const other = { ...agents[0].limits[0], window: 'seven_day', usedPercent: 41, resetsAt: reset + 70000 };
   await feed.readUsage(['PlanLimits'], false, async () => [{ ...agents[0], limits: [...agents[0].limits, other] }], now);
@@ -234,9 +239,9 @@ test('redraw picks the next tightest window and retains a fully reset plan at ze
   for (const name of ['PlanLimits', 'Overview']) {
     const data = read(name);
     const row = time => homeData(name, data, false, time).rows.find(item => item.link === 'usage/h');
-    assert.equal(row(now).label, '80%');
-    assert.equal(row(reset).label, '41%');
-    assert.equal(row(other.resetsAt).label, '0%');
+    assert.equal(row(now).label, 'Used 80%');
+    assert.equal(row(reset).label, 'Used 41%');
+    assert.equal(row(other.resetsAt).label, 'Awaiting refresh');
     assert.equal(row(other.resetsAt).detail, '');
     data.limits[0].windows[1].reset = 'bad';
     assert.equal(home.readHome(JSON.stringify(data)), null);
@@ -299,4 +304,176 @@ test('a known offline or connecting computer can open cached usage but not its B
   }
   assert.equal(resolve('bot/h/a', 'connecting'), null);
   assert.ok(resolve('bot/h/a', 'offline').notice);
+});
+
+test('changing the page preference republishes both forms and survives a cold redraw without a new request', async () => {
+  const { openApp } = await import('./app-store.mjs');
+  const { store } = openApp(new Map(), { writeAppearancePref() {}, APPEARANCE_KEY_PLAN_LIMIT_DISPLAY: 'mode' });
+  const { widget, data, shown, installed, files } = usageLauncher();
+  installed.push('PlanLimits', 'Overview');
+  const id = 'h1';
+  const later = Date.now() + 3600000;
+  const report = [{ ...agents[0], limits: [{ ...agents[0].limits[0], resetsAt: later }] }];
+  let calls = 0;
+  widget.observeCardAccount('app', 'a', { status: 'signedOut' });
+  store.onSessionCardChange = fresh => widget.updateSessionCard(store, fresh);
+  const wire = store.clients.get(id).wire;
+  store.receiveUpdate(id, wire.receive({ type: 'response', id: wire.listSessions().id, result: [] }));
+  await widget.sessionCardFeed.readUsage(installed, false, async () => { calls++; return report; });
+  store.onSessionCardChange();
+  await settle();
+  assert.equal(calls, 1);
+  const labels = () => installed.map(name => shown.get(name).rows[0].label);
+  assert.deepEqual(labels(), ['已用 80%', '已用 80%']);
+  store.setPlanLimitDisplayMode('left');
+  await settle();
+  assert.deepEqual(labels(), ['剩余 20%', '剩余 20%']);
+  for (const name of installed) {
+    assert.equal(data.storedSessionCard('app', name).rows[0].label, '剩余 20%');
+    const saved = home.readHome(files.get(data.snapshotPath('app', name)));
+    assert.equal(homeData(name, saved, false, Date.now()).rows[0].label, 'Left 20%');
+    saved.displayMode = 'invalid';
+    assert.equal(home.readHome(JSON.stringify(saved)), null);
+  }
+  store.setPlanLimitDisplayMode('used');
+  await settle();
+  assert.deepEqual(labels(), ['已用 80%', '已用 80%']);
+  assert.equal(calls, 1);
+});
+
+test('a reached window counts as full even with a lower raw reading in both modes', async () => {
+  const { feed, read, update } = cards();
+  const report = [{ ...agents[0], limits: [{ ...agents[0].limits[0], state: 'reached', usedPercent: 12 }] }];
+  await feed.readUsage(['PlanLimits'], false, async () => report, now);
+  update();
+  for (const name of ['PlanLimits', 'Overview']) {
+    const saved = read(name);
+    const row = () => homeData(name, saved, false, now).rows.find(item => item.link === 'usage/h');
+    assert.equal(row().label, 'Used 100%');
+    assert.equal(row().attention, true);
+    saved.displayMode = 'left';
+    assert.equal(row().label, 'Left 0%');
+    assert.equal(row().attention, true);
+  }
+});
+
+test('reached plans come before less constrained plans even when the host reports a lower percentage', async () => {
+  const { feed, read, update } = cards();
+  const window = { ...agents[0].limits[0], state: 'reached', usedPercent: 12, resetsAt: Date.now() + 3600000 };
+  const report = [{ ...agents[0], name: 'Nearly', limits: [{ ...window, state: 'ok', usedPercent: 87 }] },
+    { ...agents[0], name: 'Full', id: 'second', limits: [window] }];
+  await feed.readUsage(['PlanLimits'], false, async () => report);
+  update();
+  const shown = homeData('PlanLimits', read('PlanLimits'), false, Date.now());
+  assert.equal(shown.rows[0].title, 'Full');
+});
+
+test('identical plan rows have stable non-personal keys even after reset, and redraw on a label change', async () => {
+  const report = ['a', 'b'].map(agent => ({
+    ...agents[0], id: 'codex~' + agent, harnessId: 'codex', name: 'Same name',
+    account: { kind: 'account', label: 'Codex', tier: 'Pro', email: agent + '@example.org' },
+  }));
+  const collect = async agents => {
+    const { feed, read, files, update } = cards();
+    await feed.readUsage(['PlanLimits'], false, async () => agents, now);
+    update();
+    assert.doesNotMatch(JSON.stringify([...files.values()]), /example.org|codex~|account:/);
+    return read;
+  };
+  const read = await collect(report);
+  const reversed = await collect([...report].reverse());
+  const moved = await collect(report.map(agent => ({ ...agent, account: {
+    ...agent.account, email: 'other-' + agent.account.email,
+  } })));
+  for (const name of ['PlanLimits', 'Overview']) {
+    const item = read(name);
+    const keys = data => data.limits.map(plan => plan.key);
+    assert.equal(new Set(keys(item)).size, 2);
+    assert.deepEqual(keys(reversed(name)).reverse(), keys(item));
+    assert.deepEqual(keys(moved(name)), keys(item));
+    const rows = time => homeData(name, item, true, time, 4).rows.filter(row => row.link === 'usage/h');
+    const live = rows(now);
+    const stale = rows(reset);
+    for (const pair of [live, stale]) {
+      assert.equal(pair.length, 2);
+      assert.equal(pair[0].title, pair[1].title);
+      assert.equal(pair[0].label, pair[1].label);
+      assert.notEqual(pair[0].key, pair[1].key);
+      for (const line of pair) assert.match(line.key, /^[0-9a-f]{16}$/);
+    }
+    assert.equal(stale[0].label, '待刷新');
+    assert.notEqual(stale[0].key, live[0].key);
+    item.displayMode = 'left';
+    assert.equal(rows(reset)[1].label, '待刷新');
+    assert.notEqual(rows(now)[1].key, live[1].key);
+    item.limits[1].key = item.limits[0].key;
+    assert.equal(home.readHome(JSON.stringify(item)), null);
+    item.limits[1].key = 'private@example.org';
+    assert.equal(home.readHome(JSON.stringify(item)), null);
+  }
+});
+
+test('a live zero with no reset is distinct from an expired window', async () => {
+  const { feed, read, update } = cards();
+  const active = { ...agents[0].limits[0], usedPercent: 0, resetsAt: undefined };
+  const report = [{ ...agents[0], limits: [agents[0].limits[0], active] }];
+  await feed.readUsage(['PlanLimits'], false, async () => report, now);
+  update();
+  const saved = read('PlanLimits');
+  assert.equal(homeData('PlanLimits', saved, false, reset).rows[0].label, 'Used 0%');
+});
+
+test('the ArkUI list uses the opaque plan key without serializing the account title', () => {
+  const source = readFileSync(new URL('../main/ets/form/HomeCard.ets', import.meta.url), 'utf8');
+  const expression = source.match(/\(row: HomeLine\): string => (.+)\)$/m)[1];
+  const key = new Function('row', 'return ' + expression);
+  assert.equal(key({ title: 'private@example.org', key: '0123456789abcdef' }), '0123456789abcdef');
+});
+
+test('cold redraws recover missing legacy plan keys per view but reject invalid or repeated keys', async () => {
+  const { feed, ask, update, read } = cards();
+  await feed.readUsage(['PlanLimits', 'Overview'], false, ask, now);
+  update();
+  const overview = read('Overview');
+  const choice = { id: host.id, ownerId: overview.ownerId };
+  feed.setChoices(new Map([['Overview', [choice]]]));
+  const { files, data } = usageLauncher();
+  const keys = new Set();
+  for (const name of ['PlanLimits', 'Overview']) {
+    const old = read(name);
+    for (const view of [old, ...old.picks]) {
+      delete view.limits[0].key;
+      view.limits.push(structuredClone(view.limits[0]));
+    }
+    const path = data.snapshotPath('app', name);
+    files.set(path, JSON.stringify(old));
+    const redraw = id => data.storedSessionCard('app', name, 4, 1, id);
+    const check = card => {
+      assert.equal(card.rows.filter(row => row.link === 'usage/h').length, 2);
+      if (name === 'Overview') assert.ok(card.rows.some(row => row.link === 'session/h/one'));
+    };
+    check(redraw(''));
+    if (name === 'Overview') {
+      files.set('app/card-choice-12.json', JSON.stringify(choice));
+      check(redraw('12'));
+    }
+    const restored = data.storedHome('app', name);
+    for (const view of [restored, ...restored.picks]) {
+      for (const row of view.limits) {
+        assert.match(row.key, /^[0-9a-f]{16}$/);
+        if (name === 'Overview') keys.add(row.key);
+      }
+    }
+    const original = restored.limits.map(row => row.key);
+    old.limits[0].title = 'Renamed';
+    assert.deepEqual(home.readHome(JSON.stringify(old)).limits.map(row => row.key), original);
+    const view = old.picks[0] ?? old;
+    for (const invalid of [null, '', 'invalid', 123]) {
+      view.limits[0].key = invalid;
+      assert.equal(home.readHome(JSON.stringify(old)), null);
+    }
+    view.limits[0].key = view.limits[1].key = '1234567890abcdef';
+    assert.equal(home.readHome(JSON.stringify(old)), null);
+  }
+  assert.equal(keys.size, 4);
 });

@@ -20,6 +20,7 @@ struct ArtifactPDF {
     let handler = ArtifactSchemeHandler(client: client, artifactId: id, sourceHostId: hostId, sessionId: sessionId)
     handler.exportVersion = version
     let content = try await handler.content(version)
+    try Task.checkCancellation()
     guard content.version == version else { throw ArtifactFiles.failure }
     let manifest = content.isCanvasDocument ? try await handler.file(version, path: ArtifactPaths.canvas) : nil
     let plan = try await ArtifactPrintPlan.resolve(
@@ -72,11 +73,8 @@ struct ArtifactPDF {
     defer {
       timeout.cancel()
       sink.finish()
-      view.stopLoading()
-      view.navigationDelegate = nil
-      view.uiDelegate = nil
+      guardian.retire(view)
       view.removeFromSuperview()
-      withExtendedLifetime(guardian) {}
     }
     guardian.onFailed = { sink.finish(throwing: ArtifactFiles.failure) }
     guardian.onStopped = guardian.onFailed
@@ -89,6 +87,7 @@ struct ArtifactPDF {
     var crop: CGRect?
     while true {
       try Task.checkCancellation()
+      guard !guardian.requests.invalidated else { throw ArtifactFiles.failure }
       let responses = handler.exportResponses
       view.callAsyncJavaScript(ArtifactPrintPlan.readyScript, arguments: arguments, in: nil, in: .defaultClient) {
         result in
@@ -98,9 +97,10 @@ struct ArtifactPDF {
         }
         sink.yield(.ready(rect))
       }
-      guard case .ready(let rect)? = try await iterator.next(), view.url == url else { throw ArtifactFiles.failure }
+      guard case .ready(let rect)? = try await iterator.next(), !guardian.requests.invalidated, view.url == url
+      else { throw ArtifactFiles.failure }
       // Legacy siblings share one document and can keep fetching even when CSS excludes them.
-      if legacy == nil, handler.loadingResources || responses != handler.exportResponses { continue }
+      if legacy == nil, guardian.requests.hasPendingLoads || responses != handler.exportResponses { continue }
       if !rect.isEmpty {
         guard legacy != nil, rect.count == 4, rect.allSatisfy({ $0.isFinite }),
           rect[0] >= 0, rect[1] >= 0, rect[2] > 0, rect[3] > 0, rect[2] <= 8000, rect[3] <= 8000
@@ -127,8 +127,10 @@ struct ArtifactPDF {
         case .failure(let error): sink.finish(throwing: error)
         }
       }
-      guard case .captured(let data)? = try await iterator.next(), view.url == url else { throw ArtifactFiles.failure }
+      guard case .captured(let data)? = try await iterator.next(), !guardian.requests.invalidated, view.url == url
+      else { throw ArtifactFiles.failure }
       try await writer.append(data)
+      guard !guardian.requests.invalidated else { throw ArtifactFiles.failure }
     }
   }
 }

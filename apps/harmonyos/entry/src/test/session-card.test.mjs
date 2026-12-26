@@ -5,6 +5,7 @@ import { utf8Encode } from '@yuyu/kit';
 import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as copy from '../main/ets/yuyu/YuyuSessionCardText.ts';
 import { SessionCardFeed } from '../main/ets/form/SessionCardFeed.ts';
+import { cardKey } from '../main/ets/form/HomeItems.ts';
 import { readSnapshot } from '../main/ets/form/SessionSnapshot.ts';
 import { launch } from './external-arrival.mjs';
 
@@ -15,8 +16,7 @@ const session = (id, phase = 'running', updatedAt = 1) => ({
 });
 const account = (id) => id ? { status: 'signedIn', reading: { account: { id } } } : { status: 'signedOut' };
 
-function widget() {
-  const files = new Map();
+function widget(files = new Map()) {
   const sent = [];
   const fileIo = {
     accessSync: name => files.has(name), readTextSync: name => files.get(name),
@@ -50,7 +50,7 @@ function widget() {
     },
     setLoaded(value) { loaded = value; },
     setLanguage(value) { language = value; },
-    files, sent, read: () => readSnapshot(files.get(data.snapshotPath('app'))),
+    card, files, sent, read: () => readSnapshot(files.get(data.snapshotPath('app'))),
     add: () => data.storedSessionCard('app'),
     owner: (id, server = 'official') => card.observeCardAccount('app', server, account(id)),
   };
@@ -66,6 +66,7 @@ test('the widget saves only three display rows, waiting before running, newest f
   ], true, 'h');
   const saved = JSON.parse([...card.files.values()][0]);
   assert.deepEqual(saved, {
+    ownerId: cardKey(JSON.stringify(['official', 'user'])),
     status: 'sessions', updatedAt: saved.updatedAt, rows: [
       { id: 'h/answer', title: 'answer', status: 'waiting', updatedAt: 4 },
       { id: 'h/review', title: 'review', status: 'waiting', updatedAt: 2 },
@@ -211,4 +212,80 @@ test('changing the app language republishes unchanged rows and reconnecting rest
   assert.equal(card.add().hint, '电脑已离线');
   card.updateSessionCard([computer], rows, true);
   assert.equal(card.add().rows[0].title, 'build');
+});
+
+async function connectedCard() {
+  const { openApp } = await import('./app-store.mjs');
+  const { HostSessions } = await import('../main/ets/state/HostSessions.ts');
+  const { store } = openApp();
+  store.refreshPendingAsks = () => {};
+  const host = store.hosts[0];
+  const old = widget();
+  old.owner('owner');
+  old.updateSessionCard([host], [{ ...session('A'), id: 'h1/A', hostId: 'h1' }], true, 'h1');
+  const { card, read, owner } = widget(old.files);
+  owner('owner');
+  const feed = card.sessionCardFeed;
+  const link = feed.link({ sessionCardId: 'h1/A' });
+  const target = () => feed.destination(link, store.sessionCardHosts(), store.sessions, 'en');
+  const client = new HostSessions('h1', 'Mac', async () => {}, update => store.receiveUpdate('h1', update));
+  store.clients.set('h1', client);
+  store.onSessionCardChange = id => card.updateSessionCard(store, id);
+  const connect = resumed => {
+    client.wire.identify('Mac', 'device', resumed);
+    store.onSessionCardChange();
+  };
+  const event = event => client.receive({ type: 'event', event });
+  const list = () => {
+    const request = client.wire.listSessions(client.wire.listRevision);
+    const reply = client.call(request);
+    return async result => {
+      client.receive({ type: 'response', id: request.id, result });
+      await reply;
+    };
+  };
+  connect(false);
+  return { store, read, target, event, list, connect };
+}
+
+const summary = (id, title = id) => ({ id, agentId: 'codex', status: 'ready', title, updatedAt: 5 });
+
+test('a session widget waits through partial events before opening a retained row', async () => {
+  const { store, read, target, event, list } = await connectedCard();
+  const reply = list();
+  event({ type: 'session.removed', sessionId: 'B' });
+  assert.equal(target(), null);
+  assert.equal(read().status, 'reading');
+  assert.equal(read().rows[0].id, 'h1/A');
+  event({ type: 'session.summary', summary: summary('C') });
+  assert.deepEqual(store.sessions.map(row => row.id), ['h1/C']);
+  assert.equal(target(), null);
+  assert.deepEqual(read().rows.map(row => row.id), ['h1/A']);
+  await reply([summary('A'), summary('B')]);
+  assert.deepEqual(target(), { sessionId: 'h1/A' });
+  assert.deepEqual(read().rows.map(row => row.id).sort(), ['h1/A', 'h1/C']);
+  event({ type: 'session.removed', sessionId: 'A' });
+  assert.ok(target().notice);
+  assert.deepEqual(read().rows.map(row => row.id), ['h1/C']);
+});
+
+test('a session widget carries a complete list through resume but waits again on a new connection', async () => {
+  const { read, target, event, list, connect } = await connectedCard();
+  await list()({ full: true, revision: 1, changed: [summary('A')], removed: [] });
+  connect(true);
+  assert.deepEqual(target(), { sessionId: 'h1/A' });
+  event({ type: 'session.summary', summary: summary('A', 'Resumed'), rev: 2 });
+  assert.equal(read().rows[0].title, 'Resumed');
+  const late = list();
+  connect(false);
+  assert.equal(target(), null);
+  assert.equal(read().status, 'reading');
+  const current = list();
+  await late([summary('B')]);
+  event({ type: 'session.removed', sessionId: 'B', rev: 3 });
+  assert.equal(target(), null);
+  assert.equal(read().rows[0].title, 'Resumed');
+  await current({ full: false, revision: 4, changed: [summary('A', 'New')], removed: ['B'] });
+  assert.deepEqual(target(), { sessionId: 'h1/A' });
+  assert.equal(read().rows[0].title, 'New');
 });

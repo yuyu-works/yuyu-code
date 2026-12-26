@@ -305,6 +305,8 @@ export interface MarketplaceLocalizedText {
 }
 
 export interface MarketplaceInstalledRawSources {
+  ownPlugins?: Object | null;
+  skillUpdates?: Object | null;
   mcpStatus?: Object | null;
   settings?: Object | null;
   plugins?: Object | null;
@@ -318,7 +320,7 @@ export interface MarketplaceInstalledRawSources {
   themes?: Object | null;
 }
 
-interface StandingEntry {
+export interface StandingEntry {
   state: string;
   current: string | null;
 }
@@ -836,16 +838,31 @@ function parseSemverParts(version: string): number[] | null {
 }
 
 export function compareMarketplaceVersions(a: string, b: string): number {
-  const pa = parseSemverParts(a);
-  const pb = parseSemverParts(b);
+  const left = a.trim().split('+')[0];
+  const right = b.trim().split('+')[0];
+  const pa = parseSemverParts(left);
+  const pb = parseSemverParts(right);
   if (pa === null || pb === null) return a.localeCompare(b);
   for (let i = 0; i < 3; i++) {
     if (pa[i] !== pb[i]) return pa[i] - pb[i];
   }
-  const aPre = a.indexOf('-') >= 0;
-  const bPre = b.indexOf('-') >= 0;
-  if (aPre === bPre) return a.localeCompare(b);
-  return aPre ? -1 : 1;
+  const aDash = left.indexOf('-');
+  const bDash = right.indexOf('-');
+  if (aDash < 0 || bDash < 0) return aDash === bDash ? 0 : (aDash < 0 ? 1 : -1);
+  const aPre = left.substring(aDash + 1).split('.');
+  const bPre = right.substring(bDash + 1).split('.');
+  for (let i = 0; i < Math.min(aPre.length, bPre.length); i++) {
+    const x = aPre[i];
+    const y = bPre[i];
+    if (x === y) continue;
+    const xNumeric = /^\d+$/.test(x);
+    const yNumeric = /^\d+$/.test(y);
+    if (xNumeric !== yNumeric) return xNumeric ? -1 : 1;
+    // Numeric identifiers have no leading zeroes and may exceed Number's precision.
+    if (xNumeric && x.length !== y.length) return x.length - y.length;
+    return x < y ? -1 : 1;
+  }
+  return aPre.length - bPre.length;
 }
 
 export function normalizeMarketplaceFingerprint(raw: string): string {
@@ -1365,7 +1382,7 @@ function extractKettuListingId(id: string): string | null {
   return rest.length > 0 ? rest : null;
 }
 
-function parseCommunityStandings(raw: Object | null | undefined): Map<string, StandingEntry> {
+export function parseCommunityStandings(raw: Object | null | undefined): Map<string, StandingEntry> {
   const result = new Map<string, StandingEntry>();
   const rec = asRecord(raw);
   if (rec === null) return result;
@@ -1420,6 +1437,54 @@ function installedSortRank(item: MarketplaceInstalledItem): number {
   if (item.enabled && !item.external) return 3;
   if (!item.external) return 4;
   return 5;
+}
+
+export interface InstalledRead {
+  sources: MarketplaceInstalledRawSources;
+  failed: MarketplaceCategory[];
+}
+
+// A host may return an empty list or fail to return a list at all. Only the former
+// replaces the last successful read. Cache just the two relevant settings lists.
+export function mergeInstalledSources(
+  next: MarketplaceInstalledRawSources,
+  last?: MarketplaceInstalledRawSources,
+): InstalledRead {
+  const failed: MarketplaceCategory[] = [];
+  const read = (category: MarketplaceCategory, valid: boolean, value: Object | null | undefined,
+    previous: Object | null | undefined): Object | null => {
+    if (valid) return value ?? null;
+    if (!failed.includes(category)) failed.push(category);
+    return previous ?? null;
+  };
+  const market = asRecord(asRecord(next.settings)?.['marketplace']);
+  const oldMarket = asRecord(asRecord(last?.settings)?.['marketplace']);
+  const mcp = read('mcp', Array.isArray(market?.['mcp']), market?.['mcp'] as Object, oldMarket?.['mcp'] as Object);
+  const skills = read('skill', Array.isArray(market?.['skills']), market?.['skills'] as Object, oldMarket?.['skills'] as Object);
+  const lists: WireRecord = { mcp, skills };
+  const settings: WireRecord = { marketplace: lists };
+  const skillList = asRecord(next.skills);
+  const localSkills: WireRecord = { own: skillList?.['own'], builtIn: skillList?.['builtIn'] };
+  const themes = asRecord(next.themes);
+  const sources: MarketplaceInstalledRawSources = {
+    settings,
+    plugins: read('plugin', Array.isArray(next.plugins) || Array.isArray(asRecord(next.plugins)?.['plugins']),
+      next.plugins, last?.plugins),
+    ownPlugins: read('plugin', Array.isArray(asRecord(next.ownPlugins)?.['plugins']), next.ownPlugins, last?.ownPlugins),
+    skills: read('skill', Array.isArray(localSkills['own']), localSkills, last?.skills),
+    workflows: read('workflow', Array.isArray(next.workflows) || Array.isArray(asRecord(next.workflows)?.['workflows']),
+      next.workflows, last?.workflows),
+    mcpStatus: read('mcp', Array.isArray(asRecord(next.mcpStatus)?.['servers']), next.mcpStatus, last?.mcpStatus),
+    mcpDiscovery: read('mcp', Array.isArray(asRecord(next.mcpDiscovery)?.['servers']), next.mcpDiscovery, last?.mcpDiscovery),
+    themes: read('theme', Array.isArray(next.themes) || Array.isArray(themes?.['installed'] ?? themes?.['themes']),
+      next.themes, last?.themes),
+    mcpChecks: next.mcpChecks ?? last?.mcpChecks,
+    connections: next.connections ?? last?.connections,
+    mcpToolChanges: next.mcpToolChanges ?? last?.mcpToolChanges,
+    communityInstalled: next.communityInstalled,
+    skillUpdates: next.skillUpdates,
+  };
+  return { sources, failed };
 }
 
 export function buildInstalledSummary(sources: MarketplaceInstalledRawSources): MarketplaceInstalledSummary {
@@ -1633,7 +1698,7 @@ export function buildInstalledSummary(sources: MarketplaceInstalledRawSources): 
         listingId,
         origin: specInfo.runsHint,
         agents: srvAgents,
-        isProblem,
+        isProblem: isProblem || updateVersion !== null,
         hasUpdate: updateVersion !== null,
         changedToolsCount: changedTools,
       });
@@ -1806,17 +1871,17 @@ export function buildInstalledSummary(sources: MarketplaceInstalledRawSources): 
         attentionReason = 'Needs setup';
         attentionKind = 'needs_setup';
         attention.pluginSetup++;
+      } else if (updateError !== null) {
+        status = 'error';
+        needsAttention = true;
+        attentionReason = updateError;
+        attention.pluginError++;
       } else if (held !== null) {
         status = 'update_available';
         needsAttention = true;
         attentionReason = 'Update needs approval';
         attentionKind = 'update_needs_approval';
         attention.pluginUpdate++;
-      } else if (updateError !== null) {
-        status = 'error';
-        needsAttention = true;
-        attentionReason = updateError;
-        attention.pluginError++;
       } else if (available !== null) {
         status = 'update_available';
       } else if (scriptState === 'active') {
@@ -1958,7 +2023,7 @@ export function buildInstalledSummary(sources: MarketplaceInstalledRawSources): 
       : parseMarketplaceLocales(wf);
     const stepsArr = asArray(workflowBody !== null ? workflowBody['steps'] : wf['steps']);
     const enabled = wf['enabled'] !== false && wf['hidden'] !== true;
-    const approved = wf['approved'] !== false;
+    const approved = wf['approved'] !== false && wf['approval'] !== 'pending' && wf['approval'] !== 'changed';
     const originObj = asRecord(wf['origin']);
     const listingId = asOptionalString(originObj?.['listingId']) ?? asOptionalString(wf['listingId']);
     const version = asOptionalString(originObj?.['version']) ?? asOptionalString(wf['version']);
@@ -1984,8 +2049,8 @@ export function buildInstalledSummary(sources: MarketplaceInstalledRawSources): 
         updateVersion = standing.current;
         status = 'update_available';
         needsAttention = true;
-        attentionReason = `v${standing.current}`;
-        attention.updatesAvailable++;
+        attentionKind = 'needs_approval';
+        attention.workflowApproval++;
       }
     }
 
@@ -2013,7 +2078,7 @@ export function buildInstalledSummary(sources: MarketplaceInstalledRawSources): 
       listingId,
       origin: asOptionalString(wf['path']),
       agents: 'all',
-      isProblem: !approved,
+      isProblem: !approved || updateVersion !== null,
       hasUpdate: updateVersion !== null,
     });
 

@@ -104,6 +104,7 @@ export struct MarketplaceItemPage {
   @State private installingOneTap: boolean = false;
   @State private justInstalled: string[] = [];
   @State private installSheetOpen: boolean = false;
+  private installDismiss: (() => void) | null = null;
   @State private hostSheetOpen: boolean = false;
   @State private reportSheetOpen: boolean = false;
   @State private reportText: string = '';
@@ -601,6 +602,7 @@ export struct MarketplaceItemPage {
       onTryInSession: (targetHostId: string, prompt: string): void => {
         this.onTryInSession(targetHostId, prompt);
       },
+      bindDismiss: (handler: (() => void) | null): void => { this.installDismiss = handler; },
       onClose: (): void => {
         this.installSheetOpen = false;
       },
@@ -1363,6 +1365,10 @@ export struct MarketplaceItemPage {
       // Separate zero-size sheet anchors to avoid ArkUI overwriting sibling bindSheets
       Column().width(0).height(0).bindSheet($$this.installSheetOpen, this.InstallSheetBuilder, {
         height: SheetSize.LARGE,
+        onWillDismiss: (action: DismissSheetAction): void => {
+          if (this.installDismiss) this.installDismiss();
+          else action.dismiss();
+        },
         showClose: false,
         backgroundColor: this.palette.desk,
       });
