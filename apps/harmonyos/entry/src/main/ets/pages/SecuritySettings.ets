@@ -7,6 +7,7 @@ import {
   AuthAttemptOutcome,
   BiometricStatus,
   hasAnyEnrolledAuth,
+  hasNoDeviceAuth,
   hasBiometricAvailable,
   LOCK_TIMEOUT_15_MIN,
   LOCK_TIMEOUT_1_MIN,
@@ -88,10 +89,12 @@ export struct SecuritySettings {
     if (kind === 'pin') {
       return this.strings.secAppLockSubPin;
     }
+    if (!hasNoDeviceAuth(this.security.capability)) return yuyuSecurityText(this.strings.language).statusUnknown;
     return this.strings.secAppLockSubUnavailable;
   }
 
   private statusLabel(status: BiometricStatus): string {
+    if (status === 'unknown') return yuyuSecurityText(this.strings.language).statusUnknown;
     if (status === 'available') {
       return this.strings.secStatusAvailable;
     }
@@ -239,7 +242,7 @@ export struct SecuritySettings {
         }
         .groupCard();
 
-        if (!hasAnyEnrolledAuth(this.security.capability)) {
+        if (hasNoDeviceAuth(this.security.capability)) {
           Text(this.strings.secNoAuthBanner)
             .fontSize(scaledFont(12, this.store.textSizeIndex))
             .lineHeight(scaledFont(17, this.store.textSizeIndex))
