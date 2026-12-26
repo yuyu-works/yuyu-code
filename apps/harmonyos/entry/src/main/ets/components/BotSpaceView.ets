@@ -290,7 +290,7 @@ export struct BotSpaceView {
         Row({ space: 8 }) {
           Stack({ alignContent: Alignment.Center }) {
             YuyuIcon({ icon: 'close', iconSize: 15, tint: this.palette.ink });
-            BackStep({ over: false, onBack: (): void => { this.previewEntry = null; } });
+            BackStep({ over: false, covers: false, onBack: (): void => { this.previewEntry = null; } });
           }
           .width(34)
           .height(34)
