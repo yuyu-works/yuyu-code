@@ -722,6 +722,7 @@ struct WorktreeRemovalSheet {
         text: this.newBranchName,
         placeholder: newBranchNamePlaceholderText(this.lang),
       })
+        .placeholderColor(this.palette.faint)
         .fontSize(scaledFont(14.5, this.store.textSizeIndex))
         .fontFamily(MONO_FONT_FAMILY)
         .fontColor(this.palette.ink)

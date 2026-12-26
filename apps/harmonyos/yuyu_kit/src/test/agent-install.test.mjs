@@ -686,7 +686,12 @@ test('only a regular new session offers No project', async () => {
   const page = open(NewSessionPage, { store, palette: {}, strings: { language: 'en' } });
   const resume = [];
   store.newDraftKey = id => id;
+  const payload = kit.normalizeIncomingShareRecords('incoming', 1, [{ content: 'hello' }]);
+  const share = { owner: 'first', payload, note: '', newSession: true, hostId: 'mac', projectPath: '/x' };
+  store.shareTarget = (id, hostId, path) =>
+    id === payload.id && hostId === share.hostId && path === share.projectPath ? share : undefined;
   Object.assign(page, {
+    initialHostId: share.hostId, initialProjectPath: share.projectPath,
     hosts: [{ id: 'mac' }], hostId: 'mac', projects: [{ path: '/x', name: 'x' }], projectPath: '/x',
     showProjectSheet: true, onResumeShare: (...args) => resume.push(args),
   });

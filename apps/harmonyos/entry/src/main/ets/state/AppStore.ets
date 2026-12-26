@@ -747,12 +747,13 @@ import { withSessionChanges, withThread } from './SessionUpdates';
 import { sessionStrings } from '../theme/SessionStrings';
 import type { AppLanguage } from '../theme/Strings';
 import { PreferencesDraftStorage } from './DraftStore';
+import type { SessionTrial } from './SessionRoles';
 import type {
   SessionDraft as CoordSessionDraft,
   SessionSwitchPick,
 } from './DraftTypes';
 import type { RevisionLookup } from './ArtifactRevision';
-import { joinDraftText, normalizeLoadedDraft } from './DraftTypes';
+import { joinDraftText } from './DraftTypes';
 import {
   cleanupStagedShareFiles,
   stagedShareFileExists,
@@ -1770,8 +1771,17 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   private networkSeen: boolean = false;
   private readonly draftStorage: DraftStorage = new PreferencesDraftStorage();
   private drafts: ComposerDrafts = new ComposerDrafts(this.draftStorage,
-    (id: string, problem: string): void => this.issue(id, problem));
-  private tileWatchers: Map<string, () => void> = new Map();
+    (id: string, problem: string): void => {
+      if (problem === 'invalid') {
+        this.showToast(this.shareCopy().draftInvalid);
+        return;
+      }
+      this.issue(id, problem);
+      if (problem === 'draft' && this.tileWatchers.has(id)) {
+        this.showToast(sessionStrings(this.effectiveAppLanguage()).draftFailed);
+      }
+    }, undefined, (id: string, draft: SessionDraft): void => this.recoveredDraft(id, draft));
+  private tileWatchers: Map<string, (recoveredText?: string) => void> = new Map();
   private heldTimer: number = -1;
   private knownDraftIds: Set<string> = new Set();
   readonly roleDrafts: Map<string, RoleEdit[]> = new Map();
@@ -3806,15 +3816,17 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   // MARK: Full Workflow Task actions (mirroring iOS TaskPageModel & HostClient+Tasks)
 
-  async startTask(hostId: string, input: TaskStartInput, draftId: string): Promise<TaskViewSummary> {
-    const sent = this.loadDraft(draftId);
+  async startTask(hostId: string, input: TaskStartInput, draftId?: string): Promise<TaskViewSummary> {
+    const sent = draftId === undefined ? undefined : this.loadDraft(draftId);
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) throw new Error('Host is offline');
     const res = await client.call(client.wire.startTask(input));
     if (res.taskView === undefined) throw new Error('Missing started task');
     this.upsertTask(res.taskView.summary);
     this.upsertTaskView(hostId, res.taskView);
-    if (sent.text.trim() === input.text && this.loadDraft(draftId) === sent) this.setDraft(draftId, '');
+    if (draftId !== undefined && sent?.text.trim() === input.text && this.loadDraft(draftId) === sent) {
+      this.setDraft(draftId, '');
+    }
     return res.taskView;
   }
 
@@ -4652,8 +4664,22 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   async refreshHostSettings(hostId: string): Promise<boolean> {
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) return false;
+    const connection = this.hostConnectionGeneration(hostId);
+    const before = this.hostSettingsByHost[hostId];
     try {
-      const update = await this.readHostSwitch(hostId, 'settings', client, client.wire.getHostSettings());
+      const request = client.wire.getHostSettings();
+      const update = await this.readHostSwitch(hostId, 'settings', client, request);
+      if (this.clients.get(hostId) !== client || !this.hostOnline(hostId) ||
+        this.hostConnectionGeneration(hostId) !== connection) return false;
+      // HostSessions publishes each parsed snapshot before the awaiting caller resumes.
+      // A superseded read carries only its acknowledgement, never the older settings.
+      const latest = this.hostSettingsByHost[hostId];
+      const replaced = latest !== undefined && latest !== before;
+      if (update.hostSettings === undefined) {
+        return replaced && update.result === undefined && update.ack?.requestId === request.id &&
+          update.ack.method === 'settings.get';
+      }
+      if (replaced && latest !== update.hostSettings) return true;
       if (update.cloudEnabled !== undefined) this.setHostCloudEnabled(hostId, update.cloudEnabled);
       if (update.promptSuggestions !== undefined) {
         this.promptSuggestionsByHost = recordSet(this.promptSuggestionsByHost, hostId, update.promptSuggestions);
@@ -4661,7 +4687,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (update.result !== undefined && update.result !== null) {
         this.applyRemoteSettingsRaw(hostId, update.result as Object);
       }
-      return update.hostSettings !== undefined;
+      return true;
     } catch {
       // Older hosts may not answer settings.get; keep defaults.
       return false;
@@ -4786,6 +4812,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     provider?: SessionProviderView | null,
     fromDraft: boolean = false,
   ): Promise<boolean> {
+    if (!this.prepareDraftSend(sessionId)) return false;
     const box = this.attachmentDrafts.get(sessionId);
     if (box?.ready === false) return false;
     const attachments = box?.records() ?? [];
@@ -5507,16 +5534,42 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   setBotFirstDraft(hostId: string, botId: string, text: string, attachments: AttachmentRecord[]): void {
     const id = this.botFirstDraftId(hostId, botId);
-    this.updateDraft(id, withSessionChanges(this.loadDraft(id), { text, attachments, attachmentHost: hostId }));
+    this.updateDraft(id, withSessionChanges(this.loadDraft(id), {
+      text, attachments, attachmentHost: hostId, botDraftVersion: util.generateRandomUUID(),
+    }));
     void this.persistDraft(id);
   }
 
   /** Once the Bot has a chat, what waited for it belongs there. */
-  moveBotFirstDraft(hostId: string, botId: string, fullSessionId: string): void {
-    const draft = this.botFirstDraft(hostId, botId);
-    if (draft === null) return;
-    void this.addToSessionDraft(fullSessionId, draft.text, draft.attachments);
-    this.setBotFirstDraft(hostId, botId, '', []);
+  async moveBotFirstDraft(hostId: string, botId: string, fullSessionId: string): Promise<void> {
+    const id = this.botFirstDraftId(hostId, botId);
+    if (!this.drafts.retryRead(id)) return;
+    let source = this.loadDraft(id);
+    if (boxIsEmpty(source) || !this.drafts.retryRead(fullSessionId)) return;
+    // Give a draft saved by an earlier version a stable identity before moving it.
+    if (!source.botDraftVersion) {
+      source = withSessionChanges(source, { botDraftVersion: util.generateRandomUUID() });
+      this.updateDraft(id, source);
+      if (!await this.persistDraft(id) || this.loadDraft(id) !== source) return;
+    }
+    const target = this.loadDraft(fullSessionId);
+    if (target.movedBotVersion !== source.botDraftVersion) {
+      const files = source.attachments ?? [];
+      const box = this.attachmentBox(fullSessionId, hostId);
+      const missing = files.filter((file: AttachmentRecord): boolean =>
+        !box.items.some((tile: DraftTile): boolean => tile.record?.id === file.id));
+      if (missing.length > box.room) {
+        this.issue(fullSessionId, 'draft');
+        return;
+      }
+      for (const file of missing) box.addRecord(file);
+      this.changeDraft(fullSessionId, {
+        text: joinDraftText(target.text, source.text), movedBotVersion: source.botDraftVersion,
+      });
+    }
+    if (!await this.persistDraft(fullSessionId) || this.loadDraft(id) !== source) return;
+    this.updateDraft(id, { text: '', held: [] });
+    await this.persistDraft(id);
   }
 
   /** Adds to a session's draft; resolves once that is stored. The files are with its computer already. */
@@ -5536,7 +5589,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const id = this.botFirstDraftId(hostId, botId);
     const before = this.loadDraft(id);
     this.changeDraft(id, { text: joinDraftText(before.text, text),
-      attachments: (before.attachments ?? []).concat(files), attachmentHost: hostId });
+      attachments: (before.attachments ?? []).concat(files), attachmentHost: hostId,
+      botDraftVersion: util.generateRandomUUID() });
     return this.persistDraft(id);
   }
 
@@ -5624,6 +5678,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   /** Why shared content could not be put where the user wanted it. */
   shareErrorText(error: Error, target: string, hostId: string): string {
+    if (error.message === 'share_draft_read') return this.shareCopy().shareDraftUnread;
     if (error.message === 'share_draft_write') return this.shareCopy().shareNotStored;
     if (error instanceof SharedFileError) return this.shareCopy().shareFileMissing;
     if (error instanceof HostCallError && error.code === 'unsupported') return this.shareCopy().shareUploadUnsupported;
@@ -5735,6 +5790,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return records;
   }
 
+  newSessionRouteCurrent(owner: string, revision: number): boolean {
+    return !this.isAppLocked() && this.newDraftRevision === revision && this.workflowOwner() === owner;
+  }
+
   get newSessionDraftId(): string {
     return newSessionDraftKey(currentHostStorageScope(), this.signedInAccount);
   }
@@ -5779,7 +5838,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   private sharedBoxCurrent(key: string, hostId: string): boolean {
-    if (key.startsWith(NEW_SESSION_DRAFT_PREFIX)) return key === this.newSessionDraftId;
+    if (key.startsWith(NEW_SESSION_DRAFT_PREFIX)) {
+      if (key !== this.newSessionDraftId) return false;
+      const draft = this.loadDraft(key);
+      return (!draft.attachments?.length && !draft.otherDrafts?.length) || draft.attachmentHost === hostId;
+    }
     return !key.startsWith(NEW_SESSION_DRAFT + ':') || (!this.isAppLocked() &&
       pendingShares().some((s: PendingSystemShare): boolean =>
         this.newDraftKey(s.payload.id) === key && s.newSession && s.hostId === hostId));
@@ -5804,8 +5867,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       const projects = await this.listProjects(hostId, true);
       if (!current() || !projects.some((p: LiveProject): boolean =>
         !p.missing && p.archivedAt === undefined && p.path === path)) throw new Error('project');
+      if (!this.drafts.retryRead(key)) throw new Error('storage');
       const draft = this.loadDraft(key);
-      if (this.sessionIssues.get(key) === 'draft' && !draft.sharedFileIds) throw new Error('storage');
       const previous = draft.sharedFileIds;
       const moving = previous !== undefined && draft.attachmentHost !== hostId;
       if (this.sharedSessionState(id, hostId, files.length) !== 'ready') throw new Error('offline');
@@ -5881,11 +5944,14 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return this.loadDraft(this.newDraftKey(id));
   }
 
+  sharedDraftNeedsConfirmation(id: string): boolean {
+    return this.drafts.needsDiscardConfirmation(this.newDraftKey(id));
+  }
+
   discardSharedDraft(id: string): void {
     const key = this.newDraftKey(id);
     this.attachmentDrafts.delete(key);
-    this.drafts.replace(key, { text: '', held: [] });
-    void this.persistDraft(key);
+    void this.drafts.discard(key);
   }
 
   private async deliverShare(item: QueuedBotShare, onDispatch: () => void): Promise<void> {
@@ -5914,6 +5980,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     shareId: string = '',
   ): Promise<void> {
     const id = this.shareDraftId(hostId, botId, fullSessionId);
+    if (!this.drafts.retryRead(id)) throw new Error('share_draft_read');
     const ids = this.importedFileIds(this.loadDraft(id), shareId);
     const missing: number[] = [];
     for (let i = 0; i < fileUris.length; i++) if (!ids[i]) missing.push(i);
@@ -8922,53 +8989,49 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return new SessionSendCoordinator(adapter);
   }
 
-  private hydrateCoordDraft(id: string): void {
-    if (this.coordDraftsLoaded.has(id)) return;
+  private hydrateCoordDraft(id: string, draft: SessionDraft): void {
+    if (this.coordDraftsLoaded.has(id) || this.drafts.isUnread(id)) return;
     this.coordDraftsLoaded.add(id);
-    const encoded = this.draftStorage.read(id);
-    if (encoded.length === 0) return;
-    try {
-      const parsed = JSON.parse(encoded) as CoordSessionDraft;
-      if (parsed === null || typeof parsed !== 'object' || !Array.isArray(parsed.held)) return;
-      const normalized = normalizeLoadedDraft(parsed);
-      if (normalized.draft.switchTo !== undefined) {
-        this.switchDrafts.set(id, normalized.draft.switchTo);
+    const switchTo = draft.switchTo ?? draft.held.find((item: HeldMessage): boolean => item.switchTo !== undefined)?.switchTo;
+    if (switchTo !== undefined) this.switchDrafts.set(id, switchTo);
+    for (const item of draft.held) {
+      if (!this.coordHeldMeta.has(item.id) && (item.switchTo !== undefined || item.sent !== undefined)) {
+        this.coordHeldMeta.set(item.id, { switchTo: item.switchTo, sent: item.sent });
       }
-      for (let i = 0; i < normalized.draft.held.length; i++) {
-        const item = normalized.draft.held[i];
-        if (item.switchTo !== undefined || item.sent !== undefined) {
-          const meta: CoordHeldMeta = {};
-          if (item.switchTo !== undefined) meta.switchTo = item.switchTo;
-          if (item.sent !== undefined) meta.sent = item.sent;
-          this.coordHeldMeta.set(item.id, meta);
-        }
-      }
-      const hasLegacySent = parsed.held.some((item: HeldMessage): boolean =>
-        item.sending === true && (item.sent !== undefined || item.send !== undefined));
-      if (hasLegacySent) {
-        const current = this.drafts.load(id);
-        const restoredHeld: AppHeldMessage[] = normalized.draft.held.map((item: HeldMessage): AppHeldMessage => {
-          const mapped: AppHeldMessage = { id: item.id, text: item.text };
-          if (item.sending === true) mapped.sending = true;
-          if (item.sendNow === true) mapped.sendNow = true;
-          if (item.compactBeforeSend === true) mapped.compactBeforeSend = true;
-          if (item.attachments !== undefined) mapped.attachments = item.attachments;
-          if (item.refs !== undefined) mapped.refs = item.refs;
-          if (item.switchTo !== undefined) mapped.switchTo = item.switchTo;
-          if (item.sent !== undefined) mapped.sent = item.sent;
-          if (item.send !== undefined) mapped.send = item.send;
-          return mapped;
-        });
-        const next: SessionDraft = withSessionChanges(current, {
-          text: normalized.draft.text,
-          held: restoredHeld,
-        });
-        if (normalized.draft.switchTo !== undefined) next.switchTo = normalized.draft.switchTo;
-        this.drafts.replace(id, next);
-      }
-    } catch {
-      // ComposerDrafts.load already reports unreadable JSON via this.issue(id, 'draft').
     }
+  }
+
+  private recoveredDraft(id: string, draft: SessionDraft): void {
+    if (this.sessionIssues.get(id) === 'draft') this.clearIssue(id);
+    this.showDraft(id, draft);
+    const box = this.attachmentDrafts.get(id);
+    if (id === this.newSessionDraftId && draft.attachmentHost && box && box.hostId !== draft.attachmentHost) {
+      this.attachmentDrafts.delete(id);
+      this.newTiles = [];
+    }
+    if (box && (!draft.attachmentHost || draft.attachmentHost === box.hostId)) {
+      const missing = (draft.attachments ?? []).filter((file: AttachmentRecord): boolean =>
+        !box.items.some((tile: DraftTile): boolean => tile.record?.id === file.id || tile.expired?.id === file.id));
+      if (missing.length > 0) {
+        box.items = box.items.concat(missing.map((file: AttachmentRecord): DraftTile => restoredTile(file, true)));
+        if (id === this.newSessionDraftId) this.newTiles = box.items;
+        this.restoreAttachments(id, box.hostId);
+      }
+    }
+    if (id === this.newSessionDraftId) this.noteOtherDrafts(draft);
+    this.tileWatchers.get(id)?.(draft.text);
+    if (draft.held.length > 0 || draft.pending?.unsure) this.scheduleHeld(id);
+  }
+
+  /** A tap applies to the visible message and queue. Let the user see any recovered content first. */
+  prepareDraftSend(id: string): boolean {
+    const before = this.loadDraft(id);
+    if (!this.drafts.isUnread(id)) return true;
+    if (!this.drafts.retryRead(id)) return false;
+    const after = this.loadDraft(id);
+    return before.text === after.text && before.held.length === after.held.length &&
+      sentMessage(before.text, before.attachments, before.refs) === sentMessage(after.text, after.attachments, after.refs) &&
+      before.switchTo === after.switchTo && before.pending === after.pending;
   }
 
   private withHeldMeta(item: HeldMessage): AppHeldMessage {
@@ -9049,6 +9112,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (current.options !== undefined) next.options = current.options;
     if (current.pending !== undefined) next.pending = current.pending;
     if (current.outgoing !== undefined) next.outgoing = current.outgoing;
+    if (current.movedBotVersion !== undefined) next.movedBotVersion = current.movedBotVersion;
     if (coord.switchTo !== undefined) next.switchTo = coord.switchTo;
     return next;
   }
@@ -9059,19 +9123,47 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   private loadDraft(id: string): SessionDraft {
     this.knownDraftIds.add(id);
-    this.drafts.load(id);
-    this.hydrateCoordDraft(id);
-    return this.drafts.load(id);
+    const draft = this.drafts.load(id);
+    this.hydrateCoordDraft(id, draft);
+    return draft;
   }
 
-  newSessionText(): string { return this.loadDraft(this.newSessionDraftId).text; }
+  newSessionText(changed?: (recoveredText?: string) => void): string {
+    const id = this.newSessionDraftId;
+    // Reopening the editor (including after unlock) is a fresh chance to read a cached failure.
+    if (changed && this.drafts.isUnread(id)) this.drafts.retryRead(id);
+    const draft = this.loadDraft(id);
+    if (changed && this.drafts.isUnread(id)) this.tileWatchers.set(id, changed);
+    return draft.text;
+  }
 
-  newSessionDraftHost(): string | undefined {
+  private noteOtherDrafts(draft: SessionDraft): void {
+    const others = draft.otherDrafts?.filter((other: SessionDraft): boolean => !!other.attachments?.length) ?? [];
+    if (!others.length) return;
+    const names = others.map((other: SessionDraft): string =>
+      this.hosts.find((host: HostSummary): boolean => host.id === other.attachmentHost)?.name ?? other.attachmentHost ?? '');
+    this.showToast(this.shareCopy().draftOnOtherComputer.replace('{host}', names.join(', ')));
+  }
+
+  selectNewDraftHost(hostId: string, userInitiated: boolean, opening: boolean): boolean {
+    const key = this.newSessionDraftId;
+    const restored = this.drafts.selectHost(key, hostId, userInitiated);
+    if (opening) this.noteOtherDrafts(this.loadDraft(key));
+    if (!restored) return false;
+    const old = this.attachmentDrafts.get(key);
+    old?.releaseTiles(old.items);
+    this.attachmentDrafts.delete(key);
+    this.newTiles = [];
+    return true;
+  }
+
+  newSessionDraftHost(attachmentsOnly: boolean = false): string | undefined {
     const key = this.newSessionDraftId;
     const box = this.attachmentDrafts.get(key);
     if (box && box.items.length > 0) return box.hostId;
     const state = this.loadDraft(key);
-    return state.attachments?.length ? state.attachmentHost : this.draftOptions(key)?.hostId;
+    if (attachmentsOnly) return state.attachments?.length ? state.attachmentHost : undefined;
+    return state.attachments?.length || state.otherDrafts?.length ? state.attachmentHost : this.draftOptions(key)?.hostId;
   }
 
   flushDraft(id: string): void { this.drafts.flush(id); }
@@ -9096,16 +9188,16 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   draftText(id: string): string { return this.loadDraft(id).text; }
 
   /** The attachments of a draft that belongs to no session yet, for the page that shows them. */
-  openDraftBox(id: string, hostId: string, changed: () => void): AttachmentDraft {
+  openDraftBox(id: string, hostId: string, changed: (recoveredText?: string) => void): AttachmentDraft {
     this.tileWatchers.set(id, changed);
     const box = this.attachmentBox(id, hostId);
     this.restoreAttachments(id, hostId);
     return box;
   }
 
-  closeDraftBox(id: string, changed: () => void): void {
-    if (this.tileWatchers.get(id) === changed) this.tileWatchers.delete(id);
+  closeDraftBox(id: string, changed: (recoveredText?: string) => void): void {
     this.drafts.flush(id);
+    if (this.tileWatchers.get(id) === changed) this.tileWatchers.delete(id);
   }
 
   canUpload(hostId: string): boolean {
@@ -9239,7 +9331,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   attachPaste(id: string, hostId: string, text: string, language: AppLanguage): boolean {
-    if (!this.canUpload(hostId)) return false;
+    if (!this.canUpload(hostId) || !this.sharedBoxCurrent(id, hostId)) return false;
     const box = this.attachmentBox(id, hostId);
     if (box.room === 0) return false;
     const name = box.nextName(language === 'en' ? 'Pasted text' : '粘贴的文本');
@@ -9314,7 +9406,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   private updateDraft(id: string, draft: SessionDraft): void {
-    this.knownDraftIds.add(id);
+    this.loadDraft(id);
     this.drafts.replace(id, draft);
     this.showDraft(id, draft);
     this.noteUnsure(id, draft);
@@ -9322,7 +9414,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   private showDraft(id: string, draft: SessionDraft): void {
     this.knownDraftIds.add(id);
-    this.hydrateCoordDraft(id);
+    this.hydrateCoordDraft(id, draft);
     if (id !== this.activeSessionId) return;
     this.activeDraft.text = draft.text;
     this.activeDraft.held = draft.held.map((item: HeldMessage): AppHeldMessage => this.withHeldMeta(item));
@@ -9483,7 +9575,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return true;
   }
 
-  private discardSessionDraft(fullSessionId: string): void {
+  private discardSessionDraft(fullSessionId: string, removingHost: boolean = false): void {
     const draft = this.loadDraft(fullSessionId);
     const hostId = draft.attachmentHost ?? fullSessionId.substring(0, fullSessionId.indexOf('/'));
     const attachmentsByHost: Map<string, Set<string>> = new Map();
@@ -9515,7 +9607,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.switchDrafts.delete(fullSessionId);
     this.knownDraftIds.delete(fullSessionId);
     this.coordDraftsLoaded.delete(fullSessionId);
-    this.drafts.replace(fullSessionId, { text: '', held: [] });
+    if (!removingHost) void this.drafts.discard(fullSessionId);
     this.sessionIssues.delete(fullSessionId);
     if (fullSessionId === this.activeSessionId) {
       this.activeDraft.text = '';
@@ -9529,7 +9621,6 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       this.activeTiles = [];
       this.sessionIssue = '';
     }
-    void this.drafts.save(fullSessionId);
   }
 
   private discardHostDrafts(hostId: string): void {
@@ -9539,23 +9630,12 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
     this.roleDrafts.delete(hostId);
     const prefix = hostId + '/';
-    const ids: Set<string> = new Set();
-    this.knownDraftIds.forEach((id: string): void => {
-      if (id.startsWith(prefix)) ids.add(id);
-    });
-    this.attachmentDrafts.forEach((_box: AttachmentDraft, id: string): void => {
-      if (id.startsWith(prefix)) ids.add(id);
-    });
-    for (const b of this.bots) if (b.hostId === hostId) ids.add(this.botFirstDraftId(hostId, b.id));
-    for (const s of this.sessions) if (s.hostId === hostId) ids.add(s.id);
-    for (const s of this.subSessions) if (s.hostId === hostId) ids.add(s.id);
-    for (const s of this.archivedSessions) if (s.hostId === hostId) ids.add(s.id);
-    for (const s of this.botSessions) if (s.hostId === hostId) ids.add(s.id);
-    for (const s of this.taskSessions) if (s.hostId === hostId) ids.add(s.id);
     this.sendCoordinator.discardHost(hostId);
-    ids.forEach((id: string): void => {
-      this.discardSessionDraft(id);
-    });
+    // Release live state here. The storage queue also removes chats and backups never opened.
+    for (const id of Array.from(this.knownDraftIds)) {
+      if (id.startsWith(prefix)) this.discardSessionDraft(id, true);
+    }
+    void this.drafts.discardPrefix(prefix);
   }
 
   restoreHeld(id: string, itemId: string): void {
@@ -9564,7 +9644,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.dropHeld(id, itemId);
     this.coordHeldMeta.delete(itemId);
     this.putBack(id, item.text, item.attachments, item.refs, item.switchTo);
-    this.issue(id, 'delivery');
+    if (!this.drafts.isUnread(id)) this.issue(id, 'delivery');
   }
 
   async removeHeld(id: string, itemId: string): Promise<void> {
@@ -9575,7 +9655,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   private scheduleHeld(id: string, delay: number = 1000): void {
-    if (id !== this.activeSessionId || !this.foreground) return;
+    if (id !== this.activeSessionId || !this.foreground || !this.prepareDraftSend(id)) return;
     this.checkPendingSend(id);
     if (this.loadDraft(id).held.length === 0) return;
     clearTimeout(this.heldTimer);
@@ -9603,6 +9683,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   private async flushHeld(id: string): Promise<void> {
     if (this.activeSessionId !== id || !this.isLive(id) || !this.foreground) return;
     clearTimeout(this.heldTimer);
+    if (!this.prepareDraftSend(id)) return;
     await this.sendCoordinator.flushHeld(id);
   }
 
@@ -9615,6 +9696,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     compactBeforeSend: boolean = false,
     denyRequestId?: string,
   ): Promise<boolean> {
+    if (!this.prepareDraftSend(sessionId)) return false;
     const box = this.attachmentDrafts.get(sessionId);
     if (box?.ready === false) return false;
     const attachments = box?.records() ?? [];
@@ -12266,7 +12348,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   async createSession(hostId: string, agentId: string, path: string | null,
     options: Record<string, string | boolean> = {}, promptText?: string, preparedId?: string,
-    worktree?: NewWorktree, provider?: SessionProviderView | null, role?: string, shareId: string = ''): Promise<string> {
+    worktree?: NewWorktree, provider?: SessionProviderView | null, role?: string, shareId: string = '',
+    trial?: SessionTrial): Promise<string> {
     const key = this.newDraftKey(shareId);
     const share = shareId ? this.shareTarget(shareId, hostId, path ?? '') : undefined;
     // ComposerDrafts replaces the object on every edit, even on a page reopened for the same share.
@@ -12278,8 +12361,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       sentDraft.text.trim() !== (promptText ?? '') || sentDraft.options?.projectPath !== path)) throw new Error('stale');
     const client = this.clients.get(hostId);
     if (!client) { throw new Error('Host is offline'); }
-    const box = this.attachmentBox(key, hostId);
-    if (!box.ready) throw new Error('Attachments are not ready');
+    const box = trial ? trial.box : this.attachmentBox(key, hostId);
+    if (!box || box.hostId !== hostId || !box.ready) throw new Error('Attachments are not ready');
     const attachments = box.records();
     const taken = share ? [] : box.take();
     const resolvedProvider = this.resolveProviderForStart(hostId, agentId, provider);
@@ -12326,9 +12409,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         }
         return hostId + '/' + response.summary.id;
       }
-      const draft = this.loadDraft(key);
-      if (draft.text.trim() === (promptText ?? '')) this.setDraft(key, '');
-      await this.persistDraft(key);
+      if (!trial) {
+        const draft = this.loadDraft(key);
+        if (draft.text.trim() === (promptText ?? '')) this.setDraft(key, '');
+        await this.persistDraft(key);
+      }
       box.releaseTiles(taken);
       return hostId + '/' + response.summary.id;
     } catch (error) {
@@ -12342,7 +12427,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         }
         throw new Error('share_unconfirmed');
       }
-      if (this.attachmentDrafts.get(key) === box) box.putBack(taken);
+      if ((trial ? trial.box : this.attachmentDrafts.get(key)) === box) box.putBack(taken);
       else {
         box.releaseTiles(taken);
         for (const record of attachments) this.discardAttachment(hostId, record.id);
@@ -14030,6 +14115,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       try {
         const choicesKey = this.notificationChoicesKey(id);
         await LiveHost.forgetHost(id);
+        this.discardHostDrafts(id);
         this.clearMcpInstalls(id);
         deleteAppearancePref(choicesKey);
       } catch (error) {

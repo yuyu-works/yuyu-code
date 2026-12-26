@@ -211,3 +211,88 @@ test('the range selector and title reflect the seven-day offline fallback and cl
   assert.equal(tab.rangeLabel(clipped), String(clipped.range.from) + '/' + clipped.range.to);
   assert.deepEqual(calendar.range(feed.effectiveUsageRange(range, clipped), today, null), clipped.range);
 });
+
+async function offlineUsage(t) {
+  const { load, textOn } = await import('../../../yuyu_kit/src/test/ets-page.mjs');
+  const usage = await import('../main/ets/state/UsageFeed.ts');
+  const host = { id: 'h', name: 'Mac', online: true };
+  const store = { hosts: [host], usageLimitHosts: [], usageLimits: { cards: [] } };
+  let now = from;
+  const feed = new usage.UsageFeed(async (_id, method, params) => {
+    if (method !== 'usage.summary') throw Error('unavailable');
+    const row = { day: params.dayStarts.indexOf(from), agentId, input: 80, requests: 7, turns: 2 };
+    return { days: [row], models: [{ ...row, model: 'M' }], projects: [], clock: [], sources: {},
+      agents: [agentId], pricesAsOf: '', first: from };
+  }, state => { store.usage = state; }, () => calendar, () => now);
+  t.after(() => feed.close());
+  feed.setRange({ kind: 'days', days: 7 });
+  feed.open([host]);
+  await new Promise(resolve => setImmediate(resolve));
+  feed.statusChanged('h', { fromComputer: true, unavailable: false, scanning: null, logs: [], recordSince: null });
+  store.hosts = [{ ...host, online: false, connection: 'offline' }];
+  feed.updateHosts(store.hosts);
+  assert.equal(store.usage.page.scope, 'computer');
+  assert.equal(store.usage.page.cached, true);
+
+  let filters;
+  const { UsageTabView } = load('pages/UsageTabView.ets', {
+    ...usage, ...await import('../main/ets/components/UsageFormat.ts'), ...load('theme/UsageFilterStrings.ets'),
+    ...await import('../main/ets/components/UsageStats.ts'), loadUsageFilterSelection: () => ({}),
+    usageLimitsFullest: () => null, scaledFont: n => n,
+    UsageFilters: props => { filters = props; return { margin() {} }; },
+  });
+  const tab = Object.assign(new UsageTabView.struct(), { store, palette: {}, strings: { language: 'en' } });
+  tab.build = tab.Content;
+  tab.Limits = () => {};
+  function render() {
+    filters = undefined;
+    tab.selection = { scope: store.usage.scope, range: store.usage.range, agentId: '', metric: 'requests' };
+    const text = textOn(tab);
+    return { text, filters };
+  }
+  return { feed, store, render, tomorrow() { now = calendar.add(1, now); feed.tick(); return now; } };
+}
+
+test('offline scope changes keep the source picker and never export another source', async t => {
+  const { feed, store, render } = await offlineUsage(t);
+  feed.setScope('kettu');
+  assert.equal(store.usage.page?.scope, undefined);
+  assert.deepEqual(store.usage.used.h, []);
+  const { text, filters } = render();
+  assert.match(text, /Only Yuyu Code.*Not read yet/);
+  assert.doesNotMatch(text, /Export|No usage yet/);
+  assert.equal(filters.fromComputer, true);
+  assert.equal(filters.scope, 'kettu');
+  feed.setScope('computer');
+  assert.match(render().text, /Export full JSON/);
+  const data = JSON.parse((await exported(store.usage.page, 'requests'))('json').text);
+  assert.equal(data.filters.scope, 'computer');
+  assert.equal(data.totals.requests, 7);
+});
+
+test('dates outside the cached days show a notice without a zero report or export', async t => {
+  const { feed, store, render, tomorrow } = await offlineUsage(t);
+  const today = tomorrow();
+  feed.setRange({ kind: 'custom', from: today, to: today });
+  assert.equal(store.usage.page?.range, undefined);
+  const { text, filters } = render();
+  assert.match(text, /May 3.*Not read yet/);
+  assert.doesNotMatch(text, /Export|No usage yet/);
+  assert.equal(filters.range.from, today);
+  feed.setScope('kettu');
+  assert.match(render().text, /Only Yuyu Code.*Not read yet/);
+  feed.setScope('computer');
+  feed.setRange({ kind: 'custom', from, to: today });
+  assert.deepEqual(store.usage.page.range, { from, to: today });
+  const data = JSON.parse((await exported(store.usage.page))('json').text);
+  assert.deepEqual(data.filters.range, { from: '2026-05-02', to: '2026-05-02' });
+  assert.equal(data.totals.tokens, 80);
+});
+
+test('the offline Today preset checks the selected day before falling back to a week', async t => {
+  const { feed, store, render, tomorrow } = await offlineUsage(t);
+  tomorrow();
+  feed.setRange({ kind: 'days', days: 1 });
+  assert.equal(store.usage.page?.range, undefined);
+  assert.match(render().text, /May 3.*Not read yet/);
+});

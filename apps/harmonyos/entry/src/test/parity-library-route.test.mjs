@@ -4,6 +4,7 @@ import test from 'node:test';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { BackSteps } from '../main/ets/state/BackSteps.ts';
+import { openApp } from './app-store.mjs';
 import { batchPlugin, marketBatchUpdates, skillUpdateParams } from '../main/ets/state/MarketplaceProtocol.ts';
 import { parseMarketWireEvent } from '../main/ets/state/McpProtocol.ts';
 import { parseTaskList } from '../main/ets/state/WorkflowProtocol.ts';
@@ -537,4 +538,107 @@ test('a new skill with the same ID cannot replace the selected version before co
   await tick();
   assert.deepEqual(writes, []);
   assert.match(messages[0].message, /0 updated.*1/i);
+});
+
+for (const allTasks of [false, true]) {
+  test('catalog reads: task changes follow a successful list in ' + (allTasks ? 'All tasks' : 'Library'), async t => {
+    const first = task('b', 'First');
+    const second = { ...task('b', 'Second'), id: 'two' };
+    const third = { ...task('b', 'Third'), id: 'three' };
+    const { page, child, store } = show(t, { requestHost: async () => [first, second] }, { allTasks });
+    const live = openApp().store;
+    live.saveListsToCache = () => {};
+    await tick();
+    const visible = () => {
+      textOn(page);
+      return child.page.tasks.rows.map(row => row.task.title).sort();
+    };
+    assert.deepEqual(visible(), ['First', 'Ready task', 'Second']);
+    live.tasks = store.tasks;
+    live.removeTaskLocal('b', first.id);
+    store.tasks = live.tasks;
+    assert.deepEqual(visible(), ['Ready task', 'Second']);
+    live.upsertTask(third);
+    store.tasks = live.tasks;
+    assert.deepEqual(visible(), ['Ready task', 'Second', 'Third']);
+    live.upsertTask({ ...second, updatedAt: 5, title: 'Revised' });
+    store.tasks = live.tasks;
+    assert.deepEqual(visible(), ['Ready task', 'Revised', 'Third']);
+    live.removeTaskLocal('b', second.id);
+    live.removeTaskLocal('b', third.id);
+    store.tasks = live.tasks;
+    assert.deepEqual(visible(), ['Ready task']);
+  });
+}
+
+test('catalog reads: artifact destinations carry the Library computer and full project path only', async t => {
+  const destinations = [];
+  const path = '/projects/b/app';
+  const { page, child, store } = show(t, {
+    selectedHostId: 'a',
+    projectsForHost: id => [{ name: 'App ' + id, path }],
+    tasks: [{ ...task('b', 'Build App'), projectPath: path }],
+    artifacts: [{ hostId: 'b', hostName: 'Mac b', id: 'doc', title: 'Overview', project: path, updatedAt: 1 }],
+  }, { onOpenArtifacts: (...args) => destinations.push(args), onOpenTasks: (...args) => destinations.push(args) });
+  await tick();
+  textOn(page);
+  child.filters().find(row => row.name === 'Mac b' && row.kind === 'row').action();
+  button(page, 'Recently deleted')();
+  child.filters().find(row => row.name === 'App b').action();
+  for (const label of ['See all', 'By project', 'Recently deleted']) button(page, label)();
+  controls(page).filter(c => c.label === 'See all')[1].press();
+  child.filters()[0].action();
+  button(page, 'By project')();
+  assert.deepEqual(destinations, [
+    ['trash', 'b', undefined], ['all', 'b', path], ['byProject', 'b', path], ['trash', 'b', path],
+    [], ['byProject', undefined, undefined],
+  ]);
+  assert.equal(store.selectedHostId, 'a');
+});
+
+test('catalog reads: project thirteen on a second computer is selectable by full path', async t => {
+  const { page, child, store } = show(t, {
+    projectsForHost: id => Array.from({ length: 13 }, (_, i) => ({ name: id + ' project ' + (i + 1), path: '/x/' + i + '/app' })),
+  });
+  await tick();
+  textOn(page);
+  const extra = child.filters().find(row => row.name === 'b project 13');
+  assert.ok(extra);
+  extra.action();
+  assert.deepEqual(child.page.scope, { hostId: 'b', project: '/x/12/app' });
+  assert.equal(store.selectedHostId, 'c');
+});
+
+test('catalog reads: a task arriving during the read wins by computer and ID without hiding other tasks', async t => {
+  const pending = Promise.withResolvers();
+  const { page, store } = show(t, { requestHost: () => pending.promise }, { allTasks: true });
+  store.tasks = store.tasks.concat({ ...task('b', 'Updated'), updatedAt: 7 });
+  assert.match(textOn(page), /Updated/);
+  pending.resolve([task('b', 'Earlier'), { ...task('b', 'Unchanged'), id: 'other' }]);
+  await tick();
+  const content = textOn(page);
+  assert.match(content, /Unchanged/);
+  assert.doesNotMatch(content, /Earlier/);
+  assert.match(content, /Ready task/);
+  assert.match(content, /Updated/);
+});
+
+test('catalog reads: a deletion while the task list is in flight does not resurrect a missing row', async t => {
+  const pending = Promise.withResolvers();
+  const first = task('b', 'Deleted');
+  const second = { ...task('b', 'Remaining'), id: 'two' };
+  let reads = 0;
+  const { page, store } = show(t, { requestHost: () => ++reads === 1 ? pending.promise : Promise.resolve([second]) },
+    { allTasks: true });
+  const live = openApp().store;
+  live.saveListsToCache = () => {};
+  live.tasks = store.tasks;
+  live.removeTaskLocal('b', first.id);
+  store.tasks = live.tasks;
+  textOn(page);
+  pending.resolve([first, second]);
+  await tick();
+  assert.doesNotMatch(textOn(page), /Deleted/);
+  assert.match(textOn(page), /Remaining/);
+  assert.equal(reads, 2);
 });
