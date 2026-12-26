@@ -139,6 +139,21 @@ internal class PathTrial(
     var beside: Job? = null
     private var asking: Job? = null
     val finished = CompletableDeferred<Unit>()
+    private val relays = mutableMapOf<Transport, HostReach.Relay>()
+    private val discarded = mutableSetOf<String>()
+
+    /** Match the socket first: a probe beside the session may use the very same relay. */
+    fun track(transport: Transport, reach: HostReach) {
+        if (reach is HostReach.Relay) relays[transport] = reach
+    }
+
+    fun discard(transport: Transport): Boolean {
+        val reach = relays.remove(transport) ?: return false
+        discarded.add(reach.pathKey)
+        return true
+    }
+
+    fun accepts(reach: HostReach): Boolean = reach.pathKey !in discarded
 
     /** The session must leave. Keep the handshakes ready to use, including any already timed. */
     fun skip(drain: Boolean = false) {
@@ -220,7 +235,7 @@ internal class PathTrial(
         val likely = came / maxOf(1.0, rtt, took - TRIAL_ROUND_TRIPS * rtt)
         val seen = minOf(likely, came / maxOf(1.0, took - rtt))
         synchronized(lock) {
-            if (!cancelled && !skipped) times.carries(key, likely, seen)
+            if (!cancelled && !skipped && key !in discarded) times.carries(key, likely, seen)
         }
     }
 
@@ -269,7 +284,7 @@ internal class PathTrial(
         if (behind == 0 && late()) took.add((nowMs() - sent.first()).toDouble())
         coroutineContext.ensureActive()
         synchronized(lock) {
-            if (cancelled || skipped) return@synchronized
+            if (cancelled || skipped || path.path.key in discarded) return@synchronized
             if ((burst?.invoke() ?: 0.0) >= PathTimes.BURST_BYTES) times.disturbed(path.path.key)
             else if (open != false) times.answers(path.path.key, took)
         }

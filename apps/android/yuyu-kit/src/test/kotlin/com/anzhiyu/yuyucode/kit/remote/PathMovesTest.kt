@@ -53,6 +53,7 @@ class PathMovesTest {
         var trialDelay: Long? = null
         var loseEvery = 0
         var joins = 0
+        var hellos = 0
 
         /** The computer's end of its last connection. */
         lateinit var end: MemoryTransport
@@ -205,6 +206,23 @@ class PathMovesTest {
         delay(1_000)
         assertEquals(there.name, path())
         assertEquals(sent, there.pads.size)
+    }
+
+    @Test
+    fun `a draining candidate closes during the trial without taking the session`() = onTestClock {
+        trials = true
+        here.ms = 400
+        there.ms = 30
+        connect()
+        until { there.pads.isNotEmpty() }
+        val probe = there.end
+        probe.send(OUT_OF_SERVICE)
+        runCurrent()
+        assertTrue(probe.isClosed)
+        delay(10_000)
+        assertEquals(0, there.hellos)
+        assertEquals(here.name, path())
+        assertEquals(1, here.hellos)
     }
 
     @Test
@@ -937,6 +955,7 @@ class PathMovesTest {
                     }
                     hello = next()
                 }
+                if (hello.str("type") == "hello") line.hellos++
                 val resumed = if (hello.obj("resume") == null) null else 0
                 val features = buildList {
                     addAll(FEATURES)
