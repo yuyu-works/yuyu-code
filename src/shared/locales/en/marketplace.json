@@ -5922,6 +5922,7 @@
     "takenDown": "It was taken down from the Yuyu Code Marketplace. If you already installed it, it keeps working.",
     "goneTitle": "Listing not found",
     "gone": "The link may be incomplete, or its author no longer shares it.",
+    "invalidLink": "Invalid Marketplace link. Check the author and listing name.",
     "waitsForDialog": "The Marketplace listing opens once you close this dialog"
   }
 }

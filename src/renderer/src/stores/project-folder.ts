@@ -216,7 +216,11 @@ export async function confirmFolderChange(): Promise<void> {
   try {
     // Opening a folder brings its archived project back.
     if (opening?.archived) await hostAt(hostId, 'projects.unarchive', { path })
-    const change = await hostAt(hostId, 'projects.changeFolder', { path, to: check.to })
+    const change = await hostAt(hostId, 'projects.changeFolder', {
+      path,
+      to: check.to,
+      ...(check.mappedPath ? { mappedPath: check.mappedPath } : {}),
+    })
     if (change.current) writeJson(STARTED_KEY, { hostId, id: change.current.id, name })
     show({ open: true, hostId, name, path, step: 'waiting', to: check.to, cancelFailed: false })
     receiveFolderChange(hostId, change)
