@@ -138,7 +138,7 @@ export struct UsageDashboard {
     this.otherAverages = usageFigures(totals, activeRange, other, page.scope);
     this.trend = usageTrend(totals, page.range, this.metric, page.scope, page.calendar, hours !== null);
     this.activity = usageActivity(this.days, page.today, this.metric, page.scope, page.calendar);
-    this.clockValues = usageHourValues(page.summary.clock, this.metric, page.scope, this.agentId);
+    this.clockValues = page.dailyOnly ? [] : usageHourValues(page.summary.clock, this.metric, page.scope, this.agentId);
     this.clockBars = this.clockValues.map((value: number, hour: number): UsageTrendBar => {
       const agents = new Map<string, number>();
       agents.set('clock', value);
@@ -158,7 +158,8 @@ export struct UsageDashboard {
   }
 
   private refreshBreakdown(clearSelection: boolean = false): void {
-    this.rows = usageBreakdown(this.page.summary, this.grouping, this.metric, this.page.scope, this.agentId);
+    if (this.page.dailyOnly) this.grouping = 'agent';
+    this.rows = usageBreakdown(this.page, this.grouping, this.metric, this.agentId);
     if (clearSelection || !this.rows.some((row: UsageBreakdownRow): boolean => row.key === this.selectedSlice)) {
       this.selectedSlice = null;
     }
@@ -393,7 +394,7 @@ export struct UsageDashboard {
         Text(this.text('Breakdown', '明细')).fontSize(scaledFont(15, this.textSizeIndex))
           .fontWeight(600).fontColor(this.palette.ink).layoutWeight(1);
         Row({ space: 2 }) {
-          ForEach(this.groups, (group: UsageGrouping) => {
+          ForEach(this.page.dailyOnly ? this.groups.slice(0, 1) : this.groups, (group: UsageGrouping) => {
             Button(group === 'agent' ? this.text('Agent', '智能体') : group === 'model' ? this.text('Model', '模型') : this.text('Project', '项目'))
               .type(ButtonType.Normal).fontSize(scaledFont(12, this.textSizeIndex)).fontColor(this.grouping === group ? this.palette.ink : this.palette.ink3)
               .backgroundColor(this.grouping === group ? this.palette.card : Color.Transparent).borderRadius(7)
@@ -404,6 +405,11 @@ export struct UsageDashboard {
           });
         }.padding(2).backgroundColor(this.palette.subtle).borderRadius(9);
       }.width('100%');
+      if (this.page.dailyOnly) {
+        Text(this.text('Only daily totals are cached for this range. Model, project and time-of-day details are unavailable.',
+          '这个日期范围只有逐日缓存，无法显示模型、项目和时段明细。'))
+          .fontSize(scaledFont(12, this.textSizeIndex)).fontColor(this.palette.ink3);
+      }
       if (this.breakdownTotal() <= 0) { this.nothing(); }
       else {
         Row({ space: 12 }) {
@@ -495,7 +501,7 @@ export struct UsageDashboard {
       this.overview();
       this.trendCard();
       this.breakdown();
-      this.timeOfDay();
+      if (!this.page.dailyOnly) { this.timeOfDay(); }
       this.activityCard();
     }.width('100%');
   }
