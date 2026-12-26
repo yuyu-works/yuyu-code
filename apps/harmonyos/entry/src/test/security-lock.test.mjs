@@ -544,7 +544,7 @@ test('sensitive switches are independent and require verification to change', as
   const { SecuritySettings } = load('pages/SecuritySettings.ets', {
     ...securityModel, securityLock: h.store, yuyuSecurityText,
     emptyNotificationSnapshot: () => ({ prefs: { requireAuthBeforeAllow: false } }),
-    notificationController: { setRequireAuthBeforeAllow: (on) => updates.push(on) },
+    notificationController: { setRequireAuthBeforeAllow: async (on) => { updates.push(on); return true; } },
     providersThemesStrings: () => ({}), scaledFont: (size) => size,
   });
   const page = open(SecuritySettings, {
@@ -729,4 +729,34 @@ test('lock settings reflect only flushed values, including when disabling withou
   h.store.prefs.flush = async () => { throw new Error('flush'); };
   assert.equal(await h.store.setEnabled(false, 'Disable'), 'saveFailed');
   assert.equal(h.store.snapshot().enabled, true);
+});
+
+test('the approval switch explains a failed read, retries it, and reports a rejected write', async () => {
+  const { controls, load, open, textOn } = await import('../../../yuyu_kit/src/test/ets-page.mjs');
+  const { yuyuSecurityText } = await import('../main/ets/yuyu/YuyuSecurityText.ts');
+  const h = createSecurityLockHarness({});
+  let retries = 0;
+  const notificationController = {
+    retryApprovalPreference() { retries++; },
+    async setRequireAuthBeforeAllow() { return false; },
+  };
+  const { SecuritySettings } = load('pages/SecuritySettings.ets', {
+    ...securityModel, securityLock: h.store, yuyuSecurityText, notificationController,
+    emptyNotificationSnapshot: () => ({ approvalReadFailed: true, prefs: { requireAuthBeforeAllow: true }, rev: 1 }),
+    providersThemesStrings: () => ({}), scaledFont: size => size,
+  });
+  const page = open(SecuritySettings, {
+    store: { textSizeIndex: 1 }, palette: {}, strings: { language: 'en', retry: 'Retry' }, security: h.store.snapshot(),
+  });
+  assert.match(textOn(page), /could not read.*verification/i);
+  controls(page).find(it => it.label === 'Retry').press();
+  assert.equal(retries, 1);
+  page.notifState = { approvalReadFailed: false, prefs: { requireAuthBeforeAllow: true }, rev: 2 };
+  const messages = [];
+  page.toast = text => messages.push(text);
+  const pending = page.changeVerification(false, false);
+  h.emitAuthResult(USER_AUTH_SUCCESS);
+  await pending;
+  assert.equal(page.notifState.prefs.requireAuthBeforeAllow, true);
+  assert.deepEqual(messages, [yuyuSecurityText('en').saveFailed]);
 });

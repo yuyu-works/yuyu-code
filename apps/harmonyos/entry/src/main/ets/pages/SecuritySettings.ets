@@ -167,13 +167,16 @@ export struct SecuritySettings {
   }
 
   private async changeVerification(full: boolean, next: boolean): Promise<void> {
-    if (this.busy) return;
+    if (this.busy || (!full && this.notifState.approvalReadFailed)) return;
     this.busy = true;
     try {
       const title = yuyuSecurityText(this.strings.language).promptChangeSecurity;
       const outcome = full ? await securityLock.setConfirmFullAccess(next, title)
         : await securityLock.verifySensitiveAction(title);
-      if (!full && outcome === 'success') notificationController.setRequireAuthBeforeAllow(next);
+      if (!full && outcome === 'success' && !await notificationController.setRequireAuthBeforeAllow(next)) {
+        this.toast(yuyuSecurityText(this.strings.language).saveFailed);
+        return;
+      }
       this.toast(securityOutcomeMessage(outcome, this.strings));
     } finally {
       this.busy = false;
@@ -197,9 +200,9 @@ export struct SecuritySettings {
         Toggle({ type: ToggleType.Switch,
           isOn: full ? this.security.confirmFullAccess : this.notifState.prefs.requireAuthBeforeAllow })
           .selectedColor(this.palette.switchOn)
-          .enabled(!this.busy && hasAnyEnrolledAuth(this.security.capability))
+          .enabled(!this.busy && (full || !this.notifState.approvalReadFailed) && hasAnyEnrolledAuth(this.security.capability))
           .onChange((on: boolean): void => { void this.changeVerification(full, on); });
-      }, (rev: number): string => `verify:${full}:${rev}`);
+      }, (rev: number): string => `verify:${full}:${rev}:${full ? 0 : this.notifState.rev}`);
     }
     .width('100%')
     .padding({ left: 14, right: 14, top: 13, bottom: 13 });
@@ -373,6 +376,14 @@ export struct SecuritySettings {
         this.SectionHeader(yuyuSecurityText(this.strings.language).sensitiveActions);
         Column() {
           this.VerificationRow(false);
+          if (this.notifState.approvalReadFailed) {
+            Row({ space: 12 }) {
+              Text(yuyuSecurityText(this.strings.language).approvalReadFailed)
+                .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2).layoutWeight(1);
+              Button(this.strings.retry).enabled(!this.busy)
+                .onClick((): void => notificationController.retryApprovalPreference());
+            }.width('100%').padding({ left: 14, right: 14, bottom: 12 });
+          }
           this.RowDivider(14);
           this.VerificationRow(true);
         }

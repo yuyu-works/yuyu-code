@@ -100,6 +100,7 @@ export interface LocalNotificationPrefs extends NotificationApprovalPolicy {
 }
 
 export interface NotificationSnapshot {
+  approvalReadFailed: boolean;
   loaded: boolean;
   enabled: boolean;
   permissionRequested: boolean;
@@ -150,6 +151,7 @@ export function defaultLocalNotificationPrefs(): LocalNotificationPrefs {
 export function emptyNotificationSnapshot(): NotificationSnapshot {
   return {
     loaded: false,
+    approvalReadFailed: false,
     enabled: false,
     permissionRequested: false,
     activeWaitingCount: 0,
@@ -184,6 +186,9 @@ class NotificationController {
   private expiryEvents: Set<string> = new Set();
   private soundedAt: Map<NotificationSoundScenario, number> = new Map();
   private loaded: boolean = false;
+  private approvalReadFailed: boolean = false;
+  private savingApproval: boolean = false;
+  private deferredPrefs: Map<string, boolean | string> = new Map();
   private enabled: boolean = false;
   private permissionRequested: boolean = false;
   private activeWaitingCount: number = 0;
@@ -219,6 +224,7 @@ class NotificationController {
   snapshot(): NotificationSnapshot {
     return {
       loaded: this.loaded,
+      approvalReadFailed: this.approvalReadFailed,
       enabled: this.enabled,
       permissionRequested: this.permissionRequested,
       activeWaitingCount: this.activeWaitingCount,
@@ -318,10 +324,46 @@ class NotificationController {
     this.onDetailsChanged?.();
   }
 
-  setRequireAuthBeforeAllow(on: boolean): void {
-    const next = this.clonePrefs();
-    next.requireAuthBeforeAllow = on;
-    this.updatePrefs(next);
+  retryApprovalPreference(): void {
+    if (!this.approvalReadFailed || this.savingApproval) return;
+    if (!this.prefsStore && this.context) {
+      try {
+        this.prefsStore = preferences.getPreferencesSync(this.context, { name: PREFS_NAME });
+      } catch {
+        return;
+      }
+    }
+    this.prefs.requireAuthBeforeAllow = this.readApprovalPreference();
+    this.publishState();
+  }
+
+  async setRequireAuthBeforeAllow(on: boolean): Promise<boolean> {
+    const store = this.prefsStore;
+    if (!store || this.approvalReadFailed || this.savingApproval) return false;
+    this.savingApproval = true;
+    try {
+      const existed = store.hasSync(KEY_REQUIRE_AUTH_ALLOW);
+      const previous = this.prefs.requireAuthBeforeAllow;
+      store.putSync(KEY_REQUIRE_AUTH_ALLOW, on);
+      try {
+        await store.flush();
+      } catch {
+        // Restore the shared cache before any unrelated preference can flush it.
+        if (existed) store.putSync(KEY_REQUIRE_AUTH_ALLOW, previous);
+        else store.deleteSync(KEY_REQUIRE_AUTH_ALLOW);
+        await store.flush();
+        return false;
+      }
+      this.prefs.requireAuthBeforeAllow = on;
+      return true;
+    } catch {
+      return false;
+    } finally {
+      this.savingApproval = false;
+      this.deferredPrefs.forEach((value: boolean | string, key: string): void => this.writePref(key, value));
+      this.deferredPrefs.clear();
+      this.publishState();
+    }
   }
 
   /**
@@ -1177,7 +1219,6 @@ class NotificationController {
     this.writePref(KEY_ERRORS, next.errors);
     this.writePref(KEY_LIVE_UPDATES, next.liveUpdates);
     this.writePref(KEY_SHOW_DETAILS, next.showDetails);
-    this.writePref(KEY_REQUIRE_AUTH_ALLOW, next.requireAuthBeforeAllow);
     this.publishState();
   }
 
@@ -1189,8 +1230,23 @@ class NotificationController {
       errors: this.readBoolean(KEY_ERRORS, d.errors),
       liveUpdates: this.readBoolean(KEY_LIVE_UPDATES, d.liveUpdates),
       showDetails: this.readBoolean(KEY_SHOW_DETAILS, d.showDetails),
-      requireAuthBeforeAllow: this.readBoolean(KEY_REQUIRE_AUTH_ALLOW, d.requireAuthBeforeAllow),
+      requireAuthBeforeAllow: this.readApprovalPreference(),
     };
+  }
+
+  private readApprovalPreference(): boolean {
+    if (this.savingApproval) return this.prefs.requireAuthBeforeAllow;
+    try {
+      const value = this.prefsStore?.getSync(KEY_REQUIRE_AUTH_ALLOW, false);
+      if (typeof value === 'boolean') {
+        this.approvalReadFailed = false;
+        return value;
+      }
+    } catch {
+      // A missing key defaults to off, but an unreadable setting must require verification.
+    }
+    this.approvalReadFailed = true;
+    return true;
   }
 
   private readBoolean(key: string, fallback: boolean): boolean {
@@ -1212,13 +1268,7 @@ class NotificationController {
   }
 
   private writeText(key: string, value: string): void {
-    if (this.prefsStore === undefined) return;
-    try {
-      this.prefsStore.putSync(key, value);
-      void this.prefsStore.flush().catch((): void => {});
-    } catch {
-      // Ignore transient preference flush failures.
-    }
+    this.writePref(key, value);
   }
 
   private restoreSubjects(): void {
@@ -1231,6 +1281,10 @@ class NotificationController {
   }
 
   private writePref(key: string, value: boolean | string): void {
+    if (this.savingApproval) {
+      this.deferredPrefs.set(key, value);
+      return;
+    }
     if (this.prefsStore === undefined) {
       return;
     }

@@ -49,7 +49,7 @@ const question = (requestId = 'ask-1', session = 's1', more = {}) =>
   need(session, 'questions', { requestId, prompt: 'Which branch?', choices: [{ label: 'dev' }], multiSelect: false }, more);
 
 /** A phone with the app on it: its shade and its storage stay when the app is closed. */
-function phone() {
+function phone(overrides = {}) {
   const shade = new Map();
   const stored = new Map();
   const logged = [];
@@ -70,7 +70,9 @@ function phone() {
       util: { generateRandomUUID: () => randomUUID() },
       preferences: { getPreferencesSync: () => ({
         getSync: (key, fallback) => stored.get(key) ?? fallback,
+        hasSync: key => stored.has(key), deleteSync: key => stored.delete(key),
         putSync: (key, value) => stored.set(key, value), flush: async () => {},
+        ...overrides,
       }) },
       wantAgent: { getWantAgent: async (info) => info.wants[0], OperationType: {}, WantAgentFlags: {} },
       notificationPermissionOption, shouldRepublishNotificationForLanguage, personalAgentCopy, waitingNotification,
@@ -271,7 +273,7 @@ test('a button answers what its own notification shows and offers', async () => 
 
   const careful = phone();
   const asking = careful.start([permission()]);
-  asking.controller.setRequireAuthBeforeAllow(true);
+  await asking.controller.setRequireAuthBeforeAllow(true);
   await asking.post(asking.items);
   const only = careful.button('notifActionDeny');
   await asking.press({ ...only, parameters: { ...only.parameters, kettuNotifAction: 'allow' } });
@@ -742,7 +744,7 @@ test('Allow opens the session without resolving when showDetails or requireAuthB
     await app.post(app.items);
     const allow = on.button('notifActionAllowOnce');
     assert.ok(allow, 'Allow once is offered before settings tighten');
-    tighten(app.controller);
+    await tighten(app.controller);
     await app.press(allow);
     assert.deepEqual(app.done, [['open', 'mac/s1', 'entry-req-1']]);
   }
@@ -981,4 +983,71 @@ test('Use the normal notification action with the app lock off', async () => {
   app.lock.lockNow();
   assert.equal(app.page.security.locked, false);
   assert.deepEqual(app.done, [['permission', 'mac/s1', 'req-1', 'yes']]);
+});
+
+test('an unreadable Allow preference still verifies Allow once and survives unrelated notification changes', async () => {
+  const { openApp } = await import('./app-store.mjs');
+  const key = 'notifRequireAuthAllow';
+  let fail = true;
+  const on = phone({
+    getSync(k, fallback) {
+      if (k === key && fail) throw new Error('read');
+      return on.stored.get(k) ?? fallback;
+    },
+  });
+  on.stored.set(key, true);
+  const app = on.start([permission()]);
+  let verifies = 0;
+  const { store, calls } = openApp(new Map(), {
+    swarmFullSnapshotOf: () => undefined, swarmBadgeSummaryOf: () => undefined, swarmMemberInfoOf: () => undefined,
+    notificationController: app.controller,
+    securityLock: { verifySensitiveAction: async () => { verifies++; return 'canceled'; } },
+  });
+  const entry = { id: 'e', kind: 'permission', permission: {
+    requestId: 'p', options: [{ optionId: 'one', kind: 'allow_once' }],
+  } };
+  store.installThread('h1/s', { sessionId: 'h1/s', status: 'ready', entries: [entry] });
+  const result = await store.resolvePermissionOutcome('h1/s', 'p', 'one');
+  assert.deepEqual([verifies, calls.length, result.status], [1, 0, 'failed']);
+  await app.post(app.items);
+  assert.equal(on.button('notifActionAllowOnce'), undefined);
+  app.controller.setLiveUpdatesEnabled(false);
+  assert.equal(on.stored.get(key), true);
+  assert.equal(app.controller.snapshot().approvalReadFailed, true);
+  assert.equal(await app.controller.setRequireAuthBeforeAllow(false), false);
+  fail = false;
+  app.controller.retryApprovalPreference();
+  assert.equal(app.controller.snapshot().approvalReadFailed, false);
+  assert.equal(app.controller.snapshot().prefs.requireAuthBeforeAllow, true);
+  assert.equal(app.controller.snapshot().prefs.liveUpdates, false);
+});
+
+test('approval preference changes only after a successful flush and rolls back cached writes', async () => {
+  const key = 'notifRequireAuthAllow';
+  for (const previous of [undefined, true, false]) {
+    const pending = Promise.withResolvers();
+    const puts = [];
+    let first = true;
+    const on = phone({
+      putSync(k, value) { puts.push(k); on.stored.set(k, value); },
+      flush: async () => { if (first) { first = false; await pending.promise; } },
+    });
+    if (previous !== undefined) on.stored.set(key, previous);
+    const { controller } = on.start();
+    assert.equal(controller.snapshot().prefs.requireAuthBeforeAllow, previous ?? false);
+    const saving = controller.setRequireAuthBeforeAllow(!previous);
+    assert.equal(controller.snapshot().prefs.requireAuthBeforeAllow, previous ?? false);
+    assert.deepEqual(puts, [key]);
+    assert.equal(await controller.setRequireAuthBeforeAllow(!previous), false);
+    controller.setLiveUpdatesEnabled(false);
+    assert.deepEqual(puts, [key], 'no other flush can commit the unconfirmed change');
+    pending.reject(new Error('disk full'));
+    assert.equal(await saving, false);
+    assert.equal(on.start().controller.snapshot().prefs.liveUpdates, false);
+    assert.equal(on.stored.get(key), previous);
+    assert.equal(on.start().controller.snapshot().prefs.requireAuthBeforeAllow, previous ?? false);
+    assert.equal(await controller.setRequireAuthBeforeAllow(!previous), true);
+    assert.equal(controller.snapshot().prefs.liveUpdates, false);
+    assert.equal(on.start().controller.snapshot().prefs.requireAuthBeforeAllow, !previous);
+  }
 });
