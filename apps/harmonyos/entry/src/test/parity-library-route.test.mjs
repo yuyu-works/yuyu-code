@@ -4,6 +4,7 @@ import test from 'node:test';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { BackSteps } from '../main/ets/state/BackSteps.ts';
+import { marketBatchUpdates } from '../main/ets/state/MarketplaceProtocol.ts';
 import { parseMarketWireEvent } from '../main/ets/state/McpProtocol.ts';
 import { parseTaskList } from '../main/ets/state/WorkflowProtocol.ts';
 import * as model from '../main/ets/yuyu/parity/YuyuLibraryModel.ts';
@@ -137,22 +138,38 @@ test('only the visible mode reads data and closing releases the listeners and di
 });
 
 test('batch choices agree with the installed page for revisions, holds, external and built-in items and Skills', () => {
-  const { SearchMarketplace } = load('pages/SearchMarketplace.ets', parts);
+  const { SearchMarketplace } = load('pages/SearchMarketplace.ets', { ...parts, marketBatchUpdates });
   const item = (id, extra = {}) => ({ kind: 'plugin', id, status: 'update_available', availableUpdateRevision: '2', ...extra });
   const items = [item('good'), item('hold'), item('stale'), item('missing'), item('builtin', { builtIn: true }),
-    item('external', { external: true }), item('skill', { kind: 'skill', status: 'installed' }),
-    item('other', { kind: 'skill', status: 'installed' }), item('marked', { kind: 'skill', status: 'installed', hasUpdate: true })];
+    item('external', { external: true }), item('error'),
+    item('skill', { kind: 'skill', sourceLabel: 'catalog', status: 'installed' }),
+    item('marked', { kind: 'skill', sourceLabel: 'kettu', listingId: 'marked', status: 'installed', hasUpdate: true }),
+    item('no-params', { kind: 'skill', sourceLabel: 'kettu', hasUpdate: true }),
+    item('status-only', { kind: 'skill', sourceLabel: 'catalog' }),
+    item('flow', { kind: 'workflow', hasUpdate: true }), item('server', { kind: 'mcp', hasUpdate: true })];
   const plugins = items.filter(i => i.id !== 'missing').map(({ id }) => ({
-    id, held: id === 'hold' ? {} : undefined, availableUpdate: { revision: id === 'stale' ? '3' : '2' },
+    id, held: id === 'hold' ? {} : undefined, updateError: id === 'error' ? 'failed' : undefined,
+    availableUpdate: { revision: id === 'stale' ? '3' : '2' },
   }));
   const skillUpdates = { skill: { hasUpdate: true } };
   const installedSummary = { items };
-  const old = Object.assign(Object.create(SearchMarketplace.struct.prototype), {
-    store: { hostPlugins: () => plugins }, effectiveHostId: () => 'a', installedSummary, skillUpdates,
+  const host = { id: 'a', signal: 'connected' };
+  const market = Object.assign(Object.create(SearchMarketplace.struct.prototype), {
+    store: { hosts: [host], hostPlugins: () => plugins }, effectiveHostId: () => 'a', installedSummary, skillUpdates,
+    installedLoading: false, installedFailures: [],
   });
   const updates = model.libraryUpdates(installedSummary, plugins, skillUpdates);
-  assert.deepEqual(updates, old.updatableItems());
+  assert.deepEqual(updates, market.updatableItems());
   assert.deepEqual(updates.map(i => i.id), ['good', 'skill', 'marked']);
+  market.installedFailures = ['skill'];
+  assert.deepEqual(market.updatableItems().map(i => i.id), ['good']);
+  market.installedFailures = ['plugin'];
+  assert.deepEqual(market.updatableItems().map(i => i.id), ['skill', 'marked']);
+  market.installedLoading = true;
+  assert.deepEqual(market.updatableItems(), []);
+  market.installedLoading = false;
+  host.signal = 'offline';
+  assert.deepEqual(market.updatableItems(), []);
 });
 
 test('missing methods hide a section, failed marketplace reads never become empty installations', async t => {
@@ -201,6 +218,10 @@ test('the library passes only matching updates and discards a response after lea
   textOn(page);
   assert.deepEqual(child.page.updates.map(i => [i.hostId, i.item.id]), [['a', 'good']]);
   changed();
+  textOn(page);
+  assert.equal(child.reads.find(r => r.hostId === 'a').market, 'loading');
+  assert.equal(child.reads.find(r => r.hostId === 'a').updates, undefined);
+  assert.deepEqual(child.page.updates, []);
   page.allTasks = true;
   textOn(page);
   pending[2]([plugin]);

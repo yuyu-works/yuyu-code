@@ -45,6 +45,19 @@ export function sendsWhenBackText(language: string): string {
   return isZh(language) ? '恢复连接后发送' : 'Sends when it is back';
 }
 
+export function denyBlockedText(language: string, reason: string): string {
+  if (reason === 'denyOffline') {
+    return isZh(language) ? '还没连上电脑，请在恢复连接后再拒绝并发送。'
+      : 'Wait for the computer to reconnect, then try Deny and send again.';
+  }
+  if (reason === 'denyWaiting') {
+    return isZh(language) ? '前面的消息还没发出，请稍后再拒绝并发送。'
+      : 'Wait for earlier messages to go through, then try Deny and send again.';
+  }
+  return isZh(language) ? '原来的请求已变化或已处理，消息未发送。'
+    : 'The request changed or was already answered. Your message was not sent.';
+}
+
 /** Status label for an in-flight send or disabled sending button. */
 export function sendingStatusText(language: string): string {
   return isZh(language) ? '正在发送…' : 'Sending…';

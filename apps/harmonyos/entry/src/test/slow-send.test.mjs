@@ -294,6 +294,170 @@ function createAppStoreHarness({ deviceId = 'dev-harmony', initialDrafts = {}, o
 // 1. AppStore end-to-end slow-send tests (core Issue #424 scenarios)
 // ---------------------------------------------------------------------------
 
+function approvalSnapshot(requestId, answered = false) {
+  return makeSnapshot('s1', {
+    status: 'awaiting_permission',
+    entries: [{
+      id: 'tool', kind: 'tool', toolKind: 'execute', title: 'Run',
+      permission: { requestId, options: [{ id: 'no', name: 'Deny', kind: 'reject_once' }] },
+      ...(answered ? { permissionResult: { optionId: 'no', kind: 'reject_once' } } : {}),
+    }],
+  });
+}
+
+async function actionSession(t, snapshot = approvalSnapshot('shown')) {
+  const h = createAppStoreHarness();
+  t.after(() => h.store.closeConnections());
+  h.setSnapshot(snapshot);
+  await h.store.openSession(h.fullSessionId);
+  h.setRpcHandler((request, client) => {
+    if (request.method !== 'sessions.queue') return false;
+    client.receive({ type: 'response', id: request.id, result: { itemId: 'queued' } });
+    return true;
+  });
+  h.rpcCalls.length = 0;
+  return h;
+}
+
+for (const action of ['deny', 'now']) {
+  test(`Send actions: ${action} bypasses a message awaiting review without changing its receipt`, async t => {
+    const h = await actionSession(t, action === 'deny' ? approvalSnapshot('shown') : makeSnapshot('s1', { status: 'running' }));
+    const { store, fullSessionId: id } = h;
+    const review = { id: 'old', text: 'First', sending: false,
+      send: { requestId: 'original', scope: 's1', message: 'First', options: '', unsure: true, needsReview: true } };
+    store.updateDraft(id, { text: 'Instead', held: [structuredClone(review)] });
+    assert.equal(await store.sendMessage(id, 'Instead', action, [], true, false, 'shown'), true);
+    await flushMicrotasks();
+    const methods = h.rpcCalls.map(call => call.method);
+    assert.deepEqual(methods, action === 'deny'
+      ? ['permissions.respond', 'sessions.queue', 'sessions.sendNow'] : ['sessions.queue', 'sessions.sendNow']);
+    if (action === 'deny') {
+      assert.deepEqual(h.rpcCalls[0].params, { sessionId: 's1', requestId: 'shown', optionId: 'no' });
+    }
+    assert.equal(h.rpcCalls.at(-2).params.content[0].text, 'Instead');
+    assert.equal(h.rpcCalls.at(-1).params.itemId, 'queued');
+    assert.deepEqual(store.loadDraft(id).held, [review]);
+  });
+}
+
+for (const reason of ['disconnected', 'waiting', 'replaced', 'answered']) {
+  test(`Send actions: ${reason} leaves a denial and its attachments and refs in the composer`, async t => {
+    const h = await actionSession(t, approvalSnapshot(reason === 'replaced' ? 'other' : 'shown', reason === 'answered'));
+    const { store, fullSessionId: id } = h;
+    const box = store.attachmentBox(id, h.hostId);
+    const image = { id: 'a', type: 'image', name: 'a.png', mimeType: 'image/png', size: 10 };
+    const refs = [{ kind: 'page', id: 'page', name: 'Page', token: '@page:Page' }];
+    if (reason === 'disconnected') h.disconnect();
+    if (reason === 'waiting') store.updateDraft(id, { text: '', held: [{ id: 'old', text: 'First' }] });
+    box.addRecord(image);
+    store.setDraft(id, '  Instead  ');
+    store.setDraftRefs(id, refs);
+    const before = structuredClone(store.loadDraft(id));
+    const accepted = await store.sendMessage(id, before.text, 'deny', refs, true, false, 'shown');
+    assert.deepEqual(h.rpcCalls, []);
+    assert.equal(accepted, false);
+    assert.deepEqual(store.loadDraft(id), before);
+    assert.deepEqual(box.records(), [image]);
+    assert.equal(store.sessionIssue, reason === 'disconnected' ? 'denyOffline' :
+      reason === 'waiting' ? 'denyWaiting' : 'denyChanged');
+    if (reason === 'disconnected') await h.reconnect();
+    await store.flushHeld(id);
+    const writes = h.rpcCalls.filter(call => ['permissions.respond', 'sessions.queue', 'sessions.sendNow'].includes(call.method));
+    assert.deepEqual(writes.map(call => call.params.content?.[0].text), reason === 'waiting' ? ['First'] : []);
+    assert.equal(store.loadDraft(id).text, before.text);
+  });
+}
+
+async function actionComposer(h) {
+  const { load } = await import('../../../yuyu_kit/src/test/ets-page.mjs');
+  const { PendingActionTracker } = await import('../main/ets/yuyu/YuyuPendingActions.ts');
+  const { attachmentsReady } = await import('../main/ets/state/AttachmentDraft.ts');
+  const { resolvePromptCacheSnapshot } = await import('../main/ets/state/PromptCacheModel.ts');
+  const { ComposerBar } = load('components/ComposerBar.ets', {
+    ...kit, PendingActionTracker, attachmentsReady, resolvePromptCacheSnapshot,
+  });
+  const { store, fullSessionId: id } = h;
+  store.setDraft(id, 'Instead');
+  const source = readFileSync(new URL('../main/ets/pages/SessionDetailPage.ets', import.meta.url), 'utf8');
+  const binding = /(onDeny: [\s\S]*?),\n\s*onSwitchAgentSend:/.exec(source)[1];
+  const actions = new Function(`return ${stripTypeScriptTypes('({' + binding + '})')};`)
+    .call({ store, sessionId: id, followToEnd() {} });
+  return Object.assign(new ComposerBar.struct(), {
+    session: store.activeSummary, thread: store.activeThread, draft: store.activeDraft,
+    online: store.isLive(id), canSend: store.canSend(id), items: [], queuedSend: '', strings: { language: 'en' },
+  }, actions);
+}
+
+test('Send actions: Send now from the composer while reconnecting goes into the turn', async t => {
+  const h = await actionSession(t, makeSnapshot('s1', { status: 'running' }));
+  h.disconnect();
+  const composer = await actionComposer(h);
+  await composer.sendDraft('now');
+  assert.deepEqual(h.rpcCalls, []);
+  assert.equal(h.store.loadDraft(h.fullSessionId).held[0]?.text, 'Instead');
+  await h.reconnect();
+  await h.store.flushHeld(h.fullSessionId);
+  assert.deepEqual(h.rpcCalls.filter(call => call.method === 'sessions.sendNow').map(call => call.params.itemId), ['queued']);
+});
+
+test('Send actions: a tap on the old button cannot deny the replacement request', async t => {
+  const h = await actionSession(t);
+  const { store, fullSessionId: id } = h;
+  const composer = await actionComposer(h);
+  const tap = composer.primaryClick();
+  const next = approvalSnapshot('replacement');
+  next.seq = 1;
+  next.entries[0].permission.options[0].note = true;
+  const wire = h.client.wire;
+  composer.thread = wire.receive({ type: 'response', id: wire.snapshotSession('s1').id, result: next }).thread;
+  tap();
+  await flushMicrotasks();
+  assert.equal(store.sessionIssue, 'denyChanged');
+  assert.equal(store.loadDraft(id).text, 'Instead');
+  assert.deepEqual(h.rpcCalls, []);
+  composer.primaryClick()();
+  await flushMicrotasks();
+  assert.deepEqual(h.rpcCalls.map(call => call.method), ['permissions.respond']);
+  assert.deepEqual(h.rpcCalls[0].params, { sessionId: 's1', requestId: 'replacement', optionId: 'no', note: 'Instead' });
+  assert.equal(store.loadDraft(id).text, '');
+  assert.deepEqual(store.loadDraft(id).held, []);
+});
+
+test('Send actions: a refs-only draft follows a note-capable denial into the turn', async t => {
+  const snapshot = approvalSnapshot('shown');
+  snapshot.entries[0].permission.options[0].note = true;
+  const h = await actionSession(t, snapshot);
+  const { store, fullSessionId: id } = h;
+  const page = { kind: 'page', id: 'tab-42', name: 'Preview', token: '@page:Preview' };
+  store.setDraftRefs(id, [page]);
+  assert.equal(await store.sendMessage(id, '', 'deny', store.activeDraft.refs, true, false, 'shown'), true);
+  assert.deepEqual(h.rpcCalls.map(call => call.method), ['permissions.respond', 'sessions.queue', 'sessions.sendNow']);
+  assert.deepEqual(h.rpcCalls[0].params, { sessionId: 's1', requestId: 'shown', optionId: 'no' });
+  assert.deepEqual(h.rpcCalls[1].params.content, [
+    { type: 'ref', ref: { kind: 'page', tabId: page.id, name: page.name } },
+  ]);
+  assert.deepEqual(h.rpcCalls[2].params, { sessionId: 's1', itemId: 'queued' });
+  assert.deepEqual(store.activeDraft.refs, []);
+  assert.deepEqual(store.loadDraft(id).held, []);
+});
+
+test('Send actions: a disconnect during denial never retries the draft as a message', async t => {
+  const h = await actionSession(t);
+  const { store, fullSessionId: id } = h;
+  h.setRpcHandler(request => {
+    if (request.method === 'permissions.respond') h.disconnect();
+    return false;
+  });
+  store.setDraft(id, 'Instead');
+  assert.equal(await store.sendMessage(id, 'Instead', 'deny', [], true, false, 'shown'), false);
+  await h.reconnect();
+  await store.flushHeld(id);
+  assert.equal(store.loadDraft(id).text, 'Instead');
+  assert.deepEqual(store.loadDraft(id).held, []);
+  assert.deepEqual(h.rpcCalls.filter(call => ['permissions.respond', 'sessions.queue', 'sessions.sendNow'].includes(call.method))
+    .map(call => call.method), ['permissions.respond']);
+});
+
 test('AppStore: in-flight switchAgent disconnects when host ALREADY received it -> verifies on reconnect, does not restore or duplicate', async (t) => {
   const h = createAppStoreHarness();
   t.after(() => h.store.closeConnections());

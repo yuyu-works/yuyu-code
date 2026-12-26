@@ -214,7 +214,11 @@ export struct YuyuLibraryRoute {
 
   private market(host: CatalogHost): void {
     const id = host.id;
-    this.update(id, r => { r.market = 'loading'; });
+    this.update(id, r => {
+      r.market = 'loading';
+      r.installed = undefined;
+      r.updates = undefined;
+    });
     void host.read('market', () => installedOn(this.store, id), (state, value) => {
       if (!this.marketAllowed()) return;
       this.update(id, row => {

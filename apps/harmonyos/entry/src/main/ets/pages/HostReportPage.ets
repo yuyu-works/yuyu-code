@@ -69,9 +69,17 @@ interface ReportDraft {
   pending?: ReportSubmission;
 }
 
-// Each route holds its own draft only while the page is unmounted.
+interface ReportReceipt {
+  owner: ReportOwner;
+  hostId: string;
+  id: string;
+  computerReceipt: string;
+}
+
+// A covered route holds either an unfinished draft or just its confirmation.
 export interface ReportRoute {
   reportDraft?: ReportDraft;
+  reportReceipt?: ReportReceipt;
 }
 
 @Component
@@ -126,7 +134,16 @@ export struct HostReportPage {
     this.owner = this.currentOwner();
     const route = this.reportRoute();
     const draft = route?.reportDraft;
-    if (route) route.reportDraft = undefined;
+    const receipt = route?.reportReceipt;
+    if (route) {
+      route.reportDraft = undefined;
+      route.reportReceipt = undefined;
+    }
+    if (receipt && receipt.hostId === this.hostId && sameReportOwner(receipt.owner, this.owner)) {
+      this.computerReceipt = receipt.computerReceipt;
+      this.finishSubmission(receipt.id);
+      return;
+    }
     if (draft && draft.hostId === this.hostId && sameReportOwner(draft.owner, this.owner)) {
       this.selectedHostId = draft.selectedHostId;
       this.description = draft.description;
@@ -195,11 +212,17 @@ export struct HostReportPage {
         pending.finish = (): void => {
           const draft = route.reportDraft;
           if (!draft || draft.pending !== pending) return;
+          if (pending.receipt) {
+            route.reportReceipt = {
+              owner: draft.owner, hostId: draft.hostId, id: pending.receipt, computerReceipt: pending.computerReceipt,
+            };
+            route.reportDraft = undefined;
+            return;
+          }
           draft.pending = undefined;
           draft.computerReceipt = pending.computerReceipt;
           draft.checkFeedback = pending.checkFeedback;
           draft.errorText = pending.errorText;
-          if (pending.receipt) route.reportDraft = undefined;
         };
       }
     }
