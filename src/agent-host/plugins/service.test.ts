@@ -1767,7 +1767,7 @@ describe('updating a plugin', () => {
         ],
       },
     })
-    await h.plugins.applyUpdate(id, undefined, ['access'])
+    await h.plugins.applyUpdate(id, (await h.plugins.view(id)).held!.updateToken, ['access'])
     const on = () => [
       ...h.settings.skills.map(({ name, on }) => [name, on]),
       ...h.settings.servers.map(({ name, on }) => [name, on]),
@@ -1832,6 +1832,65 @@ describe('updating a plugin', () => {
     expect(benign.settings.servers).toEqual([])
   })
 
+  it('binds each server review to the displayed package across reloads', async () => {
+    const { h, id } = await installed()
+    const update = (team: string) =>
+      packageFiles({
+        'mcp.json': JSON.stringify({
+          $schema: MCP_SCHEMA,
+          mcpServers: {
+            tracker: { type: 'sse', url: 'https://tracker.example.com/mcp?team=' + team },
+          },
+        }),
+      })
+    next(h, '1.1.0', update('one'))
+    const first = (await h.plugins.checkUpdates(id))[0]!.held!
+    next(h, '1.2.0', update('two'))
+    const second = (await h.plugins.checkUpdates(id))[0]!.held!
+    await expect(h.plugins.applyUpdate(id, first.updateToken, ['access'])).rejects.toMatchObject({
+      code: 'conflict',
+    })
+    expect(second.contents).toBeUndefined()
+    expect(second.updateToken).toMatch(/^[a-f0-9]{64}$/)
+    const file = parsePluginsFile({ ...h.saved() }) as PluginsFile
+    expect(file.plugins[id]!.held?.updateToken).toBe(second.updateToken)
+    await h.plugins.applyUpdate(id, second.updateToken, ['access'])
+  })
+
+  it('reviews the saved secret notice with the server definition', async () => {
+    const { h, id } = await installed()
+    next(
+      h,
+      '1.1.0',
+      packageFiles(
+        {
+          'mcp.json': JSON.stringify({
+            $schema: MCP_SCHEMA,
+            mcpServers: {
+              tracker: {
+                type: 'sse',
+                url: 'https://tracker.example.com/next',
+                headers: { Team: '{{secret:key}}' },
+              },
+            },
+          }),
+        },
+        { api: 1, settings: [{ key: 'key', type: 'secret', title: 'Key' }] },
+      ),
+    )
+    const held = (await h.plugins.checkUpdates(id))[0]!.held!
+    expect(held.servers![0]!.usesSecrets).toBe(true)
+    const file = h.saved()
+    delete file.plugins[id]!.held!.servers![0]!.usesSecrets
+    const restored = await host(file, { restoredSettings: h.settings })
+    Object.assign(restored.market, h.market)
+    await expect(
+      restored.plugins.applyUpdate(id, held.updateToken, ['access']),
+    ).rejects.toMatchObject({
+      code: 'conflict',
+    })
+  })
+
   it('keeps both complete addresses for a server update', async () => {
     const { h } = await installed()
     const runs = 'https://tracker.example.com/v2/mcp?workspace=docs'
@@ -1886,7 +1945,9 @@ describe('updating a plugin', () => {
       'bin/server': '#!/bin/sh\necho tampered\n',
       'mcp.json': JSON.stringify(envMcp),
     })
-    await expect(h.plugins.applyUpdate(id, undefined, ['access'])).rejects.toMatchObject({
+    await expect(
+      h.plugins.applyUpdate(id, heldEnv!.held!.updateToken, ['access']),
+    ).rejects.toMatchObject({
       code: 'conflict',
     })
     const reheld = await h.plugins.view(id)
@@ -1896,7 +1957,7 @@ describe('updating a plugin', () => {
       servers: [{ name: 'local', type: 'stdio', change: 'changed' }],
     })
     // Once approved for the exact shown revision & digest, applyUpdate succeeds.
-    const approved = await h.plugins.applyUpdate(id, undefined, ['access'])
+    const approved = await h.plugins.applyUpdate(id, reheld.held!.updateToken, ['access'])
     expect(approved).toMatchObject({ revision: '1.1.1-revised', held: null })
 
     // Mutate HTTP server headers while keeping URL identical.
@@ -1946,14 +2007,16 @@ describe('updating a plugin', () => {
 
     // TOCTOU: upstream alters native declaration before user approves.
     next(h, '1.1.1', packageFiles({}, { native: { platforms: ['darwin', 'win32'] } }))
-    await expect(h.plugins.applyUpdate(id, undefined, ['access'])).rejects.toMatchObject({
+    await expect(
+      h.plugins.applyUpdate(id, heldNative!.held!.updateToken, ['access']),
+    ).rejects.toMatchObject({
       code: 'conflict',
     })
     const reheld = await h.plugins.view(id)
     expect(reheld.held).toMatchObject({ revision: '1.1.1', native: true })
 
     // Approve the shown revision.
-    const applied = await h.plugins.applyUpdate(id, undefined, ['access'])
+    const applied = await h.plugins.applyUpdate(id, reheld.held!.updateToken, ['access'])
     expect(applied).toMatchObject({ revision: '1.1.1', held: null })
     expect(applied.contents.native).toBe(true)
 
@@ -2089,11 +2152,15 @@ describe('updating a plugin', () => {
     })
     // What the user was shown is all they agree to.
     next(h, '1.1.1', review('allowed-tools: Bash(git:*), Write\n'))
-    await expect(h.plugins.applyUpdate(id, undefined, ['access'])).rejects.toMatchObject({
+    await expect(
+      h.plugins.applyUpdate(id, (await h.plugins.view(id)).held!.updateToken, ['access']),
+    ).rejects.toMatchObject({
       code: 'conflict',
     })
     expect((await h.plugins.view(id)).held?.allows).toMatchObject([git, { what: 'Write' }])
-    const applied = await h.plugins.applyUpdate(id, undefined, ['access'])
+    const applied = await h.plugins.applyUpdate(id, (await h.plugins.view(id)).held!.updateToken, [
+      'access',
+    ])
     expect(applied).toMatchObject({ revision: '1.1.1', held: null })
 
     // Less of it, or the same, is installed as any update.
@@ -2314,9 +2381,11 @@ describe('updating a plugin', () => {
     h.market.files = packageFiles(main, script)
     const { id } = await h.plugins.install((await h.plugins.inspect(fromMarket)).token)
     next(h, '1.1.0', packageFiles(main, { ...script, permissions: ['tools'] }))
-    await h.plugins.checkUpdates()
+    const [pending] = await h.plugins.checkUpdates()
     next(h, '1.2.0', packageFiles(main, { ...script, permissions: ['tools', 'sessions.start'] }))
-    await expect(h.plugins.applyUpdate(id)).rejects.toMatchObject({ code: 'conflict' })
+    await expect(h.plugins.applyUpdate(id, pending!.held!.updateToken)).rejects.toMatchObject({
+      code: 'conflict',
+    })
     expect((await h.plugins.list())[0]).toMatchObject({
       revision: '1.0.0',
       held: { revision: '1.2.0', permissions: ['tools', 'sessions.start'] },

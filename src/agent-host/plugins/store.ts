@@ -811,8 +811,8 @@ function heldOf(value: unknown): PluginHeldUpdate | null {
       ? value.updateToken
       : undefined
   if (
-    (value.contents !== undefined || value.updateToken !== undefined) &&
-    (!contents || !updateToken)
+    (value.contents !== undefined && (!contents || !updateToken)) ||
+    (value.updateToken !== undefined && !updateToken)
   )
     return null
   const servers = heldServersOf(value.servers)
@@ -825,7 +825,8 @@ function heldOf(value: unknown): PluginHeldUpdate | null {
   return {
     version: nullableText(value.version),
     revision: value.revision,
-    ...(updateToken && contents ? { updateToken, contents } : {}),
+    ...(updateToken ? { updateToken } : {}),
+    ...(contents ? { contents } : {}),
     script: value.script === true,
     permissions: Array.isArray(value.permissions)
       ? value.permissions.filter(

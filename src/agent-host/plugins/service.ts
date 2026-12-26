@@ -2247,17 +2247,15 @@ export class PluginsService {
     })
     const shown = record.held
     const needsReview = reviewPackageChange(record.source, record.contents, fetched.pkg.contents)
-    const updateToken =
-      needsReview || (agreed && shown?.updateToken)
-        ? packageDigest(record.source, fetched)
-        : undefined
     const waits =
-      updateToken !== undefined ||
+      needsReview ||
+      (agreed && !!shown?.updateToken) ||
       added.script ||
       added.permissions.length > 0 ||
       added.servers.length > 0 ||
       added.native ||
       added.allows !== undefined
+    const updateToken = waits ? packageDigest(record.source, fetched) : undefined
     const serverApproved = (srv: PluginHeldServer): boolean => {
       const prev = (shown?.servers ?? []).find((item) => item.name === srv.name)
       return (
@@ -2265,6 +2263,7 @@ export class PluginsService {
         prev.type === srv.type &&
         prev.runs === srv.runs &&
         prev.change === srv.change &&
+        !!prev.usesSecrets === !!srv.usesSecrets &&
         JSON.stringify(prev.variables ?? []) === JSON.stringify(srv.variables ?? []) &&
         prev.digest !== undefined &&
         prev.digest === srv.digest
@@ -2285,7 +2284,8 @@ export class PluginsService {
       addedAllowances(shown.allows ?? [], added.allows ?? []).length > 0
     if (waits && (!agreed || unapproved)) {
       record.held = {
-        ...(updateToken ? { updateToken, contents: fetched.pkg.contents } : {}),
+        updateToken,
+        ...(needsReview ? { contents: fetched.pkg.contents } : {}),
         version: fetched.pkg.contents.version,
         revision: fetched.revision ?? '',
         script: added.script,
