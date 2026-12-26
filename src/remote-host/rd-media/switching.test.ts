@@ -629,3 +629,65 @@ it.each(['video', 'media'])('shows deltas across a config sequence gap on %s', (
   advance(150)
   expect(alarms.size).toBe(0)
 })
+
+it('preserves every reliable byte when a config precedes a delta', () => {
+  const sent: Uint8Array[] = []
+  const host = new MediaHost({
+    writeVideo(bytes) {
+      sent.push(bytes)
+    },
+    target() {},
+    requestKey() {},
+  })
+  const bytes = Buffer.concat(
+    [
+      packet('config', 7),
+      packet('key', 8),
+      packet('delta', 9),
+      packet('config', 10, 1),
+      packet('delta', 11),
+      packet('config', 12, 1),
+      packet('key', 13, 1),
+    ].map(encode),
+  )
+  let start = 0
+  for (const end of [7, 1031, 2050, 4090, 5077, bytes.length]) {
+    expect(host.video(bytes.subarray(start, end))).toBe(true)
+    start = end
+  }
+  expect(Buffer.concat(sent).equals(bytes)).toBe(true)
+  host.close()
+})
+
+it('flushes held configs in order until a matching key switches to media', () => {
+  const { timer, advance, alarms } = clock()
+  const { peers, link } = path(timer)
+  const stream = signals()
+  const sent: Uint8Array[] = []
+  const host = new MediaHost({
+    clock: timer,
+    writeVideo(bytes) {
+      sent.push(bytes)
+    },
+    target() {},
+    requestKey() {},
+  })
+  const viewer = new MediaViewer({ clock: timer, show() {} })
+  link.loss = 0
+  host.connect(stream.host, { peers, stun: [] })
+  viewer.connect(stream.viewer, { peers, stun: [] })
+  advance(150)
+  const reliable = [
+    packet('config', 1, 1),
+    packet('config', 2, 1),
+    packet('delta', 3),
+    packet('config', 4, 1),
+    packet('key', 5),
+  ].map(encode)
+  host.video(Buffer.concat([...reliable, encode(packet('config', 6)), encode(packet('key', 7))]))
+  expect(Buffer.concat(sent).equals(Buffer.concat(reliable))).toBe(true)
+  host.close()
+  viewer.close()
+  advance(150)
+  expect(alarms.size).toBe(0)
+})

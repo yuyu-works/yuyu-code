@@ -36,7 +36,7 @@ export class MediaHost {
   private updated = 0
   private cancelKey?: () => void
   private config?: { displayIndex: number; width: number; height: number; bytes: Uint8Array }
-  private pendingConfig = false
+  private pendingConfig?: Uint8Array
 
   constructor(private readonly options: HostOptions) {
     this.clock = options.clock ?? systemClock
@@ -99,19 +99,27 @@ export class MediaHost {
 
   private picture(bytes: Uint8Array, packet: RemoteDesktopVideoPacket): void {
     if (this.closed) return
-    if (packet.kind === 'config') {
-      const { displayIndex, width, height } = packet
-      this.config = { displayIndex, width, height, bytes: new Uint8Array(bytes) }
-      this.pendingConfig = true
-      return
-    }
     const config =
       packet.kind === 'key' && this.config && matchesConfig(this.config, packet)
         ? this.config.bytes
         : undefined
-    const standalone = !!config || packet.kind === 'jpeg'
     const pending = this.pendingConfig
-    this.pendingConfig = false
+    this.pendingConfig = undefined
+    // Only a matching key can take its config off the reliable stream.
+    if (pending && !config) {
+      this.options.writeVideo(pending)
+      if (this.closed) return
+    }
+    if (packet.kind === 'config') {
+      const { displayIndex, width, height } = packet
+      this.config = { displayIndex, width, height, bytes: new Uint8Array(bytes) }
+      if (this.route === 'video') {
+        if (this.line) this.pendingConfig = this.config.bytes
+        else this.options.writeVideo(bytes)
+      }
+      return
+    }
+    const standalone = !!config || packet.kind === 'jpeg'
     if (this.route === 'media' && packet.kind === 'key' && !config) {
       this.line?.back('failed')
       return
@@ -212,5 +220,6 @@ export class MediaHost {
     this.line = undefined
     this.sender = undefined
     this.config = undefined
+    this.pendingConfig = undefined
   }
 }
