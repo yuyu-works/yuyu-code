@@ -96,6 +96,10 @@ public struct PendingShare: Codable, Hashable, Sendable, Identifiable {
   /// True only when this share is safe to send automatically on reconnect or foreground return.
   public var isAutoRetryable: Bool { effectiveDeliveryStatus == .queued }
 
+  public var draftFiles: [SessionDraft.SharedFile] {
+    files.enumerated().map { .init(shareId: id, index: $0.offset, file: $0.element) }
+  }
+
   public func isDraft(forHost hostId: String, botId: String) -> Bool {
     guard case .bot(let host, let bot, _) = destination else { return false }
     return effectiveAction == .draft && host == hostId && bot == botId

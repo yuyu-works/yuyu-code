@@ -348,7 +348,8 @@ final class SessionModel {
   private func currentSessionDraft() -> SessionDraft {
     let (items, surfaces) = attachments.saved
     return SessionDraft(
-      text: draft, items: items, surfaces: surfaces, held: held.map(\.saved), pending: pendingSend)
+      text: draft, items: items, surfaces: surfaces, held: held.map(\.saved), pending: pendingSend,
+      sharedFiles: attachments.sharedFiles)
   }
 
   /// Keeps what the box holds and the messages held on disk, so they outlive the app.
@@ -979,7 +980,8 @@ final class SessionModel {
     if cachedAt == nil { sendHeld() }
   }
 
-  private func read(startedAt: Int? = nil, _ snapshot: @escaping (SessionModel) async throws -> SessionSnapshot?) async {
+  private func read(startedAt: Int? = nil, _ snapshot: @escaping (SessionModel) async throws -> SessionSnapshot?) async
+  {
     cancelSnapshotRetry()
     let start = startedAt ?? gap.generation
     readGeneration += 1
@@ -2839,13 +2841,15 @@ final class SessionModel {
   ) -> QueueMovePlan? {
     let merged = optimisticQueue.merged(with: session?.queue ?? [])
     let displayed = optimisticQueueReorder.applying(to: merged, sessionId: id)
-    guard let plan = QueueReorder.plan(
-      action,
-      for: itemId,
-      in: displayed,
-      features: host.features,
-      lockedItemIds: lockedQueueItemIds
-    ) else {
+    guard
+      let plan = QueueReorder.plan(
+        action,
+        for: itemId,
+        in: displayed,
+        features: host.features,
+        lockedItemIds: lockedQueueItemIds
+      )
+    else {
       return nil
     }
     return commitMoveQueued(plan, merged: merged, displayed: displayed, onRevert: onRevert)
@@ -2860,11 +2864,13 @@ final class SessionModel {
   ) -> QueueMovePlan? {
     let merged = optimisticQueue.merged(with: session?.queue ?? [])
     let displayed = optimisticQueueReorder.applying(to: merged, sessionId: id)
-    guard let plan = dragSession.commitPlan(
-      in: displayed.map(\.id),
-      features: host.features,
-      lockedItemIds: lockedQueueItemIds
-    ) else {
+    guard
+      let plan = dragSession.commitPlan(
+        in: displayed.map(\.id),
+        features: host.features,
+        lockedItemIds: lockedQueueItemIds
+      )
+    else {
       return nil
     }
     return commitMoveQueued(plan, merged: merged, displayed: displayed, onRevert: onRevert)

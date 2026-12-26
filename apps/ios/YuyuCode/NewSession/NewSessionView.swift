@@ -397,6 +397,7 @@ struct NewSessionView: View {
         keepDraft()
       }
       .onChange(of: drafts?.saved.items) { keepDraft() }
+      .onChange(of: drafts?.sharedFiles) { keepDraft() }
       .task(id: attachments.map(ObjectIdentifier.init)) { await attachments?.confirmRestored() }
       .onChange(of: covered) { _, covered in
         guard !covered else { return }
@@ -1215,7 +1216,8 @@ struct NewSessionView: View {
   private func restoreDraft() {
     guard let saved = app.draftStore.newSessionDraft() else { return }
     prompt = saved.draft.text
-    guard !saved.draft.items.isEmpty, let owner = saved.hostId.flatMap(app.host) else { return }
+    guard !saved.draft.items.isEmpty || !saved.draft.sharedFiles.isEmpty, let owner = saved.hostId.flatMap(app.host)
+    else { return }
     let restored = DraftAttachments(host: owner, kept: true)
     restored.restore(saved.draft)
     if let other = target.hostId, other != owner.id {
@@ -1235,8 +1237,10 @@ struct NewSessionView: View {
     case .on: break
     }
     let items = drafts?.saved.items ?? []
+    let shared = drafts?.sharedFiles ?? []
     app.draftStore.saveNewSession(
-      SessionDraft(text: prompt, items: items), on: items.isEmpty ? nil : drafts?.host?.id)
+      SessionDraft(text: prompt, items: items, sharedFiles: shared),
+      on: items.isEmpty && shared.isEmpty ? nil : drafts?.host?.id)
   }
 
   private func followHost() {
@@ -1246,6 +1250,7 @@ struct NewSessionView: View {
     if !sharedAdded && host.id == target.hostId && !target.files.isEmpty {
       sharedAdded = true
       made.addShared(target.files)
+      keepDraft()
     }
   }
 

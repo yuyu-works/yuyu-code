@@ -452,10 +452,12 @@ struct BotChatView: View {
     guard currentFirstMessageTarget.chatId == (bot?.defaultChat?.id ?? "main"),
       firstDraftTarget == currentFirstMessageTarget, let attachments = activeFirstAttachments
     else { return }
-    for (text, files) in app.takeBotDrafts(hostId: host.id, botId: botId) {
+    let room = resolvedSessionId.map { host.session($0).attachments.room } ?? attachments.room
+    for (text, files) in app.takeBotDrafts(hostId: host.id, botId: botId, room: room) {
       if let sid = resolvedSessionId {
         host.session(sid).addShared(text, files: files)
       } else {
+        if let id = files.first?.shareId, attachments.sharedFiles.contains(where: { $0.shareId == id }) { continue }
         if !text.isEmpty {
           firstDraft = firstDraft.isEmpty ? text : "\(firstDraft)\n\n\(text)"
           firstCaret = (firstDraft as NSString).length
@@ -477,7 +479,9 @@ struct BotChatView: View {
     guard let target = firstDraftTarget else { return }
     if firstDraft.isEmpty, firstAttachments?.isEmpty ?? true { firstPending = nil }
     app.draftStore.save(
-      SessionDraft(text: firstDraft, items: firstAttachments?.saved.items ?? [], pending: firstPending),
+      SessionDraft(
+        text: firstDraft, items: firstAttachments?.saved.items ?? [], pending: firstPending,
+        sharedFiles: firstAttachments?.sharedFiles ?? []),
       for: Self.draftKey(target), on: target.hostId)
   }
 
@@ -531,7 +535,7 @@ struct BotChatView: View {
       restoreFirstDraft(for: target)
       return
     }
-    app.draftStore.remove(Self.draftKey(current), on: current.hostId)
+    app.draftStore.removeMovedDraft(Self.draftKey(current), on: current.hostId)
     firstDraftTarget = target
     keepFirstDraft()
   }
@@ -1661,6 +1665,7 @@ private struct FirstDraftKeeper: ViewModifier {
     content
       .onChange(of: text) { keep() }
       .onChange(of: attachments?.saved.items) { keep() }
+      .onChange(of: attachments?.sharedFiles) { keep() }
       .task(id: attachments.map(ObjectIdentifier.init)) { await attachments?.confirmRestored() }
   }
 }

@@ -5,6 +5,41 @@ import Testing
 
 @Suite("App Lock covers sharing")
 struct ShareLockTests {
+  @Test func sharedPhotoSurvivesRelaunchBeforeUpload() throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let inbox = PendingShareStore(folder: root.appending(path: "inbox"))
+    let source = root.appending(path: "photo")
+    let bytes = Data([1, 2, 3])
+    try bytes.write(to: source)
+    let share = PendingShare(
+      destination: .bot(hostId: "desk", botId: "a"), text: "", files: [.init(name: "photo.jpg", kind: .image)])
+    try inbox.add(share, copying: [source])
+    let folder = root.appending(path: "drafts")
+    let drafts = DraftStore(folder: folder, inbox: inbox)
+    let draft = SessionDraft(text: "", sharedFiles: share.draftFiles)
+    #expect(!draft.isEmpty)
+    try Data().write(to: folder)
+    drafts.save(draft, for: "chat", on: "desk")
+    drafts.flushNow()
+    #expect(inbox.pending() == [share])
+    try FileManager.default.removeItem(at: folder)
+    drafts.flushNow()
+    try FileManager.default.removeItem(at: source)
+    #expect(inbox.pending().isEmpty)
+    let reopened = DraftStore(folder: folder, inbox: inbox)
+    let restored = try #require(reopened.draft("chat", on: "desk"))
+    let file = try #require(restored.sharedFiles.first)
+    let url = reopened.sharedURL(file, on: "desk")
+    #expect(try Data(contentsOf: url) == bytes)
+    reopened.remove("chat", on: "desk")
+    reopened.flushNow()
+    #expect(!FileManager.default.fileExists(atPath: url.path))
+    let legacy = Data(#"{"text":"note","items":[],"surfaces":[]}"#.utf8)
+    #expect(try JSONDecoder().decode(SessionDraft.self, from: legacy) == SessionDraft(text: "note"))
+  }
+
   @Test func botDraftsWaitForTheirOwnComposer() throws {
     let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: folder) }

@@ -88,8 +88,16 @@ public struct SessionDraft: Codable, Hashable, Sendable {
     }
   }
 
+  /// Only the share identity and file index name a local file. No absolute container path is persisted.
+  public struct SharedFile: Codable, Hashable, Sendable {
+    public let shareId: UUID
+    public let index: Int
+    public let file: PendingShare.File
+  }
+
   public var text: String
   public var items: [Item]
+  public var sharedFiles: [SharedFile]
   public var surfaces: [Surface]
   /// Oldest first.
   public var held: [Held]
@@ -97,8 +105,10 @@ public struct SessionDraft: Codable, Hashable, Sendable {
   public var pending: PendingSend?
 
   public init(
-    text: String, items: [Item] = [], surfaces: [Surface] = [], held: [Held] = [], pending: PendingSend? = nil
+    text: String, items: [Item] = [], surfaces: [Surface] = [], held: [Held] = [], pending: PendingSend? = nil,
+    sharedFiles: [SharedFile] = []
   ) {
+    self.sharedFiles = sharedFiles
     self.text = text
     self.items = items
     self.surfaces = surfaces
@@ -111,12 +121,13 @@ public struct SessionDraft: Codable, Hashable, Sendable {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     text = try container.decode(String.self, forKey: .text)
     items = try container.decode([Item].self, forKey: .items)
+    sharedFiles = try container.decodeIfPresent([SharedFile].self, forKey: .sharedFiles) ?? []
     surfaces = try container.decode([Surface].self, forKey: .surfaces)
     held = try container.decodeIfPresent([Held].self, forKey: .held) ?? []
     pending = try container.decodeIfPresent(PendingSend.self, forKey: .pending)
   }
 
-  public var isEmpty: Bool { text.isEmpty && items.isEmpty && surfaces.isEmpty && held.isEmpty }
+  public var isEmpty: Bool { text.isEmpty && items.isEmpty && sharedFiles.isEmpty && surfaces.isEmpty && held.isEmpty }
 }
 
 /// Each session's draft on this device, and New session's, kept on disk until it is sent or
@@ -130,6 +141,7 @@ public final class DraftStore: Sendable {
     var generation: Int
     /// Nil removes the file.
     var draft: SessionDraft?
+    var moving = false
   }
 
   private struct State {
@@ -154,6 +166,7 @@ public final class DraftStore: Sendable {
   }
 
   public let folder: URL
+  private let inbox: PendingShareStore?
   private let delay: TimeInterval
   private let beforeWrite: (@Sendable (URL) -> Void)?
   private let schedule: (@Sendable (DispatchTime, @escaping @Sendable () -> Void) -> Void)?
@@ -166,7 +179,8 @@ public final class DraftStore: Sendable {
   }
 
   /// `delay` gathers the saves of a burst of typing into one write.
-  public init(folder: URL = DraftStore.defaultFolder, delay: TimeInterval = 1) {
+  public init(folder: URL = DraftStore.defaultFolder, delay: TimeInterval = 1, inbox: PendingShareStore? = .appGroup) {
+    self.inbox = inbox
     self.folder = folder
     self.delay = delay
     self.beforeWrite = nil
@@ -180,6 +194,7 @@ public final class DraftStore: Sendable {
   ) {
     self.folder = folder
     self.delay = delay
+    self.inbox = nil
     self.beforeWrite = beforeWrite
     self.schedule = schedule
   }
@@ -219,6 +234,11 @@ public final class DraftStore: Sendable {
     put(nil, in: draftFile(sessionId, on: hostId), hostId: hostId)
   }
 
+  /// A Bot chat can acquire its final id while its draft still needs the same local files.
+  public func removeMovedDraft(_ sessionId: String, on hostId: String) {
+    put(nil, in: draftFile(sessionId, on: hostId), hostId: hostId, moving: true)
+  }
+
   /// New session's draft as last saved, with the host its attachments were added on; nil when it
   /// has none.
   public func newSessionDraft() -> (draft: SessionDraft, hostId: String?)? {
@@ -241,14 +261,15 @@ public final class DraftStore: Sendable {
     }
   }
 
-  private func put(_ draft: SessionDraft?, in file: URL, hostId: String?, immediate: Bool = false) {
+  private func put(_ draft: SessionDraft?, in file: URL, hostId: String?, immediate: Bool = false, moving: Bool = false)
+  {
     // A draft that went must not wait: an app closed before the write would open with it again.
-    let immediate = immediate || draft == nil
+    let immediate = immediate || draft == nil || draft?.sharedFiles.isEmpty == false
     enum Action { case none, immediate, delayed }
     let action = state.withLock { state -> Action in
       guard !state.discarded else { return .none }
       state.pending[file] = Pending(
-        hostId: hostId, generation: hostId.map { state.generations[$0, default: 0] } ?? 0, draft: draft)
+        hostId: hostId, generation: hostId.map { state.generations[$0, default: 0] } ?? 0, draft: draft, moving: moving)
       if immediate { return .immediate }
       guard !state.scheduled else { return .none }
       state.scheduled = true
@@ -391,7 +412,74 @@ public final class DraftStore: Sendable {
     }
   }
 
+  private func sharedFolder(_ hostId: String) -> URL {
+    hostFolder(hostId).appending(path: "shared")
+  }
+
+  public func sharedURL(_ ref: SessionDraft.SharedFile, on hostId: String) -> URL {
+    sharedFolder(hostId).appending(path: ref.shareId.uuidString).appending(path: String(ref.index))
+  }
+
+  /// Keep the inbox intact until both the local files and the draft that names them are durable.
+  private func stageFiles(_ files: [SessionDraft.SharedFile], on hostId: String) throws {
+    let manager = FileManager.default
+    for ref in files {
+      let target = sharedURL(ref, on: hostId)
+      if manager.fileExists(atPath: target.path) { continue }
+      guard let inbox, ref.index >= 0, PendingShare.File(name: ref.file.name, kind: ref.file.kind) == ref.file
+      else { throw CocoaError(.fileReadCorruptFile) }
+      let source = inbox.folder.appending(path: ref.shareId.uuidString).appending(path: String(ref.index))
+        .appending(path: ref.file.name)
+      let folder = target.deletingLastPathComponent()
+      try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+      let staging = folder.appending(path: UUID().uuidString)
+      defer { try? manager.removeItem(at: staging) }
+      try manager.copyItem(at: source, to: staging)
+      #if os(iOS)
+        try manager.setAttributes([.protectionKey: FileProtectionType.completeUnlessOpen], ofItemAtPath: staging.path)
+      #endif
+      try manager.moveItem(at: staging, to: target)
+    }
+  }
+
   private func write(_ item: Pending, to file: URL) throws {
+    if item.moving { return try writeContent(item, to: file) }
+    let manager = FileManager.default
+    let files = item.draft?.sharedFiles ?? []
+    if let hostId = item.hostId, !files.isEmpty { try stageFiles(files, on: hostId) }
+    let previous: (draft: SessionDraft, hostId: String?)?
+    if file == newSessionFile {
+      previous = readNewSession()
+    } else if let hostId = item.hostId, manager.fileExists(atPath: sharedFolder(hostId).path),
+      let data = try? Data(contentsOf: file), let saved = try? JSONDecoder().decode(File.self, from: data)
+    {
+      previous = (saved.content, hostId)
+    } else {
+      previous = nil
+    }
+    try writeContent(item, to: file)
+    if let inbox {
+      for id in Set(files.map(\.shareId)) where inbox.contains(id) {
+        try? manager.removeItem(at: inbox.folder.appending(path: id.uuidString))
+      }
+    }
+    if let previous, let hostId = previous.hostId {
+      for ref in previous.draft.sharedFiles where !files.contains(ref) {
+        let url = sharedURL(ref, on: hostId)
+        try? manager.removeItem(at: url)
+        let directory = url.deletingLastPathComponent()
+        if (try? manager.contentsOfDirectory(atPath: directory.path).isEmpty) == true {
+          try? manager.removeItem(at: directory)
+          let folder = sharedFolder(hostId)
+          if (try? manager.contentsOfDirectory(atPath: folder.path).isEmpty) == true {
+            try? manager.removeItem(at: folder)
+          }
+        }
+      }
+    }
+  }
+
+  private func writeContent(_ item: Pending, to file: URL) throws {
     let fileManager = FileManager.default
     guard let draft = item.draft else {
       if fileManager.fileExists(atPath: file.path) { try fileManager.removeItem(at: file) }

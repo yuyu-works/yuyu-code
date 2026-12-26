@@ -33,11 +33,7 @@ struct SharedBotShare: Identifiable {
   let chatId: String
 }
 
-/// A shared picture or file, moved into the app's temporary folder.
-struct SharedFile {
-  let url: URL
-  let kind: PendingShare.File.Kind
-}
+typealias SharedFile = SessionDraft.SharedFile
 
 extension AppModel {
   /// Puts what was shared to Kettu in place, at launch and on each return to the foreground: a
@@ -67,7 +63,6 @@ extension AppModel {
   }
 
   private func place(_ pending: [PendingShare], from store: PendingShareStore) {
-    let folder = FileManager.default.temporaryDirectory.appending(path: "Shared")
     let pending =
       pending.contains { $0.effectiveDeliveryStatus == .sending && !inFlightBotShareIds.contains($0.id) }
       ? store.recoverInterruptedSending(
@@ -82,7 +77,9 @@ extension AppModel {
     let activeAccountId = account.signedInId.value
     let awaitingCloudHosts = account.isSignedIn || account.status == .signingIn
 
+    placedDraftIds.formIntersection(pending.map(\.id))
     for share in pending {
+      guard !placedDraftIds.contains(share.id) else { continue }
       if let shareAccountId = share.accountId, !shareAccountId.isEmpty, shareAccountId != activeAccountId {
         // Without an account the sign-in may only be unread yet; signing out clears the queue itself.
         guard activeAccountId != nil else { continue }
@@ -141,7 +138,8 @@ extension AppModel {
         }
         let chat = host.bot(botId)?.defaultChat
         if let sessionId = chat?.sessionId, !sessionId.isEmpty {
-          guard let files = takeDraftFiles(share, from: store) else { continue }
+          guard let files = takeDraftFiles(share, from: store, room: host.session(sessionId).attachments.room)
+          else { continue }
           pendingBotDrafts.removeAll { $0.id == share.id }
           host.session(sessionId).addShared(share.text, files: files)
         } else {
@@ -155,13 +153,13 @@ extension AppModel {
       }
 
       if case .newSession = share.destination, share.id != newSession?.id || isOpeningNewSession { continue }
-      let files: [SharedFile]
-      do {
-        files = zip(try store.take(share, into: folder), share.files).map { SharedFile(url: $0, kind: $1.kind) }
-      } catch {
-        Logger.appGroup.error("Could not take a share: \(error.localizedDescription)")
-        continue
+      let room: Int
+      if case .session(_, let id) = share.destination {
+        room = host.session(id).attachments.room
+      } else {
+        room = AttachmentLimits.count
       }
+      guard let files = takeDraftFiles(share, from: store, room: room) else { continue }
       switch share.destination {
       case .session(let hostId, let sessionId):
         host.session(sessionId).addShared(share.text, files: files)
@@ -263,17 +261,22 @@ extension AppModel {
     return true
   }
 
-  private func takeDraftFiles(_ share: PendingShare, from store: PendingShareStore) -> [SharedFile]? {
-    let folder = FileManager.default.temporaryDirectory.appending(path: "Shared")
-    guard let urls = try? store.take(share, into: folder) else { return nil }
-    return zip(urls, share.files).map { SharedFile(url: $0, kind: $1.kind) }
+  private func takeDraftFiles(_ share: PendingShare, from store: PendingShareStore, room: Int) -> [SharedFile]? {
+    guard share.files.count <= room, store.contains(share.id), placedDraftIds.insert(share.id).inserted else {
+      return nil
+    }
+    // DraftStore retires a file share only once the local copies and references are on disk.
+    if share.files.isEmpty { store.remove(share) }
+    return share.draftFiles
   }
 
-  func takeBotDrafts(hostId: String, botId: String) -> [(String, [SharedFile])] {
+  func takeBotDrafts(hostId: String, botId: String, room: Int) -> [(String, [SharedFile])] {
     guard lock.canProcessShares, let store = PendingShareStore.appGroup else { return [] }
+    var room = room
     var drafts: [(String, [SharedFile])] = []
     for share in pendingBotDrafts where share.isDraft(forHost: hostId, botId: botId) {
-      guard let files = takeDraftFiles(share, from: store) else { continue }
+      guard let files = takeDraftFiles(share, from: store, room: room) else { continue }
+      room -= files.count
       drafts.append((share.text, files))
       pendingBotDrafts.removeAll { $0.id == share.id }
     }
@@ -551,6 +554,7 @@ extension SessionModel {
   /// Adds a share to the draft through the composer's own paths, its files once the host is
   /// connected; nothing is sent.
   func addShared(_ text: String, files: [SharedFile]) {
+    if let id = files.first?.shareId, attachments.sharedFiles.contains(where: { $0.shareId == id }) { return }
     if !text.isEmpty { draft = draft.isEmpty ? text : draft + "\n\n" + text }
     attachments.addShared(files)
   }
