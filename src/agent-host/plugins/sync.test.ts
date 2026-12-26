@@ -117,11 +117,26 @@ describe('what a synced plugin lets agents do', () => {
     expect((await plugins.list())[0]).toMatchObject({ source, revision: item.revision })
   })
 
+  it('leaves a downloaded but invalid archive to the user', async () => {
+    const { repos, item } = await between({})
+    repos.fetch = async () => new Response('not a tarball')
+    const { plugins } = pluginsOf(path.join(root, 'third'), repos)
+    const result = await plugins.syncUpsert(item)
+    expect(result).toMatchObject({ status: 'skipped', byHand: true })
+    expect(result.downloadFailed).toBeUndefined()
+    expect(result.warning).not.toMatch(/failed to download/i)
+    expect(await plugins.list()).toEqual([])
+  })
+
   it('leaves an unavailable GitHub commit to the user without trying the branch', async () => {
     const { repos, item, second } = await between({})
     delete repos.files[REVIEW_KIT]
     const before = repos.downloads
-    expect(await second.syncUpsert(item)).toMatchObject({ status: 'skipped', byHand: true })
+    expect(await second.syncUpsert(item)).toMatchObject({
+      status: 'skipped',
+      byHand: true,
+      downloadFailed: true,
+    })
     expect(repos.downloads).toBe(before + 1)
     expect(await second.list()).toEqual([])
   })

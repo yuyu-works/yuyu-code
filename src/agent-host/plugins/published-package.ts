@@ -3,6 +3,7 @@ import { isFolderProgram } from '@shared/plugin-native'
 import { HostError, notFound } from '../errors'
 import { t } from '../i18n'
 import {
+  archiveTooLarge,
   downloadTarball,
   folderFiles,
   githubSource,
@@ -38,6 +39,9 @@ export function readPublishedPackage(
   return pkg
 }
 
+/** Only a failed transfer can benefit from retrying the same archive. */
+export class GithubDownloadError extends HostError {}
+
 export async function fetchGithubPackage(
   url: string,
   appVersion: PluginAppVersion,
@@ -49,7 +53,10 @@ export async function fetchGithubPackage(
   if (!github) throw new HostError('invalid_params', t('marketSkills.needsGithub'))
   try {
     if (revision && /^[0-9a-f]{40}$/.test(revision)) github.ref = revision
-    const gz = await downloadTarball(tarballUrl(github), TAR_LIMITS, fetcher)
+    const gz = await downloadTarball(tarballUrl(github), TAR_LIMITS, fetcher).catch((error) => {
+      if (archiveTooLarge(error)) throw error
+      throw new GithubDownloadError('unavailable', (error as Error).message)
+    })
     const tarball = await readTarball(gz, TAR_LIMITS)
     const prefix = github.path === '' ? '' : `${github.path}/`
     if (!tarball.files.some((file) => file.path === `${prefix}${MANIFEST_FILE}`)) {

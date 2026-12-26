@@ -1156,7 +1156,9 @@ describe('updating a plugin', () => {
     const h = await host()
     h.market.attack = 'unsigned'
     const result = await h.plugins.syncUpsert(syncItem)
-    expect(result.status).toBe('skipped')
+    expect(result).toMatchObject({ status: 'skipped', byHand: true })
+    expect(result.downloadFailed).toBeUndefined()
+    expect(result.warning).not.toMatch(/download/i)
     expect(result.warning).toMatch(/marketplace/i)
     expect(await h.plugins.list()).toEqual([])
   })
@@ -1199,7 +1201,9 @@ describe('updating a plugin', () => {
         revision,
         version: revision,
       })
-      expect(result.status).toBe('skipped')
+      expect(result).toMatchObject({ status: 'skipped', byHand: true })
+      expect(result.downloadFailed).toBeUndefined()
+      expect(result.warning).not.toMatch(/download/i)
       expect(await h.plugins.list()).toEqual([])
     },
   )

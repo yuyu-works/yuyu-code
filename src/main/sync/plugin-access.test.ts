@@ -169,6 +169,21 @@ it('retries a failed plugin download immediately on manual sync and clears the i
   expect((await b.sync.getStatus()).issues).toEqual([])
 })
 
+it('leaves an incompatible plugin to the user without retrying the download', async () => {
+  const { a, b, repos } = await setup()
+  await a.sync.sync()
+  repos.files[REVIEW_KIT] = pluginPackage('review-kit', {}, {
+    'sh.kettu': { format: 1, kettu: '>=9.0.0' },
+  })
+  await b.sync.sync()
+  expect((await b.sync.getStatus()).issues).toEqual([BY_HAND])
+  const { downloads } = repos
+  b.clock.offset += 61 * 60_000
+  await b.sync.sync({ automatic: true })
+  expect(repos.downloads).toBe(downloads)
+  expect(await b.names()).toEqual([])
+})
+
 it('takes the settings immediately after the user replaces a failed download', async () => {
   const { a, b, id, repos, settle } = await setup()
   await a.host().plugins.setEnabled(id, false)

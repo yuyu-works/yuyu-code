@@ -19,12 +19,14 @@ import {
   type PluginContents,
   type PluginSource,
 } from '@shared/plugins'
+import { HostError } from '../errors'
 import { t } from '../i18n'
 import { logText } from '../localized-error'
 import { computePackageAccessDigests, isNativeBinaryPackagePath } from './access'
 import { agreedAccessOf } from './agreed-access'
 import type { PluginPackage } from './package'
 import { ProgramNeeded } from './program-shelf'
+import { GithubDownloadError } from './published-package'
 import type { PluginsDeps } from './service'
 import { keepValue } from './setting-targets'
 import type { PluginAccessDigests, PluginRecord, PluginsFile } from './store'
@@ -166,11 +168,20 @@ export class PluginSync<Fetched extends FetchedPlugin> {
     }
 
     // 远端新增插件：通过既有下载与包安全检查管线拉取并安装
+    const refused = (error: unknown): PluginSyncResult => {
+      const warning = `Refused to install synced plugin ${item.id}: ${logText(error)}`
+      this.deps.log('warn', warning)
+      return { status: 'skipped', warning, byHand: true }
+    }
     let fetched: Fetched
     try {
       fetched = await this.host.fetch(source, item.revision)
-      this.host.verifySync?.(source, fetched, item)
     } catch (error) {
+      const unavailable =
+        source.kind === 'github'
+          ? error instanceof GithubDownloadError
+          : error instanceof HostError && error.code === 'unavailable'
+      if (!unavailable) return refused(error)
       const message = `Failed to download synced plugin ${item.id}: ${logText(error)}`
       this.deps.log('warn', message)
       return {
@@ -179,6 +190,11 @@ export class PluginSync<Fetched extends FetchedPlugin> {
         downloadFailed: true,
         ...(source.kind === 'github' && { byHand: true }),
       }
+    }
+    try {
+      this.host.verifySync?.(source, fetched, item)
+    } catch (error) {
+      return refused(error)
     }
 
     // 纵深防线：核对实际下载包的能力未超出 S6 审批清单，防范远端包能力膨胀绕过门禁
