@@ -1,5 +1,4 @@
 import { abilityAccessCtrl, common } from '@kit.AbilityKit';
-import { commonEventManager } from '@kit.BasicServicesKit';
 import { speechRecognizer } from '@kit.CoreSpeechKit';
 import type { VoiceEngine, VoiceListener } from './VoiceInputController';
 
@@ -24,7 +23,6 @@ let sequence = 0;
 
 class SystemVoiceEngine implements VoiceEngine {
   private engine: speechRecognizer.SpeechRecognitionEngine;
-  private screens?: commonEventManager.CommonEventSubscriber;
   private id: string = 'voice_' + (++sequence);
 
   constructor(engine: speechRecognizer.SpeechRecognitionEngine) {
@@ -33,10 +31,6 @@ class SystemVoiceEngine implements VoiceEngine {
 
   start(listener: VoiceListener): void {
     const id = this.id;
-    this.screens = commonEventManager.createSubscriberSync({
-      events: [commonEventManager.Support.COMMON_EVENT_SCREEN_OFF, commonEventManager.Support.COMMON_EVENT_SCREEN_LOCKED],
-    });
-    commonEventManager.subscribe(this.screens, (): void => listener.interrupted());
     this.engine.setListener({
       onStart: (session: string): void => {
         if (session === id) listener.started();
@@ -61,11 +55,5 @@ class SystemVoiceEngine implements VoiceEngine {
 
   finish(): void { this.engine.finish(this.id); }
   cancel(): void { this.engine.cancel(this.id); }
-  shutdown(): void {
-    try {
-      if (this.screens) commonEventManager.unsubscribe(this.screens);
-    } finally {
-      this.engine.shutdown();
-    }
-  }
+  shutdown(): void { this.engine.shutdown(); }
 }

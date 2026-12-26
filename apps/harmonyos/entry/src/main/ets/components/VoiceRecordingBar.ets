@@ -1,3 +1,4 @@
+import { commonEventManager } from '@kit.BasicServicesKit';
 import { APP_INACTIVE_PRIVACY_KEY, HOST_FOREGROUND_KEY } from '../entryability/EntryAbility';
 import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, SecurityLockSnapshot } from '../state/SecurityLockStore';
 import { createVoiceEngine, requestMicrophone, supportsVoiceInput } from '../state/SystemVoiceInput';
@@ -20,6 +21,8 @@ export struct VoiceRecordingBar {
   draft: () => VoiceDraft = (): VoiceDraft => ({ target: '', text: '', caret: -1 });
   insert: (text: string, caret: number) => void = () => {};
   editor: TextAreaController = new TextAreaController();
+  private screens?: commonEventManager.CommonEventSubscriber;
+  private screenLocked: boolean = false;
   private controller: VoiceInputController = new VoiceInputController({
     supported: supportsVoiceInput(),
     request: async (): Promise<boolean> => {
@@ -27,7 +30,7 @@ export struct VoiceRecordingBar {
       return context !== undefined && await requestMicrophone(context);
     },
     create: createVoiceEngine,
-    canCapture: (): boolean => AppStorage.get<boolean>(HOST_FOREGROUND_KEY) === true &&
+    canCapture: (): boolean => !this.screenLocked && AppStorage.get<boolean>(HOST_FOREGROUND_KEY) === true &&
       AppStorage.get<boolean>(APP_INACTIVE_PRIVACY_KEY) === false &&
       AppStorage.get<SecurityLockSnapshot>(SECURITY_LOCK_STATE_KEY)?.locked === false,
     draft: (): VoiceDraft => this.draft(),
@@ -47,19 +50,42 @@ export struct VoiceRecordingBar {
   private sync(): void {
     this.phase = this.controller.phase;
     this.seconds = this.controller.seconds;
-    const copy = voiceText(this.language);
+    if (this.controller.active) return;
+    this.stopWatchingScreen();
     if (this.phase === 'denied' || this.phase === 'failed' || this.phase === 'empty') {
+      const copy = voiceText(this.language);
       const message = this.phase === 'denied' ? copy.denied : this.phase === 'empty' ? copy.empty : copy.failed;
-      this.getUIContext().getPromptAction().showToast({ message, duration: 5000 });
+      try { this.getUIContext().getPromptAction().showToast({ message, duration: 5000 }); } catch { /* Window closed. */ }
     }
-    if (!this.controller.active) this.onClose();
+    this.onClose();
   }
 
   aboutToAppear(): void {
-    if (this.foreground && !this.inactive && !this.security.locked && this.controller.showMicrophone) {
-      void this.controller.start(this.original);
-    } else {
+    if (!this.foreground || this.inactive || this.security.locked || !this.controller.showMicrophone) {
       this.onClose();
+      return;
+    }
+    try {
+      this.screens = commonEventManager.createSubscriberSync({
+        events: [commonEventManager.Support.COMMON_EVENT_SCREEN_OFF, commonEventManager.Support.COMMON_EVENT_SCREEN_LOCKED],
+      });
+      commonEventManager.subscribe(this.screens, (): void => {
+        this.screenLocked = true;
+        this.controller.interrupt('locked');
+      });
+    } catch {
+      this.stopWatchingScreen();
+      this.onClose();
+      return;
+    }
+    void this.controller.start(this.original);
+  }
+
+  private stopWatchingScreen(): void {
+    const screens = this.screens;
+    this.screens = undefined;
+    if (screens) {
+      try { commonEventManager.unsubscribe(screens); } catch { /* Already removed. */ }
     }
   }
 
@@ -74,6 +100,7 @@ export struct VoiceRecordingBar {
   }
 
   aboutToDisappear(): void {
+    this.stopWatchingScreen();
     this.cancel();
   }
 

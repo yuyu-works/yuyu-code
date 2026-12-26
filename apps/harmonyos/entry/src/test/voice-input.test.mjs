@@ -229,7 +229,6 @@ test('offline system capture allows long dictation beyond the 59-second timer', 
   let engineOptions;
   let startOptions;
   const system = load('state/SystemVoiceInput.ets', {
-    commonEventManager: { Support: {}, createSubscriberSync() {}, subscribe() {} },
     speechRecognizer: {
       createEngine: async options => {
         engineOptions = options;
@@ -243,42 +242,109 @@ test('offline system capture allows long dictation beyond the 59-second timer', 
   assert.equal(startOptions.extraParams.maxAudioDuration, 60000);
 });
 
-test('system capture is offline and a screen lock releases it even before the window hides', async t => {
+function recordingBar(t, options = {}) {
+  const calls = [];
+  const changes = [];
   let screenChanged;
-  let events;
   let callbacks;
   let session;
-  const stopped = [];
-  const system = load('state/SystemVoiceInput.ets', {
-    commonEventManager: {
-      Support: { COMMON_EVENT_SCREEN_OFF: 'off', COMMON_EVENT_SCREEN_LOCKED: 'lock' },
-      createSubscriberSync: info => { events = info.events; return 'screens'; },
-      subscribe: (_observer, changed) => { screenChanged = changed; },
-      unsubscribe: observer => { stopped.push(observer); },
+  const commonEventManager = {
+    Support: { COMMON_EVENT_SCREEN_OFF: 'off', COMMON_EVENT_SCREEN_LOCKED: 'lock' },
+    createSubscriberSync: ({ events }) => {
+      assert.deepEqual(events, ['off', 'lock']);
+      return 'screens';
     },
+    subscribe: (_observer, changed) => {
+      calls.push('subscribe');
+      screenChanged = changed;
+      if (options.failSubscribe) throw new Error('subscription failed');
+    },
+    unsubscribe: observer => {
+      assert.equal(observer, 'screens');
+      calls.push('unsubscribe');
+      screenChanged = undefined;
+    },
+  };
+  const system = load('state/SystemVoiceInput.ets', {
+    commonEventManager,
     speechRecognizer: {
       createEngine: async () => {
+        calls.push('create');
+        await options.engine;
         return {
           setListener: listener => { callbacks = listener; },
           startListening(params) {
+            calls.push('startListening');
             assert.equal(params.extraParams.recognitionMode, 0);
             session = params.sessionId;
             callbacks.onStart(session);
           },
-          cancel: id => { stopped.push(id); },
-          shutdown: () => { stopped.push('shutdown'); },
+          finish() { calls.push('finish'); },
+          cancel(id) { assert.equal(id, session); calls.push('cancel'); },
+          shutdown() { calls.push('shutdown'); },
         };
       },
     },
   });
-  const { controller, changes } = setup(t, { create: system.createVoiceEngine });
-  await controller.start();
-  assert.equal(controller.phase, 'recording');
-  assert.deepEqual(events, ['off', 'lock']);
-  screenChanged(null, { event: 'lock' });
-  assert.equal(controller.active, false);
-  assert.deepEqual(stopped, [session, 'screens', 'shutdown']);
-  callbacks.onResult(session, { result: 'late', isFinal: true });
-  callbacks.onComplete(session);
+  const security = { locked: false };
+  const { VoiceRecordingBar } = load('components/VoiceRecordingBar.ets', {
+    commonEventManager, VoiceInputController, createVoiceEngine: system.createVoiceEngine,
+    supportsVoiceInput: () => true, voiceText: () => ({}), emptySecuritySnapshot: () => security,
+    HOST_FOREGROUND_KEY: 'foreground', APP_INACTIVE_PRIVACY_KEY: 'inactive', SECURITY_LOCK_STATE_KEY: 'security',
+    AppStorage: { get: key => ({ foreground: true, inactive: false, security })[key] },
+    requestMicrophone: async () => { calls.push('request'); return options.permission ?? true; },
+  });
+  const draft = () => ({ target: 'mac/session', text: 'ab', caret: 1 });
+  const bar = Object.assign(new VoiceRecordingBar.struct(), {
+    original: draft(), draft, insert: text => changes.push(text),
+    getUIContext: () => ({ getHostContext: () => ({}), getPromptAction: () => ({ showToast() {} }) }),
+    ...options.props,
+  });
+  t.after(() => bar.aboutToDisappear());
+  bar.aboutToAppear();
+  return {
+    bar, calls, changes,
+    lock: () => screenChanged?.(null, { event: 'lock' }),
+    complete: () => {
+      callbacks.onResult(session, { result: 'late', isFinal: true });
+      callbacks.onComplete(session);
+    },
+  };
+}
+
+const settled = () => new Promise(resolve => setImmediate(resolve));
+
+for (const stage of ['permission', 'engine']) {
+  test(`screen lock while waiting for ${stage} prevents startListening`, async t => {
+    const pending = Promise.withResolvers();
+    const { bar, calls, lock } = recordingBar(t, { [stage]: pending.promise });
+    await settled();
+    assert.equal(bar.phase, stage === 'permission' ? 'permission' : 'preparing');
+    lock();
+    pending.resolve(true);
+    await settled();
+    assert.equal(calls.includes('startListening'), false);
+    assert.equal(calls[0], 'subscribe');
+    assert.equal(calls.includes('shutdown'), stage === 'engine');
+    bar.aboutToDisappear();
+    assert.equal(calls.filter(call => call === 'unsubscribe').length, 1);
+  });
+}
+
+test('screen lock releases capture before the window hides and ignores late results', async t => {
+  const { bar, calls, changes, lock, complete } = recordingBar(t);
+  await settled();
+  assert.equal(bar.phase, 'recording');
+  lock();
+  assert.equal(bar.phase, 'idle');
+  complete();
+  bar.aboutToDisappear();
+  assert.deepEqual(calls, ['subscribe', 'request', 'create', 'startListening', 'cancel', 'shutdown', 'unsubscribe']);
   assert.deepEqual(changes, []);
+});
+
+test('a failed screen subscription is removed without requesting the microphone', async t => {
+  const { calls } = recordingBar(t, { failSubscribe: true });
+  await settled();
+  assert.deepEqual(calls, ['subscribe', 'unsubscribe']);
 });

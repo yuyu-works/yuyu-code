@@ -8,7 +8,6 @@ export interface VoiceListener {
   started(): void;
   result(text: string): void;
   complete(): void;
-  interrupted(): void;
   failed(): void;
 }
 
@@ -114,9 +113,6 @@ export class VoiceInputController {
           if (words.length === 0) return;
           const at = Math.min(original.caret < 0 ? original.text.length : original.caret, original.text.length);
           this.port.insert(original.text.slice(0, at) + words + original.text.slice(at), at + words.length);
-        },
-        interrupted: (): void => {
-          if (id === this.generation) this.cancel();
         },
         failed: (): void => this.fail(id),
       });
