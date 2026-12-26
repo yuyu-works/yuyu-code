@@ -101,7 +101,7 @@ struct HomeNodeRow: View {
       }
     }
     .homeCardInsets()
-    .plainRow()
+    .homeListRow()
   }
 
   private var label: some View {
@@ -245,7 +245,7 @@ struct HomeLoading: View {
         .homeCardInsets()
       }
     }
-    .plainRow()
+    .homeListRow()
     .accessibilityHidden(true)
   }
 

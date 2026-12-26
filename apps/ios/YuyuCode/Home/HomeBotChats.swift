@@ -19,7 +19,7 @@ struct HomeBotChats: View {
       HomeBotChatRow(
         item: item, chat: chat, main: chat.id == item.bot.defaultChat?.id, selected: selected(chat), actions: actions
       )
-      .transition(.identity).zIndex(-1).plainRow()
+      .transition(.identity).zIndex(-1).homeListRow()
     }
     HomePreviewTail(
       preview: list, title: Text("All \(list.rows.count) chats", tableName: "Yuyu"), shortened: shortened,
