@@ -798,6 +798,36 @@ describe('Held SSH grants, GrantAskRow full paths, and elevated PendingGrantAsks
     if (expected !== '只读') expect(container.textContent).not.toContain('只读')
   })
 
+  it.each(['session', 'task', 'settings'])(
+    'describes migration and inherited access together in %s',
+    async (place) => {
+      await applyLanguage('zh-CN')
+      seedTargetAsk('read', PROJECT, {
+        grantsChecked: true,
+        existingComputerGrantLevel: 'full',
+        grantRevision: 1,
+      })
+      const bot = useBotsStore.getState().byId[BOT_ID]!
+      const ask = bot.grantAsks![0]!
+      render(
+        <TooltipProvider>
+          {place === 'session' ? (
+            <BotTargetAccessEntry sessionId={SESSION} entryId={ask.entryId} />
+          ) : place === 'task' ? (
+            <GrantAskRow bot={bot} ask={ask} request={undefined} />
+          ) : (
+            <BotSettings botId={BOT_ID} page="projects" />
+          )}
+        </TooltipProvider>,
+      )
+      await settle()
+      const text = protectedText()
+      expect(text).toContain('迁移')
+      expect(text).toContain('这台电脑已经给了「完全访问」授权，不另存项目授权')
+      expect(text).not.toContain('添加为侧边栏项目')
+    },
+  )
+
   it('explains full access only for the project option on a read-only folder card', async () => {
     seedTargetAsk('read', PROJECT, {
       requestedFolder: true,
