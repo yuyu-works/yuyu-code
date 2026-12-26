@@ -1,5 +1,7 @@
 import type { DiscoveryAnswerResult, DiscoveryRequestEvent, HostMessage } from '../../../../../yuyu_kit/src/main/ets/index';
 import { hostMessage, shownLanguage, wordedText } from '../../../../../yuyu_kit/src/main/ets/index';
+import { needsUnlockedApp } from './AppLockActions';
+import { yuyuSecurityText } from '../yuyu/YuyuSecurityText';
 import type { ReadAheadPayload } from './DeviceCache';
 import { LiveSessions, ReportNotSubmittedError } from './LiveSessions';
 import type { LiveSessionRequest, LiveSessionUpdate } from './LiveSessions';
@@ -12,6 +14,21 @@ type SendRequest = (
   onRawResponse?: (bytes: Uint8Array) => void,
   canSend?: () => boolean,
 ) => Promise<void>;
+
+const REQUEST_TIMEOUT_MS: Map<string, number> = new Map<string, number>([
+  ['sessions.open', 120000],
+  ['sessions.importBatch', 120000],
+  ['sessions.discoverImportable', 120000],
+  ['storage.clean', 120000],
+  ['storage.scan', 120000],
+  ['sessions.watch', 60000],
+  ['sessions.snapshot', 60000],
+  ['sessions.show', 60000],
+  ['worktrees.setupLog', 60000],
+  ['worktrees.retrySetup', 60000],
+  ['worktrees.skipSetup', 60000],
+  ['roles.*', 60000],
+]);
 
 interface PendingCall {
   method: string;
@@ -51,6 +68,11 @@ export class HostCallError extends Error {
   }
 }
 
+/** Only a local offline rejection guarantees that a non-replayable request never left the device. */
+export function isUnsentHostRequest(error: Error): boolean {
+  return !(error instanceof HostCallError) && error?.message === 'offline';
+}
+
 /** False for an event that was read but changes nothing, such as one whose content did not parse. */
 function saysSomething(update: LiveSessionUpdate): boolean {
   return Object.values(update).some((value: unknown): boolean => value !== undefined);
@@ -61,6 +83,7 @@ function saysSomething(update: LiveSessionUpdate): boolean {
  * of the kinds to pass on here, so a new event cannot be read and then lost.
  */
 export class HostSessions {
+  isAppLocked: () => boolean = (): boolean => false;
   readonly wire: LiveSessions;
   private calls = new Map<number, PendingCall>();
   private frame: ReturnType<typeof setTimeout> | undefined;
@@ -191,19 +214,24 @@ export class HostSessions {
     request: LiveSessionRequest,
     upload?: Uint8Array,
     onSettled?: () => void,
-    canSend?: () => boolean,
+    current?: () => boolean,
   ): Promise<LiveSessionUpdate> {
     return new Promise((resolve, reject) => {
       const call: PendingCall = { method: request.method, resolve, reject, onSettled };
-      // Opening may wake the agent. The other reads need only the host and the return trip.
-      if (request.method === 'sessions.open' || request.method === 'sessions.watch' ||
-          request.method === 'sessions.snapshot' || request.method === 'sessions.show' ||
-          request.method === 'worktrees.setupLog' || request.method === 'worktrees.retrySetup' ||
-          request.method === 'worktrees.skipSetup') {
-        call.timer = setTimeout((): void => this.cancelRequest(request.id, 'Request timed out'),
-          request.method === 'sessions.open' ? 120000 : 60000);
+      const timeout = REQUEST_TIMEOUT_MS.get(request.method.startsWith('roles.') ? 'roles.*' : request.method);
+      if (timeout !== undefined) {
+        call.timer = setTimeout((): void => this.cancelRequest(request.id, 'Request timed out'), timeout);
       }
       this.calls.set(request.id, call);
+      const needsUnlock = needsUnlockedApp(request.method);
+      if (this.isAppLocked() && needsUnlock) {
+        this.fail(request.id, new Error(yuyuSecurityText(shownLanguage()).unlockFirst));
+        return;
+      }
+      // An earlier upload can keep the request queued until after the app locks.
+      const canSend = needsUnlock
+        ? (): boolean => !this.isAppLocked() && (current === undefined || current())
+        : current;
       void this.send(JSON.stringify(request), upload, undefined, canSend).catch((error: Error) => this.fail(request.id, error));
     });
   }

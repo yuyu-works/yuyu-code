@@ -674,6 +674,11 @@ export interface ReviewStartResponse {
   reviewThreadId: string
 }
 
+/** The commands that outlived their turns. */
+export interface ThreadBackgroundTerminalsListResponse {
+  data: unknown[]
+}
+
 export type ThreadGoalStatus =
   'active' | 'paused' | 'blocked' | 'usageLimited' | 'budgetLimited' | 'complete'
 
