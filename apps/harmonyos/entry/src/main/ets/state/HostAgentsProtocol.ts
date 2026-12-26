@@ -338,14 +338,9 @@ export function parseLightAgents(raw: unknown): LightAgentChoice[] {
   for (let i = 0; i < list.length; i++) {
     const item = obj(list[i]);
     if (item === undefined) continue;
-    const id = optStr(item.id);
-    if (id === undefined) continue;
-    out.push({
-      id,
-      name: str(item.name) || id,
-      available: bool(item.available, true),
-      models: strArray(item.models),
-    });
+    const agentId = optStr(item.agentId);
+    if (!agentId) continue;
+    out.push({ agentId, name: str(item.name) || agentId });
   }
   return out;
 }

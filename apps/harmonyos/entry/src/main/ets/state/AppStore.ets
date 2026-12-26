@@ -450,6 +450,7 @@ import {
   CommunityWorkflowDetail,
   InspectedPluginPlan,
   KeptMarketSkill,
+  MarketplaceInstalledRawSources,
   MarketplaceDiscoverItem,
   ParsedAgentOwnPlugin,
   ParsedBuiltinSkillInfo,
@@ -460,6 +461,7 @@ import {
   ParsedSkillUpdateInfo,
   ParsedVersionFile,
   computeUniqueMcpServerName,
+  isWorkflowUsable,
   parseAgentOwnPlugins,
   parseBuiltinSkillsResult,
   parseBundlePlan,
@@ -747,6 +749,7 @@ import type {
   SessionDraft as CoordSessionDraft,
   SessionSwitchPick,
 } from './DraftTypes';
+import type { RevisionLookup } from './ArtifactRevision';
 import { joinDraftText, normalizeLoadedDraft } from './DraftTypes';
 import {
   cleanupStagedShareFiles,
@@ -1134,7 +1137,7 @@ export interface OverviewResolvedRecord {
 }
 
 @Observed
-export class AppStore implements BotGrantLabelStore {
+export class AppStore implements BotGrantLabelStore, RevisionLookup {
   themePreference: ThemePreference = 'system';
   languagePreference: LanguagePreference = 'system';
   // Set once the onboarding is left (paired or "Skip for now"), as Android's finishWelcome().
@@ -1264,6 +1267,7 @@ export class AppStore implements BotGrantLabelStore {
   routineRunsByKey: Record<string, RoutineRun[]> = {};
   workflows: WorkflowEntry[] = [];
   private workflowReads: Map<string, LiveSessionRequest> = new Map();
+  // A missing key means no current reply. False means the request ended without a usable list.
   workflowsLoadedByHost: Record<string, boolean> = {};
   workflowsErrorByHost: Record<string, string> = {};
   sessionOutputsByKey: Record<string, SessionOutputs> = {};
@@ -1651,6 +1655,7 @@ export class AppStore implements BotGrantLabelStore {
   fleetSkippedHosts: Record<string, boolean> = {};
   hostLoadByHost: Record<string, LiveLoadState> = {};
   hostSharingByHost: Record<string, SharingStatus> = {};
+  readonly marketInstalledByHost: Map<string, MarketplaceInstalledRawSources> = new Map();
   hostPluginsByHost: Record<string, InstalledYuyuPlugin[]> = {};
   hostNotificationsByHost: Record<string, HostNotificationsState> = {};
   private readonly notificationWrites: Set<string> = new Set();
@@ -3782,13 +3787,15 @@ export class AppStore implements BotGrantLabelStore {
 
   // MARK: Full Workflow Task actions (mirroring iOS TaskPageModel & HostClient+Tasks)
 
-  async startTask(hostId: string, input: TaskStartInput): Promise<TaskViewSummary> {
+  async startTask(hostId: string, input: TaskStartInput, draftId: string): Promise<TaskViewSummary> {
+    const sent = this.loadDraft(draftId);
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) throw new Error('Host is offline');
     const res = await client.call(client.wire.startTask(input));
     if (res.taskView === undefined) throw new Error('Missing started task');
     this.upsertTask(res.taskView.summary);
     this.upsertTaskView(hostId, res.taskView);
+    if (sent.text.trim() === input.text && this.loadDraft(draftId) === sent) this.setDraft(draftId, '');
     return res.taskView;
   }
 
@@ -3929,6 +3936,12 @@ export class AppStore implements BotGrantLabelStore {
     return this.workflows.filter((w: WorkflowEntry): boolean => w.hostId === hostId);
   }
 
+  startableWorkflows(hostId: string): WorkflowEntry[] {
+    if (!hostId || !this.workflowsLoadedByHost[hostId] || this.workflowsErrorByHost[hostId]) return [];
+    return this.workflowsForHost(hostId).filter((entry: WorkflowEntry): boolean =>
+      entry.enabled !== false && isWorkflowUsable(entry));
+  }
+
   workflowFor(hostId: string, workflowId: string): WorkflowEntry | undefined {
     for (let i = 0; i < this.workflows.length; i++) {
       if (this.workflows[i].hostId === hostId && this.workflows[i].id === workflowId) return this.workflows[i];
@@ -3957,6 +3970,8 @@ export class AppStore implements BotGrantLabelStore {
     let request: LiveSessionRequest | undefined;
     const generation = this.hostConnectionGeneration(hostId);
     this.workflowsLoadedByHost = recordDropKey(this.workflowsLoadedByHost, hostId);
+    this.workflowsErrorByHost = recordDropKey(this.workflowsErrorByHost, hostId);
+    this.workflowsFallbackErrorByHost.delete(hostId);
     const current = (): boolean => this.clients.get(hostId) === client && this.workflowReads.get(hostId) === request &&
       generation === this.hostConnectionGeneration(hostId);
     try {
@@ -3964,12 +3979,9 @@ export class AppStore implements BotGrantLabelStore {
       this.workflowReads.set(hostId, request);
       const res = await client.call(request);
       if (!current()) return;
-      if (res.workflows !== undefined) {
-        this.workflows = this.workflows.filter((w: WorkflowEntry): boolean => w.hostId !== hostId).concat(res.workflows);
-        this.workflowsLoadedByHost = recordSet(this.workflowsLoadedByHost, hostId, true);
-        this.workflowsErrorByHost = recordDropKey(this.workflowsErrorByHost, hostId);
-        this.workflowsFallbackErrorByHost.delete(hostId);
-      }
+      if (res.workflows === undefined) return;
+      this.workflows = this.workflows.filter((w: WorkflowEntry): boolean => w.hostId !== hostId).concat(res.workflows);
+      this.workflowsLoadedByHost = recordSet(this.workflowsLoadedByHost, hostId, true);
     } catch (error) {
       if (!current() || this.isMethodUnavailable(error)) return;
       const hasMsg = error instanceof Error && error.message.trim().length > 0;
@@ -3981,6 +3993,9 @@ export class AppStore implements BotGrantLabelStore {
       }
       this.workflowsErrorByHost = recordSet(this.workflowsErrorByHost, hostId, msg);
     } finally {
+      if (current() && !this.workflowsLoadedByHost[hostId]) {
+        this.workflowsLoadedByHost = recordSet(this.workflowsLoadedByHost, hostId, false);
+      }
       if (this.workflowReads.get(hostId) === request) this.workflowReads.delete(hostId);
     }
   }
@@ -4370,6 +4385,7 @@ export class AppStore implements BotGrantLabelStore {
   setPlanLimitDisplayMode(mode: PlanLimitDisplayMode): void {
     this.planLimitDisplayMode = mode;
     writeAppearancePref(APPEARANCE_KEY_PLAN_LIMIT_DISPLAY, mode);
+    this.onSessionCardChange?.();
   }
 
   // Publish only confirmed preferences to composers already open behind settings.
@@ -4610,9 +4626,9 @@ export class AppStore implements BotGrantLabelStore {
     this.syncSelection();
   }
 
-  async refreshHostSettings(hostId: string): Promise<void> {
+  async refreshHostSettings(hostId: string): Promise<boolean> {
     const client = this.clients.get(hostId);
-    if (client === undefined || !this.hostOnline(hostId)) return;
+    if (client === undefined || !this.hostOnline(hostId)) return false;
     try {
       const update = await this.readHostSwitch(hostId, 'settings', client, client.wire.getHostSettings());
       if (update.cloudEnabled !== undefined) this.setHostCloudEnabled(hostId, update.cloudEnabled);
@@ -4622,8 +4638,10 @@ export class AppStore implements BotGrantLabelStore {
       if (update.result !== undefined && update.result !== null) {
         this.applyRemoteSettingsRaw(hostId, update.result as Object);
       }
+      return update.hostSettings !== undefined;
     } catch {
       // Older hosts may not answer settings.get; keep defaults.
+      return false;
     }
   }
 
@@ -5499,14 +5517,11 @@ export class AppStore implements BotGrantLabelStore {
     return this.persistDraft(id);
   }
 
-  /** Asks a Bot to change what it made: a prompt in its draft, once however often the user taps. */
-  addRevisionToBotDraft(hostId: string, botId: string, prompt: string): void {
-    const sessionId = this.botDefaultSessionId(hostId, botId);
-    if (sessionId.length > 0) {
-      this.addToDraft(`${hostId}/${sessionId}`, prompt);
-    } else if (this.botFirstDraft(hostId, botId)?.text.includes(prompt) !== true) {
-      void this.addToBotDraft(hostId, botId, prompt);
-    }
+  /** Only change the text. Keep the session's references, attachments and options intact. */
+  prependRevision(id: string, prompt: string): void {
+    const current = this.draftText(id);
+    if (!prompt || current.startsWith(prompt)) return;
+    this.setDraft(id, current.length > 0 ? prompt + '\n\n' + current : prompt);
   }
 
   /** The chat that shares and drafts for a Bot go to. */
@@ -6089,23 +6104,24 @@ export class AppStore implements BotGrantLabelStore {
     }
   }
 
-  async refreshAgentOptions(hostId: string): Promise<void> {
+  async refreshAgentOptions(hostId: string): Promise<boolean> {
     const client = this.clients.get(hostId);
-    if (!client || !this.hostOnline(hostId)) return;
+    if (!client || !this.hostOnline(hostId)) return false;
     const generation = this.hostConnectionGeneration(hostId);
     const changes = new Map<string, AgentStartOptions>();
     this.optionUpdates.set(hostId, changes);
     try {
       const res = await client.call(client.wire.listAgentOptions());
       if (this.clients.get(hostId) !== client || generation !== this.hostConnectionGeneration(hostId) ||
-        this.optionUpdates.get(hostId) !== changes || res.agentStartOptions === undefined) return;
+        this.optionUpdates.get(hostId) !== changes || res.agentStartOptions === undefined) return false;
       const rows = res.agentStartOptions.map((option: AgentStartOptions): AgentStartOptions =>
         changes.get(option.agentId) ?? option);
       changes.forEach((option: AgentStartOptions): void => {
         if (!rows.some((row: AgentStartOptions): boolean => row.agentId === option.agentId)) rows.push(option);
       });
       this.agentOptionsByHost = recordSet(this.agentOptionsByHost, hostId, rows);
-    } catch { /* Older hosts omit agents.options */ }
+      return true;
+    } catch { return false; }
     finally {
       if (this.optionUpdates.get(hostId) === changes) this.optionUpdates.delete(hostId);
     }
@@ -10366,6 +10382,7 @@ export class AppStore implements BotGrantLabelStore {
     this.hostNotificationsByHost = {};
     this.pendingHostSwitches = {};
     this.hostSettingsByHost = {};
+    this.marketInstalledByHost.clear();
     this.gitStatusByKey = {};
     this.sessionTerminalsByHost = {};
     this.sessionDevicesByHost = {};
@@ -12407,6 +12424,12 @@ export class AppStore implements BotGrantLabelStore {
     return this.hosts.some((host: HostSummary): boolean => host.id === id && this.signal(host) === 'connected');
   }
 
+  retryCardList(id: string): void {
+    const client = this.clients.get(id);
+    if (client && this.failedListHosts.includes(id) && this.hostOnline(id) &&
+      (this.listRequests.get(id) ?? 0) === 0) void this.loadHostList(id, client);
+  }
+
   private async loadHostList(id: string, client: HostSessions): Promise<void> {
     const link = this.connections.get(id);
     const deltaSupported = link?.sessionListDeltaSupported === true;
@@ -12414,6 +12437,10 @@ export class AppStore implements BotGrantLabelStore {
       const since = attempt === 0 && deltaSupported ? client.wire.listRevision : undefined;
       const request = client.wire.listSessions(since);
       this.listRequests.set(id, request.id);
+      if (this.failedListHosts.includes(id)) {
+        this.failedListHosts = this.failedListHosts.filter(host => host !== id);
+        this.onSessionCardChange?.();
+      }
       try {
         await client.call(request);
       } catch {
@@ -12422,11 +12449,11 @@ export class AppStore implements BotGrantLabelStore {
         if (!this.hostOnline(id)) return; // The next welcome will fetch the missing list.
         if (attempt === 0) continue;
         if (!this.failedListHosts.includes(id)) this.failedListHosts = this.failedListHosts.concat(id);
+        this.onSessionCardChange?.();
         return;
       }
       if (this.clients.get(id) !== client || this.listRequests.get(id) !== request.id) return;
       this.listRequests.set(id, 0);
-      if (this.failedListHosts.includes(id)) this.failedListHosts = this.failedListHosts.filter(host => host !== id);
       this.readAheads.get(id)?.synced();
       return;
     }
@@ -14398,6 +14425,7 @@ export class AppStore implements BotGrantLabelStore {
     this.hostLoadByHost = recordDropKey(this.hostLoadByHost, hostId);
     this.hostSharingByHost = recordDropKey(this.hostSharingByHost, hostId);
     this.hostPluginsByHost = recordDropKey(this.hostPluginsByHost, hostId);
+    this.marketInstalledByHost.delete(hostId);
     this.hostNotificationsByHost = recordDropKey(this.hostNotificationsByHost, hostId);
     this.pendingHostSwitches = recordDropPrefix(this.pendingHostSwitches, hostId + '/');
     this.hostRichAgentsByHost = recordDropKey(this.hostRichAgentsByHost, hostId);
@@ -15326,10 +15354,10 @@ export class AppStore implements BotGrantLabelStore {
     await this.refreshHostPlugins(hostId).catch((): void => {});
   }
 
-  async checkHostPluginUpdates(hostId: string): Promise<void> {
+  async checkHostPluginUpdates(hostId: string): Promise<InstalledYuyuPlugin[]> {
     const client = this.requireHostClient(hostId);
-    await client.call(client.wire.checkPluginUpdates());
-    await this.refreshHostPlugins(hostId).catch((): void => {});
+    const result = await client.call(client.wire.checkPluginUpdates());
+    return result.installedPlugins ?? await this.refreshHostPlugins(hostId, true);
   }
 
   async applyHostPluginUpdate(hostId: string, shown: InstalledYuyuPlugin): Promise<void> {

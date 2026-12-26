@@ -3,6 +3,7 @@
 
 import type {
   MarketplaceItemKind,
+  MarketplaceInstalledItem,
   MarketplaceVisibility,
 } from '../../../../../yuyu_kit/src/main/ets/model/MarketplaceModels';
 import type { KeptMarketSkill } from '../../../../../yuyu_kit/src/main/ets/model/MarketplaceRedesign';
@@ -83,6 +84,22 @@ export function buildAddCommunitySkillParams(id: string): Object {
 export function buildAddGitHubSkillParams(url: string): Object {
   const out: WireObject = { source: { kind: 'github', url } };
   return out as Object;
+}
+
+export function skillUpdateParams(item: MarketplaceInstalledItem): Object | null {
+  if (item.sourceLabel === 'kettu' && item.listingId) return buildAddCommunitySkillParams(item.listingId);
+  if (item.sourceLabel === 'catalog') return buildAddCatalogSkillParams(item.id);
+  if (item.sourceLabel !== 'github' || !item.origin) return null;
+  let url = item.origin.trim();
+  // Older installations saved the repository URL without the skill's subfolder.
+  const parts = item.id.substring('github:'.length).split('/');
+  if (item.id.startsWith('github:') && parts.length > 2 && /^https:\/\/github\.com\/[^/]+\/[^/]+\/?$/i.test(url)) {
+    const repo = url.replace(/\/$/, '').replace(/\.git$/, '');
+    if (repo.toLowerCase() !== `https://github.com/${parts[0]}/${parts[1]}`.toLowerCase() ||
+      parts.some((part: string): boolean => !part || part === '.' || part === '..' || part.includes('\\'))) return null;
+    url = repo + '/tree/HEAD/' + parts.slice(2).map((part: string): string => encodeURIComponent(part)).join('/');
+  }
+  return buildAddGitHubSkillParams(url);
 }
 
 export function buildAddLocalSkillParams(path: string): Object {
