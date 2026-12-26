@@ -3,6 +3,7 @@ import { usageExport } from '../components/UsageExport';
 import type { UsageFileFormat } from '../components/UsageExport';
 import { shareUsage } from '../components/UsageShare';
 import type { HostSummary } from '@yuyu/kit';
+import { HostCallError, isUnsentHostRequest } from '../state/HostSessions';
 import type { AppStore } from '../state/AppStore';
 import type { UsageHostState, UsagePage, UsageState } from '../state/UsageTypes';
 import type { PlanLimitDisplayMode, UsageLimitsCard, UsageLimitsFullest } from '../state/UsageLimitsModel';
@@ -453,8 +454,10 @@ export struct UsageTabView {
     try {
       await this.store.clearUsageRecord(hostId);
       showAppToast(this.t("Cleared Yuyu Code's usage record.", '已清除鱼鱼 Code 的用量记录。'), '', undefined, 'check');
-    } catch {
-      showAppToast(this.t("Couldn't clear usage record.", '无法清除用量记录。'));
+    } catch (error) {
+      showAppToast(error instanceof HostCallError || isUnsentHostRequest(error as Error)
+        ? this.t("Couldn't clear usage record.", '无法清除用量记录。')
+        : this.t("Couldn't confirm whether the usage record was cleared.", '无法确认用量记录是否已清除。'));
     } finally {
       this.recordsBusy = false;
       this.confirmClearHostId = '';

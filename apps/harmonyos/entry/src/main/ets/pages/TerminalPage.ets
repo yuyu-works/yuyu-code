@@ -191,6 +191,7 @@ export struct TerminalPage {
   }
 
   private sendInterrupt(): void {
+    this.inputVersion++;
     this.sendInput('\x03', true);
   }
 
@@ -221,6 +222,11 @@ export struct TerminalPage {
     return this.info?.stale === true || this.info?.exitCode !== undefined;
   }
 
+  private updateInfo(next: TerminalInfoFull): void {
+    if ((this.info?.waiting === 'password') !== (next.waiting === 'password')) this.discardInput();
+    this.info = next;
+  }
+
   private handleHostEvent(ev: HostWireEvent): void {
     const parsed = parseTerminalWireEvent(ev.type, ev.raw);
     if (parsed === null) return;
@@ -233,7 +239,7 @@ export struct TerminalPage {
     }
     if (parsed.kind === 'terminals.restarted') {
       if (parsed.restartedIds?.includes(this.terminalId) && this.info !== null) {
-        this.info = {
+        this.updateInfo({
           id: this.info.id,
           projectPath: this.info.projectPath,
           shell: this.info.shell,
@@ -241,17 +247,13 @@ export struct TerminalPage {
           busy: false,
           createdAt: this.info.createdAt,
           stale: true,
-        };
+        });
       }
       return;
     }
     if (parsed.id !== this.terminalId) return;
     if (parsed.kind === 'terminal.info' && parsed.info !== undefined) {
-      if ((this.info?.waiting === 'password') !== (parsed.info.waiting === 'password')) {
-        this.inputDraft = '';
-        this.pausedDraft = undefined;
-      }
-      this.info = parsed.info;
+      this.updateInfo(parsed.info);
       if (parsed.info.control?.kind !== 'agent') this.tapGuardOpen = false;
       this.onInfoChange?.(parsed.info);
     } else if (parsed.kind === 'terminal.removed') {
@@ -322,9 +324,11 @@ export struct TerminalPage {
 
   private sendInput(raw: string, interrupt: boolean = false): void {
     const version = this.inputVersion;
+    const password = this.info?.waiting === 'password';
     const host = this.hostId;
     const terminal = this.terminalId;
-    const current = (): boolean => version === this.inputVersion && host === this.hostId && terminal === this.terminalId;
+    const current = (): boolean => version === this.inputVersion && host === this.hostId &&
+      terminal === this.terminalId && password === (this.info?.waiting === 'password');
     const canSend = (): boolean => current() && !this.locked && this.canInput() &&
       (interrupt || !this.agentHolds()) && !this.isEnded();
     if (raw.length === 0 || !canSend()) return;
@@ -468,7 +472,7 @@ export struct TerminalPage {
   private async handleRestart(): Promise<void> {
     try {
       const next = await this.store.terminalRestart(this.hostId, this.terminalId);
-      if (next !== null) this.info = next;
+      if (next !== null) this.updateInfo(next);
       await this.attachNow();
     } catch (err) {
       this.store.showToast(err instanceof Error ? err.message : String(err));
@@ -489,7 +493,7 @@ export struct TerminalPage {
     this.renaming = false;
     try {
       const updated = await this.store.terminalRename(this.hostId, this.terminalId, this.renameText.trim());
-      if (updated !== null) this.info = updated;
+      if (updated !== null) this.updateInfo(updated);
     } catch (err) {
       this.store.showToast(err instanceof Error ? err.message : String(err));
     }
