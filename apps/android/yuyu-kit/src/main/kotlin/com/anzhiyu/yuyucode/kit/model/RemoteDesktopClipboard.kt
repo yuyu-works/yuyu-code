@@ -130,7 +130,7 @@ class RemoteDesktopClipboardShare(
         val held = phone.read()?.takeIf { it.text.isNotEmpty() } ?: return false
         if (held.text.length > REMOTE_DESKTOP_CLIPBOARD_CHARS) {
             say(Notice.TOO_LONG)
-        } else if (held.sensitive) {
+        } else if (screenLocked || held.sensitive) {
             for (piece in piecesOf(held.text, TYPED_CHARS)) input(RemoteDesktopInputEvent.Text(piece))
         } else {
             both = stamp
