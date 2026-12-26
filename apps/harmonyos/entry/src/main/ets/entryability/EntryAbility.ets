@@ -21,6 +21,7 @@ import {
   TEAM_INSTANCES,
   resolveAdaptiveLayout,
   parseExternalDeepLink,
+  parseIconShortcut,
 } from '@yuyu/kit';
 import type {
   AccountViewState,
@@ -551,9 +552,10 @@ export default class EntryAbility extends UIAbility {
         return;
       }
     }
+    const shortcut = !uri ? want.parameters?.['yuyuShortcut'] : undefined;
     const extraParams = this.extractWantStringParams(want);
     // Interactive notification buttons carry a persisted one-time NoticeSubjects token (`kettuNotice`).
-    const press = notificationController.takePress(extraParams);
+    const press = shortcut === undefined ? notificationController.takePress(extraParams) : null;
     if (press !== null) {
       this.deepLinkSeq += 1;
       const locked = securityLock.snapshot().locked;
@@ -566,10 +568,11 @@ export default class EntryAbility extends UIAbility {
       return;
     }
     // Without a valid NoticeSubjects token, external URIs and pre-upgrade legacy buttons can only navigate.
-    const incoming = want.uri ?? '';
-    let parsed: ExternalDeepLink | null = incoming.length > 0
-      ? parseExternalDeepLink(incoming)
-      : null;
+    let parsed: ExternalDeepLink | null = uri ? parseExternalDeepLink(uri) : null;
+    if (shortcut !== undefined) {
+      parsed = typeof shortcut === 'string' ? parseIconShortcut(shortcut) : null;
+      if (parsed === null) return;
+    }
     if (parsed === null) {
       const legacySession = (extraParams['kettuSessionId'] ?? '').trim();
       if (legacySession.length > 0) {

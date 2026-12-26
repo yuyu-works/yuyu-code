@@ -423,6 +423,7 @@ struct Index {
   @State @Watch('syncActiveMainTab') splashActive: boolean = true;
   @State shellReady: boolean = false;
   private linkHostsReady: boolean = false;
+  private switchingHosts: Promise<void> | null = null;
   @State @Watch('syncActiveMainTab') currentTab: number = 0;
   @State tabScrolled: boolean = false;
   @State computerPickerOpen: boolean = false;
@@ -1864,7 +1865,13 @@ struct Index {
       this.workbenchOpen = false;
       this.workbenchTarget = null;
       this.hostsRemoteAccessHostId = '';
-      this.store.handleInstanceSwitched(deviceCache() ?? null);
+      const restoring = this.store.handleInstanceSwitched(deviceCache() ?? null);
+      this.switchingHosts = restoring;
+      void restoring.then((): void => {
+        if (this.switchingHosts !== restoring) return;
+        this.switchingHosts = null;
+        this.resumeShortcut();
+      });
       this.consumePairingLink();
       this.consumeSystemShare();
     };
@@ -1923,6 +1930,7 @@ struct Index {
   syncHostForeground(): void {
     this.store.setForeground(this.hostForeground);
     this.teamFlows?.setInFront(this.hostForeground);
+    if (this.hostForeground) this.resumeShortcut();
   }
 
   syncActiveMainTab(): void {
@@ -2210,10 +2218,16 @@ struct Index {
     }
   }
 
+  private resumeShortcut(): void {
+    if (this.parsePendingEnvelope(this.pendingDeepLink)?.fromShortcut) this.consumeDeepLink();
+  }
+
   consumeDeepLink(): void {
     if (this.security.locked || this.pendingDeepLink.length === 0) return;
     const link = this.parsePendingEnvelope(this.pendingDeepLink);
-    if (link?.kind === 'marketplace' && (!this.linkHostsReady || this.account.status === 'loading' ||
+    if (link?.fromShortcut && (!this.hostForeground || securityLock.isLocked || this.switchingHosts !== null ||
+      instanceStore.activePolicy().isPrivateInstance)) return;
+    if ((link?.kind === 'marketplace' || link?.fromShortcut) && (!this.linkHostsReady || this.account.status === 'loading' ||
       this.splashActive || this.isGated())) return;
     this.pendingDeepLink = '';
     if (link === null) return;
@@ -2288,6 +2302,21 @@ struct Index {
 
   private routeExternalDeepLink(link: ExternalDeepLink): void {
     if (this.security.locked) return;
+    if (link.fromShortcut) {
+      if (link.kind === 'scan_pair') {
+        if (!this.store.pairing.active) this.store.openPairingSheet();
+        if (this.store.pairing.active && this.store.pairing.step === 'input') this.store.pairingScanRequested = true;
+        return;
+      }
+      const top = this.topRoute();
+      if (link.kind === 'new_session' && (top?.kind === 'create' ||
+        (this.store.hosts.length === 0 && this.store.pairing.active))) return;
+      if (link.kind === 'overview' && top?.kind === 'overview') return;
+      // Show the empty page without persisting a server choice on behalf of an external caller.
+      if ((link.kind === 'overview' || link.kind === 'usage') && this.store.showsOnboarding) {
+        this.store.onboardingFinished = true;
+      }
+    }
     if (link.kind === 'marketplace') {
       if (!link.marketplaceAddress) {
         this.store.showToast(marketLinkNotice('invalid', this.strings().language));
@@ -3705,6 +3734,7 @@ struct Index {
 
             PairingSheet({
               store: this.store,
+              scanRequested: this.store.pairingScanRequested,
               palette: this.protectedPalette(),
               strings: this.strings(),
               bottomInset: this.bottomInset,
