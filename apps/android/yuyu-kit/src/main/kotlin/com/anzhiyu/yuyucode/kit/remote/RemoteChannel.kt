@@ -574,6 +574,14 @@ class RemoteChannel private constructor(
     // WebRTC P2P signaling & connection state (guarded by `lock`; teardown always happens outside `lock`).
     private val p2pOffers = HashMap<String, PeerOffer>()
     private var activePeer: PeerOffer? = null
+    private class RdViewer(
+        val account: String?, val relayId: String?, val needsRelay: Boolean,
+        val binding: RdRelayBinding?, val end: (Boolean) -> Unit,
+    )
+
+    // A live picture belongs to the resumable session. A pending preparation never does.
+    private val rdViewers = java.util.IdentityHashMap<Any, RdViewer>()
+    private val rdEnded = mutableListOf<RdRelayBinding>()
     private var rdNetwork = 0L
     private var rdPunchFailed = false
     private val p2pBackoff = P2pBackoff()
@@ -1220,6 +1228,7 @@ class RemoteChannel private constructor(
             val routeChanged = relayChanged || lastChanged || hasNewRegional
             if (relayChanged || lastChanged) {
                 _host = _host.copy(relay = relay, lastRelay = nextLastRelay)
+                checkRdViewersLocked()
                 _hostState.value = _host
                 keepLocked()
                 emitMessage(ChannelMessage.Host(_host))
@@ -1280,6 +1289,7 @@ class RemoteChannel private constructor(
         var rejoinStandby = false
         synchronized(lock) {
             if (stopped || ended) return
+            checkRdViewersLocked()
             if (relay?.allowed() != false && relay?.isSignedIn() != false) {
                 // Re-enabling the relay mirrors a network transition: probe active or redial.
                 if (session == null) {
@@ -1329,6 +1339,7 @@ class RemoteChannel private constructor(
         var rejoinStandby = false
         synchronized(lock) {
             if (stopped) return
+            checkRdViewersLocked()
             val signedIn = clientProvider().account
             val signedInNow = relay?.isSignedIn() ?: (signedIn != null)
             val hostBelongsElsewhere = _host.accountId != null && _host.accountId != signedIn
@@ -1692,6 +1703,10 @@ class RemoteChannel private constructor(
                         retryFromMissed = false
                         regionUpdatedWhileAttempting = false
                         rememberWelcomeLocked(welcome, active.reach)
+                        if (resumed) {
+                            checkRdViewersLocked(welcome)
+                            tellRdEndedLocked()
+                        }
                         emitMessage(ChannelMessage.Host(_host))
                         emitMessage(ChannelMessage.Features(welcome.features))
                         emitMessage(ChannelMessage.Terminal(welcome.terminal))
@@ -1829,6 +1844,9 @@ class RemoteChannel private constructor(
                     var p2pToClose: List<PeerOffer> = emptyList()
                     val (wasStopped, terminalStop) = synchronized(lock) {
                         val keepSession = resumeToken != null && ending !is Ending.Closing
+                        if (closingReason != null && (!closingReason.reconnects || closingReason == ClosingReason.REMOTE_OFF)) {
+                            endRdViewersLocked(withdrawn = true)
+                        }
                         p2pToClose = dropLocked(keepingSession = keepSession)
                         if (stopped) return@synchronized true to true
                         if (closingReason != null) {
@@ -1855,6 +1873,9 @@ class RemoteChannel private constructor(
                 }
                 is AttemptResult.Closing -> {
                     val stopAfter = synchronized(lock) {
+                        if (!result.reason.reconnects || result.reason == ClosingReason.REMOTE_OFF) {
+                            endRdViewersLocked(withdrawn = true)
+                        }
                         endSessionLocked()
                         missedFailure = null
                         manualRetryPending = false
@@ -3244,11 +3265,11 @@ class RemoteChannel private constructor(
 
     /**
      * Whether a move would cut off something in use: a remote desktop through a node of its own, or
-     * the view of a window an agent uses. Both belong to the connection, not to the session.
+     * the view of a window an agent uses. Older hosts also tie a desktop to its connection.
      */
     private fun isInUseLocked(): Boolean {
         val active = session ?: return false
-        return active.preparations.isNotEmpty() || active.openings.isNotEmpty() || windows.isNotEmpty()
+        return rdViewers.values.any { it.binding != null } || active.preparations.isNotEmpty() || active.openings.isNotEmpty() || windows.isNotEmpty()
     }
 
     /**
@@ -3875,6 +3896,7 @@ class RemoteChannel private constructor(
         moveGate?.complete(Unit)
         moveGate = null
         if (movedTarget == null) {
+            tellRdEndedLocked()
             flushQueuedLocked()
             if (asked) compareSoonLocked(0L)
         }
@@ -4318,6 +4340,7 @@ class RemoteChannel private constructor(
                                         HostRelay.fromJson(movedElem) ?: return@synchronized null
                                     }
                                     _host = _host.copy(relay = updatedRelay, lastRelay = null)
+                                    checkRdViewersLocked()
                                     keepLocked()
                                     _hostState.value = _host
                                     // 主机切换中继时立即释放基于旧中继的备用连接；若当前走直连且仍有新中继则重新挂 standby
@@ -4373,6 +4396,7 @@ class RemoteChannel private constructor(
                                         )
                                         if (nextRelay != curRelay) {
                                             _host = _host.copy(relay = nextRelay)
+                                            checkRdViewersLocked()
                                             keepLocked()
                                             _hostState.value = _host
                                             emitMessage(ChannelMessage.Host(_host))
@@ -4913,6 +4937,7 @@ class RemoteChannel private constructor(
     }
 
     private fun endSessionLocked() {
+        endRdViewersLocked(withdrawn = stopped)
         resumeToken = null
         keptUntilMs = null
         keptTimerJob?.cancel()
@@ -5310,7 +5335,9 @@ class RemoteChannel private constructor(
         closeConnectionLocked(closingTransport = true)
         val asides = clearAsidesLocked()
         for (a in asides) a.close()
-        val detachedPeers = detachP2pConnectionsLocked()
+        val detachedPeers = if (keepingSession && rdViewers.isNotEmpty()) {
+            p2pOffers.values.toList().also { p2pOffers.clear() }
+        } else detachP2pConnectionsLocked()
         if (!keepingSession) {
             endSessionLocked()
             return detachedPeers
@@ -5320,7 +5347,12 @@ class RemoteChannel private constructor(
         keptTimerJob?.cancel()
         keptTimerJob = scope.launch {
             delay(keepDuration)
-            synchronized(lock) { expireKeptLocked() }
+            val timer = coroutineContext[Job]
+            synchronized(lock) {
+                // An unanswered welcome may still own the RPC resume attempt when its time is up.
+                if (session == null && keptTimerJob === timer) endRdViewersLocked(false)
+                expireKeptLocked()
+            }
         }
         return detachedPeers
     }
@@ -5460,7 +5492,7 @@ class RemoteChannel private constructor(
                 RD_RELAY_FEATURE !in active.features || DATA_LANE_FEATURE !in active.features ||
                 (binding.purpose == COMPUTER_LIVE_FEATURE &&
                     (COMPUTER_LIVE_FEATURE !in active.features || windowSessionLocked() !== active)) ||
-                binding.viewerId in active.preparations
+                rdViewers.values.any { it.binding?.viewerId == binding.viewerId } || binding.viewerId in active.preparations
             ) return "failed"
             val account = clientProvider().account
             if (account?.let(::isAccountId) != true) return "signed-out"
@@ -5491,11 +5523,15 @@ class RemoteChannel private constructor(
     }
 
     internal fun isRdRelayActive(binding: RdRelayBinding): Boolean = synchronized(lock) {
-        session?.preparations?.get(binding.viewerId)?.binding === binding
+        binding in rdViewers || session?.preparations?.get(binding.viewerId)?.binding === binding
     }
 
     internal fun cancelRdRelay(binding: RdRelayBinding) {
         synchronized(lock) {
+            if (rdViewers.remove(binding) != null) {
+                cancelOpenedRdLocked(binding)
+                return
+            }
             val active = session ?: return
             active.openings.removeAll { it === binding }
             val request = active.preparations[binding.viewerId]
@@ -5506,6 +5542,79 @@ class RemoteChannel private constructor(
             }
             useEndedLocked()
         }
+    }
+
+    internal fun keepRdViewer(
+        ctx: DataLaneContext, key: Any, route: DataLaneRouteKind, end: (withdrawn: Boolean) -> Unit,
+    ): Boolean = synchronized(lock) {
+        if (!rdCurrent(ctx) || holdsRequestsLocked()) return false
+        val binding = key as? RdRelayBinding
+        val needsRelay = binding != null || (route == DataLaneRouteKind.P2P && ctx.isOnOfficialRelay)
+        val viewer = RdViewer(ctx.client.account, ctx.host.relay?.id, needsRelay, binding, end)
+        if (!permitsRdLocked(viewer)) return false
+        if (binding != null) {
+            val active = session ?: return false
+            if (binding.purpose != null || active.preparations[binding.viewerId]?.binding !== binding) return false
+            active.preparations.remove(binding.viewerId)
+        }
+        rdViewers[key] = viewer
+        true
+    }
+
+    internal fun releaseRdViewer(lane: ClientDataLane) {
+        synchronized(lock) { rdViewers.remove(lane) }
+    }
+
+    private fun permitsRdLocked(viewer: RdViewer, welcome: Welcome? = null): Boolean {
+        if (stopped || ended || _host.wasRemoved || viewer.account != clientProvider().account ||
+            (_host.accountId != null && _host.accountId != viewer.account)
+        ) return false
+        if (viewer.needsRelay && (relay == null || !relay.allowed() || !relay.isSignedIn())) return false
+        if (viewer.binding == null) return true
+        val current = _host.relay ?: return false
+        if (current.id != viewer.relayId || current.groups?.contains(RelayGroup.COMMUNITY) == false) return false
+        if (welcome != null && (welcome.relay?.id != viewer.relayId || welcome.account != viewer.account ||
+                RD_RELAY_FEATURE !in welcome.features || DATA_LANE_FEATURE !in welcome.features)
+        ) return false
+        return true
+    }
+
+    private fun cancelOpenedRdLocked(binding: RdRelayBinding) {
+        if (session != null && !holdsRequestsLocked()) sendJsonLocked(binding.message("rd.cancel"))
+        else if (resumeToken != null) rdEnded.add(binding)
+        useEndedLocked()
+    }
+
+    private fun tellRdEndedLocked() {
+        if (session == null || holdsRequestsLocked()) return
+        for (binding in rdEnded) sendJsonLocked(binding.message("rd.cancel"))
+        rdEnded.clear()
+    }
+
+    private fun checkRdViewersLocked(welcome: Welcome? = null) {
+        for (key in rdViewers.keys.toList()) {
+            val viewer = rdViewers[key] ?: continue
+            if (permitsRdLocked(viewer, welcome)) continue
+            rdViewers.remove(key)
+            viewer.binding?.let { cancelOpenedRdLocked(it) }
+            Dispatchers.Default.dispatch(kotlin.coroutines.EmptyCoroutineContext) { viewer.end(true) }
+        }
+    }
+
+    private fun endRdViewersLocked(withdrawn: Boolean) {
+        rdEnded.clear()
+        for (viewer in rdViewers.values) {
+            Dispatchers.Default.dispatch(kotlin.coroutines.EmptyCoroutineContext) { viewer.end(withdrawn) }
+        }
+        rdViewers.clear()
+    }
+
+    internal fun rdNodeCurrent(ctx: DataLaneContext, binding: RdRelayBinding): Boolean = synchronized(lock) {
+        val viewer = rdViewers[binding]
+        if (viewer != null) return permitsRdLocked(viewer)
+        val hostRelay = _host.relay
+        rdCurrent(ctx) && hostRelay != null && hostRelay.id == ctx.host.relay?.id &&
+            hostRelay.groups?.contains(RelayGroup.COMMUNITY) != false && !holdsRequestsLocked()
     }
 
     internal fun rdCurrent(ctx: DataLaneContext): Boolean = synchronized(lock) {
@@ -5689,7 +5798,7 @@ class RemoteChannel private constructor(
         clearPutOffLocked()
         releaseWindowsLocked()
         if (closingTransport) previous?.transport?.close()
-        // Do not carry a pending or live viewer through resume or standby promotion.
+        // Only pending preparations and connection-bound windows remain on this socket.
         previous?.preparations?.values?.forEach { request ->
             if (!request.reply.complete(RdPreparation.Reply("failed"))) {
                 // stop() cancels the channel scope immediately after releasing the lock.
@@ -5725,6 +5834,7 @@ class RemoteChannel private constructor(
     private fun endChannel(reason: ClosingReason?, problem: RelayProblem?, failure: ConnectionFailure? = null) {
         synchronized(lock) {
             ended = true
+            endRdViewersLocked(withdrawn = true)
             lastClosingReason = reason
             endQuietLocked(showing = false)
             setStateLocked(ConnectionState.Failed(reason = reason, problem = problem, failure = failure))

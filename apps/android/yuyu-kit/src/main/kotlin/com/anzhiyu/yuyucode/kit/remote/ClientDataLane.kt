@@ -159,6 +159,28 @@ class ClientDataLane(
     private val lock = Any()
     private val muxTransport = NoiseStreamMuxTransport(transport = transport, sendChannel = sendChannel)
     private var _closed: Boolean = false
+    @Volatile internal var rdWithdrawn = false
+        private set
+    private var rdOwner: RemoteChannel? = null
+
+    internal fun endDesktop(withdrawn: Boolean) {
+        if (withdrawn) rdWithdrawn = true
+        close()
+    }
+
+    private fun keepDesktop(via: RemoteChannel, ctx: RemoteChannel.DataLaneContext): Boolean {
+        if (rd != null) return via.isRdRelayActive(rd.binding)
+        if (!via.keepRdViewer(ctx, this, routeKind, ::endDesktop)) return false
+        synchronized(lock) {
+            if (!_closed) {
+                rdOwner = via
+                return true
+            }
+        }
+        via.releaseRdViewer(this)
+        return false
+    }
+
     private var _closingReason: ClosingReason? = null
     private var heardAtMs: Long = nowMonotonicMs()
     private var pingedAtMs: Long? = null
@@ -379,6 +401,7 @@ class ClientDataLane(
             info
         } ?: return
 
+        rdOwner?.releaseRdViewer(this)
         teardown.idle?.cancel()
         teardown.keepalive?.cancel()
         teardown.read?.cancel()
@@ -919,7 +942,7 @@ class ClientDataLane(
                 val lane = dial.run(accept = { way, candidate ->
                     chosen.set(way)
                     node.taken = way == RdWay.NODE
-                    val accepted = !candidate.isClosed && rd.accept(candidate)
+                    val accepted = !candidate.isClosed && candidate.keepDesktop(via, ctx) && rd.accept(candidate)
                     if (!accepted) {
                         node.taken = false
                         chosen.set(null)

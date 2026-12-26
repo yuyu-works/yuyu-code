@@ -256,7 +256,9 @@ internal suspend fun dialRdRelay(
     if (ctx.host.wasRemoved || !Relay.isHostId(relay.id) ||
         !request.viewerId.matches(Regex("[A-Za-z0-9_-]{1,128}"))
     ) return null
-    fun current() = if (request.purpose == COMPUTER_LIVE_FEATURE) via.computerLiveCurrent(ctx) else via.rdCurrent(ctx)
+    var bindingForCheck: RdRelayBinding? = null
+    fun current() = if (request.purpose == COMPUTER_LIVE_FEATURE) via.computerLiveCurrent(ctx)
+        else bindingForCheck?.let { via.rdNodeCurrent(ctx, it) } ?: via.rdCurrent(ctx)
     fun allowed() = current() && access.allowed() && access.isSignedIn() &&
         catalog.rdAccountCurrent(account) && catalog.allowsRdRelay(ctx.host.id, relay)
     if (!current()) return unavailable("host_offline")
@@ -285,6 +287,7 @@ internal suspend fun dialRdRelay(
     if (!ctx.supportsDataLane || RD_RELAY_FEATURE !in ctx.hostFeatures) throw failure(RelayResult.UNSUPPORTED)
 
     val binding = RdRelayBinding(offered.id, offered.generation, node?.viewerId ?: request.viewerId, request.purpose)
+    bindingForCheck = binding
     val grant = AtomicReference(offered)
     val active = AtomicReference<ClientDataLane?>()
     val lifetime = SupervisorJob()
@@ -310,7 +313,7 @@ internal suspend fun dialRdRelay(
                         else -> RelayResult.NODE_FAILED
                     }
                     if (!it.isClosed) lost(reason)
-                    it.close()
+                    it.endDesktop(withdrawn = true)
                 }
                 pending.cancel()
             }
@@ -380,6 +383,13 @@ internal suspend fun dialRdRelay(
             active.set(lane)
             coroutineContext.ensureActive()
             check(!lane.isClosed && via.isRdRelayActive(binding) && allowed() && catalog.isRdGrantCurrent(grant.get()))
+            if (node != null) {
+                check(via.keepRdViewer(ctx, binding, lane.routeKind, lane::endDesktop))
+                if (lane.isClosed) {
+                    via.cancelRdRelay(binding)
+                    return@coroutineScope null
+                }
+            }
             lane
         }
         currentCoroutineContext().ensureActive()
