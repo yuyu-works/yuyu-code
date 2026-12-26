@@ -125,3 +125,15 @@ test('the usage tab keeps the selected account across resorting, then shows it a
   store.usageLimits = { cards: [other], unreported: [] };
   assert.match(textOn(tab), /This account no longer reports/);
 });
+
+test('stopped usage is identified as the last reading, and a balance is not an unread window', () => {
+  const { UsageLimitsAccountPage } = pages();
+  const detail = open(UsageLimitsAccountPage, { ...props, card: card({
+    subscription: { renews: true, stoppedAt: now }, readAt: now - 1000, state: 'ready',
+    limits: [{ window: 'five_hour', label: '5h', state: 'ok', usedPercent: 42, observedAt: now - 1000 }] }) });
+  assert.match(textOn(detail), /停了以后读不到.*上次读取.*42%/);
+  detail.card = card({ subscription: undefined, state: 'ready',
+    balances: [{ label: 'Balance', amount: 100, currency: 'credits', expiresAt: now + 86400000 }] });
+  assert.match(textOn(detail), /余额.*100/);
+  assert.doesNotMatch(textOn(detail), /尚未读取|会自动续费/);
+});

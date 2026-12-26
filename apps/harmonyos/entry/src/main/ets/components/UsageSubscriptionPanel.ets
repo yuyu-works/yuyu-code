@@ -129,10 +129,13 @@ export struct UsageSubscriptionPanel {
         Text(this.t('Skip advance reminders. You’ll still hear if it stops.', '到期前不提醒，没续上才告诉你。'))
           .fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink3);
       }.layoutWeight(1).alignItems(HorizontalAlign.Start);
-      Toggle({ type: ToggleType.Switch, isOn: this.card.subscription?.renews ?? false })
-        .selectedColor(this.palette.switchOn).enabled(this.editable())
-        .accessibilityText(this.t('Renews automatically', '会自动续费'))
-        .onChange((value: boolean) => this.save({ renews: value }));
+      // Rebind to the host's choice after a failed write as well as after a successful one.
+      ForEach([this.card.subscription?.renews ?? false], (renews: boolean) => {
+        Toggle({ type: ToggleType.Switch, isOn: renews })
+          .selectedColor(this.palette.switchOn).enabled(this.editable())
+          .accessibilityText(this.t('Renews automatically', '会自动续费'))
+          .onChange((value: boolean) => this.save({ renews: value }));
+      }, (renews: boolean): string => `${this.saving}/${renews}`);
     }.width('100%');
     if (this.card.subscription?.renewsSet) {
       Button(this.t('Use default renewal setting', '恢复默认续费设置')).fontSize(scaledFont(14, this.textSizeIndex))

@@ -32,6 +32,7 @@ function setup(list, enabled = true) {
 test('the very first frame reads, then distinguishes empty, unreported and offline', async () => {
   const pending = Promise.withResolvers();
   const { feed, frames, last } = setup(() => pending.promise);
+  feed.setUsed({});
   feed.open([one]);
   await tick();
   assert.ok(frames.length);
@@ -199,7 +200,7 @@ test('saves recheck membership, skip old, offline and other workspaces, and retr
   const third = { id: 'three', name: 'Away', online: true };
   let moved = false;
   const { feed, cards } = setup(id => id === 'one' ? [
-    agent({ subscription: { renews: false } }), agent({ id: 'old', subscription: undefined }),
+    agent({ subscription: { renews: false }, providers: [] }), agent({ id: 'old', subscription: undefined }),
     agent({ id: 'team', account: { ...account, label: 'Claude Team' } }),
     agent({ id: 'signed-out', signIn: 'expired' }),
   ] : [agent({ id: 'local', account: moved ? { ...account, email: 'other@example.invalid' } : account })]);

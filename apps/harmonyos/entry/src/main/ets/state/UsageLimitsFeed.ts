@@ -306,7 +306,11 @@ export class UsageLimitsFeed {
     for (const key of this.reads.keys()) if (this.reads.get(key) === 'reading') this.reads.delete(key);
   }
 
-  setUsed(used: Record<string, string[]>): void { this.used = used; this.show(); }
+  setUsed(used: Record<string, string[]>): void {
+    this.used = used;
+    // openUsage supplies usage records before it opens the feed. Publish only after we know the hosts.
+    if (!this.subscriptions || this.active) this.show();
+  }
 
   receive(hostId: string, message: Record<string, Object>): boolean {
     const raw = message['type'] === 'event' ? message['event'] : message;
@@ -650,7 +654,9 @@ export class UsageLimitsFeed {
   private current(saved: LimitsSnapshot): boolean { return this.snapshots.get(saved.host.id) === saved; }
 
   private key(hostId: string, agent: LimitsAgent): string {
-    const account = agent.providers == null ? usageLimitsAccountKey(agent) : null;
+    const provider = agent.providers != null &&
+      (!this.subscriptions || (agent.harnessId ?? agent.id.split('~')[0]) === 'opencode');
+    const account = provider ? null : usageLimitsAccountKey(agent);
     return account === null ? localLimitsKey(hostId, agent) : `account:${account}`;
   }
 
@@ -663,8 +669,9 @@ export class UsageLimitsFeed {
     limits.external = this.accounts.cards(limits.cards, hosts, this.externalReadings(), this.now(), () => this.show());
     const online = Array.from(this.snapshots.values()).filter(saved =>
       saved.host.online && this.selected.includes(saved.host.id));
-    const busy = this.active && (!this.subscriptions || online.length > 0) &&
-      (this.refreshing !== null || online.some(saved => saved.requests.size > 0));
+    const busy = this.active && (this.subscriptions ? online.length > 0 &&
+      (this.refreshing !== null || online.some(saved => saved.requests.size > 0 || saved.listing !== null)) :
+      this.refreshing !== null || Array.from(this.snapshots.values()).some(saved => saved.requests.size > 0));
     const failedHosts = online.filter(saved => saved.listFailed).map(saved => saved.host.name);
     const phase: UsageLimitsPhase = online.length === 0 ? 'offline' : busy && !limits.cards.length ? 'reading' :
       failedHosts.length ? 'failed' : limits.cards.length ? 'ready' : limits.unreported.length ? 'unreported' : 'empty';

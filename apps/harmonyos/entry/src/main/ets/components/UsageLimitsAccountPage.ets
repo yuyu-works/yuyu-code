@@ -55,6 +55,16 @@ export struct UsageLimitsAccountPage {
     return usageLimitsText(this.language, `Read ${date}`, `读取于 ${date}`);
   }
 
+  private stoppedUsage(): string {
+    const intro = usageLimitsText(this.language, 'Usage is unavailable while the plan is stopped.', '停了以后读不到额度。');
+    const last = this.card?.readAt;
+    if (last == null) return intro;
+    const values = this.windows.map(item => usageLimitsWindowName(item.limit, this.language) + ' ' +
+      formattedPlanPercent(item.percent, this.displayMode, item.reached)).join(' · ');
+    const date = usageLimitsReadAt(last, this.now, this.language);
+    return intro + ' ' + usageLimitsText(this.language, `Last read ${date}`, `上次读取于 ${date}`) + ' · ' + values;
+  }
+
   private resetNote(): string {
     const resets = this.card?.resets;
     if (resets?.error) return usageLimitsResetError(resets.error, this.language);
@@ -106,7 +116,10 @@ export struct UsageLimitsAccountPage {
                 textSizeIndex: this.textSizeIndex, refreshing: this.refreshing, onRefresh: () => this.onRefresh(),
                 onSave: this.onSaveSubscription });
             }
-            if (this.windows.length > 0) {
+            if (this.subscriptionDates && this.card.subscription?.stoppedAt !== undefined) {
+              Text(this.stoppedUsage()).fontSize(scaledFont(14, this.textSizeIndex)).fontColor(this.palette.ink2)
+                .padding(14).width('100%').backgroundColor(this.palette.card).borderRadius(16);
+            } else if (this.windows.length > 0) {
               Row({ space: 18 }) {
                 UsageLimitsRings({ windows: this.windows, palette: this.palette, ringSize: 128,
                   showRemaining: this.displayMode === 'left',
@@ -179,8 +192,10 @@ export struct UsageLimitsAccountPage {
                   .border({ width: { top: index > 0 ? 0.5 : 0 }, color: this.palette.line }).accessibilityGroup(true);
                 }, (window: UsageLimitsCardWindow): string => `${window.limit.window}:${window.percent}:${window.reached}:${this.displayMode}:${this.now}`);
               }.width('100%').backgroundColor(this.palette.card).borderRadius(16).clip(true);
-            } else {
-              Text(this.card.state === 'failed' ? usageLimitsText(this.language, "Couldn't read the plan usage.", '无法读取计划用量。') :
+            } else if (!this.subscriptionDates || this.card.balances.length === 0) {
+              Text(this.subscriptionDates && (this.refreshing || this.card.state === 'reading') ?
+                usageLimitsText(this.language, 'Reading…', '正在读取…') :
+                this.card.state === 'failed' ? usageLimitsText(this.language, "Couldn't read the plan usage.", '无法读取计划用量。') :
                 usageLimitsText(this.language, 'Not read yet', '尚未读取'))
                 .fontSize(scaledFont(14, this.textSizeIndex)).fontColor(this.palette.ink3).padding(14);
             }
