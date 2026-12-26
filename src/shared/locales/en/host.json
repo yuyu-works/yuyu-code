@@ -656,6 +656,7 @@
     "closeSessionsFirst": "Close the sessions that use {{agent}} first",
     "stillRunning": "{{agent}} did not stop and is still running; try again once it has exited",
     "noLogout": "{{agent}} does not support signing out",
+    "noSubscription": "{{agent}} is not signed in to an account with a subscription",
     "agyLocalLogoutFailed": "Could not remove {{agent}}'s local sign-in files ({{detail}}). Your local credentials may still be on disk; resolve the file error and try signing out again.",
     "agyLocalLogoutFailedAfterRemote": "{{agent}} signed out remotely, but Kettu could not remove its local sign-in files ({{detail}}). Your local credentials may still be on disk; resolve the file error and try signing out again.",
     "agyLocalLogoutFailedWithRemote": "{{agent}} failed to sign out ({{remoteError}}) and Kettu could not remove its local sign-in files ({{detail}}). Your local credentials may still be on disk; resolve the file error and try signing out again.",

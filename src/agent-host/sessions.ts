@@ -620,7 +620,7 @@ import {
   supportsCompactCommand,
 } from './context-overflow'
 import { isOutOfCredit } from './out-of-credit'
-import { isProviderKeyError } from './claude/request-errors'
+import { isProviderKeyError, isSubscriptionStoppedError } from './claude/request-errors'
 import { planRevision, reachesApprovedPlan, type PlanRevision } from './plan-revision'
 import { watchSettings } from './prepared'
 import { readLastRequest, type LastRequest } from './outside-sessions'
@@ -745,7 +745,6 @@ import {
   MAX_DISMISSED_REFERENCES,
   MAX_SESSION_PULL_REQUESTS,
   type CancelledLimitWindow,
-  type EarlierAgent,
   type JsonFile,
   type PendingCarry,
   type PromptPrefixPayload,
@@ -1024,7 +1023,6 @@ import {
   idNumber,
   isolateCopiedEntries,
   RECOVERED_CARRY_ID,
-  turnsBefore,
   forkCarryNoticeId,
   replyBeforeTurn,
   carriedBoundaryIndex,
@@ -1196,6 +1194,13 @@ import {
   providerName,
   type SwitchTarget,
 } from './sessions/provider-line'
+import {
+  SwitchBack,
+  stricterRank,
+  takeoverMode,
+  clearEarlierEntries,
+  commitRenewal,
+} from './sessions/switch-back'
 import { shouldDisableDefaultModeRequestUserInput } from './sessions/default-mode-questions'
 import { WorkViews } from './sessions/work-views'
 
@@ -1669,6 +1674,7 @@ export class SessionManager {
   /** Whether a sweep of unreferenced prompt prefix files is waiting to run. */
   private promptPrefixSweepPending = false
   private readonly sideQuestions: SideQuestions
+  private readonly switchBack: SwitchBack
   private readonly libraryChanges: LibraryChanges
   private readonly importTimes: ImportTimes
   readonly importTitles: ImportTitles
@@ -2237,6 +2243,24 @@ export class SessionManager {
       lightAgents: () => this.lightAgents(),
       markUnread: (sessionId, unread, byUser) => this.markUnread(sessionId, unread, byUser),
       modelPriceOf: (live) => this.modelPriceOf(live),
+    })
+    this.switchBack = new SwitchBack({
+      deps: this.deps,
+      current: (live) =>
+        this.isLiveCurrent(live.id, live) &&
+        !this.isTeardownPending(live.id) &&
+        !this.isArchived(live.record),
+      notingTail: this.notingTail,
+      connect: (live) => this.connect(live),
+      update: (live, changes, keepUnseen) => this.update(live, changes, keepUnseen),
+      touch: (sessionId) => this.touch(sessionId),
+      failStart: (live, error, failure) => this.failStart(live, error, failure),
+      clearUnseenError: (id, record, save) => this.clearUnseenError(id, record, save),
+      checkpoint: (live) => this.checkpoint(live),
+      sharedOutside: (record) => this.sharedOutside(record),
+      heldBy: (record) => this.heldBy(record),
+      writtenOutside: (record) => this.writtenOutside(record),
+      usesTailBaseline: (harness) => this.usesTailBaseline(harness),
     })
     deps.attachments?.sent.use({
       threads: deps.threads ?? null,
@@ -13078,14 +13102,27 @@ export class SessionManager {
     setup: Pick<SessionSetup, 'config' | 'modelProvider'>,
   ): Promise<boolean> {
     const { record } = live
-    if (record.provider || record.explicitOfficial === true) return false
-    if (harnessOf(record.agentId) !== 'codex') return false
+    const provider = await this.codexProviderFromSetup(record, setup)
+    if (!provider) return false
+    record.provider = provider
+    if (provider.model) record.model = provider.model
+    this.update(live, { provider: { ...provider } })
+    if (this.records.has(record.id)) this.saveIndex(record.id)
+    return true
+  }
+
+  private async codexProviderFromSetup(
+    record: SessionRecord,
+    setup: Pick<SessionSetup, 'config' | 'modelProvider'>,
+  ): Promise<SessionProviderView | null> {
+    if (record.provider || record.explicitOfficial === true) return null
+    if (harnessOf(record.agentId) !== 'codex') return null
     const key = setup.modelProvider?.trim()
-    if (!key || !key.toLowerCase().startsWith('kettu_')) return false
+    if (!key || !key.toLowerCase().startsWith('kettu_')) return null
     const agentProviders = this.deps.agentProviders
-    if (!agentProviders) return false
+    if (!agentProviders) return null
     const matched = await agentProviders.findProviderByCodexKey(record.agentId, key)
-    if (!matched) return false
+    if (!matched) return null
     const model =
       modelOf(setup.config)?.trim() ||
       record.model?.trim() ||
@@ -13100,17 +13137,7 @@ export class SessionManager {
           routedModel(matched.provider, model),
         ),
       ) ?? 'responses'
-    record.provider = {
-      providerId: matched.provider.id,
-      model,
-      protocol,
-    }
-    if (model) record.model = model
-    this.update(live, { provider: { ...record.provider } })
-    if (this.records.has(record.id)) {
-      this.saveIndex(record.id)
-    }
-    return true
+    return { providerId: matched.provider.id, model, protocol }
   }
 
   private async prepareCodexProviderLaunchByKey(
@@ -20446,7 +20473,11 @@ export class SessionManager {
 
   private runOpening(live: Live): Promise<void> {
     if (live.opening) return live.opening
-    const run = this.reconnect(live)
+    const opening =
+      live.record.acpSessionId && isTakeoverCarry(live.record.carry) && live.thread.order.length > 0
+        ? this.switchBack.attachTakeoverWithoutReplay(live)
+        : this.reconnect(live)
+    const run = opening
       .catch((error: unknown) => {
         // reconnect() normally moves the session to failed or auth_required; guard any unhandled throw.
         if (live.thread.session.status === 'starting' && this.live.get(live.id) === live) {
@@ -20554,7 +20585,7 @@ export class SessionManager {
       throw this.failStart(live, error, { action: 'load' })
     }
     const useLoad = caps.loadSession
-    if (!useLoad && !caps.resumeSession) {
+    if (acpSessionId !== '' && !useLoad && !caps.resumeSession) {
       throw this.failStart(
         live,
         new HostError(
@@ -20646,7 +20677,7 @@ export class SessionManager {
         renewed = true
       } catch (renewError) {
         attach.providerLaunch?.bridgeLease?.release()
-        throw this.failStart(live, renewError, { action: 'create' })
+        throw this.failStart(live, renewError, { action: takeover ? 'resume' : 'create' })
       }
     } else {
       this.attach(live, connection)
@@ -23100,6 +23131,7 @@ export class SessionManager {
       ((live.record.provider?.providerId ?? null) !== (switchAgent.provider?.providerId ?? null) ||
         (live.record.provider?.model ?? null) !== (switchAgent.provider?.model ?? null))
 
+    let startNew = !live.record.acpSessionId
     const activeHandoff = this.beginHandoff(live)
     try {
       if (
@@ -23119,7 +23151,7 @@ export class SessionManager {
         providerChanged ||
         roleTransition !== undefined
       ) {
-        await this.handOver(
+        startNew = await this.handOver(
           live,
           switchAgent.agentId,
           botWork
@@ -23217,7 +23249,7 @@ export class SessionManager {
       }
 
       delete live.record.cancelledLimit
-      if (!live.record.acpSessionId) {
+      if (startNew) {
         this.update(live, { status: 'starting', error: null })
         this.touch(live.id)
         await this.startNew(live).catch(() => {})
@@ -24476,6 +24508,7 @@ export class SessionManager {
       (harness === 'claude-code' || harness === 'codex' || harness === 'pi') &&
       record.origin === 'user' &&
       record.acpSessionId !== '' &&
+      !isTakeoverCarry(record.carry) &&
       this.deps.agents.has(record.agentId)
     )
   }
@@ -24938,8 +24971,23 @@ export class SessionManager {
         )
       : undefined
     // A takeover's agent opens its own session at the values chosen for it, not the session's.
+    const pending = record.carry
+    const takeover = isTakeoverCarry(pending)
+    const fresh =
+      record.acpSessionId === '' ||
+      (takeover &&
+        !(await this.switchBack.checkTakeoverResume(
+          live,
+          pending,
+          expectedAgentId,
+          expectedGeneration,
+          options?.signal,
+        )))
+    if (!fresh) {
+      connection.reopen(record.acpSessionId)
+      await this.refuseHeld(record.agentId, record.acpSessionId, record.configDir ?? null)
+    }
     const carry = record.carry
-    const takeover = isTakeoverCarry(carry)
     // Pass fullAccess on open/resume when the session's target mode (including a takeover's
     // resolved mode) is Full access, avoiding an unnecessary restart after session/new.
     const { resumeMode, resumeFullAccess } = this.attachResumeModeAndFullAccess(
@@ -24950,10 +24998,6 @@ export class SessionManager {
       targetMode,
       false,
     )
-    // A released session is marked closed on the connection; what the agent sends before the
-    // session attaches waits for it instead of being dropped.
-    if (record.acpSessionId !== '') connection.reopen(record.acpSessionId)
-    await this.refuseHeld(record.agentId, record.acpSessionId, record.configDir ?? null)
     let config: ConfigOption[]
     let modelLevels: Record<string, ConfigOption | null> | undefined
     let modelSpeeds: Record<string, ConfigOption | null> | undefined
@@ -24982,7 +25026,27 @@ export class SessionManager {
       }
       return undefined
     }
-    if (record.acpSessionId === '') {
+    // Both resume and quiet load can discover that the earlier native session is gone.
+    const renewCarry = async (previous: SessionOptions, missing: string | null) => {
+      const attach = await this.freshAttachForRenew(live, runtime, previous, {
+        preservePromptPrefix: true,
+      })
+      try {
+        const setup = await this.renew(live, connection, attach, runtime, resolvedCwd, true)
+        this.adoptBridgeLease(live, attach.providerLaunch)
+        modelLevels = setup.modelLevels
+        modelSpeeds = setup.modelSpeeds
+        if (missing) {
+          own = own.filter((option) => !(option.category === 'model' && option.value === missing))
+          this.replaceMissingOmpModelInRecord(record, missing, modelOf(setup.config))
+        }
+        return { freshAttach: attach, config: setup.config }
+      } catch (error) {
+        attach.providerLaunch?.bridgeLease?.release()
+        throw error
+      }
+    }
+    if (fresh) {
       // An agent taking the session over that never had it, or a carried fork awaiting its first turn.
       let attach = await this.attachOptions(live.id, record, runtime, { freshPrefix: true })
       if (resumeFullAccess) attach = { ...attach, fullAccess: true }
@@ -24998,11 +25062,11 @@ export class SessionManager {
       if (renewInitialModel !== undefined) attach = { ...attach, initialModel: renewInitialModel }
       if (options?.signal) attach = { ...attach, signal: options.signal }
       try {
-        const renewedSetup = await this.renew(live, connection, attach, runtime, resolvedCwd)
+        const setup = await this.renew(live, connection, attach, runtime, resolvedCwd, takeover)
         this.adoptBridgeLease(live, attach.providerLaunch)
-        config = renewedSetup.config
-        modelLevels = renewedSetup.modelLevels
-        modelSpeeds = renewedSetup.modelSpeeds
+        config = setup.config
+        modelLevels = setup.modelLevels
+        modelSpeeds = setup.modelSpeeds
       } catch (error) {
         attach.providerLaunch?.bridgeLease?.release()
         throw error
@@ -25107,31 +25171,9 @@ export class SessionManager {
         const moved = this.movedResume(live, error)
         const missingOmpModel = isOmp && !moved ? parseOmpModelRestoreError(error) : null
         if (carry && (!moved || moved === 'missing')) {
-          // The session it had is gone, so it starts over with the whole conversation.
-          carry.fromTurn = 1
-          const freshAttach = await this.freshAttachForRenew(live, runtime, attach)
-          try {
-            const renewedSetup = await this.renew(
-              live,
-              connection,
-              freshAttach,
-              runtime,
-              resolvedCwd,
-            )
-            this.adoptBridgeLease(live, freshAttach.providerLaunch)
-            config = renewedSetup.config
-            modelLevels = renewedSetup.modelLevels
-            modelSpeeds = renewedSetup.modelSpeeds
-            if (missingOmpModel) {
-              own = own.filter(
-                (option) => !(option.category === 'model' && option.value === missingOmpModel),
-              )
-              this.replaceMissingOmpModelInRecord(record, missingOmpModel, modelOf(config))
-            }
-          } catch (renewErr) {
-            freshAttach.providerLaunch?.bridgeLease?.release()
-            throw renewErr
-          }
+          const renewed = await renewCarry(attach, missingOmpModel)
+          const { freshAttach } = renewed
+          config = renewed.config
           if (
             takeover &&
             !this.isDegradedAgyConfig(record.agentId, config, {
@@ -25317,9 +25359,12 @@ export class SessionManager {
         }
       } catch (error) {
         attach.providerLaunch?.bridgeLease?.release()
+        if (options?.signal?.aborted) throw error
         const moved = this.movedResume(live, error)
         const missingOmpModel = isOmp && !moved ? parseOmpModelRestoreError(error) : null
-        if (missingOmpModel) {
+        if (takeover && (!moved || moved === 'missing')) {
+          config = (await renewCarry(attach, missingOmpModel)).config
+        } else if (missingOmpModel) {
           const recoveredOmp = await this.recoverOmpAttachModelRestore({
             live,
             runtime,
@@ -25392,7 +25437,7 @@ export class SessionManager {
     const aborted = (): boolean => Boolean(options?.signal?.aborted)
     const restored = await this.restoreAttachedConfig(live, connection, own, config, {
       takeover,
-      carry,
+      carry: record.carry,
       resumed,
       targetMode,
       gone: () => gone() || aborted(),
@@ -25729,7 +25774,7 @@ export class SessionManager {
     const current = mode ?? (typeof modeOpt?.value === 'string' ? modeOpt.value : undefined)
     if (current === undefined) return undefined
     if (ranked) {
-      return startedMode(harness, current, maxRank, { allowFullAccess: allowFull })
+      return takeoverMode(harness, current, maxRank, allowFull, carry, modeIds)
     }
     if (maxRank < FULL_ACCESS_RANK && !unrankedModeAllowed(current, maxRank)) {
       return (
@@ -25947,7 +25992,14 @@ export class SessionManager {
       if (maxRank !== undefined && option.category === 'mode' && option.type === 'select') {
         const current = typeof value === 'string' ? value : String(option.value)
         if (ranked) {
-          const clamped = startedMode(harness, current, maxRank, { allowFullAccess: allowFull })
+          const clamped = takeoverMode(
+            harness,
+            current,
+            maxRank,
+            allowFull,
+            carry,
+            this.modeOptionIdsOf(agentId, config),
+          )
           if (isValueOf(option, clamped)) value = clamped
         } else if (maxRank < FULL_ACCESS_RANK && !unrankedModeAllowed(current, maxRank)) {
           const safe = safeUnrankedModeFrom(option.choices?.map((choice) => choice.value) ?? [])
@@ -26174,7 +26226,14 @@ export class SessionManager {
           const current = raw ?? String(option.value)
           let clamped: string | null = null
           if (ranked) {
-            const candidate = startedMode(harness, current, maxRank, { allowFullAccess: allowFull })
+            const candidate = takeoverMode(
+              harness,
+              current,
+              maxRank,
+              allowFull,
+              effectiveCarry,
+              modeIds,
+            )
             if (isValueOf(option, candidate)) clamped = candidate
           } else if (maxRank < FULL_ACCESS_RANK && !unrankedModeAllowed(current, maxRank)) {
             const safe = safeUnrankedModeFrom(option.choices?.map((choice) => choice.value) ?? [])
@@ -26891,33 +26950,33 @@ export class SessionManager {
     attach: SessionOptions,
     runtime?: AgentRuntime | null,
     cwd?: string,
-  ): Promise<{
-    config: ConfigOption[]
-    modelLevels?: Record<string, ConfigOption | null>
-    modelSpeeds?: Record<string, ConfigOption | null>
-    modelProvider?: string
-  }> {
+    restartCarry = false,
+  ): Promise<SessionSetup> {
     const setup = await connection.newSession(cwd ?? (await this.cwdOf(live)), attach)
-    if (attach.signal?.aborted) {
+    // Index writes are queued by reference. Do not expose the new id or reset the carry
+    // until all fallible bookkeeping has completed.
+    try {
+      attach.signal?.throwIfAborted()
+      const pinned = await this.codexProviderFromSetup(live.record, setup)
+      attach.signal?.throwIfAborted()
+      const next = { ...live.record, acpSessionId: setup.sessionId }
+      this.stampConfig(next)
+      this.noteSystemPrompt(next, attach, setup.sessionId, runtime)
+      if (live.record.acpSessionId !== '' && live.record.acpSessionId !== setup.sessionId) {
+        this.keepReplacedUpstreamSent(live)
+      }
+      commitRenewal(live.record, next, restartCarry)
+      if (pinned) {
+        live.record.provider = pinned
+        if (pinned.model) live.record.model = pinned.model
+      }
+    } catch (error) {
       if (runtime) await this.removeUnlisted(live.id, runtime, setup.sessionId).catch(() => {})
-      throw attach.signal.reason ?? new Error('Aborted')
+      throw error
     }
-    if (live.record.acpSessionId !== '' && live.record.acpSessionId !== setup.sessionId) {
-      this.keepReplacedUpstreamSent(live)
-    }
-    if (this.clearPromptPrefix(live.record) && this.records.get(live.id) === live.record) {
-      this.saveIndex(live.id)
-    }
-    live.record.acpSessionId = setup.sessionId
-    delete live.record.folderMoved
     live.startOver = false
-    delete live.record.outsideTail
-    delete live.record.codexStuckCompactionModel
     live.codexLastCompletedModel = null
     live.scope = newTurnScope()
-    this.noteSystemPrompt(live.record, attach, setup.sessionId, runtime)
-    this.stampConfig(live.record)
-    await this.pinCodexProviderFromSetup(live, setup)
     // Every write stores the head, so the next one takes it; the entries stay as stored.
     live.sessionDirty = true
     this.update(live, {
@@ -28512,6 +28571,7 @@ export class SessionManager {
   /**
    * The session's agent becomes `agentId`: its subagents and its own session close, the thread
    * marks the takeover, and what the new agent is to be given waits for its first turn.
+   * Returns whether a retry must still complete the original creation with startNew.
    */
   private async handOver(
     live: Live,
@@ -28522,7 +28582,7 @@ export class SessionManager {
     handoff?: { token: symbol; generation: number },
     roleTransition?: { kind: 'set'; role: FoundRole } | { kind: 'clear'; previousTitle: string },
     maxRank?: ModeRank,
-  ): Promise<void> {
+  ): Promise<boolean> {
     this.noteOwnerWidened(live)
     const ownsLock = handoff === undefined
     let active: { token: symbol; generation: number }
@@ -28554,7 +28614,6 @@ export class SessionManager {
       assertOwned()
       const from = record.agentId
       const botPolicy = record.origin === 'bot_work' ? this.botWorkTakeoverPolicy(live) : null
-      const isProviderHandoff = provider !== undefined
       const isRoleHandoff = roleTransition !== undefined
       const prevConfig = live.thread.session.config
       const prevRecordConfig = record.config
@@ -28582,43 +28641,12 @@ export class SessionManager {
       if (live.connection !== null) {
         throw busyError(live.thread.session.status)
       }
-      // Ensure any prior agent's MCP grant is revoked even when the session was already released,
-      // and re-arm the Antigravity MCP-blocked warning for the incoming agent.
-      this.deps.mcp?.detached(live.id)
-      live.agyMcpNoticeAgentId = null
-      live.failure = null
-      delete record.carried
-      delete record.codexStuckCompactionModel
-      live.codexLastCompletedModel = null
-      delete record.noRewind
-      delete record.noForkRewind
-      delete record.cancelledLimit
-      this.nonLimitFailedTurns.delete(live.id)
-      this.clearContinueTimer(live.id)
-      this.continueRetries.delete(live.id)
       // A takeover whose turn never went keeps its line in the thread, now for this agent.
       const pending = record.carry
       const entryId =
         pending && live.thread.byId[pending.entryId]?.kind === 'takeover'
           ? pending.entryId
           : this.nextId(live)
-      const earlier: EarlierAgent[] = (record.earlier ?? []).map((item) =>
-        isRoleHandoff ? { ...item, acpSessionId: '' } : item,
-      )
-      // An agent taken back whose turn never went is listed still, with what it saw.
-      const listed = earlier.some(
-        (item) => item.agentId === from && item.acpSessionId === record.acpSessionId,
-      )
-      if (record.acpSessionId !== '' && !listed) {
-        earlier.push({
-          agentId: from,
-          // Role changes invalidate every prior native session's system prompt, so none may resume.
-          acpSessionId: isRoleHandoff ? '' : record.acpSessionId,
-          ...(record.configDir && !isRoleHandoff ? { configDir: record.configDir } : {}),
-          provider: record.provider ? { ...record.provider } : null,
-          endedAt: entryId,
-        })
-      }
       let nextProvider: SessionProviderView | null
       let nextExplicitOfficial: boolean
       if (provider !== undefined) {
@@ -28651,44 +28679,56 @@ export class SessionManager {
         nextProvider = record.provider ?? null
         nextExplicitOfficial = record.explicitOfficial === true
       }
-      const targetProviderId = nextProvider?.providerId ?? null
-      const defaultProviderId =
-        isProviderHandoff || isRoleHandoff
-          ? null
-          : (this.resolveInitialProvider(agentId, undefined).provider?.providerId ?? null)
-      // Cross-protocol, provider, and role handoffs always start a fresh native session.
-      // An earlier native session may only resume when it ran under the same provider; legacy
-      // entries without a recorded provider resume only when the target is the agent's default.
-      // One its process still has open would go on there with MCP servers that ended as it was left.
-      const open = this.deps.agents.runtime(agentId)?.connection.keptOpen
-      const back =
-        isProviderHandoff || isRoleHandoff
-          ? undefined
-          : earlier.findLast(
-              (item) =>
-                item.agentId === agentId &&
-                item.acpSessionId !== '' &&
-                !open?.has(item.acpSessionId) &&
-                (item.provider === undefined
-                  ? targetProviderId === defaultProviderId
-                  : (item.provider?.providerId ?? null) === targetProviderId),
-            )
-      let fromTurn = 1
+      const keptRole =
+        !roleTransition && record.role && from !== agentId
+          ? await this.deps.roles?.find?.(record.role.name).catch(() => null)
+          : null
+      const result = await this.switchBack.prepareHandoff(live, {
+        agentId,
+        entryId,
+        providerHandoff: provider !== undefined,
+        target: nextProvider,
+        model: typeof values.model === 'string' ? values.model.trim() : '',
+        officialDefault: () => this.resolveInitialProvider(agentId, undefined).provider === null,
+        roleChange: isRoleHandoff,
+        unprompted: this.isUnpromptedCarry(record),
+        assertOwned,
+      })
+      assertOwned()
+      const { back, earlier, fromTurn } = result
+      if (record.acpSessionId && (from !== agentId || record.acpSessionId !== back?.acpSessionId)) {
+        this.keepReplacedUpstreamSent(live)
+      }
+      // Ensure any prior agent's MCP grant is revoked even when the session was already released,
+      // and re-arm the Antigravity MCP-blocked warning for the incoming agent.
+      this.deps.mcp?.detached(live.id)
+      live.agyMcpNoticeAgentId = null
+      live.failure = null
+      delete record.carried
+      delete record.codexStuckCompactionModel
+      live.codexLastCompletedModel = null
+      delete record.noRewind
+      delete record.noForkRewind
+      delete record.cancelledLimit
+      this.nonLimitFailedTurns.delete(live.id)
+      this.clearContinueTimer(live.id)
+      this.continueRetries.delete(live.id)
       if (back) {
-        fromTurn = turnsBefore(live.thread, back.endedAt) + 1
         record.acpSessionId = back.acpSessionId
         if (back.configDir) record.configDir = back.configDir
         else delete record.configDir
+        if (back.outsideTail) record.outsideTail = back.outsideTail
+        else delete record.outsideTail
       } else {
         record.acpSessionId = ''
         delete record.configDir
+        delete record.outsideTail
         delete record.memorySentTo
         delete record.systemPromptSentTo
       }
       this.clearPromptPrefix(record)
       delete record.ownerDelegatedFullAccess
       delete record.ownerDelegatedTraeEdits
-      delete record.outsideTail
       record.agentId = agentId
       if (botPolicy) {
         live.taskPermission = record.permissionPolicy = botPolicy
@@ -28707,14 +28747,10 @@ export class SessionManager {
         if (keptTools) record.commandTools = keptTools
       } else if (roleTransition?.kind === 'clear') {
         delete record.role
-      } else if (record.role && from !== agentId) {
-        // Keep the active role across agent switches and attach its extra dependencies for the new agent.
-        const keptRole = (await this.deps.roles?.find?.(record.role.name).catch(() => null)) ?? null
-        if (keptRole) {
-          const roleTools = this.deps.commands?.extra(agentId, keptRole.needs, record)
-          const keptTools = joinNeeds(record.commandTools, roleTools)
-          if (keptTools) record.commandTools = keptTools
-        }
+      } else if (keptRole) {
+        const roleTools = this.deps.commands?.extra(agentId, keptRole.needs, record)
+        const keptTools = joinNeeds(record.commandTools, roleTools)
+        if (keptTools) record.commandTools = keptTools
       }
       const runsOn =
         record.provider || nextProvider
@@ -28730,6 +28766,7 @@ export class SessionManager {
       }
       delete record.suggestRoute
       if (earlier.length > 0) record.earlier = earlier
+      maxRank = stricterRank(maxRank, record.carry?.maxRank)
       record.carry = {
         entryId,
         fromTurn,
@@ -28841,6 +28878,7 @@ export class SessionManager {
       this.deps.agents.sessionsChanged(from)
       this.deps.agents.sessionsChanged(agentId)
       this.deps.diagnostics.event(agentId, 'session taken over', `${live.id} from ${from}`)
+      return result.startNew
     } finally {
       if (ownsLock) {
         if (live.handoff === active.token) live.handoff = null
@@ -29189,11 +29227,8 @@ export class SessionManager {
     if (entryId) record.carried = { entryId, carry }
     else delete record.carried
     // The session it had is its current one now, no longer an earlier agent's to take back.
-    record.earlier = record.earlier?.map((item) =>
-      item.agentId === record.agentId && item.acpSessionId === record.acpSessionId
-        ? { ...item, acpSessionId: '' }
-        : item,
-    )
+    if (record.earlier)
+      record.earlier = clearEarlierEntries(record.earlier, record.agentId, record.acpSessionId)
     this.save(live)
     return out
   }
@@ -33417,6 +33452,11 @@ export class SessionManager {
         turn.providerTurnId = result.turnId ?? null
         if (!live.record.provider) {
           this.deps.agents.signedIn(live.record.agentId, { verified: true })
+          this.deps.agents.subscriptions?.answered(
+            live.record.agentId,
+            turn.startedAt,
+            result.tokens?.output ?? 0,
+          )
         }
         if (result.stopReason !== 'cancelled') delete live.record.folderMoved
         this.endTurn(live, turn, result.stopReason, result.tokens, result.models)
@@ -35157,6 +35197,7 @@ export class SessionManager {
         uninstalled: status.uninstalled,
         signIn: status.signIn,
         credentialExpired: status.credentialExpired,
+        subscription: status.subscription,
         startable:
           status.cli?.installed?.problem?.kind !== 'too-old' &&
           (record.origin !== 'bot_work' ||
@@ -36538,6 +36579,10 @@ export class SessionManager {
       data: mapped.data ?? (error instanceof AgentRequestError ? error.data : undefined),
       rawMessage: rawError,
     })
+    const subscriptionStopped = isSubscriptionStoppedError(error)
+    if (subscriptionStopped) {
+      this.deps.agents.subscriptions?.refused(live.record.agentId, turn.startedAt)
+    }
     const allowLimit =
       !rateLimited &&
       !conversionFailure &&
@@ -36545,6 +36590,7 @@ export class SessionManager {
       !contextOverflow &&
       !processExited &&
       !isOutOfCredit(mapped) &&
+      !subscriptionStopped &&
       !(error instanceof BotReportStallError) &&
       errorClass.kind !== 'content_restricted' &&
       errorClass.kind !== 'concurrency_limit' &&
