@@ -919,6 +919,11 @@ interface PendingSessionShow {
   delay: number;
 }
 
+interface GitWatchConnection {
+  link: LiveHost;
+  generation: number;
+}
+
 interface GitPanelWatch {
   // Zero keeps an unconfirmed unwatch until the link resumes or is replaced.
   count: number;
@@ -1193,6 +1198,7 @@ export class AppStore implements BotGrantLabelStore {
   sessionDevicesByHost: Record<string, HostMobileDevice[]> = {};
   workflowSuggestionsBySession: Record<string, WorkflowSuggestionItem[]> = {};
   private gitPanelWatches: Map<string, GitPanelWatch> = new Map();
+  private gitWatchConnections: Map<string, GitWatchConnection> = new Map();
   private hostEventListeners: Set<HostEventListener> = new Set();
   private agentSignInLinkListeners: Set<AgentSignInLinkListener> = new Set();
   private mediaAvailability: MediaAvailabilityCache | null = null;
@@ -9542,6 +9548,7 @@ export class AppStore implements BotGrantLabelStore {
     this.remoteAccessRevision++;
     this.hostDeviceIds.clear();
     this.gitPanelWatches.clear();
+    this.gitWatchConnections.clear();
     this.gitHubWatches.clear();
     this.swarmFollowers.clear();
     this.panelReads.clear();
@@ -10965,6 +10972,7 @@ export class AppStore implements BotGrantLabelStore {
 
   // HostLink replays unread requests on resume. These watches are rebuilt from the current pages.
   private disconnectGitWatches(hostId: string, closed: boolean = false): void {
+    this.gitWatchConnections.delete(hostId);
     this.gitHubWatches.get(hostId)?.disconnected();
     const prefix = hostId + '\n';
     this.gitPanelWatches.forEach((watch: GitPanelWatch, key: string): void => {
@@ -11022,7 +11030,8 @@ export class AppStore implements BotGrantLabelStore {
     const watch = this.gitPanelWatches.get(key);
     if (!watch || watch.count === 0 || --watch.count > 0) return;
     this.cancelPanelRequest(hostId, watch);
-    void this.sendPanelUnwatch(hostId, folder, watch);
+    if (!this.clients.has(hostId)) this.gitPanelWatches.delete(key);
+    else void this.sendPanelUnwatch(hostId, folder, watch);
   }
 
   private async sendPanelUnwatch(hostId: string, folder: string, watch: GitPanelWatch): Promise<void> {
@@ -12395,6 +12404,16 @@ export class AppStore implements BotGrantLabelStore {
   private connected(host: PairedHost, resumed: boolean, deviceId: string): void {
     const client = this.clients.get(host.id);
     if (client === undefined) return;
+    // Metadata updates repeat this callback. A route change can skip the disconnect callback,
+    // so cancel old watches before anything on the new connection can flush the queue.
+    const liveLink = this.connections.get(host.id);
+    const nextConnGen = liveLink?.connectionGeneration ?? 0;
+    const previous = this.gitWatchConnections.get(host.id);
+    const restoreGit = !previous || previous.link !== liveLink || previous.generation !== nextConnGen;
+    if (restoreGit) {
+      this.disconnectGitWatches(host.id);
+      if (liveLink) this.gitWatchConnections.set(host.id, { link: liveLink, generation: nextConnGen });
+    }
     const wasOnline = this.hostOnline(host.id);
     const cachedLegacyVersion = this.legacyBotAvatarHosts.get(host.id);
     if (!resumed || (cachedLegacyVersion !== undefined && cachedLegacyVersion !== (host.version ?? '').trim())) {
@@ -12403,7 +12422,6 @@ export class AppStore implements BotGrantLabelStore {
     // The link still has the name from when it was dialed; it stores this same object next.
     host.localName = this.savedHosts.get(host.id)?.localName;
     this.savedHosts.set(host.id, host);
-    const liveLink = this.connections.get(host.id);
     if (liveLink !== undefined) {
       this.personalAgentSupportedByHost = recordSet(
         this.personalAgentSupportedByHost,
@@ -12427,15 +12445,19 @@ export class AppStore implements BotGrantLabelStore {
       ahead?.connected();
     }
     this.showHost(host, 'connected');
-    const prefix = host.id + '\n';
-    this.gitPanelWatches.forEach((watch: GitPanelWatch, key: string): void => {
-      if (!key.startsWith(prefix)) return;
-      const folder = key.substring(prefix.length);
-      if (watch.count > 0) void this.refreshPanelGit(host.id, folder, watch);
-      else if (resumed) void this.sendPanelUnwatch(host.id, folder, watch);
-      else this.gitPanelWatches.delete(key);
-    });
-    const nextConnGen = this.connections.get(host.id)?.connectionGeneration ?? 0;
+    if (restoreGit) {
+      const prefix = host.id + '\n';
+      this.gitPanelWatches.forEach((watch: GitPanelWatch, key: string): void => {
+        if (!key.startsWith(prefix)) return;
+        const folder = key.substring(prefix.length);
+        if (watch.count > 0) void this.refreshPanelGit(host.id, folder, watch);
+        else if (resumed) void this.sendPanelUnwatch(host.id, folder, watch);
+        else this.gitPanelWatches.delete(key);
+      });
+      const references = this.gitHubWatches.get(host.id);
+      if (resumed) references?.resumed();
+      else references?.reconnected();
+    }
     if (this.hostConnectionGenByHost.get(host.id) !== nextConnGen) {
       this.hostConnectionGenByHost.set(host.id, nextConnGen);
       this.notifyHostConnectionChanged(host.id);
@@ -12495,9 +12517,6 @@ export class AppStore implements BotGrantLabelStore {
       else botScreens.reconnected();
       this.clearUnreadForVisibleBots(host.id);
     }
-    const references = this.gitHubWatches.get(host.id);
-    if (resumed) references?.resumed();
-    else references?.reconnected();
     const deviceListWatcher = this.deviceListWatchersByHost.get(host.id);
     if (deviceListWatcher !== undefined) {
       if (resumed) deviceListWatcher.resumed();

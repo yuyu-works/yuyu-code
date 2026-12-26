@@ -323,7 +323,11 @@ function referenceApp() {
   const { ThreadRefDirectory } = load('state/ThreadRefDirectory.ets', { ...kit, GitHubReferences });
   const directory = new ThreadRefDirectory();
   const sync = folder => directory.sync(store, host.id, 'en', store.activeSessionId, folder);
-  const reconnect = (resumed = true) => store.connected(host, resumed, 'phone');
+  let generation = 0;
+  const reconnect = (resumed = true) => {
+    store.connections.get(host.id).connectionGeneration = ++generation;
+    store.connected(host, resumed, 'phone');
+  };
   return { store, host, client, directory, sync, reconnect };
 }
 
@@ -663,4 +667,29 @@ test('resuming a panel keeps its change count while waiting for a new remote', a
   const waiting = store.gitStatusFor('h1', '/work');
   assert.equal(waiting?.changeCount, 3);
   assert.deepEqual(waiting, before);
+});
+
+test('Git watches keep an open card and leave the reference list alone on a host metadata update', async t => {
+  const { store, host, directory, sync, reconnect } = referenceApp();
+  t.after(() => directory.dispose());
+  reconnect(false);
+  const lists = [];
+  store.requestHost = async (_, method, params) => {
+    if (method === 'git.watchReferences') {
+      lists.push(params.urls);
+      throw new Error('unavailable');
+    }
+    return found(2);
+  };
+  await store.watchPanelGit('h1', '/work');
+  store.receiveUpdate('h1', { gitStatus: { projectPath: '/work', github: repo } });
+  sync('/work');
+  const render = visibleGitNumber(t, directory);
+  assert.match(await render(), /Keep <b>literal<\/b> open/);
+  directory.github.flush();
+  await drain();
+  store.connected({ ...host, name: 'Updated' }, true, 'phone');
+  sync('/work');
+  assert.match(await render(), /Keep <b>literal<\/b> open/);
+  assert.deepEqual(lists, [[issue(2)]]);
 });
