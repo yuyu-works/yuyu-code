@@ -22733,7 +22733,7 @@ export class SessionManager {
     return this.retryInternal(sessionId, portId, { recoverGoneWorktree: true, switchAgent })
   }
 
-  private resumeAfterWaitQueue(live: Live): void {
+  private resumeBackgroundQueue(live: Live): void {
     const { queue, queuePaused } = live.thread.session
     if (!queuePaused || queue.length === 0) return
     // A direct Bot message or an inbox answer can carry channel or system metadata.
@@ -22841,7 +22841,7 @@ export class SessionManager {
       ) {
         return false
       }
-      this.resumeAfterWaitQueue(live)
+      this.resumeBackgroundQueue(live)
       live.used = true
       // 用户主动点击重试开启新一轮尝试，清除先前针对该限额窗口的取消自动继续标记。
       delete live.record.cancelledLimit
@@ -22890,7 +22890,7 @@ export class SessionManager {
       ) {
         return false
       }
-      this.resumeAfterWaitQueue(live)
+      this.resumeBackgroundQueue(live)
       live.used = true
       // 用户主动重试截断页末尾的失败回合时，同样清除已取消的限额窗口标记。
       delete live.record.cancelledLimit
@@ -22996,7 +22996,7 @@ export class SessionManager {
           )
           return true
         }
-        this.resumeAfterWaitQueue(live)
+        this.resumeBackgroundQueue(live)
         this.retryUnsentPrompt(live, failure, portId, options?.recoverGoneWorktree)
         return true
       case 'load':
@@ -35462,7 +35462,7 @@ export class SessionManager {
       return
     }
     if (queue.length > 0) {
-      this.resumeAfterWaitQueue(live)
+      this.resumeBackgroundQueue(live)
       this.drainQueue(live)
       if (live.turn) return
     }
