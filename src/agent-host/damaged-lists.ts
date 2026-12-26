@@ -6,6 +6,12 @@ export type ListParser<T> = (
   damaged: (record: unknown) => void,
 ) => T | string | Promise<T | string>
 
+// Direct callers such as settings validation can parse a list without reporting damage.
+export type SyncParser<T> = (
+  data: Record<string, unknown>,
+  damaged?: (record: unknown) => void,
+) => T | string
+
 export type ReportDamage = (damage: DamagedFile) => Promise<boolean>
 
 export function readable<T>(

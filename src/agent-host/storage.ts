@@ -111,7 +111,7 @@ import { parseKeptSubscription, type KeptSubscription } from './agent-manager/ke
 import type { LimitsOwner } from './agent-manager/limits-owner'
 import type { AgentInit, ForkPoint, RewindPoint } from './connection'
 import { corruptName, DamagedOriginal, renameWithRetry, type DamagedFile } from './damaged-original'
-import { readable, type ListParser, type ReportDamage } from './damaged-lists'
+import { readable, type ListParser, type ReportDamage, type SyncParser } from './damaged-lists'
 import type { StorageWriteOutcome } from './disk-full'
 import { LAST_TURN_REASONS } from './sessions/last-turn-reasons'
 import { movedChatFields, type MovedBotChat } from './sessions/moved-chat-record'
@@ -1349,10 +1349,7 @@ function holdOf(value: unknown): Pick<Routine, 'hold'> {
   return { hold: isRoutineHold(value) ? value : { outside: true, level: 'read' } }
 }
 
-export function parseRoutinesFile(
-  data: Record<string, unknown>,
-  damaged?: (record: unknown) => void,
-): RoutinesFile | string {
+export const parseRoutinesFile: SyncParser<RoutinesFile> = (data, damaged) => {
   if (!Array.isArray(data.routines)) return 'routines is not a list'
   const routines: Routine[] = []
   for (const [index, item] of data.routines.entries()) {
@@ -1490,10 +1487,7 @@ const isNullable =
   (value: unknown): value is V | null =>
     value === null || guard(value)
 
-export function parseProjectsFile(
-  data: Record<string, unknown>,
-  damaged?: (record: unknown) => void,
-): ProjectsFile | string {
+export const parseProjectsFile: SyncParser<ProjectsFile> = (data, damaged) => {
   if (!Array.isArray(data.projects)) return 'projects is not a list'
   const projectGroups = parseProjectGroups(data.projectGroups)
   const validGroupIds = new Set(projectGroups.map((group) => group.id))
@@ -2671,10 +2665,7 @@ export function parseProjectHooksFile(data: Record<string, unknown>): ProjectHoo
   return { version: 2, folders }
 }
 
-export function parseReturnedFile(
-  data: Record<string, unknown>,
-  damaged?: (record: unknown) => void,
-): ReturnedFile | string {
+export const parseReturnedFile: SyncParser<ReturnedFile> = (data, damaged) => {
   if (!Array.isArray(data.messages)) return 'messages is not a list'
   const nullableString = isNullable(isString)
   const messages = readable(

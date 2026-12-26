@@ -1838,8 +1838,7 @@ export interface ReturnedMessage {
   content: UserContent[]
 }
 
-// A window asks only for the lists it can name. Earlier windows assume every other
-// record is a Bot job, and earlier hosts reject nonempty parameters.
+// Older windows treat unknown lists as Bot jobs. Older hosts reject nonempty parameters.
 export const DAMAGED_LISTS = [
   'projects',
   'routines',
