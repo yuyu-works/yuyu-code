@@ -3643,7 +3643,12 @@ export class ConfigSyncManager {
       this.checkLive()
       const logical =
         wireToLogical.get(itemKey(meta.domain, meta.itemId)) ?? decodeSyncItemId(meta.itemId)
-      if (left(meta, logical, state, local.ranges)) continue
+      if (logical && left(meta, logical, state, local.ranges)) {
+        const entry = state.items[itemKey(meta.domain, logical)]
+        const held = this.hasUnresolvedConflict(meta.domain, logical, state)
+        projectDeletes.noteDroppedKey(entry, meta.revision, held)
+        continue
+      }
       if (
         !this.isItemEnabled(
           meta.domain,
@@ -5666,15 +5671,8 @@ export class ConfigSyncManager {
     if (home.itemId === itemId) {
       if (exportedItem(local.exported, domain, itemId) === undefined) return false
       if (!stays && domain === 'memory') return false
-      // This computer still goes by the key that was dropped, so it uploads its item again.
-      if (existing && !existing.record.deleted) {
-        existing.etag = null
-        existing.revision = meta.revision
-        existing.pendingUpload = true
-        delete existing.remoteItemId
-      } else {
-        delete state.items[key]
-      }
+      if (existing?.record.deleted) delete state.items[key]
+      else projectDeletes.noteDroppedKey(existing, meta.revision)
       return true
     }
     state.items[key] = {

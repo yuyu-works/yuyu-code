@@ -11,8 +11,8 @@ export function projectDepartures(
   lookup: (meta: SyncRemoteItemMeta) => string | undefined,
 ) {
   const left = projectsLeft(metas, lookup)
-  return (meta: SyncRemoteItemMeta, id: string | null, state: Places, ranges: SyncRanges) => {
-    if (!meta.deleted || !id || !isProjectLeft(meta.domain, id, left)) return false
+  return (meta: SyncRemoteItemMeta, id: string, state: Places, ranges: SyncRanges) => {
+    if (!meta.deleted || !isProjectLeft(meta.domain, id, left)) return false
     // A key change also retires the metadata and memories together. Let isMoveOnly
     // settle the old key when a second one is known to hold the same item.
     const item = state.items[`${meta.domain}\0${id}`]
@@ -25,7 +25,24 @@ interface PlacedItem {
   record: CollectionItemRecord
   revision: number
   etag: string | null
+  remoteItemId?: string
+  pendingUpload?: boolean
+  conflictHold?: boolean
   pendingMemoryDelete?: true
+}
+
+/** Recreate a key still used here without trying to match the version the cloud dropped. */
+export function noteDroppedKey(
+  entry: PlacedItem | undefined,
+  revision: number,
+  unresolved = false,
+) {
+  if (!entry || entry.record.deleted) return
+  entry.etag = null
+  entry.revision = revision
+  if (entry.conflictHold || unresolved) return
+  entry.pendingUpload = true
+  delete entry.remoteItemId
 }
 
 interface Places<T extends PlacedItem = PlacedItem> {

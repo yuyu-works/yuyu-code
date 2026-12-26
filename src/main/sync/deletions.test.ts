@@ -6,7 +6,7 @@ import type { HostSyncSnapshot } from '@shared/config-sync-bridge'
 import { MemoryService } from '../../agent-host/memory/service'
 import { AgentHostSyncBridge } from '../../agent-host/sync-bridge'
 import { SettingsStore } from '../settings'
-import { InMemorySyncKeyStore } from './crypto'
+import { decryptSyncJson, InMemorySyncKeyStore } from './crypto'
 import { DesktopLocalSyncAdapter } from './local-adapter'
 import { ConfigSyncManager } from './manager'
 import { FakeVault } from './testing/fakes'
@@ -133,7 +133,8 @@ async function pair(
   skills = false,
 ) {
   const keyStore = new InMemorySyncKeyStore()
-  await keyStore.saveKey('acc', new Uint8Array(32).fill(7))
+  const masterKey = new Uint8Array(32).fill(7)
+  await keyStore.saveKey('acc', masterKey)
   let clock = 1_720_000_000_000 // The fake vault's.
   const shared = { vault: new FakeVault(), keyStore, now: () => (clock += 100), skills }
   const a = await computer('dev-a', pathA, shared, repo)
@@ -146,7 +147,7 @@ async function pair(
   }
   await settle()
   expect(await b.titles()).toEqual(BOTH)
-  return { a, b, vault: shared.vault, settle, advance: (ms: number) => (clock += ms) }
+  return { a, b, vault: shared.vault, masterKey, settle, advance: (ms: number) => (clock += ms) }
 }
 
 type Pair = Awaited<ReturnType<typeof pair>>
@@ -564,6 +565,34 @@ describe('deletions from an earlier version', () => {
     await send(vault, (domain, index) => domain === 'memory' && index < 2)
     await settle()
     expect((await b.titles()).length).toBeLessThan(BOTH.length)
+  })
+
+  it('accepts edits after an older device left the whole project', async () => {
+    const { b, vault, masterKey } = await pair()
+    await send(vault, (domain) => domain === 'tasks-board' || domain === 'memory')
+    expect((await b.manager.sync()).status).toBe('ok')
+    expect(await b.titles()).toEqual(BOTH)
+    b.project.name = 'Renamed'
+    await b.edit('Note', 'edited')
+    for (let round = 0; round < 3; round++) {
+      expect((await b.manager.sync()).status).toBe('ok')
+      const values = [...vault.store.values()]
+        .filter((item) => !item.deleted)
+        .map((item) => {
+          const from = { ...item, masterKey, accountId: 'acc' }
+          return decryptSyncJson<{ value: unknown }>(from).value
+        })
+      expect(values).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ kind: 'project_meta', name: 'Renamed' }),
+          expect.objectContaining({ title: 'Note', body: 'edited' }),
+          expect.objectContaining({ title: 'Other' }),
+        ]),
+      )
+      expect(await b.manager.listConflicts()).toEqual([])
+      expect(await b.titles()).toEqual(BOTH)
+      expect(await b.text('Note')).toBe('edited')
+    }
   })
 
   it('keep memories when an older device left the whole project', async () => {
