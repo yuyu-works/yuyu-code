@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.fragment.app.FragmentActivity
 import com.anzhiyu.yuyucode.android.BuildConfig
+import com.anzhiyu.yuyucode.android.system.AppIconSwitcher
 import com.anzhiyu.yuyucode.android.system.AppLockController
 import com.anzhiyu.yuyucode.android.system.AppShortcutsController
 import com.anzhiyu.yuyucode.android.system.AppUpdateDownloadService
@@ -83,6 +84,7 @@ class MainActivity : AppCompatActivity() {
             super.onCreate(savedInstanceState)
             // 手机默认锁定竖屏，仅在查看器内动态放开横屏；平板自由旋转（对齐 iOS OrientationLock）
             AppOrientationLock.apply(this)
+            AppIconSwitcher.onStart(applicationContext, launchedFrom = intent.component)
             enableEdgeToEdge()
             secureScreen.sync()
             loadDemoHost(intent)
