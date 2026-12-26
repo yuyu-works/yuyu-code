@@ -49,16 +49,16 @@ struct HomeFamilyCard: View {
         .buttonStyle(RowPressStyle()).accessibilityElement(children: .combine)
       }
       if expanded {
+        let children = node.task.map(workflowRows) ?? node.children
         VStack(spacing: 0) {
-          if let task = node.task {
-            workflow(task)
-          } else {
-            ForEach(node.children) { child in childRow(child) }
+          ForEach(children) { child in
+            childRow(child, isLast: members.isEmpty && child.id == children.last?.id)
           }
           if let session = node.session {
             ForEach(members) { member in
               HomeBranchRow(
-                name: Text(verbatim: member.name), selected: isSelected(member.sessionId),
+                name: Text(verbatim: member.name), isLast: member.id == members.last?.id,
+                selected: isSelected(member.sessionId),
                 action: { app.openSwarmSidebarMember(host: host, coordinator: session, member: member) }
               ) {
                 SwarmMemberMark(name: member.name, colorKey: member.colorKey, size: 20)
@@ -129,29 +129,28 @@ struct HomeFamilyCard: View {
     }
   }
 
-  @ViewBuilder private func workflow(_ task: TaskSummary) -> some View {
+  private func workflowRows(_ task: TaskSummary) -> [HomeChild] {
     // The tree only includes started steps. Fill in future and human steps from the workflow.
     let branches = Dictionary(grouping: node.children.indices.filter { node.children[$0].level > 1 }) { index in
       node.children[..<index].last(where: { $0.level == 1 })?.id
     }
-    ForEach(node.children.filter(\.startedHere)) { child in
-      childRow(child)
-      ForEach(branches[child.id] ?? [], id: \.self) { index in childRow(node.children[index]) }
+    let steps = task.steps.map { step in
+      node.children.first { $0.id == "step/\(step.id)" }
+        ?? HomeChild(kind: .step(step, session: step.sessionId.flatMap { host.summary($0) }), level: 1)
     }
-    ForEach(task.steps) { step in
-      let child = node.children.first { $0.id == "step/\(step.id)" }
-      childRow(child ?? HomeChild(kind: .step(step, session: step.sessionId.flatMap { host.summary($0) }), level: 1))
-      ForEach(branches["step/\(step.id)"] ?? [], id: \.self) { index in childRow(node.children[index]) }
+    // The last visible mark can belong to a descendant of the final step.
+    return (node.children.filter(\.startedHere) + steps).flatMap { child in
+      [child] + (branches[child.id] ?? []).map { node.children[$0] }
     }
   }
 
-  private func childRow(_ child: HomeChild) -> some View {
+  private func childRow(_ child: HomeChild, isLast: Bool) -> some View {
     let step: TaskStepSummary? = if case .step(let value, _) = child.kind { value } else { nil }
     let name = child.startedHere ? Text("Started here") : Text(verbatim: step?.name ?? child.session?.shownTitle ?? "")
     let note = child.session?.activity?.shownText.map { Text(verbatim: $0) }
     let round = step.flatMap { $0.rounds > 1 ? Text("Round \($0.rounds)") : nil }
     return HomeBranchRow(
-      name: name, note: round ?? note, deep: child.level > 1, selected: isSelected(child.sessionId),
+      name: name, note: round ?? note, deep: child.level > 1, isLast: isLast, selected: isSelected(child.sessionId),
       action: child.sessionId.map { id in { open(id) } }
     ) {
       if child.startedHere {
@@ -196,6 +195,7 @@ private struct HomeBranchRow<Mark: View, End: View>: View {
   let name: Text
   var note: Text?
   var deep = false
+  let isLast: Bool
   var selected = false
   let action: (() -> Void)?
   @ViewBuilder let mark: () -> Mark
@@ -216,7 +216,9 @@ private struct HomeBranchRow<Mark: View, End: View>: View {
     }
     .padding(.trailing, 16).frame(minHeight: 42)
     .background(alignment: .leading) {
-      Rectangle().fill(Palette.lineSubtle).frame(width: 1.5).padding(.leading, 32.25)
+      Rectangle().fill(Palette.lineSubtle).frame(width: 1.5)
+        .scaleEffect(y: isLast ? 0.5 : 1, anchor: .top)
+        .padding(.leading, 32.25)
     }
     .background(selected ? Palette.selected : .clear, in: RoundedRectangle(cornerRadius: 9))
   }
