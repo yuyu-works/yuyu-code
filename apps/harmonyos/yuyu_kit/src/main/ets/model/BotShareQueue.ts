@@ -40,6 +40,9 @@ export interface QueuedBotShare {
   failure?: ShareFailure;
   /** The account signed in when it was shared; undefined without one. */
   accountId?: string;
+  /** Includes the server, computer and local pairing identity. */
+  pairingKey?: string;
+  hostAccountId?: string;
 }
 
 /** What went wrong in an attempt; `code` only when the computer answered. */
@@ -73,6 +76,7 @@ export interface BotShareQueueIo {
   online: (hostId: string) => boolean;
   canProcess?: () => boolean;
   account: () => ShareAccount;
+  sameRecipient?: (item: QueuedBotShare) => boolean;
   /** True only when the computer's own list was read and has no such Bot. */
   botGone: (hostId: string, botId: string) => boolean;
   /** Uploads the files and sends the message, calling `onDispatch` right before the message. */
@@ -115,6 +119,8 @@ function withStatus(
   };
   if (failure !== undefined) next.failure = failure;
   if (item.accountId !== undefined) next.accountId = item.accountId;
+  if (item.pairingKey !== undefined) next.pairingKey = item.pairingKey;
+  if (item.hostAccountId !== undefined) next.hostAccountId = item.hostAccountId;
   return next;
 }
 
@@ -145,6 +151,7 @@ export class BotShareQueue {
   private readonly io: BotShareQueueIo;
   private readonly running: Set<string> = new Set();
   private readonly again: Set<string> = new Set();
+  private lastAccount: string = '';
 
   constructor(io: BotShareQueueIo) {
     this.io = io;
@@ -212,8 +219,21 @@ export class BotShareQueue {
   accountChanged(): void {
     const account = this.io.account();
     if (!account.known) return;
+    // The phone can sign out before the paired computers finish loading.
+    const signedOut = this.lastAccount.length > 0 && this.lastAccount !== account.id;
+    this.lastAccount = account.id;
     this.discard(this.items.filter((item: QueuedBotShare): boolean =>
-      item.accountId !== undefined && item.accountId !== account.id));
+      item.accountId === undefined ? signedOut : item.accountId !== account.id));
+    // A local share can follow the first matching login, but cannot outlive its logout.
+    if (!account.id) return;
+    let bound = false;
+    for (const item of this.items) {
+      if (item.accountId === undefined && this.ofThisAccount(item)) {
+        item.accountId = account.id;
+        bound = true;
+      }
+    }
+    if (bound) void this.trySave();
   }
 
   removeHost(hostId: string): void {
@@ -230,9 +250,11 @@ export class BotShareQueue {
       item.hostId === hostId && item.status === 'waiting_host' && this.ofThisAccount(item));
   }
 
-  private ofThisAccount(item: QueuedBotShare): boolean {
+  ofThisAccount(item: QueuedBotShare): boolean {
     const account = this.io.account();
-    return account.known && (item.accountId === undefined || item.accountId === account.id);
+    return account.known && (item.accountId === undefined || item.accountId === account.id) &&
+      (!item.hostAccountId || !account.id || item.hostAccountId === account.id) &&
+      this.io.sameRecipient?.(item) !== false;
   }
 
   /** True when the next share may follow, false when the computer is out of reach. */
@@ -365,6 +387,8 @@ export function parseStoredBotShares(raw: string): QueuedBotShare[] | undefined 
     };
     if (item.failure !== undefined && item.failure !== null) read.failure = item.failure;
     if (typeof item.accountId === 'string') read.accountId = item.accountId;
+    if (typeof item.pairingKey === 'string') read.pairingKey = item.pairingKey;
+    if (typeof item.hostAccountId === 'string') read.hostAccountId = item.hostAccountId;
     items.push(read);
   }
   return items;

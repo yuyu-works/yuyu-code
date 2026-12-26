@@ -141,7 +141,7 @@ async function copyDamaged(id: string, row: asset.AssetMap, scopeKey: string = a
 const REVIEW_GROUP = 'yuyu.pairing-review.v1';
 const REVIEW_PREFIX = 'yuyu.review.';
 let hostWrites: Promise<void> = Promise.resolve();
-const hostVersions = new Map<string, number>();
+const hostVersions = new Map<string, string>();
 
 function serializeHostWrite(write: () => Promise<void>): Promise<void> {
   const next = hostWrites.then(write);
@@ -217,9 +217,12 @@ async function writePairing(host: PairedHost, privateKey: Uint8Array, scope: str
     }
     // No await between checking both approvals and atomically replacing the live credential.
     if (scope !== activeHostScopeKey || !guard.current()) throw new Error('Pairing cancelled');
-    asset.addSync(pairingAsset(assetQuery(host.id, scope), data, privateKey, replace));
+    const record = pairingAsset(assetQuery(host.id, scope), data, privateKey, replace);
+    // Keep a non-secret identifier with the pairing through restarts and welcome updates.
+    record.set(asset.Tag.DATA_LABEL_NORMAL_3, utf8Encode(guard.review));
+    asset.addSync(record);
     const alias = hostAssetAliasForScope(scope, host.id);
-    hostVersions.set(alias, (hostVersions.get(alias) ?? 0) + 1);
+    hostVersions.set(alias, guard.review);
     guard.committed?.();
   } finally {
     // A crash or an unavailable store leaves only a disposable staging slot.
@@ -297,6 +300,11 @@ export class LiveHost {
         disabled.set(asset.Tag.DATA_LABEL_NORMAL_2, utf8Encode(JSON.stringify(host)));
         await serializeHostWrite(() => asset.update(query, disabled));
         continue;
+      }
+      const alias = hostAssetAliasForScope(scopeKey, host.id);
+      const version = row.get(asset.Tag.DATA_LABEL_NORMAL_3);
+      if (version instanceof Uint8Array && !hostVersions.has(alias)) {
+        hostVersions.set(alias, utf8Decode(version));
       }
       stored.hosts.push(host);
     }

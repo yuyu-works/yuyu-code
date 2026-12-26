@@ -48,6 +48,7 @@ export function openApp(disk = new Map(), system = {}) {
     joinDraftText, normalizeLoadedDraft, PreferencesDraftStorage,
     personalAgentCopy, restoredTile, SessionSendCoordinator, ThreadReadAhead, withSessionChanges, withThread,
     currentHostStorageScope: () => 'official',
+    LiveHost: { pairingKey: id => JSON.stringify(['official', id, 0]) },
     deleteAppearancePref(key) { disk.delete(key); },
     sessionStrings: () => ({ maybeArrived: '{host}' }),
     util: { generateRandomUUID: randomUUID },

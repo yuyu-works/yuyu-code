@@ -10,6 +10,7 @@ import { mayHaveArrived } from '../main/ets/state/PendingSend.ts';
 import { shareRefusal } from '../main/ets/yuyu/YuyuBotRefusalText.ts';
 import { shareFailureText } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
 import { openApp } from './app-store.mjs';
+import { parseStoredBotShares } from '../../../yuyu_kit/src/main/ets/index.ts';
 
 const bot = (overrides = {}) => parseBotView({
   id: 'bot-pa', name: 'My Assistant', handle: 'me', agentId: 'claude-code', targets: [],
@@ -505,6 +506,53 @@ test('a queued share holds its place across a background grace period', async ()
   await settleShares();
   assert.deepEqual(calls.map(c => c.method), ['bots.sendMain']);
 });
+
+for (const change of ['same', 'login', 'logout', 'logout before hosts', 'computer account', 'server', 'pairing']) {
+  test('an offline local Bot share stays with its original owner after ' + change, async () => {
+    const accountSession = { state: { status: 'signedOut' }, sessionGeneration: 1 };
+    let scope = 'official';
+    let pairing = 'original';
+    let disk;
+    const make = () => {
+      const app = sharingApp({
+        accountSession, currentHostStorageScope: () => scope,
+        LiveHost: { pairingKey: id => JSON.stringify([scope, id, pairing]) },
+        readOfflineShares: () => parseStoredBotShares(disk),
+        writeOfflineShares: async items => { disk = JSON.stringify(items); },
+      });
+      app.store.savedHosts.set('h1', { id: 'h1', account: 'one' });
+      return app;
+    };
+    const first = make();
+    first.store.hosts[0].signal = 'offline';
+    await first.hand('offline');
+    assert.deepEqual(first.calls, []);
+    if (change === 'logout before hosts') first.store.savedHosts.clear();
+    if (change === 'login' || change.startsWith('logout')) {
+      accountSession.state = { status: 'signedIn', reading: { account: { id: 'one' } } };
+      first.store.botShareQueue().accountChanged();
+      await settleShares();
+    }
+    if (change.startsWith('logout')) {
+      accountSession.state = { status: 'signedOut' };
+      first.store.botShareQueue().accountChanged();
+      await settleShares();
+    }
+    if (change === 'server') scope = 'private';
+    if (change === 'pairing') pairing = 'replacement';
+    const next = make();
+    next.store.loadOfflineBotShares();
+    if (change === 'computer account' || change === 'logout') {
+      next.store.savedHosts.get('h1').account = 'two';
+      accountSession.state = { status: 'signedIn', reading: { account: { id: 'two' } } };
+      next.store.botShareQueue().accountChanged();
+    }
+    await next.store.flushOfflineBotShares('h1');
+    assert.deepEqual(next.calls.map(call => call.method), ['same', 'login'].includes(change) ? ['bots.sendMain'] : []);
+    assert.deepEqual(next.store.offlineBotShares, []);
+    if (change.startsWith('logout')) assert.deepEqual(parseStoredBotShares(disk), []);
+  });
+}
 
 for (const status of ['signedOut', 'loading', 'storage', 'signedIn']) {
   test('a paired local share respects the phone account while ' + status, async () => {

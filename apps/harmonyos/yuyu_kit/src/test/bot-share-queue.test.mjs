@@ -335,7 +335,8 @@ test('a full queue refuses a new share and keeps the old ones', async () => {
 });
 
 test('stored shares are read back whole, and only files no share needs are swept', () => {
-  const stored = [share('a', { accountId: 'acc-1', status: 'failed', failure: { kind: 'uncertain' } })];
+  const stored = [share('a', { accountId: 'acc-1', pairingKey: 'one', hostAccountId: 'acc-1',
+    status: 'failed', failure: { kind: 'uncertain' } })];
   assert.deepEqual(parseStoredBotShares(JSON.stringify(stored)), stored);
   assert.deepEqual(parseStoredBotShares(''), []);
   // Damaged records say nothing about which files are still needed.

@@ -1229,7 +1229,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   private botOrderSends: Map<string, number> = new Map();
   private botOrderSendCount: number = 0;
   /** What was shared to Bots and has not reached them, as `botShares` last reported it. */
-  offlineBotShares: QueuedBotShare[] = [];
+  private queuedBotShares: QueuedBotShare[] = [];
   private botShares: BotShareQueue | null = null;
   private sharesPaused: boolean = false;
   private shareWaiters: Set<() => void> = new Set();
@@ -5674,19 +5674,29 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       this.hostSignal(this.hostById(hostId)), this.canUpload(hostId), fileCount - reused, ATTACHMENT_COUNT - held);
   }
 
+  private sameShareRecipient(item: QueuedBotShare): boolean {
+    return item.pairingKey === this.hostPairingKey(item.hostId) &&
+      item.hostAccountId === (this.savedHosts.get(item.hostId)?.account ?? '');
+  }
+
+  get offlineBotShares(): QueuedBotShare[] {
+    return this.queuedBotShares.filter(item => this.botShareQueue().ofThisAccount(item));
+  }
+
   /** Built on first use from the observed store, so that what it reports reaches the screen. */
   private botShareQueue(): BotShareQueue {
     if (this.botShares === null) {
       this.botShares = new BotShareQueue({
         save: (items: ReadonlyArray<QueuedBotShare>): Promise<void> => writeOfflineShares(items),
         changed: (items: QueuedBotShare[]): void => {
-          this.offlineBotShares = items;
+          this.queuedBotShares = items;
           this.wakeShareWaiters();
         },
         discardFiles: (uris: ReadonlyArray<string>): void => cleanupStagedShareFiles(uris),
         online: (hostId: string): boolean => this.hostOnline(hostId),
         canProcess: (): boolean => this.canProcessShares(),
         account: (): ShareAccount => shareAccountOf(accountSession.state),
+        sameRecipient: (item: QueuedBotShare): boolean => this.sameShareRecipient(item),
         botGone: (hostId: string, botId: string): boolean =>
           this.botListsRead.has(hostId) && this.botById(hostId, botId) === undefined,
         deliver: (item: QueuedBotShare, onDispatch: () => void, current: () => boolean): Promise<void> =>
@@ -5732,6 +5742,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   loadOfflineBotShares(): void {
     this.botShareQueue().load(readOfflineShares() ?? []);
+    this.botShareQueue().accountChanged();
   }
 
   /**
@@ -5749,6 +5760,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const item: QueuedBotShare = {
       id: util.generateRandomUUID(),
       hostId: bot.hostId,
+      pairingKey: this.hostPairingKey(bot.hostId),
+      hostAccountId: this.savedHosts.get(bot.hostId)?.account ?? '',
       botId: bot.id,
       botName: bot.name,
       promptText,
@@ -5790,14 +5803,14 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.sharesPaused = false;
     this.wakeShareWaiters();
     const hosts = new Set<string>();
-    for (const item of this.offlineBotShares) {
+    for (const item of this.queuedBotShares) {
       if (item.status === 'waiting_host') hosts.add(item.hostId);
     }
     for (const id of hosts) void this.flushOfflineBotShares(id);
   }
 
   async flushOfflineBotShares(hostId: string): Promise<void> {
-    if (!this.offlineBotShares.some(item => item.hostId === hostId && item.status === 'waiting_host')) return;
+    if (!this.queuedBotShares.some(item => item.hostId === hostId && item.status === 'waiting_host')) return;
     if (!shareAccountOf(accountSession.state).known) {
       this.sharesPaused = true;
       return;
