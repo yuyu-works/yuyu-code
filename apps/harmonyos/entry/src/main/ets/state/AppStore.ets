@@ -6312,11 +6312,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return res.botSendMain;
   }
 
-  async setBotPaused(hostId: string, botId: string, paused: boolean): Promise<BotView> {
+  async setBotPaused(hostId: string, botId: string, paused: boolean, current?: () => boolean): Promise<BotView> {
     const client = this.requireBotClient(hostId);
-    const res = await client.call(client.wire.setBotPaused(botId, paused));
+    const res = await client.call(client.wire.setBotPaused(botId, paused), undefined, current, current ? 'noReplay' : undefined);
     if (res.botChanged === undefined) throw new Error('Missing bot in host response');
-    this.upsertBot(res.botChanged);
+    if (!current || current()) this.upsertBot(res.botChanged);
     return res.botChanged;
   }
 
@@ -6726,11 +6726,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
   }
 
-  async newBotChat(hostId: string, botId: string): Promise<BotNewChatResult> {
+  async newBotChat(hostId: string, botId: string, current?: () => boolean): Promise<BotNewChatResult> {
     const client = this.requireBotClient(hostId);
-    const res = await client.call(client.wire.newBotChat(botId));
+    const res = await client.call(client.wire.newBotChat(botId), undefined, current, current ? 'noReplay' : undefined);
     if (res.botNewChat === undefined) throw new Error('Missing newChat response');
-    this.upsertBot(res.botNewChat.bot);
+    if (!current || current()) this.upsertBot(res.botNewChat.bot);
     return res.botNewChat;
   }
 
