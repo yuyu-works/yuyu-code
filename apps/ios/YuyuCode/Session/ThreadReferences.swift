@@ -313,13 +313,13 @@ extension ThreadRefMark {
 
   /// The mark on a square that goes with text of `points`: a dot, a ring, the nine dots, three in
   /// a row, a circled mark, a triangle, a check or a small dot, so each is told apart without color.
-  func image(points: CGFloat, dark: Bool) -> (image: UIImage, key: String) {
+  func image(points: CGFloat, dark: Bool, placeholder: Bool = false) -> (image: UIImage, key: String) {
     let side = (points * 0.92).rounded()
-    let key = "ref:\(rawValue):\(side):\(dark)"
+    let key = placeholder ? "ref:space:\(side)" : "ref:\(rawValue):\(side):\(dark)"
     if let known = Self.images[key] { return (known, key) }
     let traits = UITraitCollection(userInterfaceStyle: dark ? .dark : .light)
     let image = UIGraphicsImageRenderer(size: CGSize(width: side, height: side)).image { _ in
-      draw(side: side, traits: traits)
+      if !placeholder { draw(side: side, traits: traits) }
     }
     if Self.images.count > 64 { Self.images.removeAll() }
     Self.images[key] = image
@@ -376,12 +376,15 @@ extension ReplyAttributes {
     attributes[.link] = link
     switch part.role {
     case .mark(let mark, let spoken):
-      let (image, key) = mark.image(points: font.pointSize, dark: traits.userInterfaceStyle == .dark)
+      let running = animatesReferences && mark == .running
+      let (image, key) = mark.image(
+        points: font.pointSize, dark: traits.userInterfaceStyle == .dark, placeholder: running)
       let attachment = KeyedTextAttachment(image: image, cacheKey: key + spoken)
       attachment.accessibilityLabel = spoken + ", "
       attachment.bounds = CGRect(
         x: 0, y: (font.capHeight - image.size.height) / 2, width: image.size.width, height: image.size.height)
       let out = NSMutableAttributedString(attachment: attachment)
+      if running { out.addAttribute(ThreadRefs.markKey, value: mark.rawValue, range: NSRange(location: 0, length: 1)) }
       // No line ends between the mark and its title.
       out.append(NSAttributedString(string: "\u{202F}"))
       attributes[.link] = nil
@@ -405,13 +408,10 @@ extension ReplyAttributes {
 
 extension ThreadRefPart {
   /// The part in text that is not selectable, such as a table's cell in a preview or a sent message.
-  @MainActor func text(_ piece: AttributedString, points: CGFloat, dark: Bool) -> Text {
+  @MainActor func text(_ piece: AttributedString, points: CGFloat, dark: Bool, dots: inout InlineRunningMarks) -> Text {
     switch role {
     case .mark(let mark, let spoken):
-      let image = mark.image(points: points, dark: dark).image
-      guard let drawn = image.cgImage else { return Text(verbatim: "") }
-      let picture = Image(decorative: drawn, scale: image.scale)
-      return Text("\(Text(picture).baselineOffset(-points * 0.1).accessibilityLabel(Text(verbatim: spoken)))\u{202F}")
+      return dots.mark(mark, spoken: spoken, points: points, dark: dark)
     case .icon:
       let icon = Text(Image(icon: .chat)).font(Typography.icon(14)).foregroundStyle(Palette.ink3)
       return Text("\(icon)\u{00A0}")
@@ -441,7 +441,11 @@ struct ThreadRefCard: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
       HStack(spacing: 6) {
-        Image(uiImage: mark.image(points: 14, dark: colorScheme == .dark).image).accessibilityHidden(true)
+        if mark == .running {
+          DotMatrix(size: 14)
+        } else {
+          Image(uiImage: mark.image(points: 14, dark: colorScheme == .dark).image).accessibilityHidden(true)
+        }
         Text(verbatim: state)
       }
       Text(verbatim: title).font(.callout.weight(.semibold)).foregroundStyle(Palette.ink)

@@ -991,6 +991,21 @@ export class SshTools {
   }
 
   async call(name: string, rawArgs: unknown, caller: Caller): Promise<CallToolResult> {
+    const generation = this.disconnects
+    try {
+      return await this.dispatch(name, rawArgs, caller)
+    } catch (error) {
+      if (!(error instanceof SshUnverifiedHostError)) throw error
+      if (generation !== this.disconnects) return turnedOff()
+      return this.handleConnectionError(
+        error,
+        caller.sessionId,
+        this.deps.sessionMode(caller.sessionId).agentName,
+      )
+    }
+  }
+
+  private async dispatch(name: string, rawArgs: unknown, caller: Caller): Promise<CallToolResult> {
     const vault = this.deps.vault()
     if (!vault.enabled) {
       return turnedOff()
@@ -2295,8 +2310,12 @@ export class SshTools {
         serverId: error.server.id,
         alias: error.server.alias,
         endpoint: formatEndpoint(error.server),
+        ...(error.knownHostsError ? { knownHostsError: error.knownHostsError } : {}),
       })
-      return failed(error.message, { status: 'unverified_host', server: error.server.alias })
+      return failed(error.message, {
+        status: error.knownHostsError ? 'known_hosts_unreadable' : 'unverified_host',
+        server: error.server.alias,
+      })
     }
     if (error instanceof SshAccessRevokedError) {
       return failed(error.message, { status: 'access_revoked', server: error.alias })

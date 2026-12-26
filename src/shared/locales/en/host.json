@@ -154,6 +154,7 @@
         "answered": "This problem report was already answered"
       },
       "memoryProposal": {
+        "review": "Please review the full proposal in the original conversation before answering.",
         "gone": "This memory proposal is no longer waiting for an answer",
         "answered": "This memory proposal was already answered",
         "noForget": "This proposal names no memory to forget",
@@ -282,6 +283,13 @@
       "title": "Earlier history is not available",
       "description": "{{agent}} cannot replay sessions, so this one continues without its history."
     },
+    "botModeRetry": {
+      "title": "A Bot message is still queued",
+      "description": "The agent could not switch to the stricter mode this message needs. The message will be retried automatically. You can keep writing here."
+    },
+    "queuedNextTurn": {
+      "title": "This turn ended before the permission check finished. Queued messages moved to the next turn."
+    },
     "levelAfterTurn": {
       "title": "The stricter level starts after this turn",
       "description": "{{agent}} did not change its mode while it works. Stop the turn if it should not go on as before."
@@ -324,10 +332,6 @@
     "protocolConversionDetailWithStatus": "HTTP {{status}} · {{detail}}",
     "protocolConversionFallback": "Could not convert the request or response for this provider.",
     "protocolBridgeUpstreamFallback": "The provider rejected the request.",
-    "accountAutoSwitchFailed": {
-      "title": "Could not switch to backup account {{to}}",
-      "description": "Automatic switch from {{from}} to {{to}} failed: {{detail}}"
-    },
     "contentRestricted": {
       "title": "Request blocked by content restriction",
       "description": "This request matched an upstream content, safety, or copyright restriction and stayed on {{agent}} without switching accounts. Adjust your message before retrying.\n{{detail}}",
@@ -447,6 +451,10 @@
     "fullAccessNotCarried": {
       "title": "Full access was not carried over",
       "description": "This session ran in full access outside Kettu. Kettu does not attach a session in it, so it is in {{mode}} here."
+    },
+    "claudeUncInstructionsSkipped": {
+      "title": "CLAUDE.md was not loaded on this network path",
+      "description": "Claude Code does not load CLAUDE.md when started from a UNC network path. Map the network share to a drive letter and reopen the project from that drive."
     },
     "updateResumed": {
       "title": "Resumed after update restart",
@@ -2616,6 +2624,7 @@
     "fileAccessHere": "macOS file access can only be granted on this Mac.",
     "confirmKeyHere": "A saved key can only be confirmed for a new address on that computer. From here, enter the key again.",
     "mcpKeysHeld": "Keys not confirmed for the address, headers or command it has now",
+    "mcpLoginHeld": "Before signing in, open this MCP server in the Marketplace and confirm the saved keys for its current address and headers.",
     "sessionReadTimeout": "Reading the session took too long. Try again.",
     "tooManyRequests": "This device has too many requests waiting",
     "agentStopping": "The agent is stopping",

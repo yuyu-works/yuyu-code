@@ -2,6 +2,7 @@
 // ported 1:1 from Kettu for iOS ExternalNavigationPlan.swift.
 
 import { ARTIFACT_LINK_PREFIX, formatArtifactPlace, parseArtifactLink } from './ArtifactLink';
+import { isMarketplaceUri, parseMarketplaceLink } from './MarketplaceLink';
 import type { SessionOrigin } from './DomainModels';
 import { homeProjectFoldKey } from './HomeDisplay';
 import type { HomeProjectStyle } from './HomeDisplay';
@@ -377,6 +378,7 @@ export type TeamUnsupportedTarget = 'team' | 'invite' | 'project';
 
 export type ExternalDeepLinkKind =
   | 'pairing_link'
+  | 'marketplace'
   | 'pairing_requests'
   | 'artifact'
   | 'session'
@@ -392,6 +394,7 @@ export type ExternalDeepLinkKind =
 export interface ExternalDeepLink {
   kind: ExternalDeepLinkKind;
   rawUri?: string;
+  marketplaceAddress?: string;
   hostId?: string;
   artifactId?: string;
   artifactPlace?: string;
@@ -414,7 +417,7 @@ export interface ExternalDeepLink {
 }
 
 export interface NotificationDeepLinkParams {
-  kind: Exclude<ExternalDeepLinkKind, 'pairing_link' | 'team_unsupported'>;
+  kind: Exclude<ExternalDeepLinkKind, 'pairing_link' | 'team_unsupported' | 'marketplace'>;
   hostId?: string;
   sessionId?: string;
   entryId?: string;
@@ -602,6 +605,11 @@ export function parseExternalDeepLink(
   rawUri: string | undefined,
   _extraParams?: Record<string, string>,
 ): ExternalDeepLink | null {
+  if (rawUri !== undefined && isMarketplaceUri(rawUri)) {
+    const address = parseMarketplaceLink(rawUri);
+    if (address.length === 0) return { kind: 'marketplace' };
+    return { kind: 'marketplace', marketplaceAddress: address };
+  }
   const uri = (rawUri ?? '').trim();
 
   const httpTeamTarget = classifyHttpTeamInvite(uri);

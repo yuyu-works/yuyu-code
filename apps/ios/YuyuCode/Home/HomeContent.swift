@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// What Home's list is narrowed to.
 enum HomeOnly: Hashable, CaseIterable {
@@ -57,6 +57,7 @@ struct HomeContent: Equatable {
   }
 
   var pinned: [HomeNode] = []
+  var expandedChats: [String: BotChatList] = [:]
   var groups: [Group] = []
   /// Drawn as one list of Bots and one of projects: a single computer, or the flat list of all.
   var parts = true
@@ -107,6 +108,13 @@ struct HomeContent: Equatable {
           hiddenEmpty: group.hiddenEmptyCount)
         return only != .all && made.bots.isEmpty && made.projects.isEmpty ? nil : made
       }
+    }
+    // Keep summary reads inside HomeBoard so scrolling and covering Home also defer chat moves.
+    for item in content.bots {
+      guard content.parts || app.folds.isOpen(key: homeHostFoldKey(item.host.id), defaultOpen: true),
+        app.folds.isOpen(key: item.bot.chatsFoldKey(on: item.host.id), defaultOpen: false)
+      else { continue }
+      content.expandedChats[item.id] = BotChatList(item.bot, on: item.host)
     }
     return content
   }

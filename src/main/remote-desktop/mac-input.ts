@@ -42,6 +42,7 @@ const keyUp = (code: string): RemoteDesktopInputEvent => ({
 /** What one device sends, on its way to the program that enters it. */
 export class MacInput {
   private readonly keys = new Set<string>()
+  private zooming = false
   private readonly buttons = new Set<RemoteDesktopMouseButton>()
   /** The modifiers macOS takes for held because the last event came with them. */
   private left = new Set<RemoteDesktopModifier>()
@@ -112,6 +113,8 @@ export class MacInput {
       ...this.lift(),
       ...[...this.keys].reverse().map(keyUp),
     ]
+    if (this.zooming) events.unshift({ kind: 'zoom', phase: 'end', amount: 0 })
+    this.zooming = false
     this.buttons.clear()
     this.keys.clear()
     this.left.clear()
@@ -137,6 +140,7 @@ export class MacInput {
   }
 
   private track(event: RemoteDesktopInputEvent): void {
+    if (event.kind === 'zoom') this.zooming = event.phase !== 'end'
     if (event.kind === 'mouseButton') {
       if (event.action === 'down') this.buttons.add(event.button)
       else this.buttons.delete(event.button)

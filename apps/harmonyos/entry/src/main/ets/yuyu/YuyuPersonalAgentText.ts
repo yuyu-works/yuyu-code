@@ -187,6 +187,8 @@ export interface YuyuPersonalAgentCopy {
   shareQueueSending: string;
   shareQueueUncertain: string;
   shareQueueUncertainHint: string;
+  shareAttachmentUncertain: string;
+  shareAttachmentUncertainHint: string;
   shareQueueNotSent: string;
   shareQueueCancel: string;
   shareQueueRemove: string;
@@ -392,6 +394,8 @@ const ZH_COPY: YuyuPersonalAgentCopy = {
   shareQueueSending: '正在交给 {name}…',
   shareQueueUncertain: '可能已经交给 {name} 了',
   shareQueueUncertainHint: '再发之前，先看看对话里有没有这条。',
+  shareAttachmentUncertain: '不确定电脑是否收到了给 {name} 的附件',
+  shareAttachmentUncertainHint: '文件还在这台设备上，不会自动重传。请先在电脑上核实，再决定是否重发。',
   shareQueueNotSent: '没交给 {name}',
   shareQueueCancel: '取消',
   shareQueueRemove: '移除',
@@ -598,6 +602,8 @@ const EN_COPY: YuyuPersonalAgentCopy = {
   shareQueueSending: 'Handing over to {name}…',
   shareQueueUncertain: '{name} may already have this',
   shareQueueUncertainHint: 'Check the conversation before you send it again.',
+  shareAttachmentUncertain: 'The computer may have received the attachments for {name}',
+  shareAttachmentUncertainHint: 'The files are still on this device and won’t upload again automatically. Check the computer before deciding whether to resend.',
   shareQueueNotSent: 'Couldn’t hand this to {name}',
   shareQueueCancel: 'Cancel',
   shareQueueRemove: 'Remove',
@@ -634,6 +640,7 @@ export function personalAgentCopy(language: string): YuyuPersonalAgentCopy {
 /** What the queue says about a share that stopped: what happened, then why or what to do. */
 export function shareFailureTitle(item: QueuedBotShare, botName: string, language: string): string {
   const c = personalAgentCopy(language);
+  if (item.failure?.kind === 'attachment_uncertain') return c.shareAttachmentUncertain.replace('{name}', botName);
   const title = item.failure?.kind === 'uncertain' ? c.shareQueueUncertain : c.shareQueueNotSent;
   return title.replace('{name}', botName);
 }
@@ -641,6 +648,7 @@ export function shareFailureTitle(item: QueuedBotShare, botName: string, languag
 export function shareFailureReason(item: QueuedBotShare, botName: string, language: string): string {
   const c = personalAgentCopy(language);
   const failure = item.failure;
+  if (failure?.kind === 'attachment_uncertain') return c.shareAttachmentUncertainHint;
   if (failure?.kind === 'uncertain') return c.shareQueueUncertainHint;
   if (failure?.kind === 'file_missing') return c.shareFileMissing;
   if (failure?.kind === 'not_saved') return c.shareNotStored;

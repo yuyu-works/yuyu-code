@@ -6,6 +6,7 @@
 // immediate pending-ask readouts, Dust-Dissolve delete, Archived sessions foot row, and floating Liquid Glass
 // ProjectNewSessionBar.
 
+import { terminalPageText } from '../yuyu/YuyuProjectToolsText';
 import { common } from '@kit.AbilityKit';
 import {
   botFaceKey,
@@ -94,7 +95,7 @@ export struct ProjectPage {
   onBack: () => void = () => {};
   onSelectSession: (sessionId: string) => void = () => {};
   onNewSession: (hostId: string, projectPath: string | null) => void = () => {};
-  onOpenPanel: (hostId: string, projectPath: string, panel: 'files' | 'changes' | 'artifacts') => void = () => {};
+  onOpenPanel: (hostId: string, projectPath: string, panel: 'files' | 'terminal' | 'changes' | 'artifacts') => void = () => {};
   onOpenWorktreeSettings: (hostId: string, projectPath: string, projectName: string) => void = () => {};
   onOpenArchived: (hostId: string, projectPath: string | null) => void = () => {};
   onOpenBot: (hostId: string, botId: string) => void = () => {};
@@ -535,6 +536,10 @@ export struct ProjectPage {
         MenuItemGroup() {
           MenuItem({ content: projectStrings(this.lang()).files })
             .onClick((): void => this.onOpenPanel(this.hostId, this.activePath!, 'files'));
+          MenuItem({ content: terminalPageText(this.lang()).terminal })
+            .onClick((): void => {
+              if (this.activePath !== null) this.onOpenPanel(this.hostId, this.activePath, 'terminal');
+            });
           MenuItem({ content: projectStrings(this.lang()).changes })
             .onClick((): void => this.onOpenPanel(this.hostId, this.activePath!, 'changes'));
           MenuItem({ content: projectStrings(this.lang()).artifacts })

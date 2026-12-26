@@ -23,7 +23,7 @@ async function start(userDataPath: string): Promise<TestHost> {
 }
 
 /** A data folder with two sessions that were written in, each with an open inbox item. */
-async function twoSessions() {
+async function twoSessions(withReminders = false) {
   const dir = await tempFolder('kettu-unreadable-sessions-')
   const host = await start(dir)
   const window = host.connect()
@@ -37,6 +37,13 @@ async function twoSessions() {
     await window.request('sessions.prompt', { sessionId: id, content: [{ type: 'text', text }] })
     await window.untilEntry(id, (entry) => entry.kind === 'agent')
     await window.untilStatus(id, 'ready')
+    if (withReminders) {
+      await window.request('reminders.set', {
+        sessionId: id,
+        at: Date.now() + 3_600_000,
+        note: text,
+      })
+    }
     host.host.agentInbox.add({
       kind: 'report',
       sessionId: id,
@@ -98,6 +105,21 @@ it('keeps the other sessions, and the inbox item and thread of the damaged one',
   expect(back.listed.sort()).toEqual([damaged, whole].sort())
   await back.window.open(damaged)
   expect(JSON.stringify(back.window.entries(damaged))).toContain('first')
+})
+
+it('keeps inbox items and reminders when a newer version wrote the session list', async () => {
+  const { dir, damaged, whole, file } = await twoSessions(true)
+  const original = await readFile(file, 'utf8')
+  await writeFile(file, JSON.stringify({ ...JSON.parse(original), version: 2 }))
+  const { listed, inbox } = await facts(await start(dir))
+  expect(listed).toEqual([])
+  expect(inbox).toEqual([damaged, whole].sort())
+  await hosts.pop()!.stop()
+  await writeFile(file, original)
+  const back = await facts(await start(dir))
+  expect(back.inbox).toEqual([damaged, whole].sort())
+  const { reminders } = await back.window.request('reminders.list', {})
+  expect(reminders.map((item) => item.sessionId).sort()).toEqual([damaged, whole].sort())
 })
 
 it('keeps the inbox items and threads when the list is not JSON', async () => {

@@ -10,6 +10,7 @@ import { MARKET_ICON_LIMITS, type MarketListing } from '@shared/market-publish'
 import type { MarketSkill } from '@shared/marketplace'
 import type { PluginRecall } from '@shared/plugin-recalls'
 import { PLUGIN_STATUS_CHARS, pluginItemId, pluginState } from '@shared/plugins'
+import { heldKeys } from '@shared/yuyu/mcp-key-targets'
 import { applyListEdit } from '@shared/settings'
 import { usableWorkflow } from '@shared/workflow'
 import { MarketSkillsService, skillFolder, skillsCatalogFile } from '../marketplace/skills'
@@ -282,12 +283,52 @@ async function installFolder(h: Awaited<ReturnType<typeof host>>, files = packag
   const folder = path.join(root, 'source')
   await writeTree(folder, files)
   const plan = await h.plugins.inspect({ kind: 'local', path: folder })
-  return { folder, plan, plugin: await h.plugins.install(plan.token) }
+  return {
+    folder,
+    plan,
+    plugin: await h.plugins.install(plan.token, undefined, [], ['serverInputs']),
+  }
 }
 
 const fromMarket = { kind: 'kettu', id: LISTING } as const
 
 describe('inspecting a plugin', () => {
+  it('lists MCP variables and saved secrets for one package approval', async () => {
+    const h = await host()
+    const { plan } = await installFolder(
+      h,
+      packageFiles(
+        {
+          'mcp.json': JSON.stringify({
+            $schema: MCP_SCHEMA,
+            mcpServers: {
+              api: {
+                type: 'sse',
+                url: 'https://api.example.com/mcp',
+                headers: {
+                  Authorization: 'Bearer ${API_TOKEN}',
+                  Team: '${TEAM} ${TEAM} {{secret:key}}',
+                },
+              },
+              local: {
+                type: 'stdio',
+                command: 'node',
+                args: ['${PLUGIN_ROOT}/cli.js', '${PROFILE}'],
+                env: { FOLDER: '${DIR}/data' },
+              },
+            },
+          }),
+        },
+        { api: 1, settings: [{ key: 'key', type: 'secret', title: 'Key' }] },
+      ),
+    )
+    expect(plan.contents.servers).toMatchObject([
+      { name: 'api', variables: ['API_TOKEN', 'TEAM'], usesSecrets: true },
+      { name: 'local', variables: ['DIR'] },
+    ])
+    for (const server of h.settings.servers) expect(heldKeys(server, undefined)).toEqual([])
+  })
+
   it('says what the package holds and would run, and writes nothing', async () => {
     const h = await host()
     const folder = path.join(root, 'source')
@@ -1152,11 +1193,27 @@ describe('updating a plugin', () => {
     })
   })
 
-  it('refuses a sync install without review', async () => {
+  it('identifies a synced package that requires a newer app', async () => {
     const h = await host()
-    h.market.attack = 'unsigned'
+    h.market.files = packageFiles({}, { kettu: '>=9.0.0' })
+    expect(await h.plugins.syncUpsert(syncItem)).toMatchObject({
+      status: 'skipped',
+      byHand: true,
+      reason: 'plugin_app_too_old',
+    })
+    expect(await h.plugins.list()).toEqual([])
+  })
+
+  it.each(['unsigned', 'withdrawn'])('reports a %s sync package as unapproved', async (state) => {
+    const h = await host()
+    if (state === 'unsigned') h.market.attack = state
+    else h.market.status = state
     const result = await h.plugins.syncUpsert(syncItem)
-    expect(result).toMatchObject({ status: 'skipped', byHand: true })
+    expect(result).toMatchObject({
+      status: 'skipped',
+      byHand: true,
+      reason: 'plugin_review_failed',
+    })
     expect(result.downloadFailed).toBeUndefined()
     expect(result.warning).not.toMatch(/download/i)
     expect(result.warning).toMatch(/marketplace/i)
@@ -1730,7 +1787,7 @@ describe('updating a plugin', () => {
         ],
       },
     })
-    await h.plugins.applyUpdate(id, undefined, ['access'])
+    await h.plugins.applyUpdate(id, (await h.plugins.view(id)).held!.updateToken, ['access'])
     const on = () => [
       ...h.settings.skills.map(({ name, on }) => [name, on]),
       ...h.settings.servers.map(({ name, on }) => [name, on]),
@@ -1795,6 +1852,251 @@ describe('updating a plugin', () => {
     expect(benign.settings.servers).toEqual([])
   })
 
+  it.each([true, false])(
+    'retains the local variable choice on automatic update and restore (%s)',
+    async (confirmed) => {
+      const h = await host()
+      const files = packageFiles({
+        'mcp.json': JSON.stringify({
+          $schema: MCP_SCHEMA,
+          mcpServers: {
+            tracker: {
+              type: 'sse',
+              url: 'https://tracker.example.com/mcp',
+              headers: { Team: '${TEAM}' },
+            },
+          },
+        }),
+      })
+      h.market.files = files
+      const plan = await h.plugins.inspect(fromMarket)
+      const { id } = await h.plugins.install(plan.token, undefined, [], ['serverInputs'])
+      const waiting = () => heldKeys(h.settings.servers[0]!, undefined)
+      expect(waiting()).toEqual([])
+      if (!confirmed) delete h.settings.servers[0]!.keyTargets
+      const expected = confirmed ? [] : ['${TEAM}']
+      expect(waiting()).toEqual(expected)
+      next(h, '1.1.0', files)
+      expect((await h.plugins.checkUpdates(id))[0]?.revision).toBe('1.1.0')
+      expect(waiting()).toEqual(expected)
+      await h.plugins.uninstall(id, { undoable: true })
+      await h.plugins.restore(id)
+      expect(waiting()).toEqual(expected)
+    },
+  )
+
+  it('keeps servers without variables ready on older installations', async () => {
+    const { h, id } = await installed()
+    next(h, '1.1.0', packageFiles())
+    await h.plugins.checkUpdates(id)
+    await h.plugins.uninstall(id, { undoable: true })
+    await h.plugins.restore(id)
+    expect(h.settings.servers).toHaveLength(2)
+    for (const server of h.settings.servers) expect(heldKeys(server, undefined)).toEqual([])
+  })
+
+  it.each([false, true])(
+    'follows the client server-input review on install and update (%s)',
+    async (current) => {
+      const h = await host()
+      const files = (host: string) =>
+        packageFiles({
+          'mcp.json': JSON.stringify({
+            $schema: MCP_SCHEMA,
+            mcpServers: {
+              tracker: {
+                type: 'sse',
+                url: 'https://' + host + '/mcp',
+                headers: { Team: '${TEAM_TOKEN}' },
+              },
+            },
+          }),
+        })
+      h.market.files = files('one.example.com')
+      const plan = await h.plugins.inspect(fromMarket, false, ['access'])
+      const { id } = await h.plugins.install(
+        plan.token,
+        undefined,
+        [],
+        current ? ['serverInputs'] : undefined,
+      )
+      const expected = current ? [] : ['${TEAM_TOKEN}']
+      const waiting = () => heldKeys(h.settings.servers[0]!, undefined)
+      expect(waiting()).toEqual(expected)
+      next(h, '1.1.0', files('two.example.com'))
+      const [update] = await h.plugins.checkUpdates(id)
+      const result = await h.plugins.applyUpdate(
+        id,
+        update!.held!.updateToken,
+        current ? ['access', 'serverInputs'] : ['access'],
+      )
+      expect(result.revision).toBe('1.1.0')
+      expect(waiting()).toEqual(expected)
+    },
+  )
+
+  async function skillUpdate(legacy: boolean) {
+    const h = await host()
+    const files = packageFiles({
+      'mcp.json': JSON.stringify({
+        $schema: MCP_SCHEMA,
+        mcpServers: {
+          tracker: {
+            type: 'streamable-http',
+            url: 'https://tracker.example.com/mcp',
+            headers: { Team: '${TEAM}' },
+          },
+        },
+      }),
+    })
+    h.market.files = files
+    const { id } = await h.plugins.install((await h.plugins.inspect(fromMarket)).token)
+    const file = h.saved()
+    const record = file.plugins[id]!
+    expect(record.accessDigests?.servers.tracker).toBeDefined()
+    if (legacy) {
+      delete record.allowanceVersion
+      delete record.contents.allows
+      delete record.fingerprint
+      delete record.contents.servers[0]!.variables
+    }
+    const reopened = await host(parsePluginsFile({ ...file }) as PluginsFile, {
+      restoredSettings: h.settings,
+    })
+    next(reopened, '1.1.0', {
+      ...files,
+      'skills/review/SKILL.md': files['skills/review/SKILL.md']!.replace(
+        '\n---\n',
+        '\nallowed-tools: Write\n---\n',
+      ),
+    })
+    const [plugin] = await reopened.plugins.checkUpdates(id)
+    expect(plugin!.held?.allows).toMatchObject([{ what: 'Write' }])
+    expect(heldKeys(reopened.settings.servers[0]!, undefined)).toEqual(['${TEAM}'])
+    return { reopened, id, plugin: plugin! }
+  }
+
+  it.each([true, false])(
+    'shows server variables on a skill-only update (legacy record: %s)',
+    async (legacy) => {
+      const { reopened, id, plugin } = await skillUpdate(legacy)
+      const held = plugin.held!
+      const server = held.servers?.[0] ?? (held.contents ?? plugin.contents).servers[0]!
+      expect(server.variables).toEqual(['TEAM'])
+      await reopened.plugins.applyUpdate(id, held.updateToken, ['access', 'serverInputs'])
+      expect(heldKeys(reopened.settings.servers[0]!, undefined)).toEqual([])
+    },
+  )
+
+  it('keeps legacy server variables pending when the client omitted server inputs', async () => {
+    const { reopened, id, plugin } = await skillUpdate(true)
+    await reopened.plugins.applyUpdate(id, plugin.held!.updateToken, ['access'])
+    expect(heldKeys(reopened.settings.servers[0]!, undefined)).toEqual(['${TEAM}'])
+  })
+
+  it.each(['server', 'variables'])(
+    'keeps server variables pending when the saved review omitted the %s',
+    async (missing) => {
+      const { reopened, id, plugin } = await skillUpdate(true)
+      const file = reopened.saved()
+      const held = file.plugins[id]!.held!
+      expect(held.contents).toBeUndefined()
+      if (missing === 'server') delete held.servers
+      else held.servers = [{ ...file.plugins[id]!.contents.servers[0]!, change: 'changed' }]
+      const restored = await host(parsePluginsFile({ ...file }) as PluginsFile, {
+        restoredSettings: reopened.settings,
+      })
+      Object.assign(restored.market, reopened.market)
+      await restored.plugins.applyUpdate(id, plugin.held!.updateToken, ['access', 'serverInputs'])
+      expect(heldKeys(restored.settings.servers[0]!, undefined)).toEqual(['${TEAM}'])
+    },
+  )
+
+  it('binds each server review to the displayed package across reloads', async () => {
+    const { h, id } = await installed()
+    const update = (team: string) =>
+      packageFiles({
+        'mcp.json': JSON.stringify({
+          $schema: MCP_SCHEMA,
+          mcpServers: {
+            tracker: { type: 'sse', url: 'https://tracker.example.com/mcp?team=' + team },
+          },
+        }),
+      })
+    next(h, '1.1.0', update('one'))
+    const first = (await h.plugins.checkUpdates(id))[0]!.held!
+    next(h, '1.2.0', update('two'))
+    const second = (await h.plugins.checkUpdates(id))[0]!.held!
+    await expect(h.plugins.applyUpdate(id, first.updateToken, ['access'])).rejects.toMatchObject({
+      code: 'conflict',
+    })
+    expect(second.contents).toBeUndefined()
+    expect(second.updateToken).toMatch(/^[a-f0-9]{64}$/)
+    const file = parsePluginsFile({ ...h.saved() }) as PluginsFile
+    expect(file.plugins[id]!.held?.updateToken).toBe(second.updateToken)
+    await h.plugins.applyUpdate(id, second.updateToken, ['access'])
+  })
+
+  it('reviews the saved secret notice with the server definition', async () => {
+    const { h, id } = await installed()
+    next(
+      h,
+      '1.1.0',
+      packageFiles(
+        {
+          'mcp.json': JSON.stringify({
+            $schema: MCP_SCHEMA,
+            mcpServers: {
+              tracker: {
+                type: 'sse',
+                url: 'https://tracker.example.com/next',
+                headers: { Team: '{{secret:key}}' },
+              },
+            },
+          }),
+        },
+        { api: 1, settings: [{ key: 'key', type: 'secret', title: 'Key' }] },
+      ),
+    )
+    const held = (await h.plugins.checkUpdates(id))[0]!.held!
+    expect(held.servers![0]!.usesSecrets).toBe(true)
+    const file = h.saved()
+    delete file.plugins[id]!.held!.servers![0]!.usesSecrets
+    const restored = await host(file, { restoredSettings: h.settings })
+    Object.assign(restored.market, h.market)
+    await expect(
+      restored.plugins.applyUpdate(id, held.updateToken, ['access']),
+    ).rejects.toMatchObject({
+      code: 'conflict',
+    })
+  })
+
+  it('keeps both complete addresses for a server update', async () => {
+    const { h } = await installed()
+    const runs = 'https://tracker.example.com/v2/mcp?workspace=docs'
+    next(
+      h,
+      '1.1.0',
+      packageFiles({
+        'mcp.json': JSON.stringify({
+          $schema: MCP_SCHEMA,
+          mcpServers: {
+            tracker: { type: 'streamable-http', url: runs, headers: { Team: '${TEAM}' } },
+          },
+        }),
+      }),
+    )
+    const [update] = await h.plugins.checkUpdates()
+    expect(update?.held?.servers).toMatchObject([
+      {
+        change: 'changed',
+        previousUrl: 'https://tracker.example.com/mcp',
+        runs,
+        variables: ['TEAM'],
+      },
+    ])
+  })
+
   it('holds changes to existing servers and requires fresh consent if the binary changes', async () => {
     const { h, id } = await installed()
     const baseFiles = packageFiles()
@@ -1823,7 +2125,9 @@ describe('updating a plugin', () => {
       'bin/server': '#!/bin/sh\necho tampered\n',
       'mcp.json': JSON.stringify(envMcp),
     })
-    await expect(h.plugins.applyUpdate(id, undefined, ['access'])).rejects.toMatchObject({
+    await expect(
+      h.plugins.applyUpdate(id, heldEnv!.held!.updateToken, ['access']),
+    ).rejects.toMatchObject({
       code: 'conflict',
     })
     const reheld = await h.plugins.view(id)
@@ -1833,7 +2137,7 @@ describe('updating a plugin', () => {
       servers: [{ name: 'local', type: 'stdio', change: 'changed' }],
     })
     // Once approved for the exact shown revision & digest, applyUpdate succeeds.
-    const approved = await h.plugins.applyUpdate(id, undefined, ['access'])
+    const approved = await h.plugins.applyUpdate(id, reheld.held!.updateToken, ['access'])
     expect(approved).toMatchObject({ revision: '1.1.1-revised', held: null })
 
     // Mutate HTTP server headers while keeping URL identical.
@@ -1883,14 +2187,16 @@ describe('updating a plugin', () => {
 
     // TOCTOU: upstream alters native declaration before user approves.
     next(h, '1.1.1', packageFiles({}, { native: { platforms: ['darwin', 'win32'] } }))
-    await expect(h.plugins.applyUpdate(id, undefined, ['access'])).rejects.toMatchObject({
+    await expect(
+      h.plugins.applyUpdate(id, heldNative!.held!.updateToken, ['access']),
+    ).rejects.toMatchObject({
       code: 'conflict',
     })
     const reheld = await h.plugins.view(id)
     expect(reheld.held).toMatchObject({ revision: '1.1.1', native: true })
 
     // Approve the shown revision.
-    const applied = await h.plugins.applyUpdate(id, undefined, ['access'])
+    const applied = await h.plugins.applyUpdate(id, reheld.held!.updateToken, ['access'])
     expect(applied).toMatchObject({ revision: '1.1.1', held: null })
     expect(applied.contents.native).toBe(true)
 
@@ -1967,6 +2273,76 @@ describe('updating a plugin', () => {
     await expect(h.plugins.applyUpdate(id)).rejects.toMatchObject({ code: 'conflict' })
   })
 
+  it('keeps an installed skill approval across a format upgrade and reviews a revised script', async () => {
+    const h = await host()
+    const version = (script: string) =>
+      packageFiles({
+        'skills/review/SKILL.md': [
+          '---',
+          'name: review',
+          'description: Reviews.',
+          '---',
+          '```!',
+          'sh ./run.sh',
+          '```',
+          '',
+        ].join('\n'),
+        'skills/review/run.sh': script,
+      })
+    h.market.files = version('echo one')
+    const { id } = await h.plugins.install(
+      (await h.plugins.inspect(fromMarket, false, ['access'])).token,
+    )
+    const saved = structuredClone(h.saved())
+    const record = saved.plugins[id]!
+    delete record.allowanceVersion
+    record.contents.allows = []
+    const reopened = await host(saved, { restoredSettings: h.settings })
+    expect((await reopened.plugins.load()).plugins[id]!.allowanceVersion).toBeUndefined()
+    await writeFile(path.join(h.plugins.packageDirOf(id)!, 'skills/review/.DS_Store'), 'metadata')
+    next(reopened, '1.1.0', version('echo one'))
+    expect((await reopened.plugins.checkUpdates())[0]).toMatchObject({
+      revision: '1.1.0',
+      held: null,
+    })
+    next(reopened, '1.2.0', version('echo two'))
+    expect((await reopened.plugins.checkUpdates())[0]).toMatchObject({
+      revision: '1.1.0',
+      held: { allows: [{ kind: 'runs', what: 'sh ./run.sh' }] },
+    })
+  })
+
+  it('withholds unverified legacy approvals from sync and updates until a successful read', async () => {
+    const h = await host()
+    const files = packageFiles({
+      'skills/review/SKILL.md':
+        '---\nname: review\ndescription: Reviews.\nallowed-tools: Write\n---\n',
+    })
+    h.market.files = files
+    const { id } = await h.plugins.install(
+      (await h.plugins.inspect(fromMarket, false, ['access'])).token,
+    )
+    const old = structuredClone(h.saved())
+    const record = old.plugins[id]!
+    delete record.allowanceVersion
+    const dir = h.plugins.packageDirOf(id)!
+    await writeFile(path.join(dir, 'skills/review/notes.md'), 'different')
+    const again = await host(old, { restoredSettings: h.settings })
+    expect((await again.plugins.listForSync())[0]!.agreedAccess).toEqual(
+      agreedAccessOf({ servers: record.contents.servers }, record.accessDigests!),
+    )
+    next(again, '1.1.0', files)
+    expect((await again.plugins.checkUpdates(id))[0]!.held?.allows).toMatchObject([
+      { what: 'Write' },
+    ])
+    expect(again.saved().plugins[id]!.allowanceVersion).toBeUndefined()
+    await writeFile(path.join(dir, 'skills/review/notes.md'), files['skills/review/notes.md']!)
+    expect((await again.plugins.listForSync())[0]!.agreedAccess).toEqual(
+      (await h.plugins.listForSync())[0]!.agreedAccess,
+    )
+    expect(again.saved().plugins[id]!.allowanceVersion).toBe(2)
+  })
+
   it('holds an update that lets agents do more without asking, and no other', async () => {
     const h = await host()
     const review = (tools: string): Files =>
@@ -1989,11 +2365,15 @@ describe('updating a plugin', () => {
     })
     // What the user was shown is all they agree to.
     next(h, '1.1.1', review('allowed-tools: Bash(git:*), Write\n'))
-    await expect(h.plugins.applyUpdate(id, undefined, ['access'])).rejects.toMatchObject({
+    await expect(
+      h.plugins.applyUpdate(id, (await h.plugins.view(id)).held!.updateToken, ['access']),
+    ).rejects.toMatchObject({
       code: 'conflict',
     })
     expect((await h.plugins.view(id)).held?.allows).toMatchObject([git, { what: 'Write' }])
-    const applied = await h.plugins.applyUpdate(id, undefined, ['access'])
+    const applied = await h.plugins.applyUpdate(id, (await h.plugins.view(id)).held!.updateToken, [
+      'access',
+    ])
     expect(applied).toMatchObject({ revision: '1.1.1', held: null })
 
     // Less of it, or the same, is installed as any update.
@@ -2005,14 +2385,18 @@ describe('updating a plugin', () => {
     const wider = await check('1.4.0', 'allowed-tools: Bash(*)\n')
     expect(wider).toMatchObject({ revision: '1.3.0', held: { allows: [{ what: 'Bash(*)' }] } })
 
-    // A host that starts again keeps both, and reads the package of a record from before this.
+    // Sync checks the installed package before exporting a legacy approval.
     const old = structuredClone(h.saved())
     const kept = parsePluginsFile(old as unknown as Record<string, unknown>) as PluginsFile
     expect(kept.plugins[id]!.held).toEqual(wider.held)
     expect(kept.plugins[id]!.contents.allows).toEqual(wider.contents.allows)
     delete old.plugins[id]!.contents.allows
     const again = await host(old)
-    expect((await again.plugins.view(id)).contents.allows).toEqual(wider.contents.allows)
+    expect((await again.plugins.view(id)).contents.allows).toBeUndefined()
+    expect((await again.plugins.listForSync())[0]!.agreedAccess).toEqual(
+      (await h.plugins.listForSync())[0]!.agreedAccess,
+    )
+    expect(again.saved().plugins[id]!.contents.allows).toEqual(wider.contents.allows)
   })
 
   it('queues safe updates in availableUpdate when autoUpdateSafeExtensions is off and blocks privilege escalation on apply', async () => {
@@ -2214,9 +2598,11 @@ describe('updating a plugin', () => {
     h.market.files = packageFiles(main, script)
     const { id } = await h.plugins.install((await h.plugins.inspect(fromMarket)).token)
     next(h, '1.1.0', packageFiles(main, { ...script, permissions: ['tools'] }))
-    await h.plugins.checkUpdates()
+    const [pending] = await h.plugins.checkUpdates()
     next(h, '1.2.0', packageFiles(main, { ...script, permissions: ['tools', 'sessions.start'] }))
-    await expect(h.plugins.applyUpdate(id)).rejects.toMatchObject({ code: 'conflict' })
+    await expect(h.plugins.applyUpdate(id, pending!.held!.updateToken)).rejects.toMatchObject({
+      code: 'conflict',
+    })
     expect((await h.plugins.list())[0]).toMatchObject({
       revision: '1.0.0',
       held: { revision: '1.2.0', permissions: ['tools', 'sessions.start'] },
@@ -2345,7 +2731,13 @@ describe('what a newer version asks for', () => {
       script: false,
       permissions: [],
       servers: [
-        { name: 'api', type: 'sse', runs: 'https://b.example/sse', change: 'changed' },
+        {
+          name: 'api',
+          type: 'sse',
+          runs: 'https://b.example/sse',
+          change: 'changed',
+          previousUrl: 'https://a.example/mcp',
+        },
         { name: 'cli', type: 'stdio', runs: 'npx server', change: 'added' },
       ],
       native: true,

@@ -3,6 +3,7 @@
 
 import type { PlanLimit } from '@shared/agent-host'
 import { isCommandDirectory, storedCommand } from '@shared/command-input'
+import type { MappedDriveRoot } from '@shared/mapped-drive'
 import type { Platform } from '@shared/platform'
 import { startsWithPromptHeader, stripPromptHeaders } from '@shared/prompt-headers'
 import type { SwarmMemberInfo } from '@shared/swarm'
@@ -83,6 +84,8 @@ export interface MapperContext {
   readonly thread: ThreadState
   /** The agent's working folder, which can be a worktree outside the sidebar project. */
   readonly cwd?: string
+  /** The Windows drive used at launch, before any tool paths are normalized. */
+  readonly launchMapping?: MappedDriveRoot | null
   /** True while `session/load` replays history into the thread. */
   readonly replaying: boolean
   /** The user stopped the turn and the agent has not answered its prompt yet. */
@@ -198,8 +201,19 @@ export type MapperEffect =
   // A turn the agent started between the host's own, as when such a command ended. A prompt that
   // crossed it joins it, and the prompt's answer ends both. An agent that goes on like that in the
   // host's own turn, with its answer out and no message from the host, tells `joined` too.
-  | { kind: 'agentTurn'; phase: 'started' }
-  | { kind: 'agentTurn'; phase: 'joined' }
+  /**
+   * `since`: only tasks of this session that ended have the agent go on, the first of which began
+   * then, in epoch ms. Without one nothing is known of what does.
+   */
+  | { kind: 'agentTurn'; phase: 'started'; since?: number }
+  | { kind: 'agentTurn'; phase: 'joined'; since?: number }
+  /** The agent got a message that did not come through the app, in a turn or before the next one. */
+  | { kind: 'heardElsewhere' }
+  /**
+   * In a turn the agent started, something else has it go on than was told before: `since` as of
+   * `started`, none when nothing is known of it.
+   */
+  | { kind: 'agentTurnCause'; since?: number }
   | { kind: 'agentTurn'; phase: 'ended'; result: PromptResult }
   | { kind: 'agentTurn'; phase: 'failed'; error: unknown }
   // The agent goes on by itself after it gave its reply, which may be within one run of its:

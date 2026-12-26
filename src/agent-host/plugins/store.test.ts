@@ -5,6 +5,39 @@ import { parsePluginsFile } from './store'
 
 const both = (en: string, zh: string) => ({ en, 'zh-CN': zh })
 
+it('preserves server addresses and key notices for a pending review', () => {
+  const server = {
+    name: 'tracker',
+    type: 'sse',
+    runs: 'https://api.example.com/v2/mcp?workspace=notes',
+    previousUrl: 'https://api.example.com/v1/mcp',
+    change: 'changed',
+    usesSecrets: true,
+    variables: ['TEAM'],
+  }
+  const parsed = parsePluginsFile({
+    plugins: {
+      p0123456789ab: {
+        source: { kind: 'github', url: 'https://github.com/example/notes' },
+        dir: 'v-0123456789ab',
+        installedAt: 1,
+        updatedAt: 1,
+        contents: { name: 'notes', permissions: [] },
+        held: {
+          version: '2.0.0',
+          revision: 'rev-2',
+          foundAt: 2,
+          script: false,
+          permissions: [],
+          servers: [server],
+        },
+      },
+    },
+  })
+  if (typeof parsed === 'string') throw new Error(parsed)
+  expect(parsed.plugins.p0123456789ab!.held?.servers).toEqual([server])
+})
+
 describe('the stored Bot channels', () => {
   it('keep every language of their connection fields when read back (#10658)', () => {
     const botChannels = parseBotChannels(

@@ -1,6 +1,8 @@
 import { formattedPlanPercent, usageLimitsBalanceOnly, usageLimitsGroups, usageLimitsHeading, usageLimitsScope,
   usageLimitsSpendable, usageLimitsWide } from '../state/UsageLimitsModel';
+import type { UsageExternalCard, UsageLimitsWindow } from '../state/UsageLimitsModel';
 import type { PlanLimitDisplayMode, UsageLimitsAgent, UsageLimitsBalance, UsageLimitsCard, UsageLimitsCardWindow, UsageLimitsGroup } from '../state/UsageLimitsModel';
+import { externalQuotaNote, externalWindowValue, usageLimitsWindowName } from '../state/UsageLimitsFormat';
 import { usageLimitsBalanceExpiry, usageLimitsBalanceLabel, usageLimitsBalanceSummary, usageLimitsBalanceTotals, usageLimitsClock,
   usageLimitsDuration, usageLimitsHasBalanceExpiry, usageLimitsMoney, usageLimitsResetError,
   usageLimitsResetShort, usageLimitsShortName, usageLimitsText } from '../state/UsageLimitsFormat';
@@ -10,10 +12,21 @@ import { AgentBubble } from './AgentMark';
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
 import { UsageLimitsRings } from './UsageLimitsRings';
+import { UsageSubscriptionRow } from './UsageSubscriptionRow';
+import type { UsageLimitsPhase } from '../state/UsageLimitsFeed';
+import { subscriptionRisk } from '../state/UsageSubscriptions';
+import { subscriptionSummary } from '../state/UsageSubscriptionText';
 
 @Component
 export struct UsageLimitsSection {
-  @Prop cards: UsageLimitsCard[] = [];
+  @Prop external: UsageExternalCard[] = [];
+  @Prop @Watch('updateRows') cards: UsageLimitsCard[] = [];
+  @Prop subscriptionDates: boolean = false;
+  @Prop phase: UsageLimitsPhase = 'empty';
+  @Prop failedHosts: string[] = [];
+  @Prop busy: boolean = false;
+  @State private revision: number = 0;
+  onRetry: () => void = () => {};
   @Prop unreported: UsageLimitsAgent[] = [];
   @Prop now: number = Date.now();
   @Prop palette: ThemePalette;
@@ -24,6 +37,79 @@ export struct UsageLimitsSection {
   onDisplayModeChange: (mode: PlanLimitDisplayMode) => void = () => {};
   onOpenCard: (card: UsageLimitsCard) => void = () => {};
   onSpendReset: (card: UsageLimitsCard) => void = () => {};
+
+  private updateRows(): void {
+    // Rebind the row and tap target without putting account data in the rendering key.
+    if (this.subscriptionDates) this.revision++;
+  }
+
+  private priority(card: UsageLimitsCard): number {
+    const risk = subscriptionRisk(card, this.now);
+    if (risk === 'stopped') return 0;
+    if (risk === 'login') return 1;
+    if (risk === 'soon') return 2;
+    return card.limits.some(limit => (limit.state === 'reached' || (limit.usedPercent ?? 0) >= 100) &&
+      (limit.resetsAt == null || limit.resetsAt > this.now)) ? 3 : 4;
+  }
+
+  private rows(attention: boolean): UsageLimitsCard[] {
+    return this.cards.filter(card => (this.priority(card) < 3) === attention)
+      .sort((a, b) => this.priority(a) - this.priority(b));
+  }
+
+  private summary(): string {
+    return subscriptionSummary(this.cards, this.now, this.language);
+  }
+
+  @Builder
+  private Group(attention: boolean) {
+    if (this.rows(attention).length > 0) {
+      if (this.summary()) {
+        Text((attention ? usageLimitsText(this.language, 'Needs your attention', '要你处理') :
+          usageLimitsText(this.language, 'Other accounts', '其余')) + '  ' + this.rows(attention).length)
+          .fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink2).margin({ top: 6, left: 4 });
+      }
+      Column() {
+        ForEach(this.rows(attention), (card: UsageLimitsCard, index: number) => {
+          if (index > 0) {
+            Divider().color(this.palette.lineSubtle);
+          }
+          UsageSubscriptionRow({ card: card, heading: usageLimitsHeading(card, this.cards), now: this.now,
+            palette: this.palette, language: this.language, textSizeIndex: this.textSizeIndex, isDark: this.isDark,
+            displayMode: this.displayMode, onOpen: () => this.onOpenCard(card) });
+        }, (_card: UsageLimitsCard, index: number): string => `${this.revision}/${index}`);
+      }.width('100%').backgroundColor(this.palette.card).borderRadius(18).clip(true)
+        .border({ width: 1, color: this.palette.lineSubtle });
+    }
+  }
+
+  @Builder
+  private SubscriptionList() {
+    if (this.phase === 'reading' || (this.busy && this.cards.length === 0)) {
+      Text(usageLimitsText(this.language, 'Reading…', '正在读取…'))
+        .fontSize(scaledFont(14, this.textSizeIndex)).fontColor(this.palette.ink2);
+    } else if (this.phase === 'failed') {
+      Row({ space: 8 }) {
+        Text(this.failedHosts.join(' · ') + ' · ' + usageLimitsText(this.language,
+          'Couldn’t read plan usage.', '无法读取套餐限额。'))
+          .fontSize(scaledFont(14, this.textSizeIndex)).fontColor(this.palette.dangerStrong).layoutWeight(1);
+        Button(usageLimitsText(this.language, 'Try again', '重试')).fontSize(scaledFont(14, this.textSizeIndex))
+          .fontColor(this.palette.control).backgroundColor(this.palette.subtle).enabled(!this.busy)
+          .onClick((): void => this.onRetry());
+      }.width('100%');
+    } else if (this.phase === 'offline') {
+      Text(usageLimitsText(this.language, 'No computers online.', '电脑已离线。'))
+        .fontSize(scaledFont(14, this.textSizeIndex)).fontColor(this.palette.ink2);
+    }
+    this.Group(true);
+    this.Group(false);
+    if (this.cards.some(card => card.subscription?.date?.source === 'estimated')) {
+      Text(usageLimitsText(this.language,
+        'Approximate dates are based on the start date. Check the provider’s website. Tap an account to edit.',
+        '写「约」的日期是按开通日推算的，实际以官网为准。点开账号可以改。'))
+        .fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink3);
+    }
+  }
 
   private cardRows(): UsageLimitsCard[][] {
     const wide = this.cards.filter(card => usageLimitsWide(card, this.now));
@@ -52,13 +138,21 @@ export struct UsageLimitsSection {
 
   build() {
     Column({ space: 9 }) {
+      if (this.subscriptionDates && this.summary()) {
+        Column({ space: 4 }) {
+          Text(this.summary().split('\n')[0]).fontSize(scaledFont(16, this.textSizeIndex)).fontWeight(FontWeight.Medium)
+            .fontColor(this.cards.some(card => card.subscription?.stoppedAt !== undefined) ?
+              this.palette.dangerStrong : this.palette.att);
+          Text(this.summary().split('\n')[1]).fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink2);
+        }.alignItems(HorizontalAlign.Start).padding({ left: 4, bottom: 5 }).accessibilityGroup(true);
+      }
       Row({ space: 8 }) {
         Column({ space: 1 }) {
           Row({ space: 6 }) {
             Text(usageLimitsText(this.language, 'Plan limits', '套餐限额'))
               .fontSize(scaledFont(13, this.textSizeIndex)).fontWeight(FontWeight.Medium).fontColor(this.palette.ink3);
-            if (this.cards.length > 0) {
-              Text(`${this.cards.length}`).fontSize(scaledFont(12, this.textSizeIndex)).fontColor(this.palette.ink3);
+            if (this.cards.length + this.external.length > 0) {
+              Text(`${this.cards.length + this.external.length}`).fontSize(scaledFont(12, this.textSizeIndex)).fontColor(this.palette.ink3);
             }
           }
           if (this.readLine().length > 0) {
@@ -68,7 +162,7 @@ export struct UsageLimitsSection {
         }
         .alignItems(HorizontalAlign.Start)
         .layoutWeight(1);
-        if (this.cards.length > 0) {
+        if (this.cards.length + this.external.length > 0) {
           Row({ space: 2 }) {
             Button(usageLimitsText(this.language, 'Used', '已用'), { type: ButtonType.Normal })
               .fontSize(scaledFont(12, this.textSizeIndex))
@@ -94,7 +188,9 @@ export struct UsageLimitsSection {
           .backgroundColor(this.palette.subtle);
         }
       }.width('100%').alignItems(VerticalAlign.Center).padding({ left: 4 });
-      if (this.cards.length === 0) {
+      if (this.subscriptionDates && (this.phase !== 'empty' || this.cards.length > 0 || this.busy)) {
+        this.SubscriptionList();
+      } else if (this.cards.length + this.external.length === 0) {
         Text(usageLimitsText(this.language,
           'No agent has reported plan limits yet. Accounts signed in with a Claude or ChatGPT subscription show here.',
           '还没有智能体报告计划额度。使用 Claude 或 ChatGPT 订阅登录的账号会显示在这里。'))
@@ -115,6 +211,10 @@ export struct UsageLimitsSection {
           }.width('100%').alignItems(VerticalAlign.Top);
         }, (row: UsageLimitsCard[]): string => row.map(card => card.key).join('\u0000'));
       }
+      ForEach(this.external, (card: UsageExternalCard) => {
+        ExternalQuotaCardView({ card, cards: this.external, now: this.now, palette: this.palette,
+          language: this.language, textSizeIndex: this.textSizeIndex, displayMode: this.displayMode })
+      }, (card: UsageExternalCard): string => card.key)
       if (this.unreported.length > 0) {
         Text(this.unreportedLine()).fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink3)
           .padding({ left: 4, right: 4, top: 4 });
@@ -360,5 +460,63 @@ struct UsageLimitsCardView {
       }
     }.width('100%').borderRadius(18).clip(true).backgroundColor(this.palette.card)
       .border({ width: 1, color: this.palette.lineSubtle });
+  }
+}
+
+@Component
+struct ExternalQuotaCardView {
+  @Prop card: UsageExternalCard;
+  @Prop @Watch('updateCard') cards: UsageExternalCard[] = [];
+  @Prop palette: ThemePalette;
+  @Prop now: number;
+  @Prop language: string;
+  @Prop textSizeIndex: number;
+  @Prop displayMode: PlanLimitDisplayMode;
+
+  private updateCard(): void {
+    const current = this.cards.find(item => item.key === this.card.key);
+    if (current) this.card = current;
+  }
+
+  private title(): string {
+    const pool = this.card.pooled;
+    const count = pool === null ? '' : usageLimitsText(this.language, ' · ' + pool + ' accounts', ' · ' + pool + ' 个账号');
+    return this.card.title + (this.card.tier ? ' · ' + this.card.tier : '') + count +
+      (this.card.twin ? ' · ' + this.card.hostName : '');
+  }
+
+  private windowLine(item: UsageLimitsWindow): string {
+    const name = usageLimitsWindowName(item, this.language);
+    if (item.resetsAt == null) return name;
+    return name + ' · ' + (item.resetsAt <= this.now ? usageLimitsText(this.language, 'Expired', '已过期') :
+      usageLimitsResetShort(item.resetsAt, this.now, this.language));
+  }
+
+  build() {
+    Column({ space: 7 }) {
+      Text(this.title()).fontSize(scaledFont(14, this.textSizeIndex)).fontWeight(FontWeight.Medium)
+        .fontColor(this.palette.ink).width('100%')
+      if (this.card.sourceTitle !== this.card.title) {
+        Text(this.card.sourceTitle).fontSize(scaledFont(12, this.textSizeIndex)).fontColor(this.palette.ink3)
+      }
+      ForEach(this.card.limits, (item: UsageLimitsWindow) => {
+        Row({ space: 8 }) {
+          Text(this.windowLine(item)).fontSize(scaledFont(13, this.textSizeIndex))
+            .fontColor(this.palette.ink2).layoutWeight(1)
+          Text(externalWindowValue(item, this.displayMode)).fontSize(scaledFont(14, this.textSizeIndex))
+            .fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.ink)
+        }.width('100%')
+      })
+      ForEach(this.card.balances, (balance: UsageLimitsBalance) => {
+        Text((balance.label ? usageLimitsBalanceLabel(balance.label, this.language) + ' · ' : '') +
+          usageLimitsBalanceSummary(balance, this.now, this.language))
+          .fontSize(scaledFont(14, this.textSizeIndex)).fontColor(this.palette.ink).width('100%')
+      })
+      if (externalQuotaNote(this.card, this.now, this.language)) {
+        Text(externalQuotaNote(this.card, this.now, this.language))
+          .fontSize(scaledFont(12, this.textSizeIndex)).fontColor(this.palette.ink3).width('100%')
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start).padding(12).borderRadius(18)
+      .backgroundColor(this.palette.card).border({ width: 1, color: this.palette.lineSubtle })
   }
 }

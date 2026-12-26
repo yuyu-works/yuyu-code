@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { markHidden } from '@shared/hidden-text'
 import { emitAppEvent } from '@renderer/app/events'
 import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
+import { useProjectConfigDismissed } from '@renderer/stores/project-config-events'
 import { allowProjectConfig } from '../allow-project-config'
 
 /** Says so on a request, with the way to the folder's card, or to take back the no. */
@@ -19,15 +20,22 @@ export function UntrustedFolderNote({
 }) {
   const { t } = useTranslation('session')
   const kept = useKeptPage(sessionId)
+  const dismissed = useProjectConfigDismissed(sessionId)
   const [busy, setBusy] = useState(false)
   if (servers?.length) {
+    const names = servers.slice(0, 3).map(markHidden).join(', ')
+    const list =
+      servers.length > 3
+        ? t('permission.untrusted.serverCount', { names, total: servers.length })
+        : names
     return (
       <p className="ks-permission__note">
-        {t('permission.untrusted.servers', {
-          agent: agentName,
-          servers: servers.map(markHidden).join(', '),
-          action: t('projectMcp.skippedBanner.allowReload'),
-        })}
+        {t('permission.untrusted.servers', { agent: agentName, servers: list })}
+        {!dismissed &&
+          ' ' +
+            t('permission.untrusted.banner', {
+              action: t('projectMcp.skippedBanner.allowReload'),
+            })}
       </p>
     )
   }

@@ -18,7 +18,11 @@ import {
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
-import { botTargetAccessGrantDisplay, grantLevelRank } from '@shared/bot-grants'
+import {
+  botTargetAccessGrantDisplay,
+  botTargetAccessReceipt,
+  grantLevelRank,
+} from '@shared/bot-grants'
 import {
   BOT_GRANT_LEVELS,
   normalizeBotProjectPath,
@@ -208,6 +212,7 @@ function BotTargetAccessCard({
       host('sessions.answerBotTargetAccess', {
         sessionId,
         entryId: entry.id,
+        ...(entry.grantRevision !== undefined ? { grantRevision: entry.grantRevision } : {}),
         decision,
         ...(decision === 'decline'
           ? {}
@@ -243,7 +248,7 @@ function BotTargetAccessCard({
           selected: selectedPaths.length,
           total: entry.availableProjects.length,
         })} · ${hostName}`
-    : levels.length > 1
+    : levels.length > 1 || (registerOnly && unchecked)
       ? place
       : `${place} · ${effectiveLevelWord}`
   const actionForLevel = (scope: 'project' | 'folder' | 'host', lvl: BotGrantLevel): string => {
@@ -668,9 +673,9 @@ function BotTargetAccessCard({
 }
 
 function BotTargetAccessLine({ entry, className }: { entry: Entry; className?: string }) {
-  const { t } = useTranslation('bots')
+  const { t } = useTranslation(['bots', 'yuyu'])
   const botHome = useBotsStore((s) => s.homes[entry.botId] ?? null) ?? botHost(entry.botId)
-  const hostName = useResolvedHostLabel(entry.hostId, entry.hostName, botHome)
+  const hostName = markHidden(useResolvedHostLabel(entry.hostId, entry.hostName, botHome))
   const outcome = entry.outcome!
 
   if (outcome.decision === 'allow_once' || outcome.decision === 'allow_permanent') {
@@ -690,7 +695,10 @@ function BotTargetAccessLine({ entry, className }: { entry: Entry; className?: s
               )
             })
             .join(', ')
-    const level = t(`grants.levels.${outcome.level ?? entry.level ?? 'read'}`)
+    const receipt = botTargetAccessReceipt(entry, outcome)
+    const level = receipt.level
+      ? t(`grants.levels.${receipt.level}`)
+      : t('yuyu:botGrantLevelUnknown')
     return (
       <div data-entry-id={entry.id} className={cn('ks-settings-line', className)}>
         <HugeiconsIcon
@@ -709,9 +717,9 @@ function BotTargetAccessLine({ entry, className }: { entry: Entry; className?: s
               outcome.decision === 'allow_permanent'
                 ? outcome.unregisteredProjects
                   ? 'targetAccess.unregisteredLine'
-                  : outcome.promotedProject
+                  : receipt.registered
                     ? 'targetAccess.promotedLine'
-                    : !entry.requestedFolder && entry.existingFolderGrantLevel
+                    : receipt.migrated
                       ? 'targetAccess.migratedLine'
                       : 'targetAccess.addedLine'
                 : 'targetAccess.onceLine'
