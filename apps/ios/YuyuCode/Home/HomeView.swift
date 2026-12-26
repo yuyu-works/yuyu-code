@@ -11,6 +11,8 @@ struct HomeView: View {
   @AppStorage(HomeDisplayStorageKeys.listMax) private var maximum = HomeListPlan.defaultMax
   @AppStorage(HomeDisplayStorageKeys.listShort) private var short = HomeListPlan.defaultShort
   @State private var runs = RunLines()
+  @State private var motion = HomeFoldMotion()
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var chatActions = BotChatActions()
   @State private var showingChats: HostBot?
   @State private var workID: String?
@@ -52,7 +54,11 @@ struct HomeView: View {
       } else if app.hosts.isEmpty {
         HomeNoComputer()
       } else {
-        list(content, open: open)
+        ScrollViewReader { proxy in
+          list(content, open: open)
+            .onAppear { motion.proxy = proxy }
+            .onDisappear { motion.proxy = nil }
+        }
       }
     }
     .fadesInAfterSwitch()
@@ -281,7 +287,7 @@ struct HomeView: View {
         HomeComputerHeader(
           host: group.host, folded: !unfolded, first: first, waiting: group.waiting, running: group.running
         ) {
-          withAnimation(.snappy(duration: 0.22)) { app.folds.set(key: key, open: !unfolded) }
+          fold(key, open: !unfolded)
         }
         .background {
           HomeComputerDrag(
@@ -368,6 +374,7 @@ struct HomeView: View {
         withAnimation(.snappy(duration: 0.2)) { botOrder = next }
         HomeBotOrder.send(next, shown: bots)
       }
+      .homeHeading(key, motion: motion)
       .plainRow()
       if open {
         HomeBotChats(
@@ -383,8 +390,10 @@ struct HomeView: View {
     }
   }
 
-  private func fold(_ key: String, open: Bool, shortened: Bool = false) {
-    withAnimation(.snappy) { app.folds.set(key: key, open: open, shortened: shortened) }
+  private func fold(_ key: String, open: Bool, shortened: Bool? = nil) {
+    motion.change(heading: shortened == nil ? nil : key, reduceMotion: reduceMotion) {
+      app.folds.set(key: key, open: open, shortened: shortened ?? false)
+    }
   }
 
   @ViewBuilder private func projects(_ items: [HomeProject], open: [String: Bool], across: Bool) -> some View {
@@ -400,6 +409,7 @@ struct HomeView: View {
       .homeDrag(id: item.id, dragging: $dragging, enabled: movable(item, across: across)) { source in
         reorder(source, to: item, among: items, across: across)
       }
+      .homeHeading(item.foldKey, motion: motion)
       .plainRow()
       if unfolded {
         let shortened = app.folds.isShortened(key: item.foldKey)
@@ -408,9 +418,12 @@ struct HomeView: View {
           if row.botId == nil {
             ForEach(row.nodes) { node in
               HomeNodeRow(node: node, run: node.session.flatMap { runs.line(item.host, $0) }, selected: isOpen(node))
+                .transition(.identity)
             }
           } else {
-            HomeBotWorkRow(row: row, selected: row.nodes.contains(where: isOpen)) { workID = row.id }.plainRow()
+            HomeBotWorkRow(row: row, selected: row.nodes.contains(where: isOpen)) { workID = row.id }.transition(
+              .identity
+            ).plainRow()
           }
         }
         if let preview = item.preview {

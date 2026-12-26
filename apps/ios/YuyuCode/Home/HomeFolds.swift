@@ -12,10 +12,12 @@ final class HomeFolds {
 
   /// The choices, the latest last.
   private var choices: [Choice] {
-    didSet { index = Self.index(choices) }
+    didSet { rebuildIndex() }
   }
   /// Each parent's choice by its key, which Home asks for every node on every draw.
   @ObservationIgnored private var index: [String: Bool] = [:]
+
+  @ObservationIgnored private var shortenedKeys = Set<String>()
 
   private struct Choice: Codable {
     var key: String
@@ -27,11 +29,12 @@ final class HomeFolds {
   init() {
     let saved = UserDefaults.standard.data(forKey: Self.key)
     choices = saved.flatMap { try? JSONDecoder().decode([Choice].self, from: $0) } ?? []
-    index = Self.index(choices)
+    rebuildIndex()
   }
 
-  private static func index(_ choices: [Choice]) -> [String: Bool] {
-    Dictionary(choices.map { ($0.key, $0.open) }) { _, latest in latest }
+  private func rebuildIndex() {
+    index = Dictionary(choices.map { ($0.key, $0.open) }) { _, latest in latest }
+    shortenedKeys = Set(choices.compactMap { $0.shortened == true ? $0.key : nil })
   }
 
   func isOpen(_ node: HomeNode) -> Bool {
@@ -57,23 +60,25 @@ final class HomeFolds {
   }
 
   func isShortened(key: String) -> Bool {
-    choices.last { $0.key == key }?.shortened == true
+    _ = choices.count
+    return shortenedKeys.contains(key)
   }
 
   /// Persists the user's fold choice for a parent identified by `key`.
   func set(key: String, open: Bool, shortened: Bool = false) {
-    choices.removeAll { $0.key == key }
-    choices.append(Choice(key: key, open: open, shortened: open && shortened))
-    if choices.count > Self.kept { choices.removeFirst(choices.count - Self.kept) }
-    if let data = try? JSONEncoder().encode(choices) { UserDefaults.standard.set(data, forKey: Self.key) }
+    save([Choice(key: key, open: open, shortened: open && shortened)])
   }
 
   /// 批量持久化多个父节点的折叠状态，避免一键折叠/展开全部时重复编码和多次刷新。
   func setMany(_ updates: [(key: String, open: Bool)]) {
+    save(updates.map { Choice(key: $0.key, open: $0.open) })
+  }
+
+  private func save(_ updates: [Choice]) {
     guard !updates.isEmpty else { return }
     let keys = Set(updates.map(\.key))
     var next = choices.filter { !keys.contains($0.key) }
-    next.append(contentsOf: updates.map { Choice(key: $0.key, open: $0.open) })
+    next.append(contentsOf: updates)
     if next.count > Self.kept { next.removeFirst(next.count - Self.kept) }
     choices = next
     if let data = try? JSONEncoder().encode(choices) { UserDefaults.standard.set(data, forKey: Self.key) }
