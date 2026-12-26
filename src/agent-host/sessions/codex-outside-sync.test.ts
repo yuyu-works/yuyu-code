@@ -534,6 +534,24 @@ describe('manual history reload', () => {
     expect((await sessions.open(id)).entries).toEqual([...prefix, ...first, ...saved.slice(3)])
   })
 
+  it('keeps the prefix when Claude only returns messages after compaction', async () => {
+    const prefix = makeTurnEntries(1, 'Earlier', 'One')
+    const next: ThreadEntry = {
+      kind: 'user',
+      id: 'm:u2',
+      agentRef: 'u2',
+      content: [{ type: 'text', text: 'Continue' }],
+    }
+    const last = makeTurnEntries(2, 'Continue', 'Two')[1]!
+    const { id, sessions } = await cached('claude-code', [...prefix, next], async (target) => {
+      for (const entry of [next, last]) {
+        target.apply({ patches: [{ op: 'entry.add', entry }], effects: [] })
+      }
+    })
+    await sessions.rereadHistory(id)
+    expect((await sessions.open(id)).entries).toEqual([...prefix, next, last])
+  })
+
   it('rejects an outside writer and a paused queue before reading', async () => {
     const read = vi.fn(async () => {})
     const { id, sessions, file, outside, options } = await cached(
@@ -551,6 +569,30 @@ describe('manual history reload', () => {
     await restored.load()
     await expect(restored.rereadHistory(id)).rejects.toMatchObject({ code: 'busy' })
     expect(read).not.toHaveBeenCalled()
+  })
+
+  it('discards a staged replay if the native writer advances during the read', async () => {
+    const saved = makeTurnEntries(1, 'First', 'One')
+    const gate = deferred<void>()
+    const reading = deferred<void>()
+    const { id, sessions, threads, outside } = await cached('codex', saved, async (target) => {
+      for (const entry of makeTurnEntries(2, 'Second', 'Two')) {
+        target.apply({ patches: [{ op: 'entry.add', entry }], effects: [] })
+      }
+      reading.resolve()
+      await gate.promise
+    })
+    const reload = sessions.rereadHistory(id)
+    try {
+      await Promise.race([reading.promise, reload])
+      expect((await sessions.open(id)).entries).toEqual(saved)
+      await expect(sessions.rereadHistory(id)).rejects.toMatchObject({ code: 'busy' })
+      outside.tail = async () => ({ outside: true, uuid: 'advanced' })
+    } finally {
+      gate.resolve()
+    }
+    await expect(reload).rejects.toMatchObject({ code: 'busy' })
+    expect(threads.stored.get(id)?.entries.map(({ entry }) => entry)).toEqual(saved)
   })
 })
 

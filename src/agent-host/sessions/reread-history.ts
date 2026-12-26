@@ -113,14 +113,11 @@ export async function rereadHistory(
     check()
     if (connection.isClosed || agents.runtime(agentId)?.connection !== connection) throw busy()
     const native = threadEntries(thread)
-    if (!native.some((entry) => entry.kind === 'user' || entry.kind === 'agent')) {
-      throw unavailable()
-    }
-    const entries = withLocalHistory(live, native, origins)
+    const entries = withLocalHistory(live, native, origins, images)
     if (!(await host.replace(entries, images))) {
       throw new HostError('unavailable', t('session.reloadSaveFailed'))
     }
-    if (tail?.outside) record.outsideTail = tail.uuid
+    if (tail) record.outsideTail = tail.uuid
   } catch (error) {
     if (error instanceof HostError) throw error
     if (error instanceof Error && error.message === t('codex.heldElsewhere')) throw held()
@@ -139,6 +136,7 @@ function withLocalHistory(
   live: Live,
   native: ThreadEntry[],
   origins: readonly StoredOrigin[],
+  images: Image[],
 ): ThreadEntry[] {
   const saved = threadEntries(live.thread)
   const boundary = carriedBoundaryIndex(live.thread, live.record)
@@ -146,7 +144,21 @@ function withLocalHistory(
   const earlier = new Set(prefix.map((entry) => entry.id))
   // Returning to a previous agent can bring back its earlier part of the conversation too.
   const replay = native.slice(native.findLastIndex((entry) => earlier.has(entry.id)) + 1)
-  if (replay.length === 0) throw unavailable()
+  if (!replay.some((entry) => entry.kind === 'user' || entry.kind === 'agent')) {
+    throw unavailable()
+  }
+  // The Claude SDK can return only the suffix following a compaction.
+  const first = replay[0]!
+  if (first.kind === 'user' && first.agentRef) {
+    const start = saved.findIndex(
+      (entry) =>
+        entry.kind === 'user' &&
+        (entry.id === first.id || (entry.agentRef && entry.agentRef === first.agentRef)),
+    )
+    if (start > prefix.length) {
+      for (const entry of saved.slice(prefix.length, start)) prefix.push(entry)
+    }
+  }
   const index = new Map<string, number>()
   const messages = new Map<string, number[]>()
   for (let i = replay.length - 1; i >= 0; i--) {
@@ -161,12 +173,16 @@ function withLocalHistory(
 
   // Keep the positions of cards relative to matched messages even if entire turns were missing.
   const after = new Map<number, ThreadEntry[]>()
+  const localIds = new Map<string, string>()
   let cursor = -1
+  const keep = (entry: ThreadEntry): void => {
+    const group = after.get(cursor) ?? []
+    group.push(entry)
+    after.set(cursor, group)
+  }
   for (const old of saved.slice(prefix.length)) {
     if (isOwn(old) || old.kind === 'subagent' || old.kind === 'session_message') {
-      const group = after.get(cursor) ?? []
-      group.push(old)
-      after.set(cursor, group)
+      if (!index.has(old.id)) keep(old)
       continue
     }
     let pos = index.get(old.id)
@@ -185,9 +201,7 @@ function withLocalHistory(
         (old.kind === 'user' && old.content.some((part) => part.type === 'ref')) ||
         (old.kind === 'agent' && old.attachments.length)
       ) {
-        const group = after.get(cursor) ?? []
-        group.push(old)
-        after.set(cursor, group)
+        keep(old)
       }
       continue
     }
@@ -195,13 +209,14 @@ function withLocalHistory(
     const entry = replay[pos]!
     if (old.kind === 'user' && entry.kind === 'user') {
       // Retain local attachment references, original prompt ids and message provenance.
-      replay[pos] = old.content.some((part) => part.type === 'ref')
-        ? old
-        : { ...old, content: entry.content }
+      const content = old.content.some((part) => part.type === 'ref') ? old.content : entry.content
+      replay[pos] = { ...old, content, ...(entry.agentRef ? { agentRef: entry.agentRef } : {}) }
+      if (old.id !== entry.id) localIds.set(entry.id, old.id)
     } else if (old.kind === 'agent' && entry.kind === 'agent' && old.attachments.length) {
       replay[pos] = { ...entry, attachments: old.attachments }
     }
   }
+  for (const image of images) image.entryId = localIds.get(image.entryId) ?? image.entryId
   const restored = restoredOrigins(replay, origins)
   const entries = prefix.concat(after.get(-1) ?? [])
   for (const [pos, entry] of replay.entries()) {
