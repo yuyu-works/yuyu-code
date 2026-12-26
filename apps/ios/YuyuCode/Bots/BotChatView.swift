@@ -229,7 +229,7 @@ struct BotChatView: View {
     !dockWaitingWorkItems.isEmpty && !messageInstead
   }
 
-  var body: some View {
+  private var page: some View {
     Group {
       if let bot {
         let headerCtx = makeHeaderContext(bot: bot)
@@ -324,93 +324,101 @@ struct BotChatView: View {
       if firstDraftTarget == target { firstDraftTarget = nil }
       switchToChat(bot?.defaultChat?.id ?? "main")
     }
-    .task(id: asks.key(askSources)) {
-      await asks.refresh(askSources)
-    }
-    .onAppear {
-      if firstDraftTarget == nil { restoreFirstDraft(for: currentFirstMessageTarget) }
-      takeSharedDrafts()
-      if let draftQuote, !didApplyQuote, resolvedSessionId == nil {
-        firstDraft = firstDraft.isEmpty ? draftQuote : "\(draftQuote)\n\n\(firstDraft)"
-        let endOffset = (draftQuote as NSString).length
-        firstCaret = endOffset
-        firstMoveCaret = endOffset
-        didApplyQuote = true
-        firstFocused = true
+  }
+
+  private var trackedPage: some View {
+    page
+      .task(id: asks.key(askSources)) {
+        await asks.refresh(askSources)
       }
-    }
-    .onChange(of: app.pendingBotDrafts) { takeSharedDrafts() }
-    .onChange(of: app.lock.canProcessShares) { takeSharedDrafts() }
-    .onChange(of: host.id, initial: true) { oldId, newId in
-      if oldId != newId {
+      .onAppear {
+        if firstDraftTarget == nil { restoreFirstDraft(for: currentFirstMessageTarget) }
+        takeSharedDrafts()
+        if let draftQuote, !didApplyQuote, resolvedSessionId == nil {
+          firstDraft = firstDraft.isEmpty ? draftQuote : "\(draftQuote)\n\n\(firstDraft)"
+          let endOffset = (draftQuote as NSString).length
+          firstCaret = endOffset
+          firstMoveCaret = endOffset
+          didApplyQuote = true
+          firstFocused = true
+        }
+      }
+      .onChange(of: app.pendingBotDrafts) { takeSharedDrafts() }
+      .onChange(of: app.lock.canProcessShares) { takeSharedDrafts() }
+      .onChange(of: host.id, initial: true) { oldId, newId in
+        if oldId != newId {
+          switchToChat(chatId)
+        }
+      }
+      .trackBotChatFindLifecycle(host: host, sessionId: resolvedSessionId)
+      .onChange(of: resolvedSessionId, initial: true) { _, sid in
+        if let sid, !sid.isEmpty {
+          if bot?.chat(id: currentChatId)?.sessionId?.isEmpty == false {
+            seenPopulatedChatId = currentChatId
+          }
+          applyRevealIfNeeded(sessionId: sid)
+        } else if firstDraftTarget == nil {
+          restoreFirstDraft(for: currentFirstMessageTarget)
+        }
+      }
+      .trackBotVisibility(host: host, botId: botId, chatSessionId: resolvedSessionId)
+  }
+
+  var body: some View {
+    trackedPage
+      .onChange(of: dockWaitingWorkItems.map(\.id)) { old, new in
+        if new.contains(where: { !old.contains($0) }) || new.isEmpty {
+          messageInstead = false
+        }
+      }
+      .onChange(of: host.state.isConnected) { _, isConnected in
+        if !isConnected { choosingFirstModel = false }
+      }
+      .onChange(of: shouldShowApprovalDock) { _, shown in
+        if shown { choosingFirstModel = false }
+      }
+      .onChange(of: botId) {
         switchToChat(chatId)
       }
-    }
-    .trackBotChatFindLifecycle(host: host, sessionId: resolvedSessionId)
-    .onChange(of: resolvedSessionId, initial: true) { _, sid in
-      if let sid, !sid.isEmpty {
-        if bot?.chat(id: currentChatId)?.sessionId?.isEmpty == false {
-          seenPopulatedChatId = currentChatId
+      .onChange(of: chatId) { previous, next in
+        // A Bot route follows the main chat. Changing that chat from Home must not take
+        // the other column away from a different conversation picked in the switcher.
+        if currentChatId != previous, app.paths[.home]?.last == .bot(BotRef(hostId: host.id, botId: botId)) {
+          return
         }
-        applyRevealIfNeeded(sessionId: sid)
-      } else if firstDraftTarget == nil {
-        restoreFirstDraft(for: currentFirstMessageTarget)
+        if currentChatId != next { switchToChat(next) }
       }
-    }
-    .trackBotVisibility(host: host, botId: botId, chatSessionId: resolvedSessionId)
-    .onChange(of: dockWaitingWorkItems.map(\.id)) { old, new in
-      if new.contains(where: { !old.contains($0) }) || new.isEmpty {
-        messageInstead = false
+      .onChange(of: currentFirstMessageTarget) { _, next in
+        firstSendState.syncTarget(to: next)
+        if resolvedSessionId != nil || firstDraftTarget == nil || host.removingEmptyMainChats.contains(botId) {
+          restoreFirstDraft(for: next)
+        } else {
+          moveFirstDraft(to: next)
+        }
+        takeSharedDrafts()
       }
-    }
-    .onChange(of: host.state.isConnected) { _, isConnected in
-      if !isConnected { choosingFirstModel = false }
-    }
-    .onChange(of: shouldShowApprovalDock) { _, shown in
-      if shown { choosingFirstModel = false }
-    }
-    .onChange(of: botId) {
-      switchToChat(chatId)
-    }
-    .onChange(of: chatId) { previous, next in
-      // A Bot route follows the main chat. Changing that chat from Home must not take
-      // the other column away from a different conversation picked in the switcher.
-      if currentChatId != previous, app.paths[.home]?.last == .bot(BotRef(hostId: host.id, botId: botId)) {
-        return
+      .modifier(FirstDraftKeeper(text: firstDraft, attachments: activeFirstAttachments, keep: keepFirstDraft))
+      .task(id: FirstSendCheck(pending: firstPending, connected: host.state.isConnected)) {
+        await checkFirstSend()
       }
-      if currentChatId != next { switchToChat(next) }
-    }
-    .onChange(of: currentFirstMessageTarget) { _, next in
-      firstSendState.syncTarget(to: next)
-      if resolvedSessionId != nil || firstDraftTarget == nil || host.removingEmptyMainChats.contains(botId) {
-        restoreFirstDraft(for: next)
-      } else {
-        moveFirstDraft(to: next)
+      .task(id: FirstSendCheck(pending: starterPending, connected: host.state.isConnected)) {
+        guard let pending = starterPending, pending.unsure else { return }
+        let arrived = await pending.confirm(
+          with: host.client, isCurrent: { starterPending?.requestId == pending.requestId })
+        if arrived { starterPending = nil }
       }
-      takeSharedDrafts()
-    }
-    .modifier(FirstDraftKeeper(text: firstDraft, attachments: activeFirstAttachments, keep: keepFirstDraft))
-    .task(id: FirstSendCheck(pending: firstPending, connected: host.state.isConnected)) {
-      await checkFirstSend()
-    }
-    .task(id: FirstSendCheck(pending: starterPending, connected: host.state.isConnected)) {
-      guard let pending = starterPending, pending.unsure else { return }
-      let arrived = await pending.confirm(
-        with: host.client, isCurrent: { starterPending?.requestId == pending.requestId })
-      if arrived { starterPending = nil }
-    }
-    .attachmentPickers(
-      activeFirstAttachments, photos: $firstChoosingPhotos, camera: $firstTakingPhoto, files: $firstChoosingFiles
-    )
-    .onChange(of: firstChoosingPhotos) { wasOpen, open in
-      if wasOpen && !open { firstKeyboard.scheduleReconcileAfterModalDismiss() }
-    }
-    .onChange(of: firstTakingPhoto) { wasOpen, open in
-      if wasOpen && !open { firstKeyboard.scheduleReconcileAfterModalDismiss() }
-    }
-    .onChange(of: firstChoosingFiles) { wasOpen, open in
-      if wasOpen && !open { firstKeyboard.scheduleReconcileAfterModalDismiss() }
-    }
+      .attachmentPickers(
+        activeFirstAttachments, photos: $firstChoosingPhotos, camera: $firstTakingPhoto, files: $firstChoosingFiles
+      )
+      .onChange(of: firstChoosingPhotos) { wasOpen, open in
+        if wasOpen && !open { firstKeyboard.scheduleReconcileAfterModalDismiss() }
+      }
+      .onChange(of: firstTakingPhoto) { wasOpen, open in
+        if wasOpen && !open { firstKeyboard.scheduleReconcileAfterModalDismiss() }
+      }
+      .onChange(of: firstChoosingFiles) { wasOpen, open in
+        if wasOpen && !open { firstKeyboard.scheduleReconcileAfterModalDismiss() }
+      }
   }
 
   /// The same transition runs when a live chat gets a session and when it first opens with one.
