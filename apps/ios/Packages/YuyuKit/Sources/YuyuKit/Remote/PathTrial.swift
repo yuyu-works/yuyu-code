@@ -131,6 +131,14 @@ enum PathTrial {
     let ref: PathRef
     let connection: AsideConnection
     let handshakeMs: Double
+    let access: RemoteChannel.RelayAccess?
+
+    func ask(pad: Int) async -> Bool {
+      guard !Task.isCancelled, await RemoteChannel.mayMove(to: connection.reach, via: access),
+        !Task.isCancelled, connection.transport.relay?.isDraining != true
+      else { return false }
+      return connection.ask(pad: pad)
+    }
   }
 
   enum Measurement: Sendable {
@@ -178,9 +186,9 @@ enum PathTrial {
 
     if rtt != nil {
       for pad in trialPads {
-        guard !Task.isCancelled, path.connection.ask(pad: pad) else { return nil }
+        guard await path.ask(pad: pad) else { return nil }
       }
-    } else if timing.ask(at: start), !path.connection.ask(pad: 1) { return nil }
+    } else if timing.ask(at: start), !(await path.ask(pad: 1)) { return nil }
 
     for await event in events {
       guard !Task.isCancelled else { return nil }
@@ -189,7 +197,7 @@ enum PathTrial {
       let bytes: Int
       switch event {
       case .tick:
-        if timing.ask(at: at), !path.connection.ask(pad: 1) { return nil }
+        if timing.ask(at: at), !(await path.ask(pad: 1)) { return nil }
         continue
       case .timeout:
         bytes = pings.bytes
@@ -227,7 +235,7 @@ enum PathTrial {
       guard !selected.isEmpty || beside != nil else { return [:] }
       for path in paths where !selected.contains(where: { $0.ref == path.ref }) {
         guard !Task.isCancelled else { return [:] }
-        _ = path.connection.ask(pad: 1)
+        _ = await path.ask(pad: 1)
       }
     }
 

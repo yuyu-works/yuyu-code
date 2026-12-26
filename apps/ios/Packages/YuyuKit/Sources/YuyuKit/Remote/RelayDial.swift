@@ -163,6 +163,7 @@ extension RemoteChannel.RelayAccess {
     id: String, timeout: Duration?, stagger: Duration,
     plan: @Sendable () async -> (endpoints: [RelayEndpoint], mode: RelayRoutingMode),
     waiting: (@Sendable (Bool) async -> Void)? = nil,
+    comparing: Bool = false,
     attempted: @escaping @Sendable (String, RelayAttempt, Bool) -> Void = { _, _, _ in }
   ) async throws -> (result: RelayDialResult, endpoints: [RelayEndpoint], hadToken: Bool) {
     @Sendable func credential() async -> String? {
@@ -178,7 +179,7 @@ extension RemoteChannel.RelayAccess {
       let official = Set(endpoints.filter(\.sendsToken).map(\.origin))
       let result = try await Relay.dial(
         relays: endpoints, id: id, token: credential, shared: shared, stagger: stagger, mode: mode,
-        allowed: { canUseOfficial }, regions: regions, open: open,
+        allowed: { canUseOfficial }, regions: regions, comparing: comparing, open: open,
         attempted: { origin, attempt in attempted(origin, attempt, official.contains(origin)) })
       if result.isOfficialAuthRefusal, !refreshed, canUseOfficial, let current = await shared.given,
         let fresh = await shared.value({ await token(current) }, refresh: true), fresh != current
@@ -232,7 +233,7 @@ extension Relay {
   fileprivate static func dial(
     relays: [RelayEndpoint], id: String, token: @escaping @Sendable () async -> String?,
     shared: DialToken, stagger: Duration, mode: RelayRoutingMode, tierStagger: Duration? = nil,
-    allowed: @escaping @Sendable () -> Bool, regions: RelayRegionService?,
+    allowed: @escaping @Sendable () -> Bool, regions: RelayRegionService?, comparing: Bool = false,
     open: @escaping @Sendable (URL, _ pin: String?) throws -> any RelaySocket,
     attempted: @escaping @Sendable (String, RelayAttempt) -> Void
   ) async throws -> RelayDialResult {
@@ -292,6 +293,11 @@ extension Relay {
       } catch {
         socket.close()
         if !Task.isCancelled { attempted(relay, .unreachable) }
+        return .settled(nil, tierIndex: tierIndex)
+      }
+      // Policy can change while the socket is opening, before the connect frame carries a grant.
+      if endpoint.sendsToken, let regions, await regions.excludes(relay, comparing: comparing) {
+        socket.close()
         return .settled(nil, tierIndex: tierIndex)
       }
       guard !Task.isCancelled, !endpoint.sendsToken || allowed() else {
@@ -446,11 +452,18 @@ extension Relay {
 /// the region is being emptied.
 public final class RelayTransport: Transport {
   private let socket: any RelaySocket
-  private let drained: @Sendable () -> Void
+  private let drained: @Sendable (RelayTransport) -> Void
+  private let draining = Mutex(false)
+  var isDraining: Bool { draining.withLock { $0 } }
 
   public init(_ socket: any RelaySocket, drained: @escaping @Sendable () -> Void = {}) {
     self.socket = socket
-    self.drained = drained
+    self.drained = { _ in drained() }
+  }
+
+  init(_ socket: any RelaySocket, reportingDrain: @escaping @Sendable (RelayTransport) -> Void) {
+    self.socket = socket
+    self.drained = reportingDrain
   }
 
   public func send(_ message: Data) throws {
@@ -467,7 +480,11 @@ public final class RelayTransport: Transport {
         throw TransportError.closed
       }
       guard case .data(let data) = message else {
-        if case .text(let text) = message, Relay.isDrain(text) { drained() }
+        if case .text(let text) = message, Relay.isDrain(text) {
+          // Publish synchronously, before the channel actor gets the notification.
+          draining.withLock { $0 = true }
+          drained(self)
+        }
         continue
       }
       // The channel carries binary messages only, none longer than a Noise message.

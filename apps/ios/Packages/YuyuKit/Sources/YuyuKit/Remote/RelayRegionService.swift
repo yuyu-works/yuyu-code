@@ -435,6 +435,11 @@ public actor RelayRegionService {
     !sponsorsOn && verifiedRegion(origin: origin)?.isSponsor == true
   }
 
+  /// A reconnect can still use a draining region as a last resort. A move must not.
+  func excludes(_ origin: String, comparing: Bool) -> Bool {
+    isBarred(origin) || (comparing && isDrained(origin))
+  }
+
   /// Returns the current user relay preference.
   public func currentPreference() -> RelayPreference { preference }
 

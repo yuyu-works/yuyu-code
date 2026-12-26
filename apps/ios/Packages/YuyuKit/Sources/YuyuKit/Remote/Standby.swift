@@ -21,6 +21,7 @@ final class HandoffTransport: Transport {
   }
 
   let inner: any Transport
+  var relay: RelayTransport? { inner as? RelayTransport }
   private let state = Mutex(State())
 
   init(_ inner: any Transport) {
