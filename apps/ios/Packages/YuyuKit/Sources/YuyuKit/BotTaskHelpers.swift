@@ -227,13 +227,14 @@ public struct BotTaskBoard: Sendable {
     grantAsks = Self.looseAsks(bot, waiting: current.needsYou, bots: bots)
     replies = bot.channelReplies ?? []
 
-    // A chat can carry both a listed work card and a separate question.
+    // A chat can carry both a listed work card and a separate question. Channel replies
+    // are tracked outside the session's permission count.
     var covered: [String: Int] = [:]
     for ask in grantAsks { covered[ask.sessionId, default: 0] += 1 }
-    for reply in replies { covered[reply.sessionId, default: 0] += 1 }
     for request in current.needsYou + handed.needsYou.compactMap(\.state.request)
     where request.isAwaitingApproval && !request.isCutOff {
-      if let id = BotWorkApprovalTarget.resolve(bot: bot, request: request, bots: bots).chatSessionId {
+      let owner = request.botId == bot.id ? bot : bots.first { $0.id == request.botId }
+      if let owner, let id = BotWorkApprovalTarget.resolve(bot: owner, request: request, bots: bots).chatSessionId {
         covered[id, default: 0] += 1
       }
     }
@@ -245,7 +246,8 @@ public struct BotTaskBoard: Sendable {
     }
     waitingWork = current.running.filter { request in
       guard let id = request.sessionId, !id.isEmpty, let item = summary(request.targetHostId, id),
-        item.isBotWork, item.archivedAt == nil, item.waits, item.bot == nil || item.bot?.botId == bot.id
+        item.isBotWork, item.archivedAt == nil, (item.directPermissionCount ?? 0) > 0,
+        item.bot == nil || item.bot?.botId == bot.id
       else { return false }
       return item.bot?.requestId == nil || item.bot?.requestId == request.id
     }

@@ -937,7 +937,7 @@ struct BotTypesV2Tests {
   }
 
   @Test func taskBoardOnlyLinksWaitingSessionsThatBelongToTheBot() throws {
-    let bot = BotView(
+    var bot = BotView(
       id: "b1", name: "Dev", handle: "dev",
       chats: [
         BotChat(id: "main", kind: .main, sessionId: "s1"),
@@ -955,24 +955,44 @@ struct BotTypesV2Tests {
       "missing": false,
     ]
     var summary: SessionSummary = try json.decode()
+    var work = summary
+    work.id = "w"
+    work.origin = .botWork
+    work.bot = BotSessionRef(botId: bot.id, role: .work, requestId: run.id)
     func board() -> BotTaskBoard {
       BotTaskBoard(bot: bot, requests: [ask, run], handed: .init(), bots: [bot]) { host, id in
+        if id == "w" { return host == "other" ? work : nil }
         var item = summary
         item.id = id
-        if id == "w" {
-          guard host == "other" else { return nil }
-          item.origin = .botWork
-          item.bot = BotSessionRef(botId: bot.id, role: .work, requestId: run.id)
-        }
         return item
       }
     }
     #expect(board().waitingChats.map(\.id) == ["side"])
+    bot.channelReplies = [BotChannelReplyWait(id: "r", chatId: "side", sessionId: "s2", entryId: "e", channelKey: "c")]
+    #expect(board().waitingChats.map(\.id) == ["side"])
+    #expect(board().replies.count == 1)
+    bot.channelReplies = nil
+    bot.grantAsks = [BotGrantAsk(sessionId: "s2", entryId: "g")]
+    #expect(board().waitingChats.isEmpty)
+    #expect(board().grantAsks.count == 1)
+    bot.grantAsks = nil
+    // The Bot handles ordinary tool permissions. Only a direct request needs a second entry point.
+    #expect(board().waitingWork.isEmpty)
+    let direct: JSONValue = [
+      "id": "w", "agentId": "codex", "projectPath": "/repo", "scratch": false, "status": "ready",
+      "attention": "permission", "permissionCount": 1, "directPermissionCount": 1, "createdAt": 1, "updatedAt": 2,
+      "origin": "bot_work", "bot": ["botId": "b1", "role": "work", "requestId": "run"], "missing": false,
+    ]
+    work = try direct.decode()
     #expect(board().waitingWork.map(\.id) == ["run"])
     #expect(board().waitingCount == 3)
     #expect(board().runningCount == 1)
+    work.bot?.requestId = "another"
+    #expect(board().waitingWork.isEmpty)
+    work.bot?.requestId = run.id
     summary.permissionCount = 2
     #expect(board().waitingChats.map(\.id) == ["main", "side"])
+    work.archivedAt = 3
     summary.archivedAt = 3
     #expect(board().waitingCount == 1)
     summary.archivedAt = nil
