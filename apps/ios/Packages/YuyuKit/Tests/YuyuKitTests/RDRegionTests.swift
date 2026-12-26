@@ -1607,6 +1607,20 @@ extension RDRegionTests {
     await bench.control.stop()
   }
 
+  @Test func closesTheOldRelayAndPeerWhenADataLaneNamesTheNewAccountFirst() async throws {
+    let bench = try await NodeBench(p2p: .open)
+    let viewer = try await bench.watched()
+    let socket = try #require(bench.relays.sockets.first)
+    #expect(!socket.isClosed)
+    bench.phone.account.withLock { $0 = "account-2" }
+    let lane = try await ClientDataLane.dial(via: bench.control, policy: .noOfficial)
+    defer { lane.close() }
+    await bench.control.accountChanged()
+    #expect(socket.isClosed)
+    try await waitFor { viewer.ending != nil && lane.isClosed && !bench.desktop.isWatched }
+    await bench.control.stop()
+  }
+
   /// A redial may name the new account before the channel is told of the change.
   @Test func endsAPicturePeerToPeerOnceARedialNamesAnotherAccount() async throws {
     let bench = try await NodeBench(p2p: .open)
@@ -1617,8 +1631,29 @@ extension RDRegionTests {
     // The first of these may have begun before the change.
     let dials = bench.relays.opened.count
     try await waitFor { bench.relays.opened.count >= dials + 2 }
+    #expect(bench.peers.open == 0)
     await bench.control.accountChanged()
     try await waitFor { viewer.ending != nil && !bench.desktop.isWatched }
+    await bench.control.stop()
+  }
+
+  @Test func replacesOnlyTheOldPeerBeforeTheAccountChangeNotification() async throws {
+    let bench = try await NodeBench(p2p: .open)
+    let old = try await bench.control.openP2pDataTransport()
+    defer { old.close() }
+    try await bench.dropSession()
+    #expect(bench.peers.open == 1)
+
+    bench.phone.account.withLock { $0 = "account-2" }
+    try await bench.dropSession()
+    #expect(await bench.host.hellos.last?["account"] == "account-2")
+    #expect(bench.peers.open == 0)
+
+    let current = try await bench.control.openP2pDataTransport()
+    defer { current.close() }
+    await bench.control.accountChanged()
+    #expect(bench.peers.open == 1)
+    #expect(try await bench.control.request("echo", "alive") == "alive")
     await bench.control.stop()
   }
 }
@@ -2195,7 +2230,9 @@ extension RDRegionTests {
     try await waitFor { viewer.pictures == 1 }
     viewer.session.send(.input(.text("late")))
     let shown = try #require(viewer.viewerId)
-    try await waitFor { bench.desktop.heard(from: shown).contains { $0["event"] == RemoteDesktopInputEvent.text("late").json } }
+    try await waitFor {
+      bench.desktop.heard(from: shown).contains { $0["event"] == RemoteDesktopInputEvent.text("late").json }
+    }
     #expect(bench.desktop.heard(from: shown).map { $0["type"] } == ["session.setQuality", "input"])
     #expect(!bench.desktop.heard.contains { $0["type"] == "clipboard" })
     await bench.control.stop()
