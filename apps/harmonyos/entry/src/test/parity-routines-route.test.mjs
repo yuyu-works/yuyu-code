@@ -94,6 +94,60 @@ test('retry reloads the failed list only, without changing the global selection 
   assert.equal(child.view.rows.length, 2);
 });
 
+test('refresh retries only failed history on the selected computer until it arrives', async t => {
+  const history = [];
+  const rows = [routine('a', 'Sunrise'), routine('a', 'Noon', 'noon'), routine('b', 'Sunset')];
+  let attempts = 0;
+  const { page, child } = mount(t, {
+    routines: rows, routinesLoadedByHost: { a: true, b: true }, routineRunsByKey: {},
+    requestHost: async (host, method, params) => {
+      if (method === 'routines.list') return { routines: rows.filter(r => r.hostId === host) };
+      history.push([host, params.routineId]);
+      if (host !== 'a' || params.routineId !== 'daily') return { runs: [] };
+      if (++attempts < 3) throw new Error('timeout');
+      return { runs: [run('Morning report')] };
+    },
+  });
+  await tick();
+  assert.doesNotMatch(textOn(page), /Morning report/);
+  assert.deepEqual(history.sort(), [['a', 'daily'], ['a', 'noon'], ['b', 'daily']]);
+  history.length = 0;
+  child.onRefresh('b');
+  await tick();
+  assert.deepEqual(history, []);
+  refresh(page);
+  await tick();
+  assert.deepEqual(history, [['a', 'daily']]);
+  refresh(page);
+  await tick();
+  assert.match(textOn(page), /Morning report/);
+  refresh(page);
+  await tick();
+  assert.deepEqual(history, [['a', 'daily'], ['a', 'daily']]);
+});
+
+test('history refresh skips removed routines and unsupported computers', async t => {
+  const history = [];
+  const { page, store } = mount(t, {
+    routines: [routine('a', 'Sunrise'), routine('a', 'Noon', 'noon'), routine('b', 'Sunset')],
+    routinesLoadedByHost: { a: true, b: true }, routineRunsByKey: {},
+    requestHost: async (host, method, params) => {
+      if (method === 'routines.list') return { routines: store.routines.filter(r => r.hostId === host) };
+      history.push([host, params.routineId]);
+      if (host === 'b') throw new Error('method_not_found');
+      throw new Error('timeout');
+    },
+  });
+  await tick();
+  assert.equal(history.length, 3);
+  store.routines = store.routines.filter(r => r.name !== 'Sunrise');
+  textOn(page);
+  history.length = 0;
+  refresh(page);
+  await tick();
+  assert.deepEqual(history, [['a', 'noon']]);
+});
+
 test('a late list from a previous connection or owner cannot hide current routines', async t => {
   const pending = [];
   const { page, reconnect, store } = mount(t, { requestHost: () => new Promise((resolve, reject) => pending.push({ resolve, reject })) });

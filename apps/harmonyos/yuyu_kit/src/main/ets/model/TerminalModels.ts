@@ -648,6 +648,8 @@ export class Vt100Emulator {
         return Number.isFinite(v) ? Math.floor(v) : 0;
       });
     const p1 = nums.length > 0 && nums[0] > 0 ? nums[0] : 1;
+    // A single line operation cannot move more than a screenful of rows.
+    const lines = Math.min(p1, this.rows);
     const p2 = nums.length > 1 && nums[1] > 0 ? nums[1] : 1;
 
     if (isPrivate) {
@@ -697,19 +699,19 @@ export class Vt100Emulator {
       const mode = nums.length > 0 ? nums[0] : 0;
       this.eraseLine(mode);
     } else if (cmd === 'L') {
-      for (let i = 0; i < p1; i++) {
+      for (let i = 0; i < lines; i++) {
         this.grid.splice(this.scrollBottom, 1);
         this.grid.splice(this.cursorRow, 0, makeBlankRow(this.cols));
       }
     } else if (cmd === 'M') {
-      for (let i = 0; i < p1; i++) {
+      for (let i = 0; i < lines; i++) {
         this.grid.splice(this.cursorRow, 1);
         this.grid.splice(this.scrollBottom, 0, makeBlankRow(this.cols));
       }
     } else if (cmd === 'S') {
-      this.scrollUp(p1);
+      this.scrollUp(lines);
     } else if (cmd === 'T') {
-      this.scrollDown(p1);
+      this.scrollDown(lines);
     } else if (cmd === 'r') {
       const top = Math.max(0, (nums[0] > 0 ? nums[0] : 1) - 1);
       const bottom = Math.min(this.rows - 1, (nums.length > 1 && nums[1] > 0 ? nums[1] : this.rows) - 1);

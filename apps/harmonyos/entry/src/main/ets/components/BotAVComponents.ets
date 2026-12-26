@@ -46,7 +46,7 @@ import type {
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import { loadStoredStringPref, writeAppearancePref } from '../state/AppearancePrefs';
-import { botHandoffAskedIn, botHandoffTodayCount, isBotHandoffCutOff } from '../state/BotHelpers';
+import { botHandoffAskedIn, botHandoffTodayCount, isBotHandoffCutOff, prioritizeBotChats } from '../state/BotHelpers';
 import type { BotHandoffTasks } from '../state/BotHelpers';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
@@ -1290,19 +1290,17 @@ export struct BotChatSwitcherSheet {
 
   private directChats(): BotChat[] {
     const defId = defaultBotChat(this.bot)?.id ?? '';
-    return allBotChats(this.bot)
+    const chats = allBotChats(this.bot)
       .filter((c: BotChat): boolean => !c.archived && c.kind !== 'channel')
-      .sort((a: BotChat, b: BotChat): number => {
-        if (a.id === defId) return -1;
-        if (b.id === defId) return 1;
-        return (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt);
-      });
+      .sort((a: BotChat, b: BotChat): number => (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt));
+    return prioritizeBotChats(chats, (chat: BotChat): SessionSummary | undefined => this.sessionFor(chat), defId);
   }
 
   private channelChats(): BotChat[] {
-    return allBotChats(this.bot)
+    const chats = allBotChats(this.bot)
       .filter((c: BotChat): boolean => !c.archived && c.kind === 'channel')
       .sort((a: BotChat, b: BotChat): number => (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt));
+    return prioritizeBotChats(chats, (chat: BotChat): SessionSummary | undefined => this.sessionFor(chat));
   }
 
   private archivedCount(): number {
