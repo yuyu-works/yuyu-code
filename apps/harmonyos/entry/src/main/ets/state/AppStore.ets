@@ -262,6 +262,7 @@ import {
   HostRelayRoutePreference,
   hostOwnRelays,
   HostSendCheck,
+  HostSendMode,
   HostSignal,
   HostUpdateStatus,
   HostUpdateTrackerState,
@@ -8882,7 +8883,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         try {
           const request = target.client.wire.undoExtensionChange(target.id, entryId);
           await target.client.call(request, undefined, (): boolean => {
-            // The link checks this once, after the app lock and before the first write.
+            // Keep the confirmation current until the first write.
             passedSendCheck = canSend();
             return passedSendCheck;
           });
@@ -14636,7 +14637,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       id,
       shownHostName(host),
       (raw: string, upload?: Uint8Array, onRawResponse?: (bytes: Uint8Array) => void,
-        canSend?: HostSendCheck, mode?: 'noReplay', uploadGate?: UploadGate): Promise<void> =>
+        canSend?: HostSendCheck, mode?: HostSendMode, uploadGate?: UploadGate): Promise<void> =>
         link.send(raw, upload, onRawResponse, canSend, mode, uploadGate),
       (update: LiveSessionUpdate): void => this.receiveUpdate(id, update),
       (requestId: number): void => link.cancelRequest(requestId),
@@ -14645,6 +14646,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       (): void => this.notifyReadAheadUpdate(),
     );
     client.isAppLocked = (): boolean => this.isAppLocked();
+    client.writeGuard = (): (() => boolean) => {
+      if (this.clients.get(id) !== client || !this.hostOnline(id)) return (): boolean => false;
+      return this.hostWriteGuard(id);
+    };
     client.wire.connectionGeneration = (): number => this.hostConnectionGeneration(id);
     this.clients.set(id, client);
     this.stopReadAhead(id);

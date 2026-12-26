@@ -138,7 +138,10 @@ const NON_REPLAYABLE_METHODS = new Set<string>([
   'fs.write', 'fs.delete', 'fs.mkdir', 'fs.rename', 'files.upload',
 ]);
 
-function isNonReplayable(message: DesktopEvent, mode?: 'noReplay'): boolean {
+// A guarded request follows the normal resume cursor unless its method also forbids replay.
+export type HostSendMode = 'noReplay' | 'guarded';
+
+function isNonReplayable(message: DesktopEvent, mode?: HostSendMode): boolean {
   return mode === 'noReplay' || (typeof message.method === 'string' && NON_REPLAYABLE_METHODS.has(message.method));
 }
 
@@ -151,7 +154,7 @@ interface LinkRequest {
   onRawResponse?: (bytes: Uint8Array) => void;
   canSend?: HostSendCheck;
   awaitingWrite?: boolean;
-  mode?: 'noReplay';
+  mode?: HostSendMode;
   uploadGate?: UploadGate;
   wire: number;
   unread?: boolean;
@@ -749,7 +752,7 @@ export class HostLink {
     upload?: Uint8Array,
     onRawResponse?: (bytes: Uint8Array) => void,
     canSend?: HostSendCheck,
-    mode?: 'noReplay',
+    mode?: HostSendMode,
     uploadGate?: UploadGate,
   ): Promise<void> {
     const message = JSON.parse(raw) as Record<string, unknown>;
@@ -2311,7 +2314,8 @@ export class HostLink {
         if (this.connection !== link || this.moving) break;
         if (request.sentOn === link) continue;
         // An upload ahead of this request can outlive the failure the user acted on.
-        const guarded = request.mode === 'noReplay' && request.canSend !== undefined && request.upload === undefined;
+        const guarded = request.mode !== undefined && request.canSend !== undefined &&
+          (request.upload === undefined || request.uploadGate === undefined);
         if (!this.maySend(request, guarded ? false : undefined)) {
           this.cancelPending(id, request.wire === 0 || request.unread ? 'offline' : 'Request cancelled');
           continue;
@@ -2325,9 +2329,11 @@ export class HostLink {
         const message: Record<string, unknown> = { ...request.message, id: request.wire };
         // A ping can still be writing. Keep the original request and its confirmation through the first frame.
         const canSend = guarded ? (writing: boolean): boolean => {
+          // Once the request starts, finish its remaining frames even if the app locks.
+          if (!request.awaitingWrite) return true;
           if (this.connection !== link || this.requests.get(id) !== request) return false;
           if (!this.maySend(request, writing)) {
-            this.cancelPending(id, request.awaitingWrite ? 'offline' : 'Request cancelled');
+            this.cancelPending(id, 'offline');
             return false;
           }
           if (writing) request.awaitingWrite = false;

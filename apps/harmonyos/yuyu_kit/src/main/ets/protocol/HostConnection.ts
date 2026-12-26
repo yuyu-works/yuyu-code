@@ -973,6 +973,14 @@ export class HostConnection {
           throw error;
         });
       }
+      // Upload bytes are staged. The final JSON request commits them on the computer.
+      if (canSend) {
+        return channel.send(part, { canSend: (writing: boolean): boolean => {
+          if (!canSend(writing && submit)) return false;
+          if (writing) pending.stage = submit ? 'submitted' : 'open';
+          return true;
+        } });
+      }
       pending.stage = submit ? 'submitted' : 'open';
       return channel.send(part);
     };

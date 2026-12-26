@@ -7,7 +7,7 @@ import {
   keepDeviceLocalState, LiveHostCallbacks, LiveHostOptions, P2pPunchError, PairedHost, parseHostRelayRoutePreference, parsePairingLink,
   registerHarmonyCrypto, RelayGroup, utf8Decode, utf8Encode, X25519KeyPair,
 } from '@yuyu/kit';
-import type { ComputerLiveConnection, ComputerLiveStatus, DesktopConnection, DesktopEnd, DesktopEvent, HostSendCheck, UploadGate } from '@yuyu/kit';
+import type { ComputerLiveConnection, ComputerLiveStatus, DesktopConnection, DesktopEnd, DesktopEvent, HostSendCheck, HostSendMode, UploadGate } from '@yuyu/kit';
 import { LibDataChannelPeerSystem } from './LibDataChannelPeerSystem';
 import { relayRegions } from './RelayRegionStore';
 import { HostSessions } from './HostSessions';
@@ -617,7 +617,7 @@ export class LiveHost {
     upload?: Uint8Array,
     onRawResponse?: (bytes: Uint8Array) => void,
     canSend?: HostSendCheck,
-    mode?: 'noReplay',
+    mode?: HostSendMode,
     uploadGate?: UploadGate,
   ): Promise<void> {
     if (this.link === null) throw new Error('offline');
