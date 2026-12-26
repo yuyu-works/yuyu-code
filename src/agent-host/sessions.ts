@@ -33047,7 +33047,7 @@ export class SessionManager {
         return
       }
       if (cancelledBeforePrompt()) return
-      if (live.outsideTurn || live.record.botTurnRestore) {
+      if (!live.botTurn && (live.outsideTurn || live.record.botTurnRestore)) {
         const unheld = await this.outsideTurns.apply(live)
         if (cancelledBeforePrompt()) return
         if (unheld) {
@@ -33175,7 +33175,7 @@ export class SessionManager {
             return false
           }
           keepAhead()
-          this.leaveTurnToUser(live, turn, turn.openedWith)
+          this.retractTurn(live, turn, turn.openedWith, false)
           return true
         }
         // The user may have let the session do more since that was let in.
@@ -33189,11 +33189,16 @@ export class SessionManager {
           }
         }
         // The owner may have its sender do less since the agent was put at its level.
-        if (live.outsideTurn) {
+        if (live.outsideTurn || live.botTurn) {
           const unheld = await this.outsideTurns.apply(live)
           if (cancelledBeforePrompt()) return
           if (unheld) {
             keepAhead()
+            if (live.botTurn && turn.openedWith) {
+              this.retractTurn(live, turn, turn.openedWith, true)
+              await this.runningTurns.kept()
+              return
+            }
             this.failTurn(live, turn, unheld)
             return
           }
@@ -34398,10 +34403,10 @@ export class SessionManager {
   }
 
   /**
-   * Takes back a turn before the agent gets it. What opened it waits as if it had come after the
-   * user let the session do more, and whoever sent it hears of its end once it has run.
+   * Takes back a turn before the agent gets it. Its message waits for the user or a mode retry.
+   * Whoever sent it hears of its end once it has run.
    */
-  private leaveTurnToUser(live: Live, turn: Turn, item: QueuedPrompt): void {
+  private retractTurn(live: Live, turn: Turn, item: QueuedPrompt, retryBot: boolean): void {
     turn.suppressReport = true
     this.finishTurn(live, turn, null)
     if (turn.entryId !== null) this.removeEntry(live, turn.entryId)
@@ -34409,8 +34414,12 @@ export class SessionManager {
       status: 'ready',
       turnStartedAt: null,
       turnStartUsed: null,
-      queue: [item, ...live.thread.session.queue],
+      ...(!retryBot && { queue: [item, ...live.thread.session.queue] }),
     })
+    if (retryBot) {
+      this.enqueueInterSession(live, item, true)
+      this.delayBotTurn(live, item)
+    }
     this.persist(live)
     this.touch(live.id)
     const next = () => this.drainNextAfterTurn(live)
@@ -46022,12 +46031,17 @@ export class SessionManager {
     return planBotTurn(live, level, outside, (id, config) => this.starterRankFromConfig(id, config))
   }
 
-  private retryBotTurn(live: Live, item: QueuedPrompt): void {
+  private delayBotTurn(live: Live, item: QueuedPrompt): void {
     if (this.stopped) return
     const notice = retryBotMode(live, item.id, this.timings.botModeRetryMs, () => {
       void this.flushInterSession(live)
     })
     if (notice) void this.addBotNotice(live.id, notice)
+  }
+
+  private retryBotTurn(live: Live, item: QueuedPrompt): void {
+    if (this.stopped) return
+    this.delayBotTurn(live, item)
     void this.restoreBotMode(live)
     // The user's own queue is not held up by a Bot's message that could not start.
     if (canSend(live.thread.session.status)) this.drainQueue(live)
@@ -46069,6 +46083,7 @@ export class SessionManager {
   private endBotTurn(live: Live): void {
     if (live.botTurn) {
       live.botTurn = false
+      delete live.botTurnMode
       live.routineScope = null
     }
     // After the caller marks the session idle; a closing session keeps it for its next turn's end.

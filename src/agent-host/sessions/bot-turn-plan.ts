@@ -187,6 +187,7 @@ export async function prepareBotTurn(
   }
   live.routineScope = plan.scope
   live.botTurn = true
+  live.botTurnMode = plan
   live.used = true
   live.userTurn = false
   live.channelTurn = false
