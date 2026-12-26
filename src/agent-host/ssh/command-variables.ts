@@ -240,8 +240,11 @@ const CHANGED = new RegExp(
 /** A literal example on its own line, never input to a pipe, redirection or substitution. */
 const NOTE =
   /(?:^|(?<=[;\n]))[ \t]*(?:#[^\n]*|echo[ \t]+(["']?)cp[ \t]+\.\.\/\.\.\1[ \t]*(?=$|[;\n]))/g
+/** An earlier step can redirect even a standalone echo. Only discount known sinks. */
+const STANDARD_OUTPUT = /(?:\bexec[ \t]+\d*)?[<>]?>(?:[ \t]*\/dev\/null|&[12])(?=$|[\s;&])/g
 function withoutExamples(text: string): string {
   if (!text.includes('cp') || /[\\`(){}|]|\$_/.test(text)) return text
+  if (/>|\b(?:exec|tee|coproc)\b/.test(text.replace(STANDARD_OUTPUT, ' '))) return text
   // Only a top-level note: never a line in a quoted argument or a here-document.
   let quoted = false
   let end = 0

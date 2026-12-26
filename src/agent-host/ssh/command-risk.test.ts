@@ -469,8 +469,39 @@ describe('the risks of an SSH command', () => {
     ])
   })
 
+  it.each(['', '/archive', '/*', '/sandbox-example', '/sandbox-example/test'])(
+    'checks a path read from redirected output with suffix %s',
+    (suffix) => {
+      asks('destructive_rm', [
+        "exec > list\necho 'cp ../..'\nread a V < list; rm -rf build/$V" + suffix,
+      ])
+    },
+  )
+
+  it('keeps copy examples when output could be read back', () => {
+    const read = 'read a V < list; rm -rf build/$V'
+    const example = "\necho 'cp ../..'\n" + read
+    asks('destructive_rm', [
+      ...all(["echo 'cp ../..' "], ['>', '>>'], [' list\n' + read]),
+      ...all(['exec >> list', 'tee list', 'ls > list', 'exec >/dev/null.txt'], [example]),
+    ])
+    for (const prefix of ['exec 1<> list', 'exec 3> list 1>&3', 'coproc cat']) {
+      expect(risks(prefix + example), prefix).not.toEqual([])
+    }
+  })
+
   it('ignores a literal copy example in a note but still checks what is read', () => {
+    const note = 'echo "cp ../.."\n'
+    const read = 'read V < VERSION; rm -rf build/$V'
     runs([
+      ...all(['set -e # note\n'], [note, '# cp ../..\n'], [read]),
+      ...all(
+        [note],
+        ['cp ../..', 'cp -v ../.. dest', 'cp -v "../../" dest', 'cp ../.. b', 'cp ../../.env dest'],
+        ['; ' + read],
+      ),
+      ...all([note], ['cp -r ../.. dest', 'cp -v ../.. dest', 'cp ../../.env dest'], ['\n' + read]),
+      ...all(['ls >/dev/null', 'ls 2>&1', 'ls >&2', 'exec >/dev/null'], ['\n' + note + read]),
       'echo "cp ../.."; read V < VERSION; rm -rf build/$V',
       "echo 'cp ../..'; read V < VERSION; rm -rf build/$V",
       'echo cp ../..\nread V < VERSION; rm -rf build/$V',
