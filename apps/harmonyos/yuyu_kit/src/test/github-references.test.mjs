@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as kit from '../main/ets/index.ts';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
+import { HostSessions } from '../../../entry/src/main/ets/state/HostSessions.ts';
+import { buildGitProjectPathParams, parseGitRepoStatus } from '../../../entry/src/main/ets/state/GitFilesProtocol.ts';
 import { openApp } from '../../../entry/src/test/app-store.mjs';
 
 import { load, open, textOn, controls, all } from './ets-page.mjs';
@@ -308,7 +310,7 @@ test('switching the composer and directory drops the previous repository, host l
 });
 
 function referenceApp() {
-  const { store } = openApp(new Map(), referenceState);
+  const { store } = openApp(new Map(), { ...referenceState, buildGitProjectPathParams, parseGitRepoStatus });
   const host = { ...store.hosts[0], addresses: [], platform: 'darwin', route: 'direct' };
   const client = store.clients.get(host.id);
   store.savedHosts.set(host.id, host);
@@ -367,20 +369,30 @@ test('a resumed or replaced connection reads the panel remote again before resol
   assert.equal(reads.length, 3);
 });
 
-test('a folder change moves the panel watch once and ignores a previous visit’s late status', async (t) => {
-  const { store, client, directory } = referenceApp();
-  t.after(() => directory.dispose());
+function panelConnection(t, store) {
   const calls = [];
-  client.call = async req => {
-    if (req.method !== 'git.status' && req.method !== 'git.unwatch') return {};
-    const pending = Promise.withResolvers();
-    calls.push({ method: req.method, folder: req.params.projectPath, pending });
-    if (req.method === 'git.unwatch') return {};
-    const github = await pending.promise;
-    const update = { gitStatus: { github, projectPath: req.params.projectPath }, ack: { requestId: req.id, method: req.method } };
-    store.receiveUpdate('h1', update);
-    return update;
+  const client = new HostSessions('h1', 'Mac', async raw => {
+    const request = JSON.parse(raw);
+    if (request.method === 'git.issue') {
+      client.receive({ type: 'response', id: request.id, result: found(2) });
+    } else {
+      calls.push(request);
+    }
+  }, update => store.receiveUpdate('h1', update));
+  store.clients.set('h1', client);
+  t.after(() => client.close());
+  const respond = (request, github) => {
+    const projectPath = request.params.projectPath;
+    const result = { projectPath, repo: { root: projectPath }, remote: { name: 'origin', github } };
+    client.receive({ type: 'response', id: request.id, result });
   };
+  return { calls, respond };
+}
+
+test('a folder change moves the panel watch once and ignores a previous visit’s late status', async (t) => {
+  const { store, directory } = referenceApp();
+  t.after(() => directory.dispose());
+  const { calls, respond } = panelConnection(t, store);
   const { SessionDetailPage } = load('pages/SessionDetailPage.ets', kit);
   let folder = '/one';
   const view = Object.assign(Object.create(SessionDetailPage.struct.prototype), {
@@ -394,14 +406,14 @@ test('a folder change moves the panel watch once and ignores a previous visit’
   view.syncThreadRefs();
   view.syncThreadRefs();
   assert.deepEqual(urls('#2', directory.github.repository), []);
-  assert.deepEqual(calls.map(c => [c.method, c.folder]), [
+  assert.deepEqual(calls.map(c => [c.method, c.params.projectPath]), [
     ['git.status', '/one'], ['git.unwatch', '/one'], ['git.status', '/two'],
   ]);
   folder = '/one';
   view.syncThreadRefs();
-  calls.at(-1).pending.resolve({ owner: 'Current', repo: 'repo' });
+  respond(calls.at(-1), { owner: 'Current', repo: 'repo' });
   await drain();
-  calls[0].pending.resolve(repo);
+  respond(calls[0], repo);
   await drain();
   view.syncThreadRefs();
   assert.deepEqual(urls('#2', directory.github.repository), ['https://github.com/Current/repo/issues/2']);
@@ -618,3 +630,37 @@ for (const source of ['git.status', 'git.changed']) {
     assert.match(await render(), /Keep <b>literal<\/b> open/);
   });
 }
+
+test('manual Changes refresh resolves #2 in an already open session', async t => {
+  const { store, directory, sync } = referenceApp();
+  t.after(() => directory.dispose());
+  const { calls, respond } = panelConnection(t, store);
+  const first = store.watchPanelGit('h1', '/work');
+  respond(calls[0], undefined);
+  await first;
+  sync('/work');
+  const render = visibleGitNumber(t, directory);
+  assert.equal(await render(), '#2');
+  const refreshed = store.gitFullStatus('h1', '/work');
+  assert.deepEqual(calls.at(-1).params, { projectPath: '/work' });
+  respond(calls.at(-1), repo);
+  assert.deepEqual((await refreshed).remote.github, repo);
+  sync('/work');
+  assert.match(await render(), /Keep <b>literal<\/b> open/);
+});
+
+test('resuming a panel keeps its change count while waiting for a new remote', async t => {
+  const { store, client, directory, reconnect } = referenceApp();
+  t.after(() => directory.dispose());
+  await store.watchPanelGit('h1', '/work');
+  const status = { projectPath: '/work', repo: { root: '/work' }, head: { branch: 'main', oid: 'abc' },
+    changes: { staged: 2, unstaged: 1 }, remote: { github: repo } };
+  store.receiveUpdate('h1', client.wire.receive({ type: 'event', event: { type: 'git.changed', status } }));
+  const { github, ...before } = store.gitStatusFor('h1', '/work');
+  assert.deepEqual(github, repo);
+  assert.equal(before.changeCount, 3);
+  reconnect(true);
+  const waiting = store.gitStatusFor('h1', '/work');
+  assert.equal(waiting?.changeCount, 3);
+  assert.deepEqual(waiting, before);
+});

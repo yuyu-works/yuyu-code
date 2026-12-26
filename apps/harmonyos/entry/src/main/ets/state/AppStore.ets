@@ -922,7 +922,7 @@ interface PendingSessionShow {
 interface GitPanelWatch {
   // Zero keeps an unconfirmed unwatch until the link resumes or is replaced.
   count: number;
-  pending?: LiveSessionRequest;
+  pendingId?: number;
 }
 
 interface SwarmFollower {
@@ -9917,13 +9917,7 @@ export class AppStore implements BotGrantLabelStore {
       this.sessionViewers = recordSet(this.sessionViewers, hostId + '/' + update.viewers.sessionId, update.viewers.viewers);
     }
     if (update.gitStatus !== undefined) {
-      const key = hostId + '\n' + update.gitStatus.projectPath;
-      const watch = this.gitPanelWatches.get(key);
-      // Panel replies are applied by the matching read below. A later git.changed wins.
-      if (!watch || watch.count === 0 || !update.ack) {
-        if (watch && watch.count > 0) watch.pending = undefined;
-        this.gitStatusByKey = recordSet(this.gitStatusByKey, key, update.gitStatus);
-      }
+      this.gitStatusByKey = recordSet(this.gitStatusByKey, hostId + '\n' + update.gitStatus.projectPath, update.gitStatus);
     }
     if (update.mutedSessions !== undefined) {
       this.mutedSessionsByHost = recordSet(this.mutedSessionsByHost, hostId, update.mutedSessions);
@@ -10981,9 +10975,9 @@ export class AppStore implements BotGrantLabelStore {
   }
 
   private cancelPanelRequest(hostId: string, watch: GitPanelWatch): void {
-    if (!watch.pending) return;
-    this.clients.get(hostId)?.cancelRequest(watch.pending.id);
-    watch.pending = undefined;
+    if (watch.pendingId === undefined) return;
+    this.clients.get(hostId)?.cancelRequest(watch.pendingId);
+    watch.pendingId = undefined;
   }
 
   async watchPanelGit(hostId: string, folder: string): Promise<GitPanelStatus | undefined> {
@@ -11003,17 +10997,21 @@ export class AppStore implements BotGrantLabelStore {
   private async refreshPanelGit(hostId: string, folder: string, watch: GitPanelWatch): Promise<GitPanelStatus | undefined> {
     this.cancelPanelRequest(hostId, watch);
     const key = hostId + '\n' + folder;
-    if (this.gitStatusByKey[key]) this.gitStatusByKey = recordDropKey(this.gitStatusByKey, key);
+    const previous = this.gitStatusByKey[key];
+    if (previous?.github !== undefined) {
+      // Keep the header stable while the new read verifies the remote for bare issue numbers.
+      const status: GitPanelStatus = {
+        projectPath: previous.projectPath, hasRepo: previous.hasRepo, branch: previous.branch,
+        headOid: previous.headOid, changeCount: previous.changeCount, changes: previous.changes,
+      };
+      this.gitStatusByKey = recordSet(this.gitStatusByKey, key, status);
+    }
     const client = this.clients.get(hostId);
     if (!client || !this.hostOnline(hostId)) return undefined;
     const request = client.wire.gitStatus(folder, 'panel');
-    watch.pending = request;
+    watch.pendingId = request.id;
     try {
-      const update = await client.call(request);
-      if (this.gitPanelWatches.get(key) === watch && watch.pending === request && update.gitStatus !== undefined) {
-        this.gitStatusByKey = recordSet(this.gitStatusByKey, key, update.gitStatus);
-        return update.gitStatus;
-      }
+      await client.call(request);
     } catch { /* Folder may not be a git repository or host is older. */ }
     return this.gitStatusByKey[key];
   }
@@ -11031,9 +11029,10 @@ export class AppStore implements BotGrantLabelStore {
     const client = this.clients.get(hostId);
     if (!client || !this.hostOnline(hostId)) return;
     const key = hostId + '\n' + folder;
-    watch.pending = client.wire.gitUnwatch(folder, 'panel');
+    const request = client.wire.gitUnwatch(folder, 'panel');
+    watch.pendingId = request.id;
     try {
-      await client.call(watch.pending);
+      await client.call(request);
       if (this.gitPanelWatches.get(key) === watch) this.gitPanelWatches.delete(key);
     } catch { /* A resumed link may still be watching this folder. */ }
   }
