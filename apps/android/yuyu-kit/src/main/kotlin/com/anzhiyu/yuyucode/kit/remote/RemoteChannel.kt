@@ -2564,6 +2564,7 @@ class RemoteChannel private constructor(
         maxTier: Int? = null,
         exactTier: Int? = null,
         forFailback: Boolean = false,
+        ownOnly: Boolean = false,
         among: Set<String>? = null,
         onlyPicked: String? = null,
         beating: Double? = null,
@@ -2577,7 +2578,7 @@ class RemoteChannel private constructor(
         val isOfficial: (String) -> Boolean = { isOfficialOrigin(it, access.main) }
         val ownList = hostRelay.ownEndpoints(access.main, isOfficial)
         val hasCloudConfigured = hostRelay.hasCloudRelays(access.main, isOfficial)
-        val hasOfficial = hasCloudConfigured && access.allowed()
+        val hasOfficial = !ownOnly && hasCloudConfigured && access.allowed()
         val allowedOwns = ownList.filter { it.url != excluding }
 
         val hostId = _host.id
@@ -3510,15 +3511,14 @@ class RemoteChannel private constructor(
                 }
             }
             val keptStandby = standby?.takeIf { it.isStanding }
-            if (preferredOrigin != null && currentReach is HostReach.Relay &&
-                effectivePolicy.mode == RelayRoutingMode.PRIORITY && snap.routePref == HostRelayPreference.FOLLOW
-            ) {
-                if (!lockedOnPreferred) {
-                    val open = buildRelayRouteLocked(
-                        excluding = currentReach.origin, dialTimeoutMs = timing.probeMs, onlyPicked = preferredOrigin, trial = trial,
-                    )
-                    if (open != null) candidates.add(Candidate(direct = null, open = open))
-                }
+            val priorityPick = preferredOrigin?.takeIf {
+                currentTier != null && snap.routePref == HostRelayPreference.FOLLOW
+            }
+            if (priorityPick != null && !lockedOnPreferred) {
+                val open = buildRelayRouteLocked(
+                    excluding = currentRelayOrigin, dialTimeoutMs = timing.probeMs, onlyPicked = priorityPick, trial = trial,
+                )
+                if (open != null) candidates.add(Candidate(direct = null, open = open))
             } else if (backlogMs > 0) {
                 if (effectivePolicy.mode != RelayRoutingMode.PRIORITY) {
                     for (origin in times.carriers(origins, currentReach.pathKey, keptStandby?.reach?.pathKey)) {
@@ -3529,8 +3529,8 @@ class RemoteChannel private constructor(
                     }
                 }
             } else if (currentReach is HostReach.Relay) {
-                if (!lockedOnPreferred) {
-                    if (!suspect && effectivePolicy.mode == RelayRoutingMode.PRIORITY && currentTier != null) {
+                if (!lockedOnPreferred || priorityPick != null) {
+                    if (currentTier != null) {
                         if (currentTier > 0 && snap.doubted == null) {
                             if (failbackReady) {
                                 attemptedHigherFailback = true
@@ -3540,21 +3540,24 @@ class RemoteChannel private constructor(
                                     dialTimeoutMs = timing.probeMs,
                                     maxTier = currentTier - 1,
                                     forFailback = true,
+                                    ownOnly = lockedOnPreferred,
                                 )
                                 if (higher != null) candidates.add(Candidate(direct = null, open = higher))
                             } else {
                                 scheduleFailbackCheckLocked()
                             }
                         }
-                        val sameTier = buildRelayRouteLocked(
-                            trial = trial,
-                            excluding = currentReach.origin,
-                            dialTimeoutMs = timing.probeMs,
-                            exactTier = currentTier,
-                            among = doubtedRelays,
-                            beating = toBeat,
-                        )
-                        if (sameTier != null) candidates.add(Candidate(direct = null, open = sameTier))
+                        if (!lockedOnPreferred) {
+                            val sameTier = buildRelayRouteLocked(
+                                trial = trial,
+                                excluding = currentReach.origin,
+                                dialTimeoutMs = timing.probeMs,
+                                exactTier = currentTier,
+                                among = doubtedRelays,
+                                beating = toBeat,
+                            )
+                            if (sameTier != null) candidates.add(Candidate(direct = null, open = sameTier))
+                        }
                     } else {
                         val alt = buildRelayRouteLocked(
                             trial = trial,
@@ -3712,8 +3715,7 @@ class RemoteChannel private constructor(
                 }
                 var chosenIdx: Int = when {
                     directTargetIdx >= 0 -> directTargetIdx
-                    !effectiveFailing && effectivePolicy.mode == RelayRoutingMode.PRIORITY && currentTier != null &&
-                        !(snap.routePref == HostRelayPreference.FOLLOW && preferredOrigin != null) -> {
+                    !effectiveFailing && effectivePolicy.mode == RelayRoutingMode.PRIORITY && currentTier != null -> {
                         val now = nowMonotonicMs()
                         val elapsed = now - maxOf(lastRouteTransitionMs, lastFailbackCheckMs)
                         var priorityIdx = -1
@@ -3746,7 +3748,10 @@ class RemoteChannel private constructor(
                                 scheduleFailbackCheckLocked()
                             }
                         }
-                        if (priorityIdx < 0) {
+                        // A pick confirmed before or during renewal takes precedence over same-tier RTT.
+                        if (priorityIdx < 0 && snap.routePref == HostRelayPreference.FOLLOW && preferredOrigin != null) {
+                            priorityIdx = openedPreferredIdx.firstOrNull() ?: -1
+                        } else if (priorityIdx < 0) {
                             // Within the same priority tier, allow RTT improvement via MOVE_RATIO without downgrading tiers.
                             val sameTierIndices = opened.indices.filter { idx ->
                                 val r = opened[idx].reach as? HostReach.Relay ?: return@filter false

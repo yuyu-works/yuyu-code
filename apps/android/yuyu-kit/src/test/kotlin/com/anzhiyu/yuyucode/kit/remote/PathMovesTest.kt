@@ -782,6 +782,9 @@ class PathMovesTest {
             )
             channel.setForeground(false)
             service.setForeground(false)
+            assertEquals(0, ordinary.dials)
+            // Keep the main relay's joined reply behind the sponsor's start on the test clock.
+            main.joinMs = Relay.SPONSOR_START_DELAY_MS + 1L
             val before = tokenCalls
             val exchanges = catalog.exchanges.get()
             catalog.grantFirst = grantPick
@@ -789,13 +792,16 @@ class PathMovesTest {
             assertNull(service.preferredOrigin(hostId, relay, true, comparing = premium.name))
             // The channel returns before the catalog's foreground tick can renew the token.
             channel.setForeground(true)
-            delay(1_000)
+            delay(Relay.SPONSOR_START_DELAY_MS)
+            runCurrent()
             assertEquals(before + 1, tokenCalls)
             assertEquals(exchanges + 1, catalog.exchanges.get())
             if (!grantPick) {
+                assertNull(service.preferredOrigin(hostId, relay, true, comparing = premium.name))
                 assertTrue(ordinary.dials > 0)
                 return@onTestClock
             }
+            assertEquals(premium.name, service.preferredOrigin(hostId, relay, true, comparing = premium.name))
             assertEquals(0, ordinary.dials)
             assertEquals(0, main.dials)
             assertEquals(premium.name, path())
