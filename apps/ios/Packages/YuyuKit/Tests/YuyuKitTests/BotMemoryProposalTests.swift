@@ -4,6 +4,18 @@ import Testing
 @testable import YuyuKit
 
 @Suite struct BotMemoryProposalTests {
+  @Test func sendsBotMemoryReviewOnlyForRemember() async throws {
+    for remember in [true, false] {
+      let channel = CallRecorder()
+      try await HostClient(channel: channel).answerBotMemoryProposal(
+        botId: "bot", sessionId: "session", entryId: "entry", remember: remember, digest: "revision")
+      let request = try #require(channel.last)
+      #expect(request.method == "bots.answerMemoryProposal")
+      #expect(request.params["decision"]?.stringValue == (remember ? "remember" : "skip"))
+      #expect(request.params["digest"]?.stringValue == (remember ? "revision" : nil))
+    }
+  }
+
   @MainActor @Test func bothExpansionPathsPauseOnlyRemember() {
     for manual in [true, false] {
       let gate = RequestFoldGate()

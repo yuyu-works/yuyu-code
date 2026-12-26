@@ -506,7 +506,7 @@ extension HostClient {
       "decision": .string(remember ? "remember" : "skip"),
     ]
     if remember, let digest { params["digest"] = .string(digest) }
-    try await send("bots.answerMemoryProposal", params)
+    try await send("bots.answerMemoryProposal", .object(params))
   }
 
   // MARK: - 一对一与共享外部渠道
