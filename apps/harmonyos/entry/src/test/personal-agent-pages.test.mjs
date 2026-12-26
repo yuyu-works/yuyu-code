@@ -720,3 +720,25 @@ test('choosing New session with an assistant hides handoff until another destina
   await press(page, CANCEL);
   assert.deepEqual(ends, ['paused']);
 });
+
+test('an incoming share can choose a session even with a personal Bot', async () => {
+  const mac = paired();
+  mac.store.sessions = ['first', 'second'].map((id, updatedAt) => ({
+    id: `h1/${id}`, hostId: 'h1', hostName: 'Mac', title: id, updatedAt, origin: 'user',
+  }));
+  const { page, ends } = sharing(mac, shared([note]));
+  assert.ok(labels(page).includes(HAND));
+  await press(page, 'first Mac');
+  assert.ok(!labels(page).includes(HAND));
+  assert.equal(page.canSubmitNow(), false);
+  await press(page, 'Writer');
+  assert.ok(labels(page).includes(HAND));
+  await press(page, 'first Mac');
+  mac.store.sessions = mac.store.sessions.slice(1);
+  assert.equal(page.canSaveDraft(), false);
+  await press(page, 'second Mac');
+  await press(page, DRAFT);
+  assert.deepEqual(ends, ['drafted', 'h1/second']);
+  assert.equal(mac.store.loadDraft('h1/second').text, 'Quote for Li');
+  assert.deepEqual(mac.asked, []);
+});

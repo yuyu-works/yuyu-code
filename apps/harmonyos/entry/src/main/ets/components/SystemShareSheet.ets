@@ -188,8 +188,12 @@ export struct SystemShareSheet {
     );
   }
 
-  private hasPersonalAgentMode(): boolean {
+  private hasBotTargets(): boolean {
     return !this.newSession && this.store.anyHostSupportsPersonalAgent() && this.candidateBots().length > 0;
+  }
+
+  private hasPersonalAgentMode(): boolean {
+    return this.selectedSessionId.length === 0 && this.hasBotTargets();
   }
 
   private recentSessions(): SessionSummary[] {
@@ -224,14 +228,14 @@ export struct SystemShareSheet {
     const bots = this.candidateBots();
     if (bots.length === 0) return undefined;
     const match = bots.find((b: BotView): boolean => this.botKey(b) === this.selectedBotKey);
-    return match ?? bots[0];
+    return match;
   }
 
   private selectedSession(): SessionSummary | undefined {
     const list = this.recentSessions();
     if (list.length === 0) return undefined;
     const match = list.find((s: SessionSummary): boolean => s.id === this.selectedSessionId);
-    return match ?? list[0];
+    return match;
   }
 
   private selectedBotIsOnline(): boolean {
@@ -285,7 +289,7 @@ export struct SystemShareSheet {
   }
 
   private canSubmitNow(): boolean {
-    if (this.newSession) return false;
+    if (!this.hasPersonalAgentMode()) return false;
     if (this.loading || this.submitting || this.payload === null || this.payload.items.length === 0) {
       return false;
     }
@@ -623,6 +627,8 @@ export struct SystemShareSheet {
     .opacity(bot.paused ? 0.6 : 1)
     .accessibilityText(this.store.isPersonalBot(bot) ? `${bot.name}, ${this.copy().assistantBadge}` : bot.name)
     .onClick((): void => {
+      if (this.submitting) return;
+      this.selectedSessionId = '';
       this.selectedBotKey = this.botKey(bot);
       this.submitError = '';
     });
@@ -834,7 +840,7 @@ export struct SystemShareSheet {
               }
               if (this.newSession) {
                 this.ProjectChoices();
-              } else if (this.hasPersonalAgentMode()) {
+              } else if (this.hasBotTargets()) {
                 Column({ space: 7 }) {
                   Text(this.copy().shareTargetLabel)
                     .fontSize(scaledFont(12.5, this.store.textSizeIndex))
@@ -853,15 +859,18 @@ export struct SystemShareSheet {
                   .scrollBar(BarState.Off)
                   .width('100%');
 
-                  Text(this.selectedBotIsPersonal()
-                    ? this.copy().shareHintPersonal
-                    : this.copy().shareHintSpecialist)
-                    .fontSize(scaledFont(12, this.store.textSizeIndex))
-                    .fontColor(this.palette.ink3)
-                    .width('100%');
+                  if (this.hasPersonalAgentMode()) {
+                    Text(this.selectedBotIsPersonal()
+                      ? this.copy().shareHintPersonal
+                      : this.copy().shareHintSpecialist)
+                      .fontSize(scaledFont(12, this.store.textSizeIndex))
+                      .fontColor(this.palette.ink3)
+                      .width('100%');
+                  }
                 }
                 .width('100%');
-              } else {
+              }
+              if (!this.newSession && (!this.hasBotTargets() || this.recentSessions().length > 0)) {
                 Column({ space: 8 }) {
                   Text(this.copy().shareRecentSessionsLabel)
                     .fontSize(scaledFont(12.5, this.store.textSizeIndex))
@@ -894,13 +903,18 @@ export struct SystemShareSheet {
                           }
                           .layoutWeight(1)
                           .alignItems(HorizontalAlign.Start);
-                          if (this.selectedSession()?.id === sess.id) {
+                          if (this.selectedSessionId === sess.id) {
                             YuyuIcon({ icon: 'check', iconSize: 16, tint: this.palette.control });
                           }
                         }
                         .width('100%')
                         .padding({ left: 12, right: 12, top: 10, bottom: 10 })
-                        .onClick((): void => { this.selectedSessionId = sess.id; });
+                        .onClick((): void => {
+                          if (this.submitting) return;
+                          this.selectedBotKey = '';
+                          this.selectedSessionId = sess.id;
+                          this.submitError = '';
+                        });
                       }, (s: SessionSummary): string => `${s.id}:${this.selectedSessionId}`);
                     }
                     .backgroundColor(this.palette.card)
