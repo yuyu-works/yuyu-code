@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.core.bool
 import com.anzhiyu.yuyucode.kit.core.str
+import com.anzhiyu.yuyucode.kit.model.YuyuLink
 import com.anzhiyu.yuyucode.kit.model.ConnectStart
 import com.anzhiyu.yuyucode.kit.model.ExternalSkillConflictStrategy
 import com.anzhiyu.yuyucode.kit.model.ExternalSkillImportResult
@@ -36,6 +37,48 @@ import com.anzhiyu.yuyucode.kit.model.SessionMcpRunState
  * 验证 Marketplace v2 新增 MCP 托管、终端接管、工具变更审阅与插件管理 RPC 的协议契约。
  */
 class HostClientMarketMcpTest {
+
+    @Test
+    fun `public listing links only ask for a name and keep taken down separate`() = runTest {
+        val link = YuyuLink.Marketplace("alex", "report")
+        for ((state, answer) in listOf(
+            "found" to MarketplaceLinkResult.Found("abcdefgh23"),
+            "newer" to MarketplaceLinkResult.Newer,
+            "taken-down" to MarketplaceLinkResult.TakenDown,
+        )) {
+            val channel = FixtureChannel().respondJson("market.sharedListing", """{"state":"$state","id":"abcdefgh23"}""")
+            assertEquals(answer, HostClient(channel).resolveMarketplaceLink(link))
+            val request = channel.recorded.single()
+            assertEquals("market.sharedListing", request.method)
+            assertEquals("@alex/report", request.params.str("address"))
+            assertTrue(request.params.keys.all { it == "address" || it == "locale" })
+        }
+    }
+
+    @Test
+    fun `old share endpoint falls back to exact public matches across pages`() = runTest {
+        val link = YuyuLink.Marketplace("alex", "report")
+        val exact = """{"id":"abcdefgh23","handle":"alex","slug":"report","name":"Weekly","kind":"skill","visibility":"public"}"""
+        val other = exact.replace("alex", "other")
+        for (missing in listOf(true, false)) {
+            val channel = FixtureChannel()
+            if (missing) channel.fail("market.sharedListing", "unknown_method")
+            else channel.respondJson("market.sharedListing", """{"state":"gone"}""")
+            channel.handle("market.community") { params ->
+                assertEquals("alex", params.str("publisher"))
+                val page = when (params.str("cursor")) {
+                    null -> """{"items":[$other],"yours":[$exact],"next":"page2"}"""
+                    "page2" -> if (missing) """{"items":[]}""" else """{"items":[$exact]}"""
+                    else -> error("Unexpected cursor")
+                }
+                kotlinx.serialization.json.Json.parseToJsonElement(page)
+            }
+            val result = HostClient(channel).resolveMarketplaceLink(link)
+            assertEquals(if (missing) MarketplaceLinkResult.Gone else MarketplaceLinkResult.Found("abcdefgh23"), result)
+            assertEquals(listOf("market.sharedListing", "market.community", "market.community"), channel.recorded.map { it.method })
+        }
+    }
+
 
     @Test
     fun `built-in skill switches round trip the host settings key`() = runTest {
