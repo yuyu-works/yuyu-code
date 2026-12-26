@@ -616,3 +616,44 @@ test('a pairing review that appears on its own stops the recording immediately',
   complete();
   assert.deepEqual(changes, []);
 });
+
+test('docked Bot details allow starting and continuing dictation', async t => {
+  const backSteps = new BackSteps();
+  const { BackStep } = load('components/BackStep.ets', { backSteps });
+  const parts = { BackStep, scaledFont: size => size, relativeTimeText: () => '' };
+  const { BotMemoryView } = load('components/BotMemoryView.ets', {
+    ...parts, botV2Strings: () => ({}), resolveMemoryLayerStatus: () => ({}), isMemoryLayerExternal: () => false,
+  });
+  const memory = new BotMemoryView.struct();
+  Object.assign(memory, {
+    build: memory.MemoryReaderOverlay, store: { isHostConnected: () => false }, palette: {}, bot: {},
+    readingEntry: { description: '', body: '' }, validReadingExternalUrl: () => '',
+  });
+  all(memory, 'BackStep');
+  const first = recordingBar(t, { backSteps });
+  await settled();
+  assert.equal(first.bar.phase, 'recording');
+  assert.equal(backSteps.back(), true);
+  assert.equal(first.bar.phase, 'idle');
+  assert.equal(first.calls.includes('cancel'), true);
+  assert.notEqual(memory.readingEntry, null);
+  assert.equal(backSteps.back(), true);
+  assert.equal(memory.readingEntry, null);
+  all(memory, 'BackStep');
+
+  const second = recordingBar(t, { backSteps });
+  await settled();
+  assert.equal(second.bar.phase, 'recording');
+  const { BotSpaceView } = load('components/BotSpaceView.ets', {
+    ...parts, emptyBotSpaceList: () => ({}), byteSizeText: () => '',
+  });
+  const files = new BotSpaceView.struct();
+  Object.assign(files, { build: files.PreviewOverlay, store: {}, palette: {}, previewEntry: { name: 'notes.md' } });
+  all(files, 'BackStep');
+  assert.equal(second.bar.phase, 'recording');
+  assert.equal(second.calls.includes('cancel'), false);
+  assert.equal(backSteps.back(), true);
+  assert.equal(files.previewEntry, null);
+  assert.equal(second.bar.phase, 'recording');
+  assert.equal(second.calls.includes('cancel'), false);
+});
