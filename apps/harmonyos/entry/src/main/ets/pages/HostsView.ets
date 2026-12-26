@@ -48,6 +48,7 @@ import { showAppToast } from '../components/ToastOverlay';
 import { hostRenamedText } from '../yuyu/YuyuHostText';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
+import { accountUnreachableText } from '../yuyu/YuyuRemoteText';
 import type { YuyuStrings } from '../theme/Strings';
 import { sessionStrings } from '../theme/SessionStrings';
 import { YuyuType, MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
@@ -700,7 +701,8 @@ export struct HostsView {
       connecting: copy.connecting,
       reconnecting: copy.reconnecting,
       offline: this.strings.connectionOffline,
-      unreachable: this.strings.connStatusUnreachable,
+      unreachable: host.connectionReason === 'account_unreachable'
+        ? accountUnreachableText(this.strings.language) : this.strings.connStatusUnreachable,
       removed: copy.removed,
       updateClient: copy.updateClient,
       updateHost: copy.updateHost,
@@ -1454,6 +1456,8 @@ export struct HostsView {
           return copy.updateHost;
         case 'other_account':
           return copy.otherAccount;
+        case 'account_unreachable':
+          return accountUnreachableText(this.strings.language);
         default:
           return host.signal === 'unreachable' ? this.strings.connStatusUnreachable : this.strings.connectionOffline;
       }
