@@ -495,6 +495,7 @@ struct BotChatView: View {
   }
 
   private func startNewChat(_ bot: BotView) {
+    guard host.state.isConnected else { return }
     let target = BotNewChatTarget(hostId: host.id, botId: bot.id)
     guard let token = firstSendState.beginNewChat(for: target) else { return }
     let requestHost = host
@@ -548,6 +549,8 @@ struct BotChatView: View {
       chatCeiling: bot.chatCeiling(for: chat),
       isOutsideGroup: chat?.isOutsideGroup == true,
       hasNewElsewhere: hasNewElsewhere(bot),
+      creatingChat: firstSendState.isCreatingChat(for: BotNewChatTarget(hostId: host.id, botId: bot.id)),
+      newChat: { startNewChat(bot) },
       chats: { chatItems(bot, list: $0) },
       onOpenAbout: { openAbout(bot) },
       onQuickDispatch: { showQuickDispatch = true },
@@ -561,7 +564,7 @@ struct BotChatView: View {
   private func chatItems(_ bot: BotView, list: BotChatList) -> [PopItem] {
     BotChatsMenu.items(
       bot, list: list, on: host, current: chatResolution?.effectiveChatId ?? currentChatId, pick: { switchToChat($0) },
-      new: { startNewChat(bot) }, archived: { chatsPage = .archived }, this: thisChatItems(bot))
+      new: { startNewChat(bot) }, show: { chatsPage = $0 }, this: thisChatItems(bot))
   }
 
   private func findInChatSessionId(_ bot: BotView) -> String? {
@@ -1502,6 +1505,8 @@ struct BotChatHeaderContext {
   var chatCeiling: BotGrantLevel = .full
   var isOutsideGroup = false
   var hasNewElsewhere = false
+  let creatingChat: Bool
+  let newChat: () -> Void
   /// The chats button's menu.
   let chats: (BotChatList) -> [PopItem]
   let onOpenAbout: () -> Void

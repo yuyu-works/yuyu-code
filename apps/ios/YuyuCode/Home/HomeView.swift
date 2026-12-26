@@ -52,6 +52,9 @@ struct HomeView: View {
       }
     }
     .fadesInAfterSwitch()
+    #if DEBUG
+      .modifier(BotsGalleryStage(showing: $showingChats))
+    #endif
     .modifier(BotChatAlerts(actions: chatActions))
     .drawer(item: $showingChats) { item in
       BotChatsDrawer(host: item.host, botId: item.bot.id) { id in

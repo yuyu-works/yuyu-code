@@ -1,5 +1,6 @@
 #if DEBUG
   import Foundation
+  import SwiftUI
   import YuyuKit
   import Synchronization
 
@@ -9,9 +10,18 @@
   /// pass on what a work session of its asks, after a question answered before.
   /// `-KettuBotsLong YES` gives Dev's main chat earlier turns, so it scrolls.
   /// `-KettuBotsMacs YES` makes every computer a Mac, whose marks are told apart by dots.
+  /// Add -KettuBotsMany YES for 18 open and six archived chats. -KettuBotsShow
+  /// all|pick|archived|menu also opens the named part of the gallery.
   enum BotsGallery {
+    nonisolated static var many: Bool {
+      UserDefaults.standard.bool(forKey: "KettuBotsMany")
+        || UserDefaults.standard.string(forKey: "KettuBotsShow") != nil
+    }
+    static var show: String? { isOn ? UserDefaults.standard.string(forKey: "KettuBotsShow") : nil }
+
     static var page: String? {
       let name = UserDefaults.standard.string(forKey: "KettuGallery")
+      if name == nil && many { return "bots" }
       return ["bots", "bots-empty"].contains(name) ? name : nil
     }
 
@@ -25,11 +35,60 @@
         HostInfo(id: "gallery-studio", name: "Studio PC", kind: .desktop, system: "Windows", version: "0.2.3"),
       ]
       let macs = UserDefaults.standard.bool(forKey: "KettuBotsMacs")
-      return zip(infos, BotsFixture.Computer.allCases).map { info, computer in
+      return zip(infos.prefix(many ? 1 : infos.count), BotsFixture.Computer.allCases).map { info, computer in
         var info = info
         if macs { info.system = "macOS" }
         return HostModel(
           info: info, channel: BotsGalleryChannel(computer: computer, empty: empty, base: ComputersGallery.answers()))
+      }
+    }
+  }
+
+  /// Present after both the Bot and its session summaries are available, once per launch.
+  struct BotsGalleryStage: ViewModifier {
+    @Environment(AppModel.self) private var app
+    @Binding var showing: HostBot?
+    @State private var started = false
+
+    func body(content: Content) -> some View {
+      if BotsGallery.isOn && BotsGallery.many, let host = app.hosts.first {
+        content
+          .onAppear { host.start() }
+          .onChange(of: host.bot("b-many") != nil && host.summary("s-many-2") != nil, initial: true) { _, ready in
+            guard ready, !started, let bot = host.bot("b-many") else { return }
+            started = true
+            app.folds.set(key: bot.chatsFoldKey(on: host.id), open: true)
+            switch BotsGallery.show {
+            case "all", "archived", "pick": showing = HostBot(host: host, bot: bot)
+            case "menu":
+              app.open(.botChat(BotChatRoute(hostId: host.id, botId: bot.id, chatId: "c-many-1")))
+            default: break
+            }
+          }
+      } else {
+        content
+      }
+    }
+  }
+
+  /// Activate the real toolbar button after navigation has put it at its final position.
+  struct BotsGalleryMenu: ViewModifier {
+    func body(content: Content) -> some View {
+      if BotsGallery.show == "menu" {
+        content.buttonStyle(OpenMenu())
+      } else {
+        content
+      }
+    }
+
+    private struct OpenMenu: PrimitiveButtonStyle {
+      func makeBody(configuration: Configuration) -> some View {
+        Button(action: { configuration.trigger() }) { configuration.label }
+          .buttonStyle(.plain)
+          .task {
+            do { try await Task.sleep(for: .milliseconds(650)) } catch { return }
+            configuration.trigger()
+          }
       }
     }
   }
@@ -69,7 +128,13 @@
     func messages() -> AsyncStream<ChannelMessage> { stream }
 
     func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
-      if let answer = try state.withLock({ try $0.answer(method, params) }) { return answer }
+      if let answer = try state.withLock({ try $0.answer(method, params) }) {
+        if method == "sessions.markUnread" {
+          events.yield(.event(["type": "session.summary", "summary": answer]))
+          return .null
+        }
+        return answer
+      }
       if let answer = base[method] { return answer }
       throw HostRequestError(code: "unknown_method", message: method)
     }
@@ -103,7 +168,8 @@
       channels = Self.channels(now)
       guard !empty else { return }
       switch computer {
-      case .mac: mac()
+      case .mac:
+        if BotsGallery.many { manyChats() } else { mac() }
       case .box: box()
       case .studio: studio()
       }
@@ -228,6 +294,13 @@
           createdAt: now, updatedAt: now, startedAt: now)
         requests.append(request)
         return try JSONValue(encoding: request)
+      case "sessions.markUnread":
+        guard let i = sessions.firstIndex(where: { $0["id"]?.stringValue == sessionId }),
+          case .object(var row) = sessions[i]
+        else { return nil }
+        row["attention"] = params["unread"]?.boolValue == true ? "unread" : "none"
+        sessions[i] = .object(row)
+        return sessions[i]
       case "sessions.list": return .array(sessions)
       case "sessions.open":
         guard let thread = threads[sessionId] else { return nil }
@@ -260,6 +333,35 @@
     }
 
     // MARK: Computers
+
+    private mutating func manyChats() {
+      let names = [
+        "合并今天的修复", "修复导出乱码", "登录页改版方案", "每周进展汇总", "支付回调偶尔丢单",
+        "图片压缩后发灰", "整理客服常见问题", "安卓推送收不到", "首页加载慢的原因", "发票抬头校验规则",
+        "夜间模式配色", "老用户迁移脚本", "活动页倒计时", "日志太大怎么清", "搜索结果排序",
+        "更新说明措辞", "备份恢复演练", "接口限流方案", "周一例会", "图标导出", "文案校对", "检查链接", "旧版兼容", "测试记录",
+      ]
+      let hours: [Double] = [
+        0, 0, 1, 2, 3, 5, 9, 24, 26, 30, 48, 50, 72, 75, 96, 120, 144, 149, 168, 180, 192, 216, 240, 264,
+      ]
+      let chats = names.enumerated().map { i, name in
+        BotChat(
+          id: i == 0 ? "main" : "c-many-\(i)", kind: i == 0 ? .main : .user, sessionId: "s-many-\(i)",
+          title: name, archived: i >= 18, createdAt: now - 20 * Self.day, updatedAt: now - hours[i] * Self.hour)
+      }
+      let bot = BotView(
+        id: "b-many", name: "发版协调", handle: "release", description: names[0], agentId: "codex",
+        mainSessionId: "s-many-0", defaultChatId: "main", chats: chats, createdAt: now - 20 * Self.day,
+        updatedAt: now, status: .running, activeCount: 2, lastActivityAt: now)
+      bots = [bot]
+      for (i, chat) in chats.enumerated() {
+        let entries =
+          i == 1
+          ? [said("帮我查一下导出乱码的问题"), wrote("找到了：导出没有写入编码标记，中文就乱了。已经改成带标记的格式，正在复查。")]
+          : [said(chat.title)]
+        add("s-many-\(i)", chat.title, bot: bot, working: i < 2, unread: i == 2, at: chat.updatedAt, entries: entries)
+      }
+    }
 
     private mutating func mac() {
       let asks = Self.passesOn || UserDefaults.standard.bool(forKey: "KettuBotsAsk")
@@ -568,9 +670,14 @@
 
     private mutating func add(
       _ id: String, _ title: String, bot: BotView, working: Bool = false, unread: Bool = false, asks: Bool = false,
-      entries: [JSONValue]
+      at: Double? = nil, entries: [JSONValue]
     ) {
       var row = summary(id, title, bot: bot, role: "main", working: working)
+      if let at {
+        row["updatedAt"] = .double(at)
+        row["createdAt"] = .double(now - 20 * Self.day)
+        if working { row["status"] = "running" }
+      }
       if unread { row["attention"] = "unread" }
       if asks {
         row["attention"] = "permission"

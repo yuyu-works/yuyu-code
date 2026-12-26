@@ -11,20 +11,26 @@ extension BotChatList {
 @MainActor enum BotChatsMenu {
   static func items(
     _ bot: BotView, list: BotChatList, on host: HostModel, current: String, pick: @escaping (String) -> Void,
-    new: @escaping @MainActor () -> Void, archived: @escaping @MainActor () -> Void, this: [PopItem]
+    new: @escaping @MainActor () -> Void, show: @escaping (BotChatsPage) -> Void, this: [PopItem]
   ) -> [PopItem] {
-    var items = list.chats.map { chat in
-      row(chat, isMain: chat.id == list.mainId, bot: bot, on: host, current: current, pick: pick)
+    var items: [PopItem] = [
+      .row(String(localized: "New chat"), icon: .newSession, disabled: !host.state.isConnected, action: new),
+      .line,
+    ]
+    for chat in list.menu(current: current) {
+      items.append(row(chat, isMain: chat.id == list.mainId, bot: bot, on: host, current: current, pick: pick))
     }
-    items.append(.line)
-    items.append(
-      .row(String(localized: "New chat"), icon: .newSession, disabled: !host.state.isConnected, action: new))
-    if !this.isEmpty { items.append(.more(String(localized: "This chat"), icon: .edit, this)) }
+    let count = list.chats.count
     let away = bot.chats?.count { $0.archived } ?? 0
-    if away > 0 {
-      items.append(
-        .row(
-          String(localized: "Archived chats"), icon: .archiveBox, value: away.formatted(.number), action: archived))
+    let archived = count < HomeTreeSessionLimiter.defaultMaxShown && away > 0
+    let name = archived ? String(localized: "Archived \(away)", table: "Yuyu") : String(localized: "All \(count)")
+    let drawer = PopItem.row(name, icon: archived ? .archiveBox : .more) {
+      show(archived ? .archived : .chats)
+    }
+    items.append(drawer.tail(Image(icon: .chevronRight).font(Typography.icon(12)).foregroundStyle(Palette.faint)))
+    if !this.isEmpty {
+      items.append(.line)
+      items.append(.more(String(localized: "This chat"), icon: .edit, this))
     }
     return items
   }
@@ -43,7 +49,7 @@ extension BotChatList {
     // One mark at the end, for what matters most: it waits, it works, it has something new, else when.
     let time: String? =
       isMain || warm || working || unread || on
-      ? nil : BotV2Labels.shortRowTime(chat.updatedAt)
+      ? nil : BotV2Labels.shortRowTime(summary?.updatedAt ?? chat.updatedAt)
     let item = PopItem.row(
       name, icon: isMain ? .home : chat.icon, value: warm ? String(localized: "Needs you") : time,
       warm: warm, on: on

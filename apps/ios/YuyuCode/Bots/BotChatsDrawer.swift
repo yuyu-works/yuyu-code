@@ -29,6 +29,15 @@ struct BotChatsDrawer: View {
     self.start = start
     self.open = open
     _page = State(initialValue: page)
+    #if DEBUG
+      if botId == "b-many" {
+        if BotsGallery.show == "archived" { _page = State(initialValue: .archived) }
+        if BotsGallery.show == "pick" {
+          _selecting = State(initialValue: true)
+          _chosen = State(initialValue: Set([6, 9, 12, 13].map { "c-many-\($0)" }))
+        }
+      }
+    #endif
   }
 
   private var online: Bool { host.state.isConnected }
