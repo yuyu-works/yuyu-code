@@ -13,6 +13,7 @@ import {
   listHasHidden,
   textAllowStep,
   textShownWhole,
+  visibleInlineText,
   visibleText,
 } from '@yuyu/kit';
 import type {
@@ -931,7 +932,8 @@ export struct SshExecCard {
   }
 
   private canaryAliasDisplay(): string {
-    return this.entry.canaryResult?.alias || this.entry.canaryTargetAlias || (this.entry.targets[0]?.alias ?? '');
+    const alias = this.entry.canaryResult?.alias || this.entry.canaryTargetAlias || (this.entry.targets[0]?.alias ?? '');
+    return visibleInlineText(alias);
   }
 
   private canaryMetaText(): string {
@@ -1606,7 +1608,7 @@ export struct SshAlertCard {
         Row({ space: 8 }) {
           YuyuIcon({ icon: 'alert', iconSize: 17, tint: this.palette.dangerStrong });
           Column({ space: 3 }) {
-            Text(sshSessionStrings(this.lang).alertMismatchTitle.replace('{alias}', this.entry.alias))
+            Text(sshSessionStrings(this.lang).alertMismatchTitle.replace('{alias}', (): string => visibleInlineText(this.entry.alias)))
               .fontSize(scaledFont(14, this.textSizeIndex))
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette.dangerStrong);
@@ -1626,7 +1628,7 @@ export struct SshAlertCard {
               .fontSize(scaledFont(11.5, this.textSizeIndex))
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette.ink3);
-            Text(this.entry.endpoint.length > 0 ? `${this.entry.alias} (${this.entry.endpoint})` : this.entry.alias)
+            Text(visibleInlineText(this.entry.endpoint.length > 0 ? `${this.entry.alias} (${this.entry.endpoint})` : this.entry.alias))
               .fontSize(scaledFont(11.5, this.textSizeIndex))
               .fontFamily(MONO_FONT_FAMILY)
               .fontColor(this.palette.ink2)
@@ -1695,11 +1697,11 @@ export struct SshAlertCard {
         Row({ space: 8 }) {
           YuyuIcon({ icon: 'shield', iconSize: 16, tint: this.palette.warning });
           Column({ space: 3 }) {
-            Text(sshSessionStrings(this.lang).alertUnverifiedTitle.replace('{alias}', this.entry.alias))
+            Text(sshSessionStrings(this.lang).alertUnverifiedTitle.replace('{alias}', (): string => visibleInlineText(this.entry.alias)))
               .fontSize(scaledFont(13.5, this.textSizeIndex))
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette.warning);
-            Text(sshSessionStrings(this.lang).alertUnverifiedBody.replace('{host}', this.entry.endpoint))
+            Text(sshSessionStrings(this.lang).alertUnverifiedBody.replace('{host}', (): string => visibleInlineText(this.entry.endpoint)))
               .fontSize(scaledFont(12, this.textSizeIndex))
               .fontColor(this.palette.warning);
           }

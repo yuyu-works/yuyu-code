@@ -833,11 +833,12 @@ test('AppStore handles bot_work direct approval and transparent restricted fallb
   const source = stripTypeScriptTypes(readFileSync(new URL('../main/ets/state/AppStore.ets', import.meta.url), 'utf8')
     .replace(/^@Observed\r?\n/gm, ''))
     .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
-  const factory = new Function(...Object.keys(kit), 'HostSessions', 'AttachmentDraft', 'restoredTile', 'withSessionChanges', 'withThread',
+  const factory = new Function('notificationController', ...Object.keys(kit), 'HostSessions', 'AttachmentDraft', 'restoredTile', 'withSessionChanges', 'withThread',
     'buildGlobalNeedItems', 'isSessionPending', 'pendingAskReadKey', 'showAppToast', 'askLinkConfirmation', 'writeAppearancePref',
     'APPEARANCE_KEY_HOST_FILTER', 'APPEARANCE_KEY_HOME_BOT_ORDER',
     'util', ...Object.keys(drafts), 'PreferencesDraftStorage', 'normalizeLoadedDraft', 'SessionSendCoordinator', source + '\nreturn AppStore;');
-  const Store = factory(...Object.values(kit), HostSessions, AttachmentDraft, restoredTile, withSessionChanges, withThread,
+  const Store = factory({ snapshot: () => ({ prefs: { requireAuthBeforeAllow: false } }) },
+    ...Object.values(kit), HostSessions, AttachmentDraft, restoredTile, withSessionChanges, withThread,
     buildGlobalNeedItems, isSessionPending, pendingAskReadKey, () => {}, () => true, () => {},
     'hostFilter', 'homeBotOrder',
     { generateRandomUUID: randomUUID }, ...Object.values(drafts), class { read() { return ''; } async write() {} }, normalizeLoadedDraft, SessionSendCoordinator);
@@ -924,11 +925,12 @@ test('AppStore resolves cross-host bot_work homeHostId without confusing duplica
   const source = stripTypeScriptTypes(readFileSync(new URL('../main/ets/state/AppStore.ets', import.meta.url), 'utf8')
     .replace(/^@Observed\r?\n/gm, ''))
     .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
-  const factory = new Function(...Object.keys(kit), 'HostSessions', 'AttachmentDraft', 'restoredTile', 'withSessionChanges', 'withThread',
+  const factory = new Function('notificationController', ...Object.keys(kit), 'HostSessions', 'AttachmentDraft', 'restoredTile', 'withSessionChanges', 'withThread',
     'buildGlobalNeedItems', 'collectWaitingBotWork', 'isSessionPending', 'pendingAskReadKey', 'showAppToast', 'askLinkConfirmation', 'writeAppearancePref',
     'APPEARANCE_KEY_HOST_FILTER', 'APPEARANCE_KEY_HOME_BOT_ORDER', 'effectiveAppLanguageTag', 'relayRegions',
     'util', ...Object.keys(drafts), 'PreferencesDraftStorage', 'normalizeLoadedDraft', 'SessionSendCoordinator', source + '\nreturn AppStore;');
-  const Store = factory(...Object.values(kit), HostSessions, AttachmentDraft, restoredTile, withSessionChanges, withThread,
+  const Store = factory({ snapshot: () => ({ prefs: { requireAuthBeforeAllow: false } }) },
+    ...Object.values(kit), HostSessions, AttachmentDraft, restoredTile, withSessionChanges, withThread,
     buildGlobalNeedItems, collectWaitingBotWork, isSessionPending, pendingAskReadKey, () => {}, () => true, () => {},
     'hostFilter', 'homeBotOrder', () => 'en', { knownRegionRows: () => [] },
     { generateRandomUUID: randomUUID }, ...Object.values(drafts), class { read() { return ''; } async write() {} }, normalizeLoadedDraft, SessionSendCoordinator);

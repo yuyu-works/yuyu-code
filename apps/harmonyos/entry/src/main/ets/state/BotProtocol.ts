@@ -513,6 +513,7 @@ export function parseManagedSshServer(value: unknown): ManagedSshServer | undefi
   return {
     id,
     alias: str(raw.alias),
+    name: optStr(raw.name),
     host: str(raw.host),
     port: Math.round(num(raw.port, 22)),
     username: str(raw.username),
