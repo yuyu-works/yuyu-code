@@ -1166,6 +1166,28 @@ describe('what a session sends out', () => {
         expect(await goesOnAs(h)).toEqual(held)
       })
 
+      it('keeps the user origin when a lost mode puts the message back in the queue', async () => {
+        const h = await setup([record('own')])
+        await h.turn('own', () => h.tell('own', outside))
+        const sessions = h.sessions as unknown as { modeLost(live: unknown, lost: unknown[]): void }
+        vi.spyOn(h.sessions.runningTurns, 'give').mockImplementationOnce(async (live) => {
+          sessions.modeLost(live, [
+            { type: 'select', option: 'Mode', wanted: 'Plan', actual: 'Default' },
+          ])
+        })
+        await h.say('own', 'user', 'My queued message')
+        await vi.waitFor(async () => {
+          const { session } = await h.sessions.snapshot('own')
+          expect(session.queuePaused).toBe(true)
+          expect(session.queue).toHaveLength(1)
+        }, PATIENT)
+        await h.turn('own', () => h.sessions.resumeQueue('own'))
+        expect(h.got.at(-1)!.text).toContain('My queued message')
+        expect(h.sessions.workOrigin('own')).toBe('owner')
+        await h.turn('own', () => h.say('own', 'own_report'))
+        expect(h.sessions.workOrigin('own')).toBe('report')
+      })
+
       it('asks after the user stops the message before dispatch', async () => {
         const on = { it: false }
         const asked = Promise.withResolvers<never[]>()

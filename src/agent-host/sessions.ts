@@ -752,7 +752,7 @@ import {
   type WorktreeRecord,
 } from './storage'
 import type { HeldItem, RunningSessionSnapshot, RunningSessionsFile } from './sessions/running-file'
-import { RunningTurns } from './sessions/running-turns'
+import { requeuedSource, RunningTurns } from './sessions/running-turns'
 import { SUMMARY_RETRY_MS } from './outline-titles'
 import {
   inspectLightAgent,
@@ -25451,11 +25451,13 @@ export class SessionManager {
     if (!turn) return
     this.finishTurn(live, turn, null)
     const now = this.now()
+    const entry = turn.entryId === null ? undefined : live.thread.byId[turn.entryId]
     const item: QueuedPrompt = {
       id: randomUUID(),
       content: turn.content,
       at: now,
-      ...originOf(turn.entryId === null ? undefined : live.thread.byId[turn.entryId]),
+      ...originOf(entry),
+      ...requeuedSource(turn, entry),
     }
     this.update(live, {
       status: 'ready',
