@@ -311,7 +311,9 @@ describe('what carries on the current work', () => {
   const start = { kind: 'agentTurn', phase: 'started', since: 301 } as const
   const answer = (h: Awaited<ReturnType<typeof setup>>, madeAt: number) =>
     h.sessions.queue('own', [{ type: 'text', text: 'Yes' }], undefined, undefined, undefined, {
-      source: 'answer', madeAt, kettu: true,
+      source: 'answer',
+      madeAt,
+      kettu: true,
     })
 
   it('keeps the start across own turns and dates a new span from the next user turn', async () => {
@@ -334,28 +336,134 @@ describe('what carries on the current work', () => {
     expect(h.sessions.workOrigin('own')).toBe('unattended')
   })
 
+  it.each(Array.from({ length: 10 }, (_, i) => i + 1))(
+    'never restores an earlier span across interruptions (seed %i)',
+    async (seed) => {
+      let a = seed
+      const next = (limit: number) => {
+        a = (a + 0x6d2b79f5) >>> 0
+        let t = Math.imul(a ^ (a >>> 15), a | 1)
+        t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+        return ((t ^ (t >>> 14)) >>> 0) % limit
+      }
+      let now = 300
+      const clock = { now: () => now }
+      let h = await setup([record('own')], clock)
+      let boundary: number | undefined = 0
+      let attached = false
+      let running = false
+      const dates = [100]
+      for (let i = 0; i < 20; i++) {
+        now += 10
+        const date = dates[next(dates.length)]!
+        dates.push(now + 1)
+        const step = next(10)
+        if (step === 0) {
+          // Cut power with only the last completed write, even in the middle of a turn.
+          const saved = onDisk('own') as SessionRecord
+          h = await setup([saved], clock)
+          attached = running = false
+        } else if (running && step < 4) {
+          h.effect('own', { kind: 'agentTurnCause', since: step === 1 ? undefined : date })
+          if (step === 1 || (boundary !== undefined && date <= boundary)) boundary = undefined
+        } else if (attached && step === 4) {
+          h.effect('own', { kind: 'heardElsewhere' })
+          boundary = undefined
+        } else if (running) {
+          h.effect('own', OWN_TURN_ENDS)
+          running = false
+        } else if (attached && step < 4) {
+          h.effect('own', { ...start, since: step === 1 ? undefined : date })
+          running = true
+          if (step === 1 || (boundary !== undefined && date <= boundary)) boundary = undefined
+        } else {
+          const source = (
+            ['user', 'routine', 'own_report', 'plugin', 'answer', 'late_resume'] as const
+          )[next(6)]!
+          await h.turn('own', () => (source === 'answer' ? answer(h, date) : h.say('own', source)))
+          attached = true
+          if (source === 'user' || source === 'routine') boundary ??= now
+          else if (
+            source === 'plugin' ||
+            source === 'late_resume' ||
+            (source === 'answer' && boundary !== undefined && date <= boundary)
+          )
+            boundary = undefined
+        }
+        const { records, live } = h.sessions as unknown as {
+          records: Map<string, SessionRecord>
+          live: Map<string, { originSaved: Promise<void> | null }>
+        }
+        await live.get('own')?.originSaved
+        for (const item of [records.get('own')!, onDisk('own')]) {
+          if (item.ownSince !== undefined) {
+            expect(item.ownSince, 'step ' + i).toBeGreaterThanOrEqual(boundary ?? Infinity)
+          }
+        }
+        if (boundary === undefined)
+          expect(fullAccessHolds(h.sessions.workOrigin('own'))).toBe(false)
+      }
+    },
+  )
+
   it.each(['spec', 'html'] as const)('checks a %s card against its original time', async (mode) => {
     const h = await setup([record('own')])
     await h.turn('own', () => h.say('own', 'user'))
-    const { entryId } = h.sessions.genuiCreated('own', {
-      mode, interaction: 'passive', title: 'Choice', state: {}, fallbackMarkdown: 'Choose',
-      ...(mode === 'html' ? { html: '<p>Choose</p>' } : {}),
-    }, 0)!
-    await h.turn('own', () => h.sessions.submitGenUi({ sessionId: 'own', entryId, action: 'yes', state: {} }))
+    const { entryId } = h.sessions.genuiCreated(
+      'own',
+      {
+        mode,
+        interaction: 'passive',
+        title: 'Choice',
+        state: {},
+        fallbackMarkdown: 'Choose',
+        ...(mode === 'html' ? { html: '<p>Choose</p>' } : {}),
+      },
+      0,
+    )!
+    await h.turn('own', () =>
+      h.sessions.submitGenUi({ sessionId: 'own', entryId, action: 'yes', state: {} }),
+    )
     expect(h.sessions.workOrigin('own')).toBe(mode === 'spec' ? 'continued' : 'unattended')
   })
 
   it.each([301, 299, undefined])('checks file access on reopen for a card dated %s', async (at) => {
     const h = await setup([record('own', { ownSince: 300 })])
     await h.turn('own', () => h.say('own', 'user'))
-    const item = { sessionId: 'own', entryId: 'file', paths: ['/notes'], access: 'read', source: 'fallback' } as const
-    if (at !== undefined) h.patch('own', { op: 'entry.add', entry: {
-      id: item.entryId, kind: 'file_access', at, requestId: 0, paths: [...item.paths], access: 'read',
-      source: 'fallback', reason: '', after: null, hasDirectory: false, outcome: null,
-    } })
-    await h.turn('own', () => h.sessions.reconcileFileAccessReopenOnStartup({
-      version: 1, createdAt: 400, items: [{ ...item, paths: [...item.paths] }],
-    }, true))
+    const item = {
+      sessionId: 'own',
+      entryId: 'file',
+      paths: ['/notes'],
+      access: 'read',
+      source: 'fallback',
+    } as const
+    if (at !== undefined)
+      h.patch('own', {
+        op: 'entry.add',
+        entry: {
+          id: item.entryId,
+          kind: 'file_access',
+          at,
+          requestId: 0,
+          paths: [...item.paths],
+          access: 'read',
+          source: 'fallback',
+          reason: '',
+          after: null,
+          hasDirectory: false,
+          outcome: null,
+        },
+      })
+    await h.turn('own', () =>
+      h.sessions.reconcileFileAccessReopenOnStartup(
+        {
+          version: 1,
+          createdAt: 400,
+          items: [{ ...item, paths: [...item.paths] }],
+        },
+        true,
+      ),
+    )
     expect(h.sessions.workOrigin('own')).toBe(at === 301 ? 'continued' : 'unattended')
   })
 
@@ -364,8 +472,16 @@ describe('what carries on the current work', () => {
     async (source) => {
       let now = 300
       const h = await setup([record('own')], { now: () => now })
-      await h.turn('own', () => source === 'outside' ? h.tell('own', from('outside')) :
-        h.say('own', source === 'missing' ? undefined : source, 'Look', source === 'channel' ? GROUP : undefined))
+      await h.turn('own', () =>
+        source === 'outside'
+          ? h.tell('own', from('outside'))
+          : h.say(
+              'own',
+              source === 'missing' ? undefined : source,
+              'Look',
+              source === 'channel' ? GROUP : undefined,
+            ),
+      )
       now = 310
       await h.turn('own', () => h.say('own', 'user'))
       h.effect('own', start)
@@ -376,7 +492,9 @@ describe('what carries on the current work', () => {
 
   it('does not join an earlier turn when a known task joins the user', async () => {
     let now = 300
-    const h = await setup([record('own', { workOrigin: 'outside', ownSince: undefined })], { now: () => now })
+    const h = await setup([record('own', { workOrigin: 'outside', ownSince: undefined })], {
+      now: () => now,
+    })
     await h.say('own', 'user')
     await h.started('own')
     now = 302
@@ -389,29 +507,45 @@ describe('what carries on the current work', () => {
     'accounts for the %s cause before the previous turn has closed',
     async (cause) => {
       let now = 300
-      const h = await setup([record('own')], { now: () => now })
+      const h = await setup([record('own', { ownSince: 300 })], { now: () => now })
       await h.say('own', 'user')
       await h.started('own')
       now = 305
       h.effect('own', start)
+      const { live } = h.sessions as unknown as {
+        live: Map<string, { pendingAgentSince?: number }>
+      }
+      expect(live.get('own')?.pendingAgentSince).toBe(301)
       if (cause === 'joined') {
         h.effect('own', { kind: 'agentTurn', phase: 'joined' })
+        expect(live.get('own')?.pendingAgentSince).toBeUndefined()
         await h.ended('own')
         expect(h.sessions.workOrigin('own')).toBe('unattended')
         return
       }
-      h.effect('own', { kind: 'agentTurnCause', since: cause === 'known' ? 303 : cause === 'older' ? 299 : undefined })
+      h.effect('own', {
+        kind: 'agentTurnCause',
+        since: cause === 'known' ? 303 : cause === 'older' ? 299 : undefined,
+      })
+      const earliest = cause === 'known' ? 301 : cause === 'older' ? 299 : undefined
+      expect(live.get('own')?.pendingAgentSince).toBe(earliest)
       h.end('own')
       await vi.waitFor(async () => {
         const { entries } = await h.sessions.snapshot('own')
         expect(entries.filter((e) => e.kind === 'turn_end')).toHaveLength(1)
       }, PATIENT)
       expect(h.sessions.summary('own').status).toBe('running')
+      expect(live.get('own')?.pendingAgentSince).toBeUndefined()
       expect(h.sessions.workOrigin('own')).toBe(cause === 'known' ? 'continued' : 'unattended')
-      h.patch('own', { op: 'entry.add', entry: { kind: 'agent', id: 'reply', markdown: 'Done', attachments: [], streaming: false } })
+      h.patch('own', {
+        op: 'entry.add',
+        entry: { kind: 'agent', id: 'reply', markdown: 'Done', attachments: [], streaming: false },
+      })
       h.effect('own', OWN_TURN_ENDS)
       await vi.waitFor(() => expect(h.sessions.summary('own').status).toBe('ready'), PATIENT)
-      expect((await h.sessions.snapshot('own')).entries.filter((e) => e.kind === 'turn_end')).toHaveLength(2)
+      expect(
+        (await h.sessions.snapshot('own')).entries.filter((e) => e.kind === 'turn_end'),
+      ).toHaveLength(2)
     },
   )
 
@@ -419,14 +553,19 @@ describe('what carries on the current work', () => {
     const h = await setup([record('own', { workOrigin: 'owner', ownSince: 300 })])
     await h.turn('own', () => h.say('own', 'user'))
     h.effect('own', start, { kind: 'agentTurnCause', since: 302 })
-    h.patch('own', { op: 'entry.add', entry: { kind: 'agent', id: 'reply', markdown: 'Done', attachments: [], streaming: false } })
+    h.patch('own', {
+      op: 'entry.add',
+      entry: { kind: 'agent', id: 'reply', markdown: 'Done', attachments: [], streaming: false },
+    })
     expect(h.sessions.workOrigin('own')).toBe('continued')
     h.effect('own', { kind: 'agentTurnCause' }, { kind: 'agentTurnCause', since: 303 })
     expect(h.sessions.workOrigin('own')).toBe('unattended')
     expect(h.sessions.summary('own').status).toBe('running')
     h.effect('own', OWN_TURN_ENDS)
     expect(h.sessions.summary('own').status).toBe('ready')
-    expect((await h.sessions.snapshot('own')).entries.filter((e) => e.kind === 'turn_end')).toHaveLength(2)
+    expect(
+      (await h.sessions.snapshot('own')).entries.filter((e) => e.kind === 'turn_end'),
+    ).toHaveLength(2)
   })
 
   it.each(['idle', 'user', 'agent'] as const)(
@@ -443,7 +582,14 @@ describe('what carries on the current work', () => {
       expect(h.sessions.actsForUser('work')).toBe(false)
       expect(h.sessions.workReceived('work')).toBe('unattended')
       expect((await h.sessions.snapshot('work')).entries).toEqual(before.entries)
-      await vi.waitFor(() => expect(onDisk('work')).toMatchObject({ workOrigin: 'unattended', received: 'unattended' }), PATIENT)
+      await vi.waitFor(
+        () =>
+          expect(onDisk('work')).toMatchObject({
+            workOrigin: 'unattended',
+            received: 'unattended',
+          }),
+        PATIENT,
+      )
       expect(onDisk('work').ownSince).toBeUndefined()
       if (phase === 'user') await h.ended('work')
       if (phase === 'agent') h.effect('work', OWN_TURN_ENDS)
@@ -826,11 +972,17 @@ describe('what a session sends out', () => {
     it('accounts for a message that did not come through the app in the parent session', async () => {
       const h = await start()
       h.effect('own', {
-        kind: 'subagent', sessionId: 'acp-worker',
+        kind: 'subagent',
+        sessionId: 'acp-worker',
         state: { kind: 'idle', stopReason: 'end_turn', error: null, tokens: null },
         swarmMember: {
-          coordinatorSessionId: 'own', name: 'worker', role: 'worker', model: null,
-          workspaceMode: 'inherit', killed: false, directPromptable: true,
+          coordinatorSessionId: 'own',
+          name: 'worker',
+          role: 'worker',
+          model: null,
+          workspaceMode: 'inherit',
+          killed: false,
+          directPromptable: true,
         },
       })
       const worker = h.sessions.list().find((item) => item.parentId === 'own')!.id
@@ -1124,7 +1276,12 @@ describe('what a session sends out', () => {
       await h.turn('own', () => h.say('own', 'user', 'Thanks'))
       const madeAt = Date.now()
       await leaves(h)
-      await h.turn('own', () => h.sessions.queue('own', [{ type: 'text', text: 'Yes' }], undefined, undefined, undefined, { source: 'answer', madeAt }))
+      await h.turn('own', () =>
+        h.sessions.queue('own', [{ type: 'text', text: 'Yes' }], undefined, undefined, undefined, {
+          source: 'answer',
+          madeAt,
+        }),
+      )
       expect(h.sessions.workOrigin('own')).toBe('unattended')
       // Kettu goes on by itself, as to compact.
       await h.turn('own', () => h.say('own', 'resume'))
@@ -1408,7 +1565,12 @@ describe('what a session sends out', () => {
       holder = { pid: 1, entrypoint: 'cli', busy: true }
       expect((await h.sessions.open('own')).session.heldOutside).toBe(true)
       holder = null
-      await h.turn('own', () => h.sessions.queue('own', [{ type: 'text', text: 'Yes' }], undefined, undefined, undefined, { source: 'answer', madeAt }))
+      await h.turn('own', () =>
+        h.sessions.queue('own', [{ type: 'text', text: 'Yes' }], undefined, undefined, undefined, {
+          source: 'answer',
+          madeAt,
+        }),
+      )
       expect(h.sessions.workOrigin('own')).toBe('unattended')
       expect(await goesOnAs(h)).toEqual(asks)
       await h.turn('own', () => h.say('own', 'user'))
@@ -1513,7 +1675,14 @@ describe("what a Bot's work has received", () => {
           source !== 'plugin',
       ),
     )
-    for (const bad of ['channel', 'workflow', 'auto_fix', 'plugin', 'elsewhere', undefined] as const) {
+    for (const bad of [
+      'channel',
+      'workflow',
+      'auto_fix',
+      'plugin',
+      'elsewhere',
+      undefined,
+    ] as const) {
       const h = await setup([work()])
       await h.turn('work', () => h.say('work', bad))
       expect(h.sessions.workReceived('work')).toBe('unattended')

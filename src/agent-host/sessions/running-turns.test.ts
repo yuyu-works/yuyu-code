@@ -500,11 +500,20 @@ describe('messages the end of the app kept from their agents', () => {
   it('keeps when the card was made if the app closes before dispatch', async () => {
     const disk = await endsBefore({ workOrigin: 'owner', ownSince: 1 }, (host) =>
       host.sessions.queue(ID, words('Yes'), undefined, undefined, undefined, {
-        kettu: true, source: 'answer', madeAt: 3,
-        from: { sessionId: '', title: '', event: { kind: 'decision_undo', decisionId: 'd', title: 'Which?' } },
+        kettu: true,
+        source: 'answer',
+        madeAt: 3,
+        from: {
+          sessionId: '',
+          title: '',
+          event: { kind: 'decision_undo', decisionId: 'd', title: 'Which?' },
+        },
       }),
     )
-    expect(JSON.parse(disk.snapshot!).sessions[0].message.item).toMatchObject({ source: 'answer', madeAt: 3 })
+    expect(JSON.parse(disk.snapshot!).sessions[0].message.item).toMatchObject({
+      source: 'answer',
+      madeAt: 3,
+    })
     const next = await launch(disk)
     await next.reconcile()
     expect(next.records()[0]?.queue?.[0]).toMatchObject({ source: 'answer', madeAt: 3 })

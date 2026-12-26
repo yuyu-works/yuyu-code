@@ -102,7 +102,9 @@ it.each(['answer', 'own_task'] as const)(
     expect(origin(Infinity, 11)).toBe('unattended')
     expect(origin(12, -Infinity)).toBe('unattended')
     for (const lower of ['outside', 'owner_channel'] as const) {
-      expect(workOriginOfPrompt({ source, own: false, madeAt: 2 }, lower, 'owner', 1, 3)).toBe(lower)
+      expect(workOriginOfPrompt({ source, own: false, madeAt: 2 }, lower, 'owner', 1, 3)).toBe(
+        lower,
+      )
     }
   },
 )

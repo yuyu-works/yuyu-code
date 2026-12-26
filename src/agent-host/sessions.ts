@@ -10919,7 +10919,11 @@ export class SessionManager {
     live.lastFlushAt = this.now()
     const ports = this.watchers.get(live.id)
     if (ports && ports.size > 0) {
-      const batch: PatchBatch = { sessionId: live.id, seq: live.seq, patches: patches.map(clientPatch) }
+      const batch: PatchBatch = {
+        sessionId: live.id,
+        seq: live.seq,
+        patches: patches.map(clientPatch),
+      }
       let cachedLegacy: PatchBatch | null = null
       const legacy = patches.some((patch) => patch.op === 'entry.appendOutput')
         ? () => (cachedLegacy ??= this.downgradeOutputPatches(live, batch))
@@ -27412,7 +27416,15 @@ export class SessionManager {
     live.userTurn =
       kettu !== true && from === undefined && approval !== true && interSession === undefined
     live.channelTurn = channel !== undefined
-    const prompt: TurnPrompt = { from, channel, approval, kettu, source, madeAt, own: live.userTurn }
+    const prompt: TurnPrompt = {
+      from,
+      channel,
+      approval,
+      kettu,
+      source,
+      madeAt,
+      own: live.userTurn,
+    }
     this.noteTurnOrigin(live, [prompt])
     if (live.userTurn && live.record.origin === 'routine' && live.routineTurnEnded) {
       live.routineUserTakenOver = true
@@ -31044,7 +31056,9 @@ export class SessionManager {
       ...(recoverGoneWorktree ? { recoverGoneWorktree: true } : {}),
       retryNoticeId,
       ...(prompts.length === 1 && prompts[0]!.source ? { source: prompts[0]!.source } : {}),
-      ...(prompts.length === 1 && prompts[0]!.madeAt !== undefined ? { madeAt: prompts[0]!.madeAt } : {}),
+      ...(prompts.length === 1 && prompts[0]!.madeAt !== undefined
+        ? { madeAt: prompts[0]!.madeAt }
+        : {}),
       hadOutput: false,
       ends: [],
       suggestion: null,

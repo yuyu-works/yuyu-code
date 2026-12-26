@@ -293,9 +293,13 @@ export function workOriginOfPrompt(
     const { madeAt } = prompt
     // Equal ticks do not establish order. Nor does a local time now in the future.
     resolved =
-      ownSince !== undefined && Number.isFinite(ownSince) &&
-      madeAt !== undefined && Number.isFinite(madeAt) &&
-      now !== undefined && madeAt > ownSince && madeAt <= now
+      ownSince !== undefined &&
+      Number.isFinite(ownSince) &&
+      madeAt !== undefined &&
+      Number.isFinite(madeAt) &&
+      now !== undefined &&
+      madeAt > ownSince &&
+      madeAt <= now
         ? 'continued'
         : 'unattended'
   } else resolved = own

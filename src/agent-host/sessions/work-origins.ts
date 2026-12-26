@@ -52,7 +52,11 @@ export class SessionWorkOrigins {
    * what that has received; `joins` when they reach a turn already running. What gets less trusted
    * is written at once: wait for `live.originSaved` before the agent gets them.
    */
-  noteWorkOrigin(live: Live, prompts: readonly TurnPrompt[], options?: { joins?: boolean }): boolean {
+  noteWorkOrigin(
+    live: Live,
+    prompts: readonly TurnPrompt[],
+    options?: { joins?: boolean },
+  ): boolean {
     this.noteAskedBy(live, prompts, options)
     // A subagent works for its session's turn.
     const record = this.rootRecordOf(live.record)
@@ -61,7 +65,9 @@ export class SessionWorkOrigins {
     )
     const kept = record.workOrigin
     const added = leastTrusted(
-      ...prompts.map((prompt, index) => workOriginOfPrompt(prompt, origins[index]!, kept, record.ownSince, this.host.now())),
+      ...prompts.map((prompt, index) =>
+        workOriginOfPrompt(prompt, origins[index]!, kept, record.ownSince, this.host.now()),
+      ),
     )
     // What an earlier turn left running may send out work in the middle of this one.
     const joins = options?.joins || record !== live.record || this.earlierWorkRuns(live)
@@ -129,7 +135,8 @@ export class SessionWorkOrigins {
     if (!live.workOriginAsked || this.otherCallersRun(live)) return
     setOrigin(live.record, 'workOrigin', live.workOriginAsked.origin)
     // Only the user's own word makes up for that. A report or a notice goes on from it.
-    if (live.workOriginAsked.stillOwn && isOwnOrigin(live.askedBy)) live.record.ownSince = this.host.now()
+    if (live.workOriginAsked.stillOwn && isOwnOrigin(live.askedBy))
+      live.record.ownSince = this.host.now()
   }
 
   /** A message that did not come through the app joins even an idle session. */

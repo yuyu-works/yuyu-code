@@ -1656,13 +1656,14 @@ function pendingInterSessionOf(value: unknown): { pendingInterSession?: QueuedPr
  * from comments keeps their summary, for its row.
  */
 function withFrom(item: QueuedPrompt): QueuedPrompt[] {
-  const { from, comments, channel, interSessionKind, source, madeAt, ...kept } = item as QueuedPrompt & {
-    from?: unknown
-    comments?: unknown
-    channel?: unknown
-    interSessionKind?: unknown
-    source?: unknown
-  }
+  const { from, comments, channel, interSessionKind, source, madeAt, ...kept } =
+    item as QueuedPrompt & {
+      from?: unknown
+      comments?: unknown
+      channel?: unknown
+      interSessionKind?: unknown
+      source?: unknown
+    }
   const withComments = isQueuedComments(comments) ? { ...kept, comments } : kept
   const parsedChannel = parseFromChannel(channel)
   // One kept by an older version may still hold what a command of the owner's expanded to.
@@ -1674,7 +1675,8 @@ function withFrom(item: QueuedPrompt): QueuedPrompt[] {
       ? { ...withChannel, interSessionKind: interSessionKind as InterSessionKind }
       : withChannel
   const rest: QueuedPrompt = isTurnSource(source) ? { ...withKind, source } : withKind
-  if (source === 'answer' && typeof madeAt === 'number' && Number.isFinite(madeAt)) rest.madeAt = madeAt
+  if (source === 'answer' && typeof madeAt === 'number' && Number.isFinite(madeAt))
+    rest.madeAt = madeAt
   const parsedFrom = parseFromSession(from)
   // A Bot's message that lost its level would run without it; it is dropped instead.
   if (!parsedFrom && isRecord(from) && from.bot !== undefined) return []
@@ -2430,7 +2432,9 @@ export function parseSessionsFile(
       ...(item.workOrigin !== undefined
         ? { workOrigin: isTurnOrigin(item.workOrigin) ? item.workOrigin : ('outside' as const) }
         : {}),
-      ...(typeof item.ownSince === 'number' && Number.isFinite(item.ownSince) && isTurnOrigin(item.workOrigin)
+      ...(typeof item.ownSince === 'number' &&
+      Number.isFinite(item.ownSince) &&
+      isTurnOrigin(item.workOrigin)
         ? { ownSince: item.ownSince }
         : {}),
       ...(item.received !== undefined

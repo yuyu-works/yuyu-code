@@ -1234,31 +1234,38 @@ const ended: MapperEffect = {
   result: { stopReason: 'end_turn', tokens: null, models: [] },
 }
 
-it.each([false, true])('continues a command and a card without asking (remote: %s)', async (there) => {
-  const h = await setUp()
-  const chat = await h.say('Look at the queue')
-  await turnsEnded(h.home, chat, 1)
-  const first = await startWork(h, chat, 'first', { there })
-  expect(await askedFor(h, first)).toEqual([])
-  expect(await reported(h, chat, 'first')).toBe('report')
-  const since = Date.now()
-  leaveCommand(h.home, chat)
-  event(h.home, chat,
-    { kind: 'tasks', tasks: [] },
-    { kind: 'backgroundRunning', running: false, listed: true },
-    { kind: 'agentTurn', phase: 'started', since },
-  )
-  expect(h.home.host.sessions.workOrigin(chat)).toBe('continued')
-  const next = await startWork(h, chat, 'next', { there })
-  event(h.home, chat, ended)
-  expect(await askedFor(h, next)).toEqual([])
-  expect(await reported(h, chat, 'next')).toBe('continued')
-  const count = (await h.home.host.sessions.snapshot(chat)).entries.filter(e => e.kind === 'turn_end').length
-  await answerCard(h.home, chat, Date.now())
-  await turnsEnded(h.home, chat, count + 1)
-  expect(h.home.host.sessions.workOrigin(chat)).toBe('continued')
-  expect(await askedFor(h, await startWork(h, chat, 'after', { there }))).toEqual([])
-})
+it.each([false, true])(
+  'continues a command and a card without asking (remote: %s)',
+  async (there) => {
+    const h = await setUp()
+    const chat = await h.say('Look at the queue')
+    await turnsEnded(h.home, chat, 1)
+    const first = await startWork(h, chat, 'first', { there })
+    expect(await askedFor(h, first)).toEqual([])
+    expect(await reported(h, chat, 'first')).toBe('report')
+    const since = Date.now()
+    leaveCommand(h.home, chat)
+    event(
+      h.home,
+      chat,
+      { kind: 'tasks', tasks: [] },
+      { kind: 'backgroundRunning', running: false, listed: true },
+      { kind: 'agentTurn', phase: 'started', since },
+    )
+    expect(h.home.host.sessions.workOrigin(chat)).toBe('continued')
+    const next = await startWork(h, chat, 'next', { there })
+    event(h.home, chat, ended)
+    expect(await askedFor(h, next)).toEqual([])
+    expect(await reported(h, chat, 'next')).toBe('continued')
+    const count = (await h.home.host.sessions.snapshot(chat)).entries.filter(
+      (e) => e.kind === 'turn_end',
+    ).length
+    await answerCard(h.home, chat, Date.now())
+    await turnsEnded(h.home, chat, count + 1)
+    expect(h.home.host.sessions.workOrigin(chat)).toBe('continued')
+    expect(await askedFor(h, await startWork(h, chat, 'after', { there }))).toEqual([])
+  },
+)
 
 it('continues a local inbox answer on a paired computer', async () => {
   const h = await setUp()
@@ -1304,7 +1311,7 @@ it('keeps the origin of a message that did not come through the app with the wor
   const work = await startWork(h, chat, 'first', { prompt: '/cancel' })
   event(h.home, work, { kind: 'heardElsewhere' })
   expect((await kept(h, work)).origins).toEqual(['unattended', 'unattended', 'unattended'])
-  await tell(h.home, chat, { id: work, text: '/requests' })
+  await tell(h.home, chat, { id: work })
   expect(await askedFor(h, work, 2)).toEqual(BOTH)
   expect(await reported(h, chat, 'first')).toBe('unattended')
   expect(await askedFor(h, await startWork(h, chat, 'next'))).toEqual(BOTH)

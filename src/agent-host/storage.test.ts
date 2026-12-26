@@ -824,8 +824,11 @@ describe('the host files', () => {
     expect(read(withTime)).toEqual({ version: 1, sessions: [withTime] })
     expect(read({ ownSince: 1, stillOwn: true })).toEqual({ version: 1, sessions: [session] })
     for (const bad of [true, '4', null, NaN, Infinity, undefined]) {
-      expect(read({ ...origin, stillOwn: true, ownSince: bad, queue: [{ ...answer, madeAt: bad }] })).toEqual({
-        version: 1, sessions: [{ ...session, ...origin, queue: [answer] }],
+      expect(
+        read({ ...origin, stillOwn: true, ownSince: bad, queue: [{ ...answer, madeAt: bad }] }),
+      ).toEqual({
+        version: 1,
+        sessions: [{ ...session, ...origin, queue: [answer] }],
       })
     }
   })

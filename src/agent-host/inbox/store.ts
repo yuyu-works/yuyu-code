@@ -100,8 +100,10 @@ function randomId(): string {
   return [...randomBytes(12)].map((byte) => alphabet[byte % 32]).join('')
 }
 
-function cloneItem({ firstPostedAt: _first, ...item }: StoredItem): AgentInboxItem {
-  return structuredClone(item)
+function cloneItem(item: StoredItem): AgentInboxItem {
+  const view = structuredClone(item)
+  delete view.firstPostedAt
+  return view
 }
 
 /**
@@ -165,9 +167,17 @@ export function parseAgentInboxFile(data: Record<string, unknown>): AgentInboxFi
     if (!item || seen.has(item.id)) continue
     seen.add(item.id)
     const first: unknown = raw.firstPostedAt
-    items.push(first === undefined ? item : {
-      ...item, firstPostedAt: typeof first === 'number' && Number.isFinite(first) ? Math.min(first, item.createdAt) : null,
-    })
+    items.push(
+      first === undefined
+        ? item
+        : {
+            ...item,
+            firstPostedAt:
+              typeof first === 'number' && Number.isFinite(first)
+                ? Math.min(first, item.createdAt)
+                : null,
+          },
+    )
   }
   const legacyAutoReportsArchivedAt =
     typeof data.legacyAutoReportsArchivedAt === 'number' &&

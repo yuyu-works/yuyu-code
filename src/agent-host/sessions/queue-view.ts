@@ -2,7 +2,9 @@ import type { Patch, QueuedPrompt, SessionView } from '@shared/thread'
 
 /** Keep the host's evidence in the queue on disk and out of snapshots and patches. */
 function clientPrompt(item: QueuedPrompt): QueuedPrompt {
-  const { source: _source, madeAt: _madeAt, ...shown } = item
+  const shown = { ...item }
+  delete shown.source
+  delete shown.madeAt
   return shown
 }
 
