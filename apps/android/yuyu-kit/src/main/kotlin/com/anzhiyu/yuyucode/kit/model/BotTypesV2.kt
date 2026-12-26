@@ -1696,8 +1696,11 @@ data class BotMemoryProposal(
     val title: String = "",
     val description: String = "",
     val createdAt: Double = 0.0,
+    val body: String? = null,
+    val bodyIncomplete: Boolean = false,
 ) {
     val id: String get() = "$sessionId:$entryId"
+    val reviewBody: String? get() = body?.takeIf { !bodyIncomplete && it.isNotBlank() }
 }
 
 /** Archive returned by `bots.export` containing Bot config, ROLE.md, chats, memory, and space. */

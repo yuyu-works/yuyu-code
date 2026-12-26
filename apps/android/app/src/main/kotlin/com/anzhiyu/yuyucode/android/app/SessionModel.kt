@@ -700,6 +700,7 @@ class SessionModel(
         ).restoring(saved, host.unsureWords),
     )
     val state: StateFlow<SessionUiState> = _state.asStateFlow()
+    internal val memoryEntryToReveal = MutableStateFlow<String?>(null)
 
     var lastClosedAtMs: Long = 0L
         private set
@@ -980,6 +981,7 @@ class SessionModel(
 
     /** Leaves the session screen and unregisters the active patch watch. */
     fun close() {
+        memoryEntryToReveal.value = null
         if (hasLiveThread) {
             flushPendingPatches(triggerReloadOnFailure = false)
         } else {
