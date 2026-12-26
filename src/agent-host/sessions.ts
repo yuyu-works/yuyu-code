@@ -686,6 +686,11 @@ import {
   type RankedHarness,
   type StartedScope,
 } from './started-mode'
+import {
+  botWorkHoldsFullAccess,
+  canUseFullAccessTier,
+  leavingFullAccess,
+} from './sessions/full-access'
 import { gateFor, type AccessTier, type GateAction, type GateDecision } from './permission-gates'
 import {
   bringsOutsideText,
@@ -39404,40 +39409,17 @@ export class SessionManager {
     ])
   }
 
-  /**
-   * Whether Antigravity work a Bot handed out runs in Full access, so that Kettu answers the tool
-   * requests agy still sends there: only while everything it ever received holds Full access
-   * (`owner`, `routine`, `report`, or `continued`). It widens no other gate:
-   * `isSessionFullAccess` stays the owner's own turns. On another computer than the Bot's it says
-   * only what the session knows; the Bot's home computer holds the grant and answers.
-   */
+  /** Whether Antigravity's own requests may be answered here or at the Bot's home. */
   private botWorkRunsInFullAccess(live: Live): boolean {
     const { record } = live
-    const { bot } = record
-    if (
-      record.origin !== 'bot_work' ||
-      !bot ||
-      harnessOf(record.agentId) !== 'antigravity' ||
-      record.botFullAccessTurn !== true ||
-      !fullAccessHolds(record.received) ||
-      record.botTurnRestore ||
-      live.botTurn ||
-      live.routineScope !== null ||
-      live.closing ||
-      live.removing ||
-      // A null ceiling says that only a later turn of the sender was from outside.
-      (this.isChannelTurn(live.id) && this.turnCeiling(live.id) !== null)
-    ) {
-      return false
-    }
+    if (harnessOf(record.agentId) !== 'antigravity') return false
+    // A null ceiling says that only a later turn of the sender was from outside.
+    if (this.isChannelTurn(live.id) && this.turnCeiling(live.id) !== null) return false
     const { config } = live.thread.session
     if (config.some((option) => option.category === 'mode' && option.pending)) return false
     const mode = effectiveModeOf(record.agentId, config)
     if (!mode || mode.planning || !isFullAccessMode(mode.value)) return false
-    return (
-      bot.homeHostId != null ||
-      this.deps.botWorkHasFullAccess?.(bot.botId, live.id, bot.requestId) === true
-    )
+    return botWorkHoldsFullAccess(record, live, this.deps.botWorkHasFullAccess)
   }
 
   /** The waiting requests of a remote Bot's work here that its home computer may allow at once. */
@@ -43413,13 +43395,20 @@ export class SessionManager {
     return { rank: Math.min(policyRank, savedRank) as ModeRank, planning: false }
   }
 
-  /**
-   * The tier Kettu's own confirmation cards follow for `sessionId` (see `gateFor`): `full` only
-   * while the owner's own turn runs in Full access. Every other mode, and Bot work, Routines,
-   * channel messages and sessions another one started, are `ask`: each gate keeps its own rule.
-   */
+  /** The app's cards honor Full access for direct turns and verified local work. */
   accessTier(sessionId: string): AccessTier {
-    return this.isSessionFullAccess(sessionId) ? 'full' : 'ask'
+    if (this.isSessionFullAccess(sessionId)) return 'full'
+    const live = this.live.get(sessionId)
+    const record = live?.record ?? this.records.get(sessionId)
+    if (
+      !record ||
+      this.isChannelTurn(sessionId) ||
+      !fullAccessHolds(this.workOrigin(sessionId)) ||
+      !canUseFullAccessTier(record, live, this.deps.botWorkHasFullAccess)
+    ) {
+      return 'ask'
+    }
+    return this.surfaceAccessOf(sessionId).fullAccess ? 'full' : 'ask'
   }
 
   /** What Kettu's gate for `action` does in `sessionId`: the one shared rule, `gateFor`. */
@@ -43490,17 +43479,7 @@ export class SessionManager {
    */
   isSessionFullAccess(sessionId: string): boolean {
     const live = this.live.get(sessionId)
-    if (
-      live?.thread.session.config.some(
-        (option) =>
-          option.category === 'mode' &&
-          option.pending &&
-          typeof option.pending.value === 'string' &&
-          !isFullAccessMode(option.pending.value),
-      )
-    ) {
-      return false
-    }
+    if (leavingFullAccess(live)) return false
     return this.isOwnerDirectSession(sessionId) && this.surfaceAccessOf(sessionId).fullAccess
   }
 
