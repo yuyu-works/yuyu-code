@@ -1,7 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { gzipSync, gunzipSync } from 'node:zlib';
-import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
+import * as kit from '../main/ets/index.ts';
+import * as relay from '../main/ets/protocol/RelayPin.ts';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
   asrHeaders, asrFrame, decodeAsr, asrFailure, asrConfiguration, maskVoiceSecret,
   normalizeVoiceCredentials, defaultPolish, asrTestAudio,
@@ -102,12 +106,6 @@ test('reject broken headers, lengths, truncated gzip, invalid JSON and oversized
   }
 });
 
-import { readFileSync } from 'node:fs';
-import { stripTypeScriptTypes } from 'node:module';
-import * as kit from '../main/ets/index.ts';
-import * as relay from '../main/ets/protocol/RelayPin.ts';
-import { createHash, randomBytes } from 'node:crypto';
-
 function socketFixture(status, matches = true) {
   const sent = [], connections = [], logs = [];
   const handlers = {};
@@ -168,4 +166,22 @@ test('the TLS upgrade cannot redirect, bypass certificate checks or send after l
     assert.equal(sent.length, 0);
     socket.close();
   }
+});
+
+test('read fragmented messages, reject oversized frames and recheck queued writes at the TLS socket', async () => {
+  const { socket, sent, handlers } = socketFixture(101);
+  await socket.connect(key, () => true);
+  const receive = (...bytes) => handlers.message({ message: Uint8Array.from(bytes).buffer });
+  const read = socket.read();
+  receive(0x02, 2, 1);
+  receive(2, 0x80, 1, 3);
+  assert.deepEqual(await read, Uint8Array.of(1, 2, 3));
+  let allowed = true;
+  const pending = socket.send(Uint8Array.of(1), () => allowed);
+  allowed = false;
+  await assert.rejects(pending);
+  assert.equal(sent.length, 1);
+  receive(0x82, 127, 0, 0, 0, 0, 0, 16, 0, 1);
+  await assert.rejects(socket.read());
+  socket.close();
 });

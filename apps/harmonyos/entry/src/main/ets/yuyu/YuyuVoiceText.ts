@@ -2,6 +2,34 @@ import type { AsrFailure } from '../../../../../yuyu_kit/src/main/ets/voice/Volc
 
 export interface VoiceText {
   title: string;
+  system: string;
+  cloud: string;
+  unavailable: string;
+  consentTitle: string;
+  consent: string;
+  agree: string;
+  auth: string;
+  resource: string;
+  hourly: string;
+  concurrent: string;
+  custom: string;
+  save: string;
+  saved: string;
+  saveError: string;
+  storage: string;
+  clear: string;
+  clearPrompt: string;
+  cleared: string;
+  polish: string;
+  punctuation: string;
+  numbers: string;
+  fillers: string;
+  refine: string;
+  test: string;
+  testing: string;
+  verified: string;
+  clip: string;
+  invalid: string;
   supported: string;
   unsupported: string;
   preparing: string;
@@ -22,6 +50,34 @@ export interface VoiceText {
 
 const zh: VoiceText = {
   title: '语音输入',
+  system: '系统识别',
+  cloud: '火山引擎',
+  unavailable: '当前环境无法使用火山引擎。',
+  consentTitle: '允许火山引擎识别语音？',
+  consent: '使用火山引擎时，设备会将录音直接发送给火山引擎，由火山引擎识别并返回文字。识别和测试都可能产生费用，由你的火山引擎账号支付。',
+  agree: '同意',
+  auth: '验证方式',
+  resource: '资源 ID',
+  hourly: '按时长',
+  concurrent: '按并发',
+  custom: '自定义',
+  save: '保存并使用火山引擎',
+  saved: '已安全保存，下一次录音生效。',
+  saveError: '无法保存语音凭据，请解锁设备后重试。',
+  storage: '凭据仅保存在本机安全存储中，不参与备份或同步。留空可保留已保存的值。',
+  clear: '清除凭据',
+  clearPrompt: '清除本机凭据和授权，切换到系统识别？',
+  cleared: '已清除凭据和授权。',
+  polish: '润色与纠正',
+  punctuation: '自动标点',
+  numbers: '数字规范化',
+  fillers: '去掉语气词和重复内容',
+  refine: '二次识别修正',
+  test: '测试凭据',
+  testing: '正在测试…',
+  verified: '连接验证成功。',
+  clip: '测试会向火山引擎发送 0.6 秒的内置音频，不会打开麦克风。',
+  invalid: '请检查凭据和资源 ID，不能包含空格或换行。',
   supported: '支持系统离线识别普通话，声音不会离开这台设备。',
   unsupported: '这台设备不支持系统离线识别普通话，仍可打字输入。',
   preparing: '正在准备…',
@@ -42,6 +98,34 @@ const zh: VoiceText = {
 
 const en: VoiceText = {
   title: 'Voice input',
+  system: 'System recognition',
+  cloud: 'Volcengine',
+  unavailable: 'Volcengine is unavailable in this environment.',
+  consentTitle: 'Allow Volcengine to transcribe audio?',
+  consent: 'This device sends audio directly to Volcengine, which transcribes it and returns the text. Volcengine may charge your account for recognition and tests.',
+  agree: 'Allow',
+  auth: 'Authentication',
+  resource: 'Resource ID',
+  hourly: 'Hourly',
+  concurrent: 'Concurrent',
+  custom: 'Custom',
+  save: 'Save and use Volcengine',
+  saved: 'Saved securely. Applies to the next recording.',
+  saveError: 'Couldn’t save voice credentials. Unlock this device and try again.',
+  storage: 'Credentials stay in secure storage on this device, excluded from backup and sync. Leave fields blank to keep saved values.',
+  clear: 'Clear credentials',
+  clearPrompt: 'Remove the credentials and consent from this device and switch to system recognition?',
+  cleared: 'Credentials and consent removed.',
+  polish: 'Polish and correction',
+  punctuation: 'Automatic punctuation',
+  numbers: 'Number normalization',
+  fillers: 'Remove filler words and repetitions',
+  refine: 'Two-pass refinement',
+  test: 'Test credentials',
+  testing: 'Testing…',
+  verified: 'Connection verified.',
+  clip: 'Tests send a 0.6-second built-in clip to Volcengine. The microphone stays off.',
+  invalid: 'Enter valid credentials and a Resource ID without spaces or line breaks.',
   supported: 'System recognition supports Mandarin offline. Audio stays on this device.',
   unsupported: 'This device cannot recognize Mandarin offline. You can still type.',
   preparing: 'Getting ready…',

@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { gzipSync, gunzipSync } from 'node:zlib';
+import { VoiceInputController } from '../main/ets/state/VoiceInputController.ts';
+import { voiceFailure, voiceText } from '../main/ets/yuyu/YuyuVoiceText.ts';
 import * as kit from '@yuyu/kit';
 import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
 
@@ -31,7 +34,10 @@ function vaultFixture() {
     },
   };
   const { voiceVault } = load('state/VoiceVault.ets', {
-    ...kit, asset, AppStorage: { setOrCreate: (...args) => out.push(args) },
+    ...kit, asset, AppStorage: { setOrCreate: (name, value) => {
+      out.push([name, value]);
+      if (name === 'voice.ownerRevision') data.onRevision?.();
+    } },
   });
   voiceVault.bind('official', account('alice'));
   return { vault: voiceVault, data, out };
@@ -75,6 +81,15 @@ test('sign-out, revocation, a new account and a new server stop use and delete t
   }
 });
 
+test('a page reloading on account change sees the completed removal, never a transient storage error', () => {
+  const { vault, data } = vaultFixture();
+  vault.save(grant(), true);
+  let state;
+  data.onRevision = () => { state = vault.load(); };
+  vault.bind('official', account('bob'));
+  assert.equal(state, null);
+});
+
 test('a broken asset or failed write is not missing, and failed removal blocks reuse', () => {
   const { vault, data } = vaultFixture();
   vault.save(grant(), true);
@@ -93,10 +108,6 @@ test('a broken asset or failed write is not missing, and failed removal blocks r
   vault.clear();
   assert.equal(vault.load(), null);
 });
-
-import { gzipSync, gunzipSync } from 'node:zlib';
-import { VoiceInputController } from '../main/ets/state/VoiceInputController.ts';
-import { voiceFailure, voiceText } from '../main/ets/yuyu/YuyuVoiceText.ts';
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
@@ -252,6 +263,9 @@ test('late socket and microphone creation never begin capturing', async t => {
 });
 
 test('an error before close keeps the latest words before reporting the category, without raw errors', async t => {
+  const { SettingsPage } = load('pages/SettingsPage.ets', {
+    ...kit, getAppVersionName: () => '1', getAppVersionCode: () => 1, deviceInfo: {},
+  });
   for (const [kind, code] of [['credentials', 403], ['network', 45000081], ['quota', 45000001], ['server', 55000031]]) {
     const r = await recording(t);
     r.reply({ result: { text: 'old' } });
@@ -265,10 +279,16 @@ test('an error before close keeps the latest words before reporting the category
       assert.equal(voiceFailure(lang, r.events[1]), voiceText(lang)[kind]);
       assert.ok(voiceFailure(lang, kind).includes(lang === 'en' ? 'Volcengine' : '火山引擎'));
     }
-    const diagnostics = JSON.stringify([r.out, r.frames, r.events.slice(1)]);
-    const report = kit.makePhoneReport('test', diagnostics, []);
+    const diagnostics = SettingsPage.struct.prototype.diagnosticsSummary.call({
+      store: { hosts: [], draft: r.events[0] }, abi: () => 'arm64', account: account('alice'), relaySnapshot: {},
+      appearanceKey: () => 'system', resolvedSelectedThemeName: () => 'default', voiceVault: r.vault,
+    });
+    const log = JSON.stringify([r.out, r.events.slice(1)]);
+    const report = kit.makePhoneReport(diagnostics, log, []);
     for (const value of [secret, spoken]) {
+      assert.equal(log.includes(value), false);
       assert.equal(diagnostics.includes(value), false);
+      assert.equal(r.frames.some(frame => frame.body.includes(value)), false);
       assert.equal(Buffer.from(report.bytes).includes(value), false);
     }
   }
@@ -302,4 +322,84 @@ test('no echoed credential reaches the draft', async t => {
   await settle();
   assert.ok(r.events[0].includes(spoken));
   assert.equal(r.events[0].includes(secret), false);
+});
+
+function settingsFixture() {
+  const { vault, data, out } = vaultFixture();
+  const alerts = [], probes = [];
+  const security = { locked: false };
+  const { VoiceSettings } = load('pages/VoiceSettings.ets', {
+    ...kit, voiceText, voiceFailure, voiceVault: vault, allowsVolcengine: () => true,
+    securityLock: { snapshot: () => security, lockCount: 0 }, emptySecuritySnapshot: () => security,
+    HOST_FOREGROUND_KEY: 'foreground', APP_INACTIVE_PRIVACY_KEY: 'inactive', SECURITY_LOCK_STATE_KEY: 'lock',
+    AppStorage: { get: key => ({ foreground: true, inactive: false, lock: security })[key] },
+    VolcengineVoiceInput: class {
+      constructor(grant, revision, test) {
+        assert.equal(grant.consent, true);
+        assert.equal(revision, vault.revision);
+        assert.equal(test, true);
+      }
+      start(listener) { probes.push(listener); }
+      cancel() {}
+    },
+  });
+  const page = Object.assign(new VoiceSettings.struct(), {
+    language: 'en', palette: {}, getUIContext: () => ({ showAlertDialog: options => alerts.push(options) }),
+  });
+  page.aboutToAppear();
+  page.apiKey = secret;
+  return { page, vault, data, out, alerts, probes, security };
+}
+
+test('declining, closing or changing owner while consent is visible cannot activate or send', () => {
+  for (const testing of [false, true]) {
+    for (const action of ['decline', 'close', 'lock', 'switch']) {
+      const { page, vault, alerts, probes, security } = settingsFixture();
+      page.submit(testing);
+      assert.equal(probes.length, 0);
+      assert.equal(vault.load(), null);
+      assert.match(alerts[0].message, /Volcengine/);
+      if (action === 'decline') alerts[0].primaryButton.action();
+      if (action === 'close') page.aboutToDisappear();
+      if (action === 'lock') security.locked = true;
+      if (action === 'switch') vault.bind('official', account('bob'));
+      alerts[0].secondaryButton.action();
+      assert.equal(probes.length, 0);
+      assert.equal(vault.load(), null);
+    }
+  }
+});
+
+test('a test needs consent, does not save, and late results after closing are ignored', () => {
+  const { page, vault, alerts, probes } = settingsFixture();
+  page.submit(true);
+  alerts[0].secondaryButton.action();
+  assert.equal(probes.length, 1);
+  assert.equal(vault.load(), null);
+  page.aboutToDisappear();
+  probes[0].complete();
+  assert.equal(page.apiKey, '');
+  assert.equal(page.feedback, '');
+});
+
+test('activation masks credentials and failed removal stays visible until retry', () => {
+  const { page, vault, alerts, data, out } = settingsFixture();
+  page.submit(false);
+  alerts[0].secondaryButton.action();
+  assert.equal(vault.load().selected, true);
+  assert.equal(page.apiKey, '');
+  assert.equal(page.maskedKey, kit.maskVoiceSecret(secret));
+  assert.equal(JSON.stringify(out).includes(secret), false);
+  page.useSystem();
+  assert.equal(vault.load().selected, false);
+  assert.equal(vault.load().consent, true);
+  data.removeError = true;
+  page.confirmClear();
+  alerts.at(-1).secondaryButton.action();
+  assert.equal(page.feedback, voiceText('en').clearError);
+  data.removeError = false;
+  page.confirmClear();
+  alerts.at(-1).secondaryButton.action();
+  assert.equal(vault.load(), null);
+  assert.equal(page.maskedKey, '');
 });

@@ -35,7 +35,6 @@ class VoiceVault {
     this.revision++;
     this.observers.forEach((cancel: () => void): void => cancel());
     AppStorage.setOrCreate<boolean>(VOLCENGINE_SELECTED, false);
-    AppStorage.setOrCreate<number>(VOICE_OWNER_REVISION, this.revision);
   }
 
   bind(scope: string, state: AccountViewState): void {
@@ -52,7 +51,11 @@ class VoiceVault {
       return;
     }
     this.invalidate();
-    if (owner !== '') AppStorage.setOrCreate<boolean>(VOLCENGINE_SELECTED, this.load()?.selected === true);
+    try {
+      if (owner !== '') this.load();
+    } finally {
+      AppStorage.setOrCreate<number>(VOICE_OWNER_REVISION, this.revision);
+    }
   }
 
   private query(): asset.AssetMap {
@@ -78,6 +81,7 @@ class VoiceVault {
         typeof p.numbers !== 'boolean' || typeof p.refine !== 'boolean' ||
         typeof p.punctuation !== 'boolean' || typeof p.fillers !== 'boolean') throw new Error('storage');
       record.auth = normalizeVoiceCredentials(record.auth);
+      AppStorage.setOrCreate<boolean>(VOLCENGINE_SELECTED, record.selected);
       return record;
     } catch (error) {
       if ((error as BusinessError).code === asset.ErrorCode.NOT_FOUND) return null;
@@ -110,10 +114,14 @@ class VoiceVault {
     this.invalidate();
     try {
       asset.removeSync(this.query());
+      this.pendingRemoval = false;
     } catch (error) {
       if ((error as BusinessError).code !== asset.ErrorCode.NOT_FOUND) throw new Error('storage');
+      this.pendingRemoval = false;
+    } finally {
+      // An open settings page can reload synchronously from this notification.
+      AppStorage.setOrCreate<number>(VOICE_OWNER_REVISION, this.revision);
     }
-    this.pendingRemoval = false;
   }
 }
 
