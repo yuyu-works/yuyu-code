@@ -26,13 +26,12 @@ export class ImportCopies {
       cleared.add(row.dedupeKey);
     }
     if (!cleared.size) return;
-    const receipts = (results ?? []).filter((item: ImportReceipt): boolean => cleared.has(item.dedupeKey));
+    // A late refusal only settles its attempt. Refresh the warning even if no copy succeeded.
+    const successes = (results ?? []).filter((item: ImportReceipt): boolean => item.ok && cleared.has(item.dedupeKey));
     if (this.onLate) {
-      this.onLate(receipts);
+      this.onLate(successes);
     } else {
-      for (const item of receipts) {
-        if (item.ok) this.nextVisit.add(item.dedupeKey);
-      }
+      for (const item of successes) this.nextVisit.add(item.dedupeKey);
     }
   }
 }

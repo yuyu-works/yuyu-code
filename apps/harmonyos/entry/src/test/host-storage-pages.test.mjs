@@ -401,12 +401,58 @@ for (const earlier of [0, 1]) {
     button(current, 'Import ').press();
     assert.equal(host.forks(), 2, 'one refusal made another attempt selectable');
     await host.answer(2);
+    const revision = current.revision;
     await host.answer(1 - earlier, 'agent_unavailable');
     assert.equal(current.model.uncertain.size, 0, 'both attempts have now reported');
-    button(current, 'Retry failed only').press();
-    assert.equal(host.forks(), 3, 'a known failure could not be retried');
+    assert.ok(current.revision > revision, 'the last refusal did not refresh the warning');
+    assert.equal(current.model.errors.size, 0, 'late refusals became current failures');
+    assert.ok(!controls(current).some(c => c.label.includes('Retry failed only')));
+    button(current, earlier === 0 ? 'Select all' : 'held').press();
+    button(current, 'Import 1').press();
+    assert.equal(host.forks(), 3, 'a settled copy could not be selected again');
     await host.answer(3);
     assert.equal(current.model.rows.length, 0);
     current.aboutToDisappear();
   });
 }
+
+test('a late refusal cannot retry an already successful copy on a new visit', async () => {
+  const host = copyImport();
+  const first = await host.enter();
+  button(first, 'held').press();
+  button(first, 'Import 1').press();
+  first.aboutToDisappear();
+  const second = await host.enter();
+  button(second, 'held').press();
+  button(second, 'Import 1').press();
+  await host.answer(1);
+  second.aboutToDisappear();
+  const page = await host.enter();
+  button(page, 'ordinary').press();
+  button(page, 'Import 1').press();
+  await host.answer(2, 'busy');
+  await host.answer(0, 'agent_unavailable');
+  button(page, 'Retry failed only').press();
+  assert.equal(host.forks(), 2, 'late refusal caused a third fork');
+  assert.deepEqual(host.writes[3].map(item => item.acpSessionId), ['ordinary']);
+  await host.answer(3);
+  page.aboutToDisappear();
+});
+
+test('a late refusal preserves both current picks until import', async () => {
+  const host = copyImport();
+  const first = await host.enter();
+  button(first, 'held').press();
+  button(first, 'Import 1').press();
+  first.aboutToDisappear();
+  const page = await host.enter();
+  button(page, 'held').press();
+  button(page, 'ordinary').press();
+  await host.answer(0, 'agent_unavailable');
+  button(page, 'Import ').press();
+  assert.deepEqual(host.writes[1].map(item => item.acpSessionId), ['held', 'ordinary'],
+    'late refusal dropped the selected copy');
+  assert.equal(host.forks(), 2);
+  await host.answer(1);
+  page.aboutToDisappear();
+});
