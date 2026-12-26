@@ -306,7 +306,7 @@ export struct YuyuSearchPage {
   private change(text: string): void {
     this.query = text;
     this.limit = 24;
-    if (!text.trim()) this.scope = 'all';
+    if (!text.trim()) this.scope = this.project ? 'sessions' : 'all';
     this.search();
   }
 
