@@ -21,6 +21,10 @@ private func content(_ fields: [String: JSONValue]) -> PushContent? {
     await ShownLanguageTestGate.withLanguage("en") {
       for (title, label) in [
         ("mcp__kettu__list_sessions", "Yuyu Code: list_sessions"),
+        ("kettu.list_sessions, github.create_issue", "Yuyu Code: list_sessions, github: create_issue"),
+        ("github.create_issue, docs.read", "github.create_issue, docs.read"),
+        ("Check kettu.list_sessions, then retry.", "Check kettu.list_sessions, then retry."),
+        ("kettu.list_sessions, not a.tool", "kettu.list_sessions, not a.tool"),
         ("mcp__github__create_issue", "github: create_issue"),
         ("kettu.read_kettu_guide, mcp__github__create_issue", "Yuyu Code: read_guide, github: create_issue"),
       ] {

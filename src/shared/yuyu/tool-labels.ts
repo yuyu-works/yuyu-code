@@ -45,7 +45,23 @@ export function displayActivityText(
   const title = activity?.title.trim()
   if (!title) return undefined
   const calls = mcpCallsOf(title)
-  if (!calls) return displayToolTitle(title, locale)
+  if (!calls) {
+    const parts = title.split(',').map((part) => part.trim())
+    const prefix = KETTU_SERVER + '.'
+    if (
+      !parts.some((part) => part.startsWith(prefix)) ||
+      !parts.every((part) => /^[A-Za-z_$][\w$]*\.[A-Za-z_$][\w$]*$/.test(part))
+    ) {
+      return displayToolTitle(title, locale)
+    }
+    return parts
+      .map((part) =>
+        part.startsWith(prefix)
+          ? builtinToolTitle(part.slice(prefix.length), locale)
+          : part.replace('.', ': '),
+      )
+      .join(', ')
+  }
   return calls
     .map(({ server, tool }) =>
       server === KETTU_SERVER ? builtinToolTitle(tool, locale) : `${server}: ${tool}`,

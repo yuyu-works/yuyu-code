@@ -273,9 +273,19 @@ public struct SessionActivity: Codable, Hashable, Sendable {
     return trimmed.isEmpty ? nil : Self.displayTitle(trimmed, builtinName: builtinName)
   }
 
-  static func displayTitle(_ title: String, builtinName: (String) -> String? = { _ in nil }) -> String {
+  public static func displayTitle(_ title: String, builtinName: (String) -> String? = { _ in nil }) -> String {
+    let parts = title.components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+    if parts.contains(where: { $0.hasPrefix("kettu.") }),
+      parts.allSatisfy({ $0.wholeMatch(of: #/[A-Za-z_$][A-Za-z0-9_$]*\.[A-Za-z_$][A-Za-z0-9_$]*/#) != nil })
+    {
+      return parts.map { part in
+        guard part.hasPrefix("kettu.") else { return part.replacingOccurrences(of: ".", with: ": ") }
+        let tool = String(part.dropFirst("kettu.".count))
+        return builtinName(tool) ?? YuyuBrand.toolTitle("mcp__kettu__\(tool)")
+      }.joined(separator: ", ")
+    }
     var names: [String] = []
-    for part in title.components(separatedBy: ",") {
+    for part in parts {
       guard let call = SafeTextParsers.parseMcpToolTitle(part) else { return YuyuBrand.toolTitle(title) }
       if call.server == "kettu" {
         names.append(builtinName(call.tool) ?? YuyuBrand.toolTitle(part))

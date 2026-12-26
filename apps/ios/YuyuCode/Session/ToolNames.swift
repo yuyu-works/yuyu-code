@@ -188,7 +188,7 @@ struct ToolName: Equatable {
     localizedName(tool) ?? tool
   }
 
-  fileprivate static func localizedName(_ tool: String) -> String? {
+  static func localizedName(_ tool: String) -> String? {
     guard let (key, _) = tools[tool] else { return nil }
     return String(localized: key)
   }

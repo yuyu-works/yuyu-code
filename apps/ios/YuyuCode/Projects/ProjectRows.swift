@@ -181,6 +181,10 @@ extension SessionActivity? {
     case .edit, .delete, .move: return Text("Editing \(mono)")
     case .read: return Text("Reading \(mono)")
     case .search: return Text("Searching \(mono)")
+    case .fetch:
+      let title = self.title.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !title.isEmpty else { return Text(verbatim: detail) }
+      return Text(verbatim: SessionActivity.displayTitle(title, builtinName: ToolName.localizedName))
     default: return Text(verbatim: detail)
     }
   }
