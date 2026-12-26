@@ -330,7 +330,7 @@ private fun CardProjectPage(
                     workRows[node.stableListKey]?.batch.orEmpty().map { row ->
                         when {
                             row.waiting > 0 -> HomeListState.WAIT
-                            row.node.running -> HomeListState.RUN
+                            row.running > 0 -> HomeListState.RUN
                             row.fresh -> HomeListState.NEW
                             else -> HomeListState.READ
                         }
@@ -341,7 +341,7 @@ private fun CardProjectPage(
                 val entry = workRows[id]
                 val owner = entry?.bot
                 if (entry != null && owner != null && entry.batch.isNotEmpty()) {
-                    WorkBatchRow(owner, entry.batch) { onBatch(owner) }
+                    WorkBatchRow(owner, entry, now) { onBatch(owner) }
                 } else CardSessionRow(
                     app, node, questions.forNode(node), now, onNavigate, swipe, bot = owner?.bot,
                     chosen = if (selecting) id in selected else null,

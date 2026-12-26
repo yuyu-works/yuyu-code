@@ -7,7 +7,6 @@ import androidx.compose.ui.unit.dp
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.SessionRef
-import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.ui.bots.BotAvatarView
 import com.anzhiyu.yuyucode.android.ui.requests.rememberGlobalWaitingEntries
 import com.anzhiyu.yuyucode.android.ui.common.collectSliceAsState
@@ -43,7 +42,7 @@ internal class CardWorkIndex(
     private fun enrich(row: CardHomeRow): CardHomeRow {
         val tree = children.getOrPut(row.node.host.id) { row.node.hostState.botChildren() }
         val node = row.node.withBotChildren(tree)
-        return row.copy(node = node, running = if (node.running) 1 else 0, fresh = node.isUnread)
+        return row.copy(node = node, running = if (row.waiting == 0 && node.running) 1 else 0, fresh = node.isUnread)
     }
     val byBot = source.byBot.mapValues { (_, rows) -> rows.map(::enrich) }
     val byProject = source.byProject.mapValues { (_, rows) -> rows.map(::enrich) }
@@ -51,8 +50,9 @@ internal class CardWorkIndex(
     fun projectRows(item: HomeProject): List<CardHomeRow> {
         val enriched = byProject[item.id].orEmpty().associateBy { it.key }
         return source.projectRows(item).map { row ->
-            if (row.batch.isEmpty()) enriched.getValue(row.key)
-            else row.copy(batch = row.batch.map { enriched.getValue(it.key) })
+            if (row.batch.isEmpty()) return@map enriched.getValue(row.key)
+            val batch = row.batch.map { enriched.getValue(it.key) }
+            row.copy(batch = batch, running = batch.sumOf { it.running }, fresh = batch.any { it.fresh })
         }
     }
 }
@@ -109,23 +109,16 @@ internal fun rememberDispatchedRows(app: AppModel, activeProjectId: String? = nu
 }
 
 @Composable
-internal fun WorkBatchRow(owner: HomeBotItem, rows: List<CardHomeRow>, onClick: () -> Unit) {
-    val waiting = rows.sumOf { it.waiting }
-    val running = rows.count { it.node.running }
-    val title = owner.bot.name
+internal fun WorkBatchRow(owner: HomeBotItem, batch: CardHomeRow, now: Long, onClick: () -> Unit) {
     HomeSessionCard(
-        title = title,
-        subtitle = listOfNotNull(
-            if (running > 0) YuyuStrings.tf("%lld running", running) else null,
-            if (waiting > 0) YuyuStrings.tf("%lld need you", waiting) else null,
-            YuyuStrings.tf("^[%lld session](inflect: true) (Home)", rows.size),
-        ).joinToString(" · "),
+        title = owner.bot.name,
+        subtitle = batch.subtitle(now),
         agentId = owner.bot.agentId,
-        mark = { BotAvatarView(owner.bot.avatar, title, 40.dp) },
+        mark = { BotAvatarView(owner.bot.avatar, owner.bot.name, 40.dp) },
         stacked = true,
-        waiting = waiting,
-        running = running > 0,
-        unread = rows.any { it.fresh },
+        waiting = batch.waiting,
+        running = batch.running > 0,
+        unread = batch.fresh,
         onClick = onClick,
     )
 }
