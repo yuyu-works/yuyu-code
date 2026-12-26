@@ -80,7 +80,7 @@ struct HomeContent: Equatable {
       hosts: hosts, several: several, layout: app.homeProjectLayout, sort: app.homeProjectSort,
       showEmpty: app.homeShowEmptyProjects && app.homeOnly == .all, flatOrder: app.homeFlatProjectOrder,
       shownBotIds: app.shownProjectBotIds)
-    let running = HomeRunning.build(in: app, snapshot: snapshot, hosts: hosts)
+    let (running, dispatch) = HomeRunning.build(in: app, snapshot: snapshot, hosts: hosts)
     let only = app.homeOnly
     let bots = HomeBotOrder.ordered(
       hosts.flatMap { host in host.bots.map { HostBot(host: host, bot: $0) } }, saved: botOrder
@@ -90,7 +90,9 @@ struct HomeContent: Equatable {
       let preview = HomePreview(list.chats, kind: .bot, limits: limits, previous: oldBots[item.id] ?? []) {
         $0.homeItem(on: item.host)
       }
-      return HomeBotLine(item, running: running.bots[item.id] ?? HomeRunning.Bot(), preview: preview)
+      return HomeBotLine(
+        item, running: running.bots[item.id] ?? HomeRunning.Bot(), preview: preview,
+        dispatch: dispatch[item.id] ?? HomeDispatch())
     }
     .filter(only.holds)
 

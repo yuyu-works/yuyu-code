@@ -1,6 +1,104 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "All %lld chats": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全部 %lld 个对话"
+          }
+        },
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "All %lld chat"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "All %lld chats"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "All %lld sessions": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全部 %lld 个会话"
+          }
+        },
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "All %lld session"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "All %lld sessions"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld dispatched sessions": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "派出去的 %lld 个会话"
+          }
+        },
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld dispatched session"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld dispatched sessions"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld new": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 个有新结果"
+          }
+        }
+      }
+    },
     "%lld chats total": {
       "extractionState": "manual",
       "localizations": {
@@ -146,7 +244,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "另有 %lld 条在跑"
+            "value": "另有 %lld 个运行中"
           }
         }
       }
