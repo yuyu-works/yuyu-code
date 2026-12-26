@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import test from 'node:test';
 
+import { TerminalLockMachine } from '../../../yuyu_kit/src/main/ets/model/TerminalModels.ts';
+import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as securityModel from '../main/ets/state/SecurityLockModel.ts';
 import {
   LOCK_TIMEOUT_15_MIN,
@@ -639,6 +641,30 @@ test('lock settings distinguish first launch, saved choices and a retryable read
   assert.equal(await retry, 'success');
   assert.equal(h.store.snapshot().timeoutMs, LOCK_TIMEOUT_5_MIN);
   assert.equal(h.store.snapshot().readFailed, false);
+});
+
+test('tools open after device verification while App Lock settings are still unavailable', async () => {
+  const h = createSecurityLockHarness();
+  h.preferences.getPreferencesSync = () => { throw new Error('unavailable'); };
+  h.userAuth.getAvailableStatus = type => {
+    if (type !== h.userAuth.UserAuthType.PIN) throw Object.assign(new Error('none'), { code: USER_AUTH_NOT_ENROLLED });
+  };
+  h.store.initialize({});
+  const { SurfacesPage } = load('pages/SurfacesPage.ets', {
+    securityLock: h.store, emptySecuritySnapshot, TerminalLockMachine,
+  });
+  let opened = 0;
+  const page = Object.assign(new SurfacesPage.struct(), { terminalPresent: true, openFirst() { opened++; } });
+  page.securityChanged();
+  const retry = h.store.unlock('Retry');
+  page.securityChanged();
+  assert.equal(opened, 0);
+  h.emitAuthResult(USER_AUTH_SUCCESS, h.userAuth.UserAuthType.PIN);
+  assert.equal(await retry, 'success');
+  assert.equal(h.store.snapshot().readFailed, true);
+  assert.equal(h.store.snapshot().enabled, true);
+  page.securityChanged();
+  assert.equal(opened, 1);
 });
 
 test('persistent read errors allow device verification or confirmed absence of credentials', async () => {
