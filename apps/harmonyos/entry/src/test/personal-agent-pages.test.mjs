@@ -162,7 +162,7 @@ test('an all-oversized share counts equal filenames from different folders', () 
 });
 
 test('discard names the edited share and only removes the version the user confirmed', async () => {
-  for (const change of ['none', 'note', 'text', 'files', 'newer', 'owner']) {
+  for (const change of ['none', 'note', 'text', 'files', 'unanswered', 'newer', 'owner']) {
     const { store } = paired();
     const payload = shared([note, ...pdfs(1)]);
     const { page, ends } = sharing({ store }, payload);
@@ -172,6 +172,7 @@ test('discard names the edited share and only removes the version the user confi
     if (change === 'note') page.noteText = 'New instructions';
     const key = store.newDraftKey(payload.id);
     store.drafts.replace(key, {
+      shareSends: change === 'unanswered' ? [{ hostId: 'h1', projectPath: '/p' }] : undefined,
       held: [], sharedFileIds: ['a'], text: change === 'text' ? 'Edited quote' : note.content,
       attachments: change === 'files' ? [] : [{ id: 'a', name: 'f-0.pdf', type: 'application/pdf' }],
     });
@@ -190,7 +191,7 @@ test('discard names the edited share and only removes the version the user confi
     assert.deepEqual(ends, []);
     assert.equal(prompts.length, 1);
     assert.ok(prompts[0].message.includes(change === 'files' ? 'f-0.pdf' :
-      change === 'note' ? 'New instructions' : 'Edited quote'));
+      change === 'note' ? 'New instructions' : change === 'unanswered' ? note.content : 'Edited quote'));
     answer.resolve({ index: 0 });
     await settled();
     assert.deepEqual(ends, []);

@@ -760,8 +760,8 @@ import {
   readOfflineShares,
   writeOfflineShares,
 } from './OfflineShareStore';
-import { boxIsEmpty, boxIsUnedited, canHold, ComposerDrafts, withRefs } from './ComposerDrafts';
-import type { DraftOptions, DraftShare, DraftStorage, HeldMessage, SessionDraft } from './ComposerDrafts';
+import { boxIsEmpty, boxIsUnedited, canHold, ComposerDrafts, sharedMessage, withRefs } from './ComposerDrafts';
+import type { DraftOptions, DraftShare, DraftStorage, HeldMessage, SessionDraft, SharedSessionSend } from './ComposerDrafts';
 import type { RoleEdit } from './RoleEditor';
 import { afterFailure, cannotCheck, confirmSend, mayHaveArrived, nextSend, SendOnce, sentMessage, withOtherOptions } from './PendingSend';
 import type { PendingSend } from './PendingSend';
@@ -5742,8 +5742,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   sharedSendUnconfirmed(id: string): boolean {
     if (!id) return false;
     const draft = this.loadDraft(this.newDraftKey(id));
-    return draft.shareUnconfirmed === true && (!draft.shareSend ||
-      draft.shareSend.message === sentMessage(draft.text, draft.attachments));
+    return draft.shareSends?.some((send: SharedSessionSend): boolean =>
+      send.hostId === draft.attachmentHost && send.projectPath === draft.options?.projectPath) === true;
   }
 
   sharedSessionState(id: string, hostId: string, count: number): SharedDraftState {
@@ -5803,7 +5803,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         const ids = uris.map((): string => '');
         for (let i = 0; i < records.length; i++) ids[indexes[i]] = records[i].id;
         const next: SessionDraft = { text: previous ? draft.text : text, held: [], sharedFileIds: ids,
-          attachments: records, attachmentHost: hostId, options: { hostId, projectPath: path } };
+          shareSends: draft.shareSends, attachments: records, attachmentHost: hostId, options: { hostId, projectPath: path } };
         this.updateDraft(key, next);
         if (moving) this.attachmentDrafts.delete(key);
         this.attachmentBox(key, hostId).replaceRecords(records);
@@ -5845,14 +5845,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       const ids = draft.sharedFileIds?.slice() ?? [];
       if (ids[index] !== fileId) throw new Error('stale');
       ids[index] = records[0].id;
-      // A fresh upload of the same staged file still belongs to the unanswered session request.
-      let shareSend = draft.shareSend;
-      if (draft.shareUnconfirmed && shareSend && shareSend.message === sentMessage(draft.text, draft.attachments)) {
-        const attachments = draft.attachments?.map((record: AttachmentRecord): AttachmentRecord =>
-          record.id === fileId ? records[0] : record);
-        shareSend = withSessionChanges(shareSend, { message: sentMessage(draft.text, attachments) });
-      }
-      this.drafts.replace(key, withSessionChanges(draft, { sharedFileIds: ids, shareSend }));
+      this.drafts.replace(key, withSessionChanges(draft, { sharedFileIds: ids }));
       box.replaceExpired(fileId, records[0]);
       if (!await this.persistDraft(key)) throw new Error('share_draft_write');
     } finally {
@@ -12254,8 +12247,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const attachments = box.records();
     const taken = share ? [] : box.take();
     const resolvedProvider = this.resolveProviderForStart(hostId, agentId, provider);
-    const previous = sentDraft?.shareSend;
-    const unconfirmed = sentDraft?.shareUnconfirmed;
+    const previous = sentDraft?.shareSends ?? [];
+    const destination = (send: SharedSessionSend): boolean => send.hostId === hostId && send.projectPath === path;
     let requestId: string | undefined;
     const sameVersion = (): boolean => share !== undefined &&
       this.shareTarget(shareId, hostId, path ?? '') === share && this.loadDraft(key) === sentDraft;
@@ -12263,12 +12256,15 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     let dispatched = false;
     try {
       if (share && sentDraft) {
-        // A reopened page can pick new defaults and a new preparation for the same shared content.
-        const send = nextSend(previous, hostId, sentMessage(sentDraft.text, attachments), path ?? '',
-          (): string => util.generateRandomUUID());
-        requestId = send.requestId;
+        const message = sharedMessage(sentDraft.text, attachments.map((file: AttachmentRecord): string => file.id),
+          sentDraft.sharedFileIds ?? []);
+        const prior = previous.find((send: SharedSessionSend): boolean => destination(send) && send.message === message);
+        requestId = prior?.requestId ?? util.generateRandomUUID();
         this.startingShares.add(shareId);
-        this.changeDraft(key, { shareUnconfirmed: true, shareSend: send });
+        if (!prior) {
+          const send: SharedSessionSend = { hostId, projectPath: path ?? '', message, requestId };
+          this.changeDraft(key, { shareSends: previous.concat([send]) });
+        }
         sentDraft = this.loadDraft(key);
         if (!await this.persistDraft(key)) throw new Error('share_draft_write');
         if (!current() || !sameVersion()) throw new Error('stale');
@@ -12281,9 +12277,15 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (preparedId !== undefined) this.clearPreparedState(hostId, preparedId);
       if (share) {
         // A receipt still counts while locked. Only the original owner's sent version can be retired.
-        if (sameVersion() && removePendingShare(shareId, true)) {
-          box.releaseTiles(box.take());
-          this.discardSharedDraft(shareId);
+        if (sameVersion()) {
+          const remaining = previous.filter((send: SharedSessionSend): boolean => !destination(send));
+          if (remaining.length > 0) {
+            this.changeDraft(key, { shareSends: remaining });
+            await this.persistDraft(key);
+          } else if (removePendingShare(shareId, true)) {
+            box.releaseTiles(box.take());
+            this.discardSharedDraft(shareId);
+          }
         }
         return hostId + '/' + response.summary.id;
       }
@@ -12295,8 +12297,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     } catch (error) {
       if (share) {
         if (!dispatched || isUnsentHostRequest(error as Error) || error instanceof HostCallError) {
-          if (sameVersion() && previous?.requestId !== requestId) {
-            this.changeDraft(key, { shareUnconfirmed: unconfirmed, shareSend: previous });
+          if (sameVersion() && !previous.some((send: SharedSessionSend): boolean => send.requestId === requestId)) {
+            this.changeDraft(key, { shareSends: previous });
             this.flushDraft(key);
           }
           throw error as Error;

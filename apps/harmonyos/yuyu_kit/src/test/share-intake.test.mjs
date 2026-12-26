@@ -299,7 +299,7 @@ test('a shared session waits for storage and blocks a second page until the repl
   await tick();
   assert.equal(app.writes.length, 1);
   assert.ok(app.writes[0][2].requestId);
-  assert.equal(app.disk.get(page.draftId()).shareSend.requestId, app.writes[0][2].requestId);
+  assert.equal(app.disk.get(page.draftId()).shareSends[0].requestId, app.writes[0][2].requestId);
   await second.start();
   assert.equal(app.writes.length, 1);
   reply.resolve({ summary: { id: 'created' } });
@@ -360,8 +360,103 @@ test('reuploading the original expired file keeps the unanswered create request 
     assert.ok(params.requestId);
     if (unchanged) assert.equal(params.requestId, first);
     else assert.notEqual(params.requestId, first);
-    assert.equal(warned, unchanged);
-    assert.equal(warnedOnRestart, unchanged);
+    assert.equal(warned, true);
+    assert.equal(warnedOnRestart, true);
+  }
+});
+
+async function atDestination(disk, host, path = '/p', withFile = false, previousUploads = 0) {
+  const app = computers(withFile ? [photo, { content: 'first' }] : [{ content: 'first' }], disk, previousUploads);
+  app.projects = [{ name: 'Project', path }];
+  await app.sheet.loadProjects(host);
+  app.sheet.pickProject(path);
+  await app.sheet.submitSaveDraft();
+  const page = app.editor();
+  await tick();
+  assert.equal(page.projectPath, path);
+  const send = async (answer = false) => {
+    app.create = answer ? undefined : () => { throw new Error('host_restarted'); };
+    await page.start();
+    const [id, method, params] = app.writes.at(-1);
+    assert.equal(id, host);
+    assert.equal(method, 'sessions.create');
+    assert.equal(params.projectPath, path);
+    assert.ok(params.requestId);
+    return params.requestId;
+  };
+  const leave = async () => { page.aboutToDisappear(); await tick(); };
+  return { app, page, send, leave };
+}
+
+test('returning to the original computer or project restores its warning and request', async () => {
+  for (const [host, path, withFile] of [['h2', '/p', false], ['h1', '/q', false], ['h2', '/p', true]]) {
+    const disk = new Map();
+    const first = await atDestination(disk, 'h1', '/p', withFile);
+    const original = await first.send();
+    await first.leave();
+    const other = await atDestination(disk, host, path, withFile, 1);
+    assert.equal(other.page.shareUnconfirmed, false);
+    await other.leave();
+    const back = await atDestination(disk, 'h1', '/p', withFile, 2);
+    assert.equal(back.page.shareUnconfirmed, true);
+    if (withFile) assert.equal(back.page.tiles()[0].record.id, 'up-3');
+    assert.equal(await back.send(true), original);
+    assert.equal(back.app.removed, 'share-one');
+  }
+});
+
+test('success at another destination leaves the earlier unanswered share available', async () => {
+  const disk = new Map();
+  const first = await atDestination(disk, 'h1');
+  const original = await first.send();
+  await first.leave();
+  const other = await atDestination(disk, 'h2');
+  const second = await other.send();
+  assert.notEqual(second, original);
+  assert.equal(await other.send(true), second);
+  assert.equal(other.app.created, 'h2/created');
+  assert.equal(other.app.removed, undefined);
+  assert.equal(other.app.store.sharedSendUnconfirmed('share-one'), false);
+  await other.leave();
+  const back = await atDestination(disk, 'h1');
+  assert.equal(back.page.shareUnconfirmed, true);
+  assert.equal(await back.send(true), original);
+  assert.equal(back.app.removed, 'share-one');
+});
+
+test('editing keeps the warning but only matching content can reuse a request', async () => {
+  const disk = new Map();
+  const first = await atDestination(disk, 'h1');
+  const original = await first.send();
+  first.page.editPrompt('edited');
+  assert.equal(first.page.shareUnconfirmed, true);
+  const edited = await first.send();
+  assert.notEqual(edited, original);
+  await first.leave();
+  const back = await atDestination(disk, 'h1');
+  assert.equal(await back.send(), edited);
+  back.page.editPrompt('first');
+  assert.equal(await back.send(), original);
+  back.app.store.discardSharedDraft('share-one');
+  await tick();
+  assert.equal(back.app.store.sharedSendUnconfirmed('share-one'), false);
+  assert.equal(disk.has(back.page.draftId()), false);
+});
+
+test('a saved single request or an older warning survives a move', async () => {
+  for (const withId of [true, false]) {
+    const disk = new Map();
+    const first = await atDestination(disk, 'h1');
+    await first.leave();
+    const saved = disk.get(first.page.draftId());
+    saved.shareUnconfirmed = true;
+    if (withId) saved.shareSend = { scope: 'h1', options: '/p', message: JSON.stringify(['first', [], []]), requestId: 'legacy' };
+    const other = await atDestination(disk, 'h2');
+    assert.equal(other.page.shareUnconfirmed, false);
+    await other.leave();
+    const back = await atDestination(disk, 'h1');
+    assert.equal(back.page.shareUnconfirmed, true);
+    if (withId) assert.equal(await back.send(true), 'legacy');
   }
 });
 

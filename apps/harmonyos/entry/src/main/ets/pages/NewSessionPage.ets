@@ -1165,7 +1165,8 @@ export struct NewSessionPage {
         this.onCreated(id);
       }
     } catch (error) {
-      this.shareUnconfirmed = !!this.shareId && (error as Error).message === 'share_unconfirmed';
+      this.shareUnconfirmed = !!this.shareId && ((error as Error).message === 'share_unconfirmed' ||
+        this.store.sharedSendUnconfirmed(this.shareId));
       this.shareWriteFailed = !!this.shareId && (error as Error).message === 'share_draft_write';
       this.failed = !this.shareUnconfirmed;
     } finally {
