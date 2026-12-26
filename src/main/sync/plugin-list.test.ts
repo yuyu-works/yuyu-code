@@ -11,6 +11,7 @@ import {
   REVIEW_KIT,
   SHIP_KIT,
 } from '../../agent-host/plugins/sync-fixture'
+import { encodeSyncItemId } from '@shared/config-sync'
 import { FakeSyncGateway } from './fake-gateway'
 import { removeDevices } from './test-devices'
 import { pluginComputer } from './test-plugins'
@@ -194,6 +195,28 @@ describe('a computer whose list lacks a plugin', () => {
     expect(b.removed).toEqual([id])
   })
 
+  it('removes a mixed-case GitHub plugin on both computers without a conflict', async () => {
+    const url = 'https://github.com/Example/Review-Kit'
+    const gateway = new FakeSyncGateway()
+    const repos = pluginRepos()
+    const a = await pluginComputer(gateway, repos, 'dev-a')
+    const b = await pluginComputer(gateway, repos, 'dev-b', a)
+    const { id } = await a.host().install(url)
+    const settle = async () => {
+      for (const { sync } of [a, b, a, b]) {
+        expect(await sync.sync()).toMatchObject({ status: 'ok', conflicts: [] })
+      }
+    }
+    await settle()
+    expect(await b.names()).toEqual(['review-kit'])
+    expect(gateway.live('acc', 'plugins')).toEqual([encodeSyncItemId(`github:${url}`)])
+    await a.host().plugins.uninstall(id)
+    await settle()
+    for (const each of [a, b]) expect(await each.names()).toEqual([])
+    expect(b.removed).toEqual([id])
+    expect(gateway.live('acc', 'plugins')).toEqual([])
+  })
+
   it('takes away only the one its user uninstalled', async () => {
     const { a, b, id, settle } = await pair()
     await a.host().install(SHIP_KIT)
@@ -227,4 +250,16 @@ describe('a computer whose list lacks a plugin', () => {
     await settle()
     expect(await b.names()).toEqual([])
   })
+})
+
+it('remembers an unsynced uninstall when the rest of the list is lost', async () => {
+  const { a, b, id, settle } = await pair()
+  await a.host().install(SHIP_KIT)
+  await settle()
+  await a.host().plugins.uninstall(id)
+  await a.restart()
+  await writeFile(a.list, '{"version":1,"plugins":{')
+  await settle()
+  for (const each of [a, b]) expect(await each.names()).toEqual(['ship-kit'])
+  expect(b.removed).toEqual([id])
 })

@@ -153,13 +153,14 @@ describe('being disconnected by a host', () => {
   it('comes back on its own once the host takes it again', async () => {
     const t = await setup({ disconnectHoldMs: 150 })
     await expect.poll(() => t.connection().state).toBe('online')
-    t.states.length = 0
+    // Keep the initial online state so another report from the closing session does not add a second one.
+    t.states.splice(0, t.states.length, 'online')
     expect(await t.server.disconnectDevice(t.device.id)).toBe(true)
     expect(t.server.online()).toEqual([])
     // Read from what it went through, as a slow poll finds it online again already.
     await expect.poll(() => t.states).toContain('offline')
     await expect.poll(() => t.connection().state, { timeout: 10_000 }).toBe('online')
-    // It went online once, not in and out while the host held it off.
-    expect(t.states.filter((state) => state === 'online')).toHaveLength(1)
+    // It came back online once, not in and out while the host held it off.
+    expect(t.states.filter((state) => state === 'online')).toHaveLength(2)
   })
 })

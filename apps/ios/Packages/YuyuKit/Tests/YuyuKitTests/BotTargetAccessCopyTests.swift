@@ -94,6 +94,16 @@ import Testing
     #expect(markedPlace.contains("⟨U+202E⟩"))
   }
 
+  @Test func approvalHeadlinesMarkUntrustedNames() throws {
+    let choices = try read("YuyuCode/Requests/RequestChoices.swift")
+    let headline = try #require(choices.range(of: "func headline("))
+    let source = choices[headline.lowerBound...]
+    for field in ["server.name", "$0.title", "server", "e.routine.name", "e.item.name"] {
+      #expect(source.contains("VisibleText.singleLine(\(field))"))
+    }
+    #expect(VisibleText.singleLine("Build\n\u{202E}safe") == "Build↵⟨U+202E⟩safe")
+  }
+
   @Test func botNamesInAccessTitlesAndButtonsUseSingleLineDisplay() throws {
     let sneakyName = "Dev\n\u{301}只读\r\nSafe"
     let targetEntry = BotTargetAccessEntry(

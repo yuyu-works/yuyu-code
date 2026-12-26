@@ -55,8 +55,7 @@ const replica = (id: string, agentId: string, skipped: ProjectConfigSkippedView 
   },
 })
 
-/** Whether a request of a session on Kiro CLI has the button that trusts the folder. */
-async function offersTrust(skipped: ProjectConfigSkippedView | null): Promise<boolean> {
+async function requestText(skipped: ProjectConfigSkippedView | null): Promise<string> {
   useThreadsStore.setState({
     replicas: { [SESSION]: replica(SESSION, 'kiro', skipped) } as never,
   })
@@ -80,7 +79,11 @@ async function offersTrust(skipped: ProjectConfigSkippedView | null): Promise<bo
     .join('\n')
   expect(text).toContain('ls -la')
   cleanup()
-  return text.includes('Trust folder')
+  return text
+}
+
+async function offersTrust(skipped: ProjectConfigSkippedView | null): Promise<boolean> {
+  return (await requestText(skipped)).includes('Trust folder')
 }
 
 beforeEach(async () => {
@@ -92,6 +95,19 @@ beforeEach(async () => {
 afterEach(() => {
   cleanup()
   useThreadsStore.setState({ replicas: {} })
+})
+
+it('explains a refused Kiro server without offering to trust the folder', async () => {
+  const skipped = { folder: FOLDER, settings: false, mcpCount: 1, kiroSkippedServers: ['a\u200bb'] }
+  const text = await requestText(skipped)
+  expect(text).toContain('a[U+200B]b')
+  expect(text).toContain('Allow & reload')
+  expect(text).not.toContain('Trust folder')
+  await applyLanguage('zh-CN')
+  const chinese = await requestText(skipped)
+  expect(chinese).toContain('a[U+200B]b')
+  expect(chinese).toContain('允许并重新加载')
+  expect(chinese).not.toContain('信任文件夹')
 })
 
 it('offers to trust the folder after a no to that, and not after a no to a server alone', async () => {

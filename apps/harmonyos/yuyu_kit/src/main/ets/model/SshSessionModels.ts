@@ -381,6 +381,7 @@ export interface SshCredentialMeta {
 export interface SshVaultServer {
   id: string;
   alias: string;
+  name?: string;
   host: string;
   port: number;
   username: string;

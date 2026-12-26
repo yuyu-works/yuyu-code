@@ -377,6 +377,27 @@ describe('libraryServers', () => {
     })
   })
 
+  it('skips missing header values until the session has them', () => {
+    const notes = remote('notes', { headers: [{ name: 'X-Team', value: '${TEAM}' }] })
+    const input = remote('input', {
+      headers: [{ name: 'X-Key', input: true, required: true, secret: true }],
+    })
+    const skipped: string[] = []
+    const options = {
+      platform: 'linux' as const,
+      env: {},
+      router,
+      skipped: (server: MarketServer, why: string) => skipped.push(`${server.name}: ${why}`),
+    }
+    const keys = new Map()
+    expect(serverHeaders(input, keys, options)).toBe('input is missing a required value')
+    expect(libraryServers([notes, input], keys, 'pi', ALL_TRANSPORTS, options)).toEqual([])
+    expect(skipped).toEqual(['notes: key', 'input: key'])
+    const ready = { ...options, env: { TEAM: 'one' } }
+    expect(libraryServers([notes], keys, 'pi', ALL_TRANSPORTS, ready)).toHaveLength(1)
+    expect(serverHeaders(notes, keys, ready)).toEqual({ 'X-Team': 'one' })
+  })
+
   it('says which servers a session is not handed, and why (#10025)', () => {
     const skipped: string[] = []
     const servers = [
@@ -433,6 +454,19 @@ describe('libraryServers', () => {
       }
       // Not known to run its own, so it goes on getting Kettu's.
       expect(give('cursor', [remote('docs')], { own: [same('docs')] }).list).toEqual([['docs']])
+    })
+
+    it("uses the agent's own header variable without asking the session to fill it", () => {
+      const headers = [{ name: 'X-Team', value: '${TEAM}' }]
+      const skipped: string[] = []
+      const { handed, list } = give('codex', [remote('docs', { headers })], {
+        own: [{ ...same('docs'), values: { 'x-team': '${TEAM}' } }],
+        env: {},
+        skipped: (server) => skipped.push(server.name),
+      })
+      expect(skipped).toEqual([])
+      expect(handed).toEqual(['docs own docs'])
+      expect(list).toEqual([])
     })
 
     it("is Kettu's to run with tools off, held back, or a value or sign-in its own lacks", () => {

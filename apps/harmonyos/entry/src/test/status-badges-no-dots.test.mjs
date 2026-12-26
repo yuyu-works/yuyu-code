@@ -103,6 +103,7 @@ function makeParts(extra = {}) {
     'theme/ProvidersThemesStrings.ets',
     'theme/BotStrings.ets',
     'theme/BotV2Strings.ets',
+    'yuyu/YuyuBotStatus.ets',
     'theme/OverviewStrings.ets',
     'theme/RelayComboStrings.ets',
     'yuyu/RemoteDesktopStrings.ets',
@@ -693,6 +694,21 @@ test('BotChannelEntryPage follows connection state when account label is absent 
   assert.ok(!reconnEnText.includes('Connected'), `reconnecting state (en) must not display Connected: ${reconnEnText}`);
   assert.ok(reconnEnText.includes('Connecting'), `reconnecting state (en) must display Connecting: ${reconnEnText}`);
 });
+test('an interrupted routine has the same localized status on its badge and in the dock', () => {
+  const parts = makeParts({ personalAgentCopy });
+  const { botWorkStatusBadge } = load('yuyu/YuyuBotStatus.ets', parts);
+  const run = {
+    title: 'Daily', status: 'failed', source: { kind: 'routine', routineId: 'daily' },
+    error: 'Routine interrupted', errorMessage: { key: 'bot_routine_interrupted', params: {} },
+  };
+  for (const [lang, label] of [['zh-CN', '已中断'], ['en', 'Interrupted']]) {
+    assert.equal(parts.botContactSubtitle({}, [run], lang).prefix, label);
+    assert.equal(parts.botNotDoneSubtitle(run, lang), label);
+    assert.equal(parts.botNotDoneMetaLine(run, lang), label);
+    assert.equal(botWorkStatusBadge(run.status, palette, lang, run).text, label);
+  }
+});
+
 test('BotTasksView, BotAVComponents, ProjectBotsAtWorkSheet, and BotReceiptCard render waiting and failed rows without dots', () => {
   const { homeNewSessionStrings } = load('theme/HomeNewSessionStrings.ets', makeParts());
   const { botWorkStatusBadge } = load('yuyu/YuyuBotStatus.ets', makeParts({ personalAgentCopy }));
@@ -861,6 +877,12 @@ test('BotTasksView, BotAVComponents, ProjectBotsAtWorkSheet, and BotReceiptCard 
   assert.ok(swText.includes('alert-circle'), `expected alert-circle icon in BotChatSwitcherSheet: ${swText}`);
   assert.deepEqual(findStatusDots(switcher), [], 'BotChatSwitcherSheet must not draw status dot for needs_you chat');
 
+  for (const [lang, label] of [['zh-CN', '等你处理'], ['en', 'Waiting for you']]) {
+    switcher.lang = lang;
+    assert.ok(all(switcher, 'Stack').some((stack) => stack.accessibilityText?.[0] === label),
+      `chat switcher must announce ${label}`);
+  }
+
   // 3. ProjectBotsAtWorkSheet (covers line 117)
   const { ProjectBotsAtWorkSheet } = load('components/ProjectBotsAtWorkSheet.ets', extraParts);
   const pbw = open(ProjectBotsAtWorkSheet, {
@@ -902,3 +924,65 @@ test('BotTasksView, BotAVComponents, ProjectBotsAtWorkSheet, and BotReceiptCard 
   assert.ok(recText.includes('alert-circle'), `expected alert-circle icon in BotReceiptCard: ${recText}`);
   assert.deepEqual(findStatusDots(receipt), [], 'BotReceiptCard must not draw status dot for waiting_user job');
 });
+
+test('relay rows update connection state and node counts on the same page', () => {
+  const page = openRemoteAccessPage({ multiRelay: true, communityState: 'connecting', language: 'en' });
+  const status = page.store.remoteStatusForHost();
+  const node = status.communityRelays[0];
+  assert.match(textOn(page), /Connecting…/);
+  for (const state of ['failed', 'connected']) {
+    status.communityRelays = [{ ...node, state, active: state === 'connected' }];
+    page.store.remoteAccessRevision++;
+    const text = textOn(page);
+    assert.doesNotMatch(text, /Connecting…/);
+    assert.match(text, state === 'failed' ? /Offline/ : /1 nodes online/);
+  }
+  status.communityRelays.push({ ...status.communityRelays[0], id: 'c2' });
+  page.store.remoteAccessRevision++;
+  assert.match(textOn(page), /2 nodes online/);
+  page.aboutToDisappear?.();
+});
+
+test('missing relay status with settings shows a dash until a report arrives', () => {
+  for (const multiRelay of [true, false]) {
+    const page = openRemoteAccessPage({ multiRelay });
+    const report = page.store.remoteStatusForHost;
+    page.store.remoteStatusForHost = () => undefined;
+    const text = textOn(page);
+    assert.doesNotMatch(text, /离线/);
+    assert.match(text, /—/);
+    assert.equal(page.ownStatusLabel(), '—');
+    page.store.remoteStatusForHost = () => kit.parseRemoteStatus({}, '', 'zh-CN', '', '');
+    assert.doesNotMatch(textOn(page), /离线/);
+    page.store.remoteStatusForHost = report;
+    if (multiRelay) assert.match(textOn(page), /离线/);
+    page.aboutToDisappear?.();
+  }
+});
+
+for (const multiRelay of [true, false]) {
+  test('enabled own relay waits for a report before showing offline, multiRelay=' + multiRelay, () => {
+    const page = openRemoteAccessPage({ multiRelay });
+    const settings = page.store.remoteSettingsForHost();
+    settings.ownRelayConfigured = true;
+    settings.ownRelayEnabled = true;
+    const own = { id: 'local', name: 'Home', url: 'https://relay.example.com', enabled: true, pin: null };
+    settings.ownRelays = [own];
+    settings.relayOrder = ['own:local', 'community'];
+    const label = () => multiRelay
+      ? page.entryStateLabel(page.relayChainEntries().find((item) => item.slot === 'own:local'))
+      : page.ownStatusLabel();
+    page.store.remoteStatusForHost = () => undefined;
+    assert.equal(label(), '—');
+    const empty = kit.parseRemoteStatus({}, '', 'zh-CN', '', '');
+    page.store.remoteStatusForHost = () => empty;
+    assert.equal(label(), '—');
+    assert.equal(empty.ownRelay.configured, false);
+    assert.doesNotMatch(textOn(page), /离线/);
+    const failed = { ...own, state: 'failed', rtt: null, keyTail: '', error: '' };
+    page.store.remoteStatusForHost = () => ({ ...empty, ownRelay: failed, ownRelays: [failed] });
+    page.store.remoteAccessRevision++;
+    assert.notEqual(label(), '—');
+    page.aboutToDisappear?.();
+  });
+}

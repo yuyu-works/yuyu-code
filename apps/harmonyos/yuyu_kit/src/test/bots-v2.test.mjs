@@ -591,6 +591,17 @@ test('BotScreens prevents push-race nil overwrite, handles reconnect/resumed, an
 
 // MARK: - BotTaskHelpersTests (PR #138 1:1 port from iOS)
 
+test('only a coded routine interruption leaves the failure bucket', () => {
+  const run = makeRequest({
+    source: { kind: 'routine', routineId: 'daily' },
+    error: 'Routine interrupted',
+    errorMessage: { key: 'bot_routine_interrupted', params: {} },
+  });
+  assert.equal(botRequestNotDoneCategory(run), 'interrupted');
+  assert.equal(botRequestNotDoneCategory({ ...run, errorMessage: undefined }), 'failed');
+  assert.equal(botRequestNotDoneCategory({ ...run, status: 'cancelled' }), 'failed');
+});
+
 test('BotTaskHelpers classifies not-done buckets, guards archiving, folds retries, and groups 7-day history', () => {
   const r1 = makeRequest({ id: 'f1', error: "You've hit your usage limit. Upgrade to Pro." });
   const r2 = makeRequest({ id: 'f2', error: 'Codex: The usage limit has been reached.' });

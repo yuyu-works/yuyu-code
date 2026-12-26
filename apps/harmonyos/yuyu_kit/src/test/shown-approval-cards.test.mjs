@@ -5,10 +5,11 @@ import * as kit from '../main/ets/index.ts';
 import * as serverCopy from '../../../entry/src/main/ets/yuyu/YuyuServerCopy.ts';
 import * as extText from '../../../entry/src/main/ets/yuyu/YuyuExtensionChangeText.ts';
 import { formatFileCount, yuyuUiCopy } from '../../../entry/src/main/ets/yuyu/YuyuUiCopy.ts';
-import { botAsksText } from '../../../entry/src/main/ets/yuyu/YuyuPersonalAgentText.ts';
+import { botAsksText, personalAgentCopy } from '../../../entry/src/main/ets/yuyu/YuyuPersonalAgentText.ts';
 import { pendingErrorMessage } from '../../../entry/src/main/ets/yuyu/YuyuPendingText.ts';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
 import {
+  parseManagedSshServer,
   parseBotChangeEntry,
   parseBotChannelReplyEntry,
   parseBotSshAccessEntry,
@@ -54,7 +55,7 @@ const parts = {
   HostCallError: class extends Error {},
   submitDecisionAnswer: async () => {},
   copyPlainText: () => {},
-  personalAgentCopy: () => ({ statusInterrupted: 'Interrupted', interruptedNote: '', askedQuestion: '', youSkipped: '', youAnswered: '' }),
+  personalAgentCopy,
   TurnDots: () => {},
   MarkdownText: () => {},
   BotSourceBadge: () => {},
@@ -85,6 +86,7 @@ for (const path of [
   'theme/SessionStrings.ets',
   'theme/BotStrings.ets',
   'theme/BotV2Strings.ets',
+  'yuyu/YuyuBotStatus.ets',
   'theme/McpStrings.ets',
   'theme/RoutineStrings.ets',
   'theme/SshSessionStrings.ets',
@@ -917,6 +919,21 @@ test('botGrantDisplayLabel resolves hosts strictly by ID across all 4 views, nev
 });
 
 
+test('SSH server names come from the computer and keep the real endpoint and hidden marks', async () => {
+  const { parseSshVaultServer } = await import('../../../entry/src/main/ets/state/SshVaultProtocol.ts');
+  const raw = { id: 'db', alias: 'alias', name: '生产库', host: '10.0.1.10', username: 'ops' };
+  const grant = { kind: 'ssh', serverId: 'db', name: 'test', level: 'read' };
+  const server = parseManagedSshServer(raw);
+  const store = { sshServersByHost: { h: [server] } };
+  assert.equal(kit.botGrantDisplayLabel(grant, store, 'h', 'zh-CN'), '生产库（ops@10.0.1.10）');
+  assert.equal(parseSshVaultServer(raw).name, '生产库');
+  server.name = 'Prod\u202E\nDB';
+  server.port = 2222;
+  assert.equal(kit.botGrantDisplayLabel(grant, store, 'h', 'en'), 'Prod[U+202E]↵DB (ops@10.0.1.10:2222)');
+  server.name = ' ';
+  assert.equal(kit.botGrantDisplayLabel(grant, store, 'h', 'en'), 'alias');
+});
+
 test('SSH grants look up real server name by serverId and fall back to serverId instead of agent-supplied name', () => {
   const gKnown = { kind: 'ssh', serverId: 'srv-prod', name: 'dev-readonly', level: 'exec' };
   const gHostOnly = { kind: 'ssh', serverId: 'srv-ip', name: 'harmless-box', level: 'read' };
@@ -965,6 +982,8 @@ test('SSH grants look up real server name by serverId and fall back to serverId 
   assert.match(dockText, /Prod DB/);
   assert.match(dockText, /srv-999/);
   assert.doesNotMatch(dockText, /dev-readonly|local-sandbox/);
+  store.sshServersByHost['h-mac'][0].name = '生产库';
+  for (const page of [card, dock]) assert.ok(textOn(page).includes('生产库（ops@10.0.0.5）'));
   const execPills = all(dock, 'Text').filter((s) =>
     s.borderRadius?.[0] === 999 && s.fontColor?.[0] === palette.att && s.backgroundColor?.[0] === palette.attTint);
   assert.ok(execPills.length >= 2, 'SSH exec grants must use warning tone (att / attTint)');
@@ -1159,4 +1178,105 @@ test('NewBotPage and BotSettingsPage grant rows wrap without maxLines or ellipsi
       assert.match(m[0], /WordBreak\.BREAK_ALL/, `${rel} grantLabel row must wrap long paths with BREAK_ALL`);
     }
   }
+});
+
+for (const [name, menu, binding] of [
+  ['BotChannelEntryPage', 'ProjectPickerMenu', 'binding'],
+  ['BotWebhookDetailPage', 'ProjectMenu', 'webhook'],
+]) {
+  test(name + ' project menu selects by computer and path and saves the chosen computer', () => {
+    const Page = load('pages/' + name + '.ets', parts)[name];
+    const page = new Page.struct();
+    const saved = [];
+    const project = { name: 'app', path: '/work/app' };
+    page.hostId = 'home';
+    page.strings = { language: 'en' };
+    page.store = {
+      botTargetsByHost: { home: [
+        { hostId: 'home', name: 'Home', isSelf: true, projects: [project] },
+        { hostId: 'peer', name: 'Peer', isSelf: false, projects: [project] },
+      ] },
+      updateBotWebhook: async (_host, _bot, _hook, patch) => saved.push(patch.project),
+    };
+    page.patchBinding = async (patch) => saved.push(patch.project);
+    page[binding] = () => ({ project: { ...project, hostId: 'peer' } });
+    page.build = page[menu];
+    const options = controls(page).filter((c) => c.label.includes('app ('));
+    assert.deepEqual(options.map((c) => c.label), ['app (Home)', '✓ app (Peer)']);
+    for (const option of options) option.press();
+    assert.deepEqual(saved.map((p) => [p.hostId, p.path]), [[null, project.path], ['peer', project.path]]);
+  });
+}
+
+test('single-line approval titles mark hidden characters in MCP, routine and marketplace names', () => {
+  const { openRequestHeadline } = load('components/RequestCopy.ets', parts);
+  const { PublishCard } = load('components/PublishReportCards.ets', parts);
+  const dock = new RequestDock.struct();
+  dock.lang = 'en';
+  dock.hostName = 'Host';
+  const name = 'A\u202E\nB\u200B';
+  const expected = 'A[U+202E]↵B[U+200B]';
+  const cases = [
+    { kind: 'mcp_change', entry: { mcpChange: { action: 'add', server: { title: name } } } },
+    { kind: 'mcp_change', entry: { mcpChange: { action: 'switch', items: [{ title: name, enabled: true }] } } },
+    { kind: 'routine_change', entry: { routineChange: { action: 'create', routine: { name } } } },
+    ...['publish', 'unlist', 'delete'].map((action) => ({ kind: 'publish', entry: { marketPublish: { action, item: { name } } } })),
+  ];
+  for (const req of cases) {
+    const titles = [openRequestHeadline(req, '', 'Host', 'en'), dock.headlineFor(req)];
+    if (req.kind === 'mcp_change') {
+      const card = Object.assign(new parts.McpChangeCard.struct(), { entry: req.entry.mcpChange, lang: 'en' });
+      titles.push(card.titleText());
+    }
+    if (req.kind === 'publish') {
+      const card = Object.assign(new PublishCard.struct(), { entry: req.entry.marketPublish, lang: 'en' });
+      titles.push(card.headingText());
+    }
+    for (const title of titles) assert.ok(title.includes(expected), JSON.stringify(title));
+  }
+});
+
+test('Bot and SSH approval headlines mark line breaks and hidden names in both languages', () => {
+  const { openRequestHeadline } = load('components/RequestCopy.ets', parts);
+  const dock = new RequestDock.struct();
+  const botName = 'Bot\u202E\nA';
+  const alias = 'DB\u200B\r\nB';
+  const bot = 'Bot[U+202E]↵A';
+  const server = 'DB[U+200B]↵B';
+  const target = { botName, requestedProjectName: alias, requestedProjectPath: '/project' };
+  const cases = [
+    ['bot_change', { botChange: { action: 'update', bot: { name: botName } } }, [bot]],
+    ['bot_target_access', { botTargetAccess: target }, [bot, server]],
+    ['bot_target_access', { botTargetAccess: { ...target, registerProjectOnly: true } }, [bot, server]],
+    ['bot_target_access', { botTargetAccess: { handoff: { name: botName, handle: 'worker' } } }, [bot]],
+    ['bot_ssh_access', { botSshAccess: { botName, alias } }, [bot, server]],
+    ['ssh_rollout', { sshExec: { canaryResult: { status: 'ok', alias } } }, [server]],
+  ];
+  for (const lang of ['en', 'zh-CN']) {
+    dock.lang = lang;
+    for (const [kind, entry, expected] of cases) {
+      const req = { kind, entry };
+      for (const title of [openRequestHeadline(req, '', 'Host', lang), dock.headlineFor(req)]) {
+        for (const label of expected) assert.ok(title.includes(label), JSON.stringify(title));
+      }
+    }
+  }
+});
+
+test('the Bot change card also marks the proposed name in its header', () => {
+  const entry = parseBotChangeEntry({
+    id: 'create', action: 'create', expiresAt: 0,
+    bot: { ...LEGACY_TEST_BASE, ...wireLegacyCardFields([]), name: 'Bot\u202E\nA' },
+  });
+  const card = open(BotChangeCard, {
+    store: makeBotChangeStore([]), fullSessionId: 'h1/s', hostId: 'h1', entry, online: true, palette, lang: 'en',
+  });
+  assert.ok(textOn(card).includes('Bot[U+202E]↵A · @release'));
+});
+
+test('the SSH rollout card marks its server alias just like the dock', () => {
+  const { SshExecCard } = load('components/SshSessionCards.ets', parts);
+  const card = new SshExecCard.struct();
+  card.entry = { canaryResult: { alias: 'DB\u200B\nB' } };
+  assert.equal(card.canaryAliasDisplay(), 'DB[U+200B]↵B');
 });

@@ -112,6 +112,7 @@ data class SshVaultServer(
     val hostKey: SshHostKey? = null,
     val updatedAt: Double = 0.0,
     val deletedAt: Double? = null,
+    val name: String? = null,
 ) {
     val endpoint: String
         get() = if (port == 22) "$username@$host" else "$username@$host:$port"

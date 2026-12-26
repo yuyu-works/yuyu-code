@@ -19,6 +19,7 @@ import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
 import { copyOrTell } from '@renderer/lib/clipboard'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { useHiddenWork } from '@renderer/features/worktrees/hidden-work'
 import { toastRemoval } from '@renderer/features/worktrees/remove-worktree-model'
 import { WorktreeStake } from '@renderer/features/worktrees/worktree-stake'
 import { errorMessage, host } from '@renderer/lib/host'
@@ -90,6 +91,7 @@ function DeleteForm({
 }) {
   const { t } = useTranslation(['tasks', 'sidebar', 'common'])
   // As they were when the question came up; what happens to them meanwhile asks nothing new.
+  const { reviewed, dialog } = useHiddenWork()
   const [tasks, setTasks] = useState(asked)
   const [read, setRead] = useState<Read>({ state: 'reading' })
   const [attempt, setAttempt] = useState(0)
@@ -116,6 +118,12 @@ function DeleteForm({
     const going = along ? removable : []
     const saved: WorktreeSavedCommits[] = []
     const deleted = new Set<string>()
+    const refreshRemaining = () => {
+      setRead({ state: 'reading' })
+      if (deleted.size > 0) setTasks(tasks.filter((task) => !deleted.has(task.id)))
+      else setAttempt((n) => n + 1)
+    }
+    let removedWorktree = false
     let stopped = false
     setFailure(null)
     if (going.length > 0) setBusy(true)
@@ -124,7 +132,17 @@ function DeleteForm({
       for (const task of tasks) {
         // Before the task, so that one that cannot go is still listed by it.
         for (const entry of going) {
-          if (entry.task.id === task.id) await removeLeft(entry, saved)
+          if (entry.task.id === task.id) {
+            const result = await reviewed(entry.state, (state) =>
+              removeLeft({ ...entry, state }, saved),
+            )
+            if (!result) {
+              stopped = true
+              if (removedWorktree || deleted.size > 0) refreshRemaining()
+              return
+            }
+            removedWorktree = true
+          }
         }
         await host('tasks.delete', { taskId: task.id })
         useTasksStore.getState().removed(task.id)
@@ -138,9 +156,7 @@ function DeleteForm({
       else {
         setFailure(errorMessage(tooOldForTask(error)))
         setAlong(false)
-        setRead({ state: 'reading' })
-        if (deleted.size > 0) setTasks(tasks.filter((task) => !deleted.has(task.id)))
-        else setAttempt((n) => n + 1)
+        refreshRemaining()
       }
     } finally {
       setBusy(false)
@@ -220,6 +236,7 @@ function DeleteForm({
         <DialogNote tone="danger">{t('leftBehind.stopped', { message: failure })}</DialogNote>
       )}
 
+      {dialog}
       <AlertDialogFooter>
         {!several && first?.archivedAt === null && (
           <Button

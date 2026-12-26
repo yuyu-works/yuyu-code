@@ -330,6 +330,7 @@ export struct ComputerPickerSheet {
   onPickHost: (hostId: string | null) => void = () => {};
   /** Called before the team opens. */
   onPickTeam: () => void = () => {};
+  onTeamInvite: () => void = () => {};
   onOpenHost: (hostId: string) => void = () => {};
   onAddComputer: () => void = () => {};
   onManageComputers: () => void = () => {};
@@ -891,6 +892,18 @@ export struct ComputerPickerSheet {
               }
               .width('100%')
               .padding({ left: 4, right: 4, top: 10, bottom: 2 });
+            }
+
+            ListItem() {
+              Text(this.lang === 'zh-CN' ? '查看团队邀请' : 'View a team invite')
+                .fontSize(scaledFont(15, this.textSizeIndex))
+                .fontColor(this.palette.control)
+                .width('100%')
+                .padding(12)
+                .onClick((): void => {
+                  this.onDismiss();
+                  this.onTeamInvite();
+                });
             }
 
             ForEach(this.places(), (place: PickerPlace) => {

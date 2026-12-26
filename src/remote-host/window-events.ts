@@ -21,6 +21,9 @@ import { DEVICE_ID } from '@shared/remote/device'
 const MAIN_ONLY_EVENTS = new Set([
   'agents.signInLink',
   'agents.signInAuthorized',
+  'ssh.signInOffer',
+  'ssh.signInAsk',
+  'ssh.signInEnded',
   'attention',
   'browser.call',
   'browser.originDecided',

@@ -116,6 +116,7 @@ struct RoutineChangeDock: View {
   let entry: RoutineChangeEntry
   let host: HostModel
   @Environment(\.requestFoldGate) private var foldGate
+  @State private var foldOwner = UUID()
   @State private var promptExpanded = false
   @State private var promptShownSample = FoldHeightSample()
   @State private var promptWholeSample = FoldHeightSample()
@@ -257,18 +258,18 @@ struct RoutineChangeDock: View {
       }
     }
     .onChange(of: entry.id) { old, new in
-      foldGate?.remove("routine-prompt:\(old)")
+      foldGate?.remove("routine-prompt:\(old)", owner: foldOwner)
       promptExpanded = false
-      foldGate?.report("routine-prompt:\(new)", whole: false) {
+      foldGate?.report("routine-prompt:\(new)", owner: foldOwner, whole: false) {
         withAnimation(.easeOut(duration: 0.2)) { promptExpanded = true }
       }
     }
     .onChange(of: promptWhole, initial: true) { _, next in
-      foldGate?.report("routine-prompt:\(entry.id)", whole: next) {
+      foldGate?.report("routine-prompt:\(entry.id)", owner: foldOwner, whole: next) {
         withAnimation(.easeOut(duration: 0.2)) { promptExpanded = true }
       }
     }
-    .onDisappear { foldGate?.remove("routine-prompt:\(entry.id)") }
+    .onDisappear { foldGate?.remove("routine-prompt:\(entry.id)", owner: foldOwner) }
   }
 
   private var fields: [Field] {

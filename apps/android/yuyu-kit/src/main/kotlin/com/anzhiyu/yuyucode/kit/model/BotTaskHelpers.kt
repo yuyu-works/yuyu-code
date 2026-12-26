@@ -8,6 +8,12 @@ import java.util.Locale
 // Bot Tasks view grouping, failure bucketing, and Last 7 Days section helpers
 // ============================================================================
 
+val BotRequest.interruptedRoutineId: String?
+    get() = source.routineId?.takeIf {
+        it.isNotEmpty() && status == BotRequestStatus.Failed &&
+            source.kind == BotRequestSourceKind.Routine && errorCode == "bot_routine_interrupted"
+    }
+
 /** Coarse failure reason bucket used to summarize not-done jobs in the bottom dock bar. */
 enum class BotNotDoneCategory(val rawValue: String) {
     USAGE_LIMIT("usageLimit"),
@@ -16,6 +22,7 @@ enum class BotNotDoneCategory(val rawValue: String) {
     API("api"),
     TIMEOUT("timeout"),
     EXPIRED("expired"),
+    INTERRUPTED("interrupted"),
     FAILED("failed"),
 }
 
@@ -227,6 +234,7 @@ val BotRequest.oneLineError: String?
 /** Classifies a not-done request into a short failure reason bucket for dock summaries. */
 val BotRequest.notDoneCategory: BotNotDoneCategory
     get() {
+        if (interruptedRoutineId != null) return BotNotDoneCategory.INTERRUPTED
         if (status == BotRequestStatus.ApprovalTimeout) return BotNotDoneCategory.TIMEOUT
         if (status == BotRequestStatus.Expired) return BotNotDoneCategory.EXPIRED
         val text = oneLineError

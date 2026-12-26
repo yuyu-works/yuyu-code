@@ -67,16 +67,17 @@ const EMPTY_ACTIVITY: HostActivitySnapshot = {
   waitingMeta: {},
 }
 
-const dirs: string[] = []
+const cleanups: (() => Promise<void> | void)[] = []
 
 afterEach(async () => {
-  await Promise.all(dirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })))
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
 
 async function setup(fetchImpl: typeof fetch) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'kettu-notif-'))
-  dirs.push(dir)
+  cleanups.push(() => fs.rm(dir, { recursive: true, force: true }))
   const devices = await DeviceStore.load(dir, () => {})
+  cleanups.push(() => devices.flush())
   const hostKey = await importRelayKey(await newRelaySeed())
   const hostId = await relayHostId(hostKey.publicKey)
   const deviceKey = await currentPrimitives().generateKeyPair(false)
@@ -103,6 +104,7 @@ async function setup(fetchImpl: typeof fetch) {
     mergeMs: 5,
     retry: { firstMs: 5, maxMs: 10, attempts: 2 },
   })
+  cleanups.push(() => notifications.stop())
   return { dir, devices, paired, deviceKey, notifications }
 }
 
