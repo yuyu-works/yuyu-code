@@ -9,6 +9,7 @@ import * as model from '../main/ets/yuyu/parity/YuyuNeedModel.ts';
 import * as words from '../main/ets/yuyu/parity/YuyuNeedText.ts';
 import * as team from '../main/ets/yuyu/YuyuTeamViewText.ts';
 import { partsWords } from '../main/ets/yuyu/YuyuParityText.ts';
+import { homeWaitingCount } from '../main/ets/yuyu/YuyuWaitingText.ts';
 import { botWorkAskedInChats, buildGlobalNeedItems, isSessionPending, pendingAskReadKey } from '../main/ets/state/RequestStore.ts';
 
 function request(hostId, risk = 'safe', target = 'token') {
@@ -31,7 +32,7 @@ function request(hostId, risk = 'safe', target = 'token') {
 const securityLock = { lockCount: 0, snapshot: () => ({ locked: false }) };
 const scope = {
   securityLock,
-  ...kit, ...model, ...words, ...team, botWorkAskedInChats, partsWords,
+  ...kit, ...model, ...words, ...team, botWorkAskedInChats, partsWords, homeWaitingCount,
   scaledFont: (n, index) => index > 2 ? n * 2 : n,
   ...load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }),
 };

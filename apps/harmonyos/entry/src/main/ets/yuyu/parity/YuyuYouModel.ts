@@ -7,10 +7,12 @@ import type {
 import { formatInstanceTemplate, yuyuInstanceCopy } from '../YuyuInstanceText';
 import { youWords } from './YuyuYouText';
 
-export type YouDeviceRow = 'notifications' | 'appearance' | 'input' | 'voice' | 'language' | 'security' |
-  'storage' | 'server' | 'connection' | 'name';
+export type YouDeviceDestination = 'notifications' | 'appearance' | 'input' | 'voice' | 'language' | 'security' |
+  'storage' | 'server' | 'connection';
+export type YouDeviceRow = YouDeviceDestination | 'name';
 export type YouHelpRow = 'help' | 'report' | 'whatsNew' | 'about';
-export type YouTarget = YouDeviceRow | YouHelpRow | 'account' | 'appIcon';
+export type YouDestination = YouDeviceDestination | YouHelpRow | 'account' | 'appIcon';
+export type YouTarget = YouDestination | 'name';
 export type YouState = 'reading' | 'failed' | 'offline' | 'empty' | 'ready';
 
 export interface YouProfile {
@@ -23,6 +25,18 @@ export interface YouProfile {
   canSignIn: boolean;
 }
 
+export function accountMatchesInstance(account: AccountViewState, instanceId: string, company: boolean): boolean {
+  return !(account.instanceId && account.instanceId !== instanceId) &&
+    !(account.reading?.instanceId && account.reading.instanceId !== instanceId) &&
+    !(account.mode && (account.mode === 'self-hosted') !== company) &&
+    !(account.reading?.mode && (account.reading.mode === 'self-hosted') !== company);
+}
+
+export function canManageDevices(account: AccountViewState, instanceId: string, policy: EffectiveInstancePolicy): boolean {
+  return !policy.isPrivateInstance && accountMatchesInstance(account, instanceId, false) &&
+    (account.error === 'device_limit' || account.error === 'revocation');
+}
+
 export function youProfile(account: AccountViewState, instanceId: string, server: string,
   policy: EffectiveInstancePolicy, language: string): YouProfile {
   const words = youWords(language);
@@ -31,10 +45,7 @@ export function youProfile(account: AccountViewState, instanceId: string, server
     state: 'reading', id: '', name: '', note: '', avatar: '', value: '', canSignIn: false,
   };
   // Account and server snapshots can arrive in either order during a switch.
-  if ((account.instanceId && account.instanceId !== instanceId) ||
-    (account.reading?.instanceId && account.reading.instanceId !== instanceId) ||
-    (account.mode && (account.mode === 'self-hosted') !== company) ||
-    (account.reading?.mode && (account.reading.mode === 'self-hosted') !== company) ||
+  if (!accountMatchesInstance(account, instanceId, company) ||
     account.status === 'loading' || account.status === 'signingIn') return view;
 
   const signedIn = account.status === 'signedIn';

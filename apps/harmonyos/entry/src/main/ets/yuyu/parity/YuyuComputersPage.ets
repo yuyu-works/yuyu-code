@@ -36,6 +36,7 @@ import { pairingText } from '../YuyuPairingText';
 import { partsWords } from '../YuyuParityText';
 import { terminalPageText } from '../YuyuProjectToolsText';
 import { roleText } from '../YuyuRoleText';
+import { computerWaitingCount } from '../YuyuWaitingText';
 import {
   addComputerLinks, chosenComputer, computerDiscovery, computersModel, computerTeams, tabComputers,
 } from './YuyuComputersModel';
@@ -74,6 +75,7 @@ export struct YuyuComputersPage {
   @Prop choice: string = '';
   @Prop adding: boolean = false;
   @Prop pairingsRead: boolean = false;
+  @Prop actionEpoch: number = 0;
   @Prop facts: ComputerFacts[] = [];
   @StorageProp(INSTANCE_STATE_KEY) instance: InstanceViewSnapshot = emptyInstanceSnapshot();
   @StorageProp(ACCOUNT_STATE_KEY) account: AccountViewState = initialAccountState();
@@ -154,7 +156,7 @@ export struct YuyuComputersPage {
     if (row.state === 'reading') return sessionStrings(s.language).loading;
     if (!row.counts || !row.online) return '';
     const parts: string[] = [];
-    if (row.counts.waiting) parts.push(row.counts.waiting + s.hostsNeedsYouSuffix);
+    if (row.counts.waiting) parts.push(computerWaitingCount(s.language, row.counts.waiting));
     if (row.counts.running) parts.push(row.counts.running + s.hostsRunningSuffix);
     return parts.join(' · ');
   }
@@ -168,13 +170,24 @@ export struct YuyuComputersPage {
     else this.onHost(row.id, action);
   }
 
+  private requestIdentity(): string {
+    const card = this.store.frontPairingRequest;
+    if (!card) return '';
+    return JSON.stringify([card.key, card.targets.map(target => [target.hostId, this.store.hostConnectionGeneration(target.hostId)])]);
+  }
+
+  private capture(tap?: () => void): () => void {
+    const epoch = this.actionEpoch;
+    return (): void => { if (epoch === this.actionEpoch) tap?.(); };
+  }
+
   private action(row: ComputerRow, action: ComputerAction): Line {
     const s = this.strings;
     const h = hostAdminStrings(s.language);
     const p = providersThemesStrings(s.language);
     const w = this.words();
     const line: Line = {
-      title: '', icon: '', key: row.id + '/' + row.generation + '/' + action,
+      title: '', icon: '', key: JSON.stringify([row.id, row.host.pairedAt, row.generation, action]),
       tap: (): void => {
         if (!this.adding && this.selected() === row.id) this.openAction(row, action);
       },
@@ -289,11 +302,12 @@ export struct YuyuComputersPage {
     const card = this.store.frontPairingRequest;
     if (card) {
       const key = card.key;
+      const identity = this.requestIdentity();
       const pending: Line = {
-        key, title: s.hostsPendingApprovalTitle.replace('{count}', String(Math.max(1, this.store.pendingPairingCount))),
+        key: identity, title: s.hostsPendingApprovalTitle.replace('{count}', String(Math.max(1, this.store.pendingPairingCount))),
         icon: 'shield', note: s.hostsPendingApprovalBody.replace('{device}', () => card.device.name)
           .replace('{host}', () => card.targets.map(target => target.hostName).join(', ')),
-        tap: (): void => { if (this.store.frontPairingRequest?.key === key) this.onReviewPairing(key); },
+        tap: (): void => { if (this.requestIdentity() === identity) this.onReviewPairing(key); },
       };
       cards.push({ lines: [pending] });
     }
@@ -355,20 +369,22 @@ export struct YuyuComputersPage {
     if (state.kind === 'connect') {
       const owner = this.owner();
       line.status = s.acctConnect;
-      line.key = JSON.stringify([owner, row.id, state.host.relayId, state.host.publicKey]);
+      const key = JSON.stringify([owner, row.id, state.host]);
+      line.key = key;
       line.tap = (): void => {
         const latest = this.discovery();
         const current = latest.account.concat(latest.own).find(item => item.state.kind === 'connect' &&
-          item.state.host.relayId === state.host.relayId && item.state.host.publicKey === state.host.publicKey);
+          JSON.stringify([owner, item.id, item.state.host]) === key);
         if (current && this.owner() === owner) this.onConnect(current);
       };
     } else if (state.kind === 'added') {
       const card = this.store.frontPairingRequest;
       if (card && card.targets.some(target => target.hostId === state.hostId)) {
         const key = card.key;
-        line.key = key + '/' + row.id;
+        const identity = this.requestIdentity();
+        line.key = identity + '/' + row.id;
         line.status = s.hostsPendingReview;
-        line.tap = (): void => { if (this.store.frontPairingRequest?.key === key) this.onReviewPairing(key); };
+        line.tap = (): void => { if (this.requestIdentity() === identity) this.onReviewPairing(key); };
       } else line.status = s.acctAdded;
     } else line.status = state.kind === 'remoteOff' ? s.acctRemoteOff : s.acctOffline;
     return line;
@@ -385,11 +401,11 @@ export struct YuyuComputersPage {
     if (this.adding && d.state === 'empty') lines.push({ title: w.accountEmpty, icon: 'computer' });
     if (d.group.length > 1) {
       const owner = this.owner();
-      const key = JSON.stringify(d.group.map(row => row.state));
+      const key = JSON.stringify(d.group.map(row => [row.id, row.state]));
       lines.push({ key: owner + key, title: w.connectAll.replace('%d', String(d.group.length)), icon: 'link',
         tap: (): void => {
           const live = this.discovery().group;
-          if (this.owner() === owner && JSON.stringify(live.map(row => row.state)) === key) this.onConnectAll(live, owner);
+          if (this.owner() === owner && JSON.stringify(live.map(row => [row.id, row.state])) === key) this.onConnectAll(live, owner);
         } });
     }
     if (lines.length) cards.push({ title: this.adding ? w.account : s.acctDevicesTitle, lines });
@@ -473,7 +489,7 @@ export struct YuyuComputersPage {
     if (!row) return [];
     return row.menu.map((target: ComputerAction): PopEntry => {
       const item = this.action(row, target);
-      const entry = PopEntry.row(item.title, item.icon, (): void => this.openAction(row, target));
+      const entry = PopEntry.row(item.title, item.icon, this.capture((): void => this.openAction(row, target)));
       return item.danger ? entry.dangerous() : entry;
     });
   }
@@ -509,7 +525,7 @@ export struct YuyuComputersPage {
     }
     .constraintSize({ minHeight: HomeSize.row }).width('100%').padding({ top: 12, bottom: 12 })
     .accessibilityGroup(true).accessibilityText([item.title, item.status ?? '', item.note ?? ''].join(' '))
-    .onClick((): void => { item.tap?.(); });
+    .onClick(this.capture(item.tap));
   }
 
   @Builder
@@ -526,7 +542,7 @@ export struct YuyuComputersPage {
         .constraintSize({ minHeight: 62 }).justifyContent(FlexAlign.Center).padding(6).margin({ bottom: 8 })
         .backgroundColor(this.palette.subtle).borderRadius(HomeSize.selectedRadius)
         .accessibilityGroup(true).accessibilityText(item.title).accessibilityRole(AccessibilityRoleType.BUTTON)
-        .onClick((): void => { item.tap?.(); });
+        .onClick(this.capture(item.tap));
       }, (item: Line): string => JSON.stringify(item));
     }.width('100%');
   }
@@ -593,8 +609,37 @@ export struct YuyuComputersPage {
     return hosts.length === 1 ? hosts[0].name : this.strings.navHosts;
   }
 
+  @State private headingWidth: number = 0;
+  @State private actionsWidth: number = 0;
+
+  private actionsBelowTitle(): boolean {
+    if (this.adding || this.headingWidth <= 0 || this.actionsWidth <= 0) return false;
+    const ui = this.getUIContext();
+    const size = ui.getMeasureUtils().measureTextSize({
+      textContent: this.title(), fontSize: `${this.fontPoints(TypeSize.navTitle)}fp`,
+      fontWeight: FontWeight.Bold, maxLines: 1,
+    });
+    const leading = TEAM_INSTANCES ? BarSize.drawerButton + BarSize.gap : 0;
+    return Math.ceil(ui.px2vp(Number(size.width))) + leading + BarSize.gap + this.actionsWidth > this.headingWidth;
+  }
+
   @Builder
-  private Head() {
+  private HeadActions() {
+    Row({ space: BarSize.gap }) {
+      if (this.selected()) {
+        GlassButton({ icon: 'more', label: sessionStrings(this.strings.language).more,
+          palette: this.palette, isDark: this.isDark,
+          onTap: (): void => this.showMenu(this.selected(), 'computer-more') }).id('computer-more');
+      }
+      TitlePill({ title: hostAdminStrings(this.strings.language).add, icon: 'plus', palette: this.palette,
+        isDark: this.isDark, textSizeIndex: this.store.textSizeIndex })
+        .constraintSize({ minHeight: BarSize.button }).accessibilityText(this.strings.addComputer)
+        .accessibilityRole(AccessibilityRoleType.BUTTON).onClick((): void => this.onOpen('add'));
+    }.onSizeChange((_: SizeOptions, size: SizeOptions): void => { this.actionsWidth = Number(size.width); });
+  }
+
+  @Builder
+  private TitleRow(stacked: boolean) {
     Row({ space: BarSize.gap }) {
       if (this.adding) {
         GlassButton({ icon: 'back', label: this.strings.back, palette: this.palette, isDark: this.isDark,
@@ -603,20 +648,31 @@ export struct YuyuComputersPage {
         GlassButton({ icon: 'users', label: yuyuInstanceCopy(this.strings.language).teamsGroupTitle,
           palette: this.palette, isDark: this.isDark, onTap: (): void => { this.drawerOpen = true; } });
       }
-      Text(this.title()).fontSize(this.fontPoints(this.adding ? TypeSize.navTitle : TypeSize.tabTitle))
-        .fontWeight(FontWeight.Bold).fontColor(this.palette.ink).layoutWeight(1).wordBreak(WordBreak.BREAK_WORD);
-      if (!this.adding && this.selected()) {
-        GlassButton({ icon: 'more', label: sessionStrings(this.strings.language).more,
-          palette: this.palette, isDark: this.isDark,
-          onTap: (): void => this.showMenu(this.selected(), 'computer-more') }).id('computer-more');
+      if (this.adding || (stacked && this.hosts().length === 1)) {
+        Text(this.title()).fontSize(this.fontPoints(this.adding ? TypeSize.navTitle : TypeSize.tabTitle))
+          .fontWeight(FontWeight.Bold).fontColor(this.palette.ink).layoutWeight(1).wordBreak(WordBreak.BREAK_WORD);
+      } else {
+        Text(this.title()).maxFontSize(this.fontPoints(TypeSize.tabTitle))
+          .minFontSize(this.fontPoints(TypeSize.navTitle)).maxLines(1)
+          .fontWeight(FontWeight.Bold).fontColor(this.palette.ink).layoutWeight(1);
       }
-      if (!this.adding) {
-        TitlePill({ title: hostAdminStrings(this.strings.language).add, icon: 'plus', palette: this.palette,
-          isDark: this.isDark, textSizeIndex: this.store.textSizeIndex })
-          .constraintSize({ minHeight: BarSize.button }).accessibilityText(this.strings.addComputer)
-          .accessibilityRole(AccessibilityRoleType.BUTTON).onClick((): void => this.onOpen('add'));
+      if (!this.adding && !stacked) {
+        this.HeadActions();
       }
     }.width('100%').constraintSize({ minHeight: BarSize.top });
+  }
+
+  @Builder
+  private Head() {
+    Column({ space: BarSize.gap }) {
+      if (this.actionsBelowTitle()) {
+        this.TitleRow(true);
+        this.HeadActions();
+      } else {
+        this.TitleRow(false);
+      }
+    }.width('100%').alignItems(HorizontalAlign.End)
+    .onSizeChange((_: SizeOptions, size: SizeOptions): void => { this.headingWidth = Number(size.width); });
     if (!this.adding && this.hosts().length > 1) {
       Scroll() {
         Row({ space: BarSize.gap }) {
@@ -653,7 +709,7 @@ export struct YuyuComputersPage {
             this.Head();
             ForEach(this.cards(), (card: Card) => {
               this.Group(card);
-            }, (card: Card, index: number): string => String(index) + JSON.stringify(card));
+            }, (card: Card, index: number): string => JSON.stringify([this.actionEpoch, index, card]));
             GlassButton({ icon: 'refresh', label: this.strings.acctRefresh, palette: this.palette,
               isDark: this.isDark, onTap: (): void => this.onOpen('refresh') });
           }

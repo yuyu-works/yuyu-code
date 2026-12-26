@@ -1,0 +1,56 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { load, open } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import * as format from '../main/ets/components/UsageFormat.ts';
+import * as stats from '../main/ets/components/UsageStats.ts';
+
+const { UsageBarChart } = load('components/UsageCharts.ets', { ...format, ...stats });
+const { scaledFont } = load('theme/Typography.ets');
+
+function labels(width, language, size, timeOfDay, hours = 24) {
+  const marks = [];
+  const height = 146;
+  // Exercise the real drawing calls with normal and enlarged glyph advances.
+  const context = {
+    width, height, clearRect() {}, beginPath() {}, moveTo() {}, lineTo() {}, stroke() {}, fillRect() {},
+    measureText(text) {
+      return { width: Array.from(text, c => c === ' ' || c === ':' ? 3 : 7).reduce((a, b) => a + b, 0) * scaledFont(1, size) };
+    },
+    fillText(text, x, y, maxWidth = Infinity) {
+      if (y !== height) return;
+      const span = Math.min(this.measureText(text).width, maxWidth);
+      const left = x - (this.textAlign === 'center' ? span / 2 : this.textAlign === 'right' ? span : 0);
+      marks.push({ text, left, right: left + span });
+    },
+  };
+  const bars = Array.from({ length: hours }, (_, hour) => ({
+    from: new Date(2026, 1, 10, hour).getTime(), byAgent: new Map(),
+  }));
+  const chart = open(UsageBarChart, { context, ready: true, bars, unit: 'hour', timeOfDay, language, palette: {} });
+  chart.redraw();
+  return marks;
+}
+
+for (const language of ['en', 'zh-CN']) {
+  for (const size of [2, 6]) {
+    test(`hour ticks fit the plot with a gap in ${language} at size ${size}`, () => {
+      for (const timeOfDay of [false, true]) {
+        for (const width of [182, 260, 308, 600]) {
+          const marks = labels(width, language, size, timeOfDay);
+          assert.ok(marks.length >= 2 && marks.length <= 4);
+          if (width >= 308) assert.equal(marks.length, 4);
+          assert.match(marks[0].text, language === 'en' ? /^12(:00)? AM$/ : /^0:00$/);
+          assert.match(marks.at(-1).text, language === 'en' ? /^6(:00)? PM$/ : /^18:00$/);
+          for (const [i, mark] of marks.entries()) {
+            assert.ok(mark.left >= 45 && mark.right <= width - 5);
+            if (i) assert.ok(mark.left - marks[i - 1].right >= 5, JSON.stringify(marks));
+          }
+        }
+      }
+      const edge = labels(260, language, size, false, 19);
+      assert.ok(edge.at(-1).right <= 255);
+      assert.match(edge.at(-1).text, language === 'en' ? /^6(:00)? PM$/ : /^18:00$/);
+    });
+  }
+}
