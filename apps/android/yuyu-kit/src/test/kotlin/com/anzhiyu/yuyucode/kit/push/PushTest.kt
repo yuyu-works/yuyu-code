@@ -30,9 +30,12 @@ import java.nio.file.Files
 class PushTest {
     @Test
     fun `subscription alerts are an optional per-computer boolean`() {
+        assertNull(NotificationChoices().subscriptionExpiry)
         assertEquals(emptyMap<String, Any>(), NotificationChoices.parsePartial(jsonObj()))
         for (enabled in listOf(true, false)) {
             val choices = jsonObj("subscriptionExpiry" to enabled)
+            assertEquals(choices, NotificationsUpdate(subscriptionExpiry = enabled).toJson()["choices"])
+            assertEquals(enabled, YuyuJson.decodeFromJsonElement(NotificationChoices.serializer(), choices).subscriptionExpiry)
             assertEquals(mapOf("subscriptionExpiry" to enabled), NotificationChoices.parsePartial(choices))
         }
         assertNull(NotificationChoices.parsePartial(jsonObj("subscriptionExpiry" to "false")))
@@ -52,10 +55,19 @@ class PushTest {
             "title" to "Private user@example.invalid", "body" to "user@example.invalid"))
         val shown = requireNotNull(PushPresentation.from(single))
         assertFalse("@" in shown.title + shown.body)
+        assertTrue(shown.immediate)
+        val first = NotificationChoices(subscriptionExpiry = true)
+        val other = NotificationChoices(subscriptionExpiry = false)
+        val visible = single.copy(title = "Studio plan stopped", body = "Check the payment.")
+        assertNull(PushPresentation.subscription(visible, other, away = true))
+        assertNull(PushPresentation.subscription(visible, first, away = false))
+        assertEquals("Subscription expiry · Studio", PushPresentation.subscription(visible, first, true)?.subtitle)
+        assertEquals("Studio", PushPresentation.subscription(visible, first.copy(details = false), true)?.subtitle)
         assertEquals("claude-code", PushNotice.fromUserInfo(shown.notice.toUserInfo())?.agentId)
         assertNull(shown.notice.sessionId)
         val merged = requireNotNull(alert("soon", "keys" to listOf("a", "b")))
         val hidden = requireNotNull(PushPresentation.from(merged))
+        assertFalse(hidden.immediate)
         assertEquals("Subscription expiry", hidden.title)
         assertEquals("A subscription needs your attention.", hidden.body)
         assertNull(PushNotice.fromUserInfo(hidden.notice.toUserInfo())?.agentId)
@@ -214,6 +226,11 @@ class PushTest {
         )
 
         // 覆盖全部推送类型：授权、一轮结束、出错、Routine、需求、套餐限额、更新、同账号设备加入请求
+        val subscriptionOpener = PushOpener(device, mapOf(hostId to hostPublicKey), subscriptions = true)
+        val expiry = sealContent(base("subscription-expiry", "level" to "soon", "key" to "a", "agentId" to "a1"))
+        assertNotNull(subscriptionOpener.open(expiry))
+        assertNull(subscriptionOpener.open(expiry))
+        assertNull(PushOpener(device, mapOf(hostId to hostPublicKey), subscriptions = false).open(expiry))
         val turnEnded = opener.open(sealContent(base("turn-ended", "sessionId" to "s-1")))!!
         assertEquals(PushContent.Kind.TurnEnded("s-1"), turnEnded.kind)
         assertEquals(PushNotice.Kind.TURN_ENDED, PushPresentation.from(turnEnded)?.notice?.kind)

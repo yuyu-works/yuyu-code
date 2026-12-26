@@ -274,6 +274,7 @@ import com.anzhiyu.yuyucode.kit.model.UpdateConfirmationAction
 import com.anzhiyu.yuyucode.kit.model.UsageStatus
 import com.anzhiyu.yuyucode.kit.model.UserForwardsStatus
 import com.anzhiyu.yuyucode.kit.model.WorkflowSettings
+import com.anzhiyu.yuyucode.kit.model.subscriptionPlansEnabled
 import com.anzhiyu.yuyucode.kit.push.NotificationChoices
 import com.anzhiyu.yuyucode.kit.push.NotificationsState
 import com.anzhiyu.yuyucode.kit.push.NotificationsUpdate
@@ -9877,7 +9878,7 @@ fun HostNotificationsScreen(
             return
         }
         runCatching {
-            val loaded = remote.notifications()
+            val loaded = notificationsMutex.withLock { remote.notifications() }
             state = loaded
             choicesState = choicesState.reset(loaded.choices)
             host.rememberNotificationChoices(loaded.choices)
@@ -9898,6 +9899,7 @@ fun HostNotificationsScreen(
             choicesState = choicesState.reset(applyOptimistic(choicesState.effective))
             return
         }
+        if (key == "subscriptionExpiry" && (loading || choicesState.isPending(key))) return
         val (nextState, token) = choicesState.begin(key, applyOptimistic)
         choicesState = nextState
         error = null
@@ -9912,7 +9914,9 @@ fun HostNotificationsScreen(
                         host.rememberNotificationChoices(updated.choices)
                     }.onFailure { err ->
                         choicesState = choicesState.rollback(key, token)
-                        error = err.message ?: YuyuStrings.t("Could not save notification preferences")
+                        error = if (key == "subscriptionExpiry") {
+                            YuyuStrings.t("Could not save notification preferences")
+                        } else err.message ?: YuyuStrings.t("Could not save notification preferences")
                     }
                 }
             } finally {
@@ -10119,6 +10123,24 @@ fun HostNotificationsScreen(
                                         key = "planLimits",
                                         update = NotificationsUpdate(planLimits = on),
                                         applyOptimistic = { it.copy(planLimits = on) },
+                                    )
+                                },
+                            )
+                        }
+
+                        if (subscriptionPlansEnabled) choices.subscriptionExpiry?.let { enabled ->
+                            Spacer(Modifier.height(10.dp))
+                            HostCardDivider(startIndent = 0.dp)
+                            Spacer(Modifier.height(10.dp))
+                            HostSwitchRow(
+                                title = YuyuStrings.t("Subscription expiry"),
+                                subtitle = YuyuStrings.t("When a plan stops or expires in 7 days or 1 day"),
+                                checked = enabled,
+                                onCheckedChange = { on ->
+                                    applyUpdate(
+                                        key = "subscriptionExpiry",
+                                        update = NotificationsUpdate(subscriptionExpiry = on),
+                                        applyOptimistic = { it.copy(subscriptionExpiry = on) },
                                     )
                                 },
                             )
