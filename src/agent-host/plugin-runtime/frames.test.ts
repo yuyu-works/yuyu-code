@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest'
 import type { HostEvent } from '@shared/agent-host'
+import { createFrameDelivery } from '@shared/plugin-frame/delivery'
 import type { PluginViewDecl } from '@shared/plugin-views'
 import { PluginFrames, type PluginFramesDeps } from './frames'
 
@@ -321,4 +322,65 @@ it('drops a timed-out message when its context arrives after the next delivery',
   } finally {
     vi.useRealTimers()
   }
+})
+
+it('does not reopen or resend a queued page message after the window closes the frame', async () => {
+  const { frames, open, ask } = setup()
+  const register = vi.fn(async () => open(A, 'p1'))
+  const send = vi.fn((message: string) => frames.say(A, 'window', message))
+  const page = createFrameDelivery({
+    open: register,
+    say: send,
+    close: () => frames.close(A, 'window'),
+  })
+  const started = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  ask.mockImplementationOnce(async () => {
+    started.resolve()
+    await release.promise
+    return { ok: true, reply: { answers: [null], errors: [] } }
+  })
+  page.open()
+  const first = page.say('1', false)
+  const queued = page.say('2', true)
+  await started.promise
+  expect(send).toHaveBeenCalledTimes(2)
+  page.close()
+  release.resolve()
+  await Promise.all([first, queued])
+  expect(register).toHaveBeenCalledTimes(1)
+  expect(send).toHaveBeenCalledTimes(2)
+  expect(ask).toHaveBeenCalledTimes(1)
+  expect(frames.pluginOf(A, 'window')).toBeNull()
+})
+
+it('retries a forgotten page without renewing its click', async () => {
+  const { frames, open } = setup()
+  const clicks: boolean[] = []
+  const page = createFrameDelivery({
+    open: async () => open(A, 'p1'),
+    say: (message, clicked) => {
+      clicks.push(clicked)
+      return frames.say(A, 'window', message)
+    },
+    close: () => frames.close(A, 'window'),
+  })
+  page.open()
+  frames.close(A, 'window')
+  expect(await page.say('1', true)).toEqual({ ok: true })
+  expect(clicks).toEqual([true, false])
+})
+
+it('stops waiting page messages when a failed registration outlives the frame', async () => {
+  const pending = Promise.withResolvers<void>()
+  const open = vi.fn(async () => {}).mockReturnValueOnce(pending.promise)
+  const send = vi.fn(async () => ({ ok: true as const }))
+  const page = createFrameDelivery({ open, say: send, close: () => {} })
+  page.open()
+  const waiting = page.say('1', true)
+  page.close()
+  pending.reject(new Error('disconnected'))
+  await waiting
+  expect(open).toHaveBeenCalledTimes(1)
+  expect(send).not.toHaveBeenCalled()
 })
