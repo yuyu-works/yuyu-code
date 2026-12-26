@@ -74,6 +74,11 @@ export type RelayDialResult =
   | { kind: 'refused'; reason: RelayRefusal }
   | { kind: 'unreachable' };
 
+export interface RelayCredentialCheck {
+  canSend: (origin: string) => boolean;
+  refused: () => void;
+}
+
 export interface DialRelaysOptions {
   endpoints: ReadonlyArray<RelayEndpoint>;
   timeoutMs: number;
@@ -87,6 +92,24 @@ export interface DialRelaysOptions {
   signal?: CancelSignal;
   open: (endpoint: RelayEndpoint, signal: CancelSignal) => Promise<FrameTransport>;
   attempted?: (origin: string, attempt: RelayAttempt, endpoint: RelayEndpoint) => void;
+  credentialRefused?: () => void;
+}
+
+/** End one wait without cancelling the account exchange shared by other computers. */
+export async function waitForRelayToken(request: Promise<string | null>, timeoutMs: number,
+  signal?: CancelSignal): Promise<string | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let remove: (() => void) | undefined;
+  try {
+    const stopped = new Promise<null>((resolve): void => {
+      timer = setTimeout((): void => resolve(null), timeoutMs);
+      remove = signal?.onCancel((): void => resolve(null));
+    });
+    return await Promise.race([request, stopped]).catch(() => null);
+  } finally {
+    clearTimeout(timer);
+    remove?.();
+  }
 }
 
 interface RecordedRefusal {
@@ -249,6 +272,9 @@ export function dialRelays(options: DialRelaysOptions): Promise<RelayDialResult>
           // What a node says of its own token says nothing of the account or the host.
           const nodeRefused = endpoint.node !== undefined &&
             (rawRefusal === 'unauthorized' || rawRefusal === 'forbidden');
+          if (endpoint.sendsToken && !nodeRefused && (rawRefusal === 'unauthorized' || rawRefusal === 'forbidden')) {
+            options.credentialRefused?.();
+          }
           if (!cancelled) {
             options.attempted?.(endpoint.origin, nodeRefused ? 'refusedNodeToken' : 'answered', endpoint);
           }

@@ -84,6 +84,7 @@ import { HostError } from '../errors'
 import { t } from '../i18n'
 import { markingFetch, type RequestMarker } from '../letter/marker' // yuyu: ours
 import type { Fetch } from '../proxy-fetch'
+import { providerAccess } from './access'
 import { detectProviderBalance, hasBalanceReader, readProviderBalance } from './balance'
 import { clientProvider, clientTestResult, resolveProviderUrl } from './client-view'
 import { maskProviderSecretsInLogs, providerErrorRedactor, resolveHeaders } from './headers'
@@ -1137,6 +1138,12 @@ export class ProviderLibrary implements ProviderLibraryService {
   getSecretKey(providerId: string): string | null {
     const entry = this.entries.get(providerId)
     return entry ? this.usableKey(entry) : (this.secretKeys.get(providerId) ?? null)
+  }
+
+  /** A print of what requests reach the provider with now, or null when it is not listed. */
+  accessOf(providerId: string, protocol: ProviderProtocol): string | null {
+    const entry = this.entries.get(providerId)
+    return entry ? providerAccess(entry, protocol, this.usableKey(entry)).print : null
   }
 
   /** yuyu: The stored key, unless it was given for other addresses than the provider has. */

@@ -118,8 +118,17 @@ function requireOrdinaryMessage(message: DesktopEvent): void {
   }
 }
 
-function isSetupAction(message: DesktopEvent): boolean {
-  return message.method === 'worktrees.retrySetup' || message.method === 'worktrees.skipSetup';
+// Replaying these actions can create another copy or apply an obsolete confirmation.
+// Project files.write and files.delete still use the host's normal resume cursor.
+const NON_REPLAYABLE_METHODS = new Set<string>([
+  'worktrees.retrySetup', 'worktrees.skipSetup',
+  'roles.save', 'roles.delete',
+  'sessions.importBatch', 'storage.clean', 'sshVault.importServers',
+  'fs.write', 'fs.delete', 'fs.mkdir', 'fs.rename', 'files.upload',
+]);
+
+function isNonReplayable(message: DesktopEvent): boolean {
+  return typeof message.method === 'string' && NON_REPLAYABLE_METHODS.has(message.method);
 }
 
 interface LinkRequest {
@@ -164,6 +173,8 @@ export class HostLink {
   private retryAt: number | null = null;
   private attemptTimer: ReturnType<typeof setTimeout> | undefined;
   private signalTimer: ReturnType<typeof setTimeout> | undefined;
+  private reconnectDeadline: number = 0;
+  private reconnectRemaining: number | undefined;
   private resumeTimer: ReturnType<typeof setTimeout> | undefined;
   private resumeExpiresAt: number = 0;
   private foreground: boolean = true;
@@ -720,7 +731,7 @@ export class HostLink {
     if (message.type !== 'request' || typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0 ||
       this.requests.has(id)) throw new Error('Invalid host request');
     if (this.stopped || this.signal === 'offline' || this.signal === 'unreachable') throw new Error('offline');
-    if (isSetupAction(message) && (!this.welcomed || this.connection === null || this.moving)) throw new Error('offline');
+    if ((!this.welcomed || this.connection === null || this.moving) && isNonReplayable(message)) throw new Error('offline');
     if (upload !== undefined && upload.length > MAX_UPLOAD_BYTES) throw new HostUploadError('An upload is at most 20 MiB');
     return new Promise<void>((resolve, reject): void => {
       this.requests.set(id, { message, upload: upload?.slice(), onRawResponse, canSend, wire: 0, sentOn: null, resolve, reject });
@@ -818,7 +829,6 @@ export class HostLink {
     if (this.belongsElsewhere()) {
       this.welcomed = false;
       this.cancelDial();
-      clearTimeout(this.signalTimer);
       this.endSession();
       this.setSignal('unreachable', 'other_account');
     } else if (!this.welcomed) {
@@ -1140,10 +1150,24 @@ export class HostLink {
     this.desktopEpoch++;
     this.stopped = true;
     this.welcomed = false;
+    this.clearReconnectTimer();
     this.cancelDial();
-    clearTimeout(this.signalTimer);
     this.endSession();
     this.failRequests('offline', false);
+  }
+
+  private clearReconnectTimer(): void {
+    clearTimeout(this.signalTimer);
+    this.signalTimer = undefined;
+    this.reconnectRemaining = undefined;
+  }
+
+  private resumeReconnectTimer(): void {
+    const ms = this.reconnectRemaining;
+    if (ms === undefined) return;
+    this.reconnectRemaining = undefined;
+    this.reconnectDeadline = Date.now() + ms;
+    this.signalTimer = setTimeout((): void => this.setSignal('unreachable'), ms);
   }
 
   private dial(): void {
@@ -1169,9 +1193,28 @@ export class HostLink {
       ? Math.min(8, Math.max(baseRelayCount, 3))
       : baseRelayCount;
     const attemptTimeoutMs = 10000 + Math.max(0, relayCount - 1) * 2000;
-    this.attemptTimer = setTimeout((): void => link.disconnect(new Error('Connection attempt timed out')),
-      attemptTimeoutMs);
+    const arm = (): void => {
+      this.attemptTimer = setTimeout((): void => link.disconnect(new Error('Connection attempt timed out')),
+        attemptTimeoutMs);
+    };
+    arm();
     void link.connect(host, key, {
+      onTokenWait: (waiting: boolean): void => {
+        if (this.connection !== link || this.welcomed) return;
+        clearTimeout(this.attemptTimer);
+        if (waiting) {
+          if (this.signal !== 'reconnecting') {
+            this.setSignal('connecting');
+          } else if (this.signalTimer !== undefined) {
+            clearTimeout(this.signalTimer);
+            this.signalTimer = undefined;
+            this.reconnectRemaining = Math.max(0, this.reconnectDeadline - Date.now());
+          }
+        } else {
+          arm();
+          this.resumeReconnectTimer();
+        }
+      },
       resume: this.resume, nextUploadStream: this.nextUploadStream, cellularOnly: this.cellularOnly,
       holdMessages: true, attemptTimeoutMs,
     }).then((next: PairedHost): void => {
@@ -1255,15 +1298,15 @@ export class HostLink {
     return link;
   }
 
-  // A retry or skip applies to the failure the user saw. Never queue it for another connection.
-  private cancelSetupActions(): void {
+  // Once queued the outcome is uncertain, even if the next welcome reports the request as unread.
+  private cancelNonReplayableRequests(): void {
     for (const [id, request] of this.requests) {
-      if (isSetupAction(request.message)) this.cancelRequest(id);
+      if (isNonReplayable(request.message)) this.cancelRequest(id);
     }
   }
 
   private connected(link: HostConnection, next: PairedHost): void {
-      this.cancelSetupActions();
+      this.cancelNonReplayableRequests();
       this.connection = link;
       if (link.pathKey !== this.drainingPath) this.drainingPath = undefined;
       clearTimeout(this.attemptTimer);
@@ -1305,7 +1348,6 @@ export class HostLink {
       this.resume = link.resumeCursor;
       if (read !== undefined) this.carryDesktop(link);
       this.controlGeneration++;
-      clearTimeout(this.signalTimer);
       this.setSignal('connected');
       this.callbacks.onConnected(next, read !== undefined, link.deviceId);
       this.desktopListeners.forEach(listener => listener(false));
@@ -1712,6 +1754,7 @@ export class HostLink {
     }
     const generation = this.pathGeneration;
     this.moving = true;
+    this.cancelNonReplayableRequests();
     if (!this.desktop?.route) this.retireDesktop(true, 'cut');
     this.retireComputerLive();
     from.hold();
@@ -2085,7 +2128,7 @@ export class HostLink {
 
   private dropped(link: HostConnection, error: Error): void {
     if (this.connection !== link) return;
-    this.cancelSetupActions();
+    this.cancelNonReplayableRequests();
     if (!this.desktop?.route) {
       const refused = error instanceof HostClosedError && error.reason !== 'offline';
       this.retireDesktop(true, refused ? 'over' : 'cut');
@@ -2107,24 +2150,21 @@ export class HostLink {
     }
     this.cancelPaths();
     const wasOnline = this.welcomed;
-    this.connection = null;
+    this.releaseDial();
     this.welcomed = false;
     this.controlGeneration++;
-    clearTimeout(this.attemptTimer);
     if (!wasOnline && this.resumeExpiresAt > 0 && Date.now() >= this.resumeExpiresAt) this.endSession();
     const reason = error instanceof HostClosedError ? error.reason : undefined;
     if (reason !== undefined && reason !== 'offline') {
       this.endSession();
       if (reason === 'other_account' && this.sentAccount !== undefined) {
         this.refusedAccount = this.sentAccount;
-        clearTimeout(this.signalTimer);
         this.setSignal('unreachable', reason);
         this.failRequests('offline', false);
         return;
       }
       if (!reconnectsAfter(reason)) {
         this.stopped = true;
-        clearTimeout(this.signalTimer);
         this.setSignal('unreachable', reason);
         this.failRequests('offline', false);
         return;
@@ -2146,11 +2186,9 @@ export class HostLink {
     }
     if (wasOnline) {
       this.setSignal('reconnecting', reason);
-      this.signalTimer = setTimeout((): void => this.setSignal('unreachable'), 5000);
       this.dial();
     } else {
       if (reason === 'offline') {
-        clearTimeout(this.signalTimer);
         this.setSignal('offline');
       } else if (this.signal !== 'reconnecting') {
         this.setSignal('unreachable', reason);
@@ -2165,7 +2203,14 @@ export class HostLink {
 
   private setSignal(signal: HostSignal, reason?: string): void {
     if (this.signal === signal && reason === undefined) return;
-    this.signal = signal;
+    if (this.signal !== signal) {
+      if (this.signal === 'reconnecting') this.clearReconnectTimer();
+      this.signal = signal;
+      if (signal === 'reconnecting') {
+        this.reconnectRemaining = 5000;
+        this.resumeReconnectTimer();
+      }
+    }
     this.callbacks.onState(signal, reason);
     if (signal === 'unreachable' || signal === 'offline') {
       for (const [id, request] of this.requests.entries()) {
@@ -2176,13 +2221,20 @@ export class HostLink {
     }
   }
 
-  private cancelDial(): void {
-    this.cancelPaths();
+  private releaseDial(): void {
+    this.connection = null;
     clearTimeout(this.attemptTimer);
+    // A detached dial can no longer end its token wait through onTokenWait.
+    this.resumeReconnectTimer();
+  }
+
+  private cancelDial(): void {
+    this.cancelNonReplayableRequests();
+    this.cancelPaths();
     clearTimeout(this.retryTimer);
     this.retryAt = null;
     const link = this.connection;
-    this.connection = null;
+    this.releaseDial();
     if (this.stopped || !this.desktop?.route) this.retireDesktop();
     this.retireComputerLive();
     link?.disconnect();
