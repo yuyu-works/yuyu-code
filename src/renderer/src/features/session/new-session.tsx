@@ -289,16 +289,17 @@ import {
   type NoAgentReason,
 } from './new-session/start-options'
 import {
-  applyRole,
   overrideRole,
+  resolveRoleDraft,
   roleStarted,
   suggestedAgent,
   toggleRole,
   useRoleChoice,
   useStartRole,
+  type RoleNotice,
 } from './new-session/role-choice'
 import { usePreparedCommands } from './new-session/use-prepared-commands'
-import { useStartConfig } from './new-session/use-start-config'
+import { resolveStartConfig } from './new-session/use-start-config'
 import { openTask } from './new-session/open-task'
 import {
   chooseWorkflowPermissionMode,
@@ -1123,7 +1124,6 @@ function DraftComposer({
     [parent, agentId, parentConfig, cachedEntry?.config],
   )
   const { roles, role } = useStartRole(hostId, workflowMode)
-  const config = useStartConfig(agentId, undefined, hostId, inheritedMode, !!role)
   const providerState = useAgentProviderConfig(hostId, agentId)
   const { providers: hostProviders, config: agentProviderConfig } = providerState
   // 记录用户在当前 (hostId, agentId) 下显式选中的服务商或官方登录；未选时为 undefined。
@@ -1171,13 +1171,26 @@ function DraftComposer({
     return showDraftProvider(paneId, { hostId, agentId, providerId: shownProviderId })
   }, [paneId, hostId, agentId, shownProviderId])
   const roleAgents = useMemo(() => menuAgents(onAgents ?? []), [onAgents])
-  useEffect(() => {
-    applyRole(role, agentId, roleAgents, hostId, config)
-  }, [role, agentId, roleAgents, hostId, config])
-  const model = config?.find((o): o is SelectOption => o.category === 'model' && isSelect(o))
-  const activePicks = useAgentOptionsStore((s) =>
+  const overrides = useRoleChoice((s) => s.overrides)
+  const manual = useAgentOptionsStore((s) =>
     agentId ? picksOf(s, hostId, agentId) : undefined,
   )
+  const readyConfig = useAgentOptionsStore((s) =>
+    agentId ? preparedFor(s, hostId, agentId)?.summary?.prepared : undefined,
+  )
+  const draftFor = useCallback(
+    (entry: typeof cachedEntry, picks: typeof manual, prepared: typeof readyConfig) =>
+      resolveRoleDraft(role, agentId, roleAgents, hostId, overrides, picks, (values) =>
+        resolveStartConfig(entry, values, prepared, inheritedMode, !!role),
+      ),
+    [agentId, hostId, inheritedMode, overrides, role, roleAgents],
+  )
+  const draft = useMemo(
+    () => draftFor(cachedEntry, manual, readyConfig),
+    [draftFor, cachedEntry, manual, readyConfig],
+  )
+  const { config, picks: activePicks } = draft
+  const model = config?.find((o): o is SelectOption => o.category === 'model' && isSelect(o))
   const rawEffort = agentId
     ? config?.find((o): o is SelectOption => o.category === 'thought_level' && isSelect(o))
     : undefined
@@ -1495,7 +1508,8 @@ function DraftComposer({
       const entry = optionsOn(optionsState, hostId)[activeAgentId]
       const prepared = preparedFor(optionsState, hostId, activeAgentId)
       const preparedList = prepared?.summary?.prepared?.config
-      const picks = picksOf(optionsState, hostId, activeAgentId)
+      const latest = picksOf(optionsState, hostId, activeAgentId)
+      const picks = role ? draftFor(entry, latest, prepared?.summary?.prepared).picks : latest
       // Include the prepared session's effective values under any unsettled picks so sessions that
       // cannot adopt it (such as new worktrees or roles) keep one-off choices like permission mode.
       const baseOptions =
@@ -1983,12 +1997,10 @@ function DraftComposer({
     onProvider = false,
   ) => {
     const level = isProviderEffortOption(targetId, optionId)
-    const activeRole = targetId === agentId && role !== null
-    // The role's model exists only in the draft. Its levels need not exist on the prepared model.
-    const localModel = activeRole && useRoleChoice.getState().applied?.model === 'role'
-    if (activeRole) {
-      if (level) overrideRole('effort')
-      if (model?.id === optionId) overrideRole('model')
+    const localModel = targetId === agentId && draft.localModel
+    if (role) {
+      if (level) overrideRole('effort', hostId, targetId)
+      if (targetId === agentId && model?.id === optionId) overrideRole('model', hostId, targetId)
     }
     setOption(hostId, targetId, optionId, value, {
       sendToPrepared: !(level && (onProvider || localModel)),
@@ -2116,10 +2128,12 @@ function DraftComposer({
     modelOptionId,
     pendingOptions,
   }: UnifiedModelPick): void => {
+    if (sending.current) return
     for (const [optId, optVal] of Object.entries(pendingOptions)) {
       pickDraftOption(nextAgentId, optId, optVal)
     }
     if (modelOptionId && modelValue !== null) {
+      if (role && nextAgentId !== agentId) overrideRole('model', hostId, nextAgentId)
       pickDraftOption(nextAgentId, modelOptionId, modelValue)
     }
     if (nextAgentId !== agentId) {
@@ -2133,6 +2147,8 @@ function DraftComposer({
     pendingOptions: Record<string, string | boolean>,
   ): void => {
     const selectingProvider = Boolean(selection.provider && selection.protocol)
+    if (sending.current) return
+    if (role) overrideRole('model', hostId, targetAgentId)
     if (selectingProvider) {
       const effortId = providerEffortOptionId(harnessOf(targetAgentId))
       if (effortId) clearOptionRefused(hostId, targetAgentId, effortId)
@@ -2148,7 +2164,6 @@ function DraftComposer({
             (o) => o.category === 'model',
           )?.id
     if (selection.provider && selection.protocol) {
-      if (targetAgentId === agentId && role) overrideRole('model')
       if (targetModelOptId) dropPick(hostId, targetAgentId, targetModelOptId)
       setDraftProviderState({
         key: targetKey,
@@ -2170,7 +2185,7 @@ function DraftComposer({
   const stableChooseRole = useStableCallback(chooseRole)
   const stableClearRole = useCallback(() => {
     if (sending.current) return
-    roleStarted(false)
+    roleStarted()
     requestAnimationFrame(() => editor.current?.focus())
   }, [editor])
   const stablePick = useStableCallback(pick)
@@ -2600,7 +2615,13 @@ function DraftComposer({
             )
           ))}
         {!inBotMode && agentId && role && (
-          <RoleNotices role={role} agentId={agentId} agents={roleAgents} hostId={hostId} />
+          <RoleNotices
+            role={role}
+            agentId={agentId}
+            agents={roleAgents}
+            hostId={hostId}
+            notices={draft.notices}
+          />
         )}
         {!inBotMode && agentId && <StartNotices agentId={agentId} hostId={hostId} />}
         {!inBotMode && stopped && !(noAgent && guide) && (
@@ -2623,14 +2644,15 @@ function RoleNotices({
   agentId,
   agents,
   hostId,
+  notices,
 }: {
   role: YuyuRole
   agentId: AgentId
   agents: readonly { id: AgentId }[]
   hostId: string | null
+  notices: RoleNotice[]
 }) {
   const { t } = useTranslation('session')
-  const notices = useRoleChoice((s) => s.notices)
   const { agent } = role.suggests
   const lines = [
     ...(agent && !suggestedAgent(agents, agent)

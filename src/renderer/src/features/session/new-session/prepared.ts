@@ -68,17 +68,6 @@ const queuedValues = new Map<
 >()
 // Draft-only option values (such as custom-provider thinking levels) kept out of native prepared RPCs.
 const draftOnlyOptions = new Map<string, string | boolean>()
-// A role temporarily covers any pending manual pick. A later manual edit takes ownership.
-const roleDrafts = new Map<
-  string,
-  {
-    hostId: string | null
-    agentId: AgentId
-    optionId: string
-    previous: string | boolean | undefined
-    local: boolean
-  }
->()
 // Option ids explicitly set by the user on the current draft per agentKey, so discarding or
 // recreating a prepared session keeps user choices without turning untouched defaults into picks.
 const touchedDraftOptions = new Map<string, Set<string>>()
@@ -492,7 +481,6 @@ export interface SetOptionOptions {
    * dispatching `sessions.setConfigOption` to the native prepared session. Defaults to true.
    */
   sendToPrepared?: boolean
-  fromRole?: boolean
 }
 
 export interface SettleOptionsParams {
@@ -514,30 +502,12 @@ export function clearOptionRefused(
 
 /** Takes back the pick of an option, as the agent's own model once a provider's is picked. */
 export function dropPick(hostId: string | null, agentId: AgentId, optionId: string): void {
-  roleDrafts.delete(setKey(hostId, agentId, optionId))
   const value = picksOf(useAgentOptionsStore.getState(), hostId, agentId)?.[optionId]
   if (value === undefined) return
   unmarkTouchedOption(hostId, agentId, optionId)
   draftOnlyOptions.delete(setKey(hostId, agentId, optionId))
   cancelQueuedOption(hostId, agentId, optionId)
   settlePick(hostId, agentId, optionId, value)
-}
-
-/** Dropping or changing roles reveals prior picks. A successful start consumes the draft. */
-export function clearRoleDrafts(consumed = false): void {
-  for (const [key, { hostId, agentId, optionId, previous, local }] of roleDrafts) {
-    roleDrafts.delete(key)
-    const value = draftOnlyOptions.get(key)
-    draftOnlyOptions.delete(key)
-    if (value === undefined) continue
-    const current = picksOf(useAgentOptionsStore.getState(), hostId, agentId)?.[optionId]
-    if (current !== value) continue
-    if (!consumed && previous !== undefined) {
-      setOption(hostId, agentId, optionId, previous, { sendToPrepared: !local })
-    } else {
-      settlePick(hostId, agentId, optionId, value)
-    }
-  }
 }
 
 /**
@@ -552,22 +522,9 @@ export function setOption(
   value: string | boolean,
   options?: SetOptionOptions,
 ): void {
-  const key = setKey(hostId, agentId, optionId)
-  if (!options?.fromRole) roleDrafts.delete(key)
   if (options?.sendToPrepared === false) {
-    if (options.fromRole) {
-      if (!roleDrafts.has(key)) {
-        const previous = picksOf(useAgentOptionsStore.getState(), hostId, agentId)?.[optionId]
-        roleDrafts.set(key, {
-          hostId,
-          agentId,
-          optionId,
-          previous,
-          local: draftOnlyOptions.has(key),
-        })
-      }
-    } else markTouchedOption(hostId, agentId, optionId)
-    draftOnlyOptions.set(key, value)
+    draftOnlyOptions.set(setKey(hostId, agentId, optionId), value)
+    markTouchedOption(hostId, agentId, optionId)
     cancelQueuedOption(hostId, agentId, optionId)
     pickOption(hostId, agentId, optionId, value)
     return
@@ -593,8 +550,6 @@ export function setOption(
   for (const id of keys) {
     const prev = before[id]
     const carried = after[id]
-    // A manual model change must not promote the role's effort to a prepared pick.
-    if (roleDrafts.has(setKey(hostId, agentId, id))) continue
     const wasDraftOnly = draftOnlyOptions.delete(setKey(hostId, agentId, id))
     if (carried === prev) {
       if (wasDraftOnly && carried !== undefined) {
