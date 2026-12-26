@@ -325,6 +325,17 @@ import Testing
     #expect(sshCards.contains("foldGate.hasUnscrolledOverflow"))
   }
 
+  @Test func expandingAfterShrinkRequiresTheNewBottom() {
+    var review = DockScrollReview(key: "card")
+    review.update(key: "card", contentHeight: 850, viewportHeight: 300, visibleBottom: 850)
+    review.update(key: "card", contentHeight: 372, viewportHeight: 300, visibleBottom: 300)
+    #expect(review.isReviewedToBottom)
+    review.update(key: "card", contentHeight: 600, viewportHeight: 300, visibleBottom: 372)
+    #expect(!review.isReviewedToBottom)
+    review.update(key: "card", contentHeight: 600, viewportHeight: 300, visibleBottom: 600)
+    #expect(review.isReviewedToBottom)
+  }
+
   @Test func shorterDockDiscardsPartialReviewOnly() {
     var review = DockScrollReview(key: "card")
     review.update(key: "card", contentHeight: 850, viewportHeight: 300, visibleBottom: 600)
