@@ -71,6 +71,7 @@ import type { ProjectHooksAnswers } from '../project-hooks'
 import type { ProjectMcpAnswers } from '../project-mcp'
 import type { FolderDeclared, FolderServer } from '../project-settings'
 import type { PreparedRecords, WatchTarget } from '../prepared'
+import type { MappedDriveResolver } from '../mapped-paths'
 import type { Projects } from '../projects'
 import type { OutsideReader } from '../outside-sessions'
 import type { CacheTtlReader } from '../prompt-cache'
@@ -867,6 +868,12 @@ export interface SessionManagerDeps {
   }
   /** Optional turn-undo executor override for deterministic lifecycle concurrency tests. */
   applyTurnUndo?: typeof applyTurnUndo
+  /** Optional `realpath` override for tests without a live Windows mapped drive. */
+  realpath?: (value: string) => Promise<string>
+  /** Shared Windows mapped drive verifier/resolver. */
+  mappedDriveResolver?: MappedDriveResolver
+  /** Optional check for whether a folder contains Claude Code instructions (`CLAUDE.md`). */
+  hasClaudeInstructions?: (folder: string) => Promise<boolean>
   timings?: Partial<SessionTimings>
   now?: () => number
 }

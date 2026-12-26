@@ -51,6 +51,7 @@ import {
   type SideTurnSteerHandle,
   type UpstreamSync,
 } from '../connection'
+import { recheckLaunchCwd } from '../mapped-paths'
 import type { AgentTransport } from '../driver'
 import type { Env } from '../find-command'
 import { named, t } from '../i18n'
@@ -759,6 +760,8 @@ interface ThreadRecord {
   id: string
   /** The folder the session was opened in; null for a thread Kettu only saw. */
   cwd: string | null
+  /** Original drive alias, rechecked for each internal launch. */
+  launchCwd?: string
   /** Extra directories outside `cwd` granted to this thread's writable sandbox. */
   additionalDirectories: string[]
   /** Whether history uses paginated item listing or legacy `thread/read` turns. */
@@ -1798,11 +1801,13 @@ export class CodexConnection implements AgentConnection {
   /** What a thread opened with, kept so its skills can follow when Kettu adds others. */
   private noteOpened(
     record: ThreadRecord,
-    cwd: string,
+    launchCwd: string,
     options: SessionOptions,
     built: BuiltSessionConfig,
     saved = true,
   ): void {
+    const cwd = record.cwd ?? launchCwd
+    record.launchCwd = launchCwd !== cwd ? launchCwd : undefined
     record.dynamicMcpServers = built.dynamicMcpServers
     this.windows.opened(record.id, built.window)
     if (built.skills) this.skillLists.opened(record.id, cwd, options, built.skills, saved)
@@ -1997,7 +2002,8 @@ export class CodexConnection implements AgentConnection {
     // set to "Follow Codex", omit them so Codex resolves `~/.codex/config.toml` directly.
     const explicitModeId = this.explicitInitialMode(options)
     const explicitMode = explicitModeId ? modeOf(explicitModeId) : null
-    const builtConfig = await this.buildSessionConfig(cwd, options)
+    const projectCwd = options.canonicalCwd ?? cwd
+    const builtConfig = await this.buildSessionConfig(projectCwd, options)
     const rawInitialModel =
       !codexProvider && typeof options.initialModel === 'string' ? options.initialModel.trim() : ''
     const initialModel =
@@ -2034,7 +2040,7 @@ export class CodexConnection implements AgentConnection {
       : response
     const record = await this.record(
       response.thread.id,
-      cwd,
+      projectCwd,
       effectiveResponse,
       hidden,
       undefined,
@@ -2048,7 +2054,7 @@ export class CodexConnection implements AgentConnection {
     this.noteOpened(record, cwd, options, builtConfig, false)
     if (!codexProvider && !record.customProvider && effectiveResponse.serviceTier === null) {
       const configuredTier = await this.configuredServiceTierFallback(
-        cwd,
+        projectCwd,
         options,
         record.settings.model,
         builtConfig.configResponse,
@@ -2094,7 +2100,8 @@ export class CodexConnection implements AgentConnection {
     const resolvedModeId: ModeId | null =
       explicitModeId ?? (known && !followSeen ? known.mode : null)
     const mode = resolvedModeId ? modeOf(resolvedModeId) : null
-    const builtConfig = await this.buildSessionConfig(cwd, options)
+    const projectCwd = options.canonicalCwd ?? cwd
+    const builtConfig = await this.buildSessionConfig(projectCwd, options)
     const resumeKnownModel =
       !codexProvider &&
       known?.model &&
@@ -2142,7 +2149,7 @@ export class CodexConnection implements AgentConnection {
       : response
     const record = await this.record(
       threadId,
-      cwd,
+      projectCwd,
       effectiveResponse,
       hidden,
       baseSettings,
@@ -2161,7 +2168,7 @@ export class CodexConnection implements AgentConnection {
       effectiveResponse.serviceTier === null
     ) {
       const configuredTier = await this.configuredServiceTierFallback(
-        cwd,
+        projectCwd,
         options,
         record.settings.model,
         builtConfig.configResponse,
@@ -2201,13 +2208,17 @@ export class CodexConnection implements AgentConnection {
    * archived, and retrying while app-server finishes closing the thread for up to 10 s.
    */
   private async resumeThread(
-    params: { threadId: string } & Record<string, unknown>,
+    params: { threadId: string; cwd: string } & Record<string, unknown>,
+    launchCwd?: string,
   ): Promise<ThreadResponse> {
     const until = Date.now() + CLOSING_WAIT_MS
     let unarchiveAttempted = false
     for (;;) {
       try {
-        return await this.call<ThreadResponse>('thread/resume', params)
+        const checked = launchCwd
+          ? { ...params, cwd: await recheckLaunchCwd(launchCwd, params.cwd) }
+          : params
+        return await this.call<ThreadResponse>('thread/resume', checked)
       } catch (error) {
         if (
           !unarchiveAttempted &&
@@ -2602,7 +2613,8 @@ export class CodexConnection implements AgentConnection {
     const resolvedModeId: ModeId | null =
       explicitModeId ?? (source && !followSource ? source.mode : null)
     const mode = resolvedModeId ? modeOf(resolvedModeId) : null
-    const builtConfig = await this.buildSessionConfig(cwd, options)
+    const projectCwd = options.canonicalCwd ?? cwd
+    const builtConfig = await this.buildSessionConfig(projectCwd, options)
     const switchingProviderKind =
       !codexProvider &&
       explicitProvider !== null &&
@@ -2640,7 +2652,7 @@ export class CodexConnection implements AgentConnection {
       await this.resolveForkProviderState(from, response, options)
     const record = await this.record(
       response.thread.id,
-      cwd,
+      projectCwd,
       effectiveResponse,
       hidden,
       baseSettings,
@@ -2910,9 +2922,11 @@ export class CodexConnection implements AgentConnection {
     const skillRoots = options.skillRoots ?? this.skillLists.rootsOf(sessionId)
     const sideOptions = { ...options, mcpServers: servers, ...(skillRoots ? { skillRoots } : {}) }
     const builtConfig = await this.buildSessionConfig(cwd, sideOptions)
+    const launchCwd = parent.launchCwd ? await recheckLaunchCwd(parent.launchCwd, cwd) : cwd
+    signal.throwIfAborted()
     const response = await this.call<ThreadResponse>('thread/fork', {
       threadId: sessionId,
-      cwd,
+      cwd: launchCwd,
       approvalPolicy: 'never',
       sandbox: 'read-only',
       ...(codexProvider
@@ -2939,7 +2953,7 @@ export class CodexConnection implements AgentConnection {
       isCustom,
       customEffortLevels,
     )
-    this.noteOpened(record, cwd, sideOptions, builtConfig)
+    this.noteOpened(record, parent.launchCwd ?? cwd, sideOptions, builtConfig)
     if (ask.lightweight) {
       record.settings = suggestionSettings(
         record.settings,
@@ -4970,16 +4984,19 @@ export class CodexConnection implements AgentConnection {
       options.providerLaunch?.codexThreadConfig?.modelProvider ??
       explicitCodexModelProvider(options)
     await this.call('thread/unsubscribe', { threadId: record.id })
-    await this.resumeThread({
-      threadId: record.id,
-      cwd,
-      config: built.config,
-      ...(provider ? { modelProvider: provider } : {}),
-      ...(record.settings.model ? { model: record.settings.model } : {}),
-      ...developerInstructions(options),
-      excludeTurns: true,
-    })
-    this.noteOpened(record, cwd, options, built)
+    await this.resumeThread(
+      {
+        threadId: record.id,
+        cwd,
+        config: built.config,
+        ...(provider ? { modelProvider: provider } : {}),
+        ...(record.settings.model ? { model: record.settings.model } : {}),
+        ...developerInstructions(options),
+        excludeTurns: true,
+      },
+      record.launchCwd,
+    )
+    this.noteOpened(record, record.launchCwd ?? cwd, options, built)
     void this.publishCommands(record.id)
   }
 

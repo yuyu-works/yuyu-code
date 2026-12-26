@@ -526,6 +526,7 @@ import { TerminalRuns } from './host/terminal-runs'
 import { sweepLeftoverWritesLater } from './host/leftover-writes'
 import { stopForPairedHost } from './host/tool-stop'
 import { stopSessionTree } from './sessions/remote-cascade'
+import { MappedDriveResolver } from './mapped-paths'
 import { Projects } from './projects'
 import type { ProjectFolderChangeResult, ProjectFolderMove } from '@shared/project-move'
 import { stopAgyWorker } from './acp/agy-worker-client'
@@ -778,6 +779,7 @@ export class AgentHost {
   /** 主机上是否找到了设备工具；探测完成前为 null，按找到处理。 */
   private devicesFound: boolean | null = null
   readonly projects: Projects
+  private readonly mappedDrives: MappedDriveResolver
   /** The change of a project's folder under way, which holds every new run. */
   private readonly folderChange: HostFolderChange
   readonly scratch: ScratchFolders
@@ -2410,6 +2412,7 @@ export class AgentHost {
         }
       },
     })
+    this.mappedDrives = new MappedDriveResolver({ platform })
     this.scratch = new ScratchFolders(
       path.join(options.userDataPath, 'scratch'),
       platform,
@@ -2554,6 +2557,7 @@ export class AgentHost {
       publicFetch: publicNet,
       declaredLocal: (server) => this.plugins.declaresLocal(server),
       processes: { platform, trees: this.trees },
+      resolveLaunchPath: (folder) => this.resolveLaunchPath(folder),
     })
     this.mcpDiscovery = new McpDiscoveryService({
       seen: seenMcpFile(options.userDataPath, log),
@@ -3700,6 +3704,7 @@ export class AgentHost {
       isOfficialDisabled: (agentId) => this.agentProviders?.isOfficialDisabled(agentId) ?? false,
       hasUsableBoundProvider: (agentId) => this.hasUsableBoundProviderFor(agentId),
       proxyHealth: this.proxyHealth,
+      resolveLaunchPath: (folder) => this.resolveLaunchPath(folder),
     })
     const routineHooks: RoutineSessionHooksRef = { current: null }
     const taskHooks: TaskSessionHooksRef = { current: null }
@@ -3734,6 +3739,7 @@ export class AgentHost {
       },
       takenByPullRequest: (projectPath, branch) =>
         this.git?.branchPullRequests(projectPath).has(branch) ?? false,
+      resolveLaunchPath: (folder, projectPath) => this.resolveLaunchPath(folder, projectPath),
       log,
     })
     this.idleRelease = new IdleRelease({
@@ -3901,6 +3907,7 @@ export class AgentHost {
       },
       protocolBridge: this.protocolBridge,
       projects: this.projects,
+      mappedDriveResolver: this.mappedDrives,
       scratch: this.scratch,
       worktrees: this.worktrees,
       stepGit: createTaskGit(this.execRunner.exec),
@@ -6274,12 +6281,25 @@ export class AgentHost {
    * The folders terminals may open in, sent when they change: the projects, discovered repository
    * roots, scratch folders and sessions' worktrees.
    */
+  private async resolveLaunchPath(folder: string, preferredProjectPath?: string): Promise<string> {
+    const resolved = await this.mappedDrives.resolveLaunchPath(
+      folder,
+      this.projects.mappedDriveRoots(preferredProjectPath),
+    )
+    return resolved.cwd
+  }
+
   private sendFolders(): void {
     const paths = [...this.projects.terminalPaths(), ...this.sessions.sessionFolders()]
-    const key = paths.join('\n')
+    const mappedRoots = this.projects.mappedDriveRoots()
+    const key = `${paths.join('\n')}\0${mappedRoots.map((root) => `${root.driveRoot}=${root.shareRoot}`).join('\n')}`
     if (key === this.sentFolders) return
     this.sentFolders = key
-    this.options.send({ type: 'host:projects', paths })
+    this.options.send({
+      type: 'host:projects',
+      paths,
+      ...(mappedRoots.length > 0 ? { mappedRoots } : {}),
+    })
   }
 
   private broadcast(event: HostEvent): void {
@@ -9321,6 +9341,7 @@ export class AgentHost {
         await this.sessions.agentsRemoved([agentId])
       },
       system: this.pluginSystem,
+      resolveLaunchPath: (folder, projectPath) => this.resolveLaunchPath(folder, projectPath),
       wake: (pluginId, trigger) => this.readyPluginHost.activate(pluginId, trigger),
       trash: (paths) => this.trash(paths),
       tell: (pluginId, event, payload) => this.pluginEvents.to(pluginId, event, payload),

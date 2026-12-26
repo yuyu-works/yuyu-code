@@ -445,6 +445,10 @@
       "title": "Full access was not carried over",
       "description": "This session ran in full access outside Kettu. Kettu does not attach a session in it, so it is in {{mode}} here."
     },
+    "claudeUncInstructionsSkipped": {
+      "title": "CLAUDE.md was not loaded on this network path",
+      "description": "Claude Code does not load CLAUDE.md when started from a UNC network path. Map the network share to a drive letter and reopen the project from that drive."
+    },
     "updateResumed": {
       "title": "Resumed after update restart",
       "description": "This session was interrupted when Kettu restarted to update, so Kettu continued it automatically."
