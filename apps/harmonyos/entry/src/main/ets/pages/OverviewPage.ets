@@ -367,11 +367,12 @@ export struct OverviewPage {
       for (let i = 0; i < outcome.succeededIds.length; i++) {
         const key = outcome.succeededIds[i];
         const it = byKey.get(key);
-        if (it?.needItem?.sessionId !== undefined) {
+        if (it?.needItem?.sessionId !== undefined && this.store.isCurrentOverviewResolution(it)) {
           this.store.markRequestAnsweredOptimistically(it.needItem.sessionId, it.needItem.request?.id);
           this.store.recordOverviewResolved({
             key: it.key,
             hostId: it.hostId,
+            resolutionScope: it.resolutionScope,
             hostName: it.hostName,
             title: reviewItemTitle(it, this.lang()),
             answerLabel: mode === 'allow_once' ? s.detailAnsweredAllowed : s.detailAnsweredDenied,

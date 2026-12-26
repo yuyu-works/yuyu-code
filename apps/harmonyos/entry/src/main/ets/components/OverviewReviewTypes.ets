@@ -36,7 +36,7 @@ import type {
   SessionSummary,
   TaskSummary,
 } from '@yuyu/kit';
-import type { AppStore, OverviewResolvedRecord } from '../state/AppStore';
+import type { AppStore, OverviewResolutionTarget, OverviewResolvedRecord } from '../state/AppStore';
 import { botWorkAskedInChats } from '../state/RequestStore';
 import type { NeedItem } from '../state/RequestStore';
 import type { AppLanguage } from '../theme/Strings';
@@ -48,12 +48,11 @@ import { inboxRequestRowTitle } from './RequestCopy';
 export type ReviewItemKind = 'blocking' | 'bot_delivery' | 'message';
 export type ReviewFilterCategory = 'permission' | 'plan' | 'delivery' | 'failure';
 
-export interface UnifiedReviewItem {
+export interface UnifiedReviewItem extends OverviewResolutionTarget {
   key: string;
   kind: ReviewItemKind;
   group: OverviewDecisionGroup;
   category: ReviewFilterCategory;
-  hostId: string;
   hostName: string;
   askedAt: number;
   deferred: boolean;
@@ -216,6 +215,7 @@ export function buildUnifiedReviewItems(
       group: classifyOverviewDecisionGroup({ source: 'blocking' }),
       category: blockingCategoryOf(need),
       hostId: need.hostId,
+      resolutionScope: store.overviewResolutionScope(need.hostId),
       hostName: need.hostName,
       askedAt: need.askedAt,
       deferred: deferredAt[need.id] !== undefined,
@@ -248,6 +248,7 @@ export function buildUnifiedReviewItems(
       group: classifyOverviewDecisionGroup({ source: 'bot_delivery' }),
       category: 'delivery',
       hostId: hid,
+      resolutionScope: store.overviewResolutionScope(hid),
       hostName: hostDisplayNameOf(store, hid),
       askedAt: req.delivery?.reportedAt ?? req.endedAt ?? req.updatedAt,
       deferred: deferredAt[key] !== undefined,
@@ -268,6 +269,7 @@ export function buildUnifiedReviewItems(
       group: classifyOverviewDecisionGroup({ source: 'inbox', kind: msg.kind }),
       category: inboxCategoryOf(msg),
       hostId: scoped.hostId,
+      resolutionScope: store.overviewResolutionScope(scoped.hostId),
       hostName: hostDisplayNameOf(store, scoped.hostId),
       askedAt: msg.createdAt,
       deferred: isAgentInboxDeferred(msg, nowMs),
@@ -314,7 +316,7 @@ export function reviewItemTakes(item: UnifiedReviewItem, sentTo: string): boolea
  */
 export function reviewItemRevision(item: UnifiedReviewItem, lang: AppLanguage): string {
   const parts: string[] = [
-    item.key, reviewItemAnswerId(item), reviewItemTagLabel(item, lang), reviewItemTitle(item, lang),
+    item.key, item.resolutionScope, reviewItemAnswerId(item), reviewItemTagLabel(item, lang), reviewItemTitle(item, lang),
     reviewItemSubtitle(item, true), `${item.askedAt}`, `${item.deferred}`, `${item.batchEligible}`,
   ];
   if (item.needItem !== undefined) parts.push(`${item.needItem.hostOnline}`);
@@ -966,8 +968,9 @@ export function buildOverviewResolvedEntries(
   }
 
   // 2. Session-local resolved blocking requests & Bot worktree deliveries
-  for (let i = 0; i < store.overviewResolvedRecords.length; i++) {
-    const rec: OverviewResolvedRecord = store.overviewResolvedRecords[i];
+  const records = store.overviewResolvedRecords;
+  for (let i = 0; i < records.length; i++) {
+    const rec: OverviewResolvedRecord = records[i];
     if (hostScope !== null && rec.hostId !== hostScope) continue;
     entries.push({
       key: `blk:${rec.key}`,

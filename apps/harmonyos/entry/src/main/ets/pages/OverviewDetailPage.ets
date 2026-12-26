@@ -629,6 +629,7 @@ export struct OverviewDetailPage {
         this.store.showToast(pendingErrorMessage(new Error(err), false, this.lang));
         return;
       }
+      if (!this.store.isCurrentOverviewResolution(item)) return;
       this.store.markRequestAnsweredOptimistically(need.sessionId, need.request?.id);
       if (res.status === 'already_answered') {
         this.advanceAfterResolve(item.key);
@@ -646,6 +647,7 @@ export struct OverviewDetailPage {
       this.store.recordOverviewResolved({
         key: item.key,
         hostId: item.hostId,
+        resolutionScope: item.resolutionScope,
         hostName: item.hostName,
         title: reviewItemTitle(item, this.lang),
         answerLabel,
@@ -723,6 +725,7 @@ export struct OverviewDetailPage {
         this.store.showToast(pendingErrorMessage(new Error(err), false, this.lang));
         return;
       }
+      if (!this.store.isCurrentOverviewResolution(item)) return;
       this.store.markRequestAnsweredOptimistically(need.sessionId, need.request?.id);
       if (res.status === 'already_answered') {
         this.advanceAfterResolve(item.key);
@@ -738,6 +741,7 @@ export struct OverviewDetailPage {
       this.store.recordOverviewResolved({
         key: item.key,
         hostId: item.hostId,
+        resolutionScope: item.resolutionScope,
         hostName: item.hostName,
         title: reviewItemTitle(item, this.lang),
         answerLabel: label,
@@ -833,10 +837,12 @@ export struct OverviewDetailPage {
   }
 
   private finishBotDelivery(item: UnifiedReviewItem, req: BotRequest, action: BotDeliveryAction, toast: string): void {
+    if (!this.store.isCurrentOverviewResolution(item)) return;
     const actionLabel = this.botDeliveryActionLabel(req, action);
     this.store.recordOverviewResolved({
       key: item.key,
       hostId: item.hostId,
+      resolutionScope: item.resolutionScope,
       hostName: item.hostName,
       title: reviewItemTitle(item, this.lang),
       answerLabel: actionLabel,
@@ -1515,10 +1521,12 @@ export struct OverviewDetailPage {
         onOpenRequest: (): void => { if (need.sessionId !== undefined) this.onOpenSession(need.sessionId); },
         check: this.checkFor(item),
         onAnswered: (): void => {
+          if (!this.store.isCurrentOverviewResolution(item)) return;
           this.store.markRequestAnsweredOptimistically(need.sessionId!, req.id);
           this.store.recordOverviewResolved({
             key: item.key,
             hostId: item.hostId,
+            resolutionScope: item.resolutionScope,
             hostName: item.hostName,
             title: reviewItemTitle(item, this.lang),
             answerLabel: overviewStrings(this.lang).detailAnsweredDone,

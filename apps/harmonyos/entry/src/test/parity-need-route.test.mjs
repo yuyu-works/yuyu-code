@@ -65,6 +65,8 @@ function mount(t, data = {}, props = {}) {
   const store = {
     hosts: ['a', 'b', 'c'].map(host), selectedHostId: 'c', hostsUnread: false, unreadableHostIds: [],
     workflowOwner: () => 'me', hostConnectionGeneration: id => generation[id],
+    overviewResolutionScope: id => id,
+    isCurrentOverviewResolution: item => store.overviewResolutionScope(item.hostId) === item.resolutionScope,
     isHostConnected: id => store.hosts.some(h => h.id === id && h.online),
     onHostConnectionChange: watch(connections), onHostEvent: watch(events),
     agentInboxState: kit.applyAgentInboxList(kit.createEmptyAgentInboxState(), 'a', [report('Cached report')]),
@@ -566,6 +568,7 @@ function pendingAnswer(t, openThread, allow) {
   store.hostOnline = () => true;
   store.botWorkApprovalRouteFor = () => undefined;
   store.workflowOwner = () => 'first';
+  store.hostPairingKey = id => JSON.stringify([id, 1]);
   store.swarmCoordinatorIdFor = () => null;
   store.pendingBotDeliveries = store.openAgentInboxItems = store.doneAgentInboxItems = () => [];
   store.showToast = (text, _detail, _action, icon) => notices.push([text, icon]);
@@ -624,6 +627,14 @@ for (const opened of [false, true]) {
     });
   }
 }
+
+test('a late batch receipt cannot mark a request handled on a replacement pairing', async t => {
+  const { store, finish } = pendingAnswer(t, false, true);
+  store.hostPairingKey = id => JSON.stringify([id, 2]);
+  await finish();
+  assert.deepEqual(store.overviewResolvedRecords, []);
+  assert.equal(store.globalNeedItems().length, 1);
+});
 
 test('a batch receipt belongs only to the original account and visit', async t => {
   for (const change of ['account', 'visit']) {
@@ -717,6 +728,7 @@ test('a batch keeps a completed answer and stops remaining decisions when confir
 
 test('a queued decision belongs to its original confirmation through the first write', async t => {
   const { store } = openApp(new Map(), { HostRequestNotStarted });
+  store.hostPairingKey = id => id;
   const gate = Promise.withResolvers();
   const queued = [];
   const writes = [];

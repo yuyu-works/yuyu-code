@@ -122,6 +122,7 @@ function fixture(props = {}, data = {}) {
     hosts, selectedHostId: 'a', isHostConnected: () => true, hostsUnread: false, unreadableHostIds: [],
     agentInboxState: { loadedHosts: { a: true, b: true } }, pendingAsksBySession: {},
     overviewResolvedRecords: [], overviewDeferredAt: {}, bots: [], botSessions: [], botRequests: [],
+    overviewResolutionScope: id => id,
     sessions: [], tasks: [], routines: [], globalNeedItems: () => [], pendingBotDeliveries: () => [],
     openAgentInboxItems: () => [], doneAgentInboxItems: () => [],
     resolvePermissionWithReason: noWrite, markRequestAnsweredOptimistically: noWrite, answerAgentInbox: noWrite,

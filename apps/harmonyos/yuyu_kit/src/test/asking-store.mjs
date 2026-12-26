@@ -56,6 +56,8 @@ export function waiting() {
     openAgentInboxItems() { return this.messages.map(item => ({ hostId: 'mac', item })); },
     unreadAgentInboxCount: () => 0, archivableAgentInboxReportsCount: () => 0,
     hostOnline: () => true, pendingBotDeliveries() { return this.deliveries; }, sessionOutputsFor() {}, ensureOverviewUsageLimits() {},
+    overviewResolutionScope: id => id,
+    isCurrentOverviewResolution(item) { return this.overviewResolutionScope(item.hostId) === item.resolutionScope; },
     refreshPendingAsks() {}, recordOverviewResolved() {}, showToast() {},
   };
   store.ask('Choose', 'r1', 3, question);

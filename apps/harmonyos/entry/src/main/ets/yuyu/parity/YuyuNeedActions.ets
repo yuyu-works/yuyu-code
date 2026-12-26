@@ -6,7 +6,7 @@ import type { BatchPermissionTarget, TeamDeskState } from '@yuyu/kit';
 import {
   buildOverviewResolvedEntries, buildPanoramaLiveJobs, buildUnifiedReviewItems, inboxMessageReviewKey,
 } from '../../components/OverviewReviewTypes';
-import type { AppStore } from '../../state/AppStore';
+import type { AppStore, OverviewResolutionTarget } from '../../state/AppStore';
 import type { NeedItem } from '../../state/RequestStore';
 import { securityLock } from '../../state/SecurityLockStore';
 import { overviewStrings } from '../../theme/OverviewStrings';
@@ -15,8 +15,7 @@ import { teamHandledRows } from '../YuyuTeamViewText';
 import { batchAnswerKey, batchIdentity } from './YuyuNeedModel';
 import { needWords } from './YuyuNeedText';
 
-export interface NeedChoice {
-  hostId: string;
+export interface NeedChoice extends OverviewResolutionTarget {
   hostName: string;
   target: BatchPermissionTarget;
   readKey?: string;
@@ -46,7 +45,7 @@ function choiceTarget(item: NeedItem, allow: boolean): BatchPermissionTarget | u
 
 // Rebuild just this answer, including the offered option. A reused list key alone cannot authorize anything.
 function currentChoice(store: AppStore, pick: NeedChoice, allow: boolean): NeedItem | undefined {
-  if (!pick.connected()) return undefined;
+  if (!pick.connected() || !store.isCurrentOverviewResolution(pick)) return undefined;
   const target = pick.target;
   const rows = store.globalNeedItems().filter(row => {
     if (row.hostId !== pick.hostId) return false;
@@ -81,6 +80,7 @@ export function choosePermissions(
     if (seen.has(key)) continue;
     const pick: NeedChoice = {
       target, hostId: item.hostId, hostName: item.hostName, identity: batchIdentity(item), connected: guard(item.hostId),
+      resolutionScope: store.overviewResolutionScope(item.hostId),
       readKey: store.pendingAsksBySession[target.sessionId]?.readKey,
       title: permissionTargetLine(permissionTarget(permission), language === 'zh-CN'),
     };
@@ -121,7 +121,7 @@ export async function answerChoices(
     try {
       const result = await store.resolveBatchPermission(target.sessionId, target.requestId, target.optionId, valid, active);
       if (!active()) return;
-      if (result.status === 'already_answered') {
+      if (!store.isCurrentOverviewResolution(pick) || result.status === 'already_answered') {
         skipped = true;
         continue;
       }
@@ -137,6 +137,7 @@ export async function answerChoices(
       }
       store.recordOverviewResolved({
         key: batchAnswerKey(target.id, target.requestId), hostId: pick.hostId, hostName: pick.hostName,
+        resolutionScope: pick.resolutionScope,
         title: pick.title, answerLabel: label,
         declined: !allow, at: Date.now(), sessionId: target.sessionId, agentId: item.session?.agentId,
         agentName: item.session?.agentName, botId: item.botId, projectName: item.projectName,
@@ -148,7 +149,8 @@ export async function answerChoices(
     }
   }
   if (!active()) return;
-  const ids = Array.from(sessions).filter(id => picked.some(p => p.target.sessionId === id && p.connected()));
+  const ids = Array.from(sessions).filter(id =>
+    picked.some(p => p.target.sessionId === id && p.connected() && store.isCurrentOverviewResolution(p)));
   if (ids.length) store.refreshPendingAsks(ids);
   if (unconfirmed || failure || skipped) store.showToast(unconfirmed ? words.writeFailed : failure || words.skipped,
     '', undefined, 'alert');
