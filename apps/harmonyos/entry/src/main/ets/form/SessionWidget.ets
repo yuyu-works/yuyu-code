@@ -94,7 +94,11 @@ function showCardDetails(): boolean {
 }
 
 export function updateSessionCard(store: AppStore, freshHost?: string): void {
-  sessionCardFeed.update(store.sessionCardHosts(), store.sessions, showCardDetails(), freshHost, cardUsesChinese(), store.bots,
+  const hosts = store.sessionCardHosts();
+  for (const host of hosts) {
+    if (store.sessionCardListReady?.(host.id) === false) sessionCardFeed.waitForSessionList(host.id);
+  }
+  sessionCardFeed.update(hosts, store.sessions, showCardDetails(), freshHost, cardUsesChinese(), store.bots,
     (id: string): Project[] => store.projectsForHost(id), store.failedListHosts, store.planLimitDisplayMode,
     store.sessionCardHostsReady);
 }

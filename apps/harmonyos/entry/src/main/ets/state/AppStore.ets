@@ -1872,6 +1872,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return this.hostsRead && !this.hostsUnread && this.unreadableHostIds.length === 0;
   }
 
+  sessionCardListReady(hostId: string): boolean {
+    return this.clients.get(hostId)?.wire.sessionListReady === true;
+  }
+
   sessionCardHosts(): HostSummary[] {
     return this.hosts.filter((host: HostSummary): boolean => {
       const owner = this.savedHosts.get(host.id)?.account;
@@ -11142,7 +11146,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       const nextHostTop = update.sessions.map((s: SessionSummary) => this.qualifySession(hostId, s));
       this.sessions = prevTop.filter((s: SessionSummary) => s.hostId !== hostId).concat(nextHostTop);
       this.emitTurnCompletions(hostId, prevTop, nextHostTop);
-      this.onSessionCardChange?.(hostId);
+      this.onSessionCardChange?.(this.sessionCardListReady(hostId) ? hostId : undefined);
       this.onCardUsage?.();
       selectionDirty = true;
       listsDirty = true;

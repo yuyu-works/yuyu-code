@@ -247,6 +247,10 @@ export class SessionCardFeed {
     return { notice: link.kind === 'session' ? words.missing : words.unavailable };
   }
 
+  waitForSessionList(id: string): void {
+    this.live.delete(id);
+  }
+
   receivedProjects(id: string): void {
     this.projectHosts.add(id);
   }

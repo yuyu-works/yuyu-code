@@ -316,8 +316,9 @@ test('changing the page preference republishes both forms and survives a cold re
   const report = [{ ...agents[0], limits: [{ ...agents[0].limits[0], resetsAt: later }] }];
   let calls = 0;
   widget.observeCardAccount('app', 'a', { status: 'signedOut' });
-  store.onSessionCardChange = () => widget.updateSessionCard(store);
-  widget.updateSessionCard(store, id);
+  store.onSessionCardChange = fresh => widget.updateSessionCard(store, fresh);
+  const wire = store.clients.get(id).wire;
+  store.receiveUpdate(id, wire.receive({ type: 'response', id: wire.listSessions().id, result: [] }));
   await widget.sessionCardFeed.readUsage(installed, false, async () => { calls++; return report; });
   store.onSessionCardChange();
   await settle();
