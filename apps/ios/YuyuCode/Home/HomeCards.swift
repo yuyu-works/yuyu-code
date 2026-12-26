@@ -122,7 +122,7 @@ struct HomeCardTag: View {
   var body: some View {
     Button(action: action) {
       HStack(spacing: 2) {
-        title.font(Typography.scaled(12, relativeTo: .caption))
+        title.font(Typography.scaled(12, relativeTo: .caption, largest: HomeTypeLimit.tag)).lineLimit(1)
         HomeDisclosure(open: expanded)
       }
       .foregroundStyle(Palette.ink2).padding(.horizontal, 7).frame(minHeight: 20)
@@ -151,7 +151,9 @@ struct HomeCardLabel: View {
       mark.padding(.trailing, 12).allowsHitTesting(false)
       VStack(alignment: .leading, spacing: 2) {
         title.font(Typography.scaled(16, unread ? .semibold : .regular, relativeTo: .callout))
-          .foregroundStyle(Palette.ink).lineLimit(1).allowsHitTesting(false).accessibilityHidden(open != nil)
+          .foregroundStyle(Palette.ink).multilineTextAlignment(.leading)
+          .lineLimit(size.isAccessibilitySize ? 2 : 1).fixedSize(horizontal: false, vertical: true)
+          .allowsHitTesting(false).accessibilityHidden(open != nil)
         if let tag {
           ViewThatFits(in: .horizontal) {
             HStack(spacing: 5) {
@@ -362,6 +364,7 @@ struct HomeDisclosure: View {
 /// Typography scales UIKit fonts before SwiftUI applies local Dynamic Type limits.
 private enum HomeTypeLimit {
   static let count = multiplier(15, like: .subheadline, through: .xxxLarge)
+  static let tag = multiplier(12, like: .caption1, through: .accessibility1)
 
   private static func multiplier(
     _ size: CGFloat, like style: UIFont.TextStyle, through limit: DynamicTypeSize
