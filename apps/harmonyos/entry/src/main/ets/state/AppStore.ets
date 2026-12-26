@@ -414,6 +414,7 @@ import {
   SurfaceAccessChoice,
   utf8Encode,
   waitingOpenRequests,
+  permissionAnswerKey,
   HostConnectionKind,
   normalizeShortPairingCode,
   parsePairingLink,
@@ -1128,9 +1129,13 @@ function recordDropPrefix<T>(source: Record<string, T>, prefix: string): Record<
   return next;
 }
 
-export interface OverviewResolvedRecord {
-  key: string;
+export interface OverviewResolutionTarget {
   hostId: string;
+  resolutionScope: string;
+}
+
+export interface OverviewResolvedRecord extends OverviewResolutionTarget {
+  key: string;
   hostName: string;
   title: string;
   answerLabel: string;
@@ -1198,7 +1203,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   pendingAsksBySession: Record<string, PendingSessionAskState> = {};
   dismissedExtensionChangesBySession: Record<string, string[]> = {};
   private extensionUndos: Record<string, ExtensionUndoState> = {};
-  private pendingAskInFlight: Set<string> = new Set();
+  private pendingAskInFlight: Map<string, number> = new Map();
+  private pendingAskRound: number = 0;
+  private staleAskThreads: WeakSet<SessionThread> = new WeakSet();
   private pendingAskNeedsDrain: boolean = false;
   requestSheetOpen: boolean = false;
   requestSheetStartId: string = '';
@@ -1688,7 +1695,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   agentInboxState: AgentInboxStoreState = createEmptyAgentInboxState();
   agentInboxRevision: number = 0;
   overviewDeferredAt: Record<string, number> = {};
-  overviewResolvedRecords: OverviewResolvedRecord[] = [];
+  private resolvedRequests: OverviewResolvedRecord[] = [];
   overviewDismissedAlerts: string[] = [];
 
   private agentInboxUnsupportedHosts: Set<string> = new Set();
@@ -2351,7 +2358,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       botRequests: this.botRequests,
       botSessions: this.botSessions,
       routines: this.routines,
-      pendingAsks: this.pendingAsksBySession,
+      pendingAsks: this.currentPendingAsks(),
       hostIds,
       botHomeHostSnapshots: getSnapshots,
     });
@@ -2708,12 +2715,56 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.overviewDeferredAt = recordSet(this.overviewDeferredAt, key, Date.now());
   }
 
+  // Capture this with the request. A new connection to the same pairing keeps its history.
+  overviewResolutionScope(hostId: string): string {
+    const account = this.savedHosts.get(hostId)?.account;
+    if (!this.hasPairedHost(hostId) || (account && account !== this.signedInAccount)) return '';
+    return JSON.stringify([
+      this.workflowOwner(), this.accountConnectionEpoch, this.hostGeneration, this.hostPairingKey(hostId),
+    ]);
+  }
+
+  isCurrentOverviewResolution(target: OverviewResolutionTarget): boolean {
+    return !!target.resolutionScope && target.resolutionScope === this.overviewResolutionScope(target.hostId);
+  }
+
+  get overviewResolvedRecords(): OverviewResolvedRecord[] {
+    return this.resolvedRequests.filter(record => this.isCurrentOverviewResolution(record));
+  }
+
+  private forgetRequestScope(hostId?: string): void {
+    const prefix = hostId === undefined ? '' : hostId + '/';
+    this.resolvedRequests = hostId === undefined ? [] : this.resolvedRequests.filter(record => record.hostId !== hostId);
+    this.pendingAsksBySession = hostId === undefined ? {} : recordDropPrefix(this.pendingAsksBySession, prefix);
+    for (const id of this.pendingAskInFlight.keys()) {
+      if (id.startsWith(prefix)) this.pendingAskInFlight.delete(id);
+    }
+    // A still-open thread can outlive the account or pairing that supplied its requests.
+    for (const id of Object.keys(this.threads)) {
+      if (id.startsWith(prefix)) this.staleAskThreads.add(this.threads[id]);
+    }
+  }
+
+  private pendingAskScope(id: string): string {
+    return this.overviewResolutionScope(id.substring(0, id.indexOf('/')));
+  }
+
+  private currentPendingAsks(): Record<string, PendingSessionAskState> {
+    const result: Record<string, PendingSessionAskState> = {};
+    for (const id of Object.keys(this.pendingAsksBySession)) {
+      const state = this.pendingAsksBySession[id];
+      if (state.resolutionScope && state.resolutionScope === this.pendingAskScope(id)) result[id] = state;
+    }
+    return result;
+  }
+
   recordOverviewResolved(record: OverviewResolvedRecord): void {
-    const filtered = this.overviewResolvedRecords.filter(
+    if (!this.isCurrentOverviewResolution(record)) return;
+    const filtered = this.resolvedRequests.filter(
       (item: OverviewResolvedRecord): boolean => item.hostId !== record.hostId || item.key !== record.key,
     );
     const next = [record].concat(filtered);
-    this.overviewResolvedRecords = next.length > 100 ? next.slice(0, 100) : next;
+    this.resolvedRequests = next.length > 100 ? next.slice(0, 100) : next;
   }
 
   dismissOverviewAlert(id: string): void {
@@ -2760,7 +2811,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   /** Fetches exact pending requests for waiting sessions via `sessions.requests` (with `sessions.snapshot` fallback). */
-  refreshPendingAsks(targetSessionIds?: string[]): void {
+  refreshPendingAsks(targetSessionIds?: string[], force: boolean = false): void {
     const candidates: SessionSummary[] = [];
     const seen = new Set<string>();
     const addCandidate = (s: SessionSummary): void => {
@@ -2815,9 +2866,12 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       const k = existingKeys[i];
       const existing = this.pendingAsksBySession[k];
       const keep = seen.has(k) || (targetSessionIds !== undefined && !targetSessionIds.includes(k));
-      if (keep) {
+      const sameOwner = !!existing.resolutionScope && existing.resolutionScope === this.pendingAskScope(k);
+      if (keep && sameOwner) {
         nextMap[k] = existing;
       } else {
+        if (!sameOwner && this.threads[k]) this.staleAskThreads.add(this.threads[k]);
+        this.pendingAskInFlight.delete(k);
         pruned = true;
       }
     }
@@ -2830,18 +2884,23 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     for (let i = 0; i < candidates.length; i++) {
       const s = candidates[i];
       if (!this.hostOnline(s.hostId)) continue;
+      const resolutionScope = this.overviewResolutionScope(s.hostId);
+      if (!resolutionScope) continue;
       const readKey = pendingAskReadKey(s);
       const current = this.pendingAsksBySession[s.id];
-      if (current !== undefined && current.readKey === readKey && !current.loading && current.failure === undefined) {
+      if (!force && current !== undefined && current.readKey === readKey && !current.loading && current.failure === undefined) {
         continue;
       }
       // If we already hold a fresh thread in memory for this session, derive immediately first.
-      const memThread = this.threads[s.id];
+      if (!force && this.pendingAskInFlight.has(s.id)) continue;
+      const thread = this.threads[s.id];
+      const memThread = force || (thread && this.staleAskThreads.has(thread)) ? undefined : thread;
       if (memThread !== undefined && (s.id === this.activeSessionId && this.readySession === s.id)) {
         const rawMemReqs = waitingOpenRequests(memThread.entries, this.workflowSuggestionsFor(s.id));
         const liveAnswered = current?.readKey === readKey ? current.answeredRequestIds : undefined;
-        const memReqs = this.filterPendingRequests(rawMemReqs, liveAnswered, this.dismissedExtensionChangesFor(s.id));
+        const memReqs = this.filterPendingRequests(s.id, rawMemReqs, liveAnswered, this.dismissedExtensionChangesFor(s.id));
         this.setPendingAskState(s.id, {
+          resolutionScope,
           requests: memReqs,
           askedAt: s.updatedAt,
           askedAtByEntry: current?.askedAtByEntry,
@@ -2856,8 +2915,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         const rawMemReqs = waitingOpenRequests(memThread.entries, this.workflowSuggestionsFor(s.id));
         if (rawMemReqs.length > 0) {
           const liveAnswered = current?.readKey === readKey ? current.answeredRequestIds : undefined;
-          const memReqs = this.filterPendingRequests(rawMemReqs, liveAnswered, this.dismissedExtensionChangesFor(s.id));
+          const memReqs = this.filterPendingRequests(s.id, rawMemReqs, liveAnswered, this.dismissedExtensionChangesFor(s.id));
           this.setPendingAskState(s.id, {
+            resolutionScope,
             requests: memReqs,
             askedAt: s.updatedAt,
             askedAtByEntry: current?.askedAtByEntry,
@@ -2868,13 +2928,12 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
           });
         }
       }
-      if (this.pendingAskInFlight.has(s.id)) continue;
       if (targetSessionIds === undefined && launched >= 4) {
         remainingSkipped = true;
         break;
       }
       launched++;
-      void this.loadPendingAskForSession(s, readKey);
+      void this.loadPendingAskForSession(s, readKey, resolutionScope);
     }
     if (targetSessionIds === undefined) {
       this.pendingAskNeedsDrain = remainingSkipped;
@@ -2890,15 +2949,20 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.scheduleNotificationSync();
   }
 
-  private async loadPendingAskForSession(session: SessionSummary, readKey: string): Promise<void> {
+  private async loadPendingAskForSession(session: SessionSummary, readKey: string, resolutionScope: string): Promise<void> {
     const fullId = session.id;
     const client = this.clients.get(session.hostId);
     if (client === undefined || !this.hostOnline(session.hostId)) return;
     const rawId = rawSessionIdOf(fullId);
-    this.pendingAskInFlight.add(fullId);
+    // An explicit refresh supersedes an earlier read, even with an identical summary.
+    const round = ++this.pendingAskRound;
+    this.pendingAskInFlight.set(fullId, round);
+    const current = (): boolean => this.pendingAskInFlight.get(fullId) === round &&
+      this.overviewResolutionScope(session.hostId) === resolutionScope;
     const prev = this.pendingAsksBySession[fullId];
     const preservedAnswered = prev !== undefined && prev.readKey === readKey ? prev.answeredRequestIds : undefined;
     this.setPendingAskState(fullId, {
+      resolutionScope,
       requests: prev?.requests ?? [],
       askedAt: prev?.askedAt ?? session.updatedAt,
       askedAtByEntry: prev?.askedAtByEntry,
@@ -2909,7 +2973,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     });
     try {
       try {
-        const res = await client.call(client.wire.sessionRequests(rawId));
+        const res = await client.call(client.wire.sessionRequests(rawId), undefined, current);
+        if (!current()) return;
         const payload = res.sessionRequests;
         if (payload !== undefined) {
           const reqs = waitingOpenRequests(payload.entries, payload.suggestions);
@@ -2928,8 +2993,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
           const liveAnswered = livePrev !== undefined && livePrev.readKey === readKey
             ? livePrev.answeredRequestIds
             : undefined;
-          const filteredReqs = this.filterPendingRequests(reqs, liveAnswered, this.dismissedExtensionChangesFor(fullId));
+          const filteredReqs = this.filterPendingRequests(fullId, reqs, liveAnswered, this.dismissedExtensionChangesFor(fullId));
           this.setPendingAskState(fullId, {
+            resolutionScope,
             requests: filteredReqs,
             askedAt: latestAskedAt,
             askedAtByEntry: payload.askedAt,
@@ -2946,16 +3012,20 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         }
       }
       try {
-        const snap = await client.call(client.wire.snapshotSession(rawId));
-        const thread = snap.thread;
+        if (!current()) return;
+        // Read without publishing to the live thread before the owner can be checked.
+        const snap = await client.call(client.wire.readAheadSnapshot(rawId), undefined, current);
+        if (!current()) return;
+        const thread = snap.readAheadThread;
         if (thread !== undefined) {
           const reqs = waitingOpenRequests(thread.entries, this.workflowSuggestionsFor(fullId));
           const livePrev = this.pendingAsksBySession[fullId];
           const liveAnswered = livePrev !== undefined && livePrev.readKey === readKey
             ? livePrev.answeredRequestIds
             : undefined;
-          const filteredReqs = this.filterPendingRequests(reqs, liveAnswered, this.dismissedExtensionChangesFor(fullId));
+          const filteredReqs = this.filterPendingRequests(fullId, reqs, liveAnswered, this.dismissedExtensionChangesFor(fullId));
           this.setPendingAskState(fullId, {
+            resolutionScope,
             requests: filteredReqs,
             askedAt: session.updatedAt,
             askedAtByEntry: livePrev?.askedAtByEntry,
@@ -2966,8 +3036,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
           });
         }
       } catch (err) {
+        if (!current()) return;
         const latest = this.pendingAsksBySession[fullId];
         this.setPendingAskState(fullId, {
+          resolutionScope,
           requests: latest?.requests ?? [],
           askedAt: latest?.askedAt ?? session.updatedAt,
           askedAtByEntry: latest?.askedAtByEntry,
@@ -2979,7 +3051,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         });
       }
     } finally {
-      this.pendingAskInFlight.delete(fullId);
+      if (this.pendingAskInFlight.get(fullId) === round) this.pendingAskInFlight.delete(fullId);
       if (this.pendingAskNeedsDrain) {
         this.pendingAskNeedsDrain = false;
         this.refreshPendingAsks();
@@ -2988,23 +3060,35 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   /** Optimistically marks a session's pending request as answered so RequestBar/RequestSheet/Inbox advance cleanly. */
-  markRequestAnsweredOptimistically(fullSessionId: string, openRequestId?: string): void {
+  markRequestAnsweredOptimistically(
+    fullSessionId: string, openRequestId?: string, permissionId?: string, original?: PendingSessionAskState,
+  ): void {
+    const resolutionScope = this.pendingAskScope(fullSessionId);
     const prev = this.pendingAsksBySession[fullSessionId];
+    if (!resolutionScope || (prev && prev.resolutionScope !== resolutionScope)) return;
+    // A receipt belongs to a single permission in the list that was read before sending.
+    if (permissionId !== undefined && (!prev || prev !== original || prev.loading || !openRequestId || !permissionId ||
+      !prev.requests.some((r: OpenRequest): boolean => r.id === openRequestId &&
+        (r.asks ?? r).entry?.permission?.requestId === permissionId))) return;
     const session = this.findSession(fullSessionId);
     const fallbackKey = session !== undefined ? pendingAskReadKey(session) : '';
     let nextReqs: OpenRequest[];
     if (prev === undefined) {
       nextReqs = [];
     } else if (openRequestId !== undefined && openRequestId.length > 0) {
-      nextReqs = prev.requests.filter((r: OpenRequest): boolean => r.id !== openRequestId);
+      nextReqs = prev.requests.filter((r: OpenRequest): boolean => r.id !== openRequestId ||
+        (permissionId !== undefined && (r.asks ?? r).entry?.permission?.requestId !== permissionId));
     } else {
       nextReqs = prev.requests.length > 1 ? prev.requests.slice(1) : [];
     }
     const nextAnsweredIds: string[] = prev?.answeredRequestIds !== undefined ? prev.answeredRequestIds.slice() : [];
-    if (openRequestId !== undefined && openRequestId.length > 0 && !nextAnsweredIds.includes(openRequestId)) {
-      nextAnsweredIds.push(openRequestId);
+    if (openRequestId) {
+      const answered = prev?.requests.find((r: OpenRequest): boolean => r.id === openRequestId);
+      const key = permissionAnswerKey(fullSessionId, answered) ?? openRequestId;
+      if (!nextAnsweredIds.includes(key)) nextAnsweredIds.push(key);
     }
     this.setPendingAskState(fullSessionId, {
+      resolutionScope,
       requests: nextReqs,
       askedAt: prev?.askedAt ?? session?.updatedAt,
       askedAtByEntry: prev?.askedAtByEntry,
@@ -3016,15 +3100,19 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   private filterPendingRequests(
+    sessionId: string,
     raw: ReadonlyArray<OpenRequest>,
     liveAnswered: ReadonlyArray<string> | undefined,
     dismissedExt: ReadonlyArray<string>,
   ): OpenRequest[] {
-    if ((liveAnswered === undefined || liveAnswered.length === 0) && dismissedExt.length === 0) {
+    const handled = new Set<string>(this.overviewResolvedRecords
+      .filter(record => record.sessionId === sessionId).map(record => record.key));
+    if (!handled.size && (liveAnswered === undefined || liveAnswered.length === 0) && dismissedExt.length === 0) {
       return raw.slice();
     }
     return raw.filter((r: OpenRequest): boolean => {
-      if (liveAnswered !== undefined && liveAnswered.includes(r.id)) return false;
+      const key = permissionAnswerKey(sessionId, r);
+      if ((key !== undefined && handled.has(key)) || liveAnswered?.includes(key ?? r.id)) return false;
       if (r.kind === 'extension_change' && dismissedExt.includes(r.entryId)) return false;
       return true;
     });
@@ -3086,8 +3174,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   /** Reverts an optimistic RequestSheet answer if the RPC fails. */
   restoreRequestAnswerFailure(fullSessionId: string, failureMessage: string): void {
+    const resolutionScope = this.pendingAskScope(fullSessionId);
     const prev = this.pendingAsksBySession[fullSessionId];
+    if (!resolutionScope || (prev && prev.resolutionScope !== resolutionScope)) return;
     this.setPendingAskState(fullSessionId, {
+      resolutionScope,
       requests: prev?.requests ?? [],
       askedAt: prev?.askedAt,
       answeredHere: false,
@@ -8124,7 +8215,18 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     note?: string,
     check?: AnswerCheck,
   ): Promise<PermissionResolveResult> {
-    const res = await this.sendPermissionChoice(sessionId, requestId, optionId, note, check);
+    return this.sendPermissionChoice(sessionId, requestId, optionId, note, check);
+  }
+
+  /** Other callers also advance their session's request bar on a settled answer. */
+  async resolvePermissionWithReason(
+    sessionId: string,
+    requestId: string,
+    optionId: string,
+    note?: string,
+    check?: AnswerCheck,
+  ): Promise<string | undefined> {
+    const res = await this.resolvePermissionOutcome(sessionId, requestId, optionId, note, check);
     if (res.status !== 'failed') {
       this.markRequestAnsweredOptimistically(sessionId);
       const slash = sessionId.indexOf('/');
@@ -8142,18 +8244,6 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       this.refreshPendingAsks([sessionId]);
       this.swarmRevision++;
     }
-    return res;
-  }
-
-  /** Sends a permission response and returns the failure reason when the host rejects or is offline. */
-  async resolvePermissionWithReason(
-    sessionId: string,
-    requestId: string,
-    optionId: string,
-    note?: string,
-    check?: AnswerCheck,
-  ): Promise<string | undefined> {
-    const res = await this.resolvePermissionOutcome(sessionId, requestId, optionId, note, check);
     return res.status === 'failed' ? res.error : undefined;
   }
 
@@ -10591,6 +10681,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.recentJoins.clear();
     this.publishDeviceJoins();
     this.accountConnectionEpoch++;
+    const hadPending = Object.keys(this.pendingAsksBySession).length > 0;
+    this.forgetRequestScope();
     this.clearMcpInstalls();
     this.hostConnectionGenByHost.clear();
     this.closePairingSheet();
@@ -10599,11 +10691,13 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     relayRegions.accountChanged();
     for (const link of this.connections.values()) link.accountChanged();
     this.notifyHostConnectionChanged('');
+    if (hadPending) this.refreshPendingAsks();
     void this.refreshDevices();
   }
 
   closeConnections(): void {
     this.hostGeneration++;
+    this.forgetRequestScope();
     this.deferredPairConnections.clear();
     this.dropArtifactLink();
     clearTimeout(this.notifSyncTimer);
@@ -13713,6 +13807,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       this.setHostSlow(host.id, false);
     }
     if (!isPairedBotHomeHost(next)) {
+      this.forgetRequestScope(host.id);
       this.remoteAccessStatusByHost = recordDropKey(this.remoteAccessStatusByHost, host.id);
       this.botAvatars = recordDropPrefix(this.botAvatars, host.id + '/');
       this.botAvatarImages?.evictHost(host.id);
@@ -14010,6 +14105,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       ahead?.connected();
     }
     this.showHost(host, 'connected');
+    if (!wasOnline) this.refreshPendingAsks();
     if (restoreGit) {
       const prefix = host.id + '\n';
       this.gitPanelWatches.forEach((watch: GitPanelWatch, key: string): void => {
@@ -14294,6 +14390,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   private pairedAgainOrRemoved(id: string): void {
+    this.forgetRequestScope(id);
     this.unreadableHostIds = this.unreadableHostIds.filter((other: string): boolean => other !== id);
     this.removableHostIds = this.removableHostIds.filter((other: string): boolean => other !== id);
     if (this.removableHostIds.length === this.unreadableHostIds.length) this.hostCopyProblem = '';
@@ -14629,6 +14726,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.botAvatarImages?.evictHost(hostId);
     this.failedListHosts = this.failedListHosts.filter(id => id !== hostId);
     this.savedHosts.delete(hostId);
+    this.forgetRequestScope(hostId);
     relayRegions.setHostRoutePreference(hostId, 'auto');
     const link = this.connections.get(hostId);
     this.connections.delete(hostId);
@@ -14681,7 +14779,6 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.projectsLoadedHosts = recordDropKey(this.projectsLoadedHosts, hostId);
     this.hostOfflineSince = recordDropKey(this.hostOfflineSince, hostId);
     this.setHostSlow(hostId, false);
-    this.pendingAsksBySession = recordDropPrefix(this.pendingAsksBySession, hostId + '/');
     this.extensionUndos = recordDropPrefix(this.extensionUndos, hostId + '/');
     this.dismissedExtensionChangesBySession = recordDropPrefix(this.dismissedExtensionChangesBySession, hostId + '/');
     this.tasks = this.tasks.filter((t: TaskSummary): boolean => t.hostId !== hostId);
@@ -14927,7 +15024,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.agentInboxUnsupportedHosts.clear();
     this.agentInboxRevision++;
     this.overviewDeferredAt = {};
-    this.overviewResolvedRecords = [];
+    this.forgetRequestScope();
     this.onboardingFinished = false;
     this.onboardingStep = 'welcome';
     this.onSessionCardChange?.();
@@ -15137,6 +15234,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       check.reads = (check.reads ?? 1) - 1;
       this.hostAdminRevision++;
     }
+  }
+
+  overviewBatchGuard(hostId: string): () => boolean {
+    if (!this.clients.has(hostId) || !this.hostOnline(hostId)) return (): boolean => false;
+    return this.hostWriteGuard(hostId);
   }
 
   // HostLink also calls this right before the first frame, after any queued attachment.

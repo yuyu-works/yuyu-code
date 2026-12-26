@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import * as decisionNote from '../main/ets/state/OverviewDecisionNote.ts';
+import { pendingErrorMessage } from '../main/ets/yuyu/YuyuPendingText.ts';
 import { openApp } from './app-store.mjs';
 import { HostCallError, HostRequestNotStarted, HostSessions } from '../main/ets/state/HostSessions.ts';
 
@@ -65,6 +67,8 @@ function mount(t, data = {}, props = {}) {
   const store = {
     hosts: ['a', 'b', 'c'].map(host), selectedHostId: 'c', hostsUnread: false, unreadableHostIds: [],
     workflowOwner: () => 'me', hostConnectionGeneration: id => generation[id],
+    overviewResolutionScope: id => id,
+    isCurrentOverviewResolution: item => store.overviewResolutionScope(item.hostId) === item.resolutionScope,
     isHostConnected: id => store.hosts.some(h => h.id === id && h.online),
     onHostConnectionChange: watch(connections), onHostEvent: watch(events),
     agentInboxState: kit.applyAgentInboxList(kit.createEmptyAgentInboxState(), 'a', [report('Cached report')]),
@@ -224,7 +228,7 @@ function approvals(t, send = async () => ({ status: 'answered' })) {
       sent.push([sid, id, option]);
       return send(sid, valid);
     },
-    markRequestAnsweredOptimistically: (...args) => marked.push(args),
+    markRequestAnsweredOptimistically: (session, entry, permission) => marked.push([session, entry, permission]),
     recordOverviewResolved: record => records.push(record),
     showToast: text => notices.push(text),
   });
@@ -255,7 +259,7 @@ for (const allow of [true, false]) {
     gate.resolve({ status: 'answered' });
     await tick();
     assert.deepEqual(sent, [['a/s', 'token', allow ? 'yes' : 'no']]);
-    assert.deepEqual(marked, [['a/s', rows[0].request.id]]);
+    assert.deepEqual(marked, [['a/s', rows[0].request.id, 'token']]);
     assert.deepEqual(records.map(r => [r.hostId, r.declined]), [['a', !allow]]);
     assert.match(notices.at(-1), /changed|skipped|no longer/i);
   });
@@ -442,8 +446,8 @@ test('two safe requests on one session can be answered independently without tou
   alerts[0].secondaryButton.action();
   await tick();
   assert.deepEqual(sent, [['a/s', 'second', 'yes'], ['a/s', 'token', 'yes']]);
-  assert.deepEqual(marked, [['a/s', 'second-request'], ['a/s', rows[0].request.id]]);
-  assert.deepEqual(records.map(record => JSON.parse(record.key)), [['second-entry', 'second'], ['identical', 'token']]);
+  assert.deepEqual(marked, [['a/s', 'second-request', 'second'], ['a/s', rows[0].request.id, 'token']]);
+  assert.deepEqual(records.map(record => JSON.parse(record.key)), [['a/s', 'second'], ['a/s', 'token']]);
 });
 
 test('a grant cannot transfer between sessions or survive a changed menu connection', t => {
@@ -566,6 +570,7 @@ function pendingAnswer(t, openThread, allow) {
   store.hostOnline = () => true;
   store.botWorkApprovalRouteFor = () => undefined;
   store.workflowOwner = () => 'first';
+  store.hostPairingKey = id => JSON.stringify([id, 1]);
   store.swarmCoordinatorIdFor = () => null;
   store.pendingBotDeliveries = store.openAgentInboxItems = store.doneAgentInboxItems = () => [];
   store.showToast = (text, _detail, _action, icon) => notices.push([text, icon]);
@@ -573,7 +578,8 @@ function pendingAnswer(t, openThread, allow) {
     permissionCount: 1, updatedAt: 100, createdAt: 90, origin: 'user' };
   const update = client.wire.receive({ type: 'event', event: { type: 'session.summary', summary: session } });
   const original = request('h1').request;
-  store.pendingAsksBySession[id] = { requests: [original], readKey: pendingAskReadKey(update.sessions[0]) };
+  store.pendingAsksBySession[id] = { resolutionScope: store.overviewResolutionScope('h1'),
+    requests: [original], readKey: pendingAskReadKey(update.sessions[0]) };
   store.receiveUpdate('h1', update);
   if (openThread) {
     store.activeSessionId = id;
@@ -618,12 +624,20 @@ for (const opened of [false, true]) {
       const label = allow ? strings.detailAnsweredAllowed : strings.detailAnsweredDenied;
       assert.deepEqual(notices, [[label, 'check-circle']]);
       assert.deepEqual(store.overviewResolvedRecords.map(r => [r.key, r.answerLabel, r.declined]),
-        [[JSON.stringify([item.id, 'token']), label, !allow]]);
+        [[JSON.stringify([item.sessionId, 'token']), label, !allow]]);
       assert.match(store.overviewResolvedRecords[0].title, /git status/);
       assert.equal(store.pendingAsksBySession['h1/s'], undefined);
     });
   }
 }
+
+test('a late batch receipt cannot mark a request handled on a replacement pairing', async t => {
+  const { store, finish } = pendingAnswer(t, false, true);
+  store.hostPairingKey = id => JSON.stringify([id, 2]);
+  await finish();
+  assert.deepEqual(store.overviewResolvedRecords, []);
+  assert.equal(store.globalNeedItems().length, 1);
+});
 
 test('a batch receipt belongs only to the original account and visit', async t => {
   for (const change of ['account', 'visit']) {
@@ -681,7 +695,7 @@ for (const allow of [true, false]) {
       const choices = scope.choosePermissions(store, view.batch, allow, 'en', () => () => true);
       assert.deepEqual(choices.map(pick => pick.target.requestId), ['replacement']);
       assert.deepEqual(store.overviewResolvedRecords.map(r => [r.key, r.declined]),
-        [[JSON.stringify([item.id, 'token']), !allow]]);
+        [[JSON.stringify([item.sessionId, 'token']), !allow]]);
     });
   }
 }
@@ -728,12 +742,13 @@ test('a batch keeps a completed answer and stops remaining decisions when confir
   await tick();
   assert.deepEqual(sent, [['a/s', 'token', 'yes']]);
   assert.deepEqual(records.map(r => r.hostId), ['a']);
-  assert.deepEqual(marked, [['a/s', 'entry']]);
+  assert.deepEqual(marked, [['a/s', 'entry', 'token']]);
   assert.deepEqual(notices, [words.needWords('en').skipped]);
 });
 
 test('a queued decision belongs to its original confirmation through the first write', async t => {
   const { store } = openApp(new Map(), { HostRequestNotStarted });
+  store.hostPairingKey = id => id;
   const gate = Promise.withResolvers();
   const queued = [];
   const writes = [];
@@ -811,3 +826,280 @@ test('single permission answers still report a host failure and do not use the b
   await assert.rejects(store.resolvePermission('h1/s', 'token', 'yes'), /host failure/);
   assert.deepEqual(sent, [[undefined, undefined]]);
 });
+
+const { OverviewPage } = load('pages/OverviewPage.ets', scope);
+
+function overviewBatch(t, size = 3) {
+  const lock = { lockCount: 0, snapshot: () => ({ locked: false }) };
+  const { store } = openApp(new Map(), { buildGlobalNeedItems, isSessionPending, pendingAskReadKey,
+    securityLock: lock, HostRequestNotStarted });
+  store.refreshSessionOutputs = async () => {};
+  const sent = [], notices = [], versions = {};
+  store.hosts = [];
+  store.hostOnline = () => true;
+  store.botWorkApprovalRouteFor = () => undefined;
+  store.workflowOwner = () => 'first';
+  store.hostPairingKey = id => JSON.stringify([id, versions[id] ?? 1]);
+  store.swarmCoordinatorIdFor = () => null;
+  store.pendingBotDeliveries = store.openAgentInboxItems = store.doneAgentInboxItems = () => [];
+  store.showToast = text => notices.push(text);
+  store.refreshPendingAsks = () => {};
+  for (let i = 1; i <= size; i++) {
+    const id = 'h' + i;
+    store.hosts.push(host(id));
+    const client = new HostSessions(id, id, async (raw, _upload, _receive, canSend) => {
+      sent.push({ call: JSON.parse(raw), client, canSend });
+    }, update => store.receiveUpdate(id, update));
+    t.after(() => client.close());
+    store.clients.set(id, client);
+    const session = { id: 's', agentId: 'codex', title: 'Check', projectPath: '/demo', status: 'awaiting_permission',
+      permissionCount: 1, updatedAt: 100 + i, createdAt: 90, origin: 'user' };
+    const update = client.wire.receive({ type: 'event', event: { type: 'session.summary', summary: session } });
+    store.pendingAsksBySession[id + '/s'] = {
+      resolutionScope: store.overviewResolutionScope(id),
+      requests: [request(id, 'safe', 'token' + i).request], readKey: pendingAskReadKey(update.sessions[0]),
+    };
+    store.receiveUpdate(id, update);
+  }
+  const page = Object.assign(new OverviewPage.struct(), { store, strings: { language: 'en' }, selecting: true,
+    refreshReview() { this.review = scope.buildUnifiedReviewItems(store, null); },
+    visibleReview() { return this.review; } });
+  page.refreshReview();
+  page.selectedBatchKeys = page.safeBatchKeys(page.review);
+  assert.equal(page.selectedBatchKeys.length, size);
+  const finish = (index, error) => {
+    const { call, client } = sent[index];
+    client.receive({ type: error ? 'error' : 'response', id: call.id, ...(error ? { error } : { result: null }) });
+  };
+  return { store, sent, notices, lock, versions, page, finish };
+}
+
+test('overview stops a confirmed batch before a changed request and never replays it', async t => {
+  for (const change of ['account', 'pairing', 'connection', 'lock', 'command', 'option', 'exit']) {
+    const { store, page, sent, notices, versions, lock, finish } = overviewBatch(t);
+    const next = page.review[1];
+    const pending = page.runBatchAction('allow_once');
+    assert.equal(sent.length, 1);
+    const permission = next.needItem.request.entry.permission;
+    if (change === 'account') store.workflowOwner = () => 'second';
+    if (change === 'pairing') versions[next.hostId] = 2;
+    if (change === 'connection') store.connections.set(next.hostId, { connectionGeneration: 2 });
+    if (change === 'lock') lock.lockCount++;
+    if (change === 'command') permission.command = 'git diff';
+    if (change === 'option') permission.options[0].optionId = 'different';
+    if (change === 'exit') page.aboutToDisappear();
+    finish(0);
+    await tick();
+    assert.equal(sent.length, 1, change);
+    await pending;
+    if (change === 'command') assert.match(notices.at(-1), /1.*3/);
+  }
+});
+
+test('overview rechecks a queued permission before the first frame', async t => {
+  const { page, sent, versions, finish } = overviewBatch(t, 1);
+  const pending = page.runBatchAction('deny');
+  assert.equal(sent[0].canSend(), true);
+  versions.h1 = 2;
+  assert.equal(sent[0].canSend(), false);
+  finish(0);
+  await pending;
+});
+
+const { OverviewDetailPage } = load('pages/OverviewDetailPage.ets', {
+  ...scope, ...decisionNote, pendingErrorMessage, permissionOptionLabel: option => option.label,
+});
+
+function submitOverviewDeny(store, id) {
+  const item = scope.buildUnifiedReviewItems(store, null).find(row =>
+    row.needItem.request.entry.permission.requestId === id);
+  const page = open(OverviewDetailPage, { store, rowId: item.key, lang: 'en' });
+  page.drawn.id = page.desk.idOf(item);
+  const permission = item.needItem.request.entry.permission;
+  return page.submitPlainPermission(item, item.needItem, permission, permission.options[1]);
+}
+
+function nextPermission(id, entryId = 'entry') {
+  const original = request('h1', 'safe', id).request.entry;
+  return kit.waitingOpenRequests([{ ...original, id: entryId }])[0];
+}
+
+test('overview receipts only remove the permission that was answered in the original list', async t => {
+  for (const change of ['sibling', 'replacement', 'account', 'loading', 'reread']) {
+    const { store, sent, finish } = overviewBatch(t, 1);
+    const state = store.pendingAsksBySession['h1/s'];
+    const other = nextPermission('next', 'different');
+    if (change === 'sibling') state.requests.unshift(other);
+    const pending = submitOverviewDeny(store, 'token1');
+    assert.equal(sent[0].call.params.requestId, 'token1');
+    if (change === 'account') store.workflowOwner = () => 'new';
+    if (change === 'loading') state.loading = true;
+    if (change !== 'sibling' && change !== 'loading') {
+      store.pendingAsksBySession['h1/s'] = { ...state, requests: change === 'reread' ? [...state.requests] : [other] };
+    }
+    finish(0);
+    await pending;
+    const current = store.pendingAsksBySession['h1/s'];
+    assert.deepEqual(current.requests.map(r => r.entry.permission.requestId),
+      ['loading', 'reread'].includes(change) ? ['token1'] : ['next'], change);
+    assert.equal(!!current.answeredHere, false);
+    assert.equal(store.overviewResolvedRecords.length, change === 'account' ? 0 : 1);
+  }
+});
+
+test('both overviews keep the next permission on an earlier reused entry after a single answer', async t => {
+  const { store, finish } = overviewBatch(t, 1);
+  const pending = submitOverviewDeny(store, 'token1');
+  finish(0);
+  await pending;
+  const state = store.pendingAsksBySession['h1/s'];
+  const next = nextPermission('next');
+  store.pendingAsksBySession['h1/s'] = { ...state, answeredHere: false, answeredRequestIds: [],
+    requests: [next], readKey: 'refreshed', askedAtByEntry: { entry: 1 } };
+  const view = waitingPermissions(store);
+  assert.equal(view.waiting.length, 1);
+  assert.deepEqual(scope.choosePermissions(store, view.batch, true, 'en', () => () => true)
+    .map(p => p.target.requestId), ['next']);
+  store.pendingAsksBySession['h1/s'].answeredRequestIds = state.answeredRequestIds;
+  assert.deepEqual(store.globalNeedItems().map(i => i.request.entry.permission.requestId), ['next']);
+  assert.equal(waitingPermissions(store).waiting.length, 1);
+});
+
+test('overview falls back to entry time only when the computer supplies no permission id', () => {
+  const need = request('h1');
+  delete need.request.entry.permission.requestId;
+  const row = { hostId: 'h1', kind: 'blocking', key: need.id, at: 100, need };
+  const view = at => model.needView({ hosts: [host('h1')], readings: [], teams: [], jobs: [], pending: {},
+    reviews: [row], done: [{ hostId: 'h1', key: 'blk:' + row.key, kind: 'blocking', at }] }, 200);
+  assert.equal(view(101).waiting.length, 0);
+  assert.equal(view(99).waiting.length, 1);
+});
+
+test('a stale list arriving between batch receipts cannot put either permission back in Overview', async t => {
+  const { store, page, sent, finish } = overviewBatch(t, 1);
+  const first = store.pendingAsksBySession['h1/s'];
+  const second = nextPermission('other', 'entry2');
+  first.requests.push(second);
+  page.refreshReview();
+  const selected = page.safeBatchKeys(page.review);
+  const choices = scope.choosePermissions(store, store.globalNeedItems().reverse(), true, 'en', () => () => true);
+  assert.equal(choices.length, 2);
+  store.pendingAsksBySession['h1/s'] = { ...first, readKey: 'new', loading: true };
+  const pending = scope.answerChoices(store, choices, true, 'en', () => true);
+  finish(0);
+  await tick();
+  assert.equal(sent.length, 2);
+  const replacement = { ...first, requests: [nextPermission('token1'), nextPermission('other', 'entry2')],
+    readKey: 'new', loading: false };
+  store.pendingAsksBySession['h1/s'] = replacement;
+  finish(1);
+  await pending;
+  assert.equal(store.overviewResolvedRecords.length, 2);
+  assert.equal(waitingPermissions(store).waiting.length, 0);
+  page.refreshReview();
+  assert.equal(page.review.length, 0);
+  page.selectedBatchKeys = selected;
+  await page.runBatchAction('deny');
+  assert.deepEqual(sent.map(x => x.call.params.optionId), ['yes', 'yes']);
+  assert.deepEqual(store.filterPendingRequests('h1/s', replacement.requests, [], []), []);
+  replacement.requests = [nextPermission('token1', 'moved'), nextPermission('fresh', 'entry2')];
+  page.refreshReview();
+  assert.deepEqual(page.review.map(row => row.needItem.request.entry.permission.requestId), ['fresh']);
+});
+
+test('overview distinguishes a local answer, an answer elsewhere and an unconfirmed answer', async t => {
+  for (const result of ['not_found', 'internal', 'answered']) {
+    const { store, page, sent, notices, finish } = overviewBatch(t, 1);
+    delete store.refreshPendingAsks;
+    const pending = page.runBatchAction('allow_once');
+    finish(0, result === 'answered' ? undefined : { code: result, message: result });
+    await pending;
+    assert.equal(store.overviewResolvedRecords.length, result === 'answered' ? 1 : 0);
+    assert.equal(notices.at(-1) === scope.overviewStrings('en').detailAnsweredAllowed, result === 'answered');
+    if (result === 'not_found') {
+      assert.match(notices.at(-1), /already.*elsewhere/i);
+      assert.equal(sent[1]?.call.method, 'sessions.requests');
+      sent[1].client.receive({ type: 'response', id: sent[1].call.id,
+        result: { entries: [permissionEntry('next')], askedAt: { entry: 100 } } });
+      await tick();
+      assert.deepEqual(waitingPermissions(store).waiting.map(row => row.need.request.entry.permission.requestId), ['next']);
+    }
+  }
+});
+
+function returnAsk({ client, call }, requestId) {
+  assert.equal(call.method, 'sessions.requests');
+  client.receive({ type: 'response', id: call.id,
+    result: { entries: [permissionEntry(requestId)], askedAt: { entry: 100 } } });
+}
+
+for (const change of ['account', 'server', 'pairing', 'pairing before the host list']) {
+  test('pending approvals reload the same summary on a new ' + change, async t => {
+    const { store, page, sent, versions, finish } = overviewBatch(t, 1);
+    const id = 'h1/s';
+    const pending = page.runBatchAction('allow_once');
+    finish(0);
+    await pending;
+    delete store.refreshPendingAsks;
+    const previous = store.pendingAsksBySession[id];
+    assert.equal(previous.answeredHere, true);
+    assert.ok(previous.answeredRequestIds.length);
+    store.connections.set('h1', { connectionGeneration: 2 });
+    store.refreshPendingAsks();
+    assert.equal(sent.length, 1, 'same pairing reconnect');
+    assert.equal(store.pendingAsksBySession[id], previous);
+    assert.equal(store.overviewResolvedRecords.length, 1);
+    store.activeSessionId = store.readySession = id;
+    store.threads[id] = { entries: [nextPermission('token1').entry] };
+    if (change === 'account') store.accountConnectionEpoch++;
+    else if (change === 'server') store.workflowOwner = () => 'other-server';
+    else {
+      if (change === 'pairing') store.pairedAgainOrRemoved('h1');
+      versions.h1 = 2;
+    }
+    store.refreshPendingAsks();
+    assert.equal(store.overviewResolvedRecords.length, 0);
+    assert.equal(sent.length, 2);
+    const next = store.pendingAsksBySession[id];
+    assert.equal(next.readKey, previous.readKey);
+    assert.deepEqual(next.requests, []);
+    assert.equal(next.answeredHere, false);
+    assert.equal(next.answeredRequestIds, undefined);
+    returnAsk(sent[1], 'next');
+    await tick();
+    page.refreshReview();
+    assert.deepEqual(page.review.map(row => row.needItem.request.entry.permission.requestId), ['next']);
+    assert.deepEqual(waitingPermissions(store).waiting.map(row => row.need.request.entry.permission.requestId), ['next']);
+  });
+}
+
+for (const fallback of [false, true]) {
+  test('pending approvals discard an earlier owner\'s ' + (fallback ? 'snapshot' : 'request list'), async t => {
+    const { store, sent, versions, finish } = overviewBatch(t, 1);
+    delete store.refreshPendingAsks;
+    store.refreshPendingAsks(['h1/s'], true);
+    if (fallback) {
+      finish(0, { code: 'unknown_method', message: 'sessions.requests' });
+      await tick();
+      assert.equal(sent.at(-1).call.method, 'sessions.snapshot');
+    }
+    const old = sent.at(-1);
+    versions.h1 = 2;
+    assert.equal(old.canSend(), false);
+    assert.equal(store.globalNeedItems().some(row => row.request), false);
+    store.refreshPendingAsks();
+    assert.notEqual(sent.at(-1), old);
+    returnAsk(sent.at(-1), 'current');
+    await tick();
+    if (fallback) {
+      old.client.receive({ type: 'response', id: old.call.id, result: {
+        session: { id: 's', agentId: 'codex', title: 'Old', projectPath: '/demo', status: 'awaiting_permission',
+          permissionCount: 1, updatedAt: 101, createdAt: 90, origin: 'user' },
+        entries: [permissionEntry('old')], seq: 1,
+      } });
+    } else returnAsk(old, 'old');
+    await tick();
+    assert.equal(store.threads['h1/s'], undefined);
+    assert.deepEqual(waitingPermissions(store).waiting.map(row => row.need.request.entry.permission.requestId), ['current']);
+  });
+}

@@ -143,7 +143,7 @@ function createAppStoreHarness({ deviceId = 'dev-harmony', initialDrafts = {}, o
     HostSessions,
     effectiveAppLanguageTag,
     rpcFailureWords,
-    LiveHost: { forgetHost: async () => {} },
+    LiveHost: { forgetHost: async () => {}, pairingKey: id => id },
     normalizeLoadedDraft,
     SessionSendCoordinator,
     showAppToast: () => {},
