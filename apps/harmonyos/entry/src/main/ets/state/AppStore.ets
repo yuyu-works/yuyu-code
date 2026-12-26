@@ -1868,12 +1868,12 @@ export class AppStore implements BotGrantLabelStore {
   }
 
   async requestHost(hostId: string, method: string, params: Object | null = null,
-    onStart?: (cancel: () => void) => void): Promise<Object | null> {
+    onStart?: (cancel: () => void) => void, canSend?: () => boolean): Promise<Object | null> {
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) throw new Error('offline');
     const request = client.wire.request(method, params);
     onStart?.((): void => client.cancelRequest(request.id));
-    const update = await client.call(request);
+    const update = await client.call(request, undefined, canSend);
     return update.result as Object | null;
   }
 
@@ -14697,8 +14697,8 @@ export class AppStore implements BotGrantLabelStore {
     return parseTerminalAttachReplay(raw);
   }
 
-  async terminalInput(hostId: string, terminalId: string, data: string): Promise<void> {
-    await this.requestHost(hostId, 'terminals.input', buildTerminalsInputParams(terminalId, data));
+  async terminalInput(hostId: string, terminalId: string, data: string, canSend: () => boolean): Promise<void> {
+    await this.requestHost(hostId, 'terminals.input', buildTerminalsInputParams(terminalId, data), undefined, canSend);
   }
 
   async terminalResize(hostId: string, terminalId: string, cols: number, rows: number): Promise<void> {

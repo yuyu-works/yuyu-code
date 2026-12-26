@@ -9,6 +9,10 @@ import {
   resolveTerminalTabState,
   terminalDisplayName,
   terminalNeedsCloseConfirm,
+  terminalStartFolder,
+  TerminalLockMachine,
+  TERMINAL_FONT_SIZES,
+  terminalFontSize,
 } from '@yuyu/kit';
 import type {
   MobileDeviceEnvironment,
@@ -16,6 +20,13 @@ import type {
   SurfaceTabState,
   TerminalInfoFull,
 } from '@yuyu/kit';
+import { terminalPageText } from '../yuyu/YuyuProjectToolsText';
+import { HOST_FOREGROUND_KEY } from '../entryability/EntryAbility';
+import {
+  APPEARANCE_KEY_TERMINAL_LEFT, APPEARANCE_KEY_TERMINAL_SIZE, loadStoredNumberPref, writeAppearancePref,
+} from '../state/AppearancePrefs';
+import { AuthAttemptOutcome, hasAnyEnrolledAuth } from '../state/SecurityLockModel';
+import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, SecurityLockSnapshot, securityLock } from '../state/SecurityLockStore';
 import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
 import type { HostWireEvent } from '../state/LiveSessions';
 import { parseMobileDeviceWireEvent } from '../state/MobileDeviceProtocol';
@@ -54,7 +65,11 @@ export struct SurfacesPage {
   @ObjectLink store: AppStore;
   @Prop @Watch('onHostChanged') hostId: string = '';
   @Prop sessionId: string = '';
-  @Prop projectPath: string = '';
+  @Prop @Watch('onHostChanged') projectPath: string = '';
+  @Prop terminalOnly: boolean = false;
+  @StorageProp(HOST_FOREGROUND_KEY) @Watch('syncTerminalLock') foreground: boolean = true;
+  @StorageProp(SECURITY_LOCK_STATE_KEY) @Watch('securityChanged') security: SecurityLockSnapshot = emptySecuritySnapshot();
+  onRemoteAccess?: () => void;
   @Prop initialFocus: SurfacesFocusHint = 'auto';
   @Prop palette: ThemePalette;
   @Prop language: AppLanguage = 'en';
@@ -68,7 +83,7 @@ export struct SurfacesPage {
   @State private terminals: TerminalInfoFull[] = [];
   @State private devices: MobileDeviceInfo[] = [];
   @State private environment: MobileDeviceEnvironment | null = null;
-  @State @Watch('syncDeviceListWatch') private selectedKind: SelectedSurfaceKind = 'none';
+  @State @Watch('selectionChanged') private selectedKind: SelectedSurfaceKind = 'none';
   @State private selectedId: string = '';
   @State @Watch('syncDeviceListWatch') private openingDeviceId: string = '';
   @State private renamingTerminalId: string = '';
@@ -80,12 +95,32 @@ export struct SurfacesPage {
   private deviceListWatchToken: string = '';
   private watchedHostId: string = '';
   private isOnScreen: boolean = false;
+  private unsubConnection: (() => void) | null = null;
+  private reloadVersion: number = 0;
+  private firstHandled: boolean = false;
+  private pendingChanges: Map<string, TerminalInfoFull | null> = new Map();
+  private lockMachine: TerminalLockMachine = new TerminalLockMachine();
+  private terminalPresent: boolean = false;
+  @State private locked: boolean = false;
+  @State private unlockError: string = '';
+  @State private fontSheetOpen: boolean = false;
+  @State private fontSize: number = 12;
+  @State private listReady: boolean = false;
+  @State private home: string | undefined = undefined;
+  @State private keptFolder: string | undefined = undefined;
+  @State private loadError: string = '';
   private unsub: HostEventUnsubscribe | null = null;
 
   aboutToAppear(): void {
     surfacesDeviceWatchSeq += 1;
     this.deviceListWatchToken = `surfaces-device-list-${surfacesDeviceWatchSeq}`;
     this.isOnScreen = true;
+    this.fontSize = terminalFontSize(loadStoredNumberPref(APPEARANCE_KEY_TERMINAL_SIZE, 12));
+    if (this.terminalOnly) {
+      this.unsubConnection = this.store.onHostConnectionChange((id: string): void => {
+        if (id === this.hostId || id.length === 0) void this.reloadTerminals();
+      });
+    }
     this.unsub = this.store.onHostEvent((hId: string, ev: HostWireEvent): void => {
       if (hId !== this.hostId) return;
       this.handleHostEvent(ev);
@@ -96,6 +131,10 @@ export struct SurfacesPage {
 
   aboutToDisappear(): void {
     this.isOnScreen = false;
+    this.reloadVersion++;
+    this.syncTerminalLock();
+    this.unsubConnection?.();
+    this.unsubConnection = null;
     this.releaseDeviceListWatch();
     if (this.unsub !== null) {
       this.unsub();
@@ -105,11 +144,81 @@ export struct SurfacesPage {
 
   onHostChanged(): void {
     if (!this.isOnScreen) return;
+    this.firstHandled = false;
+    this.keptFolder = undefined;
+    this.home = undefined;
+    this.terminals = [];
+    this.selectedKind = 'none';
+    this.selectedId = '';
+    this.busy = false;
     this.syncDeviceListWatch('hostId');
     void this.reloadAll(true);
   }
 
+  private terminalAllowed(): boolean {
+    return this.store.hostById(this.hostId)?.terminalAllowed === true;
+  }
+
+  private appLocked(): boolean {
+    const state = securityLock.snapshot();
+    return !state.loaded || state.locked || state.authenticating;
+  }
+
+  syncTerminalLock(): void {
+    const visible = this.isOnScreen && this.foreground && (this.terminalOnly
+      ? this.terminalAllowed() && this.store.hostOnline(this.hostId) : this.selectedKind === 'terminal');
+    if (visible === this.terminalPresent) return;
+    this.terminalPresent = visible;
+    this.unlockError = '';
+    if (!visible) {
+      this.lockMachine.onBackground();
+      writeAppearancePref(APPEARANCE_KEY_TERMINAL_LEFT, this.lockMachine.leftAt ?? Date.now());
+      this.locked = true;
+      this.addSheetOpen = false;
+      this.renameSheetOpen = false;
+      this.killConfirmOpen = false;
+      this.fontSheetOpen = false;
+      return;
+    }
+    const stored = loadStoredNumberPref(APPEARANCE_KEY_TERMINAL_LEFT, 0);
+    this.lockMachine = new TerminalLockMachine(stored > 0 ? stored : null);
+    this.locked = this.lockMachine.onForeground();
+    if (!this.locked && stored > 0) writeAppearancePref(APPEARANCE_KEY_TERMINAL_LEFT, 0);
+    securityLock.lockIfDue();
+    this.securityChanged();
+  }
+
+  securityChanged(): void {
+    if (!this.terminalPresent || this.appLocked()) return;
+    if (this.locked) void this.unlockTerminal(true);
+    else this.openFirst();
+  }
+
+  private async unlockTerminal(automatic: boolean): Promise<void> {
+    const machine = this.lockMachine;
+    const attempt = machine.beginUnlock(automatic, this.appLocked());
+    if (attempt === undefined) return;
+    this.unlockError = '';
+    const result = await securityLock.confirmIdentity(this.copy().terminalLocked, false)
+      .catch((): AuthAttemptOutcome => 'error');
+    if (machine !== this.lockMachine || !this.terminalPresent) return;
+    const state = securityLock.snapshot();
+    const noCredential = result === 'notEnrolled' && state.capability.pin === 'notEnrolled' &&
+      !hasAnyEnrolledAuth(state.capability);
+    const confirmed = !this.appLocked() && (result === 'success' || noCredential);
+    if (!machine.finishUnlock(attempt, confirmed)) return;
+    this.locked = machine.locked;
+    if (this.locked) {
+      const text = terminalPageText(this.language);
+      this.unlockError = result === 'canceled' ? text.authCanceled : text.authFailed;
+      return;
+    }
+    writeAppearancePref(APPEARANCE_KEY_TERMINAL_LEFT, 0);
+    this.openFirst();
+  }
+
   private watchesDeviceList(): boolean {
+    if (this.terminalOnly) return false;
     if (this.addSheetOpen || this.openingDeviceId.length > 0) return true;
     if (this.loading) return this.initialFocus === 'device';
     return this.selectedKind === 'device' || this.selectedKind === 'picker' || this.selectedKind === 'none';
@@ -120,6 +229,11 @@ export struct SurfacesPage {
       this.store.releaseDeviceListWatch(this.watchedHostId, this.deviceListWatchToken);
       this.watchedHostId = '';
     }
+  }
+
+  selectionChanged(): void {
+    this.syncTerminalLock();
+    this.syncDeviceListWatch('selectedKind');
   }
 
   syncDeviceListWatch(changedProperty?: string): void {
@@ -206,8 +320,28 @@ export struct SurfacesPage {
   private handleHostEvent(ev: HostWireEvent): void {
     const tEv = parseTerminalWireEvent(ev.type, ev.raw);
     if (tEv !== null) {
+      if (tEv.kind === 'terminal.allowed') {
+        if (tEv.allowed === false) {
+          this.reloadVersion++;
+          this.loading = false;
+          this.listReady = false;
+          this.terminals = [];
+          if (this.terminalOnly || this.selectedKind === 'terminal') {
+            this.selectedKind = 'none';
+            this.store.showToast(this.copy().terminalTurnedOff);
+            if (this.terminalOnly) this.onClose?.();
+          }
+        } else if (this.terminalOnly) {
+          void this.reloadTerminals();
+        }
+        return;
+      }
+      if (this.terminalOnly && !this.terminalAllowed()) return;
       if (tEv.kind === 'terminal.info' && tEv.info !== undefined) {
-        const idx = this.terminals.findIndex((t: TerminalInfoFull): boolean => t.id === tEv.info!.id);
+        const info = tEv.info;
+        if (this.terminalOnly && this.projectPath.length > 0 && info.projectPath !== this.projectPath) return;
+        if (this.terminalOnly && !this.listReady) this.pendingChanges.set(info.id, info);
+        const idx = this.terminals.findIndex((t: TerminalInfoFull): boolean => t.id === info.id);
         if (idx >= 0) {
           const next = this.terminals.slice();
           next[idx] = tEv.info;
@@ -215,7 +349,12 @@ export struct SurfacesPage {
         } else {
           this.terminals = this.terminals.concat([tEv.info]);
         }
+        if (this.terminalOnly) {
+          this.firstHandled = true;
+          if (this.selectedKind === 'none') this.pickDefaultSelection();
+        }
       } else if (tEv.kind === 'terminal.removed' && tEv.id !== undefined) {
+        if (this.terminalOnly && !this.listReady) this.pendingChanges.set(tEv.id, null);
         this.terminals = this.terminals.filter((t: TerminalInfoFull): boolean => t.id !== tEv.id);
         if (this.killConfirmTerminalId === tEv.id) {
           this.killConfirmOpen = false;
@@ -229,6 +368,7 @@ export struct SurfacesPage {
       }
       return;
     }
+    if (this.terminalOnly) return;
     const dEv = parseMobileDeviceWireEvent(ev.type, ev.raw);
     if (dEv !== null) {
       if (dEv.kind === 'devices.changed' && dEv.devices !== undefined) {
@@ -241,7 +381,66 @@ export struct SurfacesPage {
     }
   }
 
+  private startFolder(): string | undefined {
+    if (this.projectPath.length > 0) return this.projectPath;
+    return terminalStartFolder(this.home, this.store.projectsForHost(this.hostId), this.keptFolder);
+  }
+
+  private openFirst(): void {
+    if (!this.terminalOnly || this.firstHandled || !this.listReady || this.busy || this.locked ||
+      !this.terminalPresent || this.appLocked() || !this.terminalAllowed() || !this.store.hostOnline(this.hostId)) return;
+    if (this.terminals.length > 0) {
+      this.firstHandled = true;
+      return;
+    }
+    if (!this.startFolder()) return;
+    void this.createNewTerminal();
+  }
+
+  private async reloadTerminals(): Promise<void> {
+    const version = ++this.reloadVersion;
+    const host = this.hostId;
+    const project = this.projectPath;
+    this.listReady = false;
+    this.loadError = '';
+    this.syncTerminalLock();
+    if (!this.terminalAllowed() || !this.store.hostOnline(host)) {
+      this.loading = false;
+      return;
+    }
+    this.loading = this.terminals.length === 0;
+    this.pendingChanges.clear();
+    try {
+      const results = await Promise.all([
+        this.store.listTerminalsFull(host, project || undefined),
+        project ? Promise.resolve(undefined) : this.store.terminalHomeFolder(host),
+        !project && !this.store.projectsLoadedHosts[host] ? this.store.refreshHostProjects(host) : Promise.resolve(),
+      ]);
+      if (version !== this.reloadVersion || !this.isOnScreen || !this.store.hostOnline(host) || !this.terminalAllowed()) return;
+      const list = results[0].filter((item: TerminalInfoFull): boolean => !this.pendingChanges.has(item.id));
+      this.pendingChanges.forEach((info: TerminalInfoFull | null): void => {
+        if (info !== null) list.push(info);
+      });
+      this.terminals = list;
+      this.home = results[1];
+      this.keptFolder = this.startFolder();
+      if (this.selectedTerminal() === null) this.pickDefaultSelection();
+      if (this.terminals.length > 0) this.firstHandled = true;
+      this.listReady = true;
+      this.openFirst();
+    } catch (err) {
+      if (version === this.reloadVersion) this.loadError = err instanceof Error ? err.message : String(err);
+    } finally {
+      if (version === this.reloadVersion) {
+        this.pendingChanges.clear();
+        this.loading = false;
+      }
+    }
+  }
+
   async reloadAll(applyInitialFocus: boolean): Promise<void> {
+    if (this.terminalOnly) return this.reloadTerminals();
+    const version = ++this.reloadVersion;
     if (this.hostId.length === 0) {
       this.loading = false;
       return;
@@ -256,14 +455,16 @@ export struct SurfacesPage {
         this.store.fetchDevicesEnvironment(this.hostId)
           .catch((): MobileDeviceEnvironment | null => null),
       ]);
+      if (version !== this.reloadVersion) return;
       this.terminals = results[0];
       this.devices = results[1];
       this.environment = results[2];
       if (applyInitialFocus || this.selectedKind === 'none') {
         this.pickDefaultSelection();
       }
+      this.syncTerminalLock();
     } finally {
-      this.loading = false;
+      if (version === this.reloadVersion) this.loading = false;
     }
   }
 
@@ -312,18 +513,27 @@ export struct SurfacesPage {
   }
 
   private async createNewTerminal(): Promise<void> {
-    if (this.busy) return;
+    if (this.busy || !this.isOnScreen || !this.foreground || this.appLocked()) return;
+    if (this.terminalOnly && (!this.listReady || !this.terminalAllowed() || !this.store.hostOnline(this.hostId))) return;
+    if (this.locked && (this.terminalOnly || this.selectedKind === 'terminal')) return;
+    const host = this.hostId;
+    const project = this.projectPath;
+    const folder = this.terminalOnly ? this.startFolder() : project;
+    if (!folder) return;
+    this.firstHandled = true;
     this.busy = true;
     this.addSheetOpen = false;
     try {
       const created = await this.store.terminalCreate(
-        this.hostId,
-        this.projectPath,
+        host,
+        folder,
         80,
         24,
         this.rawSessionId().length > 0 ? this.rawSessionId() : undefined,
       );
+      if (!this.isOnScreen || host !== this.hostId || project !== this.projectPath) return;
       if (created !== null) {
+        if (this.terminalOnly && !this.listReady) this.pendingChanges.set(created.id, created);
         const exists = this.terminals.some((t: TerminalInfoFull): boolean => t.id === created.id);
         if (!exists) this.terminals = this.terminals.concat([created]);
         this.selectedKind = 'terminal';
@@ -332,7 +542,7 @@ export struct SurfacesPage {
     } catch (err) {
       this.store.showToast(err instanceof Error ? err.message : String(err));
     } finally {
-      this.busy = false;
+      if (host === this.hostId && project === this.projectPath) this.busy = false;
     }
   }
 
@@ -423,6 +633,12 @@ export struct SurfacesPage {
     }
   }
 
+  private selectFontSize(size: number): void {
+    this.fontSize = terminalFontSize(size);
+    writeAppearancePref(APPEARANCE_KEY_TERMINAL_SIZE, this.fontSize);
+    this.fontSheetOpen = false;
+  }
+
   private terminalTabMenu(term: TerminalInfoFull): MenuElement[] {
     const items: MenuElement[] = [
       {
@@ -434,10 +650,16 @@ export struct SurfacesPage {
         },
       },
       {
-        value: this.copy().referenceInConversation,
-        action: (): void => this.referenceSurface(`terminal:${terminalDisplayName(term)}`),
+        value: terminalPageText(this.language).fontSize,
+        action: (): void => { this.fontSheetOpen = true; },
       },
     ];
+    if (!this.terminalOnly) {
+      items.push({
+        value: this.copy().referenceInConversation,
+        action: (): void => this.referenceSurface(`terminal:${terminalDisplayName(term)}`),
+      });
+    }
     if (this.rawSessionId().length > 0 && (term.owner !== undefined || term.control?.kind === 'agent')) {
       items.push({
         value: formatLiveCopy(this.copy().stopAgentUsingIt, 'agent', this.agentName()),
@@ -497,6 +719,23 @@ export struct SurfacesPage {
     if (dev.state === 'booting') return this.copy().startingDevice;
     if (dev.state === 'unavailable') return this.copy().devicePlugIn;
     return this.copy().deviceShutdown;
+  }
+
+  @Builder
+  private FontSheet() {
+    Column({ space: 8 }) {
+      Text(terminalPageText(this.language).fontSize)
+        .fontSize(16).fontWeight(600).fontColor(this.palette.ink).padding({ bottom: 6 });
+      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Center }) {
+        ForEach(TERMINAL_FONT_SIZES, (size: number) => {
+          Button(size.toString())
+            .fontSize(size).width(44).height(44).margin(3).borderRadius(12)
+            .fontColor(this.fontSize === size ? this.palette.onFill : this.palette.ink)
+            .backgroundColor(this.fontSize === size ? this.palette.control : this.palette.subtle)
+            .onClick((): void => this.selectFontSize(size));
+        }, (size: number): string => size.toString());
+      }
+    }.padding(20).width('100%').backgroundColor(this.palette.card);
   }
 
   @Builder
@@ -630,7 +869,7 @@ export struct SurfacesPage {
               .justifyContent(FlexAlign.Center)
               .onClick((): void => { this.onClose?.(); });
           }
-          Text(this.copy().terminalsAndDevices)
+          Text(this.terminalOnly ? terminalPageText(this.language).terminal : this.copy().terminalsAndDevices)
             .fontSize(16.5).fontWeight(600).fontColor(this.palette.ink).layoutWeight(1)
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
           Row() { YuyuIcon({ icon: 'refresh', iconSize: 15, tint: this.palette.ink2 }); }
@@ -694,6 +933,7 @@ export struct SurfacesPage {
             .borderRadius(17)
             .backgroundColor(this.palette.subtle)
             .justifyContent(FlexAlign.Center)
+            .enabled(!this.locked)
             .bindMenu(this.terminalTabMenu(this.selectedTerminal()!));
         } else if (this.selectedKind === 'device' && this.selectedDevice() !== null) {
           Row() { Text('•••').fontSize(13).fontWeight(600).fontColor(this.palette.ink); }
@@ -719,7 +959,12 @@ export struct SurfacesPage {
         .backgroundColor(this.palette.controlTint)
         .justifyContent(FlexAlign.Center)
         .margin({ right: 12 })
-        .onClick((): void => { this.addSheetOpen = true; });
+        .enabled(this.terminalOnly ? this.listReady && !this.busy && !this.locked && this.startFolder() !== undefined
+          : this.selectedKind !== 'terminal' || !this.locked)
+        .onClick((): void => {
+          if (this.terminalOnly) void this.createNewTerminal();
+          else this.addSheetOpen = true;
+        });
       }
       .width('100%')
       .padding({ top: 6, bottom: 8 })
@@ -728,8 +973,33 @@ export struct SurfacesPage {
 
       Divider().color(this.palette.lineSubtle);
 
+      if (this.terminalOnly && this.listReady && !this.locked) {
+        if (this.projectPath.length > 0) {
+          Text(terminalPageText(this.language).noSession)
+            .fontSize(12).fontColor(this.palette.ink3).padding(8);
+        } else if (!this.startFolder()) {
+          Text(terminalPageText(this.language).noProject)
+            .fontSize(12).fontColor(this.palette.ink3).padding(8);
+        } else if (this.selectedTerminal() !== null && this.selectedTerminal()?.projectPath !== this.home) {
+          Text(formatLiveCopy(terminalPageText(this.language).startedAt, 'path', this.selectedTerminal()?.projectPath ?? ''))
+            .fontSize(12).fontColor(this.palette.ink3).padding(8).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis });
+        }
+      }
+
       // Active surface body
-      if (this.loading) {
+      if (this.terminalOnly && (!this.store.hostOnline(this.hostId) || !this.terminalAllowed())) {
+        Column({ space: 12 }) {
+          if (!this.store.hostOnline(this.hostId)) {
+            Text(terminalPageText(this.language).offline).fontColor(this.palette.ink2);
+          } else {
+            Text(terminalPageText(this.language).accessRequired)
+              .fontSize(14).fontColor(this.palette.ink2).textAlign(TextAlign.Center);
+            Button(terminalPageText(this.language).remoteAccess)
+              .fontColor(this.palette.onFill).backgroundColor(this.palette.control)
+              .onClick((): void => { this.onRemoteAccess?.(); });
+          }
+        }.layoutWeight(1).width('100%').padding(24).justifyContent(FlexAlign.Center);
+      } else if (this.loading) {
         Column() { TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 22 }); }
           .layoutWeight(1).width('100%').justifyContent(FlexAlign.Center);
       } else if (this.selectedKind === 'terminal' && this.selectedTerminal() !== null) {
@@ -737,7 +1007,13 @@ export struct SurfacesPage {
           TerminalPage({
             store: this.store,
             hostId: this.hostId,
-            terminalId: this.selectedTerminal()!.id,
+            terminalId: this.selectedId,
+            locked: this.locked,
+            unlockError: this.unlockError,
+            onUnlock: (): void => { void this.unlockTerminal(false); },
+            canInput: (): boolean => this.terminalPresent && !this.locked && !this.appLocked() &&
+              this.store.hostOnline(this.hostId) && this.terminalAllowed(),
+            fontSize: this.fontSize,
             initialInfo: this.selectedTerminal(),
             palette: this.palette,
             language: this.language,
@@ -779,6 +1055,24 @@ export struct SurfacesPage {
             },
           });
         }.layoutWeight(1).width('100%');
+      } else if (this.terminalOnly) {
+        Column({ space: 12 }) {
+          if (this.locked) {
+            Text(this.unlockError || this.copy().terminalLockedHint).fontColor(this.palette.ink2);
+            Button(this.copy().unlock).fontColor(this.palette.onFill).backgroundColor(this.palette.control)
+              .onClick((): void => { void this.unlockTerminal(false); });
+          } else if (this.loadError.length > 0) {
+            Text(this.loadError).fontColor(this.palette.danger);
+            Button(terminalPageText(this.language).retry)
+              .onClick((): void => { void this.reloadAll(false); });
+          } else if (this.busy) {
+            TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 22 });
+          } else if (this.startFolder()) {
+            Text(terminalPageText(this.language).nothingOpen).fontColor(this.palette.ink2);
+            Button(this.copy().newTerminal).fontColor(this.palette.onFill).backgroundColor(this.palette.control)
+              .onClick((): void => { void this.createNewTerminal(); });
+          }
+        }.layoutWeight(1).width('100%').padding(20).justifyContent(FlexAlign.Center);
       } else {
         // Empty / Device Picker state
         Scroll() {
@@ -821,6 +1115,7 @@ export struct SurfacesPage {
         .width('100%')
         .backgroundColor(this.palette.desk);
       }
+      Column().width(0).height(0).bindSheet($$this.fontSheetOpen, this.FontSheet, { height: SheetSize.FIT_CONTENT, showClose: false });
       Column().width(0).height(0).bindSheet($$this.addSheetOpen, this.AddSurfaceSheet, { height: SheetSize.MEDIUM, showClose: false });
       Column().width(0).height(0).bindSheet($$this.renameSheetOpen, this.RenameSheet, { height: SheetSize.FIT_CONTENT, showClose: false });
       Column().width(0).height(0).bindSheet($$this.killConfirmOpen, this.KillConfirmSheet, { height: SheetSize.FIT_CONTENT, showClose: false });

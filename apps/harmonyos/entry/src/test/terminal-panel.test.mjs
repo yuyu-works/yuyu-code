@@ -36,6 +36,10 @@ async function openSurfaces(terminals) {
   };
   const Page = pageClass('pages/SurfacesPage.ets', 'SurfacesPage', {
     ...kit, ...protocol, parseMobileDeviceWireEvent,
+    emptySecuritySnapshot: () => ({}), loadStoredNumberPref: (_key, fallback) => fallback,
+    APPEARANCE_KEY_TERMINAL_SIZE: 'font', APPEARANCE_KEY_TERMINAL_LEFT: 'left',
+    securityLock: { lockIfDue() {}, snapshot: () => ({ loaded: true }) },
+    terminalPageText: () => ({ fontSize: 'Font size' }),
     terminalDevicesCopy: () => ({
       rename: 'Rename',
       referenceInConversation: 'Reference in conversation',

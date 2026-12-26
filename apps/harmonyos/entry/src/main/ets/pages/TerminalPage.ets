@@ -16,7 +16,6 @@ import {
   TERMINAL_CARET_TEXT,
   TERMINAL_FG,
   terminalDisplayName,
-  TerminalLockMachine,
   terminalNeedsCloseConfirm,
   Vt100Emulator,
 } from '@yuyu/kit';
@@ -63,14 +62,19 @@ export struct TerminalPage {
   @State private altActive: boolean = false;
   @State private inputDraft: string = '';
   @State private scrollOffset: number = 0;
-  @State private locked: boolean = false;
+  @Prop @Watch('onLockChanged') locked: boolean = true;
+  @Prop @Watch('onFontChanged') fontSize: number = 12;
+  @Prop unlockError: string = '';
+  onUnlock: () => void = () => {};
+  canInput: () => boolean = (): boolean => true;
   @State private renaming: boolean = false;
   @State private renameText: string = '';
   @State private killConfirmOpen: boolean = false;
   @State private tapGuardOpen: boolean = false;
   @State private controlBusy: boolean = false;
   private emulator: Vt100Emulator = new Vt100Emulator(80, 24);
-  private lockMachine: TerminalLockMachine = new TerminalLockMachine();
+  private inputVersion: number = 0;
+  private attachVersion: number = 0;
   private canvasSettings: RenderingContextSettings = new RenderingContextSettings(true);
   private ctx: CanvasRenderingContext2D = new CanvasRenderingContext2D(this.canvasSettings, LengthMetricsUnit.PX);
   private canvasReady: boolean = false;
@@ -99,7 +103,24 @@ export struct TerminalPage {
     void this.attachNow();
   }
 
+  onLockChanged(): void {
+    if (this.locked) {
+      this.inputVersion++;
+      this.inputDraft = '';
+      this.tapGuardOpen = false;
+    }
+  }
+
+  onFontChanged(): void {
+    this.scheduleResize(true);
+  }
+
   onTerminalChanged(): void {
+    this.inputVersion++;
+    this.inputDraft = '';
+    clearTimeout(this.flushTimer);
+    this.flushTimer = -1;
+    this.pendingOutput = '';
     clearTimeout(this.resizeTimer);
     this.resizeTimer = -1;
     this.sentCols = 0;
@@ -145,10 +166,15 @@ export struct TerminalPage {
   }
 
   private sendInterrupt(): void {
-    void this.store.terminalInput(this.hostId, this.terminalId, '\x03');
+    if (this.locked || !this.canInput() || this.isEnded()) return;
+    const version = this.inputVersion;
+    void this.store.terminalInput(this.hostId, this.terminalId, '\x03',
+      (): boolean => version === this.inputVersion && !this.locked && this.canInput()).catch((): void => {});
   }
 
   aboutToDisappear(): void {
+    this.attachVersion++;
+    this.inputVersion++;
     clearTimeout(this.flushTimer);
     clearTimeout(this.resizeTimer);
     if (this.unsub !== null) {
@@ -177,8 +203,10 @@ export struct TerminalPage {
     const parsed = parseTerminalWireEvent(ev.type, ev.raw);
     if (parsed === null) return;
     if (parsed.kind === 'terminal.allowed' && parsed.allowed === false) {
-      this.store.showToast(this.copy().terminalTurnedOff);
-      this.onClose();
+      if (!this.embedded) {
+        this.store.showToast(this.copy().terminalTurnedOff);
+        this.onClose();
+      }
       return;
     }
     if (parsed.kind === 'terminals.restarted') {
@@ -201,7 +229,7 @@ export struct TerminalPage {
       if (parsed.info.control?.kind !== 'agent') this.tapGuardOpen = false;
       this.onInfoChange?.(parsed.info);
     } else if (parsed.kind === 'terminal.removed') {
-      this.onClose();
+      if (!this.embedded) this.onClose();
     } else if (parsed.kind === 'terminal.replay' && parsed.replay !== undefined) {
       if (!this.replayed) return;
       this.emulator.reset();
@@ -221,6 +249,7 @@ export struct TerminalPage {
   }
 
   private async attachNow(): Promise<void> {
+    const version = ++this.attachVersion;
     this.loading = true;
     this.errorText = '';
     this.replayed = false;
@@ -228,6 +257,7 @@ export struct TerminalPage {
     this.unackedChars = 0;
     try {
       const replay = await this.store.terminalAttach(this.hostId, this.terminalId);
+      if (version !== this.attachVersion) return;
       this.emulator.reset();
       if (replay.length > 0) this.emulator.feed(replay);
       this.replayed = true;
@@ -238,9 +268,9 @@ export struct TerminalPage {
       this.redraw();
       this.scheduleResize(true);
     } catch (err) {
-      this.errorText = err instanceof Error ? err.message : String(err);
+      if (version === this.attachVersion) this.errorText = err instanceof Error ? err.message : String(err);
     } finally {
-      this.loading = false;
+      if (version === this.attachVersion) this.loading = false;
     }
   }
 
@@ -265,16 +295,21 @@ export struct TerminalPage {
   }
 
   private sendInput(raw: string): void {
-    if (raw.length === 0 || this.agentHolds() || this.locked || this.isEnded()) return;
+    if (raw.length === 0 || this.agentHolds() || this.locked || !this.canInput() || this.isEnded()) return;
+    const version = this.inputVersion;
     this.scrollOffset = 0;
     this.inputChain = this.inputChain.then(async (): Promise<void> => {
+      if (version !== this.inputVersion || this.locked || !this.canInput() || this.agentHolds() || this.isEnded()) return;
       try {
-        await this.store.terminalInput(this.hostId, this.terminalId, raw);
+        await this.store.terminalInput(this.hostId, this.terminalId, raw,
+          (): boolean => version === this.inputVersion && !this.locked && this.canInput() &&
+            !this.agentHolds() && !this.isEnded());
       } catch { /* ignore send error on closed terminal */ }
     });
   }
 
   private submitDraft(sendEnter: boolean): void {
+    if (this.locked || !this.canInput()) return;
     const text = this.inputDraft;
     this.inputDraft = '';
     let payload = text;
@@ -287,9 +322,17 @@ export struct TerminalPage {
     this.sendInput(payload);
   }
 
+  private cellWidth(): number {
+    return CELL_W_VP * (this.fontSize / 12);
+  }
+
+  private cellHeight(): number {
+    return CELL_H_VP * (this.fontSize / 12);
+  }
+
   private scheduleResize(immediate: boolean): void {
-    const cols = Math.max(20, Math.min(200, Math.floor((this.canvasWidthVp - 16) / CELL_W_VP)));
-    const rows = Math.max(8, Math.min(120, Math.floor((this.canvasHeightVp - 12) / CELL_H_VP)));
+    const cols = Math.max(20, Math.min(200, Math.floor((this.canvasWidthVp - 16) / this.cellWidth())));
+    const rows = Math.max(8, Math.min(120, Math.floor((this.canvasHeightVp - 12) / this.cellHeight())));
     this.emulator.resize(cols, rows);
     if (this.scrollOffset > this.emulator.scrollbackLength) {
       this.scrollOffset = this.emulator.scrollbackLength;
@@ -312,8 +355,8 @@ export struct TerminalPage {
     const ctx = this.ctx;
     const wPx = this.getUIContext().vp2px(this.canvasWidthVp);
     const hPx = this.getUIContext().vp2px(this.canvasHeightVp);
-    const cellW = this.getUIContext().vp2px(CELL_W_VP);
-    const cellH = this.getUIContext().vp2px(CELL_H_VP);
+    const cellW = this.getUIContext().vp2px(this.cellWidth());
+    const cellH = this.getUIContext().vp2px(this.cellHeight());
     const padX = this.getUIContext().vp2px(8);
     const padY = this.getUIContext().vp2px(6);
 
@@ -322,7 +365,7 @@ export struct TerminalPage {
     ctx.resetTransform();
     ctx.fillStyle = termBg;
     ctx.fillRect(0, 0, wPx, hPx);
-    const fontPx = Math.max(10, Math.round(cellH * 0.76));
+    const fontPx = Math.round(this.getUIContext().vp2px(this.fontSize));
     ctx.font = `${fontPx}px ${themeCodeFontFamily()}, monospace`;
     ctx.textBaseline = 'top';
 
@@ -498,7 +541,7 @@ export struct TerminalPage {
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .layoutWeight(1);
-          if (this.info.busy && !this.isEnded() && !this.agentHolds()) {
+          if (!this.locked && this.info.busy && !this.isEnded() && !this.agentHolds()) {
             Button(this.copy().stopTurn)
               .height(26)
               .fontSize(11.5)
@@ -517,7 +560,7 @@ export struct TerminalPage {
       }
 
       // Password strip when waiting === 'password' (fox-orange attention tint per g6-live)
-      if (this.info?.waiting === 'password' && !this.agentHolds()) {
+      if (!this.locked && this.info?.waiting === 'password' && !this.agentHolds()) {
         Row({ space: 8 }) {
           YuyuIcon({ icon: 'lock', iconSize: 15, tint: this.palette.att });
           Column({ space: 1 }) {
@@ -562,7 +605,7 @@ export struct TerminalPage {
                 this.panStartScrollOffset = this.scrollOffset;
               })
               .onActionUpdate((ev: GestureEvent): void => {
-                const deltaLines = Math.round(ev.offsetY / CELL_H_VP);
+                const deltaLines = Math.round(ev.offsetY / this.cellHeight());
                 const next = Math.max(0, Math.min(this.emulator.scrollbackLength, this.panStartScrollOffset + deltaLines));
                 if (next !== this.scrollOffset) {
                   this.scrollOffset = next;
@@ -584,7 +627,7 @@ export struct TerminalPage {
             .hitTestBehavior(HitTestMode.None);
         }
 
-        if (this.tapGuardOpen && this.agentHolds()) {
+        if (!this.locked && this.tapGuardOpen && this.agentHolds()) {
           Column() {
             SurfaceTapGuardBubble({
               title: formatLiveCopy(
@@ -609,7 +652,7 @@ export struct TerminalPage {
         }
 
         // Unified Liquid Glass OperatorBar (separated Stop + Take over / Hand back)
-        if (this.agentHolds() || this.userHoldsForAgent()) {
+        if (!this.locked && (this.agentHolds() || this.userHoldsForAgent())) {
           Column() {
             SurfaceOperatorCard({
               mode: this.agentHolds() ? 'agent' : 'you',
@@ -634,7 +677,7 @@ export struct TerminalPage {
         }
 
         // Exited / stale bar
-        if (this.isEnded()) {
+        if (!this.locked && this.isEnded()) {
           Row({ space: 10 }) {
             Text(this.info?.stale === true
               ? this.copy().stoppedUnexpectedly
@@ -654,16 +697,11 @@ export struct TerminalPage {
           Column({ space: 12 }) {
             YuyuIcon({ icon: 'lock', iconSize: 28, tint: TERMINAL_FG });
             Text(this.copy().terminalLocked).fontSize(17).fontWeight(600).fontColor(TERMINAL_FG);
-            Text(this.language === 'zh-CN'
-              ? `你已离开超过 5 分钟。${this.resolvedHostName()} 上的 Shell 仍在继续运行。`
-              : `You were away for more than 5 minutes. The shells kept running on ${this.resolvedHostName()}.`)
-              .fontSize(13).fontColor('#ABABAD').textAlign(TextAlign.Center);
+            Text(this.unlockError || this.copy().terminalLockedHint)
+              .fontSize(13).fontColor(TERMINAL_FG).textAlign(TextAlign.Center);
             Button(this.copy().unlock)
-              .height(38).fontSize(14).fontWeight(600).fontColor('#FFFFFF').backgroundColor(this.palette.control).borderRadius(12)
-              .onClick((): void => {
-                this.lockMachine.unlock();
-                this.locked = false;
-              });
+              .height(38).fontSize(14).fontWeight(600).fontColor(this.palette.onFill).backgroundColor(this.palette.control).borderRadius(12)
+              .onClick((): void => this.onUnlock());
           }
           .width('100%').height('100%').padding(32).justifyContent(FlexAlign.Center).backgroundColor('#99111214');
         }
@@ -678,7 +716,7 @@ export struct TerminalPage {
             .fontSize(13.5).fontFamily(themeCodeFontFamily()).fontColor(this.palette.ink)
             .backgroundColor(this.palette.card).borderRadius(10).padding({ left: 10, right: 10, top: 7, bottom: 7 })
             .layoutWeight(1)
-            .onChange((val: string): void => { this.inputDraft = val; })
+            .onChange((val: string): void => { if (!this.locked) this.inputDraft = val; })
             .onSubmit((): void => this.submitDraft(true));
           Button('↵')
             .height(34).fontSize(15).fontWeight(600).fontColor(this.palette.onFill)
