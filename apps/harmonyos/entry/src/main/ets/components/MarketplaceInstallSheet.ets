@@ -118,6 +118,7 @@ export struct MarketplaceInstallSheet {
   @State private installedServerId: string = '';
   private change: McpInstallChange | null = null;
   private earlyResults: Map<string, MarketWireEvent> = new Map();
+  private restartingLogin: McpInstallChange | null = null;
   private pendingInputs: Record<string, string> = {};
   @State private restorePending: boolean = false;
   @State private installTargets: PluginTarget[] = [];
@@ -166,7 +167,8 @@ export struct MarketplaceInstallSheet {
       if (!parsed || parsed.kind !== 'market.connectionChanged' || parsed.serverId !== this.installedServerId) return;
       // A background renewal can also report a connection, without a login ID.
       if (!parsed.loginId) return;
-      if (this.submitting && !this.connectInfo) {
+      if ((this.submitting && !this.connectInfo) || this.restartingLogin === this.change) {
+        if (parsed.loginId === this.connectInfo?.loginId) return;
         this.earlyResults.set(parsed.loginId, parsed);
       } else if (!this.submitting && parsed.loginId === this.connectInfo?.loginId) {
         void this.applySignInResult(parsed);
@@ -186,6 +188,7 @@ export struct MarketplaceInstallSheet {
   }
 
   private invalidateInstall(): void {
+    this.restartingLogin = null;
     this.change = null;
     this.installedServerId = '';
     this.connectInfo = null;
@@ -453,6 +456,7 @@ export struct MarketplaceInstallSheet {
     this.clearDeviceTimer();
     const login = this.connectInfo;
     this.connectInfo = null;
+    this.restartingLogin = null;
     this.earlyResults.clear();
     this.installedServerId = '';
     this.pendingInputs = {};
@@ -1063,6 +1067,9 @@ export struct MarketplaceInstallSheet {
         this.fallbackToCopySignInLink();
       } else if (expired && this.installedServerId.length > 0) {
         try {
+          // Keep the old ID for cancellation only. The new browser can finish before connect returns.
+          this.restartingLogin = change;
+          this.earlyResults.clear();
           const sameOwner = this.store.mcpLoginOwner(change.hostId);
           const restarted = await this.store.marketConnect(change.hostId, this.installedServerId, true, active);
           if (!active()) {
@@ -1071,22 +1078,38 @@ export struct MarketplaceInstallSheet {
             }
             return;
           }
-          if (restarted !== null) {
-            this.connectInfo = restarted;
-            this.hostOpenUnavailable = restarted.openedOnHost !== true;
-            if (restarted.openedOnHost === true) {
-              this.store.showToast(
-                this.ms().installSheetReopenedToast
-                  .replace('{domain}', this.effectiveDomain())
-                  .replace('{host}', this.currentHostName()),
-              );
-            } else {
-              this.fallbackToCopySignInLink();
-            }
+          if (!restarted?.loginId) throw new Error(marketControls(this.lang).serverChanged);
+          this.restartingLogin = null;
+          this.connectInfo = restarted;
+          this.copiedSignInLink = false;
+          const result = this.earlyResults.get(restarted.loginId);
+          this.earlyResults.clear();
+          if (result) {
+            await this.applySignInResult(result);
+          } else if (restarted.kind === 'open') {
+            await this.finishServerInstall();
+          } else if (restarted.kind === 'device') {
+            this.startDeviceCountdown();
+            this.stage = 'device';
+          } else if (restarted.openedOnHost === true) {
+            this.hostOpenUnavailable = false;
+            this.store.showToast(
+              this.ms().installSheetReopenedToast
+                .replace('{domain}', this.effectiveDomain())
+                .replace('{host}', this.currentHostName()),
+            );
+          } else {
+            this.fallbackToCopySignInLink();
           }
         } catch (retryErr) {
           if (!active()) return;
-          this.store.showToast(retryErr instanceof Error ? retryErr.message : String(retryErr), '', undefined, 'alert');
+          this.errorText = retryErr instanceof Error ? retryErr.message : String(retryErr);
+          await this.rollbackInstall();
+        } finally {
+          if (this.restartingLogin === change) {
+            this.restartingLogin = null;
+            this.earlyResults.clear();
+          }
         }
       } else {
         this.store.showToast(msg, '', undefined, 'alert');

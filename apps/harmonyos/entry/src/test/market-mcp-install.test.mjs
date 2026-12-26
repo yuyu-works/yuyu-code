@@ -996,3 +996,51 @@ test('only the replacement login can complete the install, not a connection stat
   assert.deepEqual(saved, [['B', old.id]]);
   assert.deepEqual(s.done, ['B']);
 });
+
+test('restarted sign-in handles a matching result before the browser reply and ignores the retired login', async () => {
+  for (const state of ['connected', 'error']) {
+    const s = await waitingForBrowser();
+    const { store } = s.page;
+    const result = (loginId, status) => s.event('B', {
+      type: 'market.connectionChanged', raw: { serverId: old.id, loginId, connection: { state: status } },
+    });
+    store.marketOpenConnect = async () => { throw new HostCallError('not_found', 'Expired'); };
+    const reply = Promise.withResolvers();
+    store.marketConnect = () => reply.promise;
+    const reopening = s.page.reopenBrowserAuth();
+    await settle();
+    result('next', state);
+    result('other', 'error');
+    await settle();
+    assert.deepEqual(s.done, []);
+    reply.resolve({ loginId: 'next', kind: 'browser', openedOnHost: true });
+    await reopening;
+    assert.equal(s.page.stage, state === 'connected' ? 'ready' : 'form');
+    assert.deepEqual(s.done, state === 'connected' ? ['B'] : []);
+    assert.equal(s.page.earlyResults.size, 0);
+    assert.deepEqual(s.messages, []);
+    s.dismiss();
+    await settle();
+    assert.equal(s.B.length, state === 'connected' ? 1 : 0);
+  }
+});
+
+test('an expired browser login cannot finish while its replacement is starting', async () => {
+  const s = await waitingForBrowser();
+  const { store } = s.page;
+  store.marketOpenConnect = async () => { throw new HostCallError('not_found', 'Expired'); };
+  const reply = Promise.withResolvers();
+  store.marketConnect = () => reply.promise;
+  const reopening = s.page.reopenBrowserAuth();
+  await settle();
+  s.event('B', { type: 'market.connectionChanged', raw: {
+    serverId: old.id, loginId: 'login', connection: { state: 'connected' },
+  } });
+  await settle();
+  assert.deepEqual(s.done, []);
+  reply.resolve({ loginId: 'next', kind: 'browser', openedOnHost: true });
+  await reopening;
+  assert.equal(s.page.stage, 'waiting');
+  assert.equal(s.page.connectInfo.loginId, 'next');
+  assert.equal(s.page.earlyResults.size, 0);
+});
