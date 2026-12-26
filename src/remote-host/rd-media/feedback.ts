@@ -2,7 +2,7 @@ import { BLOCK, HEADER, MAX_BLOCKS, MAX_RTT, MTU, validTime } from './packet'
 
 const FEEDBACK = 2
 const BASE = 32
-const SAMPLE = 48
+const SAMPLE = 50
 export const MAX_SAMPLES = 4
 export const MAX_REQUESTS = 96
 export const MAX_LOSSES = 40
@@ -18,6 +18,7 @@ export interface Sample {
   firstSent: number
   lastSent: number
   delay: number
+  idle: number // longest silence between two of its packets
 }
 
 export interface Feedback {
@@ -54,6 +55,7 @@ export function encodeFeedback(f: Feedback): Uint8Array {
     view.setFloat64(offset + 24, s.firstSent)
     view.setFloat64(offset + 32, s.lastSent)
     view.setFloat64(offset + 40, s.delay)
+    view.setUint16(offset + 48, Math.min(65535, Math.round(s.idle)))
     offset += SAMPLE
   }
   for (const [frame, block, value] of [...f.requests, ...f.losses]) {
@@ -102,6 +104,7 @@ export function decodeFeedback(packet: Uint8Array): Feedback | null {
     const firstSent = view.getFloat64(offset + 24)
     const lastSent = view.getFloat64(offset + 32)
     const low = view.getFloat64(offset + 40)
+    const idle = view.getUint16(offset + 48)
     // Relative delay can be negative when the two clocks have different origins.
     if (
       count < 1 ||
@@ -111,13 +114,14 @@ export function decodeFeedback(packet: Uint8Array): Feedback | null {
       !validTime(first) ||
       !validTime(last) ||
       last < first ||
+      idle > Math.round(last - first) ||
       !validTime(firstSent) ||
       !validTime(lastSent) ||
       !validTime(Math.abs(low)) ||
       samples.some((s) => s.segment === segment)
     )
       return null
-    samples.push({ segment, count, bytes, first, last, firstSent, lastSent, delay: low })
+    samples.push({ segment, count, bytes, first, last, firstSent, lastSent, delay: low, idle })
   }
   const requests: Feedback['requests'] = []
   const losses: Feedback['losses'] = []
