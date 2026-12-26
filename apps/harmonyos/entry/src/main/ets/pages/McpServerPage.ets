@@ -132,6 +132,7 @@ export struct McpServerPage {
   @State private showAllTools: boolean = false;
   @State private checking: boolean = false;
   @State private saving: boolean = false;
+  @State private toggleRevision: number = 0;
   @State private errorText: string = '';
 
   // Tools tab state
@@ -414,7 +415,10 @@ export struct McpServerPage {
       if (toastMsg !== undefined && toastMsg.length > 0) this.store.showToast(toastMsg);
       return true;
     } catch (err) {
-      if (this.alive && generation === this.targetGeneration) this.errorText = err instanceof Error ? err.message : String(err);
+      if (this.alive && generation === this.targetGeneration) {
+        this.errorText = err instanceof Error ? err.message : String(err);
+        this.toggleRevision++;
+      }
       return false;
     } finally {
       if (this.alive && generation === this.targetGeneration) this.saving = false;
@@ -422,7 +426,7 @@ export struct McpServerPage {
   }
 
   private toggleServerOn(isOn: boolean): void {
-    if (this.server === null) return;
+    if (!this.server || this.saving || this.server.on === isOn) return;
     const next = cloneServer(this.server);
     next.on = isOn;
     void this.saveServerMutation(next);
@@ -444,8 +448,8 @@ export struct McpServerPage {
     return total;
   }
 
-  private alsoInTerminalChecked(srv: McpLibraryServer): boolean {
-    return isMcpServerAlsoInTerminal(this.terminalRows, srv);
+  private alsoInTerminalChecked(): boolean {
+    return this.server !== null && isMcpServerAlsoInTerminal(this.terminalRows, this.server);
   }
 
   private openTerminalManager(): void {
@@ -455,6 +459,7 @@ export struct McpServerPage {
   }
 
   private async toggleAlsoInTerminal(nextOn: boolean): Promise<void> {
+    const generation = this.targetGeneration;
     if (this.server === null || this.saving) {
       this.terminalToggleRevision++;
       return;
@@ -468,18 +473,19 @@ export struct McpServerPage {
           this.errorText = '';
           try {
             await this.store.putMcpLibraryServers(this.hostId, [restored]);
-            if (this.alive) this.server = restored;
+            if (this.alive && generation === this.targetGeneration) this.server = restored;
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
-            if (this.alive) {
+            if (this.alive && generation === this.targetGeneration) {
               this.errorText = isUnsupportedTerminalSettingError(msg)
                 ? this.mks().installedTerminalUnsupportedHost.replace('{host}', this.hostName())
                 : msg;
             }
           } finally {
-            if (this.alive) this.saving = false;
+            if (this.alive && generation === this.targetGeneration) this.saving = false;
           }
         }
+        if (!this.alive || generation !== this.targetGeneration) return;
         this.openTerminalManager();
       }
       this.terminalToggleRevision++;
@@ -492,10 +498,10 @@ export struct McpServerPage {
     this.errorText = '';
     try {
       await this.store.putMcpLibraryServers(this.hostId, [updated]);
-      if (this.alive) this.server = updated;
+      if (this.alive && generation === this.targetGeneration) this.server = updated;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      if (this.alive) {
+      if (this.alive && generation === this.targetGeneration) {
         if (isUnsupportedTerminalSettingError(msg)) {
           const hint = this.mks().installedTerminalUnsupportedHost.replace('{host}', this.hostName());
           this.errorText = hint;
@@ -506,12 +512,20 @@ export struct McpServerPage {
         this.terminalToggleRevision++;
       }
     } finally {
-      if (this.alive) this.saving = false;
+      if (this.alive && generation === this.targetGeneration) this.saving = false;
     }
   }
 
-  private toggleTool(toolName: string): void {
-    if (this.server === null) return;
+  private toolEnabled(name: string): boolean {
+    return this.server !== null && !this.server.toolsOff.includes(name);
+  }
+
+  private toolKey(tool: McpToolInfo): string {
+    return JSON.stringify([tool.name, tool.summary, String(tool.held), String(this.toolEnabled(tool.name)), String(this.toggleRevision)]);
+  }
+
+  private toggleTool(toolName: string, isOn: boolean): void {
+    if (!this.server || this.saving || this.toolEnabled(toolName) === isOn) return;
     const next = cloneServer(this.server);
     const idx = next.toolsOff.indexOf(toolName);
     if (idx >= 0) next.toolsOff.splice(idx, 1);
@@ -526,7 +540,7 @@ export struct McpServerPage {
   }
 
   private setAgentsMode(all: boolean): void {
-    if (this.server === null) return;
+    if (!this.server || this.saving || (this.server.agents === 'all') === all) return;
     const next = cloneServer(this.server);
     if (all) {
       next.agents = 'all';
@@ -1009,29 +1023,48 @@ export struct McpServerPage {
   }
 
   @Builder
-  private OverviewTab(srv: McpLibraryServer) {
+  private ToolToggle(name: string) {
+    Toggle({ type: ToggleType.Switch, isOn: this.toolEnabled(name) })
+      .selectedColor(this.palette.switchOn)
+      .enabled(!this.saving)
+      .onChange((isOn: boolean): void => this.toggleTool(name, isOn));
+  }
+
+  @Builder
+  private ServerToggle() {
+    // Recreate the native switch after a refused change even if the saved value did not change.
+    ForEach([this.toggleRevision], (_revision: number) => {
+      Toggle({ type: ToggleType.Switch, isOn: this.server?.on === true })
+        .selectedColor(this.palette.switchOn)
+        .enabled(!this.saving)
+        .onChange((isOn: boolean): void => this.toggleServerOn(isOn));
+    }, (revision: number): string => String(revision));
+  }
+
+  @Builder
+  private OverviewTab() {
     Column({ space: 16 }) {
       // 1. Hero card
       Column({ space: 12 }) {
         Row({ space: 14 }) {
           MarketItemTile({
             kind: 'mcp',
-            siteUrl: srv.site ?? srv.spec.url ?? '',
-            title: srv.title,
+            siteUrl: this.server!.site ?? this.server!.spec.url ?? '',
+            title: this.server!.title,
             tileSize: 64,
             palette: this.palette,
           });
           Column({ space: 5 }) {
-            Text(srv.title)
+            Text(this.server!.title)
               .fontSize(scaledFont(20, this.store.textSizeIndex))
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette.ink)
               .maxLines(2);
             Row({ space: 8 }) {
               MarketStatusPill({
-                label: this.summaryStatusLabel(srv),
-                fgColor: this.summaryStatusFg(srv),
-                bgColor: this.summaryStatusBg(srv),
+                label: this.summaryStatusLabel(this.server!),
+                fgColor: this.summaryStatusFg(this.server!),
+                bgColor: this.summaryStatusBg(this.server!),
                 textSizeIndex: this.store.textSizeIndex,
               });
               if (this.lastCallAt > 0) {
@@ -1050,7 +1083,7 @@ export struct McpServerPage {
         }
         .width('100%');
 
-        if (srv.on && this.waitsForKeys()) {
+        if (this.server!.on && this.waitsForKeys()) {
           Text(yuyuUiCopy(this.strings.language).mcpKeysHeldNote.replace('{computer}', this.hostName()))
             .fontSize(scaledFont(13.5, this.store.textSizeIndex))
             .fontColor(this.palette.ink2)
@@ -1148,12 +1181,13 @@ export struct McpServerPage {
                 maxShown: 3,
               });
             }
-            MarketRadioDot({ selected: srv.agents === 'all', palette: this.palette });
+            MarketRadioDot({ selected: this.server!.agents === 'all', palette: this.palette });
           }
           .width('100%')
           .padding({ left: 16, right: 16, top: 13, bottom: 13 })
+          .enabled(!this.saving)
           .onClick((): void => {
-            if (srv.agents !== 'all') this.setAgentsMode(true);
+            this.setAgentsMode(true);
           });
 
           Column().width('100%').height(0.5).backgroundColor(this.palette.lineSubtle).margin({ left: 16 });
@@ -1170,15 +1204,16 @@ export struct McpServerPage {
             }
             .alignItems(HorizontalAlign.Start)
             .layoutWeight(1);
-            MarketRadioDot({ selected: srv.agents !== 'all', palette: this.palette });
+            MarketRadioDot({ selected: this.server!.agents !== 'all', palette: this.palette });
           }
           .width('100%')
           .padding({ left: 16, right: 16, top: 13, bottom: 13 })
+          .enabled(!this.saving)
           .onClick((): void => {
-            if (srv.agents === 'all') this.setAgentsMode(false);
+            this.setAgentsMode(false);
           });
 
-          if (srv.agents !== 'all') {
+          if (this.server!.agents !== 'all') {
             ForEach(this.hostAgents(), (ag: LiveAgent) => {
               Column().width('100%').height(0.5).backgroundColor(this.palette.lineSubtle).margin({ left: 54 });
               Row({ space: 10 }) {
@@ -1210,6 +1245,7 @@ export struct McpServerPage {
               }
               .width('100%')
               .padding({ left: 16, right: 16, top: 10, bottom: 10 })
+              .enabled(!this.saving)
               .onClick((): void => this.toggleAgent(ag.id));
             }, (ag: LiveAgent): string => ag.id);
           }
@@ -1253,20 +1289,20 @@ export struct McpServerPage {
             });
 
             if (this.terminalToggleRevision % 2 === 0) {
-              Toggle({ type: ToggleType.Switch, isOn: this.alsoInTerminalChecked(srv) })
+              Toggle({ type: ToggleType.Switch, isOn: this.alsoInTerminalChecked() })
                 .selectedColor(this.palette.switchOn)
                 .enabled(!this.saving)
                 .onChange((isOn: boolean): void => {
-                  if (isOn !== this.alsoInTerminalChecked(srv)) {
+                  if (isOn !== this.alsoInTerminalChecked()) {
                     void this.toggleAlsoInTerminal(isOn);
                   }
                 });
             } else {
-              Toggle({ type: ToggleType.Switch, isOn: this.alsoInTerminalChecked(srv) })
+              Toggle({ type: ToggleType.Switch, isOn: this.alsoInTerminalChecked() })
                 .selectedColor(this.palette.switchOn)
                 .enabled(!this.saving)
                 .onChange((isOn: boolean): void => {
-                  if (isOn !== this.alsoInTerminalChecked(srv)) {
+                  if (isOn !== this.alsoInTerminalChecked()) {
                     void this.toggleAlsoInTerminal(isOn);
                   }
                 });
@@ -1312,7 +1348,7 @@ export struct McpServerPage {
                     .fontSize(scaledFont(14, this.store.textSizeIndex))
                     .fontFamily(MONO_FONT_FAMILY)
                     .fontWeight(FontWeight.Medium)
-                    .fontColor(srv.toolsOff.indexOf(tool.name) >= 0 ? this.palette.ink3 : this.palette.ink)
+                    .fontColor(!this.toolEnabled(tool.name) ? this.palette.ink3 : this.palette.ink)
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis });
                   if (tool.summary.length > 0) {
@@ -1326,17 +1362,12 @@ export struct McpServerPage {
                 .alignItems(HorizontalAlign.Start)
                 .layoutWeight(1);
 
-                Toggle({ type: ToggleType.Switch, isOn: srv.toolsOff.indexOf(tool.name) < 0 })
-                  .selectedColor(this.palette.switchOn)
-                  .onChange((isOn: boolean): void => {
-                    const currentlyOn = srv.toolsOff.indexOf(tool.name) < 0;
-                    if (isOn !== currentlyOn) this.toggleTool(tool.name);
-                  });
+                this.ToolToggle(tool.name);
               }
               .width('100%')
               .padding({ left: 16, right: 16, top: 10, bottom: 10 })
               .alignItems(VerticalAlign.Center);
-            }, (tool: McpToolInfo): string => tool.name);
+            }, (tool: McpToolInfo): string => this.toolKey(tool));
 
             if (this.totalToolCount() > 6) {
               Column().width('100%').height(0.5).backgroundColor(this.palette.lineSubtle).margin({ left: 16 });
@@ -1440,7 +1471,7 @@ export struct McpServerPage {
         }
         .width('100%')
         .alignItems(HorizontalAlign.Start);
-      } else if (this.configuredKeys.length > 0 || srv.spec.headers.length > 0 || srv.spec.env.length > 0) {
+      } else if (this.configuredKeys.length > 0 || this.server!.spec.headers.length > 0 || this.server!.spec.env.length > 0) {
         Row({ space: 10 }) {
           YuyuIcon({ icon: 'lock', iconSize: 16, tint: this.palette.ink2 });
           Text(this.mks().mcpEditKeys)
@@ -1474,23 +1505,19 @@ export struct McpServerPage {
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette.ink)
               .layoutWeight(1);
-            Toggle({ type: ToggleType.Switch, isOn: srv.on })
-              .selectedColor(this.palette.switchOn)
-              .onChange((isOn: boolean): void => {
-                if (isOn !== srv.on) this.toggleServerOn(isOn);
-              });
+            this.ServerToggle();
           }
           .width('100%')
           .padding({ left: 16, right: 16, top: 12, bottom: 12 });
 
-          if ((srv.version ?? '').length > 0) {
+          if ((this.server!.version ?? '').length > 0) {
             Column().width('100%').height(0.5).backgroundColor(this.palette.lineSubtle).margin({ left: 16 });
             Row() {
               Text(this.mks().itemFactVersion)
                 .fontSize(scaledFont(14.5, this.store.textSizeIndex))
                 .fontColor(this.palette.ink2)
                 .layoutWeight(1);
-              Text(srv.version ?? '')
+              Text(this.server!.version ?? '')
                 .fontSize(scaledFont(14.5, this.store.textSizeIndex))
                 .fontColor(this.palette.ink3);
             }
@@ -1500,12 +1527,12 @@ export struct McpServerPage {
 
           Column().width('100%').height(0.5).backgroundColor(this.palette.lineSubtle).margin({ left: 16 });
           Row({ space: 10 }) {
-            Text(srv.spec.type === 'stdio' ? this.ms().commandLabel : this.ms().endpointLabel)
+            Text(this.server!.spec.type === 'stdio' ? this.ms().commandLabel : this.ms().endpointLabel)
               .fontSize(scaledFont(14, this.store.textSizeIndex))
               .fontColor(this.palette.ink2);
-            Text(srv.spec.type === 'stdio'
-              ? formatMcpCommandLine(srv.spec.command ?? '', srv.spec.args)
-              : (srv.spec.url ?? ''))
+            Text(this.server!.spec.type === 'stdio'
+              ? formatMcpCommandLine(this.server!.spec.command ?? '', this.server!.spec.args)
+              : (this.server!.spec.url ?? ''))
               .fontSize(scaledFont(12.5, this.store.textSizeIndex))
               .fontFamily(MONO_FONT_FAMILY)
               .fontColor(this.palette.ink3)
@@ -1517,7 +1544,7 @@ export struct McpServerPage {
           .width('100%')
           .padding({ left: 16, right: 16, top: 13, bottom: 13 });
 
-          if (this.onViewInDiscover !== undefined && (srv.source === 'registry' || srv.source === 'kettu')) {
+          if (this.onViewInDiscover !== undefined && (this.server!.source === 'registry' || this.server!.source === 'kettu')) {
             Column().width('100%').height(0.5).backgroundColor(this.palette.lineSubtle).margin({ left: 16 });
             Row({ space: 10 }) {
               Text(this.mks().installedViewInDiscover)
@@ -1529,7 +1556,7 @@ export struct McpServerPage {
             .width('100%')
             .padding({ left: 16, right: 14, top: 13, bottom: 13 })
             .onClick((): void => {
-              if (this.onViewInDiscover !== undefined) this.onViewInDiscover(srv.id);
+              if (this.server) this.onViewInDiscover?.(this.server.id);
             });
           }
         }
@@ -1562,7 +1589,7 @@ export struct McpServerPage {
   }
 
   @Builder
-  private ToolsTab(srv: McpLibraryServer) {
+  private ToolsTab() {
     Column({ space: 10 }) {
       if (mcpToolChangesHeld(this.toolChanges)) {
         Row({ space: 10 }) {
@@ -1660,9 +1687,7 @@ export struct McpServerPage {
                 .borderRadius(8)
                 .onClick((): void => { this.reviewSheetOpen = true; });
             } else {
-              Toggle({ type: ToggleType.Switch, isOn: srv.toolsOff.indexOf(tool.name) < 0 })
-                .selectedColor(this.palette.switchOn)
-                .onChange((_isOn: boolean): void => this.toggleTool(tool.name));
+              this.ToolToggle(tool.name);
             }
           }
           .width('100%')
@@ -1670,7 +1695,7 @@ export struct McpServerPage {
           .borderRadius(12)
           .backgroundColor(this.palette.card)
           .border({ width: 0.5, color: this.palette.line });
-        }, (tool: McpToolInfo): string => `${tool.name}:${srv.toolsOff.indexOf(tool.name) < 0}:${tool.held === true}`);
+        }, (tool: McpToolInfo): string => this.toolKey(tool));
       }
     }
     .width('100%');
@@ -1856,7 +1881,7 @@ export struct McpServerPage {
   }
 
   @Builder
-  private SettingsTab(srv: McpLibraryServer) {
+  private SettingsTab() {
     Column({ space: 12 }) {
       // Enabled switch
       Row({ space: 10 }) {
@@ -1865,9 +1890,7 @@ export struct McpServerPage {
           .fontWeight(FontWeight.Medium)
           .fontColor(this.palette.ink)
           .layoutWeight(1);
-        Toggle({ type: ToggleType.Switch, isOn: srv.on })
-          .selectedColor(this.palette.switchOn)
-          .onChange((isOn: boolean): void => this.toggleServerOn(isOn));
+        this.ServerToggle();
       }
       .width('100%')
       .padding(14)
@@ -1883,7 +1906,7 @@ export struct McpServerPage {
           .fontColor(this.palette.ink3)
           .width('100%');
 
-        if (srv.spec.type === 'stdio') {
+        if (this.server!.spec.type === 'stdio') {
           Text(this.ms().commandLineLabel)
             .fontSize(scaledFont(12, this.store.textSizeIndex))
             .fontColor(this.palette.ink3)
@@ -2033,7 +2056,7 @@ export struct McpServerPage {
       // Remove server
       if (this.confirmRemove) {
         Column({ space: 8 }) {
-          Text(this.ms().removeServerConfirm.replace('{name}', srv.title))
+          Text(this.ms().removeServerConfirm.replace('{name}', this.server!.title))
             .fontSize(scaledFont(13.5, this.store.textSizeIndex))
             .fontColor(this.palette.danger)
             .width('100%');
@@ -2140,15 +2163,15 @@ export struct McpServerPage {
         Scroll() {
           Column() {
             if (this.tab === 'overview') {
-              this.OverviewTab(this.server);
+              this.OverviewTab();
             } else if (this.tab === 'tools') {
-              this.ToolsTab(this.server);
+              this.ToolsTab();
             } else if (this.tab === 'calls') {
               this.CallsTab();
             } else if (this.tab === 'logs') {
               this.LogsTab();
             } else {
-              this.SettingsTab(this.server);
+              this.SettingsTab();
             }
           }
           .width('100%')
