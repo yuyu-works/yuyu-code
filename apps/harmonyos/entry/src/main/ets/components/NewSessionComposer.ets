@@ -190,7 +190,7 @@ export struct NewSessionComposer {
     Column({ space: 2 }) {
       ForEach(this.matchingSlashCommands(), (cmd: SessionCommand) => {
         Row({ space: 8 }) {
-          Text(`/${cmd.name}`)
+          Text(cmd.inputHint ? `/${cmd.name} ${cmd.inputHint}` : `/${cmd.name}`)
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: '75%' })
             .fontSize(scaledFont(13.5, this.textSizeIndex))
             .fontWeight(FontWeight.Medium)
@@ -214,7 +214,7 @@ export struct NewSessionComposer {
           this.caret = filled.length;
           setTimeout((): void => this.editor.caretPosition(filled.length), 0);
         });
-      }, (cmd: SessionCommand): string => JSON.stringify([cmd.name, cmd.description]));
+      }, (cmd: SessionCommand): string => JSON.stringify([cmd.name, cmd.description, cmd.inputHint]));
     }
     .width('100%')
     .padding(4)
@@ -971,7 +971,7 @@ export struct ComposerMenuLayer {
               }
               ForEach(this.commands, (command: SessionCommand) => {
                 this.CommandRow(command);
-              }, (command: SessionCommand): string => JSON.stringify([command.name, command.description]));
+              }, (command: SessionCommand): string => JSON.stringify([command.name, command.description, command.inputHint]));
             }
           }
           .width('100%')
@@ -1040,6 +1040,11 @@ export struct ComposerMenuLayer {
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .width('100%');
+      if (command.inputHint) {
+        Text(command.inputHint)
+          .fontSize(scaledFont(12.5, this.textSizeIndex)).fontFamily(MONO_FONT_FAMILY)
+          .fontColor(this.palette.ink3).width('100%');
+      }
       if (command.description.length > 0) {
         Text(command.description)
           .fontSize(scaledFont(13, this.textSizeIndex))

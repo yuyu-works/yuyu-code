@@ -29,6 +29,16 @@ export interface YuyuUiCopy {
   gitLoadFailed: string;
   gitEmptyCommit: string;
   gitRefresh: string;
+  gitIncomingOne: string;
+  gitIncoming: string;
+  gitMoreLocalOne: string;
+  gitMoreLocal: string;
+  gitMorePushedOne: string;
+  gitMorePushed: string;
+  gitOnlyLocal: string;
+  gitBehind: string;
+  gitNotPublished: string;
+  gitFromBranch: string;
   prConflict: string;
   prWaiting: string;
   prChecksFailing: string;
@@ -107,6 +117,9 @@ export interface YuyuUiCopy {
   diffTooLargeDiffNotice: string;
   diffTooLargeLongLinesNotice: string;
   diffShowMoreLines: string;
+  diffRevealOne: string;
+  diffReveal: string;
+  diffRevealBatch: string;
 }
 
 const EN: YuyuUiCopy = {
@@ -120,6 +133,16 @@ const EN: YuyuUiCopy = {
   gitLoadFailed: 'Could not load changes.',
   gitEmptyCommit: 'This commit changes no files.',
   gitRefresh: 'Refresh',
+  gitIncomingOne: '1 new commit on {remote}',
+  gitIncoming: '{n} new commits on {remote}',
+  gitMoreLocalOne: '1 more local commit',
+  gitMoreLocal: '{n} more local commits',
+  gitMorePushedOne: '1 more pushed commit',
+  gitMorePushed: '{n} more pushed commits',
+  gitOnlyLocal: '{n} only on this computer',
+  gitBehind: '{n} behind',
+  gitNotPublished: 'Not on {remote} yet',
+  gitFromBranch: 'from {branch}',
   prConflict: 'Has conflicts with {base}',
   prWaiting: 'Waiting for a review',
   prChecksFailing: 'Checks are failing',
@@ -205,6 +228,9 @@ const EN: YuyuUiCopy = {
   diffTooLargeDiffNotice: 'The diff exceeds the 256 KB preview limit.',
   diffTooLargeLongLinesNotice: 'This change includes lines over 4,000 characters, such as a minified file.',
   diffShowMoreLines: 'Show more ({n} lines left)',
+  diffRevealOne: 'Show 1 unchanged line',
+  diffReveal: 'Show {n} unchanged lines',
+  diffRevealBatch: 'Show {n} unchanged lines ({left} left)',
 };
 
 const ZH: YuyuUiCopy = {
@@ -218,6 +244,16 @@ const ZH: YuyuUiCopy = {
   gitLoadFailed: '未能载入改动。',
   gitEmptyCommit: '这次提交没有改动文件。',
   gitRefresh: '刷新',
+  gitIncomingOne: '{remote} 上有 1 个新提交',
+  gitIncoming: '{remote} 上有 {n} 个新提交',
+  gitMoreLocalOne: '还有 1 个本地提交',
+  gitMoreLocal: '还有 {n} 个本地提交',
+  gitMorePushedOne: '还有 1 个已推送的提交',
+  gitMorePushed: '还有 {n} 个已推送的提交',
+  gitOnlyLocal: '{n} 个只在这台电脑上',
+  gitBehind: '落后 {n} 个提交',
+  gitNotPublished: '{remote} 上还没有',
+  gitFromBranch: '来自 {branch}',
   prConflict: '与 {base} 有冲突',
   prWaiting: '等待审核',
   prChecksFailing: '检查未通过',
@@ -303,6 +339,9 @@ const ZH: YuyuUiCopy = {
   diffTooLargeDiffNotice: '本次改动超过 256 KB 预览上限。',
   diffTooLargeLongLinesNotice: '此更改包含超过 4,000 字符的超长单行（如压缩文件）。',
   diffShowMoreLines: '显示更多（剩余 {n} 行）',
+  diffRevealOne: '显示 1 行未更改的内容',
+  diffReveal: '显示 {n} 行未更改的内容',
+  diffRevealBatch: '显示 {n} 行未更改的内容（剩余 {left} 行）',
 };
 
 /** Returns Yuyu Code's own HarmonyOS UI copy for the given language code. */

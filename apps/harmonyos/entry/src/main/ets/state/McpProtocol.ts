@@ -165,6 +165,15 @@ function parseConfigSource(raw: unknown): McpConfigSource | null {
   };
 }
 
+// Only an absent scope means all projects. Never label a partial list as complete.
+export function mcpScopeReadable(server: McpLibraryServer): boolean {
+  const raw = obj(server.raw)?.projects;
+  if (raw === undefined) return true;
+  const paths = obj(raw)?.paths;
+  return server.projects !== undefined && Array.isArray(paths) &&
+    paths.length === server.projects.paths.length && server.projects.paths.every(path => path.length > 0);
+}
+
 export function parseMcpLibraryServer(raw: unknown): McpLibraryServer | null {
   const o = obj(raw);
   if (o === undefined) return null;

@@ -4,12 +4,14 @@
 // - FileEditorPage: monospace text editor with line numbers + live Git diff gutter, Undo/Redo, Indent/Outdent,
 //   Find & Replace (match case / whole word / regex), unsaved-changes confirmation, and `files.write` conflict resolution.
 
+import type { common } from '@kit.AbilityKit';
 import type { UIContext } from '@kit.ArkUI';
 import { pasteboard } from '@kit.BasicServicesKit';
 import {
   adjustEditorIndent,
   computeEditorLineChanges,
   fileWriteLimitFor,
+  isValidProjectRelativePath,
   findEditorMatches,
   parseMarkdown,
   replaceAllEditorMatches,
@@ -28,10 +30,11 @@ import type {
   MarkdownBlock,
   SyntaxToken,
 } from '@yuyu/kit';
-import type { FileEditorIO } from '../state/HostFilesState';
+import { HostFileExport } from '../state/HostFileTransfer';
+import type { FileEditorIO, HostFileDownload, HostFileSink } from '../state/HostFilesState';
 import { fileDrafts, rejectedFileWrite } from '../state/FileDrafts';
 import type { FileDraftItem, FileDraftSession } from '../state/FileDrafts';
-import { hostFilesCopy } from '../yuyu/YuyuHostFilesText';
+import { fileExportError, hostFilesCopy } from '../yuyu/YuyuHostFilesText';
 import type { AppStore } from '../state/AppStore';
 import {
   buildFilesWriteParams,
@@ -1023,6 +1026,10 @@ export struct FilePreviewPage {
   @State private showingDiff: boolean = false;
   @State private editing: boolean = false;
   private autoEditTriggered: boolean = false;
+  private exporter?: HostFileExport;
+  @State private exportPercent: number = -1;
+  @State private exportBusy: boolean = false;
+  @State private exportError: string = '';
 
   aboutToAppear(): void {
     this.draft = fileDrafts(this.store).scope(this.hostId, this.projectPath).open(this.relativePath);
@@ -1031,6 +1038,8 @@ export struct FilePreviewPage {
   }
 
   aboutToDisappear(): void {
+    this.exporter?.close();
+    this.exporter = undefined;
     this.draft?.detach();
   }
 
@@ -1067,6 +1076,58 @@ export struct FilePreviewPage {
       this.errorText = err instanceof Error ? err.message : String(err);
     } finally {
       this.loading = false;
+    }
+  }
+
+  private canExport(): boolean {
+    const content = this.content;
+    return !this.loading && !this.errorText && content !== null && content.path === this.relativePath &&
+      ['text', 'binary', 'media', 'too-large', 'unsupported'].includes(content.kind) && this.localDrafts().length === 0 &&
+      isValidProjectRelativePath(this.relativePath) && this.relativePath !== '~' && !/^(?:[A-Za-z]:|~[\\/])/.test(this.relativePath);
+  }
+
+  private exportMenu(): MenuElement[] {
+    const words = hostFilesCopy(this.language);
+    return [
+      { value: words.hostShare, action: (): void => { void this.exportFile('share'); } },
+      { value: words.hostDownload, action: (): void => { void this.exportFile('save'); } },
+    ];
+  }
+
+  private async exportFile(action: 'share' | 'save'): Promise<void> {
+    const content = this.content;
+    const draft = this.draft;
+    if (!this.canExport() || !content || !draft?.current() || this.exportBusy || this.editing || this.showingDiff) return;
+    const host = this.hostId;
+    const project = this.projectPath;
+    const path = this.relativePath;
+    const exporter = this.exporter ?? new HostFileExport();
+    this.exporter = exporter;
+    const current = (): boolean => this.exporter === exporter && draft.current() && this.hostId === host &&
+      this.projectPath === project && this.relativePath === path && this.content === content;
+    this.exportBusy = true;
+    this.exportError = '';
+    try {
+      const guard = this.store.hostWriteGuard(host);
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const error = await exporter.run(context, fileBasename(path), action, (): boolean => current() && guard(),
+        (percent: number): void => { if (current()) this.exportPercent = percent; },
+        async (task: HostFileDownload, sink: HostFileSink): Promise<boolean> => {
+          if (action === 'share' && content.kind === 'text' && content.text !== undefined) {
+            await task.writeText(sink, content.text);
+          } else {
+            await task.receive(this.store.requireHostClient(host), path, project, content.size ?? content.mediaSize, sink);
+          }
+          return true;
+        });
+      if (current()) this.exportError = error;
+    } catch {
+      if (current()) this.exportError = 'offline';
+    } finally {
+      if (this.exporter === exporter) {
+        this.exportBusy = false;
+        this.exportPercent = -1;
+      }
     }
   }
 
@@ -1343,6 +1404,12 @@ export struct FilePreviewPage {
                 .justifyContent(FlexAlign.Center)
                 .onClick((): void => this.copyAllText());
             }
+            if (this.canExport()) {
+              Row() { YuyuIcon({ icon: 'more', iconSize: 18, tint: this.palette.ink2 }); }
+                .width(36).height(36).justifyContent(FlexAlign.Center)
+                .accessibilityText(hostFilesCopy(this.language).hostMore)
+                .enabled(!this.exportBusy).bindMenu(this.exportMenu());
+            }
           }
           .width('100%')
           .padding({ left: 14, right: 14, top: 10, bottom: 10 })
@@ -1350,6 +1417,17 @@ export struct FilePreviewPage {
 
           Divider().color(this.palette.lineSubtle);
 
+          if (this.exportPercent >= 0) {
+            Row({ space: 12 }) {
+              Text(hostFilesCopy(this.language).hostDownloading + ' ' + this.exportPercent + '%')
+                .fontSize(14).fontColor(this.palette.ink).layoutWeight(1);
+              Button(this.copy().cancel).height(34).fontSize(14).fontColor(this.palette.control)
+                .backgroundColor(this.palette.controlTint).onClick((): void => this.exporter?.cancel());
+            }.width('100%').padding({ left: 14, right: 14, top: 8, bottom: 8 });
+          } else if (this.exportError) {
+            Text(fileExportError(this.language, this.exportError))
+              .fontColor(this.palette.dangerStrong).fontSize(14).width('100%').padding(12);
+          }
           if (this.localDrafts().length > 0) {
             Column({ space: 8 }) {
               if (this.loading) {
@@ -1467,7 +1545,7 @@ export struct FilePreviewPage {
         .height('100%');
 
         // Bottom-trailing Liquid Glass `Changes` / `Edit` floating capsule
-        if (!this.loading && this.content !== null && this.localDrafts().length === 0 && (this.hasUncommittedDiff() || this.canEdit())) {
+        if (!this.loading && !this.exportBusy && this.content !== null && this.localDrafts().length === 0 && (this.hasUncommittedDiff() || this.canEdit())) {
           Row({ space: 2 }) {
             if (this.hasUncommittedDiff()) {
               Row({ space: 6 }) {

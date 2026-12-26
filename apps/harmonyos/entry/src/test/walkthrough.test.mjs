@@ -186,13 +186,23 @@ test('the native Skip dialog chooses its own cancel color without losing the des
   assert.equal(card.asking, false);
 });
 
-test('the pairing paste button uses an opaque surface behind its blue label', () => {
-  const { PairingSheet } = load('pages/PairingSheet.ets', {
-    ...parts, ...load('theme/SystemTabletStrings.ets'), canScanQr: () => true,
-  });
-  const palette = { primaryInk: '#0A59CC', primaryBg: '#170060E2', subtle: '#F4F4F5' };
-  const page = open(PairingSheet, { palette, strings: parts.stringsFor('zh-CN'), store: { pairing: { kind: 'link' } } });
-  const [paste] = all(page, 'PasteButton');
-  assert.deepEqual(paste.backgroundColor, [palette.subtle]);
-  assert.deepEqual(paste.fontColor, [palette.primaryInk]);
+test('pairing and welcome paste buttons use opaque backgrounds in light and dark themes', () => {
+  const { LIGHT_PALETTE, DARK_PALETTE } = load('theme/Palette.ets', kit);
+  const deps = { ...parts, ...load('theme/SystemTabletStrings.ets'), ...load('theme/Typography.ets') };
+  const { PairingSheet } = load('pages/PairingSheet.ets', { ...deps, canScanQr: () => true });
+  const { WelcomeView } = load('pages/WelcomeView.ets', { ...deps, emptyNotificationSnapshot: () => ({}) });
+  for (const palette of [LIGHT_PALETTE, DARK_PALETTE]) {
+    const props = {
+      palette, isDark: palette === DARK_PALETTE, strings: parts.stringsFor('zh-CN'),
+      store: { pairing: { kind: 'link' }, textSizeIndex: 2 },
+    };
+    const welcome = Object.assign(new WelcomeView.struct(), props);
+    welcome.build = () => welcome.PasteCard();
+    for (const page of [open(PairingSheet, props), welcome]) {
+      const [paste] = all(page, 'PasteButton');
+      assert.deepEqual(paste.backgroundColor, [palette.subtle]);
+      assert.match(paste.backgroundColor[0], /^#[0-9a-f]{6}$/i);
+      assert.deepEqual(paste.fontColor, [palette.primaryInk]);
+    }
+  }
 });

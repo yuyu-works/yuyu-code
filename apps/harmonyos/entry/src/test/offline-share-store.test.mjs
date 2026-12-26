@@ -112,11 +112,14 @@ test('the inbox survives a sweep, belongs to one account and server, and deletes
   ]);
   const record = { payload, owner: store.shareOwner(), note: '', hostId: '', projectPath: '', newSession: false };
   assert.equal(store.savePendingShare(record), true);
-  assert.equal(store.savePendingShare({ ...record, note: '改过', hostId: 'h2', projectPath: '/p', newSession: true }), true);
+  const target = { ...record, note: '改过', hostId: 'h2', projectPath: '/p', newSession: true, agentId: 'pi' };
+  assert.equal(store.savePendingShare(target), true);
+  assert.equal(store.savePendingShare({ ...target, agentId: 7 }), false);
   const second = restart();
   assert.equal(fs.readFileSync(new URL(file.stagedUri), 'utf8'), 'quote');
   assert.equal(second.stagedShareFileExists(file.stagedUri), true);
   const [restored] = second.pendingShares();
+  assert.equal(restored.agentId, 'pi');
   assert.deepEqual([restored.note, restored.hostId, restored.projectPath, restored.payload.combinedText],
     ['改过', 'h2', '/p', 'Hello\n\ncaption']);
   switchScope('company');

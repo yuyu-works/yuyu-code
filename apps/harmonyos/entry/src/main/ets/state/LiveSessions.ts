@@ -1,5 +1,6 @@
 import { parsePluginLinks } from './PluginPanelProtocol';
 import type { PluginLinkDecl } from './PluginPanelProtocol';
+import { parseBrowserTabsRpcResult } from './MobileDeviceProtocol';
 import type {
   AddOwnRelayInput, AgentCapabilities, AgentInboxAnswer, AgentInboxChangedEvent, AgentInboxItem, AgentInboxListStatus,
   AgentQuestion, AgentSignInLinkEvent, ArtifactCommentThread, ArtifactSummary, AttachmentRecord,
@@ -728,10 +729,18 @@ export interface HostFolderListing {
 
 export type LiveProject = Project;
 
+export interface ProjectRemovalWork {
+  work: RunningWork[];
+  busy: string[];
+  hidden: Map<string, LiveSessionUpdate>;
+}
+
 export interface ProjectRemovalImpact {
   sessionCount: number;
   archivedCount: number;
   runningCount: number;
+  runningIds: string[];
+  removedIds: string[];
   activeIds: string[];
   signature: string;
 }
@@ -2541,6 +2550,8 @@ export class LiveSessions {
   private notificationsThrough: number = 0;
   private pending: Map<number, PendingRequest> = new Map();
   private summaries: Map<string, WireObject> = new Map();
+  // Lookups for hidden parents belong to this list only. Do not publish them as Home sessions.
+  private removalParents: Map<string, WireObject> = new Map();
   private setupFailures: Map<string, number> = new Map();
   private nextSetupFailure: number = 1;
   private threads: Map<string, WireThread> = new Map();
@@ -3803,9 +3814,46 @@ export class LiveSessions {
     return out;
   }
 
+  // sessions.list omits workflow steps and routine runs, but can include their subagents.
+  missingRemovalParents(): string[] {
+    const missing = new Set<string>();
+    this.summaries.forEach((raw: WireObject): void => {
+      if (raw.origin !== 'subagent' || raw.prepared != null) return;
+      const parent = text(raw.parentId);
+      if (parent && !this.summaries.has(parent) && !this.removalParents.has(parent)) missing.add(parent);
+    });
+    return Array.from(missing);
+  }
+
+  readRemovalParent(id: string, update: LiveSessionUpdate): void {
+    const result = object(update.result);
+    const parent = optionalObject(result.summary);
+    if (!parent || parent.id !== id || this.summaries.has(id)) return;
+    const chain = new Map<string, WireObject>();
+    chain.set(id, parent);
+    for (const item of array(result.related ?? [])) {
+      const related = object(item);
+      if (related.id !== id) chain.set(identifier(related.id), related);
+    }
+    // Follow just this parent chain. A missing or malformed reply cannot establish ownership.
+    let cursor = id;
+    const seen = new Set<string>();
+    while (!this.summaries.has(cursor)) {
+      const raw = chain.get(cursor);
+      if (!raw || seen.has(cursor) || raw.prepared != null) return;
+      const session = this.mapSummary(raw, false);
+      if (!session.origin || session.origin === 'unknown' || (!session.scratch && !session.projectPath)) return;
+      seen.add(cursor);
+      if (session.origin !== 'subagent' || !session.parentId) break;
+      cursor = session.parentId;
+    }
+    for (const key of seen) this.removalParents.set(key, chain.get(key)!);
+  }
+
   // Match the desktop's primary path, explicit folder owner, then the first project using the folder.
   // Use the full list: Home omits archived children and can show the same Bot work in several places.
-  projectRemovalImpact(projects: Project[], path: string, platform: string): ProjectRemovalImpact {
+  projectRemovalImpact(projects: Project[], path: string, platform: string, tasks: TaskSummary[] = [],
+    routines: Routine[] = [], checked?: ProjectRemovalWork): ProjectRemovalImpact | undefined {
     const key = (value: string): string => normalizeBotProjectPath(value, platform);
     const primary = new Map<string, Set<string>>();
     const folders = new Map<string, string>();
@@ -3820,44 +3868,112 @@ export class LiveSessions {
       primary.set(owner, paths);
     }
     const target = key(path);
-    const belongs = (session: SessionSummary): boolean => {
-      if (session.scratch || !session.projectPath) return false;
-      const folder = key(session.projectPath);
+    const owns = (projectPath: string, explicit: string = ''): boolean => {
+      if (!projectPath) return false;
+      const folder = key(projectPath);
       if (primary.has(folder)) return folder === target;
-      const explicit = text(this.summaries.get(session.id)?.projectOwner);
       const owner = explicit ? key(explicit) : '';
       if (primary.get(owner)?.has(folder)) return owner === target;
       return (folders.get(folder) ?? owner) === target;
     };
+    const belongs = (session: SessionSummary): boolean => {
+      const raw = this.summaries.get(session.id) ?? this.removalParents.get(session.id);
+      return !session.scratch && owns(session.projectPath, text(raw?.projectOwner));
+    };
     const all = this.allSummaries();
     const members: string[] = [];
-    const activeIds: string[] = [];
+    const removedIds: string[] = [];
+    const active = new Set<string>();
+    const running = new Set<string>();
+    const fullId = (id: string): string => this.hostId + '/' + id;
     let archivedCount = 0;
-    let runningCount = 0;
-    all.forEach((session: SessionSummary): void => {
-      if (session.prepared) return;
+    for (const session of all.values()) {
+      if (session.prepared) continue;
       let root = session;
       if (root.origin === 'subagent') {
         const seen = new Set<string>();
-        while (root.origin === 'subagent' && root.parentId && !seen.has(root.id)) {
+        while (root.origin === 'subagent' && root.parentId) {
+          if (seen.has(root.id)) return undefined;
           seen.add(root.id);
-          const parent = all.get(root.parentId);
-          if (!parent) break;
+          let parent = all.get(root.parentId);
+          if (!parent) {
+            const extra = this.removalParents.get(root.parentId);
+            if (!extra) return undefined;
+            parent = this.mapSummary(extra, false);
+            // Visit only ancestors that the current list still refers to.
+            all.set(parent.id, parent);
+          }
+          if (parent.prepared) return undefined;
           root = parent;
         }
       }
-      if (root.origin === 'task' || root.origin === 'routine') return;
-      if (!belongs(session) && (root === session || !belongs(root))) return;
+      if (!belongs(session) && (root === session || !belongs(root))) continue;
       const archived = this.isArchived(session.id, all);
-      if (archived) archivedCount++;
-      else if (session.origin !== 'subagent') {
-        activeIds.push(this.hostId + '/' + session.id);
-        if (session.phase === 'running' || session.phase === 'background') runningCount++;
+      // removeProject stops live steps and runs too, but preserves their entire history.
+      if (root.origin !== 'task' && root.origin !== 'routine') {
+        members.push(JSON.stringify([session.id, session.createdAt, archived]));
+        removedIds.push(fullId(session.id));
+        if (archived) archivedCount++;
       }
-      members.push(JSON.stringify([session.id, session.createdAt, archived]));
-    });
-    return { sessionCount: members.length, archivedCount, runningCount, activeIds,
-      signature: JSON.stringify([Array.from(primary.get(target) ?? []).sort(), members.sort()]) };
+      if (archived) continue;
+      // The host reports a subagent's work with the session that started it.
+      const id = fullId(belongs(root) ? root.id : session.id);
+      active.add(id);
+      if (session.phase === 'running' || session.phase === 'background' || session.status === 'running' ||
+        session.status === 'awaiting_permission' || session.pendingRequestCount > 0) running.add(id);
+    }
+    // The task and routine lists can be current before their session summaries arrive.
+    const addRun = (id: string, projectPath: string): void => {
+      const session = all.get(id);
+      if (session ? !belongs(session) : !owns(projectPath)) return;
+      active.add(fullId(id));
+      running.add(fullId(id));
+    };
+    for (const task of tasks) {
+      if (task.hostId !== this.hostId || task.status !== 'running') continue;
+      for (const step of task.steps) {
+        if (step.sessionId && (step.state === 'running' || step.state === 'needs_you')) {
+          addRun(step.sessionId, task.projectPath);
+        }
+      }
+    }
+    for (const routine of routines) {
+      if (routine.hostId === this.hostId && routine.activeRun?.sessionId) {
+        addRun(routine.activeRun.sessionId, routine.projectPath ?? '');
+      }
+    }
+    const activeIds = Array.from(active).sort();
+    // Keep a key for the live lists alone. A reply from before a turn started or ended must
+    // not mask that change, even if the combined number of running sessions stays the same.
+    const signature = JSON.stringify([Array.from(primary.get(target) ?? []).sort(), members.sort(),
+      activeIds, Array.from(running).sort()]);
+    for (const sessionId of checked?.busy ?? []) {
+      const id = fullId(sessionId);
+      if (active.has(id)) {
+        running.add(id);
+        continue;
+      }
+      // A step can be running before either its task or its session has reached this phone.
+      const detail = checked?.hidden.get(sessionId);
+      if (!detail || all.has(sessionId)) continue;
+      const raw = optionalObject(detail.result)?.summary;
+      if (raw === null) continue; // The run has ended or is a team task with no session.
+      const summary = optionalObject(raw);
+      if (summary?.id !== sessionId || !text(summary.origin)) return undefined;
+      if (summary.scratch) continue;
+      if (!text(summary.projectPath)) return undefined;
+      if (!owns(text(summary.projectPath), text(summary.projectOwner))) continue;
+      if (summary.origin !== 'task' && summary.origin !== 'routine') return undefined;
+      running.add(id);
+    }
+    for (const item of checked?.work ?? []) {
+      const id = fullId(item.sessionId);
+      if (active.has(id) && (item.turn || item.waiting > 0 || item.commands.length > 0 ||
+        item.tasks.length > 0 || item.subagents.length > 0 || item.scheduled > 0 || item.unnamed)) running.add(id);
+    }
+    const runningIds = Array.from(running).sort();
+    return { sessionCount: removedIds.length, removedIds, archivedCount, runningCount: runningIds.length, runningIds,
+      activeIds, signature };
   }
 
   /** The session as it is now, without its entries. The thread kept here stays as it is. */
@@ -4731,6 +4847,7 @@ export class LiveSessions {
   reset(): void {
     this.pending.clear();
     this.summaries.clear();
+    this.removalParents.clear();
     this.setupFailures.clear();
     this.summaryCache.clear();
     this.threads.clear();
@@ -5032,6 +5149,7 @@ export class LiveSessions {
         const evRev = optionalNumber(event.rev);
         this.advanceSessionListRev(evRev);
         this.applyListEvent(this.summaries, event);
+        this.removalParents.delete(event.type === 'session.removed' ? text(event.sessionId) : text(object(event.summary).id));
         for (const pending of this.pending.values()) {
           if (pending.request.method === 'sessions.list') pending.listEvents.push(event);
           if (event.type === 'session.removed' && pending.request.params?.sessionId === event.sessionId) pending.removed = true;
@@ -5232,14 +5350,15 @@ export class LiveSessions {
         const origin = optionalObject(entry?.origin);
         const name = text(entry?.name);
         const description = text(entry?.description);
+        const inputHint = text(entry?.inputHint) || undefined;
         if (!name || /[\s/:#]/.test(name)) continue;
         if (origin?.kind === 'user') {
-          fileCommands.push({ name, description, qualifier: 'user' });
+          fileCommands.push({ name, description, inputHint, qualifier: 'user' });
         } else if (origin?.kind === 'plugin') {
           const pluginId = text(origin.id);
           const qualifier = text(origin.name);
           if (pluginId && qualifier && !/[\s/:#]/.test(pluginId + qualifier)) {
-            fileCommands.push({ name, description, qualifier, pluginId });
+            fileCommands.push({ name, description, inputHint, qualifier, pluginId });
           }
         }
       }
@@ -5474,7 +5593,7 @@ export class LiveSessions {
       return { pluginMentions: parsePluginMentionSearch(result) };
     }
     if (request.method === 'browser.tabs') {
-      return { browserTabs: parseSessionBrowserTabs(result) };
+      return { browserTabs: parseBrowserTabsRpcResult(result) };
     }
     if (request.method === 'agents.draftReport') {
       const raw = optionalObject(result);
@@ -5945,6 +6064,7 @@ export class LiveSessions {
         if (syncEpochUnchanged) this.advanceSessionListRev(evRev);
       }
       this.summaries = summaries;
+      this.removalParents.clear();
       this.latestListId = request.id;
       const lists = this.partitionedLists();
       const sessionListRemovedIds = !Array.isArray(result) && !object(result).full
@@ -6942,7 +7062,8 @@ function buildMappedThread(
       error: text(optionalObject(raw.session.error)?.message) || undefined,
       commands: array(raw.session.commands ?? []).map((value: unknown): SessionCommand => {
         const command = object(value);
-        return { name: text(command.name), description: text(command.description) };
+        return { name: text(command.name), description: text(command.description),
+          inputHint: text(command.inputHint) || undefined };
       }) };
 }
 

@@ -235,7 +235,7 @@ test('a plugin batch verifies once and cannot authorize another computer or conn
   const { store, sent, prompts, client } = await connected();
   const verified = await store.verifyPluginBatch(['h1']);
   assert.equal(verified('other'), false);
-  await store.installInspectedPlugin('h1', 'plan', () => verified('h1'));
+  await store.installInspectedPlugin('h1', 'plan', () => true, verified);
   const plugin = { id: 'p', availableUpdate: { revision: 'v2' } };
   store.hostPluginsByHost.h1 = [plugin];
   await store.applyHostPluginUpdate('h1', plugin, undefined, verified);

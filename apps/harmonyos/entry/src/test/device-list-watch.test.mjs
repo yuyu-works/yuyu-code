@@ -220,6 +220,7 @@ async function deviceList(t, devices = [], sessions = [other, mine], pageName = 
     listTerminalsFull: async () => [], hostById: () => ({}), findSession: id => sessions.find(s => s.id === id),
     listAllowedDevices: async () => ['phone'], forgetAllowedDevice: async (...args) => calls.push(['forget',...args]),
     hostOnline: () => true, isHostConnected: () => true, desktopReachable: () => true,
+    refreshBrowserTabs: async () => [], browserTabsForSession: () => [],
     retainDeviceListWatch: (host, token) => calls.push(['retain',host,token]),
     releaseDeviceListWatch: (host, token) => calls.push(['release',host,token]),
     onHostEvent: fn => { store.event = fn; return () => { store.event = null; }; },
@@ -229,6 +230,7 @@ async function deviceList(t, devices = [], sessions = [other, mine], pageName = 
   const { deviceDisconnectLabel, formatLiveCopy } = load('components/LiveSurfaceParts.ets', kit);
   const parts = {
     deviceDisconnectLabel, formatLiveCopy,
+    ListScroller: class { scrollToIndex() {} },
     ...kit, ...load('theme/TerminalDevicesStrings.ets'), deviceOpenMatches, parseMobileDeviceWireEvent, parseTerminalWireEvent: () => null,
     ...await import('../main/ets/yuyu/YuyuDeviceText.ts'),
     ...await import('../main/ets/yuyu/YuyuProjectToolsText.ts'),

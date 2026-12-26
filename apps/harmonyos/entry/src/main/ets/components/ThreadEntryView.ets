@@ -1109,6 +1109,7 @@ export struct StoreThreadEntryView {
         });
       } else if (this.row.entries[0].kind === 'task_delivery' && this.row.entries[0].taskDelivery !== undefined) {
         TaskDeliveryBlock({
+          store: this.store,
           entry: this.row.entries[0].taskDelivery,
           hostId: this.hostId,
           palette: this.entryPalette(),

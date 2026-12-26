@@ -1144,7 +1144,7 @@ export struct MarketplaceAddFolderSheet {
         if (!current() || this.pluginPlan?.token !== tok || this.folderPlanBlocked()) return;
         this.pluginPlan = null;
         try {
-          await this.store.installInspectedPlugin(host, tok, verified ? current : undefined);
+          await this.store.installInspectedPlugin(host, tok, current, verified);
         } catch (err) {
           if (current()) void this.store.discardInspectedPlugin(host, tok).catch((): void => {});
           throw err instanceof Error ? err : new Error(String(err));

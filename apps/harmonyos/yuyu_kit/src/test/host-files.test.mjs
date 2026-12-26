@@ -333,7 +333,8 @@ test('downloads discard short, empty, failed, changed or stale streams before ex
     assert.equal(ok, mode === 'ok' || mode === 'zero', mode);
     assert.equal(discarded, !ok, mode);
     if (mode === 'ok') assert.deepEqual(parts, [3, 2]);
-    if (!ok && mode !== 'stale') assert.equal(f.state.error, 'incomplete', mode);
+    const reasons = { failed: 'offline', size: 'fileChanged', short: 'localWrite', disk: 'localWrite' };
+    if (!ok && mode !== 'stale') assert.equal(f.state.error, reasons[mode] ?? 'incomplete', mode);
   }
 });
 

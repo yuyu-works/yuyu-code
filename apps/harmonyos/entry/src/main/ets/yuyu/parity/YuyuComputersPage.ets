@@ -83,6 +83,8 @@ export struct YuyuComputersPage {
   @StorageProp(OWN_RELAY_COMPUTERS_KEY) own: OwnRelayComputersState = emptyOwnRelayComputers();
   @StorageProp(RELAY_REGION_STATE_KEY) regions: RelayRegionSnapshot = emptyRelaySnapshot();
   @StorageProp(TEAM_STATE_KEY) teams: TeamDeskState | null = null;
+  @State private refreshing: boolean = false;
+  private pulling: boolean = false;
   @State private drawerOpen: boolean = false;
   @State private pulledUp: boolean = false;
   @State private menuOpen: boolean = false;
@@ -90,7 +92,7 @@ export struct YuyuComputersPage {
   private menuHost: string = '';
 
   onChoose: (id: string) => void = () => {};
-  onOpen: (link: ComputersLink) => void = () => {};
+  onOpen: (link: ComputersLink) => Promise<void> = async () => {};
   onHost: (id: string, action: ComputerAction) => void = () => {};
   onAgent: (id: string, agentId: string) => void = () => {};
   onRequestRemove: (id: string) => void = () => {};
@@ -397,7 +399,7 @@ export struct YuyuComputersPage {
     const lines = d.account.map(row => this.discovered(row));
     if (d.state === 'reading') lines.push({ title: w.looking, icon: 'search' });
     if (d.state === 'failed') lines.push({ title: w.failed, icon: 'refresh', note: s.retry,
-      tap: (): void => this.onOpen('refresh') });
+      tap: (): void => void this.onOpen('refresh') });
     if (this.adding && d.state === 'empty') lines.push({ title: w.accountEmpty, icon: 'computer' });
     if (d.group.length > 1) {
       const owner = this.owner();
@@ -414,7 +416,7 @@ export struct YuyuComputersPage {
     if (this.own.status === 'keyRefused' || this.own.status === 'unsupported' || this.own.status === 'unreachable') {
       own.push({ icon: 'relay', title: this.own.status === 'keyRefused' ? s.ownDiscKeyRefused :
         this.own.status === 'unsupported' ? s.ownDiscUnsupported : s.ownDiscUnreachable,
-        tap: (): void => this.onOpen('ownRelay') });
+        tap: (): void => void this.onOpen('ownRelay') });
     }
     if (own.length) cards.push({ title: s.ownDiscSectionTitle, lines: own });
   }
@@ -634,7 +636,7 @@ export struct YuyuComputersPage {
       TitlePill({ title: hostAdminStrings(this.strings.language).add, icon: 'plus', palette: this.palette,
         isDark: this.isDark, textSizeIndex: this.store.textSizeIndex })
         .constraintSize({ minHeight: BarSize.button }).accessibilityText(this.strings.addComputer)
-        .accessibilityRole(AccessibilityRoleType.BUTTON).onClick((): void => this.onOpen('add'));
+        .accessibilityRole(AccessibilityRoleType.BUTTON).onClick((): void => void this.onOpen('add'));
     }.onSizeChange((_: SizeOptions, size: SizeOptions): void => { this.actionsWidth = Number(size.width); });
   }
 
@@ -643,7 +645,7 @@ export struct YuyuComputersPage {
     Row({ space: BarSize.gap }) {
       if (this.adding) {
         GlassButton({ icon: 'back', label: this.strings.back, palette: this.palette, isDark: this.isDark,
-          onTap: (): void => this.onOpen('back') });
+          onTap: (): void => void this.onOpen('back') });
       } else if (TEAM_INSTANCES) {
         GlassButton({ icon: 'users', label: yuyuInstanceCopy(this.strings.language).teamsGroupTitle,
           palette: this.palette, isDark: this.isDark, onTap: (): void => { this.drawerOpen = true; } });
@@ -701,22 +703,44 @@ export struct YuyuComputersPage {
     }.width('100%').layoutWeight(1).align(Alignment.Top);
   }
 
+  private async pullToRefresh(): Promise<void> {
+    if (this.pulling) return;
+    this.pulling = true;
+    try {
+      if (this.adding) await this.onOpen('refresh');
+    } finally {
+      this.pulling = false;
+      this.refreshing = false;
+    }
+  }
+
+  @Builder
+  private ComputerList() {
+    Scroll() {
+      Column({ space: BarSize.edge }) {
+        this.Head();
+        ForEach(this.cards(), (card: Card) => {
+          this.Group(card);
+        }, (card: Card, index: number): string => JSON.stringify([this.actionEpoch, index, card]));
+        GlassButton({ icon: 'refresh', label: this.strings.acctRefresh, palette: this.palette,
+          isDark: this.isDark, onTap: (): void => void this.onOpen('refresh') });
+      }
+      .constraintSize({ maxWidth: 760 }).width('100%').alignItems(HorizontalAlign.Start).padding(BarSize.edge);
+    }
+    .width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Auto)
+    .accessibilityLevel(this.drawerOpen || this.menuOpen ? 'no-hide-descendants' : 'auto');
+  }
+
   build() {
     if (IOS_PARITY_UI) {
       Stack({ alignContent: Alignment.TopStart }) {
-        Scroll() {
-          Column({ space: BarSize.edge }) {
-            this.Head();
-            ForEach(this.cards(), (card: Card) => {
-              this.Group(card);
-            }, (card: Card, index: number): string => JSON.stringify([this.actionEpoch, index, card]));
-            GlassButton({ icon: 'refresh', label: this.strings.acctRefresh, palette: this.palette,
-              isDark: this.isDark, onTap: (): void => this.onOpen('refresh') });
-          }
-          .constraintSize({ maxWidth: 760 }).width('100%').alignItems(HorizontalAlign.Start).padding(BarSize.edge);
+        if (this.adding) {
+          Refresh({ refreshing: $$this.refreshing }) {
+            this.ComputerList();
+          }.width('100%').height('100%').onRefreshing((): void => { void this.pullToRefresh(); });
+        } else {
+          this.ComputerList();
         }
-        .width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Auto)
-        .accessibilityLevel(this.drawerOpen || this.menuOpen ? 'no-hide-descendants' : 'auto');
         if (TEAM_INSTANCES) {
           Drawer({ open: this.drawerOpen, side: 'left', palette: this.palette, isDark: this.isDark,
             closeLabel: partsWords(this.strings.language).closeDrawer, reduceMotion: this.store.reduceMotion,
