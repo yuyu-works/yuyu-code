@@ -883,7 +883,8 @@ export struct SshServersPage {
         .placeholderColor(this.palette.faint)
         .backgroundColor(this.palette.subtle)
         .borderRadius(10)
-        .onChange((v: string) => { this.credLabel = v; })
+        .enabled(!this.savingCred)
+        .onChange((v: string) => { if (!this.savingCred) this.credLabel = v; })
 
       Row({ space: 8 }) {
         ForEach(SSH_AUTH_TYPES, (t: SshAuthType) => {
@@ -899,7 +900,7 @@ export struct SshServersPage {
             .fontColor(this.credAuthType === t ? '#FFFFFF' : this.palette.ink)
             .backgroundColor(this.credAuthType === t ? this.palette.control : this.palette.subtle)
             .onClick(() => {
-              if (this.credAuthType !== t) {
+              if (!this.savingCred && this.credAuthType !== t) {
                 this.credSecret = '';
                 this.credPassphrase = '';
                 this.credAuthType = t;
@@ -920,7 +921,7 @@ export struct SshServersPage {
               .fontSize(scaledFont(12.5, this.textScaleIndex))
               .fontColor(this.credAgentProvider === p ? '#FFFFFF' : this.palette.ink)
               .backgroundColor(this.credAgentProvider === p ? this.palette.control : this.palette.subtle)
-              .onClick(() => { this.credAgentProvider = p; })
+              .onClick(() => { if (!this.savingCred) this.credAgentProvider = p; })
           }, (p: SshAgentProvider) => p)
         }
         .width('100%')
@@ -937,7 +938,8 @@ export struct SshServersPage {
             .placeholderColor(this.palette.faint)
             .backgroundColor(this.palette.subtle)
             .borderRadius(10)
-            .onChange((v: string) => { this.credSecret = v; })
+            .enabled(!this.savingCred)
+            .onChange((v: string) => { if (!this.savingCred) this.credSecret = v; })
 
           TextInput({
             text: this.credPassphrase,
@@ -950,7 +952,8 @@ export struct SshServersPage {
             .placeholderColor(this.palette.faint)
             .backgroundColor(this.palette.subtle)
             .borderRadius(10)
-            .onChange((v: string) => { this.credPassphrase = v; })
+            .enabled(!this.savingCred)
+            .onChange((v: string) => { if (!this.savingCred) this.credPassphrase = v; })
         } else {
           TextInput({
             text: this.credSecret,
@@ -963,7 +966,8 @@ export struct SshServersPage {
             .placeholderColor(this.palette.faint)
             .backgroundColor(this.palette.subtle)
             .borderRadius(10)
-            .onChange((v: string) => { this.credSecret = v; })
+            .enabled(!this.savingCred)
+            .onChange((v: string) => { if (!this.savingCred) this.credSecret = v; })
         }
 
         if (this.editingCredId.length > 0) {
@@ -992,6 +996,7 @@ export struct SshServersPage {
       .enabled(this.credLabel.trim().length > 0 && this.canSave())
       .onClick(() => { void this.saveCredential(); })
     }
+    .enabled(!this.savingCred)
     .width('100%')
     .padding({ left: 20, right: 20, top: 20, bottom: Math.max(24, this.bottomInset + 16) })
     .backgroundColor(this.palette.card)
@@ -1459,7 +1464,8 @@ export struct SshServersPage {
             .fontColor(this.palette.ink)
             .backgroundColor(this.palette.subtle)
             .borderRadius(10)
-            .onChange((v: string) => { this.srvAlias = v; })
+            .enabled(!this.savingServer)
+            .onChange((v: string) => { if (!this.savingServer) this.srvAlias = v; })
 
           Row({ space: 8 }) {
             Column({ space: 4 }) {
@@ -1473,7 +1479,8 @@ export struct SshServersPage {
                 .fontColor(this.palette.ink)
                 .backgroundColor(this.palette.subtle)
                 .borderRadius(10)
-                .onChange((v: string) => { this.srvHost = v; })
+                .enabled(!this.savingServer)
+                .onChange((v: string) => { if (!this.savingServer) this.srvHost = v; })
             }
             .alignItems(HorizontalAlign.Start)
             .layoutWeight(3)
@@ -1490,7 +1497,8 @@ export struct SshServersPage {
                 .fontColor(this.palette.ink)
                 .backgroundColor(this.palette.subtle)
                 .borderRadius(10)
-                .onChange((v: string) => { this.srvPort = v; })
+                .enabled(!this.savingServer)
+                .onChange((v: string) => { if (!this.savingServer) this.srvPort = v; })
             }
             .alignItems(HorizontalAlign.Start)
             .layoutWeight(1)
@@ -1508,16 +1516,19 @@ export struct SshServersPage {
             .fontColor(this.palette.ink)
             .backgroundColor(this.palette.subtle)
             .borderRadius(10)
-            .onChange((v: string) => { this.srvUsername = v; })
+            .enabled(!this.savingServer)
+            .onChange((v: string) => { if (!this.savingServer) this.srvUsername = v; })
 
           TextInput({ text: this.srvGroup, placeholder: providersThemesStrings(this.lang).sshGroupLabel })
             .height(40).fontSize(scaledFont(14, this.textScaleIndex)).fontColor(this.palette.ink)
             .backgroundColor(this.palette.subtle).borderRadius(10)
-            .onChange((v: string) => { this.srvGroup = v; })
+            .enabled(!this.savingServer)
+            .onChange((v: string) => { if (!this.savingServer) this.srvGroup = v; })
           TextInput({ text: this.srvNote, placeholder: providersThemesStrings(this.lang).sshNoteLabel })
             .height(40).fontSize(scaledFont(14, this.textScaleIndex)).fontColor(this.palette.ink)
             .backgroundColor(this.palette.subtle).borderRadius(10)
-            .onChange((v: string) => { this.srvNote = v; })
+            .enabled(!this.savingServer)
+            .onChange((v: string) => { if (!this.savingServer) this.srvNote = v; })
 
           Text(providersThemesStrings(this.lang).sshTierLabel)
             .fontSize(scaledFont(12, this.textScaleIndex))
@@ -1531,7 +1542,7 @@ export struct SshServersPage {
               .fontSize(scaledFont(13.5, this.textScaleIndex))
               .fontColor(this.srvTier === 'standard' ? '#FFFFFF' : this.palette.ink)
               .backgroundColor(this.srvTier === 'standard' ? this.palette.control : this.palette.subtle)
-              .onClick(() => { this.srvTier = 'standard'; })
+              .onClick(() => { if (!this.savingServer) this.srvTier = 'standard'; })
             Button(providersThemesStrings(this.lang).sshTierProduction)
               .layoutWeight(1)
               .height(36)
@@ -1539,7 +1550,7 @@ export struct SshServersPage {
               .fontSize(scaledFont(13.5, this.textScaleIndex))
               .fontColor(this.srvTier === 'production' ? '#FFFFFF' : this.palette.danger)
               .backgroundColor(this.srvTier === 'production' ? this.palette.danger : this.palette.dangerTint)
-              .onClick(() => { this.srvTier = 'production'; })
+              .onClick(() => { if (!this.savingServer) this.srvTier = 'production'; })
           }
           .width('100%')
 
@@ -1556,7 +1567,7 @@ export struct SshServersPage {
               .fontSize(scaledFont(12.5, this.textScaleIndex))
               .fontColor(this.srvCredentialId.length === 0 ? '#FFFFFF' : this.palette.ink)
               .backgroundColor(this.srvCredentialId.length === 0 ? this.palette.control : this.palette.subtle)
-              .onClick(() => { this.srvCredentialId = ''; })
+              .onClick(() => { if (!this.savingServer) this.srvCredentialId = ''; })
 
             ForEach(this.activeCredentials(), (c: SshCredentialMeta) => {
               Button(c.label)
@@ -1567,7 +1578,7 @@ export struct SshServersPage {
                 .fontSize(scaledFont(12.5, this.textScaleIndex))
                 .fontColor(this.srvCredentialId === c.id ? '#FFFFFF' : this.palette.ink)
                 .backgroundColor(this.srvCredentialId === c.id ? this.palette.control : this.palette.subtle)
-                .onClick(() => { this.srvCredentialId = c.id; })
+                .onClick(() => { if (!this.savingServer) this.srvCredentialId = c.id; })
             }, (c: SshCredentialMeta) => `${c.id}:${c.label}`)
           }
           .width('100%')
@@ -1670,9 +1681,10 @@ export struct SshServersPage {
             .fontSize(scaledFont(15, this.textScaleIndex))
             .fontColor(this.palette.danger)
             .backgroundColor(this.palette.dangerTint)
-            .onClick(() => { this.deleteServerConfirmOpen = true; })
+            .onClick(() => { if (!this.savingServer) this.deleteServerConfirmOpen = true; })
         }
       }
+      .enabled(!this.savingServer)
       .padding({ left: 16, right: 16, top: 6, bottom: Math.max(28, this.bottomInset + 20) })
     }
     .layoutWeight(1)
