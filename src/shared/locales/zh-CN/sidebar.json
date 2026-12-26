@@ -904,6 +904,8 @@
     "estimateHours_other": "按 {{count}} 小时估算"
   },
   "subscription": {
+    "reconnect": "请先重连这台电脑，再打开提醒。",
+    "unavailable": "无法确认这个账号，请到「套餐额度」查看订阅。",
     "account": "这个智能体",
     "stopped": "{{name}}的订阅停了",
     "reason": "没续费，或者扣款没成",

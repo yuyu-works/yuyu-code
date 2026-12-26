@@ -2,7 +2,6 @@ import { ArrowRight01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SubscriptionReminder } from '@shared/subscription-reminders'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
-import { openHostSettingsItem } from '@renderer/features/settings/host-sections'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { NoticeCard } from '@renderer/features/updates/update-notice'
 import { monthDay } from '@renderer/lib/format'
@@ -10,6 +9,7 @@ import { dismissSubscriptions } from '@renderer/stores/subscription-notices'
 import { setUsageHostFilter, setUsageView } from '@renderer/stores/usage'
 import { openUsage, THIS_COMPUTER } from '@renderer/stores/view'
 import { subscriptionLabel } from './notices'
+import { openSubscriptionAccount } from './open-subscription-account'
 
 const calendarDate = (day: string) => monthDay(Date.parse(`${day}T12:00:00`))
 
@@ -45,7 +45,7 @@ export function SubscriptionNoticeCard({ items }: { items: readonly Subscription
   }
   const subtitle = detail()
   const onOpen = () => {
-    if (single) return openHostSettingsItem(first.hostId, 'agents', first.agentId)
+    if (single) return void openSubscriptionAccount(first)
     const sameHost = items.every((item) => item.hostId === first.hostId)
     setUsageHostFilter(sameHost ? (first.hostId ?? THIS_COMPUTER) : null)
     setUsageView('quota')

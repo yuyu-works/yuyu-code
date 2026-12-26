@@ -54,6 +54,8 @@
     "alerts": {
       "subscriptionStopped": "{{name}}的订阅停了，现在开不了新会话",
       "subscriptionAction": "查看账号",
+      "subscriptionNumbered": "{{name}}（{{number}}）",
+      "subscriptionActionNumbered": "查看账号 {{number}}",
       "subscriptionAgent": "这个智能体",
       "signInOne": "{{name}} 登录已过期，需要重新登录",
       "signInMany": "{{count}} 个 Agent 登录已过期，需要重新登录",

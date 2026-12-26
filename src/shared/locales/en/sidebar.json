@@ -1007,6 +1007,8 @@
     "estimateHours_other": "estimated {{count}}-hour cache"
   },
   "subscription": {
+    "reconnect": "Reconnect this computer, then open the reminder again.",
+    "unavailable": "Couldn’t verify this account. Check the subscription in Plan limits.",
     "account": "This agent",
     "stopped": "{{name}}’s subscription stopped",
     "reason": "The plan ended or a payment failed",

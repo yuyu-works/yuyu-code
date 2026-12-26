@@ -15,10 +15,8 @@ import { isUpdateSkipped } from '@shared/updates'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/ui/button'
 import { toast } from '@renderer/components/ui/toast'
-import {
-  openComputerSettings,
-  openHostSettingsItem,
-} from '@renderer/features/settings/host-sections'
+import { openComputerSettings } from '@renderer/features/settings/host-sections'
+import { openSubscriptionAccount } from '@renderer/features/sidebar/open-subscription-account'
 import { planResetShort } from '@renderer/features/sidebar/plan-usage'
 import { errorMessage, routineHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
@@ -180,16 +178,23 @@ export function OverviewAlertStrip({ hostFilter }: { hostFilter: string | null }
       })
     }
 
-    for (const item of subscriptions) {
-      if (item.kind !== 'stopped') continue
+    const beforeStops = list.length
+    const stops = subscriptions.filter((item) => item.kind === 'stopped')
+    const names = stops.map((item) => item.name ?? t('workbench.alerts.subscriptionAgent'))
+    for (const [index, item] of stops.entries()) {
+      const name = names[index]!
+      const duplicate = names.indexOf(name) !== names.lastIndexOf(name)
+      const number = index + 1
       list.push({
-        id: `subscription:${item.keys[0]}`,
+        id: `subscription:${item.targetKey}`,
         tone: 'danger',
         text: t('workbench.alerts.subscriptionStopped', {
-          name: item.name ?? t('workbench.alerts.subscriptionAgent'),
+          name: duplicate ? t('workbench.alerts.subscriptionNumbered', { name, number }) : name,
         }),
-        actionLabel: t('workbench.alerts.subscriptionAction'),
-        onAction: () => openHostSettingsItem(item.hostId, 'agents', item.agentId),
+        actionLabel: duplicate
+          ? t('workbench.alerts.subscriptionActionNumbered', { number })
+          : t('workbench.alerts.subscriptionAction'),
+        onAction: () => void openSubscriptionAccount(item),
         subscription: item,
       })
     }
@@ -225,7 +230,8 @@ export function OverviewAlertStrip({ hostFilter }: { hostFilter: string | null }
 
     if (offlineHostsWithWork.length > 0) {
       const ids = offlineHostsWithWork.map((h) => h.id).join(',')
-      list.push({
+      // Keep the usual sign-in order when no subscription stop is competing for a slot.
+      list.splice(stops.length ? beforeStops : list.length, 0, {
         id: `host-offline:${ids}`,
         tone: 'warning',
         text:

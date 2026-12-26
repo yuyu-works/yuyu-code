@@ -53,7 +53,9 @@ function useActiveNotices(overviewHosts?: readonly (string | null)[]): Subscript
   const dismissed = useDismissed((s) => s.keys)
   const today = useClock(localDay)
   return useMemo(() => {
-    const hosts = ids.map((hostId) => {
+    // The sidebar and Overview can show disjoint hosts. Resolve accounts and link their
+    // refusals against the same full snapshot before selecting a target in each view.
+    const hosts = [null, ...Object.keys(agents.hostsLoaded)].map((hostId) => {
       const ready = hostId === null ? agents.loaded : agents.hostsLoaded[hostId]
       const list = ready ? agentsOn(agents, hostId) : null
       return {
@@ -61,7 +63,7 @@ function useActiveNotices(overviewHosts?: readonly (string | null)[]): Subscript
         agents: list ? withOfficialDisabledAgents(listedAgents(list), providers, hostId) : [],
       }
     })
-    return subscriptionReminders(hosts, today, dismissed)
+    return subscriptionReminders(hosts, today, dismissed, ids)
   }, [ids, agents, providers, today, dismissed])
 }
 

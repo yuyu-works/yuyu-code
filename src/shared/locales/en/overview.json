@@ -60,6 +60,8 @@
     "alerts": {
       "subscriptionStopped": "{{name}}’s subscription stopped. You can’t start new sessions.",
       "subscriptionAction": "View account",
+      "subscriptionNumbered": "{{name}} ({{number}})",
+      "subscriptionActionNumbered": "View account {{number}}",
       "subscriptionAgent": "This agent",
       "signInOne": "{{name}} needs you to sign in again",
       "signInMany": "{{count}} agents need you to sign in again",
