@@ -496,7 +496,7 @@ export class OutsideTurns {
       if (stays !== mark.applied)
         this.keep(live, stays === own ? null : { ...mark, applied: stays })
     }
-    if (taken && mode === plan.mode && stays === mode) {
+    if (taken && mode === plan.mode) {
       turn.set = true
       return null
     }

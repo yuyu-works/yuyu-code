@@ -41143,8 +41143,6 @@ export class SessionManager {
       beforePrompt?: true
       /** The owner picked it, for what they write themselves. */
       byOwner?: true
-      /** Whether it still is to be set once what came before it is over. */
-      due?: () => boolean
     },
   ): Promise<void> {
     this.assertRegistered(sessionId)
@@ -41158,7 +41156,6 @@ export class SessionManager {
       }
     }
     return this.serializeConfig(sessionId, async () => {
-      if (opts.due && !opts.due()) return
       this.assertRegistered(sessionId)
       let live = await this.revive(sessionId)
       if (live.detaching) {
@@ -46056,7 +46053,6 @@ export class SessionManager {
       remember: false,
       fromBotLevel: true,
       beforePrompt: true,
-      due,
     })
       .then(() => {
         if (due() && this.outsideTurns.isBack(live, restore)) forget()
