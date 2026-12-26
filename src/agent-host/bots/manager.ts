@@ -4287,6 +4287,11 @@ export class BotManager {
     this.memoryProposals.drop(sessionId, entryId)
   }
 
+  /** Only the local session index can confirm that a proposal's source has gone. */
+  pruneMemoryProposals(gone: (sessionId: string) => boolean): void {
+    this.memoryProposals.removeWhere(({ sessionId }) => gone(sessionId))
+  }
+
   async answerMemoryProposal(
     botId: string,
     sessionId: string,
@@ -10130,6 +10135,7 @@ export class BotManager {
       this.chatUnreadArmed.delete(sessionId)
       await this.moveChatCardsToMain(botId, sessionId)
       await this.channelReplies.dropChat(botId, sessionId)
+      this.memoryProposals.drop(sessionId)
       this.retiringMainSessions.add(sessionId)
       try {
         await this.deps.sessions.deleteSession(sessionId).catch(() => {})
@@ -17854,6 +17860,7 @@ export class BotManager {
   /** Settles active requests as failed if a local work session disappears mid-run, and drops already-ended records. */
   async onLocalSessionRemoved(sessionId: string): Promise<void> {
     if (!this.loaded || this.disposed) return
+    this.memoryProposals.drop(sessionId)
     const affected = [...this.requests.values()].filter(
       (r) =>
         r.targetHostId === null &&

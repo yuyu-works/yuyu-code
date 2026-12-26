@@ -467,6 +467,9 @@ describe('bot-memory-access (#6843)', () => {
       }
       expect(answer).not.toHaveBeenCalled()
       expect(folds.interceptAllow).not.toHaveBeenCalled()
+      await guardBotMemoryMutation(access, answer, { proposal: {}, decision: 'skip', folds })
+      expect(answer).toHaveBeenCalledOnce()
+      answer.mockClear()
 
       const proposal = { ...complete, body: 'one\ntwo' }
       await guardBotMemoryMutation(access, answer, { proposal, ...remember })

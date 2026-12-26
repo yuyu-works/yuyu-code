@@ -817,7 +817,9 @@ test('Item 10 & 18 (memory): Bot memory views open original request instead of o
   assert.deepEqual(answers[1], ['h', 'b', 's', 'e', true, 'v1']);
   for (current of [proposal, { ...proposal, body: 'Partial', bodyIncomplete: true },
     { ...proposal, body: 'Legacy', digest: undefined }, { ...proposal, action: 'update', body: 'Unknown' }]) {
-    assert.ok(!controls(view).some(c => ['Remember', 'Don’t'].includes(c.label)));
+    assert.ok(!controls(view).some(c => c.label === 'Remember'));
+    await press(view, 'Don’t');
+    assert.equal(answers.pop()[3], 'e');
     await press(view, 'Open session');
   }
   assert.deepEqual(opened, Array(4).fill(['h/s', 'e']));

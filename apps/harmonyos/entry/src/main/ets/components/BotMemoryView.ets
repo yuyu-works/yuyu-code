@@ -1033,24 +1033,26 @@ export struct BotMemoryView {
                     textSizeIndex: this.store.textSizeIndex,
                     onOpenChange: (open: boolean): void => this.openBody(prop, open),
                   });
-                  Row({ space: 8 }) {
-                    Button({ type: ButtonType.Normal }) {
-                      Row({ space: 5 }) {
-                        if (this.isProposalSpinning(prop.id, 'deny')) {
-                          TurnDots({ phase: 'chase', color: this.palette.ink2, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
-                        }
-                        Text(botV2Strings(this.lang).dontAction)
-                          .fontSize(scaledFont(13, this.store.textSizeIndex))
-                          .fontColor(this.palette.ink2);
+                }
+                Row({ space: 8 }) {
+                  Button({ type: ButtonType.Normal }) {
+                    Row({ space: 5 }) {
+                      if (this.isProposalSpinning(prop.id, 'deny')) {
+                        TurnDots({ phase: 'chase', color: this.palette.ink2, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
                       }
+                      Text(botV2Strings(this.lang).dontAction)
+                        .fontSize(scaledFont(13, this.store.textSizeIndex))
+                        .fontColor(this.palette.ink2);
                     }
-                      .layoutWeight(1)
-                      .height(36)
-                      .backgroundColor(this.palette.subtle)
-                      .borderRadius(10)
-                      .enabled(this.hostOnline() && !this.isProposalBusy(prop.id))
-                      .onClick((): void => { void this.answerProposal(prop, false); });
+                  }
+                    .layoutWeight(1)
+                    .height(36)
+                    .backgroundColor(this.palette.subtle)
+                    .borderRadius(10)
+                    .enabled(this.hostOnline() && !this.isProposalBusy(prop.id))
+                    .onClick((): void => { void this.answerProposal(prop, false); });
 
+                  if (this.hasBody(prop) && this.canWriteBotMemory()) {
                     Button(botV2Strings(this.lang).rememberAction, { type: ButtonType.Normal })
                       .layoutWeight(1)
                       .height(36)
@@ -1059,22 +1061,22 @@ export struct BotMemoryView {
                       .fontColor(this.palette.primaryInk)
                       .backgroundColor(this.palette.primaryBg)
                       .borderRadius(10)
-                      .enabled(this.canWriteBotMemory() && !this.isProposalBusy(prop.id))
+                      .enabled(!this.isProposalBusy(prop.id))
                       .onClick((): void => { void this.answerProposal(prop, true); });
+                  } else {
+                    Button(botStrings(this.lang).openSession, { type: ButtonType.Normal })
+                      .layoutWeight(1)
+                      .height(36)
+                      .fontSize(scaledFont(13, this.store.textSizeIndex))
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette.primaryInk)
+                      .backgroundColor(this.palette.primaryBg)
+                      .borderRadius(10)
+                      .enabled(prop.sessionId.length > 0)
+                      .onClick((): void => { this.onOpenSession(`${this.hostId}/${prop.sessionId}`, prop.entryId); });
                   }
-                  .width('100%');
-                } else {
-                  Button(botStrings(this.lang).openSession, { type: ButtonType.Normal })
-                    .width('100%')
-                    .height(36)
-                    .fontSize(scaledFont(13, this.store.textSizeIndex))
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette.primaryInk)
-                    .backgroundColor(this.palette.primaryBg)
-                    .borderRadius(10)
-                    .enabled(prop.sessionId.length > 0)
-                    .onClick((): void => { this.onOpenSession(`${this.hostId}/${prop.sessionId}`, prop.entryId); });
                 }
+                .width('100%');
               }
               .width('100%')
               .padding(12)

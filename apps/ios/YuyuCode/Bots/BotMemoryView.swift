@@ -221,11 +221,16 @@ struct BotMemoryView: View {
             .id(proposal)
             .disabled(!online || busyProposalId != nil)
           } else {
-            Button("Open in session") {
-              host.session(proposal.sessionId).revealOnOpen = (proposal.entryId, Int.max)
-              app?.open(SessionRef(hostId: host.id, sessionId: proposal.sessionId))
+            HStack(spacing: 8) {
+              Button("Open in session") {
+                host.session(proposal.sessionId).revealOnOpen = (proposal.entryId, Int.max)
+                app?.open(SessionRef(hostId: host.id, sessionId: proposal.sessionId))
+              }
+              .buttonStyle(.primary(.small))
+              Button("Don’t") { answer(proposal, remember: false) }
+                .buttonStyle(.ghost(.small))
+                .disabled(!online || busyProposalId != nil)
             }
-            .buttonStyle(.primary(.small))
             .padding(.top, 5)
           }
         }
@@ -254,11 +259,12 @@ struct BotMemoryView: View {
             .foregroundStyle(Palette.ink3)
         }
         HStack(spacing: 8) {
-          Button("Remember") {
-            if !foldGate.revealIfFolded() && whole { answer(true) }
+          if canWrite {
+            Button("Remember") {
+              if !foldGate.revealIfFolded() && whole { answer(true) }
+            }
+            .buttonStyle(.primary(.small))
           }
-          .buttonStyle(.primary(.small))
-          .disabled(!canWrite)
           Button("Don’t") { answer(false) }.buttonStyle(.ghost(.small))
         }
         .padding(.top, 5)

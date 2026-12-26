@@ -1,3 +1,7 @@
+import { readFile, writeFile } from 'node:fs/promises'
+import path from 'node:path'
+import { botDefaultChat } from '@shared/bots'
+import { tempFolder } from '../testing/temp'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { MemoryAction } from '@shared/memory'
 import { startTestHost, type TestHost } from '../testing/harness'
@@ -8,8 +12,8 @@ afterEach(async () => running?.stop())
 const owner = { agentId: null, sessionId: null }
 const draft = (body: string) => ({ title: 'Schedule', description: 'Delivery day', body })
 
-async function setup() {
-  running = await startTestHost()
+async function setup(userDataPath?: string) {
+  running = await startTestHost({ userDataPath })
   const { host } = running
   const window = running.connect()
   const phone = running.connect({ id: 'phone', name: 'Phone' })
@@ -94,14 +98,70 @@ describe('reviewing Bot memories from a paired device', { timeout: 45000 }, () =
       owner,
     )
     const old = await propose('update', entry.id)
-    await host.memory.save(scope, entry.id, { ...draft('Saturday'), title: 'Revised' }, owner)
+    await host.memory.save(scope, entry.id, { ...draft('Saturday'), title: 'Original' }, owner)
     await expect(answer(old.entryId, old.digest)).rejects.toMatchObject({ code: 'invalid_params' })
     expect((await host.memory.get(scope, entry.id))?.body).toBe('Saturday')
     expect(old.targetTitle).toBe('Original')
     const [next] = await list()
-    expect(next.targetTitle).toBe('Revised')
+    expect(next.targetTitle).toBe('Original')
     expect(next.digest).not.toBe(old.digest)
     await answer(next.entryId, next.digest)
     expect((await host.memory.get(scope, entry.id))?.body).toBe('Friday')
+  })
+
+  it('keeps a missing update target available to skip only', async () => {
+    const { host, scope, propose, list, answer } = await setup()
+    const { entry } = await host.memory.save(scope, null, draft('Monday'), owner)
+    const old = await propose('update', entry.id)
+    await host.memory.remove(scope, entry.id, owner)
+    await expect(answer(old.entryId, old.digest)).rejects.toMatchObject({ code: 'invalid_params' })
+    const [missing] = await list()
+    expect(missing.targetTitle).toBeUndefined()
+    expect(missing.digest).toBeUndefined()
+    await answer(old.entryId, undefined, 'skip')
+    expect(await list()).toEqual([])
+  })
+
+  it.each(['gone', 'damaged', 'archived'])(
+    'checks the source on restart when it is %s',
+    async (state) => {
+      const dir = await tempFolder('bot-memory-')
+      const { sessionId, botId, propose } = await setup(dir)
+      const { entryId } = await propose()
+      await running.stop()
+      const file = path.join(dir, 'state', 'sessions.json')
+      const index = JSON.parse(await readFile(file, 'utf8')) as { sessions: { id: string }[] }
+      expect(index.sessions.some((item) => item.id === sessionId)).toBe(true)
+      const sessions = index.sessions.flatMap((item) => {
+        if (item.id !== sessionId) return [item]
+        if (state === 'gone') return []
+        return [{ ...item, ...(state === 'damaged' ? { agentId: 7 } : { archivedAt: Date.now() }) }]
+      })
+      await writeFile(file, JSON.stringify({ ...index, sessions }))
+      running = await startTestHost({ userDataPath: dir })
+      const pending = await running.connect().request('bots.memoryProposals', { botId })
+      expect(pending.map((item) => item.entryId)).toEqual(state === 'gone' ? [] : [entryId])
+    },
+  )
+
+  it('clears the proposals when the session is removed outside the Bot panel', async () => {
+    const { host, sessionId, propose, list } = await setup()
+    await propose()
+    await host.sessions.delete(sessionId)
+    expect(await list()).toEqual([])
+  })
+
+  it('removes proposals and notifies other devices after deleting the source chat', async () => {
+    const { window, phone, botId, propose, list } = await setup()
+    await propose()
+    phone.events.length = 0
+    const bot = await window.request('bots.get', { botId })
+    await window.request('bots.deleteChat', { botId, chatId: botDefaultChat(bot)!.id })
+    expect(await list()).toEqual([])
+    expect(
+      phone.events.some(
+        (e) => e.type === 'bot.memoryProposals' && e.botId === botId && !e.proposals.length,
+      ),
+    ).toBe(true)
   })
 })

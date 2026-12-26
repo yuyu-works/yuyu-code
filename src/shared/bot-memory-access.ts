@@ -210,7 +210,10 @@ export async function guardBotMemoryMutation<T>(
   }
   if (review) {
     const { proposal, decision, folds } = review
-    if (!reviewableBotMemoryBody(proposal) || folds.interceptAllow(decision === 'remember')) {
+    if (
+      decision === 'remember' &&
+      (!reviewableBotMemoryBody(proposal) || folds.interceptAllow(true))
+    ) {
       return { executed: false, hostId: access.homeHostId, reason: 'review_required' }
     }
   }

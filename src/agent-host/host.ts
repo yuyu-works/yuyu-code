@@ -5963,6 +5963,9 @@ export class AgentHost {
     // After sessions and plugins have loaded, so persisted handoff recovery can write back to
     // source threads and Bot channel plugins are already registered.
     await host.bots.load()
+    host.bots.pruneMemoryProposals(
+      (id) => !host.sessions.has(id) && !host.sessions.isUnreadable(id) && !host.mayBeDamaged(id),
+    )
     // After sessions have loaded, so persisted cross-host dispatch tracking can reconcile and report back.
     await host.dispatcher.load()
     // After the sessions, whose step sessions it messages when it resumes. Defer remote IPC until

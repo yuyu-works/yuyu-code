@@ -119,34 +119,32 @@ function ProposalContent({ bot, home, proposal, from, busy, canWrite, canSkip, d
           </>
         )}
         <div className="kbp-ask__acts">
-          {body ? (
-            <>
-              <Button
-                type="button"
-                size="xs"
-                disabled={busy || !canWrite}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter' && event.repeat) event.preventDefault()
-                }}
-                onClick={() => void decide(proposal, 'remember', folds)}
-              >
-                {t('memory.remember')}
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                disabled={busy || !canSkip}
-                onClick={() => void decide(proposal, 'skip', folds)}
-              >
-                {t('memory.skip')}
-              </Button>
-            </>
+          {body && canWrite ? (
+            <Button
+              type="button"
+              size="xs"
+              disabled={busy}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && event.repeat) event.preventDefault()
+              }}
+              onClick={() => void decide(proposal, 'remember', folds)}
+            >
+              {t('memory.remember')}
+            </Button>
           ) : (
             <Button type="button" size="xs" onClick={() => void open()}>
               {t('tasks.openSession')}
             </Button>
           )}
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            disabled={busy || !canSkip}
+            onClick={() => void decide(proposal, 'skip', folds)}
+          >
+            {t('memory.skip')}
+          </Button>
         </div>
       </div>
     </div>

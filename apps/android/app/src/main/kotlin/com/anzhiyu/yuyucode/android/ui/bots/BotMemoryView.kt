@@ -877,15 +877,8 @@ internal fun BotMemoryProposalCard(
                 )
             }
             val body = proposal.reviewBody
-            if (body == null) {
-                YuyuButton(
-                    text = YuyuStrings.t("Open in session"),
-                    style = YuyuButtonStyle.Primary,
-                    compact = true,
-                    onClick = onOpenSession,
-                )
-            } else {
-                val folds = remember(proposal) { RequestFolds() }
+            val folds = remember(proposal) { RequestFolds() }
+            if (body != null) {
                 key(proposal) {
                     RequestFoldsScope(folds) {
                         ExpandableRequestText(
@@ -902,18 +895,28 @@ internal fun BotMemoryProposalCard(
                     val size = BotV2Labels.formatBytes(body.toByteArray().size.toLong())
                     Text(YuyuStrings.tf("%lld lines · %@", lines, size), style = YuyuType.tag, color = colors.ink3)
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                YuyuButton(
+                    text = YuyuStrings.t("Skip"),
+                    style = YuyuButtonStyle.Subtle,
+                    compact = true,
+                    enabled = canSkip,
+                    modifier = Modifier.weight(1f),
+                    onClick = { onAnswer(false) },
+                )
+                if (body == null) {
                     YuyuButton(
-                        text = YuyuStrings.t("Skip"),
-                        style = YuyuButtonStyle.Subtle,
+                        text = YuyuStrings.t("Open in session"),
+                        style = YuyuButtonStyle.Primary,
                         compact = true,
-                        enabled = canSkip,
-                        modifier = Modifier.weight(1f),
-                        onClick = { onAnswer(false) },
+                        modifier = Modifier.weight(1.2f),
+                        onClick = onOpenSession,
                     )
+                } else if (canRemember || busy) {
                     YuyuButton(
                         text = if (busy) YuyuStrings.t("Saving…") else YuyuStrings.t("Remember"),
                         icon = YuyuIcon.Check,

@@ -116,9 +116,15 @@ export class BotMemoryProposals extends WatchedMap<string, StoredProposal[]> {
   }
 
   /** Forgets a proposal once it was answered, wherever that happened. */
-  drop(sessionId: string, entryId: string): void {
-    for (const [botId, list] of [...this.entries()]) {
-      const kept = list.filter((item) => item.sessionId !== sessionId || item.entryId !== entryId)
+  drop(sessionId: string, entryId?: string): void {
+    this.removeWhere(
+      (item) => item.sessionId === sessionId && (entryId === undefined || item.entryId === entryId),
+    )
+  }
+
+  removeWhere(matches: (item: StoredProposal) => boolean): void {
+    for (const [botId, list] of this) {
+      const kept = list.filter((item) => !matches(item))
       if (kept.length === list.length) continue
       if (kept.length > 0) this.set(botId, kept)
       else this.delete(botId)
