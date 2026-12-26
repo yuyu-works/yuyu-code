@@ -174,6 +174,14 @@ struct UsageTiles: View {
   @ViewBuilder private var summary: some View {
     Group {
       switch quota.summary {
+      case .attention(let stopped, let login, let soon):
+        let count = stopped + login + soon
+        HStack(spacing: 6) {
+          number("\(count)", color: stopped > 0 ? Palette.usageBad : Palette.usageWarn)
+          (count == 1
+            ? Text("account needs attention", tableName: "Yuyu")
+            : Text("accounts need attention", tableName: "Yuyu")).modifier(TileWords())
+        }
       case .none:
         Text("No plan accounts").font(Typography.scaled(15.5, relativeTo: .callout)).foregroundStyle(Palette.ink2)
       case .reading:
@@ -200,6 +208,8 @@ struct UsageTiles: View {
     .padding(.top, 8)
     Group {
       switch quota.summary {
+      case .attention(let stopped, let login, let soon):
+        Text("Ended \(stopped) · Sign in \(login) · Soon \(soon)", tableName: "Yuyu")
       case .none: Text("Sign in with a plan")
       case .reading, .unread: Text(verbatim: " ")
       case .used(_, let early, let next?) where early > 0:
@@ -235,8 +245,12 @@ struct UsageTiles: View {
       ForEach(rings) { ring in
         VStack(spacing: 2) {
           UsageRings(rings: ring.rings, mark: ring.agentId, showsRemaining: displayMode.showsRemaining)
+            .grayscale(ring.risk == .stopped || ring.risk == .login ? 1 : 0)
           Text(verbatim: percent(ring)).font(Typography.scaled(11, relativeTo: .caption2)).monospacedDigit()
-            .foregroundStyle(Palette.ink3).lineLimit(1).fixedSize()
+            .foregroundStyle(
+              ring.risk == .stopped ? Palette.usageBad : ring.risk == .login ? Palette.usageWarn : Palette.ink3
+            )
+            .lineLimit(1).fixedSize()
         }
         .opacity(account != nil && account != ring.id ? 0.32 : ring.state == .failed ? 0.45 : 1)
         .onGeometryChange(for: CGFloat.self) {
@@ -254,6 +268,8 @@ struct UsageTiles: View {
   }
 
   private func percent(_ ring: QuotaBoard.Ring) -> String {
+    if ring.risk == .stopped { return String(localized: "Ended", table: "Yuyu") }
+    if ring.risk == .login { return String(localized: "Sign in", table: "Yuyu") }
     if ring.rings.isEmpty { return ring.state == .reading ? "…" : "–" }
     let most = ring.rings.map(\.percent).max() ?? 0
     return "\(displayMode.shownPercent(usedPercent: most))%"

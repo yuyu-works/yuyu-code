@@ -665,8 +665,8 @@ export function sameSymbolKeys(catalog) {
   return [...bySymbol.values()].filter((keys) => keys.length > 1)
 }
 
-/** What `sameSymbolKeys` finds in every table under apps/ios, upstream's and ours. */
-function symbolClashes() {
+/** Check generated Swift symbols, including manual entries without a name in our catalogs. */
+function symbolErrors() {
   const listed = execFileSync(
     'git',
     ['ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', '*.xcstrings'],
@@ -675,26 +675,34 @@ function symbolClashes() {
   return listed.split('\0').flatMap((path) => {
     const file = join(IOS, path)
     if (!path || !existsSync(file)) return []
-    const clashes = sameSymbolKeys(JSON.parse(readFileSync(file, 'utf8')))
-    return clashes.map((keys) => `${path}: ${keys.map((key) => JSON.stringify(key)).join(', ')}`)
+    const catalog = JSON.parse(readFileSync(file, 'utf8'))
+    const errors = sameSymbolKeys(catalog).map(
+      (keys) => `${path}: same symbol for ${keys.map((key) => JSON.stringify(key)).join(', ')}`,
+    )
+    if (path.endsWith('/Yuyu.xcstrings')) {
+      for (const [key, entry] of Object.entries(catalog.strings)) {
+        if (entry.extractionState === 'manual' && !/\p{L}/u.test(key.replace(PLACEHOLDER, ''))) {
+          errors.push(`${path}: no letter for a symbol in ${JSON.stringify(key)}`)
+        }
+      }
+    }
+    return errors
   })
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const check = process.argv.includes('--check')
   const changed = brandCatalogs({ check })
-  const clashes = check ? symbolClashes() : []
+  const errors = check ? symbolErrors() : []
   if (check && changed) {
     console.error(
       `${changed} strings in the iOS catalogs say Kettu or lack our Chinese: run node tools/yuyu/ios-strings.mjs`,
     )
   }
-  if (clashes.length) {
-    console.error(
-      `Xcode stops at keys it would give the same symbol. Word one of them another way:\n  ${clashes.join('\n  ')}`,
-    )
+  if (errors.length) {
+    console.error(`Xcode cannot generate symbols for these keys:\n  ${errors.join('\n  ')}`)
   }
-  if (check && (changed || clashes.length)) process.exit(1)
+  if (check && (changed || errors.length)) process.exit(1)
   console.log(
     check ? 'The iOS catalogs say Yuyu Code.' : `Branded ${changed} strings in the iOS catalogs.`,
   )

@@ -72,6 +72,8 @@ public struct NotificationChoices: Codable, Hashable, Sendable {
   /// A plan limit window reached 90%, was used up, or reset after it was. Nil from a host that
   /// does not send it.
   public var planLimits: Bool?
+  /// Absent until a computer offers subscription alerts to this device.
+  public var subscriptionExpiry: Bool?
   /// Opt-in for running/ended/limit progress updates on v2 Live Activities; false limits the island
   /// to waiting requests and errors.
   public var liveActivityProgress: Bool?
@@ -106,6 +108,8 @@ public struct NotificationsUpdate: Hashable, Sendable {
   public var muted: [String]?
   public var updates: Bool?
   public var planLimits: Bool?
+  /// Absent until a computer offers subscription alerts to this device.
+  public var subscriptionExpiry: Bool?
   public var liveActivityProgress: Bool?
   public var liveActivitySound: Bool?
   public var liveActivitySounds: [String: String]?
@@ -115,7 +119,7 @@ public struct NotificationsUpdate: Hashable, Sendable {
   public init(
     target: Target = .keep, permission: Bool? = nil, turnEnded: Bool? = nil, errors: Bool? = nil,
     routines: Bool? = nil, onlyAway: Bool? = nil, details: Bool? = nil, muted: [String]? = nil,
-    updates: Bool? = nil, planLimits: Bool? = nil, liveActivityProgress: Bool? = nil,
+    updates: Bool? = nil, planLimits: Bool? = nil, subscriptionExpiry: Bool? = nil, liveActivityProgress: Bool? = nil,
     liveActivitySound: Bool? = nil, liveActivitySounds: [String: String]? = nil, tasks: Bool? = nil,
     device: Bool? = nil
   ) {
@@ -129,6 +133,7 @@ public struct NotificationsUpdate: Hashable, Sendable {
     self.muted = muted
     self.updates = updates
     self.planLimits = planLimits
+    self.subscriptionExpiry = subscriptionExpiry
     self.liveActivityProgress = liveActivityProgress
     self.liveActivitySound = liveActivitySound
     self.liveActivitySounds = liveActivitySounds
@@ -147,6 +152,7 @@ public struct NotificationsUpdate: Hashable, Sendable {
     let switches: [(String, Bool?)] = [
       ("permission", permission), ("turnEnded", turnEnded), ("errors", errors), ("routines", routines),
       ("onlyAway", onlyAway), ("details", details), ("updates", updates), ("planLimits", planLimits),
+      ("subscriptionExpiry", subscriptionExpiry),
       ("liveActivityProgress", liveActivityProgress), ("liveActivitySound", liveActivitySound),
       ("tasks", tasks), ("device", device),
     ]
