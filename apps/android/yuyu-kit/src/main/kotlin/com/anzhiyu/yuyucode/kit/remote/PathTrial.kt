@@ -30,6 +30,16 @@ private const val TIMED_PINGS = 2 * PathTimes.WAITS_LEAST
 private const val TIMED_GAP_MS = 100L
 private const val TIMED_MS = 6_000L
 private const val MAX_TRIALS = 2
+private const val MAX_REGION_CANDIDATES = 2
+
+/** Keep the host's relay order among equal or unknown rates. The standby is already a candidate. */
+internal fun PathTimes.carriers(origins: List<String>, current: String, standby: String?): List<String> {
+    val least = (pace(current) ?: 0.0) * PathTimes.CARRY_RATIO
+    return origins.distinct().filter { origin ->
+        val key = "relay $origin"
+        key != current && key != standby && (mayTry(key) || (pace(key) ?: 0.0) >= least)
+    }.sortedByDescending { pace("relay $it") ?: 0.0 }.take(MAX_REGION_CANDIDATES)
+}
 
 internal fun behindOf(pong: JsonElement): Long? {
     val value = (pong as? JsonObject)?.get("behind") as? JsonPrimitive ?: return null

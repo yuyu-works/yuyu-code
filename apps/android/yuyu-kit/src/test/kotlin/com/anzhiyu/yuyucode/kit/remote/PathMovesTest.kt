@@ -52,6 +52,7 @@ class PathMovesTest {
         var loss = 0
         var trialDelay: Long? = null
         var loseEvery = 0
+        var joins = 0
 
         /** The computer's end of its last connection. */
         lateinit var end: MemoryTransport
@@ -79,6 +80,7 @@ class PathMovesTest {
     /** How often the computer sends something on its own, if it does. */
     private var newsEveryMs = 0L
     private var trials = false
+    private var standby = false
     private var demand = 0
     private lateinit var channel: RemoteChannel
 
@@ -114,6 +116,30 @@ class PathMovesTest {
         delay(120_000)
         assertEquals(there.name, path())
         delay(35 * 60_000L)
+        assertEquals(there.name, path())
+        demand = 0
+        delay(20 * 60_000L)
+        assertEquals(there.name, path())
+        delay(25 * 60_000L)
+        assertEquals(lan.name, path())
+    }
+
+    @Test
+    fun `tries a third path beside a slow standby and returns to direct after the transfer`() = onTestClock {
+        trials = true
+        standby = true
+        lan.ms = 230
+        lan.capacity = 18
+        here.ms = 700
+        here.capacity = 10
+        there.ms = 520
+        there.capacity = 286
+        connect(ADDRESS, by = lan, relay = HostRelay(id = relayId, urls = listOf(here.name, there.name)))
+        until { here.joins == 1 }
+        demand = 24
+        delay(120_000)
+        assertTrue(16_384 in here.pads)
+        assertTrue(16_384 in there.pads)
         assertEquals(there.name, path())
         demand = 0
         delay(20 * 60_000L)
@@ -884,10 +910,21 @@ class PathMovesTest {
                 }
 
                 var hello = next()
+                if (hello.str("standby") == "join") {
+                    line.joins++
+                    say(NoiseChannel.Message.Json(jsonObj("type" to "standby")))
+                    hello = next()
+                }
                 val random = Random(1611)
                 var free = currentTime
                 while (hello.str("type") == "ping") {
-                    val pad = hello.int("pad") ?: error("Expected a trial")
+                    val pad = hello.int("pad")
+                    if (pad == null) {
+                        delay(line.ms)
+                        say(NoiseChannel.Message.Json(pongMessage()))
+                        hello = next()
+                        continue
+                    }
                     line.pads.add(pad)
                     val cost = if (pad == 1 || line.capacity == 0) 0L else 16_000L / line.capacity
                     val lost = line.loseEvery > 0 && line.pads.size % line.loseEvery == 0
@@ -901,7 +938,11 @@ class PathMovesTest {
                     hello = next()
                 }
                 val resumed = if (hello.obj("resume") == null) null else 0
-                val features = if (trials) FEATURES + "path-trial" else FEATURES
+                val features = buildList {
+                    addAll(FEATURES)
+                    if (trials) add(PATH_TRIAL_FEATURE)
+                    if (standby) add(STANDBY_FEATURE)
+                }
                 val welcome = peer.welcomeJson(resumedRequest = resumed, features = features, addresses = addresses)
                 val named = Json.encodeToJsonElement(HostRelay.serializer(), relay)
                 say(NoiseChannel.Message.Json(JsonObject(welcome + ("relay" to named))))

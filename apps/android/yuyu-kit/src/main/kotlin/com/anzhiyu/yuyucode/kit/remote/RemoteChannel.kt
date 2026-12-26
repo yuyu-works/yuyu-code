@@ -3374,6 +3374,8 @@ class RemoteChannel private constructor(
         val includeOfficial: Boolean,
         val routePref: HostRelayPreference,
         val main: String,
+        val lastRelay: String?,
+        val backlogMs: Long,
         val isEarlyCompare: Boolean = false,
         /** The only paths to try, which the last comparison left in doubt. */
         val doubted: List<HostReach>? = null,
@@ -3422,6 +3424,8 @@ class RemoteChannel private constructor(
                 includeOfficial = officialAllowed,
                 routePref = _host.relayRoutePreference,
                 main = mainOrigin,
+                lastRelay = _host.lastRelay,
+                backlogMs = if (failing || earlyCompare || picked || doubted != null) 0L else pings?.backlogMs ?: 0L,
                 isEarlyCompare = earlyCompare,
                 doubted = doubted,
             )
@@ -3446,6 +3450,18 @@ class RemoteChannel private constructor(
             currentRelayOrigin == preferredOrigin
         val doubtedRelays = snap.doubted?.mapNotNullTo(HashSet()) { (it as? HostReach.Relay)?.origin }
         val knownPenalties = snap.svc?.regionPenalties() ?: emptyMap()
+        // Resolve the list outside the channel lock. Each dial below still checks its own grant.
+        val origins = if (snap.backlogMs > 0 && preferredOrigin == null && snap.hostRelay != null) {
+            snap.svc?.rankedEndpoints(
+                hostId = snap.hostId, hostRelay = snap.hostRelay, includeOfficial = snap.includeOfficial,
+                excluding = currentRelayOrigin, routePreference = snap.routePref, lastRelay = snap.lastRelay,
+            )?.map { it.origin } ?: buildList {
+                if (snap.includeOfficial && snap.hostRelay.hasCloudRelays(snap.main)) {
+                    addAll(Relay.relays(snap.hostRelay, snap.main, snap.lastRelay))
+                }
+                addAll(snap.hostRelay.ownEndpoints(snap.main).map { it.url })
+            }
+        } else emptyList()
 
         val prep = synchronized(lock) {
             val active = session
@@ -3474,7 +3490,7 @@ class RemoteChannel private constructor(
                 null
             }
             val automatic = !suspect && preferredOrigin == null && currentTier == null && !picked
-            val backlogMs = if (automatic && snap.doubted == null) pings?.backlogMs ?: 0L else 0L
+            val backlogMs = if (automatic) snap.backlogMs else 0L
             val mayTry = automatic && !cellularOnly && PATH_TRIAL_FEATURE in active.features
             val failbackReady = (nowMonotonicMs() - maxOf(lastRouteTransitionMs, lastFailbackCheckMs)) >= timing.failbackCooldownMs
             // What another relay has to beat. One that would goes before those that only rank higher, as
@@ -3492,7 +3508,17 @@ class RemoteChannel private constructor(
                     candidates.add(Candidate(direct) { connect(addr) to direct })
                 }
             }
-            if (currentReach is HostReach.Relay) {
+            val keptStandby = standby?.takeIf { it.isStanding }
+            if (backlogMs > 0) {
+                if (effectivePolicy.mode != RelayRoutingMode.PRIORITY) {
+                    for (origin in times.carriers(origins, currentReach.pathKey, keptStandby?.reach?.pathKey)) {
+                        val open = buildRelayRouteLocked(
+                            excluding = currentRelayOrigin, dialTimeoutMs = timing.probeMs, among = setOf(origin),
+                        ) ?: continue
+                        candidates.add(Candidate(direct = null, open = open))
+                    }
+                }
+            } else if (currentReach is HostReach.Relay) {
                 if (!lockedOnPreferred) {
                     if (!suspect && effectivePolicy.mode == RelayRoutingMode.PRIORITY && currentTier != null) {
                         if (currentTier > 0 && snap.doubted == null) {
@@ -3533,7 +3559,6 @@ class RemoteChannel private constructor(
                     candidates.add(Candidate(direct = null, open = alt))
                 }
             }
-            val keptStandby = standby?.takeIf { it.isStanding }
             if (candidates.isEmpty() && keptStandby == null) {
                 if (attemptedHigherFailback) {
                     lastFailbackCheckMs = nowMonotonicMs()
