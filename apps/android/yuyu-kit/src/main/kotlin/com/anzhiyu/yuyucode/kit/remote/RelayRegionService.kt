@@ -305,6 +305,7 @@ class RelayRegionService(
     private val accountSession: () -> Long = { 0L },
     private val allowActivation: () -> Boolean = { true },
     dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    internal val rdConsent: RdNodeConsent? = null,
 ) {
     /** 服务调度与过期时间参数配置（毫秒）。 */
     data class Timing(
@@ -641,6 +642,7 @@ class RelayRegionService(
             val account = rdAccount()
             if (this.active == effective && activeSession == session && activeAccount == account) return
             val switched = session != activeSession || account != activeAccount
+            if (switched && (activeAccount != null || session != 0L)) rdConsent?.clear()
             activeSession = session
             activeAccount = account
             this.active = effective

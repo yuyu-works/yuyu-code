@@ -330,6 +330,7 @@ class RemoteChannelReconnectTest {
         val direct = AtomicBoolean(true)
         val opened = AtomicInteger()
         val prepared = AtomicInteger()
+        val probes = AtomicInteger()
         val relay = HostRelay("a".repeat(26), listOf(service.main))
         val channel = RemoteChannel(
             host = testHost(hostKey, listOf(DirectAddress("192.0.2.10", 4545))),
@@ -344,7 +345,7 @@ class RemoteChannelReconnectTest {
                 regions = service,
                 token = { service.token(it) },
                 open = { _, _ -> error("No ordinary cloud data socket expected") },
-                rdProbe = { _, _ -> true },
+                rdProbe = { _, _ -> probes.incrementAndGet(); true },
                 rdOpen = { url, _ ->
                     val origin = fixture.dedicated.replaceFirst("https:", "wss:")
                     assertEquals("$origin/v1/rd/hosts/${relay.id}/connect", url)
@@ -382,6 +383,9 @@ class RemoteChannelReconnectTest {
             }
             val lost = CompletableDeferred<HostRpcException>()
             val request = RdRelayRequest(binding.viewerId, {
+                assertEquals(0, probes.get())
+                assertEquals(0, prepared.get())
+                assertEquals(0, opened.get())
                 if (multiple) fixture.load = 100
                 consent
             }) { lost.complete(it) }
@@ -393,6 +397,7 @@ class RemoteChannelReconnectTest {
             }
             val expected = consent && viewer == 3 && host == 3
             assertEquals(if (consent && viewer == 3 && host and 2 != 0) 1 else 0, prepared.get(), "host=$host viewer=$viewer")
+            assertEquals(if (expected) 1 else 0, probes.get())
             assertEquals(if (expected) 1 else 0, opened.get(), "host=$host viewer=$viewer")
             assertEquals(if (expected) DataLaneRouteKind.RD_RELAY else null, lane?.routeKind)
             if (lane != null) {

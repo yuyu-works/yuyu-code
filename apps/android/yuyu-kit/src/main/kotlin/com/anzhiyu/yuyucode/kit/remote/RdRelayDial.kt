@@ -324,11 +324,15 @@ internal suspend fun dialRdRelay(
             suspend fun ask() = withTimeoutOrNull(request.consentTimeoutMs) { request.consent(name) }
                 ?: throw failure(RelayResult.APPROVAL_TIMEOUT)
             fun valid() = allowed() && offered.validForDial() && catalog.isRdGrantCurrent(offered)
-            val accepted = node?.approve(offered, ::valid, ::ask) ?: ask()
+            val consent = catalog.rdConsent
+            val remembered = consent?.approved(account, offered) == true
+            val accepted = remembered || (node?.approve(offered, ::valid, ::ask) ?: ask())
             if (!accepted) throw failure(RelayResult.DECLINED)
             coroutineContext.ensureActive()
             if (!current()) return@coroutineScope unavailable("host_offline")
-            if (!allowed() || !catalog.isRdGrantCurrent(offered)) return@coroutineScope null
+            if (!valid()) return@coroutineScope null
+            if (!remembered) consent?.remember(account, offered, ::valid)
+            if (!valid()) return@coroutineScope null
             onStage?.invoke(ClientDataLane.DialStage.DIALING_RELAY)
             when (val reply = via.prepareRdRelay(binding, session, ::revoked)) {
                 null -> Unit

@@ -1077,26 +1077,18 @@ private fun PhaseOverlay(
 
 @Composable
 internal fun rememberRelayConsent(key: Any): suspend (String) -> Boolean {
-    val context = LocalContext.current.applicationContext
     var relayPrompt by remember(key) { mutableStateOf<RelayPrompt?>(null) }
     relayPrompt?.let { prompt ->
         RelayConsentDialog(prompt.name) { prompt.answer.complete(it) }
     }
-    return remember(key, context) {
+    return remember(key) {
         val confirm: suspend (String) -> Boolean = { name ->
-            val prefs = context.getSharedPreferences("remote-desktop", Context.MODE_PRIVATE)
-            if (prefs.getBoolean("sponsored-video-notice-v1", false)) {
-                true
-            } else {
-                val request = RelayPrompt(name)
-                relayPrompt = request
-                try {
-                    val accepted = request.answer.await()
-                    if (accepted) prefs.edit().putBoolean("sponsored-video-notice-v1", true).apply()
-                    accepted
-                } finally {
-                    if (relayPrompt === request) relayPrompt = null
-                }
+            val request = RelayPrompt(name)
+            relayPrompt = request
+            try {
+                request.answer.await()
+            } finally {
+                if (relayPrompt === request) relayPrompt = null
             }
         }
         confirm
