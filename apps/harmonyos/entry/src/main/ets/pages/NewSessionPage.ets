@@ -63,6 +63,7 @@ import type {
   AgentStartOptions,
   HostWireEvent,
   LiveAgent,
+  LiveAgentStatus,
   LiveProject,
   PluginRefSource,
 } from '../state/LiveSessions';
@@ -782,6 +783,16 @@ export struct NewSessionPage {
     return this.roles.length > 0 ? roleText(this.lang()).choose : '';
   }
 
+  private suggestedAgent(role: YuyuRole): string | undefined {
+    const wanted = role.suggests.agent;
+    if (!wanted) return undefined;
+    const statuses = this.store.allAgentsByHost?.[this.hostId] ?? [];
+    const ids = this.agents.filter((a: LiveAgent): boolean =>
+      !statuses.some((s: LiveAgentStatus): boolean => s.id === a.id && s.cliTooOld === true))
+      .map((a: LiveAgent): string => a.id).sort();
+    return roleAgent(wanted, this.pickerAgents(ids, (id: string): string => id));
+  }
+
   private chooseRole(role: YuyuRole | null): void {
     if (this.starting || this.loading) return;
     this.showAgentSheet = false;
@@ -789,26 +800,38 @@ export struct NewSessionPage {
       this.selectedRole = null;
       return;
     }
-    const ordered = this.pickerAgents(this.agents, (a: LiveAgent): string => a.id);
-    const agent = roleAgent(role.suggests.agent, ordered.map((a: LiveAgent): string => a.id));
+    const agent = this.suggestedAgent(role);
     if (agent !== undefined && agent !== this.agentId) void this.chooseAgent(agent);
     this.selectedRole = chooseSessionRole(this.hostId, role);
   }
 
-  private effectiveConfig(): SessionConfig[] {
+  private effectiveConfig(withRole: boolean = true): SessionConfig[] {
     const known = this.knownAgentOptions();
     const resolve = (picks: Map<string, string | boolean>): SessionConfig[] =>
       resolveDraftSessionConfig(this.currentPreparedConfig() ?? [], known?.config ?? [],
         picks, known?.levels, known?.noLevels, known?.remembered, known?.startMode);
-    if (this.selectedRole === null || this.modeTab !== 'session') return resolve(this.picks);
+    if (!withRole || this.selectedRole === null || this.modeTab !== 'session') return resolve(this.picks);
+    const role = this.selectedRole.role;
+    if (role.suggests.agent && this.suggestedAgent(role) !== this.agentId) return resolve(this.picks);
     return roleConfig(this.selectedRole, this.picks, resolve, !this.isOfficialDisabled() && this.effectiveProvider() === null);
+  }
+
+  private preparedPicks(): Record<string, string | boolean> {
+    const config = this.effectiveConfig(false);
+    if (!this.selectedRole?.hints.model) return sanitizeDraftPicks(config, this.picks);
+    // A level selected for the role's model belongs to creation, including while prepare is opening.
+    const model = config.find((o: SessionConfig): boolean => o.category === 'model');
+    const shown = this.effectiveConfig().find((o: SessionConfig): boolean => o.category === 'model');
+    const localModel = shown?.value !== model?.value;
+    const offered = localModel ? config.filter((o: SessionConfig): boolean => o.category !== 'thought_level') : config;
+    return sanitizeDraftPicks(offered, this.picks);
   }
 
   private async prepare(): Promise<void> {
     const generation = ++this.generation;
     const host = this.host();
     const agent = this.agentId;
-    const sent = sanitizeDraftPicks(this.effectiveConfig(), this.picks);
+    const sent = this.preparedPicks();
     this.discardCurrentPrepared(this.hostId);
     if (host === undefined || agent.length === 0 || this.hasNoModelSources()) return;
     const path = this.noProject || this.projectMissingOnSwitch ? null : (this.project()?.path ?? null);
@@ -821,7 +844,7 @@ export struct NewSessionPage {
       }
       this.preparedId = prepared.id;
       // Apply choices made while the host was opening the session.
-      const latest = sanitizeDraftPicks(this.effectiveConfig(), this.picks);
+      const latest = this.preparedPicks();
       for (const key of Object.keys(latest)) {
         if (latest[key] !== sent[key]) void this.store.setPreparedConfig(host.id, prepared.id, key, latest[key]);
       }
@@ -848,7 +871,8 @@ export struct NewSessionPage {
     }
     if (switchingSource) {
       void this.prepare();
-    } else if (this.currentPreparedConfig() !== undefined) {
+    } else if (this.currentPreparedConfig() !== undefined &&
+      (option?.category !== 'thought_level' || !this.selectedRole || this.preparedPicks()[id] === value)) {
       void this.store.setPreparedConfig(this.hostId, this.preparedId, id, value);
     }
   }
