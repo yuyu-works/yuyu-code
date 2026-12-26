@@ -14,6 +14,42 @@ import Testing
     #expect(share.paste(change: nil) { Issue.record("read without a text"); return nil } == .shortcut)
   }
 
+  @Test func lockedPastesAreTypedUntilUnlock() {
+    var share = RemoteDesktopClipboardShare()
+    share.notice(.screenLocked)
+    #expect(share.paste(change: 4) { "phone" } == .type(["phone"]))
+    share.notice(.encoderFallback)
+    #expect(share.paste(change: 4) { "phone" } == .type(["phone"]))
+    share.notice(.screenUnlocked)
+    #expect(share.paste(change: 4) { "phone" } == .carry(Part.parts(of: "phone", id: 0, paste: true)))
+    #expect(share.paste(change: 4) { "phone" } == .shortcut)
+  }
+
+  @Test func lockingForgetsSharedAndIncompleteCopies() {
+    var share = RemoteDesktopClipboardShare()
+    share.took(change: 7)
+    #expect(share.receive(Part(id: 1, part: 0, parts: 2, text: "start")) == nil)
+    share.notice(.screenLocked)
+    #expect(share.receive(Part(id: 2, part: 0, parts: 1, text: "late")) == nil)
+    share.notice(.screenUnlocked)
+    #expect(share.receive(Part(id: 1, part: 1, parts: 2, text: "end")) == nil)
+    #expect(share.paste(change: 7) { "shared" } == .carry(Part.parts(of: "shared", id: 0, paste: true)))
+  }
+
+  @Test func aLockedPasteFitsTextEventsAndUnlockSendsAllParts() {
+    var share = RemoteDesktopClipboardShare()
+    let text = String(repeating: "界", count: 1_299) + "😀" + String(repeating: "界", count: 9_000)
+    share.notice(.screenLocked)
+    guard case .type(let pieces) = share.paste(change: 1, read: { text }) else {
+      Issue.record("Expected text input while locked")
+      return
+    }
+    #expect(pieces.joined() == text)
+    #expect(pieces.allSatisfy { $0.utf8.count <= 4_096 })
+    share.notice(.screenUnlocked)
+    #expect(share.paste(change: 1) { text } == .carry(Part.parts(of: text, id: 0, paste: true)))
+  }
+
   @Test func whatWasCopiedThereDoesNotGoBack() {
     var share = RemoteDesktopClipboardShare()
     #expect(share.receive(Part(id: 7, part: 0, parts: 2, text: "from ")) == nil)

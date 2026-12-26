@@ -59,17 +59,33 @@ public struct RemoteDesktopClipboardShare: Sendable {
   public enum Paste: Hashable, Sendable {
     /// The computer pastes what its own clipboard holds.
     case shortcut
+    case type([String])
     case carry([RemoteDesktopClipboardPart])
     case tooLong
   }
 
   private var nextId = 0
+  private var screenLocked = false
   /// The `changeCount` of what the computer's clipboard has too.
   private var both: Int?
   private var comingId = -1
   private var coming: [String] = []
 
   public init() {}
+
+  /// A lock interrupts both directions, even if another notice replaces it on screen.
+  public mutating func notice(_ code: RemoteDesktopNoticeCode) {
+    switch code {
+    case .screenLocked:
+      screenLocked = true
+      both = nil
+      comingId = -1
+      coming = []
+    case .screenUnlocked:
+      screenLocked = false
+    default: break
+    }
+  }
 
   /// The user pasted. `change` counts what is copied here, and is nil without a text.
   public mutating func paste(change: Int?, read: () -> String?) -> Paste {
@@ -88,6 +104,7 @@ public struct RemoteDesktopClipboardShare: Sendable {
   /// A part came of what was copied there. Gives the text once it is complete. They come in order,
   /// and a new text ends one that is not complete.
   public mutating func receive(_ part: RemoteDesktopClipboardPart) -> String? {
+    guard !screenLocked else { return nil }
     if part.part == 0 {
       comingId = part.id
       coming = []
