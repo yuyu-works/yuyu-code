@@ -103,6 +103,7 @@ function makeParts(extra = {}) {
     'theme/ProvidersThemesStrings.ets',
     'theme/BotStrings.ets',
     'theme/BotV2Strings.ets',
+    'yuyu/YuyuBotStatus.ets',
     'theme/OverviewStrings.ets',
     'theme/RelayComboStrings.ets',
     'yuyu/RemoteDesktopStrings.ets',
@@ -702,8 +703,8 @@ test('an interrupted routine has the same localized status on its badge and in t
   };
   for (const [lang, label] of [['zh-CN', '已中断'], ['en', 'Interrupted']]) {
     assert.equal(parts.botContactSubtitle({}, [run], lang).prefix, label);
-    assert.equal(parts.notDoneSingleSubtitleText(run, lang), label);
-    assert.equal(parts.notDoneMetaLineText(run, lang), label);
+    assert.equal(parts.botNotDoneSubtitle(run, lang), label);
+    assert.equal(parts.botNotDoneMetaLine(run, lang), label);
     assert.equal(botWorkStatusBadge(run.status, palette, lang, run).text, label);
   }
 });

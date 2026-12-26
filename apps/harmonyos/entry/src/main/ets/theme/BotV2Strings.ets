@@ -10,7 +10,6 @@ import {
   botNotDoneBuckets,
   botRequestEndTimestampMs,
   botRequestOneLineError,
-  interruptedRoutineId,
   defaultBotChat,
 } from '@yuyu/kit';
 import type {
@@ -161,7 +160,6 @@ export interface BotV2Strings {
   view: string;
   restart: string;
   retry: string;
-  runAgain: string;
   tryAgain: string;
   moveToFront: string;
   moveToAnotherComputer: string;
@@ -960,7 +958,6 @@ const EN_BOT_V2: BotV2Strings = {
   view: 'View',
   restart: 'Restart',
   retry: 'Retry',
-  runAgain: 'Run again',
   tryAgain: 'Try again',
   moveToFront: 'Move to front',
   moveToAnotherComputer: 'Move to another computer',
@@ -1746,7 +1743,6 @@ const ZH_BOT_V2: BotV2Strings = {
   view: '查看',
   restart: '重新运行',
   retry: '重试',
-  runAgain: '再跑一次',
   tryAgain: '再试一次',
   moveToFront: '移到队首',
   moveToAnotherComputer: '改派到其他电脑',
@@ -2591,7 +2587,6 @@ export function doneDayTitleText(dayStartMs: number, lang: AppLanguage, nowMs: n
 export function notDoneCategoryTitle(category: BotNotDoneCategory, lang: AppLanguage): string {
   const zh = lang === 'zh-CN';
   switch (category) {
-    case 'interrupted': return zh ? '已中断' : 'Interrupted';
     case 'usageLimit': return zh ? '额度受限' : 'Usage limit';
     case 'worktree': return zh ? '工作树冲突' : 'Worktree';
     case 'auth': return zh ? '认证失效' : 'Auth';
@@ -2617,7 +2612,6 @@ export function notDoneDockSummaryText(requests: BotRequest[], lang: AppLanguage
 }
 
 export function notDoneMetaLineText(req: BotRequest, lang: AppLanguage): string {
-  if (interruptedRoutineId(req)) return notDoneCategoryTitle('interrupted', lang);
   const zh = lang === 'zh-CN';
   if (req.status === 'approval_timeout') {
     return zh ? '审批超时 · 30 分钟无响应，已释放槽位' : 'Approval timed out · No answer in 30 min, slot released';
@@ -2640,7 +2634,6 @@ export function notDoneMetaLineText(req: BotRequest, lang: AppLanguage): string 
 }
 
 export function notDoneSingleSubtitleText(req: BotRequest, lang: AppLanguage): string {
-  if (interruptedRoutineId(req)) return notDoneCategoryTitle('interrupted', lang);
   const zh = lang === 'zh-CN';
   let reason = zh ? '失败' : 'Failed';
   if (req.status === 'approval_timeout') {

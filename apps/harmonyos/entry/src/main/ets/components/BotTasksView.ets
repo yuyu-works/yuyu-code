@@ -48,9 +48,6 @@ import {
   botV2Strings,
   doneDayTitleText,
   grantLevelShort,
-  notDoneDockSummaryText,
-  notDoneMetaLineText,
-  notDoneSingleSubtitleText,
   relativeTimeText,
   requestEndTs,
   resolveDoneChatOrigin,
@@ -71,7 +68,14 @@ import { TurnDots } from './TurnDots';
 import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
 import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
 import { personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
-import { botWorkStatusBadge } from '../yuyu/YuyuBotStatus';
+import {
+  botNotDoneInfo,
+  botNotDoneMetaLine,
+  botNotDoneSubtitle,
+  botRunAgainText,
+  botWorkStatusBadge,
+} from '../yuyu/YuyuBotStatus';
+import type { BotNotDoneInfo } from '../yuyu/YuyuBotStatus';
 import { confirmBotDiscard } from '../yuyu/YuyuBotDiscard';
 import { askWorktreeRemoval } from './WorktreeRemovalSheet';
 import { Scrim } from './Scrim';
@@ -83,7 +87,7 @@ async function retryTask(store: AppStore, hostId: string, req: BotRequest): Prom
 }
 
 function retryLabel(req: BotRequest, lang: AppLanguage): string {
-  return interruptedRoutineId(req) ? botV2Strings(lang).runAgain : botV2Strings(lang).retry;
+  return interruptedRoutineId(req) ? botRunAgainText(lang) : botV2Strings(lang).retry;
 }
 
 // MARK: Task Detail Modal Sheet
@@ -557,7 +561,7 @@ export struct BotTaskDetailSheet {
                     Text(botWorkStatusBadge(att.status, this.palette, this.lang, att).text)
                       .fontSize(scaledFont(11.5, this.store.textSizeIndex))
                       .fontColor(botWorkStatusBadge(att.status, this.palette, this.lang, att).ink);
-                    Text(interruptedRoutineId(att) ? notDoneMetaLineText(att, this.lang)
+                    Text(interruptedRoutineId(att) ? botNotDoneMetaLine(att, this.lang)
                       : botRequestOneLineError(att) ?? relativeTimeText(requestEndTs(att), this.lang))
                       .fontSize(scaledFont(12, this.store.textSizeIndex))
                       .fontColor(this.palette.ink3)
@@ -989,7 +993,7 @@ struct BotNotDoneSheet {
           .margin({ top: 10 });
 
         Row({ space: 8 }) {
-          Text(botV2Strings(this.lang).notDoneTitle.replace('{n}', String(this.requests.length)))
+          Text(botNotDoneInfo(this.requests, this.lang).title)
             .fontSize(scaledFont(16.5, this.store.textSizeIndex))
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.ink)
@@ -1032,7 +1036,7 @@ struct BotNotDoneSheet {
                       .fontColor(this.palette.ink)
                       .maxLines(1)
                       .textOverflow({ overflow: TextOverflow.Ellipsis });
-                    Text(notDoneMetaLineText(req, this.lang))
+                    Text(botNotDoneMetaLine(req, this.lang))
                       .fontSize(scaledFont(12, this.store.textSizeIndex))
                       .fontColor(this.palette.ink3)
                       .maxLines(2)
@@ -1815,7 +1819,7 @@ export struct BotTasksView {
   }
 
   @Builder
-  private NotDoneBottomDock() {
+  private NotDoneBottomDock(dock: BotNotDoneInfo) {
     if (this.sections().notDone.length === 1) {
       Column() {
         Column({ space: 8 }) {
@@ -1831,7 +1835,7 @@ export struct BotTasksView {
                 .fontColor(this.palette.ink)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis });
-              Text(notDoneSingleSubtitleText(this.sections().notDone[0], this.lang))
+              Text(botNotDoneSubtitle(this.sections().notDone[0], this.lang))
                 .fontSize(scaledFont(12, this.store.textSizeIndex))
                 .fontColor(this.palette.ink3)
                 .maxLines(1)
@@ -1893,7 +1897,7 @@ export struct BotTasksView {
           colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
           inactiveColor: this.palette.tray,
         })
-        .border({ width: 0.75, color: this.palette.dangerBorder })
+        .border({ width: 0.75, color: dock.warning ? this.palette.dangerBorder : this.palette.line })
         .shadow({ radius: 14, color: this.isDark ? '#44000000' : '#18000000', offsetY: 4 });
       }
       .width('100%')
@@ -1901,17 +1905,21 @@ export struct BotTasksView {
     } else if (this.sections().notDone.length > 1) {
       Column() {
         Row({ space: 9 }) {
-          YuyuIcon({ icon: 'alert-circle', iconSize: 16, tint: this.palette.dangerStrong });
+          if (dock.warning) {
+            YuyuIcon({ icon: 'alert-circle', iconSize: 16, tint: this.palette.dangerStrong });
+          }
           Column({ space: 1 }) {
-            Text(botV2Strings(this.lang).notDoneTitle.replace('{n}', String(this.sections().notDone.length)))
+            Text(dock.title)
               .fontSize(scaledFont(13.5, this.store.textSizeIndex))
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette.ink);
-            Text(notDoneDockSummaryText(this.sections().notDone, this.lang))
-              .fontSize(scaledFont(11.5, this.store.textSizeIndex))
-              .fontColor(this.palette.ink3)
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis });
+            if (dock.summary.length > 0) {
+              Text(dock.summary)
+                .fontSize(scaledFont(11.5, this.store.textSizeIndex))
+                .fontColor(this.palette.ink3)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis });
+            }
           }
           .layoutWeight(1)
           .alignItems(HorizontalAlign.Start);
@@ -1926,7 +1934,7 @@ export struct BotTasksView {
           colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
           inactiveColor: this.palette.tray,
         })
-        .border({ width: 0.75, color: this.palette.dangerBorder })
+        .border({ width: 0.75, color: dock.warning ? this.palette.dangerBorder : this.palette.line })
         .shadow({ radius: 14, color: this.isDark ? '#44000000' : '#18000000', offsetY: 4 })
         .onClick((): void => { this.notDoneSheetOpen = true; });
       }
@@ -2206,7 +2214,7 @@ export struct BotTasksView {
       .edgeEffect(EdgeEffect.Spring);
 
       // Floating Liquid Glass Not-Done bottom dock
-      this.NotDoneBottomDock();
+      this.NotDoneBottomDock(botNotDoneInfo(this.sections().notDone, this.lang));
 
       if (this.inspectingRequest !== null) {
         BotTaskDetailSheet({

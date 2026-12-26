@@ -3300,6 +3300,66 @@ describe('BotManager per-routine reportPolicy completion filtering (#7835)', () 
     expect((await restarted.get(bot.id)).workFailed).toBe(false)
   })
 
+  it('archives only earlier interruptions of the same Bot routine when a new run starts', async () => {
+    let now = 1_700_000_000_000
+    const updates: BotRequest[] = []
+    const manager = h.makeManager({
+      now: () => now,
+      emit: (event) => {
+        if (event.type === 'bot.request') updates.push(event.request)
+      },
+    })
+    await manager.load()
+    const bot = await manager.create({ name: 'Notes', handle: 'notes', agentId: 'claude-code' })
+    const other = await manager.create({ name: 'News', handle: 'news', agentId: 'claude-code' })
+    const daily = makeRoutineStub('r-000000000001', 'Daily')
+    const weekly = makeRoutineStub('r-000000000002', 'Weekly')
+    const start = async (botId: string, routine: Routine, id: string) => {
+      const run = { ...makeRunStub(id, routine.id), sessionId: `session-${id}` }
+      await manager.recordRoutineRun({
+        botId,
+        routine,
+        run,
+        sessionId: run.sessionId,
+        projectPath: '/Users/dev/app',
+        scope: routine.scope,
+        agentId: routine.agentId,
+      })
+      return run
+    }
+    for (const [owner, routine, id, status] of [
+      [bot, daily, 'error', 'failed'],
+      [bot, daily, 'timeout', 'timed_out'],
+      [bot, weekly, 'weekly', 'interrupted'],
+      [other, daily, 'other', 'interrupted'],
+      [bot, daily, 'old', 'interrupted'],
+    ] as const) {
+      const run = await start(owner.id, routine, id)
+      await manager.notifyRoutineRunEnded(owner.id, routine, { ...run, status, endedAt: now })
+    }
+    const before = [...(await manager.workOf(bot.id)), ...(await manager.workOf(other.id))]
+    expect(before.find((r) => r.source.runId === 'old')?.failureSeen).toBe(false)
+    updates.length = 0
+    now += 1000
+    await start(bot.id, daily, 'next')
+    const old = (await manager.workOf(bot.id)).find((r) => r.source.runId === 'old')
+    expect(old?.archivedAt).toBe(now)
+    expect(old).toMatchObject({ updatedAt: now, failureSeen: true })
+    expect(updates).toContainEqual(expect.objectContaining({ id: old?.id, archivedAt: now }))
+    await h.disposeAll()
+    const reloaded = h.makeManager()
+    await reloaded.load()
+    const after = [...(await reloaded.workOf(bot.id)), ...(await reloaded.workOf(other.id))]
+    for (const previous of before) {
+      const saved = after.find((r) => r.id === previous.id)
+      if (previous.source.runId === 'old') {
+        expect(saved).toMatchObject({ archivedAt: now, updatedAt: now, failureSeen: true })
+      } else {
+        expect(saved).toEqual(previous)
+      }
+    }
+  })
+
   it('keeps the same interruption code on restart and on a routine end notification', async () => {
     const manager = h.makeManager()
     await manager.load()

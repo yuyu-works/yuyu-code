@@ -20,6 +20,7 @@ import {
   minGrantLevel,
   scopeLevelOf,
 } from '@shared/bot-grants'
+import { interruptedRoutineId } from '@shared/bot-work-source'
 import type { WorkflowPermissionMode } from '@shared/permission-modes'
 import type { RoutineWaitReason } from '@shared/routine-wait'
 import { decodeProviderModelChoice, providerEffortOptionId } from '@shared/agent-providers'
@@ -513,9 +514,19 @@ export class BotRoutineRuns {
       endedAt: null,
       archivedAt: null,
     }
+    const archived: BotRequest[] = []
+    for (const prior of this.host.requests.values()) {
+      if (prior.botId !== bot.id || prior.archivedAt !== null) continue
+      if (interruptedRoutineId(prior) !== params.routine.id) continue
+      prior.archivedAt = now
+      prior.updatedAt = now
+      if (prior.failureSeen === false) prior.failureSeen = true
+      archived.push(prior)
+    }
     this.host.requests.set(request.id, request)
     this.host.recordBotWork(bot.id, now)
     await this.host.persistRequests()
+    for (const prior of archived) this.host.emitRequest(prior)
     this.host.syncMainDispatchCard(bot, request)
     this.host.emitRequest(request)
     await this.host.emitBotChanged(bot)

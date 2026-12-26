@@ -970,6 +970,9 @@ internal val BotRequest.failureText: String?
 internal val BotRequest.failureLine: String?
     get() = failureText?.replace(Regex("\\s+"), " ")
 
+private fun interruptedTitle(count: Int): String =
+    if (YuyuStrings.isChinese()) "$count 项已中断" else "$count interrupted"
+
 @Composable
 private fun BotNotDoneFloatingDock(
     items: List<BotRequest>,
@@ -991,7 +994,7 @@ private fun BotNotDoneFloatingDock(
                 .clickable { onOpenTask(single) },
             shape = RoundedCornerShape(16.dp),
             color = colors.card,
-            border = BorderStroke(1.dp, colors.dangerBorder),
+            border = BorderStroke(1.dp, if (interrupted) colors.line else colors.dangerBorder),
             shadowElevation = if (colors.isDark) 2.dp else 6.dp,
         ) {
             Column(
@@ -1047,6 +1050,7 @@ private fun BotNotDoneFloatingDock(
             }
         }
     } else {
+        val otherCount = items.count { it.interruptedRoutineId == null }
         val buckets = remember(items) { BotRequest.notDoneBuckets(items, maxBuckets = 3) }
         val summary = buckets.joinToString(" · ") { b ->
             "${BotV2Labels.notDoneCategoryLabel(b.category)} ${b.count}"
@@ -1058,7 +1062,7 @@ private fun BotNotDoneFloatingDock(
                 .clickable(onClick = onOpenSheet),
             shape = RoundedCornerShape(16.dp),
             color = colors.card,
-            border = BorderStroke(1.dp, colors.dangerBorder),
+            border = BorderStroke(1.dp, if (otherCount == 0) colors.line else colors.dangerBorder),
             shadowElevation = if (colors.isDark) 2.dp else 6.dp,
         ) {
             Row(
@@ -1068,14 +1072,17 @@ private fun BotNotDoneFloatingDock(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                YuyuIconView(icon = YuyuIcon.AlertCircle, size = 18.dp, tint = colors.dangerStrong)
+                if (otherCount > 0) {
+                    YuyuIconView(icon = YuyuIcon.AlertCircle, size = 18.dp, tint = colors.dangerStrong)
+                }
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                     Text(
-                        text = YuyuStrings.tf("%lld tasks did not finish", items.size.toLong()),
+                        text = if (otherCount == 0) interruptedTitle(items.size)
+                        else YuyuStrings.tf("%lld tasks did not finish", otherCount.toLong()),
                         style = YuyuType.facts.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.ink,
                     )
-                    if (summary.isNotBlank()) {
+                    if (otherCount > 0 && summary.isNotBlank()) {
                         Text(
                             text = summary,
                             style = YuyuType.tag,
@@ -1120,8 +1127,10 @@ private fun BotNotDoneSheet(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                val otherCount = items.count { it.interruptedRoutineId == null }
                 Text(
-                    text = YuyuStrings.tf("Not done (%lld)", items.size.toLong()),
+                    text = if (otherCount == 0) interruptedTitle(items.size)
+                    else YuyuStrings.tf("Not done (%lld)", otherCount.toLong()),
                     style = YuyuType.navTitle.copy(fontSize = 17.sp),
                     color = colors.ink,
                     modifier = Modifier.weight(1f),

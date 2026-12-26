@@ -1147,6 +1147,7 @@ function TaskGroups({
   const needsYouTotal = needsYou.total + handoffYouExtras.length
   const shownActive = activeGroups.filter((group) => group.items.length > 0)
   const isIdle = needsYouTotal === 0 && shownActive.length === 0
+  const otherCount = lists.notDone.filter((r) => !interruptedRoutineId(r)).length
   const emptyState = resolveBotTasksEmptyState({
     isIdle,
     notDoneCount,
@@ -1173,12 +1174,11 @@ function TaskGroups({
         </div>
       )}
 
-      {isIdle &&
-        notDoneCount > 0 &&
-        today.length === 0 &&
-        !lists.notDone.some(interruptedRoutineId) && (
-          <div className="kbp-none-v">{t('tasks.onlyNotDone', { count: notDoneCount })}</div>
-        )}
+      {isIdle && notDoneCount > 0 && today.length === 0 && (
+        <div className="kbp-none-v">
+          {otherCount > 0 ? t('tasks.onlyNotDone', { count: otherCount }) : t('profile.idleTitle')}
+        </div>
+      )}
 
       {needsYouTotal > 0 && (
         <div className="kbp-grp-v" data-bot-needs-you="">
@@ -1694,8 +1694,8 @@ function NotDoneDock({
 
   const archivable = requests.filter(canArchiveBotRequest)
   const busyAll = actions.busy === 'archive-all'
-  const lead = dockLeadStatus(requests)
   const others = requests.filter((r) => !interruptedRoutineId(r))
+  const lead = dockLeadStatus(others)
   const interrupted = requests.length - others.length
   const title = [
     others.length ? t('tasks.notDoneCount', { count: others.length }) : null,
@@ -1712,9 +1712,9 @@ function NotDoneDock({
       <div className="kbp-dock__sheet" aria-hidden={!open} inert={!open || undefined}>
         <div className="kbp-dock__sheet-head">
           <span className="kbp-dock__sheet-title">
-            {!interrupted && <NotDoneDot status={lead} />}
-            <strong>{interrupted ? t('panel.tasks') : t('tasks.groups.notDone')}</strong>
-            <em>{requests.length}</em>
+            {others.length > 0 && <NotDoneDot status={lead} />}
+            <strong>{others.length > 0 ? t('tasks.groups.notDone') : t('panel.tasks')}</strong>
+            <em>{others.length || requests.length}</em>
           </span>
           <span className="kbp-dock__sheet-tools">
             {!offline && archivable.length > 0 && (
@@ -1762,7 +1762,7 @@ function NotDoneDock({
           aria-expanded={open}
           onClick={() => onOpenChange(!open)}
         >
-          {!interrupted && <NotDoneDot status={lead} />}
+          {others.length > 0 && <NotDoneDot status={lead} />}
           <strong>{title}</strong>
           {summary && (
             <span className="kbp-dock__bar-hint" title={summary}>

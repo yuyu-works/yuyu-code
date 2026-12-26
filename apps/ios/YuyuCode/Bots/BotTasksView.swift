@@ -811,7 +811,8 @@ private struct BotNotDoneDrawer: View {
 
   var body: some View {
     VStack(spacing: 0) {
-      DrawerBar(title: Text("Not done")) {
+      let interrupted = requests.allSatisfy { $0.interruptedRoutineId != nil }
+      DrawerBar(title: interrupted ? Text("Interrupted") : Text("Not done")) {
         if online, requests.contains(where: \.canArchive) {
           Button("Put all away") {
             archive(requests)
@@ -891,7 +892,10 @@ struct BotNotDoneListRow: View {
             .background(Palette.subtle, in: Circle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(request.status == .approvalTimeout ? "Restart" : "Retry")
+        .accessibilityLabel(
+          request.interruptedRoutineId != nil
+            ? Text("Run again")
+            : (request.status == .approvalTimeout ? Text("Restart") : Text("Retry")))
       }
     }
     .opacity(away ? 0.68 : 1)

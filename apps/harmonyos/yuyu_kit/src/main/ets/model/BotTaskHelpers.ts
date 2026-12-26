@@ -18,7 +18,6 @@ export type BotNotDoneCategory =
   | 'api'
   | 'timeout'
   | 'expired'
-  | 'interrupted'
   | 'failed';
 
 export const BOT_NOT_DONE_CATEGORIES: BotNotDoneCategory[] = [
@@ -28,7 +27,6 @@ export const BOT_NOT_DONE_CATEGORIES: BotNotDoneCategory[] = [
   'api',
   'timeout',
   'expired',
-  'interrupted',
   'failed',
 ];
 
@@ -168,7 +166,7 @@ export function interruptedRoutineId(req: BotRequest | undefined): string | unde
 }
 
 /** Classifies a not-done request into a short failure reason bucket for dock summaries. */
-export function botRequestNotDoneCategory(req: BotRequest): BotNotDoneCategory {
+export function botRequestNotDoneCategory(req: BotRequest): BotNotDoneCategory | 'interrupted' {
   if (interruptedRoutineId(req)) return 'interrupted';
   if (req.status === 'approval_timeout') return 'timeout';
   if (req.status === 'expired') return 'expired';
@@ -192,6 +190,7 @@ export function botNotDoneBuckets(
   const counts: Map<BotNotDoneCategory, number> = new Map();
   for (let i = 0; i < requests.length; i++) {
     const category = botRequestNotDoneCategory(requests[i]);
+    if (category === 'interrupted') continue;
     const prev = counts.get(category);
     if (prev === undefined) {
       order.push(category);
