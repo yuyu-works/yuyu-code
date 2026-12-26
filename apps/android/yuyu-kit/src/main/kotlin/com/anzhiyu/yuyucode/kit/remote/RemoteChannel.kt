@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.kit.remote
 
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopRouteKind
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -582,6 +583,8 @@ class RemoteChannel private constructor(
     // A live picture belongs to the resumable session. A pending preparation never does.
     private val rdViewers = java.util.IdentityHashMap<Any, RdViewer>()
     private val rdEnded = mutableListOf<RdRelayBinding>()
+    private val desktopNetworks = MutableStateFlow(0L)
+    val desktopNetwork = desktopNetworks.asStateFlow()
     private var rdNetwork = 0L
     private var rdPunchFailed = false
     private val p2pBackoff = P2pBackoff()
@@ -1149,6 +1152,7 @@ class RemoteChannel private constructor(
             times.clearFailures()
             clearRegionCooldownsBeforeAttempt = true
             rdNetwork++
+            desktopNetworks.value = rdNetwork
             rdPunchFailed = false
             p2pBackoff.reset()
             val kept = listOfNotNull(aside, standby)
@@ -5615,6 +5619,49 @@ class RemoteChannel private constructor(
         val hostRelay = _host.relay
         rdCurrent(ctx) && hostRelay != null && hostRelay.id == ctx.host.relay?.id &&
             hostRelay.groups?.contains(RelayGroup.COMMUNITY) != false && !holdsRequestsLocked()
+    }
+
+    enum class DesktopReadiness { READY, WAITING, OVER }
+
+    /** Capture the identity, not the credentials, of the login which opened the page. */
+    fun desktopPermission(): (RemoteDesktopRouteKind?) -> Boolean {
+        val account = clientProvider().account
+        val login = relay?.regions?.desktopLogin
+        return { route ->
+            synchronized(lock) {
+                !stopped && !ended && !_host.wasRemoved && clientProvider().account == account &&
+                    (_host.accountId == null || _host.accountId == account) && relay?.regions?.desktopLogin == login &&
+                    (route != RemoteDesktopRouteKind.RD_RELAY ||
+                        (relay != null && relay.allowed() && relay.isSignedIn() &&
+                            _host.relay?.let { relay.regions?.allowsRdRelay(_host.id, it) } == true))
+            }
+        }
+    }
+
+    suspend fun desktopReadiness(): DesktopReadiness {
+        val connection = synchronized(lock) { session?.rdSession }
+        if (connection != null && desktopAnswers(connection)) return DesktopReadiness.READY
+        return synchronized(lock) {
+            if (stopped || ended || _host.wasRemoved) DesktopReadiness.OVER else DesktopReadiness.WAITING
+        }
+    }
+
+    internal suspend fun desktopAnswers(connection: Any?): Boolean {
+        val deadline = synchronized(lock) {
+            val active = session ?: return false
+            if (connection !== active.rdSession || stopped || ended || holdsRequestsLocked()) return false
+            if (active.version < KEEPALIVE_VERSION) return true
+            pingNowLocked(fast = uploadsByStream.isEmpty())
+            nowMonotonicMs() + (pingAnswerLimitMs ?: timing.answerMs)
+        }
+        while (true) {
+            synchronized(lock) {
+                if (session?.rdSession !== connection || stopped || ended || holdsRequestsLocked()) return false
+                if (pingedAtMs == null) return answeredAtMs != null
+                if (nowMonotonicMs() >= deadline) return false
+            }
+            delay(50)
+        }
     }
 
     internal fun rdCurrent(ctx: DataLaneContext): Boolean = synchronized(lock) {

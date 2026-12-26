@@ -694,7 +694,7 @@ internal fun connectionSummary(session: RemoteDesktopSessionUiState): String {
         is RemoteDesktopSessionUiState.Phase.Live -> Unit
         is RemoteDesktopSessionUiState.Phase.Connecting,
         is RemoteDesktopSessionUiState.Phase.ConnectingP2p,
-        is RemoteDesktopSessionUiState.Phase.ReconnectingP2p,
+        is RemoteDesktopSessionUiState.Phase.Reconnecting,
         -> return YuyuStrings.t("Connecting…")
         is RemoteDesktopSessionUiState.Phase.Paused -> return YuyuStrings.t("Stream paused")
         is RemoteDesktopSessionUiState.Phase.Closed -> return YuyuStrings.t("Remote desktop disconnected")

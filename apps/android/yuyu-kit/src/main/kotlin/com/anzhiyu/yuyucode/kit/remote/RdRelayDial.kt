@@ -24,6 +24,13 @@ import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
+class RdNodeRef internal constructor(grant: RdRelayGrant) {
+    internal val id = grant.id
+    private val pin = grant.pin
+    private val generation = grant.generation
+    internal fun matches(grant: RdRelayGrant) = id == grant.id && pin == grant.pin && generation == grant.generation
+}
+
 const val RD_APPROVAL_TIMEOUT_MS: Long = 120_000L
 
 /** Supplied only by a single viewer. Consent may suspend until the user answers. */
@@ -35,6 +42,7 @@ class RdRelayRequest(
     val consentTimeoutMs: Long = RD_APPROVAL_TIMEOUT_MS,
     val lost: (HostRpcException) -> Unit,
 ) {
+    internal var lastNode: RdNodeRef? = null
     internal var lastWay: RdWay? = null
     internal var nowMs: () -> Long = { System.nanoTime() / 1_000_000 }
     internal var accept: suspend (ClientDataLane) -> Boolean = { true }
@@ -190,6 +198,9 @@ internal class RdRelayTransport(
     val nodeName: String,
     private val lost: (RelayResult) -> Unit,
 ) : Transport by RelayTransport(socket) {
+    @Volatile var closeCode: Int? = null
+        private set
+    var nodeRef: RdNodeRef? = null
     private var controlReserved = false
     private var videoReserved = false
     private val window = if (binding.purpose == COMPUTER_LIVE_FEATURE) ComputerLiveStreamScope(binding.viewerId) else null
@@ -222,7 +233,9 @@ internal class RdRelayTransport(
     fun pairEnded(activeCount: Int): Boolean = activeCount == 0 || (videoReserved && activeCount < 2)
 
     fun reportClosed(error: Throwable) {
-        if (error !is CancellationException) lost(rdRelayFailure(error))
+        if (error is CancellationException) return
+        closeCode = ((error as? RelaySocketClosedException) ?: error.cause as? RelaySocketClosedException)?.code
+        lost(rdRelayFailure(error))
     }
 }
 
@@ -270,7 +283,7 @@ internal suspend fun dialRdRelay(
         )
     }
     val offered = try {
-        withTimeoutOrNull(15_000L) { catalog.rdGrant() }
+        withTimeoutOrNull(15_000L) { catalog.rdGrant(last = request.lastNode) }
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: Exception) {
@@ -357,6 +370,7 @@ internal suspend fun dialRdRelay(
             val (socket, connected) = dial.connect(relay.id, fresh, timeoutMs)
             grant.set(connected)
             val transport = RdRelayTransport(socket, binding, name, ::lost)
+            transport.nodeRef = RdNodeRef(connected)
             scope.launch {
                 try {
                     dial.maintain(socket, grant)
@@ -374,6 +388,7 @@ internal suspend fun dialRdRelay(
                 client = ctx.client,
                 routeKind = DataLaneRouteKind.RD_RELAY,
                 p2pFeature = false,
+                desktop = node != null,
                 welcomeTimeoutMs = if (node != null) 8000L else DataLaneConstants.WELCOME_TIMEOUT_MS,
                 onEnded = {
                     release()
@@ -402,8 +417,12 @@ internal suspend fun dialRdRelay(
         if (error.isOfficialRelayRestricted || error.reason == "update_host") throw error
         throw failure(if (error.code == "forbidden") RelayResult.FORBIDDEN else RelayResult.NODE_FAILED)
     } catch (error: Exception) {
-        val code = (error as? RelaySocketClosedException)?.code
-        node?.broken = code == null || code !in 4400..4499
+        val code = ((error as? RelaySocketClosedException) ?: error.cause as? RelaySocketClosedException)?.code
+        val left = code == 1000 || code == 4404
+        if (node != null && left && "remote-desktop-replaces" !in ctx.hostFeatures && via.desktopAnswers(session)) {
+            throw HostRpcException("forbidden", "Desktop ended", reason = "host_disconnected")
+        }
+        node?.broken = left || code == null || code !in 4400..4499
         throw failure(rdRelayFailure(error))
     } finally {
         if (!handedOff) {

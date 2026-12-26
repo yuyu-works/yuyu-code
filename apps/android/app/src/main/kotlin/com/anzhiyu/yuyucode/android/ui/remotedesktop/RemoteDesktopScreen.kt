@@ -107,6 +107,7 @@ import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.RelayDisplay
 import com.anzhiyu.yuyucode.android.app.YuyuNodes
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.kit.yuyu.HostMessage
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
@@ -1009,9 +1010,9 @@ private fun PhaseOverlay(
                     text = YuyuStrings.tf("Establishing direct P2P connection to %@…", hostName),
                 )
 
-            is RemoteDesktopSessionUiState.Phase.ReconnectingP2p ->
+            is RemoteDesktopSessionUiState.Phase.Reconnecting ->
                 ConnectingOverlayCard(
-                    text = YuyuStrings.t("Direct P2P connection dropped. Reconnecting P2P…"),
+                    text = YuyuStrings.t("Reconnecting…"),
                 )
 
             is RemoteDesktopSessionUiState.Phase.Live ->
@@ -1526,6 +1527,7 @@ private fun localizedWithChineseFallback(key: String, zhFallback: String): Strin
 }
 
 private fun localizedClosedReason(reason: String, hostName: String): String = when (reason) {
+    "rd_owner_disconnected" -> HostMessage(reason).text ?: YuyuStrings.tf("Disconnected from the computer on %@.", hostName)
     "kicked_by_owner" -> YuyuStrings.tf("Disconnected from the computer on %@.", hostName)
     "disabled" -> YuyuStrings.tf("Remote Desktop was turned off on %@.", hostName)
     "plugin_stopped" -> YuyuStrings.tf("The Remote Desktop service stopped on %@.", hostName)

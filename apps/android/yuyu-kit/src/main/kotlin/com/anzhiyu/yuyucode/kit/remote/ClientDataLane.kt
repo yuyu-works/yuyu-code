@@ -190,6 +190,10 @@ class ClientDataLane(
 
     private val rd = transport as? RdRelayTransport
     private var window: ComputerLiveStreamScope? = null
+    internal val rdCloseCode: Int? get() = rd?.closeCode
+    internal val rdNode: RdNodeRef? get() = rd?.nodeRef
+    @Volatile internal var rdStreamEnded = false
+        private set
     internal val rdViewerId: String? get() = rd?.binding?.viewerId
     val rdNodeName: String? get() = rd?.nodeName
 
@@ -337,6 +341,7 @@ class ClientDataLane(
     private fun handleActiveCountChange(count: Int) {
         if (isClosed) return
         if (rd?.pairEnded(count) == true) {
+            rdStreamEnded = true
             end()
         } else if (count > 0) {
             cancelIdleTimer()
@@ -521,6 +526,7 @@ class ClientDataLane(
             welcomeTimeoutMs: Long = DataLaneConstants.WELCOME_TIMEOUT_MS,
             idleTimeoutMs: Long = DataLaneConstants.IDLE_TIMEOUT_MS,
             computerLiveViewer: String? = null,
+            desktop: Boolean = false,
             onEnded: (() -> Unit)? = null,
         ): ClientDataLane {
             val deadline = dataLaneScope.launch {
@@ -590,6 +596,8 @@ class ClientDataLane(
                             welcomeVersion = welcome.version,
                             welcomeFeatures = welcome.features,
                             idleTimeoutMs = idleTimeoutMs,
+                            quietIntervalMs = if (desktop) 3000L else 10_000L,
+                            answerTimeoutMs = if (desktop) 3000L else 5000L,
                             onEnded = onEnded,
                         ).also { if (rd == null && viewer != null) it.window = ComputerLiveStreamScope(viewer) }
                     }
@@ -661,7 +669,7 @@ class ClientDataLane(
             via, via.dataLaneContext(), policy, bypassP2pBackoff, timeoutMs, onStage, onEnded, rd,
         )
 
-        private suspend fun dial(
+        internal suspend fun dial(
             via: RemoteChannel,
             ctx: RemoteChannel.DataLaneContext,
             policy: DataLaneRelayPolicy,
@@ -672,6 +680,7 @@ class ClientDataLane(
             rd: RdRelayRequest?,
         ): ClientDataLane {
             val viewer = rd?.takeIf { it.purpose == COMPUTER_LIVE_FEATURE }?.viewerId
+            val desktop = rd != null && viewer == null && policy == DataLaneRelayPolicy.NO_COMMUNITY
             if (viewer != null) {
                 if (!ctx.isConnected) throw HostRpcException("host_offline", "Host is offline", reason = HostRpcException.REASON_HOST_OFFLINE)
                 if (!ctx.supportsComputerLive) throw HostRpcException("unavailable", "Update the host", reason = HostRpcException.REASON_UPDATE_HOST)
@@ -757,6 +766,7 @@ class ClientDataLane(
                             routeKind = routeKind,
                             p2pFeature = ctx.hasLocalPeers,
                             computerLiveViewer = viewer,
+                            desktop = desktop,
                             onEnded = ended,
                         )
                     } catch (e: CancellationException) {
@@ -785,6 +795,7 @@ class ClientDataLane(
                             bypassBackoff = bypassP2pBackoff || again,
                             onStage = onStage,
                             computerLiveViewer = viewer,
+                            desktop = desktop,
                             onOpened = { p2pStage.set(DataLaneAttempts.P2p.HANDSHAKE_FAILED) },
                             onEnded = ended,
                         )
@@ -898,6 +909,7 @@ class ClientDataLane(
                                     routeKind = routeKind,
                                     p2pFeature = ctx.hasLocalPeers,
                                     computerLiveViewer = viewer,
+                                    desktop = desktop,
                                     onEnded = ended,
                                 )
                             }
@@ -926,7 +938,7 @@ class ClientDataLane(
                 return null
             }
 
-            if (rd != null && viewer == null && policy == DataLaneRelayPolicy.NO_COMMUNITY) {
+            if (rd != null && desktop) {
                 val ways = buildSet {
                     if (ctx.addresses.isNotEmpty()) add(RdWay.DIRECT)
                     if (ctx.isConnected && ctx.supportsP2p) add(RdWay.PUNCH)
@@ -967,6 +979,9 @@ class ClientDataLane(
                             )
                         } catch (e: HostRpcException) {
                             if (!e.isOfficialRelayRestricted) throw e
+                            if (rd.lastNode != null && (e.dataLaneAttempts?.relay == DataLaneAttempts.Relay.ACCOUNT_LIMIT ||
+                                    e.dataLaneAttempts?.relay == DataLaneAttempts.Relay.BUSY)
+                            ) throw e
                             nodeError = e
                             if (node.broken && via.rdCurrent(ctx)) throw RdViewerDial.Broken()
                             null
@@ -1152,6 +1167,7 @@ class ClientDataLane(
             bypassBackoff: Boolean,
             onStage: ((DialStage) -> Unit)?,
             computerLiveViewer: String?,
+            desktop: Boolean,
             onOpened: () -> Unit,
             onEnded: (() -> Unit)?,
         ): ClientDataLane {
@@ -1183,6 +1199,7 @@ class ClientDataLane(
                     routeKind = DataLaneRouteKind.P2P,
                     p2pFeature = ctx.hasLocalPeers,
                     computerLiveViewer = computerLiveViewer,
+                    desktop = desktop,
                     onEnded = onEnded,
                 )
             } catch (e: CancellationException) {
