@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import * as model from '../main/ets/yuyu/parity/YuyuHomeModel.ts';
+import * as words from '../main/ets/yuyu/parity/YuyuHomeText.ts';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 
@@ -26,4 +28,205 @@ test('a reused card keeps the current copy, agent, stack and separate disclosure
   card.data = { title: 'Work', subtitle: 'Running', tag: '4 sub-sessions', ring: ['run', 'wait'] };
   assert.equal(all(card, 'Canvas').length, 1);
   assert.match(textOn(card), /4 sub-sessions/);
+});
+
+const now = 1732000000000;
+const host = (id, extra = {}) => ({ id, name: 'Computer ' + id, connection: 'direct', ...extra });
+const session = (hostId, name, extra = {}) => ({
+  id: hostId + '/' + name, hostId, hostName: 'Computer ' + hostId, title: name, projectName: 'Code',
+  projectPath: '/code', agentId: 'codex', pendingRequestCount: 0, phase: 'idle', updatedAt: now, ...extra,
+});
+const project = { name: 'Code', path: '/code', lastOpenedAt: 1 };
+const input = (extra = {}) => ({
+  hosts: [host('a')], readings: [{ hostId: 'a', phase: 'ready' }], projectsByHost: { a: [project] },
+  bots: [], sessions: [], ...extra,
+});
+const bot = { hostId: 'a', id: 'helper', name: 'Helper', agentId: 'codex', updatedAt: now, createdAt: now,
+  avatar: { kind: 'monogram' }, chats: [
+    { id: 'other', title: 'Second', sessionId: 'chat', kind: 'user', archived: false },
+    { id: 'main', title: 'Main', kind: 'main', archived: false },
+    { id: 'closed', title: 'Archived', kind: 'user', archived: true },
+  ] };
+
+test('an empty computer is only empty after it returned a complete snapshot', () => {
+  for (const [change, state] of [
+    [{ readings: [] }, 'reading'], [{ readings: [{ hostId: 'a', phase: 'failed' }] }, 'failed'],
+    [{ hosts: [host('a', { connection: 'offline' })] }, 'offline'], [{}, 'empty'],
+    [{ sessions: [session('a', 'active')] }, 'ready'],
+  ]) {
+    const result = model.homeView(input(change));
+    assert.equal(result.sections[0].state, state);
+  }
+  assert.equal(model.homeView(input({ hosts: [], hostsUnread: true })).pair, false);
+  assert.equal(model.homeView(input({ hosts: [] })).pair, true);
+});
+
+test('two computers with identical paths and ids stay separate, including a failed read', () => {
+  const result = model.homeView(input({
+    hosts: [host('a'), host('b')], projectsByHost: { a: [project], b: [project] },
+    readings: [{ hostId: 'a', phase: 'failed' }, { hostId: 'b', phase: 'ready' }],
+    sessions: [session('a', 'work'), session('b', 'work', { phase: 'running' })],
+  }));
+  assert.deepEqual(result.sections.map(s => [s.state, s.running]), [['failed', 0], ['ready', 1]]);
+  assert.notEqual(result.sections[0].blocks[0].key, result.sections[1].blocks[0].key);
+  assert.equal(result.sections[1].blocks[0].lines[0].session.id, 'b/work');
+});
+
+test('pinning, no project, Bot defaults and current computer capabilities', () => {
+  const result = model.homeView(input({
+    bots: [bot], botSessions: [session('a', 'chat', { agentId: 'pi', phase: 'running' })],
+    sessions: [session('a', 'primary', { pinnedAt: 5 }), session('a', 'new', { scratch: true }),
+      session('a', 'ask', { phase: 'needs_you', pendingRequestCount: 2 })],
+  }));
+  const [pinned, computer] = result.sections;
+  assert.equal(pinned.blocks[0].lines[0].title, 'primary');
+  assert.equal(computer.running, 1);
+  assert.equal(computer.waiting, 1);
+  const [chats, loose, folder] = computer.blocks;
+  assert.deepEqual(chats.lines.map(l => l.agentId), ['codex', 'pi']);
+  assert.equal(loose.project.project, undefined);
+  assert.deepEqual(folder.lines.map(l => l.title), ['ask']);
+  assert.equal(model.homeCan(host('a'), { phase: 'ready', missing: ['bots.newChat'] }, 'bots.newChat'), false);
+  assert.equal(model.homeView(input({ bots: [bot], readings: [{ hostId: 'a', phase: 'ready',
+    missing: ['bots.list'] }] })).sections[0].blocks.length, 0);
+});
+
+function makePage(extra = {}) {
+  const scope = { ...parts, ...cards, ...model, ...words, relativeTimeText: () => 'now', sessionReasonText: () => 'Needs approval',
+    LazyForEach(rows, draw) {
+      for (let i = 0; i < rows.totalCount(); i++) draw(rows.getData(i));
+    },
+  };
+  const { YuyuHomePage } = load('yuyu/parity/YuyuHomePage.ets', scope);
+  return open(YuyuHomePage, { palette, input: input({ projectsByHost: {} }), nowMs: now, ...extra });
+}
+
+test('empty and populated Home in both languages and text extremes, on the same instance', () => {
+  for (const language of ['en', 'zh-CN']) {
+    for (const textSizeIndex of [0, 6]) {
+      const chosen = [];
+      const page = makePage({ language, textSizeIndex, onOpenSession: (...args) => chosen.push(args) });
+      assert.match(textOn(page), /No sessions yet|还没有会话/);
+      page.input = input({ sessions: [session('a', 'First')], bots: [bot] });
+      assert.match(textOn(page), /First/);
+      page.input = input({ sessions: [session('a', 'Second session')], bots: [bot] });
+      assert.doesNotMatch(textOn(page), /First/);
+      controls(page).find(c => c.label.includes('Second session')).press();
+      assert.deepEqual(chosen, [['a', 'a/Second session']]);
+      page.input = input({ layout: 'flat', bots: [bot], sessions: [session('a', 'Focus')] });
+      assert.match(textOn(page), /Bots.*Helper.*(Projects|项目).*Focus/);
+      page.language = language === 'en' ? 'zh-CN' : 'en';
+      assert.match(textOn(page), language === 'en' ? /项目/ : /Projects/);
+    }
+  }
+});
+
+test('short, closed and full are independent for identical paths on different computers', () => {
+  const modes = new Map([['project:a//code', 'short'], ['project:b//code', 'closed']]);
+  const saved = [];
+  const page = makePage({
+    input: input({ hosts: [host('a'), host('b')], readings: ['a', 'b'].map(hostId => ({ hostId, phase: 'ready' })),
+      projectsByHost: { a: [project], b: [project] },
+      sessions: ['a', 'b'].flatMap(id => [1, 2, 3].map(n => session(id, id + n))) }),
+    onReadMode: key => modes.get(key), onWriteMode: (key, mode) => { saved.push([key, mode]); modes.set(key, mode); },
+  });
+  assert.match(textOn(page), /a1/);
+  assert.doesNotMatch(textOn(page), /a2 now|b1 now/);
+  controls(page).find(c => c.label === 'chevron-down').press();
+  assert.match(textOn(page), /a2 now/);
+  controls(page).find(c => c.label.includes('Code')).press();
+  assert.doesNotMatch(textOn(page), /a1/);
+  controls(page).filter(c => c.label.includes('Code')).at(-1).press();
+  assert.match(textOn(page), /b2/);
+  assert.deepEqual(saved, [['project:a//code', 'full'], ['project:a//code', 'closed'], ['project:b//code', 'full']]);
+});
+
+test('live messages keep ties still, including the default chat, but attention rises', () => {
+  const current = model.homeView(input({ sessions: [
+    session('a', 'first'), session('a', 'last', { updatedAt: now + 1 }),
+    session('a', 'wait', { phase: 'needs_you' }),
+  ] })).sections[0].blocks[0];
+  model.retainHomeOrder(current, ['a/first', 'a/wait', 'a/last']);
+  assert.deepEqual(current.lines.map(l => l.title), ['wait', 'first', 'last']);
+});
+
+test('one tail per Bot, with hidden activity and a separate target only when every chat fits', () => {
+  const calls = [];
+  const source = input({ bots: [{ ...bot, chats: [...bot.chats,
+    { id: 'extra', kind: 'user', title: 'Another chat', archived: false }] }], botSessions: [
+    session('a', 'chat', { phase: 'running', agentId: 'pi' }),
+    session('a', 'outside', { origin: 'bot_work', bot: { botId: bot.id, role: 'work' },
+      scratch: true, phase: 'needs_you', pendingRequestCount: 1 }),
+  ] });
+  const page = makePage({ input: source, onOpenBotChats: (...args) => calls.push(args),
+  });
+  controls(page).find(c => c.label.includes('1 dispatched session')).press();
+  page.maxCount = 1;
+  assert.doesNotMatch(textOn(page), /dispatched session/);
+  assert.match(textOn(page), /All 3 chats 1 more running .*1 needs you/);
+  controls(page).find(c => c.label.includes('All 3 chats')).press();
+  assert.deepEqual(calls, [['a', 'helper', 'sent'], ['a', 'helper', 'chats']]);
+});
+
+test('the project tail takes its marks, names and navigation from the omitted lines', () => {
+  const calls = [];
+  const source = input({ sessions: ['aa', 'bb', 'cc', 'dd', 'ee', 'ff'].map(name =>
+    session('a', name, { agentId: name })) });
+  const page = makePage({ input: source, onOpenProjectList: (...args) => calls.push(args),
+    maxCount: 1 });
+  assert.match(textOn(page), /B C D E All 6 sessions bb · cc · dd/);
+  controls(page).find(c => c.label.includes('All 6 sessions')).press();
+  assert.deepEqual(calls, [['a', '/code']]);
+});
+
+test('a project with only Bot work still opens, counting running sessions inside its one batch', () => {
+  const work = [1, 2, 3].map(i => session('a', 'w' + i, { origin: 'bot_work',
+    bot: { botId: bot.id, role: 'work' }, phase: i === 3 ? 'idle' : 'running' }));
+  const source = input({ bots: [bot], botSessions: work });
+  const group = model.homeView(source).sections[0];
+  assert.equal(group.running, 2);
+  assert.equal(group.blocks[1].lines.length, 1);
+  assert.equal(group.blocks[1].lines[0].batch, 3);
+  assert.equal(group.blocks[1].open, true);
+  const opened = [];
+  const page = makePage({ input: source, onOpenBotWork: (...args) => opened.push(args) });
+  controls(page).find(c => c.label.includes('3 sessions')).press();
+  assert.deepEqual(opened, [['a', 'helper', '/code']]);
+  page.input = input({ bots: [bot], botSessions: work.slice(0, 1) });
+  assert.match(textOn(page), /w1/);
+  assert.equal(all(page, 'BotAvatarView').length, 2);
+});
+
+test('nested sessions, swarm members and subagents stay inside their parent', () => {
+  const chosen = [];
+  const page = makePage({ input: input({
+    sessions: [session('a', 'parent'), session('a', 'child', { parentId: 'parent', phase: 'running' }),
+      session('a', 'deep', { parentId: 'child' })],
+    subSessions: [session('a', 'delegate', { parentId: 'parent', origin: 'subagent' })],
+  }), onOpenSession: (...args) => chosen.push(args), onOpenSwarm: (id, member) => chosen.push([id, member.name]) });
+  assert.match(textOn(page), /1 sub-session running/);
+  controls(page).find(c => c.label.startsWith('3 sub-sessions')).press();
+  assert.match(textOn(page), /child.*deep.*delegate/);
+  controls(page).find(c => c.label.includes('deep')).press();
+  page.input = input({ sessions: [session('a', 'lead')], swarmBySession: {
+    'a/lead': [{ name: 'Analyst', colorKey: 'purple', sessionId: null, summary: null, working: true, needsYou: false }],
+  } });
+  controls(page).find(c => c.label.startsWith('1 member')).press();
+  controls(page).find(c => c.label.includes('Analyst')).press();
+  assert.deepEqual(chosen, [['a', 'a/deep'], ['a/lead', 'Analyst']]);
+});
+
+test('workflow steps include future and human steps without a session target', () => {
+  const task = { id: 'w', hostId: 'a', title: 'Flow', projectPath: '/code', status: 'running',
+    createdAt: now, updatedAt: now, at: 1, running: true, agents: ['codex'], steps: [
+      { id: 's', name: 'Compile', state: 'running', rounds: 2, agentId: 'codex', sessionId: 'go' },
+      { id: 'u', name: 'Human', state: 'not_reached', rounds: 0 },
+    ] };
+  const picked = [];
+  const page = makePage({ input: input({ tasks: [task] }), onOpenSession: (...args) => picked.push(args) });
+  controls(page).find(c => c.label.startsWith('Step 1 of 2')).press();
+  assert.match(textOn(page), /Compile.*Round 2.*Human Not reached/);
+  assert.equal(controls(page).some(c => c.label.includes('Human')), false);
+  controls(page).find(c => c.label.includes('Round 2')).press();
+  assert.deepEqual(picked, [['a', 'a/go']]);
 });
