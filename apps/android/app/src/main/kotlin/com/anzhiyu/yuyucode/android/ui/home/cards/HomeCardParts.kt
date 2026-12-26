@@ -349,27 +349,30 @@ internal fun HomeBotHeader(
     onAdd: (() -> Unit)?,
     modifier: Modifier = Modifier,
     onLongClick: (() -> Unit)? = null,
+    gesture: Modifier? = null,
 ) {
     val colors = Palette.colors
     Row(
-        modifier.fillMaxWidth().then(if (expanded) Modifier else Modifier.cardSurface()).openRow(onClick, onLongClick)
+        modifier.fillMaxWidth().then(if (expanded) Modifier else Modifier.cardSurface())
             .heightIn(min = if (expanded) 62.dp else 66.dp).padding(start = 12.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(42.dp), contentAlignment = Alignment.Center) { avatar() }
-        Spacer(Modifier.width(11.dp))
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    name, Modifier.weight(1f, false).semantics { heading() },
-                    color = colors.ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
-                AgentMark(agentId, size = 14.dp)
-            }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(detail, Modifier.weight(1f, false), fontSize = 14.sp, color = colors.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Disclosure(expanded)
+        Row(Modifier.weight(1f).then(gesture ?: Modifier.openRow(onClick, onLongClick)).heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(42.dp), contentAlignment = Alignment.Center) { avatar() }
+            Spacer(Modifier.width(11.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        name, Modifier.weight(1f, false).semantics { heading() },
+                        color = colors.ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    AgentMark(agentId, size = 14.dp)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(detail, Modifier.weight(1f, false), fontSize = 14.sp, color = colors.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Disclosure(expanded)
+                }
             }
         }
         HeaderEnd(0, 0, YuyuStrings.t("New chat"), onAdd)
@@ -393,6 +396,7 @@ internal fun HomeFolderHeader(
     joinTop: Boolean = false,
     joinBottom: Boolean = false,
     onLongClick: (() -> Unit)? = null,
+    gesture: Modifier? = null,
 ) {
     val colors = Palette.colors
     val top = if (joinTop) 0.dp else 18.dp
@@ -403,30 +407,32 @@ internal fun HomeFolderHeader(
             HorizontalDivider(Modifier.padding(start = 65.dp), thickness = 0.5.dp, color = colors.line)
         }
         Row(
-            Modifier.fillMaxWidth().openRow(onClick, onLongClick)
+            Modifier.fillMaxWidth()
                 .heightIn(min = if (expanded) 52.dp else 54.dp).padding(start = 12.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(Modifier.size(42.dp), contentAlignment = Alignment.Center) { icon() }
-            Spacer(Modifier.width(11.dp))
-            Row(
-                Modifier.weight(1f).semantics { heading() },
-                horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    name, Modifier.weight(1f, false), fontSize = 17.sp, color = colors.ink,
-                    fontWeight = if (expanded) FontWeight.SemiBold else FontWeight.Medium,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
-                if (pinned) YuyuIconView(YuyuIcon.Pin, size = 13.dp, tint = colors.ink3, contentDescription = YuyuStrings.t("Pinned"))
-                Text(
-                    count.toString(), Modifier.semantics { stateDescription = YuyuStrings.tf("%lld sessions", count) },
-                    fontSize = 15.sp, color = colors.ink3,
-                )
-                if (hostName != null) {
-                    Text(hostName, Modifier.widthIn(max = 85.dp), color = colors.ink3, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(Modifier.weight(1f).then(gesture ?: Modifier.openRow(onClick, onLongClick)).heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(42.dp), contentAlignment = Alignment.Center) { icon() }
+                Spacer(Modifier.width(11.dp))
+                Row(
+                    Modifier.weight(1f).semantics { heading() },
+                    horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        name, Modifier.weight(1f, false), fontSize = 17.sp, color = colors.ink,
+                        fontWeight = if (expanded) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    if (pinned) YuyuIconView(YuyuIcon.Pin, size = 13.dp, tint = colors.ink3, contentDescription = YuyuStrings.t("Pinned"))
+                    Text(
+                        count.toString(), Modifier.semantics { stateDescription = YuyuStrings.tf("%lld sessions", count) },
+                        fontSize = 15.sp, color = colors.ink3,
+                    )
+                    if (hostName != null) {
+                        Text(hostName, Modifier.widthIn(max = 85.dp), color = colors.ink3, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Disclosure(expanded)
                 }
-                Disclosure(expanded)
             }
             HeaderEnd(waiting, running, YuyuStrings.tf("New session in %@", name), onAdd)
         }

@@ -755,7 +755,60 @@ fun HomeScreen(
         if (!transparentBackground) {
             ThemeBackgroundLayer(region = YuyuThemeBackgroundRegion.WINDOW)
         }
-        LazyColumn(
+        if (com.anzhiyu.yuyucode.android.ui.home.cards.homeCardsEnabled()) {
+            com.anzhiyu.yuyucode.android.ui.home.cards.CardHome(
+                app = app, snapshot = snapshot, needs = homeNeedsYouList, nowMs = nowMs,
+                bots = visibleBots, showBots = showBotsInMenu, idleBots = idleBots,
+                grouped = !several || isGrouped, sort = appState.homeProjectSort,
+                showEmpty = appState.homeShowEmptyProjects, folds = appState.homeFolds,
+                region = regionSnapshot, shares = pendingShares, sidebar = hideGreeting,
+                listState = listState, reorder = reorderState, top = topBarOverlayPad, bottom = bottomPad,
+                actions = com.anzhiyu.yuyucode.android.ui.home.cards.CardHomeActions(
+                    navigate = onNavigate, openProject = onOpenProjectItem, newSession = onNewSessionForProject,
+                    moveBot = ::moveBot, moveProject = ::commitProjectReorder, peek = { peekingBot = it },
+                    cleanup = { idleCleanupOpen = true },
+                    archived = {
+                        if (visibleHosts.size == 1) onNavigate(AppRoute.ArchivedSessions(visibleHosts.first().id))
+                        else archivedPickerOpen = true
+                    },
+                    rename = { host, session ->
+                        renamingSession = host to session
+                        renameText = session.title.orEmpty()
+                    },
+                    archive = { host, session ->
+                        handleArchiveSessionRequest(app, host, session) { archiveSessionAsk = it }
+                    },
+                    delete = { host, session -> pendingDeleteSession = host to session },
+                    deleteTask = { host, task -> pendingDeleteTask = host to task },
+                    projectMenu = { item, online, dismiss ->
+                        HomeProjectContextMenu(
+                            item, expanded = true, showOpenProject = true, online = online, onDismiss = dismiss,
+                            onOpenProject = { onOpenProjectItem(item) }, onNewSession = { onNewSessionForProject(item) },
+                            onMarkAllRead = { onMarkProjectRead(item) }, onPinToggle = { onPinProjectToggle(item) },
+                            onChangeSessionSort = { onChangeProjectSessionSort(item, it) },
+                            onEditProject = { onEditProjectItem(item) }, onWorktreeSettings = { onWorktreeSettingsItem(item) },
+                            onImportSessions = { onImportSessionsItem(item) }, onShowArchived = { onShowArchivedItem(item) },
+                            onOpenPanel = { onOpenProjectPanel(item, it) }, onOpenTerminal = { onOpenTerminalItem(item) },
+                            onArchiveProject = { onArchiveProjectItem(item) }, onRemoveProject = { onRemoveProjectItem(item) },
+                        )
+                    },
+                ),
+                header = {
+                    topHeaderContent?.invoke()
+                    DamagedPairingsCard(app.knownHostStore, Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+                    HomePairingBannerSlot(app)
+                    if (isServerHome) CompanyServerHome(app, onNavigate, onlyProblems = !isEmpty)
+                },
+                restarting = { RestartingHostBanner(hostName = it, modifier = Modifier.padding(horizontal = 12.dp)) },
+                empty = {
+                    if (isEmpty && !isServerHome) HomeEmptyCard(
+                        hasHosts = allHosts.isNotEmpty(),
+                        onNewSession = { onNavigate(AppRoute.NewSession(NewSessionTarget(hostId = appState.hostFilter))) },
+                        onAddComputer = { onNavigate(AppRoute.AddComputer) },
+                    )
+                },
+            )
+        } else LazyColumn(
             state = listState,
             userScrollEnabled = reorderState.draggingItemKey == null,
             modifier = Modifier.fillMaxSize(),
