@@ -889,3 +889,78 @@ test('MCP installation freezes fields and access, including prior callbacks, unt
   assert.deepEqual(page.inputValues, { workspace: 'second' });
   assert.deepEqual(page.selectedAgentIds, ['two']);
 });
+
+test('a restored replacement retires its first login on the original computer', async () => {
+  for (const exit of ['restore', 'account', 'forget']) {
+    const s = install();
+    const { page } = s;
+    const login = holdRequest(s, 'market.connect');
+    page.inputValues = { workspace: 'sample' };
+    const pending = replace(s);
+    await login.started;
+    signedIn(s);
+    await page.rollbackInstall();
+    assert.deepEqual(s.B, [old]);
+    if (exit !== 'restore') await forgetOwner(page.store, exit);
+    login.release();
+    await pending;
+    signedIn(s);
+    await settle();
+    assert.deepEqual(s.cancelled, exit === 'restore' ? [['B', 'login']] : [], exit);
+    assert.deepEqual(s.B, [old]);
+    assert.deepEqual(s.done, []);
+    assert.equal(page.connectInfo, null);
+    assert.equal(page.stage, 'form');
+    assert.equal(page.earlyResults.size, 0);
+    assert.equal(page.change, null);
+  }
+});
+
+test('a first login finishing during restoration stays out of the sheet', async () => {
+  const s = install();
+  const login = holdRequest(s, 'market.connect');
+  const pending = replace(s);
+  await login.started;
+  const restore = holdRequest(s, 'settings.get');
+  const restoring = s.page.rollbackInstall();
+  await restore.started;
+  login.release();
+  await pending;
+  assert.equal(s.page.submitting, true);
+  assert.equal(s.page.connectInfo, null);
+  assert.equal(s.page.stage, 'form');
+  restore.release();
+  await restoring;
+  assert.deepEqual(s.cancelled, [['B', 'login']]);
+  assert.deepEqual(s.B, [old]);
+  assert.deepEqual(s.done, []);
+  assert.equal(s.page.submitting, false);
+});
+
+test('an earlier login reply leaves the next sign-in in progress', async () => {
+  for (const failed of [true, false]) {
+    const s = install();
+    const login = holdRequest(s, 'market.connect');
+    const first = replace(s);
+    await login.started;
+    await s.page.rollbackInstall();
+    const next = Promise.withResolvers();
+    const request = s.page.store.requestHost;
+    s.page.store.requestHost = async (...args) => args[1] === 'market.connect' ? next.promise : request(...args);
+    const second = replace(s);
+    await settle();
+    const nextChange = s.page.change;
+    assert.ok(nextChange);
+    if (failed) login.fail(new Error('unavailable'));
+    else login.release();
+    await first;
+    assert.equal(s.page.change, nextChange);
+    assert.equal(s.page.submitting, true);
+    assert.equal(s.page.errorText, '');
+    assert.deepEqual(s.cancelled, failed ? [] : [['B', 'login']]);
+    next.resolve({ loginId: 'next', kind: 'browser' });
+    await second;
+    assert.equal(s.page.connectInfo.loginId, 'next');
+    assert.equal(s.page.stage, 'waiting');
+  }
+});

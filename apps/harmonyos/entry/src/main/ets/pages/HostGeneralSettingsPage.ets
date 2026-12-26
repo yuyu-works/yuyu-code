@@ -23,6 +23,7 @@ import { HostSwitch } from '../components/HostSwitch';
 import { PageTitleBar } from '../components/PageTitleBar';
 import { showAppToast, toastFailure } from '../components/ToastOverlay';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { agentPasswordConsentText } from '../yuyu/YuyuHostText';
 import { yuyuRoutineText } from '../yuyu/YuyuRoutineText';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
@@ -385,6 +386,10 @@ export struct HostGeneralSettingsPage {
           .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink);
         Text(this.switchNote(field))
           .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
+        if (field === 'agentPasswords') {
+          Text(agentPasswordConsentText(this.strings.language))
+            .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
+        }
       }.alignItems(HorizontalAlign.Start).layoutWeight(1);
       if (this.checking(field) !== '') {
         this.CheckResult(field);

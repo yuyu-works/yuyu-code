@@ -411,6 +411,20 @@ test('an escaped tool title must fit with its input before a one-line approval',
   assert.equal(permissionFitsLine(permissionOf({ title, toolKind: 'other', rawInput: '{}' })), false);
 });
 
+test('Bot approval notes prefer the permission reason and fall back to the work request', () => {
+  const reason = (inner, outer) => {
+    const { permission } = parseBotWorkRequestEntry({
+      id: 'w1', workSessionId: 's1', toolTitle: WORDS, toolKind: 'execute', rawInput: COMMAND,
+      reason: outer, permission: { requestId: 'r1', reason: inner, options: OPTIONS },
+    });
+    return permissionNotes(permission, permissionTarget(permission)).reason;
+  };
+  assert.equal(reason('Check the build', 'Run a check'), 'Check the build');
+  assert.equal(reason('  ', 'Run a check'), 'Run a check');
+  assert.equal(reason(undefined, 'Run a check'), 'Run a check');
+  assert.equal(reason(undefined, undefined), '');
+});
+
 test('an Edit bot_work_request keeps rawInput with new_string as detail and blocks one-line/notice allow', () => {
   const payload = JSON.stringify({
     file_path: '/Users/me/.zshrc',
