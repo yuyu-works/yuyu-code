@@ -33,7 +33,7 @@ export async function openHostDownload(context: common.UIAbilityContext, name: s
   try {
     const file = await fileIo.open(path, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY);
     let closed = false;
-    return {
+    const sink: LocalHostDownload = {
       file: { path, name },
       write: (bytes: Uint8Array): Promise<number> =>
         fileIo.write(file.fd, bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer),
@@ -49,8 +49,9 @@ export async function openHostDownload(context: common.UIAbilityContext, name: s
         await fileIo.rmdir(folder);
       },
     };
+    return sink;
   } catch (error) {
     await fileIo.rmdir(folder).catch((): void => {});
-    throw error;
+    throw error as Error;
   }
 }
