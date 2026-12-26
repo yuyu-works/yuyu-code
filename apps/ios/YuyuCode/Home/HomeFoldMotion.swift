@@ -36,7 +36,16 @@ final class HomeFoldMotion {
     if reduceMotion {
       list.setContentOffset(position, animated: false)
     } else {
-      UIView.animate(.homeFold) { list.contentOffset = position }
+      let pinned = header.flatMap { attributes in
+        attributes.representedElementKind.flatMap {
+          list.supplementaryView(forElementKind: $0, at: attributes.indexPath)
+        }
+      }
+      UIView.animate(.homeFold) {
+        list.contentOffset = position
+        // The pinned title lives in content space: move it on this spring, not on List's later one.
+        pinned?.frame.origin.y = position.y + inset
+      }
     }
   }
 }
