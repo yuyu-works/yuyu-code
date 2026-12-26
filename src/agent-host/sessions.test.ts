@@ -112,11 +112,14 @@ import type {
   SessionTimings,
 } from './sessions/deps'
 import {
+  JsonFile,
+  parseSessionsFile,
   projectHooksFile,
   projectMcpFile,
   projectsFile,
   returnedFile,
   sessionsFile,
+  writeFileAtomic,
   type SessionRecord,
   type SessionsFile,
 } from './storage'
@@ -170,6 +173,7 @@ function manager(
   projects: Partial<Projects> = {},
   extra: {
     dataDir?: string
+    file?: SessionManagerDeps['file']
     userDataPath?: string
     platform?: Platform
     appVersion?: string
@@ -260,7 +264,7 @@ function manager(
           ...projects,
         }) as unknown as Projects,
     scratch: extra.scratch ?? ({ contains: () => false } as unknown as ScratchFolders),
-    file: sessionsFile(rootDir, log),
+    file: extra.file ?? sessionsFile(rootDir, log),
     ...(extra.runningSessions ? { runningSessions: extra.runningSessions } : {}),
     returned: returnedFile(rootDir, log),
     portOpen: () => false,
@@ -32163,7 +32167,13 @@ describe('worktree first prompt protection under memory limit: 0 (#4599)', () =>
   } as const
 
   async function worktreeSession(
-    options: { critical?: boolean; failed?: boolean; disconnect?: boolean; bot?: boolean } = {},
+    options: {
+      critical?: boolean
+      failed?: boolean
+      disconnect?: boolean
+      bot?: boolean
+      file?: SessionManagerDeps['file']
+    } = {},
   ) {
     const repo = path.join(dir, 'repo-wt-limit-zero-fail')
     const wtPath = path.join(dir, 'wt-limit-zero-fail')
@@ -32256,9 +32266,12 @@ describe('worktree first prompt protection under memory limit: 0 (#4599)', () =>
         stop: () => {},
       },
     }
-    const createManager = () => manager({}, extra).sessions
-    const sessions = createManager()
+    const createManager = (file?: SessionManagerDeps['file']) =>
+      manager({}, { ...extra, file, runningSessions: options.file && runningSessionsFile(dir, log) })
+        .sessions
+    const sessions = createManager(options.file)
     await sessions.load()
+    await sessions.reconcileInterruptedOnStartup()
     const target = { agentId: 'antigravity', projectPath: repo } as const
     const prompt = [{ type: 'text' as const, text: first }]
     const create = () => sessions.create({ ...target, worktree: { base: 'main' }, prompt })
@@ -32337,6 +32350,126 @@ describe('worktree first prompt protection under memory limit: 0 (#4599)', () =>
     await vi.waitFor(() => expect(prompts).toEqual([first]))
     await vi.waitFor(() => expect(restored.summary(id).status).toBe('ready'))
     expect((await restored.open(id)).entries.filter((e) => e.kind === 'user')).toHaveLength(1)
+    expect(prompts).toEqual([first])
+  })
+
+  async function worktreeWithFailingIndex() {
+    let blocked = false
+    const failedWrite = vi.fn()
+    const file = new JsonFile<SessionsFile>({
+      file: sessionsFile(dir, log).file,
+      version: 1,
+      migrations: {},
+      parse: parseSessionsFile,
+      empty: () => ({ version: 1, sessions: [] }),
+      log,
+      writeFile: async (target, data) => {
+        if (blocked) {
+          failedWrite()
+          throw new Error('Index write failed')
+        }
+        await writeFileAtomic(target, data)
+      },
+    })
+    const fixture = await worktreeSession({ file })
+    const { id } = await fixture.create()
+    expect(await file.flushWritten()).toBe(true)
+    const block = (value = true) => {
+      blocked = value
+    }
+    const restart = async () => {
+      fixture.sessions.shutdown()
+      await fixture.sessions.flush()
+      const restored = fixture.createManager()
+      await restored.load()
+      await restored.reconcileInterruptedOnStartup()
+      return restored
+    }
+    return { ...fixture, id, file, block, restart, failedWrite }
+  }
+
+  it.each(['skip', 'retry'])(
+    'does not repeat a first prompt after a failed dequeue write on %s',
+    async (action) => {
+      const { id, sessions, file, fail, ready, block, restart, failedWrite, prompts } =
+        await worktreeWithFailingIndex()
+      fail()
+      expect(await file.flushWritten()).toBe(true)
+      const saved = (await sessionsFile(dir, log).load()).sessions.find((item) => item.id === id)
+      expect(saved?.resumeWorktreeQueue).toBe(true)
+      expect(saved?.queue).toHaveLength(1)
+      block()
+      if (action === 'retry') {
+        sessions.retryWorktreeSetup(id)
+        ready()
+      } else sessions.skipWorktreeSetup(id)
+      await vi.waitFor(() => expect(failedWrite).toHaveBeenCalled())
+      await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+      const before = await sessions.open(id)
+      const sentBeforeRestart = prompts.length
+      const restored = await restart()
+      restored.skipWorktreeSetup(id)
+      await vi.waitFor(() => expect(restored.summary(id).status).toBe('ready'))
+      expect(prompts).toEqual([first])
+      expect(sentBeforeRestart).toBe(0)
+      expect(before.session.queue).toEqual(saved?.queue)
+      expect(before.session.queuePaused).toBe(true)
+      expect(
+        before.entries.some(
+          (entry) =>
+            entry.kind === 'notice' && entry.titleTemplate?.key === 'notice.worktreeQueueWrite.title',
+        ),
+      ).toBe(true)
+    },
+  )
+
+  it('recovers the first prompt after a failed enqueue write', async () => {
+    const { id, fail, file, block, restart, prompts, prompt } = await worktreeWithFailingIndex()
+    block()
+    fail()
+    expect(await file.flushWritten()).toBe(false)
+    const restored = await restart()
+    const { session } = await restored.open(id)
+    expect(session.queue).toMatchObject([{ content: prompt }])
+    expect(prompts).toEqual([])
+    restored.skipWorktreeSetup(id)
+    await restored.resumeQueue(id)
+    await vi.waitFor(() => expect(prompts).toEqual([first]))
+  })
+
+  it('keeps the fallback after both enqueue and dequeue writes fail', async () => {
+    const { id, sessions, fail, file, block, restart, prompts, prompt } =
+      await worktreeWithFailingIndex()
+    block()
+    fail()
+    expect(await file.flushWritten()).toBe(false)
+    sessions.skipWorktreeSetup(id)
+    await vi.waitFor(async () => expect((await sessions.open(id)).session.queuePaused).toBe(true))
+    const restored = await restart()
+    const { session } = await restored.open(id)
+    expect(session.queue).toMatchObject([{ content: prompt }])
+    expect(session.queuePaused).toBe(true)
+    expect(prompts).toEqual([])
+  })
+
+  it('checks a manual retry after a failed dequeue write until the disk recovers', async () => {
+    const { id, sessions, fail, file, block, restart, prompts } = await worktreeWithFailingIndex()
+    fail()
+    expect(await file.flushWritten()).toBe(true)
+    block()
+    sessions.skipWorktreeSetup(id)
+    const paused = () =>
+      vi.waitFor(async () => expect((await sessions.open(id)).session.queuePaused).toBe(true))
+    await paused()
+    await sessions.resumeQueue(id)
+    await paused()
+    expect(prompts).toEqual([])
+    block(false)
+    await sessions.resumeQueue(id)
+    await vi.waitFor(() => expect(prompts).toEqual([first]))
+    await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+    const restored = await restart()
+    expect((await restored.open(id)).session.queue).toEqual([])
     expect(prompts).toEqual([first])
   })
 
