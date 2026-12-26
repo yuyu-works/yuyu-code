@@ -60,7 +60,7 @@ struct NotificationSource {
     const zh = this.strings.language === 'zh-CN';
     if (this.reading === 'loading') return zh ? '读取中' : 'Loading';
     if (this.reading === 'unsupported') return zh ? '不支持' : 'Unsupported';
-    return zh ? '读取失败' : 'Could not load';
+    return zh ? '读取失败，点按重试' : 'Could not load. Retry';
   }
 
   private async change(on: boolean): Promise<void> {
@@ -105,7 +105,8 @@ struct NotificationSource {
         Text(this.status()).fontSize(scaledFont(13.5, this.store.textSizeIndex))
           .fontColor(this.palette.ink3).constraintSize({ maxWidth: '45%' })
           .onClick((): void => {
-            if (this.store.hostOnline(this.hostId) && this.store.hostSwitchStatus(this.hostId, 'notifications') !== '') {
+            if (this.reading !== 'loading' && this.store.hostOnline(this.hostId) &&
+              (this.reading === 'failed' || this.store.hostSwitchStatus(this.hostId, 'notifications') !== '')) {
               void this.load();
             }
           });
