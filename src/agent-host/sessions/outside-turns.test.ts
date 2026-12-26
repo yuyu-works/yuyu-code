@@ -103,9 +103,10 @@ async function setup(
     restarting: null as Promise<void> | null,
     prompts: [] as { text: string; mode: string }[],
     steered: [] as string[],
+    steerModes: [] as string[],
     /** What becomes of a message sent into its turn, when it does not just take it. */
     steers: null as (() => Promise<'injected' | 'promptRequired'>) | null,
-    end: null as (() => void) | null,
+    end: null as ((reason?: 'end_turn' | 'cancelled') => void) | null,
     /** Has its provider turn the prompt away for now, so it is sent again, or for good. */
     busy: null as (() => void) | null,
     fail: null as (() => void) | null,
@@ -177,7 +178,7 @@ async function setup(
       if (agent.restarting) await agent.restarting
       return new Promise((resolve, reject) => {
         agent.prompts.push({ text: textOf(blocks), mode: agent.mode })
-        agent.end = () => resolve({ stopReason: 'end_turn' as const, tokens: null, models: [] })
+        agent.end = (stopReason = 'end_turn') => resolve({ stopReason, tokens: null, models: [] })
         agent.busy = () => reject(new Error('Too many concurrent requests'))
         agent.fail = () => reject(new Error('The model does not exist'))
       })
@@ -185,6 +186,7 @@ async function setup(
     steer: async (_id: string, blocks: { text?: string }[]) => {
       if (agent.steers) return agent.steers()
       agent.steered.push(textOf(blocks))
+      agent.steerModes.push(agent.mode)
       return 'injected' as const
     },
     cancel: async () => {},
@@ -289,6 +291,7 @@ async function setup(
         thread: { session: { waitingBackground?: boolean } }
       }
     >
+    agentExited(agentId: string): void
     workingSubagents(live: unknown): { child: { id: string } }[]
     refreshRelease(live: unknown): void
     resolveAttachments(live: unknown, content: unknown): Promise<unknown>
@@ -830,6 +833,117 @@ describe('a message that cannot be held to its level in a turn that waits for a 
     const asked = command(h)
     await settled()
     expect(asked.told).toBeNull()
+  })
+})
+
+describe('a message the owner withdraws while the mode changes', () => {
+  const member = { role: 'member' }
+  const followUp = 'And who?'
+
+  async function withdrawing(ceiling?: () => BotGrantLevel) {
+    const own = ceiling ? 'auto' : 'accept-edits'
+    const previous = ceiling ? 'accept-edits' : ASK
+    const h = await setup(own, { agentId: 'antigravity' }, AGY_MODES, ceiling)
+    await h.hear('What changed?', ceiling ? 'act' : 'ask', member)
+    await h.reached('What changed?')
+    const { itemId } = await h.type('Ship it')
+    const widen = hold(h)
+    waits(h, true)
+    await vi.waitFor(() => expect(h.agent.modes).toEqual([previous, own]))
+    await h.sessions.unqueue(CHAT, itemId!, true)
+    widen()
+    const restore = hold(h)
+    await vi.waitFor(() => expect(h.agent.modes).toEqual([previous, own, previous]))
+    expect(h.agent.mode).toBe(own)
+    return { h, restore }
+  }
+
+  it.each([
+    ['channel', (h: Host) => h.hear(followUp, 'ask', member)],
+    ['relay', (h: Host) => h.report(followUp, { ...member, access: 'ask' })],
+    [
+      'completion report',
+      (h: Host) =>
+        h.report(followUp, { ...member, ended: { agent: 'Dev', stopReason: 'end_turn' } }),
+    ],
+  ])('takes the next %s message only once Default is back', async (_kind, send) => {
+    const { h, restore } = await withdrawing()
+    try {
+      await send(h)
+      expect(h.agent.steerModes).toEqual([])
+    } finally {
+      restore()
+    }
+    await vi.waitFor(() => expect(h.agent.steered).toEqual([expect.stringContaining(followUp)]))
+    expect(h.agent.steerModes).toEqual([ASK])
+    expect(h.sessions.turnRole(CHAT)).toBe('member')
+    h.finish()
+    await h.idle()
+    expect(h.agent.prompts).toHaveLength(1)
+  })
+
+  it('uses the latest member level and owner mode while going back', async () => {
+    let level: BotGrantLevel = 'write'
+    const { h, restore } = await withdrawing(() => level)
+    await h.hear(followUp, 'act', member)
+    expect(h.agent.steerModes).toEqual([])
+    level = 'read'
+    const lowered = h.sessions.capBotChat(CHAT)
+    const picked = h.sessions.setConfigOption(CHAT, 'mode', 'accept-edits')
+    restore()
+    await Promise.all([lowered, picked])
+    await vi.waitFor(() => expect(h.agent.steerModes).toEqual([ASK]))
+    expect(h.sessions.turnLevel(CHAT)).toBe('read')
+    h.finish()
+    await h.idle()
+    await h.type('My own task')
+    await h.reached('My own task')
+    expect(h.modeFor('My own task')).toBe('accept-edits')
+  })
+
+  it.each(['stop', 'close', 'disconnect'])(
+    'lets a new turn start after %s during recovery',
+    async (end) => {
+      const { h, restore } = await withdrawing()
+      const { itemId } = await h.hear(followUp, 'ask', member)
+      expect(h.agent.steerModes).toEqual([])
+      await h.sessions.unqueue(CHAT, itemId!, true)
+      if (end === 'stop') {
+        await h.sessions.cancel(CHAT)
+        h.agent.end!('cancelled')
+        await h.idle()
+      } else {
+        if (end === 'close') await h.sessions.close(CHAT)
+        else h.inside.agentExited('antigravity')
+        await vi.waitFor(() => expect(h.inside.live.has(CHAT)).toBe(false))
+      }
+      restore()
+      await h.hear('Next question', 'ask', { role: 'guest' })
+      await h.reached('Next question')
+      expect(h.modeFor('Next question')).toBe(ASK)
+      expect(h.sessions.turnRole(CHAT)).toBe('guest')
+      h.finish()
+      await h.idle()
+    },
+  )
+
+  it('keeps the follow-up out and warns the owner if Default does not take effect', async () => {
+    const { h, restore } = await withdrawing()
+    h.agent.ignores = [ASK]
+    const { itemId } = await h.hear(followUp, 'ask', member)
+    restore()
+    await vi.waitFor(async () => {
+      const { entries } = await h.sessions.snapshot(CHAT)
+      expect(entries).toContainEqual(
+        expect.objectContaining({
+          titleTemplate: expect.objectContaining({ key: 'notice.levelAfterTurn.title' }),
+        }),
+      )
+    })
+    expect(h.agent.steerModes).toEqual([])
+    await h.sessions.steer(CHAT, itemId!)
+    expect(h.agent.steered).toEqual([])
+    expect((await h.sessions.snapshot(CHAT)).session.queue.map((item) => item.id)).toEqual([itemId])
   })
 })
 

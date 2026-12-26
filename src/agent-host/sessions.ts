@@ -2112,9 +2112,12 @@ export class SessionManager {
       tellUnheld: (live) => this.tellUnheld(live),
       drain: (live) =>
         queueMicrotask(() => {
-          if (this.isLiveCurrent(live.id, live) && canSend(live.thread.session.status)) {
-            this.drainNextAfterTurn(live)
-          }
+          if (!this.isLiveCurrent(live.id, live)) return
+          if (canSend(live.thread.session.status)) return this.drainNextAfterTurn(live)
+          if (live.stopped || live.turn?.cancelRequested) return
+          if (this.shouldPrioritizeUserQueueOverInterSession(live))
+            void this.drainWaitingQueue(live)
+          else this.resumeHeld(live)
         }),
       persist: (live) => this.persist(live),
       log: (message) => this.deps.diagnostics.log('warn', message),
@@ -33708,6 +33711,7 @@ export class SessionManager {
   /** Whether follow-up messages can be steered straight into an open prompt waiting on background work. */
   private canAutoSteer(live: Live): boolean {
     return (
+      !this.outsideTurns.waitsForRestore(live) &&
       !live.autoSteering &&
       !live.wakingInterruptible &&
       !live.deliveringInterSession &&

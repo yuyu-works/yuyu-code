@@ -208,6 +208,8 @@ interface OnTheirWay {
   before: Answering | null
   /** Whether the agent is at their level, so more from the same sender may join. */
   held: boolean
+  /** The last message missed. Wake only work that had to wait for the previous mode. */
+  restoring?: { waiting: boolean }
 }
 
 export class OutsideTurns {
@@ -239,11 +241,20 @@ export class OutsideTurns {
     return this.planOf(live, level) === null
   }
 
+  /** Whether a message must queue until the open turn is back at its sender's level. */
+  waitsForRestore(live: Live): boolean {
+    const restore = this.onTheirWay.get(live)?.restoring
+    if (!restore) return false
+    restore.waiting = true
+    return true
+  }
+
   /**
    * Whether `prompt` may go to the agent while its turn is open: a running one keeps its level, and
    * one that only waits keeps that of its helpers, and of messages on their way, until then.
    */
   mayJoin(live: Live, prompt: LevelPrompt): boolean {
+    if (this.waitsForRestore(live)) return false
     const level = this.levelFor(live, prompt)
     const waiting = live.thread.session.waitingBackground === true
     if (waiting && !this.host.hasHelpers(live) && !this.onTheirWay.has(live)) return true
@@ -282,6 +293,7 @@ export class OutsideTurns {
    * they would take the wider mode of its turn. It goes once they are done (see `settle`).
    */
   waitsForHelpers(live: Live, prompt: LevelPrompt): boolean {
+    if (this.waitsForRestore(live)) return true
     const turn = live.outsideTurn
     if (!turn || turn.running || turn.level === 'full') return false
     const level = this.levelFor(live, prompt)
@@ -368,7 +380,7 @@ export class OutsideTurns {
   }
 
   /** No message got into the open turn: it goes on for whom it answered `before`. */
-  private async giveBack(live: Live, before: Answering): Promise<void> {
+  private async giveBack(live: Live, before: Answering): Promise<boolean> {
     const { outsideTurn: taken } = live
     const { outsideTurn: turn, joined } = before
     // The owner may have set another level for their own turns meanwhile.
@@ -382,8 +394,10 @@ export class OutsideTurns {
     this.keepTurnLevel(live, before)
     this.settle(live)
     // Its sender may do less by now as well.
-    await this.lower(live)
-    if ((await this.apply(live)) && turn) this.goesOnWider(live, turn)
+    if (turn && live.outsideTurn === turn) this.lowerLevel(live, turn)
+    const unheld = await this.apply(live)
+    if (unheld && turn) this.goesOnWider(live, turn)
+    return !unheld
   }
 
   /** Keeps the level and role of whom the last turn answers. */
@@ -416,8 +430,16 @@ export class OutsideTurns {
     if (open?.prompts.delete(prompt) && open.prompts.size === 0) this.release(live)
     const sent = this.onTheirWay.get(live)
     if (!sent?.prompts.delete(prompt) || sent.prompts.size > 0) return
+    if (!sent.before) return void this.onTheirWay.delete(live)
+    // The gate must revert immediately, but even the old sender waits for the agent to follow.
+    const restore = { waiting: false }
+    sent.restoring = restore
+    const held = await this.giveBack(live, sent.before)
+    if (this.onTheirWay.get(live) !== sent) return
+    // A failed restore keeps this turn closed to messages until it ends.
+    if (!held && live.turn && !live.turn.ended) return
     this.onTheirWay.delete(live)
-    if (sent.before) await this.giveBack(live, sent.before)
+    if (restore.waiting) this.host.drain(live)
   }
 
   /** A turn opened: Kettu's gate is at its level from here on, before anything can ask. */
@@ -450,11 +472,13 @@ export class OutsideTurns {
    * must not run: only a mode that would go further than its level stops it.
    */
   async apply(live: Live): Promise<HostError | null> {
+    const restoring = this.onTheirWay.get(live)?.restoring
     // A Bot's own turn was put at its level before it opened.
     while (!live.botTurn) {
       // What is on its way decides which mode the agent is in, and which one is the owner's.
       for (let next = this.host.changing(live); next; next = this.host.changing(live)) await next
       if (live.closing || live.removing) return null
+      if (restoring && this.onTheirWay.get(live)?.restoring !== restoring) return null
       const turn = live.outsideTurn
       const unheld = turn ? await this.hold(live, turn) : await this.comeBack(live)
       if (turn && !unheld) delete turn.unheld
@@ -533,6 +557,7 @@ export class OutsideTurns {
 
   /** The turn ended; its level stays while background work it left can still wake the agent. */
   ended(live: Live): void {
+    if (this.onTheirWay.get(live)?.restoring) this.onTheirWay.delete(live)
     if (!live.outsideTurn) return
     live.outsideTurn.running = false
     if (!this.host.hasBackgroundWork(live)) this.release(live)
@@ -598,10 +623,15 @@ export class OutsideTurns {
    * the open turn is held to that at once.
    */
   async lower(live: Live): Promise<void> {
-    const { outsideTurn: turn, record } = live
-    if (!turn) return
+    const turn = live.outsideTurn
+    if (!turn || !this.lowerLevel(live, turn)) return
+    if (await this.apply(live)) this.goesOnWider(live, turn)
+  }
+
+  /** Updates the gate before applying the mode, including when a previous sender returns. */
+  private lowerLevel(live: Live, turn: OutsideTurn): boolean {
     const level = this.capped(live, turn.level, turn.sender)
-    if (level === turn.level && !turn.unheld && !this.outrunsOwn(live, turn)) return
+    if (level === turn.level && !turn.unheld && !this.outrunsOwn(live, turn)) return false
     const held = live.routineScope === turn.applied
     turn.level = level
     if (this.runsAsOwn(live, level)) {
@@ -613,10 +643,10 @@ export class OutsideTurns {
       if (turn.applied !== null || !turn.asOwn) turn.applied = this.scopeFor(live, level)
       delete turn.asOwn
     }
-    record.turnLevel = level
+    live.record.turnLevel = level
     if (held) live.routineScope = turn.applied
     delete turn.set
-    if (await this.apply(live)) this.goesOnWider(live, turn)
+    return true
   }
 
   /** The agent stays in its wider mode for now, so nothing held to the turn's level may join it. */
