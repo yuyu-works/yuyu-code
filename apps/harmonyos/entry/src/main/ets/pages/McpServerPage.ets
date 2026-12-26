@@ -75,6 +75,10 @@ interface McpVersionRead {
   version?: string | null;
 }
 
+interface McpRefreshParams {
+  refresh: boolean;
+}
+
 interface McpCatalogReply {
   error?: string;
   stale?: boolean;
@@ -919,7 +923,7 @@ export struct McpServerPage {
   @State private checkingUpdates: boolean = false;
 
   private async readUpdateVersion(host: string, server: McpLibraryServer): Promise<McpVersionRead> {
-    const refresh: Record<string, boolean> = { refresh: true };
+    const refresh: McpRefreshParams = { refresh: true };
     if (server.source === 'registry') {
       const raw = await this.store.requestHost(host, 'market.catalog', refresh) as McpCatalogReply | null;
       if (!raw || raw.error || raw.stale || (!Array.isArray(raw.sections) && !Array.isArray(raw.items))) {
