@@ -1,6 +1,6 @@
 // Reactive root application store coordinating hosts, sessions, threads, pairing, and preferences.
 
-import { yuyuPluginUpdateChanged, yuyuPluginUpdateOnComputer } from '../yuyu/YuyuMarketText';
+import { marketControls, yuyuPluginUpdateChanged, yuyuPluginUpdateOnComputer } from '../yuyu/YuyuMarketText';
 import {
   activeSshServers,
   PhoneReportLog,
@@ -695,6 +695,9 @@ import {
   parseMcpHeldKeysMap,
   parseMcpKeysMap,
   parseMcpLibraryServersFromSettings,
+  mcpInstallServers,
+  matchesMcpInstall,
+  McpInstallChange,
   parseMcpLogs,
   parseMcpOpenConnectResult,
   parseMcpPreviewRows,
@@ -745,6 +748,7 @@ import type {
 import { joinDraftText, normalizeLoadedDraft } from './DraftTypes';
 import {
   cleanupStagedShareFiles,
+  stagedShareFileExists,
   pendingShares,
   removePendingShare,
   shareOwner,
@@ -752,7 +756,7 @@ import {
   writeOfflineShares,
 } from './OfflineShareStore';
 import { boxIsEmpty, boxIsUnedited, canHold, ComposerDrafts, withRefs } from './ComposerDrafts';
-import type { DraftOptions, DraftStorage, HeldMessage, SessionDraft } from './ComposerDrafts';
+import type { DraftOptions, DraftShare, DraftStorage, HeldMessage, SessionDraft } from './ComposerDrafts';
 import type { RoleEdit } from './RoleEditor';
 import { afterFailure, cannotCheck, confirmSend, mayHaveArrived, nextSend, SendOnce, sentMessage, withOtherOptions } from './PendingSend';
 import type { PendingSend } from './PendingSend';
@@ -1221,6 +1225,11 @@ export class AppStore implements BotGrantLabelStore {
   private takenBotAnswers: WeakSet<BotView> = new WeakSet();
   /** Computers whose own Bot list was read, so that a Bot missing from it is really gone. */
   private botListsRead: Set<string> = new Set();
+  // A retained connection can have overlapping list reads. Only a newer successful
+  // response supersedes one in flight, independently of the launcher account.
+  private listReadSequence: number = 0;
+  private lastBotList: WeakMap<HostSessions, number> = new WeakMap();
+  private lastProjectList: WeakMap<HostSessions, number> = new WeakMap();
   private notifiedBotRequestIds: Set<string> = new Set();
   private notifiedDeliverableRequestIds: Set<string> = new Set();
   sshServersByHost: Record<string, ManagedSshServer[]> = {};
@@ -1839,6 +1848,8 @@ export class AppStore implements BotGrantLabelStore {
   onHostConnected: ((hostId: string) => void) | null = null;
   onSessionCardChange: ((freshHost?: string) => void) | null = null;
 
+  cardOwner: (() => number) | null = null;
+  onCardProjects: ((hostId: string) => void) | null = null;
   onCardBots: ((hostId: string) => void) | null = null;
   onCardUsage: (() => void) | null = null;
   onCardRead: ((id: string, method: string, params: Object | null) =>
@@ -3050,16 +3061,21 @@ export class AppStore implements BotGrantLabelStore {
   }
 
   async refreshHostProjects(hostId: string): Promise<void> {
+    const owner = this.cardOwner?.();
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) return;
     await Promise.all([
       (async (): Promise<void> => {
         try {
+          const request = ++this.listReadSequence;
           const res = await client.call(client.wire.listProjects());
           if (this.clients.get(hostId) === client && res.projects !== undefined) {
-            this.hostProjectsByHost = recordSet(this.hostProjectsByHost, hostId, res.projects);
             this.projectsLoadedHosts = recordSet(this.projectsLoadedHosts, hostId, true);
+            if (request < (this.lastProjectList.get(client) ?? 0)) return;
+            this.lastProjectList.set(client, request);
+            this.hostProjectsByHost = recordSet(this.hostProjectsByHost, hostId, res.projects);
             this.saveListsToCache(hostId);
+            if (owner === this.cardOwner?.()) this.onCardProjects?.(hostId);
           }
         } catch (err) {
           if (this.isMethodUnavailable(err as Error)) {
@@ -3108,6 +3124,7 @@ export class AppStore implements BotGrantLabelStore {
       ? list.map((p: Project): Project => p.path === updated.path ? updated : p)
       : list.concat([updated]);
     this.hostProjectsByHost = recordSet(this.hostProjectsByHost, hostId, nextList);
+    this.onSessionCardChange?.();
     this.saveListsToCache(hostId);
   }
 
@@ -3147,6 +3164,7 @@ export class AppStore implements BotGrantLabelStore {
       await client.call(client.wire.removeProject(projectPath));
       const nextList = (this.hostProjectsByHost[hostId] ?? []).filter((p: Project): boolean => p.path !== projectPath);
       this.hostProjectsByHost = recordSet(this.hostProjectsByHost, hostId, nextList);
+      this.onSessionCardChange?.();
       this.saveListsToCache(hostId);
       return true;
     } catch {
@@ -5456,26 +5474,24 @@ export class AppStore implements BotGrantLabelStore {
   }
 
   /** Adds to a session's draft; resolves once that is stored. The files are with its computer already. */
-  async addToSessionDraft(fullSessionId: string, text: string, files: AttachmentRecord[] = []): Promise<void> {
+  async addToSessionDraft(fullSessionId: string, text: string, files: AttachmentRecord[] = []): Promise<boolean> {
     if (files.length > 0) {
       const box = this.attachmentBox(fullSessionId, fullSessionId.split('/')[0]);
       for (let i = 0; i < files.length; i++) box.addRecord(files[i]);
     }
     this.setDraft(fullSessionId, joinDraftText(this.loadDraft(fullSessionId).text, text));
-    await this.persistDraft(fullSessionId);
+    return this.persistDraft(fullSessionId);
   }
 
   /** Adds to the draft of a Bot's default chat, also when that chat has not begun. */
-  async addToBotDraft(hostId: string, botId: string, text: string, files: AttachmentRecord[] = []): Promise<void> {
+  async addToBotDraft(hostId: string, botId: string, text: string, files: AttachmentRecord[] = []): Promise<boolean> {
     const sessionId = this.botDefaultSessionId(hostId, botId);
-    if (sessionId.length > 0) {
-      await this.addToSessionDraft(`${hostId}/${sessionId}`, text, files);
-      return;
-    }
-    const before = this.botFirstDraft(hostId, botId);
-    this.setBotFirstDraft(
-      hostId, botId, joinDraftText(before?.text ?? '', text), (before?.attachments ?? []).concat(files));
-    await this.persistDraft(this.botFirstDraftId(hostId, botId));
+    if (sessionId.length > 0) return this.addToSessionDraft(`${hostId}/${sessionId}`, text, files);
+    const id = this.botFirstDraftId(hostId, botId);
+    const before = this.loadDraft(id);
+    this.changeDraft(id, { text: joinDraftText(before.text, text),
+      attachments: (before.attachments ?? []).concat(files), attachmentHost: hostId });
+    return this.persistDraft(id);
   }
 
   /** Asks a Bot to change what it made: a prompt in its draft, once however often the user taps. */
@@ -5500,15 +5516,27 @@ export class AppStore implements BotGrantLabelStore {
     return chat?.sessionId ?? bot?.mainSessionId ?? '';
   }
 
+  private shareDraftId(hostId: string, botId: string, fullSessionId: string): string {
+    if (!botId) return fullSessionId;
+    const session = this.botDefaultSessionId(hostId, botId);
+    return session ? `${hostId}/${session}` : this.botFirstDraftId(hostId, botId);
+  }
+
+  private importedFileIds(draft: SessionDraft, shareId: string): string[] {
+    const previous = draft.importedShares?.find((item: DraftShare): boolean => item.id === shareId);
+    return previous?.fileIds.map((id: string): string =>
+      draft.attachments?.some((file: AttachmentRecord): boolean => file.id === id) ? id : '') ?? [];
+  }
+
   /** Whether shared files can go into the draft of a Bot, or of a session when `botId` is empty. */
-  sharedDraftStateFor(hostId: string, botId: string, fullSessionId: string, fileCount: number): SharedDraftState {
-    const botSessionId = botId.length > 0 ? this.botDefaultSessionId(hostId, botId) : '';
-    const draftId = botId.length === 0
-      ? fullSessionId
-      : (botSessionId.length > 0 ? `${hostId}/${botSessionId}` : this.botFirstDraftId(hostId, botId));
-    const held = this.attachmentDrafts.get(draftId)?.items.length ?? this.loadDraft(draftId).attachments?.length ?? 0;
+  sharedDraftStateFor(hostId: string, botId: string, fullSessionId: string, fileCount: number,
+    shareId: string = ''): SharedDraftState {
+    const draftId = this.shareDraftId(hostId, botId, fullSessionId);
+    const draft = this.loadDraft(draftId);
+    const held = this.attachmentDrafts.get(draftId)?.items.length ?? draft.attachments?.length ?? 0;
+    const reused = this.importedFileIds(draft, shareId).filter((id: string): boolean => !!id).length;
     return sharedDraftState(
-      this.hostSignal(this.hostById(hostId)), this.canUpload(hostId), fileCount, ATTACHMENT_COUNT - held);
+      this.hostSignal(this.hostById(hostId)), this.canUpload(hostId), fileCount - reused, ATTACHMENT_COUNT - held);
   }
 
   /** Built on first use from the observed store, so that what it reports reaches the screen. */
@@ -5553,6 +5581,7 @@ export class AppStore implements BotGrantLabelStore {
 
   /** Why shared content could not be put where the user wanted it. */
   shareErrorText(error: Error, target: string, hostId: string): string {
+    if (error.message === 'share_draft_write') return this.shareCopy().shareNotStored;
     if (error instanceof SharedFileError) return this.shareCopy().shareFileMissing;
     if (error instanceof HostCallError && error.code === 'unsupported') return this.shareCopy().shareUploadUnsupported;
     return botActionErrorWords(
@@ -5678,7 +5707,10 @@ export class AppStore implements BotGrantLabelStore {
   }
 
   sharedSendUnconfirmed(id: string): boolean {
-    return !!id && this.loadDraft(this.newDraftKey(id)).shareUnconfirmed === true;
+    if (!id) return false;
+    const draft = this.loadDraft(this.newDraftKey(id));
+    return draft.shareUnconfirmed === true && (!draft.shareSend ||
+      draft.shareSend.message === sentMessage(draft.text, draft.attachments));
   }
 
   sharedSessionState(id: string, hostId: string, count: number): SharedDraftState {
@@ -5697,6 +5729,7 @@ export class AppStore implements BotGrantLabelStore {
   }
 
   private importingShares: Set<string> = new Set();
+  private startingShares: Set<string> = new Set();
 
   async importSessionShare(id: string, hostId: string, path: string, text: string, uris: string[], names: string[],
     kinds: SharedItemKind[], open: () => boolean): Promise<void> {
@@ -5711,7 +5744,7 @@ export class AppStore implements BotGrantLabelStore {
       item.title !== names[i] || item.kind !== kinds[i])) throw new Error('stale');
     this.importingShares.add(id);
     try {
-      const projects = await this.listProjects(hostId);
+      const projects = await this.listProjects(hostId, true);
       if (!current() || !projects.some((p: LiveProject): boolean =>
         !p.missing && p.archivedAt === undefined && p.path === path)) throw new Error('project');
       const draft = this.loadDraft(key);
@@ -5722,7 +5755,8 @@ export class AppStore implements BotGrantLabelStore {
       if (!previous || moving) {
         const held = draft.attachments ?? [];
         const box = this.attachmentDrafts.get(key);
-        if ((box && !box.ready) || held.some((a: AttachmentRecord): boolean => !previous?.includes(a.id))) {
+        if (box?.items.some((tile: DraftTile): boolean => !tile.expired && (!tile.record || !!tile.error || !!tile.confirming)) ||
+          held.some((a: AttachmentRecord): boolean => !previous?.includes(a.id))) {
           throw new Error('extra');
         }
         const indexes: number[] = [];
@@ -5747,6 +5781,47 @@ export class AppStore implements BotGrantLabelStore {
     } finally {
       this.importingShares.delete(id);
     }
+  }
+
+  canReuploadShare(id: string, fileId: string): boolean {
+    const share = pendingShares().find((item: PendingSystemShare): boolean => item.payload.id === id);
+    if (!share?.newSession) return false;
+    const draft = this.loadDraft(this.newDraftKey(id));
+    const index = draft.sharedFileIds?.indexOf(fileId) ?? -1;
+    return draft.attachmentHost === share.hostId && draft.expiredFileIds?.includes(fileId) === true &&
+      index >= 0 && stagedShareFileExists(share.payload.fileItems[index]?.uri ?? '');
+  }
+
+  async reuploadSharedFile(id: string, hostId: string, path: string, fileId: string): Promise<void> {
+    const key = this.newDraftKey(id);
+    const share = this.shareTarget(id, hostId, path);
+    const box = this.attachmentDrafts.get(key);
+    if (!share || !box || this.importingShares.has(id) || !this.canReuploadShare(id, fileId)) throw new Error('stale');
+    const index = this.loadDraft(key).sharedFileIds?.indexOf(fileId) ?? -1;
+    const file = share.payload.fileItems[index];
+    if (!file?.uri) throw new Error('stale');
+    const allowed = this.hostWriteGuard(hostId);
+    const current = (): boolean => allowed() && this.shareTarget(id, hostId, path) === share &&
+      this.attachmentDrafts.get(key) === box && box.items.some((tile: DraftTile): boolean => tile.expired?.id === fileId);
+    this.importingShares.add(id);
+    try {
+      const records = await this.uploadSharedFiles(hostId, [file.uri], [file.title], [file.kind], current);
+      if (!current()) throw new Error('stale');
+      const draft = this.loadDraft(key);
+      const ids = draft.sharedFileIds?.slice() ?? [];
+      if (ids[index] !== fileId) throw new Error('stale');
+      ids[index] = records[0].id;
+      this.drafts.replace(key, withSessionChanges(draft, { sharedFileIds: ids }));
+      box.replaceExpired(fileId, records[0]);
+      if (!await this.persistDraft(key)) throw new Error('share_draft_write');
+    } finally {
+      this.importingShares.delete(id);
+    }
+  }
+
+  /** Replaced on each edit, so an old discard prompt cannot approve a newer draft. */
+  sharedDraftForDiscard(id: string): SessionDraft {
+    return this.loadDraft(this.newDraftKey(id));
   }
 
   discardSharedDraft(id: string): void {
@@ -5779,11 +5854,36 @@ export class AppStore implements BotGrantLabelStore {
     fileUris: ReadonlyArray<string>,
     fileNames: ReadonlyArray<string>,
     fileKinds: ReadonlyArray<SharedItemKind>,
+    shareId: string = '',
   ): Promise<void> {
+    const id = this.shareDraftId(hostId, botId, fullSessionId);
+    const ids = this.importedFileIds(this.loadDraft(id), shareId);
+    const missing: number[] = [];
+    for (let i = 0; i < fileUris.length; i++) if (!ids[i]) missing.push(i);
     const files = await finishInBackground((): Promise<AttachmentRecord[]> =>
-      this.uploadSharedFiles(hostId, fileUris, fileNames, fileKinds));
-    if (botId.length > 0) await this.addToBotDraft(hostId, botId, promptText, files);
-    else await this.addToSessionDraft(fullSessionId, promptText, files);
+      this.uploadSharedFiles(hostId, missing.map((i: number): string => fileUris[i]),
+        missing.map((i: number): string => fileNames[i]), missing.map((i: number): SharedItemKind => fileKinds[i])));
+    const draft = this.loadDraft(id);
+    const held = this.attachmentDrafts.get(id)?.items.length ?? draft.attachments?.length ?? 0;
+    if (id !== this.shareDraftId(hostId, botId, fullSessionId) || held + files.length > ATTACHMENT_COUNT ||
+      JSON.stringify(this.importedFileIds(draft, shareId)) !== JSON.stringify(ids)) {
+      for (const file of files) this.discardAttachment(hostId, file.id);
+      throw new Error('share_draft_write');
+    }
+    if (shareId) {
+      const previous = draft.importedShares ?? [];
+      if (previous.some((item: DraftShare): boolean => item.id === shareId) && draft.text.includes(promptText)) {
+        promptText = '';
+      }
+      for (let i = 0; i < files.length; i++) ids[missing[i]] = files[i].id;
+      const imports = previous.filter((item: DraftShare): boolean => item.id !== shareId &&
+        pendingShares().some((s: PendingSystemShare): boolean => s.payload.id === item.id));
+      imports.push({ id: shareId, fileIds: ids });
+      this.drafts.replace(id, withSessionChanges(draft, { importedShares: imports }));
+    }
+    const saved = botId.length > 0 ? await this.addToBotDraft(hostId, botId, promptText, files) :
+      await this.addToSessionDraft(fullSessionId, promptText, files);
+    if (!saved) throw new Error('share_draft_write');
   }
 
   private upsertBotRequests(hostId: string, updated: BotRequest[]): void {
@@ -5815,9 +5915,13 @@ export class AppStore implements BotGrantLabelStore {
       await Promise.all([
         (async (): Promise<void> => {
           try {
+            const owner = this.cardOwner?.();
             const askedAt = this.botChatsOrder.taken;
+            const request = ++this.listReadSequence;
             const update = await client.call(client.wire.listBots());
-            if (this.clients.get(id) !== client || update.botList === undefined) return;
+            if (this.clients.get(id) !== client || update.botList === undefined ||
+              request < (this.lastBotList.get(client) ?? 0)) return;
+            this.lastBotList.set(client, request);
             const list = update.botList;
             if (hostBotsShowOrigamiSupport(list.bots)) {
               this.clearLegacyBotAvatarHost(id);
@@ -5826,7 +5930,7 @@ export class AppStore implements BotGrantLabelStore {
             const normalizedBots = list.bots.map((b: BotView): BotView =>
               this.normalizeVisibleBot(this.botChatsOrder.listed(b, askedAt)));
             this.bots = sortBotsHomeOrder(this.bots.filter((b: BotView): boolean => b.hostId !== id).concat(normalizedBots));
-            this.onCardBots?.(id);
+            if (owner === this.cardOwner?.()) this.onCardBots?.(id);
             this.botChatsOrder.keepOnly(this.bots);
             this.botRequests = this.botRequests.filter((r: BotRequest): boolean => r.hostId !== id)
               .concat(list.requests)
@@ -5881,6 +5985,7 @@ export class AppStore implements BotGrantLabelStore {
   }
 
   private async refreshHostBotMeta(hostId: string): Promise<void> {
+    const owner = this.cardOwner?.();
     const client = this.clients.get(hostId);
     if (!client || !this.hostOnline(hostId)) return;
     await Promise.all([
@@ -5897,12 +6002,16 @@ export class AppStore implements BotGrantLabelStore {
       })(),
       (async (): Promise<void> => {
         try {
+          const request = ++this.listReadSequence;
           const res = await client.call(client.wire.listProjects());
           if (this.clients.get(hostId) === client && res.projects !== undefined) {
+            if (request < (this.lastProjectList.get(client) ?? 0)) return;
+            this.lastProjectList.set(client, request);
             const next: Record<string, LiveProject[]> = {};
             for (const k of Object.keys(this.hostProjectsByHost)) next[k] = this.hostProjectsByHost[k];
             next[hostId] = res.projects;
             this.hostProjectsByHost = next;
+            if (owner === this.cardOwner?.()) this.onCardProjects?.(hostId);
           }
         } catch { /* ignore */ }
       })(),
@@ -9013,9 +9122,12 @@ export class AppStore implements BotGrantLabelStore {
       if (this.attachmentDrafts.get(id) !== box || (current && !current())) return;
       if (id === this.activeSessionId) this.activeTiles = box.items;
       if (id === NEW_SESSION_DRAFT) this.newTiles = box.items;
-      this.changeDraft(id, { attachments: box.records(), attachmentHost: hostId });
+      const expired = current ? box.items.flatMap((tile: DraftTile): string[] => tile.expired ? [tile.expired.id] : []) : [];
+      this.changeDraft(id, { attachments: box.records(current !== undefined), attachmentHost: hostId,
+        expiredFileIds: expired.length ? expired : undefined });
       this.tileWatchers.get(id)?.();
     }, current);
+    if (current && state.expiredFileIds) box.restoreExpired(state.expiredFileIds);
     this.attachmentDrafts.set(id, box);
     if (id === this.activeSessionId) this.activeTiles = box.items;
     if (id === NEW_SESSION_DRAFT) this.newTiles = box.items;
@@ -10638,6 +10750,7 @@ export class AppStore implements BotGrantLabelStore {
     }
     if (update.projects !== undefined) {
       this.hostProjectsByHost = recordSet(this.hostProjectsByHost, hostId, update.projects);
+      this.onSessionCardChange?.();
       this.projectsLoadedHosts = recordSet(this.projectsLoadedHosts, hostId, true);
       this.saveListsToCache(hostId);
     }
@@ -11989,15 +12102,17 @@ export class AppStore implements BotGrantLabelStore {
     return res.modelRequestRawText ?? '';
   }
 
-  // The projects registered on a host, as New session's project menu lists them. Hosts before
-  // projects.list answer unknown_method: an empty list rather than a failure.
-  async listProjects(hostId: string): Promise<LiveProject[]> {
+  // New session can run without a project, but a shared draft requires a project on this computer.
+  async listProjects(hostId: string, requireSupport: boolean = false): Promise<LiveProject[]> {
     const client = this.clients.get(hostId);
     if (!client) { throw new Error('Host is offline'); }
     try {
       return (await client.call(client.wire.listProjects())).projects ?? [];
     } catch (error) {
-      if ((error as Error).message.includes('unknown_method')) { return []; }
+      if (error instanceof Error && this.isMethodUnavailable(error)) {
+        if (requireSupport) throw new Error('projects_unsupported');
+        return [];
+      }
       throw error instanceof Error ? error : new Error('Host request failed');
     }
   }
@@ -12077,7 +12192,7 @@ export class AppStore implements BotGrantLabelStore {
     const key = this.newDraftKey(shareId);
     const share = shareId ? this.shareTarget(shareId, hostId, path ?? '') : undefined;
     // ComposerDrafts replaces the object on every edit, even on a page reopened for the same share.
-    const sentDraft = share ? this.loadDraft(key) : undefined;
+    let sentDraft = share ? this.loadDraft(key) : undefined;
     const allowed = shareId ? this.hostWriteGuard(hostId) : undefined;
     const current = (): boolean => !allowed || (allowed() && share !== undefined &&
       this.shareTarget(shareId, hostId, path ?? '') === share);
@@ -12090,11 +12205,28 @@ export class AppStore implements BotGrantLabelStore {
     const attachments = box.records();
     const taken = share ? [] : box.take();
     const resolvedProvider = this.resolveProviderForStart(hostId, agentId, provider);
+    const previous = sentDraft?.shareSend;
+    const unconfirmed = sentDraft?.shareUnconfirmed;
+    let requestId: string | undefined;
     const sameVersion = (): boolean => share !== undefined &&
       this.shareTarget(shareId, hostId, path ?? '') === share && this.loadDraft(key) === sentDraft;
+    if (share && this.startingShares.has(shareId)) throw new Error('share_unconfirmed');
+    let dispatched = false;
     try {
+      if (share && sentDraft) {
+        // A reopened page can pick new defaults and a new preparation for the same shared content.
+        const send = nextSend(previous, hostId, sentMessage(sentDraft.text, attachments), path ?? '',
+          (): string => util.generateRandomUUID());
+        requestId = send.requestId;
+        this.startingShares.add(shareId);
+        this.changeDraft(key, { shareUnconfirmed: true, shareSend: send });
+        sentDraft = this.loadDraft(key);
+        if (!await this.persistDraft(key)) throw new Error('share_draft_write');
+        if (!current() || !sameVersion()) throw new Error('stale');
+      }
+      dispatched = true;
       const response = await client.call(client.wire.createSession(agentId, path, options, promptText, preparedId,
-        attachments, undefined, worktree, resolvedProvider, role), undefined, share ? current : undefined,
+        attachments, undefined, worktree, resolvedProvider, role, requestId), undefined, share ? current : undefined,
         share ? 'noReplay' : undefined);
       if (!response.summary) throw new Error('Missing session');
       if (preparedId !== undefined) this.clearPreparedState(hostId, preparedId);
@@ -12113,10 +12245,12 @@ export class AppStore implements BotGrantLabelStore {
       return hostId + '/' + response.summary.id;
     } catch (error) {
       if (share) {
-        if (isUnsentHostRequest(error as Error) || error instanceof HostCallError) throw error as Error;
-        if (sameVersion()) {
-          this.changeDraft(key, { shareUnconfirmed: true });
-          this.flushDraft(key);
+        if (!dispatched || isUnsentHostRequest(error as Error) || error instanceof HostCallError) {
+          if (sameVersion() && previous?.requestId !== requestId) {
+            this.changeDraft(key, { shareUnconfirmed: unconfirmed, shareSend: previous });
+            this.flushDraft(key);
+          }
+          throw error as Error;
         }
         throw new Error('share_unconfirmed');
       }
@@ -12126,6 +12260,8 @@ export class AppStore implements BotGrantLabelStore {
         for (const record of attachments) this.discardAttachment(hostId, record.id);
       }
       throw error instanceof Error ? error : new Error('Host request failed');
+    } finally {
+      if (share) this.startingShares.delete(shareId);
     }
   }
 
@@ -16515,6 +16651,39 @@ export class AppStore implements BotGrantLabelStore {
     await this.requestHost(hostId, 'settings.update', buildDisabledBuiltinSkillsPatchParams(disabledNames));
   }
 
+  private async editDiscoverServer(
+    hostId: string, id: string, before: Object | null, after: Object | null,
+    current: () => boolean,
+  ): Promise<Object | null> {
+    const patch = after === null ? buildMcpEditRemoveParams([id]) : buildRawMcpEditPutParams([after]);
+    try {
+      return await this.requestHost(hostId, 'settings.update', patch, undefined, current);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!msg.includes('marketplace.mcpEdit')) throw (err instanceof Error ? err : new Error(msg));
+      const servers = mcpInstallServers(await this.requestHost(hostId, 'settings.get'));
+      const found = servers?.find((s: McpLibraryServer): boolean => s.id === id);
+      if (!servers || !current() || JSON.stringify(found?.raw ?? null) !== JSON.stringify(before)) {
+        throw new Error(marketControls(this.effectiveAppLanguage()).serverChanged);
+      }
+      const entries: Object[] = [];
+      for (const server of servers) {
+        if (server.id !== id) entries.push(server.raw as Object);
+        else if (after !== null) entries.push(after);
+      }
+      if (!found && after !== null) entries.push(after);
+      return await this.requestHost(hostId, 'settings.update', buildRawLegacyMcpFullPatchParams(entries), undefined, current);
+    }
+  }
+
+  async rollbackDiscoverMcpServer(change: McpInstallChange): Promise<void> {
+    const servers = mcpInstallServers(await this.requestHost(change.hostId, 'settings.get'));
+    if (!servers) throw new Error(marketControls(this.effectiveAppLanguage()).serverChanged);
+    const found = servers.find((s: McpLibraryServer): boolean => s.id === change.id);
+    if (JSON.stringify(found?.raw) !== JSON.stringify(change.written)) return;
+    await this.editDiscoverServer(change.hostId, change.id, change.written, change.previous, (): boolean => true);
+  }
+
   async installDiscoverMcpServer(
     hostId: string,
     id: string,
@@ -16523,34 +16692,33 @@ export class AppStore implements BotGrantLabelStore {
     version: string | null,
     specRaw: Object,
     agents: 'all' | string[],
-    secretValues: Record<string, string>,
-  ): Promise<string> {
-    const existing = await this.fetchMcpLibraryServers(hostId);
-    const existingNames: string[] = [];
-    for (let i = 0; i < existing.length; i++) {
-      if (existing[i].id !== id) existingNames.push(existing[i].name);
+    confirm: (server: McpLibraryServer) => Promise<boolean>,
+    current: () => boolean,
+  ): Promise<McpInstallChange | null> {
+    const error = marketControls(this.effectiveAppLanguage()).serverChanged;
+    const existing = mcpInstallServers(await this.requestHost(hostId, 'settings.get'));
+    if (!existing) throw new Error(error);
+    if (!current()) return null;
+    const same = existing.find((s: McpLibraryServer): boolean => s.id === id);
+    if (same) {
+      if (!await confirm(same) || !current()) return null;
+      const latest = mcpInstallServers(await this.requestHost(hostId, 'settings.get'));
+      const found = latest?.find((s: McpLibraryServer): boolean => s.id === id);
+      if (!same.raw || JSON.stringify(found?.raw) !== JSON.stringify(same.raw)) throw new Error(error);
     }
-    const existingSame = existing.find((s: McpLibraryServer): boolean => s.id === id);
-    const serverName = existingSame !== undefined ? existingSame.name : computeUniqueMcpServerName(id, existingNames);
-    const wireEntry = buildNewMcpServerEntry(id, serverName, title, source, version, specRaw, agents);
-    try {
-      await this.requestHost(hostId, 'settings.update', buildRawMcpEditPutParams([wireEntry]));
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (!msg.includes('marketplace.mcpEdit')) throw (err instanceof Error ? err : new Error(msg));
-      const nextRawList: Object[] = [];
-      let replaced = false;
-      for (let i = 0; i < existing.length; i++) {
-        if (existing[i].id === id) {
-          nextRawList.push(wireEntry);
-          replaced = true;
-        } else if (existing[i].raw !== undefined) {
-          nextRawList.push(existing[i].raw as Object);
-        }
-      }
-      if (!replaced) nextRawList.push(wireEntry);
-      await this.requestHost(hostId, 'settings.update', buildRawLegacyMcpFullPatchParams(nextRawList));
-    }
+    if (!current()) return null;
+    const previous = same?.raw ?? null;
+    const name = same?.name ?? computeUniqueMcpServerName(id, existing.map((s: McpLibraryServer): string => s.name));
+    const entry = buildNewMcpServerEntry(id, name, title, source, version, specRaw, agents);
+    const updated = await this.editDiscoverServer(hostId, id, previous, entry, current);
+    // A settings.changed event can leave only the acknowledgement in the update reply.
+    const settings = updated ?? await this.requestHost(hostId, 'settings.get');
+    const written = mcpInstallServers(settings)?.find((s: McpLibraryServer): boolean => s.id === id)?.raw;
+    if (!written || !matchesMcpInstall(written, entry)) throw new Error(error);
+    return { hostId, id, previous, written };
+  }
+
+  async saveDiscoverMcpInputs(change: McpInstallChange, secretValues: Record<string, string>): Promise<void> {
     const filledKeys = Object.keys(secretValues);
     const nonEmpty: Record<string, string | null> = {};
     let hasNonEmpty = false;
@@ -16563,9 +16731,13 @@ export class AppStore implements BotGrantLabelStore {
       }
     }
     if (hasNonEmpty) {
-      await this.setMcpKeys(hostId, id, nonEmpty);
+      const servers = mcpInstallServers(await this.requestHost(change.hostId, 'settings.get'));
+      const found = servers?.find((s: McpLibraryServer): boolean => s.id === change.id);
+      if (JSON.stringify(found?.raw) !== JSON.stringify(change.written)) {
+        throw new Error(marketControls(this.effectiveAppLanguage()).serverChanged);
+      }
+      await this.setMcpKeys(change.hostId, change.id, nonEmpty);
     }
-    return serverName;
   }
 
   async inspectPluginSource(

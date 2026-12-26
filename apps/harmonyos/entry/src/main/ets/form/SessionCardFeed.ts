@@ -1,16 +1,19 @@
 import { isSessionRunning, sessionNeedsAnswer } from '../../../../../yuyu_kit/src/main/ets/model/SessionMenuModel';
-import type { AccountViewState, BotView, ExternalDeepLink, HostSummary, SessionSummary } from '../../../../../yuyu_kit/src/main/ets/index';
+import type { AccountViewState, BotView, ExternalDeepLink, HostSummary, Project, SessionSummary } from '../../../../../yuyu_kit/src/main/ets/index';
 import { sessionCardText } from '../yuyu/YuyuSessionCardText';
 import { CARD_ROWS, validCardId } from './SessionSnapshot';
 import type { CardStatus, SessionRow, SessionSnapshot } from './SessionSnapshot';
 
-import { cardHost, homeSnapshot, trimOverview } from './HomeSnapshot';
-import type { RankedRow, HomeSnapshot } from './HomeSnapshot';
+import { cardHost, homeSnapshot } from './HomeSnapshot';
+import { botItems, cardKey, projectItems, projectOrder, widgetRows } from './HomeItems';
+import type { CardChoice, HomeView, RankedRow, RankedProject, HomeRow, HomeSnapshot } from './HomeSnapshot';
 import { HomeUsage } from './HomeUsage';
 import type { UsageCall } from './HomeUsage';
 
 export interface SessionCardLink extends ExternalDeepLink {
   cardOwner?: number;
+  projectKey?: string;
+  editFormId?: string;
 }
 
 export interface CardDestination {
@@ -20,11 +23,34 @@ export interface CardDestination {
   overview?: boolean;
   hostId?: string;
   botId?: string;
+  projectPath?: string;
+  editFormId?: string;
 }
 
 const forms: string[] = ['Sessions', 'PlanLimits', 'Usage', 'Overview', 'Bot', 'Bots', 'Project', 'Projects'];
 
+function listCard(name: string): boolean {
+  return name === 'Bot' || name === 'Bots' || name === 'Project' || name === 'Projects';
+}
+
+function hasRows(data: HomeSnapshot): boolean {
+  return data.bots.length > 0 || data.projects.length > 0 ||
+    data.picks.some(pick => pick.bots.length > 0 || pick.projects.length > 0);
+}
+
+function hideDetails(view: HomeView): void {
+  for (const row of view.bots) {
+    row.title = '';
+    row.activity = '';
+  }
+  for (const project of view.projects) {
+    project.title = '';
+    for (const row of project.rows) row.title = '';
+  }
+}
+
 export interface SessionCardSink {
+  restore?(name: string): HomeSnapshot | null;
   save(snapshot: Object | null, name: string): boolean;
   refresh(latest: (name?: string) => Object | null): Promise<void>;
 }
@@ -54,6 +80,13 @@ export class SessionCardFeed {
   private live: Set<string> = new Set();
   private online: Set<string> = new Set();
   private botHosts: Set<string> = new Set();
+  private candidates: Map<string, HomeSnapshot> = new Map();
+  private choices: Map<string, CardChoice[]> = new Map();
+  private chinese: boolean = false;
+  private details: boolean = false;
+  private projectHosts: Set<string> = new Set();
+  private projectPaths: Map<string, string> = new Map();
+  private ownerId: string = '';
   private botIds: Set<string> = new Set();
   private keys: Map<string, string> = new Map();
   private usage: HomeUsage = new HomeUsage();
@@ -67,25 +100,46 @@ export class SessionCardFeed {
     this.sink = sink;
   }
 
-  observe(scope: string, state: AccountViewState): void {
+  observe(scope: string, state: AccountViewState, details: boolean = true): void {
+    const first = this.scope === undefined;
+    if (first && state.status === 'loading') return;
     const account = state.status === 'signedIn' ? state.reading?.account.id : undefined;
     if (this.scope === scope && this.account === account) return;
     this.scope = scope;
     this.account = account;
-    this.clear();
+    this.ownerId = cardKey(JSON.stringify([scope, account ?? '']));
+    this.details = details;
+    this.clear(first);
   }
 
-  private clear(): void {
+  private clear(first: boolean): void {
     this.owner++;
     this.live.clear();
     this.online.clear();
     this.botHosts.clear();
     this.botIds.clear();
+    this.candidates.clear();
+    this.choices.clear();
+    this.projectHosts.clear();
+    this.projectPaths.clear();
     this.keys.clear();
     this.usage = new HomeUsage();
     this.last = '';
     this.pending.clear();
-    for (const name of forms) this.sink.save(null, name);
+    for (const name of forms) {
+      // Same-owner rows are for display only. The picker and taps still require a live reply.
+      const saved = first && listCard(name) ? this.sink.restore?.(name) : null;
+      if (saved?.ready && saved.ownerId === this.ownerId && hasRows(saved)) {
+        if (!this.details) {
+          hideDetails(saved);
+          for (const pick of saved.picks) hideDetails(pick);
+          if (!this.sink.save(saved, name)) continue;
+        }
+        this.pending.set(name, saved);
+      } else {
+        this.sink.save(null, name);
+      }
+    }
     this.scheduleRefresh();
   }
 
@@ -101,6 +155,13 @@ export class SessionCardFeed {
     }
     const cardOwner = this.owner;
     const action = fields['homeCard'];
+    const formId = fields['formId'] ?? fields['cardId'] ?? fields['ohos.extra.param.key.form_identity'];
+    if (!action && !fields['sessionCardId'] && (typeof formId === 'string' || typeof formId === 'number') &&
+      /^[0-9]{1,20}$/.test(String(formId))) return { kind: 'overview', cardOwner, editFormId: String(formId) };
+    if (typeof action === 'string' && action.startsWith('project/') && validCardId(action.slice(8)) &&
+      /^[^/]+\/[0-9a-f]{16}$/.test(action.slice(8))) {
+      return { kind: 'overview', cardOwner, hostId: action.split('/')[1], projectKey: action.slice(8) };
+    }
     if (action === 'overview') return { kind: 'overview', cardOwner };
     if (action === 'usage') return { kind: 'usage', cardOwner };
     if (typeof action === 'string' && action.startsWith('usage/') && cardHost(action.slice(6))) {
@@ -122,13 +183,19 @@ export class SessionCardFeed {
       link.hostId ? link.hostId === item.id : id.startsWith(item.id + '/'));
     const words = sessionCardText(language === 'zh-CN');
     if (link.cardOwner !== this.owner) return { notice: words.unavailable };
-    if (link.kind === 'overview') return { overview: true };
+    if (link.editFormId) return { editFormId: link.editFormId };
+    if (link.kind === 'overview' && !link.projectKey) return { overview: true };
     if (link.kind === 'usage' && !link.hostId) return { usage: true };
     if (host) {
       if (link.kind === 'usage') return { usage: true, hostId: host.id };
       if (host.signal === 'connecting') return null;
       if (host.connection === 'offline') {
         return { notice: words.reconnect };
+      }
+      if (link.projectKey) {
+        if (!this.projectHosts.has(host.id)) return null;
+        const path = this.projectPaths.get(link.projectKey);
+        return path ? { hostId: host.id, projectPath: path } : { notice: words.unavailable };
       }
       if (link.kind === 'bot') {
         if (!this.botHosts.has(host.id)) return null;
@@ -140,6 +207,38 @@ export class SessionCardFeed {
         row.archivedAt === undefined)) return { sessionId: id };
     }
     return { notice: link.kind === 'session' ? words.missing : words.unavailable };
+  }
+
+  receivedProjects(id: string): void {
+    this.projectHosts.add(id);
+  }
+
+  get generation(): number { return this.owner; }
+
+  belongsTo(owner: number): boolean {
+    return this.owner === owner;
+  }
+
+  current(name: string): HomeSnapshot | null {
+    if (name !== 'Bot' && name !== 'Project' && name !== 'Overview') return null;
+    return this.candidates.get(name) ?? null;
+  }
+
+  setChoices(choices: Map<string, CardChoice[]>): void {
+    this.choices = choices;
+    this.candidates.forEach((source: HomeSnapshot, name: string): void => {
+      this.saveHome(name, widgetRows(name, source, this.choices.get(name) ?? []), this.chinese);
+    });
+  }
+
+  private saveChoices(name: string, source: HomeSnapshot, zh: boolean): void {
+    source.ownerId = this.ownerId;
+    this.candidates.set(name, source);
+    this.saveHome(name, widgetRows(name, source, this.choices.get(name) ?? []), zh);
+  }
+
+  refreshSelection(): void {
+    this.scheduleRefresh();
   }
 
   receivedBots(id: string): void {
@@ -157,14 +256,33 @@ export class SessionCardFeed {
   }
 
   private saveHome(name: string, data: HomeSnapshot, zh: boolean): void {
+    data.ownerId = this.ownerId;
+    let lastUpdate = 0;
+    if (listCard(name) && !data.ready) {
+      const last = this.pending.get(name) as HomeSnapshot | undefined;
+      if (last?.ready && hasRows(last)) {
+        if (!data.hosts.length) data.hosts = last.hosts;
+        if (this.details && JSON.stringify(last.hosts) === JSON.stringify(data.hosts)) return;
+        data.ready = true;
+        data.projects = last.projects;
+        data.bots = last.bots;
+        data.picks = last.picks;
+        if (!this.details) {
+          hideDetails(data);
+          for (const pick of data.picks) hideDetails(pick);
+        }
+        lastUpdate = last.updatedAt;
+      }
+    }
     const key = (zh ? 'zh' : 'en') + JSON.stringify(data);
     if (key === this.keys.get(name)) return;
-    data.updatedAt = Date.now();
+    data.updatedAt = lastUpdate || Date.now();
     if (this.publish(name, data)) this.keys.set(name, key);
     else this.keys.delete(name);
   }
 
-  private updateHome(sessions: SessionSummary[], bots: BotView[], details: boolean, zh: boolean): void {
+  private updateHome(hosts: HostSummary[], sessions: SessionSummary[], bots: BotView[], details: boolean, zh: boolean,
+    folders?: (host: string) => Project[]): void {
     const overview = homeSnapshot();
     this.usage.fill(overview, this.live, details);
     const usage = homeSnapshot();
@@ -177,36 +295,53 @@ export class SessionCardFeed {
     plans.ready = overview.ready;
     overview.ready = this.live.size > 0 || this.botHosts.size > 0;
     const waiting: RankedRow[] = [];
-    const people: RankedRow[] = [];
+    this.chinese = zh;
+    this.details = details;
     this.saveHome('PlanLimits', plans, zh);
-    for (const session of sessions) {
-      if (!this.live.has(session.hostId) || !this.online.has(session.hostId) || session.archivedAt !== undefined ||
-        session.prepared || !validCardId(session.id) || !session.id.startsWith(session.hostId + '/') ||
-        statusOf(session) !== 'waiting') continue;
+    const current = sessions.filter((session: SessionSummary): boolean =>
+      this.live.has(session.hostId) && this.online.has(session.hostId) && session.archivedAt === undefined &&
+      !session.prepared && validCardId(session.id) && session.id.startsWith(session.hostId + '/'));
+    for (const session of current) {
+      if (statusOf(session) !== 'waiting') continue;
       waiting.push({ id: session.id, title: details ? session.title.slice(0, 120) : '',
         state: 'waiting', updatedAt: session.updatedAt });
     }
     waiting.sort((a: RankedRow, b: RankedRow): number => b.updatedAt - a.updatedAt);
     overview.waiting = waiting;
-    this.botIds.clear();
-    for (const bot of bots) {
-      const id = bot.hostId + '/' + bot.id;
-      if (!this.botHosts.has(bot.hostId) || !this.online.has(bot.hostId) || !validCardId(id)) continue;
-      this.botIds.add(id);
-      const state = bot.needsYouCount > 0 || bot.status === 'needs_you' ? 'waiting' :
-        bot.status === 'running' || bot.activeCount > 0 ? 'running' : bot.unread ? 'done' : bot.paused ? 'paused' : 'idle';
-      people.push({ id, title: details ? bot.name.slice(0, 120) : '', state, updatedAt: bot.updatedAt });
+    const people = homeSnapshot();
+    const projects = homeSnapshot();
+    people.ready = this.botHosts.size > 0;
+    projects.ready = this.projectHosts.size > 0;
+    let ranked: RankedProject[] = [];
+    this.projectPaths.clear();
+    for (const host of hosts) {
+      const id = host.id;
+      if (!cardHost(id)) continue;
+      const connecting = host.signal === 'connecting';
+      const offline = host.connection === 'offline' && !connecting;
+      overview.hosts.push({ id, offline, loading: connecting || (!this.live.has(id) && !this.botHosts.has(id)) });
+      people.hosts.push({ id, offline, loading: connecting || !this.botHosts.has(id) });
+      projects.hosts.push({ id, offline, loading: connecting || !this.projectHosts.has(id) });
+      if (folders && this.online.has(id) && this.projectHosts.has(id)) {
+        ranked = ranked.concat(projectItems(id, folders(id), current, details, this.projectPaths, statusOf));
+      }
     }
-    const order = ['waiting', 'error', 'running', 'done', 'idle', 'paused'];
-    people.sort((a: RankedRow, b: RankedRow): number =>
-      order.indexOf(a.state) - order.indexOf(b.state) || b.updatedAt - a.updatedAt);
-    overview.bots = people;
-    trimOverview(overview);
-    this.saveHome('Overview', overview, zh);
+    const fresh = bots.filter((bot: BotView): boolean => this.botHosts.has(bot.hostId) && this.online.has(bot.hostId));
+    const items = botItems(fresh, current, details, statusOf);
+    this.botIds = new Set(items.map((row: HomeRow): string => row.id));
+    people.bots = items;
+    overview.bots = items;
+    projects.projects = ranked.sort(projectOrder);
+    this.saveChoices('Bot', people, zh);
+    this.saveHome('Bots', widgetRows('Bots', people, []), zh);
+    this.saveChoices('Project', projects, zh);
+    this.saveHome('Projects', widgetRows('Projects', projects, []), zh);
+    this.saveChoices('Overview', overview, zh);
   }
 
   update(hosts: HostSummary[], sessions: SessionSummary[], details: boolean, freshHost?: string, zh: boolean = false,
-    bots?: BotView[]): void {
+    bots?: BotView[], folders?: (id: string) => Project[]): void {
+    if (this.scope === undefined) return;
     const online: Set<string> = new Set();
     for (const host of hosts) {
       if (host.connection !== 'offline') online.add(host.id);
@@ -219,10 +354,15 @@ export class SessionCardFeed {
     }
     if (freshHost && online.has(freshHost)) this.live.add(freshHost);
     this.online = online;
+    const connected = (id: string): boolean => online.has(id) &&
+      hosts.some((host: HostSummary): boolean => host.id === id && host.signal !== 'connecting');
     for (const id of this.botHosts) {
-      if (!hosts.some((host: HostSummary): boolean => host.id === id)) this.botHosts.delete(id);
+      if (!connected(id)) this.botHosts.delete(id);
     }
-    if (bots) this.updateHome(sessions, bots, details, zh);
+    for (const id of this.projectHosts) {
+      if (!connected(id)) this.projectHosts.delete(id);
+    }
+    if (bots) this.updateHome(hosts, sessions, bots, details, zh, folders);
     const rows: SessionRow[] = [];
     for (const session of sessions) {
       if (!online.has(session.hostId) || !this.live.has(session.hostId) || session.archivedAt !== undefined || session.prepared ||
@@ -244,7 +384,9 @@ export class SessionCardFeed {
       status: hosts.length === 0 ? 'noHosts' : online.size === 0 ? 'offline' : rows.length ? 'sessions' : 'empty',
       rows, updatedAt: 0,
     };
-    const key = (zh ? 'zh' : 'en') + JSON.stringify(snapshot);
+    // Timestamps rank the rows but do not appear on the card.
+    const visible = rows.map((row: SessionRow): string[] => [row.id, row.title, row.status]);
+    const key = (zh ? 'zh' : 'en') + snapshot.status + JSON.stringify(visible);
     if (key === this.last) return;
     snapshot.updatedAt = Date.now();
     this.last = this.publish('Sessions', snapshot) ? key : '';

@@ -6,6 +6,7 @@ export interface DraftTile {
   key: string;
   name: string;
   record?: AttachmentRecord;
+  expired?: AttachmentRecord;
   thumb?: string;
   /** Local image URI from the picker so full-screen preview renders the original picture. */
   localUri?: string;
@@ -57,8 +58,20 @@ export class AttachmentDraft {
   get room(): number { return Math.max(0, ATTACHMENT_COUNT - this.items.length); }
   get ready(): boolean { return attachmentsReady(this.items); }
 
-  records(): AttachmentRecord[] {
-    return this.items.flatMap(item => item.record ? [item.record] : []);
+  records(includeExpired: boolean = false): AttachmentRecord[] {
+    return this.items.flatMap(item => item.record ? [item.record] :
+      includeExpired && item.expired ? [item.expired] : []);
+  }
+
+  restoreExpired(ids: string[]): void {
+    this.items = this.items.map((tile: DraftTile): DraftTile => tile.record && ids.includes(tile.record.id)
+      ? { key: tile.key, name: tile.name, expired: tile.record, error: 'attachment_expired' } : tile);
+  }
+
+  replaceExpired(key: string, record: AttachmentRecord): void {
+    this.items = this.items.map((tile: DraftTile): DraftTile => tile.key === key && tile.expired
+      ? restoredTile(record, false) : tile);
+    this.changed();
   }
 
   nextName(prefix: string): string {
@@ -113,7 +126,7 @@ export class AttachmentDraft {
       const held = new Set(await this.host.held(asked.map(item => item.record!.id)));
       for (const tile of asked) {
         if (held.has(tile.record!.id)) this.update(tile.key, { confirming: false });
-        else this.update(tile.key, { confirming: false, record: undefined, error: 'attachment_expired' });
+        else this.update(tile.key, { confirming: false, record: undefined, expired: tile.record, error: 'attachment_expired' });
       }
     } finally {
       this.checking = false;

@@ -21,23 +21,60 @@ export interface HomeRow {
   id: string;
   title: string;
   state: string;
+  activity?: string;
 }
 
 export interface RankedRow extends HomeRow {
   updatedAt: number;
 }
 
-export interface HomeSnapshot {
-  ready: boolean;
+export interface CardChoice {
+  ownerId: string;
+  id: string;
+}
+
+export interface CardComputer {
+  id: string;
+  offline: boolean;
+  loading: boolean;
+}
+
+export interface ProjectRow {
+  id: string;
+  title: string;
+  needs: number;
+  working: number;
+  unread: number;
+  rows: HomeRow[];
+}
+
+export interface RankedProject extends ProjectRow {
   updatedAt: number;
-  spend?: CardSpend;
+  rows: RankedRow[];
+}
+
+export interface HomeView {
+  projects: ProjectRow[];
   limits: CardLimit[];
   waiting: HomeRow[];
   bots: HomeRow[];
 }
 
+export interface CardPick extends HomeView {
+  id: string;
+}
+
+export interface HomeSnapshot extends HomeView {
+  ready: boolean;
+  ownerId: string;
+  hosts: CardComputer[];
+  updatedAt: number;
+  spend?: CardSpend;
+  picks: CardPick[];
+}
+
 export function homeSnapshot(): HomeSnapshot {
-  return { ready: false, updatedAt: 0, limits: [], waiting: [], bots: [] };
+  return { ready: false, ownerId: '', hosts: [], projects: [], updatedAt: 0, limits: [], waiting: [], bots: [], picks: [] };
 }
 
 export function cardHost(id: string): boolean {
@@ -53,7 +90,7 @@ export function visibleRow(row: HomeRow): HomeRow {
 }
 
 // Match the largest overview's round-robin layout before diffing or writing to disk.
-export function trimOverview(data: HomeSnapshot): void {
+export function trimOverview(data: HomeView): void {
   let remaining = 6;
   let waiting = 0;
   let bots = 0;
@@ -85,9 +122,56 @@ function rows(values: HomeRow[], states: string[]): HomeRow[] {
     if (!validCardId(row.id) || !title(row.title) || !states.includes(row.state)) {
       throw new Error('Invalid widget row');
     }
-    result.push({ id: row.id, title: row.title, state: row.state });
+    if (row.activity !== undefined && !title(row.activity)) throw new Error('Invalid widget activity');
+    result.push({ id: row.id, title: row.title, state: row.state, activity: row.activity });
   }
   return result;
+}
+
+function validKey(value: string): boolean {
+  return typeof value === 'string' && /^[0-9a-f]{16}$/.test(value);
+}
+
+function count(value: number): boolean {
+  return Number.isSafeInteger(value) && value >= 0;
+}
+
+export function readChoice(raw: string): CardChoice | null {
+  try {
+    if (raw.length > 4096) return null;
+    const choice = JSON.parse(raw) as CardChoice;
+    if (!validKey(choice.ownerId) || (!cardHost(choice.id) && !validCardId(choice.id))) return null;
+    return { id: choice.id, ownerId: choice.ownerId };
+  } catch {
+    return null;
+  }
+}
+
+function readView(value: HomeView, data: HomeView): boolean {
+  if (!Array.isArray(value.limits) || value.limits.length > 6 || !Array.isArray(value.projects) ||
+    value.projects.length > 6) return false;
+  for (const project of value.projects) {
+    if (!validCardId(project.id) || !validKey(project.id.split('/')[1]) || project.id.split('/').length !== 2 ||
+      !title(project.title) || !count(project.needs) || !count(project.working) || !count(project.unread) ||
+      project.rows.length > 6) return false;
+    data.projects.push({ id: project.id, title: project.title, needs: project.needs,
+      working: project.working, unread: project.unread, rows: rows(project.rows, ['waiting', 'running', 'done']) });
+  }
+  data.waiting = rows(value.waiting, ['waiting']);
+  data.bots = rows(value.bots, ['waiting', 'running', 'paused', 'idle', 'done', 'error']);
+  if (value.projects.length + data.waiting.length + data.bots.length + value.limits.length > 6) return false;
+  for (const row of value.limits) {
+    if (!cardHost(row.host) || !title(row.title) || !Array.isArray(row.windows) ||
+      row.windows.length === 0 || row.windows.length > 128) return false;
+    const windows: CardWindow[] = [];
+    for (const item of row.windows) {
+      if (!validTime(item.reset) || typeof item.reached !== 'boolean' || !Number.isInteger(item.percent) ||
+        item.percent < 0 || item.percent > 100) return false;
+      windows.push({ percent: item.percent, reset: item.reset, reached: item.reached });
+    }
+    data.limits.push({ host: row.host, title: row.title, windows });
+  }
+  return true;
 }
 
 // Reconstruct only the fields used by the launcher, including on a cold start of the extension.
@@ -95,24 +179,23 @@ export function readHome(raw: string): HomeSnapshot | null {
   try {
     if (raw.length > 512000) return null;
     const value = JSON.parse(raw) as HomeSnapshot;
-    if (!validTime(value.updatedAt) || !Array.isArray(value.limits) || value.limits.length > 6) return null;
+    if (!validTime(value.updatedAt)) return null;
     const data = homeSnapshot();
     if (typeof value.ready !== 'boolean') return null;
     data.ready = value.ready;
     data.updatedAt = value.updatedAt;
-    data.waiting = rows(value.waiting, ['waiting']);
-    data.bots = rows(value.bots, ['waiting', 'running', 'paused', 'idle', 'done', 'error']);
-    if (data.waiting.length + data.bots.length + value.limits.length > 6) return null;
-    for (const row of value.limits) {
-      if (!cardHost(row.host) || !title(row.title) || !Array.isArray(row.windows) ||
-        row.windows.length === 0 || row.windows.length > 128) return null;
-      const windows: CardWindow[] = [];
-      for (const item of row.windows) {
-        if (!validTime(item.reset) || typeof item.reached !== 'boolean' || !Number.isInteger(item.percent) ||
-          item.percent < 0 || item.percent > 100) return null;
-        windows.push({ percent: item.percent, reset: item.reset, reached: item.reached });
-      }
-      data.limits.push({ host: row.host, title: row.title, windows });
+    if (!validKey(value.ownerId) || !Array.isArray(value.hosts) || value.hosts.length > 256) return null;
+    data.ownerId = value.ownerId;
+    for (const host of value.hosts) {
+      if (!cardHost(host.id) || typeof host.offline !== 'boolean' || typeof host.loading !== 'boolean') return null;
+      data.hosts.push({ id: host.id, offline: host.offline, loading: host.loading });
+    }
+    if (!readView(value, data) || !Array.isArray(value.picks) || value.picks.length > 256) return null;
+    for (const item of value.picks) {
+      if (!cardHost(item.id) && !validCardId(item.id)) return null;
+      const pick: CardPick = { id: item.id, projects: [], waiting: [], bots: [], limits: [] };
+      if (!readView(item, pick)) return null;
+      data.picks.push(pick);
     }
     const spend = value.spend;
     if (spend !== undefined) {

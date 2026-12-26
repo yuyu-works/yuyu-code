@@ -132,6 +132,7 @@ import {
   threadResponse,
   turn as codexTurn,
 } from './testing/fake-app-server'
+import { sshCommand } from './testing/ssh-command'
 import { FakeChild, FakeClaudeSdk } from './testing/fake-claude-sdk'
 import { ThreadDb } from './threads/db'
 import { formatHistoryTurn, historyPage } from './carried-context'
@@ -20643,7 +20644,17 @@ describe('Antigravity full-access switching under prompts, background work, and 
     })
     expect(Boolean(card)).toBe(expected === 'ask')
     expect(sessions.isSessionFullAccess(id)).toBe(false)
-    expect(sessions.sshSessionMode(id).mode).toBe('ask')
+    if (sessions.sessionOrigin(id) === 'routine') {
+      expect(sessions.workOrigin(id)).toBe('routine')
+      expect(sessions.sshSessionMode(id)).toMatchObject({
+        mode: 'full_access',
+        tier: 'full',
+        unattended: true,
+      })
+      await sshCommand(sessions)(id, 'deny')
+    } else {
+      expect(sessions.sshSessionMode(id).mode).toBe('ask')
+    }
     fx.finishPrompt()
   }
 
@@ -20787,13 +20798,16 @@ describe('Antigravity full-access switching under prompts, background work, and 
           ).sessionId
         }
         await checkAgyApproval(fx, caller, 'ask')
+        if (origin !== 'task') await sshCommand(sessions)(caller, 'deny')
         await vi.waitFor(() => expect(sessions.summary(caller).status).toBe('ready'))
         fx.holdPrompt()
         const id = await sessions.startFromTool(caller, {
           prompt: 'Check',
           options: {},
           report: false,
+          turnOrigin: sessions.workOrigin(caller),
         })
+        if (origin === 'routine') await sshCommand(sessions)(id, 'deny')
         await checkAgyApproval(fx, id, 'ask')
         const write = await sessions.startFromTool(caller, {
           agentId: 'trae',
@@ -34316,7 +34330,7 @@ describe('Routine readRoots and full-access outside reads (#3821)', () => {
         id: string,
         toolKind: 'read' | 'edit' | 'execute' | 'other',
         locations: string[],
-        extra?: { title?: string; mcpTool?: { server: string; tool: string } },
+        extra?: { title?: string; command?: string; mcpTool?: { server: string; tool: string } },
       ) => ({
         toolEntryId: id,
         toolCallId: id,
@@ -34334,6 +34348,7 @@ describe('Routine readRoots and full-access outside reads (#3821)', () => {
                 kind: 'tool' as const,
                 title: extra?.title ?? `${toolKind} tool`,
                 toolKind,
+                rawInput: extra?.command,
                 status: 'in_progress' as const,
                 locations: locations.map((p) => ({ path: p })),
                 content: [],
@@ -34469,10 +34484,25 @@ describe('Routine readRoots and full-access outside reads (#3821)', () => {
       const scopedAcpId = (await sessions.open(scopedBotRoutine.id)).session.acpSessionId!
       const scopedTarget = targets.get(scopedAcpId)!
 
+      // A missing command cannot be checked against the run's scope.
+      const unknown = scopedTarget.requestPermission(
+        makeReq('unknown', 'execute', [repo]),
+        new AbortController().signal,
+      )
+      const pending = (await sessions.snapshot(scopedBotRoutine.id)).entries.find(
+        (entry) => entry.id === 'unknown',
+      )
+      if (pending?.kind !== 'tool' || !pending.permission)
+        throw new Error('Expected a command card')
+      await sessions.respond(scopedBotRoutine.id, pending.permission.requestId, {
+        optionId: 'reject',
+      })
+      expect(await unknown).toEqual({ optionId: 'reject' })
+
       // Turn 1: in-scope command auto-approved; persistent Bot MCP grant auto-approved.
       expect(
         await scopedTarget.requestPermission(
-          makeReq('t-bg-1', 'execute', [repo]),
+          makeReq('t-bg-1', 'execute', [repo], { command: 'git status' }),
           new AbortController().signal,
         ),
       ).toEqual({ optionId: 'allow-once' })
@@ -34497,7 +34527,7 @@ describe('Routine readRoots and full-access outside reads (#3821)', () => {
       })
       expect(
         await scopedTarget.requestPermission(
-          makeReq('t-bg-cont-cmd', 'execute', [repo]),
+          makeReq('t-bg-cont-cmd', 'execute', [repo], { command: 'git status' }),
           new AbortController().signal,
         ),
       ).toEqual({ optionId: 'allow-once' })
@@ -34533,7 +34563,14 @@ describe('Routine readRoots and full-access outside reads (#3821)', () => {
           },
         ],
       })
-      await sessions.prompt(scopedBotRoutine.id, [{ type: 'text', text: 'Continue interactively' }])
+      await sessions.prompt(
+        scopedBotRoutine.id,
+        [{ type: 'text', text: 'Continue interactively' }],
+        undefined,
+        undefined,
+        undefined,
+        'user',
+      )
       const userTurnEditPending = scopedTarget.requestPermission(
         makeReq('t-user-takeover-edit', 'edit', [path.join(repo, 'app.ts')]),
         new AbortController().signal,

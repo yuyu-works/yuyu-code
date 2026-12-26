@@ -890,6 +890,7 @@ function matchesPluginPattern(pattern: string, host: string, path: string[]): bo
 }
 
 export function matchPluginLink(sources: PluginLinkSource[], url: string): PluginLinkTarget | undefined {
+  if (url.length > 2048) return undefined;
   // Never strip credentials or a non-default port to make an authority match.
   const match = /^https:\/\/([a-z0-9.-]+)(?::443)?(\/[^?#]*)?(?:[?#].*)?$/i.exec(url);
   if (!match || /[\s\\\x00-\x1f]/.test(url)) return undefined;
