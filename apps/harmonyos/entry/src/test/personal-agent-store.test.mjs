@@ -142,3 +142,60 @@ test('a computer keeps its assistant while its link changes path', () => {
   store.connections.set('h1', { carriesBytes: true, personalAgentSupported: false });
   assert.equal(store.isPersonalBot(assistant), true);
 });
+
+for (const problem of ['read', 'write', 'flush']) {
+  test('draft recovery: a failed Bot transfer keeps its source and retries once after ' + problem, async () => {
+    const { store, disk } = openApp(new Map(), { pendingShares: () => [] });
+    const from = store.botFirstDraftId('h1', 'bot-pa');
+    const to = 'h1/s-1';
+    store.bots = [bot()];
+    await store.saveSharedToDraft('h1', 'bot-pa', '', 'Quote', ['file:///staged/a.pdf'], ['a.pdf'], ['file'], 'one');
+    const original = structuredClone(disk.get(from));
+    store.bots = [bot({ mainSessionId: 's-1', chats: [chat] })];
+    disk.set(to, { text: 'Hello', held: [] });
+    const storage = store.draftStorage;
+    const read = storage.read.bind(storage);
+    const write = storage.write.bind(storage);
+    storage.read = key => {
+      if (key === to && problem === 'read') throw new Error('unavailable');
+      return read(key);
+    };
+    storage.write = async (key, value) => {
+      if (key === to) {
+        if (problem === 'flush') await write(key, value);
+        throw new Error(problem);
+      }
+      await write(key, value);
+    };
+    await store.moveBotFirstDraft('h1', 'bot-pa', to);
+    await new Promise(setImmediate);
+    assert.deepEqual(disk.get(from), original);
+    if (problem === 'read') assert.equal(store.draftText(to), '');
+    storage.read = read;
+    storage.write = write;
+    const retry = problem === 'flush' ? openApp(disk).store : store;
+    await retry.moveBotFirstDraft('h1', 'bot-pa', to);
+    await new Promise(setImmediate);
+    assert.equal(disk.has(from), false);
+    assert.equal(disk.get(to).text, 'Hello\n\nQuote');
+    assert.deepEqual(names(disk.get(to).attachments), ['a.pdf']);
+  });
+}
+
+test('draft recovery: a later edit to a Bot draft survives the target write', async () => {
+  const { store, disk } = openApp();
+  const from = store.botFirstDraftId('h1', 'bot-pa');
+  store.setBotFirstDraft('h1', 'bot-pa', 'Quote', []);
+  const gate = Promise.withResolvers();
+  const write = store.draftStorage.write.bind(store.draftStorage);
+  store.draftStorage.write = async (key, value) => {
+    if (key === 'h1/s-1') await gate.promise;
+    await write(key, value);
+  };
+  const moving = store.moveBotFirstDraft('h1', 'bot-pa', 'h1/s-1');
+  assert.equal(disk.get(from)?.text, 'Quote');
+  store.setBotFirstDraft('h1', 'bot-pa', 'Later', []);
+  gate.resolve();
+  await moving;
+  assert.equal(disk.get(from).text, 'Later');
+});
