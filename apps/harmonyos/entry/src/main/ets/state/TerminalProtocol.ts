@@ -79,12 +79,13 @@ export function parseTerminalInfoFull(raw: unknown): TerminalInfoFull | null {
 }
 
 export function parseTerminalInfoList(raw: unknown): TerminalInfoFull[] {
-  if (!Array.isArray(raw)) return [];
+  if (!Array.isArray(raw)) throw new Error('Malformed terminal list');
   const out: TerminalInfoFull[] = [];
   for (let i = 0; i < raw.length; i++) {
     const parsed = parseTerminalInfoFull(raw[i]);
     if (parsed !== null) out.push(parsed);
   }
+  if (raw.length > 0 && out.length === 0) throw new Error('Malformed terminal list');
   return out;
 }
 

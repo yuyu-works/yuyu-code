@@ -534,7 +534,30 @@ export interface ProjectFolderList {
   truncated: boolean;
 }
 
+export interface IgnoredFileTree {
+  files: string[];
+  folders: string[];
+  reads: Map<string, ProjectFolderList>;
+}
+
+/** Only a listed root or a child still reachable through fresh parent listings can be read. */
+export function isLazyIgnoredFolder(
+  path: string,
+  roots: Set<string>,
+  reads: Map<string, ProjectFolderList>,
+): boolean {
+  let folder = path;
+  while (folder.length > 0) {
+    if (roots.has(folder)) return true;
+    const parent = parentFolderOf(folder);
+    if (!reads.get(parent)?.folders.includes(folder)) return false;
+    folder = parent;
+  }
+  return false;
+}
+
 export interface FileTreeRow {
+  ignored?: boolean;
   path: string;
   name: string;
   folder: boolean;
@@ -617,7 +640,34 @@ export function buildFileTreeRows(
   changesByPath: Map<string, string>,
   changesOnly: boolean,
   filterQuery: string,
+  folders: string[] = [],
+  ignored?: IgnoredFileTree,
 ): FileTreeRow[] {
+  if (ignored !== undefined && !changesOnly) {
+    const roots = new Set<string>(ignored.folders);
+    const files = new Set<string>(paths);
+    const allFolders = folders.concat(ignored.folders);
+    const normal = new Set<string>();
+    for (const path of paths.concat(folders)) {
+      if (!showHidden && isHiddenPath(path)) continue;
+      normal.add(path);
+      let parent = parentFolderOf(path);
+      while (parent.length > 0 && !normal.has(parent)) {
+        normal.add(parent);
+        parent = parentFolderOf(parent);
+      }
+    }
+    for (const file of ignored.files) files.add(file);
+    ignored.reads.forEach((list: ProjectFolderList, path: string): void => {
+      if (!isLazyIgnoredFolder(path, roots, ignored.reads)) return;
+      for (const file of list.files) files.add(file);
+      for (const folder of list.folders) allFolders.push(folder);
+    });
+    const rows = buildFileTreeRows(Array.from(files), expandedFolders, showHidden, changesByPath,
+      false, filterQuery, allFolders);
+    for (const row of rows) row.ignored = !normal.has(row.path);
+    return rows;
+  }
   const q = filterQuery.trim().toLowerCase();
   const filtered: string[] = [];
   for (let i = 0; i < paths.length; i++) {
@@ -670,6 +720,17 @@ export function buildFileTreeRows(
       if (isChanged) changedFolders.add(dir);
     }
     ensureBucket(parentFolderOf(p)).files.push(p);
+  }
+
+  if (!changesOnly) {
+    for (const folder of folders) {
+      if (!showHidden && isHiddenPath(folder)) continue;
+      for (const dir of foldersAbove(folder).concat([folder])) {
+        if (folderSet.has(dir)) continue;
+        folderSet.add(dir);
+        ensureBucket(parentFolderOf(dir)).folders.push(dir);
+      }
+    }
   }
 
   const rows: FileTreeRow[] = [];
