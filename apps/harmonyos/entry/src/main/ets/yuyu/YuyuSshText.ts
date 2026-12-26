@@ -40,3 +40,76 @@ export function sshProbeStatusIcon(status: SshProbeStatus): string {
   if (status === 'unverified') return 'shield';
   return 'alert-circle';
 }
+
+export interface SshImportCopy {
+  title: string;
+  empty: string;
+  noMatches: string;
+  selectAll: string;
+  deselect: string;
+  added: string;
+  gitOnly: string;
+  via: string;
+  nonAscii: string;
+  importCount: string;
+  importing: string;
+  unavailable: string;
+  unreadable: string;
+  missing: string;
+  refreshFailed: string;
+  uncertain: string;
+  skipped: string;
+  existing: string;
+  full: string;
+  invalid: string;
+}
+
+const importEn: SshImportCopy = {
+  title: 'Import from SSH config',
+  empty: 'No servers in the computer’s SSH config.',
+  noMatches: 'No matching servers.',
+  selectAll: 'Select all',
+  deselect: 'Deselect all',
+  added: 'Added',
+  gitOnly: 'Git only',
+  via: 'Through {jump}',
+  nonAscii: 'Names with non-ASCII characters can’t be imported.',
+  importCount: 'Import {n}',
+  importing: 'Importing…',
+  unavailable: 'This computer doesn’t support SSH imports.',
+  unreadable: 'Couldn’t read the SSH settings on the computer.',
+  missing: 'SSH isn’t installed on the computer.',
+  refreshFailed: 'Couldn’t refresh the server list. Retry to check it without importing again.',
+  uncertain: 'The import may have gone through. Check the updated list before choosing again.',
+  skipped: 'Skipped servers',
+  existing: 'Already added',
+  full: 'Server list full. The limit is {n}.',
+  invalid: 'The computer rejected the name, address or port.',
+};
+
+const importZh: SshImportCopy = {
+  title: '从 SSH 配置导入',
+  empty: '电脑的 SSH 配置里没有服务器。',
+  noMatches: '没有匹配的服务器。',
+  selectAll: '全选',
+  deselect: '取消全选',
+  added: '已添加',
+  gitOnly: '只用来收发代码',
+  via: '经由 {jump} 跳转',
+  nonAscii: '名字里有中文等字符，导不进来',
+  importCount: '导入 {n} 台',
+  importing: '正在导入…',
+  unavailable: '这台电脑不支持从 SSH 配置导入。',
+  unreadable: '读不到电脑的 SSH 配置。',
+  missing: '电脑上没有安装 SSH。',
+  refreshFailed: '没能刷新服务器列表。重试只会重新读取，不会再次导入。',
+  uncertain: '不知道导进去没有。请核对刷新后的列表，再选择要导入的服务器。',
+  skipped: '跳过的服务器',
+  existing: '已经有了',
+  full: '满了，最多 {n} 台',
+  invalid: '名字、地址或端口电脑不收',
+};
+
+export function sshImportText(language: string): SshImportCopy {
+  return language.toLowerCase().startsWith('zh') ? importZh : importEn;
+}

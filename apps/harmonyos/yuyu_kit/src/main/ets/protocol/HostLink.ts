@@ -123,7 +123,7 @@ function requireOrdinaryMessage(message: DesktopEvent): void {
 const NON_REPLAYABLE_METHODS = new Set<string>([
   'worktrees.retrySetup', 'worktrees.skipSetup',
   'roles.save', 'roles.delete',
-  'sessions.importBatch', 'storage.clean',
+  'sessions.importBatch', 'storage.clean', 'sshVault.importServers',
   'fs.write', 'fs.delete', 'fs.mkdir', 'fs.rename', 'files.upload',
 ]);
 

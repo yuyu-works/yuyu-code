@@ -524,7 +524,8 @@ test('reconnecting never sends a storage cleanup or an import batch again', asyn
 
 const connectionActions = [
   'worktrees.retrySetup', 'worktrees.skipSetup', 'roles.save', 'roles.delete',
-  'sessions.importBatch', 'storage.clean', 'fs.write', 'fs.delete', 'fs.mkdir', 'fs.rename', 'files.upload',
+  'sessions.importBatch', 'storage.clean', 'sshVault.importServers',
+  'fs.write', 'fs.delete', 'fs.mkdir', 'fs.rename', 'files.upload',
 ];
 
 function sendActions(link, firstId) {
@@ -607,6 +608,21 @@ test('closing a link cancels connection actions even without a drop callback', a
   await until(() => f.rounds[0].requests.length === connectionActions.length);
   f.link.close();
   await checkActions(sent, 'Request cancelled');
+});
+
+test('resuming a link never replays an SSH import, even when the host reports it unread', async t => {
+  const f = await fixture(t, round => round > 1 ? { resumed: { request: 0 } } : {});
+  const write = f.link.send(JSON.stringify({ type: 'request', id: 41, method: 'sshVault.importServers',
+    params: { candidates: [{ alias: 'web' }] } })).catch(error => error);
+  const read = f.link.send(JSON.stringify({ type: 'request', id: 42, method: 'sshVault.get', params: null }));
+  await until(() => f.rounds[0].requests.length === 2);
+  f.rounds[0].drop();
+  await until(() => f.rounds[1]?.requests.some(r => r.method === 'sshVault.get'));
+  const requests = f.rounds[1].requests;
+  await f.rounds[1].send({ type: 'response', id: requests.at(-1).id, result: { servers: [] } });
+  await read;
+  assert.deepEqual(requests.map(r => r.method), ['sshVault.get']);
+  assert.ok(await write instanceof Error);
 });
 
 test('fresh host session rejects uncertain sent writes instead of replaying them', async t => {
