@@ -427,6 +427,41 @@ describe('reopening a paced lane', () => {
     await sending
   }
 
+  for (const way of ['pull', 'push'] as const) {
+    it(`forgets a ${way} that used another network and returned before closing`, async () => {
+      const home = network('192.0.2.1')
+      const interfaces = vi.spyOn(os, 'networkInterfaces').mockReturnValue(home)
+      const options = { relayUrl: `wss://return-${way}.test` }
+      const first = transfer(new Relay(30), way, options)
+      interfaces.mockReturnValue(network('192.0.2.2'))
+      await run(700)
+      interfaces.mockReturnValue(home)
+      first.connection.client.close()
+      first.connection.host.end()
+
+      const next = transfer(new Relay(30), way, options)
+      await run(way === 'pull' ? 85 : 115)
+      const sender = next.connection.handed[way === 'pull' ? 'host' : 'client']
+      expect(sender.bytes).toBe(2 * streamBytesWithin(8 * 1024))
+    })
+  }
+
+  it('forgets a lane closed on another network when the original network returns', async () => {
+    const home = network('192.0.2.1')
+    const interfaces = vi.spyOn(os, 'networkInterfaces').mockReturnValue(home)
+    const options = { relayUrl: 'wss://away.test' }
+    const first = transfer(new Relay(30), 'pull', options)
+    await run(700)
+    interfaces.mockReturnValue(network('192.0.2.2'))
+    first.connection.host.end()
+    interfaces.mockReturnValue(home)
+    first.connection.client.close()
+
+    const next = transfer(new Relay(30), 'pull', options)
+    await run(85)
+    expect(next.connection.handed.host.bytes).toBe(2 * streamBytesWithin(8 * 1024))
+  })
+
   it('starts at 128 kB/s below 4 MB/s and reuses a pace just above it', async () => {
     vi.spyOn(os, 'networkInterfaces').mockReturnValue(network('192.0.2.1'))
     const relayUrl = 'https://threshold.test'

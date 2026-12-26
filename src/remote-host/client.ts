@@ -9,7 +9,7 @@ import { TWO_WAY_FEATURE, canPairTwoWay } from '@shared/remote/two-way'
 import type { TwoWayPairing, TwoWayPeer, OfferedHost } from './two-way'
 import { PRO_RELAY, SPONSOR_NODES } from '@shared/yuyu/features'
 import { networkInterfaces, type NetworkInterfaceInfo } from 'node:os'
-import { networkPrint } from './network-print'
+import { observeNetwork } from './network-print'
 import type { BrowserForward } from '@shared/browser'
 import type { DaemonGrantAnswer, DaemonTarget } from '@shared/host-control'
 import { portError } from '@shared/hosts-text'
@@ -6414,9 +6414,9 @@ export class HostClient {
 
   private readNetworkPrint(): string {
     try {
-      return networkPrint((this.options.networkInterfaces ?? networkInterfaces)())
+      return observeNetwork((this.options.networkInterfaces ?? networkInterfaces)()).print
     } catch {
-      return ''
+      return observeNetwork({}).print
     }
   }
 

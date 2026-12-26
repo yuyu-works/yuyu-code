@@ -33,3 +33,17 @@ export function networkPrint(interfaces?: NodeJS.Dict<NetworkInterfaceInfo[]>): 
     return ''
   }
 }
+
+export interface NetworkSnapshot {
+  readonly print: string
+}
+
+// A return to the same addresses starts a new snapshot. Both ends of a relay
+// lane share the observations already made by the client and direct listener.
+let current: NetworkSnapshot = { print: '' }
+
+export function observeNetwork(interfaces?: NodeJS.Dict<NetworkInterfaceInfo[]>): NetworkSnapshot {
+  const print = networkPrint(interfaces)
+  if (current.print !== print) current = { print }
+  return current
+}

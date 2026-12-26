@@ -11,7 +11,7 @@ import {
   REMOTE_DESKTOP_CONTROL_CHANNEL,
   REMOTE_DESKTOP_VIDEO_CHANNEL,
 } from '@shared/remote-desktop'
-import { networkPrint } from './network-print'
+import { observeNetwork, type NetworkSnapshot } from './network-print'
 
 /** An answer is late when it takes this much longer than the quickest of the last MEMORY_MS. */
 const LATE_MS = 120
@@ -62,7 +62,12 @@ const SPEED_MEMORY_MS = 1_500
 // On a slow relay, a dozen returning senders can keep taps waiting even with small first pieces.
 const MIN_REUSE_PACE = 4_000
 const REUSE_MS = 10 * 60_000
-const recent = new Map<string, { at: number; pace: number; network: string }>()
+const recent = new Map<string, { at: number; pace: number; network: NetworkSnapshot }>()
+
+// A relay-only host may have neither a client nor a direct listener. Use
+// existing replies there too, sharing one interface read across busy lanes.
+const NETWORK_SAMPLE_MS = 250
+let lastSample = -Infinity
 
 interface Ping {
   at: number
@@ -102,7 +107,7 @@ function isLive(target: LaneTarget): boolean {
 /** The pace of one connection through a relay, for everything on it but what is live. */
 export class RelayPace implements StreamRateLimiter {
   private readonly key?: string
-  private readonly network?: string
+  private readonly network?: NetworkSnapshot
   private pace = START_PACE
   private growth = MAX_GROWTH
   private grewAt = 0
@@ -136,7 +141,7 @@ export class RelayPace implements StreamRateLimiter {
   constructor(private readonly options: RelayPaceOptions) {
     if (!options.route) return
     this.key = JSON.stringify(options.route)
-    this.network = networkPrint()
+    this.network = observeNetwork()
     const now = Date.now()
     for (const [key, last] of recent) {
       if (last.network !== this.network || now < last.at || now - last.at >= REUSE_MS) {
@@ -174,8 +179,8 @@ export class RelayPace implements StreamRateLimiter {
     if (this.key && this.sent) {
       recent.delete(this.key)
       if (
-        this.network &&
-        this.network === networkPrint() &&
+        this.network?.print &&
+        this.network === observeNetwork() &&
         this.pace >= MIN_REUSE_PACE &&
         !this.falling
       ) {
@@ -199,6 +204,10 @@ export class RelayPace implements StreamRateLimiter {
     const ping = this.pings.shift()
     if (!ping) return
     const now = performance.now()
+    if (this.network && (now < lastSample || now - lastSample >= NETWORK_SAMPLE_MS)) {
+      observeNetwork()
+      lastSample = now
+    }
     const took = now - ping.at
     const last = this.answers.at(-1)
     this.answers = this.answers.filter((answer) => answer.at >= now - MEMORY_MS)
