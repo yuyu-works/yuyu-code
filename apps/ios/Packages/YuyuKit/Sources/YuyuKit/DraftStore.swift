@@ -247,6 +247,44 @@ public final class DraftStore: Sendable {
     put(nil, in: draftFile(sessionId, on: hostId), hostId: hostId)
   }
 
+  /// Only the key changes. Both draft files are in the same host folder, so a rename keeps
+  /// the originals in place and leaves no second draft to replay after a crash.
+  public func adoptFirstDraft(from target: BotFirstMessageTarget, into sessionId: String) -> SessionDraft? {
+    guard !sessionId.isEmpty else { return nil }
+    let source = draftFile(target.draftKey, on: target.hostId)
+    let destination = draftFile(sessionId, on: target.hostId)
+    return state.withLock { state in
+      guard !state.discarded, state.pending[source] == nil, state.writing[source] == nil,
+        state.pending[destination] == nil, state.writing[destination] == nil,
+        !FileManager.default.fileExists(atPath: destination.path),
+        let data = try? Data(contentsOf: source),
+        let saved = try? JSONValue(parsing: data).decode(as: File.self),
+        saved.version == 1, !saved.content.isEmpty, saved.content.pending == nil, saved.content.held.isEmpty
+      else { return nil }
+      do {
+        try FileManager.default.moveItem(at: source, to: destination)
+        return saved.content
+      } catch {
+        return nil
+      }
+    }
+  }
+
+  /// A late reply must not clear the next message typed into the same chat.
+  public func finishFirstSend(_ send: PendingSend, for target: BotFirstMessageTarget) {
+    guard send.scope == target.botId, var saved = draft(target.draftKey, on: target.hostId),
+      saved.pending?.requestId == send.requestId
+    else { return }
+    let message = PendingSend.message(
+      text: saved.text, attachments: saved.items.map(\.attachment.id), surfaces: saved.surfaces.map(\.token))
+    if saved.sharedFiles.isEmpty, message == send.message {
+      remove(target.draftKey, on: target.hostId)
+    } else {
+      saved.pending = nil
+      save(saved, for: target.draftKey, on: target.hostId, immediate: true)
+    }
+  }
+
   /// A Bot chat can acquire its final id while its draft still needs the same local files.
   public func removeMovedDraft(_ sessionId: String, on hostId: String) {
     put(nil, in: draftFile(sessionId, on: hostId), hostId: hostId, moving: true)

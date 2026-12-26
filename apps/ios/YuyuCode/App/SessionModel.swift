@@ -352,8 +352,29 @@ final class SessionModel {
       sharedFiles: attachments.sharedFiles)
   }
 
+  var canAdoptFirstDraft: Bool {
+    draft.isEmpty && attachments.isEmpty && attachments.surfaces.isEmpty && comments.isEmpty
+      && held.isEmpty && pendingSend == nil && !rewinding && !puttingBack && !queueEdit.isEditing
+  }
+
+  @ObservationIgnored private var adoptingFirstDraft = false
+
+  /// The store has already moved the complete draft. Do not save intermediate changes while
+  /// restoring its tiles and text into the live composer.
+  func adoptFirstDraft(from target: BotFirstMessageTarget, store: DraftStore) -> Bool {
+    guard canAdoptFirstDraft, target.hostId == host.id, host.app?.draftStore === store,
+      let saved = store.adoptFirstDraft(from: target, into: id)
+    else { return false }
+    adoptingFirstDraft = true
+    defer { adoptingFirstDraft = false }
+    attachments.restore(saved)
+    draft = saved.text
+    return true
+  }
+
   /// Keeps what the box holds and the messages held on disk, so they outlive the app.
   private func keepDraft(immediate: Bool = false) {
+    guard !adoptingFirstDraft else { return }
     if !hasDraftContent { pendingSend = nil }
     host.keepDraft(currentSessionDraft(), for: id, immediate: immediate)
   }
