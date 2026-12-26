@@ -103,6 +103,7 @@ function toDraftResult(result: SshTestResult, keepTrustSource: boolean): SshDraf
     ...(result.unreachableCause ? { unreachableCause: result.unreachableCause } : {}),
     ...(result.authReason ? { authReason: result.authReason } : {}),
     ...(result.errorCode ? { errorCode: result.errorCode } : {}),
+    ...(result.jumpKey ? { jumpKey: result.jumpKey } : {}),
     ...(result.error ? { error: sanitizeSshRawError(result.error) } : {}),
     ...(result.latencyMs !== undefined ? { latencyMs: result.latencyMs } : {}),
   }

@@ -999,6 +999,7 @@ export class SshVault {
         ...(result.unreachableCause ? { unreachableCause: result.unreachableCause } : {}),
         ...(result.authReason ? { authReason: result.authReason } : {}),
         ...(result.errorCode ? { errorCode: result.errorCode } : {}),
+        ...(result.jumpKey ? { jumpKey: result.jumpKey } : {}),
         ...(sanitizedError ? { error: sanitizedError } : {}),
         ...((status === 'new_host_key' || status === 'host_key_changed') &&
         result.algorithm &&

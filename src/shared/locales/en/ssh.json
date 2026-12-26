@@ -50,6 +50,8 @@
       "connectionRefused": "Connection was refused by {{host}}:{{port}}. Check that the SSH service is running and listening on this port.",
       "noRoute": "No network route to {{host}}. Check your network or VPN connection.",
       "networkUnreachable": "The network is unreachable when connecting to {{alias}}. Check your network connection.",
+      "jumpKeyChanged": "Could not connect to {{alias}}. The host key for jump host {{jump}} changed. Verify its new key first.",
+      "jumpKeyUnverified": "Could not connect to {{alias}}. Verify the host key for jump host {{jump}} first.",
       "jumpHostFailed": "Could not connect to {{alias}} through its jump host. Check that the jump host is reachable.",
       "connectionClosed": "{{alias}} closed the connection during SSH handshake. Check server access rules or SSH logs.",
       "sshConfigMissing": "Could not resolve {{alias}} from ~/.ssh/config. Check that this Host entry still exists.",
