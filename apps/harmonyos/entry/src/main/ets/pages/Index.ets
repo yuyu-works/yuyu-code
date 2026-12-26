@@ -297,6 +297,7 @@ type NavRouteKind =
   | 'host_roles'
   | 'host_agents'
   | 'host_agent_detail'
+  | 'host_agent_limits'
   | 'host_harnesses'
   | 'host_general'
   | 'host_sharing'
@@ -2849,6 +2850,8 @@ struct Index {
       });
     } else if (route.kind === 'host_agent_detail') {
       HostAgentDetailPage({
+        onOpenLimits: (hostId: string, agentId: string): void =>
+          this.pushRoute({ id: this.nextRouteId(), kind: 'host_agent_limits', hostId, agentId }),
         onOpenAgent: (agentId: string): void => this.openHostAgentDetail(route.hostId ?? '', agentId),
         store: this.store,
         hostId: route.hostId ?? '',
@@ -2857,6 +2860,14 @@ struct Index {
         isDark: this.isDark(),
         strings: this.strings(),
         onBack: (): void => { this.popRoute(); },
+      });
+    } else if (route.kind === 'host_agent_limits') {
+      UsageTabView({
+        store: this.store, palette: this.palette(), strings: this.strings(),
+        originHost: route.hostId ?? '', originAgent: route.agentId ?? '',
+        onBack: (): void => { this.popRoute(); },
+        onOpenAgent: (hostId: string, agentId: string): void => this.openHostAgentDetail(hostId, agentId),
+        onShowUsage: (hostId: string): void => this.switchToUsageForHost(hostId),
       });
     } else if (route.kind === 'host_harnesses') {
       HostHarnessesPage({

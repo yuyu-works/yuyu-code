@@ -1848,7 +1848,8 @@ export class AppStore implements BotGrantLabelStore {
     limitsFeed.open(this.allUsageHosts(), this.usageHosts().map((host: UsageHost): string => host.id));
   }
 
-  closeUsage(): void { this.usageFeed?.close(); this.usageLimitsFeed?.close(); }
+  waitForUsageAgents(hostId: string): Promise<void> { return this.ensureUsageLimitsFeed().waitForAgents(hostId); }
+  closeUsage(): void { this.usageFeed?.close(); this.usageLimitsFeed?.close(); this.usageHostId = undefined; }
   updateUsageHosts(): void {
     this.usageFeed?.updateHosts(this.usageHosts(), this.allUsageHosts());
     this.usageLimitsFeed?.updateHosts(this.allUsageHosts(), this.usageHosts().map((host: UsageHost): string => host.id));

@@ -754,3 +754,12 @@ test('changing accounts is an explicit choice and excludes the stopped account a
   assert.deepEqual(picked, ['claude-code~other']);
   assert.deepEqual(store.asked, []);
 });
+
+test('the limits link passes only the original computer and agent', async () => {
+  const calls = [];
+  const { page } = subscriptionPage({ id: 'claude-code~team', name: 'Studio', state: 'ready',
+    account: { email: 'example@example.invalid' }, subscription: { renews: true } },
+    { onOpenLimits: (...ids) => calls.push(ids) });
+  await press(page, 'View limits for this account');
+  assert.deepEqual(calls, [['mac', 'claude-code~team']]);
+});

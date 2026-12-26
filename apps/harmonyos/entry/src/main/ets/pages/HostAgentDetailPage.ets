@@ -56,6 +56,7 @@ export struct HostAgentDetailPage {
   @Prop strings: YuyuStrings;
   onBack: () => void = () => {};
 
+  onOpenLimits: (hostId: string, agentId: string) => void = () => {};
   onOpenAgent: (agentId: string) => void = () => {};
   @State private choosingAccount: boolean = false;
   @State private checkingPlan: boolean = false;
@@ -524,6 +525,14 @@ export struct HostAgentDetailPage {
             .onClick((): void => {
               this.copyAccountEmail(this.accountEmail());
             });
+          }
+
+          if (SUBSCRIPTION_DATES && (this.agent()?.subscription || this.agent()?.account || this.isSignInExpired(this.agent()!))) {
+            Button(this.t('View limits for this account', '看这个账号的额度'))
+              .width('100%').constraintSize({ minHeight: 44 })
+              .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.control)
+              .backgroundColor(this.palette.controlTint)
+              .onClick((): void => this.onOpenLimits(this.hostId, this.agentId));
           }
 
           if (this.offersCodexDeviceSignIn()) {
