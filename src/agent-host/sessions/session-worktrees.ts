@@ -18,7 +18,6 @@ import {
   SAVED_COMMITS_DAYS,
   isWorktreeUnreadable,
   type SessionWorktree,
-  type WorktreeFailure,
   type WorktreeKeptRepository,
   type WorktreeSavedCommits,
 } from '@shared/git'
@@ -49,7 +48,6 @@ import {
   isFolder,
   isExternalWorktreeRecord,
   workDir,
-  worktreeRepositories,
 } from './worktree-records'
 import { RECOVERED_CARRY_ID } from './fork'
 import { restrictedSession } from './notices'
@@ -122,6 +120,7 @@ export interface SessionWorktreesHost {
     ): Promise<T>
   }): Promise<RunHiddenLightTaskResult<T>>
   isArchived(record: SessionRecord): boolean
+  worktreeSummary(worktree: NonNullable<SessionRecord['worktree']>): SessionWorktree
   closeAll(
     records: readonly SessionRecord[],
     kept: boolean,
@@ -323,41 +322,6 @@ export class SessionWorktrees {
     }
   }
 
-  worktreeSummary(worktree: NonNullable<SessionRecord['worktree']>): SessionWorktree {
-    const { path, cwd, branch, base, baseOid, repositories } = worktree
-    const key = pathKey(path, this.host.deps.platform)
-    const preparing = this.host.preparing.get(key)
-    let state: SessionWorktree['state'] = 'ready'
-    if (worktree.removed === 'branch') state = 'gone'
-    else if (worktree.removed === 'worktree') state = 'removed'
-    else if (preparing) state = preparing.state
-    else if (worktree.pending) state = 'setup-failed'
-    else if (this.host.missingWorktrees.has(key)) state = 'missing'
-    const failure: WorktreeFailure | undefined =
-      preparing?.state === 'setup-failed'
-        ? preparing.failure
-        : state === 'setup-failed'
-          ? { stage: 'setup', exitCode: null, message: t('session.worktreeInterrupted') }
-          : undefined
-    const kept = this.host.keptWorktrees.get(key)
-    const saved = this.host.savedCommits.get(key)
-    return {
-      path,
-      ...(cwd !== undefined ? { cwd } : {}),
-      branch,
-      base,
-      baseOid,
-      ...(repositories && repositories.length > 0
-        ? { repositories: repositories.map((entry) => ({ ...entry })) }
-        : {}),
-      ...(kept && kept.length > 0 ? { kept: kept.map((entry) => ({ ...entry })) } : {}),
-      ...(saved ? { saved } : {}),
-      state,
-      ...(failure ? { failure } : {}),
-      ...(worktree.externalWorktree ? { externalWorktree: true as const } : {}),
-    }
-  }
-
   /** The sessions working in a worktree, by path, live or indexed. */
   worktreeUsers(path: string): SessionRecord[] {
     const key = pathKey(path, this.host.deps.platform)
@@ -411,7 +375,7 @@ export class SessionWorktrees {
       matchingProject.find((user) => samePath(user.projectPath, projectPath, platform)) ??
       matchingProject[0]!
     const source = chosen.worktree!
-    const summary = this.worktreeSummary(source)
+    const summary = this.host.worktreeSummary(source)
     if (summary.state === 'removed' || summary.state === 'gone') {
       throw new HostError('restricted', t('session.worktreeRemoved'))
     }
@@ -675,36 +639,6 @@ export class SessionWorktrees {
     this.branchNames.delete(key)
   }
 
-  /** Runs a failed or interrupted preparation again. */
-  retryWorktreeSetup(sessionId: string): void {
-    const record = this.host.recordOf(sessionId)
-    const { worktree } = record
-    if (!worktree || worktree.removed !== undefined) throw notFound(t('session.noWorktree'))
-    if (isExternalWorktreeRecord(record)) {
-      throw new HostError('restricted', t('session.externalWorktreeProtected'))
-    }
-    if (this.host.deps.worktrees?.isPreparing(worktree.path)) return
-    this.prepareWorktree(record.projectPath, worktree)
-  }
-
-  /** Goes on without the setup command: what waited for it is sent now. */
-  skipWorktreeSetup(sessionId: string): void {
-    const record = this.host.recordOf(sessionId)
-    const { worktree } = record
-    if (!worktree || worktree.removed !== undefined) throw notFound(t('session.noWorktree'))
-    if (isExternalWorktreeRecord(record)) {
-      throw new HostError('restricted', t('session.externalWorktreeProtected'))
-    }
-    this.host.deps.worktrees?.stop(worktree.path)
-    this.afterBranchName(record.projectPath, worktree.path, () => {
-      this.host.preparing.delete(pathKey(worktree.path, this.host.deps.platform))
-      this.markWorktree(worktree.path, (item) => {
-        delete item.pending
-      })
-      this.releaseWorktreeWaiters(worktree.path)
-    })
-  }
-
   /** Only a close pauses the queue. Failed setup still gates delivery after idle release. */
   queueFirst(
     live: Live,
@@ -872,29 +806,6 @@ export class SessionWorktrees {
       live.filter((user) => !user.prepared).map((user) => user.record),
       true,
     )
-  }
-
-  /**
-   * Marks worktrees whose folders were deleted, so their sessions say so; run at load. One that is
-   * only out of reach, as on a drive that is not connected, is left as it is.
-   */
-  async checkWorktrees(): Promise<void> {
-    const seen = new Set<string>()
-    void this.host.deps.worktrees?.sweepSaved?.(worktreeRepositories(this.host.allRecords()))
-    for (const record of this.host.allRecords()) {
-      const { worktree } = record
-      if (!worktree || worktree.path === '' || worktree.removed !== undefined) continue
-      const key = pathKey(worktree.path, this.host.deps.platform)
-      if (seen.has(key)) continue
-      seen.add(key)
-      if (await isFolder(worktree.path)) continue
-      if (!(await this.isWorktreeGone(record.projectPath, worktree))) continue
-      this.host.missingWorktrees.add(key)
-      if (!isExternalWorktreeRecord(record)) {
-        await this.host.deps.worktrees?.prune(record.projectPath, worktree).catch(() => {})
-      }
-      for (const user of this.worktreeUsers(worktree.path)) this.host.touch(user.id)
-    }
   }
 
   /** Whether a worktree's folder was deleted, which not seeing it now does not tell. */
@@ -1140,7 +1051,7 @@ export class SessionWorktrees {
     const existing = worktree.repositories.find((entry) =>
       samePath(entry.repo, repoCanonical, this.host.deps.platform),
     )
-    if (existing) return this.worktreeSummary(worktree)
+    if (existing) return this.host.worktreeSummary(worktree)
 
     const owner =
       this.host.deps.projects.find(record.projectOwner ?? record.projectPath) ??
@@ -1171,7 +1082,7 @@ export class SessionWorktrees {
         item.repositories = [...list, { ...added }]
       }
     })
-    return this.worktreeSummary(this.host.recordOf(sessionId).worktree!)
+    return this.host.worktreeSummary(this.host.recordOf(sessionId).worktree!)
   }
 
   /** The top-level session of a sub-session's tree. */

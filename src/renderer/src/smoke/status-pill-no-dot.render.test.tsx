@@ -6,6 +6,9 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { DEFAULT_SYNC_OPTIONAL_DOMAINS, type ConfigSyncState } from '@shared/config-sync'
 import type { TaskSummary } from '@shared/workflow'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
+import { RecordingPill } from '@renderer/features/report/report-status'
+import { RemoteDesktopSignalMark, SidebarRunningPill } from '@renderer/features/sidebar/nav-ends'
+import { useReportStore } from '@renderer/stores/report'
 import { RunMark } from '@renderer/features/routines/run-mark'
 import { TurnStatus } from '@renderer/features/session/turn-status'
 import { HostLine } from '@renderer/features/settings/hosts-section'
@@ -69,6 +72,7 @@ function baseSyncState(over: Partial<ConfigSyncState> = {}): ConfigSyncState {
 
 afterEach(() => {
   cleanup()
+  useReportStore.setState({ recording: null })
   useConfigSyncStore.setState({ state: null, busy: null })
   useRemoteDataServicesStore.setState({
     userForwards: null,
@@ -81,7 +85,47 @@ afterEach(() => {
 })
 
 describe('status labels use tinted pills without colored dots', () => {
+  it('keeps the recording timer and the sidebar counts without leading dots', () => {
+    const now = Date.now()
+    useReportStore.setState({ recording: { startedAt: now, endsAt: now + 60_000 } })
+    const { container } = render(
+      <>
+        <RecordingPill />
+        <SidebarRunningPill count={2} label="Running" railDot />
+        <RemoteDesktopSignalMark liveCount={1} pausedCount={2} agentCount={0} />
+        <RemoteDesktopSignalMark liveCount={0} pausedCount={4} agentCount={0} />
+      </>,
+    )
+    const recording = container.querySelector('[role="status"]')!
+    expect(recording.textContent).toMatch(/0:\d{2}/)
+    expect(recording.querySelector('.bg-danger-tint')).not.toBeNull()
+    expect(container.querySelector('.kettu-nav-running')?.textContent).toBe('2')
+    expect(container.querySelector('.kettu-nav-running__dot')).toBeNull()
+    expect(container.querySelector('.kettu-nav-running__rail-dot')).not.toBeNull()
+    const signals = Array.from(container.querySelectorAll('.k-rd-nav-signal'))
+    expect(signals.map((el) => el.textContent)).toEqual(['3', '4'])
+    for (const el of signals) expect(el.querySelector('[aria-hidden]')).toBeNull()
+  })
+
   it('omits status-dot pseudo-elements from host, badge, plugin, and provider styles', () => {
+    expect(read('../features/marketplace/published.css')).not.toMatch(/\.k-pub-state[^\n]*::before/)
+    expect(read('../features/marketplace/marketplace.css')).not.toMatch(
+      /\.k-workflow-state[^\n]*::before/,
+    )
+    expect(read('../styles/affect/sidebar-computers.css')).not.toMatch(
+      /\.kettu-host-(card__state|menu__act)[^\n]*::before/,
+    )
+    for (const file of [
+      '../features/session/entries/session-started-entry.tsx',
+      '../features/session/entries/remote-delegation-entry.tsx',
+      '../features/session/composer/chip-preview.tsx',
+      '../features/session/composer/mention-popover.tsx',
+    ]) {
+      expect(read(file), file).not.toMatch(
+        /size-1\.5 rounded-full bg-(attention-dot|warning|success)/,
+      )
+    }
+
     const computersCss = read('../styles/affect/settings-computers.css')
     expect(computersCss).not.toMatch(/\.k-host-line(?:\[[^\]]+\])?::before/)
 
