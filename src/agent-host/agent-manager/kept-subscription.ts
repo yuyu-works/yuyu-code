@@ -2,6 +2,7 @@
 // agents. It stays on this computer: never logged, reported or synced.
 
 import { isCalendarDay, type SubscriptionFacts } from '@shared/agent-subscription'
+import { time } from '../vendor-usage/common'
 import type { LimitsOwner } from './limits-owner'
 
 export interface KeptSubscription extends SubscriptionFacts {
@@ -14,7 +15,13 @@ export interface KeptSubscription extends SubscriptionFacts {
 }
 
 const isTime = (value: unknown): value is number =>
-  typeof value === 'number' && Number.isFinite(value) && value > 0
+  typeof value === 'number' && value >= Date.UTC(2000, 0, 1) && value < Date.UTC(2101, 0, 1)
+
+/** Apply the same calendar bounds to vendor timestamps as to saved subscriptions. */
+export function subscriptionTime(value: unknown): number | null {
+  const at = time(value)
+  return isTime(at) ? at : null
+}
 
 const fieldsOf = (value: unknown): Record<string, unknown> =>
   typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {}

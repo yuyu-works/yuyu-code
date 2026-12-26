@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { agentError } from '../agent-manager/errors'
+import { AgentRequestError } from '../connection'
 import { isOutOfCredit } from '../out-of-credit'
 import {
   claudeRequestError,
@@ -100,6 +101,13 @@ describe('a request refused since the subscription has stopped', () => {
       expect(isOutOfCredit(agentError(error))).toBe(false)
       expect(isProviderKeyError(error)).toBe(false)
     }
+  })
+
+  it('ignores the same reason in another agent’s RPC error', () => {
+    const error = new AgentRequestError('agent_error', TEXTS[0]!, 403, {
+      reason: 'oauth_org_not_allowed',
+    })
+    expect(isSubscriptionStoppedError(error)).toBe(false)
   })
 
   it('is never read out of the words', () => {

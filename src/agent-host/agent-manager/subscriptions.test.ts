@@ -17,6 +17,7 @@ import { TextRing } from '../ring'
 import { EnvironmentService } from '../shell-env'
 import { parseAgentsFile, type AgentsFile } from '../storage'
 import { tempFolder } from '../testing/temp'
+import { readCodexAccountId } from '../vendor-usage/codex'
 
 const CLAUDE: AgentId = 'claude-code'
 const CHATGPT: AgentId = 'codex'
@@ -192,7 +193,32 @@ async function computer(kept?: AgentsFile) {
     await agents.ensureReady(agentId)
     hooks[agentId]!.account(account)
   }
+  const codexHome = path.join(home, '.codex')
+  async function writeCodex(
+    file: string,
+    until: number | null,
+    checkedAt: number,
+    workspace = `workspace-of-${file}`,
+  ) {
+    const iso = (at: number | null) => (at === null ? null : new Date(at).toISOString())
+    const idToken = jwt({
+      email: file,
+      'https://api.openai.com/auth': {
+        chatgpt_account_id: workspace,
+        chatgpt_subscription_active_until: iso(until),
+        chatgpt_subscription_last_checked: iso(checkedAt),
+      },
+    })
+    await writeFile(
+      path.join(codexHome, 'auth.json'),
+      JSON.stringify({
+        tokens: { id_token: idToken, access_token: TOKEN, account_id: workspace },
+      }),
+    )
+  }
   return {
+    codexHome,
+    writeCodex,
     agents,
     diagnostics,
     state,
@@ -216,27 +242,54 @@ async function computer(kept?: AgentsFile) {
     },
     /** Signs Codex in to `email`, with what the vendor put into its ID token of the plan. */
     async codex(email: string, until: number | null, checkedAt: number, file = email) {
-      const iso = (at: number | null) => (at === null ? null : new Date(at).toISOString())
-      const idToken = jwt({
-        email: file,
-        'https://api.openai.com/auth': {
-          chatgpt_account_id: `workspace-of-${file}`,
-          chatgpt_subscription_active_until: iso(until),
-          chatgpt_subscription_last_checked: iso(checkedAt),
-        },
-      })
-      await writeFile(
-        path.join(home, '.codex', 'auth.json'),
-        JSON.stringify({
-          tokens: { id_token: idToken, access_token: TOKEN, account_id: `workspace-of-${file}` },
-        }),
-      )
+      await writeCodex(file, until, checkedAt)
       await onAccount(CHATGPT, { kind: 'account', label: 'ChatGPT Plus', email })
     },
   }
 }
 
 describe('the day', () => {
+  it('restores both accounts even when the first subscription began at an invalid time', async () => {
+    const kept = parseAgentsFile({
+      agents: {
+        [CLAUDE]: {
+          account: { kind: 'account', label: 'Claude Pro', email: ADA },
+          subscription: { began: 1e20, renews: true },
+        },
+        [CHATGPT]: {
+          account: { kind: 'account', label: 'ChatGPT Plus', email: BEN },
+          subscription: { exact: { until: noon(2027, 1, 18) } },
+        },
+      },
+    })
+    if (typeof kept === 'string') throw new Error(kept)
+    const c = await computer(kept)
+    expect(c.subscription()).toEqual({ renews: true, renewsSet: true })
+    expect(c.subscription(CHATGPT)?.date?.day).toBe('2027-01-18')
+  })
+
+  it('keeps the date of the current workspace when the same email signs in elsewhere', async () => {
+    const c = await computer()
+    await c.writeCodex(ADA, noon(2027, 1, 18), NOW, 'a')
+    const id = await readCodexAccountId(c.codexHome, ADA)
+    if (!id) throw new Error('Missing workspace id')
+    await c.onAccount(CHATGPT, { kind: 'account', label: 'ChatGPT Plus', email: ADA, id })
+    const slot = Reflect.get(c.agents, 'slots').get(CHATGPT)
+    await c.agents.subscriptions.readDays(slot)
+    expect(c.subscription(CHATGPT)?.date?.day).toBe('2027-01-18')
+
+    await c.writeCodex(ADA, noon(2027, 2, 20), NOW, 'b')
+    await c.agents.subscriptions.readDays(slot)
+    expect(c.subscription(CHATGPT)?.date?.day).toBe('2027-01-18')
+  })
+
+  it('ignores out-of-range subscription times in sign-in files', async () => {
+    const c = await computer()
+    await c.codex(ADA, noon(2027, 1, 18), noon(1900, 1, 1))
+    await c.agents.subscriptions.readDays(Reflect.get(c.agents, 'slots').get(CHATGPT))
+    expect(c.subscription(CHATGPT)?.date).toEqual({ day: '2027-01-18', source: 'exact' })
+  })
+
   it('is estimated from the day a Claude subscription began, and moves on with the calendar', async () => {
     const c = await computer()
     await c.claude(ADA, noon(2026, 8, 31))

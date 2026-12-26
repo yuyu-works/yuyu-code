@@ -5,6 +5,7 @@
 import { createHash } from 'node:crypto'
 import path from 'node:path'
 import type { PlanResets, ResetSpendCode } from '@shared/agent-host'
+import { subscriptionTime } from '../agent-manager/kept-subscription'
 import { mapRateLimitsResponse, type MappedRateLimits } from '../codex/account'
 import type {
   CreditsSnapshot,
@@ -90,6 +91,10 @@ function workspaceOf(tokens: Record<string, unknown> | null): string | null {
   )
 }
 
+function codexAccountId(owner: string, workspace: string): string {
+  return createHash('sha256').update(['codex', owner, workspace].join('\0')).digest('hex')
+}
+
 /**
  * `AgentAccount.id` of the sign-in: a hash of the email and the workspace, since an email may have
  * several workspaces and a workspace several members. Null when the folder keeps no sign-in of
@@ -108,7 +113,7 @@ export async function readCodexAccountId(
     const signedIn = claims(tokens?.id_token)?.email
     // A file left from before the sign-in moved elsewhere may be another account's.
     if (typeof signedIn === 'string' && signedIn.trim().toLowerCase() !== owner) return null
-    return createHash('sha256').update(['codex', owner, workspace].join('\0')).digest('hex')
+    return codexAccountId(owner, workspace)
   } catch {
     return null
   }
@@ -122,6 +127,7 @@ export async function readCodexAccountId(
 export async function readCodexSubscription(
   folder: string | null,
   email: string | null,
+  accountId?: string,
 ): Promise<{ until: number | null; checkedAt: number | null } | null> {
   const owner = email?.trim().toLowerCase()
   if (!folder || !owner) return null
@@ -131,10 +137,12 @@ export async function readCodexSubscription(
     const account = accountClaims(tokens?.id_token)
     if (!account || typeof signedIn !== 'string') return null
     if (signedIn.trim().toLowerCase() !== owner) return null
-    if (account.chatgpt_account_id !== workspaceOf(tokens)) return null
+    const workspace = workspaceOf(tokens)
+    if (account.chatgpt_account_id !== workspace) return null
+    if (accountId && (!workspace || codexAccountId(owner, workspace) !== accountId)) return null
     return {
-      until: time(account.chatgpt_subscription_active_until),
-      checkedAt: time(account.chatgpt_subscription_last_checked),
+      until: subscriptionTime(account.chatgpt_subscription_active_until),
+      checkedAt: subscriptionTime(account.chatgpt_subscription_last_checked),
     }
   } catch {
     // Not even logged: what failed to parse may be quoted in the error.

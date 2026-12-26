@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { agentError } from './agent-manager/errors'
-import { SUBSCRIPTION_STOPPED_DATA } from './claude/request-errors'
+import { claudeRequestError } from './claude/request-errors'
 import { AgentRequestError } from './connection'
 import { HostError } from './errors'
 import {
@@ -150,12 +150,12 @@ describe('classifySessionFailure allowlisted categories', () => {
   })
 
   it('keeps a stopped subscription apart from a sign-in, credit and a used-up limit', () => {
-    const stopped = new AgentRequestError(
-      'agent_error',
-      'API Error: 403 Your credit balance is too low. Please run /login.',
-      undefined,
-      SUBSCRIPTION_STOPPED_DATA,
-    )
+    const stopped = claudeRequestError({
+      failure: 'oauth_org_not_allowed',
+      text: 'API Error: 403 Your credit balance is too low. Please run /login.',
+      gateway: false,
+      kettuProvider: false,
+    })
     const lastTurn = {
       reason: 'limit' as const,
       error: stopped.message,

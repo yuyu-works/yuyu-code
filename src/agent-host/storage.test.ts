@@ -3097,14 +3097,17 @@ describe('the host files', () => {
 
   it('keeps the subscription of an account, and drops only the parts that do not read (#1484)', () => {
     const owner = { id: 'acct-1', email: 'a1'.repeat(32) }
-    const [until, checkedAt, began, at] = [4_000, 1_000, 500, 2_000]
+    const began = Date.UTC(2026, 0, 1)
+    const checkedAt = began + 1_000
+    const at = began + 2_000
+    const until = began + 4_000
     const kept = {
       owner,
       exact: { until, checkedAt },
       began,
       user: { day: '2028-02-29', at },
       renews: false,
-      stopped: { at, seenAt: 3_000 },
+      stopped: { at, seenAt: at + 1_000 },
     }
     const read = (subscription: unknown): unknown => {
       const file = parseAgentsFile({

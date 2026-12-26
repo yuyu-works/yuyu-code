@@ -115,7 +115,11 @@ export class Subscriptions {
     if (slot.def.id !== 'codex' || account?.kind !== 'account') return
     const read = {}
     this.reads.set(slot, read)
-    const found = await readCodexSubscription(this.host.configFolder(slot.id), account.email)
+    const found = await readCodexSubscription(
+      this.host.configFolder(slot.id),
+      account.email,
+      account.id,
+    )
     if (!found || this.reads.get(slot) !== read || slot.account !== account) return
     const { until, checkedAt } = found
     this.learn(slot, {

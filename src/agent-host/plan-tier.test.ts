@@ -24,3 +24,10 @@ it('says that .claude.json does not parse without quoting it (#1484)', async () 
   })
   expect(log).toHaveLength(1)
 })
+
+it('keeps the profile without an out-of-range subscription start', async () => {
+  const file = path.join(await tempFolder('kettu-claude-json-'), '.claude.json')
+  const oauthAccount = { planDisplayName: 'Claude Pro', subscriptionCreatedAt: 1e20 }
+  await writeFile(file, JSON.stringify({ oauthAccount }))
+  expect(await readClaudeProfile(file, () => {})).toMatchObject({ plan: 'Claude Pro', began: null })
+})

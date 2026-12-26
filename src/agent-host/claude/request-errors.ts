@@ -43,7 +43,7 @@ export const PROVIDER_KEY_DATA = { reason: 'provider_key' } as const
  * `data` of the error of a request Anthropic refused since the account's subscription has ended or
  * waits for a payment. It is the kind of error the CLI names; its words change and are not read.
  */
-export const SUBSCRIPTION_STOPPED_DATA = { reason: 'oauth_org_not_allowed' } as const
+const SUBSCRIPTION_STOPPED_DATA = { reason: 'oauth_org_not_allowed' } as const
 
 const hasReason = (error: unknown, { reason }: { reason: string }): boolean => {
   const data = error instanceof AgentRequestError ? error.data : null
@@ -55,7 +55,7 @@ export const isProviderKeyError = (error: unknown): boolean => hasReason(error, 
 
 /** Whether the request was refused since the account's subscription has stopped. */
 export const isSubscriptionStoppedError = (error: unknown): boolean =>
-  hasReason(error, SUBSCRIPTION_STOPPED_DATA)
+  error instanceof AgentRequestError && error.data === SUBSCRIPTION_STOPPED_DATA
 
 /** Reads the escapes a JSON body may keep its words in. */
 const unescaped = (text: string): string =>
