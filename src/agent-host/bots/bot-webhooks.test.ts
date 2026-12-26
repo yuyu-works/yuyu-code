@@ -600,30 +600,41 @@ describe('Bot webhook entries', () => {
     },
   )
 
-  it.each(['X-Yuyu-Key', 'X-Kettu-Key', 'yuyu_key', 'kettu_key', 'json', 'form'])(
+  it.each(['X-Yuyu-Key', 'X-Kettu-Key', 'yuyu_key', 'kettu_key'])(
     'ignores a copy of the bearer secret in %s while still running the call',
     async (source) => {
       const { bot, webhookId, secret } = await botWithEntry({ authMode: 'token' })
       const headers: Record<string, string> = { Authorization: `Bearer ${secret}` }
       let query: string | undefined
-      let body = JSON.stringify({ event: 'build' })
       if (source.startsWith('X-')) {
         headers[source] = source === 'X-Yuyu-Key' ? secret : `Bearer ${secret}`
-      } else if (source.endsWith('_key')) {
-        query = `${source}=${secret}`
       } else {
-        body = JSON.stringify({ event: 'build', sessionKey: secret })
-        if (source === 'form') {
-          headers['Content-Type'] = 'application/x-www-form-urlencoded'
-          body = new URLSearchParams({ payload: body }).toString()
-        }
+        query = `${source}=${secret}`
       }
-      const call = forwarded(webhookId, headers, query, Buffer.from(body))
+      const call = forwarded(webhookId, headers, query, Buffer.from('{"event":"build"}'))
       expect(await manager.handleWebhookCall(call)).toEqual({ status: 'accepted' })
       expect(sessions.created).toHaveLength(1)
       expect(sessions.created[0].prompt).toContain('build')
       expect(sessions.created[0].prompt).not.toContain(secret)
       expect((await manager.workOf(bot.id))[0].source.webhookKey).toBeFalsy()
+    },
+  )
+
+  it.each(['application/json', 'application/x-www-form-urlencoded'])(
+    'ignores the entry secret as a session key in a %s body',
+    async (contentType) => {
+      const { bot, webhookId, secret } = await botWithEntry({ authMode: 'token' })
+      const headers = { Authorization: `Bearer ${secret}`, 'Content-Type': contentType }
+      const payload = `{"order":9007199254740993, "amount":1e400, "sessionKey":"${secret}"}`
+      const body =
+        contentType === 'application/json'
+          ? payload
+          : `payload=${encodeURIComponent(payload)}&payload=second`
+      const call = forwarded(webhookId, headers, undefined, Buffer.from(body))
+      expect(await manager.handleWebhookCall(call)).toEqual({ status: 'accepted' })
+      expect(sessions.created).toHaveLength(1)
+      expect((await manager.workOf(bot.id))[0].source.webhookKey).toBeFalsy()
+      expect(sessions.created[0].prompt).not.toContain('key="')
     },
   )
 
