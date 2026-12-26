@@ -1,5 +1,5 @@
 import type { HostSummary, InstalledYuyuPlugin, InspectedPluginPlan } from '../../../../../yuyu_kit/src/main/ets/index';
-import { isMarketplaceHostOnline } from '../../../../../yuyu_kit/src/main/ets/index';
+import { HostResponseError, isMarketplaceHostOnline } from '../../../../../yuyu_kit/src/main/ets/index';
 import { HostCallError } from './HostSessions';
 
 type RemoteSource = 'github' | 'kettu';
@@ -181,7 +181,8 @@ export class PluginInstallBatch {
       token = '';
       return 'done';
     } catch (err) {
-      if (submitted && !(err instanceof HostCallError) && (!this.online(id) ||
+      if (submitted && !(err instanceof HostCallError) && (err instanceof HostResponseError ||
+        !this.online(id) ||
         (err instanceof Error && ['Request cancelled', 'Request timed out', 'host_restarted', 'offline'].includes(err.message)))) {
         return 'unconfirmed';
       }

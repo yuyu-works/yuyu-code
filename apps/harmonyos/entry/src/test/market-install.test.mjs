@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setImmediate as settle } from 'node:timers/promises';
-import { parseInspectedPluginPlan } from '../../../yuyu_kit/src/main/ets/index.ts';
+import { HostResponseError, parseInspectedPluginPlan } from '../../../yuyu_kit/src/main/ets/index.ts';
 import { HostCallError } from '../main/ets/state/HostSessions.ts';
 import * as market from '../main/ets/state/PluginInstallBatch.ts';
 
@@ -181,6 +181,29 @@ test('a lost replacement reply is checked on its own computer and never replayed
     await batch.submit(accepted);
     assert.deepEqual(batch.targets.map(t => t.status), ['done', 'done']);
     assert.deepEqual(installed.sort(), ['A', 'B']);
+  }
+});
+
+test('lost or unreadable install replies require a fresh check before any retry', async () => {
+  for (const code of ['transport', 'invalid_message']) {
+    const { batch, store, installed, refreshed } = setup('A');
+    const accepted = await batch.prepare();
+    store.installInspectedPlugin = async id => {
+      installed.push(id);
+      throw new HostResponseError(code);
+    };
+    store.refreshHostPlugins = async (id, fresh) => {
+      refreshed.push([id, fresh]);
+      if (refreshed.length === 1) throw new Error('offline');
+      return [{ id: 'installed', source, contents }];
+    };
+    await batch.submit(accepted);
+    assert.equal(batch.targets[0].status, 'unconfirmed');
+    assert.equal(market.pendingTargets(batch.targets), false);
+    await batch.submit(accepted);
+    assert.equal(batch.targets[0].status, 'done');
+    assert.deepEqual(refreshed, [['A', true], ['A', true]]);
+    assert.deepEqual(installed, ['A']);
   }
 });
 
