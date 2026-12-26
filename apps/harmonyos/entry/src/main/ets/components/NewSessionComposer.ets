@@ -96,6 +96,7 @@ export struct NewSessionComposer {
   editor: TextAreaController = new TextAreaController();
   @Prop text: string = '';
   currentHost: () => string = (): string => this.host?.id ?? '';
+  currentPrompt: () => string = (): string => this.text;
   @Prop parent: SessionSummary | undefined = undefined;
   @Prop returnToSend: boolean = false;
   @Prop items: DraftTile[] = [];
@@ -146,7 +147,7 @@ export struct NewSessionComposer {
   private composerY: number = 0;
 
   private voiceDraft(): VoiceDraft {
-    return { target: this.currentHost(), text: this.text, caret: this.caret };
+    return { target: this.currentHost(), text: this.currentPrompt(), caret: this.caret };
   }
 
   private updateMentionDetection(value: string, caretPos: number): void {

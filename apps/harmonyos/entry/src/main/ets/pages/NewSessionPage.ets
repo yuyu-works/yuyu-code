@@ -1319,6 +1319,7 @@ export struct NewSessionPage {
         // Streamlined v21 Composer with enabled `@` mentions & `/` slash commands
         NewSessionComposer({
           currentHost: (): string => this.hostId,
+          currentPrompt: (): string => this.prompt,
           editor: this.editor,
           text: this.prompt,
           enabledState: this.host() !== undefined && this.agentId.length > 0 &&

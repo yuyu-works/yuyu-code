@@ -348,3 +348,24 @@ test('a failed screen subscription is removed without requesting the microphone'
   await settled();
   assert.deepEqual(calls, ['subscribe', 'unsubscribe']);
 });
+
+test('a slash command selected before the composer redraws survives a late completion', async t => {
+  let prompt = '/';
+  const { NewSessionComposer } = load('components/NewSessionComposer.ets');
+  const composer = Object.assign(new NewSessionComposer.struct(), {
+    text: prompt, caret: 1, currentHost: () => 'mac', currentPrompt: () => prompt,
+    onText: text => { prompt = text; },
+  });
+  const { bar, calls, complete } = recordingBar(t, {
+    props: {
+      original: composer.voiceDraft(), draft: () => composer.voiceDraft(), insert: composer.onText,
+    },
+  });
+  await settled();
+  bar.controller.finish();
+  composer.onText('/review ');
+  assert.equal(composer.text, '/');
+  complete();
+  assert.equal(prompt, '/review ');
+  assert.deepEqual(calls.slice(-3), ['cancel', 'shutdown', 'unsubscribe']);
+});
