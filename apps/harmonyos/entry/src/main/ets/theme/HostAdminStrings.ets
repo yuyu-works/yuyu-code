@@ -221,8 +221,10 @@ export interface HostAdminStrings {
   updateAvailableLabel: string;
   updateDownloading: string;
   updateReadyLabel: string;
+  updateProcessing: string;
   updateRestarting: string;
   updateRestartTimedOut: string;
+  updateCheckComputer: string;
   updateWaitingIdle: string;
   updateAwaitingConfirm: string;
   updateUnsavedWarning: string;
@@ -688,8 +690,10 @@ const EN: HostAdminStrings = {
   updateAvailableLabel: 'Update available',
   updateDownloading: 'Downloading',
   updateReadyLabel: 'Ready to install',
+  updateProcessing: 'Processing…',
   updateRestarting: 'Restarting…',
   updateRestartTimedOut: 'Taking longer than expected to reconnect',
+  updateCheckComputer: 'The update may still be installing. Check the computer.',
   updateWaitingIdle: 'Waiting for sessions to finish',
   updateAwaitingConfirm: 'Confirm restart timing',
   updateUnsavedWarning: 'Unsaved editor files detected — confirm manually',
@@ -1151,8 +1155,10 @@ const ZH: HostAdminStrings = {
   updateAvailableLabel: '发现新版本',
   updateDownloading: '正在下载',
   updateReadyLabel: '已就绪，等待重启安装',
+  updateProcessing: '处理中…',
   updateRestarting: '正在重启…',
   updateRestartTimedOut: '重启等待时间较长，请检查电脑状态',
+  updateCheckComputer: '更新可能还没装好，去电脑上看看。',
   updateWaitingIdle: '等待运行中会话结束',
   updateAwaitingConfirm: '需要确认重启时机',
   updateUnsavedWarning: '检测到未保存的编辑器文件，请手动确认',
