@@ -147,6 +147,11 @@ public struct RemoteDesktopTrackpadTouch: Sendable {
     return [.press]
   }
 
+  /// Sends any waiting single click now, before another input acts on the computer.
+  public mutating func settle() -> [Action] {
+    click()
+  }
+
   private var hasLeftPlace: Bool {
     Self.distance(landing.point, way.last?.point ?? landing.point) > Self.holdDistance
   }

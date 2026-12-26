@@ -455,6 +455,10 @@ import Testing
       )
     }
 
+    mutating func settleTap() {
+      apply(engine.settleTap(in: context))
+    }
+
     mutating func wait(_ seconds: TimeInterval, frameStep: TimeInterval = 0.016) {
       let end = time + seconds
       while time + frameStep < end {
@@ -1577,6 +1581,93 @@ import Testing
 
     #expect(stationaryLiftHits >= 5, "stationaryLiftHits=\(stationaryLiftHits)")
     #expect(!h.engine.hasActiveFingers)
+  }
+
+  @Test func settleTapFlushesWaitingClickBeforeExternalKeysAndNeverDoubles() {
+    // 1. Direct touch without click counting: tap A, wait 0.2 s, settleTap emits one directClick
+    //    at A; waiting another 0.5 s emits nothing else; another settleTap emits nothing.
+    let targetA = Point(x: 180, y: 170)
+    var direct = Harness(isTrackpad: false, countsClicks: false)
+    direct.down([Finger(id: 1, point: targetA)])
+    direct.wait(0.05)
+    direct.up()
+    direct.wait(0.2)
+    #expect(direct.actions.isEmpty)
+
+    direct.settleTap()
+    #expect(direct.actions == [.directClick(point: targetA, order: .first)])
+    direct.wait(0.5)
+    #expect(direct.actions == [.directClick(point: targetA, order: .first)])
+    direct.settleTap()
+    #expect(direct.actions == [.directClick(point: targetA, order: .first)])
+
+    // 2. Trackpad without click counting: tap, wait 0.2 s, settleTap emits one `.click`; waiting
+    //    another 0.5 s emits nothing else; another settleTap emits nothing.
+    var pad = Harness(isTrackpad: true, countsClicks: false)
+    pad.down([Finger(id: 1, point: Point(x: 200, y: 200))])
+    pad.wait(0.05)
+    pad.up()
+    pad.wait(0.2)
+    #expect(pad.actions.isEmpty)
+
+    pad.settleTap()
+    #expect(pad.actions == [.trackpad([.click])])
+    pad.wait(0.5)
+    #expect(pad.actions == [.trackpad([.click])])
+    pad.settleTap()
+    #expect(pad.actions == [.trackpad([.click])])
+
+    // 3. Trackpad buffered slide (< 0.1 s): settleTap flushes buffered pointer motion so the
+    //    pointer reaches its latest spot before the key acts, and later lift still ends following.
+    var padBuffered = Harness(isTrackpad: true, countsClicks: false)
+    padBuffered.down([Finger(id: 1, point: Point(x: 200, y: 200))])
+    padBuffered.slide(to: [Finger(id: 1, point: Point(x: 230, y: 200))], duration: 0.05)
+    #expect(padBuffered.actions.isEmpty)
+    padBuffered.settleTap()
+    let movedX = padBuffered.actions.reduce(0.0) { sum, action in
+      guard case .trackpad(let steps) = action else { return sum }
+      return sum + steps.reduce(0.0) { s, step in
+        if case .move(let dx, _, _) = step { s + dx } else { s }
+      }
+    }
+    #expect(abs(movedX - 30.0) < 1e-6)
+    #expect(padBuffered.engine.isTrackpadFollowing && padBuffered.canvasTrackpadFollowing)
+    padBuffered.wait(0.08)
+    padBuffered.up()
+    #expect(padBuffered.actions.filter { $0 == .trackpadEnd }.count == 1)
+    #expect(!padBuffered.engine.isTrackpadFollowing && !padBuffered.canvasTrackpadFollowing)
+
+    // 4. Direct touch pending drag (< 0.1 s): settleTap leaves it untouched so pressing a mouse
+    //    key still switches it to pointer steering when the join window ends.
+    var directPendingDrag = Harness(isTrackpad: false, countsClicks: false)
+    directPendingDrag.down([Finger(id: 1, point: Point(x: 200, y: 200))])
+    directPendingDrag.slide(to: [Finger(id: 1, point: Point(x: 225, y: 200))], duration: 0.05)
+    #expect(directPendingDrag.actions.isEmpty)
+    directPendingDrag.settleTap()
+    #expect(directPendingDrag.actions.isEmpty)
+    directPendingDrag.context.holdsMouseKey = true
+    directPendingDrag.wait(0.06)
+    directPendingDrag.up()
+    #expect(!directPendingDrag.actions.contains { if case .directDragDown = $0 { true } else { false } })
+    #expect(directPendingDrag.actions.filter { $0 == .steerBegin }.count == 1)
+    #expect(directPendingDrag.actions.filter { $0 == .steerEnd }.count == 1)
+
+    // 5. Idle or click-counting host with no waiting tap: settleTap emits nothing.
+    var idleDirect = Harness(isTrackpad: false, countsClicks: false)
+    idleDirect.settleTap()
+    #expect(idleDirect.actions.isEmpty)
+
+    var idlePad = Harness(isTrackpad: true, countsClicks: false)
+    idlePad.settleTap()
+    #expect(idlePad.actions.isEmpty)
+
+    var counted = Harness(isTrackpad: true, countsClicks: true)
+    counted.down([Finger(id: 1, point: Point(x: 200, y: 200))])
+    counted.wait(0.05)
+    counted.up()
+    let afterCounted = counted.actions.count
+    counted.settleTap()
+    #expect(counted.actions.count == afterCounted)
   }
 }
 

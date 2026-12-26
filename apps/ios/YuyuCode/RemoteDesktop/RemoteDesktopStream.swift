@@ -77,9 +77,15 @@ final class RemoteDesktopStream {
   @ObservationIgnored let decoder = DeviceDecoder()
   /// Stops any in-flight two-finger scroll glide on the canvas.
   @ObservationIgnored var onStopScrollGlide: (() -> Void)?
+  /// Flushes any waiting canvas tap or buffered pointer move before an external button or key acts.
+  @ObservationIgnored var onSettleTap: (() -> Void)?
 
   func stopScrollGlide() {
     onStopScrollGlide?()
+  }
+
+  private func settleTap() {
+    onSettleTap?()
   }
 
   private(set) var phase: Phase = .connecting
@@ -858,6 +864,7 @@ final class RemoteDesktopStream {
   ) {
     stopScrollGlide()
     guard canControl else { return }
+    settleTap()
     settleLeftKey()
     var merged = extraModifiers
     if applyStickyModifiers, action == .press || action == .down {
@@ -881,6 +888,7 @@ final class RemoteDesktopStream {
   func sendText(_ text: String) {
     stopScrollGlide()
     guard canControl, !text.isEmpty else { return }
+    settleTap()
     settleLeftKey()
     if stickyModifiers.hasActiveModifiers, text.count == 1, let code = Self.keyCode(forSingleCharacter: text) {
       let mods = stickyModifiers.consumeForInput()
@@ -894,6 +902,7 @@ final class RemoteDesktopStream {
   func sendLiteralText(_ text: String) {
     stopScrollGlide()
     guard canControl, !text.isEmpty else { return }
+    settleTap()
     settleLeftKey()
     let pieces = MobileDeviceFlow.textPieces(text)
     if pieces.isEmpty {
@@ -938,7 +947,9 @@ final class RemoteDesktopStream {
   /// A finger went down on an on-screen mouse button, which acts where the pointer is.
   func pressMouseKey(_ button: RemoteDesktopInputEvent.MouseButton) {
     stopScrollGlide()
-    guard canControl, pressedKeys.insert(button).inserted else { return }
+    guard canControl, !pressedKeys.contains(button) else { return }
+    settleTap()
+    guard pressedKeys.insert(button).inserted else { return }
     guard button == .left else {
       sendTrackpadMouseButton(button, action: .down)
       return

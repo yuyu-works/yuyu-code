@@ -476,6 +476,35 @@ public struct RemoteDesktopCanvasTouch: Sendable {
     return scroll.stop()
   }
 
+  /// Flushes any buffered trackpad motion or waiting single tap before an external button or key acts.
+  /// Leaves a pending direct drag untouched so pressing an on-screen mouse key still turns it into steering.
+  public mutating func settleTap(in context: Context) -> [Action] {
+    trackingFollowing {
+      $0.performSettleTap(in: context)
+    }
+  }
+
+  private mutating func performSettleTap(in context: Context) -> [Action] {
+    var out: [Action] = []
+    if !earlyTrackpadActions.isEmpty {
+      waitsForSecondFinger = false
+      let buffered = earlyTrackpadActions
+      earlyTrackpadActions = []
+      out.append(.trackpad(buffered))
+    }
+    let settled = trackpad.settle()
+    if !settled.isEmpty, context.canControl, !context.holdsMouseKey {
+      out.append(.trackpad(settled))
+    }
+    if let pending = pendingDirectTap {
+      pendingDirectTap = nil
+      if context.canControl, !context.holdsMouseKey {
+        out.append(.directClick(point: pending.point, order: .first))
+      }
+    }
+    return out
+  }
+
   /// Resets gesture state on mode, control, click-counting, or display changes.
   public mutating func handleEnvironmentChange(
     modeChanged: Bool,

@@ -175,14 +175,20 @@ final class RemoteDesktopCanvasUIView: UIView {
     super.didMoveToWindow()
     if window != nil {
       stream.onStopScrollGlide = { [weak self] in self?.stopScrollGlide() }
+      stream.onSettleTap = { [weak self] in self?.settleTap() }
     } else {
       stream.onStopScrollGlide = nil
+      stream.onSettleTap = nil
       surfaceGesture.tearDown()
     }
   }
 
   @objc private func stopScrollGlide() {
     surfaceGesture.stopGlide()
+  }
+
+  private func settleTap() {
+    surfaceGesture.settleTap()
   }
 
   func update(
@@ -626,6 +632,10 @@ private final class RemoteDesktopSurfaceGesture: UIGestureRecognizer {
   func stopGlide() {
     _ = engine.stopGlide()
     keepTime()
+  }
+
+  func settleTap() {
+    tell(engine.settleTap(in: contextProvider()))
   }
 
   func tearDown() {
