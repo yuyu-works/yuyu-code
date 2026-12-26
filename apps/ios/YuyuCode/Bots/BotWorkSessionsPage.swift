@@ -97,7 +97,7 @@ struct BotWorkSessionList: View {
   @ViewBuilder private func entry(_ row: BotDispatchSession) -> some View {
     let run = row.node?.session.flatMap { runs.line(row.host, $0) }
     if !selecting, let node = row.node {
-      SessionListNode(node: node, run: run, project: byProject ? row.project : nil)
+      SessionListNode(node: node, run: run, project: byProject ? row.project : nil, showsBotAvatar: false)
     } else if selecting {
       BotListPick(id: row.id, chosen: $chosen) { label(row, run: run) }
         .disabled(!row.selectable).opacity(row.selectable ? 1 : 0.5)
@@ -118,9 +118,9 @@ struct BotWorkSessionList: View {
       ?? HomeCardStatus(
         summary: nil, waiting: row.waiting ? 1 : 0, running: row.running, unread: false,
         live: row.host.state.isConnected, updatedAt: row.time)
-    let mark = row.node?.cardMark(in: app) ?? .agent(row.request?.agentId, bot: item?.bot.avatar)
+    let agent = row.node?.cardAgent(in: app) ?? row.request?.agentId
     return HomeCardLabel(
-      mark: mark, title: Text(verbatim: row.title),
+      mark: .agent(agent), title: Text(verbatim: row.title),
       detail: HomeCardStatus.joined([status.detail, byProject ? Text(verbatim: row.project) : nil]),
       end: status.end, unread: status.unread)
   }

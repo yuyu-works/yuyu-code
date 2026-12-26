@@ -204,6 +204,7 @@ struct SessionListNode: View {
   let node: HomeNode
   let run: RunLine?
   var project: String?
+  var showsBotAvatar = true
   @Environment(AppModel.self) private var app
   @Environment(\.splitCanDockColumns) private var splitCanDockColumns
 
@@ -220,7 +221,15 @@ struct SessionListNode: View {
 
   var body: some View {
     if node.host.state.isConnected {
-      HomeNodeRow(node: node, run: run, computer: project, selected: selected)
+      if !showsBotAvatar, let session = node.session {
+        HomeSessionRow(host: node.host, summary: session, hasKids: !node.children.isEmpty, ownsButtons: true) {
+          HomeFamilyCard(node: dispatchLabel(session), run: run, pinned: false, computer: project, selected: selected)
+        }
+        .dustAnchor(key: DustKey.session(hostId: node.host.id, sessionId: session.id), background: Palette.app)
+        .homeCardInsets().plainRow()
+      } else {
+        HomeNodeRow(node: node, run: run, computer: project, selected: selected)
+      }
     } else {
       Button {
         switch node.kind {
@@ -232,13 +241,24 @@ struct SessionListNode: View {
       } label: {
         let status = HomeCardStatus(node: node, run: run)
         HomeCard(
-          mark: node.cardMark(in: app), title: Text(verbatim: node.title),
+          mark: showsBotAvatar ? node.cardMark(in: app) : .agent(node.cardAgent(in: app)),
+          title: Text(verbatim: node.title),
           detail: HomeCardStatus.joined([status.detail, project.map { Text(verbatim: $0) }]),
           end: status.end, unread: status.unread, selected: selected, dim: true)
       }
       .buttonStyle(RowPressStyle())
       .homeCardInsets().plainRow()
     }
+  }
+
+  /// The page already names the Bot. Keep the original session for menus and swipe actions.
+  private func dispatchLabel(_ session: SessionSummary) -> HomeNode {
+    var label = session
+    label.agentId = node.cardAgent(in: app) ?? session.agentId
+    label.bot = nil
+    var card = HomeNode(host: node.host, kind: .session(label), children: node.children, subagents: node.subagents)
+    card.overviewRunning = node.overviewRunning
+    return card
   }
 }
 
