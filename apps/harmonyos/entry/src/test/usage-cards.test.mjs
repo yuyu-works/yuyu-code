@@ -151,7 +151,7 @@ test('the open page supplies daily totals, ignores hourly and filtered replies a
   assert.equal(read('Usage').spend.days[13], 50);
 });
 
-test('foreground discovery and lock changes go through the actual launcher and extension bindings', async () => {
+function usageLauncher() {
   const files = new Map();
   const fileIo = {
     accessSync: path => files.has(path), readTextSync: path => files.get(path), OpenMode: {},
@@ -164,7 +164,7 @@ test('foreground discovery and lock changes go through the actual launcher and e
     i18n: { System: { getAppPreferredLanguage: () => 'zh-CN' } },
   });
   let enabled = false;
-  let installed = [];
+  const installed = [];
   const shown = new Map();
   const formProvider = {
     getPublishedRunningFormInfos: async () => installed.map(formName => ({ formName, formId: formName, dimension: 3 })),
@@ -175,6 +175,11 @@ test('foreground discovery and lock changes go through the actual launcher and e
     securityLock: { snapshot: () => ({ enabled }) },
     notificationController: { snapshot: () => ({ prefs: { showDetails: true } }) },
   });
+  return { widget, shown, files, data, installed, lock: () => { enabled = true; } };
+}
+
+test('foreground discovery and lock changes go through the actual launcher and extension bindings', async () => {
+  const { widget, shown, files, data, installed, lock } = usageLauncher();
   const { calls, ask } = cards();
   const store = { sessionCardHosts: () => [host], sessions: [session], bots: [bot], requestHost: ask,
     cardForeground: () => true, usagePageOpen: false };
@@ -183,12 +188,12 @@ test('foreground discovery and lock changes go through the actual launcher and e
   widget.updateSessionCard(store, 'h');
   await settle();
   assert.equal(calls.length, 0);
-  installed = ['Usage', 'PlanLimits', 'Overview'];
+  installed.push('Usage', 'PlanLimits', 'Overview');
   await widget.readCardUsage(store);
   await settle();
   assert.equal(calls.length, 2);
   assert.match(JSON.stringify(shown.get('Overview')), /Private Bot/);
-  enabled = true;
+  lock();
   widget.updateSessionCard(store);
   await settle();
   assert.doesNotMatch(JSON.stringify([...files.values(), ...shown.values()]), /Private/);
@@ -234,9 +239,9 @@ test('redraw picks the next tightest window and retains a fully reset plan at ze
   for (const name of ['PlanLimits', 'Overview']) {
     const data = read(name);
     const row = time => homeData(name, data, false, time).rows.find(item => item.link === 'usage/h');
-    assert.equal(row(now).label, '80%');
-    assert.equal(row(reset).label, '41%');
-    assert.equal(row(other.resetsAt).label, '0%');
+    assert.equal(row(now).label, 'Used 80%');
+    assert.equal(row(reset).label, 'Used 41%');
+    assert.equal(row(other.resetsAt).label, 'Used 0%');
     assert.equal(row(other.resetsAt).detail, '');
     data.limits[0].windows[1].reset = 'bad';
     assert.equal(home.readHome(JSON.stringify(data)), null);
@@ -299,4 +304,65 @@ test('a known offline or connecting computer can open cached usage but not its B
   }
   assert.equal(resolve('bot/h/a', 'connecting'), null);
   assert.ok(resolve('bot/h/a', 'offline').notice);
+});
+
+test('changing the page preference republishes both forms and survives a cold redraw without a new request', async () => {
+  const { openApp } = await import('./app-store.mjs');
+  const { store } = openApp(new Map(), { writeAppearancePref() {}, APPEARANCE_KEY_PLAN_LIMIT_DISPLAY: 'mode' });
+  const { widget, data, shown, installed, files } = usageLauncher();
+  installed.push('PlanLimits', 'Overview');
+  const id = 'h1';
+  const later = Date.now() + 3600000;
+  const report = [{ ...agents[0], limits: [{ ...agents[0].limits[0], resetsAt: later }] }];
+  let calls = 0;
+  widget.observeCardAccount('app', 'a', { status: 'signedOut' });
+  store.onSessionCardChange = () => widget.updateSessionCard(store);
+  widget.updateSessionCard(store, id);
+  await widget.sessionCardFeed.readUsage(installed, false, async () => { calls++; return report; });
+  store.onSessionCardChange();
+  await settle();
+  assert.equal(calls, 1);
+  const labels = () => installed.map(name => shown.get(name).rows[0].label);
+  assert.deepEqual(labels(), ['已用 80%', '已用 80%']);
+  store.setPlanLimitDisplayMode('left');
+  await settle();
+  assert.deepEqual(labels(), ['剩余 20%', '剩余 20%']);
+  for (const name of installed) {
+    assert.equal(data.storedSessionCard('app', name).rows[0].label, '剩余 20%');
+    const saved = home.readHome(files.get(data.snapshotPath('app', name)));
+    assert.equal(homeData(name, saved, false, Date.now()).rows[0].label, 'Left 20%');
+    saved.displayMode = 'invalid';
+    assert.equal(home.readHome(JSON.stringify(saved)), null);
+  }
+  store.setPlanLimitDisplayMode('used');
+  await settle();
+  assert.deepEqual(labels(), ['已用 80%', '已用 80%']);
+  assert.equal(calls, 1);
+});
+
+test('a reached window counts as full even with a lower raw reading in both modes', async () => {
+  const { feed, read, update } = cards();
+  const report = [{ ...agents[0], limits: [{ ...agents[0].limits[0], state: 'reached', usedPercent: 12 }] }];
+  await feed.readUsage(['PlanLimits'], false, async () => report, now);
+  update();
+  for (const name of ['PlanLimits', 'Overview']) {
+    const saved = read(name);
+    const row = () => homeData(name, saved, false, now).rows.find(item => item.link === 'usage/h');
+    assert.equal(row().label, 'Used 100%');
+    assert.equal(row().attention, true);
+    saved.displayMode = 'left';
+    assert.equal(row().label, 'Left 0%');
+    assert.equal(row().attention, true);
+  }
+});
+
+test('reached plans come before less constrained plans even when the host reports a lower percentage', async () => {
+  const { feed, read, update } = cards();
+  const window = { ...agents[0].limits[0], state: 'reached', usedPercent: 12, resetsAt: Date.now() + 3600000 };
+  const report = [{ ...agents[0], name: 'Nearly', limits: [{ ...window, state: 'ok', usedPercent: 87 }] },
+    { ...agents[0], name: 'Full', id: 'second', limits: [window] }];
+  await feed.readUsage(['PlanLimits'], false, async () => report);
+  update();
+  const shown = homeData('PlanLimits', read('PlanLimits'), false, Date.now());
+  assert.equal(shown.rows[0].title, 'Full');
 });

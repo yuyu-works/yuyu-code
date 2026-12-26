@@ -110,6 +110,10 @@ export class HomeUsage {
       }
     }
     const now = Date.now();
-    data.limits.sort((a: CardLimit, b: CardLimit): number => tightest(b, now).percent - tightest(a, now).percent);
+    data.limits.sort((a: CardLimit, b: CardLimit): number => {
+      const first = tightest(a, now);
+      const second = tightest(b, now);
+      return Number(second.reached) - Number(first.reached) || second.percent - first.percent;
+    });
   }
 }

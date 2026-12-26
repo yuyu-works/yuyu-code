@@ -95,7 +95,7 @@ function showCardDetails(): boolean {
 
 export function updateSessionCard(store: AppStore, freshHost?: string): void {
   sessionCardFeed.update(store.sessionCardHosts(), store.sessions, showCardDetails(), freshHost, cardUsesChinese(), store.bots,
-    (id: string): Project[] => store.projectsForHost(id), store.failedListHosts);
+    (id: string): Project[] => store.projectsForHost(id), store.failedListHosts, store.planLimitDisplayMode);
 }
 
 export async function readCardUsage(store: AppStore): Promise<void> {

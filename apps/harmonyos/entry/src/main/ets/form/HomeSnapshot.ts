@@ -1,3 +1,4 @@
+import type { PlanLimitDisplayMode } from '../state/UsageLimitsModel';
 import { validCardId, validTime } from './SessionSnapshot';
 
 export interface CardSpend {
@@ -70,6 +71,7 @@ export interface HomeSnapshot extends HomeView {
   hosts: CardComputer[];
   updatedAt: number;
   spend?: CardSpend;
+  displayMode?: PlanLimitDisplayMode;
   picks: CardPick[];
 }
 
@@ -183,6 +185,8 @@ export function readHome(raw: string): HomeSnapshot | null {
     const data = homeSnapshot();
     if (typeof value.ready !== 'boolean') return null;
     data.ready = value.ready;
+    if (value.displayMode !== undefined && value.displayMode !== 'used' && value.displayMode !== 'left') return null;
+    data.displayMode = value.displayMode;
     data.updatedAt = value.updatedAt;
     if (!validKey(value.ownerId) || !Array.isArray(value.hosts) || value.hosts.length > 256) return null;
     data.ownerId = value.ownerId;

@@ -4361,6 +4361,7 @@ export class AppStore implements BotGrantLabelStore {
   setPlanLimitDisplayMode(mode: PlanLimitDisplayMode): void {
     this.planLimitDisplayMode = mode;
     writeAppearancePref(APPEARANCE_KEY_PLAN_LIMIT_DISPLAY, mode);
+    this.onSessionCardChange?.();
   }
 
   // Publish only confirmed preferences to composers already open behind settings.

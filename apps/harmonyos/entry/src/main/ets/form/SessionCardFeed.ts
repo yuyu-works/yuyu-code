@@ -7,6 +7,7 @@ import type { CardStatus, SessionRow, SessionSnapshot } from './SessionSnapshot'
 import { cardHost, homeSnapshot } from './HomeSnapshot';
 import { botItems, cardKey, projectItems, projectOrder, widgetRows } from './HomeItems';
 import type { CardChoice, HomeView, RankedRow, RankedProject, HomeRow, HomeSnapshot } from './HomeSnapshot';
+import type { PlanLimitDisplayMode } from '../state/UsageLimitsModel';
 import { HomeUsage } from './HomeUsage';
 import type { UsageCall } from './HomeUsage';
 
@@ -304,7 +305,7 @@ export class SessionCardFeed {
   }
 
   private updateHome(hosts: HostSummary[], sessions: SessionSummary[], bots: BotView[], details: boolean, zh: boolean,
-    folders?: (host: string) => Project[]): void {
+    folders?: (host: string) => Project[], displayMode: PlanLimitDisplayMode = 'used'): void {
     const overview = homeSnapshot();
     this.usage.fill(overview, this.live, details);
     const usage = homeSnapshot();
@@ -313,6 +314,8 @@ export class SessionCardFeed {
     overview.spend = undefined;
     this.saveHome('Usage', usage, zh);
     const plans = homeSnapshot();
+    plans.displayMode = displayMode;
+    overview.displayMode = displayMode;
     plans.limits = overview.limits.slice(0, 3);
     plans.ready = overview.ready;
     overview.ready = this.live.size > 0 || this.botHosts.size > 0;
@@ -362,7 +365,8 @@ export class SessionCardFeed {
   }
 
   update(hosts: HostSummary[], sessions: SessionSummary[], details: boolean, freshHost?: string, zh: boolean = false,
-    bots?: BotView[], folders?: (id: string) => Project[], failedHosts: string[] = []): void {
+    bots?: BotView[], folders?: (id: string) => Project[], failedHosts: string[] = [],
+    displayMode: PlanLimitDisplayMode = 'used'): void {
     if (this.scope === undefined) return;
     const online: Set<string> = new Set();
     for (const host of hosts) {
@@ -385,7 +389,7 @@ export class SessionCardFeed {
     for (const id of this.projectHosts) {
       if (!connected(id)) this.projectHosts.delete(id);
     }
-    if (bots) this.updateHome(hosts, sessions, bots, details, zh, folders);
+    if (bots) this.updateHome(hosts, sessions, bots, details, zh, folders, displayMode);
     const rows: SessionRow[] = [];
     for (const session of sessions) {
       if (!online.has(session.hostId) || !this.live.has(session.hostId) || session.archivedAt !== undefined || session.prepared ||

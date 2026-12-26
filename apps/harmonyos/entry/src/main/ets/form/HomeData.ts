@@ -1,3 +1,4 @@
+import { shownPlanPercent } from '../state/UsageLimitsModel';
 import { cardDate, cardTime, sessionCardText } from '../yuyu/YuyuSessionCardText';
 import type { SessionCardText } from '../yuyu/YuyuSessionCardText';
 import { tightest } from './HomeSnapshot';
@@ -153,8 +154,11 @@ export function homeData(name: string, data: HomeSnapshot | null, zh: boolean, n
     const item = tightest(plan, now);
     const link = 'usage/' + plan.host;
     if (name === 'PlanLimits' && !plans.length) result.link = link;
-    plans.push({ title: plan.title || words.plan, label: item.percent.toString() + '%', link,
-      detail: item.reset ? words.resets + ' ' + cardTime(item.reset) : '', attention: item.percent >= 90 });
+    const mode = data.displayMode ?? 'used';
+    const label = (mode === 'left' ? words.left : words.used) + ' ' +
+      shownPlanPercent(item.percent, mode, item.reached).toString() + '%';
+    plans.push({ title: plan.title || words.plan, label, link,
+      detail: item.reset ? words.resets + ' ' + cardTime(item.reset) : '', attention: item.reached || item.percent >= 90 });
   }
   if (name === 'PlanLimits') result.rows = plans.slice(0, count);
   else {
