@@ -7,7 +7,7 @@ import type {
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import { HostCallError } from './HostSessions';
 import { fileDrafts, rejectedFileWrite } from './FileDrafts';
-import type { FileDraft, FileDrafts, FileDraftScope, FileDraftSession, HostFilesView } from './FileDrafts';
+import type { FileDraft, FileDraftItem, FileDrafts, FileDraftScope, FileDraftSession, HostFilesView } from './FileDrafts';
 import type { HostSessions } from './HostSessions';
 import type { HostFileContent, LiveSessionRequest, LiveSessionUpdate } from './LiveSessions';
 import { isFileConflictError, isTrashUnavailableError } from './GitFilesProtocol';
@@ -47,8 +47,8 @@ export interface HostUpload {
   bytes: Uint8Array;
 }
 
-export type FileQuestion = 'trash' | 'permanent' | 'replace';
-type Confirm = (action: FileQuestion, path: string, reason?: string) => Promise<boolean>;
+export type FileQuestion = 'trash' | 'permanent' | 'replace' | 'draft';
+type Confirm = (action: FileQuestion, path: string, reason?: string, drafts?: FileDraftItem[]) => Promise<boolean>;
 
 interface CallFailure {
   code?: string;
@@ -109,6 +109,11 @@ export class HostFilesState {
   get hidden(): boolean { return this.view.hidden; }
   private readonly drafts: FileDraftScope;
   get draft(): FileDraft | undefined { return this.drafts.active; }
+  get reviewingDraft(): boolean { return this.view.reviewPath === this.drafts.activePath; }
+
+  draftFor(entry: HostFsEntry): FileDraft | undefined {
+    return this.store.hostFilesView === this.view ? this.drafts.at(entry.path) : undefined;
+  }
   entries: HostFsEntry[] = [];
   truncated: boolean = false;
   loading: boolean = false;
@@ -134,7 +139,7 @@ export class HostFilesState {
     this.drafts.detach();
     const saved = this.drafts.view;
     this.view = { hostId: host, path: saved?.path ?? '', hidden: saved?.hidden ?? false,
-      roots: saved?.roots ?? [], platform: saved?.platform ?? 'linux' };
+      roots: saved?.roots ?? [], platform: saved?.platform ?? 'linux', reviewPath: saved?.reviewPath };
     this.drafts.view = this.view;
     store.hostFilesView = this.view;
   }
@@ -278,12 +283,16 @@ export class HostFilesState {
     }
   }
 
-  async name(entry: HostFsEntry | null, name: string): Promise<void> {
+  async name(entry: HostFsEntry | null, name: string, confirm?: Confirm): Promise<void> {
     await this.change(entry, async (visit: number): Promise<boolean> => {
       if (!validName(name, this.platform === 'windows')) throw new Error('invalidName');
       if (entry?.name === name) return false;
       if (this.entries.some((item: HostFsEntry): boolean => item.name === name)) throw new Error('conflict');
       const path = hostFolderJoin(this.path, name);
+      const change = entry === null ? undefined : this.drafts.change([entry.path]);
+      if (entry !== null && change !== undefined && change.items.length > 0 &&
+          (!confirm || !await confirm('draft', entry.path, '', change.items) ||
+           !change.current() || !this.current(visit))) return false;
       const client = this.store.requireHostClient(this.host);
       // mkdir is recursive on the host and succeeds for an existing, unlisted directory.
       if (entry === null) {
@@ -296,7 +305,7 @@ export class HostFilesState {
         if (!this.current(visit) || this.store.requireHostClient(this.host) !== client) return false;
       }
       await this.mutate(visit, client, entry === null ? client.wire.fsMkdir(path) : client.wire.fsRename(entry.path, path));
-      if (entry !== null) this.drafts.invalidate(entry.path);
+      change?.finish();
       return true;
     });
   }
@@ -304,16 +313,19 @@ export class HostFilesState {
   async remove(entry: HostFsEntry, confirm: Confirm): Promise<void> {
     await this.change(entry, async (visit: number): Promise<boolean> => {
       if (!await confirm('trash', entry.path) || !this.current(visit)) return false;
+      const change = this.drafts.change([entry.path]);
+      if (change.items.length > 0 && (!await confirm('draft', entry.path, '', change.items) ||
+          !change.current() || !this.current(visit))) return false;
       const client = this.store.requireHostClient(this.host);
       try {
         await this.mutate(visit, client, client.wire.fsDelete([entry.path]));
       } catch (error) {
         if (!isTrashUnavailableError(error) || !this.current(visit)) throw error;
         if (!await confirm('permanent', entry.path, (error as Error).message) || !this.current(visit)) return false;
-        if (this.store.requireHostClient(this.host) !== client) return false;
+        if (!change.current() || this.store.requireHostClient(this.host) !== client) return false;
         await this.mutate(visit, client, client.wire.fsDelete([entry.path], true));
       }
-      this.drafts.invalidate(entry.path);
+      change.finish();
       return true;
     });
   }
@@ -341,12 +353,14 @@ export class HostFilesState {
     });
   }
 
-  editor(entry: HostFsEntry): FileEditorIO {
+  editor(entry: HostFsEntry, opening: boolean = false): FileEditorIO {
     if (this.store.hostFilesView !== this.view) throw new Error('offline');
     const folder = this.path;
     const path = entry.path;
     const draft = this.drafts.open(path, entry, (): boolean =>
       this.unsubscribe !== undefined && this.store.hostFilesView === this.view && this.path === folder);
+    // Rebuilding during or after a failed open must not turn a read-only draft into an editor.
+    if (opening) this.view.reviewPath = path;
     let conflict = -1;
     const check = (): HostSessions => {
       // A refreshed listing can fail or omit this file. The host checks the saved version.
@@ -364,6 +378,7 @@ export class HostFilesState {
         const content = (await client.call(client.wire.fsRead(path, true))).fileContent;
         if (!draft.current() || !this.current(visit) || content?.path !== path || content.kind !== 'text' ||
             content.editable !== true || content.text === undefined || !content.version) throw new Error('readOnly');
+        this.view.reviewPath = undefined;
         return content;
       },
       write: async (text: string, version: string | null,

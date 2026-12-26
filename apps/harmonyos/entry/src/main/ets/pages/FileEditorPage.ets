@@ -4,6 +4,7 @@
 // - FileEditorPage: monospace text editor with line numbers + live Git diff gutter, Undo/Redo, Indent/Outdent,
 //   Find & Replace (match case / whole word / regex), unsaved-changes confirmation, and `files.write` conflict resolution.
 
+import type { UIContext } from '@kit.ArkUI';
 import { pasteboard } from '@kit.BasicServicesKit';
 import {
   adjustEditorIndent,
@@ -29,7 +30,7 @@ import type {
 } from '@yuyu/kit';
 import type { FileEditorIO } from '../state/HostFilesState';
 import { fileDrafts, rejectedFileWrite } from '../state/FileDrafts';
-import type { FileDraftSession } from '../state/FileDrafts';
+import type { FileDraftItem, FileDraftSession } from '../state/FileDrafts';
 import { hostFilesCopy } from '../yuyu/YuyuHostFilesText';
 import type { AppStore } from '../state/AppStore';
 import {
@@ -355,8 +356,9 @@ export struct FileEditorPage {
 
   private fileError(err: Error): string {
     if (this.access !== undefined && err.message === 'retrySave') return hostFilesCopy(this.language).hostRetrySave;
-    if (err.message === 'unconfirmed') return this.access === undefined ?
-      hostFilesCopy(this.language).hostUnconfirmed : hostFilesCopy(this.language).hostSaveUnconfirmed;
+    if (err.message === 'unconfirmed' || (err.message === 'offline' && this.saveUnconfirmed)) {
+      return hostFilesCopy(this.language).hostSaveUnconfirmed;
+    }
     if (err.message === 'version') return hostFilesCopy(this.language).hostVersion;
     if (err.message === 'readOnly') return hostFilesCopy(this.language).hostReadOnly;
     if (err.message === 'offline') return this.access === undefined ?
@@ -596,7 +598,7 @@ export struct FileEditorPage {
         .fontWeight(600)
         .fontColor(this.palette.ink)
         .width('100%');
-      Text(this.copy().saveChangesMessage)
+      Text(this.saveUnconfirmed ? hostFilesCopy(this.language).hostSaveUnconfirmed : this.copy().saveChangesMessage)
         .fontSize(13.5)
         .fontColor(this.palette.ink2)
         .width('100%');
@@ -789,6 +791,12 @@ export struct FileEditorPage {
 
       Divider().color(this.palette.lineSubtle);
 
+      if (this.saveUnconfirmed && !this.saving && this.errorText !== hostFilesCopy(this.language).hostSaveUnconfirmed) {
+        Text(hostFilesCopy(this.language).hostSaveUnconfirmed)
+          .fontSize(12.5).fontColor(this.palette.warning).width('100%')
+          .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+          .backgroundColor(this.palette.warningTint);
+      }
       if (this.errorText.length > 0) {
         Row({ space: 8 }) {
           YuyuIcon({ icon: 'alert-circle', iconSize: 14, tint: this.palette.danger });
@@ -907,6 +915,84 @@ export struct FileEditorPage {
   }
 }
 
+export async function confirmFileDrafts(context: UIContext, language: AppLanguage, palette: ThemePalette,
+  items: FileDraftItem[], review: () => void): Promise<boolean> {
+  const words = hostFilesCopy(language);
+  const warning = items.some((item: FileDraftItem): boolean => item.draft.saveUnconfirmed)
+    ? '\n\n' + words.hostSaveUnconfirmed : '';
+  try {
+    const answer = await context.getPromptAction().showDialog({
+      title: gitFilesCopy(language).unsavedChanges,
+      message: words.hostDraftWarning + warning + '\n\n' + items.map((item: FileDraftItem): string => item.path).join('\n'),
+      buttons: [
+        { text: words.hostReviewDrafts, color: palette.ink },
+        { text: words.hostDiscardDrafts, color: palette.dangerStrong },
+      ],
+    });
+    if (answer.index === 0) review();
+    return answer.index === 1;
+  } catch {
+    return false;
+  }
+}
+
+@Component
+export struct FileDraftReview {
+  @ObjectLink store: AppStore;
+  @Prop palette: ThemePalette;
+  @Prop language: AppLanguage = 'en';
+  items: FileDraftItem[] = [];
+  onClose?: () => void;
+  private owner: number = 0;
+
+  aboutToAppear(): void {
+    this.owner = this.store.fileDraftRevision;
+  }
+
+  private async copyDraft(text: string): Promise<void> {
+    if (this.owner !== this.store.fileDraftRevision) return;
+    try {
+      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
+      await pasteboard.getSystemPasteboard().setData(data);
+      this.store.showToast(hostFilesCopy(this.language).hostDraftCopied);
+    } catch {
+      this.store.showToast(hostFilesCopy(this.language).hostFailed);
+    }
+  }
+
+  build() {
+    Scroll() {
+      Column({ space: 12 }) {
+        if (this.owner === this.store.fileDraftRevision) {
+          Row({ space: 8 }) {
+            Text(hostFilesCopy(this.language).hostLocalDraft)
+              .fontSize(15).fontWeight(FontWeight.Medium).fontColor(this.palette.ink).layoutWeight(1);
+            if (this.onClose !== undefined) {
+              Button(this.language === 'zh-CN' ? '完成' : 'Done')
+                .fontColor(this.palette.control).backgroundColor(this.palette.subtle)
+                .onClick((): void => { this.onClose?.(); });
+            }
+          }.width('100%');
+          ForEach(this.items, (item: FileDraftItem) => {
+            Row({ space: 8 }) {
+              Text(item.path).fontSize(13).fontColor(this.palette.ink2).layoutWeight(1);
+              Button(hostFilesCopy(this.language).hostCopyDraft)
+                .fontSize(13).fontColor(this.palette.control).backgroundColor(this.palette.subtle)
+                .onClick((): void => { void this.copyDraft(item.draft.text); });
+            }.width('100%');
+            if (item.draft.saveUnconfirmed) {
+              Text(hostFilesCopy(this.language).hostSaveUnconfirmed)
+                .fontSize(13).fontColor(this.palette.warning).width('100%');
+            }
+            Text(item.draft.text).fontSize(14).fontFamily(MONO_FONT_FAMILY)
+              .fontColor(this.palette.ink).width('100%').copyOption(CopyOptions.LocalDevice);
+          }, (item: FileDraftItem): string => item.path);
+        }
+      }.width('100%').padding(16);
+    }.width('100%').height('100%');
+  }
+}
+
 // MARK: - Project File Preview Page with Bottom Liquid Glass Changes / Edit Capsule
 
 @Component
@@ -980,6 +1066,12 @@ export struct FilePreviewPage {
     } finally {
       this.loading = false;
     }
+  }
+
+  private localDrafts(): FileDraftItem[] {
+    const draft = this.draft?.snapshot();
+    if (draft === undefined || this.canEdit()) return [];
+    return [{ path: this.relativePath, draft }];
   }
 
   private fileText(): string {
@@ -1243,7 +1335,7 @@ export struct FilePreviewPage {
               .backgroundColor(this.palette.subtle);
             }
 
-            if (this.content?.kind === 'text') {
+            if (this.content?.kind === 'text' && this.localDrafts().length === 0) {
               Row() { YuyuIcon({ icon: 'copy', iconSize: 15, tint: this.palette.ink2 }); }
                 .width(32).height(32).borderRadius(16).backgroundColor(this.palette.subtle)
                 .justifyContent(FlexAlign.Center)
@@ -1256,7 +1348,21 @@ export struct FilePreviewPage {
 
           Divider().color(this.palette.lineSubtle);
 
-          if (this.loading) {
+          if (this.localDrafts().length > 0) {
+            Column({ space: 8 }) {
+              if (this.loading) {
+                TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 22 });
+              } else {
+                Text(this.errorText || this.readOnlyReason()).fontSize(13).fontColor(this.palette.ink2);
+                Button(this.zh() ? '重试' : 'Retry').height(36)
+                  .fontColor(this.palette.onFill).backgroundColor(this.palette.control)
+                  .onClick((): void => { void this.reload(); });
+              }
+              FileDraftReview({
+                store: this.store, palette: this.palette, language: this.language, items: this.localDrafts(),
+              }).layoutWeight(1);
+            }.layoutWeight(1).width('100%');
+          } else if (this.loading) {
             Column() { TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 22 }); }
               .layoutWeight(1).width('100%').justifyContent(FlexAlign.Center);
           } else if (this.errorText.length > 0) {
@@ -1359,7 +1465,7 @@ export struct FilePreviewPage {
         .height('100%');
 
         // Bottom-trailing Liquid Glass `Changes` / `Edit` floating capsule
-        if (!this.loading && this.content !== null && (this.hasUncommittedDiff() || this.canEdit())) {
+        if (!this.loading && this.content !== null && this.localDrafts().length === 0 && (this.hasUncommittedDiff() || this.canEdit())) {
           Row({ space: 2 }) {
             if (this.hasUncommittedDiff()) {
               Row({ space: 6 }) {

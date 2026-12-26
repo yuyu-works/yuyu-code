@@ -7,6 +7,7 @@ export interface HostFilesView {
   hidden: boolean;
   roots: HostFsRoot[];
   platform: HostFolderPlatform;
+  reviewPath?: string;
 }
 
 export interface FileDraft {
@@ -15,6 +16,19 @@ export interface FileDraft {
   savedText: string;
   version: string;
   saveUnconfirmed: boolean;
+}
+
+export interface FileDraftItem {
+  path: string;
+  draft: FileDraft;
+}
+
+export type ConfirmDrafts = (items: FileDraftItem[]) => Promise<boolean>;
+
+interface DraftChange {
+  items: FileDraftItem[];
+  current(): boolean;
+  finish(): void;
 }
 
 export interface FileDraftSession {
@@ -32,8 +46,10 @@ export class FileDraftScope {
   private selected: string = '';
   private generation: number = 0;
   readonly hostId: string;
+  readonly instance: string;
 
-  constructor(hostId: string) {
+  constructor(instance: string, hostId: string) {
+    this.instance = instance;
     this.hostId = hostId;
   }
 
@@ -43,6 +59,10 @@ export class FileDraftScope {
 
   get active(): FileDraft | undefined {
     return this.drafts.get(this.selected);
+  }
+
+  at(path: string): FileDraft | undefined {
+    return this.drafts.get(path);
   }
 
   detach(): void {
@@ -75,13 +95,31 @@ export class FileDraftScope {
     };
   }
 
-  invalidate(path: string): void {
+  // Consent covers exactly the drafts shown. Neither a delayed dialog nor a late
+  // receipt may discard text typed after the question was asked.
+  change(paths: string[]): DraftChange {
+    const generation = this.generation;
     const separator = this.view?.platform === 'windows' ? '\\' : '/';
-    const below = (key: string): boolean => key === path || key.startsWith(path + separator);
-    if (below(this.selected)) this.deselect();
-    this.drafts.forEach((_draft: FileDraft, key: string): void => {
-      if (below(key)) this.drafts.delete(key);
+    const affected = (key: string): boolean =>
+      paths.some((path: string): boolean => key === path || key.startsWith(path + separator));
+    const items: FileDraftItem[] = [];
+    this.drafts.forEach((draft: FileDraft, path: string): void => {
+      if (affected(path)) items.push({ path, draft });
     });
+    const unchanged = (): boolean => items.every((item: FileDraftItem): boolean =>
+      this.drafts.get(item.path) === item.draft);
+    const selected = this.selected;
+    const active = this.active;
+    return {
+      items,
+      current: (): boolean => this.generation === generation && unchanged() && this.active === active,
+      finish: (): void => {
+        if (affected(selected) && this.selected === selected && this.active === active) this.deselect();
+        items.forEach((item: FileDraftItem): void => {
+          if (this.drafts.get(item.path) === item.draft) this.drafts.delete(item.path);
+        });
+      },
+    };
   }
 
   clear(): void {
@@ -94,12 +132,24 @@ export class FileDraftScope {
 export class FileDrafts {
   private scopes: Map<string, FileDraftScope> = new Map();
 
+  private instance: string = '';
+  private account: string = '';
+
+  select(instance: string, account: string): boolean {
+    if (this.instance === instance && this.account === account) return false;
+    const switched = this.scopes.size > 0;
+    this.scopes.forEach((scope: FileDraftScope): void => scope.detach());
+    this.instance = instance;
+    this.account = account;
+    return switched;
+  }
+
   // A null project identifies absolute paths in the whole-computer browser.
   scope(hostId: string, projectPath: string | null = null): FileDraftScope {
-    const key = JSON.stringify([hostId, projectPath]);
+    const key = JSON.stringify([this.instance, this.account, hostId, projectPath]);
     let scope = this.scopes.get(key);
     if (scope === undefined) {
-      scope = new FileDraftScope(hostId);
+      scope = new FileDraftScope(this.instance, hostId);
       this.scopes.set(key, scope);
     }
     return scope;
@@ -107,7 +157,7 @@ export class FileDrafts {
 
   forgetHost(hostId: string): void {
     this.scopes.forEach((scope: FileDraftScope, key: string): void => {
-      if (scope.hostId !== hostId) return;
+      if (scope.instance !== this.instance || scope.hostId !== hostId) return;
       scope.clear();
       this.scopes.delete(key);
     });
@@ -115,11 +165,13 @@ export class FileDrafts {
 }
 
 interface DraftStore {
+  refreshFileDraftOwner?(): void;
   fileDrafts?: FileDrafts;
 }
 
 export function fileDrafts(store: DraftStore): FileDrafts {
   if (store.fileDrafts === undefined) store.fileDrafts = new FileDrafts();
+  store.refreshFileDraftOwner?.();
   return store.fileDrafts;
 }
 

@@ -11,20 +11,22 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 const path = '/home/sub/notes.txt';
 
 async function editFile() {
+  const copied = [];
   const parts = {
+    pasteboard: { createData: (_, text) => text, getSystemPasteboard: () => ({ setData: async text => copied.push(text) }) },
     ...kit, ...protocol, hostFilesCopy, HostFilesState, ...load('theme/GitFilesStrings.ets'),
     ...load('theme/HostAdminStrings.ets'), scaledFont: size => size, LazyForEach() {}, MONO_FONT_FAMILY: 'mono',
   };
-  const { FileEditorPage } = load('pages/FileEditorPage.ets', parts);
+  const { FileEditorPage, FileDraftReview, confirmFileDrafts } = load('pages/FileEditorPage.ets', parts);
   let editorProps;
   const { HostFilesPage } = load('pages/HostFilesPage.ets', {
-    ...parts, FileEditorPage: props => { editorProps = props; },
+    ...parts, FileDraftReview, confirmFileDrafts, FileEditorPage: props => { editorProps = props; },
   });
   let listener;
   let online = true;
   let generation = 1;
   const f = {
-    writes: [], reads: 0, listing: 'normal', conflict: false, rejectSend: false,
+    copied, writes: [], reads: 0, listing: 'normal', conflict: false, rejectSend: false,
     async connect(value) {
       online = value;
       generation++;
@@ -61,6 +63,7 @@ async function editFile() {
     }
     if (method === 'fs.read') {
       f.reads++;
+      if (f.denyRead) return error('forbidden');
       return reply({ kind: 'text', path: params.path, text: 'old', version: f.hostId === 'other' ? 'v9' : 'v1', editable: true });
     }
     if (method === 'fs.stat') return error('not_found');
@@ -224,7 +227,7 @@ for (const change of ['rename', 'delete']) {
     const first = f.editor();
     assert.equal(first.text, 'mine');
     await files.list('/home');
-    const apply = () => change === 'rename' ? files.name(files.entries[0], 'moved') :
+    const apply = () => change === 'rename' ? files.name(files.entries[0], 'moved', async () => true) :
       files.remove(files.entries[0], async () => true);
     await files.remove(files.entries[0], async () => false);
     await files.name(null, 'folder');
@@ -423,4 +426,62 @@ test('changing computers in the same browser replaces the mounted editor', async
   assert.equal(second.currentVersion, 'v9');
   await first.saveFile(false);
   assert.deepEqual(f.writes, []);
+});
+
+for (const method of ['name', 'remove']) {
+  test('whole-computer ' + method + ' needs explicit discard before changing a draft subtree', async () => {
+    const f = await editFile();
+    const files = f.page.files;
+    await files.list('/home');
+    const prompts = [];
+    const confirm = async (kind, target) => {
+      prompts.push([kind, target]);
+      return kind !== 'draft';
+    };
+    if (method === 'name') await files.name(files.entries[0], 'new', confirm);
+    else await files.remove(files.entries[0], confirm);
+    assert.ok(prompts.some(([kind]) => kind === 'draft'));
+    await files.list('/home/sub');
+    await f.page.edit(files.entries[0]);
+    assert.equal(f.editor().text, 'mine');
+  });
+}
+
+test('a failed whole-computer read keeps a copyable draft read-only across a rebuild', async () => {
+  const f = await editFile();
+  f.page.editing = false;
+  await f.page.files.list('/home');
+  await f.page.files.list('/home/sub');
+  f.denyRead = true;
+  await f.page.edit(f.page.files.entries[0]);
+  assert.match(textOn(f.page), /mine/);
+  assert.equal(f.page.editing, false);
+  await f.mount();
+  assert.equal(f.page.editing, false);
+  controls(f.page).find(b => b.label === '复制草稿').press();
+  assert.deepEqual(f.copied, ['mine']);
+  assert.deepEqual(f.writes, []);
+  controls(f.page).find(b => b.label === '完成').press();
+  f.denyRead = false;
+  await f.page.edit(f.page.files.entries[0]);
+  assert.equal(f.editor().text, 'mine');
+});
+
+test('the whole-computer rename sheet can show drafts before sending a change', async () => {
+  const f = await editFile();
+  f.page.editing = false;
+  await f.page.files.list('/home');
+  const dialogs = [];
+  f.page.getUIContext = () => ({ getPromptAction: () => ({
+    showDialog: async options => { dialogs.push(options); return { index: 0 }; },
+  }) });
+  f.page.openName(f.page.files.entries[0]);
+  f.page.draft = 'new';
+  controls(f.page).find(b => b.label === f.page.copy().rename).press();
+  await settle();
+  assert.equal(dialogs.length, 1);
+  assert.ok(dialogs[0].message.includes(path));
+  assert.match(textOn(f.page), /mine/);
+  controls(f.page).find(b => b.label === '复制草稿').press();
+  assert.deepEqual(f.copied, ['mine']);
 });
