@@ -11817,6 +11817,8 @@ export class AgentHost {
               signInId,
               deviceCode,
             }),
+          authorized: () =>
+            this.hub.send([ctx.portId], { type: 'agents.signInAuthorized', agentId, signInId }),
         }),
       'agents.cancelSignIn': ({ agentId, signInId }) => agents.cancelSignIn(agentId, signInId),
       'agents.submitCodexCallback': ({ agentId, signInId, callbackUrl }, ctx) =>
