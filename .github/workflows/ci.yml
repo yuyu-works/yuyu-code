@@ -4,8 +4,9 @@ name: CI
 # The small checks run first and say what the change needs; the rest then runs side by side, and
 # the last job, CI, is the check the rulesets require.
 # A pull request's caches stay with it, so it can only start from caches saved on its base branch.
-# A push to dev type-checks and lints to save them there; the tests save nothing and are skipped.
+# Pushes to dev warm the type-check and lint caches. Tests save nothing and are skipped.
 on:
+  workflow_dispatch:
   pull_request:
     branches: [dev, main]
   push:
@@ -15,8 +16,9 @@ permissions:
   contents: read
 
 # A newer push to dev waits instead of cancelling, or a busy day would never save dev's caches.
+# Keep manual runs out of the push queue so a push cannot replace a pending full run.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -25,10 +27,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
-      code: ${{ steps.changes.outputs.code }}
+      test: ${{ steps.changes.outputs.test }}
       lint: ${{ steps.changes.outputs.lint }}
       go: ${{ steps.changes.outputs.go }}
       relay: ${{ steps.changes.outputs.relay }}
+      go_tests: ${{ steps.changes.outputs.go == 'true' || steps.changes.outputs.relay == 'true' }}
       old_node: ${{ steps.changes.outputs.old_node }}
       plugin_kit: ${{ steps.changes.outputs.plugin_kit }}
       build: ${{ steps.changes.outputs.build }}
@@ -43,10 +46,26 @@ jobs:
           fetch-depth: 2
       - name: Classify changes against the first parent of the PR merge
         id: changes
+        env:
+          LIGHT_CHECKS_UNTIL: ${{ vars.LIGHT_CHECKS_UNTIL }}
         run: |
+          # Releases to main and manual runs always check everything merged into dev.
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] || [ "$GITHUB_BASE_REF" = main ]; then
+            for check in code lint test go relay old_node plugin_kit build startup gui; do
+              echo "$check=true" >> "$GITHUB_OUTPUT"
+            done
+            exit 0
+          fi
+
+          # Temporarily ease the queue on dev only, until the given Unix time.
+          light=false
+          if [[ "$GITHUB_BASE_REF" == dev || "$GITHUB_EVENT_NAME" == push ]] &&
+             [[ "$LIGHT_CHECKS_UNTIL" =~ ^[0-9]+$ ]] && [ "$LIGHT_CHECKS_UNTIL" -gt "$(date +%s)" ]; then
+            light=true
+          fi
           if [ "$GITHUB_EVENT_NAME" = push ]; then
             echo 'code=true' >> "$GITHUB_OUTPUT"
-            echo 'lint=true' >> "$GITHUB_OUTPUT"
+            if [ "$light" = false ]; then echo 'lint=true' >> "$GITHUB_OUTPUT"; fi
             exit 0
           fi
           changed=$(git -c core.quotePath=false diff --no-renames --name-only HEAD^1 HEAD)
@@ -59,22 +78,29 @@ jobs:
           if grep -q '^services/relay/' <<< "$changed"; then
             echo 'relay=true' >> "$GITHUB_OUTPUT"
           fi
-          if grep -qE '^(services/relay/|src/remote-host/|src/shared/remote/|tools/install/old-relay\.mjs$|\.github/workflows/ci\.yml$)' <<< "$changed"; then
-            echo 'old_node=true' >> "$GITHUB_OUTPUT"
-          fi
           build_config='^(electron\.vite\.config\.ts|vite\.[^/]*config\.mts|electron-builder[^/]*\.yml|package\.json|pnpm-lock\.yaml|tsconfig[^/]*\.json)$'
-          if [ "$GITHUB_BASE_REF" = main ] || grep -qE "$build_config" <<< "$changed"; then
+          if grep -qE "$build_config" <<< "$changed"; then
             echo 'build=true' >> "$GITHUB_OUTPUT"
           fi
           non_tests=$(sed -E '/\.(test\.(tsx?|mjs)|md)$/d' <<< "$changed")
           if grep -qE -e "$build_config" -e '^(src/(renderer|shared|preload)/|packages/|tools/build/|\.github/workflows/ci\.yml$)' <<< "$non_tests"; then
             echo 'startup=true' >> "$GITHUB_OUTPUT"
           fi
+          code=false
+          if grep -qE '\.(ts|tsx|mts|cts|js|mjs|cjs|json|yaml|yml)$' <<< "$changed"; then
+            code=true
+            echo 'code=true' >> "$GITHUB_OUTPUT"
+          fi
+          if [ "$light" = true ]; then exit 0; fi
+
+          if grep -qE '^(services/relay/|src/remote-host/|src/shared/remote/|tools/install/old-relay\.mjs$|\.github/workflows/ci\.yml$)' <<< "$changed"; then
+            echo 'old_node=true' >> "$GITHUB_OUTPUT"
+          fi
           if grep -qE '^(src/(renderer|main|preload)/|tools/gui-smoke/|\.github/workflows/ci\.yml$)' <<< "$changed"; then
             echo 'gui=true' >> "$GITHUB_OUTPUT"
           fi
-          if grep -qE '\.(ts|tsx|mts|cts|js|mjs|cjs|json|yaml|yml)$' <<< "$changed"; then
-            echo 'code=true' >> "$GITHUB_OUTPUT"
+          if [ "$code" = true ]; then
+            echo 'test=true' >> "$GITHUB_OUTPUT"
             echo 'lint=true' >> "$GITHUB_OUTPUT"
           elif grep -qE '\.(css|html|svg|md)$' <<< "$changed"; then
             echo 'lint=true' >> "$GITHUB_OUTPUT"
@@ -133,10 +159,13 @@ jobs:
           key: tsbuildinfo-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'tsconfig*.json', 'src/shared/tsconfig.json', 'packages/plugin-api/tsconfig.json') }}-${{ github.sha }}
           restore-keys: |
             tsbuildinfo-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'tsconfig*.json', 'src/shared/tsconfig.json', 'packages/plugin-api/tsconfig.json') }}-
-      # Every project `pnpm typecheck` covers, at the same time. With --no-bail pnpm exits 0 even
-      # when one of them fails.
+      # Run node on its own first, then run the remaining type checks in parallel as before.
       - name: Type-check
-        run: pnpm run '/^typecheck:(?!fast)/'
+        run: |
+          status=0
+          NODE_OPTIONS=--max-old-space-size=12288 pnpm run typecheck:node || status=1
+          pnpm run '/^typecheck:(?!fast|node$)/' || status=1
+          exit "$status"
         env:
           NODE_OPTIONS: --max-old-space-size=8192
       - name: Exercise the offline plugin kit outside the checkout
@@ -206,7 +235,7 @@ jobs:
   test:
     name: Test (${{ matrix.shard }}/2)
     needs: quick
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.quick.outputs.code == 'true' }}
+    if: ${{ !cancelled() && needs.quick.outputs.test == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -241,7 +270,7 @@ jobs:
   go:
     name: Go
     needs: quick
-    if: ${{ !cancelled() && (needs.quick.outputs.go == 'true' || needs.quick.outputs.relay == 'true') }}
+    if: ${{ !cancelled() && needs.quick.outputs.go_tests == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -270,7 +299,7 @@ jobs:
   old-node:
     name: Old relay node (0.2.2)
     needs: quick
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.quick.outputs.old_node == 'true' }}
+    if: ${{ !cancelled() && needs.quick.outputs.old_node == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -299,7 +328,7 @@ jobs:
   gui-smoke:
     name: GUI smoke
     needs: quick
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.quick.outputs.gui == 'true' }}
+    if: ${{ !cancelled() && needs.quick.outputs.gui == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -349,10 +378,9 @@ jobs:
   # Run this required check even if other jobs fail or are skipped. Cancelling the workflow
   # marks this check as cancelled, which still blocks merging. With always(), it would stay
   # queued after cancellation and delay the next run for the same PR.
-  # A pull request from dev into main shares its commit with the push to dev, which
-  # runs no tests, so the push reports under another name and cannot stand in for it.
+  # A release PR can share its commit with a push or manual run. Only the PR may report CI.
   check:
-    name: ${{ github.event_name == 'pull_request' && 'CI' || 'CI (push)' }}
+    name: ${{ github.event_name == 'pull_request' && 'CI' || github.event_name == 'push' && 'CI (push)' || 'CI (manual)' }}
     needs: [quick, typecheck, lint, test, go, old-node]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
@@ -368,15 +396,15 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: |
-          jq -r --arg event "$GITHUB_EVENT_NAME" '
+          jq -r '
             .quick.outputs as $o
             | {
                 quick: true,
                 typecheck: ($o.typecheck == "true"),
                 lint: ($o.lint == "true"),
-                test: ($o.code == "true" and $event == "pull_request"),
-                go: ($o.go == "true" or $o.relay == "true"),
-                "old-node": ($o.old_node == "true" and $event == "pull_request")
+                test: ($o.test == "true"),
+                go: ($o.go_tests == "true"),
+                "old-node": ($o.old_node == "true")
               } as $needed
             | ($needed + . | keys[]) as $job
             | (.[$job].result // "missing") as $result
@@ -401,9 +429,13 @@ jobs:
           # The last job only repeats what the others say.
           list() { jq -r "select(.name | startswith(\"CI\") | not) | $1" <<< "$jobs"; }
           # GitHub cancels a job that got no machine in about 15 minutes. It has no steps then.
+          # shellcheck disable=SC2016 # Literal Markdown backticks.
           no_machine="$(list 'select((.conclusion == "cancelled" or .conclusion == "failure") and (.steps | length) == 0) | "- `\(.name)`"')"
+          # shellcheck disable=SC2016 # Literal Markdown backticks.
           stopped="$(list 'select(.conclusion == "cancelled" and (.steps | length) > 0) | "- `\(.name)`"')"
+          # shellcheck disable=SC2016 # Literal Markdown backticks.
           failed_steps="$(list '.name as $job | .steps[] | select(.conclusion == "failure") | "- `\($job)` / `\(.name)`"')"
+          # shellcheck disable=SC2016 # Literal Markdown backticks.
           failed_tests="$(
             gh run view "$RUN_ID" --repo "$GH_REPO" --attempt 1 --log-failed 2>/dev/null \
               | perl -pe 's/\e\[[0-9;]*m//g; s/\^\[\[[0-9;]*m//g' \

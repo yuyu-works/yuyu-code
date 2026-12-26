@@ -1,5 +1,6 @@
 // Reactive root application store coordinating hosts, sessions, threads, pairing, and preferences.
 
+import { yuyuPluginUpdateOnComputer } from '../yuyu/YuyuMarketText';
 import {
   activeSshServers,
   AGENT_INBOX_DEFAULT_LATER_MS,
@@ -249,6 +250,7 @@ import {
   IdleReleaseState,
   ImportableSessions,
   InstalledYuyuPlugin,
+  pluginUpdateNeedsComputer,
   isOwnRelayDiscoveredHost,
   keepDeviceLocalState,
   KnownHostRef,
@@ -537,7 +539,7 @@ import {
 import type { AttachmentSource } from './AttachmentPicker';
 import type {
   AgentStartOptions, ArtifactContent, ArtifactFile, PublishedArtifactMark, AttachmentRecord,
-  ConversationSearch, FileSearchResult, GitChangedFile, GitFileDiffResult, GitPullRequestDetail, HostFileContent,
+  ConversationSearch, FileSearchResult, GitChangedFile, GitFileDiffResult, HostFileContent,
   HostFileList, HostFolderListing, HostMobileDevice, HostTerminalInfo, HostWireEvent, LiveAgent, LiveAgentStatus, LiveProject, LiveSessionRequest, TaskWorktreeRemoved,
   LiveSessions, LiveSessionUpdate, ModelRequestsOverviewData, ModelRequestsPageData, PluginMentionSearchResult, PluginRefSource,
   ProjectUpdatePatch, RewoundContentResult, SearchRoutine, SessionFindResult, TaskOutputResult, TaskUpdatePatch,
@@ -587,6 +589,7 @@ import {
   parseGitRepoStatus,
   parseGitToolsInfo,
 } from './GitFilesProtocol';
+import { GitHubReferenceWatch } from './GitHubReferences';
 import {
   buildArtifactCloseFrameParams,
   buildArtifactCommentParams,
@@ -918,6 +921,17 @@ interface PendingSessionShow {
   delay: number;
 }
 
+interface GitWatchConnection {
+  link: LiveHost;
+  generation: number;
+}
+
+interface GitPanelWatch {
+  // Zero keeps an unconfirmed unwatch until the link resumes or is replaced.
+  count: number;
+  pendingId?: number;
+}
+
 interface SwarmFollower {
   sessionId: string;
   coordinator: string | null;
@@ -1160,6 +1174,7 @@ export class AppStore implements BotGrantLabelStore {
   private legacyBotAvatarHosts: Map<string, string> = new Map();
   private botScreensByHost: Map<string, BotScreens> = new Map();
   private deviceListWatchersByHost: Map<string, MobileDeviceListWatcher> = new Map();
+  private gitHubWatches: Map<string, GitHubReferenceWatch> = new Map();
   artifacts: ArtifactSummary[] = [];
   deletedArtifacts: ArtifactSummary[] = [];
   artifactLoading: string[] = [];
@@ -1184,7 +1199,8 @@ export class AppStore implements BotGrantLabelStore {
   sessionTerminalsByHost: Record<string, HostTerminalInfo[]> = {};
   sessionDevicesByHost: Record<string, HostMobileDevice[]> = {};
   workflowSuggestionsBySession: Record<string, WorkflowSuggestionItem[]> = {};
-  private gitPanelWatches: Map<string, number> = new Map();
+  private gitPanelWatches: Map<string, GitPanelWatch> = new Map();
+  private gitWatchConnections: Map<string, GitWatchConnection> = new Map();
   private hostEventListeners: Set<HostEventListener> = new Set();
   private agentSignInLinkListeners: Set<AgentSignInLinkListener> = new Set();
   private mediaAvailability: MediaAvailabilityCache | null = null;
@@ -1850,10 +1866,13 @@ export class AppStore implements BotGrantLabelStore {
     }
   }
 
-  async requestHost(hostId: string, method: string, params: Object | null = null): Promise<Object | null> {
+  async requestHost(hostId: string, method: string, params: Object | null = null,
+    onStart?: (cancel: () => void) => void): Promise<Object | null> {
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) throw new Error('offline');
-    const update = await client.call(client.wire.request(method, params));
+    const request = client.wire.request(method, params);
+    onStart?.((): void => client.cancelRequest(request.id));
+    const update = await client.call(request);
     return update.result as Object | null;
   }
 
@@ -4802,6 +4821,17 @@ export class AppStore implements BotGrantLabelStore {
     }
   }
 
+  gitHubReferenceWatch(hostId: string): GitHubReferenceWatch {
+    const existing = this.gitHubWatches.get(hostId);
+    if (existing) return existing;
+    const watch = new GitHubReferenceWatch((method: string, params: Object,
+      onStart?: (cancel: () => void) => void): Promise<Object | null> =>
+      this.requestHost(hostId, method, params, onStart));
+    if (!this.hostOnline(hostId)) watch.disconnected();
+    this.gitHubWatches.set(hostId, watch);
+    return watch;
+  }
+
   private deviceListWatcherFor(hostId: string): MobileDeviceListWatcher {
     const existing = this.deviceListWatchersByHost.get(hostId);
     if (existing !== undefined) return existing;
@@ -7185,6 +7215,9 @@ export class AppStore implements BotGrantLabelStore {
   private async sendPermissionChoice(
     sessionId: string, requestId: string, optionId: string, note?: string, check?: AnswerCheck,
   ): Promise<PermissionResolveResult> {
+    if (this.isAppLocked()) {
+      return { status: 'failed', error: yuyuSecurityText(this.effectiveAppLanguage()).unlockFirst, verificationFailed: true };
+    }
     const sessionAllow = optionId === KETTU_ALLOW_SESSION_OPTION_ID;
     const verifyFull = sessionAllow && securityLock.snapshot().confirmFullAccess;
     if (verifyFull || notificationController.snapshot().prefs.requireAuthBeforeAllow) {
@@ -8759,6 +8792,7 @@ export class AppStore implements BotGrantLabelStore {
     action: 'send' | 'now' | 'deny' = 'send',
     refs: ContentRefItem[] = [],
     fromDraft: boolean = false,
+    compactBeforeSend: boolean = false,
   ): Promise<boolean> {
     const box = this.attachmentDrafts.get(sessionId);
     if (box?.ready === false) return false;
@@ -8770,6 +8804,7 @@ export class AppStore implements BotGrantLabelStore {
       refs,
       action,
       fromDraft,
+      compactBeforeSend,
       onTaken: (): void => {
         tiles = box?.take() ?? [];
         if (refs.length > 0) this.setDraftRefs(sessionId, []);
@@ -9377,11 +9412,20 @@ export class AppStore implements BotGrantLabelStore {
     this.notifyReadAheadUpdate();
   }
 
+  // Window changes can reach the store before the page observes the new snapshot.
+  private isAppLocked(): boolean {
+    return this.desktopLocked || securityLock.isLocked;
+  }
+
   setDesktopLocked(locked: boolean): void {
     if (this.desktopLocked === locked) return;
     this.desktopLocked = locked;
     for (const link of this.connections.values()) link.setDesktopLocked(locked);
     if (!locked) this.notifyHostAvailabilityChanged('');
+  }
+
+  get inForeground(): boolean {
+    return this.foreground;
   }
 
   setForeground(foreground: boolean): void {
@@ -9516,6 +9560,8 @@ export class AppStore implements BotGrantLabelStore {
     this.remoteAccessRevision++;
     this.hostDeviceIds.clear();
     this.gitPanelWatches.clear();
+    this.gitWatchConnections.clear();
+    this.gitHubWatches.clear();
     this.swarmFollowers.clear();
     this.panelReads.clear();
     for (const link of this.connections.values()) { link.disconnect(); }
@@ -10025,6 +10071,15 @@ export class AppStore implements BotGrantLabelStore {
     }
     if (update.allAgents !== undefined) {
       this.allAgentsByHost = recordSet(this.allAgentsByHost, hostId, update.allAgents);
+    } else if (update.agentChanged !== undefined) {
+      const changed = update.agentChanged;
+      const current = this.allAgentsByHost[hostId] ?? [];
+      const index = current.findIndex((agent: LiveAgentStatus) => agent.id === changed.id);
+      if (index >= 0) {
+        const next = current.slice();
+        next[index] = changed;
+        this.allAgentsByHost = recordSet(this.allAgentsByHost, hostId, next);
+      }
     }
     if (update.richAgents !== undefined) {
       this.hostRichAgentsByHost = recordSet(this.hostRichAgentsByHost, hostId, update.richAgents);
@@ -10380,6 +10435,7 @@ export class AppStore implements BotGrantLabelStore {
   }
 
   private closeClient(hostId: string): void {
+    this.disconnectGitWatches(hostId, true);
     this.stopReadAhead(hostId);
     this.hostSummariesByHost.delete(hostId);
     this.deletedSessionsByHost.delete(hostId);
@@ -11005,18 +11061,56 @@ export class AppStore implements BotGrantLabelStore {
     }
   }
 
+  // HostLink replays unread requests on resume. These watches are rebuilt from the current pages.
+  private disconnectGitWatches(hostId: string, closed: boolean = false): void {
+    this.gitWatchConnections.delete(hostId);
+    this.gitHubWatches.get(hostId)?.disconnected();
+    const prefix = hostId + '\n';
+    this.gitPanelWatches.forEach((watch: GitPanelWatch, key: string): void => {
+      if (!key.startsWith(prefix)) return;
+      this.cancelPanelRequest(hostId, watch);
+      if (closed && watch.count === 0) this.gitPanelWatches.delete(key);
+    });
+  }
+
+  private cancelPanelRequest(hostId: string, watch: GitPanelWatch): void {
+    if (watch.pendingId === undefined) return;
+    this.clients.get(hostId)?.cancelRequest(watch.pendingId);
+    watch.pendingId = undefined;
+  }
+
   async watchPanelGit(hostId: string, folder: string): Promise<GitPanelStatus | undefined> {
     if (hostId.length === 0 || folder.length === 0) return undefined;
     const key = hostId + '\n' + folder;
-    this.gitPanelWatches.set(key, (this.gitPanelWatches.get(key) ?? 0) + 1);
+    const existing = this.gitPanelWatches.get(key);
+    if (existing && existing.count > 0) {
+      existing.count++;
+      return this.gitStatusByKey[key];
+    }
+    if (existing) this.cancelPanelRequest(hostId, existing);
+    const watch: GitPanelWatch = { count: 1 };
+    this.gitPanelWatches.set(key, watch);
+    return this.refreshPanelGit(hostId, folder, watch);
+  }
+
+  private async refreshPanelGit(hostId: string, folder: string, watch: GitPanelWatch): Promise<GitPanelStatus | undefined> {
+    this.cancelPanelRequest(hostId, watch);
+    const key = hostId + '\n' + folder;
+    const previous = this.gitStatusByKey[key];
+    if (previous?.github !== undefined) {
+      // Keep the header stable while the new read verifies the remote for bare issue numbers.
+      const status: GitPanelStatus = {
+        projectPath: previous.projectPath, hasRepo: previous.hasRepo, branch: previous.branch,
+        headOid: previous.headOid, changeCount: previous.changeCount, changes: previous.changes,
+      };
+      this.gitStatusByKey = recordSet(this.gitStatusByKey, key, status);
+    }
     const client = this.clients.get(hostId);
-    if (!client || !this.hostOnline(hostId)) return this.gitStatusByKey[key];
+    if (!client || !this.hostOnline(hostId)) return undefined;
+    const request = client.wire.gitStatus(folder, 'panel');
+    watch.pendingId = request.id;
     try {
-      const update = await client.call(client.wire.gitStatus(folder, 'panel'));
-      if (update.gitStatus !== undefined) {
-        this.gitStatusByKey = recordSet(this.gitStatusByKey, key, update.gitStatus);
-        return update.gitStatus;
-      }
+      await client.call(request);
     } catch { /* Folder may not be a git repository or host is older. */ }
     return this.gitStatusByKey[key];
   }
@@ -11024,16 +11118,23 @@ export class AppStore implements BotGrantLabelStore {
   unwatchPanelGit(hostId: string, folder: string): void {
     if (hostId.length === 0 || folder.length === 0) return;
     const key = hostId + '\n' + folder;
-    const count = (this.gitPanelWatches.get(key) ?? 0) - 1;
-    if (count > 0) {
-      this.gitPanelWatches.set(key, count);
-      return;
-    }
-    this.gitPanelWatches.delete(key);
+    const watch = this.gitPanelWatches.get(key);
+    if (!watch || watch.count === 0 || --watch.count > 0) return;
+    this.cancelPanelRequest(hostId, watch);
+    if (!this.clients.has(hostId)) this.gitPanelWatches.delete(key);
+    else void this.sendPanelUnwatch(hostId, folder, watch);
+  }
+
+  private async sendPanelUnwatch(hostId: string, folder: string, watch: GitPanelWatch): Promise<void> {
     const client = this.clients.get(hostId);
-    if (client && this.hostOnline(hostId)) {
-      void client.call(client.wire.gitUnwatch(folder, 'panel')).catch((): void => {});
-    }
+    if (!client || !this.hostOnline(hostId)) return;
+    const key = hostId + '\n' + folder;
+    const request = client.wire.gitUnwatch(folder, 'panel');
+    watch.pendingId = request.id;
+    try {
+      await client.call(request);
+      if (this.gitPanelWatches.get(key) === watch) this.gitPanelWatches.delete(key);
+    } catch { /* A resumed link may still be watching this folder. */ }
   }
 
   async gitChanges(hostId: string, folder: string): Promise<GitChangedFile[]> {
@@ -11054,14 +11155,6 @@ export class AppStore implements BotGrantLabelStore {
     const diff = (await client.call(client.wire.fileDiff(folder, path, oldPath, ref))).gitFileDiff;
     if (!diff) throw new Error('Missing diff');
     return diff;
-  }
-
-  async fetchPullRequest(hostId: string, url: string): Promise<GitPullRequestDetail> {
-    const client = this.clients.get(hostId);
-    if (!client || !this.hostOnline(hostId)) throw new Error('Host is offline');
-    const pr = (await client.call(client.wire.pullRequest(url))).pullRequestDetail;
-    if (!pr) throw new Error('Missing pull request');
-    return pr;
   }
 
   async listProjectFiles(hostId: string, folder: string): Promise<HostFileList> {
@@ -11484,6 +11577,7 @@ export class AppStore implements BotGrantLabelStore {
   }
 
   async answerPairingRequest(cardKey: string, add: boolean, deviceName: string): Promise<PairingAnswerOutcome> {
+    if (this.isAppLocked()) return { settled: false, counted: false, allGone: false, failedHostIds: [] };
     const outcome = await this.pairingQueue.answer(
       cardKey,
       add,
@@ -12309,6 +12403,7 @@ export class AppStore implements BotGrantLabelStore {
       onState: (signal: HostSignal, reason?: string): void => {
         if (this.connections.get(id) !== link || signal === 'connected') return;
         this.clients.get(id)?.setConnected(false);
+        this.disconnectGitWatches(id);
         if (reason === 'removed' || reason === 'rejected') {
           this.stopReadAhead(id);
           this.hostSummariesByHost.delete(id);
@@ -12401,6 +12496,16 @@ export class AppStore implements BotGrantLabelStore {
   private connected(host: PairedHost, resumed: boolean, deviceId: string): void {
     const client = this.clients.get(host.id);
     if (client === undefined) return;
+    // Metadata updates repeat this callback. A route change can skip the disconnect callback,
+    // so cancel old watches before anything on the new connection can flush the queue.
+    const liveLink = this.connections.get(host.id);
+    const nextConnGen = liveLink?.connectionGeneration ?? 0;
+    const previous = this.gitWatchConnections.get(host.id);
+    const restoreGit = !previous || previous.link !== liveLink || previous.generation !== nextConnGen;
+    if (restoreGit) {
+      this.disconnectGitWatches(host.id);
+      if (liveLink) this.gitWatchConnections.set(host.id, { link: liveLink, generation: nextConnGen });
+    }
     const wasOnline = this.hostOnline(host.id);
     const cachedLegacyVersion = this.legacyBotAvatarHosts.get(host.id);
     if (!resumed || (cachedLegacyVersion !== undefined && cachedLegacyVersion !== (host.version ?? '').trim())) {
@@ -12409,7 +12514,6 @@ export class AppStore implements BotGrantLabelStore {
     // The link still has the name from when it was dialed; it stores this same object next.
     host.localName = this.savedHosts.get(host.id)?.localName;
     this.savedHosts.set(host.id, host);
-    const liveLink = this.connections.get(host.id);
     if (liveLink !== undefined) {
       this.personalAgentSupportedByHost = recordSet(
         this.personalAgentSupportedByHost,
@@ -12433,7 +12537,19 @@ export class AppStore implements BotGrantLabelStore {
       ahead?.connected();
     }
     this.showHost(host, 'connected');
-    const nextConnGen = this.connections.get(host.id)?.connectionGeneration ?? 0;
+    if (restoreGit) {
+      const prefix = host.id + '\n';
+      this.gitPanelWatches.forEach((watch: GitPanelWatch, key: string): void => {
+        if (!key.startsWith(prefix)) return;
+        const folder = key.substring(prefix.length);
+        if (watch.count > 0) void this.refreshPanelGit(host.id, folder, watch);
+        else if (resumed) void this.sendPanelUnwatch(host.id, folder, watch);
+        else this.gitPanelWatches.delete(key);
+      });
+      const references = this.gitHubWatches.get(host.id);
+      if (resumed) references?.resumed();
+      else references?.reconnected();
+    }
     if (this.hostConnectionGenByHost.get(host.id) !== nextConnGen) {
       this.hostConnectionGenByHost.set(host.id, nextConnGen);
       this.notifyHostConnectionChanged(host.id);
@@ -12677,6 +12793,7 @@ export class AppStore implements BotGrantLabelStore {
 
   /** Removes the unreadable records there is a copy of, and nothing else. Returns why it did not work, or null. */
   async removeUnreadableHosts(): Promise<string | null> {
+    if (this.isAppLocked()) return yuyuSecurityText(this.effectiveAppLanguage()).unlockFirst;
     for (const id of this.removableHostIds.slice()) {
       // Paired again meanwhile, so the record is a good one now.
       if (this.savedHosts.has(id)) { continue; }
@@ -12719,6 +12836,7 @@ export class AppStore implements BotGrantLabelStore {
       this.deviceCache?.pictures?.of(id),
       (): void => this.notifyReadAheadUpdate(),
     );
+    client.isAppLocked = (): boolean => this.isAppLocked();
     this.clients.set(id, client);
     this.stopReadAhead(id);
     this.ensureReadAhead(id, client);
@@ -12752,6 +12870,7 @@ export class AppStore implements BotGrantLabelStore {
   }
 
   answerDaemonAdd(decisionId: number, approved: boolean): void {
+    if (approved && this.isAppLocked()) return;
     if (decisionId !== this.daemonDecisionId || this.daemonDecision === null) return;
     const decide = this.daemonDecision;
     this.daemonDecision = null;
@@ -12771,7 +12890,7 @@ export class AppStore implements BotGrantLabelStore {
     let started = Date.now();
     const current = (): boolean => {
       const elapsed = Date.now() - started;
-      return elapsed >= 0 && elapsed < 60000 && this.foreground && this.pendingPair === link &&
+      return elapsed >= 0 && elapsed < 60000 && this.foreground && !this.isAppLocked() && this.pendingPair === link &&
         this.pairing.active && link.pairingDaemon === info && this.savedHosts.get(id) === host && !this.connections.has(id) &&
         host.id === id && host.hostKey === key && key === id && !host.account &&
         host.relayPreference !== 'own' && !host.lastRelayOwn && !this.resolveHostRelayIsOwn(host, host.lastRelay) &&
@@ -12896,6 +13015,7 @@ export class AppStore implements BotGrantLabelStore {
   }
 
   confirmPairing(): void {
+    if (this.isAppLocked()) return;
     if (this.pairing.kind === 'account') {
       void this.pendingAccountPair?.confirm(true);
       return;
@@ -12905,6 +13025,7 @@ export class AppStore implements BotGrantLabelStore {
   }
 
   async removeHost(hostId: string): Promise<void> {
+    if (this.isAppLocked()) return;
     try { await LiveHost.forgetHost(hostId); } catch {
       this.hostStorageError = true;
       return;
@@ -13048,6 +13169,7 @@ export class AppStore implements BotGrantLabelStore {
     this.botMemoryProposalsByKey = recordDropPrefix(this.botMemoryProposalsByKey, hostId + '/');
     this.botScreensByHost.delete(hostId);
     this.deviceListWatchersByHost.delete(hostId);
+    this.gitHubWatches.delete(hostId);
     this.hostDetailsByHost = recordDropKey(this.hostDetailsByHost, hostId);
     this.hostSettingsByHost = recordDropKey(this.hostSettingsByHost, hostId);
     this.hostForwardsByHost = recordDropKey(this.hostForwardsByHost, hostId);
@@ -13217,6 +13339,7 @@ export class AppStore implements BotGrantLabelStore {
         undefined,
         (slow: boolean): void => this.setHostSlow(host.id, slow),
       );
+      client.isAppLocked = (): boolean => this.isAppLocked();
       this.clients.set(host.id, client);
       this.connected(host, false, 'demo-harmony-phone');
     }
@@ -13229,6 +13352,7 @@ export class AppStore implements BotGrantLabelStore {
       this.savedHosts.delete(id);
       this.demoResponders.delete(id);
       this.deviceListWatchersByHost.delete(id);
+      this.gitHubWatches.delete(id);
     }
     this.demoHosts.clear();
     this.hosts = [];
@@ -13855,6 +13979,10 @@ export class AppStore implements BotGrantLabelStore {
 
   async applyHostPluginUpdate(hostId: string, pluginId: string): Promise<void> {
     const client = this.requireHostClient(hostId);
+    const plugin = this.hostPlugins(hostId).find((item: InstalledYuyuPlugin): boolean => item.id === pluginId);
+    if (plugin !== undefined && pluginUpdateNeedsComputer(plugin)) {
+      throw new Error(yuyuPluginUpdateOnComputer(this.effectiveAppLanguage()));
+    }
     await client.call(client.wire.applyPluginUpdate(pluginId));
     await this.refreshHostPlugins(hostId).catch((): void => {});
   }

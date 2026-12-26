@@ -1,5 +1,6 @@
 // Core domain models mirroring Kettu for iOS (Hosts, Sessions, Threads, Approvals, Questions, Diffs, Usage, Bots).
 
+import type { GitHubRepoSlug } from './GitFilesModels';
 import type { SessionComputerUseState } from './ComputerUseState';
 import type { EmptyReply } from './EmptyReply';
 import type { HostSignal } from '../protocol/HostLink';
@@ -355,6 +356,7 @@ export interface GitPanelChanges {
 }
 
 export interface GitPanelStatus {
+  github?: GitHubRepoSlug;
   projectPath: string;
   hasRepo: boolean;
   branch?: string;
