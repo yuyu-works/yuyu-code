@@ -307,7 +307,7 @@ export function panelSubSessionsDisplay(
       waiting,
       running,
       total,
-      text: language === 'zh-CN' ? `${waiting} 个等你处理` : `${waiting} needs you`,
+      text: language === 'zh-CN' ? `${waiting} 个等你处理` : waiting === 1 ? '1 needs you' : `${waiting} need you`,
     };
   }
   if (running > 0) {

@@ -110,7 +110,9 @@ test('Settings, AppStore, AppearancePrefs, EntryAbility, and Index wire device n
   assert.match(settings, /struct SettingsCardRow/);
   assert.doesNotMatch(settings, /private ItemRow\(/);
   assert.doesNotMatch(settings, /private CardRow\(/);
-  assert.match(settings, /this\.store\.setChosenDeviceName\(this\.deviceNameDraft\)/);
+  assert.match(settings, /DeviceNameDialog\(\{/);
+  assert.match(read('ets/yuyu/parity/YuyuYouRoute.ets'), /DeviceNameDialog\(\{/);
+  assert.match(read('ets/components/DeviceNameDialog.ets'), /this\.store\.setChosenDeviceName\(this\.deviceNameDraft\)/);
 
   const ability = read('ets/entryability/EntryAbility.ets');
   assert.match(ability, /appUpdateStore\.initialize\(\)/);
