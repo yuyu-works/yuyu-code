@@ -44,7 +44,10 @@ async function overview({ isAsking = true, before = () => {}, ...props } = {}) {
     'components/RequestCardParts.ets', 'components/OverviewReviewTypes.ets', 'components/TeamOverviewParts.ets',
     'components/OverviewResolvedView.ets', 'pages/OverviewPage.ets',
   ]) pages.load(path);
-  const page = pages.open('OverviewPage', { onOpenTeam: (id) => pages.did.push(`open ${id}`), ...props });
+  const page = pages.open('OverviewPage', {
+    onOpenTeam: (...args) => pages.did.push(['open', ...args].join(' ')),
+    onOpenWaiting: (...args) => pages.did.push(['let in', ...args].join(' ')), ...props,
+  });
   return {
     ...team, own, theirs, store, seen, page, says: () => look(pages, page).replace(/\s+/g, ' '),
     /** Picks from the menu in the title bar. */
@@ -61,7 +64,7 @@ const inOrder = (text, ...parts) => {
 };
 
 test('devices that wait stand over everything else, and count with it', async () => {
-  const { page, seen, says, world, pages } = await overview();
+  const { page, seen, says, world, pages, own, theirs } = await overview();
   const text = says();
   has(text, '5 项待评审', '待评审 5 全景 已处理', '全部 5 团队 2 授权 2 方案与计划 1');
   inOrder(text, '团队 2 phone 设备 2 分钟 核准唐棠的手机 支付组 · 核对 3 组数字 chevron-right',
@@ -70,7 +73,7 @@ test('devices that wait stand over everything else, and count with it', async ()
   assert.equal(all(page, 'AccountAvatar').length, 1);
   press(page, THEIRS);
   press(page, OWN);
-  assert.deepEqual(pages.did, [`open ${world.teamId}`, `open ${world.teamId}`]);
+  assert.deepEqual(pages.did, [theirs, own].map(({ requestId }) => `let in ${world.teamId} ${requestId}`));
   // They are counted with what holds somebody up.
   press(page, '全景');
   says();
@@ -121,11 +124,11 @@ test('a batch of commands has no devices in it', async () => {
 });
 
 test('beside the open item a device does not take its place', async () => {
-  const { page, says, pages, world } = await overview({ isWide: true });
+  const { page, says, pages, world, own } = await overview({ isWide: true });
   says();
   const { selectedKey } = page;
   press(page, OWN);
-  assert.deepEqual([page.selectedKey, pages.did], [selectedKey, [`open ${world.teamId}`]]);
+  assert.deepEqual([page.selectedKey, pages.did], [selectedKey, [`let in ${world.teamId} ${own.requestId}`]]);
 });
 
 test('where only devices wait, nothing beside them says that all is done', async () => {

@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { inspect } from 'node:util';
 import {
   encodeBase64, encodeHex, extendTeamRecord, emptyTeamRecord, TeamSecret, teamScopeKeys, TeamStore, TeamStoreError,
+  wipeTeamKeys,
 } from '../main/ets/index.ts';
 import { MemoryFiles, MemorySafe } from './team-files.mjs';
 import { newDevice, paymentsTeam } from './team-world.mjs';
@@ -32,13 +33,20 @@ async function savedPhone({ files = new MemoryFiles(), safe = new MemorySafe(), 
   project.seen.set(randomUUID(), { version: 4, team: own.head, project: settlement.state.head });
   project.fault = 'chain_conflict';
   project.faultAt = 1_764_727_200;
+  const [secret, inviterId] = [new Uint8Array(16).fill(7), world.owner.id];
+  saved.keys.invite = {
+    id: randomUUID(), secret: new TeamSecret(secret), anchor: own.head, preview: null, inviterId, inviterName: '林晓',
+    teamName: '支付组', isOpen: false, expiresAt: Date.UTC(2026, 11, 25), isTaken: true,
+  };
   saved.rows.deviceId = device.id;
   saved.rows.missedAt = 1_764_727_300_000;
   saved.rows.scopes.set('', record.rows).set(settlement.project, settlement.rows);
   await store.writeRows(teamId, saved.rows);
   await store.writeKeys(teamId, saved.keys);
   await store.writeContent(teamId, saved.keys, '{"name":"支付组"}');
-  const secrets = [device.seed, device.secret, world.team.keys.get(1), settlement.keys.get(1), saved.keys.content.bytes()];
+  const secrets = [
+    device.seed, device.secret, world.team.keys.get(1), settlement.keys.get(1), saved.keys.content.bytes(), secret,
+  ];
   return { files, safe, store, world, chen, teamId, device, saved, secrets, own: `teams/${encodeHex(Buffer.from(server))}/${chen.id}/${teamId}` };
 }
 
@@ -47,6 +55,7 @@ const plainKeys = (keys) => ({
   device: keys.device && [keys.device.id, keys.device.signSeed.bytes(), keys.device.kemSecret.bytes()],
   scopes: [...keys.scopes].map(([id, scope]) => [id, scope.head, [...scope.keys].map(([epoch, key]) =>
     [epoch, key.bytes()]), [...scope.seen], scope.fault, scope.faultAt]),
+  invite: keys.invite && { ...keys.invite, secret: keys.invite.secret?.bytes() },
 });
 
 test('a saved team opens again as it was', async () => {
@@ -56,6 +65,12 @@ test('a saved team opens again as it was', async () => {
   assert.deepEqual(plainKeys(again.keys), plainKeys(saved.keys));
   assert.deepEqual([again.content, again.hasLostKeys, again.farewell], ['{"name":"支付组"}', false, null]);
   assert.deepEqual(await store.teams(), [teamId]);
+  // Of an invitation from the web there is less to keep, and what the server said is only that.
+  const preview = { isByCompany: true, fingerprint: '12345 67890' };
+  const less = { id: '', secret: null, anchor: null, preview, isOpen: true, expiresAt: 0, isTaken: false };
+  Object.assign(saved.keys.invite, less);
+  await store.writeKeys(teamId, saved.keys);
+  assert.deepEqual(plainKeys((await store.read(teamId)).keys), plainKeys(saved.keys));
   const text = new TextDecoder().decode(files.all.get(`${own}/record.json`));
   files.all.set(`${own}/record.json`, new TextEncoder().encode(text.replace(/"missedAt":\d+,/, '')));
   assert.deepEqual((await store.read(teamId)).rows, { ...saved.rows, missedAt: 0 });
@@ -75,6 +90,21 @@ test('keys show up in no text, no error and no open file', async () => {
   }
   // Names are nobody else's business either.
   assert.ok(!disk.includes('支付组'));
+});
+
+test('no key stays in memory once a team is closed', async () => {
+  const { saved: { keys } } = await savedPhone();
+  const secret = () => new TeamSecret(new Uint8Array(16).fill(7));
+  keys.request = { device: { signSeed: secret(), kemSecret: secret() }, nonce: secret(), scan: secret() };
+  const { content, device, invite, request, scopes } = keys;
+  const held = [
+    content, device.signSeed, device.kemSecret, request.device.signSeed, request.device.kemSecret, request.nonce,
+    request.scan, invite.secret, ...[...scopes.values()].flatMap((scope) => [...scope.keys.values()]),
+  ];
+  const isThere = (key) => key.bytes().some((byte) => byte !== 0);
+  assert.deepEqual([held.length, held.every(isThere)], [10, true]);
+  wipeTeamKeys(keys);
+  assert.equal(held.some(isThere), false);
 });
 
 test('a copy on another phone has no keys and knows that it had some', async () => {

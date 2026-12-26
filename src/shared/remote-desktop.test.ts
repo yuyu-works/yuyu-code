@@ -13,6 +13,7 @@ import {
   isRemoteDesktopRemoteMethod,
   normalizeRemoteDesktopCoords,
   parseRemoteDesktopViewerControl,
+  remoteDesktopSwitch,
   planRemoteDesktopKeyEvent,
   pluginSupportsRemoteDesktopInputReleaseAll,
   REMOTE_DESKTOP_IPC_PROTOCOL_VERSION,
@@ -32,6 +33,37 @@ import {
   type RemoteDesktopHostStatus,
   type RemoteDesktopVideoPacket,
 } from './remote-desktop'
+import { DEFAULT_SETTINGS } from './settings'
+
+describe('remoteDesktopSwitch', () => {
+  const on = {
+    ...DEFAULT_SETTINGS,
+    remoteDesktop: { ...DEFAULT_SETTINGS.remoteDesktop, enabled: true },
+  }
+
+  it('waits for settings to load', () => {
+    expect(remoteDesktopSwitch(undefined)).toBeUndefined()
+  })
+
+  it('ignores an unread settings file', () => {
+    expect(remoteDesktopSwitch({ ...on, unread: true })).toBeUndefined()
+  })
+
+  it('keeps an explicit opt-out', () => {
+    const off = { ...on, remoteDesktop: { ...on.remoteDesktop, enabled: false } }
+    expect(remoteDesktopSwitch(off)).toBe(false)
+  })
+
+  it('keeps an explicit opt-in', () => {
+    expect(remoteDesktopSwitch(on)).toBe(true)
+  })
+
+  it('waits for migration after an upgrade even with an old enabled flag', () => {
+    const upgraded = { ...on }
+    delete upgraded.remoteDesktopVersion
+    expect(remoteDesktopSwitch(upgraded)).toBeUndefined()
+  })
+})
 
 describe('remote-desktop protocol codecs & validators', () => {
   it('separates Tier 3 IPC protocol version (4) from rd/video frame header version (1)', () => {

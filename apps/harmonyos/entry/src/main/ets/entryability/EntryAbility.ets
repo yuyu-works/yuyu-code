@@ -16,7 +16,9 @@ import BuildProfile from 'BuildProfile';
 import {
   isForeignShareUri,
   normalizeIncomingShareRecords,
+  readTeamInvitation,
   registerHarmonyCrypto,
+  TEAM_INSTANCES,
   resolveAdaptiveLayout,
   parseExternalDeepLink,
 } from '@yuyu/kit';
@@ -47,7 +49,7 @@ import type { NoticePress, PendingPressEnvelope } from '../state/NotificationAns
 import { securityLock } from '../state/SecurityLockStore';
 import { relayRegions } from '../state/RelayRegionStore';
 import { themeStore } from '../state/ThemeStore';
-import { initializeTeams, teamDesk } from '../state/TeamState';
+import { initializeTeams, receiveTeamInvite, teamDesk } from '../state/TeamState';
 import { classifyNetworkCost } from '../state/ThreadReadAhead';
 import type { HostNetworkCost } from '../state/ThreadReadAhead';
 import { setSystemFontScale } from '../theme/Typography';
@@ -509,6 +511,14 @@ export default class EntryAbility extends UIAbility {
     if (want.action === SYSTEM_SHARE_ACTION) {
       void this.captureSystemShare(want);
       return;
+    }
+    const uri = want.uri ?? '';
+    if (TEAM_INSTANCES && uri.includes('://')) {
+      const invite = readTeamInvitation(uri);
+      if (invite !== null) {
+        receiveTeamInvite(invite);
+        return;
+      }
     }
     const extraParams = this.extractWantStringParams(want);
     // Interactive notification buttons carry a persisted one-time NoticeSubjects token (`kettuNotice`).

@@ -632,6 +632,57 @@ suspend fun HostClient.retryAgent(agentId: String) {
     send("agents.retry", buildJsonObject { put("agentId", agentId) })
 }
 
+/** Whether a freshly checked status shows a newly installed, unregistered agent ready to add. */
+internal fun AgentStatus.shouldRegisterInstalled(): Boolean {
+    if (registered != false) return false
+    if (uninstalled == true) return false
+    if (disabled == true) return false
+    if (task != null) return false
+    if (state != "available" && state != "ready") return false
+    val p = pkg
+    if (p != null && !p.installed && p.isSdk != true) return false
+    return true
+}
+
+private fun AgentStatus.needsInstallAfterTakeBack(): Boolean {
+    if (state in setOf("not-installed", "node-missing", "node-outdated")) return true
+    if (isBroken) return true
+    val p = pkg
+    if (p != null && !p.installed && state == "available") {
+        return !(p.isSdk == true && cli?.installed != null)
+    }
+    return false
+}
+
+/**
+ * Takes back an uninstalled harness, installs it when still needed, re-checks its status once
+ * `agents.install` completes, and adds its default agent when newly installed and unregistered.
+ */
+suspend fun HostClient.installAndRegisterAgent(
+    status: AgentStatus,
+    method: String? = null,
+) {
+    var current = status
+    var needsInstall = true
+    if (status.uninstalled == true) {
+        val harnessKey = status.harnessId ?: status.id.substringBefore('~')
+        updateHostSettings(HostSettingsPatch().reinstall(harnessKey))
+        current = checkAgents(status.id).firstOrNull { it.id == status.id } ?: return
+        if (current.uninstalled == true || current.task?.state == "running" || current.state == "installing") {
+            return
+        }
+        needsInstall = current.needsInstallAfterTakeBack()
+    }
+    if (needsInstall) {
+        installAgent(current.id, if (current.canReinstall) null else method)
+        current = checkAgents(current.id).firstOrNull { it.id == current.id } ?: return
+    }
+    if (current.shouldRegisterInstalled()) {
+        val harnessKey = current.harnessId ?: current.id.substringBefore('~')
+        updateHostSettings(HostSettingsPatch().addAgents(listOf(harnessKey)))
+    }
+}
+
 /** Runs what failed again the way it ran. `agents.retry` only clears a failed start and installs nothing. */
 suspend fun HostClient.retryFailed(status: AgentStatus) {
     val task = status.task
@@ -640,7 +691,7 @@ suspend fun HostClient.retryFailed(status: AgentStatus) {
     when {
         // An update with a way is the program's own.
         task?.kind == "update" -> if (task.method != null) updateProgram(status.id) else updateAgent(status.id)
-        task != null || packageMissing -> installAgent(status.id, if (status.canReinstall) null else task?.method)
+        task != null || packageMissing -> installAndRegisterAgent(status, if (status.canReinstall) null else task?.method)
         else -> retryAgent(status.id)
     }
 }

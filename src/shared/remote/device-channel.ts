@@ -25,12 +25,14 @@ export interface DeviceChannel {
   readonly handshakeHash: Uint8Array
   /** Milliseconds from the handshake's first message out to the host's answer in: a round trip. */
   readonly handshakeMs: number
+  /** Bytes that came from the host since the handshake, as they came: compressed and encrypted. */
+  readonly received: number
   /** Each JSON message from the host, in order; the ones before a listener is set wait for it. */
   onMessage(listener: (value: unknown) => void): void
   /** Each part of the host's byte streams, in order with the JSON; dropped without a listener. */
   onBytes(listener: (stream: number, data: Uint8Array) => void): void
-  /** Each frame of a message longer than one. */
-  onPart(listener: () => void): void
+  /** Each frame of a message longer than one; `long` once as much came as a full one carries. */
+  onPart(listener: (long: boolean) => void): void
   /** Settles once the connection has ended and every message that came before it is handled. */
   readonly closed: Promise<void>
   send(value: unknown): Promise<void>
@@ -67,7 +69,7 @@ export async function startDeviceChannel(
   let channel: Channel | null = null
   let listener: ((value: unknown) => void) | null = null
   let bytesListener: ((stream: number, data: Uint8Array) => void) | null = null
-  let partListener: (() => void) | null = null
+  let partListener: ((long: boolean) => void) | null = null
   const waiting: unknown[] = []
   let closedDone = false
   let reading: Promise<void> = Promise.resolve()
@@ -78,6 +80,7 @@ export async function startDeviceChannel(
   const opened = new Promise<DeviceChannel>((resolve, reject) => (settle = { resolve, reject }))
   let sentAt = 0
   let handshakeMs = 0
+  let received = 0
   // A refusal can come before the caller takes `opened`; it still hears it there.
   opened.catch(() => {})
   const fail = (error: unknown): void => {
@@ -93,6 +96,9 @@ export async function startDeviceChannel(
     },
     get handshakeMs() {
       return handshakeMs
+    },
+    get received() {
+      return received
     },
     onMessage: (next) => {
       // 即使连接在注册监听前已关闭，也先交付关闭前已解码缓冲的控制消息（如 closing 原因）。
@@ -132,19 +138,22 @@ export async function startDeviceChannel(
   })
   transport.onMessage((message) => {
     reading = reading.then(async () => {
-      if (channel) return channel.receive(message)
+      if (channel) {
+        received += message.length
+        return channel.receive(message)
+      }
       if (settled) return
       try {
         await handshake.readMessage(message)
         handshakeMs = Date.now() - sentAt
         channel = new Channel(await handshake.split(), {
           write: (frame) => transport.send(frame),
-          message: (received) => {
-            if (received.kind === 'bytes') bytesListener?.(received.stream, received.data)
-            else if (listener) listener(received.value)
-            else waiting.push(received.value)
+          message: (decoded) => {
+            if (decoded.kind === 'bytes') bytesListener?.(decoded.stream, decoded.data)
+            else if (listener) listener(decoded.value)
+            else waiting.push(decoded.value)
           },
-          part: () => partListener?.(),
+          part: (long) => partListener?.(long),
           end: () => transport.close(),
         })
         if (options.hello !== null) await channel.send({ kind: 'json', value: options.hello })

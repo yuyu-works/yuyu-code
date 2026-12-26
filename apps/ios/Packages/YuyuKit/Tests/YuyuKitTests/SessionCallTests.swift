@@ -67,6 +67,50 @@ private let session: JSONObject = [
     #expect(view.speed == nil && view.lastRequest == nil && view.sideChat == nil && view.heldOutside == nil)
   }
 
+  @Test func computesGenerationSpeedAndDecodesNewAndOldSpeedPayloads() throws {
+    let sample = OutputSpeed.Sample(tokens: 371, ms: 9_900, approx: false, firstTokenMs: 7_000, streamedTokens: 371)
+    let rate = try #require(OutputSpeed.generationSpeed(sample))
+    #expect(Int(rate.rounded()) == 128)
+    #expect(abs(rate - (371.0 * 1000 / 2_900)) < 1e-9)
+
+    // Missing streamedTokens, below thresholds, or slower than overall speed stays nil.
+    #expect(OutputSpeed.generationSpeed(.init(tokens: 371, ms: 9_900, firstTokenMs: 7_000)) == nil)
+    #expect(OutputSpeed.generationSpeed(.init(tokens: 371, ms: 9_900, firstTokenMs: 7_000, streamedTokens: 49)) == nil)
+    #expect(OutputSpeed.generationSpeed(.init(tokens: 371, ms: 7_499, firstTokenMs: 7_000, streamedTokens: 371)) == nil)
+    #expect(
+      OutputSpeed.generationSpeed(.init(tokens: 1_000, ms: 10_000, firstTokenMs: 1_000, streamedTokens: 50)) == nil)
+    #expect(OutputSpeed.generationSpeed(.init(tokens: 371, ms: 9_900, streamedTokens: 371)) == nil)
+
+    // Newer host payload carries streamedTokens and firstToken totals.
+    var newer = session
+    newer["speed"] = [
+      "basis": "overall",
+      "last": ["tokens": 371, "ms": 9_900, "approx": false, "firstTokenMs": 7_000, "streamedTokens": 371],
+      "recent": [["rate": 37.5, "approx": false, "tokens": 371]],
+      "turn": ["tokens": 371, "ms": 9_900, "requests": 1, "approx": 0, "since": 1_000],
+      "session": ["tokens": 1_200, "ms": 24_000, "requests": 3, "approx": 0],
+      "firstToken": ["ms": 15_000, "requests": 3],
+    ]
+    let newerView: SessionView = try JSONValue.object(newer).decode()
+    #expect(newerView.speed?.last.streamedTokens == 371)
+    #expect(newerView.speed?.firstToken == OutputSpeed.FirstToken(ms: 15_000, requests: 3))
+    #expect(newerView.speed?.firstToken?.averageMs == 5_000)
+    #expect(OutputSpeed.FirstToken(ms: 15_000, requests: 0).averageMs == nil)
+
+    // Older host payload without streamedTokens or firstToken still decodes cleanly.
+    var older = session
+    older["speed"] = [
+      "last": ["tokens": 371, "ms": 9_900, "approx": false, "firstTokenMs": 7_000],
+      "recent": [["rate": 37.5, "approx": false]],
+      "turn": ["tokens": 371, "ms": 9_900, "requests": 1, "approx": 0],
+      "session": ["tokens": 371, "ms": 9_900, "requests": 1, "approx": 0],
+    ]
+    let olderView: SessionView = try JSONValue.object(older).decode()
+    #expect(olderView.speed?.last.streamedTokens == nil)
+    #expect(olderView.speed?.firstToken == nil)
+    #expect(olderView.speed?.last.generationSpeed == nil)
+  }
+
   @Test func readsTheSideChatAndKeepsARouteItDoesNotKnow() throws {
     var json = session
     json["sideChat"] = [

@@ -316,6 +316,138 @@ struct NewBotFormPolicyTests {
     #expect(!newBot.contains("Text(verbatim: host.displayName)"))
   }
 
+  @Test @MainActor func creationOpensBeforeOriginAnswer() async throws {
+    let (started, start) = AsyncStream<Void>.makeStream()
+    let (waiting, release) = AsyncStream<Void>.makeStream()
+    let (finished, finish) = AsyncStream<Void>.makeStream()
+    var creates = 0
+    var opened: [String] = []
+    let page = Task {
+      await NewBotFormPolicy.createAndOpen(
+        create: {
+          creates += 1
+          return "new"
+        },
+        open: { opened.append($0) },
+        answerOrigin: { id in
+          #expect(id == "new")
+          start.finish()
+          for await _ in waiting {}
+          #expect(!Task.isCancelled)
+          finish.finish()
+        })
+    }
+    for await _ in started {}
+    #expect(opened == ["new"])
+    page.cancel()
+    release.finish()
+    for await _ in finished {}
+    let created = await page.value
+    #expect(created)
+    #expect(creates == 1)
+    #expect(opened == ["new"])
+    let source = try read("YuyuCode/Bots/NewBotPage.swift")
+    #expect(source.contains("NewBotFormPolicy.createAndOpen("))
+    #expect(source.components(separatedBy: "host.createBot(draft)").count == 2)
+  }
+
+  @Test func creationRefreshesUnwatchedProposalsAfterAuthorization() throws {
+    let source = try read("YuyuCode/Bots/NewBotPage.swift")
+    let auth = try #require(source.range(of: "guard await AppLock.mayAuthorize("))
+    let check = try #require(source.range(of: "let action = await originAction(refresh: true)"))
+    let create = try #require(source.range(of: "host.createBot(draft)"))
+    #expect(auth.upperBound < check.lowerBound && check.upperBound < create.lowerBound)
+    #expect(source.contains("originHost.screens.isWatched(session)"))
+    #expect(source.contains("originHost.client.entry(session, entryId: entry)"))
+  }
+
+  @Test @MainActor func staleProposalChecksDecisionsBeforeCreatingOrReplying() async {
+    func proposal(_ outcome: JSONValue = .null, expires: Int = 100) -> ThreadEntry {
+      ThreadEntry(json: [
+        "id": "proposal", "kind": "bot_change", "action": "create", "expiresAt": .int(expires),
+        "bot": ["name": "Helper"], "outcome": outcome,
+      ])
+    }
+    let declined = proposal(["kind": "declined"])
+    let created = proposal(["kind": "done", "botId": "other"])
+    let expired = proposal(["kind": "expired"])
+    let waiting = proposal(expires: 200)
+    func check(
+      _ cached: [ThreadEntry]?, _ fresh: ThreadEntry?, watched: Bool = false,
+      reads: Int = 1, creates: Int, replies: Int
+    ) async {
+      var fetched = 0
+      var made = 0
+      var answered = 0
+      let action = await NewBotFormPolicy.originAction(
+        entries: cached, entryId: "proposal", isWatched: watched, hostNow: 110,
+        fetch: {
+          fetched += 1
+          return fresh
+        })
+      let (stream, reply) = AsyncStream<Void>.makeStream()
+      let started = await NewBotFormPolicy.createAndOpen(
+        action: action,
+        create: {
+          made += 1
+          return "new"
+        },
+        open: { _ in },
+        answerOrigin: { _ in
+          answered += 1
+          reply.finish()
+        })
+      if action == .createAndAnswer { for await _ in stream {} }
+      #expect(fetched == reads)
+      #expect(started == (creates > 0))
+      #expect(made == creates)
+      #expect(answered == replies)
+    }
+
+    await check([proposal()], declined, creates: 0, replies: 0)
+    await check([proposal()], created, creates: 0, replies: 0)
+    await check([proposal()], expired, creates: 1, replies: 0)
+    await check([proposal()], proposal(), creates: 1, replies: 0)
+    await check(nil, created, watched: true, creates: 0, replies: 0)
+    await check(nil, expired, creates: 1, replies: 0)
+    await check(nil, waiting, creates: 1, replies: 1)
+    await check([waiting], nil, watched: true, reads: 0, creates: 1, replies: 1)
+    await check([proposal()], nil, creates: 1, replies: 0)
+    await check(nil, nil, creates: 1, replies: 1)
+  }
+
+  @Test func dismissedFormCannotNavigateAfterCreation() throws {
+    let source = try read("YuyuCode/Bots/NewBotPage.swift")
+    let open = try #require(source.range(of: "open: { id in"))
+    let navigate = try #require(source[open.upperBound...].range(of: "app.goBack()"))
+    let guardCode = source[open.upperBound..<navigate.lowerBound]
+    #expect(guardCode.contains("guard isVisible, app.stackPath.wrappedValue.last == .newBot("))
+    #expect(source.contains(".onDisappear { isVisible = false }"))
+    #expect(source.contains("isVisible = true"))
+  }
+
+  @Test func expiredProposalAllowsCreationWithoutReply() {
+    let expired = ThreadEntry(json: [
+      "id": "expired", "kind": "bot_change", "action": "create",
+      "bot": ["name": "Helper"], "outcome": ["kind": "expired"],
+    ])
+    #expect(NewBotFormPolicy.originAction(entries: [expired], entryId: "expired", hostNow: 100) == .createOnly)
+    let waiting = ThreadEntry(json: [
+      "id": "pending", "kind": "bot_change", "action": "create", "expiresAt": 100,
+      "bot": ["name": "Helper"],
+    ])
+    #expect(NewBotFormPolicy.originAction(entries: [waiting], entryId: "pending", hostNow: 99) == .createAndAnswer)
+    #expect(NewBotFormPolicy.originAction(entries: [waiting], entryId: "pending", hostNow: 100) == .createOnly)
+  }
+
+  @Test func answeredProposalBlocksCreation() {
+    let done = ThreadEntry(json: [
+      "id": "done", "kind": "bot_change", "action": "create", "expiresAt": 50,
+      "bot": ["name": "Helper"], "outcome": ["kind": "done", "botId": "other"],
+    ])
+    #expect(NewBotFormPolicy.originAction(entries: [done], entryId: "done", hostNow: 100) == .block)
+  }
+
   @Test func alreadyHandledOriginCardReportsMessageInsteadOfFailingSilently() throws {
     let openEntry = ThreadEntry(json: [
       "id": .string("entry-open"),
@@ -339,13 +471,13 @@ struct NewBotFormPolicyTests {
     ])
 
     let entries = [openEntry, answeredEntry, declinedEntry]
-    #expect(NewBotFormPolicy.isOriginCardStillOpen(entries: entries, entryId: "entry-open"))
-    #expect(!NewBotFormPolicy.isOriginCardStillOpen(entries: entries, entryId: "entry-done"))
-    #expect(!NewBotFormPolicy.isOriginCardStillOpen(entries: entries, entryId: "entry-declined"))
-    #expect(!NewBotFormPolicy.isOriginCardStillOpen(entries: entries, entryId: "entry-missing"))
+    #expect(NewBotFormPolicy.originAction(entries: entries, entryId: "entry-open", hostNow: 100) == .createAndAnswer)
+    #expect(NewBotFormPolicy.originAction(entries: entries, entryId: "entry-done", hostNow: 100) == .block)
+    #expect(NewBotFormPolicy.originAction(entries: entries, entryId: "entry-declined", hostNow: 100) == .block)
+    #expect(NewBotFormPolicy.originAction(entries: entries, entryId: "entry-missing", hostNow: 100) == .block)
 
     let newBot = try read("YuyuCode/Bots/NewBotPage.swift")
-    #expect(newBot.contains("NewBotFormPolicy.isOriginCardStillOpen("))
+    #expect(newBot.contains("NewBotFormPolicy.originAction("))
     #expect(newBot.contains("This card was already handled."))
     #expect(!newBot.contains("guard stillOpen else { return }"))
 

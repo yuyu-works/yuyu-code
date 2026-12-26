@@ -110,6 +110,8 @@ export struct OverviewPage {
   onOpenDocument?: (hostId: string, artifactId: string, title: string, version?: number) => void;
   onOpenDetail?: (rowId: string, hostId: string) => void;
   onOpenTeam?: (teamId: string) => void;
+  /** For a device that waits to be let into a team. */
+  onOpenWaiting?: (teamId: string, requestId: string) => void;
   onOpenUsage?: () => void;
   onOpenComputers?: () => void;
   onOpenHostAgents?: (hostId: string) => void;
@@ -882,7 +884,7 @@ export struct OverviewPage {
                   language: this.lang(),
                   textSizeIndex: this.textStep(),
                   onOpen: (): void => {
-                    if (this.onOpenTeam !== undefined) this.onOpenTeam(row.teamId);
+                    if (this.onOpenWaiting !== undefined) this.onOpenWaiting(row.teamId, row.requestId);
                   },
                 });
               },
