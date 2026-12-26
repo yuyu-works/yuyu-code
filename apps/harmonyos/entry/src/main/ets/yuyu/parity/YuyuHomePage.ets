@@ -18,7 +18,7 @@ import type { AppLanguage } from '../../theme/Strings';
 import { scaledFont } from '../../theme/Typography';
 import { YuyuHomeCard, YuyuHomeHeading, YuyuHomeShorten, YuyuHomeSmallMark, YuyuHomeStatus } from './YuyuHomeCards';
 import type { HomeCardData, HomeFace, HomeHeadingData, HomeRingStep } from './YuyuHomeCards';
-import { blockActions, homeTarget, hostActions, lineActions, homeCan, homeNested, homeOnline, homeSelection, homeStack, homeView, retainHomeOrder, toggleHomeMode } from './YuyuHomeModel';
+import { blockActions, homeTarget, hostActions, lineActions, homeCan, homeNested, homeOnline, homeProgress, homeSelection, homeStack, homeView, retainHomeOrder, toggleHomeMode } from './YuyuHomeModel';
 import type { HomeAction, HomeTarget, HomeBlock, HomeInput, HomeLine, HomeMode, HomeNested, HomeSection, HomeSelection, HomeStack, HomeTab, HomeView } from './YuyuHomeModel';
 import { homeAll, homeChildren, homeOther, homeRound, homeStep, homeRunning, homeSent, homeTotal, homeWaiting, homeWords } from './YuyuHomeText';
 
@@ -242,11 +242,11 @@ export struct YuyuHomePage {
     const data: HomeHeadingData = {
       kind: bot ? 'bot' : 'project', title, face: bot ? homeFace(bot) : undefined, agentId: bot?.agentId,
       icon: project?.icon, noProject: !project, collapsed: !open,
-      detail: this.input.layout === 'flat' ? block.host.name : '',
+      detail: this.input.layout === 'flat' && this.input.hosts.length > 1 ? block.host.name : '',
       running: block.running, waiting: block.waiting,
       runningText: block.running ? homeRunning(block.running, this.language) : '',
       waitingText: block.waiting ? homeWaiting(block.waiting, this.language) : '',
-      total: bot ? homeTotal(block.lines.length, true, this.language) : String(block.lines.length),
+      total: bot ? homeTotal(block.total, true, this.language) : String(block.total),
       addLabel: homeCan(block.host, block.reading, bot ? 'bots.newChat' : 'sessions.create') && !bot?.paused ?
         (bot ? w.newChat : w.newSession) + ' · ' + title : '',
     };
@@ -254,28 +254,33 @@ export struct YuyuHomePage {
     return data;
   }
 
-  private card(block: HomeBlock, line: HomeLine): HomeCardData {
+  private card(block: HomeBlock, line: HomeLine, key: string, children: HomeNested[]): HomeCardData {
     const w = homeWords(this.language);
     const s = line.session;
     const plan = s?.plan;
     const summary = s ? this.input.detailBySession?.[s.id] ?? '' : '';
     const active = plan?.current?.text || summary;
-    const progress = plan && plan.total > 0 ? plan.done + '/' + plan.total : '';
+    const progress = homeProgress(plan);
     const ago = relativeTimeText(line.updatedAt, this.language, this.nowMs);
-    const pinned = block.kind === 'pinned' ? (s?.projectName || line.node?.task?.projectName || w.noProject) : '';
-    const host = this.input.layout === 'flat' || (block.kind === 'pinned' && this.input.hosts.length > 1) ?
-      block.host.name : '';
     const state = line.waiting ? (s?.needsYouReason ? sessionReasonText(s.needsYouReason, this.language) : w.approve) : line.running ? w.busy : line.failed ? w.error : s?.lastTurn ? w.done : '';
     const detail = line.waiting ? summary : line.failed ? s?.lastTurn?.error :
       line.running ? [active, progress].filter((v: string): boolean => !!v).join(' · ') : ago;
     const title = line.title || (line.chat?.kind === 'main' ? w.main : w.chat);
-    return {
-      title, subtitle: state, detail: [pinned, host, detail ?? ''].filter((v: string): boolean => !!v).join(' · '),
+    const data: HomeCardData = {
+      title, subtitle: state, detail: detail ?? '',
       agentId: line.agentId, agentName: s?.agentName, channel: line.channel,
       state: line.waiting ? 'wait' : line.running ? 'run' : line.failed ? 'error' : line.fresh ? 'new' : 'read',
       waiting: line.waiting, unread: line.fresh,
-      accessibilityLabel: [title, pinned, host, state, detail ?? '', line.fresh ? w.unread : ''].join(' '),
     };
+    this.decorate(data, line, key, children);
+    if (block.kind === 'pinned') {
+      const host = this.input.hosts.length > 1 ? block.host.name : '';
+      data.detail = [line.pinnedProjectName || w.noProject, host, data.detail ?? '']
+        .filter((part: string): boolean => !!part).join(' · ');
+    }
+    data.accessibilityLabel = [data.title, data.subtitle, data.detail ?? '', data.tag ?? '',
+      line.fresh ? w.unread : ''].join(' ');
+    return data;
   }
 
   private decorate(data: HomeCardData, line: HomeLine, key: string, children: HomeNested[]): void {
@@ -285,12 +290,12 @@ export struct YuyuHomePage {
     if (bot && line.batch) {
       data.face = homeFace(bot);
       data.stacked = true;
-      const counts: string[] = [];
-      if (line.running) counts.push(homeRunning(line.running, this.language));
-      if (line.waiting) counts.push(homeWaiting(line.waiting, this.language));
-      counts.push(homeTotal(line.batch, false, this.language));
-      data.subtitle = counts[0];
-      data.detail = counts.slice(1).join(' · ');
+      const running = line.running ? homeRunning(line.running, this.language) : '';
+      const waiting = line.waiting ? homeWaiting(line.waiting, this.language) : '';
+      const rest = homeTotal(line.batch, false, this.language);
+      data.counts = { running, waiting, rest };
+      data.subtitle = [running, waiting, rest].filter((part: string): boolean => !!part).join(' · ');
+      data.detail = '';
     } else if (bot) {
       data.badge = homeFace(bot);
     }
@@ -317,7 +322,6 @@ export struct YuyuHomePage {
       }
     }
     data.expanded = children.length > 0 && this.expanded.has(key);
-    data.accessibilityLabel = [data.title, data.subtitle, data.detail ?? '', data.tag ?? '', line.fresh ? w.unread : ''].join(' ');
   }
 
   private showChildren(row: HomeRow): void {
@@ -346,13 +350,18 @@ export struct YuyuHomePage {
   private tail(block: HomeBlock, choice: HomeSelection, stack: HomeStack): HomeRow {
     const w = homeWords(this.language);
     const status = homeOther(stack.running, stack.waiting, stack.fresh, this.language);
+    const names = stack.names.map((name: string): string => name || w.chat).join(' · ');
     const title = stack.kind === 'sent' ? homeSent(stack.total, this.language) :
       homeAll(stack.total, stack.kind === 'chats', this.language);
     const card: HomeCardData = {
       title, stacked: true, marks: stack.marks, shortened: choice.mode === 'short',
       toggleLabel: choice.canShorten ? (choice.mode === 'short' ? w.more : w.less) : '',
-      subtitle: status[0] ?? stack.names.map((name: string): string => name || w.chat).join(' · '),
-      detail: status.slice(1).join(' · '),
+      subtitle: status.join(' · ') || names,
+      counts: {
+        running: stack.running ? status[0] : undefined,
+        waiting: stack.waiting ? status[stack.running ? 1 : 0] : undefined,
+        rest: stack.fresh ? status[status.length - 1] : names,
+      },
     };
     return { key: 'tail:' + block.key, block, stack, card, mode: choice.mode };
   }
@@ -385,9 +394,8 @@ export struct YuyuHomePage {
         let lead = 0;
         for (const line of choice.visible) {
           const key = JSON.stringify([block.key, line.key]);
-          const card = this.card(block, line);
           const children = homeNested(line);
-          this.decorate(card, line, key, children);
+          const card = this.card(block, line, key, children);
           rows.push({ key, block, line, card, children, actions: lineActions(block, line) });
           lead += (this.heights.get(key) ?? (card.stacked ? 78 : 66)) + 8;
         }
@@ -681,6 +689,10 @@ export struct YuyuHomePage {
                   markSize: 20, isDark: this.isDark });
               } else if (child.agentId) {
                 YuyuHomeSmallMark({ agentId: child.agentId, markSize: 17, palette: this.palette, isDark: this.isDark });
+              } else if (child.step && child.step.state !== 'needs_you' &&
+                child.step.state !== 'done' && child.step.state !== 'error') {
+                Circle().width(14).height(14).fill(Color.Transparent)
+                  .stroke(this.palette.lineStrong).strokeWidth(1.5);
               } else {
                 YuyuIcon({ icon: child.startedHere ? 'message' : 'user', iconSize: 16, tint: this.palette.ink3 });
               }

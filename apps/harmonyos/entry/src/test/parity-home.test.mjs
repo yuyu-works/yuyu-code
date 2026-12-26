@@ -32,6 +32,26 @@ test('a reused card keeps the current copy, agent, stack and separate disclosure
   assert.match(textOn(card), /4 sub-sessions/);
 });
 
+test('stack counts color each phrase and announce the full summary without the arrow', () => {
+  const card = open(cards.YuyuHomeCard, {
+    palette: { ink: 'ink', ink3: 'ink3', att: 'att' },
+    data: { title: 'Batch', subtitle: 'Fallback', state: 'wait', stacked: true,
+      counts: { running: '3 running', waiting: '1 needs you', rest: '25 sessions' } },
+  });
+  assert.match(textOn(card), /Batch 3 running .*1 needs you .*25 sessions chevron-right/);
+  const spans = all(card, 'Span');
+  assert.equal(spans[0].fontColor[0], 'ink');
+  assert.equal(spans[0].fontWeight[0], 'FontWeight.Medium');
+  assert.ok(spans.some(span => span.fontColor[0] === 'att'));
+  assert.equal(spans.at(-1).fontColor[0], 'ink3');
+  const label = all(card, 'Row').find(row => row.onClick).accessibilityText[0];
+  assert.match(label, /Batch.*3 running.*1 needs you.*25 sessions/);
+  assert.doesNotMatch(label, /Fallback|chevron/);
+  card.data = { title: 'All 6 sessions', subtitle: '', stacked: true, counts: { rest: 'A · B · C' } };
+  assert.match(textOn(card), /All 6 sessions A · B · C chevron-right/);
+  assert.deepEqual(all(card, 'Span').map(span => span.fontColor[0]), ['ink3']);
+});
+
 const now = 1732000000000;
 const host = (id, extra = {}) => ({ id, name: 'Computer ' + id, connection: 'direct', ...extra });
 const session = (hostId, name, extra = {}) => ({
@@ -138,6 +158,89 @@ test('empty and populated Home in both languages and text extremes, on the same 
   }
 });
 
+test('Bot and project headings keep the chevron on one line except at large text sizes', () => {
+  for (const kind of ['bot', 'project']) {
+    for (const collapsed of [false, true]) {
+      const heading = open(cards.YuyuHomeHeading, { palette, textSizeIndex: 2, data: {
+        kind, collapsed, title: 'Long title', detail: 'Laptop', runningText: '9 running',
+        waitingText: '1 needs you', total: kind === 'bot' ? '46 chats' : '46',
+      } });
+      const fields = () => all(heading, 'Text').filter(text => text.flexShrink);
+      assert.ok(fields().length > 0);
+      assert.ok(fields().every(text => text.maxLines?.[0] === 1 &&
+        text.textOverflow?.[0].overflow === 'TextOverflow.Ellipsis'));
+      if (kind === 'bot') assert.match(textOn(heading), /Laptop.*9 running.*1 needs you.*46 chats chevron-/);
+      heading.textSizeIndex = 6;
+      assert.ok(fields().every(text => text.maxLines?.[0] > 1));
+    }
+  }
+});
+
+test('only collapsed cards round their corners, keeping sticky headings opaque to the edges', () => {
+  for (const kind of ['host', 'pinned', 'section', 'bot', 'project']) {
+    const heading = open(cards.YuyuHomeHeading, { palette, data: { kind, title: 'Title' } });
+    assert.equal(all(heading, 'Column')[0].borderRadius[0], 0);
+    heading.data = { ...heading.data, collapsed: true, joinAbove: true };
+    const card = kind === 'bot' || kind === 'project';
+    assert.deepEqual(all(heading, 'Column')[0].borderRadius[0],
+      card ? { topLeft: 0, topRight: 0, bottomLeft: 18, bottomRight: 18 } : 0);
+    assert.equal(all(heading, 'Divider').length, card ? 1 : 0);
+  }
+});
+
+test('connection copy stays on a single line while long computer and Bot names can grow to two', () => {
+  for (const textSizeIndex of [2, 6]) {
+    for (const kind of ['host', 'bot']) {
+      const heading = open(cards.YuyuHomeHeading, { palette, textSizeIndex,
+        data: { kind, title: 'Office computer', detail: 'Offline · 1 hour ago' } });
+      const [name, detail] = all(heading, 'Text');
+      assert.equal(name.flexShrink[0], 1);
+      assert.equal(name.maxLines[0], textSizeIndex === 2 ? 1 : 2);
+      assert.equal(name.textOverflow[0].overflow, 'TextOverflow.Ellipsis');
+      if (kind === 'host') {
+        assert.equal(detail.maxLines[0], 1);
+        assert.equal(detail.textOverflow[0].overflow, 'TextOverflow.Ellipsis');
+        assert.equal(detail.flexShrink[0], 0);
+        assert.equal(detail.constraintSize[0].maxWidth, '60%');
+      }
+    }
+  }
+});
+
+test('flat Home only names each computer in headings and pins, and omits it on one computer', () => {
+  const source = input({ layout: 'flat', bots: [bot], sessions: [
+    session('a', 'Pinned', { pinnedAt: 1, projectName: 'web' }),
+    session('a', 'Regular', { phase: 'running', projectName: 'web' }),
+  ], projectsByHost: { a: [{ ...project, name: '官网' }] }, detailBySession: { 'a/Regular': '写测试' } });
+  const page = makePage({ input: source, language: 'zh-CN' });
+  assert.doesNotMatch(textOn(page), /Computer a|web/);
+  assert.match(textOn(page), /Pinned 官网/);
+  page.input = { ...source, hosts: [host('a'), host('b')],
+    readings: ['a', 'b'].map(hostId => ({ hostId, phase: 'ready' })) };
+  const text = textOn(page);
+  assert.equal(text.match(/Computer a/g)?.length, 3);
+  assert.match(text, /Pinned 官网 · Computer a.*Helper.*Computer a.*官网 2 Computer a/);
+  assert.match(text, /Regular 正在运行 .*写测试/);
+  const spoken = all(page, 'Row').map(row => row.accessibilityText?.[0] ?? '');
+  assert.match(spoken.find(label => label.startsWith('Pinned')), /官网 · Computer a/);
+  assert.doesNotMatch(spoken.find(label => label.startsWith('Regular')), /Computer a/);
+});
+
+test('flat sorting and pins use the project display name on the right computer with a folder fallback', () => {
+  const source = input({ layout: 'flat', sort: 'name', hosts: [host('a'), host('b')],
+    readings: ['a', 'b'].map(hostId => ({ hostId, phase: 'ready' })),
+    projectsByHost: { a: [{ ...project, name: 'Zulu' }], b: [{ ...project, name: 'Alpha' }] },
+    sessions: ['a', 'b'].flatMap(id => [
+      session(id, 'Pin-' + id, { pinnedAt: 1, projectName: 'web' }), session(id, 'Row-' + id),
+    ]).concat(session('a', 'Missing', { pinnedAt: 2, projectPath: '/legacy', projectName: 'legacy' })),
+  });
+  const text = textOn(makePage({ input: source }));
+  assert.match(text, /Pin-a Zulu · Computer a/);
+  assert.match(text, /Pin-b Alpha · Computer b/);
+  assert.match(text, /Missing legacy · Computer a/);
+  assert.match(text, /Projects.*Alpha.*Zulu/);
+});
+
 test('short, closed and full are independent for identical paths on different computers', () => {
   const modes = new Map([['project:a//code', 'short'], ['project:b//code', 'closed']]);
   const saved = [];
@@ -180,7 +283,7 @@ test('one tail per Bot, with hidden activity and a separate target only when eve
   controls(page).find(c => c.label.includes('1 dispatched session')).press();
   page.maxCount = 1;
   assert.doesNotMatch(textOn(page), /dispatched session/);
-  assert.match(textOn(page), /All 3 chats 1 more running .*1 needs you/);
+  assert.match(textOn(page), /All 3 chats 1 more running .*1 needs you chevron-right/);
   controls(page).find(c => c.label.includes('All 3 chats')).press();
   assert.deepEqual(calls, [['a', 'helper', 'sent'], ['a', 'helper', 'chats']]);
 });
@@ -194,6 +297,45 @@ test('the project tail takes its marks, names and navigation from the omitted li
   assert.match(textOn(page), /B C D E All 6 sessions bb · cc · dd/);
   controls(page).find(c => c.label.includes('All 6 sessions')).press();
   assert.deepEqual(calls, [['a', '/code']]);
+});
+
+test('project heading and tail count all 31 sessions across seven cards and a separate pin', () => {
+  const source = input({
+    bots: [bot], shownBotIds: [bot.id],
+    sessions: [session('a', 'Pinned', { pinnedAt: 1 }),
+      ...Array.from({ length: 6 }, (_, i) => session('a', 'Regular ' + i))],
+    botSessions: Array.from({ length: 24 }, (_, i) => session('a', 'Work ' + i, {
+      origin: 'bot_work', bot: { botId: bot.id, role: 'work' },
+    })),
+  });
+  const [pinned, computer] = model.homeView(source).sections;
+  const [chats, folder] = computer.blocks;
+  assert.equal(pinned.blocks[0].lines.length, 1);
+  assert.equal(chats.lines.length, 2);
+  assert.equal(folder.lines.length, 7);
+  const choice = model.homeSelection(folder, 'full', 5, 1);
+  assert.equal(choice.visible.length, 5);
+  assert.equal(model.homeStack(folder, choice).total, 31);
+  const page = makePage({ input: source, language: 'zh-CN' });
+  assert.match(textOn(page), /共 2 个对话.*Code 31 .*全部 31 个会话/);
+});
+
+test('approvals take precedence over running in sessions, chats and individual batch members', () => {
+  const waiting = { phase: 'running', pendingRequestCount: 2 };
+  const work = { origin: 'bot_work', bot: { botId: bot.id, role: 'work' } };
+  const source = input({
+    bots: [bot], shownBotIds: [bot.id], sessions: [session('a', 'Regular', waiting)],
+    botSessions: [session('a', 'chat', waiting), session('a', 'Review', { ...work, ...waiting }),
+      session('a', 'Build', { ...work, phase: 'running' })],
+  });
+  const computer = model.homeView(source).sections[0];
+  const [chats, folder] = computer.blocks;
+  const batch = folder.lines.find(line => line.batch);
+  assert.equal(chats.lines.find(line => line.waiting).running, 0);
+  assert.equal(folder.lines.find(line => !line.batch).running, 0);
+  assert.deepEqual([batch.running, batch.waiting], [1, 1]);
+  assert.deepEqual([computer.running, computer.waiting], [1, 3]);
+  assert.match(textOn(makePage({ input: source })), /Helper 1 running .*1 needs you .*2 sessions chevron-right/);
 });
 
 test('a project with only Bot work still opens, counting running sessions inside its one batch', () => {
@@ -246,6 +388,20 @@ test('workflow steps include future and human steps without a session target', (
   assert.equal(controls(page).some(c => c.label.includes('Human')), false);
   controls(page).find(c => c.label.includes('Round 2')).press();
   assert.deepEqual(picked, [['a', 'a/go']]);
+});
+
+test('steps without an agent reserve the person mark for reached human steps', () => {
+  const steps = ['not_reached', 'waiting', 'running', 'needs_you', 'done', 'error'].map(state =>
+    ({ id: state, name: state, state, rounds: 0 }));
+  const task = { id: 'w', hostId: 'a', title: 'Flow', projectPath: '/code', status: 'running',
+    createdAt: now, updatedAt: now, at: 1, running: true, agents: [], steps };
+  const page = makePage({ input: input({ tasks: [task] }), palette: { lineStrong: 'line' } });
+  controls(page).find(c => c.label.startsWith('Step 1 of 6')).press();
+  const circles = all(page, 'Circle');
+  assert.equal(circles.length, 3);
+  assert.ok(circles.every(c => c.width[0] === 14 && c.height[0] === 14 &&
+    c.strokeWidth[0] === 1.5 && c.stroke[0] === 'line' && c.fill[0] === 'Color.Transparent'));
+  assert.match(textOn(page), /user needs_you.*user done.*user error/);
 });
 
 test('full swipe can only archive, restore uses the same target, delete waits for confirmation', () => {
@@ -370,18 +526,30 @@ test('only the stack slides from below its own heading, with a reduced-motion by
   assert.equal(events.filter(e => e.duration).length, 1);
 });
 
+test('progress shows the clamped current step and disappears when the plan finishes', () => {
+  assert.equal(model.homeProgress(undefined), '');
+  assert.equal(model.homeProgress({ done: 0, total: 0 }), '');
+  assert.equal(model.homeProgress({ done: 3, total: 6, current: { index: 3, text: 'Build' } }), '4/6');
+  assert.equal(model.homeProgress({ done: 0, total: 6, current: { index: -2 } }), '1/6');
+  assert.equal(model.homeProgress({ done: 0, total: 6, current: { index: 8 } }), '6/6');
+  assert.equal(model.homeProgress({ done: 3, total: 6 }), '6/6');
+  assert.equal(model.homeProgress({ done: 6, total: 6, current: { index: 5 } }), '');
+  assert.equal(model.homeProgress({ done: 7, total: 6 }), '');
+});
+
 test('a card describes the activity without exposing the wire attention code', () => {
   const source = input({ sessions: [
     session('a', 'Allow', { phase: 'needs_you', attention: 'permission' }),
-    session('a', 'Busy', { phase: 'running', attention: 'none', plan: { done: 3, total: 5 } }),
+    session('a', 'Busy', { phase: 'running', attention: 'none',
+      plan: { done: 3, total: 6, current: { index: 3, text: '' } } }),
   ], detailBySession: { 'a/Allow': '运行命令', 'a/Busy': '写测试' } });
   const page = makePage({ input: source, language: 'zh-CN' });
   assert.doesNotMatch(textOn(page), /permission|none/);
   assert.match(textOn(page), /等你批准.*运行命令/);
-  assert.match(textOn(page), /正在运行.*写测试 · 3\/5/);
+  assert.match(textOn(page), /正在运行.*写测试 · 4\/6/);
   page.input = { ...source, detailBySession: undefined };
   assert.doesNotMatch(textOn(page), /permission|none|运行命令|写测试/);
-  assert.match(textOn(page), /正在运行.*3\/5/);
+  assert.match(textOn(page), /正在运行.*4\/6/);
 });
 
 for (const phase of ['running', 'needs_you']) {

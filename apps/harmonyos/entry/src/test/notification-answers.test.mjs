@@ -8,6 +8,7 @@ import { shouldRepublishNotificationForLanguage } from '../main/ets/state/Langua
 import { notificationPermissionOption } from '../main/ets/state/NotificationActions.ts';
 import * as lockRules from '../main/ets/state/SecurityLockModel.ts';
 import { personalAgentCopy } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
+import { waitingNotification } from '../main/ets/yuyu/YuyuWaitingText.ts';
 
 const at = (path) => new URL(`../main/ets/${path}`, import.meta.url);
 const read = (path) => readFileSync(at(path), 'utf8');
@@ -72,7 +73,7 @@ function phone() {
         putSync: (key, value) => stored.set(key, value), flush: async () => {},
       }) },
       wantAgent: { getWantAgent: async (info) => info.wants[0], OperationType: {}, WantAgentFlags: {} },
-      notificationPermissionOption, shouldRepublishNotificationForLanguage, personalAgentCopy,
+      notificationPermissionOption, shouldRepublishNotificationForLanguage, personalAgentCopy, waitingNotification,
       systemTabletStrings: () => new Proxy({}, { get: (_t, name) => String(name) }),
       themeSoundPlayer: { hasSound: () => false, playScenario() {} },
     }, 'notificationController');

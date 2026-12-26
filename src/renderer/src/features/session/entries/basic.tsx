@@ -535,6 +535,12 @@ export const NoticeEntry = memo(function NoticeEntry({
       ? turnFailedNoticeState(s.replicas[sessionId]?.state, entryId)
       : null,
   )
+  // A retry that hits the limit again before producing output can reuse this same notice.
+  const limitStoppedAt = useSessionsStore((s) => {
+    if (turnFailedState !== 'active') return
+    const last = s.byId[sessionId]?.lastTurn
+    return last?.reason === 'limit' ? last.endedAt : undefined
+  })
   if (!entry || entry.dismissed) return null
   const { title, description } = localizeThreadNotice(entry, i18n.language)
   if (entry.cause === 'turn_failed' && turnFailedState === 'recovered') {
@@ -631,6 +637,7 @@ export const NoticeEntry = memo(function NoticeEntry({
       {entry.severity === 'error' && <LimitContinueLine sessionId={sessionId} entryId={entryId} />}
       {(entry.cause === 'turn_failed' || workCreditFailure) && (
         <FailedTurnActions
+          key={limitStoppedAt}
           sessionId={sessionId}
           entryId={entryId}
           error={description ? `${title}\n${description}` : title}

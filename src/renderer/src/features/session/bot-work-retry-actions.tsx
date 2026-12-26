@@ -9,13 +9,16 @@ import { evaluateSwitchAgentAvailability, offersRetryWithAgent } from '@shared/l
 import type { AgentId } from '@shared/thread'
 import { Button } from '@renderer/components/ui/button'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { sessionHost } from '@renderer/lib/host'
 import { newestLimits } from '@renderer/lib/plan-readings'
 import { i18n } from '@renderer/lib/i18n'
 import { useNow } from '@renderer/lib/use-now'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { usableBoundProvidersFor, useHostModelProviders } from '@renderer/stores/agent-providers'
+import { useAgentSwitchStore } from '@renderer/stores/agent-switch'
 import { agentsOn, usableAgents, useAgentsStore, usePlanReadings } from '@renderer/stores/agents'
-import { isAway, useOtherHost } from '@renderer/stores/hosts'
+import { isHostOnline, otherHosts, useHostsStore, useOtherHost } from '@renderer/stores/hosts'
+import { useKeptPage } from '@renderer/stores/kept-page'
 import {
   findProjectForSession,
   isProjectArchived,
@@ -25,7 +28,7 @@ import { hostOfSession, sessionArchived, useSessionsStore } from '@renderer/stor
 import { AgentMenu } from './new-session/agent-menu'
 import { canStart } from './new-session/start-options'
 import { TrayButton } from './tray-state'
-import { useSessionView } from './use-thread'
+import { useLimitRetryNoticeId, useSessionView } from './use-thread'
 
 interface Props {
   sessionId: string
@@ -33,24 +36,50 @@ interface Props {
   onChoose: (target: RetrySwitchAgentParams) => void
   /** Startup and sign-in failures have no retryable turn notice. */
   tray?: boolean
-  /** Notice id marked by the host as an account or model failure. */
+  /** The retryable failure that owns this row. */
   noticeId?: string
 }
 
+const blockedHint = {
+  unconfirmed: 'limitReached.unconfirmed',
+  loading_agents: 'limitReached.loadingAgents',
+  no_other_agent: 'limitReached.noOtherAgent',
+  held_outside: 'limitReached.heldOutside',
+  unavailable_session: 'limitReached.unavailable',
+  running: 'limitReached.unavailable',
+} as const
+
 /** Choose an agent and retry the failed turn in one request. */
 export function BotWorkRetryActions(props: Props) {
-  const available = useSessionsStore((s) =>
-    offersRetryWithAgent(s.byId[props.sessionId], props.noticeId),
-  )
-  return available ? <WorkAgentMenu {...props} /> : null
+  const limitNoticeId = useLimitRetryNoticeId(props.sessionId)
+  const limit = limitNoticeId !== undefined && limitNoticeId === props.noticeId
+  const show = useSessionsStore((s) => {
+    const summary = s.byId[props.sessionId]
+    // A Bot's home may not have confirmed support yet. Explain the missing action in place.
+    if (limit && summary?.origin === 'bot_work' && !summary.canRetryBotWorkWithAgent) return true
+    return offersRetryWithAgent(summary, props.noticeId, limitNoticeId)
+  })
+  return show ? <WorkAgentMenu {...props} limit={limit} /> : null
 }
 
-function WorkAgentMenu({ sessionId, retrying, onChoose, tray = false }: Props) {
+function WorkAgentMenu({
+  sessionId,
+  retrying,
+  onChoose,
+  tray = false,
+  limit,
+}: Props & { limit: boolean }) {
   const { t } = useTranslation('session')
   const summary = useSessionsStore((s) => s.byId[sessionId])
   const session = useSessionView(sessionId)
   const hostId = summary ? hostOfSession(summary) : null
   const remote = useOtherHost(hostId)
+  const away = hostId !== null && !isHostOnline(remote?.connection)
+  const kept = useKeptPage(sessionId)
+  const agentsLoaded = useAgentsStore((s) =>
+    hostId === null ? s.loaded : s.hostsLoaded[hostId] === true,
+  )
+  const pending = useAgentSwitchStore((s) => !!s.pending[sessionId])
   const archived = useSessionsStore((s) => sessionArchived(s.byId, sessionId))
   const projectArchived = useProjectsStore((s) => {
     if (!summary || summary.scratch) return false
@@ -84,13 +113,26 @@ function WorkAgentMenu({ sessionId, retrying, onChoose, tray = false }: Props) {
     retryableFailure: !tray,
     lastTurnReason: summary.lastTurn?.reason,
     candidates: alternatives.map(({ id }) => ({ id, startable: true })),
+    agentsLoaded,
     heldOutside: session.heldOutside,
     archived: archived || projectArchived,
-    away: hostId !== null && (!remote || isAway(remote.connection)),
+    away,
+    locked:
+      kept ||
+      sessionHost(sessionId) !== hostId ||
+      hostOfSession(session) !== hostId ||
+      (limit && pending),
     unreadableWorktree:
       summary.worktree?.state === 'gone' && isWorktreeUnreadable(summary.worktree),
   })
-  if (!availability.available) return null
+  if (!availability.available) {
+    if (!limit) return null
+    return (
+      <span role="status" className="min-w-0 text-small wrap-anywhere text-secondary">
+        {t(away ? 'limitReached.offline' : blockedHint[availability.reason])}
+      </span>
+    )
+  }
 
   const backup =
     summary.lastTurn?.reason === 'limit' && !summary.provider
@@ -111,15 +153,27 @@ function WorkAgentMenu({ sessionId, retrying, onChoose, tray = false }: Props) {
             })),
         })
       : null
+  const retry = (target: RetrySwitchAgentParams) => {
+    if (retrying || sessionHost(sessionId) !== hostId) return
+    const latest = useSessionsStore.getState().byId[sessionId]
+    if (!latest || hostOfSession(latest) !== hostId || latest.origin !== summary.origin) return
+    if (latest.origin === 'bot_work' && !latest.canRetryBotWorkWithAgent) return
+    if (hostId !== null) {
+      const host = otherHosts(useHostsStore.getState()).find((h) => h.id === hostId)
+      if (!isHostOnline(host?.connection)) return
+    }
+    const candidate = agentsOn(useAgentsStore.getState(), hostId).byId[target.agentId]
+    if (!candidate || !eligible(candidate)) return
+    onChoose(target)
+  }
   const choose = (agentId: AgentId, model: string | null) => {
-    if (retrying || !alternatives.some((a) => a.id === agentId)) return
     const decoded = model && decodeProviderModelChoice(model)
     if (decoded) {
       const route = usableBoundProvidersFor(agentId, configs[agentId], providers).find(
         ({ provider }) => provider.id === decoded.providerId,
       )
       if (!route) return
-      onChoose({
+      retry({
         agentId,
         provider: {
           providerId: decoded.providerId,
@@ -132,7 +186,7 @@ function WorkAgentMenu({ sessionId, retrying, onChoose, tray = false }: Props) {
     }
     const options = hostOptions[agentId]
     const key = options?.config.find((option) => option.category === 'model')?.id ?? 'model'
-    onChoose({
+    retry({
       agentId,
       options: model ? { [key]: model } : {},
       provider: null,
@@ -175,7 +229,7 @@ function WorkAgentMenu({ sessionId, retrying, onChoose, tray = false }: Props) {
           disabled={retrying}
           data-limit-retry-backup=""
           onClick={() =>
-            onChoose({
+            retry({
               agentId: backup.agentId,
               options: backup.options,
               provider: null,

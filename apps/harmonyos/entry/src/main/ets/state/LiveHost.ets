@@ -303,13 +303,25 @@ export class LiveHost {
     return stored;
   }
 
-  static async forgetHost(id: string): Promise<void> {
-    try {
-      const query = assetQuery(id);
-      await serializeHostWrite(() => asset.remove(query));
-    } catch (error) {
-      if ((error as BusinessError).code !== asset.ErrorCode.NOT_FOUND) throw error as Error;
-    }
+  static pairingKey(id: string): string {
+    const alias = hostAssetAliasForScope(activeHostScopeKey, id);
+    return JSON.stringify([activeHostScopeKey, id, hostVersions.get(alias) ?? 0]);
+  }
+
+  static async forgetHost(id: string, samePairing?: () => boolean): Promise<boolean> {
+    const key = LiveHost.pairingKey(id);
+    let removed = false;
+    await serializeHostWrite(async (): Promise<void> => {
+      // A replacement ahead of this removal can reuse both the id and the displayed pairing time.
+      if (key !== LiveHost.pairingKey(id) || (samePairing && !samePairing())) return;
+      try {
+        await asset.remove(assetQuery(id));
+      } catch (error) {
+        if ((error as BusinessError).code !== asset.ErrorCode.NOT_FOUND) throw error as Error;
+      }
+      removed = true;
+    });
+    return removed;
   }
 
   /** Removes every paired host stored under a non-official company server scope. */

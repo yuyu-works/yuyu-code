@@ -10,6 +10,7 @@ import * as place from '../main/ets/theme/PopPlace.ts';
 import { BackSteps } from '../main/ets/state/BackSteps.ts';
 import { partsWords } from '../main/ets/yuyu/YuyuParityText.ts';
 import { personalAgentCopy } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
+import { homeWaitingCount } from '../main/ets/yuyu/YuyuWaitingText.ts';
 
 const hosts = [{ id: 'a', name: 'Desk' }, { id: 'b', name: 'Laptop' }];
 const bot = {
@@ -84,7 +85,8 @@ test('authorization counts separate SSH, exclude tools and distinguish unread fr
 });
 
 const scope = {
-  ...kit, ...model, ...words, ...motion, ...place, partsWords, personalAgentCopy, backSteps: new BackSteps(),
+  ...kit, ...model, ...words, ...motion, ...place, partsWords, personalAgentCopy, homeWaitingCount,
+  backSteps: new BackSteps(),
   scaledFont: (n, index) => index > 2 ? n * 2 : n,
   ...load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }),
 };
@@ -152,6 +154,10 @@ test('the full page keeps the profile, panels and settings in order in both lang
   assert.match(textOn(page), /任务 今天 1 条/);
   page.store.bots = [{ ...bot, needsYouCount: 3 }];
   assert.match(textOn(page), /任务 3 个等你/);
+  page.language = 'en';
+  assert.match(textOn(page), /Tasks 3 need you/);
+  page.store.bots = [{ ...bot, needsYouCount: 1 }];
+  assert.match(textOn(page), /Tasks 1 needs you/);
 });
 
 test('actions use the displayed computer and Bot, including the existing authorization and files pages', () => {
@@ -196,4 +202,29 @@ test('moving between two computers updates old-host actions and removes stale fi
   assert.match(textOn(page), /Maple .*Give it a job/);
   assert.doesNotMatch(textOn(page), /SSH Servers|Channels|Pause and delete/);
   assert.equal(page.store.selectedHostId, 'a');
+});
+
+test('memory review failures and confirmed counts replace the stale cached count', () => {
+  const page = pageFixture({ readings: [{ hostId: 'b', botId: 'same', phase: 'ready', reviews: 3 }] });
+  assert.match(textOn(page), /3 to check/);
+  page.readings = [{ hostId: 'b', botId: 'same', phase: 'ready', reviews: 0 }];
+  assert.doesNotMatch(textOn(page), /to check/);
+  page.readings = [{ hostId: 'b', botId: 'same', phase: 'failed', reviewsFailed: true }];
+  assert.match(textOn(page), /Couldn’t read pending memories/);
+  assert.doesNotMatch(textOn(page), /1 to check/);
+});
+
+test('old chat and menu controls do not follow a target or connection change', () => {
+  const events = [];
+  const page = pageFixture({ onNewChat: () => events.push('chat'), onSetPaused: () => events.push('pause') });
+  const chat = controls(page).find(item => item.label.includes('New chat')).press;
+  const pause = page.menu().find(item => item.name === 'Pause').action;
+  page.actionEpoch++;
+  chat();
+  pause();
+  page.hostId = 'a';
+  textOn(page);
+  chat();
+  pause();
+  assert.deepEqual(events, []);
 });
