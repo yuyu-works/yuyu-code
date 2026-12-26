@@ -1,28 +1,38 @@
 import { useCallback, useMemo, useState, type ComponentProps } from 'react'
 import {
+  AiChat02Icon,
+  AppleIcon,
   BrowserIcon,
   BubbleChatIcon,
   CloudUploadIcon,
   ComputerPhoneSyncIcon,
   ComputerTerminal01Icon,
+  Download04Icon,
   Folder01Icon,
   GitBranchIcon,
   Globe02Icon,
   InboxDownloadIcon,
+  InboxIcon,
   KanbanIcon,
   LayoutLeftIcon,
+  LockIcon,
   MessageMultiple01Icon,
   PackageIcon,
   PaintBoardIcon,
   PieChartIcon,
   PlugSocketIcon,
+  PuzzleIcon,
   RefreshIcon,
   RoboticIcon,
   Settings02Icon,
+  SmartPhone01Icon,
   SparklesIcon,
   StackStarIcon,
   Store01Icon,
+  Tag01Icon,
   TimeScheduleIcon,
+  UserCircleIcon,
+  Wifi01Icon,
   WorkflowSquare03Icon,
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
@@ -66,6 +76,17 @@ const AREA_ICONS: Readonly<Record<ReleaseAreaId, IconSvgElement>> = {
   sync: CloudUploadIcon,
   usage: PieChartIcon,
   'web-client': BrowserIcon,
+  plugins: PuzzleIcon,
+  'files-terminal': ComputerTerminal01Icon,
+  mcp: PlugSocketIcon,
+  connections: Wifi01Icon,
+  account: UserCircleIcon,
+  lock: LockIcon,
+  'personal-assistant': AiChat02Icon,
+  android: SmartPhone01Icon,
+  iphone: AppleIcon,
+  install: Download04Icon,
+  inbox: InboxIcon,
 }
 
 const SECTION_ORDER: readonly ReleaseChangeCategory[] = ['added', 'improved', 'fixed']
@@ -257,12 +278,12 @@ function ReleaseSection({
       {showAreas ? (
         <ul className={cn('rn-rows', english && 'rn-rows--en')}>
           {groups.map((group) => {
-            const Icon = group.areaId ? AREA_ICONS[group.areaId] : null
+            const Icon = group.areaId ? AREA_ICONS[group.areaId] : Tag01Icon
             const multi = group.items.length > 1
             return (
               <li key={group.key} data-multi={multi ? '' : undefined}>
                 <span className="rn-area" title={group.label ?? undefined}>
-                  {Icon && <HugeiconsIcon icon={Icon} size={15} strokeWidth={1.8} />}
+                  {group.label && <HugeiconsIcon icon={Icon} size={15} strokeWidth={1.8} />}
                   {group.label && <span>{group.label}</span>}
                 </span>
                 <div className="rn-rows__list">
