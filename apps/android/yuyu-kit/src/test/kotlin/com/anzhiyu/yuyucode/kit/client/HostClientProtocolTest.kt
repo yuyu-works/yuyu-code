@@ -79,8 +79,11 @@ class HostClientProtocolTest {
         val target = client.agents().single()
         suspend fun write(change: SubscriptionChange) = client.setSubscription(target, change) { true }
         write(SubscriptionChange.Day("2024-02-29"))
-        channel.respondJson("agents.list", """[${original.replace("\"renews\":false", """
-            "renews":false,"date":{"day":"2024-02-29","source":"user"}""")}]""")
+        val updated = original.replace(
+            """"renews":false""",
+            """"renews":false,"date":{"day":"2024-02-29","source":"user"}""",
+        )
+        channel.respondJson("agents.list", "[$updated]")
         assertEquals("2024-02-29", client.agents().single().subscription?.date?.day)
         write(SubscriptionChange.Renews(false))
         write(SubscriptionChange.Day(null))
@@ -96,8 +99,7 @@ class HostClientProtocolTest {
         assertTrue(runCatching { write(SubscriptionChange.Day("2025-02-29")) }.isFailure)
         assertTrue(runCatching { client.setSubscription(target, SubscriptionChange.Day(null)) { false } }.isFailure)
         for (other in listOf("", original.replace("Team", "Other"), original.replace("~a", "~b"),
-            original.replace("signed-in", "required"), original.substringBefore(",
-") + "}")) {
+            original.replace("signed-in", "required"), original.substringBeforeLast(",") + "}")) {
             channel.respondJson("agents.list", "[$other]")
             assertTrue(runCatching { write(SubscriptionChange.Renews(true)) }.isFailure)
         }
