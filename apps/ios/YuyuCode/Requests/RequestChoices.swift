@@ -470,8 +470,8 @@ extension OpenRequest {
       if e.whole { return bold(String(localized: "This project’s own settings")) }
       return Text("Start \(bold(String(localized: "\(e.servers.count) MCP servers")))")
     case .mcpChange(let e):
-      if let server = e.server { return Text("Add \(bold(server.name)) on \(computer)") }
-      let titles = Set(e.items.map(\.title))
+      if let server = e.server { return Text("Add \(bold(VisibleText.singleLine(server.name))) on \(computer)") }
+      let titles = Set(e.items.map { VisibleText.singleLine($0.title) })
       let what = titles.count == 1 ? titles.first ?? "" : String(localized: "\(e.items.count) MCP server switches")
       return e.turnsOn ? Text("Turn on \(bold(what))") : Text("Turn off \(bold(what))")
     case .extensionChange(let e):
@@ -515,11 +515,12 @@ extension OpenRequest {
         ? Text("Canary failed on \(bold(alias))")
         : Text("Canary succeeded on \(bold(alias))")
     case .routineChange(let e):
+      let name = VisibleText.singleLine(e.routine.name)
       switch e.action {
-      case .create: return Text("Create routine \(bold(e.routine.name))")
-      case .update: return Text("Change routine \(bold(e.routine.name))")
-      case .delete: return Text("Delete routine \(bold(e.routine.name))")
-      case .run: return Text("Run routine \(bold(e.routine.name))")
+      case .create: return Text("Create routine \(bold(name))")
+      case .update: return Text("Change routine \(bold(name))")
+      case .delete: return Text("Delete routine \(bold(name))")
+      case .run: return Text("Run routine \(bold(name))")
       }
     case .projectHooks(let e):
       return Text("Run \(bold(String(localized: "\(e.hooks.count) project hooks")))")
@@ -561,14 +562,15 @@ extension OpenRequest {
     case .mcpAsk(let tool):
       switch tool.permission?.elicitation {
       case .form(let server, _, _), .url(let server, _, _):
-        return Text("\(Text(verbatim: server).fontWeight(.semibold).foregroundStyle(Palette.ink)) asks for input")
+        return Text("\(bold(VisibleText.singleLine(server))) asks for input")
       default: return Text(verbatim: tool.displayTitle)
       }
     case .publish(let e):
+      let name = VisibleText.singleLine(e.item.name)
       switch e.action {
-      case .unlist: return Text("Unlist \(bold(e.item.name))")
-      case .delete: return Text("Delete \(bold(e.item.name))")
-      case .publish, .other: return Text("Publish \(bold(e.item.name))")
+      case .unlist: return Text("Unlist \(bold(name))")
+      case .delete: return Text("Delete \(bold(name))")
+      case .publish, .other: return Text("Publish \(bold(name))")
       }
     case .report(let e):
       return Text("Send \(Text(verbatim: e.title).fontWeight(.semibold).foregroundStyle(Palette.ink)) to Kettu")
