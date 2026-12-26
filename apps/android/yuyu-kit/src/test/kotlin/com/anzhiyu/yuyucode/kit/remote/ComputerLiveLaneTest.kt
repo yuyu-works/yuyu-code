@@ -6,6 +6,7 @@ import com.anzhiyu.yuyucode.kit.core.obj
 import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.core.strList
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryConstants
+import com.anzhiyu.yuyucode.kit.model.windowNodeApproval
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
@@ -109,7 +110,7 @@ class ComputerLiveLaneTest {
     @Test
     fun `a window uses a fresh direct self hosted or dedicated lane and honors route denials`() = runBlocking {
         val situations = listOf(
-            "direct", "own", "dedicated", "decline", "after-decline", "approval-timeout", "host-approval-timeout",
+            "direct", "own", "dedicated", "decline", "approval-timeout", "host-approval-timeout",
             "old-host-failed", "old-control", "old-data", "cloud",
             "policy", "signed-out", "no_rd_node", "background",
         )
@@ -119,7 +120,9 @@ class ComputerLiveLaneTest {
     }
 
     private suspend fun exercise(mode: String): Unit = withTimeout(10_000L) {
-        val catalog = RdTestCatalog("acct_1")
+        var saved: String? = null
+        val consent = RdNodeConsent("account-service", { saved }, { saved = it })
+        val catalog = RdTestCatalog("acct_1", consent = consent.takeIf { mode == "decline" })
         if (mode == "no_rd_node") catalog.marked = false
         val service = catalog.service
         val relay = HostRelay("a".repeat(26), listOf(if (mode == "own") "https://192.0.2.1:7443" else service.main))
@@ -207,30 +210,28 @@ class ComputerLiveLaneTest {
             val lost = CompletableDeferred<HostRpcException>()
             val prompts = AtomicInteger()
             val consentCancelled = AtomicBoolean(false)
-            val result = runCatching {
+            val nodeApproval = windowNodeApproval {
+                prompts.incrementAndGet()
+                if (mode == "approval-timeout") {
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        consentCancelled.set(true)
+                    }
+                }
+                if (mode == "background") channel.setForeground(false)
+                mode != "decline"
+            }
+            suspend fun openWindow() = runCatching {
                 ClientDataLane.openComputerLive(
                     channel, viewerId,
-                    approveNode = if (mode == "after-decline") null else { _ ->
-                        prompts.incrementAndGet()
-                        if (mode == "approval-timeout") {
-                            try {
-                                awaitCancellation()
-                            } finally {
-                                consentCancelled.set(true)
-                            }
-                        }
-                        if (mode == "background") channel.setForeground(false)
-                        mode != "decline"
-                    },
+                    approveNode = nodeApproval(),
                     onClose = { lost.complete(it) },
                     consentTimeoutMs = if (mode == "approval-timeout") 50L else RD_APPROVAL_TIMEOUT_MS,
                 )
             }
+            val result = openWindow()
             when (mode) {
-                "after-decline" -> {
-                    assertTrue(result.isFailure)
-                    assertEquals(0, prompts.get())
-                }
                 "direct", "own", "dedicated" -> {
                     val (lane, stream) = result.getOrThrow()
                     try {
@@ -277,6 +278,16 @@ class ComputerLiveLaneTest {
                     }
                     if (!mode.startsWith("old") || mode == "old-host-failed") assertNotNull(failure.dataLaneAttempts)
                 }
+            }
+            if (mode == "decline") {
+                // Same page and catalog. Another viewer can grant this node between resumes.
+                assertTrue(openWindow().isFailure)
+                assertEquals(1, prompts.get())
+                val grant = requireNotNull(service.rdGrant())
+                consent.remember(catalog.account, grant) { service.isRdGrantCurrent(grant) }
+                assertTrue(consent.approved(catalog.account, grant))
+                assertTrue(openWindow().isFailure)
+                assertEquals(0, prepared.get())
             }
             if (mode == "decline" || mode == "approval-timeout") assertEquals(1, prompts.get())
             assertEquals(if (mode == "own") 1 else 0, ordinary.get())

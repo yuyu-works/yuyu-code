@@ -32,6 +32,7 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.ui.live.ComputerWindowStream
 import com.anzhiyu.yuyucode.android.ui.live.WindowState
 import com.anzhiyu.yuyucode.android.ui.live.message
 import com.anzhiyu.yuyucode.kit.core.HostChannel
@@ -122,8 +123,18 @@ class RemoteDesktopSessionControllerTest {
         private var closed: Boolean = false
         override val isClosed: Boolean get() = closed
 
+        override var pendingMode: RemoteDesktopMode? = null
+        override var closeReason: String? = null
+
         fun emit(event: RemoteDesktopBinaryInbound) {
+            if (closed) return
+            when (val message = (event as? RemoteDesktopBinaryInbound.Control)?.message) {
+                is RemoteDesktopHostToViewerControl.ModeChanged -> pendingMode = message.mode
+                is RemoteDesktopHostToViewerControl.SessionClosed -> closeReason = message.reason
+                else -> if (event is RemoteDesktopBinaryInbound.Closed) closeReason = event.reason
+            }
             eventChannel.trySend(event)
+            if (closeReason != null) close()
         }
 
         override val viewerToReplace: String get() = openParams.replaces ?: viewerId
@@ -316,6 +327,34 @@ class RemoteDesktopSessionControllerTest {
     }
 
     @Test
+    fun `the same window skips a declined node on resume until manual reconnect`() = runTest {
+        val h = createHarness()
+        var prompts = 0
+        val subscriptions = mutableListOf<(suspend (String) -> Boolean)?>()
+        val window = object : ComputerWindowStream(h.host, "session", h.controllerScope, { prompts++; false }) {
+            override fun subscribe(approveNode: (suspend (String) -> Boolean)?) {
+                subscriptions.add(approveNode)
+            }
+        }
+        try {
+            window.start()
+            assertFalse(requireNotNull(subscriptions.single())("Harbour"))
+            repeat(3) {
+                window.stop()
+                window.start()
+                assertNull(subscriptions[it + 1])
+            }
+            assertEquals(1, prompts)
+            window.reconnect()
+            assertFalse(requireNotNull(subscriptions[4])("Harbour"))
+            assertEquals(2, prompts)
+        } finally {
+            window.stop()
+            h.tearDown()
+        }
+    }
+
+    @Test
     fun `declining a node skips it across three automatic returns until manual reconnect`() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         var prompts = 0
@@ -451,7 +490,7 @@ class RemoteDesktopSessionControllerTest {
         var asked: JsonObject? = null
         val channel = FakeHostChannel().handle("remoteDesktop.open") { _, params ->
             asked = params
-            CompletableDeferred<JsonElement>().await()
+            legacyOpen("rpc")
         }
         val rpc = createHarness(useBinaryTransport = false, channel = channel)
         try {
@@ -1075,6 +1114,37 @@ class RemoteDesktopSessionControllerTest {
     }
 
     @Test
+    fun `an owner close queued before pause survives teardown and prevents resume`() = runTest {
+        for (live in listOf(false, true)) {
+            val h = createHarness()
+            try {
+                h.controller.start()
+                runCurrent()
+                val sessions = requireNotNull(h.transport).openedSessions
+                val session = sessions.single()
+                if (live) {
+                    bringToLive(session, RemoteDesktopRouteKind.P2P)
+                    h.controller.pictureCame()
+                }
+                session.emit(RemoteDesktopBinaryInbound.Control(
+                    RemoteDesktopHostToViewerControl.SessionClosed(session.viewerId, "rd_owner_disconnected"),
+                ))
+                // The reader has the decision, but the main dispatcher has not run yet.
+                h.controller.setLifecyclePaused(true)
+                runCurrent()
+                h.controller.setLifecyclePaused(false)
+                advanceTimeBy(30_000)
+                runCurrent()
+                assertEquals(RemoteDesktopSessionUiState.Phase.Closed("rd_owner_disconnected"), h.controller.uiState.value.phase)
+                assertFalse(h.controller.uiState.value.reconnecting)
+                assertEquals(1, sessions.size)
+            } finally {
+                h.tearDown()
+            }
+        }
+    }
+
+    @Test
     fun `Reconnecting pause cancels the attempt and resumes once with the same picture and claim`() = runTest {
         val h = createHarness(blockedRdRelay = true)
         try {
@@ -1099,8 +1169,8 @@ class RemoteDesktopSessionControllerTest {
             attempt1.emit(RemoteDesktopBinaryInbound.Control(
                 RemoteDesktopHostToViewerControl.ModeChanged(attempt1.viewerId, RemoteDesktopMode.VIEW, null),
             ))
-            runCurrent()
             h.controller.setLifecyclePaused(true)
+            runCurrent()
             assertTrue(attempt1.isClosed)
             advanceTimeBy(30_000)
             runCurrent()
@@ -1328,8 +1398,55 @@ class RemoteDesktopSessionControllerTest {
 
     // ==================== Legacy RPC Lifecycle Parity ====================
 
+    private fun legacyOpen(id: String) = buildJsonObject {
+        put("viewerId", id)
+        put("mode", "control")
+        put("displays", buildJsonArray {})
+        put("activeDisplayIndex", 0)
+        put("codec", "h264")
+        put("hardwareEncoder", true)
+        put("width", 1920)
+        put("height", 1080)
+    }
+
     @Test
-    fun `legacy RPC connecting pause cancels the pending request and resumes once`() = runTest {
+    fun `a late legacy open closes only the orphan once after pause or page disposal`() = runTest {
+        for (dispose in listOf(false, true)) {
+            val first = CompletableDeferred<JsonElement>()
+            val closed = mutableListOf<JsonElement?>()
+            val channel = FakeHostChannel()
+                .handle("remoteDesktop.open") { call, _ -> if (call == 1) first.await() else legacyOpen("new") }
+                .handle("remoteDesktop.close") { _, params ->
+                    closed.add(params["viewerId"])
+                    JsonNull
+                }
+            val h = createHarness(useBinaryTransport = false, channel = channel)
+            try {
+                h.controller.start()
+                runCurrent()
+                assertEquals(1, channel.count("remoteDesktop.open"))
+                if (dispose) {
+                    h.controller.closeAndRelease()
+                    h.controllerScope.cancel()
+                } else {
+                    h.controller.setLifecyclePaused(true)
+                    h.controller.setLifecyclePaused(false)
+                }
+                runCurrent()
+                assertTrue(closed.isEmpty())
+                first.complete(legacyOpen("old"))
+                runCurrent()
+                assertEquals(listOf(JsonPrimitive("old")), closed)
+                assertEquals(if (dispose) null else "new", h.controller.uiState.value.viewerId)
+                assertEquals(if (dispose) 1 else 2, channel.count("remoteDesktop.open"))
+            } finally {
+                h.tearDown()
+            }
+        }
+    }
+
+    @Test
+    fun `legacy RPC connecting pause ignores a late failure and resumes once`() = runTest {
         val open1 = CompletableDeferred<JsonElement>()
         val open2 = CompletableDeferred<JsonElement>()
         val channel = FakeHostChannel().handle("remoteDesktop.open") { call, _ ->
@@ -1355,18 +1472,7 @@ class RemoteDesktopSessionControllerTest {
             runCurrent()
             assertEquals(RemoteDesktopSessionUiState.Phase.Connecting, h.controller.uiState.value.phase)
 
-            open2.complete(
-                buildJsonObject {
-                    put("viewerId", "legacy_v2")
-                    put("mode", "control")
-                    put("displays", buildJsonArray {})
-                    put("activeDisplayIndex", 0)
-                    put("codec", "h264")
-                    put("hardwareEncoder", true)
-                    put("width", 1920)
-                    put("height", 1080)
-                },
-            )
+            open2.complete(legacyOpen("legacy_v2"))
             runCurrent()
             assertEquals(RemoteDesktopSessionUiState.Phase.Live, h.controller.uiState.value.phase)
             assertEquals("legacy_v2", h.controller.uiState.value.viewerId)

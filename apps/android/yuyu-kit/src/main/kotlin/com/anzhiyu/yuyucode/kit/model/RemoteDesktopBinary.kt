@@ -6,9 +6,13 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -954,7 +958,11 @@ class RemoteDesktopBinarySession internal constructor(
 
     private val eventChannel = Channel<RemoteDesktopBinaryInbound>(Channel.UNLIMITED)
     private var outbound: Channel<RemoteDesktopViewerToHostControl>? = null
-    private var pendingMode: RemoteDesktopMode? = null
+    // Kept across close so the page can recover decisions still waiting in its event queue.
+    @Volatile var pendingMode: RemoteDesktopMode? = null
+        private set
+    @Volatile var closeReason: String? = null
+        private set
 
     val events: ReceiveChannel<RemoteDesktopBinaryInbound>
         get() = eventChannel
@@ -969,9 +977,10 @@ class RemoteDesktopBinarySession internal constructor(
     fun send(message: RemoteDesktopViewerToHostControl) {
         synchronized(lock) {
             if (_closed) return
+            if (message is RemoteDesktopViewerToHostControl.SessionSetMode) pendingMode = message.mode
+            if (message == RemoteDesktopViewerToHostControl.SessionTakeOver) pendingMode = RemoteDesktopMode.CONTROL
             if (videoStream == null) {
                 when (message) {
-                    is RemoteDesktopViewerToHostControl.SessionSetMode -> pendingMode = message.mode
                     is RemoteDesktopViewerToHostControl.SessionSetQuality,
                     is RemoteDesktopViewerToHostControl.SessionSetLocalCursor,
                     is RemoteDesktopViewerToHostControl.SessionSelectDisplay,
@@ -992,6 +1001,13 @@ class RemoteDesktopBinarySession internal constructor(
         val teardown = synchronized(lock) {
             if (_closed) return@synchronized null
             _closed = true
+            closeReason = when (event) {
+                is RemoteDesktopBinaryInbound.Control ->
+                    (event.message as? RemoteDesktopHostToViewerControl.SessionClosed)?.reason
+                is RemoteDesktopBinaryInbound.Closed -> event.reason
+                is RemoteDesktopBinaryInbound.Error -> event.error.desktopReason()
+                else -> null
+            } ?: closeReason ?: controlStream?.finalError?.desktopReason()
             captureTeardownLocked()
         } ?: return
 
@@ -1019,6 +1035,7 @@ class RemoteDesktopBinarySession internal constructor(
     }
 
     private suspend fun fate(path: ClientDataLane, error: HostRpcException?, live: Boolean): RemoteDesktopBinaryInbound.Closed {
+        error?.desktopReason()?.let { return RemoteDesktopBinaryInbound.Closed(it, false, null) }
         if (path.rdWithdrawn || path.closingReason?.let { !it.reconnects || it == ClosingReason.REMOTE_OFF } == true) {
             return RemoteDesktopBinaryInbound.Closed(null, false, null)
         }
@@ -1191,23 +1208,30 @@ class RemoteDesktopBinarySession internal constructor(
                 }
                 for (message in early) messages.trySend(message)
             }
-            // The owner can revoke control or end the session before video is acknowledged.
-            controlReader = rdBinaryScope.launch(start = CoroutineStart.UNDISPATCHED) {
-                readControlLoop(first, route)
-            }.also(::registerJob)
-            registerJob(rdBinaryScope.launch { writeControlLoop(first, messages) })
-            val video = path.openStream(
-                target = LaneTarget.Plugin(RemoteDesktopBinaryConstants.PLUGIN_ID, RemoteDesktopBinaryConstants.VIDEO_CHANNEL),
-                initWindow = RemoteDesktopBinaryConstants.VIDEO_INIT_WINDOW,
-                meta = buildJsonObject { put("viewerId", viewerId) },
-            )
-            params.trace?.step(RdDesktopTrace.Stage.VIDEO)
-            val live = synchronized(lock) {
-                if (_closed) return@synchronized false
-                if (first.isClosed) {
-                    video.cancel()
+            // Keep cancellation local to the video open. The lane may be shared, and a
+            // transport loss can still leave another candidate for this dial.
+            val video = supervisorScope {
+                val waiting = async(start = CoroutineStart.LAZY) {
+                    path.openStream(
+                        target = LaneTarget.Plugin(RemoteDesktopBinaryConstants.PLUGIN_ID, RemoteDesktopBinaryConstants.VIDEO_CHANNEL),
+                        initWindow = RemoteDesktopBinaryConstants.VIDEO_INIT_WINDOW,
+                        meta = buildJsonObject { put("viewerId", viewerId) },
+                    )
+                }
+                controlReader = rdBinaryScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    readControlLoop(first, route, waiting)
+                }.also(::registerJob)
+                registerJob(rdBinaryScope.launch { writeControlLoop(first, messages) })
+                try {
+                    waiting.await()
+                } catch (cancel: CancellationException) {
+                    currentCoroutineContext().ensureActive()
                     throw first.finalError ?: HostRpcException("unavailable", "Control stream ended")
                 }
+            }
+            params.trace?.step(RdDesktopTrace.Stage.VIDEO)
+            val live = synchronized(lock) {
+                if (_closed || first.isClosed) return@synchronized false
                 videoStream = video
                 node = path.rdNode
                 viewerToReplace = viewerId
@@ -1215,9 +1239,9 @@ class RemoteDesktopBinarySession internal constructor(
                 true
             }
             if (!live) {
-                first.cancel()
                 video.cancel()
-                return true
+                if (isClosed) return true
+                throw first.finalError ?: HostRpcException("unavailable", "Control stream ended")
             }
             emit(RemoteDesktopBinaryInbound.PhaseChanged(RemoteDesktopBinaryInbound.Phase.LIVE, route, path.rdNodeName))
             registerJob(rdBinaryScope.launch { readVideoLoop(video, route) })
@@ -1238,7 +1262,8 @@ class RemoteDesktopBinarySession internal constructor(
                 controlStream = null
             }
             val rejection = failure as? HostRpcException
-            val error = rejection?.takeIf { it.desktopAccessDenied() || it.desktopReason() != null }
+            val error = control?.finalError?.takeIf { it.desktopReason() != null }
+                ?: rejection?.takeIf { it.desktopAccessDenied() || it.desktopReason() != null }
                 ?: control?.finalError ?: rejection ?:
                 HostRpcException("unavailable", "Could not open desktop streams")
             val end = fate(path, error, live = ended)
@@ -1262,7 +1287,7 @@ class RemoteDesktopBinarySession internal constructor(
         }
     }
 
-    private suspend fun readControlLoop(stream: MuxStream, routeKind: RemoteDesktopRouteKind) {
+    private suspend fun readControlLoop(stream: MuxStream, routeKind: RemoteDesktopRouteKind, waiting: Job) {
         val decoder = RemoteDesktopControlDecoder()
         for (event in stream.events) {
             if (isClosed) return
@@ -1290,7 +1315,7 @@ class RemoteDesktopBinarySession internal constructor(
                         val event = RemoteDesktopBinaryInbound.Control(msg)
                         if (msg is RemoteDesktopHostToViewerControl.SessionClosed) return closeWithEvent(event)
                         synchronized(lock) {
-                            if (controlStream !== stream) return
+                            if (_closed || controlStream !== stream) return
                             if (msg is RemoteDesktopHostToViewerControl.ModeChanged) pendingMode = msg.mode
                             if (msg is RemoteDesktopHostToViewerControl.SessionReady && msg.mode == RemoteDesktopMode.VIEW &&
                                 !(replacing && msg.activeController?.viewerId == viewerToReplace)
@@ -1301,10 +1326,13 @@ class RemoteDesktopBinarySession internal constructor(
                 }
                 MuxStreamEvent.End -> continue
                 is MuxStreamEvent.Closed -> {
-                    // While opening, openPair owns the decision to use another candidate.
-                    if (synchronized(lock) { controlStream === stream && videoStream != null }) {
-                        closeOnStreamClosed(event.error, routeKind)
+                    val live = synchronized(lock) {
+                        if (_closed || controlStream !== stream) return
+                        closeReason = event.error?.desktopReason()
+                        videoStream != null
                     }
+                    // openPair classifies the recorded error after its reader has drained.
+                    if (live) closeOnStreamClosed(event.error, routeKind) else waiting.cancel()
                     return
                 }
             }

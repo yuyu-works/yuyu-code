@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.emptyFlow
 import com.anzhiyu.yuyucode.kit.remote.RdNodeRef
 import com.anzhiyu.yuyucode.kit.remote.RdDesktopTrace
 import com.anzhiyu.yuyucode.android.ui.remotedesktop.RemoteDesktopReconnect.Ending
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -215,6 +216,8 @@ internal data class RemoteDesktopSessionUiState(
 internal interface RemoteDesktopBinarySessionHandle {
     val viewerId: String
     val viewerToReplace: String? get() = viewerId
+    val pendingMode: RemoteDesktopMode? get() = null
+    val closeReason: String? get() = null
     val replacing: Boolean get() = false
     val node: RdNodeRef? get() = null
     val routeKind: RemoteDesktopRouteKind? get() = null
@@ -228,6 +231,8 @@ private class RealRemoteDesktopBinarySessionHandle(
     private val delegate: RemoteDesktopBinarySession,
 ) : RemoteDesktopBinarySessionHandle {
     override val viewerToReplace get() = delegate.viewerToReplace
+    override val pendingMode get() = delegate.pendingMode
+    override val closeReason get() = delegate.closeReason
     override val replacing get() = delegate.replacing
     override val node get() = delegate.node
     override val viewerId: String get() = delegate.viewerId
@@ -453,7 +458,6 @@ internal class RemoteDesktopSessionController(
     fun reconnect(bypassBackoff: Boolean = true) {
         if (stopped) return
         retry.stop()
-        claim.openedByUser()
         nodeDeclined = false
         lastRoute = null
         lastNode = null
@@ -478,7 +482,6 @@ internal class RemoteDesktopSessionController(
             if (!live || releaseP2p || releaseRdRelay || retry.active) retry.stop()
             if (isActiveOrConnecting && !live) {
                 // Stop the whole dial, including any pending node prompt or delayed candidate.
-                claim.left(if (usingLegacyRpc) currentState.viewerId else binarySession?.viewerToReplace)
                 generation++
                 tearDownSession(closeRemoteViewer = true, resetPhase = true)
                 remoteTransport?.closeP2pConnections()
@@ -496,9 +499,9 @@ internal class RemoteDesktopSessionController(
                         binarySession?.send(RemoteDesktopViewerToHostControl.VideoPause(true))
                     }
                     if (releaseP2p || releaseRdRelay) {
-                        claim.left(binarySession?.viewerToReplace)
-                        tearDownSession(closeRemoteViewer = false, resetPhase = false)
+                        val pausedSession = tearDownSession(closeRemoteViewer = false, resetPhase = false)
                         if (releaseP2p) remoteTransport?.closeP2pConnections()
+                        if (!pausedSession) return
                     }
                 }
                 if (currentPhase is RemoteDesktopSessionUiState.Phase.Live) {
@@ -758,8 +761,8 @@ internal class RemoteDesktopSessionController(
     private fun openSession(bypassBackoff: Boolean, automatic: Boolean = false) {
         val gen = ++generation
         val returning = automatic && lastRoute != null
-        if (automatic) claim.left(binarySession?.viewerToReplace)
-        tearDownSession(closeRemoteViewer = true, resetPhase = false)
+        if (!tearDownSession(closeRemoteViewer = true, resetPhase = false)) return
+        if (!automatic) claim.openedByUser()
         trace = newTrace(automatic)
         currentPicture = false
         wasActiveOrConnectingBeforePause = pausedByLifecycle
@@ -884,7 +887,6 @@ internal class RemoteDesktopSessionController(
                                 if (pausedByLifecycle) {
                                     session.send(RemoteDesktopViewerToHostControl.VideoPause(true))
                                     if (liveRoute == RemoteDesktopRouteKind.P2P || liveRoute == RemoteDesktopRouteKind.RD_RELAY) {
-                                        claim.left(session.viewerToReplace)
                                         retry.stop()
                                         _uiState.update { cur ->
                                             cur.copy(
@@ -942,8 +944,10 @@ internal class RemoteDesktopSessionController(
                             )
                             return@launch
                         }
-                        if (binarySession === session) binarySession = null
-                        session.close()
+                        releaseBinarySession()?.let {
+                            enterClosed(it)
+                            return@launch
+                        }
                         startLegacyRpcSession(gen = gen, routeKind = event.routeKind, replaces = event.replaces)
                         return@launch
                     }
@@ -1171,6 +1175,7 @@ internal class RemoteDesktopSessionController(
             it.copy(
                 phase = if (it.reconnecting) RemoteDesktopSessionUiState.Phase.Reconnecting else RemoteDesktopSessionUiState.Phase.Connecting,
                 routeKind = routeKind,
+                viewerId = null,
                 isBinaryDataLane = false,
             )
         }
@@ -1283,20 +1288,23 @@ internal class RemoteDesktopSessionController(
 
             val cur = _uiState.value
             val result = runCatching {
-                host.remoteDesktop.open(
-                    mode = claim.mode,
-                    replaces = replaces,
-                    takeOver = false,
-                    quality = cur.quality,
-                    codec = preferredCodec,
-                    displayIndex = cur.activeDisplayIndex.takeIf { cur.displays.isNotEmpty() },
-                    mapPrimaryModifier = MAP_PRIMARY_MODIFIER,
-                    localCursor = cur.localCursorPreferred,
-                )
+                // Once sent, the reply is the only way to learn which viewer to release.
+                withContext(NonCancellable) {
+                    host.remoteDesktop.open(
+                        mode = claim.mode,
+                        replaces = replaces,
+                        takeOver = false,
+                        quality = cur.quality,
+                        codec = preferredCodec,
+                        displayIndex = cur.activeDisplayIndex.takeIf { cur.displays.isNotEmpty() },
+                        mapPrimaryModifier = MAP_PRIMARY_MODIFIER,
+                        localCursor = cur.localCursorPreferred,
+                    )
+                }
             }
 
             result.onSuccess { opened ->
-                if (stopped || generation != gen) {
+                if (!isActive || stopped || generation != gen) {
                     eventJob.cancel()
                     withContext(NonCancellable) { runCatching { host.remoteDesktop.close(opened.viewerId) } }
                     return@onSuccess
@@ -1340,7 +1348,7 @@ internal class RemoteDesktopSessionController(
                 openBuffer.clear()
                 resolvedViewerId = null
                 eventJob.cancel()
-                if (stopped || generation != gen || err is CancellationException) return@onFailure
+                if (!isActive || stopped || generation != gen || err is CancellationException) return@onFailure
                 trace?.finish(RdDesktopTrace.Result.FAILED, err as? HostRpcException)
                 if (err is HostRpcException && err.reason == "rd_owner_disconnected") {
                     enterClosed("rd_owner_disconnected")
@@ -1367,8 +1375,7 @@ internal class RemoteDesktopSessionController(
             if (remoteTransport?.allowed(lastRoute) == false) return false
             retry.stop()
         } else if (!retry.ended(ending)) return false
-        claim.left(if (usingLegacyRpc) _uiState.value.viewerId else binarySession?.viewerToReplace)
-        tearDownSession(closeRemoteViewer = true, resetPhase = false)
+        if (!tearDownSession(closeRemoteViewer = true, resetPhase = false)) return true
         if (!pausedByLifecycle) {
             _uiState.update {
                 it.copy(phase = RemoteDesktopSessionUiState.Phase.Reconnecting, reconnecting = true, viewerId = null)
@@ -1430,7 +1437,7 @@ internal class RemoteDesktopSessionController(
             if (follow(Ending.MISSED)) return@launch
             generation++
             clearLifecycleAndReconnectState()
-            tearDownSession(closeRemoteViewer = true, resetPhase = false)
+            if (!tearDownSession(closeRemoteViewer = true, resetPhase = false)) return@launch
             _uiState.update {
                 it.copy(
                     phase = RemoteDesktopSessionUiState.Phase.Failed(RemoteDesktopFailure.FirstFrameTimeout),
@@ -1583,7 +1590,7 @@ internal class RemoteDesktopSessionController(
 
     private fun enterRestricted(err: HostRpcException, openedRoute: RemoteDesktopRouteKind? = null) {
         clearLifecycleAndReconnectState()
-        tearDownSession(closeRemoteViewer = false, resetPhase = false)
+        if (!tearDownSession(closeRemoteViewer = false, resetPhase = false)) return
         val gen = generation
         val restriction = RemoteDesktopSessionUiState.Phase.Restricted(
             openedRoute = openedRoute,
@@ -1631,7 +1638,7 @@ internal class RemoteDesktopSessionController(
 
     private fun enterFailed(failure: RemoteDesktopFailure) {
         clearLifecycleAndReconnectState()
-        tearDownSession(closeRemoteViewer = false, resetPhase = false)
+        if (!tearDownSession(closeRemoteViewer = false, resetPhase = false)) return
         _uiState.update {
             it.copy(
                 phase = RemoteDesktopSessionUiState.Phase.Failed(failure),
@@ -1643,8 +1650,11 @@ internal class RemoteDesktopSessionController(
     }
 
     private fun enterClosed(reason: String) {
+        if (tearDownSession(closeRemoteViewer = false, resetPhase = false)) showClosed(reason)
+    }
+
+    private fun showClosed(reason: String) {
         clearLifecycleAndReconnectState()
-        tearDownSession(closeRemoteViewer = false, resetPhase = false)
         _uiState.update {
             it.copy(
                 phase = RemoteDesktopSessionUiState.Phase.Closed(reason),
@@ -1655,7 +1665,19 @@ internal class RemoteDesktopSessionController(
         }
     }
 
-    private fun tearDownSession(closeRemoteViewer: Boolean, resetPhase: Boolean) {
+    /** Seal the reader before sampling its decisions, even when switching to RPC. */
+    private fun releaseBinarySession(): String? {
+        val session = binarySession ?: return null
+        session.close()
+        claim.left(session.viewerToReplace)
+        if (session.pendingMode == RemoteDesktopMode.VIEW) claim.granted(RemoteDesktopMode.VIEW, null, false)
+        binarySession = null
+        return session.closeReason?.takeIf { RemoteDesktopReconnect.closed(it, false, true) == Ending.OVER }
+    }
+
+    /** False means a host decision has already set the final phase and stopped all retries. */
+    private fun tearDownSession(closeRemoteViewer: Boolean, resetPhase: Boolean): Boolean {
+        val ended = releaseBinarySession()
         trace?.finish(RdDesktopTrace.Result.CANCELLED)
         trace = null
         sessionJob?.cancel()
@@ -1672,13 +1694,10 @@ internal class RemoteDesktopSessionController(
         inputFlushJob?.cancel()
         inputFlushJob = null
 
-        val activeBin = binarySession
-        binarySession = null
-        activeBin?.close()
-
         val wasLegacy = usingLegacyRpc
         usingLegacyRpc = false
         val closingViewerId = _uiState.value.viewerId
+        if (wasLegacy) claim.left(closingViewerId)
 
         ackScheduler.reset()
         legacyAckCoalescer.reset()
@@ -1692,15 +1711,20 @@ internal class RemoteDesktopSessionController(
         decoder.reset()
 
         if (closeRemoteViewer && wasLegacy && closingViewerId != null) {
-            scope.launch {
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 withContext(NonCancellable) {
                     runCatching { host.remoteDesktop.close(closingViewerId) }
                 }
             }
         }
+        if (ended != null) {
+            showClosed(ended)
+            return false
+        }
         if (resetPhase) {
             _uiState.update { it.copy(viewerId = null) }
         }
+        return true
     }
 
     internal companion object {

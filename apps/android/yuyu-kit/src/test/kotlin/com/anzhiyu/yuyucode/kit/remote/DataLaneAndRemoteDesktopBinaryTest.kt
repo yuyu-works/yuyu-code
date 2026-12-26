@@ -864,6 +864,7 @@ class DataLaneAndRemoteDesktopBinaryTest {
                     )))
                     val update = session.events.receive() as RemoteDesktopBinaryInbound.Control
                     assertEquals(RemoteDesktopMode.VIEW, (update.message as RemoteDesktopHostToViewerControl.ModeChanged).mode)
+                    assertEquals(RemoteDesktopMode.VIEW, session.pendingMode)
                     video.reject(HostRpcException("timeout", "Video timed out"))
                     assertFalse(pending.await())
                     val next = async { session.openPair(second.lane, params, owns = true, dialing = true) }
@@ -902,7 +903,33 @@ class DataLaneAndRemoteDesktopBinaryTest {
                 )))
                 val close = session.events.receive() as RemoteDesktopBinaryInbound.Control
                 assertEquals("rd_owner_disconnected", (close.message as RemoteDesktopHostToViewerControl.SessionClosed).reason)
+                assertEquals("rd_owner_disconnected", session.closeReason)
                 assertTrue(session.events.receiveCatching().isClosed)
+            }
+        } finally {
+            session.close()
+            harness.close()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `a control cancellation alone ends a pending video open with the host reason`(): Unit = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val requests = Channel<MuxIncomingRequest>(Channel.UNLIMITED)
+        val harness = createInMemoryDataLaneHarness(scope) { requests.trySend(it) }
+        val session = RemoteDesktopBinarySession.attach(harness.lane)
+        try {
+            withTimeout(5_000L) {
+                val control = requests.receive().accept()
+                requests.receive() // No video reply and no session.closed.
+                control.cancel(HostRpcException("unavailable", "Closed: host_disconnected"))
+                val close = session.events.receive() as RemoteDesktopBinaryInbound.Closed
+                assertEquals("host_disconnected", close.reason)
+                assertFalse(close.transportDropped)
+                assertTrue(session.events.receiveCatching().isClosed)
+                assertEquals(close.reason, session.closeReason)
+                assertFalse(harness.lane.isClosed)
             }
         } finally {
             session.close()
