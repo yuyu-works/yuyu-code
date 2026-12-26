@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { controls, load, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { UsageFeed } from '../main/ets/state/UsageFeed.ts';
 import * as limits from '../main/ets/state/UsageLimitsModel.ts';
 import * as model from '../main/ets/yuyu/parity/YuyuUsageModel.ts';
@@ -156,6 +156,44 @@ function press(page, label) {
   assert.ok(result, label + ' in ' + textOn(page));
   result.press();
 }
+
+test('large usage text gets full-width notes and legends while figures stay on one line', async () => {
+  const columns = [];
+  const { UsageDashboard } = load('components/UsageDashboard.ets', {
+    ...types, ...stats, ...numbers, ...load('theme/Typography.ets'),
+    usageChartColors: load('components/UsageCharts.ets').usageChartColors,
+    GridRow: options => {
+      columns.push(options.columns);
+      return { $(draw) { draw(); return this; }, width() {} };
+    },
+  });
+  const dashboard = open(UsageDashboard, { page: (await reading([a])).page, palette: {}, textSizeIndex: 2 });
+  dashboard.facts.parts.cacheRead = 228800;
+  dashboard.facts.tokens = 350000;
+  dashboard.clockValues[10] = 100;
+  for (const step of [2, 6, 2]) {
+    dashboard.textSizeIndex = step;
+    const labels = textNodes(dashboard);
+    const style = label => {
+      const node = labels.find(node => node.text === label);
+      assert.ok(node, label);
+      return node.set;
+    };
+    assert.deepEqual(columns.splice(0), step === 6 ? [1, 1] : [2, 2]);
+    for (const text of ['65% read from prompt cache', dashboard.clockNote(), 'Cache read', 'Cache write']) {
+      const item = style(text);
+      if (step === 6) {
+        assert.notEqual(item.maxLines?.[0], 1, text);
+        assert.equal(item.wordBreak?.[0], 'WordBreak.BREAK_WORD');
+      } else assert.equal(item.maxLines[0], 1);
+    }
+    assert.equal(style('Breakdown').layoutWeight?.[0], step === 6 ? undefined : 1);
+    for (const label of ['228.8K', '65%']) {
+      assert.equal(style(label).maxLines[0], 1);
+      assert.equal(style(label).flexShrink[0], 0);
+    }
+  }
+});
 
 test('empty and populated pages build in both languages, including the largest size and live changes', async () => {
   const Page = usagePage();
