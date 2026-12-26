@@ -54,6 +54,7 @@ import { ZCODE } from './agents/zcode'
 import { claudeSdkDriver } from './claude/driver'
 import type { PreToolUseHookInput, SdkMessage } from './claude/sdk'
 import { CodexConnection } from './codex/connection'
+import { configBackupsLedgerFile, SealedConfigBackups } from './config-backup'
 import { DshConnection } from './dsh/connection'
 import { ZCodeTurnMapper } from './zcode/mapper'
 import { evaluateZCodePreToolUse } from './zcode/permission-bridge'
@@ -84,6 +85,7 @@ import { preparedFile, PreparedRecords, type PreparedFile } from './prepared'
 import { ProjectHooksAnswers } from './project-hooks'
 import { ProjectMcpAnswers } from './project-mcp'
 import { folderServers, folderSettings, type FolderSettings } from './project-settings'
+import { AgentProviderManager } from './providers/manager'
 import { providerFailureNotice } from './providers/turn-failure'
 import { Projects } from './projects'
 import { isScratchSubdirPath, ScratchFolders } from './scratch'
@@ -57183,6 +57185,48 @@ describe('creating new top-level sessions on an existing worktree (#5763)', () =
 })
 
 describe('role start options', () => {
+  function providerManager() {
+    const providers = new AgentProviderManager({
+      platform: 'darwin',
+      home: dir,
+      agents: {
+        harnessOf,
+        nameOf: () => 'Codex',
+        envOf: () => ({}),
+        configDirOf: () => null,
+        listAgentIds: () => ['codex'],
+      },
+      persistence: {
+        read: () => ({ bindings: [] }),
+        readAll: () => ({}),
+        write: async () => {},
+      },
+      port: {
+        listProviders: async () => [],
+        getProvider: async () => null,
+        listPresets: async () => [],
+        readProviderKey: async () => null,
+        importProvider: async () => {
+          throw new Error('Unexpected provider import')
+        },
+      },
+      backups: new SealedConfigBackups({
+        folder: path.join(dir, 'backups'),
+        ledger: configBackupsLedgerFile(path.join(dir, 'backups.json'), log),
+        log,
+        key: () => Buffer.alloc(32),
+      }),
+    })
+    vi.spyOn(providers, 'prepareSessionLaunch').mockImplementation(async ({ providerId, model }) => ({
+      providerId,
+      model,
+      protocol: 'responses',
+      converted: false,
+      launch: { env: {}, codexThreadConfig: { modelProvider: providerId, model, config: {} } },
+    }))
+    return providers
+  }
+
   const both = { model: 'B', effort: 'HIGH' }
   const values = (engine: string, depth: string) => ({ engine, depth })
   const defaults = values('a', 'low')
@@ -57277,17 +57321,7 @@ describe('role start options', () => {
       {
         options,
         settings: { agentOrder: scenario === 'preferred instance' ? [agentId] : [] },
-        ...(provider && {
-          agentProviders: {
-            library: {},
-            getConfig: () => ({ bindings: [] }),
-            prepareSessionLaunch: async () => ({
-              ...provider,
-              protocol: 'responses',
-              launch: { env: {}, codexThreadConfig: { model: provider.model } },
-            }),
-          } as never,
-        }),
+        ...(provider && { agentProviders: providerManager() }),
         agents: {
           ids: () => {
             if (instance) return ['codex~alpha', agentId]
