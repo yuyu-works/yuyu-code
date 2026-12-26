@@ -16922,7 +16922,12 @@ export class BotManager {
         // Asks the caller to try again: 429 with `Retry-After`, where `rejected` would be final.
         const busy = error instanceof HostError && error.code === 'conflict'
         if (busy || cause === 'host_offline') {
-          return { answer: { status: 'rate_limited' }, reason, ...(cause ? { cause } : {}) }
+          return {
+            answer: { status: 'rate_limited' },
+            reason,
+            ...(cause ? { cause } : {}),
+            ...(cause === 'conversation_full' ? { detail: t('bot.webhook.conversationFull') } : {}),
+          }
         }
         return {
           answer: { status: 'rejected', reason },

@@ -363,8 +363,8 @@ export class WebhookSessions {
     if (session && this.keyWaitingCount(session) >= BOT_QUEUE_MAX) {
       throw new HostError(
         'conflict',
-        t('bot.work.queueFull', { name: bot.name, max: BOT_QUEUE_MAX }),
-        { reason: 'queue_full' },
+        t('bot.webhook.conversationFull'),
+        { reason: 'conversation_full' },
       )
     }
     this.bots.set(bot.id, state)

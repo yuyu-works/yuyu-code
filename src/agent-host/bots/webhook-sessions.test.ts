@@ -635,7 +635,7 @@ describe('webhook calls with a key', () => {
   })
 
   it('caps one busy key at 20 waiting without blocking other keys or unkeyed calls when slots are open', async () => {
-    const { hookId } = await botWith()
+    const { botId, hookId } = await botWith()
     expect(await send(hookId, { sessionKey: 'c1', n: 0 })).toEqual(ACCEPTED)
     expect(created).toHaveLength(1)
     for (let n = 1; n <= BOT_QUEUE_MAX; n++) {
@@ -644,6 +644,7 @@ describe('webhook calls with a key', () => {
     expect(await send(hookId, { sessionKey: 'c1', n: 'overflow' })).toEqual({
       status: 'rate_limited',
     })
+    expect((await manager.get(botId)).webhookDeliveries?.[0]?.cause).toBe('conversation_full')
     // Another key and an unkeyed call are still accepted and start right away.
     expect(await send(hookId, { sessionKey: 'c2', n: 0 })).toEqual(ACCEPTED)
     expect(await send(hookId, { unkeyed: true })).toEqual(ACCEPTED)
@@ -1394,7 +1395,7 @@ describe('webhook calls with a key', () => {
       outcome: 'repeat',
     })
 
-    // Calls 22..25 (21st..24th waiting on c1) are turned down with 429 + queue_full.
+    // Calls 22..25 (21st..24th waiting on c1) are turned down with 429 + conversation_full.
     const refusedCalls = Array.from({ length: 4 }, (_, i) => keyed(BOT_QUEUE_MAX + 1 + i))
     for (const overflow of refusedCalls) {
       const answer = await manager.handleWebhookCall(overflow)
@@ -1403,7 +1404,7 @@ describe('webhook calls with a key', () => {
       expect((await manager.get(botId)).webhookDeliveries?.[0]).toMatchObject({
         id: overflow.deliveryId,
         status: 'rate_limited',
-        cause: 'queue_full',
+        cause: 'conversation_full',
       })
     }
 
@@ -1446,7 +1447,7 @@ describe('webhook calls with a key', () => {
     expect((await manager.get(botId)).webhookDeliveries?.[0]).toMatchObject({
       id: twentyFirst.deliveryId,
       status: 'rate_limited',
-      cause: 'queue_full',
+      cause: 'conversation_full',
     })
     // Another key still fits in the Bot's queue because c2 counts as only 1 waiting conversation.
     expect(await send(hookId, { sessionKey: 'c3', n: 1 })).toEqual(ACCEPTED)

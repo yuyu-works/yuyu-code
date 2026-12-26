@@ -1170,6 +1170,7 @@
       "private": "私密 Bot 只接私聊",
       "grant_gone": "Bot 已经没有这个项目的授权",
       "start_failed": "会话没开起来",
+      "conversation_full": "这场对话排满了",
       "queue_full": "Bot 排满了",
       "bad_key": "key 不符合要求",
       "host_offline": "会话所在的电脑不在线",

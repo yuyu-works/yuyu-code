@@ -21,6 +21,7 @@ export const BOT_WEBHOOK_CAUSES = [
   'grant_gone',
   'start_failed',
   'queue_full',
+  'conversation_full',
   'bad_key',
   'host_offline',
   'host_outdated',
