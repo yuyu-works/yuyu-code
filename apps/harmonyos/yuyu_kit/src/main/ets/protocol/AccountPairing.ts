@@ -21,6 +21,7 @@ import { parseHttpOrigin, RELAY_STAGGER_MS, RELAY_URL, trustedRelay } from './Re
 import { isValidPin, pinnedTarget } from './RelayPin';
 import type { PairedHost } from './HostConnection';
 import type { HelloMessage, OwnRelayEndpoint } from './ProtocolTypes';
+import { CancelController } from '../transport/Transport';
 import type { CancelSignal, FrameTransport, TransportDialer } from '../transport/Transport';
 import { isForbiddenOwnRelayHost } from '../yuyu/YuyuBrand';
 
@@ -77,7 +78,7 @@ export class AccountPairingUnreached extends Error {
 }
 
 /** Opens a connection to the computer, resolving the relay origin it went through. */
-export type AccountPairingConnect = () => Promise<{ transport: FrameTransport; origin: string }>;
+export type AccountPairingConnect = (signal: CancelSignal) => Promise<{ transport: FrameTransport; origin: string }>;
 
 function objectOf(value: unknown): Record<string, unknown> | null {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -109,6 +110,7 @@ export class AccountPairing {
   private readonly deviceKey: X25519KeyPair;
   private readonly hello: () => HelloMessage;
   private readonly connect: AccountPairingConnect;
+  private readonly controller = new CancelController();
   private readonly onStep: (step: AccountPairingStep) => void;
   private transport: FrameTransport | null = null;
   private channel: EncryptedChannel | null = null;
@@ -141,7 +143,7 @@ export class AccountPairing {
     this.step({ kind: 'connecting' });
     let opened: { transport: FrameTransport; origin: string };
     try {
-      opened = await this.connect();
+      opened = await this.connect(this.controller.signal);
     } catch (error) {
       if (error instanceof AccountPairingUnreached) {
         return this.fail(error.failure);
@@ -347,29 +349,25 @@ export class AccountPairing {
 
   /** The sheet closed: a pairing the computer has not added ends, and its request with it. */
   cancel(): void {
-    if (this.done) {
-      return;
-    }
-    this.done = true;
-    this.transport?.close();
+    this.finish();
   }
 
   private added(paired: PairedHost): void {
-    if (this.done) {
-      return;
-    }
-    this.done = true;
-    this.transport?.close();
-    this.step({ kind: 'added', host: paired });
+    this.finish({ kind: 'added', host: paired });
   }
 
   private fail(failure: AccountPairingFailure): void {
+    this.finish({ kind: 'failed', failure });
+  }
+
+  private finish(step?: AccountPairingStep): void {
     if (this.done) {
       return;
     }
     this.done = true;
+    this.controller.abort();
     this.transport?.close();
-    this.step({ kind: 'failed', failure });
+    if (step !== undefined) this.step(step);
   }
 }
 
@@ -474,7 +472,7 @@ export interface DialOwnRelayHostOptions {
 
 export interface DialAccountHostOptions extends DialOwnRelayHostOptions {
   isSignedIn?: () => boolean;
-  relayCredentialCheck?: (token: string) => RelayCredentialCheck;
+  relayCredentialCheck: (token: string) => RelayCredentialCheck;
   /** Asks the account for a relay token; `refused` forces a fresh one for the retry. */
   getRelayToken?: (refused: string) => Promise<string | null>;
   getMainRelayToken?: (refused: string) => Promise<string | null>;
@@ -598,6 +596,7 @@ export async function dialAccountHost(
   const deadline = Date.now() + timeout;
   const remaining = (): number => Math.max(0, deadline - Date.now());
   const credential = async (refused: string): Promise<string> => {
+    if (options.signal?.aborted) throw new AccountPairingUnreached('unreachable');
     const value = getToken ? await waitForRelayToken(getToken(refused), remaining(), options.signal) : null;
     if (remaining() === 0 || options.signal?.aborted) throw new AccountPairingUnreached('unreachable');
     if (value === null) {

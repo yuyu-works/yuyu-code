@@ -5,6 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createHash, randomBytes } from 'node:crypto';
+import { openApp } from '../../../entry/src/test/app-store.mjs';
 
 import {
   ACCOUNT_CLIENT_ID,
@@ -1861,6 +1862,80 @@ test('dialAccountHost refreshes official token once on 4401 unauthorized and map
     (error) => error instanceof AccountPairingUnreached && error.failure === 'signed_out',
   );
 });
+
+async function pendingAccountDial(t, origin, { replacement = 'fresh', own = false } = {}) {
+  const first = Promise.withResolvers();
+  const requests = [];
+  const attempts = [];
+  const credential = async refused => {
+    requests.push(refused);
+    return refused ? replacement : 'initial';
+  };
+  const accountSession = {
+    sessionGeneration: 1, state: { status: 'signedIn', reading: { account: { id: 'owner' } } },
+    relayToken: async refused => ({ token: await credential(refused) }),
+  };
+  const { store } = openApp(new Map(), {
+    accountSession, deviceKey: async () => ({}), deviceInfo: { marketName: 'Phone' },
+    relayRegions: {
+      mainCredential: credential, dialed() {},
+      relayCredentialCheck: () => ({ canSend: () => true, refused() {} }),
+    },
+    HarmonyTransportDialer: class {
+      async dialRelay(_url, _id, token, _drain, _pin, options) {
+        attempts.push({ token, signal: options.signal });
+        if (attempts.length === 1) return first.promise;
+        throw new Error('Unexpected redial');
+      }
+    },
+  });
+  t.after(() => store.closePairingSheet());
+  const host = { relayId: HOST_RELAY_ID, platform: 'linux', relays: [origin], own };
+  await store.pairWithComputer({ state: { kind: 'connect', host } });
+  await until(() => attempts.length === 1);
+  return { store, accountSession, first, attempts, requests };
+}
+
+test('cancelling account pairing stops the dial before a late 4401 can refresh or retry', async t => {
+  const f = await pendingAccountDial(t, MAIN);
+  f.store.closePairingSheet();
+  const aborted = f.attempts[0].signal.aborted;
+  f.first.reject(new HostClosedError('unauthorized'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(f.requests, ['']);
+  assert.equal(f.attempts.length, 1);
+  assert.equal(aborted, true);
+  assert.equal(f.store.pairing.active, false);
+});
+
+test('cancelling account pairing also stops a pending owner relay dial', async t => {
+  const f = await pendingAccountDial(t, 'https://owner.example', { own: true });
+  f.store.closePairingSheet();
+  assert.equal(f.attempts[0].signal.aborted, true);
+  assert.deepEqual(f.requests, []);
+});
+
+for (const origin of [MAIN, 'https://yuyu-code-relay-eu.anzhiyu.com']) {
+  test(`account pairing cannot request a replacement login's token after 4401 at ${origin}`, async t => {
+    const f = await pendingAccountDial(t, origin);
+    f.accountSession.sessionGeneration++;
+    f.first.reject(new HostClosedError('unauthorized'));
+    await until(() => f.store.pairing.step === 'error');
+    assert.deepEqual(f.requests, ['']);
+    assert.equal(f.attempts.length, 1);
+  });
+
+  test(`account pairing discards a token returned after the login changes at ${origin}`, async t => {
+    const refresh = Promise.withResolvers();
+    const f = await pendingAccountDial(t, origin, { replacement: refresh.promise });
+    f.first.reject(new HostClosedError('unauthorized'));
+    await until(() => f.requests.length === 2);
+    f.accountSession.sessionGeneration++;
+    refresh.resolve('replacement');
+    await until(() => f.store.pairing.step === 'error');
+    assert.deepEqual(f.attempts.map(a => a.token), ['initial']);
+  });
+}
 
 test('HostConnection refreshes official 4401 once, isolates own 4401/4403 and drain, and avoids dialed race', async () => {
   const { HostConnection, host, deviceKey } = await connectionFixture();

@@ -160,6 +160,7 @@ export class HostLink {
   private attemptTimer: ReturnType<typeof setTimeout> | undefined;
   private signalTimer: ReturnType<typeof setTimeout> | undefined;
   private reconnectDeadline: number = 0;
+  private reconnectRemaining: number | undefined;
   private resumeTimer: ReturnType<typeof setTimeout> | undefined;
   private resumeExpiresAt: number = 0;
   private foreground: boolean = true;
@@ -812,7 +813,6 @@ export class HostLink {
     if (this.belongsElsewhere()) {
       this.welcomed = false;
       this.cancelDial();
-      clearTimeout(this.signalTimer);
       this.endSession();
       this.setSignal('unreachable', 'other_account');
     } else if (!this.welcomed) {
@@ -1134,13 +1134,22 @@ export class HostLink {
     this.desktopEpoch++;
     this.stopped = true;
     this.welcomed = false;
+    this.clearReconnectTimer();
     this.cancelDial();
-    clearTimeout(this.signalTimer);
     this.endSession();
     this.failRequests('offline', false);
   }
 
-  private armReconnectTimer(ms: number): void {
+  private clearReconnectTimer(): void {
+    clearTimeout(this.signalTimer);
+    this.signalTimer = undefined;
+    this.reconnectRemaining = undefined;
+  }
+
+  private resumeReconnectTimer(): void {
+    const ms = this.reconnectRemaining;
+    if (ms === undefined) return;
+    this.reconnectRemaining = undefined;
     this.reconnectDeadline = Date.now() + ms;
     this.signalTimer = setTimeout((): void => this.setSignal('unreachable'), ms);
   }
@@ -1173,21 +1182,21 @@ export class HostLink {
         attemptTimeoutMs);
     };
     arm();
-    let remaining = 0;
     void link.connect(host, key, {
       onTokenWait: (waiting: boolean): void => {
         if (this.connection !== link || this.welcomed) return;
         clearTimeout(this.attemptTimer);
         if (waiting) {
-          if (this.signal === 'reconnecting') {
-            clearTimeout(this.signalTimer);
-            remaining = Math.max(0, this.reconnectDeadline - Date.now());
-          } else {
+          if (this.signal !== 'reconnecting') {
             this.setSignal('connecting');
+          } else if (this.signalTimer !== undefined) {
+            clearTimeout(this.signalTimer);
+            this.signalTimer = undefined;
+            this.reconnectRemaining = Math.max(0, this.reconnectDeadline - Date.now());
           }
         } else {
           arm();
-          if (this.signal === 'reconnecting') this.armReconnectTimer(remaining);
+          this.resumeReconnectTimer();
         }
       },
       resume: this.resume, nextUploadStream: this.nextUploadStream, cellularOnly: this.cellularOnly,
@@ -1315,7 +1324,6 @@ export class HostLink {
       this.resume = link.resumeCursor;
       if (read !== undefined) this.carryDesktop(link);
       this.controlGeneration++;
-      clearTimeout(this.signalTimer);
       this.setSignal('connected');
       this.callbacks.onConnected(next, read !== undefined, link.deviceId);
       this.desktopListeners.forEach(listener => listener(false));
@@ -2106,24 +2114,21 @@ export class HostLink {
     }
     this.cancelPaths();
     const wasOnline = this.welcomed;
-    this.connection = null;
+    this.releaseDial();
     this.welcomed = false;
     this.controlGeneration++;
-    clearTimeout(this.attemptTimer);
     if (!wasOnline && this.resumeExpiresAt > 0 && Date.now() >= this.resumeExpiresAt) this.endSession();
     const reason = error instanceof HostClosedError ? error.reason : undefined;
     if (reason !== undefined && reason !== 'offline') {
       this.endSession();
       if (reason === 'other_account' && this.sentAccount !== undefined) {
         this.refusedAccount = this.sentAccount;
-        clearTimeout(this.signalTimer);
         this.setSignal('unreachable', reason);
         this.failRequests('offline', false);
         return;
       }
       if (!reconnectsAfter(reason)) {
         this.stopped = true;
-        clearTimeout(this.signalTimer);
         this.setSignal('unreachable', reason);
         this.failRequests('offline', false);
         return;
@@ -2145,11 +2150,9 @@ export class HostLink {
     }
     if (wasOnline) {
       this.setSignal('reconnecting', reason);
-      this.armReconnectTimer(5000);
       this.dial();
     } else {
       if (reason === 'offline') {
-        clearTimeout(this.signalTimer);
         this.setSignal('offline');
       } else if (this.signal !== 'reconnecting') {
         this.setSignal('unreachable', reason);
@@ -2164,7 +2167,14 @@ export class HostLink {
 
   private setSignal(signal: HostSignal, reason?: string): void {
     if (this.signal === signal && reason === undefined) return;
-    this.signal = signal;
+    if (this.signal !== signal) {
+      if (this.signal === 'reconnecting') this.clearReconnectTimer();
+      this.signal = signal;
+      if (signal === 'reconnecting') {
+        this.reconnectRemaining = 5000;
+        this.resumeReconnectTimer();
+      }
+    }
     this.callbacks.onState(signal, reason);
     if (signal === 'unreachable' || signal === 'offline') {
       for (const [id, request] of this.requests.entries()) {
@@ -2175,13 +2185,19 @@ export class HostLink {
     }
   }
 
+  private releaseDial(): void {
+    this.connection = null;
+    clearTimeout(this.attemptTimer);
+    // A detached dial can no longer end its token wait through onTokenWait.
+    this.resumeReconnectTimer();
+  }
+
   private cancelDial(): void {
     this.cancelPaths();
-    clearTimeout(this.attemptTimer);
     clearTimeout(this.retryTimer);
     this.retryAt = null;
     const link = this.connection;
-    this.connection = null;
+    this.releaseDial();
     if (this.stopped || !this.desktop?.route) this.retireDesktop();
     this.retireComputerLive();
     link?.disconnect();

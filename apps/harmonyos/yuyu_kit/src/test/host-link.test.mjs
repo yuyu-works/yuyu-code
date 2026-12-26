@@ -1582,26 +1582,95 @@ test('a twelve second token exchange leaves a full relay attempt', async t => {
   assert.deepEqual(f.states, ['connecting', 'connected']);
 });
 
-test('reconnecting spends its five seconds only outside token waits', async t => {
+async function reconnectingRelay(t, options = {}) {
   let first = true;
+  const waits = [];
   const f = await coldDial(t, {
-    prepareRelayToken: async () => first ? 'initial' : f.held.promise,
+    ...options,
+    prepareRelayToken: async () => {
+      if (first) return 'initial';
+      const wait = Promise.withResolvers();
+      waits.push(wait);
+      return wait.promise;
+    },
   });
   f.start();
   await until(() => f.link.signal === 'connected');
   first = false;
-  f.dialer.dialRelay = () => new Promise(() => {});
   f.rounds.at(-1).drop();
-  await until(() => f.link.signal === 'reconnecting');
+  await until(() => waits.length === 1);
+  assert.equal(f.link.signal, 'reconnecting');
+  return { ...f, waits };
+}
+
+test('reconnecting spends its five seconds only outside token waits', async t => {
+  const f = await reconnectingRelay(t);
+  f.dialer.dialRelay = () => new Promise(() => {});
   await relayTurn();
   t.mock.timers.tick(6000);
   assert.equal(f.link.signal, 'reconnecting', 'token wait spent the reconnect grace period');
-  f.held.resolve('renewed');
+  f.waits[0].resolve('renewed');
   await relayTurn();
   t.mock.timers.tick(4999);
   assert.equal(f.link.signal, 'reconnecting');
   t.mock.timers.tick(1);
   assert.equal(f.link.signal, 'unreachable');
+});
+
+test('disabling the last relay during a token wait resumes the reconnect timer', async t => {
+  let enabled = true;
+  const f = await reconnectingRelay(t, { isOfficialRelayAllowed: () => enabled });
+  t.mock.timers.tick(3000);
+  enabled = false;
+  f.link.relayChanged();
+  await relayTurn();
+  t.mock.timers.tick(4999);
+  assert.equal(f.link.signal, 'reconnecting');
+  t.mock.timers.tick(1);
+  assert.equal(f.link.signal, 'unreachable');
+});
+
+test('a network change preserves dial time and excludes both token waits', async t => {
+  const { HostClosedError } = await import('../main/ets/index.ts');
+  const f = await reconnectingRelay(t);
+  const dial = Promise.withResolvers();
+  f.dialer.dialRelay = () => dial.promise;
+  f.waits[0].resolve('cached');
+  await relayTurn();
+  t.mock.timers.tick(1000);
+  dial.reject(new HostClosedError('unauthorized'));
+  await relayTurn();
+  assert.equal(f.waits.length, 2);
+  t.mock.timers.tick(3000);
+  f.link.networkChanged(true);
+  await relayTurn();
+  assert.equal(f.waits.length, 3);
+  t.mock.timers.tick(6000);
+  assert.equal(f.link.signal, 'reconnecting');
+  f.dialer.dialRelay = () => new Promise(() => {});
+  f.waits[2].resolve('renewed');
+  await relayTurn();
+  t.mock.timers.tick(3999);
+  assert.equal(f.link.signal, 'reconnecting');
+  t.mock.timers.tick(1);
+  assert.equal(f.link.signal, 'unreachable');
+});
+
+test('manual retry clears the reconnect timer throughout a twelve second token wait', async t => {
+  const f = await reconnectingRelay(t);
+  const dial = f.dialer.dialRelay;
+  f.dialer.dialRelay = () => new Promise(() => {});
+  f.waits[0].resolve('cached');
+  await relayTurn();
+  f.dialer.dialRelay = dial;
+  f.link.retry();
+  await relayTurn();
+  assert.equal(f.waits.length, 2);
+  t.mock.timers.tick(12000);
+  assert.deepEqual(f.states, ['connecting', 'connected', 'reconnecting', 'connecting']);
+  f.waits[1].resolve('renewed');
+  await until(() => f.link.signal === 'connected');
+  assert.equal(f.states.includes('unreachable'), false);
 });
 
 test('a 4403 refresh gets its own wait and one retry', async t => {

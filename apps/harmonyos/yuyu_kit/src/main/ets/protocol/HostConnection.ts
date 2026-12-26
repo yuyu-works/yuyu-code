@@ -193,7 +193,7 @@ export interface LiveHostOptions {
   /** Unified relay token lookup (iOS RelayRegionService.token): checks features and obtains
    * a scoped relay token before resolving endpoints. */
   prepareRelayToken?: (refused?: string) => Promise<string | null>;
-  relayCredentialCheck?: (token: string) => RelayCredentialCheck;
+  relayCredentialCheck: (token: string) => RelayCredentialCheck;
   /** Resolves ranked RelayEndpoints (origin, pin, sendsToken) after token preparation. */
   resolveRelayTargets?: (relay: HostRelay, options: ResolveRelayOptions) => RelayEndpoint[];
   /** Whether official Kettu relays may be dialed (signed in and relay enabled). */
