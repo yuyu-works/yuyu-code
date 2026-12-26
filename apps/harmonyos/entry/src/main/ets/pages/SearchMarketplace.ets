@@ -864,6 +864,11 @@ export struct SearchMarketplace {
         this.selectedDiscoverItem = result.item;
       } else {
         this.onLinkState('', hostId);
+        // The directory loads independently. Keep its retry available even when that request also stalls.
+        if (this.discoverLoading && this.mergedDiscoverItems.length === 0) {
+          this.discoverLoading = false;
+          this.discoverFailed = true;
+        }
         this.store.showToast(marketLinkNotice(result.state, this.strings.language));
       }
     };

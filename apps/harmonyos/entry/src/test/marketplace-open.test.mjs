@@ -29,6 +29,7 @@ function open(hostId, request, hosts = ['A', 'B'].map(id => ({ id, connection: '
       hosts, onHostEvent: () => () => {}, showToast: text => messages.push(text),
       requestHost: async (id, method, params) => {
         calls.push([id, method, params]);
+        if (method === 'market.community') return { items: [] };
         if (method === 'market.communityListing') return { state: 'listed', listing };
         return request(id);
       },
@@ -106,6 +107,7 @@ test('a missing response times out and leaving the page discards late replies', 
     delayed.resolve(found);
     await settle();
     assert.equal(calls.length, 1);
+    if (!leave) assert.equal(page.discoverLoading, false, 'a stalled directory cannot leave a spinner after timeout');
     assert.deepEqual(messages, leave ? [] : ['Couldn’t read this listing.']);
     assert.equal(page.selectedDiscoverItem, null);
     assert.equal(timers.size, 0);
@@ -113,10 +115,13 @@ test('a missing response times out and leaving the page discards late replies', 
 });
 
 test('unavailable listings leave the market open and end the pending link', async () => {
-  for (const [state, text] of [['taken-down', 'Taken down'], ['newer', 'Update on your computer']]) {
+  for (const [state, text] of [
+    ['gone', 'Marketplace listing not found.'], ['taken-down', 'Taken down'], ['newer', 'Update on your computer'],
+  ]) {
     const { page, states, messages, timers } = open('A', () => ({ state }));
     await settle();
     assert.deepEqual(messages, [text]);
+    assert.equal(page.discoverLoading, false);
     assert.deepEqual(states.at(-1), ['', 'A']);
     assert.equal(page.selectedDiscoverItem, null);
     assert.equal(timers.size, 0);
