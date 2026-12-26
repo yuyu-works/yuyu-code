@@ -181,8 +181,12 @@ describe('decodeChildOutput and ChildOutputDecoder', () => {
         onStderr: (text) => seenStderr.push(text),
       },
     )
+    const closed = new Promise<void>((resolve) => {
+      spawned.child.once('close', () => resolve())
+    })
     spawned.child.stderr?.on('data', (chunk: unknown) => rawChunks.push(chunk))
     await spawned.exited
+    await closed
     expect(seenStderr.join('')).toBe('命令行太长。\r\n')
     expect(rawChunks.length).toBeGreaterThan(0)
     expect(rawChunks.every((chunk) => Buffer.isBuffer(chunk))).toBe(true)
