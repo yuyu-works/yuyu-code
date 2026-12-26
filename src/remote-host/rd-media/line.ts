@@ -63,7 +63,7 @@ function validCandidate(candidate: unknown): candidate is string {
   return (
     fields.length >= 8 &&
     fields.length % 2 === 0 &&
-    /^candidate:[a-z0-9+/]+$/i.test(fields[0]) &&
+    /^(?:a=)?candidate:[a-z0-9+/]+$/i.test(fields[0]) &&
     fields[1] === '1' &&
     /^(udp|tcp)$/i.test(fields[2]) &&
     /^\d+$/.test(fields[3]) &&

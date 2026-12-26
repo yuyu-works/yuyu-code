@@ -86,6 +86,10 @@ it('bounds trickled candidates together with those inside the SDP', () => {
     { candidate, mid: 'other' },
     { candidate: 42, mid: 'v' },
   ]) {
+    const negotiating = attempt()
+    negotiating.host.push(encode({ type: 'media.offer', sdp: video }))
+    negotiating.host.push(encode({ type: 'media.candidate', ...invalid }))
+    expect(negotiating.reasons).toEqual(['failed'])
     const { host, created, reasons } = attempt()
     host.push(encode({ type: 'media.candidate', ...invalid }))
     host.push(encode({ type: 'media.offer', sdp: video }))
@@ -95,7 +99,8 @@ it('bounds trickled candidates together with those inside the SDP', () => {
   const { host, created, reasons } = attempt()
   const trickle = encode({ type: 'media.candidate', candidate, mid: 'v' })
   host.push(encode({ type: 'media.offer', sdp: video + 'a=' + candidate + '\r\n' }))
-  for (let i = 0; i < 31; i++) host.push(trickle)
+  host.push(encode({ type: 'media.candidate', candidate: 'a=' + candidate, mid: 'v' }))
+  for (let i = 0; i < 30; i++) host.push(trickle)
   expect(created()).toBe(1)
   expect(reasons).toEqual([])
   host.push(trickle)

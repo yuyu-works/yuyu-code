@@ -271,8 +271,9 @@ export class MediaReceiver {
     }
   }
 
-  tick(): void {
+  tick(hidden = false): void {
     const now = this.io.now()
+    if (hidden && now - this.lastReport < 500) return
     const wanted = this.missing(now)
     if (!wanted.length && !this.repeat.length && now - this.lastReport < 40) return
     const requests = [...wanted, ...this.repeat].slice(0, MAX_REQUESTS)
