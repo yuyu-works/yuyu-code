@@ -6965,13 +6965,13 @@ describe('media controls on the video port', () => {
       getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }),
     })
     const viewerId = 'rd_media'
-    async function attach(channel: string, id = viewerId) {
+    async function attach(channel: string, id = viewerId, deviceId = id) {
       const sent: RemoteDesktopLanePortMessage[] = []
       let receive!: (msg: unknown) => void
       let close!: () => void
       await new Promise<void>((resolve, reject) => {
         service.connectDataLanePort(
-          { deviceId: id, deviceName: 'Viewer', via, role: 'owner' },
+          { deviceId, deviceName: 'Viewer', via, role: 'owner' },
           channel,
           { viewerId: id, mode: 'view', quality: 'auto', ...(media ? { media: true } : {}) },
           {
@@ -7108,6 +7108,90 @@ describe('media controls on the video port', () => {
       expect(handle.sentControls).not.toContainEqual(quality)
       current.receive({ type: 'lane.data', data: encodeRemoteDesktopControlMessage(quality) })
       expect(next.sent.at(-1)).toEqual({ type: 'lane.limits', bitrateBps: 2_500_000, fps: 30 })
+    } finally {
+      await service.dispose()
+    }
+  })
+
+  const cursor = { type: 'cursor.state', x: 0.1, y: 0.2, visible: true, shape: 'arrow' } as const
+  const enter = { kind: 'key', action: 'press', code: 'Enter' } as const
+  const copy = (n: number) => ({
+    type: 'lane.side',
+    data: Buffer.from(JSON.stringify([{ n, after: n - 1, event: enter }])),
+  })
+
+  it('keeps the old video alive without pairing it to a replacement control stream', async () => {
+    const { service, video, handle, attach, replace } = await start()
+    try {
+      video.receive(rate)
+      const control = await attach('rd/control')
+      const send = (message: Record<string, unknown>) =>
+        control.receive({ type: 'lane.data', data: encodeRemoteDesktopControlMessage(message) })
+      send({ type: 'session.takeOver', n: 1 })
+      video.receive(copy(2))
+      const click = { kind: 'mouseButton', action: 'down', button: 'left' }
+      send({ type: 'input', event: click, n: 2 })
+      const inputs = () => handle.sentControls.filter((m) => m.type === 'input')
+      expect(inputs()).toEqual([{ type: 'input', event: click }])
+
+      handle.emitControl(cursor)
+      video.receive({ type: 'lane.rate' })
+      video.receive(rate)
+      handle.emitControl(cursor)
+      expect(video.sent.some((m) => m.type === 'lane.side')).toBe(false)
+      expect(control.sent.at(-1)).toEqual({
+        type: 'lane.data',
+        data: encodeRemoteDesktopControlMessage(cursor),
+      })
+      const data = picture('key', 1)
+      handle.emitVideo(data)
+      expect(video.sent.at(-1)).toEqual({ type: 'lane.data', data })
+
+      const next = await replace()
+      next.receive(rate)
+      handle.emitControl(cursor)
+      expect(next.sent.at(-1)?.type).toBe('lane.side')
+      next.receive(copy(4))
+      await replace()
+      send({ type: 'input.releaseAll', n: 3 })
+      expect(inputs()).toEqual([
+        { type: 'input', event: click },
+        { type: 'input', event: enter },
+      ])
+    } finally {
+      await service.dispose()
+    }
+  })
+
+  it('pairs a video opened first with only the first control stream to arrive', async () => {
+    const { service, attach, bridge } = await start()
+    try {
+      const port = createMemoryPortPair()
+      const deviceId = 'video-first'
+      service.connectRemotePort(
+        { deviceId, deviceName: 'Viewer', via: 'p2p', role: 'owner' },
+        port.host,
+      )
+      const { viewerId } = (await port.rpc('remoteDesktop.open', { mode: 'control' })) as {
+        viewerId: string
+      }
+      const handle = bridge.viewerHandles.get(viewerId)!
+      const video = await attach('rd/video', viewerId, deviceId)
+      video.receive(rate)
+      const control = await attach('rd/control', viewerId, deviceId)
+      control.receive({
+        type: 'lane.data',
+        data: encodeRemoteDesktopControlMessage({ type: 'input.releaseAll', n: 1 }),
+      })
+      video.receive(copy(2))
+      expect(handle.sentControls).toContainEqual({ type: 'input', event: enter })
+      handle.emitControl(cursor)
+      expect(video.sent.at(-1)?.type).toBe('lane.side')
+      control.close()
+      video.sent.length = 0
+      await attach('rd/control', viewerId, deviceId)
+      handle.emitControl(cursor)
+      expect(video.sent).toEqual([])
     } finally {
       await service.dispose()
     }

@@ -208,9 +208,10 @@ interface ViewerRecord {
   height: number
   hardwareEncoder: boolean
   /** Optional raw binary Data Lane stream attached for zero-base64 `rd/video` delivery. */
-  dataLaneVideo: DataLaneOutputSink | null
+  dataLaneVideo: (DataLaneOutputSink & { controlId?: symbol }) | null
   /** Optional raw binary Data Lane stream attached for `rd/control` delivery. */
-  dataLaneControl: (DataLaneOutputSink & { input: InputGate; cursors?: CursorCopies }) | null
+  dataLaneControl:
+    (DataLaneOutputSink & { id: symbol; input: InputGate; cursors?: CursorCopies }) | null
   /** Unacknowledged RPC frame sequence numbers (bounded only by runaway safety net). */
   inFlightSeqs: number[]
   /** Set once on extreme runaway RPC backlog so deltas drop cleanly until the next IDR arrives. */
@@ -1320,17 +1321,20 @@ export class RemoteDesktopHostService {
           !this.pluginState.capabilities.includes('video.rate')
         )
           return { afterAccept }
+        const pairedControl = () => {
+          const video = viewer.dataLaneVideo
+          const control = viewer.dataLaneControl
+          return video === sink && video.controlId === control?.id ? control : null
+        }
         return {
           afterAccept,
           quality: () => viewer.quality,
           side: (data) => {
-            const control = viewer.dataLaneControl
+            const control = pairedControl()
             if (control?.media) control.input.copies(data)
           },
           current: () => viewer.dataLaneVideo === sink && !viewer.closing,
-          setOpen: (open) => {
-            if (viewer.dataLaneVideo === sink) viewer.dataLaneControl?.cursors?.setOpen(open)
-          },
+          setOpen: (open) => pairedControl()?.cursors?.setOpen(open),
           requestKey: () =>
             void this.handleDataLaneControlMessage(viewer, { type: 'video.requestKeyframe' }),
           rate: (message) => void this.sendPluginControl(viewer, message).catch(() => {}),
@@ -2016,7 +2020,7 @@ export class RemoteDesktopHostService {
       }
       const wasOnDataLane = viewer.dataLaneVideo !== null || !viewer.portEntry
       viewer.dataLaneVideo?.close()
-      viewer.dataLaneVideo = sink
+      viewer.dataLaneVideo = Object.assign(sink, { controlId: viewer.dataLaneControl?.id })
       if (!wasOnDataLane) {
         viewer.dataLanePacketRemaining = 0
         viewer.dataLaneSkippingPacket = false
@@ -2141,11 +2145,18 @@ export class RemoteDesktopHostService {
       (message) => void this.handleDataLaneControlMessage(targetViewer, message),
     )
     viewer.dataLaneControl?.cursors?.setOpen(false)
+    // A video lane can precede its control stream, but must never inherit another stream's numbers.
+    const id = Symbol()
+    if (viewer.dataLaneVideo) viewer.dataLaneVideo.controlId ??= id
+    const pairedVideo = () => {
+      const video = targetViewer.dataLaneVideo
+      return targetViewer.dataLaneControl === sink && video?.controlId === id ? video : null
+    }
     const cursors = sink.media
-      ? new CursorCopies(systemClock, (data) => targetViewer.dataLaneVideo?.side?.(data))
+      ? new CursorCopies(systemClock, (data) => pairedVideo()?.side?.(data))
       : undefined
-    cursors?.setOpen(!!viewer.dataLaneVideo?.side)
-    viewer.dataLaneControl = Object.assign(sink, { input, cursors })
+    viewer.dataLaneControl = Object.assign(sink, { id, input, cursors })
+    cursors?.setOpen(!!pairedVideo()?.side)
 
     // Emit initial session metadata on `rd/control` right after `lane.ack` so standalone Data Lane
     // viewers immediately learn their `viewerId`, mode, displays, and controller state.
