@@ -217,6 +217,7 @@ async function createSwitchBackHarness(params?: {
   reopenDir?: string
   codexModes?: { cached: string; remembered?: string; configured?: string }
   rejectPlan?: () => boolean
+  keepAutoApprove?: boolean
   codexConfig?: AgentProvidersConfig
   piPermissionModes?: boolean
   seedSessions?: (repoDir: string) => SessionRecord[]
@@ -442,7 +443,9 @@ async function createSwitchBackHarness(params?: {
         if (key === 'mode' && value === 'plan' && params?.rejectPlan?.()) {
           throw new Error('Plan unavailable')
         }
-        if (key === 'auto_approve' && typeof value === 'boolean') autoApprove = value
+        if (key === 'auto_approve' && typeof value === 'boolean' && !params?.keepAutoApprove) {
+          autoApprove = value
+        }
         if ((key === 'model' || key === 'mode') && typeof value === 'string') state[key] = value
         return configFor(state.mode, state.model)
       },
@@ -763,12 +766,12 @@ describe('retrying a pending first message', () => {
       Parameters<SessionManager['create']>[0],
       'scope' | 'remoteStartedBy' | 'permissionMode' | 'from'
     >,
-    rejectPlan?: () => boolean,
+    hooks?: { rejectPlan?: () => boolean; keepAutoApprove?: boolean },
   ) {
     let signedIn = false
     const h = await createSwitchBackHarness({
       piPermissionModes: true,
-      rejectPlan,
+      ...hooks,
       onCodexNew: async () => {
         if (!signedIn) throw new AgentRequestError('auth_required', 'Sign in first')
       },
@@ -884,6 +887,13 @@ describe('retrying a pending first message', () => {
     },
   )
 
+  it('holds the prompt if Cline leaves its own auto approval enabled', async () => {
+    const { h, id } = await blockedStart({}, { remoteStartedBy, from }, { keepAutoApprove: true })
+    await h.sessions.retry(id, 'win', { agentId: 'cline', options: { mode: 'plan' } })
+    expect(h.sessions.summary(id).status).toBe('failed')
+    expect(h.clinePrompts).toHaveLength(0)
+  })
+
   it.each([
     { cached: 'read-only' },
     { cached: 'agent', remembered: 'read-only' },
@@ -909,7 +919,7 @@ describe('retrying a pending first message', () => {
     expect(h.codexPrompts[0]).toMatchObject({ mode: 'read-only', model: 'gpt-5.4' })
   })
 
-  it('restores an uncached replacement after restart and clears the pending choices', async () => {
+  it.each([false, true])('restores uncached picks on reopen with sign-in %s', async (signIn) => {
     const h = await createSwitchBackHarness({
       onEnsureReady: async (agent) => {
         if (agent === 'pi') throw new AgentRequestError('auth_required', 'Sign in first')
@@ -927,8 +937,19 @@ describe('retrying a pending first message', () => {
     expect(h.sessions.summary(id).status).toBe('failed')
     await h.sessions.close(id)
     await h.sessions.flush()
-    const reopened = await createSwitchBackHarness({ reopenDir: h.dir })
+    let signedIn = !signIn
+    const reopened = await createSwitchBackHarness({
+      reopenDir: h.dir,
+      onCodexNew: async () => {
+        if (!signedIn) throw new AgentRequestError('auth_required', 'Sign in first')
+      },
+    })
     await reopened.sessions.open(id)
+    if (signIn) {
+      expect(reopened.sessions.summary(id).status).toBe('auth_required')
+      signedIn = true
+      await reopened.sessions.retry(id, 'win')
+    }
     await reopened.sessions.resumeQueue(id)
     await vi.waitFor(() => expect(reopened.codexPrompts).toHaveLength(1))
     expect(reopened.codexNewCalls[0]?.options.initialMode).toBe('read-only')
@@ -944,7 +965,7 @@ describe('retrying a pending first message', () => {
     const { h, id } = await blockedStart(
       {},
       { remoteStartedBy, from, permissionMode: 'ask' },
-      () => refuse,
+      { rejectPlan: () => refuse },
     )
     await h.sessions.retry(id, 'win', { agentId: 'pi', options: { mode: 'plan' } })
     expect(h.sessions.summary(id).status).toBe('failed')
