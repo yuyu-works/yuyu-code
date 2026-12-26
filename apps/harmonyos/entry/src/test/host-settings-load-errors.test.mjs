@@ -15,6 +15,7 @@ import * as providerEdits from '../main/ets/state/ProviderEdits.ts';
 import * as providersProtocol from '../main/ets/state/ProvidersProtocol.ts';
 import * as sshVaultEdits from '../main/ets/state/SshVaultEdits.ts';
 import * as sshVaultProtocol from '../main/ets/state/SshVaultProtocol.ts';
+import * as marketText from '../main/ets/yuyu/YuyuMarketText.ts';
 import * as serverCopy from '../main/ets/yuyu/YuyuServerCopy.ts';
 import { subscriptionExpiryTitle } from '../main/ets/yuyu/YuyuSoundText.ts';
 import * as sshText from '../main/ets/yuyu/YuyuSshText.ts';
@@ -36,7 +37,7 @@ const parts = {
   SUBSCRIPTION_DATES: false, subscriptionExpiryTitle,
   HostRequestNotStarted, isUnsentHostRequest,
   ...kit,
-  ...serverCopy,
+  ...serverCopy, ...marketText,
   ...artifactsProtocol,
   ...mobileDeviceProblems,
   ...mobileDeviceProtocol,
@@ -2076,4 +2077,27 @@ test('a pairing notification read that finishes offline cannot authorize another
   assert.deepEqual(mac.asked, ['notifications.set', 'notifications.get', 'notifications.get']);
   assert.equal(dismissed, false);
   assert.ok(mac.store.hostSwitchStatus('h1', 'notifications'));
+});
+
+test('a panel link opens just its settings, survives retry and reports a removed plugin', async () => {
+  const board = { ...PLUGIN, id: 'board', contents: { ...PLUGIN.contents, title: 'Board', description: '',
+    settings: [{ key: 'summary', title: 'Show summary', type: 'boolean' }] } };
+  for (const language of ['en', 'zh-CN']) {
+    const missing = language === 'en' ? 'This plugin isn’t installed on this computer.' : '这台电脑上没有安装这个插件。';
+    const mac = paired({ 'plugins.list': rpcError('internal', REASON) });
+    const page = open(HostPluginsSettingsPage, {
+      store: mac.store, hostId: 'h1', pluginId: 'board', palette: {}, strings: { language },
+    });
+    await settled();
+    assert.ok(textOn(page).includes(REASON));
+    assert.ok(!textOn(page).includes(missing));
+    mac.handlers['plugins.list'] = [PLUGIN, board];
+    await press(page, parts.hostAdminStrings(language).retry);
+    assert.match(textOn(page), /Board.*Show summary/);
+    assert.doesNotMatch(textOn(page), /Linear/);
+    mac.handlers['plugins.list'] = [PLUGIN];
+    await page.load();
+    assert.ok(textOn(page).includes(missing));
+    assert.doesNotMatch(textOn(page), /Linear|Show summary/);
+  }
 });

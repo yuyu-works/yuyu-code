@@ -244,6 +244,7 @@ import { SessionDetailPage } from './SessionDetailPage';
 import { SettingsPage, YouSubPage } from './SettingsPage';
 import { SshServersPage } from './SshServersPage';
 import { TaskDocumentScreen } from './TaskDocumentScreen';
+import { taskDocumentOwner } from '../yuyu/YuyuDocumentComments';
 import { TaskScreen } from './TaskScreen';
 import { TeamMainView } from './TeamMainView';
 import { TeamStepPage } from './TeamStepPage';
@@ -378,6 +379,7 @@ interface NavRoute extends ReportRoute {
   taskId?: string;
   artifactId?: string;
   docVersion?: number;
+  docOwner?: string;
   docTitle?: string;
   reviewRoundId?: string;
   workflowId?: string;
@@ -721,6 +723,17 @@ struct Index {
     if (!this.phoneWorkbenchOpen) this.workbenchOpened = backSteps.tick();
     this.phoneWorkbenchTarget = target;
     this.phoneWorkbenchOpen = true;
+  }
+
+  private openWorkbenchPlugins(pluginId?: string): void {
+    const hostId = this.activeSessionHostId();
+    if (hostId.length === 0 || pluginId === '') return;
+    this.phoneWorkbenchOpen = false;
+    if (pluginId === undefined) {
+      this.openMarketplace('discover', 'plugin', hostId);
+    } else {
+      this.pushRoute({ id: this.nextRouteId(), kind: 'host_plugins', hostId, pluginId });
+    }
   }
 
   private isSwarmPanelOpen(): boolean {
@@ -1077,8 +1090,11 @@ struct Index {
     }
     const id = this.nextRouteId();
     const roleDraft: SessionRoleDraft = { owner: this.store.workflowOwner(), revision: this.store.newDraftRevision };
-    if (initialPrompt && !shareId) {
-      roleDraft.trial = { id, text: initialPrompt };
+    // A folder launch must not pick up a draft or attachments meant for another project.
+    const fromFolder = !!projectPath && this.topRoute()?.kind === 'host_files' && !shareId;
+    if (fromFolder) roleDraft.options = { hostId, projectPath: projectPath ?? undefined };
+    if ((initialPrompt || fromFolder) && !shareId) {
+      roleDraft.trial = { id, text: initialPrompt ?? '' };
       this.trialRoutes.set(id, roleDraft.trial);
     }
     this.pushRoute({
@@ -1133,6 +1149,7 @@ struct Index {
       taskId,
       artifactId,
       docVersion: version,
+      docOwner: taskDocumentOwner(this.store, hostId),
       docTitle: title,
       reviewRoundId,
     });
@@ -1618,7 +1635,8 @@ struct Index {
     this.sidebarOpenCompact = false;
     this.phoneWorkbenchOpen = false;
     void this.store.openSession(fullSessionId);
-    if (!entryId && this.isSplitLayout() && this.topRoute()?.kind !== 'subSessions') {
+    const source = this.topRoute()?.kind;
+    if (!entryId && this.isSplitLayout() && source !== 'subSessions' && source !== 'host_files') {
       this.showBesideList();
     } else {
       this.pushRoute({ id: this.nextRouteId(), kind: 'session', sessionId: fullSessionId, entryId });
@@ -2518,12 +2536,22 @@ struct Index {
     return pendingShares().find((item: PendingSystemShare): boolean => item.payload.id === id);
   }
 
+  private changeShareAgent(route: NavRoute, agentId: string): boolean {
+    if (!route.shareId || this.topRoute()?.id !== route.id || this.shareView.open ||
+      this.security.locked || securityLock.isLocked || this.isGated()) return false;
+    const item = this.store.shareTarget(route.shareId, route.hostId ?? '', route.projectPath ?? '');
+    if (!item || item.owner !== shareOwner()) return false;
+    return item.agentId === agentId || savePendingShare({ owner: item.owner, payload: item.payload,
+      note: item.note, newSession: true, hostId: item.hostId, projectPath: item.projectPath, agentId });
+  }
+
   private resumeShare(id: string, hostId?: string, path?: string): void {
     const item = this.savedShare(id);
     if (!item || this.shareView.open || this.security.locked || securityLock.isLocked || this.isGated()) return;
     if (hostId !== undefined) {
       if (this.topRoute()?.shareId !== id || !savePendingShare({ owner: item.owner, payload: item.payload,
-        note: item.note, newSession: true, hostId, projectPath: path ?? '' })) return;
+        note: item.note, newSession: true, hostId, projectPath: path ?? '',
+        agentId: hostId === item.hostId ? item.agentId : undefined })) return;
       this.popRoute();
     }
     this.shareIntake.arrived({ seq: nextShareSequence(), owner: item.owner, loading: false, payload: item.payload });
@@ -3013,9 +3041,11 @@ struct Index {
       McpServerPage({
         store: this.store,
         hostId: route.hostId ?? '',
+        locked: this.security.locked,
         serverId: route.mcpServerId ?? '',
         palette: this.palette(),
         strings: this.strings(),
+        onOpenSession: (fullId: string): void => this.openSessionInStack(fullId),
         onBack: (): void => { this.popRoute(); },
       });
     } else if (route.kind === 'subSessions') {
@@ -3051,6 +3081,7 @@ struct Index {
         initialNoProject: route.noProject === true,
         initialWorkflowId: route.workflowId ?? '',
         shareId: route.shareId ?? '',
+        onShareAgentChange: (agentId: string): boolean => this.changeShareAgent(route, agentId),
         inbox: this.shareInbox,
         onResumeShare: (id: string, hId?: string, path?: string): void => this.resumeShare(id, hId, path),
         onBack: (): void => { this.popRoute(); },
@@ -3129,6 +3160,9 @@ struct Index {
       });
     } else if (route.kind === 'host_files') {
       HostFilesPage({
+        onNewSession: (hostId: string, path: string): void => {
+          if (this.topRoute()?.id === route.id) this.openNewSession(hostId, path);
+        },
         store: this.store,
         hostId: route.hostId ?? '',
         palette: this.palette(),
@@ -3270,6 +3304,7 @@ struct Index {
     } else if (route.kind === 'host_plugins') {
       HostPluginsSettingsPage({
         store: this.store,
+        pluginId: route.pluginId ?? '',
         hostId: route.hostId ?? '',
         palette: this.palette(),
         isDark: this.isDark(),
@@ -3536,6 +3571,7 @@ struct Index {
         taskId: route.taskId ?? '',
         artifactId: route.artifactId ?? '',
         version: route.docVersion ?? 1,
+        ownerAtOpen: route.docOwner ?? '',
         docTitle: route.docTitle ?? '',
         reviewRoundId: route.reviewRoundId ?? '',
         topInset: 0,
@@ -3636,6 +3672,7 @@ struct Index {
     } else if (route.kind === 'bot_chat' && route.botId !== undefined && route.botId.length > 0) {
       BotChatPage({
         store: this.store,
+        onOpenVoiceSettings: (): void => this.openSettings('voice'),
         hostId: route.hostId ?? '',
         botId: route.botId,
         chatId: route.chatId ?? 'main',
@@ -3764,6 +3801,7 @@ struct Index {
       });
     } else if (route.kind === 'session' && this.store.activeSessionId !== null) {
       SessionDetailPage({
+        onOpenVoiceSettings: (): void => this.openSettings('voice'),
         onSubSessions: (id: string, page: 'subSessions' | 'newSubSession'): void => this.openSubSessionPage(id, page),
         store: this.store,
         sessionId: this.store.activeSessionId,
@@ -3931,18 +3969,8 @@ struct Index {
                   this.phoneWorkbenchOpen = false;
                   this.handoffToActiveComposer(prompt);
                 },
-                onOpenPluginSettings: (_pluginId: string): void => {
-                  this.phoneWorkbenchOpen = false;
-                  const hId = this.activeSessionHostId();
-                  if (hId.length > 0) this.openHostManage(hId, 'plugins');
-                },
-                onOpenMarketplace: (): void => {
-                  this.phoneWorkbenchOpen = false;
-                  const hId = this.activeSessionHostId();
-                  if (hId.length > 0) {
-                    this.pushRoute({ id: this.nextRouteId(), kind: 'market', hostId: hId });
-                  }
-                },
+                onOpenPluginSettings: (pluginId: string): void => this.openWorkbenchPlugins(pluginId),
+                onOpenMarketplace: (): void => this.openWorkbenchPlugins(),
               });
             }
             .width('100%')
@@ -4801,6 +4829,7 @@ struct Index {
       });
     } else if (this.store.activeSessionId !== null) {
       SessionDetailPage({
+        onOpenVoiceSettings: (): void => this.openSettings('voice'),
         onSubSessions: (id: string, page: 'subSessions' | 'newSubSession'): void => this.openSubSessionPage(id, page),
         store: this.store,
         sessionId: this.store.activeSessionId,
@@ -4932,16 +4961,8 @@ struct Index {
         onSessionAction: (action: WorkbenchSessionAction): void => this.triggerSessionAction(action),
         onOpenSession: (fullId: string): void => this.openSessionInStack(fullId),
         onHandoffToComposer: (prompt: string): void => this.handoffToActiveComposer(prompt),
-        onOpenPluginSettings: (_pluginId: string): void => {
-          const hId = this.activeSessionHostId();
-          if (hId.length > 0) this.openHostManage(hId, 'plugins');
-        },
-        onOpenMarketplace: (): void => {
-          const hId = this.activeSessionHostId();
-          if (hId.length > 0) {
-            this.pushRoute({ id: this.nextRouteId(), kind: 'market', hostId: hId });
-          }
-        },
+        onOpenPluginSettings: (pluginId: string): void => this.openWorkbenchPlugins(pluginId),
+        onOpenMarketplace: (): void => this.openWorkbenchPlugins(),
       });
     } else if (this.workbenchContextKind() === 'bot') {
       TabletWorkbenchColumn({

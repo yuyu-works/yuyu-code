@@ -4,9 +4,11 @@
 // logic itself is plain TypeScript the Node tests drive with in-memory or real files.
 
 import type {
-  ArtifactSummary, BotChannelView, BotRequest, BotRoutingMode, BotView, NoProject, Project, SessionSummary, SessionThread, TaskSummary, ThreadEntry,
+  ArtifactSummary, BotChannelView, BotRequest, BotRoutingMode, BotView, NoProject, Project, ProjectFolderList,
+  SessionSummary, SessionThread, TaskSummary, ThreadEntry,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import { decodeReadAheadSnapshotBytes } from './LiveSessions';
+import type { HostFileList } from './LiveSessions';
 import type { PictureStore } from './PictureCache';
 
 export interface CacheFileOps {
@@ -40,6 +42,30 @@ export interface CachedLists {
 export interface CachedThread {
   savedAt: number;
   thread: SessionThread;
+}
+
+interface CachedProjectTree {
+  savedAt: number;
+  identity: string;
+  list: HostFileList;
+  reads: Array<[string, ProjectFolderList]>;
+}
+
+type CacheSnapshot = CachedLists | CachedThread | CachedProjectTree;
+
+function fileNames(value: string[]): boolean {
+  return Array.isArray(value) && value.every((item: string): boolean => typeof item === 'string');
+}
+
+function validTree(tree: CachedProjectTree, identity: string): boolean {
+  const list = tree.list;
+  return tree.identity === identity && !!list && fileNames(list.paths) &&
+    (list.folders === undefined || fileNames(list.folders)) &&
+    (list.ignored === undefined || fileNames(list.ignored)) &&
+    (list.ignoredFolders === undefined || fileNames(list.ignoredFolders)) &&
+    Array.isArray(tree.reads) && tree.reads.every((entry: [string, ProjectFolderList]): boolean =>
+      Array.isArray(entry) && typeof entry[0] === 'string' && !!entry[1] &&
+        fileNames(entry[1].files) && fileNames(entry[1].folders));
 }
 
 /** Raw UTF-8 JSON bytes of a streamed `sessions.snapshot` result for off-UI-thread decoding. */
@@ -147,13 +173,13 @@ interface PendingSave {
   change: number;
   seq: number;
   queuedAt: number;
-  kind: 'lists' | 'thread';
+  kind: 'lists' | 'thread' | 'tree';
   // The thread file hashes this caller-given key, never thread.sessionId: threads in memory carry
   // their full host-prefixed id, while callers key the cache by the host's own raw one.
   key: string;
-  read: () => CachedLists | CachedThread | undefined;
+  read: () => CacheSnapshot | undefined;
   frozen?: boolean;
-  snapshot?: CachedLists | CachedThread;
+  snapshot?: CacheSnapshot;
 }
 
 interface ParsedThreadFile {
@@ -789,6 +815,29 @@ export class DeviceCache {
 
   // MARK: Reading
 
+  projectTreeRevision(hostId: string): string {
+    return this.cleared + ':' + this.generation(hostId);
+  }
+
+  projectTree(hostId: string, owner: string, project: string): CachedProjectTree | undefined {
+    const identity = JSON.stringify([owner, hostId, project]);
+    const key = cacheFileKey(identity);
+    const folder = this.hostFolder(hostId) + '/trees';
+    const pending = this.pending.get(folder + '/pending-' + key);
+    if (pending !== undefined) {
+      const latest = this.readPending(pending);
+      return latest && 'identity' in latest && latest.identity === identity ? latest : undefined;
+    }
+    try {
+      const file = this.files.list(folder).filter((path: string): boolean => path.endsWith('-' + key + '.json')).sort().pop();
+      if (file === undefined) return undefined;
+      const saved = decodeEnvelope<CachedProjectTree>(this.files.read(file));
+      return saved && validTree(saved, identity) ? saved : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   lists(hostId: string): CachedLists | undefined {
     const pending = this.pending.get(this.listsFile(hostId));
     if (pending !== undefined) {
@@ -864,6 +913,36 @@ export class DeviceCache {
   }
 
   // MARK: Saving
+
+  // Only directory listings go to disk. Never retain file contents, queries or result snippets.
+  saveProjectTree(hostId: string, owner: string, project: string, list: HostFileList,
+    reads: Map<string, ProjectFolderList>): void {
+    const identity = JSON.stringify([owner, hostId, project]);
+    const key = cacheFileKey(identity);
+    const snapshot: CachedProjectTree = { savedAt: Date.now(), identity, list, reads: Array.from(reads.entries()) };
+    this.put(this.hostFolder(hostId) + '/trees/pending-' + key, {
+      hostId, generation: this.generation(hostId), cleared: this.cleared, change: 0,
+      seq: ++this.saveSeq, queuedAt: snapshot.savedAt, kind: 'tree', key,
+      read: (): CachedProjectTree => snapshot,
+    });
+  }
+
+  private writeTree(hostId: string, key: string, tree: CachedProjectTree): void {
+    const folder = this.hostFolder(hostId) + '/trees';
+    const suffix = '-' + key + '.json';
+    const target = folder + '/' + tree.savedAt + suffix;
+    this.writeJson(target, tree.savedAt, tree);
+    // Retain the latest listing for up to eight projects per computer.
+    let kept = 1;
+    for (const file of this.files.list(folder).sort().reverse()) {
+      if (file === target) continue;
+      if (!file.endsWith(suffix) && kept < 8) {
+        kept++;
+        continue;
+      }
+      try { this.files.remove(file, false); } catch { /* Best-effort cleanup. */ }
+    }
+  }
 
   saveLists(hostId: string, read: () => CachedLists | undefined): void {
     this.put(this.listsFile(hostId), {
@@ -1083,7 +1162,7 @@ export class DeviceCache {
     save.frozen = true;
   }
 
-  private readPending(save: PendingSave): CachedLists | CachedThread | undefined {
+  private readPending(save: PendingSave): CacheSnapshot | undefined {
     if (save.frozen) return save.snapshot;
     return save.read();
   }
@@ -1091,7 +1170,7 @@ export class DeviceCache {
   private canWriteImmediately(save: PendingSave): boolean {
     if (this.pendingClearAllCount > 0) return false;
     if ((this.pendingRemoveHostCounts.get(save.hostId) ?? 0) > 0) return false;
-    if (save.kind === 'lists') return true;
+    if (save.kind !== 'thread') return true;
     return (this.busyThreadHosts.get(save.hostId) ?? 0) === 0;
   }
 
@@ -1167,6 +1246,8 @@ export class DeviceCache {
         if (cached === undefined) continue;
         if (save.kind === 'lists') {
           this.writeJson(this.listsFile(save.hostId), cached.savedAt, cached);
+        } else if (save.kind === 'tree') {
+          this.writeTree(save.hostId, save.key, cached as CachedProjectTree);
         } else {
           const trimmed = trimCachedThread(cached as CachedThread, this.limits);
           if (trimmed === undefined) continue;
@@ -1234,7 +1315,7 @@ export class DeviceCache {
     return map;
   }
 
-  private writeJson(file: string, savedAt: number, content: CachedLists | CachedThread): void {
+  private writeJson(file: string, savedAt: number, content: CacheSnapshot): void {
     const encoded = JSON.stringify({ version: 1, savedAt, content });
     this.files.write(file, encoded);
     this.bytesWrittenCount += utf8Length(encoded);

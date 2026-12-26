@@ -67,6 +67,7 @@ struct MarkdownCode {
   @Prop palette: ThemePalette;
   @Prop language: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
+  onSelectLine?: (words: string) => void;
   @State expanded: boolean = false;
   @State copied: boolean = false;
   private copyTimer: number = -1;
@@ -165,6 +166,10 @@ struct MarkdownCode {
               }
               .fontSize(scaledFont(12.5, this.textSizeIndex))
               .fontFamily(themeCodeFontFamily())
+              .copyOption(this.onSelectLine ? CopyOptions.LocalDevice : CopyOptions.None)
+              .onTextSelectionChange((start: number, end: number): void => {
+                if (end > start && start >= 0) this.onSelectLine?.(line.slice(start, end));
+              })
               .maxLines(1);
             }, (line: string, index: number): string => `${index}:${line}`);
           }
@@ -248,6 +253,7 @@ export struct MarkdownText {
   onOpenLocalLink?: (rawTarget: string) => void;
   onOpenArtifactLink?: (rawUrl: string) => void;
   onAnchorPosition?: (yOffsetVp: number) => void;
+  onSelectWords?: (block: MarkdownBlock, words: string) => void;
   /** Finds the sessions and Bot requests a reply names; absent where the text is in no thread. */
   threadRefs?: ThreadRefDirectory;
   @State private threadRefTick: number = 0;
@@ -755,6 +761,23 @@ export struct MarkdownText {
     return (block.listDepth - 1) * 18 + 18;
   }
 
+  private selectWords(blockIndex: number, spans: MarkdownSpan[], start: number, end: number): void {
+    if (!this.onSelectWords || start < 0 || end <= start || !this.blocks[blockIndex]) return;
+    let line = '';
+    for (const span of this.placed(spans)) {
+      // Inline images have no stable text offsets. Do not guess the range that follows one.
+      if (span.inlineMath || span.threadRef) {
+        if (end > line.length) this.onSelectWords(this.blocks[blockIndex], '');
+        else this.onSelectWords(this.blocks[blockIndex], line.slice(start, end));
+        return;
+      }
+      if (span.style === 'code') line += `\u202F${span.text}\u202F`;
+      else if (span.style === 'link') line += this.linkText(span);
+      else line += span.text;
+    }
+    this.onSelectWords(this.blocks[blockIndex], end <= line.length ? line.slice(start, end) : '');
+  }
+
   @Builder
   private Inline(
     spans: MarkdownSpan[],
@@ -764,6 +787,7 @@ export struct MarkdownText {
     struck: boolean = false,
     maxMathWidthVp: number = 300,
     textKey: string = '',
+    blockIndex: number = -1,
   ) {
     if (this.namesThreadRefs && this.namesListedRef(spans, true)) {
       RunningThreadRefs({
@@ -772,16 +796,16 @@ export struct MarkdownText {
         sizeFp: this.refMarkSize(font),
         reduceMotion: this.threadRefs?.reduceMotion ?? false,
       }) {
-        this.InlineText(spans, font, bold, muted, struck, maxMathWidthVp, textKey);
+        this.InlineText(spans, font, bold, muted, struck, maxMathWidthVp, textKey, blockIndex);
       }
     } else {
-      this.InlineText(spans, font, bold, muted, struck, maxMathWidthVp, textKey);
+      this.InlineText(spans, font, bold, muted, struck, maxMathWidthVp, textKey, blockIndex);
     }
   }
 
   @Builder
   private InlineText(spans: MarkdownSpan[], font: number, bold: boolean, muted: boolean,
-    struck: boolean, maxMathWidthVp: number, textKey: string) {
+    struck: boolean, maxMathWidthVp: number, textKey: string, blockIndex: number) {
     Text(undefined, this.namesListedRef(spans)
       ? { controller: this.refPress(textKey, spans, font, bold, muted).controller } : undefined) {
       ForEach(this.placed(spans), (span: MarkdownSpan) => {
@@ -841,6 +865,12 @@ export struct MarkdownText {
             .fontWeight(bold || span.bold === true ? 600 : FontWeight.Normal)
             .textBackgroundStyle({ color: this.palette.codeInlineBg, radius: 4 })
             .fontColor(this.palette.codeInline);
+        } else if (span.style === 'link' && this.onSelectWords !== undefined) {
+          // Symbols occupy extra selection positions. Keep the document link's text selectable as drawn.
+          Span(this.linkText(span))
+            .decoration({ type: TextDecorationType.Underline, color: this.palette.lineStrong })
+            .fontColor(muted ? this.palette.ink3 : this.palette.ink)
+            .onClick((): void => this.handleLinkTap(span));
         } else if (span.style === 'link') {
           if (span.linkKind === 'image') {
             SymbolSpan($r('sys.symbol.picture'))
@@ -901,6 +931,7 @@ export struct MarkdownText {
     .fontSize(scaledFont(font, this.textSizeIndex))
     .lineHeight(scaledFont(this.user ? 21 : Math.round(font * 1.65), this.textSizeIndex))
     .copyOption(CopyOptions.LocalDevice)
+    .onTextSelectionChange((start: number, end: number): void => this.selectWords(blockIndex, spans, start, end))
     .accessibilityText(this.spokenText(spans))
     .gestureModifier(this.namesListedRef(spans)
       ? this.refPress(textKey, spans, font, bold, muted) : NO_THREAD_REF_PRESS)
@@ -986,6 +1017,7 @@ export struct MarkdownText {
         MarkdownCode({
           code: block.code ?? '',
           codeLanguage: block.language ?? '',
+          onSelectLine: this.onSelectWords ? (words: string): void => this.onSelectWords?.(block, words) : undefined,
           title: block.title ?? '',
           palette: this.palette,
           language: this.language,
@@ -1003,7 +1035,7 @@ export struct MarkdownText {
                 ForEach(this.mathRenderTick >= 0 ? row : row, (cell: MarkdownSpan[], colIndex: number) => {
                   Column() {
                     this.Inline(cell, 13.5, rowIndex === 0, rowIndex === 0, false, 216,
-                      `${this.blockRenderKey(block, blockIndex)}/${rowIndex}/${colIndex}`);
+                      `${this.blockRenderKey(block, blockIndex)}/${rowIndex}/${colIndex}`, blockIndex);
                   }
                   .width(this.tableColumnWidth(block.rows ?? [], colIndex))
                   .alignItems(this.cellAlign(block.alignments, colIndex))
@@ -1058,7 +1090,7 @@ export struct MarkdownText {
         }
         Column() {
           this.Inline(block.spans, 16, false, block.task === true, block.task === true, 300,
-            this.blockRenderKey(block, blockIndex));
+            this.blockRenderKey(block, blockIndex), blockIndex);
         }
         .layoutWeight(1)
         .alignItems(HorizontalAlign.Start);
@@ -1083,7 +1115,7 @@ export struct MarkdownText {
         .alignItems(VerticalAlign.Center);
 
         if (block.spans.length > 0) {
-          this.Inline(block.spans, 16, false, false, false, 300, this.blockRenderKey(block, blockIndex));
+          this.Inline(block.spans, 16, false, false, false, 300, this.blockRenderKey(block, blockIndex), blockIndex);
         }
       }
       .width('100%')
@@ -1092,7 +1124,7 @@ export struct MarkdownText {
       .border({ width: { left: 2 }, color: this.alertAccentColor(block.alertKind) });
     } else if (block.kind === 'quote') {
       Column() {
-        this.Inline(block.spans, 16, false, true, false, 300, this.blockRenderKey(block, blockIndex));
+        this.Inline(block.spans, 16, false, true, false, 300, this.blockRenderKey(block, blockIndex), blockIndex);
       }
       .width('100%')
       .alignItems(HorizontalAlign.Start)
@@ -1109,6 +1141,7 @@ export struct MarkdownText {
         false,
         300,
         this.blockRenderKey(block, blockIndex),
+        blockIndex,
       );
     }
   }

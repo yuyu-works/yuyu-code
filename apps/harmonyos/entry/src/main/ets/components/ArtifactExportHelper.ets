@@ -372,6 +372,7 @@ export async function shareLocalDeliverables(
 export async function saveLocalDeliverables(
   context: common.UIAbilityContext | undefined,
   files: ReadonlyArray<LocalDeliverable>,
+  current?: () => boolean,
 ): Promise<boolean> {
   let left: LocalDeliverable[] = files.slice();
   while (left.length > 0) {
@@ -380,7 +381,7 @@ export async function saveLocalDeliverables(
     const view = context !== undefined ? new picker.DocumentViewPicker(context) : new picker.DocumentViewPicker();
     // A system that takes only the first name is asked again for the rest.
     const uris = await view.save(options);
-    if (uris.length === 0) return false;
+    if (uris.length === 0 || (current && !current())) return false;
     for (let i = 0; i < Math.min(uris.length, left.length); i++) {
       const target = await fileIo.open(uris[i], fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
       try {
@@ -403,11 +404,13 @@ export async function saveLocalDeliverables(
 export async function openLocalDeliverable(
   context: common.UIAbilityContext | undefined,
   file: LocalDeliverable,
+  current?: () => boolean,
 ): Promise<void> {
   if (context !== undefined && canIUse('SystemCapability.FileManagement.FilePreview.Core')) {
     try {
       const uri = fileUri.getUriFromPath(file.path);
       if (await filePreview.canPreview(context, uri)) {
+        if (current && !current()) return;
         await filePreview.openPreview(context, { title: file.name, uri, mimeType: mimeTypeOf(file.name) });
         return;
       }
@@ -415,5 +418,8 @@ export async function openLocalDeliverable(
       // The share panel still opens it in another app.
     }
   }
-  if (!await shareLocalDeliverables(context, [file])) await saveLocalDeliverables(context, [file]);
+  if (current && !current()) return;
+  if (!await shareLocalDeliverables(context, [file]) && (!current || current())) {
+    await saveLocalDeliverables(context, [file], current);
+  }
 }

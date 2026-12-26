@@ -1,15 +1,17 @@
 import type { HostSummary, InstalledYuyuPlugin, InspectedPluginPlan } from '../../../../../yuyu_kit/src/main/ets/index';
-import { HostResponseError, isMarketplaceHostOnline } from '../../../../../yuyu_kit/src/main/ets/index';
+import { HostResponseError } from '../../../../../yuyu_kit/src/main/ets/index';
 import { marketControls } from '../yuyu/YuyuMarketText';
+import { marketHostGuard } from './MarketTargets';
 import { HostCallError } from './HostSessions';
 
 type RemoteSource = 'github' | 'kettu';
 
 interface PluginComputers {
   hosts: HostSummary[];
+  hostWriteGuard(id: string): () => boolean;
   refreshHostPlugins(hostId: string, requireFresh?: boolean): Promise<InstalledYuyuPlugin[]>;
   inspectPluginSource(hostId: string, kind: RemoteSource, value: string): Promise<InspectedPluginPlan | null>;
-  installInspectedPlugin(hostId: string, token: string): Promise<void>;
+  installInspectedPlugin(hostId: string, token: string, current: () => boolean): Promise<void>;
   discardInspectedPlugin(hostId: string, token: string): Promise<void>;
 }
 
@@ -52,6 +54,7 @@ export function pluginInstallLabel(targets: PluginTarget[], language: string, in
 /** A single consent, scoped to the computer whose inspection the person saw. */
 export class PluginInstallBatch {
   targets: PluginTarget[] = [];
+  private guards: Map<string, () => boolean> = new Map();
   private primaryPlan: InspectedPluginPlan | null = null;
   private unused: string = '';
   private previous: InstalledYuyuPlugin | undefined;
@@ -70,7 +73,7 @@ export class PluginInstallBatch {
   }
 
   private online(id: string): boolean {
-    return isMarketplaceHostOnline(this.store.hosts.find((h: HostSummary): boolean => h.id === id));
+    return this.guards.get(id)?.() === true;
   }
 
   private matches(plan: InspectedPluginPlan): boolean {
@@ -84,9 +87,11 @@ export class PluginInstallBatch {
   }
 
   async prepare(): Promise<InspectedPluginPlan | null> {
+    for (const host of this.store.hosts) this.guards.set(host.id, marketHostGuard(this.store, host.id));
+    if (!this.online(this.primary)) return null;
     const plan = await this.store.inspectPluginSource(this.primary, this.kind, this.value);
     if (!plan) return null;
-    if (this.cancelled || (plan.sourceKind && !this.matches(plan))) {
+    if (this.cancelled || !this.online(this.primary) || (plan.sourceKind && !this.matches(plan))) {
       this.release(this.primary, plan.token);
       return null;
     }
@@ -112,12 +117,13 @@ export class PluginInstallBatch {
   }
 
   toggle(id: string): void {
-    if (this.busy || this.cancelled || (id === this.primary && !this.primaryPlan?.replaces)) return;
+    if (this.busy || this.cancelled || !this.online(id) || (id === this.primary && !this.primaryPlan?.replaces)) return;
     const target = this.targets.find((t: PluginTarget): boolean => t.id === id);
     if (target && target.status !== 'done' && target.status !== 'unconfirmed') target.selected = !target.selected;
   }
 
   private release(id: string, token: string): void {
+    if (!this.online(id)) return;
     void this.store.discardInspectedPlugin(id, token).catch((): void => {});
   }
 
@@ -137,8 +143,21 @@ export class PluginInstallBatch {
     const targets = this.targets.filter((t: PluginTarget): boolean =>
       checking ? t.status === 'unconfirmed' : t.selected && t.status !== 'done');
     try {
-      await Promise.all(targets.map(async (target: PluginTarget): Promise<void> => {
+      const ready = targets.filter((target: PluginTarget): boolean => {
+        if (this.online(target.id)) return true;
+        if (!checking) target.status = 'offline';
+        changed();
+        return false;
+      });
+      for (const target of ready) {
+        if (this.cancelled) break;
+        if (!this.online(target.id)) {
+          if (!checking) target.status = 'offline';
+          changed();
+          break;
+        }
         target.status = 'checking';
+        changed();
         let result = checking ? 'unconfirmed' : await this.installOne(target, accepted);
         if (result === 'unconfirmed' && !this.cancelled) {
           target.status = result;
@@ -149,7 +168,8 @@ export class PluginInstallBatch {
           target.status = result;
           changed();
         }
-      }));
+        if (!this.online(target.id)) break;
+      }
     } finally {
       this.busy = false;
     }
@@ -201,7 +221,8 @@ export class PluginInstallBatch {
       }
       submitted = true;
       // The store refreshes this computer's plugins after a successful install.
-      await this.store.installInspectedPlugin(id, token);
+      await this.store.installInspectedPlugin(id, token,
+        (): boolean => !this.cancelled && target.selected && this.online(id));
       token = '';
       return 'done';
     } catch (err) {

@@ -92,7 +92,7 @@ test('both slash popups fill the selected qualified invocation without sending',
     'h2/s': { sessionId: 'h2/s', agentId: 'pi', commands: [{ name: 'run-b', description: '' }] } };
   store.activeThread = store.threads['h1/s'];
   store.activeSessionId = 'h1/s';
-  store.commandsByHost = { h1: [{ name: 'run', qualifier: 'kit', pluginId: 'one', description: '' }] };
+  store.commandsByHost = { h1: [{ name: 'run', qualifier: 'kit', pluginId: 'one', inputHint: '<target>', description: '' }] };
   const next = Object.assign(pageWithMethods('NewSessionPage', ['availableSlashCommands', 'lang']),
     { strings, store, hostId: 'h1', agentId: 'pi' });
   const { ComposerBar } = load('components/ComposerBar.ets', parts);
@@ -107,9 +107,26 @@ test('both slash popups fill the selected qualified invocation without sending',
     });
     bar.build = bar.SlashPopup;
     assert.deepEqual(bar.matchingSlashCommands().map(c => c.name), ['run', 'kit:run']);
-    controls(bar).find(row => row.label.includes('/kit:run')).press();
+    const row = controls(bar).find(row => row.label.includes('/kit:run'));
+    assert.ok(row.label.includes('<target>'));
+    row.press();
     assert.equal(filled, '/kit:run ');
+    bar.commands = bar.commands.map(command => ({ ...command, inputHint: '<branch>' }));
+    assert.ok(controls(bar).find(row => row.label.includes('/kit:run')).label.includes('<branch>'));
   }
+});
+
+test('the commands card displays the argument hint separately from the invocation', () => {
+  const { ComposerMenuLayer } = load('components/NewSessionComposer.ets', parts);
+  const command = { name: 'ship', description: 'Publish a build', inputHint: '<version>' };
+  let picked;
+  const menu = Object.assign(new ComposerMenuLayer.struct(), {
+    palette: {}, onPickCommand: c => { picked = c; }, build() { this.CommandRow(command); },
+  });
+  const row = controls(menu).find(row => row.label.includes('/ship'));
+  assert.ok(row.label.includes('<version>'));
+  row.press();
+  assert.equal(picked.name, 'ship');
 });
 
 test('history selection keeps attachments and the original until edited, with no send', async () => {
@@ -458,7 +475,7 @@ test('legacy drafts use the restored account only when the saved owner matches',
 });
 
 // Keep the actual navigation entry across destruction and recreation of the ArkUI page.
-function newSessionRoute({ project, workflow, prompt, shareId, shortcut } = {}) {
+function newSessionRoute({ project, workflow, prompt, shareId, shortcut, folder } = {}) {
   const disk = new Map();
   const { store, calls, answers } = openApp(disk, {
     pendingShares: () => shareId ? [{ payload: { id: shareId }, newSession: true, hostId: 'h1', projectPath: project }] : [],
@@ -483,9 +500,10 @@ function newSessionRoute({ project, workflow, prompt, shareId, shortcut } = {}) 
     security: { locked: false },
     store, navStack: [], nextRouteId: () => 1, cancelWaitingCard() {}, trialRoutes: new Map(),
   });
+  if (folder) index.navStack.push({ id: 0, kind: 'host_files', hostId: 'h1' });
   if (shortcut) index.routeExternalDeepLink({ kind: 'new_session', fromShortcut: true, hostId: 'h1' });
   else index.openNewSession('h1', project, workflow, prompt, shareId);
-  const route = index.navStack[0];
+  const route = index.navStack.at(-1);
   const { NewSessionPage } = load('pages/NewSessionPage.ets', {
     ...parts, attachmentsReady, ...load('theme/HomeNewSessionStrings.ets'),
   });
@@ -963,3 +981,25 @@ for (const action of ['forget', 'damaged']) {
     assert.deepEqual([...saved.keys()], other);
   });
 }
+
+test('a folder session keeps its project and the computer browser on a split screen', async () => {
+  const { show, store, disk, route } = newSessionRoute({ project: '/b', folder: true });
+  const draft = { text: 'other draft', held: [], options: { hostId: 'h1', projectPath: '/a' } };
+  disk.set(store.newSessionDraftId, draft);
+  const page = await show();
+  assert.equal(page.hostId, 'h1');
+  assert.equal(page.project()?.path, '/b');
+  assert.equal(page.prompt, '');
+  const folder = { id: 0, kind: 'host_files', hostId: 'h1' };
+  const index = Object.assign(pageWithMethods('Index', [
+    'sessionCreated', 'openSessionInStack', 'pushRoute', 'topRoute', 'popRoute',
+  ]), {
+    navStack: [folder, route], store: { openSession() {}, closeSession() {} },
+    isSplitLayout: () => true, nextRouteId: () => 2, showBesideList() { this.navStack = []; },
+  });
+  index.sessionCreated(route, 'h1/new');
+  assert.equal(index.topRoute()?.sessionId, 'h1/new');
+  index.popRoute();
+  assert.equal(index.topRoute(), folder);
+  assert.deepEqual(disk.get(store.newSessionDraftId), draft);
+});

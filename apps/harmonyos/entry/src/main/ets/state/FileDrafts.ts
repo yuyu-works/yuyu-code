@@ -1,7 +1,13 @@
 import type { HostFolderPlatform, HostFsEntry, HostFsRoot } from '../../../../../yuyu_kit/src/main/ets/index';
 import { HostCallError } from './HostSessions';
 
+export interface HostFilesPosition {
+  filter: string;
+  firstIndex: number;
+}
+
 export interface HostFilesView {
+  returnPosition?: HostFilesPosition;
   hostId: string;
   path: string;
   hidden: boolean;

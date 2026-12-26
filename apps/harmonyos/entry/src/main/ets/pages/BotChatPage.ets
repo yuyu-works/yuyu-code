@@ -40,7 +40,7 @@ import type {
 import type { AppStore } from '../state/AppStore';
 import { firstMessageDraftId } from '../state/ComposerDrafts';
 import type { DraftOptions } from '../state/ComposerDrafts';
-import type { VoiceDraft } from '../state/VoiceInputController';
+import type { VoiceDraft, VoiceIssue } from '../state/VoiceInputController';
 import type { AttachmentDraft, DraftTile, UploadData } from '../state/AttachmentDraft';
 import type { AttachmentSource } from '../state/AttachmentPicker';
 import type { WaitingBotWorkItem } from '../state/BotHelpers';
@@ -58,7 +58,7 @@ import type { BotPanelTab, BotSettingsTab, NewBotPrefill } from '../theme/BotV2S
 import { sessionStrings } from '../theme/SessionStrings';
 import { scaledFont } from '../theme/Typography';
 import { AttachmentTray } from '../components/AttachmentTray';
-import { VoiceButton, VoiceRecordingBar } from '../components/VoiceRecordingBar';
+import { VoiceButton, VoiceErrorBanner, VoiceRecordingBar } from '../components/VoiceRecordingBar';
 import { BotAvatarView } from '../components/BotAvatarView';
 import {
   BotArchivedChatsView,
@@ -107,6 +107,8 @@ export struct BotChatPage {
   @State currentChatId: string = 'main';
   @State firstDraft: string = '';
   @State private voice: VoiceDraft | null = null;
+  @State private voiceIssue: VoiceIssue | null = null;
+  onOpenVoiceSettings?: () => void;
   private firstEditor: TextAreaController = new TextAreaController();
   private firstCaret: number = -1;
   @State firstTiles: DraftTile[] = [];
@@ -163,8 +165,8 @@ export struct BotChatPage {
   onOpenNewBot: (hostId: string, prefill: NewBotPrefill) => void = () => {};
   onOpenUsage: (hostId: string) => void = () => {};
 
-  private voiceDraft(): VoiceDraft {
-    return { target: this.chatInView(), text: this.firstDraft, caret: this.firstCaret };
+  private voiceDraft(systemOnce: boolean = false): VoiceDraft {
+    return { target: this.chatInView(), text: this.firstDraft, caret: this.firstCaret, systemOnce };
   }
 
   aboutToAppear(): void {
@@ -236,6 +238,7 @@ export struct BotChatPage {
   }
 
   private resetForChatSwitch(): void {
+    this.voiceIssue = null;
     this.shownChat = this.chatInView();
     this.closeFirstDraft();
     this.sendError = '';
@@ -655,10 +658,10 @@ export struct BotChatPage {
     return this.firstBox === null || this.firstBox.ready;
   }
 
-  private canSendFirst(): boolean {
+  private canSendFirst(hasText: boolean = this.firstDraft.trim().length > 0): boolean {
     if (this.isSendingFirst() || !this.hostConnected() || this.liveBot()?.paused === true) return false;
     if (!this.firstAttachmentsReady()) return false;
-    return this.firstDraft.trim().length > 0 || this.firstTiles.length > 0;
+    return hasText || this.firstTiles.length > 0;
   }
 
   private async pickInitialAttachment(source: AttachmentSource): Promise<void> {
@@ -1529,11 +1532,25 @@ export struct BotChatPage {
               original: this.voice, target: this.chatInView(),
               palette: this.palette, language: this.strings.language, editor: this.firstEditor,
               draft: (): VoiceDraft => this.voiceDraft(),
+              canSendDirectly: this.canSendFirst(true),
+              guardSend: (): () => boolean => this.store.hostWriteGuard(this.hostId),
+              onFailure: (issue: VoiceIssue): void => { this.voiceIssue = issue; },
+              onDirectSend: (text: string): void => {
+                if (!this.closed && this.shownChat === this.chatInView() && this.rawSessionId().length === 0 &&
+                  text === this.firstDraft && this.canSendFirst()) void this.sendFirstMessage(text);
+              },
               insert: (text: string, caret: number): void => {
                 this.firstCaret = caret;
                 this.setFirstDraft(text);
               },
               onClose: (): void => { this.voice = null; },
+            });
+          } else if (this.voiceIssue !== null) {
+            VoiceErrorBanner({
+              issue: this.voiceIssue, palette: this.palette, language: this.strings.language,
+              busy: this.isSendingFirst(), onSettings: this.onOpenVoiceSettings,
+              onDismiss: (): void => { this.voiceIssue = null; },
+              onRetry: (): void => { this.voice = this.voiceDraft(true); },
             });
           }
           Row({ space: 6 }) {
@@ -1594,7 +1611,7 @@ export struct BotChatPage {
             if (!this.isSendingFirst()) {
               VoiceButton({
                 palette: this.palette, language: this.strings.language,
-                onStart: (): void => { this.voice = this.voiceDraft(); },
+                onStart: (): void => { this.voiceIssue = null; this.voice = this.voiceDraft(); },
               });
             }
             // Send button
@@ -1806,6 +1823,7 @@ export struct BotChatPage {
               Column({ space: 0 }) {
                 SessionDetailPage({
                   store: this.store,
+                  onOpenVoiceSettings: this.onOpenVoiceSettings,
                   sessionId: this.resolvedFullSessionId(),
                   revealRequestId: this.revealRequestId,
                   palette: this.palette,

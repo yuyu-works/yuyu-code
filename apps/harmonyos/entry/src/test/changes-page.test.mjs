@@ -16,7 +16,7 @@ const repo = {
   changes: { staged: 0, unstaged: 0, untracked: 0, conflicted: 0, insertions: 0, deletions: 0 },
 };
 
-function changes() {
+function changes(Page = ChangesPage) {
   const env = { issue: '', online: true, writes: 0, reads: 0 };
   const store = {
     hostOnline: () => env.online, textSizeIndex: 2,
@@ -32,7 +32,7 @@ function changes() {
     gitTools: async () => ({ gitFound: true, ghState: 'not-installed' }),
     gitCurrentPullRequest: async () => null, gitFetch: async () => env.writes++, showToast() {},
   };
-  const page = open(ChangesPage, { hostId: 'mac', projectPath: '/p', store, palette: {}, language: 'en' });
+  const page = open(Page, { hostId: 'mac', projectPath: '/p', store, palette: {}, language: 'en' });
   return { page, env };
 }
 
@@ -110,4 +110,224 @@ test('retry after a successful write only refreshes the unreadable file list', a
   await tick();
   assert.equal(env.writes, 1);
   assert.match(textOn(page), /No uncommitted changes/);
+});
+
+function branch(local, pushed) {
+  return {
+    ...repo,
+    remote: { name: 'origin' },
+    upstream: { name: 'origin/branch', ahead: local, behind: 2 },
+    commits: Array.from({ length: local + pushed }, (_, i) => ({
+      oid: String(i + 1).padStart(7, '0'), subject: i < local ? `Local-${i + 1}!` : `Sent-${i - local + 1}!`,
+      pushed: i >= local, authoredAt: 0,
+    })),
+  };
+}
+
+test('the branch rail connects incoming, local and pushed commits to the base, including incoming-only branches', async () => {
+  const { page } = changes();
+  await tick();
+  page.palette = { lineStrong: 'rail' };
+  page.status = branch(1, 1);
+  assert.match(textOn(page), /2 new commits on origin.*not pulled yet.*Local-1!.*1 only on this computer.*Sent-1!.*from main/);
+  const links = () => all(page, 'Column').filter(c => c.backgroundColor?.[0] === 'rail' && c.width?.[0] === 1.5);
+  assert.equal(links().length, 8, 'two half links per join, no ends past the tree');
+  page.status = { ...branch(0, 0), defaultBranch: 'branch', operation: { kind: 'merge' } };
+  assert.match(textOn(page), /2 new commits on origin/);
+  assert.doesNotMatch(textOn(page), /from branch|only on this computer|2 behind/);
+  assert.equal(links().length, 0);
+});
+
+test('each group reveals its own batches past twelve and keeps the right commit across refresh', async () => {
+  const { page, env } = changes();
+  await tick();
+  page.store.gitFullStatus = async () => branch(14, 6);
+  await page.reloadAll();
+  assert.match(textOn(page), /Local-3!.*11 more local commits.*Sent-1!.*5 more pushed commits/);
+  assert.doesNotMatch(textOn(page), /Local-4!|Sent-2!/);
+  const press = label => controls(page).find(c => c.label === label).press();
+  press('11 more local commits');
+  assert.match(textOn(page), /Local-8!.*6 more local commits/);
+  assert.doesNotMatch(textOn(page), /Local-9!|Sent-2!/);
+  press('6 more local commits');
+  await page.reloadAll();
+  assert.match(textOn(page), /Local-13!.*1 more local commit\b/);
+  page.language = 'zh-CN';
+  press('还有 1 个本地提交');
+  press('还有 5 个已推送的提交');
+  assert.match(textOn(page), /Local-14!.*Sent-6!.*来自 main/);
+  assert.doesNotMatch(textOn(page), /还有 \d+ 个/);
+  const opened = [];
+  page.store.gitCommitDetails = async (_host, _path, oid) => { opened.push(oid); return null; };
+  press('Sent-6!');
+  await tick();
+  assert.deepEqual(opened, ['0000020']);
+  assert.equal(env.writes, 0);
+});
+
+test('expanding a commit keeps its files on the same rail in either changes layout', async () => {
+  for (const enabled of [false, true]) {
+    const { ChangesPage: Page } = load('components/ChangesPage.ets', { ...parts, IOS_PARITY_UI: enabled });
+    const { page } = changes(Page);
+    await tick();
+    page.status = branch(5, 2);
+    const file = { status: 'modified', path: 'feature.ts', insertions: 3, deletions: 0 };
+    page.store.gitCommitDetails = async (_host, _path, oid) => ({ oid, files: [file] });
+    const press = label => controls(page).find(c => c.label === label).press();
+    press('chevron-right');
+    await tick();
+    press('2 more local commits');
+    assert.match(textOn(page), /Local-1!.*feature.ts.*Local-2!.*Local-5!/);
+    const reads = [];
+    page.store.gitFileDiff = async (...args) => { reads.push(args); return null; };
+    controls(page).find(c => c.label.includes('feature.ts')).press();
+    await tick();
+    assert.deepEqual(reads, [['mac', '/p', 'feature.ts', null, '0000001']]);
+    press('chevron-down');
+    assert.doesNotMatch(textOn(page), /feature.ts/);
+  }
+});
+
+function diffPage() {
+  const screen = { start: 0, count: 36, codes: [], source: null };
+  const block = load('components/DiffBlock.ets', {
+    ...parts,
+    LazyForEach(source, render) {
+      screen.source = source;
+      for (let i = screen.start; i < Math.min(source.totalCount(), screen.start + screen.count); ++i) {
+        render(source.getData(i), i);
+      }
+    },
+    tokenizeCodeLine(text) {
+      screen.codes.push(text);
+      return kit.tokenizeCodeLine(text);
+    },
+  });
+  const { ChangesPage: Page } = load('components/ChangesPage.ets', { ...parts, ...block });
+  const { page } = changes(Page);
+  const prefix = Array.from({ length: 9 }, (_, i) => 'prefix' + i);
+  const middle = Array.from({ length: 413 }, (_, i) => 'middle' + i);
+  const tail = Array.from({ length: 8 }, (_, i) => 'tail' + i);
+  const payload = {
+    binary: false, tooLarge: false,
+    oldText: [...prefix, 'before', ...middle, 'last', ...tail].join('\n'),
+    newText: [...prefix, 'after', ...middle, 'final', ...tail].join('\n'),
+  };
+  const files = [{ path: 'a' }, { path: 'b' }];
+  page.store.gitFileDiff = async (_host, _project, path) => ({ path, ...payload });
+  const openFile = (index, ref = null) => page.openDiffAt(index, ref, files);
+  const gaps = () => controls(page).filter(c => /unchanged line|未更改/.test(c.label));
+  return { screen, page, payload, openFile, gaps };
+}
+
+test('unchanged stretches reveal from the change in batches and survive navigation and refresh per file and ref', async () => {
+  const { screen, page, openFile, gaps } = diffPage();
+  await tick();
+  await openFile(0);
+  assert.deepEqual(gaps().map(c => c.label), [
+    'Show 6 unchanged lines', 'Show 200 unchanged lines (407 left)', 'Show 5 unchanged lines',
+  ]);
+  assert.deepEqual(screen.codes.slice(0, 5), ['prefix6', 'prefix7', 'prefix8', 'before', 'after']);
+  assert.ok(!screen.codes.includes('middle3'));
+  const before = screen.source.totalCount();
+  gaps()[1].press();
+  assert.equal(screen.source.totalCount(), before + 200);
+  assert.deepEqual(gaps().map(c => c.label), ['Show 6 unchanged lines']);
+  gaps()[0].press();
+  assert.equal(gaps().length, 0);
+  screen.start = 207;
+  assert.match(gaps()[0].label, /207 left/);
+  screen.start = 0;
+  await openFile(1);
+  assert.equal(gaps().length, 3);
+  await openFile(0, 'commit');
+  assert.equal(gaps().length, 3);
+  page.setSelectedDiff(null);
+  textOn(page);
+  await page.reloadAll();
+  await openFile(0);
+  assert.equal(gaps().length, 0);
+  screen.start = 207;
+  assert.match(gaps()[0].label, /207 left/);
+  page.language = 'zh-CN';
+  assert.match(gaps()[0].label, /显示 200 行未更改的内容/);
+  gaps()[0].press();
+  screen.start = 412;
+  assert.match(gaps()[0].label, /显示 7 行未更改的内容/);
+  gaps()[0].press();
+  assert.match(gaps()[0].label, /显示 5 行未更改的内容/);
+});
+
+test('only visible lines are tokenized, including the far end of a long replacement and a same-length refresh', async () => {
+  const { screen, page, payload, openFile } = diffPage();
+  await tick();
+  screen.count = 6;
+  payload.oldText = '';
+  payload.newText = Array.from({ length: 30000 }, (_, i) => 'row' + i).join('\n');
+  await openFile(0);
+  textOn(page);
+  assert.deepEqual(screen.codes, ['row0', 'row1', 'row2', 'row3', 'row4', 'row5']);
+  screen.start = 29994;
+  screen.codes.length = 0;
+  textOn(page);
+  assert.equal(screen.codes.at(-1), 'row29999');
+  const oldKey = screen.source.getData(29999).key;
+  payload.newText = payload.newText.replace('row29999', 'new29999');
+  await openFile(0);
+  textOn(page);
+  assert.notEqual(screen.source.getData(29999).key, oldKey);
+  assert.equal(screen.codes.at(-1), 'new29999');
+});
+
+test('partial patches keep both hunk headers and never offer to reveal lines the computer omitted', async () => {
+  const { screen, page, payload, openFile, gaps } = diffPage();
+  await tick();
+  payload.tooLarge = true;
+  payload.patch = [
+    '@@ -1,2 +1,2 @@', '-before', '+after', ' shared',
+    '@@ -9000 +9000 @@', '-old', '+new', '\\ No newline at end of file',
+  ].join('\n');
+  await openFile(0);
+  const text = textOn(page);
+  assert.ok(text.includes(yuyuUiCopy('en').diffPartialPatchNotice));
+  assert.match(text, /@@ -1,2 \+1,2 @@.*@@ -9000 \+9000 @@.*No newline at end of file/);
+  assert.deepEqual(screen.codes, ['before', 'after', 'shared', 'old', 'new']);
+  assert.deepEqual(gaps(), []);
+});
+
+test('a leading gap opens nearest the edit and refreshes the list without accepting stale taps', async () => {
+  const { screen, payload, openFile, gaps } = diffPage();
+  await tick();
+  const same = Array.from({ length: 204 }, (_, i) => 'common' + i);
+  payload.oldText = [...same, 'old'].join('\n');
+  payload.newText = [...same, 'new'].join('\n');
+  await openFile(0);
+  const reveal = gaps()[0];
+  const source = screen.source;
+  let changes = 0;
+  const listener = { onDataReloaded: () => changes++ };
+  source.registerDataChangeListener(listener);
+  reveal.press();
+  assert.equal(changes, 1);
+  assert.equal(gaps()[0].label, 'Show 1 unchanged line');
+  assert.equal(source.getData(1).line.text, 'common1');
+  assert.equal(source.getData(203).line.text, 'common203');
+  await openFile(1);
+  assert.equal(changes, 2);
+  reveal.press();
+  assert.equal(changes, 2);
+  assert.equal(source.getData(1).line.text, 'common201');
+  source.unregisterDataChangeListener(listener);
+  gaps()[0].press();
+  assert.equal(changes, 2);
+});
+
+test('a minified line stays readable without constructing thousands of syntax spans', async () => {
+  const { screen, page, payload, openFile } = diffPage();
+  await tick();
+  payload.oldText = '';
+  payload.newText = 'x = 1;'.repeat(3000);
+  await openFile(0);
+  assert.ok(textOn(page).includes(payload.newText));
+  assert.deepEqual(screen.codes, []);
 });

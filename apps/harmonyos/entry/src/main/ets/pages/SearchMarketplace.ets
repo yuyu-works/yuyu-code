@@ -1041,6 +1041,12 @@ export struct SearchMarketplace {
       return;
     }
     const mode = classifyMarketplaceInstallMode(item, null);
+    if ((mode === 'one_tap_skill' || mode === 'one_tap_theme') && this.store.hosts.length > 1 &&
+      (mode !== 'one_tap_theme' || !this.matchingInstalledThemeForDiscover(item))) {
+      this.quickInstallItem = item;
+      this.quickInstallOpen = true;
+      return;
+    }
     const hostId = this.effectiveHostId();
     if (hostId.length === 0) return;
     const title = resolveMarketplaceLocalizedText(
@@ -1103,7 +1109,7 @@ export struct SearchMarketplace {
       this.oneTapInstallingId = item.id;
       try {
         const srcKind: 'catalog' | 'kettu' = item.source === 'community' ? 'kettu' : 'catalog';
-        await this.store.installMarketSkill(hostId, srcKind, item.id, 'all');
+        await this.store.installMarketSkill(hostId, srcKind, item.id, 'all', this.store.hostWriteGuard(hostId));
         await this.loadInstalled(this.hostGeneration);
         this.store.showToast(
           this.ms().itemToastSkillInstalled
@@ -3002,8 +3008,8 @@ export struct SearchMarketplace {
         palette: this.palette,
         lang: this.strings.language,
         textSizeIndex: this.store.textSizeIndex,
-        onInstalled: (): void => {
-          void this.loadInstalled(this.hostGeneration);
+        onInstalled: (host: string): void => {
+          if (host === this.effectiveHostId()) void this.loadInstalled(this.hostGeneration);
         },
         onTryInSession: (targetHostId: string, prompt: string): void => {
           this.onStartNewSession(targetHostId, prompt);

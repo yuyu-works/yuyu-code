@@ -255,3 +255,54 @@ test('only retry reads a broken workflow, and a later list wins over its reply',
   assert.deepEqual(store.workflowsForHost('a'), []);
   assert.deepEqual(store.unreadableWorkflows, []);
 });
+
+test('command reads keep argument hints and report only the current computer’s failure', async () => {
+  const { store, a, b } = computers();
+  const read = store.refreshCommands('a');
+  a.answer(0, { commands: [
+    { ...command('ship'), inputHint: '<version>' },
+    { ...command('issue', 'board'), inputHint: '[id]' },
+    { ...command('plain'), inputHint: 7 },
+  ] });
+  await read;
+  assert.deepEqual(store.commandsByHost.a.map(c => c.inputHint), ['<version>', '[id]', undefined]);
+  const failed = store.refreshCommands('a');
+  const other = store.refreshCommands('b');
+  a.reject(1, 'timeout');
+  b.answer(0, { commands: [] });
+  await Promise.all([failed, other]);
+  assert.equal(store.commandLoadsByHost.a.error.code, 'timeout');
+  assert.equal(store.commandsByHost.a.length, 3);
+  assert.equal(store.commandLoadsByHost.b, undefined);
+  const retried = store.refreshCommands('a');
+  assert.equal(store.commandLoadsByHost.a.loading, true);
+  a.answer(2, { commands: [] });
+  await retried;
+  assert.equal(store.commandLoadsByHost.a, undefined);
+  assert.deepEqual(store.commandsByHost.a, []);
+});
+
+test('superseded command errors never replace a newer list or follow a removed computer', async () => {
+  const { store, a, connect } = computers();
+  const first = store.refreshCommands('a');
+  a.event({ type: 'plugins.changed', plugins: [] });
+  a.reject(0, 'timeout');
+  await tick();
+  const loading = store.commandLoadsByHost?.a?.loading;
+  const next = connect('a');
+  const second = store.refreshCommands('a');
+  next.answer(0, { commands: [command('new')] });
+  await second;
+  a.reject(1, 'timeout');
+  await first;
+  await tick();
+  assert.equal(loading, true);
+  assert.equal(store.commandLoadsByHost.a, undefined);
+  assert.equal(store.commandsByHost.a[0].name, 'new');
+  const last = store.refreshCommands('a');
+  store.forgetComposerLists('a');
+  next.reject(1, 'timeout');
+  await last;
+  assert.equal(store.commandLoadsByHost.a, undefined);
+  assert.equal(store.commandsByHost.a, undefined);
+});

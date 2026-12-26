@@ -901,6 +901,7 @@ export interface SessionConfig {
 export interface SessionCommand {
   name: string;
   description: string;
+  inputHint?: string;
 }
 
 export interface SessionTokenTotals {

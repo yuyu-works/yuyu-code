@@ -264,12 +264,13 @@ export struct YuyuComputersRoute {
     void actions.run(key, this.store, this.strings.language, (): boolean => this.active() && this.actions === actions, work);
   }
 
-  private open(link: ComputersLink): void {
+  private async open(link: ComputersLink): Promise<void> {
     if (!this.active()) return;
     if (link === 'refresh') {
-      void this.store.refreshDevices();
+      const discovery = this.store.refreshDevices();
       this.clear();
       this.reconcile(true);
+      await discovery;
     } else if (link === 'scan' || link === 'code') {
       if (!this.store.pairing.active) {
         this.run('pair', async (): Promise<void> => { this.store.openPairingSheet(); });
@@ -372,7 +373,7 @@ export struct YuyuComputersRoute {
         store: this.store, palette: this.palette, strings: this.strings, isDark: this.isDark,
         topInset: this.topInset, bottomInset: this.bottomInset, adding: this.adding, choice: this.choice,
         pairingsRead: this.store.hosts.length > 0 || this.store.nothingPaired, facts: this.facts, actionEpoch: this.owner,
-        onOpen: (link: ComputersLink): void => this.open(link),
+        onOpen: (link: ComputersLink): Promise<void> => this.open(link),
         onChoose: (id: string): void => { this.choice = id; this.sync(); this.onChoose(id); },
         onHost: (id: string, action: ComputerAction): void => this.hostAction(id, action), onAgent: this.onAgent,
         onRequestRemove: (id: string): void => this.confirmRemove(id),
