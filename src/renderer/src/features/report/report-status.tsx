@@ -1,3 +1,4 @@
+import { Badge } from '@renderer/components/ui/badge'
 import { useEffect, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { useTranslation } from 'react-i18next'
@@ -30,10 +31,9 @@ export function RecordingPill() {
           initial={{ opacity: 0, y: -4 }}
           animate={{ opacity: 1, y: 0, transition: { duration: 0.2 } }}
           exit={fadeExit}
-          className="app-region-no-drag pointer-events-auto flex h-[calc(26px*var(--ui-scale))] items-center gap-1.5 rounded-full bg-popover pr-1 pl-3 text-xs text-secondary shadow-menu"
+          className="app-region-no-drag pointer-events-auto flex h-[calc(26px*var(--ui-scale))] items-center gap-1.5 rounded-full bg-popover pr-1 pl-1 text-xs text-secondary shadow-menu"
         >
-          <span aria-hidden className="size-2 rounded-full bg-danger" />
-          <span>{t('recording.label')}</span>
+          <Badge variant="error">{t('recording.label')}</Badge>
           <span className="tabular text-tertiary">{elapsed(now - recording.startedAt)}</span>
           <Button
             variant="quiet"

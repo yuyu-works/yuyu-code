@@ -1,3 +1,4 @@
+import { Badge } from '@renderer/components/ui/badge'
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowDown01Icon, ArrowRight01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -569,10 +570,9 @@ export function SwarmPane({
               </span>
               <span className="ksw-board-toggle__meta">
                 {lanesSummary.needsYouCount > 0 && (
-                  <span className="ksw-lanes-toggle__status" data-kind="needs">
-                    <span className="ksw-lanes-toggle__dot" aria-hidden />
+                  <Badge variant="attention">
                     {t('swarm.lanes.needsYou', { count: lanesSummary.needsYouCount })}
-                  </span>
+                  </Badge>
                 )}
                 {lanesSummary.workingCount > 0 && (
                   <span className="ksw-lanes-toggle__status" data-kind="running">
@@ -581,10 +581,7 @@ export function SwarmPane({
                   </span>
                 )}
                 {lanesSummary.status === 'done' && (
-                  <span className="ksw-lanes-toggle__status" data-kind="done">
-                    <span className="ksw-lanes-toggle__dot" aria-hidden />
-                    {t('swarm.lanes.done')}
-                  </span>
+                  <Badge variant="success">{t('swarm.lanes.done')}</Badge>
                 )}
               </span>
             </button>

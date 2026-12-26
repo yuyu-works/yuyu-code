@@ -19,6 +19,7 @@ import {
   type BotWebhookAuthMode,
   type BotWebhookInput,
 } from '@shared/bots'
+import { webhookNamesFor, type WebhookNames } from '@shared/yuyu/webhook-names'
 import { Icon, Popover } from '@renderer/components/affect/app-shell'
 import { RadioGroup, RadioGroupItem } from '@renderer/components/ui/radio-group'
 import {
@@ -35,7 +36,10 @@ import {
   RowGroup,
 } from '@renderer/features/settings/rows'
 import { monthDay } from '@renderer/lib/format'
+import { isWeb } from '@renderer/lib/platform'
 import { useBotsStore } from '@renderer/stores/bots'
+import { useHostsStore } from '@renderer/stores/hosts'
+import { useWebHostStore } from '@renderer/stores/web-host'
 import { PlainRow, Section } from './entry-rows'
 import { StartAgentPicker } from './start-agent-picker'
 import { CallLimitField } from './webhook-calls'
@@ -47,6 +51,15 @@ export type SaveWebhook = (changes: Partial<BotWebhookInput>) => Promise<boolean
 
 /** The setting row a link on the page leads to. */
 export type WebhookSetupRow = 'permission' | 'address'
+
+function useWebhookNames(botId: string): WebhookNames {
+  const home = useBotsStore((s) => s.homes[botId] ?? null)
+  const primary = useWebHostStore((s) => webhookNamesFor(!isWeb, s.host?.connection))
+  const paired = useHostsStore((s) =>
+    webhookNamesFor(false, s.status?.hosts?.find((host) => host.id === home)?.connection),
+  )
+  return home === null ? primary : paired
+}
 
 export function WebhookSetup({
   bot,
@@ -65,6 +78,7 @@ export function WebhookSetup({
   onRemove: () => void
 }) {
   const { t } = useTranslation('bots')
+  const names = useWebhookNames(bot.id)
   const start = hook.start?.agentId ? hook.start : null
   // Older hosts keep neither an agent of its own nor a limit.
   const tunable = bot.webhookBursts !== undefined
@@ -114,6 +128,7 @@ export function WebhookSetup({
         )}
       </Section>
       <Address
+        names={names}
         hook={hook}
         url={hookUrl(bot, hook)}
         level={botWebhookCeiling(bot, hook)}
@@ -239,6 +254,7 @@ function Permission({
 }
 
 function Address({
+  names,
   hook,
   url,
   level,
@@ -246,6 +262,7 @@ function Address({
   save,
   onRotate,
 }: {
+  names: WebhookNames
   hook: BotWebhook
   url: string | null
   /** Effective permission ceiling for this webhook. */
@@ -322,15 +339,18 @@ function Address({
           </SetButton>
         </PlainRow>
         <PlainRow name={t('manage.webhookHowToCall')}>
-          <CallExample url={url ?? 'https://…'} authMode={authMode} authHeader={hook.authHeader} />
+          <CallExample
+            authMode={authMode}
+            example={exampleOf(names, url ?? 'https://…', authMode, hook.authHeader)}
+          />
         </PlainRow>
         <PlainRow
           name={t('manage.webhookKey')}
           line={
             <>
-              <span className="kbh-mono">X-Kettu-Key: order-42</span>
+              <span className="kbh-mono">{names.key}: order-42</span>
               <br />
-              {t('manage.webhookKeyOther')}
+              {t('manage.webhookKeyOther', { keyParam: names.keyParam })}
             </>
           }
         />
@@ -423,7 +443,12 @@ function TextRow({
   )
 }
 
-function exampleOf(url: string, authMode: BotWebhookAuthMode, authHeader?: string): string {
+function exampleOf(
+  names: WebhookNames,
+  url: string,
+  authMode: BotWebhookAuthMode,
+  authHeader?: string,
+): string {
   const json = `-H "Content-Type: application/json"`
   const data = `-d '{"event":"deploy_failed"}'`
   if (authMode === 'none')
@@ -447,26 +472,17 @@ function exampleOf(url: string, authMode: BotWebhookAuthMode, authHeader?: strin
     `body='{"event":"deploy_failed"}'`,
     `sig=$(printf '%s.%s' "$ts" "$body" | openssl dgst -sha256 -hmac "$SECRET" | sed 's/^.* //')`,
     `curl -X POST '${url}' \\`,
-    `  -H "X-Kettu-Timestamp: $ts" \\`,
-    `  -H "X-Kettu-Signature: sha256=$sig" \\`,
+    `  -H "${names.timestamp}: $ts" \\`,
+    `  -H "${names.signature}: sha256=$sig" \\`,
     `  ${json} \\`,
     `  -d "$body"`,
   ].join('\n')
 }
 
 /** How to call the webhook, as a shell example for its verification. */
-function CallExample({
-  url,
-  authMode,
-  authHeader,
-}: {
-  url: string
-  authMode: BotWebhookAuthMode
-  authHeader?: string
-}) {
+function CallExample({ authMode, example }: { authMode: BotWebhookAuthMode; example: string }) {
   const { t } = useTranslation('bots')
   const [open, setOpen] = useState(false)
-  const example = exampleOf(url, authMode, authHeader)
   return (
     <span className="ui-as-anchor">
       <SetButton
