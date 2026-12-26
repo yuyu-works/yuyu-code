@@ -276,6 +276,8 @@ export interface DesktopControlsStrings {
   pastePhone: string;
   noText: string;
   pasteFailed: string;
+  clipboardTooLong: string;
+  clipboardWriteFailed: string;
   release: string;
   released: string;
   hide: string;
@@ -323,6 +325,8 @@ const EN_CONTROLS: DesktopControlsStrings = {
   pastePhone: 'Paste the phone’s text',
   noText: 'No plain text to paste',
   pasteFailed: 'Couldn’t paste text',
+  clipboardTooLong: 'This text is too long to share. The limit is one million characters.',
+  clipboardWriteFailed: 'Couldn’t copy the computer’s text to this device’s clipboard.',
   release: 'Release all keys',
   released: 'All keys released',
   hide: 'Hide keyboard',
@@ -371,6 +375,8 @@ const ZH_CONTROLS: DesktopControlsStrings = {
   pastePhone: '粘贴手机上的文字',
   noText: '没有可粘贴的纯文本',
   pasteFailed: '无法粘贴文字',
+  clipboardTooLong: '文字太长，最多可传送 100 万个字符。',
+  clipboardWriteFailed: '无法将电脑上的文字写入本机剪贴板。',
   release: '松开所有按键',
   released: '已松开所有按键',
   hide: '收起键盘',
