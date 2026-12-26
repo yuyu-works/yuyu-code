@@ -1,6 +1,6 @@
-import YuyuKit
 import UIKit
 import WebKit
+import YuyuKit
 
 /// How an artifact's page runs: each artifact on an origin of its own under the app's scheme, in a
 /// web view that keeps no data, has no channel to the app, loads only from the CDN list and cannot
@@ -214,8 +214,7 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
   let sourceHostId: String?
   let sessionId: String?
   private let supportsPersonalAgent: () -> Bool
-  private var running: Set<ObjectIdentifier> = []
-  private var tasks: [ObjectIdentifier: Task<Void, Never>] = [:]
+  private typealias Load = ArtifactPageRequests.Load
   /// Lays its pages out this wide instead of at the screen's width, for Desktop view.
   var desktopWidth: Int?
   /// The mark each HTML file was last served with, which its elements carry with their offsets.
@@ -230,8 +229,7 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
   /// The frame the computer's remote side opened for this artifact, which a page's messages name.
   private var frame: Task<String, any Error>?
   /// The streams the pages hold open, by the name the computer's events give them.
-  private var streams: [String: (task: any WKURLSchemeTask, message: JSONValue)] = [:]
-  private var streamNames: [ObjectIdentifier: String] = [:]
+  private var streams: [String: (load: Load, message: JSONValue)] = [:]
   /// Whether a page read beyond the artifact, after which only its own origin loads.
   private var reading = false
 
@@ -299,45 +297,32 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
   /// coalescing across thumbnails, viewers, and frames.
   func file(_ version: Int, path: String) async throws -> Data {
     let scope = effectiveScope
-    return try await client.artifactFile(artifactId, version: version, path: path, hostId: scope.hostId, sessionId: scope.sessionId)
+    return try await client.artifactFile(
+      artifactId, version: version, path: path, hostId: scope.hostId, sessionId: scope.sessionId)
   }
 
   func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
-    let key = ObjectIdentifier(task)
-    guard let url = task.request.url, url.scheme == ArtifactWeb.scheme, url.host == origin,
-      let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
-    else { return respond(task, .missing) }
-    running.insert(key)
-    if components.percentEncodedPath == ArtifactRuntime.path {
-      guard task.request.httpMethod == "POST" else {
-        running.remove(key)
-        return respond(task, .missing)
-      }
-      return runtimeMessage(task, in: webView)
+    guard let page = webView.navigationDelegate as? ArtifactWebGuard, let load = page.requests.start(task) else {
+      return
     }
-    tasks[key] = Task {
-      defer { tasks.removeValue(forKey: key) }
-      let answer: Answer
-      do {
-        answer = try await self.answer(components)
-      } catch {
-        answer = .missing
-      }
-      guard running.remove(key) != nil else { return }
-      respond(task, answer)
+    let request = task.request
+    guard let url = request.url, url.scheme == ArtifactWeb.scheme, url.host == origin,
+      let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+    else { return respond(load, .missing) }
+    if components.percentEncodedPath == ArtifactRuntime.path {
+      guard request.httpMethod == "POST" else { return respond(load, .missing) }
+      return runtimeMessage(request, load: load, in: webView)
+    }
+    load.work = Task {
+      guard load.active else { return }
+      let result = (try? await answer(components)) ?? .missing
+      guard load.active else { return }
+      respond(load, result)
     }
   }
 
   func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) {
-    let key = ObjectIdentifier(task)
-    running.remove(key)
-    tasks.removeValue(forKey: key)?.cancel()
-    // A page that stops reading a stream ends it on the computer too.
-    if let name = streamNames.removeValue(forKey: key), let open = streams.removeValue(forKey: name) {
-      let (v, id) = ArtifactRuntime.header(open.message)
-      let cancel: JSONValue = ["v": .int(v), "id": .string(id), "kind": "cancel"]
-      Task { [weak self] in _ = try? await self?.send(cancel, stream: name) }
-    }
+    (webView.navigationDelegate as? ArtifactWebGuard)?.requests.stop(task)
   }
 
   // MARK: Page runtime
@@ -370,7 +355,7 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
     do {
       return try await opening.value
     } catch {
-      frame = nil
+      if frame == opening { frame = nil }
       throw error
     }
   }
@@ -378,32 +363,36 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
   /// A message to the computer for the frame, once more with a new frame when the computer no
   /// longer knows the one it had.
   private func send(_ message: JSONValue, stream: String? = nil) async throws -> JSONValue {
+    try Task.checkCancellation()
     let path = try await framePath()
+    try Task.checkCancellation()
     do {
       return try await client.frameRuntime(path: path, message: message, stream: stream)
     } catch let error as HostRequestError where error.code == "not_found" {
+      try Task.checkCancellation()
       frame = nil
-      return try await client.frameRuntime(path: try await framePath(), message: message, stream: stream)
+      let retry = try await framePath()
+      try Task.checkCancellation()
+      return try await client.frameRuntime(path: retry, message: message, stream: stream)
     }
   }
 
-  private func runtimeMessage(_ task: any WKURLSchemeTask, in webView: WKWebView) {
-    let key = ObjectIdentifier(task)
-    guard let body = Self.body(task.request) else {
-      return answer(task, ArtifactRuntime.error(.null, code: "too_large", "The message is too large."), status: 413)
+  private func runtimeMessage(_ request: URLRequest, load: Load, in webView: WKWebView) {
+    guard let body = Self.body(request) else {
+      return answer(load, ArtifactRuntime.error(.null, code: "too_large", "The message is too large."), status: 413)
     }
     guard let message = try? JSONDecoder().decode(JSONValue.self, from: body) else {
-      return answer(task, ArtifactRuntime.error(.null, code: "invalid", "The message is not JSON."), status: 400)
+      return answer(load, ArtifactRuntime.error(.null, code: "invalid", "The message is not JSON."), status: 400)
     }
     let kind = message["kind"]?.stringValue ?? ""
     guard ["use", "call", "stream", "cancel"].contains(kind) else {
-      return answer(task, ArtifactRuntime.error(message, code: "invalid", "Unknown kind."), status: 400)
+      return answer(load, ArtifactRuntime.error(message, code: "invalid", "Unknown kind."), status: 400)
     }
     // Closing a stream's request is its cancel; a cancel message has nothing left to end here.
-    if kind == "cancel" { return answer(task, ArtifactRuntime.unavailable(message)) }
+    if kind == "cancel" { return answer(load, ArtifactRuntime.unavailable(message)) }
     guard runtime else {
       return answer(
-        task,
+        load,
         kind == "use"
           ? ArtifactRuntime.unavailable(message)
           : ArtifactRuntime.error(message, code: "unsupported", "Nothing is offered here."))
@@ -411,16 +400,20 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
     guard reachable() else {
       onUnreachable?()
       return answer(
-        task,
+        load,
         kind == "use"
           ? ArtifactRuntime.unavailable(message)
           : ArtifactRuntime.error(message, code: "failed", "The computer is offline."))
     }
-    Task {
+    load.work = Task { [weak webView] in
+      guard load.active else { return }
       let cap = message["cap"]?.stringValue
-      if cap == "files" || cap == "sample" { await readBeyond(webView) }
-      guard running.contains(key) else { return }
-      if kind == "stream" { return await streamed(task, message) }
+      if cap == "files" || cap == "sample" {
+        guard let webView else { return }
+        await readBeyond(webView)
+      }
+      guard load.active else { return }
+      if kind == "stream" { return await streamed(load, message) }
       let result: JSONValue
       do {
         result =
@@ -437,21 +430,22 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
       } catch {
         result = ArtifactRuntime.error(message, code: "failed", "The host did not answer.")
       }
-      answer(task, ArtifactRuntime.stamped(result, for: message))
+      answer(load, ArtifactRuntime.stamped(result, for: message))
     }
   }
 
   /// A stream's answers, one JSON line each, until its last.
-  private func streamed(_ task: any WKURLSchemeTask, _ message: JSONValue) async {
-    let name = "\(origin.prefix(8)):\(ArtifactRuntime.header(message).id)"
-    guard let url = task.request.url,
+  private func streamed(_ load: Load, _ message: JSONValue) async {
+    // Page message ids can repeat in sibling frames and after a reload.
+    let name = UUID().uuidString
+    guard let url = load.url,
       let response = HTTPURLResponse(
         url: url, statusCode: 200, httpVersion: "HTTP/1.1",
-        headerFields: Self.headers.merging(["Content-Type": "application/x-ndjson; charset=utf-8"]) { $1 })
+        headerFields: Self.headers.merging(["Content-Type": "application/x-ndjson; charset=utf-8"]) { $1 }),
+      load.open(response)
     else { return }
-    task.didReceive(response)
-    streams[name] = (task, message)
-    streamNames[ObjectIdentifier(task)] = name
+    streams[name] = (load, message)
+    load.onStop = { [weak self] in self?.cancelStream(name) }
     let last: JSONValue
     do {
       last = try await send(message, stream: name)
@@ -461,41 +455,42 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
     write(last, to: name, last: true)
   }
 
-  private func write(_ answer: JSONValue, to name: String, last: Bool) {
-    guard let open = streams[name] else { return }
-    let key = ObjectIdentifier(open.task)
-    if last {
-      streams[name] = nil
-      streamNames[key] = nil
+  private func cancelStream(_ name: String) {
+    // A late stop must never open another frame after the viewer has closed.
+    guard let open = streams.removeValue(forKey: name), let frame else { return }
+    let (v, id) = ArtifactRuntime.header(open.message)
+    let cancel: JSONValue = ["v": .int(v), "id": .string(id), "kind": "cancel"]
+    Task { [client] in
+      if let path = try? await frame.value {
+        _ = try? await client.frameRuntime(path: path, message: cancel, stream: name)
+      }
     }
-    guard running.contains(key),
+  }
+
+  private func write(_ answer: JSONValue, to name: String, last: Bool) {
+    guard let open = streams[name], open.load.active,
       let data = try? JSONEncoder().encode(ArtifactRuntime.stamped(answer, for: open.message))
     else { return }
-    open.task.didReceive(data + Data("\n".utf8))
-    if last {
-      running.remove(key)
-      open.task.didFinish()
-    }
+    if last { streams[name] = nil }
+    open.load.write(data + Data("\n".utf8), last: last)
   }
 
   /// From the first read beyond the artifact, its pages load only from their own origin.
   private func readBeyond(_ webView: WKWebView) async {
-    guard !reading, let rules = await ArtifactWeb.ownRuleList() else { return }
+    guard !reading, let rules = await ArtifactWeb.ownRuleList(), !Task.isCancelled else { return }
     reading = true
     let controller = webView.configuration.userContentController
     controller.removeAllContentRuleLists()
     controller.add(rules)
   }
 
-  private func answer(_ task: any WKURLSchemeTask, _ value: JSONValue, status: Int = 200) {
-    guard running.remove(ObjectIdentifier(task)) != nil, let url = task.request.url,
+  private func answer(_ load: Load, _ value: JSONValue, status: Int = 200) {
+    guard let url = load.url,
       let response = HTTPURLResponse(
         url: url, statusCode: status, httpVersion: "HTTP/1.1",
         headerFields: Self.headers.merging(["Content-Type": "application/json; charset=utf-8"]) { $1 })
     else { return }
-    task.didReceive(response)
-    task.didReceive((try? JSONEncoder().encode(value)) ?? Data())
-    task.didFinish()
+    load.respond(response, data: (try? JSONEncoder().encode(value)) ?? Data())
   }
 
   /// The posted message, at most the largest a page may send.
@@ -534,6 +529,7 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
       return .missing
     }
     let content = try await content(served.version)
+    try Task.checkCancellation()
     // A typed version's page is its viewer, which this app draws itself.
     guard content.type == nil, content.has(served.path) else { return .missing }
     guard ArtifactPaths.isHTML(served.path) else {
@@ -542,6 +538,7 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
     let text =
       served.path == ArtifactPaths.entry && (content.files.isEmpty || !content.html.isEmpty)
       ? content.html : String(decoding: try await file(served.version, path: served.path), as: UTF8.self)
+    try Task.checkCancellation()
     // Each start tag is marked with its offset, as every client serves a page, before anything is added.
     let mark = ArtifactSource.newMark()
     marks[served.path] = mark
@@ -570,7 +567,7 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
     return .html(Self.thumbnailDocument(pages: pages, url: { self.url(version: version, page: $0) }))
   }
 
-  private func respond(_ task: any WKURLSchemeTask, _ answer: Answer) {
+  private func respond(_ load: Load, _ answer: Answer) {
     let (status, body, type): (Int, Data, String) =
       switch answer {
       case .html(let text): (200, Data(text.utf8), "text/html; charset=utf-8")
@@ -579,12 +576,10 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
       }
     var headers = Self.headers
     headers["Content-Type"] = type
-    guard let url = task.request.url,
+    guard let url = load.url,
       let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)
     else { return }
-    task.didReceive(response)
-    task.didReceive(body)
-    task.didFinish()
+    load.respond(response, data: body)
   }
 
   private static let headers = [
@@ -624,6 +619,7 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
 /// website says which.
 final class ArtifactWebGuard: NSObject, WKNavigationDelegate, WKUIDelegate {
   private let origin: String
+  let requests = ArtifactPageRequests()
   /// The address the view was told to load.
   var home: URL?
   var onBlocked: ((URL) -> Void)?
@@ -672,7 +668,30 @@ final class ArtifactWebGuard: NSObject, WKNavigationDelegate, WKUIDelegate {
   }
 
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { onLoaded?() }
-  func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { onStopped?() }
+  func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+    let stopped = onStopped
+    if retire(webView) { stopped?() }
+  }
+
+  isolated deinit { requests.invalidate() }
+
+  /// Invalidate delivery before stopLoading can reenter the scheme handler.
+  @discardableResult
+  func retire(_ view: WKWebView) -> Bool {
+    guard requests.invalidate() else { return false }
+    scrolling?.invalidate()
+    scrolling = nil
+    onLoaded = nil
+    onFailed = nil
+    onStopped = nil
+    onBlocked = nil
+    onScroll = nil
+    pinMark = { nil }
+    view.stopLoading()
+    view.navigationDelegate = nil
+    view.uiDelegate = nil
+    return true
+  }
 
   /// Draws `pins` on the page, in the pins script's own world.
   func showPins(_ view: WKWebView) {
