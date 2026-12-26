@@ -112,7 +112,7 @@ export function botStarterTemplates(lang: AppLanguage): BotStarterTemplate[] {
       avatar: { kind: 'preset', preset: 'owl', palette: 'indigo' },
       scope: { level: 'read', web: false },
       limits: standardBotLimits(),
-      roleMarkdown: '# PR Reviewer\n- Inspect pull requests strictly in read-only mode.\n- Prioritize correctness, concurrency hazards, security risks, and missing tests.\n- Return crisp, actionable review notes with exact file paths.',
+      roleMarkdown: '# PR Reviewer\n- Review pull requests without editing files. Include this constraint in review prompts and omit mode unless the user specifies one.\n- Prioritize correctness, concurrency hazards, security risks, and missing tests.\n- Return crisp, actionable review notes with exact file paths.',
     },
     {
       id: 'ci-oncall',

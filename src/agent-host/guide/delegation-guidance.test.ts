@@ -113,6 +113,16 @@ async function initInstructions(
   return initServerInstructions(server)
 }
 
+it('keeps review constraints in the prompt in both session guides', () => {
+  const skill = yuyuSkills(ALL_ON).find((item) => item.name === 'yuyu-sessions')
+  for (const text of [guideText('sessions', ALL_ON), skill?.text]) {
+    expect(text).toContain('omit `mode` to inherit your effective permission level')
+    expect(text).toMatch(/review.*`prompt`.*do not edit/i)
+    expect(text).toMatch(/workspace-write.*agent.*reduce Full access/)
+    expect(text).not.toContain('`"read-only"` for reviews')
+  }
+})
+
 describe('named-agent delegation and tool-priority guidance (#1444)', () => {
   it('guides both skill-loading and non-skill prompts to delegate named agents instead of running their CLI in shell when start_session is available', () => {
     const skillGuide = guidePrompt(ALL_ON, true)
