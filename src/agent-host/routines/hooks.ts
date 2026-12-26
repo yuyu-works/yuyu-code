@@ -64,6 +64,8 @@ export interface RoutineSessionStart {
   permissionMode?: WorkflowPermissionMode | null
   /** Whether this routine run is permitted to spawn sub-sessions via `start_session`. */
   allowSubsessions?: boolean
+  /** Runs in the Bot's own folder, without a project grant. */
+  botWorkspace?: boolean
   /** Whether a write-capable Bot routine run should start in an isolated Git worktree. */
   worktree?: boolean
   /** Short routine title used for the worktree branch slug when `worktree` is enabled. */

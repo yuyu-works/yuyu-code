@@ -365,13 +365,10 @@ export class BotRoutineRuns {
     }
     const { isWorkspace, isExtraFolder, grantLevel } = target
     const workspaceDir = isWorkspace ? await this.host.storage.ensureWorkspace(bot.id) : undefined
-    const ceiling =
-      !isWorkspace && allowsBotFullAccess(routine) ? 'full' : grantLevelOfScope(routine.scope.level)
-    const effectiveLevel: BotGrantLevel = minGrantLevel(
-      isWorkspace ? BOT_WORKSPACE_LEVEL : grantLevel,
-      ceiling,
-    )
-    const explicitBotFull = !isWorkspace && effectiveLevel === 'full'
+    const ceiling = allowsBotFullAccess(routine) ? 'full' : grantLevelOfScope(routine.scope.level)
+    const explicitBotFull = minGrantLevel(grantLevel, ceiling) === 'full'
+    // The workspace ledger also caps later dispatches after the live run has ended.
+    const effectiveLevel = minGrantLevel(isWorkspace ? BOT_WORKSPACE_LEVEL : grantLevel, ceiling)
     const effectivePermissionMode: WorkflowPermissionMode | null = explicitBotFull
       ? 'full-access'
       : null

@@ -2026,6 +2026,7 @@ export class RoutinesManager {
           ...(botRef
             ? {
                 bot: botRef,
+                botWorkspace,
                 // The prompt starts with a block for the agent, which no title may come from.
                 title: routine.name,
                 worktree: botWorktree,

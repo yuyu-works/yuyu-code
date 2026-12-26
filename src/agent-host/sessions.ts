@@ -16766,7 +16766,17 @@ export class SessionManager {
     live.unread = false
     live.used = true
     live.routineReadRoots = params.readRoots ? [...params.readRoots] : []
-    if (params.permissionMode) {
+    const workspaceFull = params.botWorkspace && params.permissionMode === 'full-access'
+    if (
+      params.permissionMode &&
+      (!workspaceFull ||
+        resolveWorkflowStepPermission({
+          policy: { source: 'explicit', level: 'full-access' },
+          targetAgentId: params.agentId,
+          targetConfig: this.knownOptionsOf(params.agentId),
+          allowFullAccess: this.allowsAgentFullAccess(params.agentId),
+        }).fullAccess)
+    ) {
       this.configureScopedOrTieredPermission(live, {
         agentId: params.agentId,
         scope: params.scope,

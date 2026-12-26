@@ -10322,7 +10322,7 @@ describe('Bot worktree allocation by permission level (#3902)', () => {
     expect(blockedDaily.reason).toContain('daily dispatch limit (2)')
   })
 
-  it('caps Bot routine access against target grants, requires explicit botFullAccess opt-in, and keeps workspace scope-gated (#6948)', async () => {
+  it('caps Bot routine access against target grants and requires explicit botFullAccess opt-in (#6948)', async () => {
     const sessions = makeFakeSessionBridge()
     const userDataDir = path.join(tmpDir, 'userdata-rt-6948')
     const homeDir = path.join(tmpDir, 'home-rt-6948')
@@ -10389,7 +10389,7 @@ describe('Bot worktree allocation by permission level (#3902)', () => {
         keptRunSessions: 50 as const,
       }) as unknown as Parameters<BotManager['prepareRoutineRun']>[1]
 
-    // 1. Bot workspace (projectPath: null) stays scope-gated without a project worktree.
+    // 1. A Bot workspace needs an explicit opt-in and never gets a project worktree.
     expect(await manager.routineGrantLevel(bot.id, null)).toBe('full')
     const workspaceRun = await manager.prepareRoutineRun(
       bot.id,
@@ -10402,6 +10402,18 @@ describe('Bot worktree allocation by permission level (#3902)', () => {
       }),
     )
     expect(workspaceRun).toMatchObject({
+      ok: true,
+      fullAccess: true,
+      permissionMode: 'full-access',
+      level: 'commands',
+      workspace: true,
+      worktree: false,
+    })
+    const workspaceDefault = await manager.prepareRoutineRun(
+      bot.id,
+      makeRoutine({ id: 'r-default', projectPath: null, permissionMode: 'full-access' }),
+    )
+    expect(workspaceDefault).toMatchObject({
       ok: true,
       fullAccess: false,
       permissionMode: null,
