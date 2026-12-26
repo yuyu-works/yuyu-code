@@ -89,13 +89,13 @@ export function droppedNotice(batch: readonly { from?: FromSession }[], agent: s
 }
 
 /** Another delivery request must not bring the same message forward during its delay. */
-export function waitingForBotMode(live: Live): boolean {
+function hasPendingRetry(live: Live): boolean {
   const retry = live.botModeRetry
-  return (
-    !!retry &&
-    live.interSessionTimer !== null &&
-    live.pendingInterSession.some((item) => item.id === retry.id)
-  )
+  return !!retry && live.pendingInterSession.some((item) => item.id === retry.id)
+}
+
+export function waitingForBotMode(live: Live): boolean {
+  return live.interSessionTimer !== null && hasPendingRetry(live)
 }
 
 export function clearBatchTimer(live: Live): void {
@@ -129,7 +129,7 @@ export function batchDuringBotRetry(
 /** Even an urgent message must wait behind its sender's earlier work. */
 export function mayGoFirst(live: Live, item: QueuedPrompt, canRun: () => boolean): boolean {
   if (!item.now) return false
-  if (!waitingForBotMode(live)) return true
+  if (!live.preparingBotMode && !hasPendingRetry(live)) return true
   const sender = senderKey(item)
   return !live.pendingInterSession.some((pending) => senderKey(pending) === sender) && canRun()
 }

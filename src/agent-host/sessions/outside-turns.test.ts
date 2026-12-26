@@ -3096,6 +3096,37 @@ describe("a mode the owner picks in a session of their own that a Bot's message 
     expect(h.modeFor('Second')).toBe(FULL)
   })
 
+  it.each([false, true])(
+    'keeps an urgent message behind its sender during mode preparation (retry: %s)',
+    async (retry) => {
+      const h = await setup(FULL, own, EVERY_MODE)
+      await goesOnIn(h, FULL)
+      h.finish()
+      await h.idle()
+      const arrive = hold(h)
+      if (retry) vi.spyOn(h.agent.refuses, 'includes').mockReturnValueOnce(true)
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        await fromBot(h, 'First')
+        await vi.advanceTimersByTimeAsync(retry ? h.inside.timings.botModeRetryMs : 0)
+        expect(h.agent.modes).toContain(ASK)
+        await fullBot(h, 'bot-1', 'Urgent', true)
+        expect(h.sessions.pendingInterSessionOf(CHAT).map((p) => p.from?.bot?.level)).toEqual([
+          'read',
+          'full',
+        ])
+      } finally {
+        vi.useRealTimers()
+        arrive()
+      }
+      await h.reached('First')
+      expect(h.modeFor('Urgent')).toBeUndefined()
+      h.finish()
+      await h.reached('Urgent')
+      expect(h.modeFor('Urgent')).toBe(FULL)
+    },
+  )
+
   it('keeps an urgent message from overtaking its own mode retry', async () => {
     const h = await setup(FULL, own, EVERY_MODE)
     h.inside.timings.botModeRetryMs = 30_000
