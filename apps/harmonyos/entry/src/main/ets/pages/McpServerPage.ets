@@ -327,6 +327,7 @@ export struct McpServerPage {
       this.resetSignIn();
       this.saving = false;
     }
+    if (this.tab === 'logs' && server?.spec.type !== 'stdio') this.tab = 'overview';
     this.server = server;
     this.loadFailed = false;
     if (server) this.syncSettingsDraft(server, submitted);
@@ -1097,10 +1098,12 @@ export struct McpServerPage {
         .onClick((): void => {
           this.selectTab('calls');
         });
-      MenuItem({ content: this.mks().mcpOpenAdvancedLogs })
-        .onClick((): void => {
-          this.selectTab('logs');
-        });
+      if (this.server?.spec.type === 'stdio') {
+        MenuItem({ content: this.mks().mcpOpenAdvancedLogs })
+          .onClick((): void => {
+            this.selectTab('logs');
+          });
+      }
       MenuItem({ content: this.mks().mcpOpenAdvancedSettings })
         .onClick((): void => {
           this.selectTab('settings');

@@ -434,3 +434,13 @@ test('MCP call history groups days and counts failures even without error text',
   assert.equal(words.split(new Date(now).toLocaleDateString()).length, 2);
   assert.ok(words.includes(new Date(now - 86400000).toLocaleDateString()));
 });
+
+test('only command servers offer a process log', () => {
+  const { page } = detail();
+  const hasLogs = () => controls(page).some(c => c.label === 'Server logs');
+  assert.ok(hasLogs());
+  page.tab = 'logs';
+  page.displayServer(detail({ spec: { type: 'http', url: 'https://example.test' } }).server);
+  assert.ok(!hasLogs());
+  assert.equal(page.tab, 'overview');
+});
