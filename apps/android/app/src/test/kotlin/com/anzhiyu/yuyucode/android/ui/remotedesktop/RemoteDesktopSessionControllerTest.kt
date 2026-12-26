@@ -1448,6 +1448,30 @@ class RemoteDesktopSessionControllerTest {
     }
 
     @Test
+    fun `channel failure while waiting for legacy open leaves the connecting phase`() = runTest {
+        val failure = HostRpcException("offline", "Host is offline.", reason = HostRpcException.REASON_HOST_OFFLINE)
+        val channel = FakeHostChannel().handle("remoteDesktop.open") { _, _ -> throw failure }
+        val h = createHarness(channel = channel)
+        try {
+            val transport = requireNotNull(h.transport)
+            h.controller.start()
+            runCurrent()
+            transport.connectionState.value = ConnectionState.Connecting
+            transport.openedSessions.single().emit(RemoteDesktopBinaryInbound.FallbackRpc(RemoteDesktopRouteKind.DIRECT))
+            runCurrent()
+            assertEquals(RemoteDesktopSessionUiState.Phase.Connecting, h.controller.uiState.value.phase)
+            assertEquals(0, channel.count("remoteDesktop.open"))
+
+            transport.connectionState.value = ConnectionState.Failed()
+            runCurrent()
+            assertEquals(RemoteDesktopSessionUiState.Phase.Failed(failure.message), h.controller.uiState.value.phase)
+            assertEquals(1, channel.count("remoteDesktop.open"))
+        } finally {
+            h.tearDown()
+        }
+    }
+
+    @Test
     fun `a late legacy open closes only the orphan once after pause or page disposal`() = runTest {
         for (dispose in listOf(false, true)) {
             val first = CompletableDeferred<JsonElement>()

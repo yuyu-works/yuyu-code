@@ -1202,8 +1202,8 @@ internal class RemoteDesktopSessionController(
         }
 
         sessionJob = scope.launch {
-            // Stay cancellable until the channel can send open instead of queuing it.
-            remote?.connectionState?.first { it == ConnectionState.Online }
+            // Stay cancellable until the channel can send open or reject it immediately.
+            remote?.connectionState?.first { it == ConnectionState.Online || it is ConnectionState.Failed }
             val openBuffer = RemoteDesktopOpenEventBuffer()
             var resolvedViewerId: String? = null
 
