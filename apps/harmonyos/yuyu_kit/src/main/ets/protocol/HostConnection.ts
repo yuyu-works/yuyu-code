@@ -1091,7 +1091,6 @@ export class HostConnection {
   }
 
   private relayDrained(origin: string, official: boolean): void {
-    if (this.ended !== null) return;
     // A comparison can dial the same relay as the live session. Only this socket is leaving.
     const probe = this.probeOrigin === origin && !this.online;
     if (probe) this.disconnect(new Error('Relay probe is draining'));
