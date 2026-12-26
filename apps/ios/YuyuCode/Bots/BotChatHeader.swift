@@ -349,6 +349,7 @@ struct BotNavTrailingActions: View {
         GlassGroupIcon(.newSession)
       }
       .accessibilityLabel("New chat")
+      .disabled(context.creatingChat || !context.host.state.isConnected)
       chatsButton
     }
     .buttonStyle(.plain)
@@ -356,7 +357,6 @@ struct BotNavTrailingActions: View {
     .background {
       if #unavailable(iOS 26.0) { Color.clear.yuyuGlass(in: Capsule()) }
     }
-    .disabled(context.creatingChat || !context.host.state.isConnected)
   }
 
   private var chatsButton: some View {
