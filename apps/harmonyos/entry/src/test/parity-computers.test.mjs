@@ -320,3 +320,28 @@ test('adding a computer exposes only current discovery choices and forwards the 
   group.press();
   assert.deepEqual(log, ['scan', 'a', [2, 'me']]);
 });
+
+test('only Add a computer can pull to refresh and it waits for discovery to finish', async () => {
+  const page = mount(store());
+  assert.equal(all(page, 'Refresh').length, 0);
+  page.adding = true;
+  const calls = [];
+  let finish;
+  page.onOpen = action => {
+    calls.push(action);
+    return new Promise(resolve => { finish = resolve; });
+  };
+  const pull = all(page, 'Refresh')[0]?.onRefreshing?.[0];
+  assert.ok(pull);
+  page.refreshing = true;
+  pull();
+  pull();
+  assert.deepEqual(calls, ['refresh']);
+  assert.equal(page.refreshing, true);
+  finish();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(page.refreshing, false);
+  page.adding = false;
+  pull();
+  assert.deepEqual(calls, ['refresh']);
+});
