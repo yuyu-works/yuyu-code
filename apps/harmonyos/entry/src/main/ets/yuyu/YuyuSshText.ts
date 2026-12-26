@@ -52,6 +52,7 @@ export interface SshImportCopy {
   via: string;
   nonAscii: string;
   importCount: string;
+  importing: string;
   unavailable: string;
   unreadable: string;
   missing: string;
@@ -74,6 +75,7 @@ const importEn: SshImportCopy = {
   via: 'Through {jump}',
   nonAscii: 'Names with non-ASCII characters can’t be imported.',
   importCount: 'Import {n}',
+  importing: 'Importing…',
   unavailable: 'This computer doesn’t support SSH imports.',
   unreadable: 'Couldn’t read the SSH settings on the computer.',
   missing: 'SSH isn’t installed on the computer.',
@@ -96,6 +98,7 @@ const importZh: SshImportCopy = {
   via: '经由 {jump} 跳转',
   nonAscii: '名字里有中文等字符，导不进来',
   importCount: '导入 {n} 台',
+  importing: '正在导入…',
   unavailable: '这台电脑不支持从 SSH 配置导入。',
   unreadable: '读不到电脑的 SSH 配置。',
   missing: '电脑上没有安装 SSH。',

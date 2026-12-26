@@ -20,9 +20,17 @@ export struct SshConfigImportSheet {
   rpc: SshVaultRpcCaller;
   onVault: (snapshot: SshVaultFullSnapshot) => void;
   onClose: () => void;
+  private closed: boolean = false;
 
   aboutToDisappear(): void {
+    if (!this.closed) this.model.dismiss();
+  }
+
+  private close(): void {
+    // Cancel a pending check now. A reply can arrive during the closing animation.
+    this.closed = true;
     this.model.dismiss();
+    this.onClose();
   }
 
   private async run(retry: boolean): Promise<void> {
@@ -163,7 +171,7 @@ export struct SshConfigImportSheet {
         Button(providersThemesStrings(this.lang).close)
           .fontSize(scaledFont(14, this.textScaleIndex)).fontColor(this.palette.ink2)
           .backgroundColor(this.palette.desk)
-          .enabled(!this.model.busy()).onClick(() => this.onClose())
+          .onClick(() => this.close())
       }
       .width('100%')
       if (this.model.uncertain) {
@@ -183,7 +191,7 @@ export struct SshConfigImportSheet {
             .onClick(() => { void this.run(true); })
         }
       } else if (this.model.phase !== 'ready') {
-        Text(providersThemesStrings(this.lang).loading)
+        Text(this.model.busy() ? sshImportText(this.lang).importing : providersThemesStrings(this.lang).loading)
           .fontSize(scaledFont(14, this.textScaleIndex)).fontColor(this.palette.ink2)
       } else if (this.model.skipped.length > 0) {
         this.Results()
