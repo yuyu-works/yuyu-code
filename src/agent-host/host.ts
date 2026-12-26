@@ -6657,10 +6657,7 @@ export class AgentHost {
     this.options.send({ type: 'host:agent-processes', processes })
   }
 
-  /**
-   * Serves a window's port, or a paired device's when `device` names it; with `events`, the port
-   * takes only those events.
-   */
+  /** Serves a window or paired `device` port. Set `events` to receive only those events. */
   connect(
     channel: PortChannel<FromPort<HostEvent>>,
     device: PortDevice | null = null,
