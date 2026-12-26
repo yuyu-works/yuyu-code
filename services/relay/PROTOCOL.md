@@ -564,8 +564,9 @@ The message limit is 2048 bytes. Malformed messages, other sockets (including
 the device) and nodes with the setting off follow the existing 4400 rule.
 With the setting on, a closed UDP port, a full table or a conflicting username
 returns `{"type":"udp"}` and leaves TLS open. Each joined pair has at most one
-registration. The table holds at most half the current socket limit, since
-each pair needs two sockets.
+registration. The node refuses a new registration if the table already holds
+at least half the current socket limit, rounded down. Lowering the limit
+leaves existing registrations in place.
 
 - An ICE Binding request names the sender with the complete
   `receiver-ufrag:sender-ufrag` username. The node checks MESSAGE-INTEGRITY
@@ -578,9 +579,12 @@ each pair needs two sockets.
   unknown sources, packets without a verified destination and datagrams over
   1500 bytes. Registration sends no UDP traffic. There is no queue or retry.
 - Both directions share the account and desktop bandwidth limits with TLS,
-  including the 250 ms burst. A packet that would have to wait is dropped
-  without closing TLS. Successful writes count toward `rdBytesOut` and node
-  traffic and throughput.
+  including the 250 ms burst. A packet that would have to wait for either
+  budget is dropped without closing TLS. UDP packets also count toward the
+  node-wide rate limit. Ordinary traffic waits longer to keep the combined
+  rate within that limit. Its queue alone cannot delay or drop a UDP packet.
+  Only successful UDP writes count toward `rdBytesOut`, node traffic and
+  throughput.
 - Ending the pair removes its registration, including on grant expiry,
   revocation, policy loss, generation change and shutdown. Closing the STUN
   listener clears all registrations without a notification. Register again
