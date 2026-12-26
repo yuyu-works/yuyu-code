@@ -7,6 +7,9 @@ import type {
   HomeProjectStyle, HostSummary, NoProject, Project, SessionSummary, TaskSummary,
 } from '../../../../../../yuyu_kit/src/main/ets/index';
 
+import { homeListPlan } from './YuyuHomeListPlan';
+import type { HomeListItem, HomeListStack } from './YuyuHomeListPlan';
+
 export type HomeState = 'reading' | 'failed' | 'offline' | 'empty' | 'ready';
 
 export interface HomeReading {
@@ -66,6 +69,7 @@ export interface HomeBlock {
   project?: HomeProjectRowModel;
   bot?: BotView;
   lines: HomeLine[];
+  unplaced?: HomeLine[];
   running: number;
   waiting: number;
   open: boolean;
@@ -121,7 +125,7 @@ function sessionLine(node: HomeNode): HomeLine {
 }
 
 function summarize(block: HomeBlock): HomeBlock {
-  for (const line of block.lines) {
+  for (const line of block.lines.concat(block.unplaced ?? [])) {
     block.running += line.running;
     if (line.waiting > 0) block.waiting++;
   }
@@ -129,7 +133,7 @@ function summarize(block: HomeBlock): HomeBlock {
 }
 
 function botBlock(host: HostSummary, reading: HomeReading | undefined, bot: BotView,
-  sessions: Map<string, SessionSummary>, channels: BotChannelView[]): HomeBlock {
+  sessions: Map<string, SessionSummary>, channels: BotChannelView[], unplaced: HomeLine[]): HomeBlock {
   const chats = allBotChats(bot).filter((chat: BotChat): boolean => !chat.archived);
   const lines = chats.map((chat: BotChat): HomeLine => {
     const id = chat.sessionId ?? '';
@@ -147,7 +151,7 @@ function botBlock(host: HostSummary, reading: HomeReading | undefined, bot: BotV
   // allBotChats puts the current default first, even if the original main chat was archived.
   const ordered = lines.slice(0, 1).concat(lines.slice(1).sort(byActivity));
   return summarize({ key: 'bot:' + host.id + '/' + bot.id, kind: 'bot', host, reading, bot,
-    lines: ordered, waiting: 0, running: 0, open: true, drilldown: false });
+    lines: ordered, unplaced, waiting: 0, running: 0, open: true, drilldown: false });
 }
 
 function section(key: string, kind: HomeSectionKind, blocks: HomeBlock[], hidden: number = 0,
@@ -166,9 +170,64 @@ function section(key: string, kind: HomeSectionKind, blocks: HomeBlock[], hidden
   return { key, kind, host, reading, state, blocks, hidden, running, waiting };
 }
 
+export type HomeTab = 'chats' | 'sent' | 'archived';
+
+export interface HomeStack {
+  kind: 'project' | 'chats' | 'sent';
+  total: number;
+  running: number;
+  waiting: number;
+  fresh: number;
+  marks: string[];
+  names: string[];
+}
+
+export function homeStack(block: HomeBlock, choice: HomeSelection): HomeStack | undefined {
+  const rest = choice.hidden.concat(block.unplaced ?? []);
+  if (!rest.length || choice.mode === 'closed') return undefined;
+  const sent = block.kind === 'bot' && !choice.hidden.length;
+  const stack: HomeStack = {
+    kind: sent ? 'sent' : block.bot ? 'chats' : 'project',
+    total: sent ? rest.length : block.lines.length,
+    marks: rest.slice(0, 4).map((line: HomeLine): string => line.agentId),
+    running: choice.stack?.running ?? 0, waiting: choice.stack?.waiting ?? 0,
+    fresh: choice.stack?.fresh ?? 0, names: [],
+  };
+  for (const line of block.unplaced ?? []) {
+    stack.running += line.running;
+    if (line.waiting) stack.waiting++;
+    else if (line.fresh) stack.fresh++;
+  }
+  if (!stack.running && !stack.waiting && !stack.fresh) {
+    stack.names = rest.slice(0, 3).map((line: HomeLine): string => line.title);
+  }
+  return stack;
+}
+
+function workLine(s: SessionSummary): HomeLine {
+  return { key: s.id, hostId: s.hostId, session: s, title: s.title, agentId: s.agentId, updatedAt: s.updatedAt,
+    waiting: Math.max(s.pendingRequestCount, s.phase === 'needs_you' ? 1 : 0),
+    running: s.phase === 'running' ? 1 : 0, fresh: s.unread, failed: s.phase === 'error' };
+}
+
+function unplacedWork(input: HomeInput, hidden: Set<string>): Map<string, HomeLine[]> {
+  const result = new Map<string, HomeLine[]>();
+  for (const s of input.botSessions ?? []) {
+    if (s.origin !== 'bot_work' || !s.bot || s.archivedAt !== undefined || hidden.has(s.id)) continue;
+    if (!s.scratch && (input.projectsByHost[s.hostId] ?? []).some((p: Project): boolean =>
+      p.path === s.projectPath && p.archivedAt === undefined)) continue;
+    const key = (s.bot.homeHostId || s.hostId) + '/' + s.bot.botId;
+    const lines = result.get(key) ?? [];
+    lines.push(workLine(s));
+    result.set(key, lines);
+  }
+  return result;
+}
+
 export function homeView(input: HomeInput): HomeView {
   const layout = input.layout ?? 'computer';
   const hiddenSessions = new Set<string>(input.dustHiddenSessionIds ?? []);
+  const work = unplacedWork(input, hiddenSessions);
   const hiddenTasks = new Set<string>(input.dustHiddenTaskIds ?? []);
   const sessions = input.sessions.concat(input.subSessions ?? []).filter((s: SessionSummary): boolean =>
     !hiddenSessions.has(s.id) && !s.archivedAt && s.bot?.role !== 'main');
@@ -192,7 +251,8 @@ export function homeView(input: HomeInput): HomeView {
     if (input.showBots !== false && !reading?.missing?.includes('bots.list')) {
       for (const bot of input.bots) {
         if (bot.hostId !== host.id) continue;
-        const block = botBlock(host, reading, bot, byId, input.channels ?? []);
+        const block = botBlock(host, reading, bot, byId, input.channels ?? [],
+          work.get(host.id + '/' + bot.id) ?? []);
         blocks.push(block);
         bots.push(block);
       }
@@ -254,50 +314,28 @@ export interface HomeSelection {
   visible: HomeLine[];
   hidden: HomeLine[];
   canShorten: boolean;
-  toggle: boolean;
+  stack?: HomeListStack | null;
 }
-
-export interface HomePlanItem {
-  id: string;
-  state: 'wait' | 'run' | 'new' | 'read';
-  running: number;
-}
-
-export interface HomePlanRequest {
-  kind: 'bot' | 'project';
-  max: number;
-  short: number;
-  items: HomePlanItem[];
-}
-
-export interface HomePlanResult {
-  opensByItself?: boolean;
-  full: string[];
-  short: string[] | null;
-  canShorten: boolean;
-}
-
-export type HomePlanner = (request: HomePlanRequest) => HomePlanResult;
 
 export function homeSelection(block: HomeBlock, saved: HomeMode | undefined,
-  max: number, short: number, plan: HomePlanner): HomeSelection {
+  max: number, short: number): HomeSelection {
   if (block.kind === 'pinned' || block.drilldown) {
     return { mode: block.drilldown ? 'closed' : 'full', visible: block.drilldown ? [] : block.lines,
-      hidden: [], canShorten: false, toggle: false };
+      hidden: [], canShorten: false };
   }
-  const result = plan({ kind: block.kind, max, short, items: block.lines.map((line: HomeLine): HomePlanItem => {
+  const result = homeListPlan(block.kind, block.lines.map((line: HomeLine): HomeListItem => {
     return { id: line.key, running: line.running, state: line.waiting ? 'wait' : line.running ? 'run' :
       line.fresh ? 'new' : 'read' };
-  }) });
+  }), max, short);
   const mode = saved ?? ((result.opensByItself ?? block.open) ? 'full' : 'closed');
-  if (mode === 'closed') return { mode, visible: [], hidden: [], canShorten: false, toggle: false };
+  if (mode === 'closed') return { mode, visible: [], hidden: [], canShorten: false };
   const shortened = mode === 'short' && result.canShorten && result.short !== null;
   const ids = shortened && result.short ? result.short : result.full;
   const listed = new Set<string>(ids);
   const visible = block.lines.filter((line: HomeLine): boolean => listed.has(line.key));
   const hidden = block.lines.filter((line: HomeLine): boolean => !listed.has(line.key));
   return { mode: shortened ? 'short' : 'full', visible, hidden,
-    canShorten: result.canShorten, toggle: result.canShorten && hidden.length > 0 };
+    canShorten: result.canShorten, stack: shortened ? result.shortStack : result.fullStack };
 }
 
 // Preserve ties during live updates. The first pass still follows the project's configured order.

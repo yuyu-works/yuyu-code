@@ -129,13 +129,11 @@ test('short, closed and full are independent for identical paths on different co
       projectsByHost: { a: [project], b: [project] },
       sessions: ['a', 'b'].flatMap(id => [1, 2, 3].map(n => session(id, id + n))) }),
     onReadMode: key => modes.get(key), onWriteMode: (key, mode) => { saved.push([key, mode]); modes.set(key, mode); },
-    plan: ({ items }) => ({ full: items.map(i => i.id), short: [items[0].id], canShorten: true }),
   });
   assert.match(textOn(page), /a1/);
-  assert.doesNotMatch(textOn(page), /a2|b1/);
-  controls(page).find(c => c.label.includes('chevron-down') && !c.label.includes('Computer') &&
-    !c.label.includes('Code')).press();
-  assert.match(textOn(page), /a2/);
+  assert.doesNotMatch(textOn(page), /a2 now|b1 now/);
+  controls(page).find(c => c.label === 'chevron-down').press();
+  assert.match(textOn(page), /a2 now/);
   controls(page).find(c => c.label.includes('Code')).press();
   assert.doesNotMatch(textOn(page), /a1/);
   controls(page).filter(c => c.label.includes('Code')).at(-1).press();
@@ -150,4 +148,33 @@ test('live messages keep ties still, including the default chat, but attention r
   ] })).sections[0].blocks[0];
   model.retainHomeOrder(current, ['a/first', 'a/wait', 'a/last']);
   assert.deepEqual(current.lines.map(l => l.title), ['wait', 'first', 'last']);
+});
+
+test('one tail per Bot, with hidden activity and a separate target only when every chat fits', () => {
+  const calls = [];
+  const source = input({ bots: [{ ...bot, chats: [...bot.chats,
+    { id: 'extra', kind: 'user', title: 'Another chat', archived: false }] }], botSessions: [
+    session('a', 'chat', { phase: 'running', agentId: 'pi' }),
+    session('a', 'outside', { origin: 'bot_work', bot: { botId: bot.id, role: 'work' },
+      scratch: true, phase: 'needs_you', pendingRequestCount: 1 }),
+  ] });
+  const page = makePage({ input: source, onOpenBotChats: (...args) => calls.push(args),
+  });
+  controls(page).find(c => c.label.includes('1 dispatched session')).press();
+  page.maxCount = 1;
+  assert.doesNotMatch(textOn(page), /dispatched session/);
+  assert.match(textOn(page), /All 3 chats 1 more running .*1 needs you/);
+  controls(page).find(c => c.label.includes('All 3 chats')).press();
+  assert.deepEqual(calls, [['a', 'helper', 'sent'], ['a', 'helper', 'chats']]);
+});
+
+test('the project tail takes its marks, names and navigation from the omitted lines', () => {
+  const calls = [];
+  const source = input({ sessions: ['aa', 'bb', 'cc', 'dd', 'ee', 'ff'].map(name =>
+    session('a', name, { agentId: name })) });
+  const page = makePage({ input: source, onOpenProjectList: (...args) => calls.push(args),
+    maxCount: 1 });
+  assert.match(textOn(page), /B C D E All 6 sessions bb · cc · dd/);
+  controls(page).find(c => c.label.includes('All 6 sessions')).press();
+  assert.deepEqual(calls, [['a', '/code']]);
 });

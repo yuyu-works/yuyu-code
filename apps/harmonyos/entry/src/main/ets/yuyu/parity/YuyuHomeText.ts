@@ -62,3 +62,21 @@ export function homeTotal(n: number, chats: boolean, language: string): string {
   if (language === 'zh-CN') return '共 ' + n + (chats ? ' 个对话' : ' 个会话');
   return n + (chats ? ' chat' : ' session') + (n === 1 ? '' : 's');
 }
+
+export function homeAll(n: number, chats: boolean, language: string): string {
+  if (language === 'zh-CN') return '全部 ' + n + (chats ? ' 个对话' : ' 个会话');
+  return 'All ' + homeTotal(n, chats, language);
+}
+
+export function homeSent(n: number, language: string): string {
+  return language === 'zh-CN' ? '派出去的 ' + n + ' 个会话' : n + ' dispatched session' + (n === 1 ? '' : 's');
+}
+
+export function homeOther(running: number, waiting: number, fresh: number, language: string): string[] {
+  const labels: string[] = [];
+  const zh = language === 'zh-CN';
+  if (running) labels.push(zh ? '另有 ' + homeRunning(running, language) : running + ' more running');
+  if (waiting) labels.push(homeWaiting(waiting, language));
+  if (fresh) labels.push(zh ? fresh + ' 个有新结果' : fresh + ' new');
+  return labels;
+}

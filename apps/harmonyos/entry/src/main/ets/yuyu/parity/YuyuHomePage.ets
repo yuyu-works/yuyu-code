@@ -6,9 +6,9 @@ import type { AppLanguage } from '../../theme/Strings';
 import { scaledFont } from '../../theme/Typography';
 import { YuyuHomeCard, YuyuHomeHeading, YuyuHomeShorten } from './YuyuHomeCards';
 import type { HomeCardData, HomeFace, HomeHeadingData } from './YuyuHomeCards';
-import { homeCan, homeOnline, homeSelection, homeView, retainHomeOrder } from './YuyuHomeModel';
-import type { HomeBlock, HomeInput, HomeLine, HomeMode, HomePlanner, HomePlanItem, HomePlanRequest, HomePlanResult, HomeSection, HomeView } from './YuyuHomeModel';
-import { homeRunning, homeTotal, homeWaiting, homeWords } from './YuyuHomeText';
+import { homeCan, homeOnline, homeSelection, homeStack, homeView, retainHomeOrder } from './YuyuHomeModel';
+import type { HomeBlock, HomeInput, HomeLine, HomeMode, HomeSection, HomeSelection, HomeStack, HomeTab, HomeView } from './YuyuHomeModel';
+import { homeAll, homeOther, homeRunning, homeSent, homeTotal, homeWaiting, homeWords } from './YuyuHomeText';
 
 interface HomeRow {
   key: string;
@@ -18,6 +18,7 @@ interface HomeRow {
   card?: HomeCardData;
   mode?: HomeMode;
   shorten?: string;
+  stack?: HomeStack;
 }
 
 interface HomeItemArg {
@@ -67,13 +68,12 @@ export struct YuyuHomePage {
   @BuilderParam topBar?: () => void;
   onReadMode: (key: string) => HomeMode | undefined = () => undefined;
   onWriteMode: (key: string, mode: HomeMode) => void = () => {};
-  plan: HomePlanner = (request: HomePlanRequest): HomePlanResult => {
-    return { full: request.items.map((item: HomePlanItem): string => item.id), canShorten: false, short: null };
-  };
   onOpenSession: (hostId: string, sessionId: string) => void = () => {};
   onOpenTask: (hostId: string, taskId: string) => void = () => {};
   onOpenChat: (hostId: string, botId: string, chatId: string) => void = () => {};
   onOpenProjectList: (hostId: string, path: string | null) => void = () => {};
+  onOpenBotChats: (hostId: string, botId: string, tab: HomeTab) => void = () => {};
+  onOpenBotWork: (hostId: string, botId: string, path: string) => void = () => {};
   onNewSession: (hostId: string, path: string | null) => void = () => {};
   onNewChat: (hostId: string, botId: string) => void = () => {};
   onRetry: (hostId: string) => void = () => {};
@@ -182,11 +182,34 @@ export struct YuyuHomePage {
     };
   }
 
+  private tail(block: HomeBlock, choice: HomeSelection, stack: HomeStack): HomeRow {
+    const w = homeWords(this.language);
+    const status = homeOther(stack.running, stack.waiting, stack.fresh, this.language);
+    const title = stack.kind === 'sent' ? homeSent(stack.total, this.language) :
+      homeAll(stack.total, stack.kind === 'chats', this.language);
+    const card: HomeCardData = {
+      title, stacked: true, marks: stack.marks, shortened: choice.mode === 'short',
+      toggleLabel: choice.canShorten ? (choice.mode === 'short' ? w.more : w.less) : '',
+      subtitle: status[0] ?? stack.names.map((name: string): string => name || w.chat).join(' · '),
+      detail: status.slice(1).join(' · '),
+    };
+    return { key: 'tail:' + block.key, block, stack, card, mode: choice.mode };
+  }
+
+  private openStack(row: HomeRow): void {
+    const block = row.block;
+    if (block.bot) {
+      this.onOpenBotChats(block.host.id, block.bot.id, row.stack?.kind === 'sent' ? 'sent' : 'chats');
+    } else {
+      this.onOpenProjectList(block.host.id, block.project?.project?.path ?? null);
+    }
+  }
+
   private rows(section: HomeSection): HomeRow[] {
     const rows: HomeRow[] = [];
     if (this.saved(section.key) === 'closed') return rows;
     for (const block of section.blocks) {
-      const choice = homeSelection(block, this.saved(block.key), this.maxCount, this.shortCount, this.plan);
+      const choice = homeSelection(block, this.saved(block.key), this.maxCount, this.shortCount);
       const open = choice.mode !== 'closed';
       if (block.kind !== 'pinned') {
         const heading = this.blockTitle(block, open);
@@ -201,7 +224,10 @@ export struct YuyuHomePage {
         for (const line of choice.visible) {
           rows.push({ key: JSON.stringify([block.key, line.key]), block, line, card: this.card(block, line) });
         }
-        if (choice.canShorten) {
+        const stack = homeStack(block, choice);
+        if (stack) {
+          rows.push(this.tail(block, choice, stack));
+        } else if (choice.canShorten) {
           const w = homeWords(this.language);
           rows.push({ key: 'size:' + block.key, block, mode: choice.mode,
             shorten: choice.mode === 'short' ? w.more : w.less });
@@ -284,6 +310,10 @@ export struct YuyuHomePage {
     } else if ($$.row.shorten) {
       YuyuHomeShorten({ label: $$.row.shorten, shortened: $$.row.mode === 'short',
         palette: this.palette, textSizeIndex: this.textSizeIndex, onTap: (): void => this.toggle($$.row) });
+    } else if ($$.row.card && $$.row.stack) {
+      YuyuHomeCard({ data: $$.row.card, palette: this.palette, textSizeIndex: this.textSizeIndex,
+        language: this.language, isDark: this.isDark, reduceMotion: this.reduceMotion,
+        onTap: (): void => this.openStack($$.row), onToggle: (): void => this.toggle($$.row) });
     } else if ($$.row.card && $$.row.line) {
       YuyuHomeCard({ data: $$.row.card, palette: this.palette, textSizeIndex: this.textSizeIndex,
         language: this.language, isDark: this.isDark, reduceMotion: this.reduceMotion,
