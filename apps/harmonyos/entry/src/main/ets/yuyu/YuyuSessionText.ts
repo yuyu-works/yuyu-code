@@ -103,3 +103,13 @@ export function restoreDraftText(language: string): string {
 export function modelRefreshFailedText(language: string): string {
   return isZh(language) ? '刷新模型失败，重新打开菜单可重试。' : 'Could not refresh models. Reopen to retry.';
 }
+
+export function workflowAttachmentHint(language: string): string {
+  return isZh(language)
+    ? '工作流只接受文字，请先移除附件。'
+    : 'Workflows accept text only. Remove the attachments to start.';
+}
+
+export function noStartableWorkflows(language: string): string {
+  return isZh(language) ? '这台电脑上没有可用的工作流。' : 'No workflows are available on this computer.';
+}

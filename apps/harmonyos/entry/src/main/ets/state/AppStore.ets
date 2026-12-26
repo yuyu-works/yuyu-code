@@ -461,6 +461,7 @@ import {
   ParsedSkillUpdateInfo,
   ParsedVersionFile,
   computeUniqueMcpServerName,
+  isWorkflowUsable,
   parseAgentOwnPlugins,
   parseBuiltinSkillsResult,
   parseBundlePlan,
@@ -1265,6 +1266,7 @@ export class AppStore implements BotGrantLabelStore {
   routineRunsByKey: Record<string, RoutineRun[]> = {};
   workflows: WorkflowEntry[] = [];
   private workflowReads: Map<string, LiveSessionRequest> = new Map();
+  // A missing key means no current reply. False means the request ended without a usable list.
   workflowsLoadedByHost: Record<string, boolean> = {};
   workflowsErrorByHost: Record<string, string> = {};
   sessionOutputsByKey: Record<string, SessionOutputs> = {};
@@ -3784,13 +3786,15 @@ export class AppStore implements BotGrantLabelStore {
 
   // MARK: Full Workflow Task actions (mirroring iOS TaskPageModel & HostClient+Tasks)
 
-  async startTask(hostId: string, input: TaskStartInput): Promise<TaskViewSummary> {
+  async startTask(hostId: string, input: TaskStartInput, draftId: string): Promise<TaskViewSummary> {
+    const sent = this.loadDraft(draftId);
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) throw new Error('Host is offline');
     const res = await client.call(client.wire.startTask(input));
     if (res.taskView === undefined) throw new Error('Missing started task');
     this.upsertTask(res.taskView.summary);
     this.upsertTaskView(hostId, res.taskView);
+    if (sent.text.trim() === input.text && this.loadDraft(draftId) === sent) this.setDraft(draftId, '');
     return res.taskView;
   }
 
@@ -3931,6 +3935,12 @@ export class AppStore implements BotGrantLabelStore {
     return this.workflows.filter((w: WorkflowEntry): boolean => w.hostId === hostId);
   }
 
+  startableWorkflows(hostId: string): WorkflowEntry[] {
+    if (!hostId || !this.workflowsLoadedByHost[hostId] || this.workflowsErrorByHost[hostId]) return [];
+    return this.workflowsForHost(hostId).filter((entry: WorkflowEntry): boolean =>
+      entry.enabled !== false && isWorkflowUsable(entry));
+  }
+
   workflowFor(hostId: string, workflowId: string): WorkflowEntry | undefined {
     for (let i = 0; i < this.workflows.length; i++) {
       if (this.workflows[i].hostId === hostId && this.workflows[i].id === workflowId) return this.workflows[i];
@@ -3959,6 +3969,8 @@ export class AppStore implements BotGrantLabelStore {
     let request: LiveSessionRequest | undefined;
     const generation = this.hostConnectionGeneration(hostId);
     this.workflowsLoadedByHost = recordDropKey(this.workflowsLoadedByHost, hostId);
+    this.workflowsErrorByHost = recordDropKey(this.workflowsErrorByHost, hostId);
+    this.workflowsFallbackErrorByHost.delete(hostId);
     const current = (): boolean => this.clients.get(hostId) === client && this.workflowReads.get(hostId) === request &&
       generation === this.hostConnectionGeneration(hostId);
     try {
@@ -3966,12 +3978,9 @@ export class AppStore implements BotGrantLabelStore {
       this.workflowReads.set(hostId, request);
       const res = await client.call(request);
       if (!current()) return;
-      if (res.workflows !== undefined) {
-        this.workflows = this.workflows.filter((w: WorkflowEntry): boolean => w.hostId !== hostId).concat(res.workflows);
-        this.workflowsLoadedByHost = recordSet(this.workflowsLoadedByHost, hostId, true);
-        this.workflowsErrorByHost = recordDropKey(this.workflowsErrorByHost, hostId);
-        this.workflowsFallbackErrorByHost.delete(hostId);
-      }
+      if (res.workflows === undefined) return;
+      this.workflows = this.workflows.filter((w: WorkflowEntry): boolean => w.hostId !== hostId).concat(res.workflows);
+      this.workflowsLoadedByHost = recordSet(this.workflowsLoadedByHost, hostId, true);
     } catch (error) {
       if (!current() || this.isMethodUnavailable(error)) return;
       const hasMsg = error instanceof Error && error.message.trim().length > 0;
@@ -3983,6 +3992,9 @@ export class AppStore implements BotGrantLabelStore {
       }
       this.workflowsErrorByHost = recordSet(this.workflowsErrorByHost, hostId, msg);
     } finally {
+      if (current() && !this.workflowsLoadedByHost[hostId]) {
+        this.workflowsLoadedByHost = recordSet(this.workflowsLoadedByHost, hostId, false);
+      }
       if (this.workflowReads.get(hostId) === request) this.workflowReads.delete(hostId);
     }
   }

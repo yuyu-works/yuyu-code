@@ -231,6 +231,7 @@ import { NewRoutinePage } from './NewRoutinePage';
 import { SubSessionsPage } from '../components/SubagentViews';
 import { NewSubSessionPage } from './NewSubSessionPage';
 import { NewSessionPage } from './NewSessionPage';
+import type { SessionRoleDraft } from '../state/SessionRoles';
 import { OverviewDetailPage } from './OverviewDetailPage';
 import { OverviewPage } from './OverviewPage';
 import { PairingSheet } from './PairingSheet';
@@ -341,6 +342,7 @@ interface SharedSessionDestination {
 }
 
 interface NavRoute extends ReportRoute {
+  roleDraft?: SessionRoleDraft;
   id: number;
   kind: NavRouteKind;
   hostId?: string;
@@ -1059,6 +1061,7 @@ struct Index {
     this.pushRoute({
       id: this.nextRouteId(),
       kind: 'create',
+      roleDraft: { owner: this.store.workflowOwner() },
       hostId,
       projectPath: projectPath ?? undefined,
       noProject: projectPath === null,
@@ -3005,6 +3008,7 @@ struct Index {
       });
     } else if (route.kind === 'create') {
       NewSessionPage({
+        roleDraft: route.roleDraft,
         hosts: this.store.hosts,
         store: this.store,
         palette: this.palette(),

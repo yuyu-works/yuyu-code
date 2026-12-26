@@ -51,7 +51,7 @@ const { HostAgentsPage } = load('pages/HostAgentsPage.ets', parts);
 const { HostHarnessesPage } = load('pages/HostHarnessesPage.ets', parts);
 const { HostAgentDetailPage } = load('pages/HostAgentDetailPage.ets', parts);
 const { NewSessionAgentBlock, NewSessionAgentSheet, NewSessionProjectSheet, buildAgentDisplayRows } =
-  load('components/NewSessionBlocks.ets', { ...parts, agentMarkMedia: () => null });
+  load('components/NewSessionBlocks.ets', { ...parts, agentMarkMedia: () => null, projectStrings: () => ({ noProject: 'No project' }) });
 let projectsMenu;
 let composer;
 const { NewSessionPage } = load('pages/NewSessionPage.ets', {
@@ -125,7 +125,7 @@ function paired(agent, error) {
     hostSettingsByHost: {}, noProjectByHost: {},
     sessions: [], artifacts: [], newTiles: [], threads: {}, commandsByHost: {}, draftImageUnsupported: {}, allAgentsByHost: {}, agentProvidersByHost: {},
     agentOptionsByHost: {}, newSessionText: () => '', newSessionDraftHost() {}, shouldShowStarPrompt: () => false,
-    canUpload: () => false, workflowsForHost: () => [], defaultStartAgentForHost() {}, providersForHost: () => [],
+    canUpload: () => false, startableWorkflows: () => [], defaultStartAgentForHost() {}, providersForHost: () => [],
   }.report(agent);
 }
 
@@ -663,6 +663,28 @@ test('does not mark a wrongProgram CLI override as cliInstalled in LiveSessions'
   assert.equal(byId.get('pi')?.hasInstallMethods, false);
   assert.equal(byId.get('codex')?.cliInstalled, true);
   assert.equal(byId.get('codex')?.cliTooOld, true);
+});
+
+test('only a regular new session offers No project', async () => {
+  const store = paired(installed);
+  const page = open(NewSessionPage, { store, palette: {}, strings: { language: 'en' } });
+  const resume = [];
+  store.newDraftKey = id => id;
+  Object.assign(page, {
+    hosts: [{ id: 'mac' }], hostId: 'mac', projects: [{ path: '/x', name: 'x' }], projectPath: '/x',
+    showProjectSheet: true, onResumeShare: (...args) => resume.push(args),
+  });
+  for (const shareId of ['incoming', '']) {
+    page.shareId = shareId;
+    textOn(page);
+    assert.equal(textOn(open(NewSessionProjectSheet, projectsMenu)).includes('No project'), !shareId);
+    assert.equal(composer.allowNoProject, !shareId);
+  }
+  page.shareId = 'incoming';
+  await page.chooseProject(null);
+  assert.deepEqual(resume, []);
+  await page.chooseProject('/y');
+  assert.deepEqual(resume, [['incoming', 'mac', '/y']]);
 });
 
 test('New session orders pinned projects before recents, including when searching', () => {
