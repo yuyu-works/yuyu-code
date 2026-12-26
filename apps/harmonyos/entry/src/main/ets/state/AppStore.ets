@@ -12249,12 +12249,6 @@ export class AppStore implements BotGrantLabelStore {
 
   private showHost(host: PairedHost, signal: HostSignal, reason?: string): void {
     const previous = this.hosts.find((row: HostSummary): boolean => row.id === host.id);
-    if (previous?.signal !== signal && (host.account === undefined || host.account === accountSession.state.reading?.account.id)) {
-      const owner: ReportOwner = { scope: currentHostStorageScope(), generation: accountSession.sessionGeneration };
-      if (signal === 'connected') this.phoneReportLog.record(owner, 'connected');
-      else if (previous?.signal === 'connected') this.phoneReportLog.record(owner, 'disconnected');
-      else if (signal === 'unreachable') this.phoneReportLog.record(owner, 'unavailable');
-    }
     if (signal === 'connected') {
       if (this.hostOfflineSince[host.id] !== undefined) {
         this.hostOfflineSince = recordDropKey(this.hostOfflineSince, host.id);
@@ -12263,6 +12257,13 @@ export class AppStore implements BotGrantLabelStore {
       this.hostOfflineSince = recordSet(this.hostOfflineSince, host.id, Date.now());
     }
     const next = this.hostSummary(host, signal === 'connected' ? host.route : 'offline', signal, reason);
+    if (isPairedBotHomeHost(next) && previous?.signal !== signal &&
+      (host.account === undefined || host.account === accountSession.state.reading?.account.id)) {
+      const owner: ReportOwner = { scope: currentHostStorageScope(), generation: accountSession.sessionGeneration };
+      if (signal === 'connected') this.phoneReportLog.record(owner, 'connected');
+      else if (previous?.signal === 'connected') this.phoneReportLog.record(owner, 'disconnected');
+      else if (signal === 'unreachable') this.phoneReportLog.record(owner, 'unavailable');
+    }
     if (this.hosts.some((row: HostSummary): boolean => row.id === host.id)) {
       this.hosts = this.applyHostOrder(
         this.hosts.map((row: HostSummary): HostSummary => row.id === host.id ? next : row),

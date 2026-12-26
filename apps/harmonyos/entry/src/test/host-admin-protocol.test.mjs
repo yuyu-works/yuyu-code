@@ -857,3 +857,22 @@ test('late drafts stay optional, and a different computer, account or page never
     }
   }
 });
+
+test('phone events ignore revoked pairings and computers from another account', async () => {
+  const { openApp } = await import('./app-store.mjs');
+  const owner = { scope: 'official', generation: 8 };
+  const accountSession = { sessionGeneration: owner.generation, state: { reading: { account: { id: 'current' } } } };
+  const phoneLog = store => store.phoneReportLog.text(owner, { kind: 'hour' });
+  const host = { id: 'h1', hostKey: 'h1', name: 'private-name', platform: 'darwin', route: 'direct', addresses: [] };
+  for (const reason of ['removed', 'rejected', 'other_account']) {
+    const { store } = openApp(new Map(), { accountSession });
+    store.showHost(host, 'unreachable', reason);
+    assert.equal(phoneLog(store), '');
+  }
+  const { store } = openApp(new Map(), { accountSession });
+  store.showHost({ ...host, account: 'old' }, 'unreachable', 'offline');
+  assert.equal(phoneLog(store), '');
+  store.showHost({ ...host, account: 'current' }, 'connected');
+  assert.match(phoneLog(store), /connection connected$/);
+  assert.doesNotMatch(phoneLog(store), /private-name|current|old/);
+});
