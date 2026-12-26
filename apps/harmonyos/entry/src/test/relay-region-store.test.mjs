@@ -3252,7 +3252,10 @@ test('after restart the first dial uses the saved region credential with the acc
     version: 1, signed: f.answer, serial: 1, etag: f.etag,
   }));
   f.respond = () => silent.promise;
-  await f.initialize();
+  const start = deferred();
+  const verify = f.verify;
+  f.verify = async signed => { await start.promise; return verify(signed); };
+  const ready = f.initialize();
   const near = region('hk').origin;
   const calls = [];
   const key = await kit.currentCryptoPrimitives().generateX25519KeyPair();
@@ -3269,6 +3272,9 @@ test('after restart the first dial uses the saved region credential with the acc
   }, { onDisconnect() {}, onReceive() {}, onVerificationCode() {} });
   const attempt = link.connect({ id, hostKey: id, addresses: [], relay: { id, urls: [main] }, lastRelay: near }, key)
     .catch(error => error);
+  await turn();
+  start.resolve();
+  await ready;
   await turn();
   silent.resolve({ status: 503, responseCode: 503, body: '{}' });
   assert.ok(calls[0]?.[0] === near && calls[0][1], 'restart missed the nearby relay on the first dial');

@@ -1303,11 +1303,12 @@ class RelayRegionStore {
     const generation = accountSession.sessionGeneration;
     const current = (): boolean => generation === accountSession.sessionGeneration && this.officialActive();
     if (!current()) return null;
-    const held = accountSession.usableRelayToken;
-    if (loadCache && !held && this.relayTokensFeature === null) {
+    // A restored grant can arrive before the local list of nearby nodes has been verified.
+    if (loadCache && this.relayTokensFeature === null) {
       await this.loading;
       if (!current()) return null;
     }
+    const held = accountSession.usableRelayToken;
     const reading = this.refreshRelayFeatures();
     if (held && !refused && this.relayTokensFeature !== false) {
       void accountSession.relayToken();
