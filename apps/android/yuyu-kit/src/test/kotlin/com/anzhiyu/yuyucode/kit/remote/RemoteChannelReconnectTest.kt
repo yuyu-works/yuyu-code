@@ -112,11 +112,13 @@ class RemoteChannelReconnectTest {
     internal suspend fun acceptHostHandshake(
         serverTransport: Transport,
         hostKey: NoiseKeyPair,
+        psk: ByteArray? = null,
     ): NoiseChannel {
         val hs = NoiseHandshake(
-            pattern = NoisePattern.IK,
+            pattern = if (psk == null) NoisePattern.IK else NoisePattern.IKpsk1,
             role = NoiseHandshake.Role.Responder { true },
             staticKey = hostKey,
+            psk = psk,
         )
         hs.readMessage(serverTransport.receive())
         serverTransport.send(hs.writeMessage())
