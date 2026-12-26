@@ -46,6 +46,7 @@ import com.anzhiyu.yuyucode.kit.model.NewSessionDraftStore
 import com.anzhiyu.yuyucode.kit.model.SiteIconStore
 import com.anzhiyu.yuyucode.kit.remote.DeviceKeyStore
 import com.anzhiyu.yuyucode.kit.remote.KnownHostStore
+import com.anzhiyu.yuyucode.kit.remote.RdNodeConsent
 import com.anzhiyu.yuyucode.kit.remote.RelayPreference
 import com.anzhiyu.yuyucode.kit.remote.RelayRegionService
 import com.anzhiyu.yuyucode.kit.remote.RemoteChannel
@@ -485,7 +486,14 @@ class InstanceManager(
             instanceProvider = instanceProvider,
             policyProvider = policyProvider,
         )
+        val desktopPrefs = context.getSharedPreferences("remote-desktop", Context.MODE_PRIVATE)
+        val consentKey = "remoteDesktopSponsorApproval.v1"
         val regions = RelayRegionService(
+            rdConsent = RdNodeConsent(
+                instance.origin,
+                read = { desktopPrefs.getString(consentKey, null) },
+                write = { desktopPrefs.edit().putString(consentKey, it).apply() },
+            ),
             file = layout.relayRegionsFile,
             accessToken = { refused -> account.accessToken(refused) },
             exchangeRelayToken = { account.relayToken(rd = true) },
