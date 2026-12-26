@@ -223,6 +223,12 @@ private func json(_ text: String) throws -> JSONValue {
     func target(_ host: String, _ item: AgentStatus) -> SubscriptionTarget? {
       SubscriptionTarget(host: host, agent: item, account: key, readings: readings)
     }
+    var anonymous = first
+    anonymous.account = nil
+    let unidentified = try #require(SubscriptionTarget(host: "a", agent: anonymous, account: nil, readings: readings))
+    let rejected = await SubscriptionChange.renews(false).write(to: [unidentified]) { _ in client }
+    #expect(rejected == [unidentified])
+    #expect(channel.requests.isEmpty)
     #expect(target("a", old) == nil)
     #expect(target("c", other) == nil)
     let a = try #require(target("a", first))
@@ -278,7 +284,11 @@ private func json(_ text: String) throws -> JSONValue {
       card("z", .stopped, nil), card("b", .soon, "2026-12-26"), card("a", .login, "2027-03-01"),
       card("c", .other, "2026-12-25"),
     ]
-    #expect(QuotaSort.risk.order(cards, saved: [], now: 0) == ["z", "a", "b", "c"])
+    let exhausted = PlanLimit(
+      window: "seven_day", label: "Weekly", usedPercent: 100, resetsAt: 1000, state: .reached, observedAt: 0)
+    var full = card("full", .other, nil)
+    full.windows = [QuotaWindow(exhausted, now: 0)]
+    #expect(QuotaSort.risk.order(cards + [full], saved: [], now: 0) == ["z", "a", "b", "full", "c"])
     #expect(QuotaSort.expiry.order(cards, saved: [], now: 0) == ["c", "b", "a", "z"])
     #expect(QuotaSort(rawValue: "custom")?.order(cards, saved: ["a", "c"], now: 0) == ["a", "c", "z", "b"])
   }
