@@ -2,6 +2,7 @@
 // over a simulated relay before 0.2.8, which hands on one message after another whoever sent it, on
 // a clock of the tests' own.
 
+import os from 'node:os'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { STREAM_READ_BYTES, type Channel, type ChannelMessage } from '@shared/remote/channel'
 import { REMOTE_DESKTOP_ID } from '@shared/remote-desktop'
@@ -80,7 +81,11 @@ function line(relay: Relay, extraMs?: () => number): Pass {
 const frame = (bytes: number): number =>
   Math.min(65_519, 2 ** Math.max(8, Math.ceil(Math.log2(bytes)))) + 16
 
+let nextRelay = 0
+
 interface ConnectOptions {
+  relayUrl?: string
+  peer?: string
   observe?: (message: ChannelMessage, high: boolean) => void
   route?: DataLaneRouteKind
   /** The protocol of both ends. */
@@ -101,6 +106,7 @@ const cleanups: (() => void)[] = []
 
 function connect(relay: Relay, options: ConnectOptions = {}): Connection {
   const route = options.route ?? 'community-relay'
+  const relayUrl = options.relayUrl ?? `wss://relay-${++nextRelay}.test`
   const relayed = route.endsWith('-relay')
   const protocol = options.protocol ?? PROTOCOL_VERSION
   const up = line(relay, options.extraMs)
@@ -115,7 +121,7 @@ function connect(relay: Relay, options: ConnectOptions = {}): Connection {
 
   const host = new HostDataLane({
     device: {
-      id: 'device-1',
+      id: options.peer ?? 'device-1',
       publicKey: 'key-1',
       name: 'Laptop',
       kind: 'desktop',
@@ -126,6 +132,7 @@ function connect(relay: Relay, options: ConnectOptions = {}): Connection {
       account: null,
     },
     via: relayed ? 'relay' : 'direct',
+    relay: relayUrl,
     acceptVia: route,
     version: protocol,
     channel: {
@@ -147,7 +154,7 @@ function connect(relay: Relay, options: ConnectOptions = {}): Connection {
     onEnded: () => {},
   })
   const client = new ClientDataLane({
-    hostId: 'host-1',
+    hostId: options.peer ?? 'host-1',
     channel: {
       ...idle,
       handshakeHash: new Uint8Array(32),
@@ -166,7 +173,7 @@ function connect(relay: Relay, options: ConnectOptions = {}): Connection {
         up(frame(data.length + 7), () => host.receive({ kind: 'bytes', stream, data }))
       },
     } satisfies DeviceChannel,
-    via: relayed ? { relay: 'wss://relay.test' } : { address: { host: '127.0.0.1', port: 47821 } },
+    via: relayed ? { relay: relayUrl } : { address: { host: '127.0.0.1', port: 47821 } },
     routeKind: route,
     welcome: {
       type: 'welcome',
@@ -174,7 +181,7 @@ function connect(relay: Relay, options: ConnectOptions = {}): Connection {
       host: { name: 'BuildBox', platform: 'linux', version: '1.0.0-test' },
       features: [DATA_LANE_FEATURE],
       role: 'owner',
-      device: { id: 'device-1', name: 'Laptop' },
+      device: { id: options.peer ?? 'device-1', name: 'Laptop' },
       terminal: false,
       addresses: [],
     },
@@ -327,7 +334,89 @@ beforeEach(() => {
 
 afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup()
+  vi.restoreAllMocks()
   vi.useRealTimers()
+})
+
+describe('reopening a paced lane', () => {
+  const network = (address: string) => ({
+    en0: [{ address, family: 'IPv4', internal: false } as os.NetworkInterfaceInfo],
+  })
+
+  for (const way of ['pull', 'push'] as const) {
+    it(`starts the next ${way} faster with small pieces through the first round trip`, async () => {
+      const interfaces = vi.spyOn(os, 'networkInterfaces').mockReturnValue(network('192.0.2.1'))
+      const relay = new Relay(30)
+      const relayUrl = `wss://${way}.test`
+      const first = transfer(relay, way, { relayUrl })
+      await run(700)
+      first.connection.client.close()
+      first.connection.host.end()
+      await run(1_000)
+
+      const opening = async (url: string, peer?: string): Promise<number> => {
+        const pieces: number[] = []
+        const file = transfer(relay, way, {
+          relayUrl: url,
+          peer,
+          observe(message) {
+            if (message.kind === 'bytes') pieces.push(message.data.length)
+          },
+        })
+        await run(way === 'pull' ? 85 : 115)
+        if (way === 'pull') expect(Math.max(...pieces)).toBeLessThanOrEqual(8192)
+        return file.connection.handed[way === 'pull' ? 'host' : 'client'].bytes
+      }
+
+      expect(await opening('wss://elsewhere.test')).toBeLessThanOrEqual(16_384)
+      expect(await opening(relayUrl, 'another')).toBeLessThanOrEqual(16_384)
+      const next = await opening(relayUrl)
+      expect(next).toBeGreaterThan(64_000)
+      if (way === 'push') interfaces.mockReturnValue(network('192.0.2.2'))
+      else vi.setSystemTime(Date.now() + 600_001)
+      expect(await opening(relayUrl)).toBeLessThanOrEqual(16_384)
+    })
+  }
+
+  it('delivers the first megabyte sooner after a large file', async () => {
+    vi.spyOn(os, 'networkInterfaces').mockReturnValue(network('192.0.2.1'))
+    const relay = new Relay(30)
+    const options = { relayUrl: 'https://large.test' }
+    const first = connect(relay, options)
+    serve(first)
+    const large = pull(first, 20_000_000)
+    await run(10_000)
+    await large
+    first.client.close()
+    first.host.end()
+    await run(1_000)
+    const next = connect(relay, options)
+    serve(next)
+    const start = performance.now()
+    const took = pull(next, 1_000_000).then(() => performance.now() - start)
+    await run(1_000)
+    expect(await took).toBeLessThan(500)
+  })
+
+  it('leaves a tap room when twelve senders return together', async () => {
+    vi.spyOn(os, 'networkInterfaces').mockReturnValue(network('192.0.2.1'))
+    const people = both(12).map((way, i) => ({
+      way,
+      options: { relayUrl: 'https://shared.test', peer: `peer-${i}` },
+    }))
+    const alone = people.map(({ way, options }) => transfer(new Relay(5), way, options))
+    await run(3_000)
+    for (const { connection } of alone) {
+      connection.host.end()
+      connection.client.close()
+    }
+    await run(1_000)
+    const relay = new Relay(5)
+    for (const { way, options } of people) transfer(relay, way, options)
+    const waits = taps(relay)
+    await run(12_000)
+    expect(median(waits)).toBeLessThan(150)
+  })
 })
 
 it('queues the desktop control ack and bytes together ahead of video', async () => {

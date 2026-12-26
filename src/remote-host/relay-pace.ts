@@ -11,6 +11,7 @@ import {
   REMOTE_DESKTOP_CONTROL_CHANNEL,
   REMOTE_DESKTOP_VIDEO_CHANNEL,
 } from '@shared/remote-desktop'
+import { networkPrint } from './network-print'
 
 /** An answer is late when it takes this much longer than the quickest of the last MEMORY_MS. */
 const LATE_MS = 120
@@ -58,6 +59,9 @@ const PING_MS = 1_000
 const SPEED_MS = 500
 const SPEED_MEMORY_MS = 1_500
 
+const REUSE_MS = 10 * 60_000
+const recent = new Map<string, { at: number; pace: number; network: string }>()
+
 interface Ping {
   at: number
   /** The bytes that went before it, all of which have arrived once it is answered. */
@@ -82,6 +86,7 @@ export interface RelayPaceOptions {
   ping(): void
   /** Another limit, which what the pace lets through then waits for. */
   limiter?: StreamRateLimiter | null
+  route?: [side: 'host' | 'client', relay: string, peer: string]
 }
 
 /** What someone watches or steers as it happens, which sets its own speed. */
@@ -94,6 +99,8 @@ function isLive(target: LaneTarget): boolean {
 
 /** The pace of one connection through a relay, for everything on it but what is live. */
 export class RelayPace implements StreamRateLimiter {
+  private readonly key?: string
+  private readonly network?: string
   private pace = START_PACE
   private growth = MAX_GROWTH
   private grewAt = 0
@@ -124,7 +131,19 @@ export class RelayPace implements StreamRateLimiter {
   private wake: (() => void) | null = null
   private closed = false
 
-  constructor(private readonly options: RelayPaceOptions) {}
+  constructor(private readonly options: RelayPaceOptions) {
+    if (!options.route) return
+    this.key = JSON.stringify(options.route)
+    this.network = networkPrint()
+    const now = Date.now()
+    for (const [key, last] of recent) {
+      if (last.network !== this.network || now < last.at || now - last.at >= REUSE_MS) {
+        recent.delete(key)
+      }
+    }
+    const last = recent.get(this.key)
+    if (last) this.pace = Math.max(START_PACE, last.pace * 0.75)
+  }
 
   async acquire(bytes: number, signal?: AbortSignal, target?: LaneTarget): Promise<number> {
     const { limiter } = this.options
@@ -133,7 +152,8 @@ export class RelayPace implements StreamRateLimiter {
       this.lookForBreak()
       await this.turn(signal)
       if (this.closed || signal?.aborted) return 0
-      const piece = this.piece(bytes)
+      // Until the first answer, a dozen returning senders may all share the same queue.
+      const piece = this.piece(bytes, this.quickest === Infinity ? START_PACE : this.pace)
       await limiter?.acquire(piece, signal)
       this.nextAt = Math.max(this.nextAt, performance.now() - CATCH_UP_MS) + piece / this.pace
       // After that, or it would take a turn that came late for a break.
@@ -147,7 +167,19 @@ export class RelayPace implements StreamRateLimiter {
   }
 
   close(): void {
+    if (this.closed) return
     this.closed = true
+    if (this.key && this.sent) {
+      recent.delete(this.key)
+      if (
+        this.network &&
+        this.network === networkPrint() &&
+        this.pace > START_PACE &&
+        !this.falling
+      ) {
+        recent.set(this.key, { at: Date.now(), pace: this.pace, network: this.network })
+      }
+    }
     this.wake?.()
     this.options.limiter?.close?.()
   }
@@ -223,8 +255,8 @@ export class RelayPace implements StreamRateLimiter {
   }
 
   /** How much of `left` goes next: what fills a frame, since padding takes as long as data. */
-  private piece(left: number): number {
-    const most = Math.min(MAX_PIECE, Math.max(MIN_PIECE, this.pace * PIECE_MS))
+  private piece(left: number, pace: number): number {
+    const most = Math.min(MAX_PIECE, Math.max(MIN_PIECE, pace * PIECE_MS))
     let size = 2 ** Math.floor(Math.log2(most))
     while (size > MIN_PIECE && left <= 0.75 * size) size /= 2
     return Math.min(left, streamBytesWithin(size))

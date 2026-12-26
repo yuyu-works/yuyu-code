@@ -3,7 +3,8 @@ import os, { type NetworkInterfaceInfo } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { generateKeyPair } from '@shared/remote/noise'
-import { HostClient, networkPrint } from './client'
+import { HostClient } from './client'
+import { networkPrint } from './network-print'
 import { HostStore } from './hosts'
 
 function v4(address: string, internal = false): NetworkInterfaceInfo {

@@ -1599,6 +1599,7 @@ class DeviceConnection {
         computerLive: welcome.features.includes(COMPUTER_LIVE_FEATURE),
         device: this.device,
         via: this.viaRelay ? 'relay' : 'direct',
+        relay: this.relay,
         acceptVia: this.acceptVia,
         viaOfficialRelay: this.viaOfficialRelay,
         viaCommunityRelay: this.viaCommunityRelay,
