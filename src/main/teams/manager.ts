@@ -4820,6 +4820,10 @@ export class TeamManager {
     const { secrets, localState } = await this.readLocal(ctx, teamId)
     const pending = secrets?.pendingEnrollment
     const waiting = pending?.approvalWaits ? pending : null
+    // Give a refusal discovered by this sync a turn on screen before a new request clears it.
+    if (asked && !pending && localState.lockState.level === 'alarm') {
+      return { ok: false, code: 'scope_locked' }
+    }
     if (!secrets?.device) return { ok: true, device: null, asked, waiting }
     if (isLocked(localState)) return { ok: false, code: 'scope_locked' }
     return { ok: true, device: secrets.device, asked, waiting }

@@ -4456,6 +4456,27 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     expect(keyFiles(secondDevDir, ownerId, teamId)).toEqual([])
   })
 
+  it('shows a newly refused approval before asking again', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId } = await bootstrapTeam(owner)
+    const second = await askingComputer(teamId)
+    const { requestId } = pendingOf(second, teamId)!
+    expect((await readCode(owner, teamId, second)).ok).toBe(true)
+    const { requests } = server.teams.get(teamId)!
+    requests.get(requestId)!.challenges = []
+    const ask = () => second.startOwnDeviceEnrollment(teamId, server.instanceId)
+    expect(await ask()).toEqual({ ok: false, code: 'scope_locked' })
+    expect(requests.size).toBe(1)
+    expect(keyFiles(secondDevDir, ownerId, teamId)).toEqual([])
+    expect(summaryOf(second, teamId)?.lockState).toMatchObject({
+      level: 'alarm',
+      reasonCode: 'approver_mismatch',
+    })
+    expect((await ask()).ok).toBe(true)
+    expect(requests.size).toBe(2)
+    expect(codeOf(second, teamId)).toBeNull()
+  })
+
   it('keeps an approved request until its code is confirmed when asked to send another', async () => {
     const { owner, computer, teamId, requestId, safetyCode, approve, next } =
       await newComputer('from an open invite')
