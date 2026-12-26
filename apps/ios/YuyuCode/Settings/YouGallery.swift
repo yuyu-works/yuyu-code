@@ -25,7 +25,16 @@
     private static var page: String? { UserDefaults.standard.string(forKey: "KettuGalleryPage") }
 
     /// A fresh, signed-out simulator can exercise review and export without any computers.
-    static var interrupted: Bool { name == "you-signedout" && page == "interrupted" }
+    static var interrupted: Bool {
+      name == "you-signedout" && ["interrupted", "interrupted-older", "interrupted-newer"].contains(page ?? "")
+    }
+
+    /// Deliver one independent system report after the first form is dismissed.
+    @MainActor static func reportClosed(_ store: CrashReportStore) {
+      guard interrupted, page != "interrupted", store.files.isEmpty, let first = store.draft else { return }
+      let ended = page == "interrupted-older" ? first.date.addingTimeInterval(-120) : Date.now
+      try? store.keep(ended: ended, json: Data(#"{"fixture":"B"}"#.utf8))
+    }
 
     private static let jp = "https://jp.relay.example"
     private static let hk = "https://hk.relay.example"
@@ -111,7 +120,7 @@
         app.open(.you(.acknowledgements))
       case "report":
         app.open(.you(.help))
-        app.open(.phoneReport(crash: false))
+        app.open(.phoneReport(noticeID: nil))
       default: break
       }
       showsEndIfAsked()

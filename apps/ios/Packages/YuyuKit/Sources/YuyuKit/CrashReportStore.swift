@@ -1,6 +1,52 @@
 import Foundation
 import Observation
 
+/// A sign-in or signed-out period owns its edits. Nothing here is written to the device journal.
+@MainActor @Observable
+public final class ReportNotes {
+  public let owner: PairingAccount
+  static let capacity = 16
+  private struct Entry {
+    let id: String
+    let text: String
+    let revision = UUID()
+  }
+  private var entries: [Entry] = []
+  private var ended = false
+  public var isCurrent: Bool { !ended && owner.isCurrent }
+
+  public init(owner: PairingAccount) {
+    self.owner = owner
+    _ = owner.observeEnd(UUID()) { [weak self] in
+      Task { @MainActor in self?.end() }
+    }
+  }
+
+  /// Switching servers can retire a model while its credentials are still valid.
+  public func end() {
+    ended = true
+    entries.removeAll()
+  }
+
+  public subscript(id: String) -> String {
+    get {
+      guard isCurrent else { return "" }
+      return entries.first { $0.id == id }?.text ?? ""
+    }
+    set {
+      guard isCurrent, self[id] != newValue else { return }
+      entries.removeAll { $0.id == id }
+      guard !newValue.isEmpty else { return }
+      entries.append(Entry(id: id, text: newValue))
+      if entries.count > Self.capacity { entries.removeFirst() }
+    }
+  }
+
+  fileprivate func revision(for id: String) -> UUID? {
+    entries.first { $0.id == id }?.revision
+  }
+}
+
 /// Shared by all windows. Only coarse activity, dates and versions survive a relaunch.
 @MainActor @Observable
 public final class CrashReportStore {
@@ -73,10 +119,12 @@ public final class CrashReportStore {
   public struct Review: Sendable {
     public let files: [URL]
     public let description: String
+    public let isCurrent: @MainActor @Sendable () -> Bool
     let sent: @MainActor @Sendable () -> Void
 
     @MainActor
-    public func submit(_ upload: @MainActor () async throws -> String) async rethrows -> String {
+    public func submit(_ upload: @MainActor () async throws -> String) async throws -> String {
+      guard isCurrent() else { throw AccountNotSignedIn() }
       let receipt = try await upload()
       sent()
       return receipt
@@ -157,7 +205,7 @@ public final class CrashReportStore {
   }
 
   /// The optional report for this period can arrive after the draft has been opened or even sent.
-  private var drafts: [Draft] {
+  public var drafts: [Draft] {
     var pending = journal.interruptions.filter { !$0.sent }.map { event in
       Draft(
         id: event.id, activity: event.mark.activity, date: event.mark.date,
@@ -176,34 +224,53 @@ public final class CrashReportStore {
     return pending.sorted { $0.date > $1.date }
   }
 
-  public var draft: Draft? {
-    if let showing, let current = draft(id: showing) { return current }
-    return drafts.first
+  /// Diagnostics for pending events are selectable only from the corresponding summary.
+  public var manualFiles: [URL] {
+    files.filter { file in
+      journal.reported.contains(file.lastPathComponent)
+        && !journal.interruptions.contains { !$0.sent && $0.overlaps(Self.end(file)) }
+    }
   }
+
+  public var noticeDraft: Draft? { showing.flatMap { draft(id: $0) } }
+  public var draft: Draft? { noticeDraft ?? drafts.first }
 
   public func draft(id: String) -> Draft? { drafts.first { $0.id == id } }
   public var notice: Bool { showing != nil }
 
   /// Mark the notice seen when visible, not while covered by the lock or waiting behind a toast.
-  public func presented() {
-    guard let showing, !journal.seen.contains(showing) else { return }
+  public func presented(for id: String? = nil) {
+    guard let showing, id == nil || id == showing, !journal.seen.contains(showing) else { return }
     journal.seen.insert(showing)
     save()
   }
 
-  public func closeNotice() {
+  public func closeNotice(for id: String? = nil) {
+    guard id == nil || id == showing else { return }
     presented()
     showing = nil
   }
 
-  public func review(includingFiles: Bool, draft: Draft? = nil, note: String = "") -> Review {
-    let selected = includingFiles ? (draft?.diagnostics ?? files) : []
-    let description =
-      draft?.description(includingFiles: includingFiles, note: note)
-      ?? note.trimmingCharacters(in: .whitespacesAndNewlines)
+  public func review(
+    includingFiles: Bool, draft: Draft? = nil, note: String = "", notes: ReportNotes? = nil
+  ) -> Review {
+    let selected = includingFiles ? (draft?.diagnostics ?? manualFiles) : []
     let id = draft?.id
+    let details = id.flatMap { notes?[$0] } ?? note
+    let description =
+      draft?.description(includingFiles: includingFiles, note: details)
+      ?? note.trimmingCharacters(in: .whitespacesAndNewlines)
     let reviewed = draft?.diagnostics.map(\.lastPathComponent) ?? []
-    return Review(files: selected, description: description) { [self] in
+    let revision = id.flatMap { notes?.revision(for: $0) }
+    // Another window can edit the same event or sign out while packing or awaiting the receipt.
+    let isCurrent: @MainActor @Sendable () -> Bool = { [self] in
+      guard notes?.isCurrent != false else { return false }
+      guard let id else { return true }
+      return self.draft(id: id) != nil && notes?.revision(for: id) == revision
+    }
+    return Review(files: selected, description: description, isCurrent: isCurrent) { [self] in
+      guard isCurrent() else { return }
+      if let id { notes?[id] = "" }
       sent(id: id, reviewed: reviewed, files: selected)
     }
   }

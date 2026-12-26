@@ -20,7 +20,8 @@ final class CrashReports: NSObject, MXMetricManagerSubscriber {
         let name = UUID().uuidString
         let directory = FileManager.default.temporaryDirectory.appending(path: name, directoryHint: .isDirectory)
         let defaults = UserDefaults(suiteName: name)!
-        let previous = CrashReportStore(folder: directory, defaults: defaults)
+        let previous = CrashReportStore(
+          folder: directory, defaults: defaults, now: { Date.now.addingTimeInterval(-120) })
         previous.start(
           version: AboutView.versionAndBuild, system: UIDevice.current.canonicalPlatform, device: UIDevice.current.model
         )

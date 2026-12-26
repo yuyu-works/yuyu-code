@@ -16,11 +16,12 @@ struct PhoneReportPage: View {
 
   private static let maxScreenshots = 4
 
-  let crash: Bool
-  private let owner: PairingAccount
+  private let fromNotice: Bool
+  private let notes: ReportNotes
+  private var owner: PairingAccount { notes.owner }
   private let store = CrashReports.shared.store
   @State private var draftID: String?
-  @State private var note = ""
+  @State private var lastID: String?
   @State private var revision = 0
   @State private var visible = false
   @Environment(AppModel.self) private var app
@@ -46,21 +47,18 @@ struct PhoneReportPage: View {
   @State private var sent: String?
   @State private var failure: String?
 
-  init(crash: Bool, account: AccountModel) {
-    self.crash = crash
-    owner = account.pairingAccount
-    let pending = CrashReports.shared.store.draft
-    _draftID = State(initialValue: pending?.id)
-    if let saved = account.reportNote, saved.owner === account.pairingAccount, saved.id == pending?.id {
-      _note = State(initialValue: saved.text)
-    }
-    _withLog = State(initialValue: pending == nil && !crash)
-    _withMetrics = State(initialValue: pending == nil && !crash)
+  init(noticeID: String?, notes: ReportNotes) {
+    self.notes = notes
+    fromNotice = noticeID != nil
+    let initial = noticeID ?? CrashReports.shared.store.draft?.id
+    _draftID = State(initialValue: initial)
+    _withLog = State(initialValue: initial == nil)
+    _withMetrics = State(initialValue: initial == nil)
   }
 
   private var local: CrashReportStore.Draft? { draftID.flatMap { store.draft(id: $0) } }
-  private var crashes: [URL] { local?.diagnostics ?? store.files }
-  private var current: Bool { owner.isCurrent && owner === app.account.pairingAccount }
+  private var crashes: [URL] { local?.diagnostics ?? store.manualFiles }
+  private var current: Bool { notes.isCurrent && owner === app.account.pairingAccount }
   private var canSend: Bool {
     #if DEBUG
       if YouGallery.interrupted { return false }
@@ -68,7 +66,7 @@ struct PhoneReportPage: View {
     return current && app.account.isSignedIn && app.instancePolicy.allowsProblemReportUpload && !app.lock.locked
   }
   private var ready: Bool {
-    local != nil || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    local != nil || (draftID == nil && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
   }
   @State private var metrics = MetricReports.shared.files
   private var online: [HostModel] { app.hosts.filter(\.state.isConnected) }
@@ -101,15 +99,21 @@ struct PhoneReportPage: View {
     .failureAlert($failure, title: "Couldn't report the problem")
     .onAppear {
       visible = true
-      if local != nil && draftID == store.draft?.id { store.closeNotice() }
+      if current, let local { store.closeNotice(for: local.id) }
     }
     .task(id: online.map(\.id)) { await drafting(force: false) }
-    .onChange(of: pickedItems) { _, items in
-      guard !items.isEmpty else { return }
-      Task { await loadScreenshots(items) }
+    .task(id: pickedItems) {
+      if !pickedItems.isEmpty { await loadScreenshots(pickedItems, event: draftID) }
+    }
+    .onChange(of: local?.id, initial: true) {
+      if local == nil, draftID != nil, bundle == nil { select(nil) }
     }
     .onDisappear {
       visible = false
+      revision += 1
+      #if DEBUG
+        YouGallery.reportClosed(store)
+      #endif
       if !sending {
         bundle?.discard()
         bundle = nil
@@ -120,47 +124,71 @@ struct PhoneReportPage: View {
 
   // MARK: What happened
 
+  private func select(_ id: String?) {
+    guard current, draftID != id, !sending, bundle == nil else { return }
+    if let id {
+      guard store.draft(id: id) != nil else { return }
+      store.closeNotice(for: id)
+    }
+    revision += 1
+    lastID = draftID
+    draftID = id
+    withLog = false
+    withCrash = false
+    withMetrics = false
+    computers.removeAll()
+    computerRange = .today
+    pickedItems = []
+    screenshots.removeAll()
+    submittedHosts.removeAll()
+    failure = nil
+  }
+
+  @ViewBuilder private func events(_ selected: CrashReportStore.Draft) -> some View {
+    let pending = store.drafts
+    if pending.count > 1 {
+      Picker(selection: Binding(get: { draftID ?? selected.id }, set: { select($0) })) {
+        ForEach(Array(pending.enumerated()), id: \.element.id) { index, event in
+          let stamp = event.date.formatted(date: .abbreviated, time: .standard)
+          let label =
+            event.activity == nil
+            ? Text("\(index + 1). iOS crash report · \(stamp)", tableName: "Yuyu")
+            : Text("\(index + 1). Possible interruption · \(stamp)", tableName: "Yuyu")
+          label.tag(event.id)
+        }
+      } label: {
+        Text("Unsent report", tableName: "Yuyu")
+      }
+      .pickerStyle(.menu)
+      .accessibilityHint(Text("Switching reports clears the attachment selection.", tableName: "Yuyu"))
+    }
+  }
+
   @ViewBuilder private var form: some View {
     Section {
-      if let available = local ?? store.draft {
+      if let available = local ?? lastID.flatMap({ store.draft(id: $0) }) ?? store.draft {
         Toggle(
-          isOn: Binding(
-            get: { local != nil },
-            set: { include in
-              revision += 1
-              draftID = include ? available.id : nil
-              withCrash = false
-              if include {
-                if let saved = app.account.reportNote, saved.owner === owner, saved.id == available.id {
-                  note = saved.text
-                } else {
-                  note = ""
-                }
-                withLog = false
-                withMetrics = false
-                computers.removeAll()
-                store.closeNotice()
-              }
-            })
+          isOn: Binding(get: { local != nil }, set: { select($0 ? available.id : nil) })
         ) {
           Text("Include the local summary", tableName: "Yuyu")
         }
       }
       if let local {
+        events(local)
         Text(verbatim: local.description(includingFiles: withCrash))
           .font(.callout)
           .textSelection(.enabled)
         TextField(
           text: Binding(
-            get: { note },
+            get: { notes[local.id] },
             set: { value in
-              guard current else { return }
-              note = value
-              app.account.reportNote = value.isEmpty ? nil : (owner, local.id, value)
+              guard current, draftID == local.id, store.draft(id: local.id) != nil else { return }
+              notes[local.id] = value
             }), axis: .vertical
         ) {
           Text("Add details (optional)", tableName: "Yuyu")
         }
+        .id(local.id)
         .lineLimit(1...12)
       } else {
         TextField(
@@ -259,7 +287,11 @@ struct PhoneReportPage: View {
 
           if screenshots.count < Self.maxScreenshots {
             PhotosPicker(
-              selection: $pickedItems,
+              selection: Binding(
+                get: { pickedItems },
+                set: { [event = draftID] items in
+                  if current, event == draftID { pickedItems = items }
+                }),
               maxSelectionCount: Self.maxScreenshots - screenshots.count,
               matching: .images
             ) {
@@ -394,7 +426,7 @@ struct PhoneReportPage: View {
     }
     Section {
       VStack(spacing: 10) {
-        if canSend {
+        if canSend && bundle.review.isCurrent() {
           Button {
             send(bundle)
           } label: {
@@ -419,12 +451,13 @@ struct PhoneReportPage: View {
           canSend
             ? .secondary(.large, fill: true) : .primary(.large, fill: true)
         )
-        .disabled(sending)
+        .disabled(sending || !bundle.review.isCurrent())
 
         Button("Back") {
           bundle.discard()
           self.bundle = nil
           packed = []
+          if local == nil, draftID != nil { select(nil) }
         }
         .buttonStyle(.ghost(.large, fill: true))
         .disabled(sending)
@@ -494,7 +527,7 @@ struct PhoneReportPage: View {
   private func drafting(force: Bool) async {
     guard current, local == nil, !packing, bundle == nil, sent == nil else { return }
     if !force {
-      guard !crash, store.draft == nil, revision == 0, text.isEmpty, draft == nil else { return }
+      guard !fromNotice, store.draft == nil, revision == 0, text.isEmpty, draft == nil else { return }
     }
     let chosen = app.hostFilter.flatMap { app.host($0) }.flatMap { $0.state.isConnected ? $0 : nil }
     let host: HostModel? =
@@ -524,8 +557,8 @@ struct PhoneReportPage: View {
     draft = (written, answer.agent, host.displayName)
   }
 
-  private func loadScreenshots(_ items: [PhotosPickerItem]) async {
-    defer { pickedItems = [] }
+  private func loadScreenshots(_ items: [PhotosPickerItem], event: String?) async {
+    defer { if !Task.isCancelled, event == draftID { pickedItems = [] } }
     let remaining = max(0, Self.maxScreenshots - screenshots.count)
     guard remaining > 0 else { return }
     for item in items.prefix(remaining) {
@@ -544,9 +577,11 @@ struct PhoneReportPage: View {
             else { return UIImage(data: data) }
             return UIImage(cgImage: cg)
           }.value
+          guard !Task.isCancelled, current, event == draftID else { return }
           screenshots.append(ScreenshotItem(data: data, kind: kind, thumb: thumb))
         }
       } catch {
+        guard !Task.isCancelled, current, event == draftID else { return }
         failure = error.localizedDescription
       }
     }
@@ -559,7 +594,8 @@ struct PhoneReportPage: View {
     revision += 1
     let facts = deviceFacts
     let includeLog = withLog
-    let receipt = store.review(includingFiles: withCrash, draft: local, note: local == nil ? text : note)
+    let request = revision
+    let receipt = store.review(includingFiles: withCrash, draft: local, note: text, notes: notes)
     submittedHosts = [:]
     let chosenHosts = online.filter { computers.contains($0.id) }
     let hostDescription =
@@ -570,6 +606,9 @@ struct PhoneReportPage: View {
     let chosenRange = computerRange
     Task {
       defer { packing = false }
+      @MainActor func active() -> Bool {
+        current && visible && revision == request && receipt.isCurrent() && !app.lock.locked
+      }
       let made: PhoneBundle
       do {
         made = try await Task.detached(priority: .userInitiated) {
@@ -577,32 +616,31 @@ struct PhoneReportPage: View {
             device: facts, log: includeLog, review: receipt, metrics: metricFiles, screenshots: shotList)
         }.value
       } catch {
-        failure = error.localizedDescription
+        if active() { failure = error.localizedDescription }
         return
       }
       var found: [(HostModel, DeviceReport)] = []
       for host in chosenHosts {
-        guard current, visible, !app.lock.locked, app.host(host.id) === host else { return made.discard() }
+        guard active(), app.host(host.id) === host else { return made.discard() }
         do {
           found.append(
             (host, try await host.client.buildReport(description: hostDescription, range: chosenRange, extras: [])))
         } catch {
           made.discard()
-          failure = ReportWords.failure(error, host: host.displayName)
+          if active() { failure = ReportWords.failure(error, host: host.displayName) }
           return
         }
       }
-      guard current, visible else { return made.discard() }
+      guard active() else { return made.discard() }
       packed = found
       bundle = made
     }
   }
 
   private func send(_ bundle: PhoneBundle) {
-    guard canSend, !sending, visible else { return }
+    guard canSend, !sending, visible, self.bundle?.zip == bundle.zip, bundle.review.isCurrent() else { return }
     sending = true
     let account = app.account
-    let id = draftID
     Task {
       defer {
         sending = false
@@ -614,14 +652,15 @@ struct PhoneReportPage: View {
           lines.append(line)
           continue
         }
-        guard visible, canSend, app.host(item.host.id) === item.host else { return }
+        guard visible, canSend, bundle.review.isCurrent(), app.host(item.host.id) === item.host else { return }
         do {
           let submitted = try await item.host.client.submitReport(item.report.ref)
+          guard visible, canSend, bundle.review.isCurrent() else { return }
           let line = "Logs from \(item.host.displayName): \(submitted.id)"
           submittedHosts[item.host.id] = line
           lines.append(line)
         } catch {
-          failure = ReportWords.failure(error, host: item.host.displayName)
+          if visible, current { failure = ReportWords.failure(error, host: item.host.displayName) }
           return
         }
       }
@@ -631,16 +670,15 @@ struct PhoneReportPage: View {
         guard visible, canSend else { return }
         let full = ([bundle.review.description] + (lines.isEmpty ? [] : [lines.joined(separator: "\n")])).joined(
           separator: "\n\n")
-        sent = try await bundle.review.submit {
+        let receipt = try await bundle.review.submit {
           try await account.submitReport(bundle: data, description: full, owner: owner)
         }
-        if account.reportNote?.owner === owner, account.reportNote?.id == id, account.reportNote?.text == note {
-          account.reportNote = nil
-        }
         bundle.discard()
+        guard visible, current else { return }
+        sent = receipt
         self.bundle = nil
       } catch {
-        failure = Self.failure(error)
+        if visible, current { failure = Self.failure(error) }
       }
     }
   }

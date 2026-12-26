@@ -57,8 +57,8 @@ enum AppRoute: Hashable {
   /// Pushed reading & answering detail page for an Inbox item.
   case inboxDetail(InboxDetailRoute)
   case newSession(NewSessionTarget)
-  /// Reporting a problem from this iPhone; ticks its crash report when opened from the notice.
-  case phoneReport(crash: Bool)
+  /// A notice opens its own event even when another report sorts first.
+  case phoneReport(noticeID: String?)
   /// New sub-session, under that session.
   case newSubSession(SessionRef)
   case hosts
@@ -204,9 +204,10 @@ struct MainView: View {
     }
     .measuresWindowBottom(bars)
     .overlay(alignment: .bottom) {
-      if showCrashNotice {
-        CrashNotice()
-          .onAppear { CrashReports.shared.store.presented() }
+      if showCrashNotice, let event = CrashReports.shared.store.noticeDraft {
+        CrashNotice(event: event)
+          .id(event.id)
+          .onAppear { CrashReports.shared.store.presented(for: event.id) }
           .padding(.horizontal, 16)
           .aboveTabBar(otherwise: 24)
           .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -318,6 +319,7 @@ extension MainView {
 
 /// A local draft is available even when iOS has not supplied a diagnostic.
 private struct CrashNotice: View {
+  let event: CrashReportStore.Draft
   @Environment(AppModel.self) private var app
 
   var body: some View {
@@ -325,7 +327,7 @@ private struct CrashNotice: View {
       Tile(icon: .alert, tone: .warn, size: .small)
       VStack(alignment: .leading, spacing: 2) {
         Group {
-          if CrashReports.shared.store.draft?.activity == nil {
+          if event.activity == nil {
             Text("iOS recorded an app crash", tableName: "Yuyu")
           } else {
             Text("Your last activity may have been interrupted", tableName: "Yuyu")
@@ -339,7 +341,7 @@ private struct CrashNotice: View {
           .foregroundStyle(Palette.ink3)
           .fixedSize(horizontal: false, vertical: true)
         Button("Report a problem") {
-          app.open(.phoneReport(crash: true))
+          app.open(.phoneReport(noticeID: event.id))
         }
         .font(.subheadline.weight(.medium))
         .foregroundStyle(Palette.primaryInk)
@@ -348,7 +350,7 @@ private struct CrashNotice: View {
       }
       .frame(maxWidth: .infinity, alignment: .leading)
       Button {
-        CrashReports.shared.store.closeNotice()
+        CrashReports.shared.store.closeNotice(for: event.id)
       } label: {
         Image(icon: .close)
           .font(.system(size: 16))
@@ -441,10 +443,9 @@ struct RouteView: View {
     case .overview: NeedPage()
     case .inboxDetail(let route): InboxDetailPage(initialRoute: route)
     case .newSession(let target): NewSessionView(target: target).progressViewStyle(.dots)
-    case .phoneReport(let crash):
-      PhoneReportPage(crash: crash, account: app.account)
-        .id(ObjectIdentifier(app.account.pairingAccount))
-        .id(app.account.account?.profile.id)
+    case .phoneReport(let noticeID):
+      PhoneReportPage(noticeID: noticeID, notes: app.account.reportNotes)
+        .id(ObjectIdentifier(app.account.reportNotes))
     case .newSubSession(let parent):
       if let host = app.host(parent.hostId) { NewSubSessionPage(host: host, parentId: parent.sessionId) }
     case .hosts: ComputersTab()

@@ -24,12 +24,15 @@ nonisolated final class SignedInAccountId: Sendable {
 final class AccountModel {
   private(set) var status: AccountStatus {
     didSet {
-      if reportNote?.owner !== pairingAccount { reportNote = nil }
+      if reportNotes.owner !== pairingAccount {
+        reportNotes.end()
+        reportNotes = ReportNotes(owner: pairingAccount)
+      }
     }
   }
 
   /// Optional additions live only for this sign-in. The device journal never sees user text.
-  @ObservationIgnored var reportNote: (owner: PairingAccount, id: String, text: String)?
+  private(set) var reportNotes: ReportNotes
   private(set) var accessExpiresAt: Date?
   /// What there is to say of a company sign-in that is renewed without the browser.
   private(set) var renewal = SignInRenewal()
@@ -181,6 +184,7 @@ final class AccountModel {
         return { await hold.end() }
       })
     self.core = core
+    reportNotes = ReportNotes(owner: core.pairingAccount)
     self.fetch = fetch
     discover = { try? await accountService.discoverInstance(allowLoopbackHTTP: allowLoopbackHTTP) }
     // The kept sign-in at once, so the hosts of another account are folded from the first frame.
@@ -256,6 +260,7 @@ final class AccountModel {
 
   /// Tears down watchers, in-flight sign-ins, and background region timers when switching server instances.
   func stop() {
+    reportNotes.end()
     watching?.cancel()
     watching = nil
     watchingRenewal?.cancel()

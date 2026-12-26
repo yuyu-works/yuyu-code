@@ -1,6 +1,50 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Unsent report": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未发送的报告"
+          }
+        }
+      }
+    },
+    "%lld. iOS crash report · %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld. iOS 崩溃报告 · %@"
+          }
+        }
+      }
+    },
+    "%lld. Possible interruption · %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld. 操作可能中断 · %@"
+          }
+        }
+      }
+    },
+    "Switching reports clears the attachment selection.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换报告会清空已选附件。"
+          }
+        }
+      }
+    },
     "Include the local summary": {
       "extractionState": "manual",
       "localizations": {
