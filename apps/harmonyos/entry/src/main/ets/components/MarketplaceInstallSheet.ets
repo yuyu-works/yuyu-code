@@ -40,6 +40,7 @@ import { YuyuIcon } from './YuyuIcon';
 import { MarketItemTile, MarketRadioDot, StackedAgentMarks } from './MarketplaceTiles';
 import { TurnDots } from './TurnDots';
 import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
+import { HostCallError } from '../state/HostSessions';
 import type { HostWireEvent, LiveAgent } from '../state/LiveSessions';
 import { showAppAlert } from '../state/AppAlert';
 import { MarketWireEvent, McpInstallChange, parseMarketWireEvent } from '../state/McpProtocol';
@@ -740,7 +741,8 @@ export struct MarketplaceInstallSheet {
         this.hostOpenUnavailable = false;
         this.copiedSignInLink = false;
         this.earlyResults.clear();
-        const connect = await this.store.marketConnect(host, serverId, oauthFlow !== 'device');
+        const connect = await this.store.marketConnect(host, serverId, oauthFlow !== 'device',
+          (): boolean => current() && this.change === change && this.store.hasMcpInstall(change));
         if (!this.store.hasMcpInstall(change)) return;
         this.connectInfo = connect;
         if (!connect || !current()) {
@@ -782,16 +784,18 @@ export struct MarketplaceInstallSheet {
 
   private async reopenBrowserAuth(): Promise<void> {
     const change = this.change;
-    if (this.reopeningOnHost || !change) return;
+    if (this.reopeningOnHost || !change || this.closing || !this.store.hasMcpInstall(change)) return;
+    const gen = this.prepareGen;
     const loginId = this.connectInfo?.loginId ?? '';
-    const active = (): boolean => this.change === change && this.connectInfo?.loginId === loginId;
+    const active = (): boolean => gen === this.prepareGen && !this.closing && this.change === change &&
+      this.selectedHostId === change.hostId && this.connectInfo?.loginId === loginId && this.store.hasMcpInstall(change);
     if (loginId.length === 0) {
       this.fallbackToCopySignInLink();
       return;
     }
     this.reopeningOnHost = true;
     try {
-      const res = await this.store.marketOpenConnect(this.selectedHostId, loginId);
+      const res = await this.store.marketOpenConnect(change.hostId, loginId, active);
       if (!active()) return;
       if (res.opened) {
         this.store.showToast(
@@ -805,13 +809,17 @@ export struct MarketplaceInstallSheet {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (!active()) return;
-      if (isUnknownMethodError(msg)) {
+      const expired = err instanceof HostCallError ? err.code === 'not_found' : isNotFoundRpcError(msg);
+      const unsupported = err instanceof HostCallError ?
+        err.code === 'unknown_method' || err.code === 'method_not_found' : isUnknownMethodError(msg);
+      if (unsupported) {
         this.fallbackToCopySignInLink();
-      } else if (isNotFoundRpcError(msg) && this.installedServerId.length > 0) {
+      } else if (expired && this.installedServerId.length > 0) {
         try {
-          const restarted = await this.store.marketConnect(this.selectedHostId, this.installedServerId, true);
+          const sameOwner = this.store.mcpLoginOwner(change.hostId);
+          const restarted = await this.store.marketConnect(change.hostId, this.installedServerId, true, active);
           if (!active()) {
-            if (restarted?.loginId && this.store.hasMcpInstall(change)) {
+            if (restarted?.loginId && sameOwner()) {
               await this.store.cancelConnectMcp(change.hostId, restarted.loginId);
             }
             return;
