@@ -552,7 +552,7 @@ export default class EntryAbility extends UIAbility {
         return;
       }
     }
-    const shortcut = uri.length === 0 ? want.parameters?.['yuyuShortcut'] : undefined;
+    const shortcut = !uri ? want.parameters?.['yuyuShortcut'] : undefined;
     const extraParams = this.extractWantStringParams(want);
     // Interactive notification buttons carry a persisted one-time NoticeSubjects token (`kettuNotice`).
     const press = shortcut === undefined ? notificationController.takePress(extraParams) : null;
@@ -568,7 +568,7 @@ export default class EntryAbility extends UIAbility {
       return;
     }
     // Without a valid NoticeSubjects token, external URIs and pre-upgrade legacy buttons can only navigate.
-    let parsed: ExternalDeepLink | null = uri.length > 0 ? parseExternalDeepLink(uri) : null;
+    let parsed: ExternalDeepLink | null = uri ? parseExternalDeepLink(uri) : null;
     if (shortcut !== undefined) {
       parsed = typeof shortcut === 'string' ? parseIconShortcut(shortcut) : null;
       if (parsed === null) return;
