@@ -1,5 +1,6 @@
 import type { BotGrantLevel } from '@shared/bots'
 import type { AgentId } from '@shared/thread'
+import type { TurnOrigin } from '@shared/turn-origin'
 
 /** What `start_session` asks for. */
 export interface StartFromToolParams {
@@ -30,4 +31,6 @@ export interface StartFromToolParams {
    * started in, when someone other than the user set that off.
    */
   ceiling?: BotGrantLevel
+  /** Who set off the caller's turn; absent when unknown. */
+  turnOrigin?: TurnOrigin
 }
