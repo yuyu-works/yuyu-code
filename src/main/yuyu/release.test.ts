@@ -2,7 +2,7 @@
 // keys it must stop at, with made-up files and throwaway keys. On a Mac the rehearsal then runs the
 // whole release. Nothing here reaches a keychain, Apple or GitHub.
 
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import {
   copyFileSync,
@@ -44,12 +44,14 @@ import {
 } from '../../../tools/yuyu/release-files.mjs'
 import {
   appleAnswer,
+  appleFailure,
   checkFeed,
   checkKeys,
   notarize,
   once,
   promoteRelease,
   publishRelease,
+  retryAppleSign,
   takeBuild,
   takeRun,
 } from '../../../tools/yuyu/release.mjs'
@@ -490,6 +492,235 @@ describe('a release that stopped halfway', () => {
     expect(await ask('Invalid')).toEqual({ status: 'Invalid', log: 'why not' })
     expect(await ask('Accepted')).toEqual({ status: 'Accepted', log: '' })
     expect((await ask('In Progress')).status).toBe('In Progress')
+  })
+})
+
+describe('Apple service outages', () => {
+  const timestamp = 'app: A timestamp was expected but was not found.'
+  const timeout =
+    'Command failed: xcrun notarytool history --keychain-profile private-profile\n' +
+    'Error: HTTPError(statusCode: nil, error: Error Domain=NSURLErrorDomain Code=-1001 "The request timed out.")'
+
+  it.each([
+    [timestamp, 'timestamp'],
+    ['The timestamp service is not available.', 'timestamp'],
+    [timeout, 'notary'],
+    ...[-1003, -1004, -1005, -1009].map((code) => [
+      `xcrun notarytool info: Error Domain=NSURLErrorDomain Code=${code}`,
+      'notary',
+    ]),
+    ['notarytool: HTTP 500', 'notary'],
+    ['notarytool: HTTPError(statusCode: Optional(503), error: nil)', 'notary'],
+    ['notarytool: HTTP status code: 599', 'notary'],
+    ['notarytool: HTTP 429', undefined],
+    ['notarytool: HTTP 600', undefined],
+    ['notarytool: NSURLErrorDomain Code=-10010', undefined],
+    ['notarytool: NSURLErrorDomain Code=-1200', undefined],
+    ['gh: Bad Gateway (HTTP 502)', undefined],
+    ['NSURLErrorDomain Code=-1001', undefined],
+    ['codesign: invalid certificate', undefined],
+    ['notarytool: permission denied', undefined],
+    ['app: unexpected EOF', undefined],
+    ['Apple answered Invalid for app (submission id):\n' + timeout, 'refused'],
+    ['Apple answered Rejected for app (submission id):\n' + timestamp, 'refused'],
+    [timeout + '\nHTTP status code: 401', 'refused'],
+    [timeout + '\nHTTPError(statusCode: Optional(403))', 'refused'],
+  ])('classifies %s', (message, expected) => {
+    expect(appleFailure(message!)).toBe(expected)
+  })
+
+  function clock() {
+    let time = 0
+    const waits: number[] = []
+    const logs: string[] = []
+    return {
+      waits,
+      logs,
+      now: () => time,
+      sleep: async (ms: number) => {
+        waits.push(ms / 60_000)
+        time += ms
+      },
+      log: (line: string) => logs.push(line),
+      stop: () => {
+        throw new Error('unexpected stop')
+      },
+    }
+  }
+
+  it('keeps arm64 through two timestamp failures and a history timeout', async () => {
+    const work = tempDir()
+    const timer = clock()
+    let history = 0
+    let arm = 0
+    let intel = 0
+    await retryAppleSign(
+      work,
+      async () => {
+        if (++history === 3) throw new Error(timeout)
+        await once(work, 'mac-arm64-installers', async () => {
+          arm++
+        })
+        await once(work, 'mac-x64-signed', async () => {
+          if (++intel <= 2) throw new Error(timestamp)
+        })
+      },
+      timer,
+    )
+    expect([arm, intel, history]).toEqual([1, 3, 4])
+    expect(timer.waits).toEqual([1, 2, 3])
+    expect(timer.logs).toHaveLength(3)
+    expect(timer.logs[0]).toMatch(/timestamp.*1 min.*24 min/i)
+    expect(timer.logs[2]).toMatch(/notar.*3 min.*19 min/i)
+    expect(timer.logs.join('')).not.toMatch(/private-profile|xcrun|app:/)
+  })
+
+  it.each([false, true])('keeps the id through an info timeout (lost submit: %s)', async (lost) => {
+    const work = tempDir()
+    const timer = clock()
+    const zip = path.join(work, 'app.zip')
+    writeFileSync(zip, 'app')
+    let sent = 0
+    const asked: string[] = []
+    const apple = {
+      submit: async () => {
+        if (++sent === 1 && lost) throw new Error('notarytool submit: HTTP 502')
+        return `id-${sent}`
+      },
+      notarized: (id: string) =>
+        appleAnswer(id, async (command, submission) => {
+          if (command === 'info') {
+            asked.push(submission!)
+            if (asked.length === 1) throw new Error(timeout.replace('history', 'info'))
+          }
+          return '{"status":"Accepted"}'
+        }),
+    }
+    await retryAppleSign(work, () => notarize(work, 'app', zip, apple), timer)
+    expect(sent).toBe(lost ? 2 : 1)
+    expect(asked).toEqual([`id-${sent}`, `id-${sent}`])
+    expect(timer.waits).toEqual(lost ? [1, 1] : [1])
+  })
+
+  it('restarts the wait after completing a step', async () => {
+    const work = tempDir()
+    const timer = clock()
+    let attempts = 0
+    await retryAppleSign(
+      work,
+      async () => {
+        if (++attempts === 3) await once(work, 'signed', async () => {})
+        if (attempts < 5) throw new Error(timestamp)
+      },
+      timer,
+    )
+    expect(timer.waits).toEqual([1, 2, 1, 2])
+  })
+
+  it('stops after 25 minutes without progress and throws the last error', async () => {
+    const work = tempDir()
+    const timer = clock()
+    let attempts = 0
+    let last: Error | undefined
+    let code = 0
+    const sign = async () => {
+      if (attempts >= 8) throw new Error('too many attempts')
+      mkdirSync(path.join(work, `step-${++attempts}.partial`))
+      writeFileSync(path.join(work, `step-${attempts}.submission.json`), '{}')
+      last = new Error(`${attempts}: ${timeout}`)
+      throw last
+    }
+    const failure = await retryAppleSign(work, sign, {
+      ...timer,
+      stop: (status) => {
+        code = status
+      },
+    }).catch((error: unknown) => error)
+    expect(failure).toBe(last)
+    expect(attempts).toBe(8)
+    expect(timer.waits).toEqual([1, 2, 3, 4, 5, 5, 5])
+    expect(code).toBe(2)
+  })
+
+  it.each([
+    ['codesign: invalid certificate', 1],
+    ['notarytool: HTTP 401', 2],
+    ['notarytool: HTTP 403', 2],
+    ['Apple answered Invalid for app', 2],
+    ['Apple answered Rejected for app', 2],
+    ['disk image busy', 1],
+  ] as const)('does not wait on %s', async (message, expected) => {
+    const timer = clock()
+    let code = 1
+    const error = new Error(message)
+    await expect(
+      retryAppleSign(tempDir(), () => Promise.reject(error), {
+        ...timer,
+        stop: (status) => {
+          code = status
+        },
+      }),
+    ).rejects.toBe(error)
+    expect(timer.waits).toEqual([])
+    expect(code).toBe(expected)
+  })
+
+  it('does not wait on a changed folder', async () => {
+    const work = tempDir()
+    const timer = clock()
+    const step = () => once(work, 'step', async () => {})
+    writeFileSync(path.join(await step(), 'file'), 'changed')
+    await expect(
+      retryAppleSign(
+        work,
+        async () => {
+          await step()
+        },
+        timer,
+      ),
+    ).rejects.toThrow('changed since it was made')
+    expect(timer.waits).toEqual([])
+  })
+
+  it.each([false, true])('exits the signing process during an outage (cancel: %s)', (cancel) => {
+    const script = `
+      import { runSigning } from './tools/yuyu/commands.mjs'
+      import { retryAppleSign } from './tools/yuyu/release.mjs'
+      const sign = async () => { throw new Error('${timestamp}') }
+      runSigning((stop) => retryAppleSign(process.argv[1], sign, {
+        stop,
+        sleep: ${cancel} ? undefined : async () => {},
+        log: () => { if (${cancel}) setImmediate(() => process.kill(process.pid, 'SIGTERM')) },
+      }))
+    `
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', script, tempDir()], {
+      cwd: ROOT,
+      env: {},
+      timeout: 10_000,
+      encoding: 'utf8',
+    })
+    expect(result.status, result.stderr).toBe(cancel ? 143 : 2)
+  })
+
+  it('stops the workflow on success or a final failure and retries other failures twice', () => {
+    const { jobs } = parse(
+      readFileSync(path.join(ROOT, '.github/workflows/sign-release.yml'), 'utf8'),
+    ) as { jobs: Record<string, { steps: { name?: string; run?: string }[] }> }
+    const script = jobs['sign-apple']!.steps.find((step) => step.name === 'Sign and notarize')!.run!
+    const run = (code: number) => {
+      const cwd = tempDir()
+      const fakes = `
+        security() { return 0; }
+        node() { echo sign >> calls; return ${code}; }
+        sleep() { echo "sleep $1" >> calls; }
+      `
+      const { status } = spawnSync('bash', ['-ec', fakes + script], { cwd, env: {} })
+      return [status, readFileSync(path.join(cwd, 'calls'), 'utf8').trim().split('\n')]
+    }
+    expect(run(0)).toEqual([0, ['sign']])
+    expect(run(2)).toEqual([2, ['sign']])
+    expect(run(143)).toEqual([143, ['sign']])
+    expect(run(1)).toEqual([1, ['sign', 'sleep 30', 'sign', 'sleep 30', 'sign']])
   })
 })
 
