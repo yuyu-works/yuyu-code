@@ -127,6 +127,7 @@ const NON_REPLAYABLE_METHODS = new Set<string>([
   'worktrees.retrySetup', 'worktrees.skipSetup',
   'roles.save', 'roles.delete',
   'sessions.importBatch', 'storage.clean', 'sshVault.importServers',
+  'agents.draftReport', 'host.report', 'host.submitReport',
   'fs.write', 'fs.delete', 'fs.mkdir', 'fs.rename', 'files.upload',
 ]);
 
