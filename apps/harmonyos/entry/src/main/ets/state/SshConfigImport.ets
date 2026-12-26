@@ -47,6 +47,17 @@ export class SshConfigImport {
     return this.phase === 'checking' || this.phase === 'sending' || this.phase === 'refreshing';
   }
 
+  dismiss(): void {
+    this.sequence++;
+    this.uncertain = false;
+    this.selected = [];
+    this.skipped = [];
+    this.candidates = [];
+    this.nonAsciiHosts = [];
+    this.receipt = null;
+    this.phase = 'idle';
+  }
+
   disconnect(): void {
     this.sequence++;
     if (this.phase === 'sending') this.uncertain = true;
@@ -174,13 +185,15 @@ export class SshConfigImport {
     const importedCount = receipt.submitted.length - receipt.skipped.length;
     let count = Math.max(receipt.before.length, this.saved.length - importedCount);
     const skipped: SkippedSshServer[] = [];
-    for (const item of receipt.submitted) {
-      const alias = item.alias;
-      if (alias !== receipt.skipped[skipped.length]) {
+    let next = 0;
+    for (const alias of receipt.skipped) {
+      const lower = alias.toLowerCase();
+      while (next < receipt.submitted.length && receipt.submitted[next].alias.toLowerCase() !== lower) {
         count++;
-        continue;
+        next++;
       }
-      const existing = receipt.before.includes(alias.toLowerCase()) || this.saved.includes(alias.toLowerCase());
+      next++;
+      const existing = receipt.before.includes(lower) || this.saved.includes(lower);
       skipped.push({ alias, reason: existing ? 'existing' : count >= SSH_SERVER_LIMIT ? 'full' : 'invalid' });
     }
     this.skipped = skipped;

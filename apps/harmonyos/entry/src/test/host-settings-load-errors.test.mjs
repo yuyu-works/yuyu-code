@@ -59,6 +59,8 @@ const { HostArtifactsPermissionsPage } = load('pages/HostArtifactsPermissionsPag
 const { HostDevicesSettingsPage } = load('pages/HostDevicesSettingsPage.ets', parts);
 const { HostNotificationsSettingsPage } = load('pages/HostNotificationsSettingsPage.ets', parts);
 const { HostSharingSettingsPage } = load('pages/HostSharingSettingsPage.ets', parts);
+Object.assign(parts, load('state/SshConfigImport.ets', parts));
+Object.assign(parts, load('components/SshConfigImportSheet.ets', parts));
 const { SshServersPage } = load('pages/SshServersPage.ets', parts);
 Object.assign(parts, load('components/ProviderAgents.ets', parts));
 const { ModelProvidersPage } = load('pages/ModelProvidersPage.ets', parts);
@@ -158,14 +160,14 @@ function paired(handlers = {}, { online = true } = {}) {
   setOnline(online);
   const mac = { store, asked: [], handlers: { ...handlers }, setOnline };
   const client = new HostSessions('h1', 'Studio Mac', async (raw) => {
-    const { id, method } = JSON.parse(raw);
+    const { id, method, params } = JSON.parse(raw);
     mac.asked.push(method);
     const reply = (rest) => client.receive(JSON.parse(JSON.stringify({ id, ...rest })));
     const handler = mac.handlers[method];
     if (handler === undefined) {
       return reply({ type: 'error', error: { code: 'unknown_method', message: `Unknown method "${method}"` } });
     }
-    const outcome = typeof handler === 'function' ? await handler() : handler;
+    const outcome = typeof handler === 'function' ? await handler(params) : handler;
     if (outcome && outcome.__error !== undefined) {
       return reply({ type: 'error', error: outcome.__error });
     }
@@ -456,6 +458,124 @@ test('SshServersPage shows error + Retry instead of empty list, keeps prior list
   });
   const emptyPage = await openPage(SshServersPage, emptyMac, 'en');
   assert.ok(textOn(emptyPage).includes(pt.sshEmptyServers), textOn(emptyPage));
+});
+
+const SSH_WEB = {
+  alias: 'web', username: 'user', host: 'web.example', port: 2222, jumpAlias: 'gateway',
+  source: 'ssh_config', configFile: 'config.d/web', future: { extra: true },
+};
+
+test('SSH import stays hidden on old computers and distinguishes timeouts, unreadable and empty configs', async () => {
+  const title = 'Import from SSH config';
+  const mac = paired({ 'sshVault.get': SSH_VAULT });
+  const page = await openPage(SshServersPage, mac);
+  assert.ok(!textOn(page).includes(title));
+  mac.handlers['sshVault.discoverConfig'] = rpcError('timeout', 'Unknown method');
+  await page.reloadAll();
+  await settled();
+  await press(page, title);
+  mac.handlers['sshVault.discoverConfig'] = { state: 'failed', reason: 'denied' };
+  await press(page, 'Retry');
+  assert.match(textOn(page), /denied/);
+  mac.handlers['sshVault.discoverConfig'] = { state: 'ok', candidates: [] };
+  await press(page, 'Retry');
+  assert.match(textOn(page), /No servers in/);
+  page.lang = 'zh-CN';
+  assert.match(textOn(page), /没有服务器/);
+});
+
+test('SSH imports a filtered selection unchanged once, closes and shows the updated vault', async () => {
+  const answer = Promise.withResolvers();
+  let sent;
+  const mac = paired({
+    'sshVault.get': { ...SSH_VAULT, enabled: false },
+    'sshVault.discoverConfig': { state: 'ok', candidates: [
+      SSH_WEB, { ...SSH_WEB, alias: 'old', alreadyAdded: true },
+      { ...SSH_WEB, alias: 'repo', gitOnly: true }, { ...SSH_WEB, alias: 'other', jumpAlias: 'elsewhere' }],
+      nonAsciiHosts: ['主机'] },
+    'sshVault.importServers': params => { sent = params; return answer.promise; },
+  });
+  const page = await openPage(SshServersPage, mac, 'zh-CN');
+  await press(page, '从 SSH 配置导入');
+  for (const word of ['user@web.example:2222', 'gateway', '已添加', '只用来收发代码', '主机', '名字里有中文等字符，导不进来']) {
+    assert.ok(textOn(page).includes(word), word);
+  }
+  assert.ok(!controls(page).some(c => c.label.startsWith('old ')));
+  assert.ok(!textOn(page).includes(SSH_WEB.configFile));
+  all(page, 'TextInput')[0].onChange[0]('gate');
+  assert.ok(!textOn(page).includes('elsewhere'));
+  await press(page, '全选');
+  const submit = controls(page).find(c => c.label === '导入 1 台');
+  assert.ok(submit, textOn(page));
+  submit.press();
+  submit.press();
+  await settled();
+  assert.deepEqual(sent, { candidates: [SSH_WEB] });
+  assert.equal(mac.asked.filter(m => m === 'sshVault.importServers').length, 1);
+  const added = { ...SSH_WEB, id: 'w', alias: 'new-web' };
+  mac.handlers['sshVault.get'] = { ...SSH_VAULT, servers: [added] };
+  answer.resolve({ imported: [added], skipped: [] });
+  await settled();
+  assert.equal(all(page, 'TextInput').length, 0);
+  assert.match(textOn(page), /new-web/);
+});
+
+test('SSH closing and reopening reads a fresh configuration and clears the old selection', async () => {
+  const mac = paired({
+    'sshVault.get': SSH_VAULT,
+    'sshVault.discoverConfig': { state: 'ok', candidates: [SSH_WEB] },
+  });
+  const page = await openPage(SshServersPage, mac);
+  await press(page, 'Import from SSH config');
+  await press(page, 'Select all');
+  await press(page, 'Close');
+  textOn(page);
+  mac.handlers['sshVault.discoverConfig'] = { state: 'ok', candidates: [{ ...SSH_WEB, host: 'new.example' }] };
+  await press(page, 'Import from SSH config');
+  assert.match(textOn(page), /new.example/);
+  assert.ok(!controls(page).some(c => c.label === 'Import 1'));
+});
+
+test('SSH keeps skipped hosts and their reasons on the sheet', async () => {
+  const mac = paired({
+    'sshVault.get': SSH_VAULT,
+    'sshVault.discoverConfig': { state: 'ok', candidates: [SSH_WEB, { ...SSH_WEB, alias: 'invalid', port: -1 }] },
+    'sshVault.importServers': () => {
+      mac.handlers['sshVault.get'] = { ...SSH_VAULT, servers: [{ ...SSH_WEB, id: 'w' }] };
+      return { imported: [], skipped: ['web', 'invalid'] };
+    },
+  });
+  const page = await openPage(SshServersPage, mac, 'zh-CN');
+  await press(page, '从 SSH 配置导入');
+  await press(page, '全选');
+  await press(page, '导入 2 台');
+  assert.match(textOn(page), /web.*已经有了.*invalid.*名字、地址或端口电脑不收/);
+  page.lang = 'en';
+  assert.match(textOn(page), /Already added/);
+});
+
+test('SSH shows the uncertain outcome and reloads the config on reconnect without replay', async () => {
+  const answer = Promise.withResolvers();
+  const mac = paired({
+    'sshVault.get': SSH_VAULT,
+    'sshVault.discoverConfig': { state: 'ok', candidates: [SSH_WEB] },
+    'sshVault.importServers': () => answer.promise,
+  });
+  const page = await openPage(SshServersPage, mac, 'zh-CN');
+  await press(page, '从 SSH 配置导入');
+  await press(page, '全选');
+  await press(page, '导入 1 台');
+  mac.setOnline(false);
+  assert.match(textOn(page), /不知道导进去没有/);
+  mac.handlers['sshVault.discoverConfig'] = { state: 'ok', candidates: [
+    { ...SSH_WEB, alreadyAdded: true }, { ...SSH_WEB, alias: 'next', host: 'next.example' }] };
+  mac.setOnline(true);
+  answer.resolve({ imported: [SSH_WEB], skipped: [] });
+  await settled();
+  assert.match(textOn(page), /已添加.*next.example/);
+  assert.equal(mac.asked.filter(m => m === 'sshVault.importServers').length, 1);
+  assert.equal(mac.asked.filter(m => m === 'sshVault.discoverConfig').length, 2);
+  assert.ok(!controls(page).some(c => c.label.startsWith('导入 ')));
 });
 
 test('ModelProvidersPage shows error + Retry without empty card, keeps prior list, handles older host', async () => {

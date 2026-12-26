@@ -199,3 +199,12 @@ test('SSH does not write on an unreadable vault or offer an unsupported import a
   await model.load(rpc);
   assert.equal(model.available, false);
 });
+
+test('SSH lists every name returned in skipped even when the host changes its casing', async () => {
+  const { model, rpc, handlers } = setup([host('Web')]);
+  handlers['sshVault.importServers'] = () => ({ imported: [], skipped: ['web'] });
+  await model.load(rpc);
+  model.toggle(0);
+  assert.equal(await model.submit(rpc, () => {}), false);
+  assert.deepEqual(model.skipped, [{ alias: 'web', reason: 'invalid' }]);
+});
