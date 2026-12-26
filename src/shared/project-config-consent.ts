@@ -44,6 +44,8 @@ export interface ProjectConfigSkippedView {
   instructions?: boolean
   /** True when what was declined is the harness's trust in the folder. */
   folderTrust?: boolean
+  /** Declined servers that prevent Kiro from loading an otherwise trusted folder. */
+  kiroSkippedServers?: string[]
   /** Up to a few relative config/skill files skipped, for tooltip context. */
   files?: string[]
 }
@@ -231,6 +233,9 @@ export function sameProjectConfigSkipped(
   ) {
     return false
   }
+  const ls = left.kiroSkippedServers ?? []
+  const rs = right.kiroSkippedServers ?? []
+  if (ls.length !== rs.length || ls.some((name, i) => name !== rs[i])) return false
   const lf = left.files ?? []
   const rf = right.files ?? []
   if (lf.length !== rf.length) return false

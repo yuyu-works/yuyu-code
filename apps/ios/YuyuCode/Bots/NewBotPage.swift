@@ -27,6 +27,7 @@ struct NewBotPage: View {
   @State private var full: NewBotFormPolicy.PendingFullGrantConfirmation?
   @State private var queuedFullGrants: [NewBotFormPolicy.PendingFullGrantConfirmation] = []
   @State private var verifiedFullGrantIds: Set<String> = []
+  @State private var isVisible = false
   @State private var creating = false
   @State private var failure: String?
   @FocusState private var naming: Bool
@@ -174,7 +175,9 @@ struct NewBotPage: View {
         }
       }
     }
+    .onDisappear { isVisible = false }
     .onAppear {
+      isVisible = true
       reconcileHome(initial: true)
       reconcileAgent()
     }
@@ -552,7 +555,7 @@ struct NewBotPage: View {
   }
 
   private func create() {
-    guard let host else { return }
+    guard !creating, let host else { return }
     creating = true
     // The example's handle while it keeps the example's name, with a number when another Bot has it.
     let named = example.flatMap { BotV2Labels.exampleName($0.id) == trimmedName ? $0.defaultHandle : nil }
@@ -575,42 +578,57 @@ struct NewBotPage: View {
         sourceSessionId: prefill?.sourceSessionId,
         sourceEntryId: prefill?.sourceEntryId
       )
-      let originHost = originHostId.flatMap { app.host($0) }
+      let app = self.app
+      @MainActor func originAction(refresh: Bool = false) async -> NewBotFormPolicy.OriginAction {
+        let originHost = originHostId.flatMap { app.host($0) }
+        guard let session = prefill?.sourceSessionId, let entry = prefill?.sourceEntryId,
+          let originHost
+        else { return .createAndAnswer }
+        return await NewBotFormPolicy.originAction(
+          entries: originHost.loadedThread(session)?.entries, entryId: entry,
+          isWatched: originHost.screens.isWatched(session),
+          hostNow: originHost.clock.hostTime(Date()).timeIntervalSince1970 * 1000,
+          fetch: {
+            guard refresh, originHost.state.isConnected,
+              let json = try? await originHost.client.entry(session, entryId: entry)
+            else { return nil }
+            return ThreadEntry(json: json)
+          })
+      }
       let fromProposal = prefill?.sourceSessionId != nil && prefill?.sourceEntryId != nil
       let hasUnverifiedFullGrant = grants.contains { $0.isFullAccess && !verifiedFullGrantIds.contains($0.id) }
       if fromProposal || hasUnverifiedFullGrant {
         guard await AppLock.mayAuthorize(allows: fromProposal, choosesFullAccess: hasUnverifiedFullGrant) else {
           return
         }
-        if let session = prefill?.sourceSessionId, let entry = prefill?.sourceEntryId,
-          let thread = originHost?.loadedThread(session)
-        {
-          guard NewBotFormPolicy.isOriginCardStillOpen(entries: thread.entries, entryId: entry) else {
-            failure = String(localized: "This card was already handled.", table: "Yuyu")
-            return
-          }
-        }
       }
+      let action = await originAction(refresh: true)
       do {
-        let created = try await host.createBot(draft)
-        if let originAnswer = NewBotFormPolicy.originCardAnswer(
-          sourceHostId: prefill?.sourceHostId,
-          initialHostId: self.hostId,
-          sourceSessionId: prefill?.sourceSessionId,
-          sourceEntryId: prefill?.sourceEntryId,
-          createdOnHostId: host.id,
-          createdBotId: created.id
-        ), let answerHost = app.host(originAnswer.hostId) {
-          try? await answerHost.client.answerBotChange(
-            originAnswer.sessionId,
-            entryId: originAnswer.entryId,
-            decision: originAnswer.decision,
-            createdBotId: originAnswer.createdBotId,
-            shown: []
-          )
-        }
-        app.goBack()
-        app.open(BotRef(hostId: host.id, botId: created.id))
+        let created = try await NewBotFormPolicy.createAndOpen(
+          action: action,
+          create: { try await host.createBot(draft).id },
+          open: { id in
+            guard isVisible, app.stackPath.wrappedValue.last == .newBot(NewBotRoute(hostId: hostId, prefill: prefill))
+            else { return }
+            app.goBack()
+            app.open(BotRef(hostId: host.id, botId: id))
+          },
+          answerOrigin: { [prefill, hostId] id in
+            guard await originAction() == .createAndAnswer,
+              let answer = NewBotFormPolicy.originCardAnswer(
+                sourceHostId: prefill?.sourceHostId,
+                initialHostId: hostId,
+                sourceSessionId: prefill?.sourceSessionId,
+                sourceEntryId: prefill?.sourceEntryId,
+                createdOnHostId: host.id,
+                createdBotId: id
+              ), let answerHost = app.host(answer.hostId)
+            else { return }
+            try? await answerHost.client.answerBotChange(
+              answer.sessionId, entryId: answer.entryId, decision: answer.decision,
+              createdBotId: answer.createdBotId, shown: [])
+          })
+        if !created { failure = String(localized: "This card was already handled.", table: "Yuyu") }
       } catch {
         failure = host.words(for: error)
       }

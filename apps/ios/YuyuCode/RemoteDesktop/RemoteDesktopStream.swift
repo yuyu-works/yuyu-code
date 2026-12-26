@@ -75,6 +75,18 @@ final class RemoteDesktopStream {
 
   let host: HostModel
   @ObservationIgnored let decoder = DeviceDecoder()
+  /// Stops any in-flight two-finger scroll glide on the canvas.
+  @ObservationIgnored var onStopScrollGlide: (() -> Void)?
+  /// Flushes any waiting canvas tap or buffered pointer move before an external button or key acts.
+  @ObservationIgnored var onSettleTap: (() -> Void)?
+
+  func stopScrollGlide() {
+    onStopScrollGlide?()
+  }
+
+  private func settleTap() {
+    onSettleTap?()
+  }
 
   private(set) var phase: Phase = .connecting
   private(set) var routeKind: RemoteDesktopRouteKind?
@@ -225,6 +237,14 @@ final class RemoteDesktopStream {
       return (Double(size.width), Double(size.height))
     }
     return (1920, 1080)
+  }
+
+  /// Computer-reported logical width of the active display for scroll scaling, or 0 when unreported.
+  /// Never falls back to `pictureSize`, which varies with stream quality.
+  var activeDisplayScrollWidth: Double {
+    guard let display = activeDisplay, display.width > 0, display.scaleFactor > 0, display.scaleFactor.isFinite
+    else { return 0 }
+    return Double(display.width) / display.scaleFactor
   }
 
   /// True when interactive inputs are currently permitted to be sent to the host. A picture on a
@@ -389,6 +409,7 @@ final class RemoteDesktopStream {
 
   /// Tears down the viewer and closes the host session cleanly.
   func stop() {
+    stopScrollGlide()
     guard started || viewerId != nil || binarySession != nil else { return }
     started = false
     generation += 1
@@ -425,6 +446,7 @@ final class RemoteDesktopStream {
 
   /// Lets go of what is held and drops what has not gone out, as when something covers the app.
   func releaseInput() {
+    stopScrollGlide()
     releaseHeldButtons()
     inputs.clear()
     stickyModifiers.clear()
@@ -443,6 +465,7 @@ final class RemoteDesktopStream {
     guard started else { return }
 
     if !active {
+      stopScrollGlide()
       releaseInput()
       gate.lost()
       guard !pausedByScene else { return }
@@ -557,7 +580,10 @@ final class RemoteDesktopStream {
     touchLocked = locked
     // Unlocking does not take control from another device.
     claim.asked(for: locked || controlledByAnotherDevice ? .view : .control)
-    if locked { releaseInput() }
+    if locked {
+      stopScrollGlide()
+      releaseInput()
+    }
     let nextMode: RemoteDesktopMode = locked ? .view : .control
     if let session = binarySession {
       session.send(.sessionSetMode(nextMode))
@@ -579,6 +605,7 @@ final class RemoteDesktopStream {
 
   /// Switches the active captured monitor when the host has multiple displays.
   func selectDisplay(_ index: Int) {
+    stopScrollGlide()
     guard viewerId != nil, index != activeDisplayIndex else { return }
     releaseHeldButtons()
     inputs.clear()
@@ -725,6 +752,7 @@ final class RemoteDesktopStream {
   /// inversely with `zoomScale` and transmits an authoritative absolute `.mouseMove(x:y:)` so the
   /// host pointer stays aligned with the local cursor overlay without cumulative relative drift.
   func sendTrackpadMove(dx: Double, dy: Double, dt: Double, zoomScale: Double = 1.0, sensitivity: Double = 1.0) {
+    stopScrollGlide()
     guard canControl else { return }
     settleLeftKey()
     let logical = activeDisplayLogicalSize
@@ -774,6 +802,7 @@ final class RemoteDesktopStream {
 
   /// Moves the host pointer to normalized `[0, 1]` coordinates (used by Direct Touch mode).
   func sendDirectMove(x: Double, y: Double) {
+    stopScrollGlide()
     guard canControl else { return }
     settleLeftKey()
     let target = cursorSync.applyDirectPosition(x: x, y: y, at: Self.monotonicSeconds())
@@ -792,6 +821,7 @@ final class RemoteDesktopStream {
     y: Double? = nil,
     order: RemoteDesktopMouseButtons.Order = .first
   ) {
+    stopScrollGlide()
     settleLeftKey()
     let point: RemoteDesktopViewport.Point? = if let x, let y { .init(x: x, y: y) } else { nil }
     postMouseButton(button, action: action, at: point, order: order)
@@ -825,6 +855,13 @@ final class RemoteDesktopStream {
     enqueueInput(.wheel(deltaX: deltaX, deltaY: deltaY, x: x, y: y))
   }
 
+  /// Taps an on-screen sticky modifier, flushing any waiting canvas click first so it does not consume the modifier.
+  func tapModifier(_ modifier: RemoteDesktopModifier) {
+    stopScrollGlide()
+    settleTap()
+    stickyModifiers.tap(modifier, at: ProcessInfo.processInfo.systemUptime)
+  }
+
   /// Sends a W3C `KeyboardEvent.code` key action, merging active sticky modifiers.
   func sendKey(
     code: String,
@@ -832,7 +869,9 @@ final class RemoteDesktopStream {
     extraModifiers: [RemoteDesktopModifier] = [],
     applyStickyModifiers: Bool = true
   ) {
+    stopScrollGlide()
     guard canControl else { return }
+    settleTap()
     settleLeftKey()
     var merged = extraModifiers
     if applyStickyModifiers, action == .press || action == .down {
@@ -854,7 +893,9 @@ final class RemoteDesktopStream {
 
   /// Sends atomic Unicode text (e.g. multi-character IME sentences or dictation) via `.text`.
   func sendText(_ text: String) {
+    stopScrollGlide()
     guard canControl, !text.isEmpty else { return }
+    settleTap()
     settleLeftKey()
     if stickyModifiers.hasActiveModifiers, text.count == 1, let code = Self.keyCode(forSingleCharacter: text) {
       let mods = stickyModifiers.consumeForInput()
@@ -866,7 +907,9 @@ final class RemoteDesktopStream {
 
   /// Dictation is always text, even with a sticky shortcut modifier.
   func sendLiteralText(_ text: String) {
+    stopScrollGlide()
     guard canControl, !text.isEmpty else { return }
+    settleTap()
     settleLeftKey()
     let pieces = MobileDeviceFlow.textPieces(text)
     if pieces.isEmpty {
@@ -880,6 +923,7 @@ final class RemoteDesktopStream {
 
   /// Sends a shortcut as the computer's own system has it.
   func sendMacro(_ macro: RemoteDesktopMacro) {
+    stopScrollGlide()
     guard canControl else { return }
     let primary: RemoteDesktopModifier = hostIsMacOS ? .meta : .ctrl
     switch macro {
@@ -909,7 +953,10 @@ final class RemoteDesktopStream {
 
   /// A finger went down on an on-screen mouse button, which acts where the pointer is.
   func pressMouseKey(_ button: RemoteDesktopInputEvent.MouseButton) {
-    guard canControl, pressedKeys.insert(button).inserted else { return }
+    stopScrollGlide()
+    guard canControl, !pressedKeys.contains(button) else { return }
+    settleTap()
+    guard pressedKeys.insert(button).inserted else { return }
     guard button == .left else {
       sendTrackpadMouseButton(button, action: .down)
       return
@@ -1208,6 +1255,7 @@ final class RemoteDesktopStream {
 
     case .modeChanged(_, let nextMode, let controller):
       if mode == .control && nextMode == .view {
+        stopScrollGlide()
         forgetHeldButtons()
         inputs.clear()
         stickyModifiers.clear()
@@ -1488,6 +1536,7 @@ final class RemoteDesktopStream {
     case .modeChanged(let eventViewerId, let nextMode, let controller):
       guard eventViewerId == viewerId else { return }
       if mode == .control && nextMode == .view {
+        stopScrollGlide()
         forgetHeldButtons()
         inputs.clear()
         stickyModifiers.clear()
@@ -1752,6 +1801,7 @@ final class RemoteDesktopStream {
   }
 
   private func teardownActiveSession(closeRemoteViewer: Bool) {
+    stopScrollGlide()
     resolveNodeApproval(false)
     routeKind = nil
     rdNodeName = nil
@@ -1930,6 +1980,9 @@ final class RemoteDesktopStream {
       || previousDisplay?.width != updatedDisplay?.width
       || previousDisplay?.height != updatedDisplay?.height
       || previousDisplay?.scaleFactor != updatedDisplay?.scaleFactor
+    if previousIndex != nextIndex {
+      stopScrollGlide()
+    }
     if topologyChanged {
       resetCursorForDisplayChange()
     }

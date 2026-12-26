@@ -159,6 +159,7 @@ function connect(relay: Relay, options: ConnectOptions = {}): Connection {
       ...idle,
       handshakeHash: new Uint8Array(32),
       handshakeMs: 0,
+      received: 0,
       onMessage: (listener) => (onJson = listener),
       onBytes: (listener) => (onBytes = listener),
       onPart: () => {},

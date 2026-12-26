@@ -103,6 +103,7 @@ function makeParts(extra = {}) {
     'theme/ProvidersThemesStrings.ets',
     'theme/BotStrings.ets',
     'theme/BotV2Strings.ets',
+    'yuyu/YuyuBotStatus.ets',
     'theme/OverviewStrings.ets',
     'theme/RelayComboStrings.ets',
     'yuyu/RemoteDesktopStrings.ets',
@@ -693,6 +694,21 @@ test('BotChannelEntryPage follows connection state when account label is absent 
   assert.ok(!reconnEnText.includes('Connected'), `reconnecting state (en) must not display Connected: ${reconnEnText}`);
   assert.ok(reconnEnText.includes('Connecting'), `reconnecting state (en) must display Connecting: ${reconnEnText}`);
 });
+test('an interrupted routine has the same localized status on its badge and in the dock', () => {
+  const parts = makeParts({ personalAgentCopy });
+  const { botWorkStatusBadge } = load('yuyu/YuyuBotStatus.ets', parts);
+  const run = {
+    title: 'Daily', status: 'failed', source: { kind: 'routine', routineId: 'daily' },
+    error: 'Routine interrupted', errorMessage: { key: 'bot_routine_interrupted', params: {} },
+  };
+  for (const [lang, label] of [['zh-CN', '已中断'], ['en', 'Interrupted']]) {
+    assert.equal(parts.botContactSubtitle({}, [run], lang).prefix, label);
+    assert.equal(parts.botNotDoneSubtitle(run, lang), label);
+    assert.equal(parts.botNotDoneMetaLine(run, lang), label);
+    assert.equal(botWorkStatusBadge(run.status, palette, lang, run).text, label);
+  }
+});
+
 test('BotTasksView, BotAVComponents, ProjectBotsAtWorkSheet, and BotReceiptCard render waiting and failed rows without dots', () => {
   const { homeNewSessionStrings } = load('theme/HomeNewSessionStrings.ets', makeParts());
   const { botWorkStatusBadge } = load('yuyu/YuyuBotStatus.ets', makeParts({ personalAgentCopy }));

@@ -700,7 +700,9 @@ private struct SuggestionDetails: View {
     }
     .drawerHeight(.fit, fill: Palette.card)
     .yuyuProtectedSurface()
-    .sheet(isPresented: $file) { SuggestionFileSheet(host: model.host, card: card) }
+    .sheet(isPresented: $file) {
+      SuggestionFileSheet(host: model.host, card: card).progressViewStyle(.dots)
+    }
   }
 
   private func row<Content: View>(_ label: Text, @ViewBuilder content: () -> Content) -> some View {

@@ -503,7 +503,7 @@ export function PermissionEntry({
         <UntrustedFolderNote
           key="untrusted"
           sessionId={targetSessionId}
-          asked={untrusted.asked}
+          {...untrusted}
           agentName={agentName}
         />,
       )

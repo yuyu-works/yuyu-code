@@ -19,6 +19,7 @@ import {
   type BotView,
 } from '@shared/bots'
 import { botDeliveryWaits } from '@shared/bot-delivery'
+import { interruptedRoutineId } from '@shared/bot-work-source'
 import { formatPortErrorMessage, portErrorCode } from '@shared/port-rpc'
 import type { HostConnection, HostsStatus } from '@shared/remote/hosts'
 import { PERSONAL_AGENT_V1 } from '@shared/yuyu/features'
@@ -636,6 +637,7 @@ const BUCKET_OF_TONE: Partial<Record<HandoffEffectiveTone, PersonalBucket>> = {
 }
 
 function bucketOfRequest(request: BotRequest): PersonalBucket | undefined {
+  if (interruptedRoutineId(request)) return undefined
   if (isBotRequestAwaitingApproval(request)) return 'needs'
   switch (request.status) {
     case 'running':

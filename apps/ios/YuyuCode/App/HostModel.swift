@@ -2030,7 +2030,11 @@ final class HostModel: Identifiable {
     guard retryingBotRequests.insert(requestId).inserted else { return }
     defer { retryingBotRequests.remove(requestId) }
     do {
-      _ = try await retryBotRequest(requestId)
+      if let routineId = botRequest(requestId)?.interruptedRoutineId {
+        _ = try await client.runNow(routineId)
+      } else {
+        _ = try await retryBotRequest(requestId)
+      }
     } catch {
       actionError = botWords(for: error)
     }
