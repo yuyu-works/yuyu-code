@@ -941,9 +941,11 @@ class ClientDataLane(
 
             if (rd != null && desktop) {
                 val ways = buildSet {
-                    if (ctx.addresses.isNotEmpty()) add(RdWay.DIRECT)
-                    if (ctx.isConnected && ctx.supportsP2p) add(RdWay.PUNCH)
-                    if (hasPermittedRelays) add(RdWay.RELAY)
+                    if (rd.switchTo == null) {
+                        if (ctx.addresses.isNotEmpty()) add(RdWay.DIRECT)
+                        if (ctx.isConnected && ctx.supportsP2p) add(RdWay.PUNCH)
+                        if (hasPermittedRelays) add(RdWay.RELAY)
+                    }
                     if (rd.consent != null && ctx.isConnected && hostRelay != null && relayAccess?.regions != null) add(RdWay.NODE)
                 }
                 val race = RdViewerRace(ways, rd.lastWay, ctx.currentReach is HostReach.Relay, ctx.punchFailed)
