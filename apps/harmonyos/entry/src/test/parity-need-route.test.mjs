@@ -578,7 +578,8 @@ function pendingAnswer(t, openThread, allow) {
     permissionCount: 1, updatedAt: 100, createdAt: 90, origin: 'user' };
   const update = client.wire.receive({ type: 'event', event: { type: 'session.summary', summary: session } });
   const original = request('h1').request;
-  store.pendingAsksBySession[id] = { requests: [original], readKey: pendingAskReadKey(update.sessions[0]) };
+  store.pendingAsksBySession[id] = { resolutionScope: store.overviewResolutionScope('h1'),
+    requests: [original], readKey: pendingAskReadKey(update.sessions[0]) };
   store.receiveUpdate('h1', update);
   if (openThread) {
     store.activeSessionId = id;
@@ -838,6 +839,7 @@ function overviewBatch(t, size = 3) {
       permissionCount: 1, updatedAt: 100 + i, createdAt: 90, origin: 'user' };
     const update = client.wire.receive({ type: 'event', event: { type: 'session.summary', summary: session } });
     store.pendingAsksBySession[id + '/s'] = {
+      resolutionScope: store.overviewResolutionScope(id),
       requests: [request(id, 'safe', 'token' + i).request], readKey: pendingAskReadKey(update.sessions[0]),
     };
     store.receiveUpdate(id, update);
@@ -1007,3 +1009,80 @@ test('overview distinguishes a local answer, an answer elsewhere and an unconfir
     }
   }
 });
+
+function returnAsk({ client, call }, requestId) {
+  assert.equal(call.method, 'sessions.requests');
+  client.receive({ type: 'response', id: call.id,
+    result: { entries: [permissionEntry(requestId)], askedAt: { entry: 100 } } });
+}
+
+for (const change of ['account', 'server', 'pairing', 'pairing before the host list']) {
+  test('pending approvals reload the same summary on a new ' + change, async t => {
+    const { store, page, sent, versions, finish } = overviewBatch(t, 1);
+    const id = 'h1/s';
+    const pending = page.runBatchAction('allow_once');
+    finish(0);
+    await pending;
+    delete store.refreshPendingAsks;
+    const previous = store.pendingAsksBySession[id];
+    assert.equal(previous.answeredHere, true);
+    assert.ok(previous.answeredRequestIds.length);
+    store.connections.set('h1', { connectionGeneration: 2 });
+    store.refreshPendingAsks();
+    assert.equal(sent.length, 1, 'same pairing reconnect');
+    assert.equal(store.pendingAsksBySession[id], previous);
+    assert.equal(store.overviewResolvedRecords.length, 1);
+    store.activeSessionId = store.readySession = id;
+    store.threads[id] = { entries: [nextPermission('token1').entry] };
+    if (change === 'account') store.accountConnectionEpoch++;
+    else if (change === 'server') store.workflowOwner = () => 'other-server';
+    else {
+      if (change === 'pairing') store.pairedAgainOrRemoved('h1');
+      versions.h1 = 2;
+    }
+    store.refreshPendingAsks();
+    assert.equal(store.overviewResolvedRecords.length, 0);
+    assert.equal(sent.length, 2);
+    const next = store.pendingAsksBySession[id];
+    assert.equal(next.readKey, previous.readKey);
+    assert.deepEqual(next.requests, []);
+    assert.equal(next.answeredHere, false);
+    assert.equal(next.answeredRequestIds, undefined);
+    returnAsk(sent[1], 'next');
+    await tick();
+    page.refreshReview();
+    assert.deepEqual(page.review.map(row => row.needItem.request.entry.permission.requestId), ['next']);
+    assert.deepEqual(waitingPermissions(store).waiting.map(row => row.need.request.entry.permission.requestId), ['next']);
+  });
+}
+
+for (const fallback of [false, true]) {
+  test('pending approvals discard an earlier owner\'s ' + (fallback ? 'snapshot' : 'request list'), async t => {
+    const { store, sent, versions, finish } = overviewBatch(t, 1);
+    delete store.refreshPendingAsks;
+    store.refreshPendingAsks(['h1/s'], true);
+    if (fallback) {
+      finish(0, { code: 'unknown_method', message: 'sessions.requests' });
+      await tick();
+      assert.equal(sent.at(-1).call.method, 'sessions.snapshot');
+    }
+    const old = sent.at(-1);
+    versions.h1 = 2;
+    assert.equal(old.canSend(), false);
+    assert.equal(store.globalNeedItems().some(row => row.request), false);
+    store.refreshPendingAsks();
+    assert.notEqual(sent.at(-1), old);
+    returnAsk(sent.at(-1), 'current');
+    await tick();
+    if (fallback) {
+      old.client.receive({ type: 'response', id: old.call.id, result: {
+        session: { id: 's', agentId: 'codex', title: 'Old', projectPath: '/demo', status: 'awaiting_permission',
+          permissionCount: 1, updatedAt: 101, createdAt: 90, origin: 'user' },
+        entries: [permissionEntry('old')], seq: 1,
+      } });
+    } else returnAsk(old, 'old');
+    await tick();
+    assert.equal(store.threads['h1/s'], undefined);
+    assert.deepEqual(waitingPermissions(store).waiting.map(row => row.need.request.entry.permission.requestId), ['current']);
+  });
+}

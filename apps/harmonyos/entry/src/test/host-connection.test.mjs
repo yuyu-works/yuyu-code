@@ -2035,7 +2035,7 @@ async function handledRequests(...hosts) {
   store.globalNeedItems = () => hosts.map(host => ({
     id: host.id + '/request', kind: 'session', hostId: host.id, hostName: host.name, askedAt: 1,
   }));
-  f.receipt = host => {
+  const receipt = host => {
     const item = buildUnifiedReviewItems(store, null).find(row => row.hostId === host.id);
     return {
       key: item.key, hostId: item.hostId, hostName: item.hostName, resolutionScope: item.resolutionScope,
@@ -2043,7 +2043,8 @@ async function handledRequests(...hosts) {
     };
   };
   f.handled = (id = null) => buildOverviewResolvedEntries(store, id, 'en').map(row => row.hostName);
-  for (const host of hosts) store.recordOverviewResolved(f.receipt(host));
+  f.receipts = hosts.map(receipt);
+  for (const row of f.receipts) store.recordOverviewResolved(row);
   assert.equal(f.handled().length, hosts.length);
   return f;
 }
@@ -2051,7 +2052,7 @@ async function handledRequests(...hosts) {
 test('handled requests follow the signed-in account even when it has no computers', async () => {
   const f = await handledRequests(desk);
   const { store } = f;
-  const receipt = f.receipt(desk);
+  const [receipt] = f.receipts;
   f.account.state.reading.account.id = 'second';
   store.accountChanged();
   store.hosts = [];
@@ -2759,3 +2760,32 @@ for (const change of ['server switch', 'replacement', 'removal']) {
     assert.deepEqual(f.names(), change === 'removal' ? [] : [next.name]);
   });
 }
+
+test('pending approvals clear with their owner and keep other pairings on the same server', async () => {
+  for (const change of ['account', 'server', 'pairing']) {
+    const f = await handledRequests(desk, travel);
+    const { store } = f;
+    for (const host of [desk, travel]) {
+      const sid = host.id + '/s';
+      store.pendingAsksBySession[sid] = { requests: [], answeredHere: true, answeredRequestIds: ['done'],
+        resolutionScope: store.overviewResolutionScope(host.id), readKey: 'unchanged' };
+      store.pendingAskInFlight.set(sid, 1);
+    }
+    store.showHost(desk, 'reconnecting');
+    store.showHost(desk, 'connected');
+    store.accountChanged();
+    assert.equal(store.pendingAsksBySession[desk.id + '/s'].answeredHere, true);
+    if (change === 'account') {
+      f.account.state.reading.account.id = 'second';
+      store.accountChanged();
+    } else if (change === 'server') {
+      f.setHostStorageScope('another');
+      await store.handleInstanceSwitched(null);
+    } else {
+      store.pairedAgainOrRemoved(desk.id);
+    }
+    const kept = change === 'pairing' ? [travel.id + '/s'] : [];
+    assert.deepEqual(Object.keys(store.pendingAsksBySession), kept, change);
+    assert.deepEqual([...store.pendingAskInFlight.keys()], kept, change);
+  }
+});

@@ -56,6 +56,7 @@ export interface NeedItem {
 }
 
 export interface PendingSessionAskState {
+  resolutionScope: string;
   requests: OpenRequest[];
   askedAt?: number;
   askedAtByEntry?: Record<string, number>;
