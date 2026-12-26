@@ -11992,8 +11992,8 @@ export class AgentHost {
           throw new HostError('conflict', t('hostError.mcpToolsChangedAgain'))
         }
       },
-      'market.mcpStop': async ({ serverId, instance }) => {
-        if (!(await this.mcpRouter.stopInstance(serverId, instance))) {
+      'market.mcpStop': async ({ serverId, instance, startedAt }) => {
+        if (!(await this.mcpRouter.stopInstance(serverId, instance, startedAt))) {
           throw new HostError('not_found', 'The server has no such instance')
         }
       },
