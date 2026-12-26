@@ -124,6 +124,7 @@ function requireOrdinaryMessage(message: DesktopEvent): void {
 // Replaying these actions can create another copy or apply an obsolete confirmation.
 // Project files.write and files.delete still use the host's normal resume cursor.
 const NON_REPLAYABLE_METHODS = new Set<string>([
+  'plugins.install', 'plugins.setChannelKinds',
   'worktrees.retrySetup', 'worktrees.skipSetup',
   'roles.save', 'roles.delete',
   'sessions.importBatch', 'storage.clean', 'sshVault.importServers',

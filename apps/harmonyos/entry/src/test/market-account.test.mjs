@@ -128,3 +128,35 @@ test('only the latest installed load on the current computer may update the list
   await third;
   assert.equal(page.agentOwnPlugins[0].id, 'new');
 });
+
+test('initial publishing never promotes an unlisted or private choice to public', async () => {
+  const { MarketplacePublishSheet } = load('components/MarketplacePublishSheet.ets', parts);
+  const sent = [];
+  const sheet = Object.assign(new MarketplacePublishSheet.struct(), {
+    hostId: 'A', existingHandle: 'tester', verifyPublisher: async () => true,
+    store: {
+      checkFolderForPublish: async () => ({
+        visibility: 'unlisted', listingId: null, folder: 'demo', notes: '', suggestedHandle: null, hasAsk: true, problems: [],
+      }),
+      publishFolderToMarket: async (_, __, visibility) => { sent.push(visibility); return { id: 'example' }; },
+      updateMarketListing: async () => { sent.push('update'); },
+    },
+  });
+  await sheet.runCheckFolder('demo');
+  assert.equal(sheet.publishVisibility, 'private');
+  await sheet.handlePublish();
+  assert.deepEqual(sent, ['private']);
+  sheet.publishVisibility = 'unlisted';
+  await sheet.handlePublish();
+  assert.ok(!sent.includes('public') && !sent.includes('update'));
+  sheet.publishVisibility = 'public';
+  await sheet.handlePublish();
+  assert.equal(sent.at(-1), 'public');
+});
+
+test('missing and unsupported publishing visibility stay private', () => {
+  for (const visibility of [null, undefined, 'link', 'other', 'private']) {
+    assert.equal(kit.parsePublishPlan({ ask: { visibility } }).visibility, 'private');
+  }
+  assert.equal(kit.parsePublishPlan({ ask: { visibility: 'public' } }).visibility, 'public');
+});

@@ -13980,9 +13980,10 @@ export class AppStore implements BotGrantLabelStore {
   }
 
   // Installed Plugins
-  async refreshHostPlugins(hostId: string): Promise<InstalledYuyuPlugin[]> {
+  async refreshHostPlugins(hostId: string, requireFresh: boolean = false): Promise<InstalledYuyuPlugin[]> {
     const client = this.requireHostClient(hostId);
     const res = await client.call(client.wire.listPlugins());
+    if (requireFresh && res.installedPlugins === undefined) throw new Error('Missing plugin list');
     return res.installedPlugins ?? this.hostPlugins(hostId);
   }
 

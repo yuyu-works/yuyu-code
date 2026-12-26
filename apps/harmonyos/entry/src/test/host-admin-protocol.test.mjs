@@ -806,7 +806,7 @@ test('plugin notices default to none and match channels by id in canonical order
 function pluginPage() {
   const requests = [], errors = [];
   const { MarketplacePluginPage } = loadPluginPage('pages/MarketplacePluginPage.ets', {
-    ...admin, ...kit, HostCallError, marketNotices: () => ({ failed: 'failed' }),
+    ...admin, ...kit, HostCallError, marketNotices: () => ({ failed: 'failed', unconfirmed: 'unknown' }),
   });
   const plugin = parseInstalledPlugin(pluginWith());
   const page = Object.assign(new MarketplacePluginPage.struct(), {
@@ -814,6 +814,7 @@ function pluginPage() {
     store: {
       hostPluginsByHost: { A: [plugin], B: [parseInstalledPlugin(pluginWith())] },
       showToast: msg => errors.push(msg),
+      async refreshHostPlugins(host) { return this.hostPluginsByHost[host]; },
       requestHost: (...args) => {
         const reply = Promise.withResolvers();
         requests.push({ args, ...reply });
@@ -874,4 +875,46 @@ test('notice failures restore confirmed choices and stale replies stay on the ol
   requests[4].reject(new HostCallError('unknown_method', ''));
   await unsupported;
   assert.deepEqual(page.noticeChannels(), []);
+});
+
+test('after a save the next edit starts with the computer’s latest channel selection', async () => {
+  const { page, requests } = pluginPage();
+  const permission = page.setChannelKind('team', 'permission', true);
+  requests[0].resolve(pluginWith({ team: ['permission'] }));
+  await permission;
+  assert.deepEqual(page.channelKinds('team'), ['permission']);
+  page.store.hostPluginsByHost.A = [parseInstalledPlugin(pluginWith())];
+  assert.deepEqual(page.channelKinds('team'), []);
+  const ended = page.setChannelKind('team', 'turnEnded', true);
+  assert.deepEqual(requests[1].args[2].kinds, ['turnEnded']);
+  requests[1].resolve(pluginWith({ team: ['turnEnded'] }));
+  await ended;
+  assert.equal(page.noticeWrites.size, 0);
+});
+
+test('a lost channel reply reads the computer before claiming any result', async () => {
+  for (const applied of [true, false, null]) {
+    const { page, requests, errors } = pluginPage();
+    const read = Promise.withResolvers();
+    const reads = [];
+    page.store.refreshHostPlugins = async host => {
+      reads.push(host);
+      const plugins = await read.promise;
+      page.store.hostPluginsByHost[host] = plugins;
+      return plugins;
+    };
+    const save = page.setChannelKind('team', 'permission', true);
+    requests[0].reject(new Error('Request cancelled'));
+    await noticeTick();
+    assert.deepEqual(reads, ['A']);
+    assert.deepEqual(errors, []);
+    if (applied === null) read.reject(new Error('offline'));
+    else read.resolve([parseInstalledPlugin(pluginWith(applied ? { team: ['permission'] } : {}))]);
+    await save;
+    assert.deepEqual(errors, applied === null ? ['unknown'] : applied ? [] : ['failed']);
+    assert.deepEqual(page.channelKinds('team'), applied ? ['permission'] : []);
+    assert.equal(page.noticeWrites.size, 0);
+    if (applied === null) await page.setChannelKind('team', 'error', true);
+    assert.equal(requests.length, 1);
+  }
 });

@@ -9,6 +9,8 @@ import type {
   MarketplaceItemKind,
   MarketplacePublishedResult,
 } from './MarketplaceModels';
+import { parseHttpOrigin } from '../protocol/Relay';
+import { visibleText } from './PermissionTarget';
 import { YUYU_CHINESE_NAME, YUYU_MARKET_PUBLISHER, YUYU_NAME } from '../yuyu/YuyuBrand';
 import {
   filterDiscoverItems,
@@ -169,6 +171,12 @@ export interface InspectedPluginNamedItem {
   path: string;
 }
 
+export interface InspectedServerTarget {
+  name: string;
+  command: boolean;
+  target: string;
+}
+
 /** Parsed `plugins.inspect` response (`PluginPlan`). */
 export interface InspectedPluginPlan {
   /** Complete wire contents, including fields the summary does not display. */
@@ -192,6 +200,8 @@ export interface InspectedPluginPlan {
   themes: InspectedPluginNamedItem[];
   templates: InspectedPluginNamedItem[];
   servers: string[];
+  serverTargets: InspectedServerTarget[];
+  incompleteServers: boolean;
   views: string[];
   mentions: string[];
   tools: string[];
@@ -1330,12 +1340,22 @@ export function parseInspectedPluginPlan(raw: Object | null | undefined): Inspec
   if (token.length === 0 || c === null) return null;
 
   const servers: string[] = [];
+  const serverTargets: InspectedServerTarget[] = [];
   const rawServers = arrOf(c['servers']);
   for (let i = 0; i < rawServers.length; i++) {
     const s = recOf(rawServers[i]);
     if (s === null) continue;
     const n = strOf(s['name']);
-    if (n.length > 0) servers.push(n);
+    if (n.length === 0) continue;
+    servers.push(n);
+    const runs = strOf(s['runs']);
+    if (runs.length === 0) continue;
+    if (s['type'] === 'stdio') {
+      serverTargets.push({ name: visibleText(n), command: true, target: visibleText(runs) });
+    } else if (s['type'] === 'streamable-http' || s['type'] === 'sse') {
+      const origin = parseHttpOrigin(runs);
+      if (origin !== null) serverTargets.push({ name: visibleText(n), command: false, target: origin.host });
+    }
   }
 
   const views: string[] = [];
@@ -1391,7 +1411,9 @@ export function parseInspectedPluginPlan(raw: Object | null | undefined): Inspec
     token,
     sourceKind,
     sourceValue: strOf(source?.[sourceKind === 'github' ? 'url' : 'id']),
-    consent: completeConsent(c),
+    serverTargets,
+    incompleteServers: serverTargets.length !== rawServers.length,
+    consent: serverTargets.length === rawServers.length ? completeConsent(c) : null,
     name: strOf(c['name']),
     title: strOf(c['title']) || strOf(c['name']),
     description: strOf(c['description']),
@@ -1592,7 +1614,7 @@ export function parsePublishPlan(raw: Object | null | undefined): ParsedPublishP
   const rawKind = strOf(itemRec?.['kind']);
   const rawVis = strOf(ask['visibility']).toLowerCase();
   const visibility: 'public' | 'private' | 'unlisted' =
-    rawVis === 'private' ? 'private' : (rawVis === 'unlisted' ? 'unlisted' : 'public');
+    rawVis === 'public' ? 'public' : (rawVis === 'unlisted' ? 'unlisted' : 'private');
   const pubRec = recOf(ask['publisher']);
 
   const addsGroups: MarketplaceAddsGroup[] = [];

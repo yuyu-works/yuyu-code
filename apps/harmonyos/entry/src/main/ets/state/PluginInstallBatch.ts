@@ -6,7 +6,7 @@ type RemoteSource = 'github' | 'kettu';
 
 interface PluginComputers {
   hosts: HostSummary[];
-  refreshHostPlugins(hostId: string): Promise<InstalledYuyuPlugin[]>;
+  refreshHostPlugins(hostId: string, requireFresh?: boolean): Promise<InstalledYuyuPlugin[]>;
   inspectPluginSource(hostId: string, kind: RemoteSource, value: string): Promise<InspectedPluginPlan | null>;
   installInspectedPlugin(hostId: string, token: string): Promise<void>;
   discardInspectedPlugin(hostId: string, token: string): Promise<void>;
@@ -20,7 +20,12 @@ export interface PluginTarget {
 }
 
 export function pendingTargets(targets: PluginTarget[]): boolean {
-  return targets[0]?.selected === true && targets.some((t: PluginTarget): boolean => t.selected && t.status !== 'done');
+  return targets[0]?.selected === true && targets.some((t: PluginTarget): boolean =>
+    t.selected && t.status !== 'done' && t.status !== 'unconfirmed');
+}
+
+export function needsInstallCheck(targets: PluginTarget[]): boolean {
+  return targets.some((t: PluginTarget): boolean => t.status === 'unconfirmed');
 }
 
 /** A single consent, scoped to the computer whose inspection the person saw. */
@@ -28,6 +33,7 @@ export class PluginInstallBatch {
   targets: PluginTarget[] = [];
   private primaryPlan: InspectedPluginPlan | null = null;
   private unused: string = '';
+  private previous: InstalledYuyuPlugin | undefined;
   private cancelled: boolean = false;
   private busy: boolean = false;
   private store: PluginComputers;
@@ -84,7 +90,7 @@ export class PluginInstallBatch {
   toggle(id: string): void {
     if (this.busy || this.cancelled || (id === this.primary && !this.primaryPlan?.replaces)) return;
     const target = this.targets.find((t: PluginTarget): boolean => t.id === id);
-    if (target && target.status !== 'done') target.selected = !target.selected;
+    if (target && target.status !== 'done' && target.status !== 'unconfirmed') target.selected = !target.selected;
   }
 
   private release(id: string, token: string): void {
@@ -102,11 +108,19 @@ export class PluginInstallBatch {
       this.primaryPlan.blocked || this.primaryPlan.token !== accepted.token ||
       this.primaryPlan.consent !== accepted.consent || this.primaryPlan.replaces !== accepted.replaces) return;
     this.busy = true;
-    const targets = this.targets.filter((t: PluginTarget): boolean => t.selected && t.status !== 'done');
+    // A status check is read-only. Even a confirmed absence needs a second, explicit retry.
+    const checking = needsInstallCheck(this.targets);
+    const targets = this.targets.filter((t: PluginTarget): boolean =>
+      checking ? t.status === 'unconfirmed' : t.selected && t.status !== 'done');
     try {
       await Promise.all(targets.map(async (target: PluginTarget): Promise<void> => {
         target.status = 'checking';
-        const result = await this.installOne(target, accepted);
+        let result = checking ? 'unconfirmed' : await this.installOne(target, accepted);
+        if (result === 'unconfirmed' && !this.cancelled) {
+          target.status = result;
+          changed();
+          result = await this.checkInstallation(target.id, accepted);
+        }
         if (!this.cancelled) {
           target.status = result;
           changed();
@@ -117,11 +131,32 @@ export class PluginInstallBatch {
     }
   }
 
+  private async checkInstallation(id: string, accepted: InspectedPluginPlan): Promise<string> {
+    if (!this.online(id)) return 'unconfirmed';
+    try {
+      const list = await this.store.refreshHostPlugins(id, true);
+      const replaced = id === this.primary ? accepted.replaces : null;
+      const plugin = list.find((p: InstalledYuyuPlugin): boolean => p.source.kind === this.kind &&
+        (this.kind === 'github' ? p.source.url : p.source.id) === this.value);
+      if (!plugin) {
+        return list.some((p: InstalledYuyuPlugin): boolean => p.id === replaced) ? 'unconfirmed' : 'failed';
+      }
+      if (accepted.version !== null && plugin.contents.version !== accepted.version) return 'unconfirmed';
+      // A replacement keeps its id and can even have the same version as the old copy.
+      if (replaced && (plugin.id !== replaced || (this.previous !== undefined &&
+        plugin.updatedAt <= this.previous.updatedAt && plugin.revision === this.previous.revision))) return 'unconfirmed';
+      return 'done';
+    } catch {
+      return 'unconfirmed';
+    }
+  }
+
   private async installOne(target: PluginTarget, accepted: InspectedPluginPlan): Promise<string> {
     const id = target.id;
     const primary = id === this.primary;
     let token = primary ? this.unused : '';
     if (primary) this.unused = '';
+    let submitted = false;
     try {
       if (!this.online(id)) return 'offline';
       if (!token) {
@@ -135,11 +170,21 @@ export class PluginInstallBatch {
         if (!accepted.consent || own.consent !== accepted.consent || !this.matches(own)) return 'changed';
       }
       if (this.cancelled || !target.selected || !this.online(id)) return 'offline';
+      if (primary && accepted.replaces) {
+        const list = await this.store.refreshHostPlugins(id, true);
+        this.previous = list.find((p: InstalledYuyuPlugin): boolean => p.id === accepted.replaces);
+        if (this.cancelled || !target.selected || !this.online(id)) return 'offline';
+      }
+      submitted = true;
       // The store refreshes this computer's plugins after a successful install.
       await this.store.installInspectedPlugin(id, token);
       token = '';
       return 'done';
     } catch (err) {
+      if (submitted && !(err instanceof HostCallError) && (!this.online(id) ||
+        (err instanceof Error && ['Request cancelled', 'Request timed out', 'host_restarted', 'offline'].includes(err.message)))) {
+        return 'unconfirmed';
+      }
       if (!this.online(id) || (err instanceof Error && err.message === 'offline')) return 'offline';
       return err instanceof HostCallError && err.code === 'forbidden' ? 'denied' : 'failed';
     } finally {

@@ -51,6 +51,11 @@ export interface MarketControls {
   installDenied: string;
   installFailed: string;
   installRetry: string;
+  installUnconfirmed: string;
+  installCheck: string;
+  serverRuns: string;
+  serverConnects: string;
+  incompleteServers: string;
 }
 
 const CONTROLS_EN: MarketControls = {
@@ -67,6 +72,11 @@ const CONTROLS_EN: MarketControls = {
   installDenied: "No permission to install",
   installFailed: "Couldn’t install the plugin",
   installRetry: "Check again and retry",
+  installUnconfirmed: "Installation not confirmed",
+  installCheck: "Check installation status",
+  serverRuns: "Runs",
+  serverConnects: "Connects to",
+  incompleteServers: "Some MCP commands or destinations are missing. Multiple computers can’t be selected.",
 };
 
 const CONTROLS_ZH: MarketControls = {
@@ -83,6 +93,11 @@ const CONTROLS_ZH: MarketControls = {
   installDenied: "没有安装权限",
   installFailed: "未能安装插件",
   installRetry: "重新检查并重试",
+  installUnconfirmed: "结果待确认",
+  installCheck: "检查安装结果",
+  serverRuns: "运行命令",
+  serverConnects: "连接主机",
+  incompleteServers: "部分 MCP 服务缺少命令或目标主机，不能同时安装到多台电脑。",
 };
 
 export function marketControls(language: string): MarketControls {
@@ -90,16 +105,19 @@ export function marketControls(language: string): MarketControls {
 }
 
 interface MarketNotices {
+  unconfirmed: string;
   description: string;
   failed: string;
 }
 
 export function marketNotices(language: string): MarketNotices {
   if (language.toLowerCase().startsWith('zh')) {
-    return { description: '选择通过这个渠道接收的通知。', failed: '未能保存通知选择，已恢复上次确认的设置。' };
+    return { description: '选择通过这个渠道接收的通知。', failed: '通知选择未保存，已显示电脑上的设置。',
+      unconfirmed: '暂时无法确认通知设置，请连接电脑后再试。' };
   }
   return { description: 'Choose which notifications this channel delivers.',
-    failed: 'Couldn’t save notification choices. Restored the last confirmed settings.' };
+    failed: 'Couldn’t save notification choices. Showing the settings on your computer.',
+    unconfirmed: 'Couldn’t confirm notification settings. Reconnect your computer and try again.' };
 }
 
 export function noticeKindTitle(kind: string, language: string): string {

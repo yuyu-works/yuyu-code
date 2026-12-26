@@ -402,3 +402,16 @@ test('platform permissions keep domain rules, stable risk order and conservative
     ['yuyu.future', 'high'], ['network:bad', 'high'],
   ]);
 });
+
+test('MCP review shows every command and destination without remote paths or query strings', () => {
+  const plan = parseInspectedPluginPlan({ token: 'review', contents: { name: 'files', servers: [
+    { name: 'files', type: 'stdio', runs: 'node server.js --arg\u202e' },
+    { name: 'docs', type: 'streamable-http', runs: 'https://Docs.example:8443/path?value=private' },
+    { name: 'stream', type: 'sse', runs: 'https://stream.example/feed' },
+  ] } });
+  assert.deepEqual(plan.serverTargets, [
+    { name: 'files', command: true, target: 'node server.js --arg[U+202E]' },
+    { name: 'docs', command: false, target: 'docs.example:8443' },
+    { name: 'stream', command: false, target: 'stream.example' },
+  ]);
+});
