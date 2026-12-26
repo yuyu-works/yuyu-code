@@ -404,7 +404,7 @@ export struct HostGeneralSettingsPage {
                     .backgroundColor((this.settings()?.general.defaultAgent ?? '').length === 0 ? this.palette.control : this.palette.card)
                     .border({ width: 0.5, color: this.palette.line }).borderRadius(16)
                     .onClick((): void => {
-                      this.save(this.store.updateHostSettingsPatch(this.hostId, { general: { defaultAgent: '' } }));
+                      this.save(this.store.updateHostSettingsPatch(this.hostId, { general: { defaultAgent: null } }));
                     });
                   ForEach(this.enabledAgents(), (agent: RichAgentStatus) => {
                     Button(agent.name)

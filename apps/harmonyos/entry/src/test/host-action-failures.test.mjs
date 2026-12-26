@@ -379,6 +379,18 @@ async function computerSettings() {
   return mac;
 }
 
+test('asking each time clears the default agent explicitly and other changes omit it', async () => {
+  const { page, settings, sent, store } = await computerSettings();
+  settings.general.defaultAgent = 'codex';
+  await page.load(false);
+  await press(page, parts.providersThemesStrings('en').askEachTimeLabel);
+  assert.deepEqual(sent.splice(0), [{ patch: { general: { defaultAgent: null } } }]);
+  assert.equal(settings.general.defaultAgent, null);
+  assert.equal(page.settings().general.defaultAgent, '');
+  await store.updateHostSettingsPatch('h1', { general: { promptSuggestions: true } });
+  assert.deepEqual(sent, [{ patch: { general: { promptSuggestions: true } } }]);
+});
+
 test('computer paths read the host fields, save only edits and clear with null', async () => {
   const { page, sent, settings } = await computerSettings();
   assert.deepEqual([page.shellPathDraft, page.worktreeDirDraft], ['/bin/zsh', '/trees']);

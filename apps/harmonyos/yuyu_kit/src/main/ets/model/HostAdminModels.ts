@@ -388,7 +388,7 @@ export interface HostSettingsGeneralPatch {
   locale?: string;
   theme?: string;
   themeId?: string;
-  defaultAgent?: string;
+  defaultAgent?: string | null;
   sessionSort?: string;
   showAgentInList?: boolean;
   lightModel?: HostLightModelConfig | null;
