@@ -29,6 +29,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -853,6 +854,16 @@ internal fun BotMemoryProposalCard(
                     modifier = Modifier.weight(1f),
                 )
             }
+            val target = proposal.targetTitle
+            if (!target.isNullOrBlank() && (proposal.action == "update" || proposal.action == "forget")) {
+                val title = "“${visibleRequestText(target)}”"
+                Text(
+                    text = if (proposal.action == "update") YuyuStrings.tf("Change %@ in Bot memory", title)
+                           else YuyuStrings.tf("Forget %@ from Bot memory", title),
+                    style = YuyuType.facts,
+                    color = colors.ink,
+                )
+            }
             Text(
                 text = visibleRequestText(proposal.title).ifBlank { YuyuStrings.t("Memory proposal") },
                 style = YuyuType.rowTitle.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
@@ -875,8 +886,10 @@ internal fun BotMemoryProposalCard(
                 )
             } else {
                 val folds = remember(proposal) { RequestFolds() }
-                RequestFoldsScope(folds) {
-                    ExpandableRequestText(text = body, maxLines = 4, style = YuyuType.facts, color = colors.ink)
+                key(proposal) {
+                    RequestFoldsScope(folds) {
+                        ExpandableRequestText(text = body, maxLines = 4, style = YuyuType.facts, color = colors.ink)
+                    }
                 }
                 if (folds.any) {
                     val lines = body.lineSequence().count()

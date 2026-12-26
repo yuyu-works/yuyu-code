@@ -10,7 +10,9 @@ import Testing
       [
         {"sessionId":"s","entryId":"one","action":"update","targetTitle":"Original","digest":"v1","body":"first\nsecond"},
         {"sessionId":"s","entryId":"two","body":"first","bodyIncomplete":true},
-        {"sessionId":"s","entryId":"old"}
+        {"sessionId":"s","entryId":"old"},
+        {"sessionId":"s","entryId":"legacy","body":"Old"},
+        {"sessionId":"s","entryId":"unknown","action":"update","body":"Partial","digest":"v2"}
       ]
       """#.utf8)
     let proposals = try JSONDecoder().decode([BotMemoryProposal].self, from: data)
@@ -22,6 +24,6 @@ import Testing
     #expect(rows[0]["action"] as? String == "update")
     #expect(rows[0]["digest"] as? String == "v1")
     #expect(rows[2]["body"] == nil)
-    #expect(proposals.map(\.reviewBody) == ["first\nsecond", nil, nil])
+    #expect(proposals.map(\.reviewBody) == ["first\nsecond", nil, nil, nil, nil])
   }
 }

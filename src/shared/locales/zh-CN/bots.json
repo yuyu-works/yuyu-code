@@ -407,6 +407,8 @@
     "savedGroup": "记住的",
     "matchCount_other": "找到 {{count}} 条匹配",
     "proposal": "{{from}}想让 {{name}} 记住：「{{title}}」",
+    "updateTarget": "更新「{{title}}」",
+    "forgetTarget": "忘记「{{title}}」",
     "showProposalBody": "展开全文（共 {{count}} 个字符）",
     "proposalNote": "外部来的记忆，要你点头才写入",
     "proposalFromNote": "来自{{from}}，外部来的记忆要你点头才写入。",

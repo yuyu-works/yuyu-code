@@ -196,6 +196,14 @@ struct BotMemoryView: View {
         BotWaitCard {
           BotRowTile(raised: true) { source(sessionId: proposal.sessionId, agentId: nil, size: 18) }
         } content: {
+          if let title = proposal.targetTitle, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let target = "“\(VisibleText.marked(title))”"
+            if proposal.action == "update" {
+              Text("Change \(target) in Bot memory")
+            } else if proposal.action == "forget" {
+              Text("Forget \(target) from Bot memory")
+            }
+          }
           Text(verbatim: VisibleText.marked(proposal.title))
             .font(Typography.scaled(15.5, .semibold, relativeTo: .body))
             .foregroundStyle(Palette.ink)

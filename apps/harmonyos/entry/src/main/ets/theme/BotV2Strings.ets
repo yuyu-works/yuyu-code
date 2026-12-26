@@ -242,6 +242,8 @@ export interface BotV2Strings {
   editMemory: string;
   searchMemory: string;
   waitingForYou: string;
+  updateTarget: string;
+  forgetTarget: string;
   rememberAction: string;
   skipAction: string;
   externalProposalFooter: string;
@@ -1040,6 +1042,8 @@ const EN_BOT_V2: BotV2Strings = {
   editMemory: 'Edit memory',
   searchMemory: 'Search memory',
   waitingForYou: 'Waiting for you',
+  updateTarget: 'Update “{title}”',
+  forgetTarget: 'Forget “{title}”',
   rememberAction: 'Remember',
   skipAction: 'Skip',
   externalProposalFooter: 'Proposed by external channel or group chats. Nothing enters {name}’s memory until you approve.',
@@ -1825,6 +1829,8 @@ const ZH_BOT_V2: BotV2Strings = {
   editMemory: '编辑记忆',
   searchMemory: '搜索记忆',
   waitingForYou: '等你处理',
+  updateTarget: '更新「{title}」',
+  forgetTarget: '忘记「{title}」',
   rememberAction: '记住',
   skipAction: '跳过',
   externalProposalFooter: '来自外部渠道或群聊的提议，仅在你同意后才会写入 {name} 的记忆。',

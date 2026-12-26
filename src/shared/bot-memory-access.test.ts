@@ -453,13 +453,22 @@ describe('bot-memory-access (#6843)', () => {
       const answer = vi.fn(async () => {})
       const folds = { interceptAllow: vi.fn((allows: boolean) => allows) }
       const remember = { decision: 'remember', folds } as const
-      for (const proposal of [{}, { body: '  ' }, { body: 'part', bodyIncomplete: true }]) {
+      const complete = { action: 'remember' as const, digest: 'version' }
+      for (const proposal of [
+        {},
+        { body: 'old' },
+        { body: 'old', action: 'remember' as const },
+        { body: 'no target', action: 'update' as const, digest: 'version' },
+        { body: 'no draft', action: 'forget' as const, digest: 'version', targetTitle: 'Original' },
+        { ...complete, body: '  ' },
+        { ...complete, body: 'part', bodyIncomplete: true },
+      ]) {
         await guardBotMemoryMutation(access, answer, { proposal, ...remember })
       }
       expect(answer).not.toHaveBeenCalled()
       expect(folds.interceptAllow).not.toHaveBeenCalled()
 
-      const proposal = { body: 'one\ntwo' }
+      const proposal = { ...complete, body: 'one\ntwo' }
       await guardBotMemoryMutation(access, answer, { proposal, ...remember })
       expect(folds.interceptAllow).toHaveBeenCalledWith(true)
       expect(answer).not.toHaveBeenCalled()

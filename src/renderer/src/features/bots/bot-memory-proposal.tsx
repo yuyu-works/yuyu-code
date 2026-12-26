@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react'
 import { BubbleChatIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { botProposalBody } from '@shared/bot-memory-draft'
+import { reviewableBotMemoryBody } from '@shared/bot-memory-access'
 import { botChatOfSession, type BotMemoryProposal, type BotView } from '@shared/bots'
 import { markHidden } from '@shared/hidden-text'
 import { Button } from '@renderer/components/ui/button'
@@ -46,7 +46,8 @@ export function MemoryProposalCard(props: Props) {
 function ProposalContent({ bot, home, proposal, from, busy, canWrite, canSkip, decide }: Props) {
   const { t } = useTranslation(['bots', 'session', 'common'])
   const { sessionId, entryId, description } = proposal
-  const { body } = botProposalBody(proposal.body, proposal.bodyIncomplete)
+  const body = reviewableBotMemoryBody(proposal)
+  const target = proposal.targetTitle?.trim() ? markHidden(proposal.targetTitle) : null
   const folds = useNewRequestFolds()
   const text = useRef<HTMLDivElement>(null)
   const [expanded, setExpanded] = useState(false)
@@ -79,6 +80,13 @@ function ProposalContent({ bot, home, proposal, from, busy, canWrite, canSkip, d
         <Glyph icon={BubbleChatIcon} size={15} />
       </span>
       <div className="kbp-it__main">
+        {target && (proposal.action === 'update' || proposal.action === 'forget') && (
+          <span className="kbp-it__d">
+            {t(proposal.action === 'update' ? 'memory.updateTarget' : 'memory.forgetTarget', {
+              title: target,
+            })}
+          </span>
+        )}
         <span className="kbp-it__t" style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
           {markHidden(proposal.title)}
         </span>

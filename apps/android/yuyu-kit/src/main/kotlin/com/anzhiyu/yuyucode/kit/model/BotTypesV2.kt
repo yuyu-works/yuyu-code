@@ -1703,7 +1703,11 @@ data class BotMemoryProposal(
     val digest: String? = null,
 ) {
     val id: String get() = "$sessionId:$entryId"
-    val reviewBody: String? get() = body?.takeIf { !bodyIncomplete && it.isNotBlank() }
+    val reviewBody: String?
+        get() = body?.takeIf {
+            !bodyIncomplete && it.isNotBlank() && !digest.isNullOrBlank() &&
+                (action == "remember" || (action == "update" && !targetTitle.isNullOrBlank()))
+        }
 }
 
 /** Archive returned by `bots.export` containing Bot config, ROLE.md, chats, memory, and space. */

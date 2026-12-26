@@ -152,6 +152,18 @@ export function resolveBotMemoryAccess(input: ResolveBotMemoryAccessInput): BotM
   }
 }
 
+type ReviewProposal = Pick<
+  BotMemoryProposal,
+  'action' | 'digest' | 'targetTitle' | 'body' | 'bodyIncomplete'
+>
+
+export function reviewableBotMemoryBody(proposal: ReviewProposal): string | undefined {
+  const { action, digest, targetTitle, body, bodyIncomplete } = proposal
+  if (!digest?.trim() || !(action === 'remember' || (action === 'update' && targetTitle?.trim())))
+    return
+  return botProposalBody(body, bodyIncomplete).body
+}
+
 export type BotMemoryGuardedResult<T = undefined> =
   | { executed: true; hostId: string | null; value: T }
   | { executed: false; hostId: string | null; reason: BotMemoryBlockReason | 'review_required' }
@@ -184,7 +196,7 @@ export async function guardBotMemoryMutation<T>(
   access: BotMemoryAccess,
   run: (hostId: string | null) => Promise<T>,
   review?: {
-    proposal: Pick<BotMemoryProposal, 'body' | 'bodyIncomplete'>
+    proposal: ReviewProposal
     decision: 'remember' | 'skip'
     folds: { interceptAllow(allows: boolean): boolean }
   },
@@ -198,10 +210,7 @@ export async function guardBotMemoryMutation<T>(
   }
   if (review) {
     const { proposal, decision, folds } = review
-    if (
-      !botProposalBody(proposal.body, proposal.bodyIncomplete).body ||
-      folds.interceptAllow(decision === 'remember')
-    ) {
+    if (!reviewableBotMemoryBody(proposal) || folds.interceptAllow(decision === 'remember')) {
       return { executed: false, hostId: access.homeHostId, reason: 'review_required' }
     }
   }

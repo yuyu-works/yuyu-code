@@ -84,4 +84,24 @@ describe('reviewing Bot memories from a paired device', { timeout: 45000 }, () =
     await answer(entryId, next.digest)
     expect((await host.memory.list(scope))[0].body).toBe('Tuesday')
   })
+
+  it('keeps the owner edit when the reviewed update is stale', async () => {
+    const { host, scope, propose, answer, list } = await setup()
+    const { entry } = await host.memory.save(
+      scope,
+      null,
+      { ...draft('Wednesday'), title: 'Original' },
+      owner,
+    )
+    const old = await propose('update', entry.id)
+    await host.memory.save(scope, entry.id, { ...draft('Saturday'), title: 'Revised' }, owner)
+    await expect(answer(old.entryId, old.digest)).rejects.toMatchObject({ code: 'invalid_params' })
+    expect((await host.memory.get(scope, entry.id))?.body).toBe('Saturday')
+    expect(old.targetTitle).toBe('Original')
+    const [next] = await list()
+    expect(next.targetTitle).toBe('Revised')
+    expect(next.digest).not.toBe(old.digest)
+    await answer(next.entryId, next.digest)
+    expect((await host.memory.get(scope, entry.id))?.body).toBe('Friday')
+  })
 })

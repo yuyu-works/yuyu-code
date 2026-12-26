@@ -811,14 +811,16 @@ test('Item 10 & 18 (memory): Bot memory views open original request instead of o
   assert.doesNotMatch(textOn(view), /Memory body line 12/);
   await press(view, 'Don’t');
   assert.deepEqual(answers, [['h', 'b', 's', 'e', false, 'v1']]);
-  current = { ...proposal, body: 'Short' };
+  current = { ...proposal, action: 'update', targetTitle: 'Original', body: 'Short' };
+  assert.match(textOn(view), /Original/);
   await press(view, 'Remember');
   assert.deepEqual(answers[1], ['h', 'b', 's', 'e', true, 'v1']);
-  for (current of [proposal, { ...proposal, body: 'Partial', bodyIncomplete: true }]) {
+  for (current of [proposal, { ...proposal, body: 'Partial', bodyIncomplete: true },
+    { ...proposal, body: 'Legacy', digest: undefined }, { ...proposal, action: 'update', body: 'Unknown' }]) {
     assert.ok(!controls(view).some(c => ['Remember', 'Don’t'].includes(c.label)));
     await press(view, 'Open session');
   }
-  assert.deepEqual(opened, [['h/s', 'e'], ['h/s', 'e']]);
+  assert.deepEqual(opened, Array(4).fill(['h/s', 'e']));
   view.aboutToDisappear();
 
   const botAvSrc = readFileSync(new URL('../../../entry/src/main/ets/components/BotAVComponents.ets', import.meta.url), 'utf8');

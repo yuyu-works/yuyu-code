@@ -1887,7 +1887,11 @@ public struct BotMemoryProposal: Codable, Hashable, Sendable, Identifiable {
   public var id: String { "\(sessionId):\(entryId)" }
 
   public var reviewBody: String? {
-    guard bodyIncomplete != true, let body, !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+    let hasTarget = targetTitle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+    guard action == "remember" || (action == "update" && hasTarget),
+      digest?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false,
+      bodyIncomplete != true, let body, !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    else {
       return nil
     }
     return body

@@ -482,11 +482,12 @@ export struct BotMemoryView {
 
   private proposalKey(prop: BotMemoryProposal): string {
     return JSON.stringify([this.hostId, this.bot.id, prop.sessionId, prop.entryId, prop.title,
-      prop.description, prop.body ?? '', String(prop.bodyIncomplete), String(prop.createdAt)]);
+      prop.action ?? '', prop.targetTitle ?? '', prop.digest ?? '', prop.description, prop.body ?? '', String(prop.bodyIncomplete), String(prop.createdAt)]);
   }
 
   private hasBody(prop: BotMemoryProposal): boolean {
-    return !prop.bodyIncomplete && (prop.body ?? '').trim().length > 0;
+    const known = prop.action === 'remember' || (prop.action === 'update' && (prop.targetTitle ?? '').trim().length > 0);
+    return known && (prop.digest ?? '').trim().length > 0 && !prop.bodyIncomplete && (prop.body ?? '').trim().length > 0;
   }
 
   private openBody(prop: BotMemoryProposal, open: boolean): void {
@@ -1007,6 +1008,14 @@ export struct BotMemoryView {
                     .fontColor(this.palette.ink3);
                 }
                 .width('100%');
+
+                if ((prop.action === 'update' || prop.action === 'forget') && (prop.targetTitle ?? '').trim().length > 0) {
+                  Text((prop.action === 'update' ? botV2Strings(this.lang).updateTarget : botV2Strings(this.lang).forgetTarget)
+                    .split('{title}').join(visibleText(prop.targetTitle ?? '')))
+                    .fontSize(scaledFont(13, this.store.textSizeIndex))
+                    .fontColor(this.palette.ink)
+                    .width('100%');
+                }
 
                 if (prop.description.length > 0) {
                   Text(visibleText(prop.description))

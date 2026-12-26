@@ -678,6 +678,7 @@ export function BotMemorySection({
                     proposal.sessionId,
                     proposal.entryId,
                     proposal.body,
+                    proposal.digest,
                   ])}
                   bot={bot}
                   home={home}
