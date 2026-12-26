@@ -769,6 +769,7 @@ import { afterFailure, cannotCheck, confirmSend, mayHaveArrived, nextSend, SendO
 import type { PendingSend } from './PendingSend';
 import type { OptimisticReceipt, SentMark } from './OptimisticSend';
 import { SessionSendCoordinator } from './SessionSendCoordinator';
+import { queuedForLaterText } from '../yuyu/YuyuSessionText';
 import type { PendingSendStatus, RawSessionThreadState, SendRequestInput, SessionSendAdapter } from './SessionSendCoordinator';
 import { deliverOverviewDecisionNote } from './OverviewDecisionNote';
 import type { OverviewDecisionNoteResult, PermissionResolveResult } from './OverviewDecisionNote';
@@ -8709,6 +8710,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       persistDraft: (sessionId: string): Promise<boolean> => this.persistDraft(sessionId),
       clearIssue: (sessionId: string): void => this.clearIssue(sessionId),
       setIssue: (sessionId: string, code: string): void => this.issue(sessionId, code),
+      onStillQueued: (): void => this.showToast(queuedForLaterText(this.effectiveAppLanguage())),
       onSummaryFailure: (): void => this.showToast(this.effectiveAppLanguage() === 'zh-CN'
         ? '未能确认总结结果，正在继续发送消息。' : 'Could not confirm the summary. Sending the message anyway.'),
       putBackDraft: (
