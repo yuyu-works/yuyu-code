@@ -67,7 +67,7 @@ struct YuyuCodeApp: App {
             .toggleStyle(.soft)
             .progressViewStyle(.dots)
             .tint(Palette.control)
-            .foregroundStyle(Palette.ink, Palette.ink2, Palette.ink3)
+            .modifier(RootTextStyle())
             .onAppear { themeStore.syncWindowScenes() }
         } else if CardGallery.isOn {
           CardGallery()
@@ -97,7 +97,7 @@ struct YuyuCodeApp: App {
       .progressViewStyle(.dots)
       .tint(Palette.control)
       // `.primary`, `.secondary` and `.tertiary` resolve to the kit's three text levels.
-      .foregroundStyle(Palette.ink, Palette.ink2, Palette.ink3)
+      .modifier(RootTextStyle())
       .id(drawnTextSize)
       .onAppear {
         TextSizeChoice.apply(textSize)
@@ -115,6 +115,21 @@ struct YuyuCodeApp: App {
           await themeStore.refresh(from: host)
         }
       }
+  }
+}
+
+/// A tinted iOS 26 toolbar can resolve a dynamic primary foreground with light traits even
+/// in a dark sheet. Give it the current window's ink, keeping the other text levels intact.
+private struct RootTextStyle: ViewModifier {
+  @Environment(\.colorScheme) private var scheme
+
+  func body(content: Content) -> some View {
+    let style: UIUserInterfaceStyle = scheme == .dark ? .dark : .light
+    // Preserve the theme generation and protected-surface traits of each descendant.
+    let ink = UIColor { traits in
+      UIColor(Palette.ink).resolvedColor(with: traits.modifyingTraits { $0.userInterfaceStyle = style })
+    }
+    return content.foregroundStyle(Color(uiColor: ink), Palette.ink2, Palette.ink3)
   }
 }
 

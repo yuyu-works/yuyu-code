@@ -107,9 +107,10 @@ function phone() {
     };
     const Page = part('pages/Index.ets', '  private qualifyDeepLinkSessionId', '  private stepAdjacentSession', {
       ...kit, ...answers, notificationController: controller, notificationPermissionOption, securityLock: fakeLock,
+      shareOwner: () => '',
     });
     const page = Object.assign(new Page(), {
-      store, security: { locked: false }, pendingDeepLink: '', pendingNotificationAction: '',
+      store, security: { locked: false }, pendingDeepLink: '', pendingNotificationAction: '', inboxOwner: '',
       strings: () => ({ language: 'en' }), nextRouteId: () => 1, pushRoute: (route) => done.push(['page', route.kind]),
       openSessionWithExternalPlan: (id, entry) => done.push(['open', id, entry]),
     });

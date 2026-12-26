@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
+import { HostCallError, isUnsentHostRequest } from '../../../entry/src/main/ets/state/HostSessions.ts';
+import { devicePreviewText } from '../../../entry/src/main/ets/yuyu/YuyuDeviceText.ts';
 
 import {
   Vt100Emulator,
@@ -705,9 +707,8 @@ async function devicePage(t, options = {}) {
   const { load } = await import('./ets-page.mjs');
   const { parseMobileDeviceWireEvent } = await import('../../../entry/src/main/ets/state/MobileDeviceProtocol.ts');
   const { mediaBytesToDataUrl } = await import('../../../entry/src/main/ets/state/MediaProtocol.ts');
-  const { HostCallError } = await import('../../../entry/src/main/ets/state/HostSessions.ts');
   const calls = [];
-  const device = { id: 'sim', state: 'booted', kind: 'simulator', sessionId: 's', problems: [] };
+  const device = { id: 'sim', state: 'booted', kind: 'simulator', sessionId: 's', problems: [], input: true };
   let online = true;
   const store = {
     desktopReachable: () => online, isHostConnected: () => online, hostById: () => ({}),
@@ -726,11 +727,15 @@ async function devicePage(t, options = {}) {
       if (options.noShot) throw new HostCallError('unknown_method', 'unknown_method');
       return options.shot ? options.shot() : 'AA==';
     },
-    deviceSendInput: async (...args) => { calls.push(['input', ...args]); },
+    showToast: message => calls.push(['toast', message]),
+    deviceSendInput: async (...args) => {
+      calls.push(['input', ...args]);
+      if (options.send) await options.send();
+    },
     deviceAck: async (...args) => { calls.push(['ack', ...args]); },
   };
   const { DeviceViewerPage } = load('pages/DeviceViewerPage.ets', {
-    ...kit, ...load('theme/TerminalDevicesStrings.ets'), HostCallError, parseMobileDeviceWireEvent,
+    ...kit, ...load('theme/TerminalDevicesStrings.ets'), HostCallError, isUnsentHostRequest, parseMobileDeviceWireEvent,
     ...await import('../../../entry/src/main/ets/yuyu/YuyuDeviceText.ts'),
     mediaBytesToDataUrl, emptySecuritySnapshot: () => ({ locked: false }),
     systemDateTime: { getUptime: Date.now, TimeType: {} },
@@ -885,4 +890,187 @@ test('a missing key after reconfiguration recovers once without opening the devi
   await tick(1);
   assert.equal(calls.filter(([key]) => key === 'watch').length, 2);
   assert.equal(calls.filter(([key]) => key === 'unwatch').length, 1);
+});
+
+test('pending and stopped previews keep device text until a working preview sends it', async t => {
+  let resolve;
+  const pending = new Promise(r => { resolve = r; });
+  const { calls, page, event, tick } = await devicePage(t, { pending });
+  const keyboard = () => page.moreMenu().find(item => item.value === page.copy().typeOnDevice);
+  page.textDraft = 'keep me';
+  page.sendText();
+  assert.equal(page.textDraft, 'keep me');
+  assert.equal(calls.at(-1)[0], 'toast');
+  assert.equal(keyboard(), undefined);
+  resolve(portrait);
+  await tick(0);
+  const oldMenu = keyboard();
+  assert.ok(oldMenu);
+  event('device.stream', { state: 'stopped' });
+  assert.equal(keyboard(), undefined);
+  oldMenu.action();
+  assert.equal(page.keyboardOpen, false);
+  page.sendText();
+  assert.equal(page.textDraft, 'keep me');
+  assert.equal(calls.filter(c => c[0] === 'input').length, 0);
+  await page.startStream();
+  page.sendText();
+  await tick(0);
+  assert.equal(calls.find(c => c[0] === 'input').at(-1).text, 'keep me');
+  assert.equal(page.textDraft, '');
+});
+
+test('device input keeps unsent chunks and never clears a newer draft', async t => {
+  let count = 0;
+  const { page, tick } = await devicePage(t, { send: async () => {
+    if (++count === 2) throw new HostCallError('restricted', 'Input refused');
+  } });
+  page.textDraft = 'x'.repeat(4096) + 'tail';
+  page.sendText();
+  await tick(0);
+  assert.equal(page.textDraft, 'tail');
+  await page.startStream();
+  page.sendText();
+  page.textDraft = 'later';
+  await tick(0);
+  assert.equal(page.textDraft, 'later');
+  page.hostId = 'other';
+  page.onHostChanged();
+  assert.equal(page.textDraft, '');
+});
+
+test('text typed while an input is pending is the only text sent next', async t => {
+  const ack = Promise.withResolvers();
+  const { page, calls, tick } = await devicePage(t, { send: () => ack.promise });
+  page.textDraft = 'first';
+  page.sendText();
+  assert.equal(page.textDraft, '');
+  page.textDraft += 'next';
+  page.sendText();
+  ack.resolve();
+  await tick(0);
+  assert.equal(page.textDraft, 'next');
+  page.sendText();
+  await tick(0);
+  assert.deepEqual(calls.filter(c => c[0] === 'input').map(c => c.at(-1).text), ['first', 'next']);
+  assert.equal(page.textDraft, '');
+});
+
+test('failed device text restores only the unconfirmed suffix before later edits', async t => {
+  const ack = Promise.withResolvers();
+  let n = 0;
+  const { page, calls, tick } = await devicePage(t, { send: async () => {
+    if (++n === 2) await ack.promise;
+  } });
+  const rest = 'b'.repeat(4096) + 'last';
+  page.textDraft = 'a'.repeat(4096) + rest;
+  page.sendText();
+  await tick(0);
+  page.textDraft = 'next';
+  ack.reject(new HostCallError('restricted', 'Input refused'));
+  await tick(0);
+  assert.equal(page.textDraft, rest + 'next');
+  assert.equal(calls.filter(c => c[0] === 'input').length, 2);
+  await page.startStream();
+  assert.equal(page.textDraft, rest + 'next');
+});
+
+test('a late device success leaves only unsent chunks and newer typing after a pause', async t => {
+  const ack = Promise.withResolvers();
+  const { page, calls, tick } = await devicePage(t, { send: () => ack.promise });
+  const first = 'a'.repeat(4096);
+  page.textDraft = first + 'tail';
+  page.sendText();
+  page.textDraft = 'later';
+  page.foreground = false;
+  page.syncVisibility();
+  assert.equal(page.textDraft, 'taillater');
+  page.foreground = true;
+  page.syncVisibility();
+  await tick(0);
+  page.sendText();
+  assert.equal(calls.filter(c => c[0] === 'input').length, 1);
+  ack.resolve();
+  await tick(0);
+  assert.equal(page.textDraft, 'taillater');
+  page.sendText();
+  await tick(0);
+  assert.deepEqual(calls.filter(c => c[0] === 'input').map(c => c.at(-1).text), [first, 'taillater']);
+});
+
+test('a late device refusal restores the rejected chunk once without stopping the new stream', async t => {
+  const ack = Promise.withResolvers();
+  const { page, tick, online } = await devicePage(t, { send: () => ack.promise });
+  page.textDraft = 'first';
+  page.sendText();
+  online(false);
+  assert.equal(page.textDraft, '');
+  online(true);
+  await tick(0);
+  page.textDraft = 'second';
+  ack.reject(new HostCallError('restricted', 'Input refused'));
+  await tick(0);
+  assert.equal(page.textDraft, 'firstsecond');
+  assert.equal(page.canType(), true);
+});
+
+for (const paused of [true, false]) {
+  test('an uncertain device reply asks the user to check before typing again, paused=' + paused, async t => {
+    const ack = Promise.withResolvers();
+    const { page, calls, tick } = await devicePage(t, { send: () => ack.promise });
+    page.language = paused ? 'zh-CN' : 'en';
+    page.textDraft = 'first';
+    page.sendText();
+    page.textDraft = 'later';
+    if (paused) {
+      page.foreground = false;
+      page.syncVisibility();
+    }
+    ack.reject(new Error('host_restarted'));
+    await tick(0);
+    assert.equal(page.textDraft, 'later');
+    if (paused) {
+      assert.equal(calls.some(c => c[0] === 'toast'), false);
+      page.foreground = true;
+      page.syncVisibility();
+      await tick(0);
+    }
+    page.syncVisibility();
+    const notice = devicePreviewText(page.language).textUnconfirmed;
+    assert.ok(notice);
+    assert.deepEqual(calls.filter(c => c[0] === 'toast'), [['toast', notice]]);
+  });
+}
+
+test('a late text refusal belongs to the original preview even after switching back', async t => {
+  const ack = Promise.withResolvers();
+  const { page, tick } = await devicePage(t, { send: () => ack.promise });
+  page.textDraft = 'original';
+  page.sendText();
+  page.hostId = 'other';
+  page.onHostChanged();
+  assert.equal(page.textDraft, '');
+  page.hostId = 'h';
+  page.onHostChanged();
+  await tick(0);
+  page.textDraft = 'new draft';
+  ack.reject(new HostCallError('restricted', 'Input refused'));
+  await tick(0);
+  assert.equal(page.textDraft, 'new draft');
+});
+
+test('losing input while typing returns the queued text once and preserves the end of a touch', async t => {
+  const ack = Promise.withResolvers();
+  const { page, calls, tick } = await devicePage(t, { send: () => ack.promise });
+  const rest = 'b'.repeat(4096) + 'tail';
+  page.textDraft = 'a'.repeat(4096) + rest;
+  page.sendText();
+  page.inputQueue.enqueue({ type: 'touch', phase: 'end', x: 0.5, y: 0.5, finger: 0 });
+  page.textDraft = 'more';
+  page.device.input = false;
+  ack.resolve();
+  await tick(0);
+  assert.equal(page.textDraft, rest + 'more');
+  assert.equal(calls.filter(c => c[0] === 'toast').length, 1);
+  assert.deepEqual(calls.filter(c => c[0] === 'input').map(c => c.at(-1).type), ['text', 'touch']);
 });

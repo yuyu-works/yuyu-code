@@ -4,6 +4,7 @@
 
 import { createPrivateKey, sign } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
+import { readFile, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -185,6 +186,44 @@ async function regions(options: {
 }
 
 describe('the remote host’s relay regions', () => {
+  it('persists device rests separately, tolerating corrupt and future files', async () => {
+    let now = Date.now()
+    const t = await regions({
+      features: [],
+      relayToken: 'relay-token',
+      device: true,
+      now: () => now,
+    })
+    const hk = 'https://hk-1.relay.kettu.sh'
+    const sh = 'https://sh-1.relay.kettu.sh'
+    const urls = [MAIN, hk, sh].map((url) => ({ url }))
+    const available = (device: typeof t.regions) => device.available(urls, null).map((r) => r.url)
+    const { options } = t.regions
+    const file = path.join(options.userDataPath, 'remote', 'relay-rest.json')
+    expect(available(t.regions)).toContain(hk)
+    t.regions.dialed(hk, 'answered')
+    t.regions.dialed(hk, 'unreachable')
+    t.regions.dialed(hk, 'joined')
+    t.regions.failed(hk)
+    expect(available(t.regions)).toContain(hk)
+    t.regions.failed(hk)
+    expect(available(t.regions)).toEqual([MAIN, sh])
+    await t.regions.stop()
+    now += 16 * 60_000
+    const saved = await readFile(file, 'utf8')
+    const reopened = await RemoteRegions.load(options)
+    expect(available(reopened)).toEqual([MAIN, sh])
+    expect(reopened.isCoolingDown(hk)).toBe(false)
+    await reopened.stop()
+
+    for (const contents of ['{', saved.replace('"version":1', '"version":2')]) {
+      await writeFile(file, contents)
+      const fresh = await RemoteRegions.load(options)
+      expect(available(fresh)).toContain(hk)
+      await fresh.stop()
+    }
+  })
+
   it('signs in by the region rules once it holds a relay token and the signed list', async () => {
     // 固定时钟，避免模拟瞬时 ping 跨越真实毫秒边界导致等权区域 RTT 排序抖动。
     const now = Date.now()

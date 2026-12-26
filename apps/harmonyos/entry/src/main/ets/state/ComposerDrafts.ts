@@ -41,11 +41,32 @@ export interface DraftOptions {
   summarize?: boolean;
 }
 
+export interface DraftShare {
+  id: string;
+  fileIds: string[];
+}
+
+export interface SharedSessionSend {
+  hostId: string;
+  projectPath: string;
+  // Older drafts can have a warning without a request ID.
+  message?: string;
+  requestId?: string;
+}
+
 export interface SessionDraft {
+  /** A write may succeed even when its flush fails. Match retries by inbox item. */
+  importedShares?: DraftShare[];
   text: string;
   held: HeldMessage[];
   attachments?: AttachmentRecord[];
   attachmentHost?: string;
+  /** Index in the private share, even after a tile is removed. Empty entries stay removed on a move. */
+  sharedFileIds?: string[];
+  /** Still in the draft, but the host no longer holds these attachments. */
+  expiredFileIds?: string[];
+  /** Unanswered starts for this inbox item, including destinations the user left. */
+  shareSends?: SharedSessionSend[];
   refs?: ContentRefItem[];
   options?: DraftOptions;
   /** The send of what is in the box, when no answer came to it. Dropped once the box is empty. */
@@ -81,7 +102,7 @@ export function withRefs(current: ContentRefItem[], added: ContentRefItem[]): Co
 
 /** Options alone are not a draft: nothing was written that could be lost. */
 export function draftHasContent(draft: SessionDraft): boolean {
-  return !boxIsEmpty(draft) || draft.held.length > 0 || (draft.outgoing?.length ?? 0) > 0 || draft.switchTo !== undefined;
+  return draft.sharedFileIds !== undefined || !boxIsEmpty(draft) || draft.held.length > 0 || (draft.outgoing?.length ?? 0) > 0 || draft.switchTo !== undefined;
 }
 
 export function boxIsEmpty(draft: SessionDraft): boolean {
@@ -189,11 +210,59 @@ function savedOptions(value: unknown): DraftOptions | undefined {
   return options;
 }
 
+// Upload IDs change when returning to a computer. Original files keep their position in the share,
+// while files added in the editor are identified by the computer's own attachment ID.
+export function sharedMessage(text: string, ids: string[], originals: string[]): string {
+  return JSON.stringify([text.trim(), ids.map((id: string): number | string => {
+    const index = originals.indexOf(id);
+    return index >= 0 ? index : id;
+  })]);
+}
+
+interface StoredDraft extends SessionDraft {
+  shareUnconfirmed?: boolean;
+  shareSend?: PendingSend;
+}
+
+function savedShareSends(draft: StoredDraft): SharedSessionSend[] | undefined {
+  if (Array.isArray(draft.shareSends)) {
+    return draft.shareSends.filter((row: SharedSessionSend): boolean => isObject(row) &&
+      !!savedString(row.hostId) && !!savedString(row.projectPath) &&
+      ((row.message === undefined && row.requestId === undefined) || (!!savedString(row.message) && !!savedString(row.requestId))));
+  }
+  if (draft.shareUnconfirmed !== true) return undefined;
+  const send = savedSend(draft.shareSend);
+  const hostId = send?.scope ?? savedString(draft.attachmentHost);
+  const projectPath = send?.options ?? savedString(draft.options?.projectPath);
+  if (!hostId || !projectPath) return undefined;
+  const row: SharedSessionSend = { hostId, projectPath };
+  if (send) {
+    // Read the original sentMessage, even if the editor now contains different text.
+    try {
+      const parts = JSON.parse(send.message) as Object[];
+      if (Array.isArray(parts) && typeof parts[0] === 'string' && Array.isArray(parts[1]) &&
+        parts[1].every((id: Object): boolean => typeof id === 'string')) {
+        row.message = sharedMessage(parts[0], parts[1] as string[], draft.sharedFileIds ?? []);
+        row.requestId = send.requestId;
+      }
+    } catch { /* A missing message can still show the warning. */ }
+  }
+  return [row];
+}
+
 export function decodeDraft(encoded: string): SessionDraft {
   if (encoded.length === 0) return { text: '', held: [] };
-  const value = JSON.parse(encoded) as SessionDraft;
+  const value = JSON.parse(encoded) as StoredDraft;
   if (!isObject(value) || typeof value.text !== 'string' || !Array.isArray(value.held) ||
     !validRecords(value.attachments) ||
+    (value.importedShares !== undefined && (!Array.isArray(value.importedShares) ||
+      value.importedShares.some((share: DraftShare): boolean => !isObject(share) || typeof share.id !== 'string' ||
+        !Array.isArray(share.fileIds) || share.fileIds.some((id: string): boolean => typeof id !== 'string')))) ||
+    (value.expiredFileIds !== undefined && (!Array.isArray(value.expiredFileIds) ||
+      value.expiredFileIds.some((id: string): boolean => typeof id !== 'string' ||
+        !value.attachments?.some((record: AttachmentRecord): boolean => record.id === id)))) ||
+    (value.sharedFileIds !== undefined && (!Array.isArray(value.sharedFileIds) ||
+      value.sharedFileIds.some((id: string): boolean => typeof id !== 'string'))) ||
     (value.attachmentHost !== undefined && typeof value.attachmentHost !== 'string') ||
     (value.outgoing !== undefined && !Array.isArray(value.outgoing)) ||
     value.held.concat(value.outgoing ?? []).some((message: HeldMessage): boolean => !isObject(message) ||
@@ -203,11 +272,12 @@ export function decodeDraft(encoded: string): SessionDraft {
   }
   const saved = (message: HeldMessage): HeldMessage => withSessionChanges(message, {
     refs: message.refs === undefined ? undefined : savedRefs(message.refs), send: savedSend(message.send) });
-  return withSessionChanges(value as SessionDraft, {
+  return withSessionChanges(value as StoredDraft, {
     refs: savedRefs(value.refs),
     options: savedOptions(value.options),
     held: value.held.map(saved),
     pending: savedSend(value.pending),
+    shareSends: savedShareSends(value as StoredDraft), shareUnconfirmed: undefined, shareSend: undefined,
     outgoing: value.outgoing?.map(saved),
   });
 }

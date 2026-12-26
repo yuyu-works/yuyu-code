@@ -149,10 +149,111 @@ function sharing(mac, payload) {
 
 const { sharePrimaryHandToIt: HAND, shareSecondaryDraft: DRAFT, shareCancel: CANCEL } = copy;
 
+test('an all-oversized share counts equal filenames from different folders', () => {
+  const files = pdfs(3).map((file, index) => ({
+    ...file, title: index < 2 ? 'same.pdf' : 'other.pdf', sizeBytes: 30 * 1024 * 1024,
+  }));
+  const payload = shared(files);
+  assert.deepEqual(payload.oversizedNames, ['same.pdf', 'same.pdf', 'other.pdf']);
+  const { page } = sharing(paired(), payload);
+  const text = textOn(page);
+  assert.ok(text.includes(copy.shareOversizedNotice.replace('{name}', 'same.pdf') + ' × 2'));
+  assert.ok(text.includes(copy.shareOversizedNotice.replace('{name}', 'other.pdf')));
+});
+
+test('discard names the edited share and only removes the version the user confirmed', async () => {
+  for (const change of ['none', 'note', 'text', 'files', 'unanswered', 'newer', 'owner']) {
+    const { store } = paired();
+    const payload = shared([note, ...pdfs(1)]);
+    const { page, ends } = sharing({ store }, payload);
+    let item = { payload, owner: 'one', note: '', newSession: true, hostId: 'h1', projectPath: '/p' };
+    page.saved = () => item;
+    page.newSession = true;
+    if (change === 'note') page.noteText = 'New instructions';
+    const key = store.newDraftKey(payload.id);
+    store.drafts.replace(key, {
+      shareSends: change === 'unanswered' ? [{ hostId: 'h1', projectPath: '/p' }] : undefined,
+      held: [], sharedFileIds: ['a'], text: change === 'text' ? 'Edited quote' : note.content,
+      attachments: change === 'files' ? [] : [{ id: 'a', name: 'f-0.pdf', type: 'application/pdf' }],
+    });
+    if (change === 'owner' || change === 'newer') store.setDraft(key, 'Edited quote');
+    const prompts = [];
+    let answer = Promise.withResolvers();
+    page.getUIContext = () => ({ getPromptAction: () => ({
+      showDialog: (options) => { prompts.push(options); return answer.promise; },
+    }) });
+    await press(page, copy.shareDiscard);
+    if (change === 'none') {
+      assert.deepEqual(ends, ['discarded']);
+      assert.deepEqual(prompts, []);
+      continue;
+    }
+    assert.deepEqual(ends, []);
+    assert.equal(prompts.length, 1);
+    assert.ok(prompts[0].message.includes(change === 'files' ? 'f-0.pdf' :
+      change === 'note' ? 'New instructions' : change === 'unanswered' ? note.content : 'Edited quote'));
+    answer.resolve({ index: 0 });
+    await settled();
+    assert.deepEqual(ends, []);
+    answer = Promise.withResolvers();
+    await press(page, copy.shareDiscard);
+    if (change === 'newer') store.setDraft(key, 'A later edit');
+    if (change === 'owner') item = { ...item, owner: 'two' };
+    answer.resolve({ index: 1 });
+    await settled();
+    assert.deepEqual(ends, ['newer', 'owner'].includes(change) ? [] : ['discarded']);
+  }
+});
+
+test('share errors stay above the draft button and reserve room as the message grows', () => {
+  const { page } = sharing(paired(), shared([note, ...pdfs(20)]));
+  page.saved = () => page.payload;
+  page.outerHeight = 490;
+  const header = all(page, 'Column').find(c => c.onAreaChange);
+  header.onAreaChange[0]({}, { height: 80 });
+  const height = () => all(page, 'Scroll')[0].constraintSize[0].maxHeight;
+  const before = height();
+  page.submitError = copy.shareNotStored;
+  const words = textOn(page);
+  assert.ok(words.includes(copy.shareDiscard));
+  assert.ok(words.indexOf(copy.shareDiscard) < words.indexOf(page.submitError));
+  assert.ok(words.indexOf(page.submitError) < words.lastIndexOf(DRAFT));
+  const warning = all(page, 'Row').find(row => row.onAreaChange);
+  warning.onAreaChange[0]({}, { height: 180 });
+  assert.equal(height(), before - 180);
+  page.submitError = '';
+  assert.equal(height(), before);
+});
+
+test('a failed draft write keeps the share open and retries without repeating text or uploads', async () => {
+  for (const bots of [[], [ASSISTANT], [WRITER]]) {
+    const mac = paired({ bots, personal: bots[0]?.id ?? null });
+    mac.store.sessions = [{ id: 'h1/s-1', hostId: 'h1', hostName: 'Mac', title: 'Draft', updatedAt: 1, origin: 'user' }];
+    const { page, ends } = sharing(mac, shared([note, ...pdfs(20)]));
+    const id = bots[0] === WRITER ? 'h1/bot:bot-writer' : 'h1/s-1';
+    mac.store.setDraft(id, 'Before');
+    const writes = [];
+    mac.store.draftStorage.write = async (key, data) => {
+      writes.push(JSON.parse(data));
+      if (writes.length === 1) throw new Error('Disk full');
+    };
+    await press(page, DRAFT);
+    assert.deepEqual(ends, []);
+    assert.equal(page.submitError, copy.shareNotStored);
+    assert.equal(writes.length, 1);
+    await press(page, DRAFT);
+    assert.equal(ends[0], 'drafted');
+    assert.equal(writes.length, 2);
+    assert.equal(writes[1].text, 'Before\n\nQuote for Li');
+    assert.equal(writes[1].attachments.length, 20);
+    assert.equal(mac.asked.filter(([method]) => method === 'attachments.add').length, 20);
+  }
+});
+
 test('a share goes to the assistant while its computer is there', async () => {
   const mac = paired();
   const { page, ends } = sharing(mac, shared([note, ...pdfs(1)]));
-  assert.deepEqual(labels(page), ['', CANCEL, 'My Assistant', 'Writer', DRAFT, HAND]);
+  assert.deepEqual(labels(page), ['', CANCEL, copy.shareNewSession, 'My Assistant', 'Writer', DRAFT, HAND]);
   all(page, 'TextInput')[0].onChange[0]('Use the old template');
   await press(page, HAND);
   assert.deepEqual(ends, ['handed_over', 'h1/bot-assist']);
@@ -243,7 +344,7 @@ test('without an assistant a share goes to another Bot, and without Bots to a se
     mac.store.sessions = ['s-8', 's-9'].map((id, index) =>
       ({ id: `h1/${id}`, hostId: 'h1', hostName: 'Mac', title: id, updatedAt: index, origin: 'user' }));
     const session = sharing(mac, shared([note]));
-    assert.deepEqual(labels(session.page), ['', CANCEL, 's-9 Mac check', 's-8 Mac', DRAFT]);
+    assert.deepEqual(labels(session.page), ['', CANCEL, copy.shareNewSession, 's-9 Mac check', 's-8 Mac', DRAFT]);
     await press(session.page, 's-8 Mac');
     await press(session.page, DRAFT);
     assert.deepEqual(session.ends, ['drafted', 'h1/s-8']);
@@ -251,11 +352,22 @@ test('without an assistant a share goes to another Bot, and without Bots to a se
   }
 
   const empty = paired({ bots: [], personal: null });
-  assert.deepEqual(labels(sharing(empty, shared([note])).page), ['', CANCEL]);
+  assert.deepEqual(labels(sharing(empty, shared([note])).page), ['', CANCEL, copy.shareNewSession]);
   empty.store.hosts = [];
   const unpaired = sharing(empty, shared([note]));
   await press(unpaired.page, copy.sharePairComputerAction);
   assert.deepEqual(unpaired.ends, ['cancelled', 'pair']);
+});
+
+test('an unknown account prompts another share after sign-in even without a paired computer', () => {
+  const mac = paired();
+  mac.store.hosts = [];
+  const { page } = sharing(mac, null);
+  page.loadError = 'login';
+  assert.match(textOn(page), /Sign in, then share again/);
+  assert.ok(!labels(page).includes(copy.sharePairComputerAction));
+  page.lang = 'zh';
+  assert.match(textOn(page), /登录好以后，再分享一次/);
 });
 
 test('a share that takes the place of another is the one on screen', () => {
@@ -590,4 +702,19 @@ test('BotSettingsPage labels cancelled and expired handoffs distinctly instead o
     assert.equal(page.handoffStatusTint(handoffs[3]), palette.dangerTint);
     page.aboutToDisappear?.();
   }
+});
+
+test('choosing New session with an assistant hides handoff until another destination is chosen', async () => {
+  const mac = paired();
+  const { page, ends } = sharing(mac, shared([note]));
+  mac.store.listProjects = async () => [{ name: 'Project', path: '/p' }];
+  await press(page, copy.shareNewSession);
+  assert.ok(!labels(page).includes(HAND));
+  await press(page, 'Mac');
+  await press(page, 'Project Mac · /p');
+  assert.ok(labels(page).includes(copy.shareEdit));
+  await page.submitHandToIt();
+  assert.deepEqual(mac.asked, []);
+  await press(page, CANCEL);
+  assert.deepEqual(ends, ['paused']);
 });

@@ -4,7 +4,7 @@ import { hostFilesCopy } from '../main/ets/yuyu/YuyuHostFilesText.ts';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { load, open, textOn, controls } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, load, open, textOn, controls } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
 import { HostFilesState } from '../main/ets/state/HostFilesState.ts';
 
@@ -175,4 +175,24 @@ test('trash failure quotes the computer before offering permanent deletion', asy
     assert.deepEqual(sent, [{ paths: ['/c/a'] }]);
     page.aboutToDisappear();
   }
+});
+
+test('keyboard Done submits a nonempty folder name once, just like the create button', () => {
+  const { HostFilesPage } = load('pages/HostFilesPage.ets', { ...load('theme/GitFilesStrings.ets') });
+  const calls = [];
+  const page = Object.assign(new HostFilesPage.struct(), {
+    palette: {}, strings: { language: 'en' }, naming: true,
+    model: () => ({ name: (entry, name) => calls.push([entry, name]) }),
+  });
+  page.build = () => page.NameSheet();
+  const [input] = all(page, 'TextInput');
+  assert.deepEqual(input.enterKeyType, ['EnterKeyType.Done']);
+  input.onChange[0]('  ');
+  input.onSubmit[0]();
+  assert.equal(page.naming, true);
+  input.onChange[0]('New folder');
+  input.onSubmit[0]();
+  input.onSubmit[0]();
+  assert.equal(page.naming, false);
+  assert.deepEqual(calls, [[null, 'New folder']]);
 });

@@ -3,13 +3,14 @@ import { usageExport } from '../components/UsageExport';
 import type { UsageFileFormat } from '../components/UsageExport';
 import { shareUsage } from '../components/UsageShare';
 import type { HostSummary } from '@yuyu/kit';
+import { HostCallError, isUnsentHostRequest } from '../state/HostSessions';
 import type { AppStore } from '../state/AppStore';
 import type { UsageHostState, UsagePage, UsageState } from '../state/UsageTypes';
 import type { PlanLimitDisplayMode, UsageLimitsCard, UsageLimitsFullest } from '../state/UsageLimitsModel';
 import { refreshUsageLimits, usageLimitsFullest, usageLimitsLength, usageLimitsTitle } from '../state/UsageLimitsModel';
 import { usageLimitsFullestLine, usageLimitsFullestShare } from '../state/UsageLimitsFormat';
 import { formatBytes } from '../state/DeviceCache';
-import { showUsageReading, usageLogMarks, usageLogStart, usageNeverCounted } from '../state/UsageFeed';
+import { effectiveUsageRange, showUsageReading, usageLogMarks, usageLogStart, usageNeverCounted } from '../state/UsageFeed';
 import { DARK_PALETTE } from '../theme/Palette';
 import type { UsageLogStatus } from '../state/UsageTypes';
 import { showAppToast } from '../components/ToastOverlay';
@@ -282,9 +283,9 @@ export struct UsageTabView {
   }
 
   private rangeLabel(page: UsagePage): string {
-    const range = this.selection.range;
+    const range = effectiveUsageRange(this.selection.range, page);
     if (range.kind === 'custom') {
-      const yesterday = page.calendar.add(-1, page.today);
+      const yesterday = page.calendar.add(-1, page.calendar.day(Date.now()));
       if (page.calendar.isOneDay(page.range) && page.range.from === yesterday) {
         return this.t('Yesterday', '昨天');
       }
@@ -310,7 +311,8 @@ export struct UsageTabView {
   private Filters() {
     UsageFilters({
       palette: this.palette, language: this.strings.language, textSizeIndex: this.store.textSizeIndex,
-      isDark: this.palette.app === '#141416', range: this.selection.range, scope: this.selection.scope,
+      isDark: this.palette.app === '#141416', range: effectiveUsageRange(this.selection.range, this.store.usage!.page),
+      scope: this.selection.scope,
       metric: this.selection.metric, agentId: this.selection.agentId, hostId: this.store.selectedHostId ?? '',
       hosts: this.hostOptions(this.store.usage!), agents: this.agentOptions(this.store.usage!.page),
       allHostsValue: this.allHostsValue(this.store.usage!), allAgentsValue: this.allAgentsValue(this.store.usage!.page),
@@ -453,8 +455,10 @@ export struct UsageTabView {
     try {
       await this.store.clearUsageRecord(hostId);
       showAppToast(this.t("Cleared Yuyu Code's usage record.", '已清除鱼鱼 Code 的用量记录。'), '', undefined, 'check');
-    } catch {
-      showAppToast(this.t("Couldn't clear usage record.", '无法清除用量记录。'));
+    } catch (error) {
+      showAppToast(error instanceof HostCallError || isUnsentHostRequest(error as Error)
+        ? this.t("Couldn't clear usage record.", '无法清除用量记录。')
+        : this.t("Couldn't confirm whether the usage record was cleared.", '无法确认用量记录是否已清除。'));
     } finally {
       this.recordsBusy = false;
       this.confirmClearHostId = '';

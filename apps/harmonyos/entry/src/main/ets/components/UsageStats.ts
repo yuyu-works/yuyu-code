@@ -1,7 +1,7 @@
 // Calendar arithmetic and aggregation shared by the native usage cards and their tests.
 
 import { emptyParts, partsTotal } from '../state/UsageTypes';
-import type { DayRange, DayUsage, HourUsage, TokenParts, UsageCurrency, UsageMetric, UsageScope, UsageSummary } from '../state/UsageTypes';
+import type { DayRange, DayUsage, HourUsage, TokenParts, UsageCurrency, UsageMetric, UsageScope, UsagePage } from '../state/UsageTypes';
 import type { UsageCalendar } from '../state/UsageCalendar';
 
 export type UsageKind = UsageMetric | 'turns';
@@ -185,10 +185,20 @@ export function usageSeries(bars: UsageTrendBar[], order: string[]): string[] {
   return known.concat(unknown.sort());
 }
 
-export function usageBreakdown(summary: UsageSummary, grouping: UsageGrouping, metric: UsageMetric,
-  scope: UsageScope, agentId: string | null = null): UsageBreakdownRow[] {
+export function usageBreakdown(page: UsagePage, grouping: UsageGrouping, metric: UsageMetric,
+  agentId: string | null = null): UsageBreakdownRow[] {
+  const summary = page.summary;
+  const scope = page.scope;
   const sums = new Map<string, UsageBreakdownRow>();
-  if (grouping === 'project') {
+  if (page.dailyOnly) {
+    if (grouping !== 'agent') return [];
+    for (const row of summary.days) {
+      const at = page.starts[row.day];
+      if (at === undefined || at < page.range.from || at >= page.range.to) continue;
+      if (agentId !== null && row.agentId !== agentId) continue;
+      addBreakdown(sums, row.agentId, row.agentId, undefined, row.parts, metric, scope);
+    }
+  } else if (grouping === 'project') {
     for (const row of summary.projects) {
       if (agentId !== null && row.agentId !== agentId) { continue; }
       const path = row.scratch ? '' : row.project ?? '';

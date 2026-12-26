@@ -950,7 +950,7 @@ async function verbose(socket: string, on: boolean): Promise<number> {
 }
 
 /** `kettu login` or `kettu logout`, which need no running daemon. */
-async function account(kind: 'login' | 'logout', data: string, noQr = false): Promise<number> {
+async function account(kind: 'login' | 'logout', data: string, noQr = false) {
   let base: string
   try {
     base = accountBaseUrl(process.env)
@@ -1001,7 +1001,8 @@ async function account(kind: 'login' | 'logout', data: string, noQr = false): Pr
       live: process.stdout.isTTY === true,
       noQr,
     }
-    return await (kind === 'login' ? login(deps) : logout(deps))
+    const code = await (kind === 'login' ? login(deps) : logout(deps))
+    return { code, interrupted: stop.signal.aborted }
   } finally {
     process.off('SIGINT', abort)
   }
@@ -1234,17 +1235,26 @@ async function run(
 
     case 'login':
     case 'logout': {
-      const code = await account(
+      const { code, interrupted } = await account(
         command.kind,
         data,
         command.kind === 'login' ? command.noQr : false,
       )
       // A running daemon signs in to the relay, or out of it, with the new sign-in at once.
-      await callControl(socket, 'account.reload', undefined, 5000).catch((error: unknown) => {
+      const timeout = interrupted ? 1000 : 5000
+      await callControl(socket, 'account.reload', undefined, timeout).catch((error: unknown) => {
         if (error instanceof ControlError && error.code === 'unavailable') {
           process.stderr.write(`kettu: ${error.message}\n`)
         }
       })
+      // An aborted fetch can leave a TLS handshake keeping the event loop alive.
+      if (interrupted) {
+        const written = [process.stdout, process.stderr]
+          .filter((stream) => stream.writableLength > 0)
+          .map((stream) => new Promise<void>((resolve) => void stream.write('', () => resolve())))
+        await Promise.race([Promise.all(written), delay(1000)])
+        process.exit(code)
+      }
       return code
     }
 

@@ -170,6 +170,8 @@ private final class Company: Sendable {
     var faults: [Fault] = []
     /// What every renewal runs into after those.
     var outage: Fault?
+    /// What the next requests to end a sign-in run into, one each.
+    var revokeFaults: [Fault] = []
     /// What every request with access runs into.
     var refusal: Fault?
     /// Whether nothing at all gets through.
@@ -330,6 +332,8 @@ private final class Company: Sendable {
       fault = state.silence
     } else if form["grant_type"] == "refresh_token" {
       fault = state.faults.isEmpty ? state.outage : state.faults.removeFirst()
+    } else if name == "POST /api/oauth/revoke", !state.revokeFaults.isEmpty {
+      fault = state.revokeFaults.removeFirst()
     } else if bearer != nil {
       fault = state.refusal
     }
@@ -499,7 +503,7 @@ private struct Phone {
       client: AccountClientInfo(
         name: "iPhone", os: "iOS 26.2", arch: "arm64", version: "1.2", deviceId: "dev-1234567890abcdef"),
       policy: { InstancePolicy.evaluate(instance: server, appVersion: "1.2", at: time.date()) },
-      language: { "en" }, holding: { holds.hold() }, now: time.date)
+      language: { "en" }, holding: { holds.hold() }, pause: { try await time.sleep(time.now() + $0) }, now: time.date)
     return App(store: store, session: session, account: account, time: self.time, holds: holds)
   }
 
@@ -1311,6 +1315,21 @@ private final class Screen: Sendable {
     await app.account.signOut()
     #expect(phone.company.revoked.count == revoked)
     #expect(phone.start().account.launchStatus == .signedOut)
+  }
+
+  @Test(arguments: [true, false]) func aServerThatFailedHearsOfASignOutOnceMore(renews: Bool) async throws {
+    let phone = try Phone(renews: renews)
+    let app = try await phone.signedIn()
+    let token = try #require(renews ? phone.record?.refreshToken : phone.record?.accessToken)
+    phone.company.state.withLock { $0.revokeFaults = [.refusal(503, "server_error")] }
+    await app.account.signOut()
+    #expect(await app.account.status == .signedOut)
+    #expect(phone.keychain.items.isEmpty)
+    await until { phone.time.nextWake == .milliseconds(1500) }
+    #expect(phone.company.revoked == [token])
+    phone.time.pass(2)
+    await until { phone.company.revoked == [token, token] && phone.holds.count == 0 }
+    #expect(phone.time.nextWake == nil)
   }
 
   @Test func whatTheKeychainRefusedIsMadeUpFor() async throws {

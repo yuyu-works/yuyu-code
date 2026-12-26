@@ -2,10 +2,11 @@
 // Computers, This device, Connection and About & Support groups, plus the Appearance, Language and
 // About sub pages. Rows that lead to features the HarmonyOS app does not have yet show a toast.
 
-import { supportsVoiceInput } from '../state/SystemVoiceInput';
+import { VOLCENGINE_SELECTED } from '../state/VoiceVault';
+import { VoiceSettings } from './VoiceSettings';
 import { voiceText } from '../yuyu/YuyuVoiceText';
 import { common } from '@kit.AbilityKit';
-import { display, PathShape } from '@kit.ArkUI';
+import { display, LengthMetrics, PathShape } from '@kit.ArkUI';
 import { deviceInfo, pasteboard } from '@kit.BasicServicesKit';
 import type {
   HostSummary,
@@ -54,6 +55,7 @@ import { soundSectionNote, soundSectionTitle } from '../yuyu/YuyuSoundText';
 import { AccountPage, companyAccountView } from './AccountPage';
 import { HostNotificationsSettingsPage } from './HostNotificationsSettingsPage';
 import { HostReportPage } from './HostReportPage';
+import type { ReportRoute } from './HostReportPage';
 import { ThemeLibraryPage } from './ThemeLibraryPage';
 import { accountAvatarStore } from '../state/AccountAvatarStore';
 import { botAvatarImageStore } from '../state/BotAvatarImageStore';
@@ -82,6 +84,7 @@ import {
 import { ConnectionSettings } from './ConnectionSettings';
 import { InstanceServerPage } from './InstanceServerPage';
 import { InstanceCertVerifyPage, InstanceFlowEnd } from './InstanceServerVerifyPage';
+import { yuyuSecurityText } from '../yuyu/YuyuSecurityText';
 import { SecuritySettings } from './SecuritySettings';
 import { openGuardedExternalLink } from '../state/ExternalLinkGuard';
 import {
@@ -136,7 +139,7 @@ import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { Scrim } from '../components/Scrim';
 
 export type YouSubPage =
-  'none' | 'account' | 'server' | 'certVerify' | 'appearance' | 'language' | 'about' | 'storage' | 'help' | 'connection' | 'security' | 'input' | 'whatsNew'
+  'none' | 'account' | 'server' | 'certVerify' | 'appearance' | 'language' | 'about' | 'storage' | 'help' | 'connection' | 'security' | 'input' | 'voice' | 'whatsNew'
   | 'notifications' | 'hostNotifications' | 'themeLibrary' | 'appIcon' | 'report';
 
 type AppIconGroup = 'classic' | 'origami';
@@ -412,6 +415,7 @@ const STORAGE_COLORS: StorageColors = {
 
 @Component
 export struct SettingsPage {
+  @StorageProp(VOLCENGINE_SELECTED) cloudVoice: boolean = false;
   @StorageLink(ACCOUNT_STATE_KEY) account: AccountViewState = initialAccountState();
   @StorageLink(INSTANCE_STATE_KEY) instanceState: InstanceViewSnapshot = emptyInstanceSnapshot();
   @StorageLink(SYSTEM_FONT_SCALE_KEY) systemFontScale: number = 1;
@@ -429,6 +433,7 @@ export struct SettingsPage {
   @Prop isDark: boolean = false;
   @Prop strings: YuyuStrings;
   onBack: () => void = () => {};
+  reportRoute: () => ReportRoute | undefined = () => undefined;
   onOpenHosts: () => void = () => {};
   onOpenHost: (hostId: string) => void = () => {};
   onAddComputer: () => void = () => {};
@@ -495,7 +500,7 @@ export struct SettingsPage {
   }
 
   private isProtectedSubPage(): boolean {
-    return this.subPage === 'account' || this.subPage === 'security' ||
+    return this.subPage === 'account' || this.subPage === 'security' || this.subPage === 'voice' ||
       this.subPage === 'server' || this.subPage === 'certVerify';
   }
 
@@ -575,6 +580,7 @@ export struct SettingsPage {
     if (active === 'security') {
       return this.strings.youSecurity;
     }
+    if (active === 'voice') return voiceText(this.strings.language).title;
     if (active === 'input') {
       return this.strings.youInput;
     }
@@ -862,6 +868,7 @@ export struct SettingsPage {
       });
     } else if (this.splitRole !== 'sidebar' && this.effectiveSubPage() === 'report') {
       HostReportPage({
+        reportRoute: this.reportRoute,
         store: this.store,
         hostId: '',
         palette: this.livePalette(),
@@ -967,6 +974,13 @@ export struct SettingsPage {
                   this.HelpContent();
                 } else if (page === 'security') {
                   this.SecurityContent();
+                } else if (page === 'voice') {
+                  if (!this.security.locked) {
+                    VoiceSettings({
+                      isDark: this.isDark,
+                      palette: this.surfacePalette(), language: this.strings.language, textSizeIndex: this.store.textSizeIndex,
+                    });
+                  }
                 } else if (page === 'input') {
                   this.InputContent();
                 } else if (page === 'whatsNew') {
@@ -1332,9 +1346,8 @@ export struct SettingsPage {
     SettingsCardRow({
       icon: 'mic',
       title: voiceText(this.strings.language).title,
-      subtitle: supportsVoiceInput() ? voiceText(this.strings.language).supported :
-        voiceText(this.strings.language).unsupported,
-      tail: 'none',
+      value: this.cloudVoice ? voiceText(this.strings.language).cloud : voiceText(this.strings.language).system,
+      onTap: (): void => this.openSub('voice'),
       palette: this.livePalette(),
       textSizeIndex: this.store.textSizeIndex,
     });
@@ -1355,7 +1368,8 @@ export struct SettingsPage {
     SettingsCardRow({
       icon: 'lock',
       title: this.strings.youSecurity,
-      value: this.security.enabled ? this.strings.youOn : this.strings.youOff,
+      value: this.security.readFailed ? yuyuSecurityText(this.strings.language).statusUnknown :
+        this.security.enabled ? this.strings.youOn : this.strings.youOff,
       palette: this.livePalette(),
       textSizeIndex: this.store.textSizeIndex,
       onTap: (): void => {
@@ -3698,33 +3712,33 @@ struct SettingsCardRow {
         }
       }
       .width(24);
-      Column({ space: 2 }) {
-        Text(this.title)
-          .fontSize(scaledFont(16, this.textSizeIndex))
-          .fontColor(this.palette.ink)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis });
-        if (this.subtitle.length > 0) {
-          Text(this.subtitle)
-            .fontSize(scaledFont(12.5, this.textSizeIndex))
-            .lineHeight(scaledFont(17, this.textSizeIndex))
-            .fontColor(this.palette.ink3)
-            .maxLines(2)
-            .textOverflow({ overflow: TextOverflow.Ellipsis });
+      Flex({
+        wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Center,
+        space: { main: LengthMetrics.vp(12), cross: LengthMetrics.vp(4) },
+      }) {
+        Column({ space: 2 }) {
+          Text(this.title)
+            .fontSize(scaledFont(16, this.textSizeIndex))
+            .fontColor(this.palette.ink);
+          if (this.subtitle.length > 0) {
+            Text(this.subtitle)
+              .fontSize(scaledFont(12.5, this.textSizeIndex))
+              .lineHeight(scaledFont(17, this.textSizeIndex))
+              .fontColor(this.palette.ink3)
+              .maxLines(2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis });
+          }
+        }
+        .alignItems(HorizontalAlign.Start);
+        if (this.value.length > 0) {
+          Text(this.value)
+            .fontSize(scaledFont(14, this.textSizeIndex))
+            .fontColor(this.palette.ink2)
+            .textAlign(TextAlign.End)
+            .flexGrow(this.expandValue ? 1 : 0);
         }
       }
-      .alignItems(HorizontalAlign.Start)
-      .layoutWeight(this.expandValue ? 0 : 1);
-      if (this.value.length > 0) {
-        Text(this.value)
-          .fontSize(scaledFont(14, this.textSizeIndex))
-          .fontColor(this.palette.ink2)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .textAlign(TextAlign.End)
-          .layoutWeight(this.expandValue ? 1 : 0)
-          .constraintSize({ maxWidth: this.expandValue ? '100%' : '40%' });
-      }
+      .layoutWeight(1);
       if (this.tail === 'chevron') {
         YuyuIcon({ icon: 'chevron-right', iconSize: 16, tint: this.palette.faint });
       } else if (this.tail === 'external') {

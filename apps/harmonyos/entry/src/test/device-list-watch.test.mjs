@@ -219,7 +219,7 @@ async function deviceList(t, devices = [], sessions = [other, mine], pageName = 
     sessions, listMobileDevicesFull: async () => devices, fetchDevicesEnvironment: async () => ({ ios: true }),
     listTerminalsFull: async () => [], hostById: () => ({}), findSession: id => sessions.find(s => s.id === id),
     listAllowedDevices: async () => ['phone'], forgetAllowedDevice: async (...args) => calls.push(['forget',...args]),
-    isHostConnected: () => true, desktopReachable: () => true,
+    hostOnline: () => true, isHostConnected: () => true, desktopReachable: () => true,
     retainDeviceListWatch: (host, token) => calls.push(['retain',host,token]),
     releaseDeviceListWatch: (host, token) => calls.push(['release',host,token]),
     onHostEvent: fn => { store.event = fn; return () => { store.event = null; }; },
@@ -227,6 +227,7 @@ async function deviceList(t, devices = [], sessions = [other, mine], pageName = 
     showToast: message => toasts.push(message),
   };
   const parts = {
+    formatLiveCopy: (template, key, value) => template.replace('{' + key + '}', value),
     ...kit, ...load('theme/TerminalDevicesStrings.ets'), deviceOpenMatches, parseMobileDeviceWireEvent, parseTerminalWireEvent: () => null,
     ...await import('../main/ets/yuyu/YuyuDeviceText.ts'),
     ...await import('../main/ets/yuyu/YuyuProjectToolsText.ts'),
@@ -388,4 +389,55 @@ test('leaving a session while a device opens discards its answer, even on the sa
   assert.equal(page.openingDeviceId, '');
   assert.equal(page.selectedDevice(), null);
   assert.deepEqual(page.openDevices(), []);
+});
+
+test('picker excludes other sessions and rechecks a released row by id', async t => {
+  const held = { ...used, name: 'Held', sessionId: 'other' };
+  const own = { ...used, id: 'own', name: 'Mine' };
+  const { page, store, actions } = await deviceList(t, [held, own], [mine], 'SurfacesPage');
+  page.selectedKind = 'picker';
+  assert.equal(textOn(page).includes('Held'), false);
+  assert.equal(textOn(page).includes('Mine'), true);
+  store.event('h1', { type: 'devices.changed', raw: { devices: [free] } });
+  store.listMobileDevicesFull = async () => [free];
+  assert.ok(textOn(page).includes('Phone'));
+  await page.openDeviceSurface(held);
+  assert.deepEqual(actions(), [['open', 'h1', 'phone', 's']]);
+});
+
+test('failed device reads preserve the list and retry the requested device without a false owner warning', async t => {
+  const { page, store, toasts } = await deviceList(t, [free], [mine], 'SurfacesPage');
+  page.initialFocus = 'device';
+  page.initialDeviceId = 'phone';
+  page.embedded = true;
+  store.listMobileDevicesFull = async () => { throw new Error('timeout'); };
+  await page.reloadAll(true);
+  assert.deepEqual(toasts, []);
+  assert.equal(page.devices[0].id, 'phone');
+  assert.ok(textOn(page).includes('Could not load devices.'));
+  assert.ok(textOn(page).includes('Retry'));
+  store.hostOnline = () => false;
+  assert.ok(textOn(page).includes('Waiting for the computer to reconnect…'));
+  store.hostOnline = () => true;
+  store.listMobileDevicesFull = async () => [used];
+  await page.retryDevices();
+  assert.equal(page.selectedDevice()?.id, 'phone');
+  assert.deepEqual(toasts, []);
+});
+
+test('only a successful current read can show an empty device picker', async t => {
+  const { page, store } = await deviceList(t, [], [mine], 'SurfacesPage');
+  page.selectedKind = 'picker';
+  const late = Promise.withResolvers();
+  store.listMobileDevicesFull = () => late.promise;
+  const read = page.refreshDevicesList();
+  assert.ok(!textOn(page).includes('No other devices'));
+  store.event('h1', { type: 'devices.changed', raw: { devices: [] } });
+  late.reject(new Error('timeout'));
+  await read;
+  assert.ok(textOn(page).includes('No other devices'));
+  assert.ok(!textOn(page).includes('Retry'));
+  await page.refreshDevicesList();
+  assert.ok(!textOn(page).includes('No other devices'));
+  assert.ok(textOn(page).includes('Retry'));
 });

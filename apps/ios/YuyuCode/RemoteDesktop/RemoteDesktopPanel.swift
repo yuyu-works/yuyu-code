@@ -191,7 +191,7 @@ struct RemoteDesktopPanel: View {
   // MARK: - Tiles
 
   private struct Tile: Identifiable {
-    enum Kind { case disconnect, rotate, viewOnly, voice, display, fit }
+    enum Kind { case disconnect, rotate, viewOnly, voice, display, node, fit }
 
     let id: Kind
     let icon: ImageResource
@@ -220,6 +220,9 @@ struct RemoteDesktopPanel: View {
     if stream.displays.count > 1 {
       tiles.append(Tile(id: .display, icon: .computer, name: Text("Switch display", tableName: "Yuyu")))
     }
+    if stream.phase == .live, !stream.availableNodes.isEmpty {
+      tiles.append(Tile(id: .node, icon: .server, name: Text("Switch node", tableName: "Yuyu")))
+    }
     if let onFit {
       tiles.append(Tile(id: .fit, icon: .fit, name: Text("Fit screen", tableName: "Yuyu"), action: onFit))
     }
@@ -234,6 +237,8 @@ struct RemoteDesktopPanel: View {
         ForEach(list) { tile in
           if tile.id == .display {
             displayMenu(tile, width: width)
+          } else if tile.id == .node {
+            nodeMenu(tile, width: width)
           } else {
             Button(action: tile.action) { tileFace(tile, width: width) }
               .buttonStyle(RemoteDesktopPressStyle())
@@ -289,6 +294,48 @@ struct RemoteDesktopPanel: View {
             Label("\(name)\(size)", image: .check)
           } else {
             Text(verbatim: "\(name)\(size)")
+          }
+        }
+      }
+    } label: {
+      tileFace(tile, width: width)
+    }
+    .menuOrder(.fixed)
+  }
+
+  private func nodeMenu(_ tile: Tile, width: CGFloat) -> some View {
+    Menu {
+      if let account = host.app?.account {
+        Button {
+          onClose()
+          stream.selectNode(nil)
+        } label: {
+          if account.preferredRelay == .automatic {
+            Label("Automatic", image: .check)
+          } else {
+            Text("Automatic")
+          }
+        }
+        ForEach(stream.availableNodes, id: \.id) { node in
+          Button {
+            onClose()
+            stream.selectNode(node)
+          } label: {
+            let regions = account.regionStatus
+            let origin = regions.origin(forOfficialId: node.id, main: account.services.relay)
+            let latency = origin.flatMap { regions.roundTrip($0) } ?? "—"
+            let current = stream.currentNode?.sameRoute(as: node) == true
+            let suffix = current ? " · " + RemoteDesktopText.string("In use") : ""
+            let title = "\(node.name) · \(latency)\(suffix)"
+            if account.preferredRelay == .official(id: node.id) {
+              Label {
+                Text(verbatim: title)
+              } icon: {
+                Image(icon: .check)
+              }
+            } else {
+              Text(verbatim: title)
+            }
           }
         }
       }

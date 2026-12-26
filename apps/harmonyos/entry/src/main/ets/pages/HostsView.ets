@@ -46,7 +46,7 @@ import { desktopStrings } from '../yuyu/RemoteDesktopStrings';
 import { connectionSponsorStrings } from '../yuyu/ConnectionStrings';
 import { showAppToast } from '../components/ToastOverlay';
 import { hostRenamedText } from '../yuyu/YuyuHostText';
-import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
+import { isUnknownMethodError, rpcFailureWords } from '../yuyu/YuyuServerCopy';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { accountUnreachableText } from '../yuyu/YuyuRemoteText';
 import type { YuyuStrings } from '../theme/Strings';
@@ -1821,6 +1821,14 @@ export struct HostAddedSetupSheet {
 
   aboutToAppear(): void {
     this.nameDraft = this.store.hostById(this.hostId)?.name ?? '';
+    this.restoreNotifications();
+  }
+
+  private restoreNotifications(): void {
+    const choices = this.store.hostNotificationsByHost[this.hostId]?.choices;
+    this.notifyPermission = choices?.permission ?? true;
+    this.notifyTurnEnded = choices?.turnEnded ?? true;
+    this.notifyErrors = choices?.errors ?? true;
   }
 
   private async finish(): Promise<void> {
@@ -1838,11 +1846,18 @@ export struct HostAddedSetupSheet {
           this.nameError = rpcFailureWords(err, this.strings.language, yuyuUiCopy(this.strings.language).saveFailed);
         }
       }
-      await this.store.updateHostNotifications(this.hostId, {
+      const canFinish = await this.store.updateHostNotifications(this.hostId, {
         permission: this.notifyPermission,
         turnEnded: this.notifyTurnEnded,
         errors: this.notifyErrors,
-      }).catch((): void => {});
+      }, undefined, 'pairing').then((state): boolean => state !== undefined, (err: Error): boolean => isUnknownMethodError(err));
+      if (!canFinish) {
+        this.restoreNotifications();
+        showAppToast(this.strings.language === 'zh-CN' ?
+          '无法确认通知设置已保存，请重试。' : 'Could not confirm notification settings. Try again.',
+          '', undefined, 'alert');
+        return;
+      }
       if (this.nameError.length === 0) this.onDismiss();
     } finally {
       this.saving = false;
@@ -1877,7 +1892,8 @@ export struct HostAddedSetupSheet {
         .border({ width: 0.75, color: this.palette.line })
         .fontSize(scaledFont(15, this.store.textSizeIndex))
         .fontColor(this.palette.ink)
-        .onChange((val: string): void => { this.nameDraft = val; });
+        .enabled(!this.saving)
+        .onChange((val: string): void => { if (!this.saving) this.nameDraft = val; });
 
       if (this.nameError.length > 0) {
         Text(this.nameError)
@@ -1900,6 +1916,7 @@ export struct HostAddedSetupSheet {
               .fontColor(this.palette.ink)
               .layoutWeight(1);
             Toggle({ type: ToggleType.Switch, isOn: this.notifyPermission })
+              .enabled(!this.saving)
               .selectedColor(this.palette.switchOn)
               .onChange((v: boolean): void => { this.notifyPermission = v; });
           }
@@ -1913,6 +1930,7 @@ export struct HostAddedSetupSheet {
               .fontColor(this.palette.ink)
               .layoutWeight(1);
             Toggle({ type: ToggleType.Switch, isOn: this.notifyTurnEnded })
+              .enabled(!this.saving)
               .selectedColor(this.palette.switchOn)
               .onChange((v: boolean): void => { this.notifyTurnEnded = v; });
           }
@@ -1926,6 +1944,7 @@ export struct HostAddedSetupSheet {
               .fontColor(this.palette.ink)
               .layoutWeight(1);
             Toggle({ type: ToggleType.Switch, isOn: this.notifyErrors })
+              .enabled(!this.saving)
               .selectedColor(this.palette.switchOn)
               .onChange((v: boolean): void => { this.notifyErrors = v; });
           }

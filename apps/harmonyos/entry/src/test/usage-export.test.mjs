@@ -173,3 +173,41 @@ test('share closes unique files first, survives short writes, cancellation and r
   }
   assert.equal(shared.length, 4);
 });
+
+test('offline dashboards and exports count the same days and agents without stale detail', async () => {
+  const { load } = await import('../../../yuyu_kit/src/test/ets-page.mjs');
+  const stats = await import('../main/ets/components/UsageStats.ts');
+  const { UsageDashboard } = load('components/UsageDashboard.ets', { ...stats, ...await import('../main/ets/state/UsageTypes.ts') });
+  const cached = offlineCachedPage(page(), { kind: 'custom', from, to: from });
+  const dashboard = Object.assign(new UsageDashboard.struct(), { page: cached, agentId });
+  dashboard.refresh();
+  const data = JSON.parse((await exported(cached))('json').text);
+  assert.equal(dashboard.facts.total, data.totals.tokens);
+  assert.equal(dashboard.grouping, 'agent');
+  assert.deepEqual(dashboard.rows.map(row => [row.key, row.value]), [[agentId, data.breakdowns.agents[0].tokens]]);
+  assert.deepEqual(dashboard.clockValues, []);
+  dashboard.page = page();
+  dashboard.refresh();
+  assert.ok(dashboard.clockValues.some(n => n > 0));
+});
+
+test('the range selector and title reflect the seven-day offline fallback and clipped dates', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: calendar.add(30, from) });
+  const { load } = await import('../../../yuyu_kit/src/test/ets-page.mjs');
+  const feed = await import('../main/ets/state/UsageFeed.ts');
+  const { UsageTabView } = load('pages/UsageTabView.ets', {
+    ...feed, usageText: (_lang, en) => en, loadUsageFilterSelection: () => ({}),
+    UsageFormat: { range: range => String(range.from) + '/' + range.to },
+  });
+  const range = { kind: 'days', days: 1 };
+  const tab = Object.assign(new UsageTabView.struct(), { selection: { range }, strings: { language: 'en' } });
+  const today = calendar.day(Date.now());
+  const week = { from: calendar.add(-6, today), to: calendar.add(1, today) };
+  const base = { ...page(), starts: calendar.dayStarts(week), today };
+  const fallback = offlineCachedPage(base, range);
+  assert.equal(tab.rangeLabel(fallback), 'Last 7 days');
+  assert.deepEqual(feed.effectiveUsageRange(range, fallback), { kind: 'days', days: 7 });
+  const clipped = offlineCachedPage(page(), range);
+  assert.equal(tab.rangeLabel(clipped), String(clipped.range.from) + '/' + clipped.range.to);
+  assert.deepEqual(calendar.range(feed.effectiveUsageRange(range, clipped), today, null), clipped.range);
+});

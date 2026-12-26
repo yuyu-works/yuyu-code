@@ -1,19 +1,21 @@
-// The sheet for what other apps share with this one (#408). A Bot gets it through the store's queue,
-// or it waits in a draft. Without a computer that offers a personal assistant, sessions' drafts are
-// all there is.
+// A Bot can take ownership of a share. A project always opens an editable draft.
 
 import {
   BOT_SHARE_QUEUE_MAX,
   composeSharedPrompt,
+  orderPinnedProjects,
   orderShareCandidateBots,
   pickDefaultShareBot,
   recentShareSessions,
 } from '@yuyu/kit';
 import type {
+  AttachmentRecord,
   BotView,
   HostSummary,
   IncomingShareItem,
   IncomingSharePayload,
+  PendingSystemShare,
+  Project,
   SessionSummary,
   SharedDraftState,
   SharedItemKind,
@@ -42,6 +44,15 @@ export struct SystemShareSheet {
   @Prop lang: AppLanguage = 'en';
   @Prop isDark: boolean = false;
 
+  @State newSession: boolean = false;
+  @State selectedHostId: string = '';
+  @State projectPath: string = '';
+  @State projects: Project[] = [];
+  @State projectStatus: string = '';
+  private projectRequest: number = 0;
+  private active: boolean = false;
+  onNewSession: (hostId: string, path: string, shareId: string) => void = () => {};
+
   @State selectedBotKey: string = '';
   @State selectedSessionId: string = '';
   @State noteText: string = '';
@@ -49,19 +60,27 @@ export struct SystemShareSheet {
   @State submitError: string = '';
   @State outerHeight: number = 0;
   @State chromeHeight: number = 0;
+  @State errorHeight: number = 0;
 
   private shownPayloadId: string = '';
 
-  onClose: (ending: ShareEnding) => void = () => {};
+  saved: (id: string) => PendingSystemShare | undefined = () => undefined;
+  save: (item: PendingSystemShare) => boolean = () => false;
+  onClose: (ending: ShareEnding, id: string) => void = () => {};
   /** While true the files are in use: the sheet must stay, and a newer share has to wait. */
-  onBusyChange: (busy: boolean) => void = () => {};
+  onBusyChange: (busy: boolean, id: string) => void = () => {};
   onPairComputer: () => void = () => {};
   onOpenBot: (hostId: string, botId: string) => void = () => {};
   onOpenSession: (fullSessionId: string) => void = () => {};
 
   aboutToAppear(): void {
-    this.shownPayloadId = this.payload?.id ?? '';
-    this.selectDefaultTarget();
+    this.active = true;
+    this.onPayloadChanged();
+  }
+
+  aboutToDisappear(): void {
+    this.active = false;
+    this.projectRequest++;
   }
 
   /** A newer share replaced the one shown; the note and the error were about the old one. */
@@ -69,8 +88,91 @@ export struct SystemShareSheet {
     const id = this.payload?.id ?? '';
     if (id === this.shownPayloadId) return;
     this.shownPayloadId = id;
-    this.noteText = '';
+    this.submitting = false;
+    const item = this.saved(id);
+    this.noteText = item?.note ?? '';
     this.submitError = '';
+    this.projectRequest++;
+    this.selectedHostId = '';
+    this.projectPath = '';
+    this.projects = [];
+    this.projectStatus = '';
+    this.newSession = item?.newSession ?? false;
+    this.selectDefaultTarget();
+    if (item?.newSession && item.hostId) void this.loadProjects(item.hostId, item.projectPath);
+  }
+
+  private rememberShare(): boolean {
+    const item = this.saved(this.shownPayloadId);
+    if (!item) return false;
+    if (item.note === this.noteText && item.hostId === this.selectedHostId &&
+      item.projectPath === this.projectPath && item.newSession === this.newSession) return true;
+    const ok = this.save({ owner: item.owner, payload: item.payload, note: this.noteText,
+      hostId: this.selectedHostId, projectPath: this.projectPath, newSession: this.newSession });
+    if (!ok) this.submitError = this.copy().shareNotStored;
+    return ok;
+  }
+
+  private async loadProjects(hostId: string, restore: string = ''): Promise<void> {
+    if (this.submitting) return;
+    const request = ++this.projectRequest;
+    this.newSession = true;
+    this.selectedHostId = hostId;
+    this.projectPath = restore;
+    this.projects = [];
+    this.submitError = '';
+    this.rememberShare();
+    if (!hostId || !this.store.isHostConnected(hostId)) {
+      this.projectStatus = hostId ? 'offline' : '';
+      return;
+    }
+    this.projectStatus = 'loading';
+    try {
+      const list = await this.store.listProjects(hostId, true);
+      if (!this.active || this.projectRequest !== request) return;
+      const active = list.filter((p: Project): boolean => !p.missing && p.archivedAt === undefined && !!p.path);
+      const pinned = active.filter((p: Project): boolean => p.pinnedAt !== undefined);
+      const recent = active.filter((p: Project): boolean => p.pinnedAt === undefined);
+      recent.sort((a: Project, b: Project): number => (b.lastOpenedAt ?? 0) - (a.lastOpenedAt ?? 0));
+      this.projects = orderPinnedProjects(pinned, this.store.noProjectByHost[hostId]?.pinnedProjectOrder).concat(recent);
+      this.projectStatus = active.length ? 'ready' : 'empty';
+      if (restore && !active.some((p: Project): boolean => p.path === restore)) {
+        this.pickProject('');
+        this.submitError = this.copy().shareMissingProject;
+      }
+    } catch (err) {
+      if (request === this.projectRequest) {
+        this.projectStatus = err instanceof Error && err.message === 'projects_unsupported' ? 'unsupported' : 'error';
+      }
+    }
+  }
+
+  private pickProject(path: string): void {
+    if (this.submitting || (path && !this.projects.some((p: Project): boolean => p.path === path))) return;
+    this.projectPath = path;
+    this.submitError = '';
+    this.rememberShare();
+  }
+
+  private projectNotice(): string {
+    if (!this.selectedHostId) return '';
+    if (!this.store.isHostConnected(this.selectedHostId) || this.projectStatus === 'offline') return this.copy().shareHostOffline;
+    if (this.projectStatus === 'loading') return this.copy().shareLoadingItems;
+    if (this.projectStatus === 'empty') return this.copy().shareNoProjects;
+    if (this.projectStatus === 'unsupported') return this.copy().shareProjectsUnsupported;
+    if (this.projectStatus === 'error') return this.copy().shareProjectsFailed;
+    return '';
+  }
+
+  private oversizedNotices(names: string[]): string {
+    const counts = new Map<string, number>();
+    for (const name of names) counts.set(name, (counts.get(name) ?? 0) + 1);
+    const lines: string[] = [];
+    counts.forEach((count: number, name: string): void => {
+      const notice = this.copy().shareOversizedNotice.replace('{name}', name);
+      lines.push(count > 1 ? `${notice} × ${count}` : notice);
+    });
+    return lines.join('\n');
   }
 
   private copy(): YuyuPersonalAgentCopy {
@@ -87,7 +189,7 @@ export struct SystemShareSheet {
   }
 
   private hasPersonalAgentMode(): boolean {
-    return this.store.anyHostSupportsPersonalAgent() && this.candidateBots().length > 0;
+    return !this.newSession && this.store.anyHostSupportsPersonalAgent() && this.candidateBots().length > 0;
   }
 
   private recentSessions(): SessionSummary[] {
@@ -99,6 +201,9 @@ export struct SystemShareSheet {
   }
 
   private selectDefaultTarget(): void {
+    this.selectedBotKey = '';
+    this.selectedSessionId = '';
+    if (this.newSession) return;
     const picked = pickDefaultShareBot(
       this.store.bots,
       this.store.personalBotIdMap(),
@@ -152,12 +257,14 @@ export struct SystemShareSheet {
 
   private draftState(): SharedDraftState {
     const files = this.payload === null ? 0 : this.fileUrisOf(this.payload).length;
+    if (this.newSession) return this.selectedHostId
+      ? this.store.sharedSessionState(this.shownPayloadId, this.selectedHostId, files) : 'ready';
     if (this.hasPersonalAgentMode()) {
       const bot = this.selectedBot();
-      return bot === undefined ? 'ready' : this.store.sharedDraftStateFor(bot.hostId, bot.id, '', files);
+      return bot === undefined ? 'ready' : this.store.sharedDraftStateFor(bot.hostId, bot.id, '', files, this.shownPayloadId);
     }
     const session = this.selectedSession();
-    return session === undefined ? 'ready' : this.store.sharedDraftStateFor(session.hostId, '', session.id, files);
+    return session === undefined ? 'ready' : this.store.sharedDraftStateFor(session.hostId, '', session.id, files, this.shownPayloadId);
   }
 
   /** Why the files cannot go into the draft now; empty when they can. */
@@ -167,7 +274,7 @@ export struct SystemShareSheet {
       case 'connecting':
       case 'offline': return c.shareDraftNeedsComputer;
       case 'unsupported': return c.shareUploadUnsupported;
-      case 'full': return c.shareDraftFull;
+      case 'full': return c.shareDraftFull + ' ' + (this.payload ? this.fileNamesOf(this.payload).join(', ') : '');
       default: return '';
     }
   }
@@ -178,6 +285,7 @@ export struct SystemShareSheet {
   }
 
   private canSubmitNow(): boolean {
+    if (this.newSession) return false;
     if (this.loading || this.submitting || this.payload === null || this.payload.items.length === 0) {
       return false;
     }
@@ -191,6 +299,8 @@ export struct SystemShareSheet {
     if (this.loading || this.submitting || this.payload === null || this.payload.items.length === 0) {
       return false;
     }
+    if (this.newSession) return this.projectStatus === 'ready' && this.store.isHostConnected(this.selectedHostId) &&
+      this.projects.some((p: Project): boolean => p.path === this.projectPath) && this.draftState() === 'ready';
     const target = this.hasPersonalAgentMode() ? this.selectedBot() : this.selectedSession();
     return target !== undefined && this.draftState() === 'ready';
   }
@@ -199,8 +309,10 @@ export struct SystemShareSheet {
     if (this.outerHeight <= 0 || this.chromeHeight <= 0) {
       return 380;
     }
-    const avail = this.outerHeight - this.topInset - this.bottomInset - this.chromeHeight - 40;
-    return Math.max(140, Math.min(440, avail));
+    const buttons = 8 + 46 + Math.max(16, this.bottomInset + 12);
+    const warning = this.submitError.length > 0 ? this.errorHeight : 0;
+    const avail = this.outerHeight - this.topInset - this.chromeHeight - buttons - warning - 40;
+    return Math.max(0, Math.min(440, avail));
   }
 
   private previewHeaderLabel(p: IncomingSharePayload): string {
@@ -216,6 +328,13 @@ export struct SystemShareSheet {
       parts.push(c.shareFilesCount.replace('{n}', String(p.fileCount)));
     }
     return parts.length > 0 ? parts.join(' · ') : c.shareCountItems.replace('{n}', String(p.items.length));
+  }
+
+  private previewText(): string {
+    if (this.newSession && this.store.hasSharedDraft(this.shownPayloadId)) {
+      return this.store.draftText(this.store.newDraftKey(this.shownPayloadId));
+    }
+    return this.payload?.combinedText ?? '';
   }
 
   private firstImageUri(p: IncomingSharePayload): string {
@@ -251,9 +370,49 @@ export struct SystemShareSheet {
     return out;
   }
 
-  private setSubmitting(busy: boolean): void {
-    this.submitting = busy;
-    this.onBusyChange(busy);
+  private setSubmitting(busy: boolean, id: string): void {
+    if (this.shownPayloadId === id) this.submitting = busy;
+    this.onBusyChange(busy, id);
+  }
+
+  private async discardShare(): Promise<void> {
+    const id = this.shownPayloadId;
+    const item = this.saved(id);
+    if (!this.active || this.submitting || !item || this.payload?.id !== id) return;
+    const draft = this.store.sharedDraftForDiscard(id);
+    const ids = draft.sharedFileIds;
+    const files = draft.attachments ?? [];
+    const note = this.noteText;
+    const edited = !!draft.shareSends?.length || !!note.trim() || !!item.note.trim() || (ids !== undefined &&
+      (draft.text !== composeSharedPrompt(item.payload, '') || files.length !== item.payload.fileItems.length ||
+        files.some((file: AttachmentRecord, i: number): boolean => file.id !== ids[i])));
+    if (edited) {
+      const copy = this.copy();
+      const text = (draft.text || item.payload.combinedText).trim();
+      const names = this.fileNamesOf(item.payload);
+      for (const file of files) if (!names.includes(file.name)) names.push(file.name);
+      const details = [note && !text.startsWith(note) ? note : '', text, names.join(', ')]
+        .filter((part: string): boolean => !!part).map((part: string): string =>
+          part.length > 100 ? part.slice(0, 100) + '…' : part).join('\n');
+      this.submitting = true;
+      try {
+        const answer = await this.getUIContext().getPromptAction().showDialog({
+          title: copy.shareDiscard,
+          message: copy.shareDiscardEdited + '\n\n' + details,
+          buttons: [
+            { text: copy.shareCancel, color: this.palette.ink2 },
+            { text: copy.shareDiscard, color: this.palette.dangerStrong },
+          ],
+        });
+        if (answer.index !== 1 || !this.active || this.shownPayloadId !== id || this.saved(id) !== item ||
+          this.noteText !== note || this.store.sharedDraftForDiscard(id) !== draft) return;
+      } catch {
+        return;
+      } finally {
+        if (this.shownPayloadId === id) this.submitting = false;
+      }
+    }
+    this.onClose('discarded', id);
   }
 
   private async submitHandToIt(): Promise<void> {
@@ -261,7 +420,7 @@ export struct SystemShareSheet {
     const p = this.payload;
     if (bot === undefined || p === null || !this.canSubmitNow()) return;
     const c = this.copy();
-    this.setSubmitting(true);
+    this.setSubmitting(true, p.id);
     this.submitError = '';
     try {
       const accepted = await this.store.handOverToBot(
@@ -281,24 +440,56 @@ export struct SystemShareSheet {
           .replace('{host}', this.selectedBotHost()?.name ?? '')
           .replace('{name}', bot.name), '', undefined, 'clock');
       }
-      this.onClose('handed_over');
-      this.onOpenBot(bot.hostId, bot.id);
+      this.onClose('handed_over', p.id);
+      if (this.active && this.shownPayloadId === p.id) this.onOpenBot(bot.hostId, bot.id);
     } catch {
       this.submitError = c.shareNotStored;
     } finally {
-      this.setSubmitting(false);
+      this.setSubmitting(false, p.id);
     }
   }
 
   private async submitSaveDraft(): Promise<void> {
     const p = this.payload;
     if (p === null || !this.canSaveDraft()) return;
+    if (this.newSession) {
+      const host = this.selectedHostId;
+      const path = this.projectPath;
+      const request = this.projectRequest;
+      if (!this.rememberShare()) return;
+      const current = (): boolean => this.active && this.projectRequest === request && this.payload?.id === p.id &&
+        this.selectedHostId === host && this.projectPath === path && this.newSession;
+      this.setSubmitting(true, p.id);
+      this.submitError = '';
+      try {
+        await this.store.importSessionShare(p.id, host, path, composeSharedPrompt(p, this.noteText),
+          this.fileUrisOf(p), this.fileNamesOf(p), this.fileKindsOf(p), current);
+        if (current()) this.onNewSession(host, path, p.id);
+      } catch (error) {
+        const reason = (error as Error).message;
+        if (current() && reason === 'projects_unsupported') {
+          this.projectStatus = 'unsupported';
+          return;
+        }
+        if (current() && reason === 'project') {
+          this.projectPath = '';
+          this.projectStatus = 'error';
+        }
+        this.submitError = reason === 'storage' ? this.copy().shareNotStored :
+          reason === 'project' ? this.copy().shareMissingProject :
+          reason === 'share_upload_unconfirmed' ? this.copy().shareUploadUnconfirmed :
+          reason === 'extra' ? this.copy().shareExtraFiles : this.copy().shareImportFailed;
+      } finally {
+        this.setSubmitting(false, p.id);
+      }
+      return;
+    }
     const bot = this.hasPersonalAgentMode() ? this.selectedBot() : undefined;
     const session = bot === undefined ? this.selectedSession() : undefined;
     const targetName = bot?.name ?? session?.title ?? '';
     const targetHostId = bot?.hostId ?? session?.hostId ?? '';
 
-    this.setSubmitting(true);
+    this.setSubmitting(true, p.id);
     this.submitError = '';
     try {
       await this.store.saveSharedToDraft(
@@ -309,16 +500,90 @@ export struct SystemShareSheet {
         this.fileUrisOf(p),
         this.fileNamesOf(p),
         this.fileKindsOf(p),
+        p.id,
       );
       this.store.showToast(this.copy().shareSavedDraftToast.replace('{name}', targetName));
-      this.onClose('drafted');
+      this.onClose('drafted', p.id);
+      if (!this.active || this.shownPayloadId !== p.id) return;
       if (bot !== undefined) this.onOpenBot(bot.hostId, bot.id);
       else if (session !== undefined) this.onOpenSession(session.id);
     } catch (error) {
       this.submitError = this.store.shareErrorText(error as Error, targetName, targetHostId);
     } finally {
-      this.setSubmitting(false);
+      this.setSubmitting(false, p.id);
     }
+  }
+
+  private draftLabel(): string {
+    if (!this.newSession) return this.copy().shareSecondaryDraft;
+    return this.submitting ? this.copy().shareOpening : this.copy().shareEdit;
+  }
+
+  @Builder
+  private ProjectChoices() {
+    Column({ space: 8 }) {
+      Text(this.copy().sharePickHost)
+        .fontSize(scaledFont(14, this.store.textSizeIndex))
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.palette.ink)
+        .width('100%');
+      Scroll() {
+        Row({ space: 8 }) {
+          ForEach(this.store.hosts, (host: HostSummary) => {
+            Text(host.name)
+              .fontSize(scaledFont(14, this.store.textSizeIndex))
+              .fontColor(this.selectedHostId === host.id ? this.palette.control : this.palette.ink)
+              .maxLines(2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .constraintSize({ maxWidth: 220 })
+              .padding(10)
+              .borderRadius(14)
+              .backgroundColor(this.selectedHostId === host.id ? this.palette.controlTint : this.palette.subtle)
+              .onClick((): void => { void this.loadProjects(host.id); });
+          }, (h: HostSummary): string => JSON.stringify([h.id, h.name, this.selectedHostId]));
+        }
+      }
+      .scrollable(ScrollDirection.Horizontal)
+      .scrollBar(BarState.Off)
+      .width('100%');
+      if (this.projectNotice()) {
+        Text(this.projectNotice())
+          .fontSize(scaledFont(13, this.store.textSizeIndex))
+          .fontColor(this.palette.ink2)
+          .width('100%');
+        if (this.projectStatus !== 'loading') {
+          Text(this.copy().shareRetry)
+            .fontSize(scaledFont(14, this.store.textSizeIndex))
+            .fontColor(this.palette.control)
+            .padding(8)
+            .onClick((): void => { void this.loadProjects(this.selectedHostId, this.projectPath); });
+        }
+      } else {
+        ForEach(this.projects, (p: Project) => {
+          Column({ space: 2 }) {
+            Text(p.name)
+              .fontSize(scaledFont(14, this.store.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.projectPath === p.path ? this.palette.control : this.palette.ink)
+              .maxLines(2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis });
+            Text((this.store.hostById(this.selectedHostId)?.name ?? '') + ' · ' + p.path)
+              .fontSize(scaledFont(12, this.store.textSizeIndex))
+              .fontColor(this.palette.ink2)
+              .maxLines(2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis });
+          }
+          .alignItems(HorizontalAlign.Start)
+          .width('100%')
+          .padding(10)
+          .borderRadius(12)
+          .backgroundColor(this.projectPath === p.path ? this.palette.controlTint : this.palette.card)
+          .onClick((): void => this.pickProject(p.path));
+        }, (p: Project): string => JSON.stringify([this.selectedHostId, p.path, p.name, this.projectPath]));
+      }
+    }
+    .width('100%')
+    .enabled(!this.submitting);
   }
 
   @Builder
@@ -372,8 +637,8 @@ export struct SystemShareSheet {
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis });
 
-        if (this.payload!.combinedText.length > 0) {
-          Text(this.payload!.combinedText)
+        if (this.previewText().length > 0) {
+          Text(this.previewText())
             .fontSize(scaledFont(13.5, this.store.textSizeIndex))
             .fontColor(this.palette.ink)
             .maxLines(3)
@@ -421,7 +686,7 @@ export struct SystemShareSheet {
       Scrim({
         tint: this.palette.scrim,
         onBack: (): void => {
-          this.onClose('cancelled');
+          this.onClose('paused', this.shownPayloadId);
         },
       });
 
@@ -445,7 +710,7 @@ export struct SystemShareSheet {
               .padding({ top: 4, bottom: 4, right: 8 })
               .accessibilityText(this.copy().shareCancel)
               .onClick((): void => {
-                this.onClose('cancelled');
+                this.onClose('paused', this.shownPayloadId);
               });
             Blank();
             Text(this.copy().shareSheetTitle)
@@ -464,8 +729,7 @@ export struct SystemShareSheet {
         }
         .onAreaChange((_oldVal: Area, nextVal: Area): void => {
           const h = Number(nextVal.height);
-          // The buttons below take the rest.
-          if (Number.isFinite(h) && h > 0) this.chromeHeight = h + 96;
+          if (Number.isFinite(h) && h > 0) this.chromeHeight = h;
         });
 
         Scroll() {
@@ -491,6 +755,12 @@ export struct SystemShareSheet {
               .padding(14)
               .backgroundColor(this.palette.subtle)
               .borderRadius(14);
+            } else if (this.loadError === 'login') {
+              Text(this.copy().shareSignInFirst)
+                .fontSize(scaledFont(14, this.store.textSizeIndex))
+                .fontColor(this.palette.ink2)
+                .textAlign(TextAlign.Center)
+                .padding(18);
             } else if (this.store.hosts.length === 0) {
               Column({ space: 10 }) {
                 YuyuIcon({ icon: 'computer', iconSize: 28, tint: this.palette.ink3 });
@@ -511,7 +781,7 @@ export struct SystemShareSheet {
                   .fontColor(this.palette.primaryInk)
                   .backgroundColor(this.palette.primaryBg)
                   .onClick((): void => {
-                    this.onClose('cancelled');
+                    this.onClose('cancelled', this.shownPayloadId);
                     this.onPairComputer();
                   });
               }
@@ -521,23 +791,49 @@ export struct SystemShareSheet {
             } else if (this.payload === null || this.payload.items.length === 0) {
               Column({ space: 8 }) {
                 YuyuIcon({ icon: 'alert', iconSize: 24, tint: this.palette.warning });
-                Text(this.loadError.length > 0 ? this.copy().shareReadFailed : this.copy().shareNothingUsable)
+                Text(this.loadError === 'storage' ? this.copy().shareNotStored : this.loadError.length > 0 ? this.copy().shareReadFailed : this.copy().shareNothingUsable)
                   .fontSize(scaledFont(14, this.store.textSizeIndex))
                   .fontColor(this.palette.ink2)
                   .textAlign(TextAlign.Center);
+                if (this.payload?.unreadableNames?.length) {
+                  Text(this.copy().shareReadFailed + ' ' + (this.payload?.unreadableNames ?? []).join(', '))
+                    .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                    .fontColor(this.palette.warning);
+                }
                 if (this.payload !== null && this.payload.oversizedNames.length > 0) {
-                  ForEach(this.payload.oversizedNames, (name: string) => {
-                    Text(this.copy().shareOversizedNotice.replace('{name}', name))
-                      .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                      .fontColor(this.palette.warning);
-                  }, (n: string): string => n);
+                  Text(this.oversizedNotices(this.payload.oversizedNames))
+                    .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                    .fontColor(this.palette.warning);
                 }
               }
               .width('100%')
               .padding(18)
               .alignItems(HorizontalAlign.Center);
             } else {
-              if (this.hasPersonalAgentMode()) {
+              if (!this.newSession || !this.store.hasSharedDraft(this.shownPayloadId)) {
+                Text(this.newSession ? this.copy().shareChooseOther : this.copy().shareNewSession)
+                  .fontSize(scaledFont(15, this.store.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.control)
+                  .width('100%')
+                  .padding(12)
+                  .backgroundColor(this.palette.controlTint)
+                  .borderRadius(12)
+                  .enabled(!this.submitting)
+                  .onClick((): void => {
+                    if (this.newSession) {
+                      this.projectRequest++;
+                      this.newSession = false;
+                      this.selectDefaultTarget();
+                      this.rememberShare();
+                    } else {
+                      void this.loadProjects('');
+                    }
+                  });
+              }
+              if (this.newSession) {
+                this.ProjectChoices();
+              } else if (this.hasPersonalAgentMode()) {
                 Column({ space: 7 }) {
                   Text(this.copy().shareTargetLabel)
                     .fontSize(scaledFont(12.5, this.store.textSizeIndex))
@@ -622,11 +918,24 @@ export struct SystemShareSheet {
                     .fontSize(scaledFont(12, this.store.textSizeIndex))
                     .fontColor(this.palette.warning)
                     .width('100%');
-                }, (n: string): string => `ov-${n}`);
+                }, (n: string, i: number): string => `ov-${i}-${n}`);
               }
 
               if (this.payload.droppedCount > 0) {
                 Text(this.copy().shareLimitDroppedNotice.replace('{n}', String(this.payload.droppedCount)))
+                  .fontSize(scaledFont(12, this.store.textSizeIndex))
+                  .fontColor(this.palette.warning)
+                  .width('100%');
+              }
+
+              if (this.payload.droppedNames?.length || this.payload.unreadableNames?.length) {
+                Text((this.payload.droppedNames ?? []).concat(this.payload.unreadableNames ?? []).join('、'))
+                  .fontSize(scaledFont(12, this.store.textSizeIndex))
+                  .fontColor(this.palette.warning)
+                  .width('100%');
+              }
+              if (this.payload.unreadableNames?.length) {
+                Text(this.copy().shareReadFailed)
                   .fontSize(scaledFont(12, this.store.textSizeIndex))
                   .fontColor(this.palette.warning)
                   .width('100%');
@@ -640,8 +949,8 @@ export struct SystemShareSheet {
                 .borderRadius(12)
                 .padding({ left: 12, right: 12, top: 11, bottom: 11 })
                 .width('100%')
-                .enabled(!this.submitting)
-                .onChange((val: string): void => { this.noteText = val; });
+                .enabled(!this.submitting && (!this.newSession || !this.store.hasSharedDraft(this.shownPayloadId)))
+                .onChange((val: string): void => { this.noteText = val; this.rememberShare(); });
 
               // Handing over also works while the computer is not there: the share waits for it.
               if (this.hasPersonalAgentMode() && !this.selectedBotIsOnline()) {
@@ -678,20 +987,14 @@ export struct SystemShareSheet {
                 .width('100%')
                 .alignItems(VerticalAlign.Center);
               }
-
-              if (this.submitError.length > 0) {
-                Row({ space: 7 }) {
-                  YuyuIcon({ icon: 'alert', iconSize: 14, tint: this.palette.dangerStrong });
-                  Text(this.submitError)
-                    .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                    .fontColor(this.palette.danger)
-                    .layoutWeight(1);
-                }
-                .width('100%')
-                .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-                .backgroundColor(this.palette.dangerTint)
-                .borderRadius(10);
-              }
+            }
+            if (this.payload !== null && this.saved(this.shownPayloadId) !== undefined) {
+              Text(this.copy().shareDiscard)
+                .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                .fontColor(this.palette.dangerStrong)
+                .padding(10)
+                .enabled(!this.submitting)
+                .onClick((): void => { void this.discardShare(); });
             }
           }
           .width('100%')
@@ -701,19 +1004,36 @@ export struct SystemShareSheet {
         .scrollBar(BarState.Off);
 
         if (!this.loading && this.store.hosts.length > 0 && this.payload !== null && this.payload.items.length > 0) {
+          if (this.submitError.length > 0) {
+            Row({ space: 7 }) {
+              YuyuIcon({ icon: 'alert', iconSize: 14, tint: this.palette.dangerStrong });
+              Text(this.submitError)
+                .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                .fontColor(this.palette.danger)
+                .layoutWeight(1);
+            }
+            .width('100%')
+            .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+            .backgroundColor(this.palette.dangerTint)
+            .borderRadius(10)
+            .onAreaChange((_oldVal: Area, nextVal: Area): void => {
+              const h = Number(nextVal.height);
+              if (Number.isFinite(h) && h > 0) this.errorHeight = h;
+            });
+          }
           Row({ space: 10 }) {
-            Button(this.copy().shareSecondaryDraft, { type: ButtonType.Normal })
+            Button(this.draftLabel(), { type: ButtonType.Normal })
               .layoutWeight(this.hasPersonalAgentMode() ? 2 : 1)
               .height(46)
               .fontSize(scaledFont(15, this.store.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.ink)
-              .backgroundColor(this.palette.card)
+              .fontColor(this.newSession ? this.palette.primaryInk : this.palette.ink)
+              .backgroundColor(this.newSession ? this.palette.primaryBg : this.palette.card)
               .border({ width: 0.5, color: this.palette.lineStrong })
               .borderRadius(23)
               .enabled(this.canSaveDraft())
               .opacity(this.canSaveDraft() ? 1 : 0.45)
-              .accessibilityText(this.copy().shareSecondaryDraft)
+              .accessibilityText(this.draftLabel())
               .onClick((): void => { void this.submitSaveDraft(); });
 
             if (this.hasPersonalAgentMode()) {
