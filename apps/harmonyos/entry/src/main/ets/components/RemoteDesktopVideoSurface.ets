@@ -86,7 +86,7 @@ export class RemoteDesktopVideoController extends XComponentController {
     if (this.closed) return;
     this.stopDecoder();
     this.config = undefined;
-    if (!this.holding) this.clearJpeg();
+    this.clearJpeg(this.holding);
     this.jpegSizeFailures = 0;
     this.firstFrame = presented;
   }
@@ -237,10 +237,10 @@ export class RemoteDesktopVideoController extends XComponentController {
     if (changed) this.onVideoSizeChanged?.(width, height);
   }
 
-  private clearJpeg(): void {
+  private clearJpeg(keepPicture: boolean = false): void {
     this.generation++;
     this.pending = undefined;
-    if (this.pixels) this.show(this.width, this.height);
+    if (!keepPicture && this.pixels) this.show(this.width, this.height);
   }
 
   // One asynchronous decode and one replaceable pending frame, even across remounts.

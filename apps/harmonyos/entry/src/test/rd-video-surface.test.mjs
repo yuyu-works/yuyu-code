@@ -163,6 +163,25 @@ test('display changes wait for a rendered frame and discard old native and JPEG 
   video.close();
 });
 
+test('switching while holding a picture discards JPEG work for the previous display', async () => {
+  const { video, events } = harness();
+  video.onSurfaceCreated('7');
+  video.submit(packet('jpeg', 1));
+  await setImmediate();
+  video.holdPicture();
+  video.resetDisplay(() => events.push('previous'));
+  video.submit(packet('jpeg', 2));
+  video.resetDisplay(() => events.push('selected'));
+  await setImmediate();
+  assert.ok(!events.includes('release 1'));
+  assert.ok(!events.includes('frame 2'));
+  assert.ok(!events.includes('selected'));
+  video.submit(packet('jpeg', 3));
+  await setImmediate();
+  assert.ok(events.includes('frame 3') && events.includes('selected'));
+  video.close();
+});
+
 test('a reconnect holds the last picture, drops late decodes and replaces it on presentation', async () => {
   const { video, events } = harness();
   video.onSurfaceCreated('7');
