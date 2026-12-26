@@ -115,9 +115,10 @@ function RemovalForm({ question }: { question: RemovalQuestion }) {
     setFailure(null)
     useWorktreeRemoval.setState({ busy: true })
     try {
-      const outcome = await reviewed(inspected, (shown) => target.remove(branch, shown))
+      const result = await reviewed(inspected, (shown) => target.remove(branch, shown))
+      if (!result) return
       closeRemoval()
-      if (outcome) toastRemoval(outcome)
+      if (result.outcome) toastRemoval(result.outcome)
     } catch (error) {
       const code = errorCode(error)
       setFailure(

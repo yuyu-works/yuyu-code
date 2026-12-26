@@ -27,14 +27,15 @@ export function useHiddenWork() {
   const cancel = useRef<HTMLButtonElement>(null)
   useEffect(() => () => warning?.answer(false), [warning])
 
+  /** A successful removal can itself return null or void. Only a cancelled review returns no result. */
   async function reviewed<S extends WorktreeInspection, R>(
     state: S,
     remove: (shown: S) => Promise<R>,
-  ): Promise<R> {
+  ): Promise<{ outcome: R } | null> {
     let shown = state
     for (;;) {
       try {
-        return await remove(shown)
+        return { outcome: await remove(shown) }
       } catch (error) {
         if (errorCode(error) !== 'conflict') throw error
         const token = (error as { data?: { hiddenWork?: unknown } }).data?.hiddenWork
@@ -44,7 +45,7 @@ export function useHiddenWork() {
           setWarning({ token, message: errorMessage(error), answer }),
         )
         setWarning(null)
-        if (!yes) throw error
+        if (!yes) return null
         shown = { ...state, hiddenWork: token }
       }
     }

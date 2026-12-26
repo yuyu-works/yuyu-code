@@ -118,6 +118,12 @@ function DeleteForm({
     const going = along ? removable : []
     const saved: WorktreeSavedCommits[] = []
     const deleted = new Set<string>()
+    const refreshRemaining = () => {
+      setRead({ state: 'reading' })
+      if (deleted.size > 0) setTasks(tasks.filter((task) => !deleted.has(task.id)))
+      else setAttempt((n) => n + 1)
+    }
+    let removedWorktree = false
     let stopped = false
     setFailure(null)
     if (going.length > 0) setBusy(true)
@@ -127,7 +133,15 @@ function DeleteForm({
         // Before the task, so that one that cannot go is still listed by it.
         for (const entry of going) {
           if (entry.task.id === task.id) {
-            await reviewed(entry.state, (state) => removeLeft({ ...entry, state }, saved))
+            const result = await reviewed(entry.state, (state) =>
+              removeLeft({ ...entry, state }, saved),
+            )
+            if (!result) {
+              stopped = true
+              if (removedWorktree || deleted.size > 0) refreshRemaining()
+              return
+            }
+            removedWorktree = true
           }
         }
         await host('tasks.delete', { taskId: task.id })
@@ -142,9 +156,7 @@ function DeleteForm({
       else {
         setFailure(errorMessage(tooOldForTask(error)))
         setAlong(false)
-        setRead({ state: 'reading' })
-        if (deleted.size > 0) setTasks(tasks.filter((task) => !deleted.has(task.id)))
-        else setAttempt((n) => n + 1)
+        refreshRemaining()
       }
     } finally {
       setBusy(false)
