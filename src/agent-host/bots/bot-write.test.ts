@@ -188,6 +188,7 @@ function makeHarness(tmpDir: string, options?: { projects?: { path: string; name
   return {
     bridge,
     sessions,
+    secrets,
     emitted,
     makeManager,
     setDropPreparedHook: (hook: ((botId: string) => Promise<void>) | null) => {
@@ -894,6 +895,121 @@ describe('Bot concurrent config writes and chat mutations', () => {
     const afterReload = await reloaded.get(bot.id)
     expect(afterReload.grants).toEqual([])
     expect(botChats(afterReload).some((chat) => chat.id === createdChat.chatId)).toBe(true)
+  })
+
+  it('merges concurrent updateWebhook edits from the latest entry in the queue', async () => {
+    const manager = harness.makeManager()
+    const bot = await manager.create({
+      name: 'HookEditor',
+      handle: 'hookeditor',
+      agentId: 'claude-code',
+      grants: [],
+    })
+    const { webhookId } = await manager.createWebhook(bot.id, {
+      name: 'CI',
+      instruction: 'Check failures',
+      maxLevel: 'write',
+    })
+
+    const blocker = blockNextSave(manager)
+    const disableP = manager.updateWebhook(bot.id, webhookId, {
+      enabled: false,
+      maxLevel: 'read',
+    })
+    await blocker.entered
+    const writeBefore = manager['botWrites'].get(bot.id)
+
+    const renameP = manager.updateWebhook(bot.id, webhookId, { name: 'Build alerts' })
+    await waitForQueuedPersist(manager, bot.id, writeBefore)
+
+    blocker.release()
+    await Promise.all([disableP, renameP])
+
+    const live = await manager.get(bot.id)
+    expect(live.webhooks?.find((item) => item.id === webhookId)).toMatchObject({
+      name: 'Build alerts',
+      enabled: false,
+      maxLevel: 'read',
+    })
+
+    await manager.dispose()
+    const reloaded = harness.makeManager()
+    const afterReload = await reloaded.get(bot.id)
+    expect(afterReload.webhooks?.find((item) => item.id === webhookId)).toMatchObject({
+      name: 'Build alerts',
+      enabled: false,
+      maxLevel: 'read',
+    })
+  })
+
+  it('rejects updateWebhook with not_found when removeWebhook ran first', async () => {
+    const manager = harness.makeManager()
+    const bot = await manager.create({
+      name: 'HookRemover',
+      handle: 'hookremover',
+      agentId: 'claude-code',
+      grants: [],
+    })
+    const { webhookId } = await manager.createWebhook(bot.id, {
+      name: 'CI',
+      instruction: 'Check failures',
+      maxLevel: 'read',
+    })
+
+    const blocker = blockNextSave(manager)
+    const removeP = manager.removeWebhook(bot.id, webhookId)
+    await blocker.entered
+    const writeBefore = manager['botWrites'].get(bot.id)
+
+    const updateP = manager.updateWebhook(bot.id, webhookId, { name: 'Too late' })
+    await waitForQueuedPersist(manager, bot.id, writeBefore)
+
+    blocker.release()
+    await removeP
+    await expect(updateP).rejects.toMatchObject({ code: 'not_found' })
+    expect(blocker.spy).toHaveBeenCalledTimes(1)
+
+    const live = await manager.get(bot.id)
+    expect(live.webhooks?.some((item) => item.id === webhookId)).toBeFalsy()
+
+    await manager.dispose()
+    const reloaded = harness.makeManager()
+    const afterReload = await reloaded.get(bot.id)
+    expect(afterReload.webhooks?.some((item) => item.id === webhookId)).toBeFalsy()
+  })
+
+  it('rejects rotateWebhookSecret with not_found when removeWebhook ran first', async () => {
+    const manager = harness.makeManager()
+    const bot = await manager.create({
+      name: 'HookRotator',
+      handle: 'hookrotator',
+      agentId: 'claude-code',
+      grants: [],
+    })
+    const { webhookId } = await manager.createWebhook(bot.id, {
+      name: 'CI',
+      instruction: 'Check failures',
+      maxLevel: 'read',
+    })
+
+    const blocker = blockNextSave(manager)
+    const removeP = manager.removeWebhook(bot.id, webhookId)
+    await blocker.entered
+    const writeBefore = manager['botWrites'].get(bot.id)
+
+    const rotateP = manager.rotateWebhookSecret(bot.id, webhookId)
+    await waitForQueuedPersist(manager, bot.id, writeBefore)
+
+    blocker.release()
+    await removeP
+    await expect(rotateP).rejects.toMatchObject({ code: 'not_found' })
+    expect(blocker.spy).toHaveBeenCalledTimes(1)
+    expect(harness.secrets.has(webhookId)).toBe(false)
+
+    await manager.dispose()
+    const reloaded = harness.makeManager()
+    const afterReload = await reloaded.get(bot.id)
+    expect(afterReload.webhooks?.some((item) => item.id === webhookId)).toBeFalsy()
   })
 })
 

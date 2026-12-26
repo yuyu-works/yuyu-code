@@ -16712,12 +16712,17 @@ export class BotManager {
   ): Promise<BotView> {
     await this.load()
     const { hook } = this.webhookOf(botId, webhookId)
-    const { maxLevel: level, ...rest } = webhookFields(changes, hook)
-    if (changes.start) this.assertWebhookAgent(rest)
-    const fields = { ...rest, maxLevel: level }
-    const view = await this.changeWebhooks(botId, (hooks) =>
-      hooks.map((item) => (item.id === webhookId ? withWebhookFields(item, fields) : item)),
-    )
+    const preview = webhookFields(changes, hook)
+    if (changes.start) this.assertWebhookAgent(preview)
+    const view = await this.changeWebhooks(botId, (hooks) => {
+      const item = hooks.find((entry) => entry.id === webhookId)
+      if (!item) throw notFound(`Webhook entry ${webhookId} not found`)
+      const fields = webhookFields(changes, item)
+      if (changes.start) this.assertWebhookAgent(fields)
+      return hooks.map((entry) =>
+        entry.id === webhookId ? withWebhookFields(entry, fields) : entry,
+      )
+    })
     // Lowered means lowered: no work it opened earlier still goes further once this returns.
     await this.webhookSessions.settingsChanged(botId)
     return view
@@ -16743,9 +16748,13 @@ export class BotManager {
     const secret = newWebhookSecret()
     await this.webhookStore().setSecret(webhookId, secret)
     const now = this.now()
-    const view = await this.changeWebhooks(botId, (hooks) =>
-      hooks.map((item) => (item.id === webhookId ? { ...item, secretAt: now } : item)),
-    )
+    const view = await this.changeWebhooks(botId, (hooks) => {
+      if (!hooks.some((item) => item.id === webhookId)) {
+        this.forgetWebhookSecret(webhookId)
+        throw notFound(`Webhook entry ${webhookId} not found`)
+      }
+      return hooks.map((item) => (item.id === webhookId ? { ...item, secretAt: now } : item))
+    })
     this.deps.log('info', `Webhook entry ${webhookId} got a new secret`)
     return { bot: view, url: `${base}${webhookId}`, secret }
   }
