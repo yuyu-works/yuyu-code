@@ -6,6 +6,7 @@
 // - View 2 (`panorama`): 1040px pulse cards, live work, 24h read-only delivery wall, Bots & upcoming routines
 // - View 3 (`done`): 820px natural-day grouped audit trail with one-click Reopen
 
+import { Badge } from '@renderer/components/ui/badge'
 import {
   useCallback,
   useEffect,
@@ -2796,16 +2797,13 @@ export default function OverviewPage() {
                   className="k-ov-queue-footer"
                   onClick={() => setTab('panorama', true)}
                 >
-                  <span className="k-ov-queue-footer__left">
-                    {liveJobs.length > 0 && (
-                      <span className="k-ov-dot" data-tone="running" aria-hidden="true" />
-                    )}
-                    <span>
-                      {liveJobs.length > 0
-                        ? t('workbench.queue.runningFooter', { count: liveJobs.length })
-                        : t('workbench.queue.quietFooter')}
-                    </span>
-                  </span>
+                  {liveJobs.length > 0 ? (
+                    <Badge variant="info">
+                      {t('workbench.queue.runningFooter', { count: liveJobs.length })}
+                    </Badge>
+                  ) : (
+                    <span>{t('workbench.queue.quietFooter')}</span>
+                  )}
                   <Icon icon={ArrowRight01Icon} size={14} />
                 </button>
               </aside>

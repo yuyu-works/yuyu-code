@@ -21,6 +21,136 @@ class PathTimesTest {
     private val lan = PathRef("direct lan", relay = false)
 
     @Test
+    fun `scores the same ordered round trips as paths test on desktop`() {
+        fun score(expected: Double, vararg ms: Int, path: PathRef = current, failed: Boolean = false) {
+            val times = PathTimes { 0L }
+            for (sample in ms) times.sample(path.key, sample.toDouble())
+            if (failed) times.failed(path.key)
+            assertEquals(expected, times.score(path)!!, 0.000001)
+        }
+        score(12.25, 35, 35, 35, 35, 35)
+        score(162.25, 35, 35, 35, 35, 35, path = current.copy(penaltyMs = 150))
+        score(49.0, 140, 140, 140, 140, 140)
+        score(60.5, 30, 30, 30, 30, 210)
+        score(29.166666667, 100, path = lan.copy(penaltyMs = 400))
+        score(132.25, 35, 35, 35, 35, 35, failed = true)
+        score(35.0, 100)
+        score(14.0, 40)
+        score(3.5, 10)
+        score(132.5, 230)
+        score(202.5, 300)
+        score(326.0, 230, 230, 230, 660, 230, 230, 230, 230, 660, 230,
+            230, 230, 230, 660, 230, 230, 230, 230, 230, 230)
+    }
+
+    @Test
+    fun `prefers steady 300 ms over 230 ms losing fifteen percent even after five quick answers`() {
+        val times = PathTimes { 0L }
+        repeat(20) { i ->
+            times.sample(near.key, if (i == 3 || i == 8 || i == 13) 660.0 else 230.0)
+            times.sample(current.key, 300.0)
+        }
+        assertEquals(current, times.rank(listOf(near, current)).first())
+        assertTrue(times.shouldMove(near, current, failing = false))
+    }
+
+    @Test
+    fun `stays where the backlog gets through until demand subsides or the network changes`() {
+        var now = 0L
+        val times = PathTimes { now }
+        times.sample(lan.key, 230.0)
+        times.sample(near.key, 250.0)
+        times.sample(current.key, 520.0)
+        times.carries(lan.key, 18.0 * 1024)
+        times.carries(near.key, 30.0 * 1024)
+        times.carries(current.key, 286.0 * 1024, 50.0 * 1024)
+        assertEquals(current, times.shouldCarry(lan, listOf(near, current), 20_000))
+        times.moved(lan.key, current.key, backlog = true)
+        now += 20 * 60_000
+        assertFalse(times.shouldMove(current, lan, false))
+        times.needs(24.0 * 1024)
+        now += 15 * 60_000
+        assertFalse(times.shouldMove(current, lan, false))
+        now += 15 * 60_000
+        assertTrue(times.shouldMove(current, lan, false))
+        times.moved(lan.key, current.key, backlog = true)
+        times.networkChanged()
+        assertTrue(times.shouldMove(current, lan, false))
+        assertNull(times.pace(lan.key))
+        times.sample(lan.key, 50.0)
+        assertEquals(50.0, times.rtt(lan.key))
+    }
+
+    @Test
+    fun `does not learn a slower path from a loaded ping and waits a minute to try an unknown pace`() {
+        var now = 0L
+        var received = 0L
+        val times = PathTimes { now }
+        times.sample(current.key, 300.0)
+        times.sample(near.key, 230.0)
+        val pings = PathPings(times, current.key, { now }, { true }, { _, _ -> }, {},
+            received = { received }, relay = true)
+        repeat(7) {
+            pings.ping()
+            received += 16_384
+            now += 700
+            pings.pong()
+            if (it == 2) {
+                assertTrue(pings.backlogMs >= 20_000)
+                assertNull(times.shouldCarry(current, listOf(near), pings.backlogMs))
+            }
+            now += 10_000
+        }
+        assertEquals(near, times.shouldCarry(current, listOf(near), pings.backlogMs))
+        assertEquals(300.0, times.rtt(current.key))
+        pings.ping()
+        now += 300
+        pings.pong(0L)
+        assertEquals(0L, pings.backlogMs)
+        repeat(4) {
+            pings.ping()
+            received += 65_536
+            now += 90
+            pings.pong(5_000L)
+        }
+        assertEquals(90.0, times.rtt(current.key))
+    }
+
+    @Test
+    fun `a burst cannot overwrite a trial and a failed capacity estimate expires sooner`() {
+        var now = 0L
+        val times = PathTimes { now }
+        times.answers(near.key, List(20) { if (it % 5 == 0) 630.0 else 230.0 })
+        assertEquals(80.0, times.extraWait(near.key))
+        times.disturbed(near.key)
+        assertEquals(80.0, times.extraWait(near.key))
+        times.carries(near.key, 9_000.0, 8_000.0)
+        times.carries(current.key, 18_000.0)
+        assertFalse(times.mayTry(near.key))
+        now += 600_000
+        assertTrue(times.mayTry(near.key))
+        assertFalse(times.mayTry(current.key))
+        now += 1_200_000
+        assertTrue(times.unsure(near.key))
+        now += 1_800_000
+        assertTrue(times.mayTry(current.key))
+    }
+
+    @Test
+    fun `a return needs a much bigger gain for half an hour unless the path fails`() {
+        var now = 0L
+        val times = PathTimes { now }
+        times.sample(near.key, 160.0)
+        times.sample(current.key, 230.0)
+        times.moved(near.key, current.key, false)
+        assertTrue(times.shouldMove(current, near, true))
+        assertFalse(times.shouldMove(current, near, false))
+        assertFalse(times.doubt(near, current))
+        now += 30 * 60_000
+        assertTrue(times.shouldMove(current, near, false))
+    }
+
+    @Test
     fun `a handshake that was held up counts only when the next is no faster`() {
         for ((path, before) in listOf(near to listOf(), lan to listOf(), near to listOf(40.0, 42.0, 41.0))) {
             val times = timed(path, before)

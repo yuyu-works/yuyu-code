@@ -155,6 +155,27 @@ test("an agent is read from the fields of the host's AgentStatus", () => {
     [false, true, undefined, false, false]);
 });
 
+test('#1484: an agent says when its subscription ends and that it stopped, and an older host nothing', () => {
+  const read = (subscription) =>
+    parseRichAgentStatus({ id: 'codex', name: 'Codex', state: 'ready', ...(subscription && { subscription }) }).subscription;
+  assert.equal(read(), undefined);
+  assert.deepEqual(
+    read({
+      date: { day: '2027-01-24', source: 'exact', checkedAt: 1_797_000_000_000, asOf: '2026-12-11' },
+      renews: false, renewsSet: true, stopped: { at: 1_798_000_000_000 }, routines: 2, bots: 1,
+    }),
+    {
+      date: { day: '2027-01-24', source: 'exact', checkedAt: 1_797_000_000_000, asOf: '2026-12-11' },
+      renews: false, renewsSet: true, stoppedAt: 1_798_000_000_000, routines: 2, bots: 1,
+    });
+  // Nothing tells the day, and nothing is counted yet.
+  const unknown = { date: undefined, renewsSet: false, stoppedAt: undefined, routines: undefined, bots: undefined };
+  assert.deepEqual(read({ renews: true }), { ...unknown, renews: true });
+  // What a newer host adds does not hide the agent.
+  const later = read({ date: { day: '2027-01-24', source: 'invoice' }, renews: true, price: { amount: 20 } });
+  assert.equal(later.date.source, 'invoice');
+});
+
 test('enabling or taking back a default harness updates agents.<id> on the host', async (t) => {
   const { settings, send } = await computer(t);
   await send(wire.updateHostSettings({ agents: { codex: { uninstalled: true } } }));
