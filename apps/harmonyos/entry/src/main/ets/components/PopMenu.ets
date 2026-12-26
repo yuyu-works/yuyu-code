@@ -2,19 +2,23 @@
 // text under a name. The one in use sits on a wash with its name in medium. A row that leads
 // further puts its own rows in the card's place.
 
-import { display, LengthMetrics } from '@kit.ArkUI';
-import { WINDOW_HEIGHT_KEY } from '../entryability/EntryAbility';
+import { AnimatorOptions, AnimatorResult, display, LengthMetrics } from '@kit.ArkUI';
+import { KeyCode } from '@kit.InputKit';
+import { SYSTEM_REDUCE_MOTION_KEY, WINDOW_HEIGHT_KEY } from '../entryability/EntryAbility';
+import { backSteps } from '../state/BackSteps';
 import { MenuSize, TypeSize } from '../theme/Metrics';
 import type { ThemePalette } from '../theme/Palette';
-import { popHeight, popPlace, POP_BACK_ROW, POP_HEAD_ROW, POP_LINE_ROOM } from '../theme/PopPlace';
-import type { PopPlace } from '../theme/PopPlace';
+import { popHeight, popPlace, popLayout, POP_ACTIONS_ROW, POP_BACK_ROW, POP_HEAD_ROW, POP_LINE_ROOM } from '../theme/PopPlace';
+import type { PopAnchor, PopLayout, PopPlace } from '../theme/PopPlace';
+import { closedPop, popDuration, popFrame, popGlass, popRow } from '../theme/PopMotion';
+import type { PopFrame, PopGlass, PopRow } from '../theme/PopMotion';
 import { isDarkInk, withAlpha } from '../theme/PullColors';
 import { scaledFont } from '../theme/Typography';
 import { glassOptions } from './GlassParts';
 import { HostIcon } from './HostIcon';
 import { YuyuIcon } from './YuyuIcon';
 
-export type PopEntryKind = 'row' | 'line' | 'head';
+export type PopEntryKind = 'row' | 'line' | 'head' | 'actions';
 
 export class PopEntry {
   kind: PopEntryKind = 'row';
@@ -31,7 +35,15 @@ export class PopEntry {
   /** The menu stays open after a tap, for switches. */
   stays: boolean = false;
   more: PopEntry[] | undefined = undefined;
+  buttons: PopEntry[] = [];
   action: () => void = () => {};
+
+  static actions(buttons: PopEntry[]): PopEntry {
+    const entry = new PopEntry();
+    entry.kind = 'actions';
+    entry.buttons = buttons;
+    return entry;
+  }
 
   static line(): PopEntry {
     const entry = new PopEntry();
@@ -166,6 +178,22 @@ export struct PopMenu {
   textSizeIndex: number = 2;
   /** The height there is where it opens; 0 leaves that to the system. */
   room: number = 0;
+  /** In a page overlay, pass the button bounds relative to the safe area. Omit them for a system menu. */
+  @Prop @Watch('onAnchorChanged') anchor: PopAnchor | undefined = undefined;
+  @Prop reduceMotion: boolean = false;
+  @StorageProp(SYSTEM_REDUCE_MOTION_KEY) private systemReduceMotion: boolean = false;
+  @Prop closeLabel: string = '';
+  @Prop @Watch('onWanted') open: boolean = false;
+  onClose: () => void = () => {};
+  onMountChange: (mounted: boolean) => void = () => {};
+  @State private pageWidth: number = MenuSize.minWidth;
+  @State private layout: PopLayout | undefined = undefined;
+  @State private mounted: boolean = false;
+  @State private frame: PopFrame = closedPop();
+  private run: number = 0;
+  private step: number = 0;
+  private wanted: boolean = false;
+  private animator: AnimatorResult | null = null;
   @State private path: number[] = [];
   @State private shown: PopEntry[] = [];
   @State private title: string = '';
@@ -175,7 +203,90 @@ export struct PopMenu {
   @State private firstWidth: number = 0;
 
   aboutToAppear(): void {
-    this.read();
+    if (!this.anchor) this.read();
+    else if (this.open) this.onWanted();
+  }
+
+  aboutToDisappear(): void {
+    this.stopMotion();
+    backSteps.close(this.step);
+  }
+
+  private stopMotion(): void {
+    this.run++;
+    this.animator?.cancel();
+    this.animator = null;
+  }
+
+  onWanted(): void {
+    if (!this.anchor || this.wanted === this.open) return;
+    this.wanted = this.open;
+    this.stopMotion();
+    backSteps.close(this.step);
+    if (this.open) {
+      this.path = [];
+      this.read();
+      this.step = backSteps.open((): void => this.onClose(), true, true);
+      if (!this.mounted) {
+        this.frame = closedPop();
+        this.mounted = true;
+        this.onMountChange(true);
+      }
+    }
+    const round = this.run;
+    const opening = this.open;
+    const reduced = this.reduceMotion || this.systemReduceMotion;
+    const duration = popDuration(opening, reduced);
+    const start = this.frame;
+    const draw = (ms: number): void => {
+      if (this.run === round) this.frame = popFrame(start, opening, ms, reduced);
+    };
+    const finish = (): void => {
+      if (this.run !== round) return;
+      draw(duration);
+      this.animator = null;
+      if (!opening) {
+        this.mounted = false;
+        this.onMountChange(false);
+      }
+    };
+    draw(0);
+    const options: AnimatorOptions = {
+      duration, easing: 'linear', delay: 0, fill: 'forwards', direction: 'normal', iterations: 1, begin: 0, end: 1,
+    };
+    try {
+      const animator = this.getUIContext().createAnimator(options);
+      this.animator = animator;
+      animator.onFrame = (progress: number): void => draw(progress * duration);
+      animator.onFinish = finish;
+      animator.play();
+    } catch {
+      finish();
+    }
+  }
+
+  private glass(): PopGlass {
+    return popGlass(this.layout!, this.frame);
+  }
+
+  private row(index: number): PopRow {
+    if (!this.layout) return { opacity: 1, dy: 0 };
+    const back = this.path.length > 0 ? 1 : 0;
+    return popRow(this.frame, index + back, this.shown.length + back, this.layout.up);
+  }
+
+  onAnchorChanged(): void {
+    if (this.open && this.anchor && this.mounted) this.sizePage();
+  }
+
+  private sizePage(): void {
+    const width = this.widest();
+    if (this.path.length === 0) this.firstWidth = width;
+    this.pageWidth = Math.max(width, this.firstWidth);
+    if (this.anchor) {
+      this.layout = popLayout(this.anchor, this.pageWidth, this.pageHeight());
+      this.pageWidth = this.layout.card.width;
+    }
   }
 
   private colors(): ThemePalette {
@@ -193,14 +304,12 @@ export struct PopMenu {
     }
     this.title = title;
     this.shown = list;
-    if (this.path.length === 0) {
-      this.firstWidth = this.widest();
-    }
+    this.sizePage();
     this.round++;
   }
 
   private pick(entry: PopEntry, index: number): void {
-    if (entry.disabled) return;
+    if (entry.disabled || (this.anchor && !this.open)) return;
     if (entry.more !== undefined) {
       this.path = this.path.concat([index]);
       this.read();
@@ -211,7 +320,8 @@ export struct PopMenu {
       this.read();
       return;
     }
-    this.getUIContext().getContextMenuController().close();
+    if (this.anchor) this.onClose();
+    else this.getUIContext().getContextMenuController().close();
     entry.action();
   }
 
@@ -224,10 +334,30 @@ export struct PopMenu {
 
   @Builder
   private Line(entry: PopEntry, index: number) {
-    if (entry.kind === 'line') {
+    if (entry.kind === 'actions') {
+      Row() {
+        ForEach(entry.buttons, (item: PopEntry) => {
+          Column({ space: 6 }) {
+            YuyuIcon({ icon: item.icon, iconSize: 20, tint: this.colors().ink });
+            Text(item.name)
+              .fontSize(scaledFont(TypeSize.small, this.textSizeIndex))
+              .fontColor(this.colors().ink)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis });
+          }
+          .layoutWeight(1)
+          .height(POP_ACTIONS_ROW)
+          .justifyContent(FlexAlign.Center)
+          .enabled(!item.disabled)
+          .opacity(item.disabled ? 0.4 : 1)
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .onClick((): void => this.pick(item, index));
+        }, (item: PopEntry): string => `${this.round}:${item.name}`);
+      }.width('100%');
+    } else if (entry.kind === 'line') {
       Column()
         .height(0.5)
-        .width(Math.max(this.widest(), this.firstWidth) - 2 * MenuSize.padding - 20)
+        .width(Math.max(0, this.pageWidth - 2 * MenuSize.padding - 20))
         .backgroundColor(this.colors().line)
         .margin({ top: (POP_LINE_ROOM - 0.5) / 2, bottom: (POP_LINE_ROOM - 0.5) / 2, left: 10, right: 10 });
     } else if (entry.kind === 'head') {
@@ -267,6 +397,8 @@ export struct PopMenu {
             .fontSize(scaledFont(TypeSize.detail, this.textSizeIndex))
             .fontColor(entry.warm ? this.colors().att : this.colors().ink3)
             .maxLines(1)
+            .constraintSize({ maxWidth: '40%' })
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
             .margin({ left: 8 });
         }
         if (entry.on) {
@@ -294,7 +426,8 @@ export struct PopMenu {
     }
   }
 
-  build() {
+  @Builder
+  private Page() {
     Scroll() {
       Column() {
         if (this.path.length > 0) {
@@ -313,30 +446,105 @@ export struct PopMenu {
           }
           .width('100%')
           .height(POP_BACK_ROW)
+          .opacity(this.row(-1).opacity)
+          .translate({ y: this.row(-1).dy })
           .padding({ left: 10, right: 10 })
           .accessibilityRole(AccessibilityRoleType.BUTTON)
           .onTouch((event: TouchEvent): void => event.stopPropagation())
           .onClick((): void => {
+            if (this.anchor && !this.open) return;
             this.path = this.path.slice(0, this.path.length - 1);
             this.read();
           });
         }
         ForEach(this.shown, (entry: PopEntry, index: number) => {
-          this.Line(entry, index);
+          Column() {
+            this.Line(entry, index);
+          }
+          .width('100%')
+          .alignItems(HorizontalAlign.Start)
+          .opacity(this.row(index).opacity)
+          .translate({ y: this.row(index).dy });
         }, (_entry: PopEntry, index: number): string => `${this.round}:${index}`);
       }
       .padding(MenuSize.padding)
       .alignItems(HorizontalAlign.Start);
     }
-    .width(Math.max(this.widest(), this.firstWidth))
+    .width(this.pageWidth)
     .height(this.tall())
+    .constraintSize({ minWidth: this.pageWidth, minHeight: this.tall() })
     .align(Alignment.Top)
     .scrollBar(BarState.Off)
     .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: false });
   }
 
+  build() {
+    if (!this.anchor) {
+      this.Page();
+    } else if (this.mounted && this.layout) {
+      Stack({ alignContent: Alignment.TopStart }) {
+        if (this.open) {
+          Column()
+            .width('100%').height('100%')
+            .accessibilityText(this.closeLabel)
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .onClick((): void => this.onClose());
+        }
+        // The page stays at its final size and screen position inside the moving clip.
+        Stack({ alignContent: Alignment.TopStart }) {
+          Stack() {
+            this.Page();
+          }
+          .constraintSize({ minWidth: this.pageWidth, minHeight: this.tall() })
+          .width(this.pageWidth)
+          .height(this.tall())
+          .position({ x: this.layout.card.x - this.glass().x, y: this.layout.card.y - this.glass().y });
+        }
+        .width(this.glass().width)
+        .height(this.glass().height)
+        .position({ x: this.glass().x, y: this.glass().y })
+        .borderRadius(this.glass().radius)
+        .clip(true)
+        .backgroundColor(withAlpha(this.colors().raised, 0.72))
+        .backgroundBlurStyle(BlurStyle.COMPONENT_REGULAR, glassOptions(this.colors(), this.isDark))
+        .shadow({ radius: 18, offsetY: 5, color: this.isDark ? '#50000000' : '#20000000' })
+        .opacity(this.frame.opacity)
+        .onClick((): void => {});
+        if (this.anchor.plus) {
+          Stack() {
+            YuyuIcon({ icon: 'plus', iconSize: 20, tint: this.colors().ink })
+              .rotate({ angle: this.frame.angle });
+          }
+          .width(this.anchor.width).height(this.anchor.height)
+          .position({ x: this.anchor.x, y: this.anchor.y })
+          .accessibilityText(this.closeLabel)
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .onClick((): void => this.onClose());
+        }
+      }
+      .width('100%').height('100%')
+      .hitTestBehavior(this.open ? HitTestMode.Default : HitTestMode.None)
+      .enabled(this.open)
+      .id('pop-menu-' + this.step)
+      .focusable(this.open)
+      .onAppear((): void => {
+        if (this.open) this.getUIContext().getFocusController().requestFocus('pop-menu-' + this.step);
+      })
+      .onKeyEvent((event: KeyEvent): boolean => {
+        if (!this.open || event.type !== KeyType.Down || event.keyCode !== KeyCode.KEYCODE_ESCAPE) return false;
+        this.onClose();
+        return true;
+      })
+      .accessibilityLevel(this.open ? 'auto' : 'no-hide-descendants');
+    }
+  }
+
   /** The page's height, given to the card outright: it looks for a new place whenever it is laid out anew. */
   private tall(): number {
+    return this.layout?.card.height ?? this.pageHeight();
+  }
+
+  private pageHeight(): number {
     return popHeight(this.shown.map((entry: PopEntry): string => entry.kind), this.path.length > 0,
       MenuSize.row, MenuSize.padding, this.room);
   }
@@ -360,6 +568,7 @@ export struct PopMenu {
         (entry.more !== undefined ? 22 : 0);
       widest = Math.max(widest, name + value + marks + 20 + 2 * MenuSize.padding + 10);
     }
+    if (this.anchor) return Math.min(widest, 320);
     // The system holds a menu to less than a narrow screen's width and would cut off the rows' ends.
     const screen = this.getUIContext().px2vp(display.getDefaultDisplaySync().width);
     return Math.min(widest, 320, screen - 64);

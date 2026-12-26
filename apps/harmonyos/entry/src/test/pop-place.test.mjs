@@ -15,4 +15,5 @@ test('each page of a menu is as tall as its own rows', () => {
   assert.equal(first, 12 + 5 * 44 + 10.5);
   assert.equal(further, 12 + 40 + 3 * 44);
   assert.equal(popHeight(['row', 'row', 'row'], true, 44, 6, 160), 160);
+  assert.equal(popHeight(['actions', 'head', 'line', 'row'], false, 44, 6, 0), 12 + 68 + 28 + 10.5 + 44);
 });
