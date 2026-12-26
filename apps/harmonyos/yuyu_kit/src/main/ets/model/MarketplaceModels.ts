@@ -269,7 +269,7 @@ export interface MarketplaceAccount {
   publishing: boolean;
 }
 
-export function marketplaceAccount(raw: Object | null): MarketplaceAccount | null {
+export function marketplaceAccount(raw: Object | null | undefined): MarketplaceAccount | null {
   const rec = asRecord(asRecord(raw)?.['account']);
   if (rec === null || typeof rec['email'] !== 'string') return null;
   const name = asOptionalString(rec['name']);
