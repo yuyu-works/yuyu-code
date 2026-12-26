@@ -356,13 +356,88 @@ test('changing terminal font resizes the live grid immediately', () => {
   const sizes = [];
   const { TerminalPage } = load('pages/TerminalPage.ets', { ...kit, ...protocol });
   const page = Object.assign(new TerminalPage.struct(), {
-    hostId: 'h', terminalId: 't', store: { terminalResize: (...args) => sizes.push(args) },
+    hostId: 'h', terminalId: 't', locked: false, store: {
+      hostPairingKey: () => 'pair', terminalResize: async (...args) => sizes.push(args.slice(0, 4)),
+    },
     canvasWidthVp: 386, canvasHeightVp: 342, fontSize: 12,
   });
   page.scheduleResize(true);
   page.fontSize = 18;
   page.onFontChanged();
   assert.deepEqual(sizes, [['h', 't', 50, 20], ['h', 't', 33, 13]]);
+});
+
+function resizePage() {
+  const requests = [];
+  let pairing = 'one';
+  const { TerminalPage } = load('pages/TerminalPage.ets', { ...kit, ...protocol });
+  const page = Object.assign(new TerminalPage.struct(), {
+    hostId: 'h', terminalId: 't', locked: false, canvasWidthVp: 312, canvasHeightVp: 342,
+    store: {
+      hostPairingKey: () => pairing,
+      terminalResize: (_host, _id, cols, rows, current) => {
+        const result = Promise.withResolvers();
+        requests.push({ cols, rows, current, ...result });
+        return result.promise;
+      },
+    },
+  });
+  return { page, requests, replace: () => { pairing = 'two'; } };
+}
+
+test('terminal resize keeps the latest acknowledgement and retries only the active pairing', async () => {
+  const { page, requests, replace } = resizePage();
+  page.scheduleResize(true);
+  page.canvasWidthVp = 608;
+  page.scheduleResize(true);
+  assert.equal(requests.length, 2);
+  assert.equal(page.sentCols, 0);
+  requests[1].resolve();
+  await tick();
+  requests[0].resolve();
+  await tick();
+  assert.equal(page.sentCols, 80);
+  page.canvasWidthVp = 386;
+  page.scheduleResize(true);
+  page.locked = true;
+  page.onLockChanged();
+  page.locked = false;
+  page.onLockChanged();
+  requests[2].reject(new Error('offline'));
+  await tick();
+  assert.deepEqual(requests.map(r => r.cols), [40, 80, 50, 50]);
+  assert.equal(requests[3].current(), true);
+  page.locked = true;
+  page.onLockChanged();
+  assert.equal(requests[3].current(), false);
+  requests[3].reject(new Error('offline'));
+  await tick();
+  replace();
+  page.locked = false;
+  page.onLockChanged();
+  assert.equal(requests.length, 4);
+  page.aboutToDisappear();
+});
+
+test('terminal resize restores the original layout even with an earlier size in flight', async () => {
+  const { page, requests } = resizePage();
+  page.scheduleResize(true);
+  requests[0].resolve();
+  await tick();
+  page.canvasWidthVp = 608;
+  page.scheduleResize(true);
+  page.canvasWidthVp = 386;
+  page.scheduleResize(false);
+  page.canvasWidthVp = 312;
+  page.scheduleResize(true);
+  assert.deepEqual(requests.map(r => r.cols), [40, 80, 40]);
+  assert.equal(requests[1].current(), false);
+  page.aboutToDisappear();
+  assert.equal(requests[2].current(), false);
+  requests[1].resolve();
+  requests[2].resolve();
+  await tick();
+  assert.equal(page.sentCols, 0);
 });
 
 test('closing the view or disconnecting during a read cannot start a terminal', async () => {
@@ -478,6 +553,7 @@ test('an old attach reply cannot replace the active terminal replay', async () =
   const { TerminalPage } = load('pages/TerminalPage.ets', { ...kit, ...protocol });
   const page = Object.assign(new TerminalPage.struct(), {
     hostId: 'h', terminalId: 'old', store: {
+      hostPairingKey: () => 'pair',
       terminalAttach: (_host, id) => id === 'old' ? late.promise : Promise.resolve('active'),
       terminalResize: async () => {},
     },

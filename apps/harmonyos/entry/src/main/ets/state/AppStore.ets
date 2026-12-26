@@ -264,6 +264,7 @@ import {
   hostOwnRelays,
   ArchiveWriter,
   HostSendCheck,
+  HostSendMode,
   HostSignal,
   HostUpdateStatus,
   HostUpdateTrackerState,
@@ -1825,7 +1826,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   private attachmentDrafts: Map<string, AttachmentDraft> = new Map();
   private draftImageReads: Map<string, DraftImageRead> = new Map();
   draftImageUnsupported: Record<string, boolean> = {};
-  private unusedAttachments: Map<string, Set<string>> = new Map();
+  private unusedAttachments: Map<string, Map<string, string>> = new Map();
   sessionIssue: string = '';
   queuedSend: string = '';
   pageLoading: boolean = false;
@@ -9027,7 +9028,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         try {
           const request = target.client.wire.undoExtensionChange(target.id, entryId);
           await target.client.call(request, undefined, (): boolean => {
-            // The link checks this once, after the app lock and before the first write.
+            // Keep the confirmation current until the first write.
             passedSendCheck = canSend();
             return passedSendCheck;
           });
@@ -9778,28 +9779,48 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return client;
   }
 
+  private attachmentOwner(hostId: string): string {
+    return JSON.stringify([this.hostPairingKey(hostId), accountSession.sessionGeneration, accountSession.state.status,
+      accountSession.state.reading?.account.id, this.savedHosts.get(hostId)?.account]);
+  }
+
   private discardAttachment(hostId: string, id: string): void {
     let unused = this.unusedAttachments.get(hostId);
     if (unused === undefined) {
-      unused = new Set<string>();
+      unused = new Map<string, string>();
       this.unusedAttachments.set(hostId, unused);
     }
-    unused.add(id);
+    unused.set(id, this.attachmentOwner(hostId));
     this.releaseAttachments(hostId);
+  }
+
+  private resumeAttachmentCleanup(): void {
+    for (const id of this.unusedAttachments.keys()) this.releaseAttachments(id);
   }
 
   private releaseAttachments(hostId: string): void {
     const client = this.clients.get(hostId);
     const unused = this.unusedAttachments.get(hostId);
-    if (!this.canUpload(hostId) || client === undefined || unused === undefined) return;
-    for (const id of Array.from(unused)) {
+    if (!unused || !unused.size || !this.foreground || this.isAppLocked() || !this.canUpload(hostId) || !client) return;
+    unused.forEach((owner: string, id: string): void => {
       unused.delete(id);
-      void client.call(client.wire.removeAttachment(id)).catch((): void => { unused.add(id); });
-    }
+      const current = (): boolean => owner === this.attachmentOwner(hostId);
+      if (!current()) return;
+      const locks = securityLock.lockCount;
+      void client.call(client.wire.removeAttachment(id), undefined, current).catch((error: Error): void => {
+        if (!current()) return;
+        unused.set(id, owner);
+        // Unlock can precede the rejection of a queued request.
+        if (locks !== securityLock.lockCount && (isUnsentHostRequest(error) || error instanceof HostRequestNotStarted)) {
+          this.releaseAttachments(hostId);
+        }
+      });
+    });
   }
 
   makeAttachmentDraft(hostId: string, saved: AttachmentRecord[], changed: () => void,
     current?: () => boolean): AttachmentDraft {
+    const owner = this.attachmentOwner(hostId);
     return new AttachmentDraft(hostId, saved, {
       add: async (name: string, data: UploadData): Promise<AttachmentRecord> => {
         const client = this.clientFor(hostId);
@@ -9815,7 +9836,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         return result.attachment;
       },
       remove: (recordId: string): void => {
-        if (!current || current()) this.discardAttachment(hostId, recordId);
+        if (owner === this.attachmentOwner(hostId) && (!current || current())) this.discardAttachment(hostId, recordId);
       },
       held: async (ids: string[]): Promise<string[]> => {
         const client = this.clientFor(hostId);
@@ -10901,7 +10922,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   setDesktopLocked(locked: boolean): void {
     if (this.desktopLocked === locked) {
-      if (!locked) this.resumeShares();
+      if (!locked) {
+        this.resumeShares();
+        this.resumeAttachmentCleanup();
+      }
       return;
     }
     this.desktopLocked = locked;
@@ -10910,6 +10934,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     for (const link of this.connections.values()) link.setDesktopLocked(locked);
     if (!locked) {
       this.resumeShares();
+      this.resumeAttachmentCleanup();
       this.connectDeferredPairs();
       this.notifyHostAvailabilityChanged('');
       for (const id of this.mcpInstalls.keys()) void this.retryMcpRestores(id);
@@ -10948,6 +10973,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.notifyReadAheadUpdate();
     if (returning) {
       this.resumeShares();
+      this.resumeAttachmentCleanup();
       this.connectDeferredPairs();
       // The store may be readable by now.
       if (this.hostsUnread) void this.restoreHosts();
@@ -14808,7 +14834,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       id,
       shownHostName(host),
       (raw: string, upload?: Uint8Array, onRawResponse?: (bytes: Uint8Array) => void,
-        canSend?: HostSendCheck, mode?: 'noReplay', uploadGate?: UploadGate, writeArchive?: ArchiveWriter): Promise<void> =>
+        canSend?: HostSendCheck, mode?: HostSendMode, uploadGate?: UploadGate, writeArchive?: ArchiveWriter): Promise<void> =>
         link.send(raw, upload, onRawResponse, canSend, mode, uploadGate, writeArchive),
       (update: LiveSessionUpdate): void => this.receiveUpdate(id, update),
       (requestId: number): void => link.cancelRequest(requestId),
@@ -14817,6 +14843,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       (): void => this.notifyReadAheadUpdate(),
     );
     client.isAppLocked = (): boolean => this.isAppLocked();
+    client.writeGuard = (): (() => boolean) => {
+      if (this.clients.get(id) !== client || !this.hostOnline(id)) return (): boolean => false;
+      return this.hostWriteGuard(id);
+    };
     client.wire.connectionGeneration = (): number => this.hostConnectionGeneration(id);
     this.clients.set(id, client);
     this.stopReadAhead(id);
@@ -15642,6 +15672,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       const answer = await send();
       if (check.readable(answer)) return;
     } catch (err) {
+      if (err instanceof HostRequestNotStarted) throw err as Error;
       if (isUnsentHostRequest(err as Error)) {
         throw new Error(this.effectiveAppLanguage() === 'zh-CN' ?
           '设置未发出，请重试。' : 'Change not sent. Try again.');
@@ -15710,7 +15741,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       this.savedHosts.get(hostId)?.account === pairedOwner &&
       (!sharing || shareAccountOf(accountSession.state).known) &&
       (pairedOwner === undefined || (status === 'signedIn' && owner === pairedOwner) ||
-        (sharing && status === 'signedOut' && this.hosts.some(host => host.id === hostId && host.connection === 'direct')));
+        (status === 'signedOut' && this.hosts.some(host => host.id === hostId && host.connection === 'direct')));
   }
 
   async updateHostSettingsPatch(
@@ -17318,8 +17349,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     await this.requestTerminalWrite(hostId, 'terminals.input', buildTerminalsInputParams(terminalId, data), canSend);
   }
 
-  async terminalResize(hostId: string, terminalId: string, cols: number, rows: number): Promise<void> {
-    await this.requestHost(hostId, 'terminals.resize', buildTerminalsResizeParams(terminalId, cols, rows));
+  async terminalResize(hostId: string, terminalId: string, cols: number, rows: number,
+    current: () => boolean): Promise<void> {
+    await this.requestHost(hostId, 'terminals.resize', buildTerminalsResizeParams(terminalId, cols, rows), undefined, current);
   }
 
   async terminalAck(hostId: string, terminalId: string, chars: number): Promise<void> {

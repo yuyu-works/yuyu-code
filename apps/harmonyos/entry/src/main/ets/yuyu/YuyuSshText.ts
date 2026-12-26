@@ -7,6 +7,8 @@ import type { SshSaveProblem } from '../state/SshVaultEdits';
 export function sshSaveNotice(problem: SshSaveProblem, language: string): string {
   const zh = language.toLowerCase().startsWith('zh');
   switch (problem) {
+    case 'notSent':
+      return zh ? '保存请求没有发出去，请重试。' : 'Save request was not sent. Try again.';
     case 'rejected':
       return zh ? '电脑拒绝了这次保存。请检查填写的内容。' : 'The computer rejected the save. Check the fields.';
     case 'unsupported':
@@ -120,7 +122,7 @@ const importEn: SshImportCopy = {
   unreadable: 'Couldn’t read the SSH settings on the computer.',
   missing: 'SSH isn’t installed on the computer.',
   refreshFailed: 'Couldn’t refresh the server list. Retry to check it without importing again.',
-  notSent: 'Import request was not sent. Try again when connected.',
+  notSent: 'Import request was not sent. Try again.',
   uncertain: 'The import may have gone through. Check the updated list before choosing again.',
   skipped: 'Skipped servers',
   existing: 'Already added',
@@ -144,7 +146,7 @@ const importZh: SshImportCopy = {
   unreadable: '读不到电脑的 SSH 配置。',
   missing: '电脑上没有安装 SSH。',
   refreshFailed: '没能刷新服务器列表。重试只会重新读取，不会再次导入。',
-  notSent: '导入请求没有发出去，请连上电脑后再试。',
+  notSent: '导入请求没有发出去，请重试。',
   uncertain: '不知道导进去没有。请核对刷新后的列表，再选择要导入的服务器。',
   skipped: '跳过的服务器',
   existing: '已经有了',
