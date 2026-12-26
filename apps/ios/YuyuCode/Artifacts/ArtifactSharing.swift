@@ -286,7 +286,7 @@ private struct ArtifactShareOverlay: ViewModifier {
       .overlay {
         if let phase = share.phase {
           VStack(spacing: 14) {
-            if !reduceMotion { ProgressView().accessibilityHidden(true) }
+            if !reduceMotion { ProgressView().progressViewStyle(.circular).accessibilityHidden(true) }
             Text(verbatim: phase.label).font(.headline).monospacedDigit()
               .onChange(of: phase, initial: true) { _, value in
                 UIAccessibility.post(notification: .announcement, argument: value.label)

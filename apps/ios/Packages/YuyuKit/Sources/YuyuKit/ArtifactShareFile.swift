@@ -22,9 +22,14 @@ public final class ArtifactShareFile: Sendable {
   }
 
   /// Some receivers open a file after reporting completion. Keep all of a batch together.
-  public static func retainAfterHandoff(_ files: [ArtifactShareFile]) {
-    Task.detached(priority: .utility) {
+  @discardableResult public static func retainAfterHandoff(
+    _ files: [ArtifactShareFile],
+    until release: @escaping @Sendable () async -> Void = {
       try? await Task.sleep(for: .seconds(120))
+    }
+  ) -> Task<Void, Never> {
+    Task.detached(priority: .utility) {
+      await release()
       withExtendedLifetime(files) {}
     }
   }

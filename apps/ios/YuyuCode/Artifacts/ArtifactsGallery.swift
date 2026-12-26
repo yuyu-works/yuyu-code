@@ -11,12 +11,12 @@
   enum ArtifactsGallery {
     static var page: String? {
       let name = UserDefaults.standard.string(forKey: "KettuGallery")
-      return ["artifacts", "artifacts-empty"].contains(name) ? name : nil
+      return ["artifacts", "artifacts-empty", "artifacts-share"].contains(name) ? name : nil
     }
 
     static var isOn: Bool { page != nil }
 
-    static func hosts() -> [HostModel] {
+    static func hosts(shareBatch: Bool = false) -> [HostModel] {
       var answers = ComputersGallery.answers()
       if case .array(var agents)? = answers["agents.list"], case .object(var agent)? = agents.first {
         agent["id"] = "antigravity"
@@ -30,11 +30,12 @@
       }
       let now = Date.now.timeIntervalSince1970 * 1000
       answers["sessions.list"] = .array(Session.all.map { $0.json(now: now) })
-      let items = page == "artifacts-empty" ? [] : Item.all(now: now)
+      let samples = page == "artifacts-share" || shareBatch
+      let items = samples ? Item.shareSamples : (page == "artifacts-empty" ? [] : Item.all(now: now))
       return [
         HostModel(
           info: HostInfo(id: "gallery-macbook", name: "MacBook Pro", kind: .laptop, system: "macOS", version: "0.2.4"),
-          channel: Channel(base: answers, items: items, now: now))
+          channel: Channel(base: answers, items: items, now: now, shareBatch: shareBatch))
       ]
     }
 
@@ -135,6 +136,66 @@
         return "application/json; charset=utf-8"
       }
 
+      /// Isolated export cases for -KettuGallery artifacts-share. No page uses a network resource.
+      static let shareSamples: [Item] = [
+        Item(
+          id: "art_qa_canvas", title: "QA Canvas", project: web, session: .grid, version: 7, ago: 1,
+          canvas: true, pages: 2, files: [
+            "canvas.json": """
+              {"pages":[{"id":"home","file":"home.html","width":390,"height":844},
+                        {"id":"detail","file":"detail.html","width":390,"height":844}]}
+              """,
+            "home.html": "<body style='background:#d7efff'><h1>QA-1806-HOME</h1></body>",
+            "detail.html": "<body style='background:#ffdcc7'><h1>QA-1806-DETAIL</h1></body>",
+          ]),
+        Item(
+          id: "art_qa_long", title: "QA Long", project: web, session: .grid, version: 2, ago: 2,
+          files: ["index.html": """
+            <style>body{margin:0;font:36px system-ui}section{height:1160px}</style>
+            <section>QA-TOP</section><section>QA-MIDDLE</section><div>QA-TAIL</div>
+            """]),
+        Item(
+          id: "art_qa_slow", title: "QA Slow", project: web, session: .grid, version: 1, ago: 3,
+          files: [
+            "index.html": """
+              <body aria-busy="true"><img width="240" height="150"><canvas></canvas>
+              <script>
+              setTimeout(async () => {
+                const image = document.querySelector('img')
+                image.src = 'assets/slow.svg'
+                await image.decode()
+                const font = new FontFace('QA', 'local(Helvetica)')
+                document.fonts.add(await font.load())
+                const c = document.querySelector('canvas').getContext('2d')
+                c.fillStyle = 'navy'
+                c.fillRect(20,20,200,30)
+                c.font = '24px QA'
+                c.fillText('QA-CHART',20,100)
+                document.body.removeAttribute('aria-busy')
+              }, 1200)
+              </script></body>
+              """,
+            "assets/slow.svg": """
+              <svg xmlns="http://www.w3.org/2000/svg" width="240" height="150">
+                <rect width="240" height="150" fill="orange"/>
+                <text x="12" y="75" font-size="24">QA-IMAGE</text>
+              </svg>
+              """,
+          ]),
+        Item(
+          id: "art_qa_legacy", title: "QA Legacy", project: web, session: .grid, version: 1, ago: 4,
+          pages: 2, files: ["index.html": """
+            <body><div data-page="A" data-page-size="360x750">QA-A</div>
+            <div data-page-group="group"><div data-page="B" data-page-size="640x480">QA-B</div></div></body>
+            """]),
+        Item(
+          id: "art_qa_blank", title: "QA Blank", project: web, session: .grid, version: 1, ago: 5,
+          files: ["index.html": "<body></body>"]),
+        Item(
+          id: "art_qa_busy", title: "QA Timeout", project: web, session: .grid, version: 1, ago: 6,
+          files: ["index.html": "<body aria-busy='true'>Loading</body>"]),
+      ]
+
       static func all(now: Double) -> [Item] {
         [
           Item(
@@ -191,7 +252,10 @@
       private let stream: AsyncStream<ChannelMessage>
       private let events: AsyncStream<ChannelMessage>.Continuation
 
-      init(base: [String: JSONValue], items: [Item], now: Double) {
+      private let shareBatch: Bool
+
+      init(base: [String: JSONValue], items: [Item], now: Double, shareBatch: Bool) {
+        self.shareBatch = shareBatch
         self.base = base
         self.items = items
         self.now = now
@@ -199,6 +263,7 @@
         for item in items { if let share = item.share { shares[item.id] = share } }
         self.shares = Mutex(shares)
         (stream, events) = AsyncStream.makeStream(of: ChannelMessage.self)
+        if shareBatch { events.yield(.features([personalAgentV1Feature])) }
         events.yield(.state(.connected))
       }
 
@@ -207,6 +272,12 @@
       private func item(_ params: JSONValue) throws -> Item {
         guard let item = items.first(where: { $0.id == params["id"]?.stringValue }) else {
           throw HostRequestError(code: "not_found", message: "No such artifact")
+        }
+        if shareBatch {
+          let remote = item.id == "art_qa_canvas"
+          guard params["version"]?.intValue == item.version, params["sessionId"]?.stringValue == "qa-chat",
+            params["hostId"] == (remote ? JSONValue.string("qa-source") : JSONValue.null)
+          else { throw HostRequestError(code: "forbidden", message: "Unexpected sample scope") }
         }
         return item
       }

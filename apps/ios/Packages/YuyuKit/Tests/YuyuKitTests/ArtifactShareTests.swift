@@ -1,0 +1,241 @@
+import CoreGraphics
+import Foundation
+import ImageIO
+import Testing
+import UniformTypeIdentifiers
+
+@testable import YuyuKit
+
+@Suite struct ArtifactPrintPlans {
+  private func canvas(_ files: [String]) -> ArtifactContent {
+    let listed = files.map { ArtifactFileInfo(path: $0, size: 30, type: ArtifactPaths.contentType($0)) }
+    return ArtifactContent(title: "QA", version: 7, html: "", files: listed)
+  }
+
+  private func manifest() throws -> Data {
+    let url = try #require(
+      Bundle.module.url(forResource: "canvas", withExtension: "json", subdirectory: "Resources/ArtifactShare/canvas"))
+    return try Data(contentsOf: url)
+  }
+
+  @Test func printsEveryFrameWithoutIndexOrOnlyTheSelectedFrame() async throws {
+    let manifest = try manifest()
+    let content = canvas(["canvas.json", "detail.html", "home.html"])
+    let plan = try await ArtifactPrintPlan.resolve(content, version: 7, manifest: manifest)
+    guard case .canvas(let pages) = plan else {
+      Issue.record("Expected two canvas frames")
+      return
+    }
+    #expect(pages.compactMap(\.file) == ["home.html", "detail.html"])
+    #expect(pages.map(\.width) == [390, 390])
+    #expect(pages.map(\.height) == [844, 844])
+    let detail = try #require(pages.last)
+    let selected = try await ArtifactPrintPlan.resolve(content, version: 7, manifest: manifest, only: detail)
+    #expect(selected == .canvas([detail]))
+  }
+
+  @Test func refusesMissingFramesWrongVersionsAndForeignSelections() async throws {
+    let manifest = try manifest()
+    let incomplete = canvas(["canvas.json", "home.html"])
+    await #expect(throws: HostRequestError.self) {
+      _ = try await ArtifactPrintPlan.resolve(incomplete, version: 7, manifest: manifest)
+    }
+    let content = canvas(["canvas.json", "home.html", "detail.html"])
+    await #expect(throws: HostRequestError.self) {
+      _ = try await ArtifactPrintPlan.resolve(content, version: 8, manifest: manifest)
+    }
+    let other = CanvasPage(name: nil, number: 2, group: 0, index: 2, width: 390, height: 844, file: "outside.html")
+    await #expect(throws: HostRequestError.self) {
+      _ = try await ArtifactPrintPlan.resolve(content, version: 7, manifest: manifest, only: other)
+    }
+  }
+
+  @Test func preservesLegacyGroupsAndLongPageTail() async throws {
+    let html = """
+      <body><div data-page="A" data-page-size="360x750"></div>
+      <div data-page-group="group"><div data-page="B" data-page-size="640x480"></div></div></body>
+      """
+    let content = ArtifactContent(title: "QA", version: 2, html: html)
+    let plan = try await ArtifactPrintPlan.resolve(content, version: 2, manifest: nil)
+    guard case .canvas(let pages) = plan else {
+      Issue.record("Lost legacy frame selection")
+      return
+    }
+    #expect(pages.map(\.group) == [0, 1])
+    #expect(pages.map(\.index) == [1, 1])
+    #expect(pages.map(\.width) == [360, 640])
+    let rects = try ArtifactPrintPlan.slices(size: CGSize(width: 820, height: 3100), pageHeight: 1160)
+    #expect(rects.map(\.minY) == [0, 1160, 2320])
+    #expect(rects.map(\.height) == [1160, 1160, 780])
+    #expect(throws: HostRequestError.self) {
+      try ArtifactPrintPlan.slices(size: .zero, pageHeight: 1160)
+    }
+  }
+
+  @Test func keepsVersionAndProxyScopeOnManifestAndRelativeFiles() async throws {
+    let content = canvas(["canvas.json", "home.html", "detail.html"])
+    let manifest = try manifest()
+    let channel = CallRecorder([
+      "artifacts.read": try JSONValue(encoding: content),
+      "artifacts.file": ["bytes": .bytes(manifest)],
+    ])
+    let client = HostClient(channel: channel)
+    let version = try await client.readArtifact("art_qa", version: 7, hostId: "other", sessionId: "qa-chat")
+    let data = try await client.artifactFile(
+      "art_qa", version: 7, path: "canvas.json", hostId: "other", sessionId: "qa-chat")
+    let plan = try await ArtifactPrintPlan.resolve(version, version: 7, manifest: data)
+    guard case .canvas(let pages) = plan else {
+      Issue.record("Lost proxy frames")
+      return
+    }
+    for path in pages.compactMap(\.file) {
+      _ = try await client.artifactFile("art_qa", version: 7, path: path, hostId: "other", sessionId: "qa-chat")
+    }
+    await #expect(throws: HostRequestError.self) {
+      _ = try await client.checkedArtifactPDF("art_qa", version: 7, hostId: "other")
+    }
+    #expect(channel.requests.map(\.method) == ["artifacts.read", "artifacts.file", "artifacts.file", "artifacts.file"])
+    for request in channel.requests {
+      #expect(request.params["hostId"] == .string("other"))
+      #expect(request.params["sessionId"] == .string("qa-chat"))
+      #expect(request.params["version"] == .int(7))
+    }
+  }
+}
+
+@Suite struct ArtifactFileHandoff {
+  @Test func reopensMergedPagesAndChecksActualDrawingOrder() async throws {
+    let writer = try ArtifactPDFWriter()
+    for name in ["blank", "graphic", "body"] {
+      try await writer.append(artifactSample(name))
+    }
+    let checked = try await writer.finish()
+    #expect(checked.pageCount == 3)
+    #expect(checked.previewPage == 2)
+    let doc = try ArtifactPDFDocument.open(checked.data)
+    #expect(doc.numberOfPages == 3)
+    var drawings: [String] = []
+    for number in 1...doc.numberOfPages {
+      let page = try #require(doc.page(at: number))
+      #expect(page.getBoxRect(.mediaBox).size == CGSize(width: 320, height: 480))
+      let context = try #require(
+        CGContext(
+          data: nil, width: 320, height: 480, bitsPerComponent: 8, bytesPerRow: 1280,
+          space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+      context.setFillColor(gray: 1, alpha: 1)
+      context.fill(CGRect(x: 0, y: 0, width: 320, height: 480))
+      context.drawPDFPage(page)
+      let pixels = UnsafeRawBufferPointer(start: try #require(context.data), count: 1280 * 480)
+      let colored = stride(from: 0, to: pixels.count, by: 4).contains {
+        abs(Int(pixels[$0]) - Int(pixels[$0 + 2])) > 150
+      }
+      drawings.append(colored ? "graphic" : pixels.contains(where: { $0 < 128 }) ? "text" : "white")
+      withExtendedLifetime(context) {}
+    }
+    #expect(drawings == ["white", "graphic", "text"])
+    await #expect(throws: HostRequestError.self) {
+      _ = try await ArtifactPDFDocument.check(checked.data, expectedPages: 4)
+    }
+  }
+
+  @Test func delayedReceiverReadsTheSamePDFAndASeparateImage() async throws {
+    let bytes = try artifactSample("cover")
+    let pdf = try await ArtifactPDFDocument.check(bytes)
+    #expect(pdf.previewPage == 2)
+    #expect(pdf.pageCount == 3)
+    let title = String(repeating: "QA/台:账\n", count: 60)
+    let image = try await pdf.card(title: title, caption: "3 pages")
+    #expect(CGImageSourceCreateWithData(image as CFData, nil) != nil)
+    let (release, signal) = AsyncStream<Void>.makeStream()
+    defer { signal.finish() }
+    func handoff() async throws -> (URL, URL, Task<Void, Never>) {
+      let file = try await ArtifactShareFile.write(bytes, title: title, ext: "pdf", thumbnail: pdf.thumbnail)
+      let card = try await ArtifactShareFile.write(image, title: title, ext: "png", thumbnail: image)
+      #expect(file.type == .pdf)
+      #expect(card.type == .png)
+      #expect(file.thumbnail == pdf.thumbnail)
+      #expect(file.title.utf8.count <= 160)
+      #expect(!file.title.contains("/"))
+      #expect(file.url.lastPathComponent == file.title + ".pdf")
+      #expect(card.url.lastPathComponent == file.title + ".png")
+      let retained = ArtifactShareFile.retainAfterHandoff([file, card]) {
+        for await _ in release { break }
+      }
+      return (file.url, card.url, retained)
+    }
+    // Only URLs survive the sender's scope. The receiver opens both after the callback returns.
+    let (file, card, retained) = try await handoff()
+    let received = try Data(contentsOf: file)
+    #expect(received == bytes)
+    #expect(try Data(contentsOf: card) == image)
+    let reopened = try await ArtifactPDFDocument.check(received)
+    #expect(reopened.pageCount == 3)
+    #expect(reopened.previewPage == 2)
+    signal.finish()
+    await retained.value
+  }
+}
+
+@Suite struct ArtifactExportAttempts {
+  @Test @MainActor func rejectsDoubleTapAndIgnoresLateReplyAfterRetry() async throws {
+    let job = ArtifactExportJob()
+    let (responses, receiver) = AsyncStream<String>.makeStream()
+    defer { receiver.finish() }
+    var release: CheckedContinuation<String, Never>?
+    await withCheckedContinuation { (started: CheckedContinuation<Void, Never>) in
+      job.start {
+        await withCheckedContinuation { (pending: CheckedContinuation<String, Never>) in
+          release = pending
+          started.resume()
+        }
+      } complete: { result in
+        receiver.yield((try? result.get()) ?? "error")
+      }
+    }
+    let accepted = job.start {
+      "duplicate"
+    } complete: { _ in
+      receiver.yield("duplicate")
+    }
+    #expect(!accepted)
+    job.cancel()
+    let retried = job.start {
+      "retry"
+    } complete: { result in
+      receiver.yield((try? result.get()) ?? "error")
+    }
+    #expect(retried)
+    let old = try #require(release)
+    old.resume(returning: "late")
+    var iterator = responses.makeAsyncIterator()
+    let first = await iterator.next()
+    #expect(first == "retry")
+    receiver.finish()
+    let extra = await iterator.next()
+    #expect(extra == nil)
+  }
+
+  @Test @MainActor func timeoutFailsAndFreesTheNextAttempt() async {
+    let job = ArtifactExportJob()
+    let (pending, unblock) = AsyncStream<Void>.makeStream()
+    defer { unblock.finish() }
+    let timedOut = await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
+      job.start(timeout: .zero) {
+        for await _ in pending { break }
+      } complete: { result in
+        if case .failure(let error) = result {
+          done.resume(returning: (error as? URLError)?.code == .timedOut)
+        } else {
+          done.resume(returning: false)
+        }
+      }
+    }
+    #expect(timedOut)
+    let accepted = job.start {
+      "retry"
+    } complete: { _ in
+    }
+    #expect(accepted)
+    job.cancel()
+  }
+}
