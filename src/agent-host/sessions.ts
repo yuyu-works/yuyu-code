@@ -1191,7 +1191,7 @@ import {
 } from './sessions/provider-line'
 import { shouldDisableDefaultModeRequestUserInput } from './sessions/default-mode-questions'
 import { clientPatch } from './sessions/queue-view'
-import { BY_AGENT, SessionWorkOrigins } from './sessions/work-origins'
+import { BY_AGENT, SessionWorkOrigins, workClock } from './sessions/work-origins'
 import { WorkViews } from './sessions/work-views'
 
 /** What a turn begins with that goes on with the session's last one and brings no message. */
@@ -1839,7 +1839,8 @@ export class SessionManager {
       baseTimings.streamFlushMs = deps.timings.flushMs
     }
     this.timings = baseTimings
-    this.now = deps.now ?? Date.now
+    const clock = workClock(deps.now ?? Date.now)
+    this.now = clock.now
     this.commandLists = new CommandLists({
       deps: this.deps,
       live: this.live,
@@ -2193,7 +2194,7 @@ export class SessionManager {
       forgetCommands: (agentId) => this.invalidateCommandProbeCache(agentId),
     })
     this.workOrigins = new SessionWorkOrigins({
-      now: this.now,
+      ...clock,
       deps: this.deps,
       records: this.records,
       live: this.live,

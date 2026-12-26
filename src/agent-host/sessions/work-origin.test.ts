@@ -866,6 +866,8 @@ describe('what a session sends out', () => {
       h.waits(false, 'activity')
       h.waits(true)
       expect(await writes()).toEqual(['owner', true])
+      await h.sessions.flush()
+      expect(onDisk('own').ownSince).toBeGreaterThan(0)
       // It can go on by itself just as the message reaches it, and then takes that up instead.
       h.waits(true)
       h.steering.meanwhile = () => h.waits(false, 'activity')

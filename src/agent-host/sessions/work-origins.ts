@@ -33,8 +33,27 @@ function setOrigin(
   return before !== origin && leastTrusted(before, origin) === origin
 }
 
+/**
+ * Leave session timestamps on the wall clock. After it goes back, the next span must
+ * still start no earlier than any time the host already saw, even once it catches up.
+ */
+export function workClock(read: () => number) {
+  let latest = -Infinity
+  const now = () => {
+    const time = read()
+    latest = Math.max(latest, time)
+    return time
+  }
+  const ownStart = () => {
+    now()
+    return latest
+  }
+  return { now, ownStart }
+}
+
 export interface SessionWorkOriginsHost {
   readonly now: () => number
+  readonly ownStart: () => number
   readonly deps: SessionManagerDeps
   readonly records: ReadonlyMap<string, SessionRecord>
   readonly live: ReadonlyMap<string, Live>
@@ -84,10 +103,9 @@ export class SessionWorkOrigins {
       stillOwn: asked.stillOwn && holds,
     }
     let lowered = setOrigin(record, 'workOrigin', joins ? leastTrusted(kept, added) : added)
-    // What clears it lowers the origin as well, so that both are written at once. Before the first
-    // turn there is no origin, and without one the time in the file counts for nothing.
-    if (!stillOwn && record.ownSince !== undefined) lowered = true
-    if (stillOwn) record.ownSince ??= this.host.now()
+    // A message can arrive before there is even a turn to save with it.
+    if (prompts.some(({ source }) => source === 'elsewhere')) lowered = true
+    if (stillOwn) record.ownSince ??= this.host.ownStart()
     else delete record.ownSince
     let told: Promise<void> | undefined
     if (record.bot?.role === 'work') {
@@ -136,7 +154,7 @@ export class SessionWorkOrigins {
     setOrigin(live.record, 'workOrigin', live.workOriginAsked.origin)
     // Only the user's own word makes up for that. A report or a notice goes on from it.
     if (live.workOriginAsked.stillOwn && isOwnOrigin(live.askedBy))
-      live.record.ownSince = this.host.now()
+      live.record.ownSince = this.host.ownStart()
   }
 
   /** A message that did not come through the app joins even an idle session. */
