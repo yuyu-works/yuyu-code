@@ -918,6 +918,11 @@ interface PendingSessionShow {
   delay: number;
 }
 
+interface GitPanelWatch {
+  count: number;
+  read?: LiveSessionRequest;
+}
+
 interface SessionRead {
   client: HostSessions;
   requests: LiveSessionRequest[];
@@ -1177,7 +1182,7 @@ export class AppStore implements BotGrantLabelStore {
   sessionTerminalsByHost: Record<string, HostTerminalInfo[]> = {};
   sessionDevicesByHost: Record<string, HostMobileDevice[]> = {};
   workflowSuggestionsBySession: Record<string, WorkflowSuggestionItem[]> = {};
-  private gitPanelWatches: Map<string, number> = new Map();
+  private gitPanelWatches: Map<string, GitPanelWatch> = new Map();
   private hostEventListeners: Set<HostEventListener> = new Set();
   private agentSignInLinkListeners: Set<AgentSignInLinkListener> = new Set();
   private mediaAvailability: MediaAvailabilityCache | null = null;
@@ -9815,7 +9820,13 @@ export class AppStore implements BotGrantLabelStore {
       this.sessionViewers = recordSet(this.sessionViewers, hostId + '/' + update.viewers.sessionId, update.viewers.viewers);
     }
     if (update.gitStatus !== undefined) {
-      this.gitStatusByKey = recordSet(this.gitStatusByKey, hostId + '\n' + update.gitStatus.projectPath, update.gitStatus);
+      const key = hostId + '\n' + update.gitStatus.projectPath;
+      const watch = this.gitPanelWatches.get(key);
+      // Panel replies are applied by the matching read below. A later git.changed wins.
+      if (!watch || !update.ack) {
+        if (watch) watch.read = undefined;
+        this.gitStatusByKey = recordSet(this.gitStatusByKey, key, update.gitStatus);
+      }
     }
     if (update.mutedSessions !== undefined) {
       this.mutedSessionsByHost = recordSet(this.mutedSessionsByHost, hostId, update.mutedSessions);
@@ -10863,12 +10874,26 @@ export class AppStore implements BotGrantLabelStore {
   async watchPanelGit(hostId: string, folder: string): Promise<GitPanelStatus | undefined> {
     if (hostId.length === 0 || folder.length === 0) return undefined;
     const key = hostId + '\n' + folder;
-    this.gitPanelWatches.set(key, (this.gitPanelWatches.get(key) ?? 0) + 1);
+    const existing = this.gitPanelWatches.get(key);
+    if (existing) {
+      existing.count++;
+      return this.gitStatusByKey[key];
+    }
+    const watch: GitPanelWatch = { count: 1 };
+    this.gitPanelWatches.set(key, watch);
+    return this.refreshPanelGit(hostId, folder, watch);
+  }
+
+  private async refreshPanelGit(hostId: string, folder: string, watch: GitPanelWatch): Promise<GitPanelStatus | undefined> {
+    const key = hostId + '\n' + folder;
+    if (this.gitStatusByKey[key]) this.gitStatusByKey = recordDropKey(this.gitStatusByKey, key);
     const client = this.clients.get(hostId);
-    if (!client || !this.hostOnline(hostId)) return this.gitStatusByKey[key];
+    if (!client || !this.hostOnline(hostId)) return undefined;
+    const request = client.wire.gitStatus(folder, 'panel');
+    watch.read = request;
     try {
-      const update = await client.call(client.wire.gitStatus(folder, 'panel'));
-      if (update.gitStatus !== undefined) {
+      const update = await client.call(request);
+      if (this.gitPanelWatches.get(key) === watch && watch.read === request && update.gitStatus !== undefined) {
         this.gitStatusByKey = recordSet(this.gitStatusByKey, key, update.gitStatus);
         return update.gitStatus;
       }
@@ -10879,11 +10904,8 @@ export class AppStore implements BotGrantLabelStore {
   unwatchPanelGit(hostId: string, folder: string): void {
     if (hostId.length === 0 || folder.length === 0) return;
     const key = hostId + '\n' + folder;
-    const count = (this.gitPanelWatches.get(key) ?? 0) - 1;
-    if (count > 0) {
-      this.gitPanelWatches.set(key, count);
-      return;
-    }
+    const watch = this.gitPanelWatches.get(key);
+    if (!watch || --watch.count > 0) return;
     this.gitPanelWatches.delete(key);
     const client = this.clients.get(hostId);
     if (client && this.hostOnline(hostId)) {
@@ -12280,6 +12302,10 @@ export class AppStore implements BotGrantLabelStore {
       ahead?.connected();
     }
     this.showHost(host, 'connected');
+    const prefix = host.id + '\n';
+    this.gitPanelWatches.forEach((watch: GitPanelWatch, key: string): void => {
+      if (key.startsWith(prefix)) void this.refreshPanelGit(host.id, key.substring(prefix.length), watch);
+    });
     const nextConnGen = this.connections.get(host.id)?.connectionGeneration ?? 0;
     if (this.hostConnectionGenByHost.get(host.id) !== nextConnGen) {
       this.hostConnectionGenByHost.set(host.id, nextConnGen);

@@ -63,9 +63,9 @@ export class ThreadRefDirectory implements ThreadRefLookup {
       });
     }
     if (this.github !== undefined) {
-      const current = store.activeSessionId === sessionId;
-      this.github.setActive(current && store.inForeground && store.isHostConnected(threadHostId));
+      const current = store.activeSessionId === sessionId && store.isHostConnected(threadHostId);
       this.github.setRepository(current ? store.gitStatusFor(threadHostId, folder)?.github : undefined);
+      this.github.setActive(current && store.inForeground);
     }
     const lists: SessionSummary[][] = [
       store.sessions, store.subSessions, store.botSessions, store.taskSessions, store.archivedSessions,

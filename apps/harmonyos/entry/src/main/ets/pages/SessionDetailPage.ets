@@ -379,6 +379,7 @@ export struct SessionDetailPage {
   }
 
   private syncThreadRefs(): void {
+    this.syncGitWatch();
     this.threadRefs.sync(this.store, this.sessionId.split('/')[0], this.strings.language, this.sessionId, this.resolvedFolder());
     // The message that switched it arrived though its answer did not.
     const pendingSwitch = this.store.activeDraft.switchAgentId;
@@ -562,7 +563,7 @@ export struct SessionDetailPage {
     );
   }
 
-  private syncPanelWatch(): void {
+  private syncGitWatch(): void {
     const nextHost = this.resolvedHostId();
     const nextFolder = this.resolvedFolder();
     if (this.watchedGitHost !== nextHost || this.watchedGitFolder !== nextFolder) {
@@ -580,6 +581,11 @@ export struct SessionDetailPage {
         }
       }
     }
+  }
+
+  private syncPanelWatch(): void {
+    this.syncGitWatch();
+    const nextHost = this.resolvedHostId();
     if (nextHost.length > 0) {
       if (this.store.hostRichAgents(nextHost).length === 0 && this.store.isHostConnected(nextHost)) {
         void this.store.refreshHostAgents(nextHost);

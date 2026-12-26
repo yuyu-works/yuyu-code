@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as kit from '../main/ets/index.ts';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
+import { openApp } from '../../../entry/src/test/app-store.mjs';
 
 import { load, open, textOn, controls, all } from './ets-page.mjs';
 import * as ui from '../../../entry/src/main/ets/yuyu/YuyuUiCopy.ts';
@@ -295,4 +296,105 @@ test('switching the composer and directory drops the previous repository, host l
     directory.dispose();
   }
   assert.equal(listeners.size, 0);
+});
+
+function referenceApp() {
+  const { store } = openApp();
+  const host = { ...store.hosts[0], addresses: [], platform: 'darwin', route: 'direct' };
+  const client = store.clients.get(host.id);
+  store.savedHosts.set(host.id, host);
+  client.setConnected = client.cancelCalls = () => {};
+  for (const name of ['refreshHostAgents', 'refreshDevices', 'refreshArtifacts', 'syncRelayPrefer',
+    'readChangingLists', 'loadHostList', 'loadSession', 'reportSession', 'refreshBots', 'refreshSshServers',
+    'refreshPendingDiscovery', 'refreshHostSettings', 'refreshHostRemoteStatus', 'refreshStarState',
+    'reconcileHostUpdateOnConnect', 'scheduleNotificationSync']) store[name] = () => {};
+  store.activeSessionId = 'h1/s';
+  const { ThreadRefDirectory } = load('state/ThreadRefDirectory.ets', { ...kit, GitHubReferences });
+  const directory = new ThreadRefDirectory();
+  const sync = folder => directory.sync(store, host.id, 'en', store.activeSessionId, folder);
+  const reconnect = (resumed = true) => store.connected(host, resumed, 'phone');
+  return { store, host, client, directory, sync, reconnect };
+}
+
+test('a resumed or replaced connection reads the panel remote again before resolving numbers', async (t) => {
+  const { store, client, directory, sync, reconnect } = referenceApp();
+  t.after(() => directory.dispose());
+  const reads = [];
+  client.call = async req => {
+    if (req.method !== 'git.status') return {};
+    const pending = Promise.withResolvers();
+    reads.push({ pending, params: req.params });
+    const result = await pending.promise;
+    const update = client.wire.receive({ type: 'response', id: req.id, result });
+    store.receiveUpdate('h1', update);
+    return update;
+  };
+  const status = github => ({ projectPath: '/work', repo: { root: '/work' }, remote: { github } });
+  const first = store.watchPanelGit('h1', '/work');
+  reads[0].pending.resolve(status(repo));
+  await first;
+  sync('/work');
+  const links = () => urls('#2', directory.github.repository);
+  assert.deepEqual(links(), [issue(2)]);
+  for (const resumed of [true, false]) {
+    const before = reads.length;
+    store.hosts = [{ ...store.hosts[0], signal: 'reconnecting' }];
+    sync('/work');
+    reconnect(resumed);
+    sync('/work');
+    assert.deepEqual(links(), []);
+    assert.equal(reads.length, before + 1);
+    assert.deepEqual(reads.at(-1).params, { projectPath: '/work', watcher: 'panel' });
+    reads.at(-1).pending.resolve(status({ owner: 'New', repo: 'remote' }));
+    await drain();
+    sync('/work');
+    assert.deepEqual(links(), ['https://github.com/New/remote/issues/2']);
+    store.receiveUpdate('h1', client.wire.receive({ type: 'event', event: { type: 'git.changed', status: status(repo) } }));
+    sync('/work');
+    assert.deepEqual(links(), [issue(2)]);
+  }
+  store.unwatchPanelGit('h1', '/work');
+  reconnect();
+  assert.equal(reads.length, 3);
+});
+
+test('a folder change moves the panel watch once and ignores a previous visit’s late status', async (t) => {
+  const { store, client, directory } = referenceApp();
+  t.after(() => directory.dispose());
+  const calls = [];
+  client.call = async req => {
+    if (req.method !== 'git.status' && req.method !== 'git.unwatch') return {};
+    const pending = Promise.withResolvers();
+    calls.push({ method: req.method, folder: req.params.projectPath, pending });
+    if (req.method === 'git.unwatch') return {};
+    const github = await pending.promise;
+    const update = { gitStatus: { github, projectPath: req.params.projectPath }, ack: { requestId: req.id, method: req.method } };
+    store.receiveUpdate('h1', update);
+    return update;
+  };
+  const { SessionDetailPage } = load('pages/SessionDetailPage.ets', kit);
+  let folder = '/one';
+  const view = Object.assign(Object.create(SessionDetailPage.struct.prototype), {
+    sessionId: 'h1/s', store, strings: { language: 'en' }, threadRefs: directory,
+    watchedGitHost: '', watchedGitFolder: '', seenChangesKey: 'seen', resolvedFolder: () => folder,
+  });
+  store.gitStatusByKey = { 'h1\n/two': { github: repo } };
+  view.syncThreadRefs();
+  view.syncPanelWatch();
+  folder = '/two';
+  view.syncThreadRefs();
+  view.syncThreadRefs();
+  assert.deepEqual(urls('#2', directory.github.repository), []);
+  assert.deepEqual(calls.map(c => [c.method, c.folder]), [
+    ['git.status', '/one'], ['git.unwatch', '/one'], ['git.status', '/two'],
+  ]);
+  folder = '/one';
+  view.syncThreadRefs();
+  calls.at(-1).pending.resolve({ owner: 'Current', repo: 'repo' });
+  await drain();
+  calls[0].pending.resolve(repo);
+  await drain();
+  view.syncThreadRefs();
+  assert.deepEqual(urls('#2', directory.github.repository), ['https://github.com/Current/repo/issues/2']);
+  view.releasePanelWatch();
 });
