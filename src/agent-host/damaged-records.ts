@@ -141,7 +141,7 @@ export class DamagedRecords {
   private readonly unseen = new Set<DamagedEntry>()
   private openWorkCopies: string[] = []
   private stateUnread = false
-  private remoteCopy = false
+  private remoteCopies: string[] = []
   /** Whether a copy from an earlier start may hold work that is still open, for any session. */
   openWork = false
 
@@ -237,8 +237,9 @@ export class DamagedRecords {
     const mayHold = (name: string) => OPEN_WORK.some((file) => name.startsWith(`${file}.corrupt-`))
     this.stateUnread = !names
     if (this.remote) {
-      this.remoteCopy =
-        !names || names.some((name) => name.startsWith(`${this.remote}.json.corrupt-`))
+      this.remoteCopies = (names ?? []).filter((name) =>
+        name.startsWith(`${this.remote}.json.corrupt-`),
+      )
     }
     this.openWorkCopies = names
       ? names
@@ -315,11 +316,31 @@ export class DamagedRecords {
     }
   }
 
+  /** The ledger predates distinguishing a broken grant from an unreadable removal.
+   * Only the original can tell which list lost an entry. Null means we cannot tell. */
+  deviceCopies(): string[] | null {
+    const entries = this.entries.filter((entry) => entry.kind === 'devices')
+    if (
+      this.file.readOnly ||
+      entries.some(
+        ({ count, backup }) =>
+          count === null ||
+          path.basename(backup) !== backup ||
+          !backup.startsWith('devices.json.corrupt-'),
+      )
+    )
+      return null
+    if (this.stateUnread) return null
+    // Older copies have no entry. Check their removal keys too, without assuming all were lost.
+    const names = new Set([...this.remoteCopies, ...entries.map(({ backup }) => backup)])
+    return [...names].map((name) => path.join(this.state, name))
+  }
+
   /** Whether records of the kind did not read. */
   has(kind: DamagedKind): boolean {
     return (
       this.file.readOnly ||
-      (this.remote === kind && this.remoteCopy) ||
+      (this.remote === kind && (this.stateUnread || this.remoteCopies.length > 0)) ||
       this.entries.some((entry) => entry.kind === kind)
     )
   }

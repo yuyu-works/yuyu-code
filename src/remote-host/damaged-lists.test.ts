@@ -163,3 +163,48 @@ it('keeps a whole unreadable hosts file even with remote access off', async () =
   expect(await hasStoredHosts(dir, log)).toBe(false)
   expect(await ledger.take()).toEqual([])
 })
+
+it.each(['grant', 'readable removal', 'unknown removal', 'whole file'])(
+  'only requires manual discovery for lost removals after %s damage',
+  async (how) => {
+    const { dir, remote } = await setup()
+    const other = await peer(2)
+    const grant = await peer(1)
+    const text =
+      how === 'whole file'
+        ? '{'
+        : JSON.stringify({
+            version: 1,
+            devices: [grant, ...(how === 'grant' ? [null] : [])],
+            removed:
+              how === 'readable removal'
+                ? [{ ...other, removedAt: null }]
+                : how === 'unknown removal'
+                  ? [{ id: other.id, publicKey: '?' }]
+                  : [],
+          })
+    await writeFile(join(remote, 'devices.json'), text)
+    for (let pass = 0; pass < 2; pass++) {
+      const devices = await DeviceStore.load(dir, log)
+      expect(devices.requiresConfirmation).toBe(how === 'unknown removal' || how === 'whole file')
+      expect(devices.get(other.id)).toBeNull()
+      if (how === 'readable removal') {
+        expect(devices.removedWithKey(Buffer.from(other.publicKey, 'base64'))?.id).toBe(other.id)
+      }
+    }
+  },
+)
+
+it.each([false, true])('checks legacy copies for an unknown removal key (%s)', async (unknown) => {
+  const { dir, remote } = await setup()
+  const removed = unknown ? [{ publicKey: '?' }] : []
+  await writeFile(
+    join(remote, 'devices.json.corrupt-1700000000000.json'),
+    JSON.stringify({
+      version: 1,
+      devices: [null],
+      removed,
+    }),
+  )
+  expect((await DeviceStore.load(dir, log)).requiresConfirmation).toBe(unknown)
+})

@@ -4,6 +4,7 @@
 // Each device keeps its notifications there too, its push target and its choices, which go with it
 // when it is removed and never leave the remote host.
 
+import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { isAccountId } from '@shared/remote/protocol'
 import {
@@ -145,6 +146,31 @@ async function parseDevicesFile(
   return { version: 1, devices, removed }
 }
 
+// A readable key stays denied even if the removal's other fields were lost.
+async function removalsUnknown(ledger: DamagedRecords): Promise<boolean> {
+  const copies = ledger.deviceCopies()
+  if (copies === null) return true
+  for (const file of copies) {
+    try {
+      const { devices, removed = [] } = JSON.parse(await readFile(file, 'utf8')) as Record<
+        string,
+        unknown
+      >
+      if (!Array.isArray(devices) || devices.length > MAX_DEVICES) return true
+      if (
+        !Array.isArray(removed) ||
+        removed.length > MAX_REMOVED ||
+        removed.some((entry) => !publicKeyBytes(entry?.publicKey))
+      ) {
+        return true
+      }
+    } catch {
+      return true
+    }
+  }
+  return false
+}
+
 export class DeviceStore {
   private readonly byId = new Map<string, PairedDevice>()
   // Never include an uncommitted grant in an unrelated snapshot. The store has
@@ -202,7 +228,13 @@ export class DeviceStore {
       log,
     })
     const { devices, removed = [] } = await file.load()
-    return new DeviceStore(file, devices, removed, file.unread || ledger.has('devices'), now)
+    return new DeviceStore(
+      file,
+      devices,
+      removed,
+      file.readOnly || (await removalsUnknown(ledger)),
+      now,
+    )
   }
 
   list(): PairedDevice[] {
