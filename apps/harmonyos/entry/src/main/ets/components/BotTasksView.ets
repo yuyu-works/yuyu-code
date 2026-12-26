@@ -161,6 +161,7 @@ export struct BotTaskDetailSheet {
     if (!this.online) return;
     this.actionError = '';
     const req = this.liveReq();
+    const hostId = this.hostId;
     const uiContext = this.getUIContext();
     await this.pendingActions.run(
       `td:delivery:${action}`,
@@ -180,7 +181,7 @@ export struct BotTaskDetailSheet {
           if (this.alive) {
             confirmBotDiscard(uiContext, this.palette, this.lang, (): void => {
               void this.runConfirmedDiscard(req.id);
-            });
+            }, (): boolean => this.alive && this.hostId === hostId && this.liveReq().id === req.id);
           }
           return;
         }

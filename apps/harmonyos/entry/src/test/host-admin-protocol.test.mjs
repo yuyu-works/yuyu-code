@@ -750,3 +750,29 @@ test('held plugin updates retain desktop review requirements', () => {
   assert.equal(pluginUpdateNeedsComputer(previous), true);
   assert.equal(pluginUpdateNeedsComputer({ ...previous, held: undefined }), false);
 });
+
+test('the app lock allows listing plugins but refuses plugin changes and bulk updates', async t => {
+  const sent = [];
+  const client = new HostSessions('mac', 'Mac', async raw => {
+    const request = JSON.parse(raw);
+    sent.push(request.method);
+    client.receive({ type: 'response', id: request.id, result: [] });
+  }, () => {});
+  t.after(() => client.close());
+  client.isAppLocked = () => true;
+  const wire = client.wire;
+  assert.deepEqual((await client.call(wire.listPlugins())).installedPlugins, []);
+  for (const request of [
+    wire.applyPluginUpdate('example'), wire.declinePluginUpdate('example'), wire.checkPluginUpdates(),
+    wire.rollBackPlugin('example'), wire.uninstallPlugin('example'), wire.setPluginEnabled('example', true),
+    wire.setPluginSetting('example', 'option', true), wire.setPluginSecret('example', 'key', null),
+    wire.request('plugins.install'), wire.request('plugins.reload'), wire.request('plugins.setToolAgents'),
+    wire.request('market.reloadSkill'),
+  ]) {
+    await assert.rejects(client.call(request), /Unlock the app|请先解锁应用/, request.method);
+  }
+  assert.deepEqual(sent, ['plugins.list']);
+  client.isAppLocked = () => false;
+  await client.call(wire.applyPluginUpdate('example'));
+  assert.deepEqual(sent, ['plugins.list', 'plugins.applyUpdate']);
+});
