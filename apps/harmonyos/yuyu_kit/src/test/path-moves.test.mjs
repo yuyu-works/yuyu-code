@@ -244,11 +244,24 @@ test('a session stays on a relay for a slow ping now and then, whatever the host
   for (const everyMs of [0, 2000]) await t.test(`${everyMs} ms`, async t => {
     const f = await session(t, { [RELAY_URL]: 60, [HK]: 20 }, { everyMs });
     await f.pass(60000);
-    for (let i = 0; i < 60; i++) {
+    for (let i = 0; i < 2; i++) {
       f.late.push(500);
       await f.pass(30000);
     }
     assert.deepEqual([f.late.length, f.dials[HK], f.current.path], [0, 1, RELAY_URL]);
+  });
+});
+
+test('recurring stalls merit another comparison but no move to an unproven relay', async t => {
+  for (const everyMs of [0, 2000]) await t.test(`${everyMs} ms`, async t => {
+    const f = await session(t, { [RELAY_URL]: 60, [HK]: 20 }, { everyMs });
+    await f.pass(60000);
+    for (let i = 0; i < 60; i++) {
+      f.late.push(500);
+      await f.pass(30000);
+    }
+    assert.deepEqual([f.late.length, f.current.path], [0, RELAY_URL]);
+    assert.ok(f.dials[HK] > 1 && f.dials[HK] <= 3);
   });
 });
 

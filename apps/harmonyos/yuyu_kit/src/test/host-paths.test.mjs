@@ -2295,3 +2295,111 @@ test('changed relay settings keep a dropped relay behind the others', async t =>
   await until(() => f.connected.length === 2);
   assert.equal(f.current.path, RELAY_URL);
 });
+
+const lossy = { key: 'lossy', relay: true };
+const steady = { key: 'steady', relay: true };
+
+function trips(times, path, ms, count, extra = 0) {
+  for (let i = 1; i <= count; i++) times.sample(path.key, ms, ms + (i % 5 === 0 ? extra : 0));
+}
+
+test('the first slow answer still counts after a faster check and expires after an hour', () => {
+  let now = 0;
+  const times = new PathTimes(() => now);
+  assert.equal(times.score(lossy), null);
+  trips(times, steady, 300, 20);
+  trips(times, lossy, 230, 10, 400);
+  assert.equal(times.score(lossy), 132.5);
+  trips(times, lossy, 230, 5, 400);
+  assert.equal(times.score(lossy), 312.5);
+  trips(times, lossy, 230, 60, 400);
+  assert.equal(times.score(lossy), 372.5);
+  assert.deepEqual(rankPaths([lossy, steady], times), [steady, lossy]);
+  now += 3600001;
+  assert.equal(times.score(lossy), 132.5);
+  assert.deepEqual(rankPaths([lossy, steady], times), [lossy, steady]);
+});
+
+test('delayed answers replace overlapping jitter and leave short direct paths cheap', () => {
+  const times = new PathTimes();
+  const near = { key: 'near', relay: false };
+  trips(times, near, 5, 20, 205);
+  assert.equal(times.score(near), (1.75 + 41) / 1.2);
+  trips(times, lossy, 230, 19, 400);
+  times.sample(lossy.key, 630);
+  assert.equal(times.score({ ...lossy, penaltyMs: 30 }), 402.5);
+  times.sample(steady.key, 300);
+  assert.equal(times.score(steady), 325.5);
+  trips(times, steady, 300, 19);
+  assert.equal(times.score(steady), 202.5);
+});
+
+test('a timed path distinguishes frequent stalls from two outliers and forgets a short trial sooner', () => {
+  let now = 0;
+  const times = new PathTimes(() => now);
+  times.answers(lossy.key, [300, 900, 310, 900, 900]);
+  times.answers(steady.key, [...Array(18).fill(300), 900, 900]);
+  assert.equal(times.score(lossy), 1274.5);
+  assert.equal(times.score(steady), 202.5);
+  times.answers(steady.key, [300, 300, 4300]);
+  assert.equal(times.score(steady), 4202.5);
+  now += 300000;
+  assert.equal(times.unsure(steady.key), true);
+  assert.equal(times.unsure(lossy.key), false);
+});
+
+test('a return needs a larger gain for thirty minutes unless the new path worsens', () => {
+  let now = 0;
+  const times = new PathTimes(() => now);
+  trips(times, lossy, 230, 20);
+  times.sample(steady.key, 160);
+  assert.equal(times.doubt(steady, lossy), false);
+  times.moved(steady.key, lossy.key, false);
+  assert.equal(shouldMove(lossy, steady, times, false), false);
+  assert.equal(shouldMove(lossy, steady, times, true), true);
+  now += 1800000;
+  assert.equal(shouldMove(lossy, steady, times, false), true);
+  times.moved(steady.key, lossy.key, false);
+  times.began(lossy.key);
+  trips(times, lossy, 230, 60, 400);
+  trips(times, steady, 300, 20);
+  assert.equal(shouldMove(lossy, steady, times, false), true);
+  times.settled(lossy.key);
+  assert.equal(shouldMove(lossy, steady, times, false), false);
+});
+
+test('a network change drops demand, trial rates and return costs and replaces the old median', () => {
+  const times = new PathTimes();
+  trips(times, lossy, 100, 20, 400);
+  times.sample(lossy.key, 800);
+  trips(times, steady, 300, 20);
+  times.carries(lossy.key, 18000);
+  times.needs(20000);
+  times.moved(lossy.key, steady.key, true);
+  assert.equal(shouldMove(steady, lossy, times, false), false);
+  times.networkChanged();
+  assert.equal(times.score(lossy), 35);
+  assert.equal(times.pace(lossy.key), null);
+  assert.equal(shouldMove(steady, lossy, times, false), true);
+  times.sample(lossy.key, 240);
+  assert.equal(times.rtt(lossy.key), 240);
+  times.sample(lossy.key, 220);
+  assert.equal(times.rtt(lossy.key), 230);
+});
+
+test('a backlog needs 50 percent more capacity or a minute before an untried route', async () => {
+  const { shouldCarry } = await import('../main/ets/protocol/PathTimes.ts');
+  const times = new PathTimes();
+  const candidate = { key: 'untried', relay: true };
+  const carry = ms => shouldCarry(lossy, [steady, candidate], times, ms);
+  times.sample(candidate.key, 300);
+  times.carries(lossy.key, 20000);
+  times.carries(steady.key, 29000);
+  assert.equal(carry(59999), null);
+  assert.equal(carry(60000), candidate);
+  times.carries(steady.key, 30000);
+  assert.equal(carry(0), steady);
+  times.carries(lossy.key, 512 * 1024);
+  times.carries(steady.key, 1024 * 1024);
+  assert.equal(carry(0), null);
+});

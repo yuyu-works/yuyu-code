@@ -402,3 +402,48 @@ test('what a comparison left in doubt is tried once more, unless another compari
   t.mock.timers.tick(COMPARE_AGAIN_MS);
   assert.equal(f.runs, 2);
 });
+
+test('late replies under load yield a rate while explicit zero overrides the legacy estimate', t => {
+  clock(t);
+  let received = 0;
+  let backlogs = 0;
+  const times = timed();
+  const pings = new PathPings(times, current.key, () => {}, () => {}, {
+    relay: true, received: () => received, backlog: () => backlogs++,
+  });
+  for (const behind of [0, 0, 0, 0, undefined, 20000]) {
+    pings.sent();
+    received += 80000;
+    t.mock.timers.tick(500);
+    pings.pong(Date.now(), behind);
+    if (behind === 0) assert.equal(backlogs, 0);
+    t.mock.timers.tick(7500);
+  }
+  assert.equal(backlogs, 2);
+  assert.equal(times.pace(current.key), 10000);
+  assert.equal(times.rtt(current.key), 200);
+  pings.sent();
+  t.mock.timers.tick(100);
+  pings.pong(Date.now(), 20000);
+  assert.equal(times.takeLast(current.key), 100);
+});
+
+test('a backlog and a rising wait can each compare before another slow ping', t => {
+  clock(t);
+  const seen = [];
+  const timer = new CompareTimer(() => { timer.started(); seen.push(Date.now()); });
+  timer.slow(Date.now());
+  t.mock.timers.tick(1);
+  timer.backlog();
+  t.mock.timers.tick(1);
+  timer.worse(Date.now());
+  t.mock.timers.tick(1);
+  assert.equal(seen.length, 3);
+  t.mock.timers.tick(1);
+  timer.worse(Date.now());
+  t.mock.timers.tick(29000);
+  assert.equal(seen.length, 3);
+  t.mock.timers.tick(1000);
+  assert.equal(seen.length, 4);
+  timer.stop();
+});
