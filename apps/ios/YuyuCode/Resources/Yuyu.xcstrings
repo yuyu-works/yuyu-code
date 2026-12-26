@@ -1,6 +1,28 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Last read before the subscription stopped: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "订阅停前最后一次读取于%@"
+          }
+        }
+      }
+    },
+    "Sign in to see your plan, date and limits.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "登录后才看得到套餐、日期和额度。"
+          }
+        }
+      }
+    },
     "Needs attention": {
       "extractionState": "manual",
       "localizations": {
