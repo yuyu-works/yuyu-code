@@ -501,4 +501,150 @@ class TerminalEmulatorTest {
         assertFalse(c2.isReplayed)
         assertNotNull(c2.tryBeginAttach())
     }
+
+    @Test
+    fun `CSI huge parameters clamp cursor and edit counts safely without overflow`() {
+        val emu = TerminalEmulator(initialCols = 40, initialRows = 10)
+        // CUF / HPR overflow: 1 + Int.MAX_VALUE wraps negative if unclamped.
+        emu.feed("x\u001B[2147483647Cy")
+        assertTrue(emu.cursorRow in 0 until emu.rows)
+        assertTrue(emu.cursorCol in 0 until emu.cols)
+        assertEquals('y'.toString(), emu.snapshot().lines[0][emu.cols - 1].text)
+
+        // CUD / VPR / CNL overflow.
+        emu.reset()
+        emu.feed("a\r\n\u001B[2147483647Bb")
+        assertTrue(emu.cursorRow in 0 until emu.rows)
+        assertTrue(emu.cursorCol in 0 until emu.cols)
+
+        emu.reset()
+        emu.feed("a\r\n\u001B[2147483647Ec")
+        assertTrue(emu.cursorRow in 0 until emu.rows)
+        assertTrue(emu.cursorCol in 0 until emu.cols)
+
+        // Origin mode VPA/CUP with non-zero scrollTop + Int.MAX_VALUE must not overflow.
+        emu.reset()
+        emu.feed("\u001B[3;8r\u001B[?6h\u001B[2147483647;2147483647HZ")
+        assertTrue(emu.cursorRow in 2..7)
+        assertTrue(emu.cursorCol in 0 until emu.cols)
+
+        // ECH with Int.MAX_VALUE must still erase through end of line rather than wrapping negative.
+        emu.reset()
+        emu.feed("ABCDEF\u001B[1;3H\u001B[2147483647X")
+        assertEquals("AB", emu.plainLines()[0])
+
+        // Over-long digit strings saturate to upper bound rather than failing to parse as 1.
+        emu.reset()
+        emu.feed("x\u001B[99999999999999999999999Cy")
+        assertEquals('y'.toString(), emu.snapshot().lines[0][emu.cols - 1].text)
+
+        // CHT / CBT huge parameters clamp to terminal width and complete immediately without hanging.
+        emu.reset()
+        val startNs = System.nanoTime()
+        emu.feed("\u001B[2147483647I")
+        assertEquals(emu.cols - 1, emu.cursorCol)
+        emu.feed("\u001B[2147483647Z")
+        assertEquals(0, emu.cursorCol)
+        emu.feed("\u001B[99999999999999999999999I\u001B[99999999999999999999999Z")
+        assertEquals(0, emu.cursorCol)
+        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+        assertTrue(elapsedMs < 1_000L, "CHT/CBT with huge counts took ${elapsedMs}ms")
+
+        // All remaining edit/scroll CSI commands with huge parameters stay bounded and fast.
+        emu.reset()
+        emu.feed(
+            "Hello\u001B[2147483647@" +
+                "\u001B[2147483647P" +
+                "\u001B[2147483647L" +
+                "\u001B[2147483647M" +
+                "\u001B[2147483647S" +
+                "\u001B[2147483647T" +
+                "A\u001B[2147483647b" +
+                "\u001B[1;2147483647r" +
+                "\u001B[2147483647;2147483647f" +
+                "\u001B[2147483647A" +
+                "\u001B[2147483647D" +
+                "\u001B[2147483647F" +
+                "\u001B[2147483647G" +
+                "\u001B[2147483647d" +
+                "\u001B[38;2;999999999999999;999999999999;999999999999mOK",
+        )
+        assertTrue(emu.cursorRow in 0 until emu.rows)
+        assertTrue(emu.cursorCol in 0 until emu.cols)
+    }
+
+    @Test
+    fun `seeded random control sequences never throw and keep cursor strictly in bounds`() {
+        val rng = java.util.Random(0x11461L)
+        val emu = TerminalEmulator(initialCols = 40, initialRows = 12)
+        val csiFinalChars = "ABCeCaDEFG`dHfIZgJKX@PLMSTbrsuhlmqt"
+        val prefixes = arrayOf("", "?", ">", "<", "=")
+        val intermediates = arrayOf("", " ", "!")
+        val hugeNums = arrayOf(
+            "", "0", "1", "2", "5", "40", "999", "65535",
+            "2147483647", "2147483648", "9999999999999999999999999",
+        )
+        val sampleChars = arrayOf("a", "Z", " ", "中", "é", "😀", "\r", "\n", "\b", "\t", "\u0007", "\u0018", "\u001A")
+
+        val sb = StringBuilder(256)
+        repeat(2_000) { iter ->
+            sb.setLength(0)
+            repeat(12) {
+                when (rng.nextInt(10)) {
+                    0, 1, 2, 3 -> {
+                        // Standard or private CSI with random (often huge) numeric params.
+                        sb.append("\u001B[")
+                        sb.append(prefixes[rng.nextInt(prefixes.size)])
+                        val paramCount = rng.nextInt(5)
+                        for (p in 0 until paramCount) {
+                            if (p > 0) sb.append(if (rng.nextInt(6) == 0) ':' else ';')
+                            if (rng.nextInt(3) == 0) {
+                                sb.append(hugeNums[rng.nextInt(hugeNums.size)])
+                            } else {
+                                sb.append(rng.nextInt(2500))
+                            }
+                        }
+                        if (rng.nextInt(8) == 0) {
+                            sb.append(intermediates[rng.nextInt(intermediates.size)])
+                        }
+                        sb.append(csiFinalChars[rng.nextInt(csiFinalChars.length)])
+                    }
+                    4 -> {
+                        // ESC single/charset/DCS/OSC fragments.
+                        when (rng.nextInt(6)) {
+                            0 -> sb.append("\u001B7")
+                            1 -> sb.append("\u001B8")
+                            2 -> sb.append("\u001BM")
+                            3 -> sb.append("\u001B(0")
+                            4 -> sb.append("\u001B]0;title-${rng.nextInt(100)}\u0007")
+                            else -> sb.append("\u001BPignored\u001B\\")
+                        }
+                    }
+                    5 -> {
+                        // Random printable/control burst including wide chars and surrogates.
+                        repeat(rng.nextInt(6) + 1) {
+                            sb.append(sampleChars[rng.nextInt(sampleChars.size)])
+                        }
+                    }
+                    else -> {
+                        // Arbitrary bytes in 0x00..0x7F.
+                        repeat(rng.nextInt(8) + 1) {
+                            sb.append(rng.nextInt(0x80).toChar())
+                        }
+                    }
+                }
+            }
+            emu.feed(sb.toString())
+            if (iter % 200 == 199) {
+                emu.resize(20 + rng.nextInt(80), 6 + rng.nextInt(30))
+            }
+            assertTrue(emu.cursorRow in 0 until emu.rows, "cursorRow=${emu.cursorRow} out of 0..${emu.rows - 1}")
+            assertTrue(emu.cursorCol in 0 until emu.cols, "cursorCol=${emu.cursorCol} out of 0..${emu.cols - 1}")
+            if (iter % 100 == 0) {
+                val snap = emu.snapshot()
+                assertEquals(emu.rows, snap.lines.size)
+                assertEquals(emu.cols, snap.lines.first().size)
+            }
+        }
+    }
 }
