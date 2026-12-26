@@ -215,7 +215,10 @@ internal class PathTrial(
                     val here = own?.let { launch { timePath(it, burst) } }
                     timed.map { launch { timePath(it, null) } }.joinAll()
                     // No need to wait if we would move even with no loss here.
-                    if (synchronized(lock) { paths.any { times.beats(it.path, current, current) } }) here?.cancel()
+                    val wouldMove = synchronized(lock) {
+                        paths.any { it.path.key !in discarded && times.beats(it.path, current, current) }
+                    }
+                    if (wouldMove) here?.cancel()
                 }
             }
         } catch (e: CancellationException) {

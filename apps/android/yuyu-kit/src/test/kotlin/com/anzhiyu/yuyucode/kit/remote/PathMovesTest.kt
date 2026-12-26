@@ -267,6 +267,28 @@ class PathMovesTest {
     }
 
     @Test
+    fun `a drain during a transfer leaves the other relay trial running`() = onTestClock {
+        trials = true
+        here.ms = 230
+        here.capacity = 18
+        there.ms = 520
+        there.capacity = 286
+        val own = Line("https://own.example.com", 550)
+        own.capacity = 286
+        relays = listOf(here, there, own)
+        connect(relay = HostRelay(id = relayId, urls = listOf(here.name, there.name), own = OwnRelayEndpoint(own.name)))
+        demand = 24
+        until { 16_384 in there.pads && 16_384 in own.pads }
+        val probe = there.end
+        probe.send(OUT_OF_SERVICE)
+        runCurrent()
+        assertTrue(probe.isClosed)
+        assertFalse(own.end.isClosed)
+        until { path() == own.name }
+        assertEquals(0, there.hellos)
+    }
+
+    @Test
     fun `turning off sponsor nodes closes the trial before hello`() {
         val nodes = YuyuNodesTest()
         nodes.withProNodes { catalog, _ ->
@@ -277,9 +299,10 @@ class PathMovesTest {
             val relay = HostRelay(id = relayId, urls = listOf(main.name))
             nodes.tellDistances(catalog, peer.testHost(hostKey, emptyList(), relay).id)
             onTestClock {
+                lan.ms = 900
                 sponsors.forEach { it.joinMs = 5_000 }
                 connect(
-                    by = main, relay = relay, staggerMs = 1,
+                    ADDRESS, by = main, relay = relay, staggerMs = 1,
                     access = RemoteChannel.RelayAccess(
                         main = main.name, token = { catalog.service.token(it) }, regions = catalog.service,
                     ),
@@ -289,9 +312,11 @@ class PathMovesTest {
                 val candidate = sponsors.first { it.pads.isNotEmpty() }
                 val probe = candidate.end
                 val sent = candidate.pads.size
+                val directDials = lan.dials
                 catalog.service.setOfficialOnly(true)
                 runCurrent()
                 assertTrue(probe.isClosed)
+                assertTrue(lan.dials > directDials)
                 delay(10_000)
                 assertEquals(sent, candidate.pads.size)
                 assertTrue(sponsors.all { it.hellos == 0 })
