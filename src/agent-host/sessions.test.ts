@@ -57422,6 +57422,18 @@ describe('role start options', () => {
       await sessions.setConfigOption(first.id, 'depth', 'medium')
       expect(options.rememberedOf(agentId)).toEqual(values('a', 'medium'))
     }
+    if (scenario === 'prepared') {
+      // Removing the role restores explicit adoption. Only the manual effort goes to the host.
+      const warm = await sessions.prepare(base, 'win')
+      const manual = values('a', 'medium')
+      expect(await actual(warm.id)).toMatchObject(defaults)
+      await sessions.setConfigOption(warm.id, 'depth', 'medium')
+      const adopted = await sessions.create({ ...base, preparedId: warm.id, options: manual }, 'win')
+      expect(adopted.id).toBe(warm.id)
+      expect(await actual(adopted.id)).toMatchObject(manual)
+      expect(options.rememberedOf(agentId)).toEqual(manual)
+      expect(await actual((await sessions.create(base, 'win')).id)).toMatchObject(manual)
+    }
     await options.flush()
   })
 })
