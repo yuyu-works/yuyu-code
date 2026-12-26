@@ -25,7 +25,10 @@ import {
 } from '../claude/config'
 import { MODE_ID as CODEX_MODE_ID } from '../codex/config'
 import { CONFIG as DSH_CONFIG } from '../dsh/options'
-import { isInactiveWhenMissing } from '../config-notice'
+import { isInactiveWhenMissing, lostValues, lostValuesMessage } from '../config-notice'
+import { HostError } from '../errors'
+import { t } from '../i18n'
+import { SYNTHETIC_MODE_ID } from '../session-updates'
 import type { LastRequest } from '../outside-sessions'
 import {
   FULL_ACCESS_RANK,
@@ -34,7 +37,7 @@ import {
   STARTED_MAX,
   unrankedModeAllowed,
 } from '../started-mode'
-import type { OutsideValues, PendingCarry } from '../storage'
+import type { OutsideValues, PendingCarry, SessionRecord } from '../storage'
 import type { SessionManagerDeps } from './deps'
 import type { Live } from './live'
 import { stricterRank, takeoverMode } from './switch-back'
@@ -333,6 +336,8 @@ export function resetFirstStart(
     Object.keys(live.startValues).filter((id) => picks[id] !== live.startValues[id]),
   )
   if (typeof picks.model === 'string') live.explicitStartCategories = new Set(['model'])
+  record.pendingFirstStart = true
+  record.config = { ...live.startValues }
   live.routineMode = level ? mode : null
   if (hold || (limit && !scope)) {
     live.startedMode = {
@@ -344,6 +349,70 @@ export function resetFirstStart(
       explicitPlan: mode === 'plan' ? true : undefined,
     }
   }
+}
+
+/** Pending choices outrank a partial preview or a refused session's own defaults. */
+export function savedConfigMode(
+  record: SessionRecord,
+  own: readonly ConfigOption[],
+  options: SessionManagerDeps['options'],
+): string | undefined {
+  const mode = own.find((option) => option.category === 'mode')?.value
+  if (!record.pendingFirstStart && typeof mode === 'string') return mode
+  const saved = record.config
+  if (!saved) return undefined
+  const knownId = modeOptionId(record.agentId)
+  if (knownId !== null && typeof saved[knownId] === 'string') return saved[knownId]
+  if (typeof saved[SYNTHETIC_MODE_ID] === 'string') return saved[SYNTHETIC_MODE_ID]
+  if (record.pendingFirstStart && typeof saved.mode === 'string') return saved.mode
+  const cached = options?.get(record.agentId)?.config ?? []
+  const cachedMode = cached.find((option) => option.category === 'mode')
+  const cachedValue = cachedMode ? saved[cachedMode.id] : undefined
+  return typeof cachedValue === 'string' ? cachedValue : undefined
+}
+
+/** Recover the requested options even when the stored thread has no config to compare. */
+export function restoredOptions(
+  values: Record<string, string | boolean>,
+  config: readonly ConfigOption[],
+  initialConfig: readonly ConfigOption[],
+  cached: readonly ConfigOption[],
+): ConfigOption[] {
+  const wanted: ConfigOption[] = []
+  for (const [id, value] of Object.entries(values)) {
+    const resolved =
+      resolveStartOption(config, id, value, { carryThoughtLevel: false }) ??
+      resolveStartOption(initialConfig, id, value, { carryThoughtLevel: false }) ??
+      resolveStartOption(cached, id, value, { carryThoughtLevel: false })
+    if (resolved && !wanted.some((option) => option.id === resolved.option.id)) {
+      wanted.push({ ...resolved.option, value: resolved.value })
+    }
+  }
+  return wanted
+}
+
+/** Only release the saved start after the agent confirms its permission controls. */
+export function finishFirstStart(
+  live: Live,
+  config: readonly ConfigOption[],
+  values: Record<string, string | boolean>,
+  restored?: readonly ConfigOption[],
+): void {
+  const { record } = live
+  if (!record.pendingFirstStart) return
+  const mode = values[modeOptionId(record.agentId) ?? 'mode'] ?? values[SYNTHETIC_MODE_ID]
+  if (
+    (mode && !config.some((option) => option.category === 'mode' && option.value === mode)) ||
+    (values.auto_approve === false &&
+      !config.some((option) => option.id === 'auto_approve' && option.value === false))
+  ) {
+    throw new HostError('restricted', t('session.startedModeFailed', { agent: record.agentId }))
+  }
+  if (restored) {
+    const detail = lostValuesMessage(lostValues(restored, config))
+    if (detail) throw new HostError('agent_error', detail)
+  }
+  delete record.pendingFirstStart
 }
 
 /** The values a prepared session was meant to start with and does not hold, and why. */
