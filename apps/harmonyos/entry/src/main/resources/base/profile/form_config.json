@@ -1,0 +1,21 @@
+{
+  "forms": [
+    {
+      "name": "Sessions",
+      "displayName": "$string:session_card_name",
+      "description": "$string:session_card_description",
+      "src": "./ets/form/SessionCard.ets",
+      "uiSyntax": "arkts",
+      "window": {
+        "designWidth": 720,
+        "autoDesignWidth": true
+      },
+      "isDefault": true,
+      "colorMode": "auto",
+      "isDynamic": true,
+      "updateEnabled": false,
+      "defaultDimension": "2*4",
+      "supportDimensions": ["2*4"]
+    }
+  ]
+}

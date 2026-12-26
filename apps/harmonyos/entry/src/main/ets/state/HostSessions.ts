@@ -12,7 +12,8 @@ type SendRequest = (
   message: string,
   upload?: Uint8Array,
   onRawResponse?: (bytes: Uint8Array) => void,
-  canSend?: () => boolean,
+  canSend?: (resending?: boolean) => boolean,
+  mode?: 'noReplay',
 ) => Promise<void>;
 
 const REQUEST_TIMEOUT_MS: Map<string, number> = new Map<string, number>([
@@ -44,6 +45,7 @@ interface PendingCall {
   method: string;
   timer?: ReturnType<typeof setTimeout>;
   readAhead?: boolean;
+  started?: boolean;
   resolve(update: LiveSessionUpdate): void;
   reject(error: Error): void;
   onSettled?: () => void;
@@ -153,10 +155,11 @@ export class HostSessions {
     if (this.probeId !== undefined) this.cancelRequest(this.probeId);
   }
 
-  call(request: LiveSessionRequest, upload?: Uint8Array, canSend?: () => boolean): Promise<LiveSessionUpdate> {
-    if (this.pictures === undefined) return this.watchedCall(request, upload, canSend);
+  call(request: LiveSessionRequest, upload?: Uint8Array, canSend?: (resending?: boolean) => boolean,
+    mode?: 'noReplay'): Promise<LiveSessionUpdate> {
+    if (this.pictures === undefined) return this.watchedCall(request, upload, canSend, mode);
     return this.pictures.following(request, upload,
-      (): Promise<LiveSessionUpdate> => this.watchedCall(request, upload, canSend));
+      (): Promise<LiveSessionUpdate> => this.watchedCall(request, upload, canSend, mode));
   }
 
   /** Reads a session snapshot beside user-awaited requests: no slow-line wait, no 60s timer, no UI publish. */
@@ -204,27 +207,29 @@ export class HostSessions {
     };
   }
 
-  private watchedCall(request: LiveSessionRequest, upload?: Uint8Array, canSend?: () => boolean): Promise<LiveSessionUpdate> {
+  private watchedCall(request: LiveSessionRequest, upload?: Uint8Array, canSend?: (resending?: boolean) => boolean,
+    mode?: 'noReplay'): Promise<LiveSessionUpdate> {
     // A panel refresh after reconnect must not interrupt an in-flight read-ahead.
-    if (this.wire.isPanelSnapshot(request.id)) return this.rawCall(request, upload, undefined, canSend);
+    if (this.wire.isPanelSnapshot(request.id)) return this.rawCall(request, upload, undefined, canSend, mode);
     if (isSlowWatchedMethod(request.method)) {
       const finishSlow = this.slowMonitor.begin();
       return this.rawCall(request, upload, (): void => {
         finishSlow();
         if (this.slowMonitor.waitingCount === 0) this.cancelProbe();
-      }, canSend);
+      }, canSend, mode);
     }
     if (isReadAheadYieldMethod(request.method)) {
-      return this.rawCall(request, upload, this.beginReadAheadWait(), canSend);
+      return this.rawCall(request, upload, this.beginReadAheadWait(), canSend, mode);
     }
-    return this.rawCall(request, upload, undefined, canSend);
+    return this.rawCall(request, upload, undefined, canSend, mode);
   }
 
   private rawCall(
     request: LiveSessionRequest,
     upload?: Uint8Array,
     onSettled?: () => void,
-    current?: () => boolean,
+    current?: (resending?: boolean) => boolean,
+    mode?: 'noReplay',
   ): Promise<LiveSessionUpdate> {
     return new Promise((resolve, reject) => {
       const call: PendingCall = { method: request.method, resolve, reject, onSettled };
@@ -239,10 +244,14 @@ export class HostSessions {
         return;
       }
       // An earlier upload can keep the request queued until after the app locks.
-      const canSend = needsUnlock
-        ? (): boolean => !this.isAppLocked() && (current === undefined || current())
-        : current;
-      void this.send(JSON.stringify(request), upload, undefined, canSend).catch((error: Error) => this.fail(request.id, error));
+      const canSend = (resending?: boolean): boolean => {
+        if ((needsUnlock && this.isAppLocked()) || (current !== undefined && !current(resending))) return false;
+        // The link can drop and trigger prefix cancellation before its rejection reaches this call.
+        call.started = true;
+        return true;
+      };
+      void this.send(JSON.stringify(request), upload, undefined, canSend, mode)
+        .catch((error: Error) => this.fail(request.id, error));
     });
   }
 
@@ -347,7 +356,7 @@ export class HostSessions {
 
   cancelCalls(prefix: string): void {
     for (const [id, call] of this.calls) {
-      if (call.method.startsWith(prefix)) this.fail(id, new Error('offline'));
+      if (call.method.startsWith(prefix)) this.cancelRequest(id, call.started ? 'Request cancelled' : 'offline');
     }
   }
 }

@@ -132,22 +132,24 @@ const NON_REPLAYABLE_METHODS = new Set<string>([
   'terminals.input', 'terminals.create',
   'worktrees.retrySetup', 'worktrees.skipSetup',
   'roles.save', 'roles.delete',
-  'sessions.importBatch', 'storage.clean', 'sshVault.importServers',
+  'sessions.importBatch', 'storage.clean', 'usage.clearRecord', 'diagnostics.clearVerbose', 'sshVault.importServers',
   'sshVault.upsertServer', 'sshVault.upsertCredential',
   'agents.draftReport', 'host.report', 'host.submitReport',
   'fs.write', 'fs.delete', 'fs.mkdir', 'fs.rename', 'files.upload',
 ]);
 
-function isNonReplayable(message: DesktopEvent): boolean {
-  return typeof message.method === 'string' && NON_REPLAYABLE_METHODS.has(message.method);
+function isNonReplayable(message: DesktopEvent, mode?: 'noReplay'): boolean {
+  return mode === 'noReplay' || (typeof message.method === 'string' && NON_REPLAYABLE_METHODS.has(message.method));
 }
 
 interface LinkRequest {
   message: Record<string, unknown>;
   upload?: Uint8Array;
   onRawResponse?: (bytes: Uint8Array) => void;
-  canSend?: () => boolean;
+  canSend?: (resending?: boolean) => boolean;
+  mode?: 'noReplay';
   wire: number;
+  unread?: boolean;
   sentOn: HostConnection | null;
   resolve(): void;
   reject(error: Error): void;
@@ -741,7 +743,8 @@ export class HostLink {
     raw: string,
     upload?: Uint8Array,
     onRawResponse?: (bytes: Uint8Array) => void,
-    canSend?: () => boolean,
+    canSend?: (resending?: boolean) => boolean,
+    mode?: 'noReplay',
   ): Promise<void> {
     const message = JSON.parse(raw) as Record<string, unknown>;
     if (message === null || typeof message !== 'object' || Array.isArray(message)) throw new Error('Invalid host request');
@@ -750,10 +753,12 @@ export class HostLink {
     if (message.type !== 'request' || typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0 ||
       this.requests.has(id)) throw new Error('Invalid host request');
     if (this.stopped || this.signal === 'offline' || this.signal === 'unreachable') throw new Error('offline');
-    if ((!this.welcomed || this.connection === null || this.moving) && isNonReplayable(message)) throw new Error('offline');
+    const noReplay = isNonReplayable(message, mode);
+    if ((!this.welcomed || this.connection === null || this.moving) && noReplay) throw new Error('offline');
     if (upload !== undefined && upload.length > MAX_UPLOAD_BYTES) throw new HostUploadError('An upload is at most 20 MiB');
     return new Promise<void>((resolve, reject): void => {
-      this.requests.set(id, { message, upload: upload?.slice(), onRawResponse, canSend, wire: 0, sentOn: null, resolve, reject });
+      this.requests.set(id, { message, upload: upload?.slice(), onRawResponse, canSend, mode,
+        wire: 0, sentOn: null, resolve, reject });
       void this.flush();
     });
   }
@@ -1344,7 +1349,7 @@ export class HostLink {
   // Once queued the outcome is uncertain, even if the next welcome reports the request as unread.
   private cancelNonReplayableRequests(): void {
     for (const [id, request] of this.requests) {
-      if (!isNonReplayable(request.message)) continue;
+      if (!isNonReplayable(request.message, request.mode)) continue;
       // Only a request still waiting for its first wire ID is definitely unsent.
       this.cancelPending(id, request.wire === 0 ? 'offline' : 'Request cancelled');
     }
@@ -1397,6 +1402,7 @@ export class HostLink {
             this.bindRawResponse(link, id, request);
           } else {
             previous.clearRawResponse(request.wire);
+            request.unread = true;
             request.sentOn = null;
           }
         }
@@ -2292,14 +2298,14 @@ export class HostLink {
         // An upload ahead of this request can outlive the failure the user acted on.
         if (request.canSend !== undefined) {
           let current = false;
-          try { current = request.canSend(); } catch { /* The owner is gone. */ }
-          request.canSend = undefined;
+          try { current = request.canSend(request.unread === true); } catch { /* The owner is gone. */ }
           if (!current) {
-            this.cancelRequest(id);
+            this.cancelPending(id, request.wire === 0 || request.unread ? 'offline' : 'Request cancelled');
             continue;
           }
         }
         this.inFlight.delete(request.wire);
+        request.unread = false;
         request.wire = this.nextWire++;
         request.sentOn = link;
         this.inFlight.set(request.wire, id);
