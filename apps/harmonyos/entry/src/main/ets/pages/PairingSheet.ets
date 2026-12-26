@@ -5,7 +5,7 @@
 import { pasteboard } from '@kit.BasicServicesKit';
 import { COMPACT_SPLIT_MIN_VP } from '@yuyu/kit';
 import { WINDOW_WIDTH_KEY } from '../entryability/EntryAbility';
-import type { AppStore } from '../state/AppStore';
+import type { AppStore, PairingMemberView } from '../state/AppStore';
 import { openAccountDevices } from '../state/AccountState';
 import { canScanQr, scanPairingQrDetailed } from '../state/PairingScanner';
 import type { ThemePalette } from '../theme/Palette';
@@ -16,7 +16,7 @@ import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import {
   pairFailConfirmationDetailText,
   pairFailConfirmationTitleText,
-  pairFailGenericTagText,
+  pairFailGenericTagText, pairingText,
 } from '../yuyu/YuyuPairingText';
 import { YuyuButton } from '../components/YuyuControls';
 import { YuyuIcon } from '../components/YuyuIcon';
@@ -186,18 +186,18 @@ export struct PairingSheet {
   }
 
   @Builder
-  private CodeDigitBox(digit: string, active: boolean) {
-    Text(digit)
+  private CodeDigitBox(index: number) {
+    Text(this.codeDigits()[index])
       .fontFamily(MONO_FONT_FAMILY)
       .fontSize(26)
       .fontWeight(FontWeight.Bold)
-      .fontColor(active ? this.palette.ink : this.palette.faint)
+      .fontColor(this.store.pairing.matched !== true ? this.palette.ink : this.palette.faint)
       .width(38)
       .height(48)
       .textAlign(TextAlign.Center)
       .backgroundColor(this.palette.subtle)
       .borderRadius(11)
-      .border({ width: 0.5, color: active ? this.palette.lineStrong : this.palette.line });
+      .border({ width: 0.5, color: this.store.pairing.matched !== true ? this.palette.lineStrong : this.palette.line });
   }
 
   @Builder
@@ -285,6 +285,86 @@ export struct PairingSheet {
     .width('100%');
   }
 
+  private memberStatus(member: PairingMemberView): string {
+    const text = pairingText(this.strings.language);
+    switch (member.phase) {
+      case 'connecting': return text.connecting;
+      case 'compare': return member.code;
+      case 'waiting': return text.waiting;
+      case 'saving': return text.saving;
+      case 'added': return text.added;
+      case 'failed':
+        if (member.failure === 'storage') return damagedPairingsStrings(this.strings.language).notStored;
+        return member.failure === 'rejected' ? text.declined : text.interrupted;
+    }
+  }
+
+  @Builder
+  private GroupVerification() {
+    if (this.store.pairing.verificationCode.length === 6) {
+      Text(pairingText(this.strings.language).group)
+        .fontSize(this.ts(15))
+        .fontColor(this.palette.ink);
+      Row({ space: 4 }) {
+        this.CodeDigitBox(0);
+        this.CodeDigitBox(1);
+        this.CodeDigitBox(2);
+        this.CodeDigitBox(3);
+        this.CodeDigitBox(4);
+        this.CodeDigitBox(5);
+      }
+      YuyuButton({
+        text: pairingText(this.strings.language).match, icon: 'check',
+        palette: this.palette, textSizeIndex: this.store.textSizeIndex,
+        onTap: (): void => { void this.store.confirmPairing(this.store.pairing.verificationCode); },
+      });
+    }
+    Text(pairingText(this.strings.language).compare)
+      .fontSize(this.ts(13.5))
+      .fontColor(this.palette.ink2)
+      .width('100%');
+    ForEach(this.store.pairing.members ?? [], (member: PairingMemberView) => {
+      Column({ space: 8 }) {
+        Text(member.name)
+          .fontSize(this.ts(15))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.ink)
+          .maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis });
+        Row({ space: 8 }) {
+          if (member.phase === 'compare') {
+            Text(member.code)
+              .fontSize(20)
+              .fontFamily(MONO_FONT_FAMILY)
+              .fontColor(this.palette.ink)
+              .layoutWeight(1);
+          } else {
+            Text(this.memberStatus(member))
+              .fontSize(this.ts(14))
+              .fontColor(member.phase === 'failed' ? this.palette.dangerStrong : this.palette.ink2)
+              .layoutWeight(1);
+          }
+          if (member.phase === 'compare' || member.phase === 'failed') {
+            Button(member.phase === 'compare' ? this.st().pairCodesMatch : pairingText(this.strings.language).retry)
+              .fontSize(this.ts(13.5))
+              .fontColor(this.palette.control)
+              .backgroundColor(this.palette.subtle)
+              .onClick((): void => {
+                if (member.phase === 'compare') void this.store.confirmPairingMember(member.attempt);
+                else void this.store.retryPairingMember(member.attempt);
+              });
+          }
+        }
+        .width('100%');
+      }
+      .alignItems(HorizontalAlign.Start)
+      .width('100%')
+      .padding(12)
+      .borderRadius(14)
+      .border({ width: 0.5, color: this.palette.line });
+    }, (member: PairingMemberView) => `${member.attempt}/${member.phase}/${member.failure}/${this.strings.language}`);
+  }
+
   build() {
     Column({ space: 14 }) {
       // Sheet header
@@ -324,7 +404,9 @@ export struct PairingSheet {
 
       Scroll() {
         Column({ space: 14 }) {
-          if (this.store.pairing.step === 'daemonAdd') {
+          if (this.store.pairing.members !== undefined) {
+            this.GroupVerification();
+          } else if (this.store.pairing.step === 'daemonAdd') {
             this.DaemonAdd(this.store.pairing.decisionId ?? 0);
           } else if (this.store.pairing.step === 'adding') {
             TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 18, reduceMotion: this.store.reduceMotion });
@@ -389,13 +471,13 @@ export struct PairingSheet {
 
               // Spaced 3+3 verification code tiles (g13-system/confirm.html)
               Row({ space: 6 }) {
-                this.CodeDigitBox(this.codeDigits()[0], this.store.pairing.matched !== true);
-                this.CodeDigitBox(this.codeDigits()[1], this.store.pairing.matched !== true);
-                this.CodeDigitBox(this.codeDigits()[2], this.store.pairing.matched !== true);
+                this.CodeDigitBox(0);
+                this.CodeDigitBox(1);
+                this.CodeDigitBox(2);
                 Row().width(10);
-                this.CodeDigitBox(this.codeDigits()[3], this.store.pairing.matched !== true);
-                this.CodeDigitBox(this.codeDigits()[4], this.store.pairing.matched !== true);
-                this.CodeDigitBox(this.codeDigits()[5], this.store.pairing.matched !== true);
+                this.CodeDigitBox(3);
+                this.CodeDigitBox(4);
+                this.CodeDigitBox(5);
               }
               .justifyContent(FlexAlign.Center)
               .padding({ top: 6, bottom: 4 });
@@ -471,7 +553,7 @@ export struct PairingSheet {
                       icon: 'check',
                       palette: this.palette,
                       textSizeIndex: this.store.textSizeIndex,
-                      onTap: (): void => this.store.confirmPairing(),
+                      onTap: (): void => { void this.store.confirmPairing(); },
                     });
                   }
                   .layoutWeight(1);

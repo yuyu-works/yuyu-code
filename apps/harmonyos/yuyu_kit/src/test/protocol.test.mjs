@@ -210,16 +210,22 @@ test('pairing daemon metadata requires an eligible authenticated welcome and a l
 });
 
 // Use the real pairing channel and RPC codec, with in-memory substitutes for native services.
-async function pairedDaemon(t) {
+async function pairedDaemon(t, discard) {
   const sent = { 'remote.status': Promise.withResolvers(), 'account.attach': Promise.withResolvers() };
   const fixture = await liveHostFixture({
-    welcomeFields: daemonWelcome, onRequest: request => sent[request.method].resolve(request),
+    welcomeFields: discard ? { ...daemonWelcome, features: ['pairing-rollback-v2'] } : daemonWelcome,
+    onRequest: request => {
+      if (request.method === 'pairing.rollback') {
+        discard.events.push(request.method);
+        void fixture.send({ type: 'closing', reason: discard.reason });
+      } else sent[request.method].resolve(request);
+    },
   });
   const source = readFileSync(new URL('../../../entry/src/main/ets/state/LiveHost.ets', import.meta.url), 'utf8')
     .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export \{.*$/gm, '').replace(/^export /gm, '');
   const timers = new Set();
   const deps = {
-    currentCryptoPrimitives, keepDeviceLocalState, parsePairingLink, HostConnection, HostSessions,
+    currentCryptoPrimitives, encodeBase64Url, keepDeviceLocalState, parsePairingLink, HostConnection, HostSessions,
     HarmonyTransportDialer: function () { return fixture.dialer; },
     HarmonyChannelCompression: class {}, registerHarmonyCrypto() {},
     setTimeout(fn, ms) { assert.equal(ms, 15000); timers.add(fn); return fn; },
@@ -227,7 +233,23 @@ async function pairedDaemon(t) {
   };
   const LiveHost = new Function(...Object.keys(deps), stripTypeScriptTypes(source) + '\nreturn LiveHost;')(...Object.values(deps));
   const saved = [];
-  LiveHost.savePairedHost = async host => saved.push(host);
+  LiveHost.beginPairingReview = async () => {
+    assert.equal(fixture.messages.length, 0);
+    discard?.events.push('review');
+    return 'review';
+  };
+  LiveHost.clearPairingReview = async () => { discard?.events.push('clear'); };
+  LiveHost.savePairedHost = async (target, key, guard) => {
+    if (discard) {
+      discard.events.push('save');
+      if (discard.fail) throw new Error('write failed');
+      void host.discardPairing();
+      assert.equal(guard.current(), false);
+      throw new Error('cancelled');
+    }
+    saved.push(target);
+    guard.committed();
+  };
   const current = { account: grant.account.id };
   const host = new LiveHost({
     appVersion: '1', osVersion: '1', device: { name: 'Phone', model: 'test' }, account: grant.account.id,
@@ -236,7 +258,14 @@ async function pairedDaemon(t) {
     onVerificationCode() { host.confirmPairing(true); }, onDisconnect() {}, onReceive() {},
   });
   t.after(() => host.disconnect());
-  const paired = await host.pair(pairingLink(fixture.payload));
+  const pending = host.pair(pairingLink(fixture.payload), undefined, () => true, () => discard.events.push('warn'));
+  if (discard) {
+    await assert.rejects(pending, /cancelled|write failed/);
+    await host.discardPairing();
+    assert.equal(fixture.closed(), true);
+    return;
+  }
+  const paired = await pending;
   assert.deepEqual(saved, [paired]);
   assert.equal('daemon' in paired, false);
   const requests = () => fixture.messages.filter(message => message.type === 'request');
@@ -1131,7 +1160,7 @@ test('account relay trust requires an unambiguous authority', () => {
 });
 
 test('rollback belongs only to the original uncommitted pairing socket', async t => {
-  for (const mode of ['regular', 'legacy', 'committed', 'resumed', 'closed', 'attached']) {
+  for (const mode of ['regular', 'legacy', 'committed', 'resumed', 'closed', 'attached', 'standby']) {
     const f = await liveHostFixture({ pairing: mode !== 'regular', welcomeFields: {
       features: mode === 'legacy' ? [] : ['pairing-rollback-v2'], resumed: mode === 'resumed' ? true : undefined,
     } });
@@ -1148,6 +1177,7 @@ test('rollback belongs only to the original uncommitted pairing socket', async t
     }
     if (mode === 'committed') f.connection.commitPairing();
     if (mode === 'closed') f.connection.disconnect();
+    if (mode === 'standby') f.connection.keepAsStandby();
     await f.connection.abandonPairing(mode === 'attached');
     assert.equal(f.messages.some(m => m.method === 'pairing.rollback'), false, mode);
     f.connection.disconnect();
@@ -1215,6 +1245,16 @@ test('rollback can discard a welcome before comparison but never credits an earl
       await f.send({ type: 'closing', reason: 'removed' });
       assert.equal(await pending, 'removed');
       await ended;
+    }
+  }
+});
+
+test('the pending link rolls back before disconnect on cancellation or a failed write', async t => {
+  for (const fail of [true, false]) {
+    for (const reason of ['removed', 'stopping']) {
+      const events = [];
+      await pairedDaemon(t, { fail, reason, events });
+      assert.deepEqual(events, ['review', 'save', 'pairing.rollback', reason === 'removed' ? 'clear' : 'warn']);
     }
   }
 });

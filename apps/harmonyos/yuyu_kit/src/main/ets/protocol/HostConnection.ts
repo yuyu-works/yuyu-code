@@ -804,7 +804,8 @@ export class HostConnection {
     if (this.cleanup !== null) return this.cleanup;
     const channel = this.rollbackChannel;
     this.rollbackChannel = null;
-    if (attachSent || !this.pairing || this.ended !== null || channel === null || channel !== this.channel) {
+    if (attachSent || !this.pairing || this.ended !== null || this.aside || this.resume !== undefined ||
+      channel === null || channel !== this.channel) {
       this.disconnect();
       return Promise.resolve(this.awaitingPairing ? 'unknown' : 'clear');
     }
@@ -2007,7 +2008,8 @@ export class HostConnection {
         }
       }
       this.hostFeatures = featureList;
-      if (this.pairing && featureList.includes(ROLLBACK_FEATURE) && value.resumed === undefined) {
+      if (this.awaitingPairing && this.resume === undefined && value.resumed === undefined &&
+        featureList.includes(ROLLBACK_FEATURE)) {
         this.rollbackChannel = this.channel;
       }
       this.bytesSupported = featureList.includes(BYTES_FEATURE);

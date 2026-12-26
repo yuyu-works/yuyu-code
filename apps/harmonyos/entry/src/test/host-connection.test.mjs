@@ -277,10 +277,13 @@ function storeFixture() {
     failed(origin) { notices.push(origin === undefined ? ['failed'] : ['failed', origin]); },
     regionPenalty(origin) { return f.penalties?.[origin] ?? 0; },
   };
-  const f = { account, regions, saved, pairings, links, notices, LiveHost: null, appVersion: '0.1.7',
+  const f = { account, regions, saved, pairings, links, notices, reviewId: 0, cleared: [], LiveHost: null, appVersion: '0.1.7',
     key: async () => ({ publicKey: new Uint8Array(32), privateKey: new Uint8Array(32) }) };
   class Pairing {
-    constructor(host, key, hello, connect, onStep) {
+    constructor(host, key, hello, connect, onStep, group) {
+      this.group = group;
+      this.target = host;
+      this.matches = 0;
       this.onStep = onStep;
       this.key = key;
       this.hello = hello;
@@ -289,10 +292,13 @@ function storeFixture() {
     }
     async run() { this.running = true; }
     cancel() { this.cancelled = true; }
-    async confirm() { this.onStep({ kind: 'compare', code: '123456', matched: true }); }
+    async confirm() { this.matches++; this.onStep({ kind: 'compare', code: '123456', matched: true }); }
   }
   class LiveHost {
     constructor(options, callbacks) { Object.assign(this, { options, callbacks, controls: [], relayUpdates: [], routePrefs: [], retries: 0 }); links.push(this); }
+    static async beginPairingReview() { return 'fixture-' + ++f.reviewId; }
+    static async clearPairingReview(id) { f.cleared.push(id); }
+    async discardPairing() { this.disconnect(); }
     static async savePairedHost(host, privateKey) { saved.push(host); if (f.save) await f.save(); }
     static async updatePairedHost(host) { saved.push({ updated: host }); }
     static async loadPairedHosts() { return { hosts: [], unreadable: [], copied: [], copyProblem: '' }; }
@@ -809,7 +815,7 @@ test('backgrounding during the initial status check cancels the pending offer', 
   f.store.closePairingSheet();
   await f.done;
   assert.equal(active, false);
-  assert.deepEqual(f.events(), ['status', 'reconnect']);
+  assert.deepEqual(f.events(), ['status']);
 });
 
 test('a late grant or a lost attach reply cannot revoke, replay or report success', async () => {
@@ -911,12 +917,13 @@ test('account comparison publishes matched and a late save preserves a newer she
   f.save = () => saved.promise;
   f.store.reconnect = async () => {};
   const host = { id: 'host', hostKey: 'host', name: 'Desktop', platform: 'linux', version: '1', route: 'relay', addresses: [] };
-  const pending = f.store.finishAccountPairing(host, f.pairings[0].key.privateKey, f.store.pairingGeneration);
+  const id = computer.state.host.publicKey;
+  f.pairings[0].onStep({ kind: 'added', host: { ...host, id, hostKey: id } });
   f.store.openPairingSheet();
   saved.resolve();
-  await pending;
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(f.saved.length, 1);
-  assert.equal(f.store.hosts.length, 1);
+  assert.equal(f.store.hosts.length, 0);
   assert.equal(f.store.pairing.kind, 'link');
   assert.equal(f.store.pairing.step, 'input');
   assert.equal(f.store.pairing.active, true);
@@ -1855,17 +1862,19 @@ function pairedFixture(...records) {
   const missing = () => Object.assign(new Error('not found'), { code: NOT_FOUND });
   const alias = query => kit.utf8Decode(query.get(Tag.ALIAS));
   const asset = {
-    Tag, ReturnType: { ATTRIBUTES: 0, ALL: 1 }, ErrorCode: { NOT_FOUND }, Accessibility: {}, SyncType: {}, ConflictResolution: {},
+    Tag, ReturnType: { ATTRIBUTES: 0, ALL: 1 }, ErrorCode: { NOT_FOUND }, Accessibility: {}, SyncType: {}, ConflictResolution: { THROW_ERROR: 1, OVERWRITE: 0 },
     async query(query) {
       if (f.locked) throw Object.assign(new Error('locked'), { code: 24000005 });
       const group = kit.utf8Decode(query.get(Tag.DATA_LABEL_NORMAL_1));
-      const found = [...rows.values()].filter(row => row.has(Tag.DATA_LABEL_NORMAL_1) && kit.utf8Decode(row.get(Tag.DATA_LABEL_NORMAL_1)) === group);
+      const found = [...rows.values()].filter(row => (!query.has(Tag.ALIAS) || alias(row) === alias(query)) && row.has(Tag.DATA_LABEL_NORMAL_1) && kit.utf8Decode(row.get(Tag.DATA_LABEL_NORMAL_1)) === group);
       if (found.length === 0) throw missing();
       return found;
     },
     async add(attributes) {
       if (f.full) throw Object.assign(new Error('no room'), { code: 24000006 });
+      if (attributes.get(Tag.CONFLICT_RESOLUTION) === 1 && rows.has(alias(attributes))) throw new Error('conflict');
       rows.set(alias(attributes), new Map(attributes));
+      if (alias(attributes).startsWith('kettu.host.')) await f.added?.();
     },
     async remove(query) {
       if (f.locked) throw Object.assign(new Error('locked'), { code: 24000005 });
@@ -1877,16 +1886,25 @@ function pairedFixture(...records) {
   const deps = { ...kit, asset, registerHarmonyCrypto() {}, HarmonyTransportDialer: class {}, relayRegions: f.regions };
   const code = source('state/LiveHost.ets').replace(/^\{ LiveHostCallbacks[^\n]*\n/m, '');
   const Real = new Function(...Object.keys(deps), code + '\nreturn LiveHost;')(...Object.values(deps));
-  for (const name of ['loadPairedHosts', 'savePairedHost', 'updatePairedHost', 'forgetHost']) f.LiveHost[name] = Real[name];
+  for (const name of ['loadPairedHosts', 'savePairedHost', 'updatePairedHost', 'forgetHost', 'beginPairingReview', 'clearPairingReview']) f.LiveHost[name] = Real[name];
   f.connected = [];
   f.store.reconnect = async id => { f.connected.push(f.store.savedHosts.get(id).name); };
   f.put = (id, text) => rows.set(`kettu.host.${id}`, new Map([
     [Tag.ALIAS, kit.utf8Encode(`kettu.host.${id}`)], [Tag.DATA_LABEL_NORMAL_1, kit.utf8Encode('kettu.paired-host.v1')],
-    [Tag.DATA_LABEL_NORMAL_2, kit.utf8Encode(text)],
+    [Tag.DATA_LABEL_NORMAL_2, kit.utf8Encode(text)], [Tag.SECRET, new Uint8Array(32).fill(9)],
   ]));
+  f.secret = id => rows.get(`kettu.host.${id}`)?.get(Tag.SECRET);
   f.stored = id => kit.utf8Decode(rows.get(`kettu.host.${id}`)?.get(Tag.DATA_LABEL_NORMAL_2) ?? new Uint8Array(0));
   f.copy = id => rows.get(`kettu.damaged-host.${id}`);
   f.copied = id => kit.utf8Decode(f.copy(id)?.get(Tag.DATA_LABEL_NORMAL_2) ?? new Uint8Array(0));
+  f.repair = async host => {
+    await f.store.pairWithComputer({ state: { kind: 'connect', host: { ...computer.state.host, publicKey: host.id } } });
+    const member = f.pairings.at(-1);
+    member.onStep({ kind: 'compare', code: '123456', matched: false });
+    await f.store.confirmPairing();
+    member.onStep({ kind: 'added', host });
+    await new Promise(resolve => setImmediate(resolve));
+  };
   f.names = () => f.store.hosts.map(host => host.name);
   for (const record of records) f.put(record.id, JSON.stringify(record));
   return f;
@@ -1905,7 +1923,7 @@ test('a damaged pairing hides no other computer and stays as it is stored', asyn
 
     // A save of a good record, and a new pairing.
     await f.LiveHost.updatePairedHost({ ...desk, name: 'desk-2' });
-    await f.store.finishAccountPairing(travel, new Uint8Array(32), f.store.pairingGeneration);
+    await f.repair(travel);
     await f.store.removeHost(desk.id);
     assert.equal(f.stored(damagedAttic.id), bad);
     assert.deepEqual(f.names(), ['travel-mac']);
@@ -1916,7 +1934,7 @@ test('a damaged pairing hides no other computer and stays as it is stored', asyn
 test('pairing the computer again replaces its damaged record', async () => {
   const f = pairedFixture(damagedAttic, desk);
   await f.store.restoreHosts();
-  await f.store.finishAccountPairing({ ...damagedAttic, addresses: [] }, new Uint8Array(32), f.store.pairingGeneration);
+  await f.repair({ ...damagedAttic, addresses: [] });
   assert.deepEqual(f.store.unreadableHostIds, []);
   assert.deepEqual((await f.LiveHost.loadPairedHosts()).hosts.map(host => host.name), ['attic-pc', 'desk-linux']);
 });
@@ -1968,7 +1986,7 @@ test('pairings out of reach at first are read when the app is opened again', asy
   assert.equal(f.store.showsOnboarding, false);
   assert.equal(f.store.nothingPaired, false, 'Home does not say that no computer is paired');
   // A new pairing has a record of its own.
-  await f.store.finishAccountPairing(travel, new Uint8Array(32), f.store.pairingGeneration);
+  await f.repair(travel);
   assert.equal(f.stored(desk.id), JSON.stringify(desk));
   f.locked = false;
   f.store.setForeground(false);
@@ -1986,4 +2004,274 @@ test('The lock screen covers every page (37)', async () => {
   await f.done;
   assert.ok(f.events().includes('deliver'));
   assert.ok(!f.events().includes('attach'));
+});
+
+test('a cancelled write restores the previous credential and cannot erase a later pairing', async () => {
+  for (const previous of [true, false]) {
+    const f = pairedFixture(...(previous ? [desk] : []));
+    const first = await f.LiveHost.beginPairingReview();
+    const second = await f.LiveHost.beginPairingReview();
+    const started = gate();
+    const finish = gate();
+    let current = true;
+    f.added = async () => { started.resolve(); await finish.promise; };
+    const cancelled = f.LiveHost.savePairedHost({ ...desk, name: 'stale' }, new Uint8Array(32).fill(1),
+      { review: first, current: () => current });
+    await started.promise;
+    current = false;
+    f.added = undefined;
+    const check = assert.rejects(cancelled, /cancelled/);
+    const fresh = f.LiveHost.savePairedHost({ ...desk, name: 'fresh' }, new Uint8Array(32).fill(2),
+      { review: second, current: () => true });
+    finish.resolve();
+    await check;
+    await fresh;
+    await f.LiveHost.clearPairingReview(second);
+    assert.equal(JSON.parse(f.stored(desk.id)).name, 'fresh');
+    assert.equal(f.secret(desk.id)[0], 2);
+    assert.deepEqual((await f.LiveHost.loadPairedHosts()).reviews, [first]);
+  }
+});
+
+test('cancellation during storage leaves only the original record, including its key', async () => {
+  for (const previous of [true, false]) {
+    const f = pairedFixture(...(previous ? [desk] : []));
+    const review = await f.LiveHost.beginPairingReview();
+    let current = true;
+    f.added = () => { current = false; };
+    await assert.rejects(f.LiveHost.savePairedHost({ ...desk, name: 'stale' }, new Uint8Array(32).fill(1),
+      { review, current: () => current }), /cancelled/);
+    assert.equal(f.stored(desk.id), previous ? JSON.stringify(desk) : '');
+    if (previous) assert.equal(f.secret(desk.id)[0], 9);
+  }
+});
+
+test('an interrupted pairing leaves only an opaque review and never auto-dials the pending host', async () => {
+  const f = pairedFixture(desk);
+  const review = await f.LiveHost.beginPairingReview();
+  const other = await f.LiveHost.beginPairingReview();
+  await f.LiveHost.savePairedHost(travel, new Uint8Array(32), { review, current: () => true });
+  await f.LiveHost.clearPairingReview(other);
+  await f.store.restoreHosts();
+  assert.deepEqual(f.connected, [desk.name]);
+  assert.deepEqual(f.store.pairingReviews, [review]);
+  assert.match(review, /^[A-Za-z0-9_-]{22}$/);
+  assert.doesNotMatch(JSON.stringify(f.store.pairingReviews), /travel|address|key|nonce/);
+  await f.store.reviewedPairings();
+  assert.deepEqual((await f.LiveHost.loadPairedHosts()).reviews, []);
+});
+
+test('a stale pairing generation and a locked or changed account cannot publish a pending save', async () => {
+  for (const change of ['close', 'lock', 'switch', 'session']) {
+    const f = pairedFixture();
+    const finish = gate();
+    const started = gate();
+    f.added = async () => { started.resolve(); await finish.promise; };
+    f.store.refreshDevices = async () => {};
+    await f.store.pairWithComputer(computer);
+    const pairing = f.pairings[0];
+    pairing.onStep({ kind: 'compare', code: '123456', matched: false });
+    await f.store.confirmPairing();
+    const id = computer.state.host.publicKey;
+    pairing.onStep({ kind: 'added', host: { ...desk, id, hostKey: id } });
+    await started.promise;
+    if (change === 'close') f.store.closePairingSheet();
+    if (change === 'lock') f.store.setDesktopLocked(true);
+    if (change === 'switch') f.account.state.reading.account.id = 'changed';
+    if (change === 'session') f.account.sessionGeneration++;
+    finish.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(f.connected, [], change);
+    assert.equal(f.stored(id), '', change);
+    assert.equal(f.store.pairingReviews.length, 1, change);
+  }
+});
+
+const pairingRows = ['c', 'a', 'b'].map((letter, i) => {
+  const id = letter.repeat(26);
+  return { id, name: letter, state: { kind: 'connect',
+    host: { ...computer.state.host, relayId: id, name: letter, publicKey: hostKeyOf(40 + i) } } };
+});
+
+const readyMember = (member, transcript = true) => member.onStep({
+  kind: 'compare', code: '123456', matched: false,
+  transcript: transcript ? { hash: hostKeyOf(1), hostNonce: hostKeyOf(2), deviceNonce: member.target.publicKey } : undefined,
+});
+
+const addedMember = member => member.onStep({ kind: 'added', host: {
+  ...desk, id: member.target.publicKey, hostKey: member.target.publicKey, account: 'account-one',
+} });
+
+async function groupFixture() {
+  const f = storeFixture();
+  f.connected = [];
+  f.store.refreshDevices = async () => {};
+  f.store.reconnect = async id => { f.connected.push(id); };
+  f.store.scheduleNotificationSync = () => {};
+  await f.store.pairWithComputers(pairingRows, 'account-one');
+  assert.equal(f.pairings.length, 3);
+  assert.deepEqual(f.pairings.map(m => m.target.name), ['a', 'b', 'c']);
+  assert.deepEqual(f.pairings.map(m => m.group), Array(3).fill(f.pairings[0].group));
+  return f;
+}
+
+test('selection excludes signed-out, self-hosted, already added, offline and duplicate targets', async () => {
+  const f = storeFixture();
+  const a = pairingRows[0];
+  for (const rows of [[], [a, a], [a, { state: { kind: 'added' } }], [a, { state: { kind: 'offline' } }],
+    [a, { state: { kind: 'connect', host: { ...pairingRows[1].state.host, own: true } } }]]) {
+    await f.store.pairWithComputers(rows, 'account-one');
+  }
+  await f.store.pairWithComputers(pairingRows, 'old-account');
+  f.store.savedHosts.set(a.state.host.publicKey, desk);
+  await f.store.pairWithComputers(pairingRows, 'account-one');
+  assert.equal(f.pairings.length, 0);
+  await f.store.pairWithComputers([pairingRows[1]], 'account-one');
+  assert.equal(f.pairings.length, 1);
+  assert.equal(f.pairings[0].group, undefined);
+});
+
+test('only a complete current code can confirm all, and each outcome is independent', async () => {
+  for (const failure of ['', 'rejected', 'confirmation_incomplete']) {
+    const f = await groupFixture();
+    const [a, b, c] = f.pairings;
+    readyMember(c);
+    readyMember(a);
+    await f.store.confirmPairing('123456');
+    assert.equal(f.store.pairing.verificationCode, '');
+    const ready = Promise.withResolvers();
+    const publish = f.store.publishAccountRound.bind(f.store);
+    f.store.publishAccountRound = round => { publish(round); if (round.code) ready.resolve(); };
+    readyMember(b);
+    await ready.promise;
+    const code = f.store.pairing.verificationCode;
+    assert.match(code, /^\d{6}$/);
+    await f.store.confirmPairing('different');
+    assert.deepEqual(f.pairings.map(m => m.matches), [0, 0, 0]);
+    await f.store.confirmPairing(code);
+    await f.store.confirmPairing(code);
+    assert.deepEqual(f.pairings.map(m => m.matches), [1, 1, 1]);
+    assert.equal(f.saved.length, 0);
+    addedMember(c);
+    if (failure) b.onStep({ kind: 'failed', failure });
+    else addedMember(b);
+    addedMember(a);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(f.store.pairing.members.map(m => m.phase), ['added', failure ? 'failed' : 'added', 'added']);
+    assert.equal(f.store.pairingReviews.length, failure === 'confirmation_incomplete' ? 1 : 0);
+    assert.deepEqual(f.saved.map(h => h.id).sort(), (failure ? [a, c] : [a, b, c]).map(m => m.target.publicKey).sort());
+    if (!failure) continue;
+    const old = f.store.pairing.members[1].attempt;
+    await f.store.retryPairingMember(old);
+    const retry = f.pairings[3];
+    assert.equal(retry.group, undefined);
+    readyMember(retry);
+    await f.store.confirmPairing(code);
+    await f.store.confirmPairingMember(old);
+    assert.equal(retry.matches, 0);
+    await f.store.confirmPairingMember(f.store.pairing.members[1].attempt);
+    addedMember(retry);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(retry.matches, 1);
+    assert.equal(f.saved.length, 3);
+    assert.equal(new Set(f.connected).size, 3);
+  }
+});
+
+test('legacy member codes require separate taps and late successes are ignored', async () => {
+  const f = await groupFixture();
+  const [a, b, c] = f.pairings;
+  readyMember(a, false);
+  readyMember(c);
+  readyMember(b);
+  await f.store.confirmPairing('');
+  await f.store.confirmPairingMember(f.store.pairing.members[0].attempt);
+  assert.deepEqual(f.pairings.map(m => m.matches), [1, 0, 0]);
+  addedMember(b);
+  assert.deepEqual(f.saved, []);
+  f.store.closePairingSheet();
+  addedMember(a);
+  addedMember(c);
+  assert.equal(f.pairings.every(m => m.cancelled), true);
+  assert.deepEqual(f.saved, []);
+  assert.deepEqual(f.connected, []);
+  assert.equal(f.store.pairingReviews.length, 1);
+});
+
+test('only an online connection publishes joined events, never a remove request', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 5000 });
+  const f = sessionFixture();
+  const event = { type: 'event', event: { type: 'remote.deviceJoined', via: 'account',
+    device: { id: 'c'.repeat(32), name: 'Phone' } } };
+  f.send(event);
+  assert.deepEqual(f.store.deviceJoins.map(j => [j.name, j.hosts, j.receivedAt]), [['Phone', ['Desk'], 5000]]);
+  f.store.setDesktopLocked(true);
+  assert.deepEqual(f.store.deviceJoins, []);
+  f.store.setDesktopLocked(false);
+  t.mock.timers.tick(30001);
+  assert.deepEqual(f.store.deviceJoins, []);
+  f.store.connections.delete(f.host.id);
+  f.send(event);
+  assert.deepEqual(f.store.deviceJoins, []);
+  assert.equal(f.requests('remote.removeDevice').length, 0);
+});
+
+test('an unreadable previous credential cannot be overwritten by a new pairing', async () => {
+  const f = pairedFixture(desk);
+  const review = await f.LiveHost.beginPairingReview();
+  f.locked = true;
+  await assert.rejects(f.LiveHost.savePairedHost({ ...desk, name: 'changed' }, new Uint8Array(32),
+    { review, current: () => true }), /conflict/);
+  assert.equal(f.stored(desk.id), JSON.stringify(desk));
+  assert.equal(f.secret(desk.id)[0], 9);
+});
+
+test('closing before review persistence or switching accounts cannot confirm a member', async () => {
+  for (const change of ['close', 'switch', 'lock']) {
+    const f = await groupFixture();
+    const held = gate();
+    f.LiveHost.beginPairingReview = () => held.promise;
+    readyMember(f.pairings[0]);
+    const confirming = f.store.confirmPairingMember(f.store.pairing.members[0].attempt);
+    if (change === 'switch') f.account.state.reading.account.id = 'another';
+    if (change === 'lock') f.store.setDesktopLocked(true);
+    if (change === 'close') f.store.closePairingSheet();
+    held.resolve('never-sent');
+    await confirming;
+    assert.deepEqual(f.cleared, ['never-sent']);
+    assert.equal(f.pairings[0].matches, 0);
+    assert.deepEqual(f.store.pairingReviews, []);
+  }
+});
+
+test('a welcome must name the selected computer and account', async () => {
+  for (const change of ['computer', 'account', 'relay']) {
+    const f = await groupFixture();
+    const a = f.pairings[0];
+    readyMember(a);
+    await f.store.confirmPairingMember(f.store.pairing.members[0].attempt);
+    const key = change === 'computer' ? desk.id : a.target.publicKey;
+    a.onStep({ kind: 'added', host: { ...desk, id: key, hostKey: key,
+      account: change === 'account' ? 'another' : 'account-one',
+      relay: { id: change === 'relay' ? f.pairings[1].target.relayId : a.target.relayId } } });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(f.saved, []);
+    assert.equal(f.store.pairingReviews.length, 1);
+  }
+});
+
+test('an old connection cannot update metadata while a replacement key is being stored', async () => {
+  const f = pairedFixture(desk);
+  const review = await f.LiveHost.beginPairingReview();
+  const saving = gate();
+  const written = gate();
+  f.added = async () => { saving.resolve(); await written.promise; };
+  const fresh = f.LiveHost.savePairedHost({ ...desk, name: 'new' }, new Uint8Array(32).fill(2),
+    { review, current: () => true });
+  await saving.promise;
+  const old = f.LiveHost.updatePairedHost({ ...desk, name: 'old' });
+  written.resolve();
+  await Promise.all([fresh, old]);
+  assert.equal(JSON.parse(f.stored(desk.id)).name, 'new');
+  assert.equal(f.secret(desk.id)[0], 2);
 });

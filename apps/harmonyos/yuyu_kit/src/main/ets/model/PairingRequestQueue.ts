@@ -798,6 +798,10 @@ export class DeviceJoins {
     this.joins.push({ host, device, at: now, approval });
   }
 
+  nextExpiry(): number | undefined {
+    return this.joins.length > 0 ? this.joins[0].at + 30000 : undefined;
+  }
+
   recent(now: number = Date.now()): DeviceJoinNotice[] {
     this.expire(now);
     const notices = new Map<string, DeviceJoinNotice>();
