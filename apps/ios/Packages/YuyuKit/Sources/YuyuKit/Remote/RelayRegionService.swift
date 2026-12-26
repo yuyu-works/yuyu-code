@@ -440,6 +440,10 @@ public actor RelayRegionService {
     isBarred(origin) || (comparing && isDrained(origin))
   }
 
+  func availableForComparison(_ endpoints: [RelayEndpoint]) -> [RelayEndpoint] {
+    endpoints.filter { !$0.sendsToken || !excludes($0.origin, comparing: true) }
+  }
+
   /// Returns the current user relay preference.
   public func currentPreference() -> RelayPreference { preference }
 

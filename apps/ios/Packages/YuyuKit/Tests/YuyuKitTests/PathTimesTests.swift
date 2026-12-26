@@ -830,6 +830,21 @@ private final class SlowingSession {
     #expect(times.rtt(near.key) == 50)
   }
 
+  @Test func limitsCarriersAfterFilteringAndKeepsTheRelayOrderOnTies() {
+    var times = PathTimes()
+    times.carries("relay current", 18 * 1024, at: now)
+    times.carries("relay standby", 300 * 1024, at: now)
+    times.carries("relay slow", 10 * 1024, seen: 10 * 1024, at: now)
+    times.carries("relay hk", 286 * 1024, at: now)
+    let origins = ["current", "standby", "slow", "one", "one", "two", "hk"]
+    func candidates(after seconds: Int) -> [String] {
+      times.carriers(origins, current: "relay current", standby: "relay standby", at: now + .seconds(seconds))
+    }
+    #expect(candidates(after: 0) == ["hk", "one"])
+    #expect(candidates(after: 600) == ["hk", "slow"])
+    #expect(candidates(after: 3600) == ["slow", "one"])
+  }
+
   @Test func carriesTheBacklogAndReturnsOnlyWhenDemandSubsides() {
     var times = PathTimes()
     times.sample(direct.key, .milliseconds(230), at: now)

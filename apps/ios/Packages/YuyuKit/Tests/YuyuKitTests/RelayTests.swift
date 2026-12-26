@@ -556,7 +556,7 @@ final class FakeRelaySocket: RelaySocket {
   }
 
   private func join(_ host: TestHost) async {
-    let peer = await host.connect()
+    let peer = await host.connect(via: origin)
     guard
       (state.withLock { state -> Bool in
         guard state.closed == nil else { return false }

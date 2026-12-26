@@ -187,9 +187,9 @@ extension RemoteChannel.RelayAccess {
         refreshed = true
         continue
       }
-      // The official-only switch may have barred a sponsor while its socket was opening.
+      // The policy or drain state may have changed while joining.
       if case .joined(let socket, let origin) = result, official.contains(origin),
-        let regions, await regions.isBarred(origin)
+        let regions, await regions.excludes(origin, comparing: comparing)
       {
         socket.close()
         continue
@@ -307,7 +307,13 @@ extension Relay {
       socket.send(.text(connectMessage(token: credential)))
       do {
         while true {
-          if case .text(let text) = try await socket.receive(), isJoined(text) {
+          guard case .text(let text) = try await socket.receive() else { continue }
+          if comparing, isDrain(text) {
+            socket.close()
+            if endpoint.sendsToken { await regions?.drained(relay) }
+            return .settled(nil, tierIndex: tierIndex)
+          }
+          if isJoined(text) {
             attempted(relay, .joined)
             return .joined(socket, relay)
           }

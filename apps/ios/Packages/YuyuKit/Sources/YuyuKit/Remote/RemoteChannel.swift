@@ -529,8 +529,7 @@ public actor RemoteChannel: HostChannel {
   private(set) var times = PathTimes()
   /// Holds back the comparisons that slow pings ask for.
   private var compareSchedule: CompareSchedule
-  /// All changes to a comparison are made on the channel actor. A failing path
-  /// can use handshakes already in flight without waiting for any padded pings.
+  /// Parallel dials register before opening so a policy change can also stop an unfinished dial.
   private final class ProbeRelays: Sendable {
     private let cloud = Mutex<[String: [HandoffTransport]]>([:])
 
@@ -553,6 +552,7 @@ public actor RemoteChannel: HostChannel {
     }
   }
 
+  /// A failing path can use handshakes already in flight without waiting for any padded pings.
   private final class Comparison {
     let relays = ProbeRelays()
     var opening: Task<[ProbeResult], Never>?
@@ -857,6 +857,9 @@ public actor RemoteChannel: HostChannel {
 
   /// Whether a connection beside the session's is its standby now.
   var hasStandby: Bool { standby?.isStanding == true }
+
+  /// Urgent comparisons waiting for the current one, or nil between rounds.
+  var comparisonWaiters: Int? { comparison?.waiters.count }
 
   /// Pairs with the host of the code the channel was made from, and returns the host as it is kept
   /// once the host welcomes this device; the channel then goes on as that host's. `confirming`
@@ -1618,12 +1621,7 @@ public actor RemoteChannel: HostChannel {
         for: host.id, hostRelay: hostRelay, includeOfficial: access.canUseOfficial, excluding: excluding,
         routePreference: host.relayRoutePreference, awaitingToken: true)
       guard plan.mode == .auto else { return [] }
-      var available: [String] = []
-      for endpoint in plan.endpoints {
-        if endpoint.sendsToken, await regions.excludes(endpoint.origin, comparing: true) { continue }
-        available.append(endpoint.origin)
-      }
-      origins = available
+      origins = await regions.availableForComparison(plan.endpoints).map(\.origin)
     } else {
       let cloud = access.canUseOfficial && hostRelay.mayUseOfficial(main: access.main)
         ? Relay.relays(for: hostRelay, main: access.main, last: host.lastRelay) : []
@@ -1672,7 +1670,7 @@ public actor RemoteChannel: HostChannel {
     let dialed: @Sendable (String, RelayAttempt, Bool) -> Void = {
       [weak self, began = ContinuousClock.now] origin, attempt, isOfficial in
       // A second socket beside a healthy session says nothing about the session's health.
-      guard !besideSession else { return }
+      if besideSession && attempt == .unreachable { return }
       Task { await self?.relayDialed(origin, attempt, isOfficial: isOfficial, since: began) }
     }
     let officialNamed =
@@ -1773,14 +1771,7 @@ public actor RemoteChannel: HostChannel {
           resolved = resolved.filter(\.isWorthMoving) + resolved.filter { !$0.isWorthMoving }
         }
         if let comparing {
-          if let regions {
-            var usable: [RelayEndpoint] = []
-            for endpoint in resolved {
-              if endpoint.sendsToken, await regions.excludes(endpoint.origin, comparing: true) { continue }
-              usable.append(endpoint)
-            }
-            resolved = usable
-          }
+          if let regions { resolved = await regions.availableForComparison(resolved) }
           comparing.dialing(resolved)
         }
         Logger.remote.debug("Trying \(resolved.count) relays")
@@ -2616,16 +2607,30 @@ public actor RemoteChannel: HostChannel {
     }
     own?.close()
     own = nil
-    // Draining sockets must not participate even when a previous rate is cached.
-    opened.removeAll { path in
-      guard path.drained || path.trial?.isOpen == false else { return false }
-      path.close()
-      return true
+    // Another socket may have reported the drain. Ignore even a cached winning rate.
+    var usable: [Opened] = []
+    for path in opened {
+      if await Self.mayMove(to: path.reach, via: relay), !path.drained, path.trial?.isOpen != false {
+        usable.append(path)
+      } else {
+        path.close()
+      }
+    }
+    opened = usable
+    let canPromote: Bool
+    if let kept {
+      canPromote = await Self.mayMove(to: kept.reach, via: relay)
+    } else {
+      canPromote = false
+    }
+    guard comparison === round, connection == from else {
+      for path in opened { path.close() }
+      return false
     }
     if round.skipped { backlogMs = 0 }
     let effectiveFailing = failing || round.draining || ((isEarlyCompare || round.skipped) && isPingPending)
     var paths = opened.map { makePathRef($0.reach) }
-    if let keptPath, kept?.isStanding == true, kept?.transport.relay?.isDraining != true {
+    if canPromote, let keptPath, kept?.isStanding == true, kept?.transport.relay?.isDraining != true {
       paths.insert(keptPath, at: 0)
     }
     let at = timing.now()
