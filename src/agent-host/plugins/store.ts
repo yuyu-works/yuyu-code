@@ -48,6 +48,7 @@ import { SKILL_NAME } from '@shared/marketplace'
 import type { PluginAllowance } from '@shared/plugin-allowances'
 import type { ProgramFirstStart } from '@shared/plugin-native'
 import { isAbsolutePath } from '../paths'
+import { TEXT_BYTES } from '../plugin-runtime/agent-texts'
 import { JsonFile, type JsonFileSaveOptions, type LogFn, type Migration } from '../storage'
 import { forgetReinstalled } from './uninstalled'
 import {
@@ -84,6 +85,8 @@ export const PROGRAM_DIR = /^p-[0-9a-f]{12}$/
 const WORKFLOW_ID = /^[a-z0-9][a-z0-9-]{0,127}$/
 const SHA256_HEX = /^[0-9a-f]{64}$/
 const MAX_TEXT = 4_096
+// Matches the longest allowance an agent text up to TEXT_BYTES can yield, plus key/join headroom.
+const MAX_ALLOWANCE_WHAT = TEXT_BYTES + 4_096
 // Encoded data URL length for an icon up to MARKET_ICON_LIMITS.bytes (base64 expands 4/3 plus prefix).
 const MAX_ICON = Math.ceil(MARKET_ICON_LIMITS.bytes / 3) * 4 + 64
 const MAX_ITEMS = 500
@@ -759,7 +762,8 @@ function allowsOf(value: unknown): PluginAllowance[] | undefined {
   const allows = value.flatMap((raw: unknown): PluginAllowance[] => {
     if (!isRecord(raw)) return []
     const { item, name, kind, what, high, digest } = raw
-    if ((item !== 'skill' && item !== 'command') || !text(name) || !text(what)) return []
+    if ((item !== 'skill' && item !== 'command') || !text(name) || !text(what, MAX_ALLOWANCE_WHAT))
+      return []
     if (kind !== 'tool' && kind !== 'field' && kind !== 'runs' && kind !== 'unknown') return []
     if (digest !== undefined && !(text(digest) && SHA256_HEX.test(digest))) return []
     return [{ item, name, kind, what, high: high !== false, ...(digest ? { digest } : {}) }]

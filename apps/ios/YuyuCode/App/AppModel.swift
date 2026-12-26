@@ -255,7 +255,8 @@ final class AppModel {
   }
 
   @ObservationIgnored private let defaults = UserDefaults.standard
-  @ObservationIgnored private(set) var knownHosts: KnownHostStore
+  private(set) var knownHosts: KnownHostStore
+  var pairingSaveFailed = false
   @ObservationIgnored private(set) var ownRelayDiscoveryStore: OwnRelayDiscoveryStore
   @ObservationIgnored private let deviceKeys = DeviceKeyStore.shared
   @ObservationIgnored private var peerSystem: LibDataChannelPeerSystem?
@@ -642,6 +643,7 @@ final class AppModel {
     instances = instanceStore.instances
     instancePolicy = nextPolicy()
     followPolicyExpiry()
+    pairingSaveFailed = false
     knownHosts = KnownHostStore(file: scope.knownHostsFile())
     ownRelayDiscoveryStore = OwnRelayDiscoveryStore(namespace: scope.ownRelayKeychainNamespace)
     deviceCache = DeviceCache(folder: scope.deviceCacheFolder())
@@ -943,6 +945,7 @@ final class AppModel {
       }
     #endif
     let known = knownHosts.hosts
+    if knownHosts.readout.needsAttention { phase = .main }
     guard !known.isEmpty else { return }
     let deviceKeys = deviceKeys
     allHosts = known.map { host in
@@ -968,6 +971,20 @@ final class AppModel {
     #if DEBUG
       MarketplaceGallery.open(in: self)
     #endif
+  }
+
+  func retryPairings() {
+    knownHosts.open()
+    restorePairedComputers()
+  }
+
+  var showsDamagedPairings: Bool { !isSample && knownHosts.readout.needsAttention }
+
+  func restorePairedComputers() {
+    if allHosts.isEmpty {
+      startKnownHosts()
+      startHosts()
+    }
   }
 
   func continueAfterLocalNetworkNote() {
@@ -1046,6 +1063,8 @@ final class AppModel {
       case .otherAccount:
         return .otherAccount
       }
+    } catch PairingError.storage {
+      return .issue(.storage)
     } catch let error as AccountServiceError where error.code == "device_limit" {
       return .deviceLimit(devices: error.devices, maxDevices: error.maxDevices)
     } catch let error as AccountServiceError where error.status == 409 {
@@ -1211,7 +1230,22 @@ final class AppModel {
     client.account = account.signedInId.value
     return AccountPairing(
       host: host, group: group, device: PairingDevice(name: deviceName, model: UIDevice.current.model),
-      client: client, deviceKey: { try deviceKeys.key() }, store: nil, relay: account.relayAccess)
+      client: client, deviceKey: { try deviceKeys.key() }, store: knownHosts, relay: account.relayAccess)
+  }
+
+  /// Do not expose a welcome as an added computer until the reviewed write succeeds.
+  func acceptPairingStep(_ step: AccountPairing.Step, review: PairingLinks.ComputerReview) -> AccountPairing.Step? {
+    guard case .added(let known) = step else { return step }
+    do {
+      guard try review.accept(known, store: knownHosts) else {
+        review.cancel()
+        return nil
+      }
+      return step
+    } catch {
+      pairingSaveFailed = true
+      return .failed(.storage)
+    }
   }
 
   /// Connects to a computer an account pairing added, in place of one with its key.
@@ -2183,7 +2217,7 @@ final class AppModel {
       } catch {
         // It comes back on the next launch; there is nothing on screen to retry from.
         Logger(subsystem: "com.anzhiyu.yuyucode.ios", category: "hosts").error(
-          "Could not forget a host: \(error.localizedDescription)")
+          "Could not forget a host")
       }
     }
     // The host stops notifying this device first, while it can still be told.
@@ -2213,7 +2247,7 @@ final class AppModel {
     if focusedSession != beforeFocus, foreground {
       NotificationsModel.shared.syncLiveActivitiesNow(force: true)
     }
-    if allHosts.isEmpty && !account.isSignedIn {
+    if allHosts.isEmpty && !account.isSignedIn && !knownHosts.readout.needsAttention {
       defaults.set(false, forKey: "welcomeFinished")
       phase = .welcome
     }

@@ -105,6 +105,29 @@ describe('executable asset confirmation gate', () => {
     expect(wfCandidate?.kind).toBe('workflow')
   })
 
+  it('recognizes a previous GitHub approval only for the same code and permissions', async () => {
+    const gate = new ExecutableApprovalGate(join(await makeTempDir(), 'approvals.json'), Date.now)
+    const old = 'https://github.com/Example/Kit.git/tree/Main/Tools'
+    const url = 'https://github.com/example/kit/tree/Main/Tools'
+    const candidate = (address: string, extra = {}) => {
+      const source = { kind: 'github', url: address }
+      const plugin = { source, version: '1', revision: 'abc', permissions: ['tools'], ...extra }
+      return inspectExecutableCandidate('plugins', `github:${old}`, plugin, 'dev_a')!
+    }
+    for (const changed of [
+      candidate(url.replace('/Main/', '/main/')),
+      candidate(url.replace('Tools', 'tools')),
+      candidate(url, { version: '2' }),
+      candidate(url, { revision: 'def' }),
+      candidate(url, { permissions: ['tools', 'network'] }),
+    ]) {
+      const initial = await gate.evaluate(candidate(old))
+      await gate.approve([initial.approval.id])
+      expect((await gate.evaluate(candidate(url, { values: { team: 'blue' } }))).allowed).toBe(true)
+      expect((await gate.evaluate(changed)).allowed).toBe(false)
+    }
+  })
+
   it('holds new executables pending, activates on approve, persists state, and re-gates on checksum mutation', async () => {
     const dir = await makeTempDir()
     const filePath = join(dir, 'approvals.json')

@@ -488,5 +488,6 @@ public enum PairingError: Error, Hashable, Sendable {
   case wrongAccount
   /// 新加未登录 daemon 时账号设备数已达套餐上限，无法继续绑定。
   case deviceLimit(devices: Int?, maxDevices: Int?)
+  case storage
   case conflict, requestRevoked, updateRequired, authentication, checkDevices
 }

@@ -22,6 +22,7 @@ interface Copy {
   kind: UnreadableKind
   /** Null when nothing of the original read. */
   entries: number | null
+  sessionNames?: string[]
   told?: true
 }
 
@@ -53,6 +54,22 @@ const idOf = (value: unknown): string | null =>
   isRecord(value) && typeof value.id === 'string' && value.id !== '' ? value.id : null
 
 const keyOf = (entry: UnreadableEntry): string => `${entry.list}\n${JSON.stringify(entry.value)}`
+
+function sessionNamesOf(entries: readonly UnreadableEntry[]): string[] {
+  const names: string[] = []
+  for (const { value } of entries) {
+    if (!isRecord(value)) continue
+    const id = idOf(value)?.slice(0, 128)
+    const title = [value.customTitle, value.title].find(
+      (text): text is string => typeof text === 'string' && text.trim() !== '',
+    )
+    const name = title?.trim().replace(/\s+/g, ' ').slice(0, 80)
+    if (name) names.push(id && name !== id ? `${name} (${id})` : name)
+    else if (id) names.push(id)
+    if (names.length === 3) break
+  }
+  return names
+}
 
 export class UnreadableEntries implements UnreadableSource {
   private copies: Copy[] = []
@@ -298,7 +315,7 @@ export class UnreadableEntries implements UnreadableSource {
     const readNow = this.entries.some((entry) => !still.has(keyOf(entry)))
     let copy: string | null = null
     if (fresh.length > 0) {
-      copy = await this.keep(fresh.length)
+      copy = await this.keep(fresh)
       append(this.entries, fresh)
       this.rev++
       this.fileStuck = true
@@ -364,10 +381,15 @@ export class UnreadableEntries implements UnreadableSource {
   notices(): UnreadableNotice[] {
     return this.copies
       .filter((copy) => !copy.told)
-      .map(({ name, kind, entries }) => ({
+      .map(({ name, kind, entries, sessionNames }) => ({
         id: name,
         kind,
         entries,
+        ...(kind === 'sessions' &&
+        Array.isArray(sessionNames) &&
+        sessionNames.every((s) => typeof s === 'string')
+          ? { sessionNames }
+          : {}),
         copy: path.join(this.dir, name),
       }))
   }
@@ -379,11 +401,17 @@ export class UnreadableEntries implements UnreadableSource {
     await this.write()
   }
 
-  private async keep(entries: number | null): Promise<string> {
+  private async keep(fresh: readonly UnreadableEntry[] | null): Promise<string> {
     const copy = await this.copyOf(this.file)
     const name = path.basename(copy)
     if (!this.copies.some((item) => item.name === name)) {
-      this.copies.push({ name, kind: this.kind, entries })
+      const sessionNames = this.kind === 'sessions' && fresh ? sessionNamesOf(fresh) : []
+      this.copies.push({
+        name,
+        kind: this.kind,
+        entries: fresh?.length ?? null,
+        ...(sessionNames.length ? { sessionNames } : {}),
+      })
     }
     return copy
   }

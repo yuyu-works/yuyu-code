@@ -101,6 +101,7 @@ import {
 } from './channels/manager'
 import type { ChannelPairedTarget, ChannelSendResult } from './channels/types'
 import { parseDeliveryReport, REPORT_DELIVERY, type BotDeliveryReport } from './delivery'
+import type { BotTargets } from './bot-targets'
 import type { BotTargetAccessCardDraft } from './manager-deps'
 import {
   ATTACH_REPLY_FILES,
@@ -1058,6 +1059,8 @@ export type BotAnswer =
 
 export type BotTargetAccessAsk = BotTargetAccessCardDraft
 
+type AppliedTargetGrant = Awaited<ReturnType<BotTargets['applyTargetAccessGrant']>>
+
 export type BotTargetAccessAnswer =
   | {
       decision: 'allow_once' | 'allow_permanent'
@@ -1065,6 +1068,7 @@ export type BotTargetAccessAnswer =
       projectPaths: string[]
       level?: BotGrantLevel
       promotedProject?: true
+      applied?: AppliedTargetGrant
       unregisteredProjects?: true
     }
   | { decision: 'decline' | 'expired' | 'ended' }
@@ -1137,24 +1141,7 @@ export interface BotToolsDeps {
     alreadyGone: string[]
     removedGrantCount: number
   }>
-  applyTargetAccessGrant?(params: {
-    botId: string
-    sessionId: string
-    hostId: string | null
-    decision: 'allow_once' | 'allow_permanent'
-    projectMode: BotHostProjectMode
-    projectPaths: string[]
-    level?: BotGrantLevel
-    oneDispatch?: boolean
-    folder?: { path: string; name: string }
-    registerProject?: boolean
-  }): Promise<{
-    host: BotHostTarget
-    projectMode: BotHostProjectMode
-    unlockedProjects: { path: string; name: string }[]
-    level: BotGrantLevel
-    promotedProject?: boolean
-  }>
+  applyTargetAccessGrant?: BotTargets['applyTargetAccessGrant']
   /** How long a grant card waits: a day for work from outside, otherwise ten minutes. */
   accessWaitMs?(sessionId: string): number
   workOf(botId: string, requestId?: unknown): Promise<BotRequest[]>
@@ -1285,6 +1272,7 @@ export interface BotToolsDeps {
   createProposer?(
     sessionId: string,
     grants: readonly BotGrant[],
+    existingGrants?: readonly BotGrant[],
   ): Promise<{ grants: BotGrant[]; proposer: BotProposerInfo }>
   /**
    * Resolves canonical display names for proposed grants across create, update, and direct-apply
@@ -2382,18 +2370,20 @@ export class BotTools {
           grant.level && grantLevelRank(grant.level) < grantLevelRank(level) ? grant.level : level
         const oneDispatch = forDispatch && !late
         const registerProject = grant.promotedProject === true
-        const applied = await this.deps.applyTargetAccessGrant!({
-          botId,
-          sessionId: caller.sessionId,
-          hostId,
-          decision: grant.decision,
-          projectMode: grant.projectMode,
-          projectPaths: grant.projectPaths,
-          level: allowed,
-          ...(oneDispatch ? { oneDispatch: true } : {}),
-          ...(cardFolder ? { folder: cardFolder } : {}),
-          ...(registerProject ? { registerProject: true } : {}),
-        })
+        const applied =
+          grant.applied ??
+          (await this.deps.applyTargetAccessGrant!({
+            botId,
+            sessionId: caller.sessionId,
+            hostId,
+            decision: grant.decision,
+            projectMode: grant.projectMode,
+            projectPaths: grant.projectPaths,
+            level: allowed,
+            ...(oneDispatch ? { oneDispatch: true } : {}),
+            ...(cardFolder ? { folder: cardFolder } : {}),
+            ...(registerProject ? { registerProject: true } : {}),
+          }))
         const scopeDesc = applied.promotedProject
           ? `registered project ${applied.unlockedProjects[0]?.path ?? cardFolder?.path ?? ''}`
           : cardFolder
@@ -2531,17 +2521,19 @@ export class BotTools {
           grant.level && grantLevelRank(grant.level) < grantLevelRank(askedLevel)
             ? grant.level
             : askedLevel
-        const applied = await this.deps.applyTargetAccessGrant!({
-          botId,
-          sessionId: caller.sessionId,
-          hostId: null,
-          decision: 'allow_permanent',
-          projectMode: 'selected_projects',
-          projectPaths: [cardFolder.path],
-          level: allowed,
-          folder: cardFolder,
-          registerProject: true,
-        })
+        const applied =
+          grant.applied ??
+          (await this.deps.applyTargetAccessGrant!({
+            botId,
+            sessionId: caller.sessionId,
+            hostId: null,
+            decision: 'allow_permanent',
+            projectMode: 'selected_projects',
+            projectPaths: [cardFolder.path],
+            level: allowed,
+            folder: cardFolder,
+            registerProject: true,
+          }))
         const registered = applied.unlockedProjects[0] ?? cardFolder
         return okResult(
           `User confirmed adding "${registered.name}" (${registered.path}) as a sidebar project and authorized this Bot at level ${applied.level}.`,
@@ -3632,6 +3624,27 @@ export class BotTools {
             targetOptions: null,
           }))
         : null
+    let enrichedProposer: BotProposerInfo | undefined
+    if (changes.grants !== undefined && this.deps.createProposer) {
+      const enriched = await this.deps.createProposer(
+        caller.sessionId,
+        changes.grants,
+        existing.grants,
+      )
+      changes.grants = enriched.grants
+      if (enriched.proposer.botId) {
+        enrichedProposer = {
+          botId: enriched.proposer.botId,
+          ...(enriched.proposer.botName !== undefined
+            ? { botName: enriched.proposer.botName }
+            : {}),
+          ...(enriched.proposer.avatar !== undefined ? { avatar: enriched.proposer.avatar } : {}),
+          ...(enriched.proposer.widerGrantIndices !== undefined
+            ? { widerGrantIndices: enriched.proposer.widerGrantIndices }
+            : {}),
+        }
+      }
+    }
     const nextFields: BotCardFields = {
       ...before,
       ...(changes.name !== undefined ? { name: changes.name } : {}),
@@ -3656,7 +3669,7 @@ export class BotTools {
       ...toolCardFields(existing, changes),
     }
     const action: BotChangeAction = onlyRoleEdit ? 'role_edit' : 'update'
-    const proposer = await this.proposerOf(caller)
+    const proposer = enrichedProposer ?? (await this.proposerOf(caller))
     const ask: BotAsk = {
       action,
       botId: existing.id,
@@ -3831,13 +3844,7 @@ export class BotTools {
     waitMs: number,
     handlers: {
       onApproved(
-        answer: {
-          decision: 'allow_once' | 'allow_permanent'
-          projectMode: BotHostProjectMode
-          projectPaths: string[]
-          level?: BotGrantLevel
-          promotedProject?: true
-        },
+        answer: Extract<BotTargetAccessAnswer, { projectPaths: string[] }>,
         context: { late: boolean },
       ): Promise<CallToolResult>
       onRejected(decision: 'decline' | 'expired' | 'ended'): CallToolResult
