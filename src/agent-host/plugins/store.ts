@@ -636,7 +636,7 @@ function contentsOf(value: unknown): PluginContents | null {
             PLUGIN_ITEM_NAME.test(raw.name) &&
             (raw.type === 'stdio' || raw.type === 'streamable-http' || raw.type === 'sse') &&
             text(raw.runs, 1_000_000)
-              ? [{ name: raw.name, type: raw.type, runs: raw.runs }]
+              ? [{ name: raw.name, type: raw.type, runs: raw.runs, ...serverInputs(raw) }]
               : [],
           )
       : [],
@@ -749,11 +749,24 @@ function heldServersOf(value: unknown): PluginHeldServer[] {
         name: raw.name,
         type: raw.type,
         runs: raw.runs,
+        ...serverInputs(raw),
         change: raw.change,
         ...(digest ? { digest } : {}),
       },
     ]
   })
+}
+
+function serverInputs(raw: Record<string, unknown>) {
+  const variables = Array.isArray(raw.variables)
+    ? raw.variables.filter(
+        (name): name is string => typeof name === 'string' && /^[a-zA-Z_]\w*$/.test(name),
+      )
+    : []
+  return {
+    ...(variables.length ? { variables } : {}),
+    ...(raw.usesSecrets === true ? { usesSecrets: true } : {}),
+  }
 }
 
 /** What a stored package or update allows; undefined when any of it does not read. */

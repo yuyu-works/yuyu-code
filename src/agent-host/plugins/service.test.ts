@@ -10,6 +10,7 @@ import { MARKET_ICON_LIMITS, type MarketListing } from '@shared/market-publish'
 import type { MarketSkill } from '@shared/marketplace'
 import type { PluginRecall } from '@shared/plugin-recalls'
 import { PLUGIN_STATUS_CHARS, pluginItemId, pluginState } from '@shared/plugins'
+import { heldKeys } from '@shared/yuyu/mcp-key-targets'
 import { applyListEdit } from '@shared/settings'
 import { usableWorkflow } from '@shared/workflow'
 import { MarketSkillsService, skillFolder, skillsCatalogFile } from '../marketplace/skills'
@@ -288,6 +289,42 @@ async function installFolder(h: Awaited<ReturnType<typeof host>>, files = packag
 const fromMarket = { kind: 'kettu', id: LISTING } as const
 
 describe('inspecting a plugin', () => {
+  it('lists MCP variables and saved secrets for one package approval', async () => {
+    const h = await host()
+    const { plan } = await installFolder(
+      h,
+      packageFiles(
+        {
+          'mcp.json': JSON.stringify({
+            $schema: MCP_SCHEMA,
+            mcpServers: {
+              api: {
+                type: 'sse',
+                url: 'https://api.example.com/mcp',
+                headers: {
+                  Authorization: 'Bearer ${API_TOKEN}',
+                  Team: '${TEAM} ${TEAM} {{secret:key}}',
+                },
+              },
+              local: {
+                type: 'stdio',
+                command: 'node',
+                args: ['${PLUGIN_ROOT}/cli.js', '${PROFILE}'],
+                env: { FOLDER: '${DIR}/data' },
+              },
+            },
+          }),
+        },
+        { api: 1, settings: [{ key: 'key', type: 'secret', title: 'Key' }] },
+      ),
+    )
+    expect(plan.contents.servers).toMatchObject([
+      { name: 'api', variables: ['API_TOKEN', 'TEAM'], usesSecrets: true },
+      { name: 'local', variables: ['PROFILE', 'DIR'] },
+    ])
+    for (const server of h.settings.servers) expect(heldKeys(server, undefined)).toEqual([])
+  })
+
   it('says what the package holds and would run, and writes nothing', async () => {
     const h = await host()
     const folder = path.join(root, 'source')

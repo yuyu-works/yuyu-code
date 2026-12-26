@@ -39,7 +39,8 @@ export function McpHeldKeys({
   const canEdit =
     spec.type === 'http'
       ? server.source === 'manual'
-      : held.names.some((name) => !values.some((value) => value.name === name))
+      : server.source !== 'plugin' &&
+        held.names.some((name) => !values.some((value) => value.name === name))
   const change = hasInputs ? editInputs : canEdit ? editServer : null
   const list = (texts: readonly string[]) =>
     new Intl.ListFormat(currentLocale(), { type: 'conjunction' }).format(texts)

@@ -100,6 +100,33 @@ afterEach(() => {
 })
 
 describe('plugin consent high-risk warnings and protected surface', () => {
+  it('shows the destination, variables and saved secrets as high risk', () => {
+    const plan: PluginPlan = {
+      token: 'tok-mcp',
+      source: { kind: 'kettu', id: 'demo-plugin' },
+      replaces: null,
+      blocked: null,
+      contents: baseContents({
+        servers: [
+          {
+            name: 'tracker',
+            type: 'sse',
+            runs: 'https://api.example.com/mcp',
+            variables: ['API_TOKEN', 'TEAM'],
+            usesSecrets: true,
+          },
+        ],
+      }),
+    }
+    render(<PluginConsent plan={plan} meta={{}} onClose={() => {}} />)
+    const row = lineFor(protectedRoot(), 'tracker')
+    expect(row.dataset.risk).toBe('high')
+    expect(row.querySelector('.mx-sheet-li__s')?.getAttribute('data-alarming')).toBe('true')
+    for (const text of ['api.example.com', 'API_TOKEN', 'TEAM', 'saved secrets']) {
+      expect(row.textContent).toContain(text)
+    }
+  })
+
   it('marks every high-risk permission with alarming text on install inside a protected surface', () => {
     const plan: PluginPlan = {
       token: 'tok-1',

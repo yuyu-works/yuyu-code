@@ -15,6 +15,7 @@ import type { HostSyncInstalledPlugin, HostSyncPluginItem } from '@shared/config
 import type { CommunityListing } from '@shared/market-community'
 import { compareVersions, VERSION, type MarketListing } from '@shared/market-publish'
 import { PluginCallError } from '@shared/plugin-host'
+import { withConfirmedKeys } from '@shared/yuyu/mcp-key-targets'
 import { serverName, type MarketServer, type MarketSkill } from '@shared/marketplace'
 import {
   checkSetting,
@@ -2264,6 +2265,7 @@ export class PluginsService {
         prev.type === srv.type &&
         prev.runs === srv.runs &&
         prev.change === srv.change &&
+        JSON.stringify(prev.variables ?? []) === JSON.stringify(srv.variables ?? []) &&
         prev.digest !== undefined &&
         prev.digest === srv.digest
       )
@@ -2601,7 +2603,7 @@ export class PluginsService {
       const kept =
         restore?.servers.get(itemId) ?? settings.servers.find((item) => item.id === itemId)
       if (!kept) added.push(itemId)
-      servers.push({
+      const server: MarketServer = {
         id: itemId,
         name: kept?.name ?? serverName(portable.name, [...others, ...servers]),
         title: portable.name,
@@ -2610,7 +2612,8 @@ export class PluginsService {
         spec: serverSpec(portable, root, data),
         agents: kept ? (kept.agents === 'all' ? 'all' : [...kept.agents]) : 'all',
         on: kept?.on ?? record.enabled,
-      })
+      }
+      servers.push(pkg.servers.includes(portable) ? withConfirmedKeys(server) : server)
     }
     const gone = (before: readonly string[], now: readonly { id: string }[]): string[] =>
       before.filter((itemId) => !now.some((item) => item.id === itemId))

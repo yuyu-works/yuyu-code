@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { CommunityListing } from '@shared/market-community'
 import type { MarketListing } from '@shared/market-publish'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
+import { heldKeys, withConfirmedKeys } from '@shared/yuyu/mcp-key-targets'
 import { applyListEdit } from '@shared/settings'
 import { serverHeaders } from '../marketplace/servers'
 import type { PackageFile } from './package'
@@ -180,7 +181,41 @@ describe('what a plugin’s script adds', () => {
       headers: [{ name: 'Authorization', value: 'Bearer ${TRACKER_TOKEN}' }],
     })
     const shell = { env: { TRACKER_TOKEN: 'abc' }, platform: 'darwin' as const }
+    expect(heldKeys(server, undefined)).toEqual(['${TRACKER_TOKEN}'])
+    expect(typeof serverHeaders(server, new Map(), shell)).toBe('string')
+    Object.assign(server, withConfirmedKeys(server))
     expect(serverHeaders(server, new Map(), shell)).toEqual({ Authorization: 'Bearer abc' })
+    await h.plugins.extensions.addServer(h.id, 'tracker', { ...HTTP, headers })
+    expect(
+      heldKeys(
+        h.settings.servers.find((s) => s.name === 'tracker')!,
+        undefined,
+      ),
+    ).toEqual([])
+    await h.plugins.extensions.addServer(h.id, 'tracker', {
+      ...HTTP,
+      headers,
+      url: 'https://second.example.com/mcp',
+    })
+    expect(
+      heldKeys(
+        h.settings.servers.find((s) => s.name === 'tracker')!,
+        undefined,
+      ),
+    ).toEqual(['${TRACKER_TOKEN}'])
+  })
+
+  it('confirms variables in local server arguments and environment together', async () => {
+    const h = await installed()
+    await h.plugins.extensions.addServer(h.id, 'local', {
+      type: 'stdio',
+      command: 'node',
+      args: ['${PLUGIN_ROOT}/cli.js', '${PROFILE}'],
+      env: { FOLDER: '${DIR}/data' },
+    })
+    const server = h.settings.servers.find((s) => s.name === 'local')!
+    expect(heldKeys(server, undefined)).toEqual(['${PROFILE}', '${DIR}'])
+    expect(heldKeys(withConfirmedKeys(server), undefined)).toEqual([])
   })
 
   it('names only a secret the plugin declares, and is left out once it no longer does', async () => {
