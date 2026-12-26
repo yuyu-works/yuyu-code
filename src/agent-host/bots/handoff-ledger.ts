@@ -1,6 +1,6 @@
 // Reads the file of hand-offs entry by entry, so one that is damaged never costs the others.
 
-import type { BotHandoffView } from '@shared/bots'
+import type { BotHandoffView, BotRequest } from '@shared/bots'
 import type { UnreadableEntries, UnreadableEntry } from '../unreadable'
 import type { BotChildHandoffOutcome, BotHandoffRecord } from './storage'
 
@@ -8,6 +8,31 @@ export interface HandoffLedger {
   handoffs: BotHandoffRecord[]
   history: BotHandoffView[]
   requestChildHandoffs: Record<string, BotChildHandoffOutcome[]>
+}
+
+export function handoffRequestIds(
+  handoff: Pick<BotHandoffRecord, 'requestId' | 'requestIds'>,
+): string[] {
+  const { requestId, requestIds } = handoff
+  return requestId && !requestIds.includes(requestId) ? [requestId, ...requestIds] : requestIds
+}
+
+/** Keep the links for origin checks and final settlement, even after the work itself goes. */
+export function markDeletedHandoffWork(
+  handoffs: Iterable<BotHandoffRecord>,
+  removed: ReadonlyMap<string, BotRequest>,
+  pending: ReadonlySet<string>,
+): boolean {
+  let changed = false
+  for (const handoff of handoffs) {
+    const ids = handoffRequestIds(handoff).filter(
+      (id) => removed.get(id)?.botId === handoff.botId && !pending.has(id),
+    )
+    if (!ids.length) continue
+    handoff.deletedRequestIds = [...new Set([...(handoff.deletedRequestIds ?? []), ...ids])]
+    changed = true
+  }
+  return changed
 }
 
 interface Parsers {

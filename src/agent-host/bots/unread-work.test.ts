@@ -10,6 +10,7 @@ import { RECORD_DAMAGED, type AgentStatus } from '@shared/agent-host'
 import type { Bot, BotRemoteAnswer, BotRequest, BotWorkSessionState } from '@shared/bots'
 import { MEMORY_BODY_CHARS } from '@shared/memory'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
+import type { FromSession } from '@shared/thread'
 import { DamagedRecords } from '../damaged-records'
 import { HostError } from '../errors'
 import { QuietBotManager } from '../testing/bot-manager'
@@ -51,6 +52,7 @@ let refused: Set<string>
 let asked: string[]
 let sent: string[]
 let opened: string[]
+let reports: FromSession[]
 
 const state = (status: string, more: Partial<BotWorkSessionState> = {}): BotWorkSessionState => ({
   status,
@@ -89,7 +91,10 @@ const sessions = {
   },
   mayBeDamaged: (sessionId) => unread.has(sessionId),
   // As the host answers for a session it does not list.
-  deliverReport: async (sessionId) => listed.has(sessionId),
+  deliverReport: async (sessionId, _text, from) => {
+    if (from.handoff) reports.push(from)
+    return listed.has(sessionId)
+  },
   botRefOf: () => ({ botId: bot.id, role: 'work', requestId: 'r', homeHostId: null }),
 } as Partial<BotSessionBridge> as BotSessionBridge
 
@@ -146,6 +151,7 @@ async function start(): Promise<void> {
 beforeEach(async () => {
   dir = await tempFolder('kettu-unread-work-')
   clock = 1_765_000_000_000
+  reports = []
   listed = new Map()
   unread = new Set()
   refused = new Set()
@@ -215,6 +221,7 @@ async function leave(
   requests: BotRequest[],
   damaged: string[] = [],
   handoffs: BotHandoffRecord[] = [],
+  withoutId = false,
 ): Promise<void> {
   const broken = new Set(damaged)
   const storage = new BotStorage(dir, log)
@@ -247,7 +254,7 @@ async function leave(
     'botRequests',
     requests
       .filter((request) => broken.has(request.id))
-      .map((request) => ({ ...request, botId: null })),
+      .map((request) => ({ ...request, botId: null, ...(withoutId ? { id: undefined } : {}) })),
   )
   await writeUnreadable(
     'handoffs',
@@ -284,6 +291,26 @@ const UNREAD_SESSION = { status: 'failed', errorCode: 'bot_session_damaged' }
 const HELD = { status: 'waiting_user', errorCode: 'bot_dependency_unread' }
 
 describe('a session that did not read', () => {
+  it('keeps a visible failure when an explicitly removed session also looks unreadable', async () => {
+    await leave([job('run')])
+    await start()
+    await becomes('run', { status: 'running' })
+    const sessionId = (await work('run'))!.sessionId!
+    listed.delete(sessionId)
+    unread.add(sessionId)
+    await manager.onLocalSessionRemoved(sessionId)
+    const gone = {
+      status: 'failed',
+      errorCode: 'bot_session_gone',
+      sessionId: null,
+      failureSeen: false,
+    }
+    await becomes('run', gone)
+    expect((await work('run'))!.cutAt).toBeUndefined()
+    await start()
+    expect(await work('run')).toMatchObject(gone)
+  })
+
   it.each([
     ['here', {}],
     ['on its computer', SERVER],
@@ -301,7 +328,7 @@ describe('a session that did not read', () => {
       await start()
       await vi.waitFor(() => expect(asked).toEqual(expect.arrayContaining([...unread])), PATIENT)
       await becomes('done', { ...UNREAD_SESSION, sessionId: 's-done' })
-      await becomes('cut', { ...UNREAD_SESSION, sessionId: 's-cut' })
+      await becomes('cut', { ...UNREAD_SESSION, sessionId: 's-cut', cutAt: clock })
       await becomes('new', { ...UNREAD_SESSION, sessionId: 's-new' })
       expect((await work('cut'))!.ignoredRemoteSessionIds).toBeUndefined()
       await becomes('gone', { status: 'failed', errorCode: 'bot_session_gone', sessionId: null })
@@ -577,4 +604,253 @@ it('takes work whose parent did not read for what is still open and may come fro
   expect(manager.handoffTrailOf('s-orphan').origin).toBe('owner')
   expect(manager.folderDispatchLevel('s-child')).toBe('commands')
   expect(manager.folderDispatchLevel('s-orphan')).toBe('full')
+})
+
+describe('deleted work of a hand-off', () => {
+  const done = (id: string, more: Partial<BotRequest> = {}): BotRequest =>
+    job(id, { status: 'delivered', sessionId: `s-${id}`, endedAt: clock, ...more })
+  const running = (id: string): BotRequest => {
+    const sessionId = `s-${id}`
+    listed.set(sessionId, state('running'))
+    return job(id, {
+      sessionId,
+      status: 'running',
+      startedAt: clock,
+      turnOrigin: 'owner',
+      source: { kind: 'handoff', handoffId: 'h', sessionId: 's-caller' },
+    })
+  }
+  const ledger = () => new BotStorage(dir, log).loadHandoffLedger()
+  const openHandoff = async (id = 'h') => (await ledger()).handoffs.find((h) => h.id === id)
+
+  async function pair(): Promise<void> {
+    await leave(
+      [done('a', { turnOrigin: 'owner' }), running('b'), job('broken')],
+      ['broken'],
+      [handoff('h', { requestIds: ['a', 'b'], fromBotId: bot.id })],
+      true,
+    )
+    await start()
+    expect(manager.unreadable[0].mayHold('any-missing-id')).toBe(true)
+    await becomes('b', { status: 'running', turnOrigin: 'owner' })
+  }
+
+  describe.each(['direct', 'session'])('%s deletion', (via) => {
+    const remove = async (): Promise<string[]> =>
+      via === 'direct'
+        ? (await manager.deleteRequests(['a'])).deletedRequestIds
+        : manager.removeEndedRequestsForSession(null, 's-a')
+
+    it.each([false, true])(
+      'settles once with the remaining result (restart: %s)',
+      async (restart) => {
+        await pair()
+        expect(await remove()).toEqual(['a'])
+        expect(await openHandoff()).toMatchObject({ requestIds: ['a', 'b'] })
+        if (restart) await start()
+        expect(manager.unreadable[0].mayHold('a')).toBe(true)
+        expect(await openHandoff()).toBeDefined()
+        expect(reports).toEqual([])
+        await endTurn('b')
+        await vi.waitFor(() => expect(reports).toHaveLength(1), PATIENT)
+        await becomes('b', { status: 'delivered', summary: 'Done in s-b.' })
+        expect(reports).toMatchObject([
+          { handoff: { id: 'h', status: 'completed', result: 'Done in s-b.' } },
+        ])
+        expect(reports[0]!.turnOrigin).toBeUndefined()
+        expect(reports[0]!.ceiling).toBeUndefined()
+        expect(await openHandoff()).toBeUndefined()
+        await start()
+        expect((await ledger()).handoffs).toEqual([])
+        expect((await ledger()).history).toMatchObject([{ id: 'h', status: 'completed' }])
+        expect(reports).toHaveLength(1)
+      },
+    )
+
+    it('includes earlier attempts without a session', async () => {
+      await leave(
+        [
+          done('old', { sessionId: null, supersededBy: 'a' }),
+          done('a', { taskId: 'old' }),
+          running('b'),
+          job('broken'),
+        ],
+        ['broken'],
+        [handoff('h', { requestIds: ['old', 'a', 'b'] })],
+        true,
+      )
+      await start()
+      expect((await remove()).sort()).toEqual(['a', 'old'])
+      expect(await openHandoff()).toMatchObject({ deletedRequestIds: ['old', 'a'] })
+      await start()
+      expect(await openHandoff()).toMatchObject({ deletedRequestIds: ['old', 'a'] })
+      await endTurn('b')
+      await vi.waitFor(() => expect(reports).toHaveLength(1), PATIENT)
+      expect(reports).toMatchObject([{ handoff: { result: 'Done in s-b.' } }])
+    })
+  })
+
+  it.each([false, true])(
+    'keeps unread work after a deletion that found nothing (no id: %s)',
+    async (withoutId) => {
+      await leave(
+        [job('a'), running('b')],
+        ['a'],
+        [handoff('h', { requestIds: ['a', 'b'] })],
+        withoutId,
+      )
+      await start()
+      expect(manager.unreadable[0].mayHold('a')).toBe(true)
+      expect((await manager.deleteRequests(['a'])).deletedRequestIds).toEqual([])
+      expect(await manager.removeEndedRequestsForSession(null, 's-a')).toEqual([])
+      await endTurn('b')
+      await becomes('b', { status: 'delivered' })
+      for (let i = 0; i < 2; i++) {
+        expect(await openHandoff()).toBeDefined()
+        await start()
+      }
+      expect(await openHandoff()).toBeDefined()
+      expect(reports).toEqual([])
+    },
+  )
+
+  it.each([
+    { broken: false, requestIds: ['a'] },
+    { broken: true, requestIds: ['a'] },
+    { broken: true, requestId: 'a', requestIds: [] },
+    { broken: true, requestId: 'a', requestIds: ['a'] },
+  ])(
+    'reports the last deletion once while reading its reply (%j)',
+    async ({ broken, ...links }) => {
+      await leave(
+        [running('a'), ...(broken ? [job('broken')] : [])],
+        ['broken'],
+        [handoff('h', links)],
+        true,
+      )
+      await start()
+      expect(await openHandoff()).toBeDefined()
+      expect(reports).toEqual([])
+      const reply = Promise.withResolvers<string>()
+      const read = vi.spyOn(sessions, 'readLatestReply').mockReturnValueOnce(reply.promise)
+      const end = endTurn('a')
+      try {
+        await becomes('a', { status: 'delivered' })
+        expect(read).toHaveBeenCalledWith('s-a')
+        expect(reports).toEqual([])
+        expect((await manager.deleteRequests(['a'])).deletedRequestIds).toEqual(['a'])
+      } finally {
+        reply.resolve('Too late')
+        await end
+        read.mockRestore()
+      }
+      expect(reports).toMatchObject([
+        {
+          handoff: { status: 'failed', result: 'Dispatched work records are no longer available.' },
+        },
+      ])
+      await start()
+      expect(await openHandoff()).toBeUndefined()
+      expect(reports).toHaveLength(1)
+    },
+  )
+
+  it('leaves the links unchanged if any selected work is running', async () => {
+    await pair()
+    const before = await openHandoff()
+    await expect(manager.deleteRequests(['a', 'b'])).rejects.toMatchObject({ code: 'restricted' })
+    expect(await openHandoff()).toEqual(before)
+    expect(await work('a')).toBeDefined()
+    expect(reports).toEqual([])
+  })
+
+  it('marks only removed work of the same Bot and keeps waiting for a child', async () => {
+    await start()
+    const other = await manager.create({ name: 'Other', handle: 'other', agentId: 'claude-code' })
+    await manager.dispose()
+    await leave(
+      [
+        done('a'),
+        done('failed', { status: 'failed', failureSeen: false, sessionId: 's-a' }),
+        running('b'),
+        job('broken'),
+      ],
+      ['broken'],
+      [
+        handoff('parent', { requestIds: ['a', 'failed'] }),
+        handoff('h', { parentHandoffId: 'parent', requestIds: ['b'] }),
+        handoff('another', { botId: other.id, requestIds: ['a', 'unread'] }),
+      ],
+      true,
+    )
+    await start()
+    expect(await manager.removeEndedRequestsForSession(null, 's-a')).toEqual(['a'])
+    expect(await work('failed')).toMatchObject({
+      status: 'failed',
+      failureSeen: false,
+      sessionId: null,
+    })
+    expect(await openHandoff('parent')).toMatchObject({ deletedRequestIds: ['a'] })
+    expect(await openHandoff('another')).not.toHaveProperty('deletedRequestIds')
+    expect(await openHandoff()).not.toHaveProperty('deletedRequestIds')
+    await start()
+    expect(await openHandoff('parent')).toBeDefined()
+    expect(reports).toEqual([])
+    await endTurn('b')
+    await vi.waitFor(async () => expect(await openHandoff('parent')).toBeUndefined(), PATIENT)
+  })
+
+  it('reads only distinct linked ids and waits for live work even when marked deleted', async () => {
+    const record = handoff('h', { requestId: 'b', requestIds: ['a'] })
+    await leave(
+      [running('b'), job('broken')],
+      ['broken'],
+      [{ ...record, deletedRequestIds: ['a', null, 'b', 'a', '', 'other', 3] } as BotHandoffRecord],
+      true,
+    )
+    expect(await openHandoff()).toMatchObject({ deletedRequestIds: ['a', 'b'] })
+    await start()
+    expect(await openHandoff()).toBeDefined()
+    expect(reports).toEqual([])
+    await endTurn('b')
+    await vi.waitFor(() => expect(reports).toHaveLength(1), PATIENT)
+    expect(reports).toMatchObject([{ handoff: { status: 'completed', result: 'Done in s-b.' } }])
+    expect(reports[0]!.turnOrigin).toBeUndefined()
+  })
+
+  it.each(['rejected', 'unsaved'])(
+    'does not certify a deletion when the write is %s',
+    async (failure) => {
+      await pair()
+      const { storage } = manager as unknown as { storage: BotStorage }
+      const save = vi.spyOn(storage, 'saveRequests')
+      if (failure === 'rejected') {
+        save.mockRejectedValueOnce(new Error('Write failed'))
+        await expect(manager.deleteRequests(['a'])).rejects.toThrow('Write failed')
+      } else {
+        save.mockResolvedValueOnce(false)
+        await manager.deleteRequests(['a'])
+      }
+      save.mockRestore()
+      expect(await openHandoff()).not.toHaveProperty('deletedRequestIds')
+      await endTurn('b')
+      await becomes('b', { status: 'delivered' })
+      expect(await openHandoff()).toBeDefined()
+      expect(reports).toEqual([])
+    },
+  )
+
+  it.each([false, true])(
+    'keeps reassignment origin conservative after restarting (deleted: %s)',
+    async (deleted) => {
+      await pair()
+      if (deleted) await manager.deleteRequests(['a'])
+      await start()
+      const next = await manager.reassign({
+        handoffId: 'h',
+        target: { kind: 'self', hostId: null, projectPath: APP },
+      })
+      expect((await work(next.request!.id))!.turnOrigin).toBe(deleted ? undefined : 'owner')
+    },
+  )
 })

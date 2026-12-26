@@ -264,6 +264,8 @@ export interface BotHandoffRecord {
   phase: BotHandoffPhase
   /** Ordered BotRequest IDs dispatched by the Bot on behalf of this handoff. */
   requestIds: string[]
+  /** Deleted links still count as gaps when deciding whose work this was. */
+  deletedRequestIds?: string[]
   /** Settled nested child hand-offs spawned during this hand-off's main turns. */
   childHandoffs?: BotChildHandoffOutcome[]
   /** Highest level work for this hand-off may run at: no wider than the session that handed it. */
@@ -1770,16 +1772,12 @@ function parseHandoff(raw: unknown): BotHandoffRecord | null {
   ) {
     return null
   }
-  const seen = new Set<string>()
-  const requestIds: string[] = []
-  if (Array.isArray(o.requestIds)) {
-    for (const item of o.requestIds) {
-      if (typeof item === 'string' && item.length > 0 && !seen.has(item)) {
-        seen.add(item)
-        requestIds.push(item)
-      }
-    }
-  }
+  const linked = new Set(stringList(o.requestIds).filter(Boolean))
+  const requestIds = [...linked]
+  if (typeof o.requestId === 'string' && o.requestId) linked.add(o.requestId)
+  const deletedRequestIds = [...new Set(stringList(o.deletedRequestIds))].filter((id) =>
+    linked.has(id),
+  )
   const childHandoffs = parseChildHandoffOutcomes(o.childHandoffs)
   const createdAt =
     typeof o.createdAt === 'number' && Number.isFinite(o.createdAt) ? o.createdAt : 0
@@ -1818,6 +1816,7 @@ function parseHandoff(raw: unknown): BotHandoffRecord | null {
     prompt,
     phase: o.phase,
     requestIds,
+    ...(deletedRequestIds.length ? { deletedRequestIds } : {}),
     ...(childHandoffs.length > 0 ? { childHandoffs } : {}),
     // A hand-off saved before levels existed stays read-only rather than reaching the grant.
     callerLevel: isBotGrantLevel(o.callerLevel) ? o.callerLevel : 'read',
