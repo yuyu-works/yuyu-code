@@ -29,6 +29,8 @@ export struct WorkflowRunSettings {
   @State private notice: string = '';
   @State private revision: number = 0;
   private active?: () => boolean;
+  private settingsReadOnly?: () => boolean;
+  private limitReadOnly?: () => boolean;
   private closed: boolean = false;
 
   aboutToAppear(): void {
@@ -106,11 +108,11 @@ export struct WorkflowRunSettings {
     const client = this.store.requireHostClient(this.hostId);
     const prefs = this.call(client, client.wire.getWorkflowSettings(), revision)
       .then((reply: LiveSessionUpdate): void => {
-        if (this.current(revision)) this.settings = reply.workflowSettings;
+        if (this.current(revision) && !this.settingsReadOnly?.()) this.settings = reply.workflowSettings;
       }).catch((): void => {});
     const steps = this.call(client, client.wire.getHostSettings(), revision)
       .then((reply: LiveSessionUpdate): void => {
-        if (this.current(revision)) this.limit = reply.hostSettings?.workflow?.maxWorkingSteps;
+        if (this.current(revision) && !this.limitReadOnly?.()) this.limit = reply.hostSettings?.workflow?.maxWorkingSteps;
       }).catch((): void => {});
     await Promise.all([prefs, steps]);
     if (revision === this.revision) this.reading = false;
@@ -149,6 +151,18 @@ export struct WorkflowRunSettings {
       }
     } catch (error) {
       if (this.current(next)) {
+        if (error instanceof HostCallError && ['unknown_method', 'method_not_found'].includes(error.code)) {
+          if (patch.limit !== undefined) {
+            this.limitReadOnly = this.active;
+            this.limit = undefined;
+          } else {
+            this.settingsReadOnly = this.active;
+            this.settings = undefined;
+          }
+          this.notice = this.lang === 'zh-CN' ? '这台电脑不支持更改此设置。' :
+            'This computer does not support changing this setting.';
+          return;
+        }
         this.notice = error instanceof HostCallError ?
           (this.lang === 'zh-CN' ? '电脑拒绝了这次更改。' : 'The computer declined the change.') : this.failureText();
         await this.read(next);
@@ -246,15 +260,19 @@ export struct WorkflowRunSettings {
 
   build() {
     if (this.settings || this.limit !== undefined || this.notice) {
-      Column({ space: 6 }) {
-        ForEach([this.revision], (revision: number) => {
-          this.Actions(revision);
-        }, (revision: number): string => revision.toString());
-        if (this.notice) {
-          Text(this.notice).fontColor(this.palette.danger).fontSize(13).width('100%');
-        }
-      }.width('100%').padding({ left: 14, right: 14, top: 6, bottom: 6 })
-        .backgroundColor(this.palette.card).borderRadius(14);
+      Scroll() {
+        Column({ space: 6 }) {
+          ForEach([this.revision], (revision: number) => {
+            this.Actions(revision);
+          }, (revision: number): string => revision.toString());
+          if (this.notice) {
+            Text(this.notice).fontColor(this.palette.danger).fontSize(13).width('100%');
+          }
+        }.width('100%').padding({ left: 14, right: 14, top: 6, bottom: 6 })
+          .backgroundColor(this.palette.card).borderRadius(14);
+      }
+      .width('100%').constraintSize({ maxHeight: '38%' })
+      .padding({ left: 16, right: 16, top: 8 });
     }
   }
 }

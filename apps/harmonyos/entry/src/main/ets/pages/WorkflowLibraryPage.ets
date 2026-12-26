@@ -223,6 +223,10 @@ export struct WorkflowLibraryPage {
           .width('100%');
         }
 
+        WorkflowRunSettings({
+          store: this.store, hostId: this.hostId, refreshing: this.refreshing, lang: this.lang, palette: this.palette,
+        });
+
         // Search box
         Row({ space: 8 }) {
           YuyuIcon({ icon: 'search', iconSize: 15, tint: this.palette.faint });
@@ -249,9 +253,6 @@ export struct WorkflowLibraryPage {
         Refresh({ refreshing: $$this.refreshing }) {
           Scroll() {
             Column({ space: 16 }) {
-              WorkflowRunSettings({
-                store: this.store, hostId: this.hostId, refreshing: this.refreshing, lang: this.lang, palette: this.palette,
-              });
               if (this.grouped().length === 0) {
                 Column({ space: 8 }) {
                   Stack({ alignContent: Alignment.Center }) {

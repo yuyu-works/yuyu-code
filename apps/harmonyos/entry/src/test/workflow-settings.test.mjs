@@ -185,3 +185,14 @@ test('an older computer can offer suggestions alone or the limit alone', async (
   stale();
   assert.equal(writes.length, 0);
 });
+
+test('a computer that only accepts reads keeps the independent step limit', async () => {
+  const { state, press, page } = await fixture();
+  state.send = async () => { throw new HostCallError('unknown_method', 'Not supported'); };
+  await press('Agents can suggest');
+  assert.match(String(textOn(page)), /does not support/);
+  page.refreshed();
+  await tick();
+  assert.doesNotMatch(String(textOn(page)), /Agents can suggest|Agents Auto can pick/);
+  assert.match(String(textOn(page)), /Steps working at once/);
+});
