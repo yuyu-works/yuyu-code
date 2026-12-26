@@ -57,6 +57,7 @@ import com.anzhiyu.yuyucode.kit.model.ThemeCacheError
 import com.anzhiyu.yuyucode.kit.model.ThreadEntry
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.ToolEntry
+import com.anzhiyu.yuyucode.kit.model.ToolContent
 import com.anzhiyu.yuyucode.kit.remote.ClientDataLane
 import com.anzhiyu.yuyucode.kit.remote.ClosingReason
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
@@ -150,6 +151,81 @@ class RequestAnswererTest {
             assertEquals(emptyList<String>(), channel.recorded.map { it.method })
         } finally {
             host.stop()
+        }
+    }
+
+    @Test
+    fun verifiedAnswerRequiresTheSameDestination() {
+        val gate = CompletableDeferred<Boolean>()
+        val channel = FixtureChannel().respondOk("permissions.respond")
+        val session = PendingPermission.Option(KETTU_ALLOW_SESSION_OPTION_ID, "Allow", PermissionKind.ALLOW_ALWAYS)
+        val pending = permission.copy(options = options + session)
+        fun move(to: String) = request.copy(
+            permission = pending,
+            tool = request.tool.copy(permission = pending, toolKind = ToolEntry.Kind.MOVE, rawInput = """{"to":"$to"}"""),
+        )
+        var current = move("docs")
+        val answers = RequestAnswerer(
+            client = HostClient(channel),
+            scope = scope,
+            mayAuthorize = { _, _ -> gate.await() },
+            computerName = { "Test" },
+            currentRequest = { _, _ -> current },
+        )
+        fun tap() = answers.answer("s", current, "allow_always", mapOf("optionId" to session.id))
+
+        assertTrue(tap())
+        assertTrue(answers.isSending("s", pending.requestId))
+        current = move("archive")
+        gate.complete(true)
+        assertTrue(channel.recorded.isEmpty())
+        assertFalse(answers.of("s").hides(current))
+        assertFalse(answers.isSending("s", pending.requestId))
+        assertTrue(tap())
+        assertEquals(listOf("permissions.respond"), channel.recorded.map { it.method })
+    }
+
+    @Test
+    fun verifiedFallbackRechecksChoicesAndDiffsButIgnoresProgress() {
+        val diff = ToolContent.Diff(path = "file", newText = "one")
+        val initial = request.copy(tool = request.tool.copy(content = listOf(diff)))
+        val progress = initial.copy(tool = initial.tool.copy(
+            status = ToolEntry.Status.IN_PROGRESS, content = listOf(diff, ToolContent.Markdown("Running")),
+        ))
+        val changed = listOf(
+            initial.copy(permission = permission.copy(options = options.take(1))),
+            initial.copy(tool = initial.tool.copy(content = listOf(diff.copy(newText = "two")))),
+            null,
+            progress,
+        )
+        for (next in changed) {
+            var current: ThreadRequest? = progress
+            val gate = CompletableDeferred<Boolean>()
+            val fallback = FixtureChannel().respondOk("permissions.respond")
+            val primary = FixtureChannel().handle("permissions.respond") {
+                current = next
+                throw HostRpcException("restricted", "restricted")
+            }
+            val answers = RequestAnswerer(
+                client = HostClient(primary),
+                scope = scope,
+                mayAuthorize = { _, _ -> gate.await() },
+                currentRequest = { sid, key ->
+                    assertEquals("chat", sid)
+                    assertEquals(permission.requestId, key)
+                    current
+                },
+                computerName = { "Test" },
+            )
+            assertTrue(answers.answerWithFallback(
+                trackingSessionId = "chat", targetSessionId = "work", request = initial, decision = "allow_once",
+                fallbackClient = HostClient(fallback), fallbackSessionId = "chat",
+            ))
+            gate.complete(true)
+            assertEquals(1, primary.recorded.size)
+            assertEquals(if (next == progress) 1 else 0, fallback.recorded.size)
+            assertEquals(next == progress, answers.of("chat").hides(initial))
+            assertFalse(answers.isSending("chat", permission.requestId))
         }
     }
 

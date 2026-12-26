@@ -1472,6 +1472,17 @@ class HostModel(
         answered = { sessionId -> app?.notifications?.cancelForSession(id, sessionId) },
         changed = { sessionId, answers -> sessionModels[sessionId]?.applyAnswers(answers) },
         gone = { sessionId -> app?.onRequestGone(this, sessionId) },
+        currentRequest = { sessionId, requestId ->
+            // Read the underlying requests even while an optimistic answer hides a card.
+            val model = sessionModels[sessionId]
+            val waiting = if (model?.isOnScreen == true) {
+                model.flushPendingPatches()
+                model.state.value.waitingRequests
+            } else {
+                app?.requests?.state?.value?.waitingRequestsFor(id, sessionId, botRequests = state.value.botRequests)
+            }
+            waiting?.firstOrNull { it.answerKey == requestId }
+        },
     )
 
     val isOnline: Boolean

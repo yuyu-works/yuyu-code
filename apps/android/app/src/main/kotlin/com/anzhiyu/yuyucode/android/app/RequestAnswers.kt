@@ -8,6 +8,9 @@ import com.anzhiyu.yuyucode.kit.yuyu.YuyuServiceText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -77,6 +80,8 @@ import com.anzhiyu.yuyucode.kit.model.SshRolloutDecision
 import com.anzhiyu.yuyucode.kit.model.SurfaceAccessEntry
 import com.anzhiyu.yuyucode.kit.model.ThreadEntry
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
+import com.anzhiyu.yuyucode.kit.model.ToolContent
+import com.anzhiyu.yuyucode.kit.model.ToolEntry
 import com.anzhiyu.yuyucode.kit.model.ThemeCacheError
 import com.anzhiyu.yuyucode.kit.model.WorkflowSuggestion
 import com.anzhiyu.yuyucode.kit.remote.NoiseChannel
@@ -105,6 +110,31 @@ data class SessionAnswers(
         if (hidden.isEmpty()) waiting else waiting.filterNot { hides(it) }
 }
 
+/** Keep the action, its evidence and the offered choices independent of live progress. */
+private fun List<ToolContent>.approvalDetails() = filter {
+    it is ToolContent.Diff || (it is ToolContent.Markdown && it.permissionLines != null)
+}
+
+private fun ToolEntry.approvalSubject() = copy(
+    status = ToolEntry.Status.PENDING,
+    content = content.approvalDetails(),
+    locations = locations.toList(),
+    permissionResult = null,
+    structured = null,
+)
+
+private fun ThreadRequest.approvalSubject(): ThreadRequest? = when (this) {
+    is ThreadRequest.Permission -> copy(tool = tool.approvalSubject())
+    is ThreadRequest.PlanApproval -> copy(tool = tool.approvalSubject())
+    is ThreadRequest.Elicitation -> copy(tool = tool.approvalSubject())
+    is ThreadRequest.BotWorkRequest -> copy(entry = entry.copy(
+        content = entry.content.approvalDetails(),
+        locations = entry.locations.toList(),
+        after = null,
+    ))
+    else -> null
+}
+
 /**
  * Sends the answers to one computer's requests, wherever they are given: a session's dock, Home's
  * Needs you card or a notification. A request hides as soon as its answer goes and comes back,
@@ -123,6 +153,7 @@ class RequestAnswerer(
     private val now: () -> Long = System::currentTimeMillis,
     /** When the computer said that a request of the session no longer waits, so the answer did nothing. */
     private val gone: (sessionId: String) -> Unit = {},
+    private val currentRequest: (sessionId: String, requestId: String) -> ThreadRequest? = { _, _ -> null },
 ) {
     constructor(
         client: HostClient,
@@ -240,6 +271,7 @@ class RequestAnswerer(
         return send(
             sessionId = sessionId,
             requestId = request.answerKey,
+            request = request,
             allows = answerAllows(request, decision, payload),
             grantsFullAccess = answerGrantsFullAccess(request, decision, payload),
             call = call,
@@ -288,6 +320,7 @@ class RequestAnswerer(
         return send(
             sessionId = trackingSessionId,
             requestId = request.answerKey,
+            request = request,
             allows = answerAllows(request, decision, payload),
             grantsFullAccess = answerGrantsFullAccess(request, decision, payload),
             call = { primaryCall(targetClient) },
@@ -329,6 +362,7 @@ class RequestAnswerer(
         allows: Boolean,
         call: suspend (HostClient) -> Any?,
         grantsFullAccess: Boolean = false,
+        request: ThreadRequest? = null,
         skipVerification: Boolean = false,
         fallbackOnRestricted: (suspend () -> Any?)? = null,
         onRestrictedFailure: (() -> Unit)? = null,
@@ -340,11 +374,27 @@ class RequestAnswerer(
     ): Boolean {
         val key = sessionId to requestId
         if (!sending.add(key)) return false
+        val checkAllow = allows && !skipVerification
+        val subject = if (checkAllow || grantsFullAccess) request?.approvalSubject() else null
         onAccepted()
         scope.launch {
             try {
-                val checkAllow = allows && !skipVerification
-                if ((checkAllow || grantsFullAccess) && !mayAuthorize(checkAllow, grantsFullAccess)) return@launch
+                var waited = false
+                if (checkAllow || grantsFullAccess) {
+                    val authorized = if (subject == null) {
+                        mayAuthorize(checkAllow, grantsFullAccess)
+                    } else coroutineScope {
+                        // Start inline so an immediate decision needs no second lookup.
+                        val check = async(start = CoroutineStart.UNDISPATCHED) {
+                            mayAuthorize(checkAllow, grantsFullAccess)
+                        }
+                        waited = !check.isCompleted
+                        check.await()
+                    }
+                    if (!authorized) return@launch
+                }
+                fun changedWhileWaiting() = waited && currentRequest(sessionId, requestId)?.approvalSubject() != subject
+                if (changedWhileWaiting()) return@launch
                 edit(sessionId) { it.copy(hidden = it.hidden + requestId, failures = it.failures - requestId) }
                 val result = try {
                     call(client)
@@ -360,6 +410,10 @@ class RequestAnswerer(
                     if (e is HostRpcException && e.code == "restricted") {
                         if (fallbackOnRestricted != null) {
                             try {
+                                if (changedWhileWaiting()) {
+                                    edit(sessionId) { it.copy(hidden = it.hidden - requestId) }
+                                    return@launch
+                                }
                                 val fallbackResult = fallbackOnRestricted()
                                 answered(sessionId)
                                 onAnswered(fallbackResult)
