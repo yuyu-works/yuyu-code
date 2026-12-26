@@ -1,29 +1,41 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate as settle } from 'node:timers/promises';
-import { load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as model from '../main/ets/yuyu/parity/YuyuUsageModel.ts';
 import * as limits from '../main/ets/state/UsageLimitsFeed.ts';
 import { UsageFeed } from '../main/ets/state/UsageFeed.ts';
 import { UsageCalendar } from '../main/ets/state/UsageCalendar.ts';
-import { usageLimitsLength } from '../main/ets/state/UsageLimitsModel.ts';
+import * as limitModel from '../main/ets/state/UsageLimitsModel.ts';
+import * as limitFormat from '../main/ets/state/UsageLimitsFormat.ts';
+import * as words from '../main/ets/yuyu/parity/YuyuUsageText.ts';
+import { parseUsageStatus } from '../main/ets/state/UsageProtocol.ts';
+import { HostCallError, isUnsentHostRequest } from '../main/ets/state/HostSessions.ts';
+import { openApp } from './app-store.mjs';
 
 function route(t, id = '', plans = new Map()) {
   const calls = [], events = new Set(), connections = new Set();
   const accountSession = { sessionGeneration: 0 };
   const generations = { a: 1, b: 1 };
   const gates = new Map(), failed = new Set(['b']);
-  let child;
+  let child, reset;
+  const toast = [], exports = [], modes = [];
+  const share = { run: async () => true };
   const listen = group => fn => { group.add(fn); return () => group.delete(fn); };
   const store = {
     hosts: ['a', 'b', 'c', 'old'].map(id => ({ id, name: id.toUpperCase() })),
     hostOnline: id => id !== 'c', hostConnectionGeneration: id => generations[id] ?? 0, selectedHostId: 'b',
+    planLimitDisplayMode: 'used',
+    setPlanLimitDisplayMode(mode) { modes.push(mode); this.planLimitDisplayMode = mode; },
+    spendUsageReset(host, agent, credit, request, feed) {
+      return feed.spendReset(host, agent, credit, request);
+    },
     onHostConnectionChange: listen(connections), onHostEvent: listen(events),
     async requestHost(host, method, params) {
       calls.push([host, method, params]);
       if (host === 'old') throw Object.assign(new Error('old'), { code: 'unknown_method' });
       if (failed.has(host)) throw new Error('retry');
-      if (method === 'usage.status') return { fromComputer: false, logs: [{ agentId: 'codex', rows: 2, locations: [] }],
+      if (method === 'usage.status') return { fromComputer: false, logs: [{ agentId: 'codex', found: true, rows: 2, locations: [] }],
         recordSince: host === 'a' ? 25 : null, unavailable: false };
       if (method === 'usage.total') return { total: host === 'a' ? 32 : 8, byAgent: {}, requests: 1, turns: 1, unpricedTokens: 0, cacheSaved: 0 };
       if (method === 'usage.externalQuotas') return { sources: [], cards: [], updatedAt: 1 };
@@ -35,12 +47,27 @@ function route(t, id = '', plans = new Map()) {
         models: [], projects: [], clock: [], agents: ['codex'], pricesAsOf: '', sources: {}, first: params.from };
     },
   };
-  const { YuyuUsageRoute } = load('yuyu/parity/YuyuUsageRoute.ets', {
+  const parts = {
+    ...limitModel, ...limitFormat, ...words, HostCallError, isUnsentHostRequest, parseUsageStatus,
+    scaledFont: n => n, util: { generateRandomUUID: () => 'TEST-ID' },
+    UsageLimitsResetSheet: props => { reset = props; },
+    showAppToast: message => toast.push(message),
+    shareUsage: async (context, file) => { exports.push([context, file]); return share.run(); },
     i18n: { getCalendar: () => ({ getFirstDayOfWeek: () => 1 }), getTimeZone: () => ({ getID: () => 'UTC' }) },
-    ...model, ...limits, UsageFeed, UsageCalendar, usageLimitsLength, accountSession, initialAccountState: () => ({}),
+    ...model, ...limits, UsageFeed, UsageCalendar, accountSession, initialAccountState: () => ({}),
     accountScopeKey: () => 'official', YuyuUsagePage: props => { child = props; },
-  });
-  const page = open(YuyuUsageRoute, { store, palette: {}, hostId: id });
+  };
+  Object.assign(parts, load('yuyu/parity/YuyuUsageActions.ets', parts));
+  const { YuyuUsageRoute } = load('yuyu/parity/YuyuUsageRoute.ets', parts);
+  const page = open(YuyuUsageRoute, { store, palette: {}, hostId: id,
+    getUIContext: () => ({ getHostContext: () => 'context' }) });
+  const openReset = () => {
+    reset = undefined;
+    props().onSpendReset(board().accounts[0]);
+    textOn(page);
+    assert.ok(reset, 'reset confirmation');
+    return open(load('components/UsageLimitsResetSheet.ets', parts).UsageLimitsResetSheet, reset);
+  };
   t.after(() => page.aboutToDisappear());
   const props = () => { textOn(page); return child; };
   props();
@@ -49,7 +76,7 @@ function route(t, id = '', plans = new Map()) {
     return model.usageBoard(input, child.initialHostId, '', Date.now());
   };
   const reconnect = host => { generations[host]++; for (const fn of connections) fn(host); };
-  return { page, props, board, reconnect, store, events, connections, gates, accountSession, failed, calls };
+  return { page, props, board, reconnect, openReset, toast, exports, modes, share, store, events, connections, gates, accountSession, failed, calls };
 }
 
 test('usage shows good, failed, unsupported and offline computers independently', async t => {
@@ -258,4 +285,222 @@ test('opening filters reads today for the other online computers without loading
   assert.equal(f.board().today, 32);
   assert.equal(f.board().issues.length, 0);
   assert.equal(f.calls.some(([host]) => host === 'c'), false);
+});
+
+function plan(email = 'user@example.invalid', credit = 'credit') {
+  return [{
+    id: 'codex', name: 'Codex', state: 'ready', account: { kind: 'account', label: 'Plan', email },
+    limits: [{ window: 'five_hour', label: '5h', state: 'ok', usedPercent: 40, observedAt: Date.now() }],
+    resets: { count: 1, observedAt: Date.now(), each: [{ id: credit }] },
+  }];
+}
+
+function intercept(f, method, run) {
+  const request = f.store.requestHost.bind(f.store);
+  f.store.requestHost = async (host, name, params, start, valid) => {
+    if (name !== method) return request(host, name, params, start, valid);
+    f.calls.push([host, name, params]);
+    return run(valid);
+  };
+}
+
+const writes = f => f.calls.filter(([, name]) =>
+  ['agents.spendReset', 'usage.reimport', 'usage.clearRecord'].includes(name));
+
+test('reset confirms the original credit, debounces, refreshes and never retries an uncertain reply itself', async t => {
+  const f = route(t, 'a', new Map([['a', plan()]]));
+  await settle();
+  const gate = Promise.withResolvers();
+  intercept(f, 'agents.spendReset', () => gate.promise);
+  const sheet = f.openReset();
+  assert.equal(writes(f).length, 0);
+  const pending = sheet.confirm();
+  await sheet.confirm();
+  await settle();
+  assert.deepEqual(writes(f), [['a', 'agents.spendReset',
+    { agentId: 'codex', creditId: 'credit', requestId: 'test-id' }]]);
+  gate.reject(new Error('timeout'));
+  await pending;
+  assert.match(sheet.failure, /confirm the reset/);
+  await settle();
+  assert.equal(writes(f).length, 1);
+  assert.equal(f.toast.length, 0);
+  const before = f.calls.length;
+  intercept(f, 'agents.spendReset', () => ({ code: 'reset' }));
+  await sheet.confirm();
+  assert.equal(writes(f).length, 2);
+  assert.deepEqual(writes(f)[0], writes(f)[1]);
+  assert.ok(f.calls.slice(before).some(([, method]) => method === 'agents.refreshLimits'));
+  assert.match(f.toast.at(-1), /Reset applied/);
+});
+
+test('reset handles a declined credit and rechecks the account, credit and connection on the final list', async t => {
+  for (const change of ['owner', 'connection', 'unpaired', 'account', 'credit', 'refused', 'leave']) {
+    const plans = new Map([['a', plan()]]);
+    const f = route(t, 'a', plans);
+    await settle();
+    const sheet = f.openReset();
+    const gate = Promise.withResolvers();
+    plans.set('a', gate.promise);
+    intercept(f, 'agents.spendReset', () => ({ code: 'no_credit' }));
+    const pending = sheet.confirm();
+    await settle();
+    if (change === 'owner') f.accountSession.sessionGeneration++;
+    if (change === 'connection') f.reconnect('a');
+    if (change === 'unpaired') f.store.hosts = [];
+    if (change === 'leave') f.page.aboutToDisappear();
+    gate.resolve(change === 'account' ? plan('changed@example.invalid') :
+      change === 'credit' ? plan(undefined, 'changed') : plan());
+    await pending;
+    assert.equal(writes(f).length, change === 'refused' ? 1 : 0, change);
+    if (change === 'refused') assert.match(sheet.failure, /no longer available/);
+    assert.ok(!f.toast.includes('Reset applied.'));
+  }
+});
+
+function press(page, label) {
+  const control = controls(page).find(item => item.label === label);
+  assert.ok(control, label + ' in ' + textOn(page));
+  control.press();
+  return control;
+}
+
+function confirmRecords(f, action) {
+  f.props().onOpenRecords('a', action);
+  if (action === 'logs') {
+    assert.match(textOn(f.page), /codex.*2 requests/is);
+    press(f.page, 'Re-import…');
+    assert.match(textOn(f.page), /Re-import codex/i);
+  } else {
+    assert.match(textOn(f.page), /record on A\?/);
+  }
+  assert.equal(writes(f).length, 0);
+  return press(f.page, action === 'logs' ? 'Re-import' : 'Clear record');
+}
+
+for (const [action, method] of [['logs', 'usage.reimport'], ['clear', 'usage.clearRecord']]) {
+  test(action + ' requires confirmation, acts once on the displayed computer and reloads its local feed', async t => {
+    const f = route(t, 'a');
+    await settle();
+    const gate = Promise.withResolvers();
+    intercept(f, method, () => gate.promise);
+    const again = confirmRecords(f, action);
+    again.press();
+    await settle();
+    assert.deepEqual(writes(f), [['a', method, action === 'logs' ? { agentId: 'codex' } : null]]);
+    const start = f.calls.length;
+    gate.resolve(null);
+    await settle();
+    assert.match(f.toast.at(-1), action === 'logs' ? /Re-importing/ : /Cleared/);
+    assert.ok(f.calls.slice(start).some(([, name]) => name === 'usage.summary'));
+  });
+
+  test(action + ' rejects a change during confirmation, including a record or log that has gone away', async t => {
+    for (const change of ['owner', 'reconnect', 'offline', 'gone', 'leave']) {
+      const f = route(t, 'a');
+      await settle();
+      const gate = Promise.withResolvers();
+      intercept(f, 'usage.status', () => gate.promise);
+      confirmRecords(f, action);
+      if (change === 'owner') f.accountSession.sessionGeneration++;
+      if (change === 'reconnect') f.reconnect('a');
+      if (change === 'offline') f.store.hostOnline = () => false;
+      if (change === 'leave') f.page.aboutToDisappear();
+      gate.resolve({ fromComputer: false, unavailable: false, recordSince: change === 'gone' ? 42 : 25,
+        logs: change === 'gone' ? [] : [{ agentId: 'codex', found: true, rows: 2, locations: [] }] });
+      await settle();
+      assert.equal(writes(f).length, 0, change);
+    }
+  });
+
+  test(action + ' distinguishes a refusal from a lost receipt and never submits on refresh', async t => {
+    for (const unknown of [false, true]) {
+      const f = route(t, 'a');
+      await settle();
+      intercept(f, method, () => { throw unknown ? new Error('timeout') : new HostCallError('bad', 'denied'); });
+      confirmRecords(f, action);
+      await settle();
+      assert.match(f.toast.at(-1), unknown ? /confirm whether/ : action === 'logs' ? /re-import logs/ : /clear usage/);
+      f.props().onRefresh('a');
+      await settle();
+      assert.equal(writes(f).length, 1);
+    }
+  });
+}
+
+test('export shares the filtered file once, including offline, and reports only current failures', async t => {
+  const f = route(t, 'a');
+  await settle();
+  f.store.hostOnline = () => false;
+  f.reconnect('a');
+  const file = { text: 'filtered', name: 'usage.json' };
+  const gate = Promise.withResolvers();
+  f.share.run = () => gate.promise;
+  f.props().onExport(file);
+  f.props().onExport(file);
+  assert.equal(f.props().exporting, true);
+  assert.deepEqual(f.exports, [['context', file]]);
+  gate.resolve(true);
+  await settle();
+  assert.equal(f.props().exporting, false);
+  assert.equal(f.toast.length, 0);
+  f.share.run = async () => false;
+  f.props().onExport(file);
+  await settle();
+  assert.match(f.toast.pop(), /File not shared/);
+  f.share.run = async () => { throw new Error('disk'); };
+  f.props().onExport(file);
+  await settle();
+  assert.match(f.toast.pop(), /export usage/);
+  f.props().onExport(file);
+  f.accountSession.sessionGeneration++;
+  await settle();
+  assert.equal(f.toast.length, 0);
+});
+
+test('display mode is saved once per change, reports a failure and rejects stale owners', async t => {
+  const f = route(t, 'a');
+  await settle();
+  const props = f.props();
+  props.onDisplayModeChange('left');
+  props.onDisplayModeChange('left');
+  assert.deepEqual(f.modes, ['left']);
+  f.store.setPlanLimitDisplayMode = () => { throw new Error('disk'); };
+  props.onDisplayModeChange('used');
+  assert.match(f.toast.pop(), /save/);
+  f.accountSession.sessionGeneration++;
+  props.onDisplayModeChange('used');
+  assert.equal(f.toast.length, 0);
+});
+
+test('the store dispatches confirmed usage changes only once and rechecks the target in the send queue', async t => {
+  for (const [action, method] of [['reset', 'agents.spendReset'], ['logs', 'usage.reimport'], ['clear', 'usage.clearRecord']]) {
+    const f = route(t, 'a', new Map([['a', plan()]]));
+    await settle();
+    const { store } = openApp();
+    const queue = [], gate = Promise.withResolvers();
+    store.clients.set('a', {
+      wire: { request: (name, params) => ({ id: 1, method: name, params }) },
+      call: async (request, _, valid, mode) => {
+        queue.push({ request, valid, mode });
+        return gate.promise;
+      },
+    });
+    store.hostOnline = f.store.hostOnline;
+    f.store.spendUsageReset = store.spendUsageReset.bind(store);
+    const read = f.store.requestHost.bind(f.store);
+    f.store.requestHost = (...args) => args[1] === method ? store.requestHost(...args) : read(...args);
+    if (action === 'reset') void f.openReset().confirm();
+    else confirmRecords(f, action);
+    await settle();
+    assert.equal(queue.length, 1, action);
+    assert.equal(queue[0].mode, 'noReplay', action);
+    assert.equal(queue[0].valid(), true);
+    if (action === 'reset') f.page.input.limits.cards.length = 0;
+    else if (action === 'logs') f.page.input.usage.hosts[0].status.logs.length = 0;
+    else f.page.input.usage.hosts[0].status.recordSince++;
+    assert.equal(queue[0].valid(), false, action);
+    gate.reject(new Error('offline'));
+    await settle();
+  }
 });

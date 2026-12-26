@@ -63,6 +63,7 @@ export struct YuyuUsagePage {
   onOpenCard: (card: UsageLimitsCard) => void = () => {};
   onSpendReset: (card: UsageLimitsCard) => void = () => {};
   onOpenRecords: (hostId: string, action: 'logs' | 'clear') => void = () => {};
+  @Prop exporting: boolean = false;
   onExport: (file: UsageFile) => void = () => {};
   @StorageLink(SORT_KEY) sort: QuotaSort = 'risk';
   @StorageLink(ORDER_KEY) saved: string = '';
@@ -207,7 +208,7 @@ export struct YuyuUsagePage {
 
   private share(format: UsageFileFormat): void {
     const page = this.board.page;
-    if (!page || this.board.stats !== 'ready') return;
+    if (this.exporting || !page || this.board.stats !== 'ready') return;
     this.exportError = false;
     try {
       const file = usageExport(page, this.metric, this.agent || null, this.board.names, format);
@@ -519,6 +520,7 @@ export struct YuyuUsagePage {
       if (this.board.stats === 'ready') {
         Text(this.words().export).fontColor(this.palette.control)
           .fontSize(scaledFont(TypeSize.detail, this.textSizeIndex)).id('usage-export')
+          .enabled(!this.exporting).opacity(this.exporting ? 0.5 : 1)
           .padding(10).constraintSize({ minHeight: BarSize.button }).accessibilityRole(AccessibilityRoleType.BUTTON)
           .onClick((): void => this.showMenu('export'));
       }

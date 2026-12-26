@@ -32,6 +32,34 @@ export class UsageWords {
   unreported: string = 'Plan quota not reported';
   syncFailed: string = 'Could not sync logs.';
 
+  notShared: string = 'File not shared. Try again.';
+  saveFailed: string = 'Could not save the display preference.';
+  resetDone: string = 'Reset applied.';
+  changed: string = 'This choice is no longer available. Read usage again.';
+  cancel: string = 'Cancel';
+  close: string = 'Close';
+  noLogs: string = 'No logs found';
+  notRead: string = 'Not read yet';
+  reimport: string = 'Re-import';
+  importing: string = 'Re-importing agent logs…';
+  importFailed: string = "Couldn't re-import logs.";
+  importUnknown: string = "Couldn't confirm whether the logs were re-imported.";
+  cleared: string = "Cleared Yuyu Code's usage record.";
+  clearFailed: string = "Couldn't clear usage record.";
+  clearUnknown: string = "Couldn't confirm whether the usage record was cleared.";
+
+  requests(count: number): string { return count + (this === zh ? ' 次请求' : ' requests'); }
+
+  confirmClear(name: string): string {
+    return this === zh ? `清除 ${name} 上鱼鱼 Code 的用量记录？智能体自身日志不受影响。` :
+      `Clear Yuyu Code's usage record on ${name}? Agents' own logs stay.`;
+  }
+
+  confirmImport(name: string): string {
+    return this === zh ? `重新导入 ${name} 的日志？鱼鱼 Code 将清除已导入数据并重新读取日志。` :
+      `Re-import ${name}'s logs? Yuyu Code forgets what it imported and reads its logs again.`;
+  }
+
   prices(date: string): string {
     return this === zh ? '费用按以下日期的 API 价格估算：' + date + '。订阅的实际费用可能不同。' :
       'Costs are estimates at API prices of ' + date + '. Subscription charges may differ.';
@@ -82,6 +110,21 @@ zh.spend = '使用一次重置';
 zh.cached = '上次读取';
 zh.unavailable = '无法保存顺序。';
 zh.unreported = '未报告额度';
+zh.notShared = '文件未分享，可重试。';
+zh.saveFailed = '无法保存显示方式。';
+zh.resetDone = '已应用额度重置。';
+zh.changed = '此选项已不可用，请重新读取用量。';
+zh.cancel = '取消';
+zh.close = '关闭';
+zh.noLogs = '未找到日志';
+zh.notRead = '尚未读取';
+zh.reimport = '重新导入';
+zh.importing = '正在重新导入智能体日志…';
+zh.importFailed = '无法重新导入日志。';
+zh.importUnknown = '无法确认日志是否已重新导入。';
+zh.cleared = '已清除鱼鱼 Code 的用量记录。';
+zh.clearFailed = '无法清除用量记录。';
+zh.clearUnknown = '无法确认用量记录是否已清除。';
 zh.syncFailed = '日志同步失败。';
 
 export function usageWords(language: string): UsageWords {

@@ -2040,9 +2040,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (this.usageLimitsFeed === null) throw new Error('Usage is closed');
     await this.usageLimitsFeed.refreshAgent(hostId, agentId);
   }
-  async spendUsageReset(hostId: string, agentId: string, creditId: string, requestId: string): Promise<UsageLimitsSpendCode> {
-    if (this.usageLimitsFeed === null) throw new Error('Usage is closed');
-    return this.usageLimitsFeed.spendReset(hostId, agentId, creditId, requestId);
+  async spendUsageReset(hostId: string, agentId: string, creditId: string, requestId: string,
+    feed: UsageLimitsFeed | null = this.usageLimitsFeed): Promise<UsageLimitsSpendCode> {
+    if (feed === null) throw new Error('Usage is closed');
+    return feed.spendReset(hostId, agentId, creditId, requestId);
   }
   async reimportUsage(hostId: string, agentId: string): Promise<void> {
     if (this.usageFeed !== null) {
