@@ -43,6 +43,8 @@ export function isOtherHostMethod(method: unknown): method is string {
 export const MAIN_ONLY_REMOTE_METHODS: ReadonlySet<string> = new Set([
   'agents.authenticate',
   'agents.submitCodexCallback',
+  'ssh.claimSignIn',
+  'ssh.answerSignIn',
   'media.open',
   'files.read',
   'bots.workspaceRead',
