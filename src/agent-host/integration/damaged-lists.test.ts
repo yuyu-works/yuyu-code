@@ -148,3 +148,31 @@ it('keeps the shared icon, session, worktree and folder choices of an unread pro
   expect(JSON.parse(await readFile(join(state, 'project-mcp.json'), 'utf8'))).toEqual(mcp)
   expect(JSON.parse(await readFile(join(state, 'project-hooks.json'), 'utf8'))).toEqual(hooks)
 })
+
+it('reports a whole unreadable file only to a window that understands the list', async () => {
+  const dir = await tempFolder('damaged-window-')
+  const state = join(dir, 'state')
+  await mkdir(state)
+  await writeFile(join(state, 'projects.json'), '{')
+  const host = await start(dir)
+  expect(await host.connect().request('host.takeDamagedRecords', undefined)).toEqual([])
+  const notices = await host.connect().request('host.takeDamagedRecords', { kinds: ['projects'] })
+  expect(notices).toMatchObject([{ kind: 'projects', count: null }])
+  expect(await readFile(String(notices[0]?.backup), 'utf8')).toBe('{')
+  await host.stop()
+  expect(await take(await start(dir))).toEqual([])
+})
+
+it('leaves newer lists alone without extra copies or notices', async () => {
+  const dir = await tempFolder('newer-lists-')
+  const state = join(dir, 'state')
+  await mkdir(state)
+  const text = JSON.stringify({ version: 999, extra: true })
+  const files = ['projects', 'routines', 'returned', 'agent-inbox', 'workflow-suggestions']
+  for (const kind of files) await writeFile(join(state, kind + '.json'), text)
+  const host = await start(dir)
+  expect(await take(host)).toEqual([])
+  await host.stop()
+  for (const kind of files) expect(await readFile(join(state, kind + '.json'), 'utf8')).toBe(text)
+  expect((await readdir(state)).filter((name) => name.includes('.corrupt-'))).toEqual([])
+})
