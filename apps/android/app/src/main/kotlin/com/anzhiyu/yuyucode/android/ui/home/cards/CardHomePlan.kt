@@ -14,6 +14,7 @@ import com.anzhiyu.yuyucode.kit.model.HomeListItem
 import com.anzhiyu.yuyucode.kit.model.HomeListKind
 import com.anzhiyu.yuyucode.kit.model.HomeListPlan
 import com.anzhiyu.yuyucode.kit.model.HomeListState
+import com.anzhiyu.yuyucode.kit.model.HomeListStack
 import com.anzhiyu.yuyucode.kit.model.homeListPlan
 
 internal data class CardList(
@@ -79,21 +80,24 @@ internal fun LazyListScope.cardList(section: CardHomeSection, state: CardHomeSta
         state.app.setHomeFolds(mapOf(section.key to true, shortKey to !short))
     }) else null
     visible.forEach { cardRow(list.byKey.getValue(it), state) }
-    if (stack != null) {
+    if (stack != null || section.dispatched.isNotEmpty()) {
         item("stack:${section.key}", contentType = "stack") {
-            val label = if (section.bot == null) "All ^[%lld session](inflect: true)" else "All ^[%lld chat](inflect: true)"
-            val detail = buildList {
-                if (stack.running > 0) add(YuyuStrings.tf("%lld more running", stack.running))
-                if (stack.waiting > 0) add(YuyuStrings.tf("%lld need you", stack.waiting))
-                if (stack.fresh > 0) add(YuyuStrings.tf("%lld new (Home)", stack.fresh))
-                stack.names.forEach { add(list.byKey.getValue(it).title) }
+            val bot = section.bot
+            val project = section.project
+            val title = when {
+                project != null -> YuyuStrings.tf("All ^[%lld session](inflect: true)", project.nodes.size)
+                stack != null -> YuyuStrings.tf("All ^[%lld chat](inflect: true)", section.rows.size)
+                else -> YuyuStrings.tf("^[%lld dispatched session](inflect: true)", section.dispatched.size)
             }
+            val tail = stackDetail(stack, list, section.dispatched)
             HomeStackCard(
-                title = YuyuStrings.tf(label, section.rows.size), subtitle = detail.joinToString(" · "),
-                agents = stack.marks.map { list.byKey.getValue(it).agent },
+                title = title, subtitle = tail.first, agents = tail.second,
                 onClick = {
-                    section.project?.let(state.actions.openProject)
-                    section.bot?.let { state.actions.navigate(AppRoute.BotPage(it.host.id, it.bot.id)) }
+                    when {
+                        project != null -> state.actions.openProject(project)
+                        bot != null && stack == null -> state.actions.navigate(AppRoute.BotWorkRecord(bot.host.id, bot.bot.id))
+                        bot != null -> state.actions.navigate(AppRoute.BotPage(bot.host.id, bot.bot.id))
+                    }
                 },
                 shortened = short, onToggle = toggle,
                 modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp),
@@ -104,4 +108,26 @@ internal fun LazyListScope.cardList(section: CardHomeSection, state: CardHomeSta
             Box(Modifier.padding(horizontal = 12.dp)) { HomeShortenRow(toggle) }
         }
     }
+}
+
+/** The standalone dispatch stack and the combined stack both count only hidden work. */
+private fun stackDetail(
+    stack: HomeListStack?,
+    list: CardList,
+    dispatched: List<CardHomeRow>,
+): Pair<String, List<String>> {
+    val running = (stack?.running ?: 0) + dispatched.sumOf { it.running }
+    val waiting = (stack?.waiting ?: 0) + dispatched.count { it.waiting > 0 }
+    val fresh = (stack?.fresh ?: 0) + dispatched.count { it.priority == 2 }
+    val detail = buildList {
+        if (running > 0) add(YuyuStrings.tf("%lld more running", running))
+        if (waiting > 0) add(YuyuStrings.tf("%lld need you", waiting))
+        if (fresh > 0) add(YuyuStrings.tf("%lld new (Home)", fresh))
+        if (isEmpty()) {
+            stack?.names.orEmpty().forEach { add(list.byKey.getValue(it).title) }
+            dispatched.take(3 - size).forEach { add(it.title) }
+        }
+    }
+    val marks = stack?.marks.orEmpty().map { list.byKey.getValue(it).agent }
+    return detail.joinToString(" · ") to (marks + dispatched.take(4 - marks.size).map { it.agent })
 }
