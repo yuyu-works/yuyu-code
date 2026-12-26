@@ -4,7 +4,7 @@ import { mkdtemp, rm, stat } from 'node:fs/promises'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { ComputerHold } from '@shared/computer-use'
 import { portError } from '@shared/hosts-text'
 import { type NativePluginRunState } from '@shared/native-plugins'
@@ -49,6 +49,10 @@ import {
 import { remoteDesktopClosedFor } from '@shared/remote-desktop-comeback'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import { DataLaneRouter } from '../../remote-host/data-lane'
+import { bridgeRemoteDesktopDataLane } from '../../remote-host/device-remote-desktop'
+import { MEDIA_CHANNEL } from '../../remote-host/rd-media/line'
+import { clock, path, signals } from '../../remote-host/rd-media/testing'
+import { HostViewer, type ViewerLane } from '../../remote-host/rd-viewer-lane'
 import { spawnManagedNativeProcess, type ManagedNativeProcess } from '../native-plugins/host'
 import {
   RemoteDesktopHostService,
@@ -1975,7 +1979,10 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
   it('takes the capabilities of the plugin that runs now, not of the one before it', async () => {
     const socketDir = await makeTempDir()
     // The second plugin is older and has no such field.
-    const named: (string[] | undefined)[] = [['input.releaseAll', 'input.clicks'], undefined]
+    const named: (string[] | undefined)[] = [
+      ['input.releaseAll', 'input.clicks', 'video.rate'],
+      undefined,
+    ]
     const bridge = new LocalRemoteDesktopPluginBridge({
       platform: 'darwin',
       socketDir,
@@ -2013,9 +2020,12 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
     })
 
     expect(bridge.state.capabilities).toEqual([])
-    expect((await bridge.ensureStarted('/mock/new')).capabilities).toEqual(['input.clicks'])
+    expect((await bridge.ensureStarted('/mock/new')).capabilities).toEqual([
+      'input.clicks',
+      'video.rate',
+    ])
     // Only `rd.ready` names them, so another message without them changes nothing.
-    expect((await bridge.probe()).capabilities).toEqual(['input.clicks'])
+    expect((await bridge.probe()).capabilities).toEqual(['input.clicks', 'video.rate'])
     expect((await bridge.ensureStarted('/mock/old')).capabilities).toEqual([])
     await bridge.dispose()
   })
@@ -6940,5 +6950,984 @@ describe('Remote Desktop handleAgentCall concurrent open coalescing and TOCTOU m
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe('media controls on the video port', () => {
+  async function start(
+    media = true,
+    rate = true,
+    via: 'direct' | 'p2p' | 'relay' | 'rd-relay' = 'p2p',
+  ) {
+    const bridge = new MockPluginBridge()
+    if (rate) bridge.state.capabilities = ['video.rate']
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      program: '/mock/bin',
+      bridge,
+      getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }),
+    })
+    const viewerId = 'rd_media'
+    async function attach(channel: string, id = viewerId, deviceId = id) {
+      const sent: RemoteDesktopLanePortMessage[] = []
+      let receive!: (msg: unknown) => void
+      let close!: () => void
+      await new Promise<void>((resolve, reject) => {
+        service.connectDataLanePort(
+          {
+            deviceId,
+            deviceName: 'Viewer',
+            role: 'owner',
+            ...(via === 'rd-relay' ? { via: 'relay' as const, rdSessionId: 'session' } : { via }),
+          },
+          channel,
+          { viewerId: id, mode: 'view', quality: 'auto', ...(media ? { media: true } : {}) },
+          {
+            send(msg) {
+              sent.push(msg)
+              if (msg.type === 'lane.ack') {
+                if (msg.ok) resolve()
+                else reject(new Error(msg.error.message))
+              }
+            },
+            onMessage(fn) {
+              receive = fn
+            },
+            onClose(fn) {
+              close = fn
+            },
+            close() {},
+          },
+        )
+      })
+      return { sent, receive, close }
+    }
+    const control = await attach('rd/control')
+    const video = await attach('rd/video')
+    const handle = bridge.viewerHandles.get(viewerId)!
+    const send = (msg: Record<string, unknown>) =>
+      control.receive({ type: 'lane.data', data: encodeRemoteDesktopControlMessage(msg) })
+    return {
+      bridge,
+      attach,
+      handle,
+      video,
+      control,
+      service,
+      send,
+      replace: () => attach('rd/video'),
+    }
+  }
+
+  const ack = { type: 'lane.ack', ok: true }
+  const rate = { type: 'lane.rate', bitrateBps: 2_500_000, fps: 0 }
+  const reset = { type: 'video.rate' }
+  const picture = (kind: RemoteDesktopVideoPacket['kind'], seq: number) =>
+    encodeRemoteDesktopVideoFrame({
+      kind,
+      seq,
+      displayIndex: 0,
+      width: 640,
+      height: 480,
+      timestampUs: 1000,
+      cursorIncluded: false,
+      hardwareEncoded: true,
+      payload: Uint8Array.of(seq),
+    })
+
+  it.each([
+    [false, true, 'direct'],
+    [true, false, 'p2p'],
+    [false, true, 'relay'],
+    [true, true, 'relay'],
+    [false, true, 'rd-relay'],
+  ] as const)(
+    'leaves legacy traffic intact (media %s, rate %s, %s)',
+    async (media, capable, via) => {
+      const { handle, video, control, service, send } = await start(media, capable, via)
+      try {
+        const data = picture('key', 1)
+        handle.emitVideo(data)
+        video.receive(rate)
+        video.receive({ type: 'lane.keyframe' })
+        send({ ...rate, type: 'video.rate' })
+        video.close()
+        expect(video.sent).toEqual([ack, { type: 'lane.data', data }])
+        expect(handle.sentControls.map((m) => m.type)).toEqual(['session.start'])
+        const ready = control.sent[1]
+        if (ready?.type !== 'lane.data') throw new Error('Missing session.ready')
+        expect(new RemoteDesktopControlDecoder().push(ready.data)).toMatchObject({
+          messages: [{ capabilities: [] }],
+        })
+      } finally {
+        await service.dispose()
+      }
+    },
+  )
+
+  function expectDisconnected(
+    viewerId: string,
+    video: RemoteDesktopLanePortMessage[],
+    control: RemoteDesktopLanePortMessage[],
+  ) {
+    const reason = 'host_disconnected'
+    expect(video.some((m) => m.type === 'lane.data')).toBe(false)
+    const goodbye = encodeRemoteDesktopControlMessage({ type: 'session.closed', viewerId, reason })
+    expect(control).toContainEqual({ type: 'lane.data', data: goodbye })
+    for (const sent of [video, control]) {
+      expect(sent.at(-1)).toMatchObject({
+        type: 'lane.close',
+        error: { message: `Closed: ${reason}` },
+      })
+    }
+  }
+
+  it.each(['direct', 'p2p', 'rd-relay'] as const)(
+    'ends media on %s and says goodbye before waiting for capture controls',
+    async (via) => {
+      const { service, video, control, handle } = await start(true, true, via)
+      const held = Promise.withResolvers<void>()
+      handle.sendControl = () => held.promise
+      video.receive(rate)
+      const done = service.disconnectByOwner()
+      try {
+        handle.emitVideo(picture('key', 2))
+        expectDisconnected('rd_media', video.sent, control.sent)
+        expect(handle.closeCalls).toBe(0)
+      } finally {
+        held.resolve()
+        await done
+        await service.dispose()
+      }
+    },
+  )
+
+  it('stops every picture on owner disconnect even when the first control write stalls', async () => {
+    const { service, bridge, attach, handle, video, control: firstControl } = await start()
+    const held = Promise.withResolvers<void>()
+    try {
+      const viewerId = 'rd_second'
+      const control = await attach('rd/control', viewerId)
+      const otherVideo = await attach('rd/video', viewerId)
+      const other = bridge.viewerHandles.get(viewerId)!
+      const write = vi.spyOn(handle, 'sendControl').mockReturnValueOnce(held.promise)
+      video.receive(rate)
+      expect(write).toHaveBeenCalledWith({ ...rate, type: 'video.rate' })
+
+      const done = service.disconnectByOwner()
+      for (const viewer of [handle, other]) viewer.emitVideo(picture('key', 1))
+      expectDisconnected('rd_media', video.sent, firstControl.sent)
+      expectDisconnected(viewerId, otherVideo.sent, control.sent)
+
+      await vi.waitFor(() => expect(other.closeCalls).toBe(1))
+      expect(handle.closeCalls).toBe(0)
+      expect(bridge.disconnectAllCalls).toBe(0)
+      held.resolve()
+      await done
+      expect(handle.closeCalls).toBe(1)
+      expect(bridge.disconnectAllCalls).toBe(1)
+    } finally {
+      held.resolve()
+      await service.dispose()
+    }
+  })
+
+  it('caps dedicated relay video at 8 Mbps on both sides of the rate control', async () => {
+    const { service, video, handle, send } = await start(true, true, 'rd-relay')
+    try {
+      const max = { type: 'lane.limits', bitrateBps: 8_000_000, fps: 60 }
+      expect(video.sent).toEqual([ack, max])
+      for (const quality of ['native', 'crisp']) {
+        send({ type: 'session.setQuality', quality })
+        expect(video.sent.at(-1)).toEqual(max)
+      }
+      video.receive({ ...rate, bitrateBps: 8_000_001 })
+      video.receive({ ...rate, bitrateBps: 8_000_000 })
+      expect(handle.sentControls.filter((m) => m.type === 'video.rate')).toEqual([
+        { type: 'video.rate', bitrateBps: 8_000_000, fps: 0 },
+      ])
+      send({ type: 'session.setQuality', quality: 'smooth' })
+      expect(video.sent.at(-1)).toEqual({ type: 'lane.limits', bitrateBps: 2_500_000, fps: 30 })
+    } finally {
+      await service.dispose()
+    }
+  })
+
+  it('ignores quality changes from the replaced control port', async () => {
+    const { service, attach, replace, send, handle } = await start()
+    try {
+      const current = await attach('rd/control')
+      const next = await replace()
+      const quality = { type: 'session.setQuality', quality: 'smooth' }
+      send(quality)
+      expect(next.sent).toEqual([ack, { type: 'lane.limits', bitrateBps: 12_000_000, fps: 60 }])
+      expect(handle.sentControls).not.toContainEqual(quality)
+      current.receive({ type: 'lane.data', data: encodeRemoteDesktopControlMessage(quality) })
+      expect(next.sent.at(-1)).toEqual({ type: 'lane.limits', bitrateBps: 2_500_000, fps: 30 })
+    } finally {
+      await service.dispose()
+    }
+  })
+
+  const cursor = { type: 'cursor.state', x: 0.1, y: 0.2, visible: true, shape: 'arrow' } as const
+  const enter = { kind: 'key', action: 'press', code: 'Enter' } as const
+  const copy = (n: number) => ({
+    type: 'lane.side',
+    data: Buffer.from(JSON.stringify([{ n, after: n - 1, event: enter }])),
+  })
+
+  it('keeps the old video alive without pairing it to a replacement control stream', async () => {
+    const { service, video, handle, attach, replace } = await start()
+    try {
+      video.receive(rate)
+      const control = await attach('rd/control')
+      const send = (message: Record<string, unknown>) =>
+        control.receive({ type: 'lane.data', data: encodeRemoteDesktopControlMessage(message) })
+      send({ type: 'session.takeOver', n: 1 })
+      video.receive(copy(2))
+      const click = { kind: 'mouseButton', action: 'down', button: 'left' }
+      send({ type: 'input', event: click, n: 2 })
+      const inputs = () => handle.sentControls.filter((m) => m.type === 'input')
+      expect(inputs()).toEqual([{ type: 'input', event: click }])
+
+      handle.emitControl(cursor)
+      video.receive({ type: 'lane.rate' })
+      video.receive(rate)
+      handle.emitControl(cursor)
+      expect(video.sent.some((m) => m.type === 'lane.side')).toBe(false)
+      expect(control.sent.at(-1)).toEqual({
+        type: 'lane.data',
+        data: encodeRemoteDesktopControlMessage(cursor),
+      })
+      const data = picture('key', 1)
+      handle.emitVideo(data)
+      expect(video.sent.at(-1)).toEqual({ type: 'lane.data', data })
+
+      const next = await replace()
+      next.receive(rate)
+      handle.emitControl(cursor)
+      expect(next.sent.at(-1)?.type).toBe('lane.side')
+      next.receive(copy(4))
+      await replace()
+      send({ type: 'input.releaseAll', n: 3 })
+      expect(inputs()).toEqual([
+        { type: 'input', event: click },
+        { type: 'input', event: enter },
+      ])
+    } finally {
+      await service.dispose()
+    }
+  })
+
+  it('pairs a video opened first with only the first control stream to arrive', async () => {
+    const { service, attach, bridge } = await start()
+    try {
+      const port = createMemoryPortPair()
+      const deviceId = 'video-first'
+      service.connectRemotePort(
+        { deviceId, deviceName: 'Viewer', via: 'p2p', role: 'owner' },
+        port.host,
+      )
+      const { viewerId } = (await port.rpc('remoteDesktop.open', { mode: 'control' })) as {
+        viewerId: string
+      }
+      const handle = bridge.viewerHandles.get(viewerId)!
+      const video = await attach('rd/video', viewerId, deviceId)
+      video.receive(rate)
+      const control = await attach('rd/control', viewerId, deviceId)
+      control.receive({
+        type: 'lane.data',
+        data: encodeRemoteDesktopControlMessage({ type: 'input.releaseAll', n: 1 }),
+      })
+      video.receive(copy(2))
+      expect(handle.sentControls).toContainEqual({ type: 'input', event: enter })
+      handle.emitControl(cursor)
+      expect(video.sent.at(-1)?.type).toBe('lane.side')
+      control.close()
+      video.sent.length = 0
+      await attach('rd/control', viewerId, deviceId)
+      handle.emitControl(cursor)
+      expect(video.sent).toEqual([])
+    } finally {
+      await service.dispose()
+    }
+  })
+
+  it('returns rate control only once across fallback and video close', async () => {
+    const { service, video, handle } = await start()
+    try {
+      const fallback = { type: 'lane.rate' }
+      video.receive(fallback)
+      video.receive(rate)
+      video.receive(fallback)
+      video.receive(fallback)
+      video.close()
+      expect(handle.sentControls.filter((m) => m.type === 'video.rate')).toEqual([
+        { ...rate, type: 'video.rate' },
+        reset,
+      ])
+    } finally {
+      await service.dispose()
+    }
+  })
+
+  it('queues an early keyframe behind the ack and limits on a replacement video port', async () => {
+    const { service, handle, replace } = await start()
+    try {
+      handle.emitVideo(picture('key', 1))
+      const next = replace()
+      const key = picture('key', 2)
+      handle.emitVideo(key)
+      expect((await next).sent).toEqual([
+        ack,
+        { type: 'lane.limits', bitrateBps: 12_000_000, fps: 60 },
+        { type: 'lane.data', data: key },
+      ])
+    } finally {
+      await service.dispose()
+    }
+  })
+
+  it('sends limits after the ack and only accepts bounded rates from the current video port', async () => {
+    const { service, video, control, handle, replace, send } = await start()
+    try {
+      const config = picture('config', 1)
+      const key = picture('key', 2)
+      handle.emitVideo(config)
+      handle.emitVideo(key)
+      expect(video.sent).toEqual([
+        ack,
+        { type: 'lane.limits', bitrateBps: 12_000_000, fps: 60 },
+        { type: 'lane.data', data: config },
+        { type: 'lane.data', data: key },
+      ])
+      for (const [quality, bitrateBps, fps] of [
+        ['native', 24_000_000, 60],
+        ['crisp', 14_000_000, 60],
+        ['smooth', 2_500_000, 30],
+      ] as const) {
+        send({ type: 'session.setQuality', quality })
+        expect(video.sent.at(-1)).toEqual({ type: 'lane.limits', bitrateBps, fps })
+      }
+      handle.emitVideo(config)
+      handle.emitVideo(key)
+      handle.sentControls.length = 0
+      control.receive(rate)
+      send({ ...rate, type: 'video.rate' })
+      for (const bad of [
+        { fps: 31 },
+        { fps: -1 },
+        { fps: 0.5 },
+        { bitrateBps: 0 },
+        { bitrateBps: 2_500_001 },
+        { bitrateBps: 1.2 },
+        { fps: undefined },
+        { bitrateBps: undefined },
+      ])
+        video.receive({ ...rate, ...bad })
+      expect(handle.sentControls).toEqual([])
+      video.receive(rate)
+      video.receive({ type: 'lane.keyframe' })
+      handle.emitVideo(picture('key', 3))
+      expect(video.sent.slice(-2)).toEqual([
+        { type: 'lane.data', data: config },
+        { type: 'lane.data', data: picture('key', 3) },
+      ])
+      expect(handle.sentControls).toEqual([
+        { ...rate, type: 'video.rate' },
+        { type: 'video.requestKeyframe' },
+      ])
+      const next = await replace()
+      video.receive(rate)
+      video.receive({ type: 'lane.keyframe' })
+      video.close()
+      next.close()
+      expect(handle.sentControls.slice(2)).toEqual([reset, { type: 'video.pause', paused: false }])
+    } finally {
+      await service.dispose()
+    }
+  })
+
+  it('forwards every media delta until the video port reports a real backlog again', async () => {
+    const { service, video, handle } = await start()
+    try {
+      const high = {
+        type: 'lane.backpressure',
+        bufferedBytes: REMOTE_DESKTOP_SCTP_MAX_BUFFERED_BYTES,
+      }
+      video.receive(high)
+      video.receive(rate)
+      // The first delta can already be in the same read as the switching key,
+      // before the background process can report that the reliable backlog no longer matters.
+      handle.emitVideo(Buffer.concat([picture('key', 1), picture('delta', 2)]))
+      video.receive({ ...high, bufferedBytes: 0 })
+      for (let seq = 3; seq <= 20; seq++) handle.emitVideo(picture('delta', seq))
+      video.receive({ type: 'lane.rate' })
+      video.receive(high)
+      handle.emitVideo(picture('key', 21))
+      handle.emitVideo(picture('delta', 22))
+      const data = video.sent.flatMap((m) => (m.type === 'lane.data' ? [m.data] : []))
+      expect(Buffer.concat(data)).toEqual(
+        Buffer.concat(
+          Array.from({ length: 21 }, (_, i) =>
+            picture(i === 0 || i === 20 ? 'key' : 'delta', i + 1),
+          ),
+        ),
+      )
+      expect(handle.sentControls.slice(-2)).toEqual([reset, { type: 'video.requestKeyframe' }])
+    } finally {
+      await service.dispose()
+    }
+  })
+
+  it.each(['port', 'lane.close', 'lane.end', 'owner', 'control'])(
+    'returns rate control exactly once on %s',
+    async (why) => {
+      const { service, video, control, handle } = await start(true, true, 'direct')
+      try {
+        expect(video.sent[1]).toEqual({ type: 'lane.limits', bitrateBps: 20_000_000, fps: 60 })
+        video.receive(rate)
+        if (why === 'owner') await service.disconnectAll()
+        else if (why === 'port') video.close()
+        else if (why === 'control') control.close()
+        else video.receive({ type: why })
+        video.close()
+        expect(handle.sentControls.filter((m) => m.type === 'video.rate')).toEqual([
+          { ...rate, type: 'video.rate' },
+          reset,
+        ])
+      } finally {
+        await service.dispose()
+      }
+    },
+  )
+})
+
+describe('input and cursor copies across the desktop bridge', () => {
+  const key = { type: 'input', event: { kind: 'key', action: 'press', code: 'Enter' } } as const
+  const pressA = { type: 'input', event: { kind: 'key', code: 'KeyA', action: 'down' } } as const
+  const pasteText = {
+    type: 'clipboard',
+    id: 1,
+    part: 0,
+    parts: 1,
+    text: 'paste',
+    paste: true,
+  } as const
+  const down = {
+    type: 'input',
+    event: { kind: 'mouseButton', action: 'down', button: 'left' },
+  } as const
+  const up = { type: 'input', event: { ...down.event, action: 'up' } } as const
+  const cursor = { type: 'cursor.state', x: 0.1, y: 0.2, visible: true, shape: 'arrow' } as const
+  const encode = encodeRemoteDesktopControlMessage
+
+  async function setup(
+    mode: 'control' | 'view' = 'control',
+    rpc = false,
+    platform: NodeJS.Platform = 'win32',
+  ) {
+    const bridge = new MockPluginBridge()
+    bridge.state.version = '1.2.0' // Supports input.releaseAll.
+    bridge.state.capabilities = ['video.rate', 'cursor.image']
+    const paste = Promise.withResolvers<void>()
+    const writing = Promise.withResolvers<void>()
+    const wakeDisplay = vi.fn(async () => true)
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform,
+      wakeDisplay,
+      wakeRetryDelaysMs: [0],
+      program: '/mock/bin',
+      bridge,
+      getSettings: () => ({
+        ...DEFAULT_REMOTE_DESKTOP_SETTINGS,
+        enabled: true,
+        shareClipboard: true,
+        autoLockOnDisconnect: false,
+      }),
+      clipboard: {
+        read: async () => ({ kind: 'none' }),
+        write: () => {
+          writing.resolve()
+          return paste.promise
+        },
+      },
+    })
+    const caller = { deviceId: 'paired', deviceName: 'Viewer', via: 'p2p', role: 'owner' } as const
+    const params = { mode, clipboard: true, cursorImages: true }
+    let id = 'rd_copies'
+    if (rpc) {
+      const port = createMemoryPortPair()
+      service.connectRemotePort(caller, port.host)
+      const result = await port.rpc('remoteDesktop.open', params)
+      id = (result as { viewerId: string }).viewerId
+    }
+    const { timer, advance } = clock()
+    const connection = { peers: path(timer).peers, stun: [] }
+    const router = new DataLaneRouter()
+    let copies = 0
+    const off = bridgeRemoteDesktopDataLane(
+      router,
+      async ({ channel, meta }) => {
+        const { client, host } = createMemoryPortPair()
+        return {
+          ...client,
+          onMessage(listener) {
+            client.onMessage(listener)
+            service.connectDataLanePort(caller, channel, meta, host)
+          },
+          send(message) {
+            if (channel === 'rd/video' && message.type === 'lane.side') copies++
+            client.send(message)
+          },
+        }
+      },
+      () => {},
+      undefined,
+      () => connection,
+    )
+    const control = signals()
+    const video = signals()
+    let media = signals()
+    const lane: ViewerLane = {
+      routeKind: 'p2p',
+      closed: false,
+      welcome: { features: ['remote-desktop-media'] },
+      answers: async () => true,
+      async openStream(target, meta) {
+        if (target.kind !== 'plugin') throw new Error('Unexpected target')
+        const pair =
+          target.channel === MEDIA_CHANNEL
+            ? media
+            : target.channel === 'rd/control'
+              ? control
+              : video
+        await router.dispatch({
+          streamId: 1,
+          initWindow: 262_144,
+          device: { id: caller.deviceId, name: caller.deviceName, kind: 'desktop' } as PairedDevice,
+          via: 'direct',
+          acceptVia: 'p2p',
+          target,
+          meta,
+          accept: () => pair.host as unknown as MuxStream,
+          reject: (error) => {
+            throw new Error(error?.message)
+          },
+        })
+        return pair.viewer as unknown as MuxStream
+      },
+    }
+    const shown: RemoteDesktopHostToViewerControl[] = []
+    const viewer = new HostViewer(
+      id,
+      lane,
+      {
+        control: (m) => shown.push(m),
+        warn: (message) => {
+          throw new Error(message)
+        },
+        packet() {},
+        closed() {},
+      },
+      connection,
+    )
+    onTestFinished(async () => {
+      paste.resolve()
+      viewer.close()
+      off()
+      await service.dispose()
+    })
+
+    let stalled = true
+    const pending: (() => void)[] = []
+    const outbound: Uint8Array[] = []
+    const inbound: Uint8Array[] = []
+    function write(to: typeof control.host, log: Uint8Array[], data: Uint8Array) {
+      log.push(data)
+      if (!stalled) {
+        to.push(data)
+        return Promise.resolve()
+      }
+      return new Promise<void>((resolve) =>
+        pending.push(() => {
+          to.push(data)
+          resolve()
+        }),
+      )
+    }
+    control.viewer.write = (data) => write(control.host, outbound, data)
+    control.host.write = (data) => write(control.viewer, inbound, data)
+    function resume() {
+      stalled = false
+      for (const deliver of pending.splice(0)) deliver()
+    }
+    await viewer.openControl(params, viewer.signal)
+    await viewer.openVideo(viewer.signal)
+    resume()
+    const capture = bridge.viewerHandles.get(id)!
+    inbound.length = 0
+    shown.length = 0
+
+    async function connect() {
+      const network = path(timer)
+      network.link.loss = 0
+      connection.peers = network.peers
+      media = signals()
+      const from = capture.sentControls.length
+      const back = viewer.openMedia(() => {})
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      expect(network.tracks).toHaveLength(2)
+      advance(115)
+      expect(capture.sentControls.slice(from)).toContainEqual(
+        expect.objectContaining({ type: 'video.rate', bitrateBps: expect.any(Number) }),
+      )
+      return async () => {
+        await media.host.cancel()
+        expect(await back).toBe('closed')
+      }
+    }
+    return {
+      viewer,
+      service,
+      bridge,
+      capture,
+      control,
+      connect,
+      inbound,
+      outbound,
+      shown,
+      resume,
+      paste,
+      writing,
+      wakeDisplay,
+      stall: () => {
+        stalled = true
+      },
+      deliver: () => advance(115),
+      copies: () => copies,
+      inputs: () => capture.sentControls.filter((m) => m.type === 'input'),
+    }
+  }
+
+  it('keeps both control directions byte-identical until the first media open', async () => {
+    const s = await setup()
+    const messages = [
+      { type: 'input', event: { kind: 'mouseMove', x: 0.3, y: 0.7 } },
+      down,
+      up,
+      key,
+      { type: 'input', event: { kind: 'wheel', deltaX: 1, deltaY: 2 } },
+      { type: 'input', event: { kind: 'text', text: 'abc' } },
+      { type: 'input.releaseAll' },
+      { type: 'video.ack', seq: 12 },
+    ] as const
+    for (const m of messages) s.viewer.write(m)
+    s.capture.emitControl(cursor)
+    expect(s.outbound).toEqual(messages.map((m) => encode(m)))
+    expect(s.inbound).toEqual([encode(cursor)])
+    expect(s.shown).toEqual([cursor])
+    await s.connect()
+    s.viewer.write(key)
+    expect(s.outbound.at(-1)).toEqual(encode({ ...key, n: 1 }))
+  })
+
+  it('delivers a stalled click once, including after the reliable writes catch up', async () => {
+    const s = await setup()
+    await s.connect()
+    s.viewer.write({ type: 'input.releaseAll' })
+    s.stall()
+    s.viewer.write(down)
+    s.viewer.write(up)
+    s.deliver()
+    expect(s.inputs()).toEqual([down, up])
+    s.resume()
+    expect(s.inputs()).toEqual([down, up])
+  })
+
+  it('rejects copies in view mode and in flight when another viewer takes over', async () => {
+    const s = await setup('view')
+    await s.connect()
+    s.viewer.write({ type: 'input.releaseAll' })
+    s.stall()
+    s.viewer.write(key)
+    s.deliver()
+    expect(s.copies()).toBeGreaterThan(0)
+    expect(s.inputs()).toEqual([])
+    s.resume()
+    s.viewer.write({ type: 'session.takeOver' })
+    expect(s.shown.at(-1)).toMatchObject({ type: 'mode.changed', mode: 'control' })
+    s.stall()
+    s.viewer.write(down)
+    const before = s.copies()
+    const other = createMemoryPortPair()
+    s.service.connectLocalPort(other.host)
+    await other.rpc('remoteDesktop.open', { mode: 'control', takeOver: true })
+    s.deliver()
+    expect(s.copies()).toBeGreaterThan(before)
+    s.resume()
+    expect(s.inputs()).toEqual([])
+  })
+
+  it.each(['read-only', 'disconnect', 'takeover', 'releaseAll'])(
+    'rechecks queued Enter at the plugin write after %s but always sends key up',
+    async (action) => {
+      const s = await setup('view')
+      await s.connect()
+      const other = createMemoryPortPair()
+      s.service.connectLocalPort(other.host)
+      const { viewerId } = (await other.rpc('remoteDesktop.open', { mode: 'control' })) as {
+        viewerId: string
+      }
+      const held = Promise.withResolvers<void>()
+      const write = vi
+        .spyOn(s.bridge.viewerHandles.get(viewerId)!, 'sendControl')
+        .mockReturnValueOnce(held.promise)
+      const press = { ...key, event: { ...key.event, action: 'down' } } as const
+      const release = { ...key, event: { ...key.event, action: 'up' } } as const
+      let done: Promise<unknown> | undefined
+      try {
+        s.viewer.write({ type: 'session.takeOver' })
+        expect(write).toHaveBeenCalledWith({ type: 'session.setMode', mode: 'view' })
+        const copied = action === 'read-only' || action === 'disconnect'
+        if (copied) s.stall()
+        s.viewer.write(press)
+        s.viewer.write(release)
+        if (copied) {
+          s.deliver()
+          expect(s.copies()).toBeGreaterThan(0)
+        }
+        expect(s.inputs()).toEqual([])
+        if (action === 'read-only') done = s.service.demoteActiveControllerToReadOnly()
+        else if (action === 'disconnect') done = s.service.disconnectByOwner()
+        else if (action === 'takeover') done = other.rpc('remoteDesktop.takeOver', { viewerId })
+        else s.viewer.write({ type: 'input.releaseAll' })
+      } finally {
+        held.resolve()
+      }
+      await done
+      await vi.waitFor(() => expect(s.inputs()).toContainEqual(release))
+      expect(s.inputs()).toEqual(action === 'releaseAll' ? [press, release] : [release])
+    },
+  )
+
+  it('keeps a copied Enter behind an unfinished clipboard paste', async () => {
+    const s = await setup()
+    await s.connect()
+    s.viewer.write(pasteText)
+    await s.writing.promise
+    s.stall()
+    s.viewer.write(key)
+    s.deliver()
+    expect(s.inputs()).toEqual([])
+    s.paste.resolve()
+    await vi.waitFor(() =>
+      expect(s.inputs()).toEqual([
+        {
+          type: 'input',
+          event: { kind: 'key', code: 'KeyV', action: 'press', modifiers: ['ctrl'] },
+        },
+        key,
+      ]),
+    )
+    s.resume()
+    expect(s.inputs()).toHaveLength(2)
+  })
+
+  it.each(['reliable', 'copied'])(
+    'keeps a %s key and releaseAll in order behind an unfinished paste',
+    async (route) => {
+      const s = await setup()
+      if (route === 'copied') await s.connect()
+      s.viewer.write(pasteText)
+      await s.writing.promise
+      const from = s.capture.sentControls.length
+      const writes = () => s.capture.sentControls.slice(from).filter((m) => m.type !== 'video.rate')
+      if (route === 'copied') s.stall()
+      s.viewer.write(pressA)
+      if (route === 'copied') {
+        s.deliver()
+        expect(s.copies()).toBeGreaterThan(0)
+        s.resume()
+      }
+      s.viewer.write({ type: 'input.releaseAll' })
+      expect(await s.viewer.readUp(1000)).toBe(true)
+      expect(writes()).toEqual([])
+      s.paste.resolve()
+      await vi.waitFor(() =>
+        expect(writes()).toEqual([
+          {
+            type: 'input',
+            event: { kind: 'key', code: 'KeyV', action: 'press', modifiers: ['ctrl'] },
+          },
+          pressA,
+          { type: 'input.releaseAll' },
+        ]),
+      )
+    },
+  )
+
+  it('applies display, pause and mode changes during an unfinished paste', async () => {
+    const s = await setup()
+    s.viewer.write(pasteText)
+    await s.writing.promise
+    const from = s.capture.sentControls.length
+    const changes = [
+      { type: 'session.selectDisplay', displayIndex: 1 },
+      { type: 'video.pause', paused: true },
+      { type: 'session.setMode', mode: 'view' },
+    ] as const
+    for (const message of changes) s.viewer.write(message)
+    expect(await s.viewer.readUp(1000)).toBe(true)
+    expect(s.capture.sentControls.slice(from)).toEqual(changes)
+  })
+
+  it('honors the owner setting read-only after a second viewer takes over during a paste', async () => {
+    const s = await setup()
+    const { client, host } = createMemoryPortPair()
+    const viewerId = 'rd_other'
+    const ready = Promise.withResolvers<void>()
+    client.onMessage((raw) => {
+      const msg = raw as RemoteDesktopLanePortMessage
+      if (msg.type === 'lane.ack') {
+        if (msg.ok) ready.resolve()
+        else ready.reject(new Error(msg.error.message))
+      }
+    })
+    s.service.connectDataLanePort(
+      { deviceId: 'other', deviceName: 'Other', via: 'p2p', role: 'owner' },
+      'rd/control',
+      { viewerId, mode: 'view' },
+      host,
+    )
+    await ready.promise
+    s.viewer.write(pasteText)
+    await s.writing.promise
+    client.send({ type: 'lane.data', data: encode({ type: 'session.takeOver' }) })
+    const controller = s.service.getStatus().activeController
+    await s.service.demoteActiveControllerToReadOnly()
+    s.paste.resolve()
+    await s.service['clipboardWork']
+    client.send({ type: 'lane.data', data: encode(key) })
+    const other = s.bridge.viewerHandles.get(viewerId)!
+    expect.soft(s.service.getStatus().activeController).toBeNull()
+    expect.soft(other.sentControls).not.toContainEqual(key)
+    expect(controller?.viewerId).toBe(viewerId)
+  })
+
+  it('never probes or wakes a disconnected Mac when an unfinished paste ends', async () => {
+    const s = await setup('control', false, 'darwin')
+    s.viewer.write(pasteText)
+    await s.writing.promise
+    s.viewer.write({ type: 'video.pause', paused: true })
+    s.viewer.write({ type: 'video.pause', paused: false })
+    await s.service.disconnectByOwner()
+    const probe = vi
+      .spyOn(s.bridge, 'probe')
+      .mockResolvedValueOnce({ ...s.bridge.state, displays: [] })
+    s.paste.resolve()
+    await s.service['clipboardWork']
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect.soft(probe).not.toHaveBeenCalled()
+    expect(s.wakeDisplay).not.toHaveBeenCalled()
+  })
+
+  it('writes A, paste and Enter in order while waiting for the Mac display to wake', async () => {
+    const s = await setup('control', false, 'darwin')
+    const wake = Promise.withResolvers<boolean>()
+    vi.spyOn(s.bridge, 'probe').mockResolvedValueOnce({ ...s.bridge.state, displays: [] })
+    s.wakeDisplay.mockReturnValueOnce(wake.promise)
+    try {
+      s.viewer.write({ type: 'video.pause', paused: true })
+      s.viewer.write({ type: 'video.pause', paused: false })
+      await vi.waitFor(() => expect(s.wakeDisplay).toHaveBeenCalledOnce())
+      s.viewer.write(pressA)
+      s.viewer.write(pasteText)
+      s.viewer.write(key)
+      await s.writing.promise
+      s.paste.resolve()
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      expect.soft(s.inputs()).toEqual([])
+    } finally {
+      wake.resolve(true)
+    }
+    await vi.waitFor(() => expect(s.inputs()).toHaveLength(3))
+    expect(s.inputs()).toEqual([
+      pressA,
+      { type: 'input', event: { kind: 'key', code: 'KeyV', action: 'press', modifiers: ['meta'] } },
+      key,
+    ])
+  })
+
+  it('ignores late copies after control ends while the RPC viewer and video survive', async () => {
+    const s = await setup('control', true)
+    await s.connect()
+    s.viewer.write({ type: 'input.releaseAll' })
+    s.stall()
+    s.viewer.write(key)
+    s.control.host.finish()
+    s.deliver()
+    expect(s.copies()).toBeGreaterThan(0)
+    expect(s.capture.closeCalls).toBe(0)
+    expect(s.inputs()).toEqual([])
+  })
+
+  it('keeps input order and the latest cursor across media fallback and reopening', async () => {
+    const s = await setup()
+    const back = await s.connect()
+    s.viewer.write({ type: 'input.releaseAll' })
+    s.stall()
+    s.viewer.write(down)
+    s.capture.emitControl(cursor)
+    s.deliver()
+    expect(s.inputs()).toEqual([down])
+    expect(s.shown).toEqual([cursor])
+    await back()
+    s.viewer.write(key)
+    s.capture.emitControl({ ...cursor, x: 0.5 })
+    await s.connect()
+    s.viewer.write(up)
+    const latest = { ...cursor, x: 0.9 }
+    s.capture.emitControl(latest)
+    s.deliver()
+    expect(s.inputs()).toEqual([down])
+    expect(s.shown).toEqual([cursor, latest])
+    s.resume()
+    expect(s.inputs()).toEqual([down, key, up])
+    expect(s.shown).toEqual([cursor, latest])
+  })
+
+  it('shows cursor copies immediately but waits for the reliable image before using it', async () => {
+    const s = await setup()
+    await s.connect()
+    s.stall()
+    s.capture.emitControl(cursor)
+    s.deliver()
+    expect(s.shown).toEqual([cursor])
+    const image = {
+      type: 'cursor.image' as const,
+      id: '0123456789abcdef',
+      width: 4,
+      height: 4,
+      hotX: 1,
+      hotY: 2,
+      png: 'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAADUlEQVR4nGNgGAUgAAABCAABgukLHQAAAABJRU5ErkJggg==',
+    }
+    const custom = { ...cursor, x: 0.4, shape: 'ibeam' as const, image: image.id }
+    s.capture.emitControl(image)
+    s.capture.emitControl(custom)
+    s.deliver()
+    expect(s.shown).toEqual([cursor])
+    s.resume()
+    expect(s.shown).toEqual([cursor, image, custom])
+    s.stall()
+    const next = { ...custom, x: 0.8 }
+    s.capture.emitControl(next)
+    s.deliver()
+    expect(s.shown).toEqual([cursor, image, custom, next])
+    s.resume()
+    expect(s.shown).toHaveLength(4)
   })
 })

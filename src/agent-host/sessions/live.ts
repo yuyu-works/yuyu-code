@@ -890,6 +890,8 @@ export interface ProjectAsk {
 
 /** 单条 Bot 目标授权卡片的活跃等待者，按 `(sessionId, entryId)` 隔离以避免跨会话冲突并统一管理超时句柄。 */
 export interface BotTargetWait {
+  applying?: 'checking' | 'committing'
+  reviewingProject?: boolean
   readonly sessionId: string
   readonly entryId: string
   readonly botId: string

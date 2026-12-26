@@ -1287,6 +1287,7 @@ describe('pre-takeover reply fork worktree handling (#7214)', () => {
     await expect(forking).rejects.toThrow()
     await vi.waitFor(() => {
       expect(h.removeCalls.some((wt) => wt.path === createdForkWtPath)).toBe(true)
+      expect(h.sessions.summary(h.source.id).status).toBe('ready')
     })
   })
 })
