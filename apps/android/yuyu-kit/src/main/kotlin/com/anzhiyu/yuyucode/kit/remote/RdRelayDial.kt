@@ -4,6 +4,7 @@ import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.core.jsonObj
 import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryConstants
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinarySession
 import com.anzhiyu.yuyucode.kit.remote.DataLaneAttempts.Relay as RelayResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -34,8 +35,36 @@ class RdRelayRequest(
     val consentTimeoutMs: Long = RD_APPROVAL_TIMEOUT_MS,
     val lost: (HostRpcException) -> Unit,
 ) {
+    internal var lastWay: RdWay? = null
+    internal var nowMs: () -> Long = { System.nanoTime() / 1_000_000 }
+    internal var accept: suspend (ClientDataLane) -> Boolean = { true }
+
     init {
         require(purpose == null || purpose == COMPUTER_LIVE_FEATURE)
+    }
+}
+
+/** A node can be tried more than once, but a yes applies only to that exact grant. */
+internal class RdNodeAttempt(
+    private val request: RdRelayRequest,
+    private val dial: RdViewerDial<ClientDataLane>,
+) {
+    var viewerId = request.viewerId
+    var broken = false
+    @Volatile var taken = false
+    private var agreed: RdRelayGrant? = null
+
+    fun begin(again: Boolean) {
+        if (again) viewerId = RemoteDesktopBinarySession.generateViewerId()
+        broken = false
+    }
+
+    suspend fun approve(grant: RdRelayGrant, valid: () -> Boolean, ask: suspend () -> Boolean): Boolean {
+        if (agreed?.sameRoute(grant) == true) return true
+        return dial.ask {
+            check(valid())
+            ask().also { if (it && valid()) agreed = grant }
+        }
     }
 }
 
@@ -208,6 +237,7 @@ internal suspend fun dialRdRelay(
     timeoutMs: Long,
     onStage: ((ClientDataLane.DialStage) -> Unit)?,
     onEnded: (() -> Unit)?,
+    node: RdNodeAttempt? = null,
 ): ClientDataLane? {
     val session = ctx.rdSession ?: return null
     val relay = ctx.host.relay ?: return null
@@ -226,7 +256,7 @@ internal suspend fun dialRdRelay(
     if (ctx.host.wasRemoved || !Relay.isHostId(relay.id) ||
         !request.viewerId.matches(Regex("[A-Za-z0-9_-]{1,128}"))
     ) return null
-    fun current() = request.purpose != COMPUTER_LIVE_FEATURE || via.computerLiveCurrent(ctx)
+    fun current() = if (request.purpose == COMPUTER_LIVE_FEATURE) via.computerLiveCurrent(ctx) else via.rdCurrent(ctx)
     fun allowed() = current() && access.allowed() && access.isSignedIn() &&
         catalog.rdAccountCurrent(account) && catalog.allowsRdRelay(ctx.host.id, relay)
     if (!current()) return unavailable("host_offline")
@@ -254,14 +284,14 @@ internal suspend fun dialRdRelay(
     if (via.dataLaneContext().rdSession !== session) return null
     if (!ctx.supportsDataLane || RD_RELAY_FEATURE !in ctx.hostFeatures) throw failure(RelayResult.UNSUPPORTED)
 
-    val binding = RdRelayBinding(offered.id, offered.generation, request.viewerId, request.purpose)
+    val binding = RdRelayBinding(offered.id, offered.generation, node?.viewerId ?: request.viewerId, request.purpose)
     val grant = AtomicReference(offered)
     val active = AtomicReference<ClientDataLane?>()
     val lifetime = SupervisorJob()
     val scope = CoroutineScope(lifetime + Dispatchers.Default)
     val reported = AtomicBoolean(false)
     fun lost(reason: RelayResult) {
-        if (reported.compareAndSet(false, true)) runCatching { request.lost(failure(reason)) }
+        if (node?.taken != false && reported.compareAndSet(false, true)) runCatching { request.lost(failure(reason)) }
     }
     fun release() {
         lifetime.cancel()
@@ -291,8 +321,10 @@ internal suspend fun dialRdRelay(
             }
             if (!allowed() || !catalog.isRdGrantCurrent(offered)) return@coroutineScope null
             via.openRdRelay(binding, session)
-            val accepted = withTimeoutOrNull(request.consentTimeoutMs) { request.consent(name) }
+            suspend fun ask() = withTimeoutOrNull(request.consentTimeoutMs) { request.consent(name) }
                 ?: throw failure(RelayResult.APPROVAL_TIMEOUT)
+            fun valid() = allowed() && offered.validForDial() && catalog.isRdGrantCurrent(offered)
+            val accepted = node?.approve(offered, ::valid, ::ask) ?: ask()
             if (!accepted) throw failure(RelayResult.DECLINED)
             coroutineContext.ensureActive()
             if (!current()) return@coroutineScope unavailable("host_offline")
@@ -301,7 +333,10 @@ internal suspend fun dialRdRelay(
             when (val reply = via.prepareRdRelay(binding, session, ::revoked)) {
                 null -> Unit
                 "unavailable" -> return@coroutineScope null
-                else -> throw failure(rdPreparedRefusal(reply))
+                else -> {
+                    node?.broken = reply == "failed"
+                    throw failure(rdPreparedRefusal(reply))
+                }
             }
             // The notice and paired preparation can outlive the original catalog.
             val fresh = withTimeoutOrNull(15_000L) { catalog.rdGrant(offered) } ?: return@coroutineScope null
@@ -332,6 +367,7 @@ internal suspend fun dialRdRelay(
                 client = ctx.client,
                 routeKind = DataLaneRouteKind.RD_RELAY,
                 p2pFeature = false,
+                welcomeTimeoutMs = if (node != null) 8000L else DataLaneConstants.WELCOME_TIMEOUT_MS,
                 onEnded = {
                     release()
                     onEnded?.invoke()
@@ -352,6 +388,8 @@ internal suspend fun dialRdRelay(
         if (error.isOfficialRelayRestricted || error.reason == "update_host") throw error
         throw failure(if (error.code == "forbidden") RelayResult.FORBIDDEN else RelayResult.NODE_FAILED)
     } catch (error: Exception) {
+        val code = (error as? RelaySocketClosedException)?.code
+        node?.broken = code == null || code !in 4400..4499
         throw failure(rdRelayFailure(error))
     } finally {
         if (!handedOff) {

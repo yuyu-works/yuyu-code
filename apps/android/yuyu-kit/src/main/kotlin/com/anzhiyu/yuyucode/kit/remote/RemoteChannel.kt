@@ -186,6 +186,8 @@ class RemoteChannel private constructor(
         val isConnected: Boolean,
         val rdSession: Any? = null,
         internal val windowGeneration: Int? = null,
+        internal val rdNetwork: Long = 0,
+        internal val punchFailed: Boolean = false,
     ) {
         val supportsDataLane: Boolean
             get() = DATA_LANE_FEATURE in hostFeatures
@@ -572,6 +574,8 @@ class RemoteChannel private constructor(
     // WebRTC P2P signaling & connection state (guarded by `lock`; teardown always happens outside `lock`).
     private val p2pOffers = HashMap<String, PeerOffer>()
     private var activePeer: PeerOffer? = null
+    private var rdNetwork = 0L
+    private var rdPunchFailed = false
     private val p2pBackoff = P2pBackoff()
 
     /** 连接已知主机的构造函数（静态客户端信息快照）。 */
@@ -1046,6 +1050,8 @@ class RemoteChannel private constructor(
                 if (isGivenUpLocked()) leftAtMs = now
                 awaySinceMs = null
                 failures = 0
+                rdNetwork++
+                rdPunchFailed = false
                 p2pBackoff.reset()
                 val current = session
                 if (current != null) {
@@ -1134,6 +1140,8 @@ class RemoteChannel private constructor(
             leftAtMs = nowMonotonicMs()
             times.clearFailures()
             clearRegionCooldownsBeforeAttempt = true
+            rdNetwork++
+            rdPunchFailed = false
             p2pBackoff.reset()
             val kept = listOfNotNull(aside, standby)
             val current = session
@@ -5500,6 +5508,17 @@ class RemoteChannel private constructor(
         }
     }
 
+    internal fun rdCurrent(ctx: DataLaneContext): Boolean = synchronized(lock) {
+        !stopped && !ended && ctx.rdSession != null && session?.rdSession === ctx.rdSession &&
+            !_host.wasRemoved && clientProvider().account == ctx.client.account
+    }
+
+    internal fun rdPunchResult(ctx: DataLaneContext, failed: Boolean) {
+        synchronized(lock) {
+            if (rdNetwork == ctx.rdNetwork && rdCurrent(ctx)) rdPunchFailed = failed
+        }
+    }
+
     /** Returns a snapshot of connection parameters for dialing an independent `role: "data"` lane. */
     suspend fun dataLaneContext(): DataLaneContext {
         val mainOrigin = relay?.main ?: Relay.MAIN
@@ -5532,6 +5551,8 @@ class RemoteChannel private constructor(
                 isConnected = !stopped && !ended && session != null,
                 rdSession = session?.rdSession,
                 windowGeneration = _computerLiveConnection.value,
+                rdNetwork = rdNetwork,
+                punchFailed = rdPunchFailed,
             )
         }
     }
@@ -5596,7 +5617,8 @@ class RemoteChannel private constructor(
                 outbound.trySend(msg)
             }.also { p2pOffers[it.id] = it }
         }
-        val forwarder = scope.launch {
+        // Drain the final p2p.close even when a different desktop path won.
+        scope.launch {
             for (msg in outbound) {
                 sendP2pMessage(msg, expectedConnection = currentConn)
             }
@@ -5609,7 +5631,6 @@ class RemoteChannel private constructor(
             } catch (e: CancellationException) {
                 transport.close()
                 offer.close()
-                forwarder.cancel()
                 throw e
             }
             val replaced = synchronized(lock) {
@@ -5623,7 +5644,6 @@ class RemoteChannel private constructor(
             return transport
         } catch (e: CancellationException) {
             offer.close()
-            forwarder.cancel()
             throw e
         } catch (e: Throwable) {
             val punchError = (e as? P2pPunchException)

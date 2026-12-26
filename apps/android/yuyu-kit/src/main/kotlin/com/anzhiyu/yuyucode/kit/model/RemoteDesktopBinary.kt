@@ -917,8 +917,10 @@ sealed class RemoteDesktopBinaryInbound {
  * [ClientDataLane], using direct, P2P, self-hosted or viewer-bound dedicated transport.
  */
 class RemoteDesktopBinarySession private constructor(
-    val viewerId: String,
+    viewerId: String,
 ) {
+    @Volatile var viewerId: String = viewerId
+        private set
     private val lock = Any()
     private var _closed: Boolean = false
     private var receivedServerClose: Boolean = false
@@ -1070,6 +1072,7 @@ class RemoteDesktopBinarySession private constructor(
             return
         }
 
+        viewerId = dialedLane.rdViewerId ?: generateViewerId()
         runAttached(dialedLane, params, ownsLane = true, dialedForViewer = true)
     }
 
