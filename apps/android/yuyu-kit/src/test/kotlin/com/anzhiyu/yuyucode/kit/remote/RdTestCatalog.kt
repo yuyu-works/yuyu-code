@@ -60,6 +60,7 @@ internal class RdTestCatalog(
     var official = JsonArray(emptyList())
     @Volatile
     var beforeReply: suspend () -> Unit = {}
+    var onPing: suspend (AccountHttpRequest) -> Unit = {}
     var exchangeFailure: (() -> AccountHttpResponse)? = null
     val exchanges = AtomicInteger()
     val requests = CopyOnWriteArrayList<AccountHttpRequest>()
@@ -151,6 +152,10 @@ internal class RdTestCatalog(
                     val answer = AccountHttpResponse(status, response().toString().toByteArray(), mapOf("ETag" to tag))
                     beforeReply()
                     answer
+                }
+                ordinary + Relay.PING_PATH -> {
+                    onPing(request)
+                    AccountHttpResponse(204, byteArrayOf())
                 }
                 else -> AccountHttpResponse(404, byteArrayOf())
             }

@@ -4,6 +4,7 @@ import com.anzhiyu.yuyucode.kit.core.int
 import com.anzhiyu.yuyucode.kit.core.jsonObj
 import com.anzhiyu.yuyucode.kit.core.obj
 import com.anzhiyu.yuyucode.kit.core.str
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -28,6 +29,7 @@ import org.junit.jupiter.api.Test
 import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.CoroutineContext
 import kotlin.random.Random
 
 /**
@@ -847,6 +849,54 @@ class PathMovesTest {
     }
 
     @Test
+    fun `an immediate drop counts the join first even when its report runs late`() {
+        val nodes = YuyuNodesTest()
+        nodes.withProNodes { catalog, _ ->
+            val main = Line(catalog.main, 300)
+            val premium = Line(catalog.ordinary, 40)
+            val ordinary = Line(catalog.secondOrdinary, 200)
+            relays = listOf(main, premium, ordinary)
+            val relay = HostRelay(id = relayId, urls = listOf(main.name))
+            val hostId = peer.testHost(hostKey, emptyList(), relay).id
+            nodes.tellDistances(catalog, hostId)
+            val service = catalog.service
+            repeat(7) { service.dialed(premium.name, RelayAttempt.JOINED) }
+            repeat(2) { service.failed(premium.name) }
+            service.clearTransientCooldowns()
+            onTestClock {
+                val testScope = this
+                val clock = StandardTestDispatcher(testScheduler)
+                var holdReport = false
+                var released = false
+                val dispatcher = object : CoroutineDispatcher() {
+                    override fun dispatch(context: CoroutineContext, block: Runnable) {
+                        if (!holdReport) return clock.dispatch(context, block)
+                        holdReport = false
+                        testScope.launch {
+                            delay(1_000)
+                            released = true
+                            clock.dispatch(context, block)
+                        }
+                    }
+                }
+                connect(
+                    by = premium, relay = relay, dispatcher = dispatcher,
+                    onJoined = { if (it == premium) holdReport = true },
+                    access = RemoteChannel.RelayAccess(main = main.name, token = { service.token(it) }, regions = service),
+                )
+                premium.end.close()
+                runCurrent()
+                delay(1_001)
+                assertTrue(released)
+                assertTrue(service.isCoolingDown(premium.name))
+                service.clearTransientCooldowns()
+                // The eighth join makes this three failures among eleven outcomes.
+                assertTrue(checkNotNull(service.ranked(hostId)).any { it.origin == premium.name })
+            }
+        }
+    }
+
+    @Test
     fun `only an unexpected drop before ten stable minutes rests the session relay`() {
         val nodes = YuyuNodesTest()
         for (stable in listOf(false, true)) nodes.withProNodes { catalog, _ ->
@@ -1101,6 +1151,8 @@ class PathMovesTest {
         relay: HostRelay = HostRelay(id = relayId, urls = listOf(there.name, here.name)),
         access: RemoteChannel.RelayAccess = RemoteChannel.RelayAccess(token = { "token" }),
         staggerMs: Long = 60_000,
+        dispatcher: CoroutineDispatcher = StandardTestDispatcher(testScheduler),
+        onJoined: (Line) -> Unit = {},
     ) {
         for (line in relays) line.dials = 0
         channel = RemoteChannel(
@@ -1115,7 +1167,10 @@ class PathMovesTest {
                     object : RelaySocket by socket {
                         override suspend fun receive(): RelaySocketMessage {
                             val message = socket.receive()
-                            if (message is RelaySocketMessage.Text && Relay.isJoined(message.text)) delay(line.joinMs)
+                            if (message is RelaySocketMessage.Text && Relay.isJoined(message.text)) {
+                                delay(line.joinMs)
+                                onJoined(line)
+                            }
                             val isNotice = (message as? RelaySocketMessage.Data)?.data?.isEmpty() == true
                             return if (isNotice) RelaySocketMessage.Text("""{"type":"drain"}""") else message
                         }
@@ -1123,7 +1178,7 @@ class PathMovesTest {
                 },
             ),
             nowMonotonicMs = { testScheduler.currentTime },
-            dispatcher = StandardTestDispatcher(testScheduler),
+            dispatcher = dispatcher,
             connect = { serve(lan, relay, addresses.toList()) },
         )
         channel.start()

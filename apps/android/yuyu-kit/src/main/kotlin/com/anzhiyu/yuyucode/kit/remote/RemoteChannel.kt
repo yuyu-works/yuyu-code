@@ -2064,17 +2064,17 @@ class RemoteChannel private constructor(
      * device left meanwhile. The region service counts an official relay's dials for the day, and
      * its failures with them.
      */
-    private fun relayDialed(origin: String, attempt: RelayAttempt, isOfficial: Boolean, dialedMs: Long) {
+    private fun relayDialed(origin: String, attempt: RelayAttempt, isOfficial: Boolean, dialedMs: Long): Job? {
         val unreachable = attempt == RelayAttempt.UNREACHABLE
         if (unreachable) {
             synchronized(lock) {
-                if (hasLeftLocked(dialedMs)) return
+                if (hasLeftLocked(dialedMs)) return null
                 times.failed("relay $origin")
             }
         }
-        val regions = relay?.regions ?: return
-        if (!isOfficial && !unreachable) return
-        scope.launch {
+        val regions = relay?.regions ?: return null
+        if (!isOfficial && !unreachable) return null
+        return scope.launch {
             if (unreachable) clearRegionCooldownsIfAsked()
             if (isOfficial) regions.dialed(origin, attempt, official = true) else regions.failed(origin, unexpected = false)
         }
@@ -2820,6 +2820,7 @@ class RemoteChannel private constructor(
                 throw MissedException(RelayProblem.UNREACHABLE, ConnectionFailure.RELAY_UNREACHABLE)
             }
 
+            val joinReports = mutableMapOf<String, Job>()
             suspend fun dial(relays: List<RelayEndpoint>, tok: String?): RelayDialResult {
                 if (trial != null) synchronized(lock) { trial.willDial(relays) }
                 val dialedMs = nowMonotonicMs()
@@ -2836,7 +2837,10 @@ class RemoteChannel private constructor(
                     attempted = { origin, attempt ->
                         val ep = relays.firstOrNull { it.origin == origin }
                         val isOfficial = ep?.sendsToken ?: regions?.isOfficialOrigin(origin) ?: false
-                        relayDialed(origin, attempt, isOfficial, dialedMs)
+                        val report = relayDialed(origin, attempt, isOfficial, dialedMs)
+                        if (attempt == RelayAttempt.JOINED && report != null) {
+                            synchronized(lock) { joinReports[origin] = report }
+                        }
                     },
                 )
             }
@@ -2895,6 +2899,9 @@ class RemoteChannel private constructor(
                         )
                     } else {
                         try {
+                            // A drop can follow the welcome immediately. Finish this socket's join
+                            // before handing it off, without waiting for any other dial's reports.
+                            synchronized(lock) { joinReports[result.relay] }?.join()
                             resolveOfficialRelayReach(
                                 origin = result.relay,
                                 main = access.main,

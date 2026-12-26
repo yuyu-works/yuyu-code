@@ -10,6 +10,9 @@ import com.anzhiyu.yuyucode.kit.core.long
 import com.anzhiyu.yuyucode.kit.core.obj
 import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.core.strList
+import com.anzhiyu.yuyucode.kit.instance.EgressBlockReason
+import com.anzhiyu.yuyucode.kit.instance.EgressCategory
+import com.anzhiyu.yuyucode.kit.instance.InstanceEgressBlockedException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -17,6 +20,7 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonObject
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -77,21 +81,25 @@ class RelayRestTest {
     private val TestScope.now get() = 1_797_500_100_000L + testScheduler.currentTime
     private fun TestScope.history() = checkNotNull(RelayHistory.restore(stored, now))
 
-    private suspend fun TestScope.start(): RelayRegionService {
+    private var response = checkNotNull(lists.obj("response"))
+
+    private suspend fun TestScope.start(
+        grants: List<String> = listOf("gz-1", "jp-1", "s-1a2b3c4d", "s-5e6f7a8b"),
+    ): RelayRegionService {
         val key = checkNotNull(catalog.obj("key"))
         val service = RelayRegionService(
             main = main,
             keys = mapOf(checkNotNull(key.str("id")) to checkNotNull(key.str("publicKey"))),
             accessToken = { "access" },
             exchangeRelayToken = {
-                RelayToken("kr1.test", now + 3_600_000, nodeTokens = nodeTokens(listOf("gz-1", "jp-1", "s-1a2b3c4d", "s-5e6f7a8b")))
+                RelayToken("kr1.test", now + 3_600_000, nodeTokens = nodeTokens(grants))
             },
             fetcher = AccountHttpFetcher { request ->
                 when {
                     request.url.endsWith(Relay.INFO_PATH) ->
                         AccountHttpResponse(200, """{"relay":"yuyu","features":["relay-tokens","regions"]}""".toByteArray())
                     request.url.endsWith(Relay.REGIONS_PATH) ->
-                        AccountHttpResponse(200, lists.obj("response").toString().toByteArray())
+                        AccountHttpResponse(200, response.toString().toByteArray())
                     request.url.endsWith(Relay.PING_PATH) -> {
                         probes.add(request)
                         retry(request.url.removeSuffix(Relay.PING_PATH))
@@ -258,6 +266,132 @@ class RelayRestTest {
         } finally {
             service.close()
         }
+    }
+
+    @Test
+    fun `a replacement list withdraws both scheduled and outstanding probes despite cached origins`() = runTest {
+        val service = start()
+        val gate = CompletableDeferred<Unit>()
+        var cancelled = false
+        try {
+            repeat(3) { service.failed(near) }
+            retry = {
+                try {
+                    gate.await()
+                } finally {
+                    cancelled = true
+                }
+            }
+            service.onNetworkRecovered()
+            runCurrent()
+            assertEquals(1, probes.size)
+            advanceTimeBy(31_000)
+            repeat(3) { service.failed(sponsor) }
+            fun signed(name: String) = checkNotNull(lists.arr("cases")?.first { it.str("name") == name }?.obj("signed"))
+            val official = signed("main alone, which turns the nodes off")
+            val sponsors = signed("an empty sponsors' list, which turns the sponsor nodes off")
+            response = JsonObject(official + ("sponsors" to sponsors))
+            service.measureAll()
+            runCurrent()
+            assertTrue(service.isOfficialOrigin(near))
+            assertTrue(cancelled)
+            advanceTimeBy(3_600_001)
+            service.onNetworkRecovered()
+            runCurrent()
+            assertEquals(listOf(near + Relay.PING_PATH), probes.map { it.url })
+            assertEquals(1, history().nodes[near]?.rests)
+        } finally {
+            service.close()
+        }
+    }
+
+    @Test
+    fun `rotating the signed pin cancels the outstanding request and uses only the new pin`() = runTest {
+        val fixture = RdTestCatalog("reader", nowMs = { now }, dispatcher = StandardTestDispatcher(testScheduler))
+        val service = fixture.service
+        val gate = CompletableDeferred<Unit>()
+        val oldPin = fixture.pin
+        var cancelled = false
+        fixture.onPing = { request ->
+            probes.add(request)
+            if (request.pin == oldPin) {
+                try {
+                    gate.await()
+                } finally {
+                    cancelled = true
+                }
+            }
+        }
+        try {
+            service.setActive(true)
+            service.setForeground(true)
+            runCurrent()
+            repeat(3) { service.failed(fixture.ordinary) }
+            service.onNetworkRecovered()
+            runCurrent()
+            assertEquals(listOf(oldPin), probes.map { it.pin })
+            fixture.serial++
+            fixture.pin = Base64Url.encode(ByteArray(32) { 7 })
+            service.measureAll()
+            runCurrent()
+            assertTrue(cancelled)
+            assertEquals(listOf(oldPin, fixture.pin), probes.map { it.pin })
+        } finally {
+            service.close()
+        }
+    }
+
+    @Test
+    fun `an ungranted node cannot suppress the only granted regional fallback`() = runTest {
+        val service = start(grants = listOf("gz-1"))
+        try {
+            repeat(3) { service.failed(near) }
+            service.clearTransientCooldowns()
+            val cold = host.copy(urls = listOf(main))
+            val expected = setOf(main, near)
+            assertEquals(expected, service.rankedEndpoints("cold", cold, true).map { it.origin }.toSet())
+            val lane = service.rankedDataLaneEndpoints("cold", cold, true, DataLaneRelayPolicy.ANY)
+            assertEquals(expected, lane.endpoints.map { it.origin }.toSet())
+            assertEquals(expected, service.fastestActiveRegions().map { it.origin }.toSet())
+            assertEquals(expected, service.ranked(host.id).orEmpty().map { it.origin }.toSet())
+            assertEquals(listOf("gz-1"), service.preferMessage().strList("regions"))
+        } finally {
+            service.close()
+        }
+    }
+
+    @Test
+    fun `egress denial neither extends a rest nor starts a retry loop`() = runTest {
+        val service = start()
+        try {
+            repeat(3) { service.failed(near) }
+            retry = { throw InstanceEgressBlockedException(it, EgressCategory.RELAY, EgressBlockReason.RELAY_NOT_ALLOWED) }
+            advanceTimeBy(3_600_001)
+            service.measureAll()
+            runCurrent()
+            assertEquals(1, probes.size)
+            assertEquals(3, history().nodes[near]?.failures?.size)
+            assertEquals(1, history().nodes[near]?.rests)
+            assertEquals(0L, history().nodes[near]?.until)
+            assertTrue(near in service.ranked(host.id).orEmpty().map { it.origin })
+            service.onNetworkRecovered()
+            runCurrent()
+            assertEquals(1, probes.size)
+        } finally {
+            service.close()
+        }
+    }
+
+    @Test
+    fun `a socket blocked by instance policy reports no node failure`() = runTest {
+        val attempts = mutableListOf<RelayAttempt>()
+        val result = RelayDial.dial(
+            relays = listOf(RelayEndpoint(near)), id = host.id, token = "token", timeoutMs = 5_000,
+            open = { url, _ -> throw InstanceEgressBlockedException(url, EgressCategory.RELAY, EgressBlockReason.POLICY_DISABLED) },
+            attempted = { _, attempt -> attempts.add(attempt) },
+        )
+        assertEquals(RelayDialResult.Unreachable, result)
+        assertTrue(attempts.isEmpty())
     }
 
     @Test

@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.kit.remote
 
+import com.anzhiyu.yuyucode.kit.instance.InstanceEgressBlockedException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -159,6 +160,12 @@ object RelayDial {
                     val socket = if (url != null) {
                         try {
                             open(url, endpoint.pin)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: InstanceEgressBlockedException) {
+                            // Policy stopped the socket before any connection attempt.
+                            events.trySend(DialEvent.Settled(null, sendsToken = endpoint.sendsToken, tierIndex = tierIndex))
+                            return@launch
                         } catch (_: Throwable) {
                             null
                         }
