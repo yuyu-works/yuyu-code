@@ -540,7 +540,7 @@ const ZH_SYSTEM_TABLET: SystemTabletStrings = {
   onbNotifRowFinishedTitle: '回合结束',
   onbNotifRowFinishedSub: '当你未停留在该会话页时提醒',
   onbNotifRowErrorsTitle: '运行出错',
-  onbNotifRowErrorsSub: '回合或定时任务执行失败时提醒',
+  onbNotifRowErrorsSub: '一轮对话失败或定时任务没跑成时提醒',
   onbNotifRowLiveTitle: '实时通知摘要',
   onbNotifRowLiveSub: '在通知栏汇总待处理数量与运行状态',
   onbNotifFooterNote: '之后可随时在「设置 › 通知」中按电脑单独调整。',

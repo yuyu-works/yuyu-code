@@ -4,7 +4,7 @@
 // single-host local coding and headless-daemon-only setups stay zero-noise.
 
 import { useEffect, useMemo } from 'react'
-import type { RemoteDesktopHostStatus } from '@shared/remote-desktop'
+import { remoteDesktopSwitch, type RemoteDesktopHostStatus } from '@shared/remote-desktop'
 import { isWeb, multiHost } from '@renderer/lib/platform'
 import { isHostOnline, useOtherHosts } from '@renderer/stores/hosts'
 import {
@@ -85,7 +85,9 @@ export function computeRemoteDesktopAvailability(input: {
  * whether the sidebar entry & Command Palette action should appear.
  */
 export function useRemoteDesktopAvailability(): RemoteDesktopAvailability {
-  const localAllowed = useSettingsStore((s) => !isWeb && s.settings.remoteDesktop.enabled)
+  const localAllowed = useSettingsStore(
+    (s) => !isWeb && remoteDesktopSwitch(s.loaded ? s.settings : undefined) === true,
+  )
   const otherHosts = useOtherHosts()
   const webHost = useWebHostStore((s) => (isWeb ? s.host : null))
   const webOnline = isWeb && webHost?.connection.state === 'online'

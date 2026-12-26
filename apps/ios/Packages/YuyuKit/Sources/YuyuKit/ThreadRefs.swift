@@ -75,12 +75,16 @@ public struct ThreadRefRecord: Hashable, Sendable {
 }
 
 public enum ThreadRefs {
-  /// The session or request a `kettu://` link names, else nil. Only the exact forms count: a
-  /// query, a fragment, an escape or another path is no reference.
+  /// Schemes recognized on session and request reference links (`kettu` and this app's own).
+  public static let schemes = ["kettu", YuyuBrand.urlScheme]
+
+  /// The session or request a `kettu://` or `yuyu://` link names, else nil. Only the exact forms
+  /// count: a query, a fragment, an escape or another path is no reference.
   public static func parse(link: String) -> ThreadRefTarget? {
-    let scheme = "kettu://"
-    guard link.utf8.count <= 400, link.hasPrefix(scheme) else { return nil }
-    let parts = link.dropFirst(scheme.count).split(separator: "/", omittingEmptySubsequences: false)
+    guard link.utf8.count <= 400,
+      let scheme = schemes.first(where: { link.hasPrefix("\($0)://") })
+    else { return nil }
+    let parts = link.dropFirst(scheme.count + 3).split(separator: "/", omittingEmptySubsequences: false)
     guard parts.count == 2 || parts.count == 3, let kind = ThreadRefTarget.Kind(rawValue: String(parts[0])),
       let id = parts.last, isId(id, max: 200)
     else { return nil }

@@ -20,6 +20,7 @@ import {
   containsArtifactLink,
   groupDoneBotRequestsByChat,
   groupDoneBotRequestsByDay,
+  interruptedRoutineId,
   isBotRequestInterrupted,
   parseMarkdown,
 } from '@yuyu/kit';
@@ -47,9 +48,6 @@ import {
   botV2Strings,
   doneDayTitleText,
   grantLevelShort,
-  notDoneDockSummaryText,
-  notDoneMetaLineText,
-  notDoneSingleSubtitleText,
   relativeTimeText,
   requestEndTs,
   resolveDoneChatOrigin,
@@ -70,10 +68,27 @@ import { TurnDots } from './TurnDots';
 import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
 import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
 import { personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
-import { botWorkStatusBadge } from '../yuyu/YuyuBotStatus';
+import {
+  botNotDoneInfo,
+  botNotDoneMetaLine,
+  botNotDoneSubtitle,
+  botRunAgainText,
+  botWorkStatusBadge,
+} from '../yuyu/YuyuBotStatus';
+import type { BotNotDoneInfo } from '../yuyu/YuyuBotStatus';
 import { confirmBotDiscard } from '../yuyu/YuyuBotDiscard';
 import { askWorktreeRemoval } from './WorktreeRemovalSheet';
 import { Scrim } from './Scrim';
+
+async function retryTask(store: AppStore, hostId: string, req: BotRequest): Promise<void> {
+  const routineId = interruptedRoutineId(req);
+  if (routineId) await store.runRoutineNow(hostId, routineId);
+  else await store.retryBotRequest(hostId, req.id);
+}
+
+function retryLabel(req: BotRequest, lang: AppLanguage): string {
+  return interruptedRoutineId(req) ? botRunAgainText(lang) : botV2Strings(lang).retry;
+}
 
 // MARK: Task Detail Modal Sheet
 
@@ -207,7 +222,7 @@ export struct BotTaskDetailSheet {
     await this.pendingActions.run(
       'td:retry',
       async (): Promise<void> => {
-        await this.store.retryBotRequest(this.hostId, this.liveReq().id);
+        await retryTask(this.store, this.hostId, this.liveReq());
       },
       {
         groupKey: 'task_detail',
@@ -512,7 +527,7 @@ export struct BotTaskDetailSheet {
               });
             }
 
-            if ((this.liveReq().error ?? '').trim().length > 0) {
+            if (!interruptedRoutineId(this.liveReq()) && (this.liveReq().error ?? '').trim().length > 0) {
               Column({ space: 4 }) {
                 Text(botV2Strings(this.lang).errorDetails)
                   .fontSize(scaledFont(12, this.store.textSizeIndex))
@@ -546,7 +561,8 @@ export struct BotTaskDetailSheet {
                     Text(botWorkStatusBadge(att.status, this.palette, this.lang, att).text)
                       .fontSize(scaledFont(11.5, this.store.textSizeIndex))
                       .fontColor(botWorkStatusBadge(att.status, this.palette, this.lang, att).ink);
-                    Text(botRequestOneLineError(att) ?? relativeTimeText(requestEndTs(att), this.lang))
+                    Text(interruptedRoutineId(att) ? botNotDoneMetaLine(att, this.lang)
+                      : botRequestOneLineError(att) ?? relativeTimeText(requestEndTs(att), this.lang))
                       .fontSize(scaledFont(12, this.store.textSizeIndex))
                       .fontColor(this.palette.ink3)
                       .maxLines(1)
@@ -641,7 +657,7 @@ export struct BotTaskDetailSheet {
                       }
                       Text(this.liveReq().status === 'waiting_host'
                         ? botV2Strings(this.lang).dispatchNow
-                        : botV2Strings(this.lang).retry)
+                        : retryLabel(this.liveReq(), this.lang))
                         .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                         .fontWeight(FontWeight.Medium)
                         .fontColor(this.palette.ink);
@@ -937,7 +953,7 @@ struct BotNotDoneSheet {
     await this.pendingActions.run(
       `retry:${req.id}`,
       async (): Promise<void> => {
-        await this.store.retryBotRequest(this.hostId, req.id);
+        await retryTask(this.store, this.hostId, req);
       },
       {
         groupKey: 'not_done',
@@ -977,7 +993,7 @@ struct BotNotDoneSheet {
           .margin({ top: 10 });
 
         Row({ space: 8 }) {
-          Text(botV2Strings(this.lang).notDoneTitle.replace('{n}', String(this.requests.length)))
+          Text(botNotDoneInfo(this.requests, this.lang).title)
             .fontSize(scaledFont(16.5, this.store.textSizeIndex))
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.ink)
@@ -1010,7 +1026,9 @@ struct BotNotDoneSheet {
             ForEach(this.requests, (req: BotRequest) => {
               Column({ space: 7 }) {
                 Row({ space: 8 }) {
-                  BotNotDoneStatusDot({ status: req.status, palette: this.palette, lang: this.lang, textSizeIndex: this.store.textSizeIndex });
+                  if (!interruptedRoutineId(req)) {
+                    BotNotDoneStatusDot({ status: req.status, palette: this.palette, lang: this.lang, textSizeIndex: this.store.textSizeIndex });
+                  }
                   Column({ space: 2 }) {
                     Text(req.title.length > 0 ? req.title : req.projectName)
                       .fontSize(scaledFont(14, this.store.textSizeIndex))
@@ -1018,7 +1036,7 @@ struct BotNotDoneSheet {
                       .fontColor(this.palette.ink)
                       .maxLines(1)
                       .textOverflow({ overflow: TextOverflow.Ellipsis });
-                    Text(notDoneMetaLineText(req, this.lang))
+                    Text(botNotDoneMetaLine(req, this.lang))
                       .fontSize(scaledFont(12, this.store.textSizeIndex))
                       .fontColor(this.palette.ink3)
                       .maxLines(2)
@@ -1039,7 +1057,7 @@ struct BotNotDoneSheet {
                       if (this.isSpinning(`retry:${req.id}`)) {
                         TurnDots({ phase: 'chase', color: this.palette.primaryInk, dotGridSize: 11, reduceMotion: this.store.reduceMotion });
                       }
-                      Text(botV2Strings(this.lang).retry)
+                      Text(retryLabel(req, this.lang))
                         .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                         .fontWeight(FontWeight.Medium)
                         .fontColor(this.palette.primaryInk);
@@ -1479,7 +1497,7 @@ export struct BotTasksView {
     await this.pendingActions.run(
       `retry:${req.id}`,
       async (): Promise<void> => {
-        await this.store.retryBotRequest(this.hostId, req.id);
+        await retryTask(this.store, this.hostId, req);
       },
       {
         groupKey: `req:${req.id}`,
@@ -1800,13 +1818,19 @@ export struct BotTasksView {
     .height('100%');
   }
 
+  private dockInfo(): BotNotDoneInfo {
+    return botNotDoneInfo(this.sections().notDone, this.lang);
+  }
+
   @Builder
   private NotDoneBottomDock() {
     if (this.sections().notDone.length === 1) {
       Column() {
         Column({ space: 8 }) {
           Row({ space: 8 }) {
-            BotNotDoneStatusDot({ status: this.sections().notDone[0].status, palette: this.palette, lang: this.lang, textSizeIndex: this.store.textSizeIndex });
+            if (!interruptedRoutineId(this.sections().notDone[0])) {
+              BotNotDoneStatusDot({ status: this.sections().notDone[0].status, palette: this.palette, lang: this.lang, textSizeIndex: this.store.textSizeIndex });
+            }
             Column({ space: 2 }) {
               Text(this.sections().notDone[0].title.length > 0
                 ? this.sections().notDone[0].title : this.sections().notDone[0].projectName)
@@ -1815,7 +1839,7 @@ export struct BotTasksView {
                 .fontColor(this.palette.ink)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis });
-              Text(notDoneSingleSubtitleText(this.sections().notDone[0], this.lang))
+              Text(botNotDoneSubtitle(this.sections().notDone[0], this.lang))
                 .fontSize(scaledFont(12, this.store.textSizeIndex))
                 .fontColor(this.palette.ink3)
                 .maxLines(1)
@@ -1837,7 +1861,7 @@ export struct BotTasksView {
                   if (this.isTaskSpinning(`retry:${this.sections().notDone[0].id}`)) {
                     TurnDots({ phase: 'chase', color: this.palette.primaryInk, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
                   }
-                  Text(botV2Strings(this.lang).retry)
+                  Text(retryLabel(this.sections().notDone[0], this.lang))
                     .fontSize(scaledFont(13, this.store.textSizeIndex))
                     .fontWeight(FontWeight.Medium)
                     .fontColor(this.palette.primaryInk);
@@ -1877,7 +1901,7 @@ export struct BotTasksView {
           colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
           inactiveColor: this.palette.tray,
         })
-        .border({ width: 0.75, color: this.palette.dangerBorder })
+        .border({ width: 0.75, color: this.dockInfo().warning ? this.palette.dangerBorder : this.palette.line })
         .shadow({ radius: 14, color: this.isDark ? '#44000000' : '#18000000', offsetY: 4 });
       }
       .width('100%')
@@ -1885,17 +1909,21 @@ export struct BotTasksView {
     } else if (this.sections().notDone.length > 1) {
       Column() {
         Row({ space: 9 }) {
-          YuyuIcon({ icon: 'alert-circle', iconSize: 16, tint: this.palette.dangerStrong });
+          if (this.dockInfo().warning) {
+            YuyuIcon({ icon: 'alert-circle', iconSize: 16, tint: this.palette.dangerStrong });
+          }
           Column({ space: 1 }) {
-            Text(botV2Strings(this.lang).notDoneTitle.replace('{n}', String(this.sections().notDone.length)))
+            Text(this.dockInfo().title)
               .fontSize(scaledFont(13.5, this.store.textSizeIndex))
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette.ink);
-            Text(notDoneDockSummaryText(this.sections().notDone, this.lang))
-              .fontSize(scaledFont(11.5, this.store.textSizeIndex))
-              .fontColor(this.palette.ink3)
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis });
+            if (this.dockInfo().summary.length > 0) {
+              Text(this.dockInfo().summary)
+                .fontSize(scaledFont(11.5, this.store.textSizeIndex))
+                .fontColor(this.palette.ink3)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis });
+            }
           }
           .layoutWeight(1)
           .alignItems(HorizontalAlign.Start);
@@ -1910,7 +1938,7 @@ export struct BotTasksView {
           colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
           inactiveColor: this.palette.tray,
         })
-        .border({ width: 0.75, color: this.palette.dangerBorder })
+        .border({ width: 0.75, color: this.dockInfo().warning ? this.palette.dangerBorder : this.palette.line })
         .shadow({ radius: 14, color: this.isDark ? '#44000000' : '#18000000', offsetY: 4 })
         .onClick((): void => { this.notDoneSheetOpen = true; });
       }

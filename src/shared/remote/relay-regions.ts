@@ -591,7 +591,7 @@ export interface HostRegionsInput {
   main: string
   /** The host's own list. */
   own: RegionList
-  /** The regions the host's devices prefer, the device seen last first. */
+  /** The regions the host's devices prefer, those to sign in to first at the front. */
   preferred: readonly ListedRegion[]
   /** Regions that said they drain, by origin: never signed in to again until the list changes. */
   draining?: ReadonlySet<string>
@@ -719,6 +719,15 @@ export function hostRegions(input: HostRegionsInput): RelayRegion[] {
   return picked
 }
 
+/**
+ * What each of the lists names first, then the rest of each, so that nobody's first choice goes
+ * behind somebody else's second.
+ */
+export const inTurns = <T>(lists: readonly (readonly T[])[]): T[] => [
+  ...lists.flatMap((list) => list.slice(0, 1)),
+  ...lists.flatMap((list) => list.slice(1)),
+]
+
 /** A device's leg to each sponsor node by id, null for one it cannot use now. */
 export type DeviceLegs = ReadonlyMap<string, number | null>
 
@@ -726,10 +735,10 @@ export interface HostSponsorsInput {
   /** The sponsors' list this host holds. */
   list: RegionList
   /**
-   * The nodes the host's devices find fastest, the device seen last first; only of the devices
-   * that did not say how far each node is.
+   * The nodes named by each device that did not say how far each one is, the device whose first
+   * choice is the newest first. That may be a node its user picked.
    */
-  preferred: readonly string[]
+  preferred: readonly (readonly string[])[]
   hostRtt: (region: ListedRegion) => number | null
   /** Whether the host tried to time the node and could not. */
   hostFailed?: (region: ListedRegion) => boolean
@@ -742,8 +751,8 @@ export interface HostSponsorsInput {
 /**
  * The two nodes over which the devices reach the host fastest, both legs counted: first by each
  * device's better one of the two, then by its other one, so that no device takes both from
- * another, and the order the devices were heard in decides nothing. While a device named its
- * nodes without its legs, one of the two is the first it named.
+ * another, and the order the devices were heard in decides nothing. What a device names first that
+ * did not say its legs is one of the two; of more than two such, those named last.
  *
  * A leg nobody timed yet counts as the median of the same leg over the other nodes; a node that
  * neither end has timed, or that one end cannot use, comes last.
@@ -769,12 +778,14 @@ function fastestPair(
       return rankedRtt(node, path - (held?.has(node.id) ? KEEP_SPONSOR_MS : 0)) + node.penaltyMs
     })
   })
-  const named = preferred.find((id) => nodes.some((node) => node.id === id))
+  const named = [...new Set(preferred.flatMap((ids) => ids.slice(0, 1)))]
+    .filter((id) => nodes.some((node) => node.id === id))
+    .slice(0, MAX_SPONSOR_REGIONS)
   let best: { pair: ListedRegion[]; nearer: number; other: number } | null = null
   for (const [i, a] of nodes.entries()) {
     for (let j = i + 1; j < nodes.length; j++) {
       const b = nodes[j]!
-      if (named !== undefined && a.id !== named && b.id !== named) continue
+      if (named.some((id) => id !== a.id && id !== b.id)) continue
       let nearer = 0
       let other = 0
       for (const score of scores) {
@@ -798,7 +809,8 @@ export function withSponsors(
   regions: readonly RelayRegion[],
   input: HostSponsorsInput,
 ): RelayRegion[] {
-  const { list, preferred, hostRtt, devices = [] } = input
+  const { list, hostRtt, devices = [] } = input
+  const preferred = inTurns(input.preferred)
   const rank = (region: ListedRegion): number => {
     const index = preferred.indexOf(region.id)
     return index < 0 ? Infinity : index

@@ -151,6 +151,7 @@ data class SshEntryTarget(
     val endpoint: String = "",
     val tier: SshServerTier = SshServerTier.STANDARD,
     val jumpAlias: String? = null,
+    val name: String? = null,
 )
 
 /** 命中的高危命令规则摘要。 */

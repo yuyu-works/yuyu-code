@@ -6,6 +6,8 @@ import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
+import en from '@shared/locales/en/host.json'
+import zhCN from '@shared/locales/zh-CN/host.json'
 import type { MarketServer } from '@shared/marketplace'
 import type { McpCheck } from '@shared/mcp-discovery'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
@@ -137,6 +139,27 @@ it('asks before it sends the saved keys of a server to a new address', async () 
     expect(await shown()).toMatchObject({ state: 'error', reason: 'http' })
   })
   expect(two.seen).toEqual(['Bearer key-1'])
+})
+
+it.each([
+  ['en', en.hostError.mcpKeysHeld],
+  ['zh-CN', zhCN.hostError.mcpKeysHeld],
+] as const)('blocks sign-in with unconfirmed keys in %s before probing', async (locale, reason) => {
+  const server = await remote()
+  const settings = settingsWith(`${server.origin}/mcp`)
+  const { spec } = settings.marketplace.mcp[0]!
+  if (spec.type !== 'http') throw new Error('Expected an HTTP server')
+  spec.oauth = { flow: 'browser' }
+  const host = await startTestHost({ settings: { ...settings, locale } })
+  closers.push(() => host.stop())
+  const window = host.connect()
+  host.host.setMarketKeys(
+    { [ID]: { Authorization: 'Bearer key-1' } },
+    ...(Array.from({ length: 9 }) as undefined[]),
+    { [ID]: { Authorization: ['https://one.example'] } },
+  )
+  await expect(window.request('market.connect', { serverId: ID })).rejects.toThrow(reason)
+  expect(server.seen).toEqual([])
 })
 
 it('shows its own window what its user confirms, with the values beside the keys', async () => {

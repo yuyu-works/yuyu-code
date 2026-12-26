@@ -138,7 +138,7 @@ struct BotWebhookDetailPage: View {
   @State private var authMode: BotWebhookAuthMode = .signature
   @State private var authHeader = ""
   @State private var callbackUrl = ""
-  @State private var selectedProjectPath = ""
+  @State private var selectedProjectId: BotChannelProject.ID?
   @State private var projectChanged = false
   @State private var saving = false
   @State private var rotating = false
@@ -276,19 +276,18 @@ struct BotWebhookDetailPage: View {
             webhookLevelRow($maxLevel)
             webhookPlaceRow(
               Binding(
-                get: { selectedProjectPath },
+                get: { selectedProjectId },
                 set: { next in
-                  if next != selectedProjectPath {
-                    selectedProjectPath = next
+                  if next != selectedProjectId {
+                    selectedProjectId = next
                     projectChanged = true
                   }
                 }
               ),
-              projects: grantedProjects.map { ($0.path, $0.name) },
-              fallbackProjectName: selectedProjectPath.isEmpty
-                ? nil
-                : BotPlaces.projectName(
-                  hostId: webhook.project?.hostId, path: selectedProjectPath, on: host, app: app)
+              projects: grantedProjects,
+              fallbackProjectName: selectedProjectId.map {
+                BotPlaces.projectName(hostId: $0.hostId, path: $0.path, on: host, app: app)
+              }
             )
             TextField("Callback URL (optional)", text: $callbackUrl)
               .textInputAutocapitalization(.never)
@@ -346,7 +345,7 @@ struct BotWebhookDetailPage: View {
           authMode = webhook.authMode
           authHeader = webhook.authHeader ?? ""
           callbackUrl = webhook.callbackUrl ?? ""
-          selectedProjectPath = webhook.project?.path ?? ""
+          selectedProjectId = webhook.project?.id
           projectChanged = false
         }
         .alert("Rotate signing secret?", isPresented: $confirmRotate) {
@@ -410,7 +409,7 @@ struct BotWebhookDetailPage: View {
       callbackUrl: callbackUrl,
       authMode: authMode,
       authHeader: authHeader,
-      selectedProjectPath: selectedProjectPath,
+      selectedProjectId: selectedProjectId,
       projectChanged: projectChanged,
       grantedProjects: grantedProjects
     )
@@ -463,7 +462,7 @@ struct BotNewWebhookDrawer: View {
   @State private var authMode: BotWebhookAuthMode = .signature
   @State private var authHeader = ""
   @State private var callbackUrl = ""
-  @State private var selectedProjectPath = ""
+  @State private var selectedProjectId: BotChannelProject.ID?
   @State private var creating = false
   @State private var failure: String?
 
@@ -480,6 +479,7 @@ struct BotNewWebhookDrawer: View {
           .buttonStyle(.primary)
           .disabled(
             creating || !host.state.isConnected || !authHeaderValid
+              || (selectedProjectId != nil && !grantedProjects.contains { $0.id == selectedProjectId })
               || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
               || instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
       }
@@ -530,7 +530,11 @@ struct BotNewWebhookDrawer: View {
         }
         Section("Scope & safety") {
           webhookLevelRow($maxLevel)
-          webhookPlaceRow($selectedProjectPath, projects: grantedProjects.map { ($0.path, $0.name) })
+          webhookPlaceRow(
+            $selectedProjectId, projects: grantedProjects,
+            fallbackProjectName: selectedProjectId.map {
+              BotPlaces.projectName(hostId: $0.hostId, path: $0.path, on: host, app: app)
+            })
           TextField("Callback URL (optional)", text: $callbackUrl)
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
@@ -545,9 +549,10 @@ struct BotNewWebhookDrawer: View {
 
   private func create() {
     guard authHeaderValid else { return }
+    let proj = grantedProjects.first { $0.id == selectedProjectId }
+    guard selectedProjectId == nil || proj != nil else { return }
     creating = true
     let cb = callbackUrl.trimmingCharacters(in: .whitespacesAndNewlines)
-    let proj = grantedProjects.first { $0.path == selectedProjectPath }
     let cleanedHeader = authMode == .token ? cleanBotWebhookAuthHeader(authHeader) : nil
     let input = BotWebhookInput(
       name: name.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -721,19 +726,21 @@ struct BotWebhookSecretDrawer: View {
 }
 
 @MainActor private func webhookPlaceRow(
-  _ path: Binding<String>, projects: [(path: String, name: String)], fallbackProjectName: String? = nil
+  _ selection: Binding<BotChannelProject.ID?>, projects: [BotChannelProject], fallbackProjectName: String? = nil
 ) -> BotChoiceRow {
   let own = String(localized: "Bot workspace (default)")
   let currentValue =
-    projects.first { $0.path == path.wrappedValue }?.name
-    ?? (path.wrappedValue.isEmpty ? own : fallbackProjectName)
+    projects.first { $0.id == selection.wrappedValue }?.name
+    ?? (selection.wrappedValue == nil ? own : fallbackProjectName)
     ?? own
   return BotChoiceRow(
     title: Text("Run in"), value: currentValue
   ) {
-    [.row(own, icon: .home, on: path.wrappedValue.isEmpty) { path.wrappedValue = "" }]
+    [.row(own, icon: .home, on: selection.wrappedValue == nil) { selection.wrappedValue = nil }]
       + projects.map { project in
-        .row(project.name, icon: .folder, on: path.wrappedValue == project.path) { path.wrappedValue = project.path }
+        .row(project.name, icon: .folder, on: selection.wrappedValue == project.id) {
+          selection.wrappedValue = project.id
+        }
       }
   }
 }

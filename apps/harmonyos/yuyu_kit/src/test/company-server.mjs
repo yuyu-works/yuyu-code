@@ -4,7 +4,8 @@
 
 import assert from 'node:assert/strict';
 import {
-  createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, sign, verify,
+  createCipheriv, createDecipheriv, createHash, createHmac, createPrivateKey, createPublicKey, diffieHellman,
+  generateKeyPairSync, randomBytes, sign, verify,
 } from 'node:crypto';
 import {
   AccountError, AccountService, AccountSession, buildPinnedHttpRequest,
@@ -24,14 +25,23 @@ const PROOF_DOMAIN = Buffer.from('yuyu-instance/v1/session-proof\0', 'utf8');
 const PROOF_SKEW_S = 120;
 const RETRY_WINDOW_MS = 30 * SECOND;
 const RENEWALS_A_MINUTE = 6;
-const PKCS8 = Buffer.from('302e020100300506032b657004220420', 'hex');
+const PKCS8 = {
+  Ed25519: Buffer.from('302e020100300506032b657004220420', 'hex'),
+  X25519: Buffer.from('302e020100300506032b656e04220420', 'hex'),
+};
 const CLIENT = { kind: 'harmonyos', name: 'Test phone', os: 'HarmonyOS 6.1', arch: 'arm64', version: '1.4.0' };
 
 const sha256 = (data) => createHash('sha256').update(data).digest();
 const token = (prefix) => prefix + randomBytes(32).toString('base64url');
-const publicKeyOf = (raw) => createPublicKey({
-  key: { kty: 'OKP', crv: 'Ed25519', x: Buffer.from(raw).toString('base64url') }, format: 'jwk',
+const publicKeyOf = (raw, crv = 'Ed25519') => createPublicKey({
+  key: { kty: 'OKP', crv, x: Buffer.from(raw).toString('base64url') }, format: 'jwk',
 });
+const privateKeyOf = (raw, crv = 'Ed25519') => createPrivateKey({
+  key: Buffer.concat([PKCS8[crv], raw]), format: 'der', type: 'pkcs8',
+});
+/** The public part of a private key, both as their bytes. */
+const publicPartOf = (raw, crv) =>
+  new Uint8Array(Buffer.from(createPublicKey(privateKeyOf(raw, crv)).export({ format: 'jwk' }).x, 'base64url'));
 
 /** The private key of every sign-in, in each form it could be written down in. */
 const seeds = [];
@@ -45,9 +55,27 @@ syncCrypto.generateEd25519KeyPair = async () => {
   seeds.push(d, seed.toString('base64').replace('=', ''), seed.toString('hex'), seed.join(), JSON.stringify(new Uint8Array(seed)));
   return { seed: new Uint8Array(seed), publicKey: new Uint8Array(Buffer.from(x, 'base64url')) };
 };
-syncCrypto.ed25519Sign = async (seed, data) => new Uint8Array(sign(null, data,
-  createPrivateKey({ key: Buffer.concat([PKCS8, seed]), format: 'der', type: 'pkcs8' })));
+syncCrypto.importEd25519KeyPair = async (seed) => ({ seed: seed.slice(), publicKey: publicPartOf(seed, 'Ed25519') });
+syncCrypto.ed25519Sign = async (seed, data) => new Uint8Array(sign(null, data, privateKeyOf(seed)));
 syncCrypto.ed25519Verify = async (key, signature, data) => verify(null, data, publicKeyOf(key), signature);
+syncCrypto.importX25519KeyPair = async (raw) => ({ privateKey: raw.slice(), publicKey: publicPartOf(raw, 'X25519') });
+syncCrypto.x25519 = async (own, other) => new Uint8Array(
+  diffieHellman({ privateKey: privateKeyOf(own, 'X25519'), publicKey: publicKeyOf(other, 'X25519') }));
+syncCrypto.hmacSha256 = async (key, data) => new Uint8Array(createHmac('sha256', key).update(data).digest());
+syncCrypto.aesGcm = async (raw) => {
+  const key = Buffer.from(raw);
+  const name = `aes-${key.length * 8}-gcm`;
+  return {
+    seal: async (nonce, plaintext, aad) => {
+      const cipher = createCipheriv(name, key, nonce).setAAD(aad);
+      return new Uint8Array(Buffer.concat([cipher.update(plaintext), cipher.final(), cipher.getAuthTag()]));
+    },
+    open: async (nonce, sealed, aad) => {
+      const cipher = createDecipheriv(name, key, nonce).setAAD(aad).setAuthTag(sealed.subarray(-16));
+      return new Uint8Array(Buffer.concat([cipher.update(sealed.subarray(0, -16)), cipher.final()]));
+    },
+  };
+};
 setCryptoPrimitives(syncCrypto);
 
 /** Lets everything that waits for nothing but other code come to its end. */

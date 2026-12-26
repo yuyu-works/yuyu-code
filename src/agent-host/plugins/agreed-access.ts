@@ -6,6 +6,7 @@
 import { createHash } from 'node:crypto'
 import { allowanceKey } from '@shared/plugin-allowances'
 import type { PluginContents } from '@shared/plugins'
+import { allowsServerCheck } from './allowances'
 import type { PluginAccessDigests } from './store'
 
 function digest(...parts: (string | null)[]): string {
@@ -23,6 +24,7 @@ export function agreedAccessOf(
 ): string[] {
   return [
     ...allows.map((allowance) => digest('allows', allowanceKey(allowance))),
+    ...allows.filter(allowsServerCheck).map((item) => digest('check', allowanceKey(item))),
     ...servers.map(({ name }) => digest('server', name, digests?.servers[name] ?? null)),
     ...(digests?.native ? [digest('native', digests.native)] : []),
   ].sort()
