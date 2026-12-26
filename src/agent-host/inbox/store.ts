@@ -34,6 +34,7 @@ import {
 } from '@shared/agent-host'
 import type { AgentId } from '@shared/thread'
 import type { TaskSummary } from '@shared/workflow'
+import type { ReportDamage } from '../damaged-lists'
 import { HostError, invalidParams, notFound } from '../errors'
 import { JsonFile, type LogFn, type Migration } from '../storage'
 import { fitItems, type AgentInboxPage } from './pages'
@@ -153,13 +154,19 @@ export function emptyAgentInboxFile(): AgentInboxFile {
   return { version: 1, items: [] }
 }
 
-export function parseAgentInboxFile(data: Record<string, unknown>): AgentInboxFile | string {
+export function parseAgentInboxFile(
+  data: Record<string, unknown>,
+  damaged?: (record: unknown) => void,
+): AgentInboxFile | string {
   if (!Array.isArray(data.items)) return 'items is not an array'
   const seen = new Set<string>()
   const items: AgentInboxItem[] = []
   for (const raw of data.items) {
     const item = parseAgentInboxItem(raw)
-    if (!item || seen.has(item.id)) continue
+    if (!item || seen.has(item.id)) {
+      damaged?.(raw)
+      continue
+    }
     seen.add(item.id)
     items.push(item)
   }
@@ -176,12 +183,17 @@ export function parseAgentInboxFile(data: Record<string, unknown>): AgentInboxFi
   }
 }
 
-export function agentInboxFile(userDataPath: string, log: LogFn): JsonFile<AgentInboxFile> {
+export function agentInboxFile(
+  userDataPath: string,
+  log: LogFn,
+  onDamaged?: ReportDamage,
+): JsonFile<AgentInboxFile> {
   return new JsonFile<AgentInboxFile>({
     file: path.join(userDataPath, 'state', 'agent-inbox.json'),
     version: AGENT_INBOX_FILE_VERSION,
     migrations: AGENT_INBOX_MIGRATIONS,
     parse: parseAgentInboxFile,
+    onDamaged,
     empty: emptyAgentInboxFile,
     log,
   })

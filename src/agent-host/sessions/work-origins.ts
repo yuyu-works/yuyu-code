@@ -12,7 +12,7 @@ import {
   type TurnPrompt,
 } from '../turn-origin'
 import type { SessionManagerDeps } from './deps'
-import type { Live } from './live'
+import type { Live, Turn } from './live'
 
 /** What a turn begins with that the session's agent starts by itself. */
 export const BY_AGENT: TurnPrompt = { kettu: true, own: false, source: 'agent' }
@@ -39,8 +39,117 @@ export interface SessionWorkOriginsHost {
   workingSubagents(live: Live): { child: Live; waiting: boolean }[]
 }
 
+export interface RoutineCreateTurn {
+  turnId: string
+  botId: string
+  hasReports: boolean
+}
+
 export class SessionWorkOrigins {
+  // Only the owner's opening prompt can start this list. Losing it is final for this turn.
+  private readonly routineReports = new WeakMap<Turn, Map<string, string>>()
+
   constructor(private readonly host: SessionWorkOriginsHost) {}
+
+  /** Keep the original authority to create a one-time Routine separate from general ownership. */
+  beginRoutineCreation(live: Live, turn: Turn): void {
+    if (
+      turn.source === 'user' &&
+      !turn.byAgent &&
+      !turn.interSession &&
+      live.userTurn &&
+      live.record.turnOrigin === 'owner' &&
+      live.record.workOrigin === 'owner' &&
+      live.askedBy === 'owner' &&
+      !this.otherCallersRun(live)
+    ) {
+      this.routineReports.set(turn, new Map())
+    }
+  }
+
+  // The local session can receive outside text before the Bot has updated its request.
+  private routineReportRequest(botId: string | undefined, sessionId: string): string | undefined {
+    const work = this.host.live.get(sessionId)?.record ?? this.host.records.get(sessionId)
+    const bot = work?.bot
+    if (
+      !botId ||
+      work?.origin !== 'bot_work' ||
+      !fullAccessHolds(work.received) ||
+      bot?.role !== 'work' ||
+      bot.sourceKind !== 'main' ||
+      bot.homeHostId != null ||
+      bot.botId !== botId ||
+      !bot.requestId ||
+      !this.host.deps.botWorkHasFullAccess?.(botId, sessionId, bot.requestId)
+    )
+      return
+    return bot.requestId
+  }
+
+  private joinRoutineReports(live: Live, prompts: readonly TurnPrompt[]): void {
+    const { turn, record } = live
+    if (!turn) return
+    const reports = this.routineReports.get(turn)
+    if (!reports) return
+    for (const { source, from, kettu, channel } of prompts) {
+      // Only the host's completion envelope and the local work record can vouch for a report.
+      // A summary, including any text the worker quoted, never supplies permission.
+      const verified =
+        (source === 'own_report' && from?.turnOrigin === 'owner') ||
+        (source === 'report' && (from?.turnOrigin === 'report' || from?.turnOrigin === 'continued'))
+      if (
+        !verified ||
+        !kettu ||
+        channel ||
+        !from ||
+        from.hostId != null ||
+        from.outside ||
+        from.ceiling !== null ||
+        from.ended?.stopReason !== 'end_turn'
+      ) {
+        this.routineReports.delete(turn)
+        return
+      }
+      const request = this.routineReportRequest(record.bot?.botId, from.sessionId)
+      if (!request) {
+        this.routineReports.delete(turn)
+        return
+      }
+      reports.set(request, from.sessionId)
+    }
+  }
+
+  /** Recheck every local grant, including when a tool has been awaiting its inputs. */
+  routineCreateTurn(live: Live): RoutineCreateTurn | undefined {
+    const { turn, record } = live
+    const bot = record.bot
+    if (
+      !turn ||
+      turn.ended ||
+      turn.cancelRequested ||
+      !turn.promptDispatched ||
+      turn.settledByWait ||
+      !live.userTurn ||
+      live.channelTurn ||
+      record.turnOrigin !== 'owner' ||
+      !bot ||
+      !fullAccessHolds(this.workOrigin(live.id)) ||
+      this.otherCallersRun(live)
+    )
+      return
+    const reports = this.routineReports.get(turn)
+    // The first report can arrive while the tool is preparing its draft. Until then only
+    // the owner's original direct permission can authorize a write.
+    if (!reports || (!reports.size && (live.askedBy !== 'owner' || record.workOrigin !== 'owner')))
+      return
+    for (const [request, id] of reports) {
+      if (this.routineReportRequest(bot.botId, id) !== request) {
+        this.routineReports.delete(turn)
+        return
+      }
+    }
+    return { turnId: turn.turnId, botId: bot.botId, hasReports: reports.size > 0 }
+  }
 
   /**
    * Keeps what `prompts` do to the origin of work the session sends out and, for a Bot's work, to
@@ -107,6 +216,7 @@ export class SessionWorkOrigins {
       }),
     )
     const joins = options?.joins || record !== live.record
+    if (joins) this.joinRoutineReports(root, prompts)
     root.askedBy = joins ? leastTrusted(kept, added) : added
   }
 
@@ -187,6 +297,7 @@ export class SessionWorkOrigins {
   notePluginPart(live: Live): void {
     const record = this.rootRecordOf(live.record)
     const root = this.host.live.get(record.id) ?? live
+    if (root.turn) this.routineReports.delete(root.turn)
     if (root.workOriginAsked) root.workOriginAsked.stillOwn = false
     if (!record.stillOwn) return
     delete record.stillOwn

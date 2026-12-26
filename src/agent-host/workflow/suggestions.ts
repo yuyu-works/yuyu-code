@@ -37,6 +37,7 @@ import {
 } from '@shared/workflow'
 import type { AgentId } from '@shared/thread'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
+import type { ReportDamage } from '../damaged-lists'
 import { HostError, invalidParams, notFound } from '../errors'
 import { t } from '../i18n'
 import type { WorkflowCatalog } from '../marketplace/community'
@@ -313,7 +314,10 @@ function suggestionOf(raw: unknown): SuggestionRecord | null {
   }
 }
 
-export function parseSuggestionsFile(data: Record<string, unknown>): SuggestionsFile | string {
+export function parseSuggestionsFile(
+  data: Record<string, unknown>,
+  damaged?: (record: unknown) => void,
+): SuggestionsFile | string {
   if (!isRecord(data.suggestions)) return 'suggestions is not an object'
   const drafts: SuggestionsFile['drafts'] = {}
   if (isRecord(data.drafts)) {
@@ -327,6 +331,7 @@ export function parseSuggestionsFile(data: Record<string, unknown>): Suggestions
         !HASH.test(raw.hash) ||
         typeof raw.createdAt !== 'number'
       ) {
+        damaged?.(raw)
         continue
       }
       drafts[id] = {
@@ -337,11 +342,12 @@ export function parseSuggestionsFile(data: Record<string, unknown>): Suggestions
         ...(raw.outside === true ? { outside: true as const } : {}),
       }
     }
-  }
+  } else if (data.drafts !== undefined) damaged?.(data.drafts)
   const suggestions: SuggestionsFile['suggestions'] = {}
   for (const [id, raw] of Object.entries(data.suggestions)) {
     const record = CARD_ID.test(id) ? suggestionOf(raw) : null
     if (record) suggestions[id] = record
+    else damaged?.(raw)
   }
   return { version: 1, drafts, suggestions }
 }
@@ -350,12 +356,17 @@ export function emptySuggestionsFile(): SuggestionsFile {
   return { version: 1, drafts: {}, suggestions: {} }
 }
 
-export function suggestionsFile(userDataPath: string, log: LogFn): JsonFile<SuggestionsFile> {
+export function suggestionsFile(
+  userDataPath: string,
+  log: LogFn,
+  onDamaged?: ReportDamage,
+): JsonFile<SuggestionsFile> {
   return new JsonFile<SuggestionsFile>({
     file: path.join(userDataPath, 'state', 'workflow-suggestions.json'),
     version: SUGGESTIONS_VERSION,
     migrations: SUGGESTIONS_MIGRATIONS,
     parse: parseSuggestionsFile,
+    onDamaged,
     empty: emptySuggestionsFile,
     log,
   })
@@ -363,7 +374,9 @@ export function suggestionsFile(userDataPath: string, log: LogFn): JsonFile<Sugg
 
 // The service.
 
-export type SuggestionsStore = Pick<JsonFile<SuggestionsFile>, 'load' | 'save' | 'flush'>
+export type SuggestionsStore = Pick<JsonFile<SuggestionsFile>, 'load' | 'save' | 'flush'> & {
+  readonly unread?: boolean
+}
 
 type RevokedSuggestion = WorkflowSuggestion & {
   cancellation?: { id: string; archived: boolean } | { missing: string }
@@ -1423,6 +1436,8 @@ export class WorkflowSuggestions {
    * so no text goes while a card that names it is being made or a task runs on it.
    */
   async sweep(): Promise<void> {
+    // Even a newer file may be the only reference to a card's YAML.
+    if (this.deps.file.unread) return
     const before = Object.keys(this.data.drafts).length + Object.keys(this.data.suggestions).length
     this.trim()
     if (Object.keys(this.data.drafts).length + Object.keys(this.data.suggestions).length !== before)

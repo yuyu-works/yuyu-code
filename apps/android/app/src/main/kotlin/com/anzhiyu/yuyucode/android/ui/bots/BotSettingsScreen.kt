@@ -62,6 +62,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
+import com.anzhiyu.yuyucode.android.app.BotSshTarget
+import com.anzhiyu.yuyucode.android.app.botSshTarget
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
@@ -338,6 +340,24 @@ fun BotSettingsScreen(
             }
         }
 
+        suspend fun saveSshGrant(grant: BotGrant.Ssh, shown: BotSshTarget?) {
+            val latest = host.state.value
+            if (shown == null || shown != latest.sshServers.botSshTarget(latest.id, grant.serverId)) {
+                app.showToast(YuyuStrings.t("Could not load SSH server details."))
+                return
+            }
+            // The update replaces the entire list. Do not restore grants removed during verification.
+            if (latest.effectiveLinkVisual() != HostLinkVisual.Online ||
+                latest.bot(bot.id)?.effectiveGrants != bot.effectiveGrants
+            ) {
+                app.showToast(YuyuStrings.t("Save failed"))
+                return
+            }
+            val next = BotGrant.merging(bot.effectiveGrants, listOf(grant))
+            host.updateBot(bot.id, BotChanges(grants = next))
+                .onFailure { app.showToast(it.message ?: YuyuStrings.t("Save failed")) }
+        }
+
         LazyColumn(
             state = listState,
             modifier = Modifier
@@ -387,13 +407,10 @@ fun BotSettingsScreen(
                     isOnline = isOnline,
                     onAddResource = { addResourceOpen = true },
                     onRequestFullAccess = { pendingFullConfirm = it },
-                    onRequestSshExec = { target ->
+                    onRequestSshExec = { target, shown ->
                         scope.launch {
                             if (!app.lock.mayChooseFullAccess()) return@launch
-                            instantUpdate(
-                                BotChanges(grants = BotGrant.updating(bot.effectiveGrants, target.withSshLevel(BotSshGrantLevel.EXEC))),
-                                null,
-                            )
+                            saveSshGrant(target.copy(level = BotSshGrantLevel.EXEC), shown)
                         }
                     },
                     onUpdateGrants = { nextGrants, toast ->
@@ -760,6 +777,7 @@ fun BotSettingsScreen(
 
         if (addResourceOpen) {
             val grants = bot.effectiveGrants
+            val shownServers = hostState.sshServers
             BotAddResourceSheet(
                 host = host,
                 existingGrants = grants,
@@ -767,16 +785,22 @@ fun BotSettingsScreen(
                     addResourceOpen = false
                     if (added.isFullAccess) {
                         pendingFullConfirm = added
-                    } else if (added is BotGrant.Ssh &&
-                        added.level == BotSshGrantLevel.EXEC &&
-                        (grants.firstOrNull { it.id == added.id } as? BotGrant.Ssh)?.level != BotSshGrantLevel.EXEC
-                    ) {
-                        scope.launch {
-                            if (!app.lock.mayChooseFullAccess()) return@launch
-                            instantUpdate(BotChanges(grants = BotGrant.merging(grants, listOf(added))), null)
+                    } else if (added is BotGrant.Ssh) {
+                        if (added.level == BotSshGrantLevel.READ) {
+                            val shown = shownServers.botSshTarget(host.id, added.serverId)
+                            scope.launch { saveSshGrant(added, shown) }
                         }
                     } else {
                         instantUpdate(BotChanges(grants = BotGrant.merging(grants, listOf(added))), null)
+                    }
+                },
+                onSshExecution = { added, server ->
+                    addResourceOpen = false
+                    val shown = server.botSshTarget(host.id)
+                    val previous = grants.singleOrNull { it.id == added.id } as? BotGrant.Ssh
+                    scope.launch {
+                        if (previous?.level != BotSshGrantLevel.EXEC && !app.lock.mayChooseFullAccess()) return@launch
+                        saveSshGrant(added, shown)
                     }
                 },
                 onDismiss = { addResourceOpen = false },
@@ -1609,7 +1633,7 @@ private fun BotAccessSettingsBlock(
     isOnline: Boolean,
     onAddResource: () -> Unit,
     onRequestFullAccess: (BotGrant) -> Unit,
-    onRequestSshExec: (BotGrant.Ssh) -> Unit,
+    onRequestSshExec: (BotGrant.Ssh, BotSshTarget?) -> Unit,
     onUpdateGrants: (List<BotGrant>, String?) -> Unit,
     onNavigate: (AppRoute) -> Unit,
 ) {
@@ -1633,7 +1657,7 @@ private fun BotAccessSettingsBlock(
 
     fun applySshLevel(grant: BotGrant.Ssh, level: BotSshGrantLevel) {
         if (level == BotSshGrantLevel.EXEC && grant.level != BotSshGrantLevel.EXEC) {
-            onRequestSshExec(grant)
+            onRequestSshExec(grant, grantLookup.sshServers.botSshTarget(grantLookup.selfHostId, grant.serverId))
             return
         }
         onUpdateGrants(BotGrant.updating(grants, grant.withSshLevel(level)), null)

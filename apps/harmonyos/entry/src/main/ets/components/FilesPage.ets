@@ -8,18 +8,23 @@ import { pasteboard } from '@kit.BasicServicesKit';
 import {
   buildFileTreeRows,
   foldersAbove,
+  isLazyIgnoredFolder,
   isValidProjectRelativePath,
   mediaKindOfPath,
   outermostPaths,
   parentFolderOf,
 } from '@yuyu/kit';
-import type { FileTreeRow, GitChangedFileItem } from '@yuyu/kit';
+import type { FileTreeRow, GitChangedFileItem, IgnoredFileTree, ProjectFolderList } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import { isTrashUnavailableError } from '../state/GitFilesProtocol';
 import { HostCallError } from '../state/HostSessions';
-import type { FileSearchMatch } from '../state/LiveSessions';
+import {
+  APPEARANCE_KEY_FILES_HIDDEN, APPEARANCE_KEY_FILES_IGNORED, loadStoredBooleanPref, writeAppearancePref,
+} from '../state/AppearancePrefs';
+import type { FileSearchMatch, HostFileList } from '../state/LiveSessions';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
+import { projectFilesText } from '../yuyu/YuyuProjectToolsText';
 import { gitFilesCopy } from '../theme/GitFilesStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { confirmFileDrafts, FileDraftReview, FilePreviewPage } from '../pages/FileEditorPage';
@@ -41,7 +46,13 @@ export struct FilesPage {
   @State private loading: boolean = true;
   @State private busy: boolean = false;
   @State private errorText: string = '';
-  @State private paths: string[] = [];
+  @State private list: HostFileList = { paths: [], truncated: false };
+  @State private showIgnored: boolean = false;
+  @State private folderReads: Map<string, ProjectFolderList> = new Map();
+  @State private folderErrors: Map<string, string> = new Map();
+  @State private loadingFolders: Set<string> = new Set();
+  private ignoredRoots: Set<string> = new Set();
+  private loadVersion: number = 0;
   @State private changesMap: Map<string, string> = new Map();
   @State private expandedList: string[] = [];
   @State private showHidden: boolean = false;
@@ -75,37 +86,44 @@ export struct FilesPage {
   @State private reviewOpen: boolean = false;
 
   aboutToAppear(): void {
+    this.showHidden = loadStoredBooleanPref(APPEARANCE_KEY_FILES_HIDDEN, false);
+    this.showIgnored = loadStoredBooleanPref(APPEARANCE_KEY_FILES_IGNORED, false);
     this.openProject();
   }
 
   aboutToDisappear(): void {
     this.projectRevision++;
+    this.loadVersion++;
+    this.resetReads();
   }
 
   private draftOwnerChanged(): void {
     if (this.draftRevision === this.store.fileDraftRevision) return;
     this.draftRevision = this.store.fileDraftRevision;
-    this.paths = [];
-    this.changesMap = new Map<string, string>();
-    this.expandedList = [];
     this.showHidden = false;
     this.changesOnly = false;
-    this.query = '';
-    this.searchMatches = [];
-    this.searchingText = false;
-    this.clipMode = 'none';
-    this.clipPaths = [];
-    this.promptOpen = false;
-    this.deleteConfirmOpen = false;
     this.projectChanged();
   }
 
   private projectChanged(): void {
-    // ArkUI updates hostId and projectPath one at a time. Never read a mixed pair.
     const revision = ++this.projectRevision;
+    this.loadVersion++;
+    this.resetReads();
+    this.list = { paths: [], truncated: false };
+    this.ignoredRoots.clear();
+    this.expandedList = [];
+    this.changesMap = new Map();
+    this.query = '';
+    this.searchMatches = [];
     this.previewOpen = false;
+    this.clipMode = 'none';
+    this.clipPaths = [];
+    this.promptOpen = false;
+    this.deleteConfirmOpen = false;
+    this.searchingText = false;
     this.reviewOpen = false;
     this.reviewItems = [];
+    // ArkUI updates hostId and projectPath one at a time. Never read a mixed pair.
     void Promise.resolve().then((): void => {
       if (this.projectRevision === revision) this.openProject();
     });
@@ -141,7 +159,8 @@ export struct FilesPage {
   }
 
   async reload(): Promise<void> {
-    const revision = this.projectRevision;
+    const version = ++this.loadVersion;
+    this.resetReads();
     if (this.hostId.length === 0 || this.projectPath.length === 0) {
       this.loading = false;
       return;
@@ -153,37 +172,126 @@ export struct FilesPage {
         this.store.listProjectFiles(this.hostId, this.projectPath),
         this.store.gitChangesDetailed(this.hostId, this.projectPath).catch((): GitChangedFileItem[] => []),
       ]);
-      if (revision !== this.projectRevision) return;
-      this.paths = results[0].paths;
+      if (version !== this.loadVersion) return;
+      this.list = results[0];
+      if (this.showIgnored) {
+        this.updateIgnoredRoots();
+        this.loadOpenFolders();
+      }
       const map = new Map<string, string>();
       for (let i = 0; i < results[1].length; i++) {
         map.set(results[1][i].path, results[1][i].status);
       }
       this.changesMap = map;
     } catch (err) {
-      if (revision === this.projectRevision) this.errorText = err instanceof Error ? err.message : String(err);
+      if (version === this.loadVersion) this.errorText = err instanceof Error ? err.message : String(err);
     } finally {
-      if (revision === this.projectRevision) this.loading = false;
+      if (version === this.loadVersion) this.loading = false;
     }
   }
 
   private async runContentSearch(rawQuery: string): Promise<void> {
+    const project = this.projectPath;
+    const host = this.hostId;
     const q = rawQuery.slice(1).trim();
     if (q.length < 2) {
       this.searchMatches = [];
       return;
     }
     const owner = this.store.fileDraftRevision;
+    const revision = this.projectRevision;
+    const current = (): boolean => revision === this.projectRevision && owner === this.store.fileDraftRevision &&
+      host === this.hostId && project === this.projectPath && rawQuery === this.query;
     this.searchingText = true;
     try {
       const res = await this.store.searchProjectFiles(this.hostId, this.projectPath, q);
-      if (owner !== this.store.fileDraftRevision) return;
-      this.searchMatches = res !== null ? res.matches : [];
+      if (current()) {
+        this.searchMatches = res !== null ? res.matches : [];
+      }
     } catch {
-      if (owner === this.store.fileDraftRevision) this.searchMatches = [];
+      if (current()) this.searchMatches = [];
     } finally {
-      if (owner === this.store.fileDraftRevision) this.searchingText = false;
+      if (revision === this.projectRevision && owner === this.store.fileDraftRevision) this.searchingText = false;
     }
+  }
+
+  private resetReads(): void {
+    this.folderReads = new Map();
+    this.folderErrors = new Map();
+    this.loadingFolders = new Set();
+  }
+
+  private updateIgnoredRoots(): void {
+    const roots = new Set<string>(this.list.ignoredFolders ?? []);
+    // Expanding a tracked folder did not request a lazy read if it later becomes ignored.
+    this.expandedList = this.expandedList.filter((path: string): boolean =>
+      !roots.has(path) || this.ignoredRoots.has(path));
+    this.ignoredRoots = roots;
+  }
+
+  private loadOpenFolders(): void {
+    if (!this.showIgnored || this.ignoredRoots.size === 0) return;
+    for (const path of this.expandedList) {
+      if (!this.folderErrors.has(path)) void this.loadFolder(path);
+    }
+  }
+
+  private async loadFolder(path: string): Promise<void> {
+    if (!this.showIgnored || this.loadingFolders.has(path) || this.folderReads.has(path) ||
+      !this.expandedList.includes(path) || !isLazyIgnoredFolder(path, this.ignoredRoots, this.folderReads)) return;
+    if (foldersAbove(path).some((parent: string): boolean => !this.expandedList.includes(parent))) return;
+    const reads = this.folderReads;
+    const host = this.hostId;
+    const project = this.projectPath;
+    this.loadingFolders.add(path);
+    this.folderErrors.delete(path);
+    try {
+      const list = await this.store.listProjectFolder(host, project, path);
+      if (reads !== this.folderReads || host !== this.hostId || project !== this.projectPath) return;
+      this.folderReads.set(path, list);
+      for (const child of list.folders) {
+        if (this.expandedList.includes(child)) void this.loadFolder(child);
+      }
+    } catch (err) {
+      if (reads === this.folderReads && host === this.hostId && project === this.projectPath) {
+        this.folderErrors.set(path, err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      if (reads === this.folderReads) this.loadingFolders.delete(path);
+    }
+  }
+
+  private fileMenu(): MenuElement[] {
+    const items: MenuElement[] = [
+      { value: this.copy().newFile, action: (): void => this.openCreatePrompt('createFile', '') },
+      { value: this.copy().newFolder, action: (): void => this.openCreatePrompt('createFolder', '') },
+      {
+        value: this.showHidden ? `✓ ${this.copy().showHidden}` : this.copy().showHidden,
+        action: (): void => {
+          this.showHidden = !this.showHidden;
+          writeAppearancePref(APPEARANCE_KEY_FILES_HIDDEN, this.showHidden);
+        },
+      },
+    ];
+    if (this.list.ignored !== undefined || this.list.ignoredFolders !== undefined) {
+      items.push({
+        value: this.showIgnored ? `✓ ${projectFilesText(this.language).showIgnored}` : projectFilesText(this.language).showIgnored,
+        action: (): void => {
+          this.showIgnored = !this.showIgnored;
+          writeAppearancePref(APPEARANCE_KEY_FILES_IGNORED, this.showIgnored);
+          if (this.showIgnored) {
+            this.updateIgnoredRoots();
+          } else {
+            this.expandedList = this.expandedList.filter((path: string): boolean =>
+              !isLazyIgnoredFolder(path, this.ignoredRoots, this.folderReads));
+            this.ignoredRoots.clear();
+            this.resetReads();
+          }
+        },
+      });
+    }
+    items.push({ value: this.copy().collapseAll, action: (): void => { this.expandedList = []; } });
+    return items;
   }
 
   private toggleFolder(path: string): void {
@@ -191,6 +299,7 @@ export struct FilesPage {
       this.expandedList = this.expandedList.filter((p: string): boolean => p !== path);
     } else {
       this.expandedList = this.expandedList.concat([path]);
+      this.loadOpenFolders();
     }
   }
 
@@ -417,13 +526,19 @@ export struct FilesPage {
   }
 
   private visibleRows(): FileTreeRow[] {
+    const ignored: IgnoredFileTree | undefined = this.showIgnored &&
+      (this.list.ignored !== undefined || this.list.ignoredFolders !== undefined) ? {
+        files: this.list.ignored ?? [], folders: this.list.ignoredFolders ?? [], reads: this.folderReads,
+      } : undefined;
     return buildFileTreeRows(
-      this.paths,
+      this.list.paths,
       new Set<string>(this.expandedList),
       this.showHidden,
       this.changesMap,
       this.changesOnly,
       this.query.startsWith('?') ? '' : this.query,
+      this.list.folders,
+      ignored,
     );
   }
 
@@ -526,12 +641,7 @@ export struct FilesPage {
           Row() { YuyuIcon({ icon: 'plus', iconSize: 16, tint: this.palette.control }); }
             .width(34).height(34).borderRadius(10).backgroundColor(this.palette.controlTint)
             .justifyContent(FlexAlign.Center)
-            .bindMenu([
-              { value: this.copy().newFile, action: (): void => this.openCreatePrompt('createFile', '') },
-              { value: this.copy().newFolder, action: (): void => this.openCreatePrompt('createFolder', '') },
-              { value: this.showHidden ? `✓ ${this.copy().showHidden}` : this.copy().showHidden, action: (): void => { this.showHidden = !this.showHidden; } },
-              { value: this.copy().collapseAll, action: (): void => { this.expandedList = []; } },
-            ]);
+            .bindMenu(this.fileMenu());
         }.width('100%');
 
         if (this.query.trim().length === 0) {
@@ -562,6 +672,9 @@ export struct FilesPage {
 
       Divider().color(this.palette.lineSubtle);
 
+      if (this.list.truncated && !this.loading) {
+        Text(projectFilesText(this.language).partialList).fontSize(12).fontColor(this.palette.ink3).padding(6);
+      }
       if (this.loading) {
         Column() { TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 20 }); }
           .layoutWeight(1).width('100%').justifyContent(FlexAlign.Center);
@@ -603,11 +716,11 @@ export struct FilesPage {
                 YuyuIcon({
                   icon: row.folder ? 'folder' : 'file',
                   iconSize: 15,
-                  tint: row.folder ? this.palette.folder : this.palette.ink3,
+                  tint: row.ignored ? this.palette.faint : (row.folder ? this.palette.folder : this.palette.ink3),
                 });
                 Text(row.name)
                   .fontSize(scaledFont(13.5, this.store.textSizeIndex))
-                  .fontColor(this.palette.ink)
+                  .fontColor(row.ignored ? this.palette.ink3 : this.palette.ink)
                   .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
                   .layoutWeight(1);
                 if (row.folder && row.changed) {
@@ -640,7 +753,23 @@ export struct FilesPage {
                 }
               });
             }
-          }, (row: FileTreeRow): string => `${row.folder ? 'd' : 'f'}:${row.path}:${row.expanded ? '1' : '0'}:${row.changed ? 'c' : ''}`);
+            if (row.folder && row.expanded && (this.folderErrors.has(row.path) ||
+              this.loadingFolders.has(row.path) || this.folderReads.get(row.path)?.truncated)) {
+              ListItem() {
+                Row({ space: 8 }) {
+                  if (this.folderErrors.has(row.path)) {
+                    Text(this.folderErrors.get(row.path) ?? '').fontSize(12).fontColor(this.palette.danger).layoutWeight(1);
+                    Button(projectFilesText(this.language).retry).fontSize(12).fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
+                      .onClick((): void => { void this.loadFolder(row.path); });
+                  } else if (this.loadingFolders.has(row.path)) {
+                    TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 14 });
+                  } else {
+                    Text(projectFilesText(this.language).partialList).fontSize(12).fontColor(this.palette.ink3);
+                  }
+                }.width('100%').padding({ left: 28 + row.depth * 16, right: 10, bottom: 6 });
+              }
+            }
+          }, (row: FileTreeRow): string => `${row.folder ? 'd' : 'f'}:${row.path}:${row.expanded}:${row.changed}:${row.ignored}`);
         }.layoutWeight(1).width('100%').padding({ left: 6, right: 6, top: 4, bottom: 16 });
       }
       Column().width(0).height(0).bindSheet($$this.reviewOpen, this.ReviewSheet, {
