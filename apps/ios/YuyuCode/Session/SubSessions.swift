@@ -137,7 +137,7 @@ extension PendingAsk {
   /// What it asks, in one line: the command or the file for a tool, the question, the plan.
   func line(_ host: HostModel, _ summary: SessionSummary) -> Text {
     switch self {
-    case .tool(let tool) where plainTool != nil:
+    case .tool(let tool) where tool.showsApprovalSubject:
       let request = AskedSubject(tool, folder: summary.projectPath)
       guard let preview = request.preview else {
         return Text(verbatim: request.kind == .input ? tool.approvalTitle : request.missingWords)

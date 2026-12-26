@@ -177,13 +177,11 @@ extension NeedItem {
   /// What it asks for in the batch's list, all of it: its command, file or address.
   func batchLine(_ asks: PendingAsks) -> String {
     guard let tool = batchPermission(asks)?.tool else { return "" }
-    let line = AskedSubject(tool, folder: folder).line
+    let subject = AskedSubject(tool, folder: folder)
     switch tool.toolKind {
-    case .execute: return line
+    case .execute: return subject.line
     case .read, .edit, .delete, .move, .fetch: return tool.askedLine(folder: folder)
-    default:
-      let title = tool.approvalTitle
-      return title.isEmpty || title.contains(line) ? line : "\(title): \(line)"
+    default: return subject.batchLine(title: tool.approvalTitle)
     }
   }
 
