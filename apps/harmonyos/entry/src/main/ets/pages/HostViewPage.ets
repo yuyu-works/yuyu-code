@@ -34,6 +34,8 @@ import type {
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import type { LiveProject } from '../state/LiveSessions';
+import { RolesProtocol, rolesUnsupported } from '../state/RolesProtocol';
+import { roleText } from '../yuyu/YuyuRoleText';
 import {
   emptyRelaySnapshot,
   RELAY_REGION_STATE_KEY,
@@ -71,6 +73,7 @@ export type HostManageDestination =
   | 'general'
   | 'agents'
   | 'harnesses'
+  | 'roles'
   | 'memory'
   | 'computerUse'
   | 'diagnostics'
@@ -102,6 +105,9 @@ export struct HostViewPage {
   onNavigate: (dest: HostManageDestination, recordedSpan?: RecordedSpan) => void = () => {};
   onOpenAgent: (agentId: string) => void = () => {};
 
+  @Prop @Watch('probeRoles') roleConnection: number = -1;
+  @State rolesAvailable: boolean = false;
+  private roleProbe: number = 0;
   @State showRenameSheet: boolean = false;
   @State renameDraft: string = '';
   @State renameSaving: boolean = false;
@@ -113,7 +119,18 @@ export struct HostViewPage {
   @State projectQuery: string = '';
   @State activeSubPage: '' | 'providers' | 'ssh' | 'sync' | 'remoteAccess' = '';
 
+  probeRoles(): void {
+    const probe = ++this.roleProbe;
+    if (this.roleConnection < 0) return;
+    void new RolesProtocol(this.store, this.hostId).editable().then((): void => {
+      if (probe === this.roleProbe) this.rolesAvailable = true;
+    }).catch((error: Error): void => {
+      if (probe === this.roleProbe) this.rolesAvailable = !rolesUnsupported(error);
+    });
+  }
+
   aboutToAppear(): void {
+    this.probeRoles();
     void this.store.loadHostAdminCore(this.hostId);
     if (this.store.isHostLoadSupported(this.hostId)) {
       this.store.startWatchingHostLoad(this.hostId);
@@ -121,6 +138,7 @@ export struct HostViewPage {
   }
 
   aboutToDisappear(): void {
+    this.roleProbe++;
     if (this.store.isHostLoadSupported(this.hostId)) {
       this.store.stopWatchingHostLoad(this.hostId);
     }
@@ -300,7 +318,7 @@ export struct HostViewPage {
   private ManageRow(icon: string, label: string, dest: HostManageDestination, badge: string = '', tint: string = '') {
     Row({ space: 12 }) {
       YuyuIcon({ icon, iconSize: 18, tint: tint.length > 0 ? tint : this.palette.ink2 });
-      Text(label)
+      Text(dest === 'roles' ? roleText(this.strings.language).roles : label)
         .fontSize(scaledFont(15, this.store.textSizeIndex))
         .fontColor(this.palette.ink)
         .layoutWeight(1);
@@ -941,6 +959,10 @@ export struct HostViewPage {
                 this.ManageRow('sliders', hostAdminStrings(this.strings.language).hostManageGeneral, 'general');
                 Divider().color(this.palette.lineSubtle).margin({ left: 44 });
                 this.ManageRow('sparkles', hostAdminStrings(this.strings.language).hostManageAgents, 'agents');
+                if (this.rolesAvailable) {
+                  Divider().color(this.palette.lineSubtle).margin({ left: 44 });
+                  this.ManageRow('user', '', 'roles');
+                }
                 Divider().color(this.palette.lineSubtle).margin({ left: 44 });
                 this.ManageRow('wrench', hostAdminStrings(this.strings.language).hostManageHarnesses, 'harnesses');
                 Divider().color(this.palette.lineSubtle).margin({ left: 44 });

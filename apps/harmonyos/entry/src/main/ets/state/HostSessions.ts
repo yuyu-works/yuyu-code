@@ -199,7 +199,7 @@ export class HostSessions {
       if (request.method === 'sessions.open' || request.method === 'sessions.watch' ||
           request.method === 'sessions.snapshot' || request.method === 'sessions.show' ||
           request.method === 'worktrees.setupLog' || request.method === 'worktrees.retrySetup' ||
-          request.method === 'worktrees.skipSetup') {
+          request.method === 'worktrees.skipSetup' || request.method.startsWith('roles.')) {
         call.timer = setTimeout((): void => this.cancelRequest(request.id, 'Request timed out'),
           request.method === 'sessions.open' ? 120000 : 60000);
       }

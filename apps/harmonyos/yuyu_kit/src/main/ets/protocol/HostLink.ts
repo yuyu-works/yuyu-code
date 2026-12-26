@@ -707,6 +707,20 @@ export class HostLink {
     this.useEnded();
   }
 
+  private roleWrite(method: string): boolean {
+    return method === 'roles.save' || method === 'roles.delete';
+  }
+
+  // A role has no version. The editor must read it again before any retry.
+  private failRoleWrites(): void {
+    for (const [id, request] of this.requests.entries()) {
+      if (!this.roleWrite(request.message.method as string)) continue;
+      this.requests.delete(id);
+      this.inFlight.delete(request.wire);
+      request.reject(new Error('offline'));
+    }
+  }
+
   async send(
     raw: string,
     upload?: Uint8Array,
@@ -721,6 +735,7 @@ export class HostLink {
       this.requests.has(id)) throw new Error('Invalid host request');
     if (this.stopped || this.signal === 'offline' || this.signal === 'unreachable') throw new Error('offline');
     if (isSetupAction(message) && (!this.welcomed || this.connection === null || this.moving)) throw new Error('offline');
+    if (this.roleWrite(message.method as string) && (!this.welcomed || this.moving)) throw new Error('offline');
     if (upload !== undefined && upload.length > MAX_UPLOAD_BYTES) throw new HostUploadError('An upload is at most 20 MiB');
     return new Promise<void>((resolve, reject): void => {
       this.requests.set(id, { message, upload: upload?.slice(), onRawResponse, canSend, wire: 0, sentOn: null, resolve, reject });
@@ -1279,6 +1294,7 @@ export class HostLink {
       this.clearPutOff();
       this.times.sample(link.pathKey, link.roundTrip);
       this.refusedAccount = undefined;
+      this.failRoleWrites();
       const read = link.resumedRequest;
       if (read === undefined) {
         this.resume = undefined;
@@ -2091,6 +2107,7 @@ export class HostLink {
       this.retireDesktop(true, refused ? 'over' : 'cut');
     }
     this.retireComputerLive();
+    this.failRoleWrites();
     const wasLocalDisconnect = this.localDisconnect === link;
     if (wasLocalDisconnect) {
       this.localDisconnect = null;

@@ -3198,11 +3198,12 @@ export class LiveSessions {
 
   createSession(agentId: string, projectPath: string | null, options: Record<string, string | boolean> = {},
     promptText?: string, preparedId?: string, attachments: AttachmentRecord[] = [], parentId?: string,
-    worktree?: NewWorktree, provider?: SessionProviderView | null): LiveSessionRequest {
+    worktree?: NewWorktree, provider?: SessionProviderView | null, role?: string): LiveSessionRequest {
     const params: WireObject = { agentId: identifier(agentId), projectPath, options };
     const content = messageContent(promptText ?? '', attachments);
     if (content.length > 0) params.prompt = content;
     if (preparedId !== undefined && preparedId.length > 0) params.preparedId = preparedId;
+    if (role !== undefined && role.length > 0) params.role = role;
     if (parentId !== undefined && parentId.length > 0) params.parentId = parentId;
     if (worktree !== undefined) {
       const wt: WireObject = { base: worktree.base };
