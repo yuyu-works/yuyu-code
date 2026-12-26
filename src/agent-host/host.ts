@@ -2808,7 +2808,7 @@ export class AgentHost {
           settings: () => this.settings.computerUse,
           allowAppsDirectly: (sessionId) =>
             pluginOfCaller(sessionId) === null &&
-            (this.sessions.isSessionFullAccess(sessionId) ||
+            (this.sessions.accessTier(sessionId) === 'full' ||
               this.sessions.relaxedSurfaceAccess(sessionId)),
           turnRefusal: (sessionId) => this.sessions.computerRefusal(sessionId),
           sessionTitle: (sessionId) => this.sessions.title(sessionId) ?? 'Untitled',
@@ -3219,7 +3219,7 @@ export class AgentHost {
         fullAccess: (sessionId) =>
           isExternalStarter(sessionId) || pluginOfCaller(sessionId) !== null
             ? false
-            : this.sessions.isSessionFullAccess(sessionId) ||
+            : this.sessions.accessTier(sessionId) === 'full' ||
               this.sessions.relaxedSurfaceAccess(sessionId),
         uploadDirect: (sessionId) =>
           !isExternalStarter(sessionId) &&
@@ -3270,7 +3270,7 @@ export class AgentHost {
         fullAccess: (sessionId) =>
           isExternalStarter(sessionId) || pluginOfCaller(sessionId) !== null
             ? false
-            : this.sessions.isSessionFullAccess(sessionId) ||
+            : this.sessions.accessTier(sessionId) === 'full' ||
               this.sessions.relaxedSurfaceAccess(sessionId),
         physicalDirect: (sessionId) =>
           !isExternalStarter(sessionId) &&
@@ -3294,7 +3294,7 @@ export class AgentHost {
             planning,
             fullAccess:
               !planning &&
-              (this.sessions.isSessionFullAccess(sessionId) ||
+              (this.sessions.accessTier(sessionId) === 'full' ||
                 this.sessions.relaxedSurfaceAccess(sessionId)),
           }
         },
@@ -10762,7 +10762,7 @@ export class AgentHost {
     const strictOrigins =
       !isExternalStarter(page) &&
       pluginOfCaller(page) === null &&
-      this.sessions.isSessionFullAccess(page)
+      this.sessions.accessTier(page) === 'full'
         ? false
         : this.settings.strictPermissions === true ||
           isExternalStarter(page) ||
