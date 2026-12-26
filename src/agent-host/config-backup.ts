@@ -2,7 +2,7 @@
 // Used whenever Kettu modifies an agent's terminal config files so secrets in backed-up
 // configs are never written in plaintext alongside the original file.
 
-import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto'
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto'
 import {
   chmod,
   lstat,
@@ -348,19 +348,22 @@ export class SealedConfigBackups {
     key: Buffer,
     sealed: string | null | undefined,
     target: string,
+    currentHash: string | null,
   ): ConfigTakeover | null | undefined {
     if (sealed == null) return sealed
     try {
       const record: unknown = JSON.parse(unseal(key, Buffer.from(sealed, 'base64')))
-      if (
-        !isRecord(record) ||
-        typeof record.target !== 'string' ||
-        !isRecord(record.own) ||
-        !isRecord(record.wrote)
-      ) {
+      if (!isRecord(record) || typeof record.target !== 'string') {
         throw new Error('Invalid config takeover record')
       }
-      return record.target === target ? { own: record.own, wrote: record.wrote } : null
+      if (record.target !== target) return null
+      // The ledger can reach disk before the config is replaced.
+      const active = record.beforeHash === currentHash ? record.previous : record
+      if (active == null) return active
+      if (!isRecord(active) || !isRecord(active.own) || !isRecord(active.wrote)) {
+        throw new Error('Invalid config takeover record')
+      }
+      return { own: active.own, wrote: active.wrote }
     } catch {
       this.deps.log('warn', 'Could not read the terminal config takeover record')
       return undefined
@@ -384,14 +387,19 @@ export class SealedConfigBackups {
       const bucket = ledger.agents[params.agentId] ?? { backups: [] }
       const target = await configTarget(params.file)
       const before = await readTextIfExists(target)
-      const previous = bucket.takeovers?.[params.file]
-      const edit = await params.nextText(before, this.takeover(key, previous, target))
+      const beforeHash = before === null ? null : createHash('sha256').update(before).digest('hex')
+      const stored = bucket.takeovers?.[params.file]
+      const previous = this.takeover(key, stored, target, beforeHash)
+      const edit = await params.nextText(before, previous)
       const managed = edit !== null && typeof edit === 'object'
       const after = managed ? edit.text : edit
+      const unchanged = after === null || after === before
       const next = { ...bucket }
       if (managed) {
+        // An omitted previous record means legacy handling, while null means released.
+        const base = unchanged ? {} : { beforeHash, previous }
         const sealed = edit.takeover
-          ? seal(key, JSON.stringify({ target, ...edit.takeover })).toString('base64')
+          ? seal(key, JSON.stringify({ target, ...edit.takeover, ...base })).toString('base64')
           : null
         next.takeovers = { ...bucket.takeovers, [params.file]: sealed }
       }
@@ -406,8 +414,8 @@ export class SealedConfigBackups {
           throw new Error('Could not save the terminal config takeover')
         }
       }
-      if (after === null || after === before) {
-        if (managed && next.takeovers?.[params.file] !== previous) await save()
+      if (unchanged) {
+        if (managed && next.takeovers?.[params.file] !== stored) await save()
         return { written: false, backupId: null }
       }
 
