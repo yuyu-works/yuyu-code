@@ -116,6 +116,12 @@ export class HomeGrant {
     this.changed(sessionId)
   }
 
+  /** A change away and back while the reply travels must still cancel the original check. */
+  invalidateIfChanged(sessionId: string): void {
+    const check = this.checks.get(sessionId)
+    if (check && this.scope(sessionId) !== check.scope) this.reset(sessionId)
+  }
+
   reset(sessionId: string): void {
     this.timedOut.delete(sessionId)
     const check = this.checks.get(sessionId)
