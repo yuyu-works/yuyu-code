@@ -51,9 +51,12 @@ public actor RemoteChannel: HostChannel {
     /// `Relay.isTrusted` takes under it and to the regions of a verified list, whatever a code or
     /// a host names.
     public var main: String
-    /// What this device gives the relays, or nil while it is signed in to no account. `refused`
-    /// is the token a relay just refused, which is refreshed rather than given again.
+    /// What this device gives the relays, or nil when signed out or the service did not answer.
+    /// A token a relay just refused is refreshed rather than given again.
     public var token: @Sendable (_ refused: String?) async -> String?
+    /// The current sign-in, when available independently of the token provider.
+    public var account: (@Sendable () -> String?)?
+    var canUseOfficial: Bool { allowed() && (account == nil || account?() != nil) }
     /// Opens a socket to a relay, through the pin of a region at an IP address.
     public var open: @Sendable (URL, _ pin: String?) throws -> any RelaySocket
     /// The relay regions: the host's ranked by the whole path, and this device's fastest told to
@@ -69,13 +72,15 @@ public actor RemoteChannel: HostChannel {
 
     public init(
       main: String = Relay.main, token: @escaping @Sendable (_ refused: String?) async -> String?,
-      regions: RelayRegionService? = nil, allowed: @escaping @Sendable () -> Bool = { true },
+      account: (@Sendable () -> String?)? = nil, regions: RelayRegionService? = nil,
+      allowed: @escaping @Sendable () -> Bool = { true },
       open: @escaping @Sendable (URL, _ pin: String?) throws -> any RelaySocket = {
         URLSessionRelaySocket(url: $0, pin: $1)
       }
     ) {
       self.main = main
       self.token = token
+      self.account = account
       self.regions = regions
       self.allowed = allowed
       self.open = open
@@ -286,13 +291,6 @@ public actor RemoteChannel: HostChannel {
     var relay: RelayProblem?
   }
 
-  /// The relay's wait for a token in a round, which the account service may take long over once the
-  /// app was away for a while. It says nothing of the host.
-  private struct TokenWait {
-    let began = ContinuousClock.now
-    var ended: ContinuousClock.Instant?
-  }
-
   /// A request from `request(_:_:)`, until it settles.
   private struct Call {
     let method: String
@@ -429,8 +427,8 @@ public actor RemoteChannel: HostChannel {
   private var forceRedial = false
   /// 当前尚未进入配对确认阶段的拨号任务；切网时若无活跃连接可立刻取消旧网拨号并重拨。
   private var activeAttempt: Task<Attempt, any Error>?
-  /// The last wait for a token of the round under way.
-  private var tokenWait: TokenWait?
+  /// All waits for a relay token in the round under way.
+  private var tokenWait = RelayTokenWait()
   /// 是否处于仅蜂窝网络（无 Wi-Fi/有线且无 VPN）；开启时跳过局域网私有 IPv4 与 ULA IPv6 直连地址。
   private var cellularOnly = false
   /// When this device last changed its network, or came back to the foreground after the host gave
@@ -1455,12 +1453,12 @@ public actor RemoteChannel: HostChannel {
   }
 
   /// One round: every address and the relay at once, the first finished handshake kept, then hello
-  /// and welcome. Each has `timing.attempt` for it, the relay from when it has its token.
+  /// and welcome. The round has `timing.attempt` excluding waits for the relay token.
   private func attempt(resume: ResumeRequest?) async -> Attempt {
     let (host, client, deviceKey, connect) = (host, helloClient(), deviceKey, connect)
     let began = ContinuousClock.now
     let addresses = dialableAddresses
-    tokenWait = nil
+    tokenWait = RelayTokenWait()
     let relay = await relayRoute(inRound: pairing == nil)
     // Given up while the route was read, before there was a dial to cancel.
     if interrupted { return .failed(relay: nil) }
@@ -1474,6 +1472,7 @@ public actor RemoteChannel: HostChannel {
     let confirming: @Sendable (String) async -> Void = { [weak self] code in
       await self?.confirmingStarted(verificationCode: code)
     }
+    let start = ContinuousClock.now
     let work = Task { () async throws -> Attempt in
       let key = try deviceKey()
       let opened = try await Self.handshake(
@@ -1515,10 +1514,11 @@ public actor RemoteChannel: HostChannel {
     if pairing == nil { activeAttempt = work }
     defer { if activeAttempt == work { activeAttempt = nil } }
     let deadline = Task {
-      var ends = ContinuousClock.now + limit
-      while ends > .now {
+      while true {
+        let now = ContinuousClock.now
+        let ends = tokenWait.deadline(from: start, limit: limit, at: now)
+        guard ends > now else { break }
         guard (try? await Task.sleep(until: ends)) != nil else { return }
-        if let wait = tokenWait { ends = (wait.ended ?? .now) + limit }
       }
       // Once paired, the host's owner answers in their own time.
       if pairing != nil && handshaken.withLock({ $0 }) { return }
@@ -1589,23 +1589,12 @@ public actor RemoteChannel: HostChannel {
     }
     let officialNamed =
       hasOfficial ? Relay.relays(for: hostRelay, main: main, last: lastRelay).filter { $0 != excluding } : []
-    let account = account
-    let ask: @Sendable (String?) async throws -> String? = { [weak self] refused in
-      guard let self else { throw CancellationError() }
-      return try await self.token(from: access, refused: refused, inRound: inRound)
+    let account = access.account ?? account
+    let waiting: @Sendable (Bool) async -> Void = { [weak self] waiting in
+      if inRound { await self?.waitingForToken(waiting) }
     }
 
     return {
-      let token: String? = hasOfficial ? try await ask(nil) : nil
-      // The relay may have been turned off during the wait.
-      let allowOfficialWithToken = token != nil && access.allowed()
-      // While signed in, no token means that the account service gave none now.
-      let withoutOfficial: RelayProblem = hasOfficial && token == nil && account() == nil ? .signedOut : .unreachable
-
-      if hasOfficial && !allowOfficialWithToken && usableOwns.isEmpty {
-        throw Missed(relay: withoutOfficial)
-      }
-
       let sortFallback: @Sendable ([RelayEndpoint]) -> [RelayEndpoint] = { list in
         guard list.count > 1 else { return list }
         let at = ContinuousClock.now
@@ -1623,22 +1612,23 @@ public actor RemoteChannel: HostChannel {
       }
 
       let resolvePlan: @Sendable () async -> (endpoints: [RelayEndpoint], mode: RelayRoutingMode) = {
+        let includeOfficial = hasOfficial && access.canUseOfficial
         var resolved: [RelayEndpoint]
         var mode: RelayRoutingMode
         if let regions {
           let plan = await regions.rankedPlan(
             for: hostId,
             hostRelay: hostRelay,
-            includeOfficial: allowOfficialWithToken,
+            includeOfficial: includeOfficial,
             excluding: excluding,
             routePreference: routePreference,
-            forPairing: isPairing)
+            forPairing: isPairing, awaitingToken: true)
           resolved = plan.endpoints
           mode = plan.mode
         } else {
           let fallback = Self.fallbackRelayPlan(
             hostRelay: hostRelay,
-            officialNamed: allowOfficialWithToken ? officialNamed : [],
+            officialNamed: includeOfficial ? officialNamed : [],
             ownEndpoints: usableOwns,
             routePreference: routePreference,
             main: main,
@@ -1693,47 +1683,17 @@ public actor RemoteChannel: HostChannel {
           }
           resolved = resolved.filter(\.isWorthMoving) + resolved.filter { !$0.isWorthMoving }
         }
-        return (resolved, mode)
+        Logger.remote.debug("Trying \(resolved.count) relays")
+        return (resolved, isPairing ? .auto : mode)
       }
 
-      var plan = await resolvePlan()
-      guard !plan.endpoints.isEmpty else { throw Missed(relay: withoutOfficial) }
-      Logger.remote.debug("Trying \(plan.endpoints.count) relays")
-
-      // Race all pairing relay candidates concurrently alongside direct LAN addresses;
-      // use tiered staggered failover in priority mode and standard stagger in auto mode.
-      let dialStagger: Duration = isPairing ? .zero : access.stagger
-      let dial: @Sendable ([RelayEndpoint], RelayRoutingMode, String?) async throws -> RelayDialResult = {
-        relays, mode, token in
-        let officialOrigins = Set(relays.filter(\.sendsToken).map(\.origin))
-        return try await Relay.dial(
-          relays: relays, id: hostRelay.id, token: token, timeout: timeout, stagger: dialStagger,
-          mode: isPairing ? .auto : mode,
-          open: access.open,
-          attempted: { origin, attempt in dialed(origin, attempt, officialOrigins.contains(origin)) })
-      }
-
-      var given = token
-      var result = try await dial(plan.endpoints, plan.mode, token)
-      // Refresh the relay token once on a 4401/4403 auth refusal from an official endpoint.
-      if result.isOfficialAuthRefusal,
-        let currentToken = token, let fresh = try await ask(currentToken), fresh != currentToken
-      {
-        plan = await resolvePlan()
-        given = fresh
-        result = try await dial(plan.endpoints, plan.mode, fresh)
-      }
-      // The official-only switch was turned on meanwhile: the others are tried instead.
-      while case .joined(let socket, let origin) = result, let regions, await regions.isBarred(origin),
-        plan.endpoints.contains(where: { $0.origin == origin && $0.sendsToken })
-      {
-        socket.close()
-        plan = await resolvePlan()
-        result = try await dial(plan.endpoints, plan.mode, given)
-      }
+      // A connection round already has a deadline that accounts for the token wait.
+      let (result, endpoints, hadToken) = try await access.dial(
+        id: hostRelay.id, timeout: inRound ? nil : timeout, stagger: isPairing ? .zero : access.stagger,
+        plan: resolvePlan, waiting: waiting, attempted: dialed)
       switch result {
       case .joined(let socket, let origin):
-        let joinedEndpoint = plan.endpoints.first { $0.origin == origin }
+        let joinedEndpoint = endpoints.first { $0.origin == origin }
         let isOwn: Bool
         if let joinedEndpoint {
           isOwn = !joinedEndpoint.sendsToken
@@ -1750,24 +1710,12 @@ public actor RemoteChannel: HostChannel {
         return (transport, await Self.officialReach(origin: origin, main: main, regions: regions))
       case .offline: throw Missed(relay: .hostOffline)
       case .forbidden, .unauthorized:
-        throw Missed(relay: plan.endpoints.contains(where: \.sendsToken) ? .wrongAccount : .unreachable)
-      case .refused, .unreachable: throw Missed(relay: .unreachable)
+        throw Missed(relay: endpoints.contains(where: \.sendsToken) ? .wrongAccount : .unreachable)
+      case .refused: throw Missed(relay: .unreachable)
+      case .unreachable:
+        throw Missed(relay: hasOfficial && !hadToken && account() == nil ? .signedOut : .unreachable)
       }
     }
-  }
-
-  /// The token `access` gives. A dial that is given up does not wait for it, while what was asked
-  /// goes on for the next.
-  private func token(from access: RelayAccess, refused: String?, inRound: Bool) async throws -> String? {
-    if inRound { tokenWait = TokenWait() }
-    defer { if inRound { tokenWaitEnded() } }
-    let (answers, answer) = AsyncStream<String?>.makeStream()
-    Task {
-      answer.yield(await access.token(refused))
-      answer.finish()
-    }
-    for await token in answers { return token }
-    throw CancellationError()
   }
 
   /// Fallback policy + endpoint planner when no `RelayRegionService` is attached (e.g. direct unit tests).
@@ -4218,13 +4166,13 @@ public actor RemoteChannel: HostChannel {
       if let regions = relay?.regions {
         let owns = await regions.effectiveOwnEndpoints(for: host.id, hostRelay: hostRelay)
         ownEndpoints = owns.map { RelayEndpoint(origin: $0.url, pin: $0.pin, sendsToken: false, group: nil) }
-        let includeCloud = relay?.allowed() ?? false
+        let includeCloud = relay?.canUseOfficial ?? false
         let rdPlan = await regions.dataLaneRelayEndpoints(
           for: host.id,
           hostRelay: hostRelay,
           includeOfficial: includeCloud,
           policy: .noCommunity,
-          routePreference: host.relayRoutePreference)
+          routePreference: host.relayRoutePreference, awaitingToken: true)
         allowedRdRelays = rdPlan.endpoints
         rdRelayMode = rdPlan.mode
       } else {
@@ -4486,16 +4434,17 @@ public actor RemoteChannel: HostChannel {
 
   private func reconnectingTimedOut() {
     // While the relay waits for its token, the host was not tried through it yet.
-    guard state == .reconnecting, tokenWait == nil || tokenWait?.ended != nil else { return }
+    guard state == .reconnecting, tokenWait.began == nil else { return }
     setState(missedState)
   }
 
   /// Puts off when a drop shows as unreachable by what the relay waited for its token meanwhile.
-  private func tokenWaitEnded() {
-    guard let wait = tokenWait else { return }
-    tokenWait?.ended = .now
-    guard state == .reconnecting else { return }
-    turnUnreachable(at: reconnectingUntil + (.now - max(wait.began, reconnectingSince)))
+  private func waitingForToken(_ waiting: Bool) {
+    let now = ContinuousClock.now
+    let began = tokenWait.began
+    tokenWait.update(waiting, at: now)
+    guard !waiting, let began, state == .reconnecting else { return }
+    turnUnreachable(at: reconnectingUntil + (now - max(began, reconnectingSince)))
   }
 
   /// Whether the app came back to the foreground a moment ago.

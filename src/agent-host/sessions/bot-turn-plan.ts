@@ -37,16 +37,21 @@ export function planBotTurn(
   if (outside && level === 'read' && readHoldOf(agentId) === 'none') return null
   const turn = botTurnLevel(level, rankOf(agentId, userConfig))
   if (turn.level === 'full') return { mode: null }
-  // Antigravity can leave the process in full access until a pending restart succeeds.
-  const pending = nextModeOf(live)
   if (!turn.lowers) {
-    if (pending === null) return { mode: null }
+    // An already limited session still needs a ceiling at dispatch and on retries. Keep its
+    // usual approval behavior when no downgrade is needed.
+    if (!option) return { mode: null }
+    if (own === null) return null
+    const current = { optionId: option.id, mode: own, scope: live.routineScope }
+    const pending = nextModeOf(live)
+    if (pending === null) return current
+    // Antigravity can leave the process in full access until a pending restart succeeds.
     const next = config.map((item) => (item === option ? { ...item, value: pending } : item))
     if (
       !botTurnLevel(turn.level, rankOf(agentId, config)).lowers &&
       !botTurnLevel(turn.level, rankOf(agentId, next)).lowers
     )
-      return { mode: null }
+      return current
   }
   const asking = turn.lowers ? askingModeForScope(agentId, scopeLevelOf(turn.level)) : own
   if (asking === null || !option || !option.choices?.some((c) => c.value === asking)) {
@@ -57,6 +62,17 @@ export function planBotTurn(
     mode: asking,
     scope: BOT_GATED_HARNESSES.has(harnessOf(agentId)) ? scopeOfLevel(turn.level) : null,
   }
+}
+
+export function matchesBotMode(live: Live, plan: BotTurnPlan, changing: boolean): boolean {
+  if (plan.mode === null) return true
+  return (
+    !changing &&
+    nextModeOf(live) === null &&
+    live.thread.session.config.some(
+      (option) => option.id === plan.optionId && option.value === plan.mode,
+    )
+  )
 }
 
 /** What the owner is told of dropped messages; null when only webhook calls were, which say so. */
@@ -187,16 +203,15 @@ export async function prepareBotTurn(
   plan: Extract<BotTurnPlan, { mode: string }>,
   host: BotTurnHost,
 ): Promise<void> {
-  const option = live.thread.session.config.find((candidate) => candidate.id === plan.optionId)
   const userValue = ownModeOf(live)
-  const lent = live.record.botTurnRestore !== undefined || nextModeOf(live) !== null
   live.deliveringInterSession = true
   let ok = userValue !== null
   try {
-    // A put-back still on its way is serialized before this, so it is set again after it.
-    if (ok && (option?.value !== plan.mode || lent)) {
-      live.preparingBotMode = host.setMode(plan.optionId, plan.mode)
-      await live.preparingBotMode
+    // The queue already waited for any setting in flight. Reapplying the same mode would
+    // erase the owner's displayed choice when we replan after an overlapping setting.
+    if (ok && !matchesBotMode(live, plan, false)) {
+      live.preparingBotMode = { item, plan, ready: host.setMode(plan.optionId, plan.mode) }
+      await live.preparingBotMode.ready
     }
   } catch (error) {
     ok = false
