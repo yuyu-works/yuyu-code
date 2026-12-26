@@ -340,6 +340,8 @@ jobs:
   # Run this required check even if other jobs fail or are skipped. Cancelling the workflow
   # marks this check as cancelled, which still blocks merging. With always(), it would stay
   # queued after cancellation and delay the next run for the same PR.
+  # A pull request from dev into main shares its commit with the push to dev, which
+  # runs no tests, so the push reports under another name and cannot stand in for it.
   check:
     name: ${{ github.event_name == 'pull_request' && 'CI' || 'CI (push)' }}
     needs: [quick, typecheck, lint, test, go, old-node]
