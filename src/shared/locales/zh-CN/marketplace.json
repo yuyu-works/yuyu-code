@@ -4463,6 +4463,7 @@
       "plugins": "由你安装的 Kettu 插件提供的工具"
     }
   },
+  "itemsPicked": "已选 {{count}} 项",
   "computers": {
     "picker": {
       "heading": "把 {{name}} 安装到",
@@ -4524,7 +4525,6 @@
       "allSame_other": "这几台电脑上的 {{count}} 项完全一致。",
       "footerNote": "“—”表示那台电脑无法运行或只能在那台电脑上直接安装。最多对比 4 台；要看别的，在左下角换一台。"
     },
-    "picked": "已选 {{count}} 台",
     "pickAllOnline": "全选在线电脑",
     "onAll": "全部已装",
     "ofTotal": "{{installed}}/{{total}} 台",
@@ -4925,7 +4925,6 @@
     "upToDateSubtitle": "已安装的插件、技能、MCP 服务器、工作流和主题都已是最新版本。",
     "upToDateChecked": "全部已是最新 · {{time}}检查过",
     "asksForMore": "请求更多权限",
-    "autoUpdateNote": "不扩大已批准权限的更新会自动安装。你可以在此处更改：",
     "settingsUpdatesLink": "设置 › 更新",
     "recentHeading": "过去 7 天已更新",
     "rollBack": "回滚",

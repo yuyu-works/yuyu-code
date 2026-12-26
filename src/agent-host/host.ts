@@ -13203,7 +13203,8 @@ export class AgentHost {
         this.bots.deliveryAction(requestId, action, expected),
       'bots.moveRequest': ({ requestId, hostId }) => this.bots.moveRequest(requestId, hostId),
       'bots.moveToFront': ({ requestId }) => this.bots.moveToFront(requestId),
-      'bots.moveHome': ({ botId, hostId }) => this.bots.moveHome(botId, hostId),
+      'bots.moveHome': ({ botId, hostId, skipUnread }) =>
+        this.bots.moveHome(botId, hostId, skipUnread),
       'bots.moveIn': (bundle, { device }) => {
         // Only another computer moving its Bot here sends this, never a window of this one.
         if (!device) throw new HostError('restricted', 'A Bot moves in only from another computer.')

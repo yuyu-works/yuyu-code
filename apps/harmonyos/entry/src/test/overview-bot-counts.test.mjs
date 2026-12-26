@@ -4,8 +4,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as botHelpers from '../main/ets/state/BotHelpers.ts';
+import { personalAgentCopy } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
 import { botWorkAskedInChats } from '../main/ets/state/RequestStore.ts';
 
 const todayMidday = new Date();
@@ -17,11 +18,12 @@ const palette = {
   ink: '#111', ink2: '#444', ink3: '#666', faint: '#999',
   fox: '#f60', control: '#06f', controlTint: '#eef', attDot: '#f60', attTint: '#fee',
   attRing: '#f60', ok: '#0a0', okTint: '#efe', warning: '#c90', dangerStrong: '#d00',
-  dangerTint: '#fee', switchOn: '#0a0',
+  dangerTint: '#fee', dangerBorder: '#faa', switchOn: '#0a0',
 };
 
 const parts = {
   ...kit,
+  personalAgentCopy,
   ...botHelpers,
   botWorkAskedInChats,
   scaledFont: (size) => size,
@@ -75,6 +77,7 @@ for (const path of [
   'theme/WorkflowStrings.ets',
   'theme/BotStrings.ets',
   'theme/BotV2Strings.ets',
+  'yuyu/YuyuBotStatus.ets',
   'theme/HomeNewSessionStrings.ets',
   'theme/ProjectStrings.ets',
   'components/RequestCopy.ets',
@@ -303,6 +306,34 @@ test('Overview Panorama running count counts only jobs actually running (#1250)'
   assert.equal(stuckJobs.find((j) => j.taskId === 't-stuck')?.stepText, 'Merge');
   assert.equal(stuckJobs.find((j) => j.routineId === 'rt-q')?.state, 'queued');
   assert.equal(parts.runningPanoramaLiveJobs(stuckJobs).length, 0);
+});
+
+test('Bot Tasks updates the dock as failures arrive and the language changes on the same page', () => {
+  const bot = makeBot();
+  const store = makeStore({ bots: [bot] });
+  const page = open(parts.BotTasksView, { store, hostId: 'h1', bot, palette, lang: 'zh-CN' });
+  const hasWarning = () => all(page, 'Row').some((row) => row.border?.[0]?.color === palette.dangerBorder);
+  assert.doesNotMatch(textOn(page), /项已中断|项未完成/);
+
+  const failed = makeRequest({ id: 'failed', status: 'failed' });
+  store.botRequests = [failed, makeRequest({ id: 'another', status: 'failed' })];
+  assert.match(textOn(page), /2 项未完成/);
+  assert.ok(hasWarning());
+
+  page.lang = 'en';
+  assert.match(textOn(page), /2 not done/);
+
+  const interrupted = makeRequest({
+    id: 'first', status: 'failed', source: { kind: 'routine', routineId: 'daily' },
+    errorMessage: { key: 'bot_routine_interrupted', params: {} },
+  });
+  store.botRequests = [interrupted, { ...interrupted, id: 'second' }];
+  assert.match(textOn(page), /2 interrupted/);
+  assert.ok(!hasWarning());
+
+  store.botRequests = [interrupted, failed];
+  assert.match(textOn(page), /1 not done.*1 interrupted/);
+  assert.ok(hasWarning());
 });
 
 test('Bot Tasks, Preview, and Home strip show listed Today count without cancelled jobs, keeping daily limit intact (#1250)', () => {

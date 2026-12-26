@@ -117,6 +117,7 @@ struct FilesPage: View {
           opened = FileTarget(path: createdPath, editOnOpen: true)
         }
       }
+      .progressViewStyle(.dots)
     }
     .alert(
       "Rename",
