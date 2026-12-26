@@ -711,6 +711,20 @@ describe('outbound device key recovery', () => {
     expect(await readFile(path, 'utf8')).toBe(changed)
   })
 
+  it('keeps a file restored while the system is trying to decrypt the old key', async () => {
+    const { secure, path, saved, failure, original } = await setup()
+    const restored = JSON.stringify({ ...JSON.parse(saved), version: 2 })
+    const slow: IdentityCipher = {
+      ...secure,
+      decrypt: async (data) => {
+        if (data.toString() === original.privateKey) await writeFile(path, restored)
+        return secure.decrypt(data)
+      },
+    }
+    await expect(resetDeviceKey(dir, slow, failure, () => true).then(() => true)).rejects.toThrow()
+    expect(await readFile(path, 'utf8')).toBe(restored)
+  })
+
   it('never replaces an unreadable, missing, malformed or future file on retry', async () => {
     const { secure, path, saved, failure } = await setup()
     failing.set(path, Infinity)

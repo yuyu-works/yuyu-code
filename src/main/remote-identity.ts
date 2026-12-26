@@ -226,18 +226,24 @@ export async function resetDeviceKey(
     plainText: false,
     privateKey: sealed.toString('base64'),
   }
+  const approvedFile = async () => {
+    const read = await readJsonFile(path)
+    const current = read.kind === 'ok' ? parseFile(read.value) : null
+    if (!current || !failure.matches(current)) throw new Error('Device key changed')
+    return current
+  }
   // Check inside the atomic writer's turn, after the temporary file was flushed.
   await replaceFile(
     path,
     `${JSON.stringify(next, null, 2)}\n`,
     async (from, to) => {
-      const read = await readJsonFile(path)
-      const current = read.kind === 'ok' ? parseFile(read.value) : null
-      if (!current || !failure.matches(current)) throw new Error('Device key changed')
+      const current = await approvedFile()
       const recovered = await decryptKey(current, cipher, DEVICE_KEY_FILE).catch(() => null)
-      if (recovered || !(await canProtectSecrets(cipher)) || !active()) {
+      if (recovered || !(await canProtectSecrets(cipher)))
         throw new Error('Reset no longer applicable')
-      }
+      // System storage can wait for the user while another process restores the file.
+      await approvedFile()
+      if (!active()) throw new Error('Reset cancelled')
       await rename(from, to)
     },
     FILE_MODE,
