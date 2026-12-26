@@ -385,7 +385,6 @@ test('a share that takes the place of another is the one on screen', () => {
 /** The app's root page on this store, with the system's notifications given by the test. */
 function phone(mac) {
   const published = [];
-  const muted = [];
   const system = {
     ...parts, ...noticeAnswers, waitingNotification, notificationPermissionOption,
     canIUse: () => true, hilog: { warn() {} }, AppStorage: { setOrCreate() {}, get() {} },
