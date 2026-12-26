@@ -1557,6 +1557,7 @@ public actor RemoteChannel: HostChannel {
   private func relayRoute(
     inRound: Bool = false,
     excluding: String? = nil,
+    onlyPicked: String? = nil,
     onlyInDoubt: Bool = false,
     maxTier: Int? = nil,
     exactTier: Int? = nil,
@@ -1650,7 +1651,9 @@ public actor RemoteChannel: HostChannel {
         }
 
         // Optional tier filters for priority-mode background compare & failback probes.
-        if let exactTier {
+        if let onlyPicked {
+          resolved = resolved.filter { $0.origin == onlyPicked && $0.isPicked && !$0.coolingDown }
+        } else if let exactTier {
           resolved = resolved.filter { $0.tier == exactTier }
         } else if let maxTier {
           resolved = resolved.filter { endpoint in
@@ -1949,7 +1952,7 @@ public actor RemoteChannel: HostChannel {
 
   /// Resolves the preferred relay origin for this specific host, or `nil` when neither the per-host
   /// route preference nor the global relay preference matches an available route on this host.
-  private func currentPreferredOrigin() async -> String? {
+  private func currentPreferredOrigin(comparing current: String? = nil) async -> String? {
     let main = relay?.main ?? Relay.main
     let knownOfficial = await relay?.regions?.officialOrigins() ?? []
     if case .preferOwn(let targetOrigin) = host.relayRoutePreference {
@@ -1967,7 +1970,8 @@ public actor RemoteChannel: HostChannel {
       for: host.id,
       hostRelay: host.relay,
       includeOfficial: includeOfficial,
-      routePreference: host.relayRoutePreference)
+      routePreference: host.relayRoutePreference,
+      comparing: current)
   }
 
   /// Race to the first authenticated address, using the same path selection as the control lane.
@@ -2301,9 +2305,9 @@ public actor RemoteChannel: HostChannel {
     defer { if suspect { leaving -= 1 } }
     // One off a failing path takes the best there is, whatever was picked.
     if !suspect { asked = false }
-    let preferredOrigin: String? = suspect ? nil : await currentPreferredOrigin()
-    let knownOfficial = await relay?.regions?.officialOrigins() ?? []
     let currentOrigin: String? = if case .relay(let origin, _, _, _) = current { origin } else { nil }
+    let preferredOrigin: String? = suspect ? nil : await currentPreferredOrigin(comparing: currentOrigin)
+    let knownOfficial = await relay?.regions?.officialOrigins() ?? []
     let (effectivePolicy, currentTier) = await effectivePolicyAndTier(for: currentOrigin)
     let failbackReady = ContinuousClock.now - lastMoveAt >= timing.failbackCooldown
     let lockedOnPreferred = !suspect && current.isRelay && preferredOrigin != nil && currentOrigin == preferredOrigin
@@ -2324,7 +2328,11 @@ public actor RemoteChannel: HostChannel {
     }
     if case .relay(let origin, _, _, _) = current {
       if !lockedOnPreferred {
-        if !suspect, effectivePolicy.mode == .priority, let currentTier {
+        if let preferredOrigin, effectivePolicy.mode == .priority, host.relayRoutePreference == .follow {
+          if let route = await relayRoute(excluding: origin, onlyPicked: preferredOrigin) {
+            candidates.append(Candidate(open: route))
+          }
+        } else if !suspect, effectivePolicy.mode == .priority, let currentTier {
           if currentTier > 0, !again {
             if failbackReady {
               if let higherRoute = await relayRoute(
