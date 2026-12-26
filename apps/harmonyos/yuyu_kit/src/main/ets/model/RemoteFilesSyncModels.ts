@@ -216,7 +216,6 @@ export interface FileArchiveResult {
 }
 
 export interface HostFsRoot {
-  id: string;
   label: string;
   path: string;
   kind: string;
@@ -224,8 +223,8 @@ export interface HostFsRoot {
 
 export interface HostFsRootsResult {
   roots: HostFsRoot[];
-  platform: string;
-  separator: string;
+  home: string;
+  sep: string;
 }
 
 export interface HostFsEntry {
@@ -235,19 +234,21 @@ export interface HostFsEntry {
   size: number;
   mtimeMs: number;
   hidden: boolean;
+  targetKind?: string;
+  readable: boolean;
+  writable: boolean;
 }
 
 export interface HostFsListDirResult {
   path: string;
-  parent?: string;
+  parent: string | null;
   entries: HostFsEntry[];
   truncated: boolean;
 }
 
 export interface HostFsWriteResult {
-  path: string;
   size: number;
-  version?: string;
+  version: string;
 }
 
 const DOCUMENT_EXTENSIONS: string[] = [
