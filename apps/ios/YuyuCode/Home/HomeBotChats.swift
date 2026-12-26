@@ -114,10 +114,14 @@ struct BotChatRowActions: ViewModifier {
       .accessibilityActions { commands }
       .swipeActions(edge: .trailing) {
         if target.canRemove && target.host.state.isConnected && !actions.busy {
-          SwipeButton(title: Text("Delete"), icon: .trash, color: Palette.dangerStrong) { actions.deleting = target }
-          SwipeButton(title: Text("Archive"), icon: .archive, color: Palette.violet) {
-            actions.remove(target, permanently: false, in: app)
-          }
+          HomeSwipeButton(.archive) { actions.remove(target, permanently: false, in: app) }
+          HomeSwipeButton(.delete) { actions.deleting = target }
+        }
+      }
+      .swipeActions(edge: .leading) {
+        if let id = target.chat.sessionId, !id.isEmpty, target.host.state.isConnected, !actions.busy {
+          let unread = target.host.summary(id)?.attention == .unread
+          HomeSwipeButton(unread ? .read : .unread) { target.host.markUnread(id, !unread) }
         }
       }
   }

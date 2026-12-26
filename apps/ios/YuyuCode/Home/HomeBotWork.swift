@@ -119,8 +119,8 @@ extension View {
       )
       .contextMenu { BotWorkMenu(row: row, host: host) }
       .swipeActions(edge: .leading) {
-        if !row.unread.isEmpty {
-          SwipeButton(title: Text("Mark as read"), icon: .checkDouble, color: Palette.control) {
+        if host.state.isConnected && !row.unread.isEmpty {
+          HomeSwipeButton(.read) {
             for summary in row.unread { host.markUnread(summary.id, false) }
           }
         }

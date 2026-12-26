@@ -50,8 +50,8 @@ struct HomeProjectRow: View {
     .homeCardInsets(bottom: open || joinedBelow ? 0 : 8)
     .opacity(dragging ? 0.6 : 1)
     .swipeActions(edge: .leading) {
-      if item.hasUnread {
-        SwipeButton(title: Text("Mark as read"), icon: .checkDouble, color: Palette.control) { item.markAllRead() }
+      if host.state.isConnected && item.hasUnread {
+        HomeSwipeButton(.read) { item.markAllRead() }
       }
     }
     .removeProjectConfirmation($removing, host: host, project: item.project) { item.removeProject() }
