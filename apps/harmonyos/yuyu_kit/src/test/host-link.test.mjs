@@ -5,6 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import {
   ClientDataLane, currentCryptoPrimitives, encodeBase64Url, EncryptedChannel, formatDiskBytes, HostLink, MAX_CHANNEL_BYTES,
   MAX_UPLOAD_BYTES, NoiseHandshake, RemoteDesktopClient, LaneRequestError, encodeRemoteDesktopControlMessage,
+  Vt100Emulator,
 } from '../main/ets/index.ts';
 import { controls, load, open, textOn } from './ets-page.mjs';
 import { HostImportState } from '../../../entry/src/main/ets/state/HostImportState.ts';
@@ -12,6 +13,7 @@ import { HostStorageState, canClean } from '../../../entry/src/main/ets/state/Ho
 import { DesktopChoices, RemoteDesktopViewer } from '../../../entry/src/main/ets/state/RemoteDesktopViewer.ts';
 import { candidate, peerSystem, sdp } from './rd-p2p-fixture.mjs';
 import { openApp } from '../../../entry/src/test/app-store.mjs';
+import { buildTerminalsResizeParams } from '../../../entry/src/main/ets/state/TerminalProtocol.ts';
 import { parseBotView } from '../../../entry/src/main/ets/state/BotProtocol.ts';
 import { mayHaveArrived } from '../../../entry/src/main/ets/state/PendingSend.ts';
 import { shareFailureText } from '../../../entry/src/main/ets/yuyu/YuyuPersonalAgentText.ts';
@@ -3163,3 +3165,41 @@ for (const resume of ['unlock', 'foreground', 'different pairing', 'different ac
     assert.equal(peer.requests.length, resume.startsWith('different') ? 1 : 2);
   });
 }
+
+test('the terminal grid follows the latest layout on unlock with the same connection', async t => {
+  const { store, peer, securityLock, connection } = await linkedApp(t, { buildTerminalsResizeParams });
+  connection.setDesktopLocked = () => {};
+  store.terminalAttach = async () => '';
+  let timer;
+  const { TerminalPage } = load('pages/TerminalPage.ets', {
+    Vt100Emulator, setTimeout(fn) { timer = fn; return 1; }, clearTimeout() { timer = undefined; },
+  });
+  const page = Object.assign(new TerminalPage.struct(), {
+    store, hostId: 'h1', terminalId: 'term', locked: false, canvasWidthVp: 312, canvasHeightVp: 342,
+  });
+  page.aboutToAppear();
+  t.after(() => page.aboutToDisappear());
+  await until(() => peer.requests.length === 1);
+  await peer.send({ type: 'response', id: peer.requests[0].id, result: null });
+  await until(() => page.sentCols === 40);
+  page.canvasWidthVp = 608;
+  page.scheduleResize(false);
+  securityLock.isLocked = true;
+  securityLock.lockCount++;
+  store.setDesktopLocked(true);
+  timer();
+  await delay(0);
+  assert.equal(peer.requests.length, 1);
+  assert.equal(page.sentCols, 40);
+  securityLock.isLocked = false;
+  store.setDesktopLocked(false);
+  await until(() => peer.requests.length === 2);
+  assert.deepEqual(peer.requests.map(r => [r.method, r.params.id, r.params.cols, r.params.rows]),
+    [['terminals.resize', 'term', 40, 20], ['terminals.resize', 'term', 80, 20]]);
+  assert.equal(page.sentCols, 40);
+  await peer.send({ type: 'response', id: peer.requests[1].id, result: null });
+  await until(() => page.sentCols === 80);
+  page.scheduleResize(true);
+  await delay(0);
+  assert.equal(peer.requests.length, 2);
+});

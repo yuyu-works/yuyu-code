@@ -17011,8 +17011,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     await this.requestTerminalWrite(hostId, 'terminals.input', buildTerminalsInputParams(terminalId, data), canSend);
   }
 
-  async terminalResize(hostId: string, terminalId: string, cols: number, rows: number): Promise<void> {
-    await this.requestHost(hostId, 'terminals.resize', buildTerminalsResizeParams(terminalId, cols, rows));
+  async terminalResize(hostId: string, terminalId: string, cols: number, rows: number,
+    current: () => boolean): Promise<void> {
+    await this.requestHost(hostId, 'terminals.resize', buildTerminalsResizeParams(terminalId, cols, rows), undefined, current);
   }
 
   async terminalAck(hostId: string, terminalId: string, chars: number): Promise<void> {
