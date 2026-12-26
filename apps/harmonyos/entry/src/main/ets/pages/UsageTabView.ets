@@ -338,7 +338,8 @@ export struct UsageTabView {
 
   @Builder
   private Limits() {
-    UsageLimitsSection({ cards: this.store.usageLimits.cards, unreported: this.store.usageLimits.unreported,
+    UsageLimitsSection({ external: this.store.usageLimits.external ?? [],
+      cards: this.store.usageLimits.cards, unreported: this.store.usageLimits.unreported,
       palette: this.palette, language: this.strings.language, textSizeIndex: this.store.textSizeIndex,
       isDark: this.palette.app === '#141416', now: Date.now(),
       displayMode: this.store.planLimitDisplayMode,
