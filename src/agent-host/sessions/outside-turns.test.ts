@@ -2269,6 +2269,66 @@ describe("a mode the owner picks in a session of their own that a Bot's message 
     expect([h.modeFor('Go on'), h.agent.mode]).toEqual([mode, mode])
   }
 
+  for (const when of ['saving the turn', 'waiting to retry']) {
+    it.each([
+      ['claude-code', FULL, ASK, EVERY_MODE],
+      ['codex', 'agent-full-access', 'read-only', CODEX_MODES],
+    ] as const)(
+      `keeps an already limited %s turn at its mode when the owner widens it while ${when}`,
+      async (agentId, full, read, modes) => {
+        const h = await setup(read, { ...own, agentId }, modes)
+        const widen = async () => {
+          await h.sessions.setConfigOption(CHAT, 'mode', full)
+        }
+        if (when === 'saving the turn') {
+          vi.spyOn(h.inside.runningTurns, 'give').mockImplementationOnce(widen)
+        }
+        await fromBot(h, 'Read this')
+        await h.reached('Read this')
+        if (when === 'waiting to retry') {
+          await widen()
+          h.agent.busy!()
+          await vi.waitFor(() => expect(h.agent.prompts).toHaveLength(2))
+        }
+        expect(h.agent.prompts.map((p) => p.mode)).toEqual(
+          when === 'saving the turn' ? [read] : [read, read],
+        )
+        h.finish()
+        await h.idle()
+        await goesOnIn(h, full)
+      },
+    )
+  }
+
+  it('steers an urgent message when the mode already matches without setting it again', async () => {
+    const h = await setup(ASK, own, EVERY_MODE)
+    await fromBot(h, 'Read this')
+    await h.reached('Read this')
+    expect(h.inside.live.get(CHAT)!.routineScope).toBeNull()
+    await h.sessions.sendFromBot(
+      CHAT,
+      'And this',
+      { sessionId: 'bot-main', title: 'Dev', bot: { id: 'bot-1', name: 'Dev', level: 'read' } },
+      { now: true },
+    )
+    expect(h.agent.steered).toEqual(['And this'])
+    expect(h.agent.modes).toEqual([])
+    h.finish()
+    await h.idle()
+    await goesOnIn(h, ASK)
+    expect(h.agent.modes).toEqual([])
+  })
+
+  it('applies the owner’s changes immediately during an unrestricted Bot turn', async () => {
+    const h = await setup(FULL, own, EVERY_MODE)
+    await fullBot(h, 'dev', 'Continue')
+    await h.reached('Continue')
+    expect(h.modeFor('Continue')).toBe(FULL)
+    await h.sessions.setConfigOption(CHAT, 'mode', ASK)
+    await h.sessions.setConfigOption(CHAT, 'mode', FULL)
+    expect(h.agent.modes).toEqual([ASK, FULL])
+  })
+
   it.each([
     ['claude-code', 'acceptEdits', FULL, ASK, EVERY_MODE],
     ['codex', 'workspace-write', 'agent-full-access', 'read-only', CODEX_MODES],

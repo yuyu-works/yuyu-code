@@ -1159,6 +1159,7 @@ import {
   clearBatchTimer,
   droppedNotice,
   holdsForInterSession,
+  matchesBotMode,
   mayGoFirst,
   planBotTurn,
   prepareBotTurn,
@@ -45317,7 +45318,9 @@ export class SessionManager {
   private needsNoModeChange(live: Live, item: QueuedPrompt): boolean {
     if (!this.outsideTurns.canRunAsOwn(live, item)) return false
     const bot = item.from?.bot
-    return !bot || this.botTurnPlan(live, bot.level, item.from?.outside === true)?.mode === null
+    if (!bot) return true
+    const plan = this.botTurnPlan(live, bot.level, item.from?.outside === true)
+    return plan !== null && matchesBotMode(live, plan, this.changing(live) !== null)
   }
 
   /**
@@ -45446,7 +45449,9 @@ export class SessionManager {
     const plan = needsBotClamp
       ? this.botTurnPlan(live, bot.level, batch[0]!.from?.outside === true)
       : null
-    if (!plan?.mode && !waitingForBotMode(live)) delete live.botModeRetry
+    if ((!plan || matchesBotMode(live, plan, false)) && !waitingForBotMode(live)) {
+      delete live.botModeRetry
+    }
     if (needsBotClamp ? plan === null : this.outsideTurns.refuses(live, batch[0]!)) {
       // The agent or its modes changed since the Bot sent it: nothing can hold it to its level.
       live.pendingInterSession = live.pendingInterSession.filter((item) => !batchIds.has(item.id))
@@ -46144,11 +46149,12 @@ export class SessionManager {
       source: 'session',
       ...(options?.now ? { now: true } : {}),
     }
-    const now = mayGoFirst(live, item, () => plan.mode === null)
+    const matches = matchesBotMode(live, plan, this.changing(live) !== null)
+    const now = mayGoFirst(live, item, () => matches)
     if (now && working) {
       // Only steer directly when no mode lowering is needed; otherwise interrupt and run a fresh
       // lowered-mode Bot turn so the Bot never executes inside the user's wider permission mode.
-      if (plan.mode === null && this.canSteerInterSession(live, true)) {
+      if (matches && this.canSteerInterSession(live, true)) {
         this.enqueueInterSession(live, item, true)
         live.deliveringInterSession = true
         let outcome: SteerOutcome | 'error' = 'error'
