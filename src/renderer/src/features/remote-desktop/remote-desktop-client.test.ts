@@ -2379,7 +2379,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
 
   it('captures system shortcuts only during focused live control and releases held keys', () => {
     const stop = vi.fn()
-    const capture = vi.fn((_listener: (event: SystemKeyEvent) => void) => stop)
+    const capture = vi.fn<(listener: (event: SystemKeyEvent) => void) => () => void>(() => stop)
     const access = vi.fn()
     const page = Object.assign(new EventTarget(), {
       kettu: { remoteDesktop: { systemKeys: { capture } } },

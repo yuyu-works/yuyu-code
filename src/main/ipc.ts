@@ -3230,7 +3230,7 @@ export function registerIpcHandlers({
     process.platform,
     () => launchSystemKeys(app),
     (window, id, event) =>
-      sendEvent(window.webContents, 'remote-desktop:system-key', { id, event }),
+      sendEvent(liveContents(window), 'remote-desktop:system-key', { id, event }),
   )
   handle('remote-desktop:system-keys', 2, ({ window }, id, enabled) =>
     keys.update(window, id, enabled),

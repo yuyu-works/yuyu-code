@@ -4,6 +4,7 @@ import { createInterface } from 'node:readline'
 import type { Readable, Writable } from 'node:stream'
 import type { App, BrowserWindow } from 'electron'
 import type { SystemKeyEvent } from '@shared/remote-desktop'
+import { liveContents } from '../live-contents'
 
 // Physical Carbon key codes, independent of the user's layout. Keep the supported
 // ranges in SystemShortcuts.swift in sync so an unmapped key stays local.
@@ -198,9 +199,9 @@ export class SystemKeyCapture {
       if (!enabled) this.stop()
       return
     }
-    if (!enabled || window.isDestroyed() || !window.isFocused()) return
+    const page = liveContents(window)
+    if (!enabled || !page || !window.isFocused()) return
     this.stop()
-    const page = window.webContents
     const stop = () => this.stop()
     window.once('blur', stop)
     window.once('closed', stop)
@@ -210,7 +211,7 @@ export class SystemKeyCapture {
     this.owner = {
       window,
       id,
-      detach() {
+      detach: () => {
         window.removeListener('blur', stop)
         window.removeListener('closed', stop)
         page.removeListener('did-start-loading', stop)
