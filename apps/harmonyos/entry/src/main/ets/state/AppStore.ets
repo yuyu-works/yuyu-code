@@ -709,7 +709,7 @@ import {
 import type { BotHandoffTasks, PendingBotAsk, WaitingBotWorkItem } from './BotHelpers';
 import type { ImportCopies } from './HostImportState';
 import { HostCallError, HostSessions } from './HostSessions';
-import type { HostFilesView } from './HostFilesState';
+import type { FileDrafts, HostFilesView } from './FileDrafts';
 import { slowConnectionBannerText } from '../yuyu/YuyuPendingText';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
 import type { ComputerLiveConnection, ComputerLiveStatus, DesktopConnection, DesktopEnd, DesktopEvent, SessionComputerUseState } from '@yuyu/kit';
@@ -1581,6 +1581,7 @@ export class AppStore implements BotGrantLabelStore {
   private connections: Map<string, LiveHost> = new Map();
   private clients: Map<string, HostSessions> = new Map();
   hostFilesView?: HostFilesView;
+  fileDrafts?: FileDrafts;
   private demoHosts: Set<string> = new Set();
   private demoResponders: Map<string, DemoHostResponder> = new Map();
   private usageFeed: UsageFeed | null = null;
@@ -13042,6 +13043,7 @@ export class AppStore implements BotGrantLabelStore {
       return;
     }
     if (this.hostFilesView?.hostId === hostId) this.hostFilesView = undefined;
+    this.fileDrafts?.forgetHost(hostId);
     this.stopReadAhead(hostId);
     this.hostSummariesByHost.delete(hostId);
     this.deletedSessionsByHost.delete(hostId);
@@ -14519,6 +14521,7 @@ export class AppStore implements BotGrantLabelStore {
 
   async filesRename(hostId: string, projectPath: string, from: string, to: string): Promise<void> {
     await this.requestHost(hostId, 'files.rename', buildFilesRenameParams(projectPath, from, to));
+    this.fileDrafts?.scope(hostId, projectPath).invalidate(from);
   }
 
   async filesCopy(hostId: string, projectPath: string, paths: string[], folder: string): Promise<string[]> {
@@ -14528,6 +14531,8 @@ export class AppStore implements BotGrantLabelStore {
 
   async filesDelete(hostId: string, projectPath: string, paths: string[], permanently: boolean = false): Promise<void> {
     await this.requestHost(hostId, 'files.delete', buildFilesDeleteParams(projectPath, paths, permanently));
+    const drafts = this.fileDrafts?.scope(hostId, projectPath);
+    paths.forEach((path: string): void => drafts?.invalidate(path));
   }
 
   // ============================================================================

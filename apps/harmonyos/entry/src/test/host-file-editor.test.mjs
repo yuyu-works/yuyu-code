@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { hostFilesCopy } from '../main/ets/yuyu/YuyuHostFilesText.ts';
 import * as protocol from '../main/ets/state/GitFilesProtocol.ts';
 import { HostSessions } from '../main/ets/state/HostSessions.ts';
@@ -84,6 +84,11 @@ async function editFile() {
     onHostConnectionChange(fn) { listener = fn; return () => { listener = undefined; }; },
     projectsForHost: () => [], hostById: () => ({ name: 'Mac', platform: 'darwin' }), showToast() {},
   };
+  f.livePage = () => {
+    const { HostFilesPage } = load('pages/HostFilesPage.ets', { ...parts, FileEditorPage });
+    return open(HostFilesPage, { hostId: 'mac', store, palette: {}, strings: { language: 'zh-CN' } });
+  };
+  f.liveEditor = page => mountedComponent(page, FileEditorPage);
   await f.mount();
   await f.page.files.list('/home/sub', true);
   await f.page.edit(f.page.files.entries[0]);
@@ -183,7 +188,8 @@ test('undo and discard clear edits while switching computers keeps separate draf
   await f.page.edit(f.page.files.entries[0]);
   const editor = f.editor();
   editor.applyTextChange('discard', true);
-  editor.onClose();
+  editor.handleCancelTap();
+  controls(editor).find(button => button.label === editor.copy().dontSave).press();
   await f.mount();
   assert.equal(f.page.editing, false);
   await f.page.edit(f.page.files.entries[0]);
@@ -399,4 +405,22 @@ test('undo during a write keeps the draft across a rebuild until explicitly disc
   await saving;
   await f.mount();
   assert.equal(f.page.editing, false);
+});
+
+test('changing computers in the same browser replaces the mounted editor', async () => {
+  const f = await editFile();
+  await f.mount('other');
+  await f.page.files.list('/home/sub');
+  await f.page.edit(f.page.files.entries[0]);
+  f.editor().applyTextChange('theirs', true);
+  f.page.aboutToDisappear();
+  const page = f.livePage();
+  const first = f.liveEditor(page);
+  assert.equal(first.text, 'mine');
+  page.hostId = 'other';
+  const second = f.liveEditor(page);
+  assert.equal(second.text, 'theirs');
+  assert.equal(second.currentVersion, 'v9');
+  await first.saveFile(false);
+  assert.deepEqual(f.writes, []);
 });

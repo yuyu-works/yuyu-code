@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, mountedComponent, open } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import * as drafts from '../main/ets/state/FileDrafts.ts';
 import * as protocol from '../main/ets/state/GitFilesProtocol.ts';
 import { HostCallError } from '../main/ets/state/HostSessions.ts';
 import { HostFilesState } from '../main/ets/state/HostFilesState.ts';
@@ -9,7 +10,7 @@ import { hostFilesCopy } from '../main/ets/yuyu/YuyuHostFilesText.ts';
 import { openApp } from './app-store.mjs';
 
 const parts = {
-  ...kit, ...protocol, hostFilesCopy, ...load('theme/GitFilesStrings.ets'),
+  ...kit, ...protocol, ...drafts, hostFilesCopy, ...load('theme/GitFilesStrings.ets'),
   scaledFont: n => n, MONO_FONT_FAMILY: 'mono',
 };
 const { FilePreviewPage, FileEditorPage } = load('pages/FileEditorPage.ets', parts);
@@ -129,6 +130,10 @@ test('a newer read cannot rebase a draft or grant overwrite after a rebuild', as
   await next.reloadLatestFromHost();
   assert.equal(next.text, 'B');
   f.readError = false;
+  f.content.path = 'other.txt';
+  await next.reloadLatestFromHost();
+  assert.equal(next.text, 'B');
+  delete f.content.path;
   await next.reloadLatestFromHost();
   assert.deepEqual([next.text, next.currentVersion, next.isDirty()], ['C', 'v3', false]);
   await f.mount();
@@ -246,7 +251,8 @@ test('dismissing a project preview asks before discarding, cancelling or saving'
 test('read failures and unsupported content keep the draft without granting a write', async () => {
   const f = await project();
   const valid = f.content;
-  for (const change of [null, { editable: false }, { kind: 'binary' }, { version: '' }, { size: 99, limit: 5 }]) {
+  for (const change of [null, { editable: false }, { kind: 'binary' }, { version: '' }, { size: 99, limit: 5 },
+    { path: 'other.txt' }, { text: undefined }]) {
     f.readError = !change;
     f.content = { ...valid, ...change };
     assert.ok(!await f.reopen(), JSON.stringify(change));
@@ -344,8 +350,10 @@ test('forgetting a background computer clears its drafts and revokes old editors
   await host.start();
   await host.list('/p/sub');
   const entry = { name: 'note.txt', path: '/p/' + note };
-  const io = host.editor(entry);
-  io.remember('whole', 'A', 'v1', false);
+  const whole = open(FileEditorPage, {
+    store, access: host.editor(entry), initialText: 'A', initialVersion: 'v1', relativePath: entry.name,
+  });
+  whole.applyTextChange('whole', true);
   const other = new HostFilesState(store, 'h2', () => {});
   await other.start();
   await f.mount('/p', 'h2');
@@ -358,9 +366,76 @@ test('forgetting a background computer clears its drafts and revokes old editors
   f.forgetFails = false;
   await store.removeHost('h1');
   old.applyTextChange('stale', true);
-  io.remember('stale', 'A', 'v1', false);
+  whole.applyTextChange('stale', true);
   assert.equal((await f.reopen()).text, 'A');
   assert.equal(new HostFilesState(store, 'h1', () => {}).draft, undefined);
   await f.mount('/p', 'h2');
   assert.equal(f.editor.text, 'stay');
+});
+
+test('switching projects in the same files panel replaces the editor even at the same path', async () => {
+  const f = await project();
+  await f.mount('/q');
+  (await f.edit()).applyTextChange('Q', true);
+  const previous = f.editor;
+  f.page.projectPath = '/p';
+  await f.draw();
+  assert.equal(f.editor?.text, 'B');
+  await previous.saveFile(false);
+  assert.deepEqual(f.writes, []);
+  f.page.projectPath = '/q';
+  await f.draw();
+  assert.equal(f.editor?.text, 'Q');
+});
+
+test('an interrupted project read retries without replacing the saved baseline', async () => {
+  const f = await project();
+  f.readError = true;
+  await f.mount();
+  assert.equal(f.preview?.errorText, 'offline');
+  assert.equal(f.editor, undefined);
+  f.readError = false;
+  f.content = { ...f.content, text: 'C', version: 'v3' };
+  await f.preview.reload();
+  await f.draw();
+  assert.deepEqual([f.editor.text, f.editor.savedText, f.editor.currentVersion], ['B', 'A', 'v1']);
+});
+
+test('a project conflict cannot be overwritten after reconnecting', async () => {
+  const f = await project();
+  f.failure = new HostCallError('conflict', 'changed');
+  await f.editor.saveFile(false);
+  f.store.connections.get('h1').connectionGeneration = 2;
+  await f.editor.saveFile(true);
+  assert.deepEqual(f.writes.map(w => w.version), ['v1']);
+  assert.equal(f.editor.conflictConfirmOpen, false);
+  assert.equal((await f.reopen()).text, 'B');
+});
+
+test('a receipt from the previous connection leaves an undone write unconfirmed', async () => {
+  const f = await project();
+  f.pending = Promise.withResolvers();
+  const writing = f.editor.saveFile(false);
+  f.editor.performUndo();
+  f.store.connections.get('h1').connectionGeneration = 2;
+  f.pending.resolve();
+  await writing;
+  assert.equal(f.editor.currentVersion, 'v1');
+  assert.ok(save(f.editor));
+  await f.mount();
+  assert.equal(f.editor.saveUnconfirmed, true);
+});
+
+test('an old project receipt cannot rebase newer typing in the rebuilt editor', async () => {
+  const f = await project();
+  f.pending = Promise.withResolvers();
+  const writing = f.editor.saveFile(false);
+  await f.mount();
+  assert.equal(f.editor?.saveUnconfirmed, true);
+  f.editor.applyTextChange('newer', true);
+  f.pending.resolve();
+  await writing;
+  const editor = await f.reopen();
+  assert.deepEqual([editor.text, editor.savedText, editor.currentVersion, editor.saveUnconfirmed],
+    ['newer', 'A', 'v1', true]);
 });

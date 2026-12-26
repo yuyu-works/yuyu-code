@@ -23,14 +23,16 @@ import type { AppLanguage } from '../theme/Strings';
 import { gitFilesCopy } from '../theme/GitFilesStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { FilePreviewPage } from '../pages/FileEditorPage';
+import type { FileEditorExit } from '../pages/FileEditorPage';
+import { fileDrafts } from '../state/FileDrafts';
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
 
 @Component
 export struct FilesPage {
   @ObjectLink store: AppStore;
-  @Prop hostId: string = '';
-  @Prop projectPath: string = '';
+  @Prop @Watch('openProject') hostId: string = '';
+  @Prop @Watch('openProject') projectPath: string = '';
   @Prop palette: ThemePalette;
   @Prop language: AppLanguage = 'en';
   @Prop isDark: boolean = false;
@@ -65,8 +67,30 @@ export struct FilesPage {
   onOpenInTerminal?: (folderRel: string) => void;
   onOpenMediaPath?: (relPath: string) => void;
 
+  private editorExit: FileEditorExit = {};
+
   aboutToAppear(): void {
+    this.openProject();
+  }
+
+  private openProject(): void {
+    this.editorExit = {};
+    const drafts = fileDrafts(this.store).scope(this.hostId, this.projectPath);
+    drafts.detach();
+    this.previewPath = drafts.activePath;
+    this.previewLine = 0;
+    this.previewEditOnOpen = this.previewPath.length > 0;
+    this.previewOpen = this.previewEditOnOpen;
     void this.reload();
+  }
+
+  private closePreview(): void {
+    if (this.editorExit.cancel !== undefined) {
+      this.editorExit.cancel();
+      return;
+    }
+    this.previewOpen = false;
+    this.previewEditOnOpen = false;
   }
 
   private copy() {
@@ -337,25 +361,25 @@ export struct FilesPage {
 
   @Builder
   private FilePreviewBuilder() {
-    FilePreviewPage({
-      store: this.store,
-      hostId: this.hostId,
-      projectPath: this.projectPath,
-      relativePath: this.previewPath,
-      focusLine: this.previewLine,
-      gitStatus: this.changesMap.get(this.previewPath) ?? '',
-      editOnOpen: this.previewEditOnOpen,
-      palette: this.palette,
-      language: this.language,
-      isDark: this.isDark,
-      onClose: (): void => {
-        this.previewOpen = false;
-        this.previewEditOnOpen = false;
-      },
-      onSaved: (): void => {
-        void this.reload();
-      },
-    });
+    ForEach([JSON.stringify([this.hostId, this.projectPath, this.previewPath])], (_key: string) => {
+      FilePreviewPage({
+        store: this.store,
+        hostId: this.hostId,
+        projectPath: this.projectPath,
+        relativePath: this.previewPath,
+        focusLine: this.previewLine,
+        gitStatus: this.changesMap.get(this.previewPath) ?? '',
+        editOnOpen: this.previewEditOnOpen,
+        palette: this.palette,
+        language: this.language,
+        isDark: this.isDark,
+        exit: this.editorExit,
+        onClose: (): void => this.closePreview(),
+        onSaved: (): void => {
+          void this.reload();
+        },
+      });
+    }, (key: string): string => key);
   }
 
   @Builder
@@ -551,7 +575,13 @@ export struct FilesPage {
           }, (row: FileTreeRow): string => `${row.folder ? 'd' : 'f'}:${row.path}:${row.expanded ? '1' : '0'}:${row.changed ? 'c' : ''}`);
         }.layoutWeight(1).width('100%').padding({ left: 6, right: 6, top: 4, bottom: 16 });
       }
-      Column().width(0).height(0).bindSheet($$this.previewOpen, this.FilePreviewBuilder, { height: SheetSize.LARGE, showClose: false });
+      Column().width(0).height(0).bindSheet($$this.previewOpen, this.FilePreviewBuilder, {
+        height: SheetSize.LARGE, showClose: false,
+        onWillDismiss: (action: DismissSheetAction): void => {
+          if (this.editorExit.cancel !== undefined) this.editorExit.cancel();
+          else action.dismiss();
+        },
+      });
       Column().width(0).height(0).bindSheet($$this.promptOpen, this.PromptDialogSheet, { height: SheetSize.MEDIUM, showClose: false });
       Column().width(0).height(0).bindSheet($$this.deleteConfirmOpen, this.DeleteConfirmSheet, { height: SheetSize.MEDIUM, showClose: false });
     }

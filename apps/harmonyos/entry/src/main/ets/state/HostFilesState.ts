@@ -6,6 +6,8 @@ import type {
   FileWritten, HostFolderCrumb, HostFolderPlatform, HostFsEntry, HostFsRoot, HostSummary, Project,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import { HostCallError } from './HostSessions';
+import { fileDrafts, rejectedFileWrite } from './FileDrafts';
+import type { FileDraft, FileDrafts, FileDraftScope, FileDraftSession, HostFilesView } from './FileDrafts';
 import type { HostSessions } from './HostSessions';
 import type { HostFileContent, LiveSessionRequest, LiveSessionUpdate } from './LiveSessions';
 import { isFileConflictError, isTrashUnavailableError } from './GitFilesProtocol';
@@ -15,27 +17,7 @@ import { decodeFlexibleBase64 } from './MediaProtocol';
 export interface FileEditorIO {
   read(): Promise<HostFileContent>;
   write(text: string, version: string | null, setUnconfirmed?: (value: boolean) => void): Promise<FileWritten>;
-  draftText?: string;
-  saveUnconfirmed?: boolean;
-  remember?: (text: string, savedText: string, version: string, saveUnconfirmed: boolean) => void;
-}
-
-interface HostFileDraft {
-  entry: HostFsEntry;
-  text: string;
-  savedText: string;
-  version: string;
-  saveUnconfirmed: boolean;
-}
-
-// Only the active browser survives a layout change. Never retain a connection or an overwrite grant.
-export interface HostFilesView {
-  hostId: string;
-  path: string;
-  hidden: boolean;
-  roots: HostFsRoot[];
-  platform: HostFolderPlatform;
-  draft?: HostFileDraft;
+  draft?: FileDraftSession;
 }
 
 export interface HostFileSink {
@@ -46,6 +28,7 @@ export interface HostFileSink {
 
 interface HostFileStore {
   hostFilesView?: HostFilesView;
+  fileDrafts?: FileDrafts;
   requireHostClient(hostId: string): HostSessions;
   projectsForHost(hostId: string): Project[];
   hostById(hostId: string): HostSummary | undefined;
@@ -124,7 +107,8 @@ export class HostFilesState {
   get path(): string { return this.view.path; }
   get roots(): HostFsRoot[] { return this.view.roots; }
   get hidden(): boolean { return this.view.hidden; }
-  get draft(): HostFileDraft | undefined { return this.view.draft; }
+  private readonly drafts: FileDraftScope;
+  get draft(): FileDraft | undefined { return this.drafts.active; }
   entries: HostFsEntry[] = [];
   truncated: boolean = false;
   loading: boolean = false;
@@ -146,9 +130,12 @@ export class HostFilesState {
     this.store = store;
     this.host = host;
     this.changed = changed;
-    const saved = store.hostFilesView;
-    this.view = saved?.hostId === host ? { ...saved } :
-      { hostId: host, path: '', hidden: false, roots: [], platform: 'linux' };
+    this.drafts = fileDrafts(store).scope(host);
+    this.drafts.detach();
+    const saved = this.drafts.view;
+    this.view = { hostId: host, path: saved?.path ?? '', hidden: saved?.hidden ?? false,
+      roots: saved?.roots ?? [], platform: saved?.platform ?? 'linux' };
+    this.drafts.view = this.view;
     store.hostFilesView = this.view;
   }
 
@@ -193,7 +180,7 @@ export class HostFilesState {
     const visit = ++this.visit;
     if (path !== this.path) {
       this.uncertain = false;
-      this.clearDraft();
+      this.drafts.deselect();
     }
     this.view.path = path;
     this.view.hidden = hidden;
@@ -309,6 +296,7 @@ export class HostFilesState {
         if (!this.current(visit) || this.store.requireHostClient(this.host) !== client) return false;
       }
       await this.mutate(visit, client, entry === null ? client.wire.fsMkdir(path) : client.wire.fsRename(entry.path, path));
+      if (entry !== null) this.drafts.invalidate(entry.path);
       return true;
     });
   }
@@ -325,6 +313,7 @@ export class HostFilesState {
         if (this.store.requireHostClient(this.host) !== client) return false;
         await this.mutate(visit, client, client.wire.fsDelete([entry.path], true));
       }
+      this.drafts.invalidate(entry.path);
       return true;
     });
   }
@@ -352,36 +341,28 @@ export class HostFilesState {
     });
   }
 
-  clearDraft(): void {
-    this.view.draft = undefined;
-  }
-
   editor(entry: HostFsEntry): FileEditorIO {
+    if (this.store.hostFilesView !== this.view) throw new Error('offline');
     const folder = this.path;
     const path = entry.path;
+    const draft = this.drafts.open(path, entry, (): boolean =>
+      this.unsubscribe !== undefined && this.store.hostFilesView === this.view && this.path === folder);
     let conflict = -1;
     const check = (): HostSessions => {
       // A refreshed listing can fail or omit this file. The host checks the saved version.
-      if (!this.current(this.visit) || this.path !== folder || hostFolderJoin(folder, entry.name) !== path) {
+      if (!draft.current() || !this.current(this.visit) || hostFolderJoin(folder, entry.name) !== path) {
         throw new Error('offline');
       }
       return this.store.requireHostClient(this.host);
     };
-    const draft = this.draft?.entry.path === path ? this.draft : undefined;
     return {
-      draftText: draft?.text,
-      saveUnconfirmed: draft?.saveUnconfirmed,
-      remember: (text: string, savedText: string, version: string, saveUnconfirmed: boolean): void => {
-        if (this.unsubscribe === undefined || this.path !== folder || this.store.hostFilesView !== this.view) return;
-        this.view.draft = text === savedText && !saveUnconfirmed ? undefined :
-          { entry, text, savedText, version, saveUnconfirmed };
-      },
+      draft,
       read: async (): Promise<HostFileContent> => {
         conflict = -1;
         const visit = this.visit;
         const client = check();
         const content = (await client.call(client.wire.fsRead(path, true))).fileContent;
-        if (!this.current(visit) || content?.path !== path || content.kind !== 'text' ||
+        if (!draft.current() || !this.current(visit) || content?.path !== path || content.kind !== 'text' ||
             content.editable !== true || content.text === undefined || !content.version) throw new Error('readOnly');
         return content;
       },
@@ -392,15 +373,14 @@ export class HostFilesState {
         if (version === null && conflict !== visit) throw new Error('retrySave');
         if (version !== null && !version) throw new Error('version');
         conflict = -1;
-        const previous = this.draft;
-        const wasUnconfirmed = previous !== undefined && previous.entry.path === path && previous.saveUnconfirmed;
+        const wasUnconfirmed = draft.snapshot()?.saveUnconfirmed ?? false;
         try {
           const request = client.wire.fsWrite(path, text, version);
           // The page can be rebuilt while the write is in flight, before any error reaches it.
           setUnconfirmed?.(true);
           const update = await this.mutate(visit, client, request);
           const receipt = parseHostFsWrite(update.result);
-          if (!this.current(visit) || !receipt) throw new Error('unconfirmed');
+          if (!draft.current() || !this.current(visit) || !receipt) throw new Error('unconfirmed');
           return receipt;
         } catch (error) {
           if (!(error instanceof HostCallError) && (error as Error).message === 'offline') {
@@ -410,8 +390,7 @@ export class HostFilesState {
           if (version !== null && this.current(visit) && isFileConflictError(error)) conflict = visit;
           if (!this.current(visit) || this.uncertain) throw new Error('unconfirmed');
           // A rejection only rules out this attempt. Other errors can follow a partial write.
-          if (error instanceof HostCallError &&
-            ['conflict', 'forbidden', 'not_found', 'invalid_params', 'unknown_method'].includes(error.code)) {
+          if (rejectedFileWrite(error as Error)) {
             setUnconfirmed?.(wasUnconfirmed);
           }
           throw error;

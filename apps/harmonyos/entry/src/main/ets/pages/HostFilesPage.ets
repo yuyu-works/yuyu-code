@@ -92,7 +92,7 @@ export struct HostFilesPage {
     });
     this.files = files;
     const draft = files.draft;
-    if (draft !== undefined) {
+    if (draft?.entry !== undefined) {
       this.selected = draft.entry;
       this.access = files.editor(draft.entry);
       this.content = { kind: 'text', path: draft.entry.path, text: draft.savedText, version: draft.version };
@@ -355,18 +355,19 @@ export struct HostFilesPage {
   build() {
     Column() {
       if (this.editing) {
-        FileEditorPage({
-          store: this.store, hostId: this.hostId, relativePath: this.selected?.name ?? '',
-          access: this.access, initialText: this.content?.text ?? '', initialVersion: this.content?.version ?? '',
-          palette: this.palette, language: this.strings.language, isDark: this.isDark,
-          onClose: (): void => {
-            this.model().clearDraft();
-            this.editing = false;
-            this.content = undefined;
-            this.access = undefined;
-            void this.model().list(this.model().path);
-          },
-        });
+        ForEach([JSON.stringify([this.hostId, this.selected?.path])], (_key: string) => {
+          FileEditorPage({
+            store: this.store, hostId: this.hostId, relativePath: this.selected?.name ?? '',
+            access: this.access, initialText: this.content?.text ?? '', initialVersion: this.content?.version ?? '',
+            palette: this.palette, language: this.strings.language, isDark: this.isDark,
+            onClose: (): void => {
+              this.editing = false;
+              this.content = undefined;
+              this.access = undefined;
+              void this.model().list(this.model().path);
+            },
+          });
+        }, (key: string): string => key);
       } else {
         PageTitleBar({
           title: hostFilesCopy(this.strings.language).hostManageFiles,
