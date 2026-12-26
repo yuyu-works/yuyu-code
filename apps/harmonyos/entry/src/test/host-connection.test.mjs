@@ -319,6 +319,7 @@ function storeFixture() {
     AccountPairing: Pairing, LiveHost, accountSession: account, relayRegions: regions,
     APPEARANCE_KEY_LANGUAGE: 'appearance.language',
     writeAppearancePref: (key, value) => { f.appearancePrefs = (f.appearancePrefs ?? []).concat([[key, value]]); },
+    securityLock: { get isLocked() { return f.appLocked === true; } },
     daemonRequests: { run: (...args) => f.daemonRun(...args) },
     HarmonyTransportDialer: class {},
     i18n: { System: { getSystemLanguage: () => 'en', setAppPreferredLanguage: () => {} } },
@@ -1955,4 +1956,14 @@ test('pairings out of reach at first are read when the app is opened again', asy
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(f.store.hostsUnread, false);
   assert.deepEqual(f.names().sort(), ['desk-linux', 'travel-mac']);
+});
+
+test('The lock screen covers every page (37)', async () => {
+  const f = daemonFixture();
+  f.delivery = async () => { f.appLocked = true; };
+  await f.start();
+  f.accept();
+  await f.done;
+  assert.ok(f.events().includes('deliver'));
+  assert.ok(!f.events().includes('attach'));
 });

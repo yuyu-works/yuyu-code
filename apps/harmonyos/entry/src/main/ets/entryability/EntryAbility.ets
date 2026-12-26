@@ -45,8 +45,9 @@ import { readManagedDevicePolicy } from '../state/ManagedPolicySource';
 import { inlineMathStore } from '../state/InlineMathStore';
 import { initializeOwnRelayDiscovery } from '../state/OwnRelayDiscoveryStore';
 import { NOTIFICATION_INLINE_REPLY_KEY, notificationController } from '../state/NotificationController';
-import { PENDING_NOTIFICATION_ACTION_KEY as PENDING_NOTIFICATION_ACTION_STORAGE_KEY } from '../state/NotificationAnswers';
+import { downgradePendingAllowEnvelope, PENDING_NOTIFICATION_ACTION_KEY as PENDING_NOTIFICATION_ACTION_STORAGE_KEY } from '../state/NotificationAnswers';
 import type { NoticePress, PendingPressEnvelope } from '../state/NotificationAnswers';
+import { AppLockWindow } from '../state/AppLockWindow';
 import { securityLock } from '../state/SecurityLockStore';
 import { relayRegions } from '../state/RelayRegionStore';
 import { themeStore } from '../state/ThemeStore';
@@ -102,6 +103,7 @@ const SYSTEM_SHARE_ACTION: string = 'ohos.want.action.sendData';
 export default class EntryAbility extends UIAbility {
   private network: connection.NetConnection | undefined;
   private mainWindow: window.Window | undefined;
+  private stage?: window.WindowStage;
   private deepLinkSeq: number = 0;
   private shareSeq: number = 0;
   private demoSeq: number = 0;
@@ -174,13 +176,13 @@ export default class EntryAbility extends UIAbility {
   }
 
   onForeground(): void {
+    securityLock.onForeground();
     this.isForeground = true;
     this.syncNetwork();
     this.syncSystemReduceMotion();
     AppStorage.setOrCreate<boolean>(HOST_FOREGROUND_KEY, true);
     inlineMathStore.retryRetainedFailures();
     AppStorage.setOrCreate<boolean>(APP_INACTIVE_PRIVACY_KEY, false);
-    securityLock.onForeground();
     void notificationController.refreshPermission();
     instanceStore.refreshPolicy();
     accountSession.setForeground(true);
@@ -324,22 +326,28 @@ export default class EntryAbility extends UIAbility {
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {
+    this.stage = windowStage;
     windowStage.on('windowStageEvent', (eventType: window.WindowStageEventType): void => {
+      if (this.stage !== windowStage) return;
       if (eventType === window.WindowStageEventType.ACTIVE || eventType === window.WindowStageEventType.SHOWN) {
+        securityLock.lockIfDue();
+        securityLock.setWindowInactive(false);
         AppStorage.setOrCreate<boolean>(APP_INACTIVE_PRIVACY_KEY, false);
       } else if (
         eventType === window.WindowStageEventType.INACTIVE ||
         eventType === window.WindowStageEventType.HIDDEN
       ) {
+        securityLock.setWindowInactive(true);
         AppStorage.setOrCreate<boolean>(APP_INACTIVE_PRIVACY_KEY, true);
       }
     });
 
     // Edge-to-edge layout: pages and chrome components apply single-source system bar insets.
-    windowStage.getMainWindow().then((win: window.Window) => {
+    const attach = (win: window.Window): void => {
+      if (this.stage !== windowStage || this.mainWindow === win) return;
       this.mainWindow = win;
       AppStorage.setOrCreate<window.Window>(MAIN_WINDOW_KEY, win);
-      securityLock.attachWindow(win);
+      securityLock.attachWindow(win, new AppLockWindow(win, windowStage));
       void win.setWindowLayoutFullScreen(true).catch(() => {});
       this.syncInsets(win);
       this.syncWindowMetrics(win);
@@ -350,9 +358,24 @@ export default class EntryAbility extends UIAbility {
         this.publishWindowSizePx(win, size.width, size.height);
         this.syncInsets(win);
       });
-    }).catch(() => {});
+    };
+    const attachIfReady = (): void => {
+      if (this.mainWindow !== undefined || !securityLock.snapshot().enabled) return;
+      try {
+        attach(windowStage.getMainWindowSync());
+      } catch {
+        // Some stages only expose the main window once their content is loaded.
+      }
+    };
+    attachIfReady();
+    if (this.mainWindow === undefined) {
+      void windowStage.getMainWindow().then(attach).catch(() => {});
+    }
 
     windowStage.loadContent('pages/Index', (err) => {
+      if (this.stage !== windowStage) return;
+      attachIfReady();
+      securityLock.syncCover();
       if (err && err.code) {
         return;
       }
@@ -361,6 +384,12 @@ export default class EntryAbility extends UIAbility {
         this.syncWindowMetrics(this.mainWindow);
       }
     });
+  }
+
+  onWindowStageDestroy(): void {
+    this.stage = undefined;
+    this.mainWindow = undefined;
+    securityLock.detachWindow();
   }
 
   private pxToVp(win: window.Window, px: number): number {
@@ -531,7 +560,9 @@ export default class EntryAbility extends UIAbility {
       const pressed: PendingPressEnvelope = locked
         ? { seq: this.deepLinkSeq, press, queuedAt: securityLock.nowMs(), queuedLocked: true }
         : { seq: this.deepLinkSeq, press, queuedAt: securityLock.nowMs() };
-      AppStorage.setOrCreate<string>(PENDING_NOTIFICATION_ACTION_KEY, JSON.stringify(pressed));
+      const raw = JSON.stringify(pressed);
+      AppStorage.setOrCreate<string>(PENDING_NOTIFICATION_ACTION_KEY,
+        securityLock.notificationAllowNeedsReview ? downgradePendingAllowEnvelope(raw) : raw);
       return;
     }
     // Without a valid NoticeSubjects token, external URIs and pre-upgrade legacy buttons can only navigate.

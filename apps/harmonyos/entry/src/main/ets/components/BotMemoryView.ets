@@ -8,6 +8,7 @@
 // - Non-silent degraded guide card (needs_setup / disabled / error / missing) with recovery actions.
 // - Precedence footer ("Priority: Project › <Bot> › Global") + link to HostMemoryPage.
 
+import { showAppAlert } from '../state/AppAlert';
 import {
   botMemoryScope,
   buildResetMemoryLayerToBuiltinUpdate,
@@ -68,6 +69,7 @@ const BOT_SEARCH_DEBOUNCE_MS: number = 250;
 
 @Component
 export struct BotMemoryView {
+  private closed: boolean = false;
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   @ObjectLink store: AppStore;
   @Prop hostId: string;
@@ -118,6 +120,7 @@ export struct BotMemoryView {
   }
 
   aboutToDisappear(): void {
+    this.closed = true;
     this.clearSearchTimer();
     this.entriesLoadGen++;
     this.pendingActions.dispose();
@@ -441,22 +444,31 @@ export struct BotMemoryView {
   private confirmDelete(entry: MemoryEntry): void {
     if (!this.canDeleteEntry(entry)) return;
     const s = botV2Strings(this.lang);
-    this.getUIContext().showAlertDialog({
+    const hostId = this.hostId;
+    const botId = this.bot.id;
+    const id = entry.id;
+    const current = (): MemoryEntry | undefined => this.entries.find((item: MemoryEntry): boolean => item.id === id);
+    showAppAlert(this.getUIContext(), {
       title: s.deleteMemoryTitle.replace('{title}', entry.title),
       message: s.deleteMemoryBody.replace('{name}', this.bot.name),
       primaryButton: { value: s.cancel, action: (): void => {} },
       secondaryButton: {
         value: s.deletePermanently,
         fontColor: this.palette.dangerStrong,
-        action: (): void => { void this.performDelete(entry); },
+        action: (): void => { void this.performDelete(hostId, botId, entry); },
       },
-    });
+    }, (): boolean => !this.closed && this.hostId === hostId && this.bot.id === botId && current() !== undefined,
+      (): void => {
+        const next = current();
+        if (next !== undefined) this.confirmDelete(next);
+      });
   }
 
-  private async performDelete(entry: MemoryEntry): Promise<void> {
+  private async performDelete(hostId: string, botId: string, entry: MemoryEntry): Promise<void> {
     if (!this.canDeleteEntry(entry)) return;
     try {
-      await this.store.removeMemory(this.hostId, botMemoryScope(this.bot.id), entry.id);
+      await this.store.removeMemory(hostId, botMemoryScope(botId), entry.id);
+      if (this.closed || this.hostId !== hostId || this.bot.id !== botId) return;
       this.entries = this.entries.filter((e: MemoryEntry): boolean => e.id !== entry.id);
       if (this.readingEntry?.id === entry.id) {
         this.readingEntry = null;
