@@ -1203,6 +1203,55 @@ test('computer UI uses connection states, reasons and account recovery controls'
   assert.match(read('components/AccountComputersSection.ets'), /Button\(this\.strings\.acctConnect\)/);
 });
 
+test('a probe drain is reported to the region store without draining the session on the same relay', () => {
+  const f = storeFixture();
+  const link = f.store.newLink('host');
+  f.store.connections.set('host', link);
+  const noted = [];
+  f.regions.noteDrain = origin => noted.push(origin);
+  link.options.onRelayDrain(kit.RELAY_URL, true, true);
+  assert.deepEqual(noted, [kit.RELAY_URL]);
+  assert.equal(link.drained, undefined);
+  link.options.onRelayDrain(kit.RELAY_URL, true);
+  assert.deepEqual(link.drained, [kit.RELAY_URL]);
+});
+
+test('an unresolved bearer stays unknown until the platform identifies the network', () => {
+  const method = read('pages/Index.ets').split('  syncHostNetwork(): void {')[1].split('  syncHostNetworkCost()')[0];
+  const View = new Function(stripTypeScriptTypes('class View { syncHostNetwork(): void {' + method + '}') + '\nreturn View;')();
+  const page = new View();
+  const seen = [];
+  page.store = { setNetworkCost() {}, networkChanged: network => seen.push(network) };
+  for (const status of ['', '4:', '4:cellular', '5:1', '']) {
+    page.hostNetwork = status;
+    page.syncHostNetwork();
+  }
+  assert.deepEqual(seen, [null, null, true, false, null]);
+});
+
+test('the region service and freshly paired or restored links get the same network', () => {
+  const f = storeFixture();
+  let network;
+  f.regions.networkChanged = value => { network = value; };
+  f.LiveHost.prototype.networkChanged = function (value) { this.network = value; };
+  assert.equal(f.store.newLink('unknown').network, null);
+  f.store.networkChanged(true);
+  assert.equal(network, true);
+  const paired = f.store.newLink('paired');
+  const restored = f.store.newLink('restored');
+  assert.equal(paired.network, true);
+  assert.equal(restored.network, true);
+  f.store.connections.set('paired', paired);
+  f.store.connections.set('restored', restored);
+  f.store.networkChanged(false);
+  assert.equal(network, false);
+  assert.equal(paired.network, false);
+  assert.equal(restored.network, false);
+  f.store.networkChanged(null);
+  assert.equal(network, null);
+  assert.equal(restored.network, null);
+});
+
 test('accountChanged wakes relayRegions, empty relay.prefer is suppressed, and relay.own notifies after adoption', async () => {
   const f = storeFixture();
   f.store.networkChanged(true);

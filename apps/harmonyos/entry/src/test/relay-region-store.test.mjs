@@ -1614,6 +1614,56 @@ test('preferredRelayOriginForHost scopes global preference per host and honors p
   assert.equal(f.store.preferredRelayOriginForHost('host-b', relayB, 'official'), null);
 });
 
+test('priority honors a healthy pick only when comparing an eligible relay of the same or lower tier', async () => {
+  const f = setup();
+  await f.start();
+  const own = 'https://own.example';
+  const relay = { id: 'host', urls: [main], own: { url: own },
+    policy: { mode: 'priority', order: ['own:' + own, 'community'] } };
+  await f.store.adoptHostRegions(relay.id, f.message(f.answer, [{ id: 'hk', rtt: 15 }, { id: 'primary', rtt: 60 }]));
+  const preferred = current => f.store.preferredRelayOriginForHost(relay.id, relay, 'follow', current);
+  const hk = region('hk').origin;
+  assert.equal(preferred(main), null);
+  f.store.setPreference({ kind: 'own', origin: own });
+  assert.equal(preferred(main), null);
+  f.store.setPreference({ kind: 'official', id: 'sh' });
+  assert.equal(preferred(main), null);
+  f.store.setPreference({ kind: 'official', id: 'hk' });
+  assert.equal(preferred(), null);
+  assert.equal(preferred(own), null);
+  const cloudFirst = { ...relay, policy: { mode: 'priority', order: ['community', 'own:' + own] } };
+  assert.equal(f.store.preferredRelayOriginForHost(relay.id, cloudFirst, 'follow', own), hk);
+  assert.equal(preferred(hk), hk);
+  assert.equal(preferred(main), hk);
+  f.store.failed(hk);
+  assert.equal(preferred(main), null);
+  f.store.networkChanged();
+  assert.equal(preferred(main), hk);
+  f.store.noteDrain(hk);
+  assert.equal(preferred(main), null);
+});
+
+test('priority accepts the picked premium sponsor only while that host can use it', async () => {
+  const f = setup();
+  const premium = region('s-prem', { origin: 'https://203.0.113.31:7443', pin: 'pin-s-prem',
+    group: 'community', operator: 'sponsor', pool: 'premium', pro: true });
+  const sponsors = f.signed(2, [premium]);
+  f.verifySponsors = async () => null;
+  f.account.nodeToken = id => id === premium.id ? 'node-token' : null;
+  f.answer = { ...f.answer, sponsors };
+  await f.start();
+  const relay = { id: 'host', urls: [main], policy: { mode: 'priority', order: ['community'] } };
+  await f.store.adoptHostRegions(relay.id, f.message(f.answer, [{ id: 'primary', rtt: 60 }]));
+  f.store.setPreference({ kind: 'official', id: premium.id });
+  const preferred = () => f.store.preferredRelayOriginForHost(relay.id, relay, 'follow', main);
+  assert.equal(preferred(), null);
+  await f.store.adoptHostSponsors(relay.id, { type: 'relay.sponsors', list: sponsors, regions: [{ id: premium.id, rtt: 120 }] });
+  assert.ok(f.store.resolveTargets(relay).some(target => target.node === premium.id));
+  assert.equal(preferred(), premium.origin);
+  f.store.setOfficialOnly(true);
+  assert.equal(preferred(), null);
+});
+
 test('cold-start QR pairing resolveTargets races top 3 fastest active official regions including pinned IPs alongside relay.urls and own', async () => {
   const f = setup();
   const cn1 = region('cn-1', { origin: 'https://203.0.113.10:34945', pin: 'pin-cn1' });
@@ -3311,6 +3361,7 @@ async function advanceWaits(f, count = 20) {
 
 test('the first round is immediate and extra waits later rank local paths and the reported regions', async () => {
   const f = setup();
+  f.store.networkChanged(false);
   const fast = region('fast');
   const steady = region('steady');
   f.answer = f.signed(1, [fast, steady]);
@@ -3341,6 +3392,7 @@ test('the first round is immediate and extra waits later rank local paths and th
 
 test('sponsor legs include rounded wait cost, disappear on a manual pick and stay silent with no results', async () => {
   const f = setup();
+  f.store.networkChanged(false);
   const node = (id, ip) => region(id, { pin: 'pin-' + id, group: 'community', operator: 'sponsor',
     origin: 'https://203.0.113.' + ip + ':7443' });
   const fast = node('s-fast', 31);
@@ -3372,6 +3424,7 @@ test('sponsor legs include rounded wait cost, disappear on a manual pick and sta
 test('follow-up probes stop on background, policy denial, changed pin or network', async t => {
   for (const reason of ['background', 'policy', 'pin', 'network']) await t.test(reason, async () => {
     const f = setup();
+    f.store.networkChanged(false);
     const target = region('timed', { origin: 'https://203.0.113.51:7443', pin: 'pinned' });
     f.answer = f.signed(1, [target]);
     let count = 0;
@@ -3391,6 +3444,7 @@ test('follow-up probes stop on background, policy denial, changed pin or network
 
 test('a warm connection needs just one more GET per wait sample and none after permission is lost', async () => {
   const f = setup();
+  f.store.networkChanged(false);
   const near = region('quick');
   f.answer = f.signed(1, [near]);
   await f.start();
@@ -3404,6 +3458,7 @@ test('a warm connection needs just one more GET per wait sample and none after p
 
 test('a failed supplement keeps the last estimate until retry and a new network starts from raw timings', async () => {
   const f = setup();
+  f.store.networkChanged(false);
   const near = region('quick');
   const far = region('steady');
   f.answer = f.signed(1, [near, far]);
@@ -3423,6 +3478,7 @@ test('a failed supplement keeps the last estimate until retry and a new network 
 
 test('self-hosted waits use the owner pin and stop when that route is no longer permitted', async () => {
   const f = setup();
+  f.store.networkChanged(false);
   const own = { url: 'https://own.example', pin: kit.encodeBase64Url(new Uint8Array(32)) };
   const relay = { id: 'host', urls: [main], own };
   let count = 0;
@@ -3446,6 +3502,7 @@ test('self-hosted waits use the owner pin and stop when that route is no longer 
 
 test('one batch with several changed timings sends a single preference update', async () => {
   const f = setup();
+  f.store.networkChanged(false);
   f.store.ping = async () => 80;
   await f.start();
   f.store.ping = async () => 120;
@@ -3453,4 +3510,26 @@ test('one batch with several changed timings sends a single preference update', 
   f.store.onStateChange = () => { updates++; };
   await advanceWaits(f);
   assert.equal(updates, 1);
+});
+
+test('without a paired host, unknown and cellular allow one reading and wifi starts the extra samples', async () => {
+  const f = setup();
+  const near = region('quick');
+  f.answer = f.signed(1, [near]);
+  await f.start();
+  await advanceWaits(f);
+  assert.equal(f.pings.length, 2, 'network not known');
+  f.store.networkChanged(true);
+  await f.store.measureAll();
+  await advanceWaits(f);
+  assert.equal(f.pings.length, 4, 'cellular');
+  f.store.networkChanged(false);
+  await advanceWaits(f, 2);
+  assert.equal(f.pings.length, 6, 'wifi');
+  f.store.networkChanged(true);
+  await advanceWaits(f);
+  assert.equal(f.pings.length, 6, 'the rest of the batch was cancelled');
+  f.store.networkChanged(false);
+  await advanceWaits(f);
+  assert.equal(f.pings.length, 26);
 });

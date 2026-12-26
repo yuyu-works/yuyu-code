@@ -565,6 +565,7 @@ const connectionActions = [
   'terminals.input', 'terminals.create',
   'worktrees.retrySetup', 'worktrees.skipSetup', 'roles.save', 'roles.delete',
   'sessions.importBatch', 'storage.clean', 'sshVault.importServers',
+  'sshVault.upsertServer', 'sshVault.upsertCredential',
   'fs.write', 'fs.delete', 'fs.mkdir', 'fs.rename', 'files.upload',
 ];
 
@@ -650,19 +651,20 @@ test('closing a link cancels connection actions even without a drop callback', a
   await checkActions(sent, 'Request cancelled');
 });
 
-test('resuming a link never replays an SSH import, even when the host reports it unread', async t => {
+test('resuming never replays SSH imports or saves even when the host reports them unread', async t => {
   const f = await fixture(t, round => round > 1 ? { resumed: { request: 0 } } : {});
-  const write = f.link.send(JSON.stringify({ type: 'request', id: 41, method: 'sshVault.importServers',
-    params: { candidates: [{ alias: 'web' }] } })).catch(error => error);
+  const writes = ['sshVault.importServers', 'sshVault.upsertServer', 'sshVault.upsertCredential'].map((method, i) =>
+    f.link.send(JSON.stringify({ type: 'request', id: 39 + i, method,
+      params: i === 0 ? { candidates: [{ alias: 'web' }] } : { input: {} } })).catch(error => error));
   const read = f.link.send(JSON.stringify({ type: 'request', id: 42, method: 'sshVault.get', params: null }));
-  await until(() => f.rounds[0].requests.length === 2);
+  await until(() => f.rounds[0].requests.length === 4);
   f.rounds[0].drop();
   await until(() => f.rounds[1]?.requests.some(r => r.method === 'sshVault.get'));
   const requests = f.rounds[1].requests;
   await f.rounds[1].send({ type: 'response', id: requests.at(-1).id, result: { servers: [] } });
   await read;
   assert.deepEqual(requests.map(r => r.method), ['sshVault.get']);
-  assert.ok(await write instanceof Error);
+  for (const write of writes) assert.ok(await write instanceof Error);
 });
 
 test('fresh host session rejects uncertain sent writes instead of replaying them', async t => {

@@ -1687,7 +1687,7 @@ export class AppStore implements BotGrantLabelStore {
   private readonly hostConnectionGenByHost: Map<string, number> = new Map();
   private readonly hostConnectionListeners: Set<(hostId: string) => void> = new Set();
   private readonly sessionComputerListeners: Set<(fullSessionId: string, state: SessionComputerUseState | null) => void> = new Set();
-  private cellularOnly: boolean = false;
+  private cellularOnly: boolean | null = null;
   private readonly draftStorage: DraftStorage = new PreferencesDraftStorage();
   private drafts: ComposerDrafts = new ComposerDrafts(this.draftStorage,
     (id: string, problem: string): void => this.issue(id, problem));
@@ -9685,10 +9685,10 @@ export class AppStore implements BotGrantLabelStore {
     this.notifyReadAheadUpdate();
   }
 
-  networkChanged(cellularOnly: boolean): void {
+  networkChanged(cellularOnly: boolean | null): void {
     this.cellularOnly = cellularOnly;
     if (typeof relayRegions.networkChanged === 'function') {
-      relayRegions.networkChanged();
+      relayRegions.networkChanged(cellularOnly);
     }
     for (const link of this.connections.values()) link.networkChanged(cellularOnly);
     this.readAheads.forEach((ahead: ThreadReadAhead): void => {
@@ -12927,9 +12927,9 @@ export class AppStore implements BotGrantLabelStore {
         return officialOk
           ? relayRegions.resolveEndpoints(relay) : own === null ? [] : [own.url];
       },
-      onRelayDrain: (origin: string, official?: boolean): void => {
+      onRelayDrain: (origin: string, official?: boolean, probe?: boolean): void => {
         relayRegions.noteDrain(origin, official ?? true);
-        if (this.connections.get(id) === link) link.relayDrained(origin);
+        if (!probe && this.connections.get(id) === link) link.relayDrained(origin);
       },
     }, callbacks);
     if (this.desktopLocked) link.setDesktopLocked(true);

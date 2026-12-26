@@ -239,7 +239,7 @@ export class LiveHost {
   private link: HostLink | null = null;
   private foreground: boolean = true;
   private desktopLocked: boolean = false;
-  private cellularOnly: boolean = false;
+  private cellularOnly: boolean | null = null;
   private generation: number = 0;
   private busy: boolean = false;
   private readonly options: LiveHostOptions;
@@ -449,8 +449,9 @@ export class LiveHost {
         features: this.options.features,
         hasRelayPreference: (): boolean =>
           relayRegions.preferredRelayOriginForHost(host.id, host.relay, host.relayPreference) !== null,
-        getPreferredRelayOrigin: (relay: HostRelay, hostId: string, routePref?: HostRelayRoutePreference): string | null =>
-          relayRegions.preferredRelayOriginForHost(hostId, relay, routePref),
+        getPreferredRelayOrigin: (relay: HostRelay, hostId: string, routePref?: HostRelayRoutePreference,
+          currentOrigin?: string): string | null =>
+          relayRegions.preferredRelayOriginForHost(hostId, relay, routePref, currentOrigin),
         matchesRelayPreference: (origin: string, relay: HostRelay): boolean => relayRegions.matchesPreference(origin, relay),
         getRelayGroup: (origin: string): RelayGroup | 'main' => relayRegions.cloudRelayGroup(origin),
         resolveEffectivePolicy: (
@@ -639,7 +640,7 @@ export class LiveHost {
     this.link?.setForeground(foreground);
   }
 
-  networkChanged(cellularOnly: boolean): void {
+  networkChanged(cellularOnly: boolean | null): void {
     this.cellularOnly = cellularOnly;
     this.link?.networkChanged(cellularOnly);
   }

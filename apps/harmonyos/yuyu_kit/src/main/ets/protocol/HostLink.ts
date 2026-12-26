@@ -25,7 +25,7 @@ import {
 import type { HostRoute, LiveHostOptions, PairedHost, PrepareRelayOptions } from './HostConnection';
 import { AWAY_COMPARE_MS, CompareTimer, PathPings, PathTimes, PROBE_TIMEOUT_MS, rankPaths,
   shouldCarry, shouldMove, UNTRIED_MS } from './PathTimes';
-import { timePaths, tryPaths } from './PathTrial';
+import { carriers, timePaths, tryPaths } from './PathTrial';
 import type { TimedPath } from './PathTrial';
 import type { PathRef } from './PathTimes';
 import { FAILBACK_COOLDOWN_MS, hostOwnRelays, isOwnRelay, parseHostRelay, RELAY_URL } from './Relay';
@@ -129,6 +129,7 @@ const NON_REPLAYABLE_METHODS = new Set<string>([
   'worktrees.retrySetup', 'worktrees.skipSetup',
   'roles.save', 'roles.delete',
   'sessions.importBatch', 'storage.clean', 'sshVault.importServers',
+  'sshVault.upsertServer', 'sshVault.upsertCredential',
   'fs.write', 'fs.delete', 'fs.mkdir', 'fs.rename', 'files.upload',
 ]);
 
@@ -190,6 +191,8 @@ export class HostLink {
   private leftAt: number = 0;
   private desktopLocked = false;
   private cellularOnly: boolean = false;
+  // Until the bearer is known, allow ordinary dials but no traffic just for measuring.
+  private allowTrials: boolean = false;
   private stopped: boolean = false;
   private welcomed: boolean = false;
   private failures: number = 0;
@@ -803,10 +806,11 @@ export class HostLink {
   }
 
   /** This device changed its network. No path is held back any more for what failed on the one before. */
-  networkChanged(cellularOnly: boolean): void {
+  networkChanged(cellularOnly: boolean | null): void {
     this.networkEpoch++;
     this.punchFailed = false;
-    this.cellularOnly = cellularOnly;
+    this.cellularOnly = cellularOnly === true;
+    this.allowTrials = cellularOnly === false;
     this.desktopListeners.forEach(listener => listener(true));
     this.leftAt = Date.now();
     this.trial?.abort();
@@ -1004,7 +1008,7 @@ export class HostLink {
     return true;
   }
 
-  private preferredOriginForHost(host: PairedHost): string | null {
+  private preferredOriginForHost(host: PairedHost, currentOrigin?: string): string | null {
     const relay = host.relay;
     if (relay === undefined) {
       return null;
@@ -1020,15 +1024,15 @@ export class HostLink {
       }
       return matched.url;
     }
-    if (routePref === 'follow') {
+    if (routePref === 'follow' && (currentOrigin === undefined || this.options.getPreferredRelayOrigin === undefined)) {
       const effective = this.effectivePolicyForHost(host);
-      // When following a host with explicit priority policy, tiered failover + 60s failback governs routing.
+      // Only the host-scoped resolver can check a pick against the current relay's tier.
       if (effective.hasHostPolicy && effective.mode === 'priority') {
         return null;
       }
     }
     if (this.options.getPreferredRelayOrigin !== undefined) {
-      const resolved = this.options.getPreferredRelayOrigin(relay, host.id, host.relayPreference);
+      const resolved = this.options.getPreferredRelayOrigin(relay, host.id, host.relayPreference, currentOrigin);
       if (routePref === 'official' && resolved !== null && owns.some((ep: OwnRelayEndpoint): boolean => ep.url === resolved)) {
         return null;
       }
@@ -1128,9 +1132,9 @@ export class HostLink {
     const path = `relay ${origin}`;
     this.times.failed(path);
     const keepOpening = this.connection?.pathKey === path && this.openingTrial?.signal.aborted === false;
-    if (!keepOpening && (this.connection?.pathKey === path || this.standby?.pathKey === path ||
-      Array.from(this.candidates).some((link: HostConnection): boolean => link.pathKey === path))) {
-      this.trial?.abort();
+    if (!keepOpening && this.connection?.pathKey === path) this.trial?.abort();
+    for (const link of Array.from(this.candidates)) {
+      if (link.pathKey === path) this.discard(link);
     }
     if (this.standby?.pathKey === path) {
       const standby = this.standby;
@@ -1303,7 +1307,7 @@ export class HostLink {
         if (!this.moving) this.dropped(link, error);
       },
       onVerificationCode: (): void => {},
-      trialAllowed: (): boolean => this.foreground && this.connection?.supportsPathTrial === true &&
+      trialAllowed: (): boolean => this.foreground && this.allowTrials && this.connection?.supportsPathTrial === true &&
         this.canUse(this.connection, true) && this.canUse(link, true),
       onRoundTrip: (ms: number): void => { this.times.sample(link.pathKey, ms); },
       onEarlyCompare: (): void => {
@@ -1383,13 +1387,13 @@ export class HostLink {
           relay: link.pathKey.startsWith('relay '),
           received: (): number => link.receivedBytes,
           backlog: (): void => {
-            // An older host cannot measure alternatives before the one-minute fallback.
-            if (!link.supportsPathTrial && link.backlogMs < UNTRIED_MS) return;
+            // Without rate trials, wait for the one-minute fallback.
+            if ((!link.supportsPathTrial || !this.allowTrials) && link.backlogMs < UNTRIED_MS) return;
             if (this.connection === link && this.foreground && !this.comparing) this.compares.backlog();
           },
           heldUp: (since: number): void => {
-            if (this.connection === link && this.foreground && !this.comparing && link.supportsPathTrial &&
-              this.preferredOriginForHost(next) === null && this.times.question(link.pathKey)) this.compares.worse(since);
+            if (this.connection === link && this.foreground && !this.comparing && this.allowTrials && link.supportsPathTrial &&
+              this.preferredOriginForHost(next, link.origin) === null && this.times.question(link.pathKey)) this.compares.worse(since);
           },
         }));
       void this.flush();
@@ -1633,14 +1637,14 @@ export class HostLink {
     if (!suspect && currentTier !== null && currentTier > 0 && !failbackReady) {
       this.scheduleFailbackCheck();
     }
-    const preferredOrigin = suspect ? null : this.preferredOriginForHost(host);
+    const preferredOrigin = suspect ? null : this.preferredOriginForHost(host, currentOrigin);
     const hasScopedPreference = preferredOrigin !== null;
     const preferred = (link: HostConnection): boolean =>
       preferredOrigin !== null && link.pathKey === `relay ${preferredOrigin}`;
     const locked = !suspect && preferred(current);
     const automatic = !suspect && !hasScopedPreference && currentTier === null;
     let backlogMs = automatic && !picked && !again ? current.backlogMs : 0;
-    const mayTry = automatic && current.supportsPathTrial && !picked;
+    const mayTry = automatic && this.allowTrials && current.supportsPathTrial && !picked;
     const officialAvailable = this.hasOfficialRelay(host);
     const onUnwantedOwn = host.route === 'relay' && !suspect &&
       host.relayPreference === 'official' &&
@@ -1675,12 +1679,10 @@ export class HostLink {
       }
       let onlyOrigins: Set<string> | undefined = undefined;
       let skipRelayProbe = false;
-      if (!suspect && !hasScopedPreference && host.route === 'relay' && effective.mode === 'priority' && currentTier !== null) {
-        // In priority mode while healthy:
-        // - If on a fallback tier (currentTier > 0) and 60s anti-flap cooldown passed, probe higher-priority healthy tiers.
-        // - Otherwise only probe same-tier endpoints (never downgrade to a lower priority tier while healthy).
-        const allowedProbe: Set<string> = new Set();
-        const candidateOrigins: string[] = [];
+      const priorityProbe = !suspect && !hasScopedPreference && host.route === 'relay' &&
+        effective.mode === 'priority' && currentTier !== null;
+      const candidateOrigins: string[] = [];
+      if (priorityProbe || (backlogMs > 0 && effective.mode !== 'priority')) {
         if (this.options.resolveRelayTargets !== undefined) {
           const resolved = this.options.resolveRelayTargets(host.relay, {
             includeOfficial: officialAvailable,
@@ -1701,6 +1703,12 @@ export class HostLink {
             }
           }
         }
+      }
+      if (priorityProbe && currentTier !== null) {
+        // In priority mode while healthy:
+        // - If on a fallback tier (currentTier > 0) and 60s anti-flap cooldown passed, probe higher-priority healthy tiers.
+        // - Otherwise only probe same-tier endpoints (never downgrade to a lower priority tier while healthy).
+        const allowedProbe: Set<string> = new Set();
         for (let i = 0; i < candidateOrigins.length; i++) {
           const orig = candidateOrigins[i];
           if (orig === currentOrigin || excludeOrigins.has(orig)) continue;
@@ -1722,7 +1730,15 @@ export class HostLink {
           skipRelayProbe = true;
         }
       }
-      if (!skipRelayProbe) {
+      if (backlogMs > 0 && effective.mode !== 'priority') {
+        // A staggered dial only authenticates its first winner. Compare each carrier separately.
+        const allowed = candidateOrigins.filter((origin: string): boolean => !excludeOrigins.has(origin));
+        for (const origin of carriers(this.times, allowed, current.pathKey, this.standby?.pathKey)) {
+          probes.push(this.probeRelay(host, {
+            excluding: currentOrigin, onlyOrigins: new Set<string>([origin]), timeoutMs: PROBE_TIMEOUT_MS,
+          }, cut));
+        }
+      } else if (!skipRelayProbe && backlogMs === 0) {
         const preferredOnly = host.route === 'relay' && !suspect && hasScopedPreference;
         probes.push(this.probeRelay(host, {
           excluding: currentOrigin,
