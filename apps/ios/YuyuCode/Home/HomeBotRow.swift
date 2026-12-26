@@ -10,13 +10,15 @@ struct HomeBotLine: Identifiable, Equatable {
   let running: HomeRunning.Bot
   var id: String { item.id }
 
+  let preview: HomePreview<BotChat>
   let waiting: Int
   let state: State
   let text: String
   /// The last activity time, shown when the row has no count or unread mark.
   let at: Double?
 
-  @MainActor init(_ item: HostBot, running: HomeRunning.Bot) {
+  @MainActor init(_ item: HostBot, running: HomeRunning.Bot, preview: HomePreview<BotChat>) {
+    self.preview = preview
     self.item = item
     self.running = running
     let bot = item.bot
@@ -24,7 +26,8 @@ struct HomeBotLine: Identifiable, Equatable {
     let requests = host.requests(forBot: bot.id)
     let latest = requests.filter { $0.endedAt != nil }.max { ($0.endedAt ?? 0) < ($1.endedAt ?? 0) }
     at = bot.lastActivityAt ?? running.projectWork?.updatedAt ?? latest?.endedAt
-    waiting = max(bot.needsYouCount, bot.status == .needsYou ? 1 : 0, host.waitingBotWorkCount(for: bot.id))
+    waiting = max(
+      preview.waiting, bot.needsYouCount, bot.status == .needsYou ? 1 : 0, host.waitingBotWorkCount(for: bot.id))
     if waiting > 0 {
       state = .waits
       text = requests.first { $0.status == .waitingUser }?.title ?? Self.chatTitle(bot, host) ?? bot.description
@@ -65,6 +68,8 @@ extension BotView {
 /// Tapping a Bot reveals its chats, with its main chat first.
 struct HomeBotRow: View {
   let line: HomeBotLine
+  let open: Bool
+  let toggle: () -> Void
   private var item: HostBot { line.item }
   /// In the flat list, the computer it lives on.
   var place: String?
@@ -76,9 +81,7 @@ struct HomeBotRow: View {
   private var host: HostModel { item.host }
 
   var body: some View {
-    let chats = bot.allChats.count { !$0.archived }
-    let key = bot.chatsFoldKey(on: host.id)
-    let open = chats > 0 && app.folds.isOpen(key: key, defaultOpen: false)
+    let chats = line.preview.rows.count
     let counts = HomeCardStatus.counts(
       running: line.running.total, waiting: line.waiting,
       total: Text("\(chats) chats total", tableName: "Yuyu"))
@@ -87,7 +90,7 @@ struct HomeBotRow: View {
       ? HomeCardStatus.joined([Text("Working"), Text(verbatim: line.text), counts]) : counts
     Button {
       if chats > 0 {
-        withAnimation(.snappy) { app.folds.set(key: key, open: !open) }
+        toggle()
       } else {
         app.open(BotRef(hostId: host.id, botId: bot.id))
       }

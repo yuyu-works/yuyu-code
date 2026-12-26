@@ -8,11 +8,12 @@ struct HomeProject: Identifiable, Equatable {
   /// Nil for No project.
   let project: Project?
   let nodes: [HomeNode]
+  var preview: HomePreview<HomeRow>?
 
   var id: String { "\(host.id)/\(project?.path ?? ":none")" }
 
   static func == (lhs: Self, rhs: Self) -> Bool {
-    lhs.host === rhs.host && lhs.project == rhs.project && lhs.nodes == rhs.nodes
+    lhs.host === rhs.host && lhs.project == rhs.project && lhs.nodes == rhs.nodes && lhs.preview == rhs.preview
   }
 
   /// Builds one host's project rows: `No project` fixed first (when scratch sessions or tasks exist),
@@ -128,11 +129,8 @@ struct HomeProject: Identifiable, Equatable {
     .flatMap(\.rows)
   }
 
-  /// The rows Home shows of it: the first five, and any other that waits for the user or runs.
-  var visibleRows: [HomeRow] {
-    HomeTreeSessionLimiter.limit(rows) { row in
-      row.nodes.contains { $0.needsYou || HomeGroup($0) == .running }
-    }
+  func visibleRows(_ folds: HomeFolds) -> [HomeRow] {
+    preview?.shown(shortened: folds.isShortened(key: foldKey)) ?? []
   }
 
   /// 打开该项目的项目会话页（无项目会话则进入无项目页）。
