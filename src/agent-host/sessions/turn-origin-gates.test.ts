@@ -660,6 +660,21 @@ describe('one-time Routine creation while the owner is receiving Bot work report
     await h.finish('chat')
   })
 
+  it.each(['trusted', 'external'] as const)(
+    'checks a first %s report arriving inside creation',
+    async (source) => {
+      const h = await chat()
+      await h.duringResolution(dir, () =>
+        source === 'trusted'
+          ? h.report('own_report')
+          : h.report('report', { turnOrigin: 'outside', outside: true, ceiling: 'read' }),
+      )
+      await h.checkWrites(source === 'trusted' ? 1 : 0)
+      expect(h.ask).not.toHaveBeenCalled()
+      await h.finish('chat')
+    },
+  )
+
   it('asks if an external message follows a trusted report during preparation', async () => {
     const h = await chat()
     await h.report('own_report')

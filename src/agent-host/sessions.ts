@@ -1224,7 +1224,7 @@ import {
   commitRenewal,
 } from './sessions/switch-back'
 import { shouldDisableDefaultModeRequestUserInput } from './sessions/default-mode-questions'
-import { BY_AGENT, SessionWorkOrigins } from './sessions/work-origins'
+import { BY_AGENT, type RoutineCreateTurn, SessionWorkOrigins } from './sessions/work-origins'
 import { WorkViews } from './sessions/work-views'
 
 /** What a turn begins with that goes on with the session's last one and brings no message. */
@@ -43329,13 +43329,13 @@ export class SessionManager {
       !live.botTurn &&
       !record.botTurnRestore &&
       this.isSessionFullAccess(id) &&
-      canUseFullAccessTier(record, live, this.deps.botWorkHasFullAccess) &&
+      canUseFullAccessTier(record, live, this.deps) &&
       this.deps.botChatName?.(bot.botId, id)?.main === true &&
       this.deps.botChatCeiling?.(bot.botId, id) === 'full'
     )
   }
 
-  routineCreateTurn(sessionId: string): string | undefined {
+  routineCreateTurn(sessionId: string): RoutineCreateTurn | undefined {
     const live = this.live.get(sessionId)
     if (live && this.fullAccessBotMain(live)) return this.workOrigins.routineCreateTurn(live)
     return undefined

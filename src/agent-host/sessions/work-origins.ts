@@ -39,6 +39,12 @@ export interface SessionWorkOriginsHost {
   workingSubagents(live: Live): { child: Live; waiting: boolean }[]
 }
 
+export interface RoutineCreateTurn {
+  turnId: string
+  botId: string
+  hasReports: boolean
+}
+
 export class SessionWorkOrigins {
   // Only the owner's opening prompt can start this list. Losing it is final for this turn.
   private readonly routineReports = new WeakMap<Turn, Map<string, string>>()
@@ -102,7 +108,7 @@ export class SessionWorkOrigins {
   }
 
   /** Recheck every local grant, including when a tool has been awaiting its inputs. */
-  routineCreateTurn(live: Live): string | undefined {
+  routineCreateTurn(live: Live): RoutineCreateTurn | undefined {
     const { turn, record } = live
     const bot = record.bot
     if (
@@ -120,14 +126,17 @@ export class SessionWorkOrigins {
     )
       return
     const reports = this.routineReports.get(turn)
-    if (!reports?.size) return
+    // The first report can arrive while the tool is preparing its draft. Until then only
+    // the owner's original direct permission can authorize a write.
+    if (!reports || (!reports.size && (live.askedBy !== 'owner' || record.workOrigin !== 'owner')))
+      return
     for (const [request, id] of reports) {
       if (!this.host.deps.botWorkHasFullAccess?.(bot.botId, id, request)) {
         this.routineReports.delete(turn)
         return
       }
     }
-    return turn.turnId
+    return { turnId: turn.turnId, botId: bot.botId, hasReports: reports.size > 0 }
   }
 
   /**

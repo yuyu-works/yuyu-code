@@ -62,6 +62,7 @@ import type {
 } from '@shared/thread'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import type { Caller } from '../artifacts/tools'
+import type { RoutineCreateTurn } from '../sessions/work-origins'
 import { pickedValues, type StartPick } from '../started-options'
 import { modelOption } from '../workflow/host-agents'
 import { routineName } from './manager'
@@ -355,7 +356,11 @@ export interface RoutineBotInfo {
 
 export interface RoutineToolsDeps {
   list(): Promise<RoutineList>
-  create(draft: RoutineDraft, by: RoutineHold | null): Promise<RoutineView>
+  create(
+    draft: RoutineDraft,
+    by: RoutineHold | null,
+    assertAllowed?: () => void,
+  ): Promise<RoutineView>
   update(routineId: string, changes: RoutineChanges, by: RoutineHold | null): Promise<RoutineView>
   delete(routineId: string): Promise<void>
   /** `sessionId` is the session whose agent asks for the run. */
@@ -411,7 +416,7 @@ export interface RoutineToolsDeps {
    */
   directApply?(sessionId: string): boolean
   /** The same live owner turn must still hold Full access after preparing a one-time Bot run. */
-  routineCreateTurn?(sessionId: string): string | undefined
+  routineCreateTurn?(sessionId: string): RoutineCreateTurn | undefined
   /**
    * Kettu's shared gate for the session (`gateFor`): `allow` applies create, update and run
    * directly; `default` keeps `directApply`. Deleting asks whatever it says.
@@ -441,7 +446,9 @@ class Refusal extends Error {
 /** What applying an approved card does, and the words of its result. */
 interface Plan {
   ask: RoutineAsk
-  apply(): Promise<{ routineId: string; text: string; data: Record<string, unknown> }>
+  apply(
+    assertAllowed?: () => void,
+  ): Promise<{ routineId: string; text: string; data: Record<string, unknown> }>
 }
 
 const ACTION_WORDS: Record<
@@ -742,16 +749,32 @@ export class RoutineTools {
               : await this.planRun(caller, input)
       if ('result' in plan) return plan.result
       const { action, routine, hold } = plan.ask
-      const keepsCreation =
-        ownerTurn !== undefined &&
+      if (
+        ownerTurn &&
         action === 'create' &&
         !hold &&
         routine.schedule.kind === 'once' &&
-        !!routine.botId &&
-        routine.botId === this.deps.sessionBot?.(caller.sessionId) &&
-        this.deps.gate?.(caller.sessionId, 'routine.change') === 'default' &&
-        this.deps.routineCreateTurn?.(caller.sessionId) === ownerTurn
-      if (action !== 'delete' && (direct() || keepsCreation)) {
+        routine.botId === ownerTurn.botId
+      ) {
+        const stillAllowed = () => {
+          const current = this.deps.routineCreateTurn?.(caller.sessionId)
+          if (
+            current?.turnId !== ownerTurn.turnId ||
+            current.botId !== ownerTurn.botId ||
+            this.deps.sessionBot?.(caller.sessionId) !== ownerTurn.botId
+          )
+            return false
+          return current.hasReports
+            ? this.deps.gate?.(caller.sessionId, 'routine.change') === 'default'
+            : direct()
+        }
+        if (stillAllowed()) {
+          return await this.applyDirectly(caller.sessionId, plan, () => {
+            if (!stillAllowed())
+              throw new Refusal('Routine creation is no longer authorized. Nothing was saved.')
+          })
+        }
+      } else if (action !== 'delete' && direct()) {
         return await this.applyDirectly(caller.sessionId, plan)
       }
       return await this.open(caller.sessionId, key, plan)
@@ -1301,8 +1324,8 @@ export class RoutineTools {
         sessions: null,
         ...(by ? { hold: by } : {}),
       },
-      apply: async () => {
-        const view = await this.deps.create(draft, by)
+      apply: async (assertAllowed) => {
+        const view = await this.deps.create(draft, by, assertAllowed)
         const next =
           view.nextRunAt === null ? '' : ` Its first run is at ${localTime(view.nextRunAt)}.`
         const botNote = targetBot
@@ -1628,13 +1651,18 @@ export class RoutineTools {
   }
 
   /** Executes a non-destructive Routine plan immediately and leaves a settled inline record. */
-  private async applyDirectly(sessionId: string, plan: Plan): Promise<CallToolResult> {
+  private async applyDirectly(
+    sessionId: string,
+    plan: Plan,
+    assertAllowed?: () => void,
+  ): Promise<CallToolResult> {
     try {
-      const done = await plan.apply()
+      const done = await plan.apply(assertAllowed)
       this.deps.recordApplied?.(sessionId, plan.ask, { kind: 'done', routineId: done.routineId })
       const text = done.text.replace(/^The user pressed \w+\.\s*/, '')
       return reply(text, { done: true, appliedDirectly: true, ...done.data })
     } catch (error) {
+      if (error instanceof Refusal) throw error
       const message = (error as Error).message
       this.deps.recordApplied?.(sessionId, plan.ask, { kind: 'failed', message })
       throw new Refusal(`${PRODUCT_NAME} could not complete it: ${message}`)
