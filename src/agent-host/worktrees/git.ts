@@ -2567,7 +2567,11 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     if (token && token === options.expected.hiddenWork) return
     const why = [found.reason, ...(found.cause ? [found.cause] : [])].join(', ')
     deps.log?.('info', `Kept ${record.path} for ${found.path} (${why})`)
-    throw new HiddenWorkError(found, token ? review?.details : undefined, token)
+    throw new HiddenWorkError(found, {
+      details: token && review ? review.details : [found],
+      needsDesktop: review !== null && options.expected.hiddenWork === undefined,
+      token,
+    })
   }
 
   /** One turn holds the check and the removal, so nothing changes in between. */

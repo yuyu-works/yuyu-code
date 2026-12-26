@@ -108,9 +108,30 @@ export interface HiddenWork {
 export class HiddenWorkError extends HostError {
   constructor(
     readonly found: HiddenWork,
-    details: readonly HiddenWork[] = [found],
-    hiddenWork?: string,
+    review: { details: readonly HiddenWork[]; needsDesktop: boolean; token: string | undefined },
   ) {
+    const { details, needsDesktop, token } = review
+    // Clients without the second confirmation treat every conflict as an outdated inspection.
+    if (needsDesktop) {
+      const paths = (why: WorktreeUnsettled) =>
+        details
+          .filter((item) => item.reason === why)
+          .map((item) => item.path)
+          .join('\n')
+      const changes = paths('uncommitted')
+      const commits = paths('unpushed')
+      const reason =
+        changes && commits
+          ? 'worktree.desktopReview.both'
+          : changes
+            ? 'worktree.desktopReview.changes'
+            : commits
+              ? 'worktree.desktopReview.commits'
+              : 'worktree.desktopReview.unknown'
+      const params = { changes, commits, path: found.path }
+      super('restricted', t(reason, params), { reason, params })
+      return
+    }
     const message = details
       .map(({ path, reason }) =>
         reason === 'unknown'
@@ -120,7 +141,7 @@ export class HiddenWorkError extends HostError {
             : t('worktree.hiddenChanges', { path }),
       )
       .join('\n')
-    super('conflict', message, { hiddenWork: hiddenWork ?? null })
+    super('conflict', message, { hiddenWork: token ?? null })
   }
 }
 

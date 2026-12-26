@@ -307,7 +307,9 @@ export function inspection(value: unknown, platform: Platform): WorktreeInspecti
     unpushed: count(o, 'unpushed'),
     merged: flag(o, 'merged'),
     ...checkedOut(o),
-    ...(o.hiddenWork === undefined ? {} : { hiddenWork: string(o, 'hiddenWork', 64) }),
+    ...(o.hiddenWork === undefined
+      ? {}
+      : { hiddenWork: o.hiddenWork === '' ? '' : string(o, 'hiddenWork', 64) }),
     ...(repositories === undefined ? {} : { repositories }),
   }
 }

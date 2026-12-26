@@ -593,8 +593,12 @@ describe.each(REPOSITORIES)('confirmed removal of %s', (_name, names) => {
     const target = { projectPath, record, into: [] }
     const state = await removal.inspect(target)
     const remove = (hiddenWork?: string) =>
-      removal.remove(target, 'delete', inspection({ ...state, hiddenWork }, PLATFORM))
-    const warning = async (previous?: string) => {
+      removal.remove(
+        target,
+        'delete',
+        inspection(hiddenWork === undefined ? state : { ...state, hiddenWork }, PLATFORM),
+      )
+    const warning = async (previous = '') => {
       const error = await remove(previous).catch((e: unknown) => e)
       expect(error).toMatchObject({ code: 'conflict', data: { hiddenWork: expect.any(String) } })
       for (const folder of work.folders) expect(await isThere(folder)).toBe(true)
@@ -604,6 +608,32 @@ describe.each(REPOSITORIES)('confirmed removal of %s', (_name, names) => {
     }
     return { work, remove, warning, state }
   }
+
+  it('explains hidden work on repeated phone and older desktop requests', async () => {
+    const { work, remove, warning } = await prepare()
+    const folder = clone(work, 'copy')
+    await commit(folder, 'new.txt')
+    const file = path.join(work.at, 'a.txt')
+    git(work.at, 'update-index', '--skip-worktree', 'a.txt')
+    await writeFile(file, 'draft')
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const error = await remove().catch((e: unknown) => e)
+      expect(error).toMatchObject({
+        code: 'restricted',
+        data: { reason: expect.stringMatching(/^worktree\./), params: expect.any(Object) },
+      })
+      expect(error).not.toHaveProperty('data.hiddenWork')
+      const { message } = error as Error
+      expect(message).toContain(folder)
+      expect(message).toContain(file)
+      expect(message).toMatch(/uncommitted/i)
+      expect(message).toMatch(/unpushed/i)
+      expect(message).toMatch(/latest version.*computer|computer.*latest version/i)
+      expect(await readFile(file, 'utf8')).toBe('draft')
+    }
+    const { token } = await warning()
+    expect(await remove(token)).toMatchObject({ removed: true })
+  })
 
   it('asks again for the exact unpushed commits in an ignored repository', async () => {
     const { work, remove, warning, state } = await prepare()

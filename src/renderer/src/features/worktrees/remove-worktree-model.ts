@@ -278,7 +278,7 @@ export function shownState(inspected: WorktreeInspection): WorktreeInspection {
   })
   return {
     ...of(inspected),
-    ...(inspected.hiddenWork ? { hiddenWork: inspected.hiddenWork } : {}),
+    hiddenWork: inspected.hiddenWork ?? '',
     ...(inspected.repositories
       ? {
           repositories: inspected.repositories.map((entry) => ({
