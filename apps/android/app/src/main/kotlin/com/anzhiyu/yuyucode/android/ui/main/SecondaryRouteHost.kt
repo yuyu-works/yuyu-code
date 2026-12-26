@@ -45,12 +45,11 @@ import com.anzhiyu.yuyucode.android.ui.board.SubSessionsPanelScreen
 import com.anzhiyu.yuyucode.android.ui.bots.BotChannelEntryScreen
 import com.anzhiyu.yuyucode.android.ui.bots.BotChatScreen
 import com.anzhiyu.yuyucode.android.ui.bots.BotDoneIssuesScreen
-import com.anzhiyu.yuyucode.android.ui.bots.BotPageScreen
+import com.anzhiyu.yuyucode.android.ui.home.cards.BotListRoute
 import com.anzhiyu.yuyucode.android.ui.bots.BotPanelScreen
 import com.anzhiyu.yuyucode.android.ui.bots.BotSettingsScreen
 import com.anzhiyu.yuyucode.android.ui.bots.BotTaskDetailScreen
 import com.anzhiyu.yuyucode.android.ui.bots.BotWebhookDetailScreen
-import com.anzhiyu.yuyucode.android.ui.bots.BotWorkRecordScreen
 import com.anzhiyu.yuyucode.android.ui.bots.BotsListScreen
 import com.anzhiyu.yuyucode.android.ui.bots.NewBotScreen
 import com.anzhiyu.yuyucode.android.ui.changes.ChangesPanelScreen
@@ -959,7 +958,7 @@ fun SecondaryRouteHost(
         is AppRoute.BotPage -> {
             val host = resolveHost(route.hostId)
             if (host != null) {
-                BotPageScreen(
+                BotListRoute(
                     app = app,
                     host = host,
                     botId = route.botId,
@@ -1010,7 +1009,8 @@ fun SecondaryRouteHost(
         is AppRoute.BotWorkRecord -> {
             val host = resolveHost(route.hostId)
             if (host != null) {
-                BotWorkRecordScreen(
+                BotListRoute(
+                    dispatched = true,
                     app = app,
                     host = host,
                     botId = route.botId,

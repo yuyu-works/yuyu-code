@@ -1,6 +1,10 @@
 package com.anzhiyu.yuyucode.android.ui.home.cards
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -10,6 +14,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -43,7 +48,40 @@ internal fun ProjectListRoute(
     }
     var path by rememberSaveable(host.id, initialPath) { mutableStateOf(initialPath) }
     key(host.id, path) {
-        CardProjectPage(app, host, path, onBack, onNavigate, onSwitch = { path = it })
+        val dispatch = rememberDispatchedRows(app)
+        var batchKey by rememberSaveable { mutableStateOf<String?>(null) }
+        val keep = rememberSaveableStateHolder()
+        val projectId = "${host.id}/$path"
+        val work = dispatch.byProject[projectId].orEmpty()
+        val close = { batchKey = null }
+        BackHandler(batchKey != null, onBack = close)
+        AnimatedContent(
+            targetState = batchKey,
+            transitionSpec = {
+                val direction = if (targetState == null) -1 else 1
+                slideInHorizontally { it * direction } togetherWith slideOutHorizontally { -it * direction }
+            },
+            label = "Project work",
+        ) { key ->
+            keep.SaveableStateProvider(key ?: "project") {
+                if (key == null) {
+                    CardProjectPage(
+                        app, host, path, onBack, onNavigate, onSwitch = { path = it }, dispatch = dispatch,
+                        onBatch = { batchKey = it.key },
+                    )
+                } else {
+                    val row = work.firstOrNull { it.bot?.key == key }
+                    val owner = row?.bot
+                    if (row == null || owner == null || row.project == null) {
+                        LaunchedEffect(key) { close() }
+                    } else {
+                        CardBotChatsPage(
+                            app, owner.host, owner.bot.id, onNavigate, close, dispatched = true, batch = row.project,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -60,6 +98,8 @@ private fun CardProjectPage(
     onBack: () -> Unit,
     onNavigate: (AppRoute) -> Unit,
     onSwitch: (String?) -> Unit,
+    dispatch: CardHomeDispatch,
+    onBatch: (HomeBotItem) -> Unit,
 ) {
     val language = LocalLanguageVersion.current
     val scope = rememberCoroutineScope()
@@ -106,8 +146,13 @@ private fun CardProjectPage(
     var selected by rememberSaveable { mutableStateOf(listOf<String>()) }
     var expanded by rememberSaveable { mutableStateOf(listOf<String>()) }
     val swipe = remember { mutableStateOf<String?>(null) }
-    val rows = item.nodes
-    val sections = remember(rows, item.currentSessionSort, project, state.noProject, query, filter, now) {
+    val work = dispatch.byProject[item.id].orEmpty()
+    val grouped = !selecting && query.isBlank() && filter == RowFilter.All
+    val workRows = remember(dispatch, item.id, grouped) {
+        (if (grouped) dispatch.projectRows(item) else work).associateBy { it.node.stableListKey }
+    }
+    val rows = remember(item.nodes, workRows) { item.nodes + workRows.values.map { it.node } }
+    val sections = remember(rows, workRows, item.currentSessionSort, project, state.noProject, query, filter, now) {
         val visible = rows.filter { node ->
             node.matches(query) && when (filter) {
                 RowFilter.All -> true
@@ -124,7 +169,13 @@ private fun CardProjectPage(
             nowMillis = now,
         )
         sessionListSections(groups.flatMap { group ->
-            group.items.map { SessionListEntry(it, group.kind, it.needsYou, it.running) }
+            group.items.map { node ->
+                val batch = workRows[node.stableListKey]?.batch.orEmpty()
+                SessionListEntry(
+                    node, group.kind, node.needsYou || batch.any { it.node.needsYou },
+                    node.running || batch.any { it.node.running },
+                )
+            }
         })
     }
     val chosen = remember(selected, sections) {
@@ -249,7 +300,7 @@ private fun CardProjectPage(
                 }
             }
             item(key = "search") {
-                CardSearch(query, YuyuStrings.tf("Search ^[%lld session](inflect: true)", rows.size)) { query = it }
+                CardSearch(query, YuyuStrings.tf("Search ^[%lld session](inflect: true)", item.nodes.size + work.size)) { query = it }
             }
             if (filter != RowFilter.All) item(key = "filter") {
                 CardListButton(YuyuStrings.t(filter.label) + " ×") { filter = RowFilter.All }
@@ -259,8 +310,12 @@ private fun CardProjectPage(
             }
             cardSections(sections, expanded, { expanded = it }, query.isNotBlank(), { it.stableListKey }) { node ->
                 val id = node.stableListKey
-                CardSessionRow(
-                    app, node, requests, now, onNavigate, swipe,
+                val entry = workRows[id]
+                val owner = entry?.bot
+                if (entry != null && owner != null && entry.batch.isNotEmpty()) {
+                    WorkBatchRow(owner, entry.batch) { onBatch(owner) }
+                } else CardSessionRow(
+                    app, node, requests, now, onNavigate, swipe, bot = owner?.bot,
                     chosen = if (selecting) id in selected else null,
                     onSelect = { selected = if (id in selected) selected - id else selected + id },
                 )
