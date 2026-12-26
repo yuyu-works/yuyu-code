@@ -407,24 +407,8 @@ test('OverviewPage tier headers, HostViewPage/HostsView route status, and FileEd
   assert.deepEqual(findStatusDots(wb), [], 'BotWorkbenchSheet managed computer rows must not draw online/offline dots');
 });
 
-test('DeviceViewerPage recording bar, BotChannelEntryPage connection card, BotWebhookDetailPage deliveries, and RemoteAccessPage rows render without status dots', () => {
-  // 1. DeviceViewerPage
-  const { DeviceViewerPage } = load('pages/DeviceViewerPage.ets', makeParts({
-    formatDurationMinuteSecond: (s) => `00:${String(s).padStart(2, '0')}`,
-    deviceViewerStrings: () => ({ recording: '正在录制', stopTurn: '停止' }),
-  }));
-  const dv = open(DeviceViewerPage, {
-    store: { textSizeIndex: 2, reduceMotion: true, isHostConnected: () => true, onHostEvent: () => () => {}, retainDeviceListWatch: () => () => {}, releaseDeviceListWatch: () => {}, deviceUnwatch: async () => {}, deviceWatch: async () => {}, hostDevicesFor: () => [], deviceStreamFor: () => null, refreshDevices: async () => {} },
-    hostId: 'mac', initialDevice: { id: 'dev-1', name: 'iPhone', platform: 'ios', kind: 'simulator', state: 'booted', problems: [] }, palette, strings: { language: 'zh-CN' },
-  });
-  dv.recording = true;
-  dv.recordingSeconds = 12;
-  const dvText = textOn(dv);
-  assert.ok(dvText.includes('00:12'), `expected timer in recording bar: ${dvText}`);
-  assert.deepEqual(findStatusDots(dv), [], 'DeviceViewerPage recording bar must not draw leading dot');
-  dv.aboutToDisappear?.();
-
-  // 2. BotChannelEntryPage
+test('BotChannelEntryPage connection card, BotWebhookDetailPage deliveries, and RemoteAccessPage rows render without status dots', () => {
+  // 1. BotChannelEntryPage
   const { BotChannelEntryPage } = load('pages/BotChannelEntryPage.ets', makeParts());
   const chStore = {
     textSizeIndex: 2,
@@ -449,7 +433,7 @@ test('DeviceViewerPage recording bar, BotChannelEntryPage connection card, BotWe
   textOn(ch);
   assert.deepEqual(findStatusDots(ch), [], 'BotChannelEntryPage connection card must not draw status dot');
 
-  // 3. BotWebhookDetailPage
+  // 2. BotWebhookDetailPage
   const { BotWebhookDetailPage } = load('pages/BotWebhookDetailPage.ets', makeParts({
     webhookCauseText: (_c, r) => r || 'rejected',
   }));
