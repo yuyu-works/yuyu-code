@@ -593,14 +593,14 @@ for (const [index, draft, edited, refreshed] of [
     const { page, settings } = await computerSettings();
     const change = all(page, 'TextInput')[index].onChange[0];
     change(page[draft]);
-    assert.equal(page[edited], false);
+    assert.equal(page[edited](), false);
     settings.terminal.shellPath = '/bin/sh';
     settings.git.worktreeRoot = '/new';
     await page.load(false);
     assert.equal(page[draft], refreshed);
     assert.equal(page.canSavePaths(), false);
     change('/edited');
-    assert.equal(page[edited], true);
+    assert.equal(page[edited](), true);
     await page.load(false);
     assert.equal(page[draft], '/edited');
     assert.equal(page.canSavePaths(), true);
@@ -695,6 +695,56 @@ test('saving paths checks for changes since the last push and between the two wr
   assert.deepEqual(sent, [{ path: '/local/sh' }]);
   assert.equal(page.canSavePaths(), false);
   folder.onChange[0]('/trees');
+  assert.equal(page.worktreeDirDraft, '/remote');
+  assert.equal(page.canSavePaths(), false);
+});
+
+test('saving both paths waits for the latest computer values and never resends a saved edit', async () => {
+  const mac = await computerSettings();
+  const { page, settings, sent } = mac;
+  const [shell, folder] = all(page, 'TextInput');
+  shell.onChange[0](' /bin/sh ');
+  folder.onChange[0](' /new ');
+  const hold = mac.holdRead = Promise.withResolvers();
+  await press(page, copy.save);
+  assert.equal(page.saving, true);
+  settings.git.worktreeRoot = '/remote';
+  pushSettings(mac);
+  mac.holdRead = undefined;
+  hold.resolve();
+  await settled();
+  assert.deepEqual(sent, []);
+  assert.equal(page.worktreeDirDraft, ' /new ');
+  await press(page, 'Keep mine');
+  await press(page, copy.save);
+  assert.deepEqual(sent, [{ path: '/bin/sh' }, { patch: { git: { worktreeRoot: '/new' } } }]);
+  assert.equal(told.at(-1), 'Saved');
+  assert.equal(page.canSavePaths(), false);
+  await page.saveTextFields();
+  assert.equal(sent.length, 2);
+});
+
+test('a failed read after saving the shell cannot overwrite a newer worktree folder', async () => {
+  const mac = await computerSettings();
+  const { page, settings, sent, store } = mac;
+  const [shell, folder] = all(page, 'TextInput');
+  shell.onChange[0]('/bin/sh');
+  folder.onChange[0]('/mine');
+  const saveShell = store.setHostShellPath.bind(store);
+  store.setHostShellPath = async (...args) => {
+    settings.git.worktreeRoot = '/remote';
+    mac.failRead = true;
+    await saveShell(...args);
+  };
+  await press(page, copy.save);
+  assert.deepEqual(sent, [{ path: '/bin/sh' }]);
+  assert.equal(settings.git.worktreeRoot, '/remote');
+  assert.equal(page.worktreeDirDraft, '/mine');
+  assert.equal(page.canSavePaths(), false);
+  mac.failRead = false;
+  await press(page, copy.retry);
+  assert.match(textOn(page), /\/remote/);
+  await press(page, 'Reload');
   assert.equal(page.worktreeDirDraft, '/remote');
   assert.equal(page.canSavePaths(), false);
 });
