@@ -8,7 +8,8 @@ export interface SessionRow {
 }
 
 export interface SessionSnapshot {
-  status: 'noHosts' | 'offline' | 'empty' | 'sessions';
+  ownerId?: string;
+  status: 'noHosts' | 'offline' | 'empty' | 'sessions' | 'reading' | 'failed';
   updatedAt: number;
   rows: SessionRow[];
 }
@@ -26,10 +27,12 @@ export function validCardId(id: string): boolean {
 export function readSnapshot(raw: string): SessionSnapshot | null {
   try {
     const value = JSON.parse(raw) as SessionSnapshot;
+    if (value.ownerId !== undefined && (typeof value.ownerId !== 'string' || !/^[0-9a-f]{16}$/.test(value.ownerId))) return null;
     if (value.status !== 'noHosts' && value.status !== 'offline' && value.status !== 'empty' &&
-      value.status !== 'sessions') return null;
+      value.status !== 'sessions' && value.status !== 'reading' && value.status !== 'failed') return null;
     if (!validTime(value.updatedAt) || !Array.isArray(value.rows) || value.rows.length > CARD_ROWS ||
-      (value.status === 'sessions') !== (value.rows.length > 0)) return null;
+      (value.status === 'sessions' && !value.rows.length) ||
+      ((value.status === 'empty' || value.status === 'noHosts') && value.rows.length)) return null;
     const rows: SessionRow[] = [];
     for (const row of value.rows) {
       if (!validCardId(row.id) || typeof row.title !== 'string' || row.title.length > 120 ||
@@ -37,7 +40,7 @@ export function readSnapshot(raw: string): SessionSnapshot | null {
         row.status !== 'idle' && row.status !== 'error')) return null;
       rows.push({ id: row.id, title: row.title, status: row.status, updatedAt: row.updatedAt });
     }
-    return { status: value.status, updatedAt: value.updatedAt, rows };
+    return { ownerId: value.ownerId, status: value.status, updatedAt: value.updatedAt, rows };
   } catch {
     return null;
   }

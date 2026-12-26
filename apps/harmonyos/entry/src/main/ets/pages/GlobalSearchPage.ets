@@ -60,6 +60,7 @@ export struct GlobalSearchPage {
   onMarket: (host: string) => void = () => {};
   onSettings: (page: YouSubPage) => void = () => {};
   onSession: (id: string, entryId: string) => void = () => {};
+  onOpenArtifact?: (art: ArtifactSummary) => void;
   onOpenRoutine?: (hostId: string, routineId: string) => void;
 
   @State private query: string = '';
@@ -370,7 +371,7 @@ export struct GlobalSearchPage {
       SearchHeading({ label: this.label('artifacts') + '  ' + this.groups.artifacts.length, tint: this.palette.ink3 });
       ForEach(this.groups.artifacts.slice(0, this.limit), (a: ArtifactSummary) => {
         this.Action('artifacts', a.title, () => {
-          this.remember(); this.editor.stopEditing(); this.routine = null; this.artifact = a; this.detail = true;
+          this.openArtifact(a);
         });
       }, (a: ArtifactSummary) => JSON.stringify([a.hostId, a.id, a.version, a.title, this.query]));
       this.More('artifacts');
@@ -436,6 +437,18 @@ export struct GlobalSearchPage {
     if (this.shown('artifacts') && this.hosts().some(h => this.store.artifactFailures.includes(h.id))) {
       SearchHeading({ label: this.word('部分电脑的产物未能载入', 'Artifacts unavailable on some computers'), tint: this.palette.ink3 });
     }
+  }
+
+  private openArtifact(art: ArtifactSummary): void {
+    this.remember();
+    this.editor.stopEditing();
+    if (this.onOpenArtifact && this.store.isHostConnected(art.hostId)) {
+      this.onOpenArtifact(art);
+      return;
+    }
+    this.routine = null;
+    this.artifact = art;
+    this.detail = true;
   }
 
   @Builder
