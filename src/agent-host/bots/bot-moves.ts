@@ -93,6 +93,7 @@ export interface BotMovesHost {
   load(): Promise<void>
   writeBot(botId: string, write: () => Promise<void>): Promise<void>
   refreshRole(botId: string, options?: { forceRead?: boolean }): Promise<BotRoleSnapshot>
+  pendingWebhooks(botId: string): number
   openChatSessions(bot: Bot): string[]
   emitBotChanged(bot: Bot, options?: { refreshRole?: boolean }): Promise<BotView>
   persistRequests(): Promise<void>
@@ -110,6 +111,12 @@ export interface BotMovesHost {
 
 /** Exporting a Bot and moving it to another computer. */
 export class BotMoves {
+  private readonly moving = new Set<string>()
+
+  isMoving(botId: string): boolean {
+    return this.moving.has(botId)
+  }
+
   constructor(private readonly host: BotMovesHost) {}
 
   /**
@@ -180,6 +187,20 @@ export class BotMoves {
     await this.host.load()
     const bot = this.host.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
+    if (this.isMoving(botId)) throw new HostError('conflict', tYuyu('botMoveBusy'))
+    const count = this.host.pendingWebhooks(botId)
+    if (count) throw new HostError('conflict', tYuyu('botMovePending', { name: bot.name, count }))
+    // Close admission before the first asynchronous step and reopen it on every failure.
+    this.moving.add(botId)
+    try {
+      await this.move(bot, hostId, skipUnread)
+    } finally {
+      this.moving.delete(botId)
+    }
+  }
+
+  private async move(bot: Bot, hostId: string, skipUnread?: string): Promise<void> {
+    const botId = bot.id
     // The other computer has it already, and only clearing this copy away failed.
     if (bot.relocatedTo?.leaving) return this.finishLeaving(bot)
     const unfinished = [...this.host.requests.values()].some(

@@ -246,6 +246,7 @@ type Fit = 'wait' | 'new' | { level: BotGrantLevel }
 
 export class WebhookSessions {
   private readonly bots = new Map<string, WebhookSessionsState>()
+  private readonly routing = new Map<string, Set<string>>()
   private readonly sizes = new WeakMap<WebhookWaitingCall, number>()
   private readonly byRequest = new Map<string, WebhookKeySession>()
   /** One pass at a time per key; a call or change during it runs another. */
@@ -313,6 +314,26 @@ export class WebhookSessions {
       count++
     }
     return count
+  }
+
+  /** Includes unkeyed calls, which can still be opening work when the connector gets its answer. */
+  routingCall(botId: string, id: string): () => void {
+    const active = this.routing.get(botId) ?? new Set<string>()
+    active.add(id)
+    this.routing.set(botId, active)
+    return () => {
+      active.delete(id)
+      if (active.size === 0) this.routing.delete(botId)
+    }
+  }
+
+  /** Count a call just once while the router and the session both know of it. */
+  pendingCount(botId: string): number {
+    const pending = new Set(this.routing.get(botId))
+    for (const session of this.bots.get(botId)?.sessions ?? []) {
+      for (const call of session.waiting) pending.add(call.deliveryId)
+    }
+    return pending.size
   }
 
   /** Calls queued on one key, excluding any call currently starting or already running. */

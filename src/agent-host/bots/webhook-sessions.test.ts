@@ -680,6 +680,89 @@ describe('webhook calls with a key', () => {
     return (manager as unknown as { webhookSessions: WebhookSessions }).webhookSessions
   }
 
+  async function pairForMove(receive: () => Promise<void>) {
+    await manager.dispose()
+    manager = makeManager({
+      remote: async (call) => {
+        if (call.kind === 'move_bot') {
+          await receive()
+          return { ok: false, code: 'offline', message: 'Move failed' }
+        }
+        const laptop = {
+          hostId: 'laptop',
+          name: 'Laptop',
+          platform: 'darwin',
+          online: true,
+          self: false,
+          projects: [],
+          agents: [],
+          load: null,
+        }
+        return { ok: true, data: call.kind === 'list_targets' ? [laptop] : null }
+      },
+    })
+    await manager.load()
+    return botWith()
+  }
+
+  it('keeps a pending call on a paused Bot until it can run once before moving', async () => {
+    const receive = vi.fn(async () => {})
+    const { botId, hookId } = await pairForMove(receive)
+    await send(hookId, { sessionKey: 'a' })
+    const id = created[0]!.sessionId
+    await finish(id)
+    const read = bridge.workState!
+    const probe = vi.spyOn(bridge, 'workState').mockImplementation((sessionId) => {
+      const state = read(sessionId)
+      return state && { ...state, workPending: true }
+    })
+    expect(await send(hookId, { sessionKey: 'a', n: 2 })).toEqual(ACCEPTED)
+    await manager.setPaused(botId, true)
+    probe.mockRestore()
+    await expect(manager.moveHome(botId, 'laptop')).rejects.toThrow(/webhook calls \(1\)/)
+    expect(receive).not.toHaveBeenCalled()
+    expect(waitingKeys().snapshot()[botId]!.sessions[0]!.waiting).toHaveLength(1)
+    await manager.setPaused(botId, false)
+    await vi.waitFor(() => expect(sent.map((item) => item.sessionId)).toEqual([id]))
+    await finish(id)
+    expect(sent).toHaveLength(1)
+  })
+
+  it('answers 429 during a move and allows the same call after a failed move', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    const receive = vi.fn(() => gate)
+    const { botId, hookId } = await pairForMove(receive)
+    const moving = expect(manager.moveHome(botId, 'laptop')).rejects.toThrow('Move failed')
+    const next = call(hookId, { sessionKey: 'a' })
+    try {
+      await vi.waitFor(() => expect(receive).toHaveBeenCalled())
+      expect(await manager.handleWebhookCall(next)).toEqual({ status: 'rate_limited' })
+      expect(created).toHaveLength(0)
+    } finally {
+      release()
+      await moving
+    }
+    expect(await manager.handleWebhookCall(next)).toEqual(ACCEPTED)
+    expect(created).toHaveLength(1)
+  })
+
+  it('counts a webhook being handed over before its work starts when moving', async () => {
+    const receive = vi.fn(async () => {})
+    const { botId, hookId } = await pairForMove(receive)
+    let release!: () => void
+    startGate = new Promise<void>((resolve) => (release = resolve))
+    const sending = send(hookId, { sessionKey: 'new' })
+    try {
+      await vi.waitFor(() => expect(bridge.createWorkSession).toHaveBeenCalled())
+      await expect(manager.moveHome(botId, 'laptop')).rejects.toThrow(/webhook calls \(1\)/)
+      expect(receive).not.toHaveBeenCalled()
+    } finally {
+      release()
+      await sending
+    }
+  })
+
   it('lets a slow earlier returning key go before five follow-ups', async () => {
     const { hookId } = await botWith({}, { maxConcurrent: 1 })
     await send(hookId, { sessionKey: 'slow' })

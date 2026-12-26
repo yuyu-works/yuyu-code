@@ -1124,6 +1124,7 @@ export class BotManager {
       changed: (state) => this.deps.emit({ type: 'bot.groupsChanged', state }),
     })
     this.moves = new BotMoves({
+      pendingWebhooks: (botId) => this.webhookSessions.pendingCount(botId),
       deps: this.deps,
       storage: this.storage,
       channels: this.channels,
@@ -16860,6 +16861,7 @@ export class BotManager {
       )
       return answerNow({ status: 'invalid_signature' })
     }
+    if (this.moves.isMoving(bot.id)) return answerNow({ status: 'rate_limited' })
     if (!hook.enabled) return refuse('off', t('bot.webhook.notTaken'))
     if (bot.paused) {
       await this.recordPausedCall(bot, {
@@ -16896,7 +16898,9 @@ export class BotManager {
       this.seenSignatures.set(signature, now + WEBHOOK_SEEN_MS)
     }
     this.deps.log('info', `Webhook ${hook.id}: call ${call.deliveryId} for bot ${bot.id}`)
+    const routedCall = this.webhookSessions.routingCall(bot.id, call.deliveryId)
     const outcome = this.routeWebhookCall(bot, hook, call, secret)
+      .finally(routedCall)
       .catch((error: unknown): RoutedWebhookCall => {
         const cause = webhookRefusal(error)
         if (cause === 'queue_storage_full') {
