@@ -1,6 +1,6 @@
 // Reactive root application store coordinating hosts, sessions, threads, pairing, and preferences.
 
-import { marketControls, yuyuPluginUpdateChanged, yuyuPluginUpdateOnComputer } from '../yuyu/YuyuMarketText';
+import { marketControls, marketLinkNotice, yuyuPluginUpdateChanged, yuyuPluginUpdateOnComputer } from '../yuyu/YuyuMarketText';
 import {
   activeSshServers,
   PhoneReportLog,
@@ -463,6 +463,7 @@ import {
   ParsedSkillTerminalRow,
   ParsedSkillUpdateInfo,
   ParsedVersionFile,
+  checkedMarketSkills,
   computeUniqueMcpServerName,
   isWorkflowUsable,
   parseAgentOwnPlugins,
@@ -517,7 +518,8 @@ import {
   buildCommunityQueryParams,
   buildDisabledBuiltinSkillsPatchParams,
   buildImportExternalSkillParams,
-  buildLegacySkillsFullPatchParams,
+  buildRawLegacySkillsFullPatchParams,
+  encodeKeptSkillForPut,
   buildListingIdParams,
   buildNewMcpServerEntry,
   buildPathParams,
@@ -676,7 +678,7 @@ import {
 } from './MobileDeviceProtocol';
 import {
   buildAcceptMcpToolsParams,
-  buildLegacyMcpFullPatchParams,
+  legacyMcpEntry,
   buildMarketplaceSetKeysParams,
   buildMcpCallsParams,
   buildMcpConnectParams,
@@ -9230,6 +9232,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (item.sending !== undefined) out.sending = item.sending;
     if (item.sendNow === true) out.sendNow = true;
     if (item.compactBeforeSend === true) out.compactBeforeSend = true;
+    if (item.denyRequestId !== undefined) out.denyRequestId = item.denyRequestId;
     if (item.attachments !== undefined) out.attachments = item.attachments;
     if (item.refs !== undefined) out.refs = item.refs;
     if (item.send !== undefined) out.send = item.send;
@@ -9247,6 +9250,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (item.sending !== undefined) out.sending = item.sending;
       if (item.sendNow === true) out.sendNow = true;
       if (item.compactBeforeSend === true) out.compactBeforeSend = true;
+      if (item.denyRequestId !== undefined) out.denyRequestId = item.denyRequestId;
       if (item.attachments !== undefined) out.attachments = item.attachments;
       if (item.refs !== undefined) out.refs = item.refs;
       if (item.send !== undefined) out.send = item.send;
@@ -9285,6 +9289,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (item.sending !== undefined) out.sending = item.sending;
       if (item.sendNow === true) out.sendNow = true;
       if (item.compactBeforeSend === true) out.compactBeforeSend = true;
+      if (item.denyRequestId !== undefined) out.denyRequestId = item.denyRequestId;
       if (item.attachments !== undefined) out.attachments = item.attachments;
       if (item.refs !== undefined) out.refs = item.refs;
       if (item.switchTo !== undefined) out.switchTo = item.switchTo;
@@ -9831,7 +9836,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   restoreHeld(id: string, itemId: string): void {
     const item = this.loadDraft(id).held.find((entry: HeldMessage): boolean => entry.id === itemId);
-    if (!item?.send?.needsReview || item.sending === true) return;
+    if (!item || item.sending === true || (item.denyRequestId === undefined && !item.send?.needsReview)) return;
     this.dropHeld(id, itemId);
     this.coordHeldMeta.delete(itemId);
     this.putBack(id, item.text, item.attachments, item.refs, item.switchTo);
@@ -16762,7 +16767,14 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return parseMcpLibraryServersFromSettings(raw);
   }
 
-  async putMcpLibraryServers(hostId: string, servers: McpLibraryServer[]): Promise<void> {
+  private async legacyMcpList(hostId: string): Promise<McpLibraryServer[]> {
+    const rows = mcpInstallServers(await this.requestHost(hostId, 'settings.get'));
+    if (!rows) throw new Error(marketLinkNotice('failed', this.effectiveAppLanguage()));
+    return rows;
+  }
+
+  async putMcpLibraryServers(hostId: string, servers: McpLibraryServer[],
+    edit?: (fresh: McpLibraryServer) => boolean): Promise<void> {
     try {
       await this.requestHost(hostId, 'settings.update', buildMcpEditPutParams(servers));
     } catch (err) {
@@ -16770,15 +16782,18 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (isUnsupportedTerminalSettingError(msg) || !msg.includes('marketplace.mcpEdit')) {
         throw (err instanceof Error ? err : new Error(msg));
       }
-      const existing = await this.fetchMcpLibraryServers(hostId);
-      const merged: McpLibraryServer[] = existing.slice();
-      for (let i = 0; i < servers.length; i++) {
-        const s = servers[i];
-        const idx = merged.findIndex((m: McpLibraryServer): boolean => m.id === s.id);
-        if (idx >= 0) merged[idx] = s;
-        else merged.push(s);
+      const rows = await this.legacyMcpList(hostId);
+      const entries = rows.map((row: McpLibraryServer): Object => row.raw as Object);
+      for (const change of servers) {
+        const index = rows.findIndex((row: McpLibraryServer): boolean => row.id === change.id);
+        if (index < 0) throw new Error(marketLinkNotice('gone', this.effectiveAppLanguage()));
+        const fresh = rows[index];
+        // The installed list changes only the switch. Details can reapply a more specific edit.
+        if (!edit) fresh.on = change.on;
+        else if (!edit(fresh)) throw new Error(marketControls(this.effectiveAppLanguage()).restoreChanged);
+        entries[index] = legacyMcpEntry(fresh);
       }
-      await this.requestHost(hostId, 'settings.update', buildLegacyMcpFullPatchParams(merged));
+      await this.requestHost(hostId, 'settings.update', buildRawLegacyMcpFullPatchParams(entries));
     }
   }
 
@@ -16788,9 +16803,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (!msg.includes('marketplace.mcpEdit')) throw (err instanceof Error ? err : new Error(msg));
-      const existing = await this.fetchMcpLibraryServers(hostId);
-      const filtered = existing.filter((m: McpLibraryServer): boolean => m.id !== serverId);
-      await this.requestHost(hostId, 'settings.update', buildLegacyMcpFullPatchParams(filtered));
+      const rows = await this.legacyMcpList(hostId);
+      const remaining = rows.filter((row: McpLibraryServer): boolean => row.id !== serverId);
+      if (remaining.length === rows.length) return;
+      await this.requestHost(hostId, 'settings.update',
+        buildRawLegacyMcpFullPatchParams(remaining.map((row: McpLibraryServer): Object => row.raw as Object)));
     }
   }
 
@@ -16986,21 +17003,35 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return parseKeptMarketSkillsFromSettings(raw);
   }
 
-  async putKeptMarketSkills(hostId: string, skills: KeptMarketSkill[]): Promise<void> {
+  private async legacySkillList(hostId: string): Promise<KeptMarketSkill[]> {
+    const rows = checkedMarketSkills(await this.requestHost(hostId, 'settings.get'));
+    if (!rows) throw new Error(marketLinkNotice('failed', this.effectiveAppLanguage()));
+    return rows;
+  }
+
+  async putKeptMarketSkills(hostId: string, skills: KeptMarketSkill[],
+    field: 'on' | 'agents' | 'install' = 'on'): Promise<void> {
     try {
       await this.requestHost(hostId, 'settings.update', buildSkillEditPutParams(skills));
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (!msg.includes('skillsEdit')) throw (err instanceof Error ? err : new Error(msg));
-      const existing = await this.fetchKeptMarketSkills(hostId);
-      const merged: KeptMarketSkill[] = existing.slice();
-      for (let i = 0; i < skills.length; i++) {
-        const next = skills[i];
-        const idx = merged.findIndex((s: KeptMarketSkill): boolean => s.id === next.id);
-        if (idx >= 0) merged[idx] = next;
-        else merged.push(next);
+      const rows = await this.legacySkillList(hostId);
+      const entries = rows.map((row: KeptMarketSkill): Object => row.raw as Object);
+      for (const change of skills) {
+        const index = rows.findIndex((row: KeptMarketSkill): boolean => row.id === change.id);
+        if (field === 'install') {
+          const installed = encodeKeptSkillForPut(change);
+          if (index < 0) entries.push(installed);
+          else entries[index] = installed;
+        } else {
+          if (index < 0) throw new Error(marketLinkNotice('gone', this.effectiveAppLanguage()));
+          const fresh = rows[index].raw as KeptMarketSkill;
+          entries[index] = field === 'agents' ? withSessionChanges(fresh, { agents: change.agents })
+            : withSessionChanges(fresh, { on: change.on });
+        }
       }
-      await this.requestHost(hostId, 'settings.update', buildLegacySkillsFullPatchParams(merged));
+      await this.requestHost(hostId, 'settings.update', buildRawLegacySkillsFullPatchParams(entries));
     }
   }
 
@@ -17010,9 +17041,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (!msg.includes('skillsEdit')) throw (err instanceof Error ? err : new Error(msg));
-      const existing = await this.fetchKeptMarketSkills(hostId);
-      const filtered = existing.filter((s: KeptMarketSkill): boolean => s.id !== skillId);
-      await this.requestHost(hostId, 'settings.update', buildLegacySkillsFullPatchParams(filtered));
+      const rows = await this.legacySkillList(hostId);
+      const remaining = rows.filter((row: KeptMarketSkill): boolean => row.id !== skillId);
+      if (remaining.length === rows.length) return;
+      await this.requestHost(hostId, 'settings.update',
+        buildRawLegacySkillsFullPatchParams(remaining.map((row: KeptMarketSkill): Object => row.raw as Object)));
     }
   }
 
@@ -17045,7 +17078,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       on: true,
       raw: parsed.raw,
     };
-    await this.putKeptMarketSkills(hostId, [readySkill]);
+    await this.putKeptMarketSkills(hostId, [readySkill], 'install');
     return readySkill;
   }
 

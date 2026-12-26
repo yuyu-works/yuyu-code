@@ -196,3 +196,22 @@ test('keyboard Done submits a nonempty folder name once, just like the create bu
   assert.equal(page.naming, false);
   assert.deepEqual(calls, [[null, 'New folder']]);
 });
+
+test('the folder name sheet makes room for the keyboard and keeps the action row outside the scroller', () => {
+  const { HostFilesPage } = load('pages/HostFilesPage.ets', {
+    hostFilesCopy, ...load('theme/GitFilesStrings.ets'), ...load('theme/HostAdminStrings.ets'),
+  });
+  const page = Object.assign(new HostFilesPage.struct(), {
+    palette: {}, strings: { language: 'en' }, store: { hostById: () => ({ name: 'Studio' }) },
+    model: () => ({ roots: [], parent() {}, crumbs: () => [], canUpload: () => false }),
+  });
+  page.openName(null);
+  const sheet = all(page, 'Column').find(node => node.bindSheet?.[0]).bindSheet;
+  assert.equal(sheet[2].keyboardAvoidMode, 'SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE');
+  page.build = () => page.NameSheet();
+  assert.deepEqual(all(page, 'Scroll')[0].flexShrink, [1]);
+  assert.deepEqual(all(page, 'Row')[0].flexShrink, [0]);
+  const [input] = all(page, 'TextInput');
+  input.onChange[0]('Archive');
+  assert.deepEqual(all(page, 'Button').at(-1).enabled, [true]);
+});

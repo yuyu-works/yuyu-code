@@ -90,11 +90,11 @@ export struct MarketplaceSkillPage {
     }
   }
 
-  private async saveSkillUpdate(next: KeptMarketSkill): Promise<void> {
+  private async saveSkillUpdate(next: KeptMarketSkill, field: 'on' | 'agents' = 'on'): Promise<void> {
     if (this.saving) return;
     this.saving = true;
     try {
-      await this.store.putKeptMarketSkills(this.hostId, [next]);
+      await this.store.putKeptMarketSkills(this.hostId, [next], field);
       this.skill = next;
       this.onChanged();
     } catch (err) {
@@ -117,7 +117,7 @@ export struct MarketplaceSkillPage {
       agents,
       on: s.on,
       raw: s.raw,
-    });
+    }, 'agents');
   }
 
   private toggleAgentAllowed(agentId: string): void {

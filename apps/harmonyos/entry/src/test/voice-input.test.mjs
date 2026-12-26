@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { BackSteps } from '../main/ets/state/BackSteps.ts';
+import { prioritizeBotChats } from '../main/ets/state/BotHelpers.ts';
 import { all, load, open } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { VoiceInputController } from '../main/ets/state/VoiceInputController.ts';
 
@@ -502,7 +503,7 @@ for (const [name, file, overlay] of [
         all(open(NewSessionProjectSheet, { projects: [], palette: {}, selectedPath: null }), 'Stack');
       } else {
         const { BotChatSwitcherSheet } = load('components/BotAVComponents.ets', {
-          Scrim, scaledFont: size => size,
+          Scrim, prioritizeBotChats, scaledFont: size => size,
           allBotChats: () => [], defaultBotChat: () => undefined, botV2Strings: () => ({ botChatsTitle: '' }),
         });
         all(open(BotChatSwitcherSheet, { bot: {}, palette: {}, store: { isHostConnected: () => true } }), 'Stack');
