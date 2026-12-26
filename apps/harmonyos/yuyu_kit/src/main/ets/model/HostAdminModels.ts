@@ -1165,6 +1165,11 @@ export function groupPluginAllowances(
   return rows;
 }
 
+export interface PluginAvailableUpdate {
+  revision: string;
+  version?: string;
+}
+
 export interface PluginHeldUpdate {
   updateToken?: string;
   hasContents?: boolean;
@@ -1192,6 +1197,7 @@ export interface InstalledYuyuPlugin {
   previousVersion?: string;
   previousRevision?: string;
   held?: PluginHeldUpdate;
+  availableUpdate?: PluginAvailableUpdate;
   updateError?: string;
   values: Record<string, PluginSettingValue>;
   secretsSet: string[];

@@ -115,6 +115,27 @@ async function press(page, label, at = 0) {
 }
 const ERROR = { code: 'internal', message: REASON };
 
+test('an available plugin update cannot leave the queue after it needs review', async () => {
+  const mac = await paired();
+  mac.plugin = { ...plugin, held: null, availableUpdate: { revision: 'r2', version: '2.0.0' } };
+  const [shown] = await mac.store.refreshHostPlugins('h1');
+  await mac.store.applyHostPluginUpdate('h1', shown);
+  assert.deepEqual(mac.applied.splice(0), [{ pluginId: 'p1' }]);
+  const client = mac.store.clients.get('h1');
+  const send = client.send;
+  client.send = async (raw, upload, timeout, canSend) => {
+    if (JSON.parse(raw).method === 'plugins.applyUpdate') {
+      assert.equal(canSend(), true);
+      mac.plugin = plugin;
+      await mac.store.refreshHostPlugins('h1');
+      if (!canSend()) throw new Error('Offer changed');
+    }
+    return send(raw, upload, timeout, canSend);
+  };
+  await assert.rejects(mac.store.applyHostPluginUpdate('h1', shown), /Offer changed/);
+  assert.deepEqual(mac.applied, []);
+});
+
 /** The plugin page with its only plugin opened. */
 async function plugins(mac) {
   const page = await show(HostPluginsSettingsPage, mac);

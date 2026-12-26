@@ -1047,6 +1047,12 @@ export struct SearchMarketplace {
     return plugin !== undefined && pluginUpdateNeedsComputer(plugin);
   }
 
+  private batchPlugin(item: MarketplaceInstalledItem, plugins: InstalledYuyuPlugin[]): InstalledYuyuPlugin | undefined {
+    if (item.availableUpdateRevision === undefined) return undefined;
+    return plugins.find((p: InstalledYuyuPlugin): boolean => p.id === item.id &&
+      p.held === undefined && p.availableUpdate?.revision === item.availableUpdateRevision);
+  }
+
   private updatableItems(): MarketplaceInstalledItem[] {
     const out: MarketplaceInstalledItem[] = [];
     const plugins = this.store.hostPlugins(this.effectiveHostId());
@@ -1054,10 +1060,8 @@ export struct SearchMarketplace {
       const it = this.installedSummary.items[i];
       if (it.builtIn || it.external) continue;
       if (it.kind === 'plugin') {
-        const plugin = plugins.find((p: InstalledYuyuPlugin): boolean => p.id === it.id);
-        if (plugin === undefined || pluginUpdateNeedsComputer(plugin)) continue;
-      }
-      if (it.hasUpdate === true || it.status === 'update_available') {
+        if (this.batchPlugin(it, plugins) !== undefined) out.push(it);
+      } else if (it.hasUpdate === true || it.status === 'update_available') {
         out.push(it);
       } else if (it.kind === 'skill' && this.skillUpdates[it.id]?.hasUpdate === true) {
         out.push(it);
@@ -1071,12 +1075,12 @@ export struct SearchMarketplace {
     if (list.length === 0 || this.updatingAll) return;
     this.updatingAll = true;
     const hId = this.effectiveHostId();
-    const shown = this.store.hostPlugins(hId);
     try {
       for (let i = 0; i < list.length; i++) {
         const it = list[i];
         if (it.kind === 'plugin') {
-          const plugin = shown.find((p: InstalledYuyuPlugin): boolean => p.id === it.id);
+          // An earlier update can refresh the list while this batch is in progress.
+          const plugin = this.batchPlugin(it, this.store.hostPlugins(hId));
           if (plugin !== undefined) await this.store.applyHostPluginUpdate(hId, plugin);
         } else if (it.kind === 'skill') {
           await this.store.reloadKeptSkill(hId, it.id);

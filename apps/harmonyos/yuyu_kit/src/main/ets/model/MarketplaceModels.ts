@@ -195,6 +195,7 @@ export interface MarketplaceInstalledItem {
   agents?: 'all' | string[];
   isProblem?: boolean;
   hasUpdate?: boolean;
+  availableUpdateRevision?: string;
   changedToolsCount?: number;
 }
 
@@ -1757,6 +1758,8 @@ export function buildInstalledSummary(sources: MarketplaceInstalledRawSources): 
     const origin = asOptionalString(p['origin']);
     const scriptState = asTrimmedString(p['scriptState']);
     const held = asRecord(p['held']);
+    const available = held === null ? asRecord(p['availableUpdate']) : null;
+    const revision = available?.['revision'];
     const missingCount = countPluginMissingSettings(p);
     const statusLine = asOptionalString(p['status']);
     const updateError = asOptionalString(p['updateError']);
@@ -1766,7 +1769,7 @@ export function buildInstalledSummary(sources: MarketplaceInstalledRawSources): 
     let needsAttention = false;
     let attentionReason: string | null = null;
     let attentionKind: MarketplaceAttentionKind | undefined = undefined;
-    let updateVersion: string | null = held !== null ? asOptionalString(held['version']) : null;
+    const updateVersion = asOptionalString((held ?? available)?.['version']);
 
     if (enabled) {
       if (scriptState === 'disabled') {
@@ -1792,6 +1795,8 @@ export function buildInstalledSummary(sources: MarketplaceInstalledRawSources): 
         needsAttention = true;
         attentionReason = updateError;
         attention.pluginError++;
+      } else if (available !== null) {
+        status = 'update_available';
       } else if (scriptState === 'active') {
         status = 'running';
       }
@@ -1827,7 +1832,8 @@ export function buildInstalledSummary(sources: MarketplaceInstalledRawSources): 
       origin,
       agents: 'all',
       isProblem: pluginIsProblem,
-      hasUpdate: held !== null,
+      hasUpdate: held !== null || available !== null,
+      availableUpdateRevision: available === null ? undefined : (typeof revision === 'string' ? revision : ''),
     });
 
     fingerprints.push(id);

@@ -14056,16 +14056,31 @@ export class AppStore implements BotGrantLabelStore {
 
   async applyHostPluginUpdate(hostId: string, shown: InstalledYuyuPlugin): Promise<void> {
     const client = this.requireHostClient(hostId);
-    const plugin = this.hostPlugins(hostId).find((item: InstalledYuyuPlugin): boolean => item.id === shown.id);
-    if (plugin === undefined || plugin.held?.revision !== shown.held?.revision ||
-      plugin.held?.updateToken !== shown.held?.updateToken) {
+    const held = shown.held;
+    const availableRevision = shown.availableUpdate?.revision;
+    const currentOffer = (): InstalledYuyuPlugin | undefined => {
+      const plugin = this.hostPlugins(hostId).find((item: InstalledYuyuPlugin): boolean => item.id === shown.id);
+      if (plugin === undefined) return undefined;
+      if (held === undefined) {
+        if (plugin.held !== undefined || availableRevision === undefined ||
+          plugin.availableUpdate?.revision !== availableRevision) return undefined;
+      } else if (plugin.held?.revision !== held.revision || plugin.held?.updateToken !== held.updateToken) {
+        return undefined;
+      }
+      return plugin;
+    };
+    const plugin = currentOffer();
+    if (plugin === undefined) {
       throw new Error(yuyuPluginUpdateChanged(this.effectiveAppLanguage()));
     }
     if (pluginUpdateNeedsComputer(shown) || pluginUpdateNeedsComputer(plugin)) {
       throw new Error(yuyuPluginUpdateOnComputer(this.effectiveAppLanguage()));
     }
     try {
-      await client.call(client.wire.applyPluginUpdate(shown.id, shown.held?.updateToken));
+      await client.call(client.wire.applyPluginUpdate(shown.id, held?.updateToken), undefined, (): boolean => {
+        const latest = currentOffer();
+        return latest !== undefined && !pluginUpdateNeedsComputer(latest);
+      });
     } catch (error) {
       if (error instanceof HostCallError && (error.code === 'conflict' || error.code === 'restricted')) {
         await this.refreshHostPlugins(hostId).catch((): void => {});
