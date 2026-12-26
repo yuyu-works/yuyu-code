@@ -246,9 +246,10 @@ export default defineConfig({
                 tags: ['$initial'],
                 priority: 30,
               },
+              // Pinning the host client here makes the tray read its message catalogs at startup.
               {
                 name: 'tray-shared',
-                test: /[\\/]src[\\/]renderer[\\/]src[\\/](?:components[\\/](?:plan-rings\.tsx|ui[\\/]protected-surface-context\.ts)|features[\\/](?:plugin-views[\\/]icons\.ts|routines[\\/]signal\.ts|session[\\/](?:turn-dots\.tsx|dot-loops\.ts|turn-dot-patterns\.ts)|shell[\\/]glyph\.tsx|slots[\\/]plugin-icon\.ts|usage[\\/](?:model|plan-cards)\.ts)|hooks[\\/]use-dark\.ts|lib[\\/](?:cn-tables|host|host-folder-change|host-paths|host-words|i18n|page-visibility|plan-limit|plan-readings|plan-tier|platform|theme-assets|theme-code-registry|theme-fonts|theme-icon-registry|use-now|utils)\.ts|lib[\\/]themed-hugeicons\.tsx|stores[\\/](?:settings|settings-store|themes|thread-width)\.ts)$/,
+                test: /[\\/]src[\\/]renderer[\\/]src[\\/](?:components[\\/](?:plan-rings\.tsx|ui[\\/]protected-surface-context\.ts)|features[\\/](?:plugin-views[\\/]icons\.ts|routines[\\/]signal\.ts|session[\\/](?:turn-dots\.tsx|dot-loops\.ts|turn-dot-patterns\.ts)|shell[\\/]glyph\.tsx|slots[\\/]plugin-icon\.ts|usage[\\/](?:model|plan-cards)\.ts)|hooks[\\/]use-dark\.ts|lib[\\/](?:cn-tables|i18n|page-visibility|plan-limit|plan-readings|plan-tier|platform|theme-assets|theme-code-registry|theme-fonts|theme-icon-registry|use-now|utils)\.ts|lib[\\/]themed-hugeicons\.tsx|stores[\\/](?:settings|settings-store|themes|thread-width)\.ts)$/,
                 tags: ['$initial'],
                 includeDependenciesRecursively: false,
                 priority: 25,
