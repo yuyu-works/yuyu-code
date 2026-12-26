@@ -16,13 +16,13 @@ import com.anzhiyu.yuyucode.kit.model.HomeListPlan
 import com.anzhiyu.yuyucode.kit.model.HomeListState
 import com.anzhiyu.yuyucode.kit.model.HomeListStack
 import com.anzhiyu.yuyucode.kit.model.homeListPlan
+import com.anzhiyu.yuyucode.kit.model.orderHomeCards
 
 internal data class CardList(
-    val ordered: List<CardHomeRow>,
+    val ordered: List<HomeListItem>,
+    val byKey: Map<String, CardHomeRow>,
     val plan: HomeListPlan,
-) {
-    val byKey = ordered.associateBy { it.key }
-}
+)
 
 private fun CardHomeRow.item() = HomeListItem(
     key,
@@ -35,19 +35,17 @@ private fun CardHomeRow.item() = HomeListItem(
     running,
 )
 
-/** Keep ties in their last displayed order when a message updates the host's activity order. */
 private fun CardHomeSection.plan(limits: HomeListLimits, previous: Map<String, Int>): CardList {
     val main = if (bot != null) rows.firstOrNull()?.key else null
-    val ordered = rows.sortedWith(
-        compareBy<CardHomeRow> { it.key != main }
-            .thenBy { it.priority }
-            .thenBy { previous[it.key] ?: Int.MAX_VALUE },
-    )
+    val sort = project?.let { item ->
+        if (item.project == null) item.hostState.noProject?.sessionSort else item.project.sessionSort
+    }
+    val ordered = orderHomeCards(rows.map { it.item() }, main, previous, sort)
     return CardList(
-        ordered,
+        ordered, rows.associateBy { it.key },
         homeListPlan(
             if (bot == null) HomeListKind.PROJECT else HomeListKind.BOT,
-            ordered.map { it.item() }, max = limits.max, short = limits.short,
+            ordered, max = limits.max, short = limits.short,
         ),
     )
 }
@@ -60,7 +58,7 @@ internal fun rememberCardLists(sections: List<CardHomeSection>): Map<String, Car
         sections.associate { it.key to it.plan(limits, previous[it.key].orEmpty()) }
     }
     val ranks = remember(lists) {
-        lists.mapValues { (_, list) -> list.ordered.mapIndexed { index, row -> row.key to index }.toMap() }
+        lists.mapValues { (_, list) -> list.ordered.mapIndexed { index, row -> row.id to index }.toMap() }
     }
     SideEffect {
         previous.clear()
