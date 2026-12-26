@@ -379,11 +379,15 @@ test('switching projects in the same files panel replaces the editor even at the
   (await f.edit()).applyTextChange('Q', true);
   const previous = f.editor;
   f.page.projectPath = '/p';
+  all(f.page, 'Column');
+  await settle();
   await f.draw();
   assert.equal(f.editor?.text, 'B');
   await previous.saveFile(false);
   assert.deepEqual(f.writes, []);
   f.page.projectPath = '/q';
+  all(f.page, 'Column');
+  await settle();
   await f.draw();
   assert.equal(f.editor?.text, 'Q');
 });
@@ -438,4 +442,23 @@ test('an old project receipt cannot rebase newer typing in the rebuilt editor', 
   const editor = await f.reopen();
   assert.deepEqual([editor.text, editor.savedText, editor.currentVersion, editor.saveUnconfirmed],
     ['newer', 'A', 'v1', true]);
+});
+
+test('two prop updates never request the previous project on the next computer', async () => {
+  const f = await project();
+  const requested = [];
+  f.store.listProjectFiles = async (host, projectPath) => {
+    requested.push([host, projectPath]);
+    return { paths: [] };
+  };
+  // ArkUI notifies a watcher as each prop changes.
+  f.page.hostId = 'h2';
+  all(f.page, 'Column');
+  f.page.projectPath = '/q';
+  all(f.page, 'Column');
+  await settle();
+  assert.deepEqual(requested, [['h2', '/q']]);
+  assert.equal(f.page.previewOpen, false);
+  await f.mount();
+  assert.equal(f.editor.text, 'B');
 });

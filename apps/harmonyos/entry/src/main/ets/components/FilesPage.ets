@@ -31,8 +31,8 @@ import { TurnDots } from './TurnDots';
 @Component
 export struct FilesPage {
   @ObjectLink store: AppStore;
-  @Prop @Watch('openProject') hostId: string = '';
-  @Prop @Watch('openProject') projectPath: string = '';
+  @Prop @Watch('projectChanged') hostId: string = '';
+  @Prop @Watch('projectChanged') projectPath: string = '';
   @Prop palette: ThemePalette;
   @Prop language: AppLanguage = 'en';
   @Prop isDark: boolean = false;
@@ -68,9 +68,23 @@ export struct FilesPage {
   onOpenMediaPath?: (relPath: string) => void;
 
   private editorExit: FileEditorExit = {};
+  private projectRevision: number = 0;
 
   aboutToAppear(): void {
     this.openProject();
+  }
+
+  aboutToDisappear(): void {
+    this.projectRevision++;
+  }
+
+  private projectChanged(): void {
+    // ArkUI updates hostId and projectPath one at a time. Never read a mixed pair.
+    const revision = ++this.projectRevision;
+    this.previewOpen = false;
+    void Promise.resolve().then((): void => {
+      if (this.projectRevision === revision) this.openProject();
+    });
   }
 
   private openProject(): void {
@@ -102,6 +116,7 @@ export struct FilesPage {
   }
 
   async reload(): Promise<void> {
+    const revision = this.projectRevision;
     if (this.hostId.length === 0 || this.projectPath.length === 0) {
       this.loading = false;
       return;
@@ -113,6 +128,7 @@ export struct FilesPage {
         this.store.listProjectFiles(this.hostId, this.projectPath),
         this.store.gitChangesDetailed(this.hostId, this.projectPath).catch((): GitChangedFileItem[] => []),
       ]);
+      if (revision !== this.projectRevision) return;
       this.paths = results[0].paths;
       const map = new Map<string, string>();
       for (let i = 0; i < results[1].length; i++) {
@@ -120,9 +136,9 @@ export struct FilesPage {
       }
       this.changesMap = map;
     } catch (err) {
-      this.errorText = err instanceof Error ? err.message : String(err);
+      if (revision === this.projectRevision) this.errorText = err instanceof Error ? err.message : String(err);
     } finally {
-      this.loading = false;
+      if (revision === this.projectRevision) this.loading = false;
     }
   }
 
