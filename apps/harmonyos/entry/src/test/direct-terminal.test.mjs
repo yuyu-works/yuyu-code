@@ -787,3 +787,13 @@ test('terminal mode changes and interrupts invalidate pending bytes at both writ
     assert.equal(page.pausedDraft, undefined);
   }
 });
+
+test('project terminals identify their directory only while unlocked', async () => {
+  const file = '/Projects/One';
+  const { page } = surfaces({ project: file, list: async () => [info('t', file)] });
+  await tick();
+  assert.ok(textOn(page).includes(file));
+  page.locked = true;
+  assert.ok(!textOn(page).includes(file));
+  page.aboutToDisappear();
+});

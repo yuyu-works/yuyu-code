@@ -1147,8 +1147,8 @@ export struct SurfacesPage {
 
       if (this.terminalOnly && this.listReady && !this.locked) {
         if (this.projectPath.length > 0) {
-          Text(terminalPageText(this.language).noSession)
-            .fontSize(12).fontColor(this.palette.ink3).padding(8);
+          Text(this.projectPath + ' · ' + terminalPageText(this.language).noSession)
+            .fontSize(12).fontColor(this.palette.ink3).padding(8).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis });
         } else if (!this.startFolder()) {
           Text(terminalPageText(this.language).noProject)
             .fontSize(12).fontColor(this.palette.ink3).padding(8);
