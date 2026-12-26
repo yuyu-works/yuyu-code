@@ -1,5 +1,7 @@
 // Plan-card arithmetic and reset confirmation state, ported from Kettu for iOS.
 
+import { currentCryptoPrimitives, encodeHex, utf8Encode } from '../../../../../yuyu_kit/src/main/ets/index';
+
 export type PlanLimitDisplayMode = 'used' | 'left';
 
 export function resolvePlanLimitDisplayMode(raw: string | undefined | null): PlanLimitDisplayMode {
@@ -134,7 +136,32 @@ export interface UsageLimitsCard {
   provider: boolean;
 }
 
+export type ExternalQuotaState = 'ready' | 'reading' | 'needs_setup' | 'disabled' | 'error' | 'stale';
+export type ExternalQuotaFailure = 'denied' | 'timeout' | 'invalid' | 'unavailable';
+
+export interface UsageExternalCard {
+  key: string;
+  hostId: string;
+  hostName: string;
+  title: string;
+  sourceTitle: string;
+  twin?: boolean;
+  tier: string | null;
+  pooled: number | null;
+  state: ExternalQuotaState;
+  failure?: ExternalQuotaFailure;
+  observedAt: number | null;
+  limits: UsageLimitsWindow[];
+  balances: UsageLimitsBalance[];
+}
+
+export interface ExternalReading {
+  card: UsageExternalCard;
+  identity: string | null;
+}
+
 export interface UsageLimitsCards {
+  external?: UsageExternalCard[];
   cards: UsageLimitsCard[];
   unreported: UsageLimitsAgent[];
 }
@@ -279,6 +306,78 @@ export function usageLimitsCards(hosts: UsageLimitsHost[], allHosts: UsageLimits
     }
   }
   return { cards: cards, unreported: unreported };
+}
+
+// Keep hashes out of the published cards. Recompute from the current selection after each async digest.
+export class ExternalQuotaAccounts {
+  private identities: Map<string, string> = new Map();
+  private revision: number = 0;
+  private identifying: boolean = false;
+
+  private async identify(inputs: string[], revision: number, changed: () => void): Promise<void> {
+    await Promise.all(inputs.map(async (input: string): Promise<void> => {
+      let hash = '';
+      try {
+        hash = encodeHex(await currentCryptoPrimitives().sha256(utf8Encode(input)));
+      } catch { /* An unavailable digest must not hide an unrelated source. */ }
+      if (this.revision === revision) this.identities.set(input, hash);
+    }));
+    if (this.revision === revision) {
+      this.identifying = false;
+      changed();
+    }
+  }
+
+  cards(native: UsageLimitsCard[], hosts: UsageLimitsHost[], readings: ExternalReading[], now: number,
+    changed: () => void): UsageExternalCard[] {
+    const inputs = new Set<string>();
+    if (readings.some(item => item.identity !== null)) {
+      for (const card of native) {
+        const email = card.email?.trim().toLowerCase();
+        if (card.provider || !email || !email.includes('@')) continue;
+        const host = hosts.find(item => item.id === card.hostId);
+        const agent = host?.agents.find(item => item.id === card.agentId);
+        const harness = agent?.harnessId ?? card.agentId.split('~')[0];
+        const brand = harness === 'claude-code' ? 'claude' : harness;
+        inputs.add('kettu:quota-account:v1\0' + brand + '\0' + email);
+      }
+    }
+    if (inputs.size !== this.identities.size || Array.from(inputs).some(input => !this.identities.has(input))) {
+      this.revision++;
+      this.identities.clear();
+      for (const input of inputs) this.identities.set(input, '');
+      this.identifying = inputs.size > 0;
+      if (this.identifying) void this.identify(Array.from(inputs), this.revision, changed);
+    }
+    const known = new Set<string>(this.identities.values());
+    const chosen = new Map<string, UsageExternalCard>();
+    const counts = new Map<string, number>();
+    for (const reading of readings) {
+      const card = reading.card;
+      const hash = reading.identity;
+      if (hash && (this.identifying || known.has(hash))) continue;
+      const key = hash ?? card.key;
+      const old = chosen.get(key);
+      if (old) {
+        const delta = quotaRank(card, now) - quotaRank(old, now);
+        if (delta < 0 || (delta === 0 && (old.observedAt ?? 0) >= (card.observedAt ?? 0))) continue;
+      }
+      chosen.set(key, card);
+    }
+    const cards = Array.from(chosen.values());
+    for (const card of cards) counts.set(card.title, (counts.get(card.title) ?? 0) + 1);
+    for (const card of cards) card.twin = (counts.get(card.title) ?? 0) > 1;
+    return cards;
+  }
+}
+
+function quotaRank(card: UsageExternalCard, now: number): number {
+  const usable = card.limits.some(item => item.usedPercent != null && (item.resetsAt == null || item.resetsAt > now)) ||
+    card.balances.some(item => item.expiresAt == null || item.expiresAt > now);
+  if (usable && card.state === 'ready') return 4;
+  if (usable && card.state === 'reading') return 3;
+  if (usable) return 2;
+  return card.limits.some(item => item.usedPercent != null) || card.balances.length > 0 ? 1 : 0;
 }
 
 export function usageLimitsTitle(card: UsageLimitsCard, cards: UsageLimitsCard[]): string {

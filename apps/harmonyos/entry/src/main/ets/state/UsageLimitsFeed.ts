@@ -1,4 +1,5 @@
-import { usageLimitsAccountKey, usageLimitsCards } from './UsageLimitsModel';
+import { ExternalQuotaAccounts, usageLimitsAccountKey, usageLimitsCards } from './UsageLimitsModel';
+import type { ExternalQuotaState, ExternalQuotaFailure, ExternalReading, UsageExternalCard } from './UsageLimitsModel';
 import type { UsageLimitsAgent, UsageLimitsBalance, UsageLimitsCards, UsageLimitsCredit, UsageLimitsHost,
   UsageLimitsProvider, UsageLimitsReadState, UsageLimitsWindow } from './UsageLimitsModel';
 import type { UsageHost } from './UsageTypes';
@@ -14,6 +15,8 @@ export interface UsageLimitsFeedState {
 interface LimitsAgent extends UsageLimitsAgent { state: string; }
 interface LimitsSnapshot {
   host: UsageHost;
+  external?: ExternalLoad;
+  unsupported?: boolean;
   agents: LimitsAgent[];
   events: Map<string, LimitsAgent>;
   listing: Promise<void> | null;
@@ -108,8 +111,85 @@ function agentStatus(value: Object | null | undefined): LimitsAgent {
   return agent;
 }
 
+interface ExternalSnapshot { readings: ExternalReading[]; updatedAt: number; }
+interface ExternalLoad {
+  snapshot?: ExternalSnapshot;
+  timer?: ReturnType<typeof setTimeout>;
+  failure?: ExternalQuotaFailure;
+  pending: boolean;
+  forcing: boolean;
+  dirty: boolean;
+  forceNext: boolean;
+}
+interface QuotaSource {
+  key: string;
+  title: string;
+  state: ExternalQuotaState;
+  readAt: number | null;
+}
+interface QuotaError { code?: string; }
+
+function quotaState(value: string, source: boolean): ExternalQuotaState {
+  if (value === 'ready' || value === 'error') return value;
+  if (source && (value === 'reading' || value === 'needs_setup' || value === 'disabled')) return value;
+  if (!source && value === 'stale') return value;
+  throw new Error('Invalid quota state');
+}
+
+function quotaCard(host: UsageHost, source: QuotaSource, key: string): UsageExternalCard {
+  return { hostId: host.id, hostName: host.name, key: host.id + '/' + key, title: source.title,
+    sourceTitle: source.title, tier: null, pooled: null, state: source.state, observedAt: source.readAt,
+    balances: [], limits: [] };
+}
+
+function externalSnapshot(value: Object | null, host: UsageHost): ExternalSnapshot {
+  const raw = object(value);
+  const sources = new Map<string, QuotaSource>();
+  const seen = new Set<string>();
+  const keys = new Set<string>();
+  const readings: ExternalReading[] = [];
+  for (const item of list(raw.sources)) {
+    const row = object(item);
+    const key = text(row.sourceKey);
+    if (!key || sources.has(key)) throw new Error('Invalid quota source');
+    const state = quotaState(text(row.state), true);
+    sources.set(key, { key, title: text(row.title), readAt: optionalNumber(row.readAt),
+      state: state === 'ready' && optionalText(row.error) ? 'error' : state });
+  }
+  for (const item of list(raw.cards)) {
+    const row = object(item);
+    const source = sources.get(text(row.sourceKey));
+    const key = text(row.key);
+    if (!source || !key || keys.has(key)) throw new Error('Invalid quota card');
+    keys.add(key);
+    seen.add(source.key);
+    const card = quotaCard(host, source, key);
+    card.title = text(row.title);
+    card.tier = optionalText(row.tier);
+    card.observedAt = numeric(row.observedAt);
+    card.limits = windows(row.limits);
+    card.balances = balances(row.balances);
+    const state = quotaState(text(row.state), false);
+    if (source.state === 'ready') card.state = optionalText(row.error) ? 'error' : state;
+    if (row.pooled != null) {
+      card.pooled = numeric(object(row.pooled).count);
+      if (!Number.isInteger(card.pooled) || card.pooled < 1) throw new Error('Invalid quota pool');
+    }
+    const hash = optionalText(row.accountIdentityHash);
+    const identity = !card.pooled && hash && /^[a-f0-9]{64}$/i.test(hash) ? hash.toLowerCase() : null;
+    readings.push({ card, identity });
+  }
+  sources.forEach((source: QuotaSource): void => {
+    if (!seen.has(source.key) && source.state !== 'ready') {
+      readings.push({ card: quotaCard(host, source, 'source:' + source.key), identity: null });
+    }
+  });
+  return { readings, updatedAt: numeric(raw.updatedAt) };
+}
+
 /** Snapshots survive page/filter changes, while unpair invalidates pending responses. */
 export class UsageLimitsFeed {
+  private accounts: ExternalQuotaAccounts = new ExternalQuotaAccounts();
   private snapshots: Map<string, LimitsSnapshot> = new Map();
   private selected: string[] = [];
   private used: Record<string, string[]> = {};
@@ -133,16 +213,29 @@ export class UsageLimitsFeed {
     this.updateHosts(hosts, selected);
   }
 
-  close(): void { this.active = false; this.generation++; this.show(); }
+  close(): void {
+    this.active = false;
+    this.generation++;
+    for (const saved of this.snapshots.values()) this.dropExternal(saved);
+    this.show();
+  }
 
   updateHosts(hosts: UsageHost[], selected: string[] = hosts.map(host => host.id)): void {
     this.selected = selected.slice();
     for (const host of hosts) {
       const saved = this.snapshots.get(host.id);
-      if (saved) saved.host = host;
-      else this.snapshots.set(host.id, { host, agents: [], events: new Map(), listing: null, requests: new Map(), askedAt: null });
+      if (saved) {
+        if (!host.online || !selected.includes(host.id)) this.dropExternal(saved);
+        if (!host.online) saved.unsupported = false;
+        saved.host = host;
+      } else this.snapshots.set(host.id, { host, agents: [], events: new Map(), listing: null, requests: new Map(), askedAt: null });
     }
     for (const id of this.snapshots.keys()) if (!hosts.some(host => host.id === id)) this.forget(id);
+    if (this.active) {
+      for (const saved of this.snapshots.values()) {
+        if (!saved.external) this.readExternal(saved, false, false);
+      }
+    }
     this.show();
     if (this.active) void this.refresh(true);
   }
@@ -153,6 +246,11 @@ export class UsageLimitsFeed {
     const raw = message['type'] === 'event' ? message['event'] : message;
     if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return false;
     const event = raw as Record<string, Object>;
+    if (event['type'] === 'usage.externalQuotasChanged') {
+      const target = this.snapshots.get(hostId);
+      if (target) this.readExternal(target, false, true);
+      return true;
+    }
     if (event['type'] !== 'agent.status') return false;
     const saved = this.snapshots.get(hostId);
     if (!saved) return true;
@@ -168,6 +266,7 @@ export class UsageLimitsFeed {
 
   forget(hostId: string): void {
     const saved = this.snapshots.get(hostId);
+    if (saved) this.dropExternal(saved);
     this.snapshots.delete(hostId);
     this.selected = this.selected.filter(id => id !== hostId);
     if (saved) for (const agent of saved.agents) this.reads.delete(this.key(hostId, agent));
@@ -182,6 +281,10 @@ export class UsageLimitsFeed {
   }
 
   refresh(opening: boolean = false): Promise<void> {
+    if (!opening && this.active) {
+      for (const saved of this.snapshots.values()) this.readExternal(saved, true, false);
+      this.show();
+    }
     if (this.refreshing) return this.refreshing;
     const hosts = Array.from(this.snapshots.values()).filter(saved => saved.host.online &&
       this.selected.includes(saved.host.id) && (!opening || saved.askedAt === null || this.now() - saved.askedAt >= 60000));
@@ -190,6 +293,102 @@ export class UsageLimitsFeed {
     this.refreshing = pending;
     this.show();
     return pending;
+  }
+
+  private dropExternal(saved: LimitsSnapshot): void {
+    clearTimeout(saved.external?.timer);
+    saved.external = undefined;
+  }
+
+  private readExternal(saved: LimitsSnapshot, force: boolean, changed: boolean): void {
+    const host = saved.host;
+    if (!this.active || !host.online || !this.selected.includes(host.id) || saved.unsupported) return;
+    let load = saved.external;
+    if (load === undefined) {
+      load = { pending: false, forcing: false, dirty: false, forceNext: false };
+      saved.external = load;
+    }
+    if (load.pending) {
+      if (changed) load.dirty = true;
+      if (force && !load.forcing) load.forceNext = true;
+      return;
+    }
+    load.pending = true;
+    load.forcing = force;
+    load.failure = undefined;
+    void this.fetchExternal(saved, load);
+    if (changed) this.show();
+  }
+
+  private async fetchExternal(saved: LimitsSnapshot, load: ExternalLoad): Promise<void> {
+    const host = saved.host;
+    // The generic host call has no deadline. Detach the old load before allowing a retry.
+    load.timer = setTimeout((): void => {
+      if (saved.external !== load) return;
+      saved.external = { snapshot: load.snapshot, failure: 'timeout', pending: false,
+        forcing: false, dirty: false, forceNext: false };
+      if (load.dirty || load.forceNext) this.readExternal(saved, load.forceNext, false);
+      this.show();
+    }, 30000);
+    try {
+      const reply = load.forcing ? await this.call(host.id, 'usage.refreshExternalQuotas', { force: true }) :
+        await this.call(host.id, 'usage.externalQuotas', null);
+      if (saved.external !== load) return;
+      try {
+        load.snapshot = externalSnapshot(reply, host);
+      } catch {
+        load.failure = 'invalid';
+      }
+    } catch (error) {
+      if (saved.external !== load) return;
+      const code = (error as QuotaError | null)?.code;
+      if (code === 'unknown_method' || code === 'method_not_found') {
+        saved.unsupported = true;
+        this.dropExternal(saved);
+      } else {
+        load.failure = code === 'permission_denied' || code === 'forbidden' ? 'denied' :
+          code === 'timeout' ? 'timeout' : 'unavailable';
+      }
+    } finally {
+      clearTimeout(load.timer);
+      if (this.current(saved) && saved.external === load) {
+        load.pending = false;
+        if (load.dirty || load.forceNext) {
+          const force = load.forceNext;
+          load.dirty = false;
+          load.forceNext = false;
+          this.readExternal(saved, force, false);
+        }
+        this.show();
+      } else if (this.current(saved) && saved.unsupported) {
+        this.show();
+      }
+    }
+  }
+
+  private externalReadings(): ExternalReading[] {
+    const readings: ExternalReading[] = [];
+    for (const saved of this.snapshots.values()) {
+      const load = saved.external;
+      const host = saved.host;
+      if (!load || !this.selected.includes(host.id)) continue;
+      const rows = load.snapshot?.readings ?? [];
+      if (!rows.length && (load.failure || (load.pending && !load.snapshot))) {
+        const source: QuotaSource = { key: '', title: host.name, state: load.failure ? 'error' : 'reading', readAt: null };
+        const card = quotaCard(host, source, 'status');
+        card.failure = load.failure;
+        readings.push({ card, identity: null });
+      }
+      for (const reading of rows) {
+        const item = reading.card;
+        const card: UsageExternalCard = { key: item.key, hostId: host.id, hostName: host.name,
+          title: item.title, sourceTitle: item.sourceTitle, tier: item.tier, pooled: item.pooled,
+          state: load.failure ? 'error' : load.pending ? 'reading' : item.state,
+          observedAt: item.observedAt, limits: item.limits, balances: item.balances, failure: load.failure };
+        readings.push({ card, identity: reading.identity });
+      }
+    }
+    return readings;
   }
 
   private async readLimits(hosts: LimitsSnapshot[], generation: number, opening: boolean): Promise<void> {
@@ -306,7 +505,9 @@ export class UsageLimitsFeed {
       id: saved.host.id, name: saved.host.name, connected: saved.host.online,
       agents: saved.agents.slice(), usedAgentIds: this.used[saved.host.id] ?? [],
     }));
-    this.publish({ hosts, limits: usageLimitsCards(hosts.filter(host => this.selected.includes(host.id)), hosts, this.reads),
+    const limits = usageLimitsCards(hosts.filter(host => this.selected.includes(host.id)), hosts, this.reads);
+    limits.external = this.accounts.cards(limits.cards, hosts, this.externalReadings(), this.now(), () => this.show());
+    this.publish({ hosts, limits,
       busy: this.active && (this.refreshing !== null || Array.from(this.snapshots.values()).some(saved => saved.requests.size > 0)) });
   }
 }
