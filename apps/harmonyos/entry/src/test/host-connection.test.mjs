@@ -802,6 +802,36 @@ test('Add stops after backgrounding, dismissal, stale target, account, status or
   }
 });
 
+test('dismissing sign-in connects the committed computer once, in the foreground only', async () => {
+  for (const change of ['dismiss', 'background', 'locked', 'replaced', 'removed', 'connected', 'scope']) {
+    const f = daemonFixture();
+    const id = f.host.id;
+    await f.start();
+    assert.equal(f.store.pairing.step, 'daemonAdd');
+    if (change === 'dismiss') f.store.closePairingSheet();
+    else f.store.setForeground(false);
+    await f.done;
+    if (change !== 'dismiss') {
+      assert.deepEqual(f.events(), ['status'], change);
+      if (change === 'locked') f.store.setDesktopLocked(true);
+      if (change === 'replaced') f.store.savedHosts.set(id, { ...f.host });
+      if (change === 'removed') f.store.savedHosts.delete(id);
+      if (change === 'connected') f.store.connections.set(id, f.link);
+      if (change === 'scope') f.store.closeConnections();
+      f.store.setForeground(true);
+      if (change === 'locked') {
+        assert.deepEqual(f.events(), ['status']);
+        f.store.setDesktopLocked(false);
+      }
+      f.store.setForeground(false);
+      f.store.setForeground(true);
+    }
+    const expected = ['dismiss', 'background', 'locked'].includes(change) ? [['status'], ['reconnect', id]] : [['status']];
+    assert.deepEqual(f.calls, expected, change);
+    assert.equal(f.store.pairing.active, false);
+  }
+});
+
 test('backgrounding during the initial status check cancels the pending offer', async () => {
   const f = daemonFixture();
   const status = gate();
@@ -815,7 +845,7 @@ test('backgrounding during the initial status check cancels the pending offer', 
   f.store.closePairingSheet();
   await f.done;
   assert.equal(active, false);
-  assert.deepEqual(f.events(), ['status']);
+  assert.deepEqual(f.events(), ['status', 'reconnect']);
 });
 
 test('a late grant or a lost attach reply cannot revoke, replay or report success', async () => {

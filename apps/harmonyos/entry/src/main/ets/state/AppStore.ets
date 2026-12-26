@@ -1620,6 +1620,7 @@ export class AppStore implements BotGrantLabelStore {
   private usageHostId: string | undefined;
   pairingReviews: string[] = [];
   private pendingPair: LiveHost | null = null;
+  private readonly deferredPairConnections = new Map<string, PairedHost>();
   private accountRound: AccountPairingRound | null = null;
   private accountAttempt = 0;
   private pairingGeneration: number = 0;
@@ -9468,7 +9469,10 @@ export class AppStore implements BotGrantLabelStore {
     this.publishDeviceJoins();
     if (locked && this.pairing.active) this.closePairingSheet();
     for (const link of this.connections.values()) link.setDesktopLocked(locked);
-    if (!locked) this.notifyHostAvailabilityChanged('');
+    if (!locked) {
+      this.connectDeferredPairs();
+      this.notifyHostAvailabilityChanged('');
+    }
   }
 
   get inForeground(): boolean {
@@ -9494,6 +9498,7 @@ export class AppStore implements BotGrantLabelStore {
     for (const link of this.connections.values()) link.setForeground(foreground);
     this.notifyReadAheadUpdate();
     if (returning) {
+      this.connectDeferredPairs();
       // The store may be readable by now.
       if (this.hostsUnread) void this.restoreHosts();
       this.notifyHostAvailabilityChanged('');
@@ -9569,6 +9574,7 @@ export class AppStore implements BotGrantLabelStore {
 
   closeConnections(): void {
     this.hostGeneration++;
+    this.deferredPairConnections.clear();
     this.dropArtifactLink();
     clearTimeout(this.notifSyncTimer);
     this.notifSyncTimer = -1;
@@ -13080,6 +13086,24 @@ export class AppStore implements BotGrantLabelStore {
     if (this.removableHostIds.length === this.unreadableHostIds.length) this.hostCopyProblem = '';
   }
 
+  // Closing the optional sign-in sheet cannot cancel a pairing already committed on disk.
+  private async connectCommittedPair(id: string, host: PairedHost): Promise<void> {
+    if (this.savedHosts.get(id) !== host || host.id !== id || host.hostKey !== id || this.connections.has(id)) return;
+    if (!this.foreground || this.isAppLocked()) {
+      this.deferredPairConnections.set(id, host);
+      return;
+    }
+    await this.reconnect(id);
+  }
+
+  private connectDeferredPairs(): void {
+    if (!this.foreground || this.isAppLocked()) return;
+    this.deferredPairConnections.forEach((host: PairedHost, id: string): void => {
+      this.deferredPairConnections.delete(id);
+      void this.connectCommittedPair(id, host);
+    });
+  }
+
   async reconnect(id: string): Promise<void> {
     const host = this.savedHosts.get(id);
     if (!host) { return; }
@@ -13270,7 +13294,7 @@ export class AppStore implements BotGrantLabelStore {
         link.disconnect();
       }
       if (hostGeneration !== this.hostGeneration || this.savedHosts.get(id) !== host) return true;
-      if (current() && !this.connections.has(id)) await this.reconnect(id);
+      await this.connectCommittedPair(id, host);
       if (this.pairingGeneration !== generation) return true;
       this.closePairingSheet();
       if (failure.length > 0) {
