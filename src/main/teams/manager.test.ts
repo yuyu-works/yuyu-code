@@ -3990,9 +3990,14 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
   const requestsTo = (end: string) => sent.filter((request) => request.endsWith(end))
 
   /** Puts an approval on the record that the computer in `signerDir` signed for the one asking. */
-  async function approvedBy(signerDir: string, teamId: string, method: 1 | 2 = 1) {
+  async function approvedBy(
+    signerDir: string,
+    teamId: string,
+    method: 1 | 2 = 1,
+    askingDir = secondDevDir,
+  ) {
     const team = server.teams.get(teamId)!
-    const asked = (await secretsOf(secondDevDir, ownerId, teamId))!.pendingEnrollment!
+    const asked = (await secretsOf(askingDir, ownerId, teamId))!.pendingEnrollment!
     const approval = buildTeamAddOwnDeviceCommit({
       state: team.state,
       signer: signingDevice((await secretsOf(signerDir, ownerId, teamId))!.device!),
@@ -4288,6 +4293,40 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     ).toEqual(blocked)
     expect(server.teams.get(teamId)!.requests.get(id)!.challenges).toEqual([])
   })
+
+  it.each(['before approval', 'after approval', 'refused'] as const)(
+    'has already saved the pause when the keys are cleared: %s',
+    async (when) => {
+      const { computer, teamId, requestId, approve } = await newComputer('my other one')
+      if (when === 'after approval') {
+        await approve()
+        await computer.syncTeam(server.instanceId, teamId)
+      }
+      const record = join(teamDir(memberDir, ownerId, teamId), 'state.json')
+      let atWipe: unknown
+      const restarted = makeManager(memberDir, ownerId, {
+        wiped: () => {
+          atWipe = JSON.parse(readFileSync(record, 'utf8'))
+        },
+      })
+      if (when === 'refused') {
+        await approvedBy(ownerDir, teamId, 1, memberDir)
+        await restarted.syncTeam(server.instanceId, teamId)
+      } else {
+        await restarted.syncAllTeams()
+        expect((await restarted.answerSafetyCode(teamId, requestId, false)).ok).toBe(true)
+      }
+      const reasonCode = {
+        'before approval': 'code_mismatch',
+        'after approval': 'code_mismatch_approved',
+        refused: 'approver_mismatch',
+      }[when]
+      expect(atWipe).toMatchObject({
+        safetyCodeOnly: true,
+        lockState: { level: 'alarm', reasonCode },
+      })
+    },
+  )
 
   it('does not call it a removal when the request that it ended runs out', async () => {
     const { computer, teamId, requestId } = await newComputer('from an open invite')

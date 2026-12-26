@@ -446,12 +446,20 @@ export async function readTeamState(
     // The verified history and version marks went with it, so nothing is trusted before a resync.
     const locked: StoredTeamState = {
       ...emptyTeamState(),
+      safetyCodeOnly: true,
       lockState: { level: 'locked', reasonCode: 'state_damaged' },
     }
     await writeTeamState(userDataPath, instanceStorageKey, accountId, teamId, locked)
     return locked
   }
-  return { ...emptyTeamState(), ...(value as Partial<StoredTeamState>) }
+  const { clearingKeys, ...saved } = value
+  const state = { ...emptyTeamState(), ...(saved as Partial<StoredTeamState>) }
+  if (clearingKeys === true && state.safetyCodeOnly) {
+    // Finish an interrupted wipe before the manager can use any of the previous keys.
+    await clearTeamFiles(secretsPath(userDataPath, instanceStorageKey, accountId, teamId))
+    await writeTeamState(userDataPath, instanceStorageKey, accountId, teamId, state)
+  }
+  return state
 }
 
 export async function writeTeamState(
@@ -459,7 +467,7 @@ export async function writeTeamState(
   instanceStorageKey: string,
   accountId: string,
   teamId: string,
-  state: StoredTeamState,
+  state: StoredTeamState & { clearingKeys?: true },
 ): Promise<void> {
   await ensureTeamDirHierarchy(userDataPath, instanceStorageKey, accountId, teamId)
   const file = statePath(userDataPath, instanceStorageKey, accountId, teamId)
@@ -513,25 +521,29 @@ export async function wipeTeamSecretsAndCache(
   accountId: string,
   teamId: string,
   removedInfo: StoredTeamState['removedInfo'],
+  stopped?: StoredTeamState,
 ): Promise<StoredTeamState> {
-  const file = secretsPath(userDataPath, instanceStorageKey, accountId, teamId)
-  await rm(file, { force: true })
-  // A damaged copy moved aside and an unfinished write hold the same keys.
-  for (const name of await readdir(dirname(file)).catch(() => [])) {
-    if (name.startsWith('secrets.enc')) await rm(join(dirname(file), name), { force: true })
-  }
-  await rm(teamTasksPath(dirname(file)), { recursive: true, force: true })
-  const previous = await readTeamState(userDataPath, instanceStorageKey, accountId, teamId).catch(
-    () => emptyTeamState(),
-  )
+  const path = [userDataPath, instanceStorageKey, accountId, teamId] as const
+  const previous = stopped ?? (await readTeamState(...path).catch(() => emptyTeamState()))
   const nextState: StoredTeamState = {
-    ...emptyTeamState(),
+    ...(stopped ?? emptyTeamState()),
     safetyCodeOnly: true,
     removedInfo: removedInfo && (previous.removedInfo ?? removedInfo),
     ...(previous.cachedTeamName ? { cachedTeamName: previous.cachedTeamName } : {}),
   }
-  await writeTeamState(userDataPath, instanceStorageKey, accountId, teamId, nextState)
+  await writeTeamState(...path, { ...nextState, clearingKeys: true })
+  await clearTeamFiles(secretsPath(...path))
+  await writeTeamState(...path, nextState)
   return nextState
+}
+
+async function clearTeamFiles(file: string): Promise<void> {
+  await rm(file, { force: true })
+  // A damaged copy moved aside and an unfinished write hold the same keys.
+  for (const name of await readdir(dirname(file))) {
+    if (name.startsWith('secrets.enc')) await rm(join(dirname(file), name), { force: true })
+  }
+  await rm(teamTasksPath(dirname(file)), { recursive: true, force: true })
 }
 
 /** Completely removes a dismissed team's local directory (secrets, state, and local bindings). */

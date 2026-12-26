@@ -1838,16 +1838,11 @@ export class TeamManager {
     head?: Head,
     rolledBack?: TeamRolledBackItem[],
   ): Promise<void> {
-    const alarm = await this.lockForAlarm(
-      ctx,
-      teamId,
-      localState,
-      reasonCode,
-      messageText,
+    const alarm = await this.lockForAlarm(ctx, teamId, localState, reasonCode, messageText, {
       projectId,
       head,
       rolledBack,
-    )
+    })
     if (alarm) reportAlarm(ctx, teamId, alarm)
   }
 
@@ -1858,10 +1853,14 @@ export class TeamManager {
     localState: StoredTeamState,
     reasonCode: string,
     messageText: string,
-    projectId?: string,
-    head?: Head,
-    rolledBack?: TeamRolledBackItem[],
+    options: {
+      projectId?: string
+      head?: Head
+      rolledBack?: TeamRolledBackItem[]
+      stopping?: LocalTeam
+    },
   ): Promise<RaisedAlarm | null> {
+    const { projectId, head, rolledBack, stopping } = options
     const lock: TeamScopeLockState = {
       level: 'alarm',
       reasonCode,
@@ -1875,7 +1874,13 @@ export class TeamManager {
     } else {
       localState.lockState = lock
     }
-    await this.saveState(account, teamId, localState)
+    if (stopping) {
+      localState.safetyCodeOnly = true
+      await this.wipe(account, teamId, false, localState)
+      stopping.secrets = null
+    } else {
+      await this.saveState(account, teamId, localState)
+    }
     const shown = this.details.get(teamId)
     if (shown) this.show(applyLocks(shown, localState))
     this.options.log.warn('Team security alarm triggered', {
@@ -2423,7 +2428,7 @@ export class TeamManager {
   }
 
   /**
-   * Ends this computer's request, its keys first, and raises the alarm about it here. The next one
+   * Ends this computer's request and raises the alarm before clearing its keys. The next one
    * goes by a safety code only. Gives what is left to tell the server.
    */
   private async stopRequest(
@@ -2434,11 +2439,10 @@ export class TeamManager {
     message: string,
     head?: Head,
   ): Promise<RaisedAlarm | null> {
-    const { localState } = local
-    await this.wipe(account, teamId, false)
-    local.secrets = null
-    localState.safetyCodeOnly = true
-    return this.lockForAlarm(account, teamId, localState, reason, message, undefined, head)
+    return this.lockForAlarm(account, teamId, local.localState, reason, message, {
+      head,
+      stopping: local,
+    })
   }
 
   /**
@@ -2819,10 +2823,18 @@ export class TeamManager {
     { storageKey, accountId }: TeamAccountContext,
     teamId: string,
     removed: boolean,
+    stopped?: StoredTeamState,
   ): Promise<StoredTeamState> {
     const { userDataPath, wiped } = this.options
     const notice = removed ? { byName: null, at: this.now(), keysCleared: true } : null
-    const state = await wipeTeamSecretsAndCache(userDataPath, storageKey, accountId, teamId, notice)
+    const state = await wipeTeamSecretsAndCache(
+      userDataPath,
+      storageKey,
+      accountId,
+      teamId,
+      notice,
+      stopped,
+    )
     wiped?.(teamId, teamDirPath(userDataPath, storageKey, accountId, teamId))
     return state
   }
