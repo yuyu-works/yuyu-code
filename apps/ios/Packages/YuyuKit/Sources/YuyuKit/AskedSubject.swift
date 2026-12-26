@@ -464,6 +464,12 @@ public struct AskedSubject: Codable, Hashable, Sendable, Identifiable {
     }
   }
 
+  /// A diff does not account for arguments or targets missing from its list of files.
+  public func detailsBeyondDiff(_ files: [ToolEntry.FileDiff]) -> String? {
+    guard hasDiff, let text, text != files.map(\.name).joined(separator: "\n") else { return nil }
+    return text
+  }
+
   /// Whether `rawInput` names, at any depth, a file path not already present in `paths`.
   public static func hasUnlistedFilePaths(rawInput: String?, paths: [String], folder: String? = nil) -> Bool {
     guard let sent = filled(rawInput),
@@ -474,6 +480,10 @@ public struct AskedSubject: Codable, Hashable, Sendable, Identifiable {
       let clean = path.trimmingCharacters(in: .whitespacesAndNewlines)
       return !clean.isEmpty && !matchesSingleKnownFilePath(clean, paths: paths, folder: folder)
     }
+    let pathKeys: Set<String> = [
+      "targets", "from", "to", "source", "destination", "dest", "uri",
+      "old_path", "oldpath", "new_path", "newpath", "move_path", "movepath",
+    ]
     func search(_ value: JSONValue, namesFiles: Bool) -> Bool {
       switch value {
       case .string(let path): return namesFiles && unlisted(path)
@@ -488,7 +498,7 @@ public struct AskedSubject: Codable, Hashable, Sendable, Identifiable {
           }
           return search(
             value,
-            namesFiles: isFilePathOnlyKey(key) || isFilePathListKey(key) || key.lowercased() == "targets")
+            namesFiles: isFilePathOnlyKey(key) || isFilePathListKey(key) || pathKeys.contains(key.lowercased()))
         }
       default: return false
       }

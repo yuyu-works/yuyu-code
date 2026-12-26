@@ -286,6 +286,33 @@ struct BotWorkEditChangesTests {
     #expect(!tool.isBatchSafePermission(folder: "/p"))
   }
 
+  @Test(arguments: ["destination", "to", "new_path", "move_path"])
+  func diffShowsUnlistedMoveDestination(key: String) throws {
+    let raw = #"{"moves":[{"from":"a.txt","\#(key)":"/outside/b.txt"}]}"#
+    let tool = try editTool(kind: "move", paths: ["/p/a.txt"], rawInput: raw, withDiff: true)
+    let subject = AskedSubject(tool, folder: "/p")
+    #expect(subject.detailsBeyondDiff(tool.fileDiffs(folder: "/p")) == subject.text)
+    #expect(subject.text == "a.txt\n\(raw)")
+    #expect(!subject.allowsInOneStep(lineFits: true, cardShown: false))
+  }
+
+  @Test func diffChecksPathAliasesWithoutRepeatingOrdinaryEdits() throws {
+    for key in ["from", "source", "dest", "old_path", "oldPath", "newpath", "movePath", "uri"] {
+      let raw = #"{"edits":[{"\#(key)":"/outside/b.txt"}]}"#
+      #expect(AskedSubject.hasUnlistedFilePaths(rawInput: raw, paths: ["/p/a.txt"]))
+    }
+    for raw in [
+      #"{"path":"a.txt","content":"some text"}"#,
+      #"{"file_path":"a.txt","old_string":"one","new_string":"two"}"#,
+      #"{"oldPath":"/p/a.txt","newPath":"a.txt"}"#,
+    ] {
+      let tool = try editTool(paths: ["/p/a.txt"], rawInput: raw, withDiff: true)
+      #expect(AskedSubject(tool, folder: "/p").detailsBeyondDiff(tool.fileDiffs(folder: "/p")) == nil)
+      #expect(AskedSubject(tool, folder: "/p").text == "a.txt")
+    }
+    #expect(AskedSubject.hasUnshownInput(rawInput: #"{"to":"a.txt"}"#, paths: ["a.txt"]))
+  }
+
   @Test func listedProjectAndHomePathsAllowOneStep() throws {
     for (folder, listed, path) in [
       ("/p", "/p", "."),

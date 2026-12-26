@@ -471,6 +471,18 @@ struct AgentWords: View {
   }
 }
 
+struct DiffRequestDetails: View {
+  let text: String
+
+  var body: some View {
+    Text(verbatim: VisibleText.marked(text))
+      .font(Typography.mono(13, relativeTo: .footnote, protected: true))
+      .foregroundStyle(Palette.ink)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .fixedSize(horizontal: false, vertical: true)
+  }
+}
+
 /// All of what a permission asks about, opened from a line that has no room for it.
 struct SubjectDrawer: View {
   let subject: AskedSubject
@@ -490,6 +502,9 @@ struct SubjectDrawer: View {
         VStack(alignment: .leading, spacing: 4) {
           if !fileDiffs.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
+              if let details = subject.detailsBeyondDiff(fileDiffs) {
+                DiffRequestDetails(text: details)
+              }
               ForEach(fileDiffs) { file in
                 if fileDiffs.count > 1 {
                   Text(verbatim: VisibleText.marked(file.name))

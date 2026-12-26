@@ -199,6 +199,7 @@ struct RequestAsk: View {
     let requestKey: String
     let title: Text
     let files: [ToolEntry.FileDiff]
+    let details: String?
   }
 
   private var currentDiffFiles: [ToolEntry.FileDiff] {
@@ -213,6 +214,9 @@ struct RequestAsk: View {
           DrawerBar(title: diff.title)
           ScrollView {
             VStack(alignment: .leading, spacing: 14) {
+              if let details = diff.details {
+                DiffRequestDetails(text: details).padding(.horizontal, 16)
+              }
               ForEach(diff.files) { file in
                 if diff.files.count > 1 {
                   Text(verbatim: VisibleText.marked(file.name))
@@ -233,20 +237,20 @@ struct RequestAsk: View {
         .drawerHeight(.full, fill: Palette.panel)
         .yuyuProtectedSurface()
         .onAppear {
-          if diff.requestKey == request.drawerKey && diff.files == currentDiffFiles {
+          if diff.requestKey == request.scrollKey && diff.files == currentDiffFiles {
             viewedDiff = ViewedDiffReceipt(requestKey: diff.requestKey, files: diff.files)
           }
         }
       }
-      .onChange(of: request.drawerKey) { _, _ in
+      .onChange(of: request.scrollKey) { _, _ in
         wholeDiff = nil
         viewedDiff = nil
       }
       .onChange(of: currentDiffFiles) { _, nextFiles in
-        if let viewedDiff, !viewedDiff.matches(requestKey: request.drawerKey, files: nextFiles) {
+        if let viewedDiff, !viewedDiff.matches(requestKey: request.scrollKey, files: nextFiles) {
           self.viewedDiff = nil
         }
-        if let wholeDiff, wholeDiff.requestKey != request.drawerKey || wholeDiff.files != nextFiles {
+        if let wholeDiff, wholeDiff.requestKey != request.scrollKey || wholeDiff.files != nextFiles {
           self.wholeDiff = nil
         }
       }
@@ -446,20 +450,24 @@ struct RequestAsk: View {
     let risk = request.risk
     if let diff = tool.firstDiff {
       let files = tool.fileDiffs(folder: folder)
-      let requestKey = request.drawerKey
+      let requestKey = request.scrollKey
+      let details = subject.detailsBeyondDiff(files)
       let path = VisibleText.marked(subject.line)
       let counts = tool.diffCounts
       let diffViewed = viewedDiff?.matches(requestKey: requestKey, files: files) == true
-      let diffWhole = AskedSubject.isDiffWhole(
-        fileCount: files.count,
-        shownHeight: diffShownSample.height(for: requestKey, files: files),
-        wholeHeight: diffWholeSample.height(for: requestKey, files: files),
-        isExpanded: diffViewed)
+      let diffWhole =
+        (details == nil || diffViewed)
+        && AskedSubject.isDiffWhole(
+          fileCount: files.count,
+          shownHeight: diffShownSample.height(for: requestKey, files: files),
+          wholeHeight: diffWholeSample.height(for: requestKey, files: files),
+          isExpanded: diffViewed)
       Button {
         wholeDiff = WholeDiff(
           id: "\(requestKey):\(tool.id)",
           requestKey: requestKey,
-          title: files.count > 1 ? Text("\(files.count) files") : Text(verbatim: FilePath.name(path)), files: files)
+          title: files.count > 1 ? Text("\(files.count) files") : Text(verbatim: FilePath.name(path)), files: files,
+          details: details)
       } label: {
         VStack(alignment: .leading, spacing: 8) {
           HStack(spacing: 7) {
@@ -470,6 +478,7 @@ struct RequestAsk: View {
             Image(icon: .chevronRight).font(Typography.icon(12)).foregroundStyle(Palette.faint)
           }
           .padding(.leading, 26)
+          if let details { DiffRequestDetails(text: details).padding(.leading, 26) }
           CompactDiff(diff: diff, inset: 10)
             .frame(maxHeight: 132, alignment: .top)
             .clipped()
@@ -497,7 +506,7 @@ struct RequestAsk: View {
         .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
-      .accessibilityLabel(Text(verbatim: path))
+      .accessibilityLabel(Text(verbatim: details.map { VisibleText.marked($0) } ?? path))
       .accessibilityHint(Text("Show full diff"))
       .background(AskedSpot(requestId: tool.permission?.requestId, whole: diffWhole))
       .onChange(of: diffWhole, initial: true) { _, next in onWholeChange?(next) }
