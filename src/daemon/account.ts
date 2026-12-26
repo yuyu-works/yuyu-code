@@ -181,23 +181,18 @@ export async function logout(deps: AccountCommandDeps): Promise<number> {
   await removeAccount(deps.file)
   const { signal } = deps
   if (token !== null && isServiceAway(failure) && !signal.aborted) {
-    const stopped = Promise.withResolvers<void>()
-    const stop = () => stopped.resolve()
-    signal.addEventListener('abort', stop)
     try {
-      await Promise.race([wait(REVOKE_RETRY_DELAY_MS, signal), stopped.promise])
-      signal.throwIfAborted()
-      await Promise.race([deps.api.revoke(DAEMON_CLIENT, token), stopped.promise])
-      signal.throwIfAborted()
+      await wait(REVOKE_RETRY_DELAY_MS, signal)
+      await deps.api.revoke(DAEMON_CLIENT, token, signal)
       failure = null
     } catch (error) {
       failure = error
-    } finally {
-      signal.removeEventListener('abort', stop)
     }
   }
-  const ended = failure === null
-  if (!ended) {
+  const ended = token !== null && failure === null
+  if (token === null) {
+    deps.error('Could not sign out at the account service: the sign-in here could not be read')
+  } else if (!ended) {
     const why = failure instanceof AccountServiceError ? `HTTP ${failure.status}` : 'no answer'
     deps.error(`Could not sign out at the account service: ${why}`)
   }
