@@ -306,9 +306,11 @@ export class ClientDataLane {
     const openPeer = options.openPeer;
     const relays = ownerDials(options);
     const ways: DataLaneRoute[] = [];
-    if (dials.length) ways.push('direct');
-    if (openPeer && options.controlFeatures?.includes(P2P_DATA_FEATURE)) ways.push('p2p');
-    if (relays.length) ways.push('ownRelay');
+    if (!viewer?.switchTo) {
+      if (dials.length) ways.push('direct');
+      if (openPeer && options.controlFeatures?.includes(P2P_DATA_FEATURE)) ways.push('p2p');
+      if (relays.length) ways.push('ownRelay');
+    }
     // A missing backup explains the first failure, but cannot veto a reconnect on another route.
     let skipped: RdFailure | undefined;
     if (options.rd && viewer) {

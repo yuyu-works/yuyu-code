@@ -48,6 +48,7 @@ function fixture(t, route = 'direct', version = '1.1.1', choices = new DesktopCh
   };
   const hostId = 'fixture-host';
   f.binding = {
+    allowed: () => true,
     link: {
       hostId, route, features: [],
       async request(method, params) {
@@ -327,7 +328,7 @@ function offerLane(t, connect) {
 }
 
 // Keep the real binary session, packet decoders and input gate. Replace only the dialed lane.
-async function binary(t, choices, modern = false, hostAnswers, route = 'p2p') {
+async function binary(t, choices, modern = false, hostAnswers, route = 'p2p', node) {
   const f = fixture(t, 'cloud', '1.1.1', choices);
   f.binding.link.features = [DATA_LANE_FEATURE, ...(modern ? ['remote-desktop-replaces'] : [])];
   f.binding.link.hostAnswers = hostAnswers;
@@ -339,6 +340,7 @@ async function binary(t, choices, modern = false, hostAnswers, route = 'p2p') {
     options.onStage('direct');
     options.onStage(route);
     return {
+      node,
       async openStream(target, config) {
         const channel = target.channel;
         if (channel === 'rd/control') {
@@ -364,6 +366,7 @@ async function binary(t, choices, modern = false, hostAnswers, route = 'p2p') {
     };
   });
   await f.start(true);
+  f.request = dial.mock.calls[0].arguments[1];
   assert.equal(dial.mock.calls[0].arguments[0].bypassPeerBackoff, true);
   assert.deepEqual([...streams.keys()], ['rd/control', 'rd/video']);
   assert.equal(f.state.route, route);
@@ -1062,6 +1065,68 @@ test('an old host that answers after closing a stream ended it, on any route', a
       assert.equal(f.state.lost, !answers);
       assert.equal(f.state.phase, 'stopped');
     }
+  }
+});
+
+test('a switch preserves the display, quality and control claim and commits only on presentation', async t => {
+  for (const mode of ['view', 'control']) {
+    const first = await binary(t, undefined, true, undefined, 'rdRelay', { id: 'old' });
+    first.control('session.ready', { mode, activeDisplayIndex: 1, displays });
+    first.presented();
+    first.viewer.setQuality('crisp');
+    const target = { node: { id: 'new' }, authorization: {} };
+    let saves = 0;
+    first.viewer.switchNode(target, () => saves++);
+    first.viewer.close('paused');
+    const next = await binary(t, first.choices, true, undefined, 'rdRelay', target.node);
+    assert.equal(next.request.switchTo, target);
+    assert.equal(next.meta.replaces, first.id);
+    assert.equal('takeOver' in next.meta, false);
+    assert.equal(next.meta.mode, mode);
+    assert.equal(next.meta.quality, 'crisp');
+    assert.equal(next.meta.displayIndex, 1);
+    next.control('session.ready', { mode, activeDisplayIndex: 1, displays });
+    next.video(1, 1);
+    assert.equal(saves, 0);
+    next.presented();
+    assert.equal(saves, 1);
+    assert.equal(next.state.control, mode === 'control');
+    next.viewer.lose();
+    const retry = await binary(t, next.choices, true, undefined, 'rdRelay', target.node);
+    assert.equal(retry.request.switchTo, undefined);
+    assert.equal(retry.request.preferred, target.node);
+    assert.equal(saves, 1);
+  }
+});
+
+test('a failed switch offers the previous route without automatic or legacy fallback', async t => {
+  const previous = { id: 'old' };
+  const target = { node: { id: 'new' }, authorization: {} };
+  for (const failure of ['offline', 'legacy', 'lost', 'replaced', 'denied']) {
+    const first = await binary(t, undefined, true, undefined, 'rdRelay', previous);
+    first.ready();
+    first.presented();
+    first.viewer.switchNode(target, assert.fail);
+    first.viewer.close('paused');
+    const next = !['offline', 'legacy'].includes(failure)
+      ? await binary(t, first.choices, true, undefined, 'rdRelay', failure === 'replaced' ? previous : target.node)
+      : fixture(t, 'direct', undefined, first.choices);
+    if (next.ready) {
+      next.ready();
+      if (failure === 'denied') next.binding.allowed = () => false;
+      if (failure === 'lost') next.viewer.lose();
+      next.presented();
+    } else if (failure === 'offline') await next.viewer.start(undefined, first.choices, true);
+    else await next.start(true);
+    assert.equal(next.sent('open').length, 0);
+    assert.equal(next.state.previousNode, previous);
+    assert.equal(next.viewer.switchNode(target, assert.fail), false);
+    const back = { node: previous, authorization: {} };
+    assert.equal(next.viewer.switchNode(back, () => {}), true);
+    assert.equal(next.choices.change.target, back);
+    const retry = new DesktopReconnect(assert.fail, assert.fail, () => {}, () => 0);
+    retry.pictureCame();
+    assert.equal(retry.stopped(next.state, false), false);
   }
 });
 
