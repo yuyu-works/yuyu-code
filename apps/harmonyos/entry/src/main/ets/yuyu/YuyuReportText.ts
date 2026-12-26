@@ -182,6 +182,7 @@ export interface ExitReportWords {
   confirm: string;
   cancel: string;
   storage: string;
+  sending: string;
   failed: string;
 }
 
@@ -193,6 +194,7 @@ const EXIT_EN: ExitReportWords = {
   exit: 'Time of exit', reopened: 'Detected on reopening', version: 'App version on reopening',
   back: 'Back to drafts', remove: 'Delete draft', confirm: 'Confirm deletion', cancel: 'Cancel',
   storage: 'Could not update this draft. Reopen Help and try again.',
+  sending: 'Sending report…',
   failed: 'Could not send this report.',
 };
 
@@ -204,6 +206,7 @@ const EXIT_ZH: ExitReportWords = {
   exit: '退出时间', reopened: '重新打开时发现', version: '重新打开时的应用版本',
   back: '返回草稿列表', remove: '删除草稿', confirm: '确认删除', cancel: '取消',
   storage: '无法更新这份草稿，请重新打开帮助后再试。',
+  sending: '正在发送报告…',
   failed: '未能发送报告。',
 };
 
